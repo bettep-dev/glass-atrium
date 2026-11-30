@@ -142,6 +142,8 @@ function buildAdminDeps(): RemoteAdminDeps {
       },
       getSetupFacts: async () => WIDE_SETUP_FACTS,
       readCertificate: async () => access.certificate,
+      isListening: false,
+      pendingStage: null,
     },
     now,
   };
@@ -579,30 +581,30 @@ describe("an act that widens access", () => {
 });
 
 describe("turning access off from the Mac page", () => {
-  test("persists the off, revokes every device through revoke-all and closes the listener, in that order", async () => {
+  test("starts closing the listener before any wait, then persists the off and revokes every device through revoke-all", async () => {
     await runRolledBack(async () => {
       const device = await addDevice("Owner iPhone");
       const socket = await trackOpenSocket(device.id);
       const response = await callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
       assert.deepEqual([response.statusCode, JSON.parse(response.body)], [200, { revoked: 1 }]);
-      assert.deepEqual(trail, ["row remote.access_requested", "act off", "row remote.revoke", "act close", "row remote.access_disabled"]);
+      assert.deepEqual(trail, ["act close", "row remote.access_requested", "act off", "row remote.revoke", "row remote.access_disabled"]);
       assert.deepEqual([socket.destroyed, await findActiveDevice(db, device.presented)], [true, null]);
     });
   });
 
-  test("runs every step when its audit row cannot be written or another step fails, and names the failed steps", async () => {
+  test("runs every step when its audit row cannot be written or another step fails, and names the failed persist, never a failed close of a listener that stopped listening", async () => {
     await runRolledBack(async () => {
       const device = await addDevice("Owner iPhone");
       isAuditDown = true;
       access.offOutcome = "write_failed";
       access.isCloseFailing = true;
       const response = await callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
-      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [500, { error: "off_incomplete", failed: ["persist", "close"], revoked: 1 }]);
-      assert.deepEqual([trail.filter((entry) => entry.startsWith("act")), await findActiveDevice(db, device.presented)], [["act off", "act close"], null]);
+      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [500, { error: "off_incomplete", failed: ["persist"], revoked: 1 }]);
+      assert.deepEqual([trail.filter((entry) => entry.startsWith("act")), await findActiveDevice(db, device.presented)], [["act close", "act off"], null]);
     });
   });
 
-  test("waits for a widening act in flight instead of refusing, so an off is never lost", async () => {
+  test("overtakes a widening act in flight instead of refusing or waiting, so an off is never lost", async () => {
     let release = () => undefined as void;
     access.hold = new Promise((resolve) => {
       release = resolve;
@@ -612,7 +614,7 @@ describe("turning access off from the Mac page", () => {
     const off = callAdmin({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF });
     release();
     assert.deepEqual([(await on).statusCode, (await off).statusCode], [200, 200]);
-    assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act on", "act off", "act close"]);
+    assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act on", "act close", "act off"]);
   });
 
   describe("when a store stalls instead of failing", () => {
@@ -642,20 +644,20 @@ describe("turning access off from the Mac page", () => {
       try {
         const response = await stalled.inject({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF, headers: MAC_PAGE });
         assert.deepEqual([response.statusCode, JSON.parse(response.body)], [500, { error: "off_incomplete", failed: ["revoke"], revoked: 0 }]);
-        assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act off", "act close"]);
+        assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act close", "act off"]);
       } finally {
         await stalled.close();
       }
     });
 
-    test("a widening act whose request row stalls answers audit_unavailable within the bound, so an off queued behind it runs", { timeout: 5_000 }, async () => {
+    test("a widening act whose request row stalls answers audit_unavailable within the bound, and an off beside it still runs", { timeout: 5_000 }, async () => {
       const stalled = await buildStalledApp(false);
       try {
         const on = stalled.inject({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_ON, headers: MAC_PAGE });
         await new Promise((resolve) => setImmediate(resolve));
         const off = await stalled.inject({ method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF, headers: MAC_PAGE });
         assert.deepEqual([(await on).statusCode, JSON.parse((await on).body), off.statusCode], [503, { error: "audit_unavailable" }, 200]);
-        assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act off", "act close"]);
+        assert.deepEqual(trail.filter((entry) => entry.startsWith("act")), ["act close", "act off"]);
       } finally {
         await stalled.close();
       }
@@ -746,8 +748,9 @@ describe("a remote-admin answer that is not a success", () => {
       status: 503,
     },
     {
-      name: "an off whose close failed",
+      name: "an off whose persist failed while its close threw",
       arrange: async () => {
+        access.offOutcome = "write_failed";
         access.isCloseFailing = true;
       },
       request: { method: "POST", url: REMOTE_ADMIN_PATH.ACCESS_OFF },

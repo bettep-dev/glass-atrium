@@ -5,7 +5,7 @@ import type { NetworkInterfaceInfo } from "node:os";
 
 import type { FastifyBaseLogger } from "fastify";
 
-import { getWithin } from "./admin-routes.js";
+import { getWithin } from "../wait.js";
 import type { LeafNames, RemoteTls } from "./listener.js";
 import {
   type ListenReason,
@@ -20,6 +20,8 @@ export interface RemoteListenerHandle {
   /** @returns how many connections the close force-ended */
   close(): Promise<number>;
   setTls(tls: RemoteTls): void;
+  /** false once the close stopped the listen socket, its open connections still inside the grace */
+  readonly isListening: boolean;
 }
 
 /** Binds exactly the given address, never all interfaces; admits the host name beside it when not null. */
@@ -62,6 +64,8 @@ type ListenTarget = { readonly target: Target } | { readonly reason: ListenReaso
 
 export class RemoteListenerController {
   #current: OpenListener | null = null;
+  // closes not yet settled, an abandoned one included → still counted while it listens
+  readonly #closing = new Set<RemoteListenerHandle>();
   #isTurnedOff = false;
   #queue: Promise<void> = Promise.resolve();
   #pendingSync: Promise<void> | null = null;
@@ -79,6 +83,10 @@ export class RemoteListenerController {
     return this.#current !== null;
   }
 
+  get isListening(): boolean {
+    return [this.#current?.handle, ...this.#closing].some((handle) => handle?.isListening === true);
+  }
+
   /** A check every interval until turned off or stopped → a replaced controller leaves no timer behind. */
   watch(intervalMs: number): void {
     this.#watch ??= setInterval(() => void this.sync(), intervalMs).unref();
@@ -94,11 +102,11 @@ export class RemoteListenerController {
     return this.#pendingSync;
   }
 
-  /** A device's off: closes now and every later check in this process stays closed. */
+  /** An off: closes now, never behind a running check, and every later check in this process stays closed. */
   turnOff(): Promise<void> {
     this.#isTurnedOff = true;
     this.#stopWatch();
-    return this.#enqueue(() => this.#close("turned_off"));
+    return this.#close("turned_off");
   }
 
   stop(): Promise<void> {
@@ -166,8 +174,11 @@ export class RemoteListenerController {
   }
 
   async #open(target: Target, tls: RemoteTls): Promise<void> {
+    if (this.#isTurnedOff) return;
     try {
       this.#current = { handle: await this.deps.open(target.address, target.hostName, tls), key: target.key, cert: tls.cert };
+      // an off while it opened → closed on landing, never left listening
+      if (this.#isTurnedOff) return await this.#close("turned_off");
       this.deps.log?.info({ address: target.address }, "remote listener open");
     } catch (error) {
       // the next check retries → a transient bind failure never needs a restart
@@ -188,10 +199,14 @@ export class RemoteListenerController {
     if (current === null) return;
     this.#current = null;
     this.deps.log?.info({ reason, ...readFailure }, "remote listener closing");
-    const closed = current.handle.close().then(
-      (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
-      (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),
-    );
+    this.#closing.add(current.handle);
+    const closed = current.handle
+      .close()
+      .then(
+        (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
+        (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),
+      )
+      .finally(() => this.#closing.delete(current.handle));
     await getWithin(closed, { waitTimeoutMs: CLOSE_TIMEOUT_MS }).catch(() => {
       this.deps.log?.warn({ reason, timeoutMs: CLOSE_TIMEOUT_MS }, "remote listener close_timeout: the old listener is abandoned");
     });

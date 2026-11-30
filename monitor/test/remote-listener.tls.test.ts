@@ -317,6 +317,37 @@ test("closing the opened listener force-ends connections no request completes on
   assert.equal(forced, held.length);
 });
 
+test("a close that fails early still waits out the grace before force-ending a connection mid-request, then reports the failure", async () => {
+  const app = Fastify();
+  setRemoteSocketLimits(app, buildRefusalLog());
+  let enter = () => undefined as void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  // a request inside its handler → the connection is active, never closed as idle by the close itself
+  app.get("/held", () => {
+    enter();
+    return new Promise(() => undefined);
+  });
+  await app.listen({ host: STAND_IN, port: 0 });
+  const port = (app.server.address() as AddressInfo).port;
+  const midRequest = connectTcp(port, STAND_IN);
+  midRequest.on("error", () => undefined);
+  await once(midRequest, "connect");
+  midRequest.write(`GET /held HTTP/1.1\r\nHost: ${STAND_IN}:${port}\r\n\r\n`);
+  await entered;
+  // the forced end arrives as a reset → its close, not the error once() would reject on
+  const ended = new Promise((resolve) => midRequest.on("close", resolve));
+  // the instance's close rejects at once while the real close goes on underneath
+  const close = app.close.bind(app);
+  Object.assign(app, { close: () => Promise.all([close(), Promise.reject(new Error("close failed early"))]) });
+  const start = performance.now();
+  const closing = closeRemoteApp(app).then(() => "closed", (error: Error) => error.message);
+  await ended;
+  const endedMs = performance.now() - start;
+  assert.deepEqual([await closing, endedMs >= REMOTE_TIMEOUTS.CLOSE_GRACE_MS - 50], ["close failed early", true], `ended after ${endedMs} ms`);
+});
+
 /** One owner answer from the device's page → its status, or the transport error when the connection ends before a whole answer. */
 function postAnswer(port: number, ca: Buffer, presented: string, itemId: bigint): Promise<number> {
   const body = JSON.stringify({ code: "R1" });
@@ -358,7 +389,14 @@ function holdItemRow(itemId: bigint): { held: Promise<void>; release: () => void
 async function waitForLockWaiter(limitMs: number): Promise<void> {
   const start = performance.now();
   while (performance.now() - start < limitMs) {
-    const [row] = await getPrisma().$queryRaw<Array<{ waiting: bigint }>>`SELECT count(*) AS waiting FROM pg_locks WHERE NOT granted`;
+    // a row-lock waiter holds the tuple lock on the row → only this database's queue_items waits count, never another client's
+    const [row] = await getPrisma().$queryRaw<Array<{ waiting: bigint }>>`
+      SELECT count(*) AS waiting FROM pg_locks waiter
+      WHERE NOT waiter.granted AND waiter.pid IN (
+        SELECT tuple.pid FROM pg_locks tuple
+        WHERE tuple.locktype = 'tuple' AND tuple.relation = '"monitor"."queue_items"'::regclass
+          AND tuple.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      )`;
     if ((row?.waiting ?? 0n) > 0n) return;
     await delay(50);
   }

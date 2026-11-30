@@ -27,6 +27,8 @@ interface HarnessState {
   isLeafDue: boolean;
   failReissue: boolean;
   isCloseStalled: boolean;
+  /** each open lands only once this settles */
+  openHold: Promise<void>;
   now: number;
 }
 
@@ -51,6 +53,7 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     isLeafDue: false,
     failReissue: false,
     isCloseStalled: false,
+    openHold: Promise.resolve(),
     now: 0,
   };
   const opened: Harness["opened"] = [];
@@ -84,6 +87,7 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     getNow: () => state.now,
     open: async (address, hostName, tls): Promise<RemoteListenerHandle> => {
       if (state.failOpen) throw new Error("EADDRNOTAVAIL");
+      await state.openHold;
       const record = { address, hostName, closed: false, tls: [tls] };
       opened.push(record);
       return {
@@ -93,6 +97,9 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
           return Promise.resolve(0);
         },
         setTls: (next) => record.tls.push(next),
+        get isListening() {
+          return !record.closed;
+        },
       };
     },
     log: { info: record, warn: record },
@@ -309,6 +316,41 @@ describe("a listener close that never ends", () => {
     context.mock.timers.tick(CLOSE_BOUND_MS);
     await flush();
     assert.equal(checks.count - checksBefore, 1);
+  });
+});
+
+describe("turning off while a check is still waiting", () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test("an off during a stalled close answers before the close bound", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    let isOff = false;
+    void controller.turnOff().then(() => (isOff = true));
+    await flush();
+    assert.equal(isOff, true);
+  });
+
+  test("an off during a pending open answers before the open lands, and the listener landing after it is closed at once", async () => {
+    let land = () => undefined as void;
+    const { controller, state, opened } = buildHarness();
+    state.openHold = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const check = controller.sync();
+    await flush();
+    let isOff = false;
+    void controller.turnOff().then(() => (isOff = true));
+    await flush();
+    const isOffBeforeLanding = isOff;
+    land();
+    await check;
+    assert.deepEqual([isOffBeforeLanding, opened.map((record) => record.closed), controller.isListening], [true, [true], false]);
   });
 });
 

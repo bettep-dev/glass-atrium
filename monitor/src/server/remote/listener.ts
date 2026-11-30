@@ -9,7 +9,7 @@ import path from "node:path";
 import type { ConnectionError, FastifyError, FastifyInstance, FastifyReply } from "fastify";
 
 import { logger } from "../logger.js";
-import { getWithin } from "./admin-routes.js";
+import { WaitTimeoutError, getWithin } from "../wait.js";
 import { REMOTE_LIMITS, type RefusalLog, attachConnectionCaps } from "./limits.js";
 
 export interface RemoteTls {
@@ -100,8 +100,11 @@ export function setRemoteSocketLimits(app: FastifyInstance, logRefusal: RefusalL
  */
 export async function closeRemoteApp(app: FastifyInstance): Promise<number> {
   const closing = app.close();
-  // grace expiry is the expected path, not an error → the forced end below follows either way
-  await getWithin(closing, { waitTimeoutMs: REMOTE_TIMEOUTS.CLOSE_GRACE_MS }).catch(() => undefined);
+  // a close failing early still gets the whole grace → its error surfaces from the await below, after the forced end
+  const settledInGrace = closing.catch(() => new Promise<never>(() => undefined));
+  await getWithin(settledInGrace, { waitTimeoutMs: REMOTE_TIMEOUTS.CLOSE_GRACE_MS }).catch((error: unknown) => {
+    if (!(error instanceof WaitTimeoutError)) throw error;
+  });
   const remaining = [...(openConnections.get(app) ?? [])].filter((socket) => !socket.destroyed);
   for (const socket of remaining) socket.destroy();
   await closing;

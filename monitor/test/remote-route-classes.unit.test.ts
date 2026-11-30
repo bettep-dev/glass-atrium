@@ -121,6 +121,8 @@ const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
 // the session item-post, pending and pending-count reasons re-signed in place for the sweep's withdrawal of an item whose request is gone and its notice:
 // route, class and order kept, so the 122-row digest stays; the SR-4 ruling carries its run id, no CID
 const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
+// the off overtaking a pending close or open, one C5 sentence added: no row or reason changed; the SR-6b ruling carries no CID or run id
+const LISTENER_OFF_RULING = "SR-6b";
 // each clause the SR-4 ruling and its sign-off replaced, and its signed text in full
 const RESIGNED_CLAUSES = [
   {
@@ -205,6 +207,8 @@ async function collectLiveRoutes(): Promise<Set<string>> {
         throw new Error("the setup read is not part of this test");
       },
       readCertificate: async () => null,
+      isListening: false,
+      pendingStage: null,
     };
     await registerRemoteAdminRoutes(app, {
       codes: new RegistrationCodes(),
@@ -253,9 +257,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the gone-withdrawal verdict", () => {
+  test("the latest sign-off names the reviewer and the listener-off ruling", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [GONE_WITHDRAWAL_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [LISTENER_OFF_RULING] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -306,6 +310,7 @@ describe("reviewer sign-offs", () => {
         [[SIGNAL_REMOVAL_CID], SIGNAL_REMOVAL_TABLE.rowCount, SIGNAL_REMOVAL_TABLE.sha256, SCAN_APPROVAL_CIDS[0]],
         [SCAN_APPROVAL_CIDS, SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, SCAN_REASONS_CID],
         [[SCAN_REASONS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, GONE_WITHDRAWAL_CID],
+        [[GONE_WITHDRAWAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, LISTENER_OFF_RULING],
       ],
     );
   });

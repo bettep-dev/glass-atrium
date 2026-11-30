@@ -2,7 +2,7 @@
 
 import type { FastifyInstance } from "fastify";
 
-import { WaitTimeoutError, getWithin } from "./remote/admin-routes.js";
+import { WaitTimeoutError, getWithin } from "./wait.js";
 
 export interface ShutdownSteps {
   readonly stopQueue: () => Promise<void>;
