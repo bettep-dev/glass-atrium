@@ -80,8 +80,9 @@ export type ConfirmRefusal = "confirm_stale" | "network_changed";
 /**
  * start_failed → the step wrote, this process could not apply it; the next restart does.
  * act_failed → the act threw → what it wrote is unknown until the next restart.
+ * act_in_progress → an off came before the act's step started → nothing written, the busy refusal's answer.
  */
-export type AccessApplyOutcome = AccessStepOutcome | "start_failed" | "act_failed" | ConfirmRefusal;
+export type AccessApplyOutcome = AccessStepOutcome | "start_failed" | "act_failed" | "act_in_progress" | ConfirmRefusal;
 
 export interface AccessApplyResult {
   readonly outcome: AccessApplyOutcome;
@@ -122,7 +123,7 @@ export interface SetupFacts {
   readonly deviceLimit: number;
 }
 
-/** The wait a widening act is in: closing the old listener or opening the new one. */
+/** The wait a widening act or the listener's own check is in: closing the old listener or opening the new one. */
 export type ActStage = "close" | "open";
 
 /** The Mac page's on, off and trust: the shell step writes, this process applies. */
@@ -138,7 +139,7 @@ export interface RemoteAccessActs {
   close(): Promise<void>;
   /** a remote listener of this process still listens, a closing one included */
   readonly isListening: boolean;
-  /** the close or open a widening act is waiting on; null when none */
+  /** the close or open a widening act, else the listener's own check, is waiting on; null when none */
   readonly pendingStage: ActStage | null;
   getSetupFacts(): Promise<SetupFacts>;
   /** the CA certificate file's bytes; null when none was created */
@@ -292,6 +293,7 @@ const FAILED_ACT_STATUS: Record<Exclude<AccessApplyOutcome, "written">, number> 
   write_failed: 500,
   start_failed: 500,
   act_failed: 500,
+  act_in_progress: 409,
   confirm_stale: 409,
   network_changed: 409,
 };

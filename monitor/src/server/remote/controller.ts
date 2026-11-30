@@ -6,6 +6,7 @@ import type { NetworkInterfaceInfo } from "node:os";
 import type { FastifyBaseLogger } from "fastify";
 
 import { getWithin } from "../wait.js";
+import type { ActStage } from "./admin-routes.js";
 import type { LeafNames, RemoteTls } from "./listener.js";
 import {
   type ListenReason,
@@ -67,6 +68,7 @@ export class RemoteListenerController {
   // closes not yet settled, an abandoned one included → still counted while it listens
   readonly #closing = new Set<RemoteListenerHandle>();
   #isTurnedOff = false;
+  #isOpening = false;
   #queue: Promise<void> = Promise.resolve();
   #pendingSync: Promise<void> | null = null;
   #reissueAttempt: { readonly key: string; readonly at: number } | null = null;
@@ -85,6 +87,12 @@ export class RemoteListenerController {
 
   get isListening(): boolean {
     return [this.#current?.handle, ...this.#closing].some((handle) => handle?.isListening === true);
+  }
+
+  /** The open a check waits on, else a close not yet settled (an abandoned one included); null when neither → an off names what it overtook. */
+  get pendingStage(): ActStage | null {
+    if (this.#isOpening) return "open";
+    return this.#closing.size > 0 ? "close" : null;
   }
 
   /** A check every interval until turned off or stopped → a replaced controller leaves no timer behind. */
@@ -175,8 +183,12 @@ export class RemoteListenerController {
 
   async #open(target: Target, tls: RemoteTls): Promise<void> {
     if (this.#isTurnedOff) return;
+    this.#isOpening = true;
+    const opening = this.deps.open(target.address, target.hostName, tls).finally(() => {
+      this.#isOpening = false;
+    });
     try {
-      this.#current = { handle: await this.deps.open(target.address, target.hostName, tls), key: target.key, cert: tls.cert };
+      this.#current = { handle: await opening, key: target.key, cert: tls.cert };
       // an off while it opened → closed on landing, never left listening
       if (this.#isTurnedOff) return await this.#close("turned_off");
       this.deps.log?.info({ address: target.address }, "remote listener open");

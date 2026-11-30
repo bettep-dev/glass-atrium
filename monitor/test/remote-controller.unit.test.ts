@@ -352,6 +352,38 @@ describe("turning off while a check is still waiting", () => {
     await check;
     assert.deepEqual([isOffBeforeLanding, opened.map((record) => record.closed), controller.isListening], [true, [true], false]);
   });
+
+  // arrange → leaves a check in the wait the row names; the off reads that wait before it closes
+  const waits: { name: string; arrange: (harness: Harness) => Promise<void>; expected: "close" | "open" | null }[] = [
+    { name: "an open listener no check is waiting on", arrange: async ({ controller }) => controller.sync(), expected: null },
+    {
+      name: "a check stuck in its close",
+      arrange: async ({ controller, state }) => {
+        await controller.sync();
+        state.isCloseStalled = true;
+        state.identity = null;
+        void controller.sync();
+      },
+      expected: "close",
+    },
+    {
+      name: "a check waiting on its open",
+      arrange: async ({ controller, state }) => {
+        state.openHold = new Promise(() => undefined);
+        void controller.sync();
+      },
+      expected: "open",
+    },
+  ];
+  for (const row of waits) {
+    test(`the pending stage an off reads is ${String(row.expected)} for ${row.name}`, async (context) => {
+      context.mock.timers.enable({ apis: ["setTimeout"] });
+      const harness = buildHarness();
+      await row.arrange(harness);
+      await flush();
+      assert.equal(harness.controller.pendingStage, row.expected);
+    });
+  }
 });
 
 describe("the leaf on disk", () => {

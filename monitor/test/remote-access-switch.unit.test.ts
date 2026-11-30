@@ -1,10 +1,12 @@
 // The Mac page's on, off and trust in this process: the shell step writes, the switch applies the settings it wrote.
 // Runner: npx tsx --test test/remote-access-switch.unit.test.ts
 
-import test, { after, describe } from "node:test";
+import test, { type TestContext, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { type AddressInfo, type Socket, connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +17,7 @@ import pino from "pino";
 
 import {
   type AccessStepOutcome,
+  type ActStage,
   type SetupFacts,
   CONFIRM_HEADER,
   MAC_PAGE_HEADER,
@@ -22,9 +25,19 @@ import {
   registerRemoteAdminRoutes,
 } from "../src/server/remote/admin-routes.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
+import { REMOTE_TIMEOUTS, closeRemoteApp, setRemoteSocketLimits } from "../src/server/remote/listener.js";
 import type { NetworkIdentity, NetworkLink } from "../src/server/remote/network.js";
 import type { RemoteSettings } from "../src/server/remote/settings.js";
-import { type AccessSwitchDeps, CONFIRM_TTL_MS, RemoteAccessSwitch, isDeviceOff, runAccessStep, setDeviceOff } from "../src/server/remote/start.js";
+import {
+  type AccessSwitchDeps,
+  type SwitchedController,
+  CONFIRM_TTL_MS,
+  RemoteAccessSwitch,
+  isDeviceOff,
+  runAccessStep,
+  setDeviceOff,
+} from "../src/server/remote/start.js";
+import type { WaitBound } from "../src/server/wait.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
 // the write step's library → its exit-code constants
@@ -44,12 +57,23 @@ type ListenerClose = "closes" | "hangs" | "keeps_listening";
 class StandInController {
   isTurnedOff = false;
   isOpen = true;
-  isListening = true;
+  /** the wait the listener's own check is in */
+  pendingStage: ActStage | null = null;
   turnOffCount = 0;
+  /** reads of isListening → a switch still holding this listener keeps reading it */
+  listeningReads = 0;
+  #isListening = true;
   constructor(
     readonly settings: RemoteSettings,
     private readonly close: ListenerClose = "closes",
   ) {}
+  get isListening(): boolean {
+    this.listeningReads += 1;
+    return this.#isListening;
+  }
+  set isListening(isListening: boolean) {
+    this.#isListening = isListening;
+  }
   turnOff(): Promise<void> {
     this.isTurnedOff = true;
     this.turnOffCount += 1;
@@ -72,6 +96,10 @@ interface SwitchCase {
   readonly isOpenFailing?: boolean;
   /** how the booted listener's close goes */
   readonly bootedClose?: ListenerClose;
+  /** a real listener booted in place of the stand-in */
+  readonly bootedListener?: SwitchedController;
+  /** the read of the written settings answers only once released; entered marks its start */
+  readonly readHold?: { readonly entered: () => void; readonly released: Promise<void> };
   /** each open answers only when the test resolves it */
   readonly openHold?: Promise<void>;
   readonly isReadFailing?: boolean;
@@ -113,7 +141,7 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
     return controller;
   };
   const deps: AccessSwitchDeps = {
-    boot: async (settings) => (settings.enabled ? open(settings, input.bootedClose) : null),
+    boot: async (settings) => input.bootedListener ?? (settings.enabled ? open(settings, input.bootedClose) : null),
     runStep: async (step) => {
       steps.push(step.act);
       if (step.act === "trust") handed.push(step.shown);
@@ -121,6 +149,8 @@ async function buildSwitch(input: SwitchCase): Promise<BuiltSwitch> {
       return input.step ?? "written";
     },
     readSettings: async () => {
+      input.readHold?.entered();
+      await input.readHold?.released;
       if (input.isReadFailing === true) throw new Error("monitor/.env unreadable");
       return input.written ?? ON;
     },
@@ -383,6 +413,40 @@ describe("turning access off from the Mac page", () => {
     const { access, steps } = await buildSwitch({ booted: ON, step: "write_failed" });
     assert.deepEqual([await access.setOff(), steps], ["write_failed", ["off", "device-off marker"]]);
   });
+
+  test("a trust after an off writes its step and opens nothing", async () => {
+    const { access, opened, steps } = await buildSwitch({ booted: ON, written: ON });
+    await access.setOff();
+    await access.close();
+    const trust = await confirmThen(access, (confirm) => access.trust(confirm));
+    assert.deepEqual([trust, steps, opened.filter((controller) => controller.isOpen).length, access.isListening], [
+      { outcome: "written", trustedCount: 1 },
+      ["off", "trust"],
+      0,
+      false,
+    ]);
+  });
+
+  test("a trust already under way when the off comes runs no step, opens nothing and answers act_in_progress", async () => {
+    const { access, opened, steps } = await buildSwitch({ booted: ON, written: ON });
+    const { confirm } = await access.getConfirmFacts();
+    const trust = access.trust(confirm);
+    await access.close();
+    assert.deepEqual([await trust, steps, opened.filter((controller) => controller.isOpen).length, access.isListening], [
+      { outcome: "act_in_progress", trustedCount: null },
+      [],
+      0,
+      false,
+    ]);
+  });
+
+  test("an on after an off opens the listener again", async () => {
+    const { access, opened } = await buildSwitch({ booted: ON, written: ON });
+    await access.setOff();
+    await access.close();
+    const on = await confirmThen(access, (confirm) => access.turnOn(confirm));
+    assert.deepEqual([on.outcome, opened.map((controller) => controller.isOpen), access.isListening], ["written", [false, true], true]);
+  });
 });
 
 describe("the Mac page's off overtaking a pending close or open", () => {
@@ -392,8 +456,11 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     readonly lines: Record<string, unknown>[];
   }
 
-  /** The real off route over this switch; the device store holds one device, revoked by the first revoke-all. */
-  async function buildOffRoute(built: BuiltSwitch): Promise<OffRoute> {
+  /**
+   * The real off route over this switch; the device store holds one device, revoked by the first revoke-all.
+   * @param bound - the route's wait bound; an empty one keeps the production bound
+   */
+  async function buildOffRoute(built: BuiltSwitch, bound: WaitBound = { waitTimeoutMs: WAIT_TIMEOUT_MS }): Promise<OffRoute> {
     const lines: Record<string, unknown>[] = [];
     const app = Fastify({ logger: { level: "info", stream: { write: (line: string) => lines.push(JSON.parse(line)) } } });
     let registered = [7n];
@@ -412,7 +479,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
       connections: new DeviceConnections(),
       audit: { insertEvent: async () => undefined },
       access: built.access,
-      waitTimeoutMs: WAIT_TIMEOUT_MS,
+      ...bound,
     });
     return { app, lines };
   }
@@ -422,10 +489,58 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     return { status: response.statusCode, body: JSON.parse(response.body) };
   }
 
-  test("an off while the listener's close is stuck past its grace answers success, with the off and the revoke persisted", { timeout: 5_000 }, async () => {
-    const built = await buildSwitch({ booted: ON, bootedClose: "hangs" });
-    const { app } = await buildOffRoute(built);
-    assert.deepEqual([await postOff(app), built.steps, built.access.isListening], [{ status: 200, body: { revoked: 1 } }, ["off", "revoke"], false]);
+  /** A real loopback listener under the remote socket caps, one request held in its handler → its close waits out the grace. */
+  async function openHeldListener(): Promise<{ readonly controller: SwitchedController; readonly held: Socket }> {
+    const app = Fastify();
+    setRemoteSocketLimits(app, () => undefined);
+    let enter = (_socket: Socket) => undefined as void;
+    const entered = new Promise<Socket>((resolve) => {
+      enter = resolve;
+    });
+    app.get("/held", (request) => {
+      enter(request.raw.socket);
+      return new Promise(() => undefined);
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    const client = connect(port, "127.0.0.1");
+    client.on("error", () => undefined);
+    await once(client, "connect");
+    client.write(`GET /held HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+    const turnOff = async () => {
+      await closeRemoteApp(app);
+    };
+    const controller = { isOpen: true, pendingStage: null, turnOff, stop: turnOff, get isListening() { return app.server.listening; } };
+    return { controller, held: await entered };
+  }
+
+  /** Moves the faked clock in small steps, letting real socket events run between them. */
+  async function tickBy(context: TestContext, ms: number): Promise<void> {
+    for (let left = ms; left > 0; left -= Math.min(left, 10)) {
+      context.mock.timers.tick(Math.min(left, 10));
+      for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  test("an off while the listener's close waits out its grace answers success before the grace ends, with the off and the revoke persisted, and the connection still open is destroyed at the grace", async (context) => {
+    const listener = await openHeldListener();
+    // a failed run still ends the held connection → the file never waits on it
+    context.after(() => listener.held.destroy());
+    const built = await buildSwitch({ booted: ON, bootedListener: listener.controller });
+    const { app, lines } = await buildOffRoute(built, {});
+    await app.ready();
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const off = postOff(app);
+    // the grace counts from the off's close → the clock moves only once the route started it
+    while (!lines.some((line) => line.msg === "remote access off: closing")) await new Promise((resolve) => setImmediate(resolve));
+    await tickBy(context, REMOTE_TIMEOUTS.CLOSE_GRACE_MS - 1);
+    // the faked clock stands just inside the grace while the route's listen poll answers in real time
+    const beforeGrace = [await off, built.steps, built.access.isListening, listener.held.destroyed];
+    await tickBy(context, 1);
+    assert.deepEqual(
+      [beforeGrace, listener.held.destroyed],
+      [[{ status: 200, body: { revoked: 1 } }, ["off", "revoke"], false, false], true],
+    );
   });
 
   test("an off while an open is pending answers success at once, and the listener that lands later is closed", { timeout: 5_000 }, async () => {
@@ -469,6 +584,51 @@ describe("the Mac page's off overtaking a pending close or open", () => {
     const { app } = await buildOffRoute(built);
     const answers = await Promise.all([postOff(app), postOff(app)]);
     assert.deepEqual([answers.map((answer) => answer.status), built.opened.map((controller) => controller.turnOffCount)], [[200, 200], [1]]);
+  });
+
+  const getOvertook = (lines: OffRoute["lines"]) => lines.find((line) => line.msg === "remote access off: closing")?.overtook;
+
+  test("the off's closing line names no wait when the act it overtook already closed the old listener and is reading the written settings", async () => {
+    let enterRead = () => undefined as void;
+    const reading = new Promise<void>((resolve) => {
+      enterRead = resolve;
+    });
+    let release = () => undefined as void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const built = await buildSwitch({ booted: ON, written: ON, readHold: { entered: enterRead, released } });
+    const { app, lines } = await buildOffRoute(built);
+    const { confirm } = await built.access.getConfirmFacts();
+    const trust = app.inject({ method: "POST", url: REMOTE_ADMIN_PATH.TRUST, headers: { ...MAC_PAGE, [CONFIRM_HEADER]: confirm ?? "" } });
+    await reading;
+    const off = await postOff(app);
+    release();
+    await trust;
+    assert.deepEqual([off.status, getOvertook(lines)], [200, null]);
+  });
+
+  test("the off's closing line names the close the listener's own check is stuck in", async () => {
+    const built = await buildSwitch({ booted: ON });
+    const [booted] = built.opened;
+    assert.ok(booted !== undefined);
+    booted.pendingStage = "close";
+    const { app, lines } = await buildOffRoute(built);
+    const off = await postOff(app);
+    assert.deepEqual([off.status, getOvertook(lines)], [200, "close"]);
+  });
+
+  test("an off whose listener stops listening only after the off answered no longer holds that listener after the next off", async () => {
+    const built = await buildSwitch({ booted: ON, written: ON, bootedClose: "keeps_listening" });
+    await built.access.close();
+    const [first] = built.opened;
+    assert.ok(first !== undefined);
+    first.isListening = false;
+    await confirmThen(built.access, (confirm) => built.access.turnOn(confirm));
+    await built.access.close();
+    const readsBefore = first.listeningReads;
+    const isListening = built.access.isListening;
+    assert.deepEqual([isListening, first.listeningReads - readsBefore], [false, 0]);
   });
 });
 

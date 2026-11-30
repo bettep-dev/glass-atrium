@@ -173,7 +173,7 @@ async function openRemoteAccess(settings: RemoteSettings, input: RemoteAccessInp
   return controller;
 }
 
-export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "turnOff" | "stop">;
+export type SwitchedController = Pick<RemoteListenerController, "isOpen" | "isListening" | "pendingStage" | "turnOff" | "stop">;
 
 export interface AccessSwitchDeps {
   /** the boot path → its own audit row and device-off rule */
@@ -204,10 +204,12 @@ export type AccessStep = { readonly act: "on" | "off" } | { readonly act: "trust
  */
 export class RemoteAccessSwitch implements RemoteAccessActs {
   #controller: SwitchedController | null = null;
-  // turned off and still closing → counted as listening until each reports it stopped
+  // turned off and still listening at the last off → counted as listening; one that stopped leaves at the next off
   readonly #closing = new Set<SwitchedController>();
   // the page's off in this process → no open starts until the next on
   #isTurnedOff = false;
+  // offs so far → an act's step finding a later off than its start is dropped, so the off's step stays the last write
+  #offCount = 0;
   #stage: ActStage | null = null;
   // one write step at a time → an off overtaking an act still writes after a step already running
   #steps: Promise<unknown> = Promise.resolve();
@@ -229,7 +231,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
   }
 
   get pendingStage(): ActStage | null {
-    return this.#stage;
+    return this.#stage ?? this.#controller?.pendingStage ?? null;
   }
 
   async boot(): Promise<void> {
@@ -248,23 +250,24 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   async turnOn(confirm: string | null): Promise<TurnOnResult> {
     this.#isTurnedOff = false;
+    const offCount = this.#offCount;
     const shown = this.#takeShown(confirm);
     if (shown === null) return { outcome: "confirm_stale", trustedCount: null, trust: null };
     const refusal = await this.#getChange(shown);
     if (refusal !== null) return { outcome: refusal, trustedCount: null, trust: null };
-    const on = await this.#write({ act: "on" });
+    const on = await this.#write({ act: "on" }, offCount);
     if (on.outcome !== "written" || isTrustedNetwork(this.#settings.trusted, shown)) return { ...on, trust: null };
-    return { ...on, trust: await this.#trustShown(shown) };
+    return { ...on, trust: await this.#trustShown(shown, offCount) };
   }
 
   trust(confirm: string | null): Promise<AccessApplyResult> {
     const shown = this.#takeShown(confirm);
-    return shown === null ? Promise.resolve({ outcome: "confirm_stale", trustedCount: null }) : this.#trustShown(shown);
+    return shown === null ? Promise.resolve({ outcome: "confirm_stale", trustedCount: null }) : this.#trustShown(shown, this.#offCount);
   }
 
   /** an off step that did not write leaves the device-off marker → config may still say on, a restart stays off */
   async setOff(): Promise<AccessStepOutcome> {
-    const outcome = await this.#runStep({ act: "off" });
+    const outcome = await this.#runStep(() => this.deps.runStep({ act: "off" }));
     if (outcome === "written") {
       this.#settings = { ...this.#settings, enabled: false };
       return outcome;
@@ -277,6 +280,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
 
   close(): Promise<void> {
     this.#isTurnedOff = true;
+    this.#offCount += 1;
     return this.#closeCurrent();
   }
 
@@ -336,22 +340,24 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     return current !== null && current.interface === shown.interface && isTrustedNetwork([shown], current) ? null : "network_changed";
   }
 
-  async #trustShown(shown: NetworkIdentity): Promise<AccessApplyResult> {
+  async #trustShown(shown: NetworkIdentity, offCount: number): Promise<AccessApplyResult> {
     const refusal = await this.#getChange(shown);
-    return refusal === null ? this.#write({ act: "trust", shown }) : { outcome: refusal, trustedCount: null };
+    return refusal === null ? this.#write({ act: "trust", shown }, offCount) : { outcome: refusal, trustedCount: null };
   }
 
-  async #write(step: AccessStep & { readonly act: "on" | "trust" }): Promise<AccessApplyResult> {
-    const outcome = await this.#runStep(step);
+  /**
+   * An off after the act began and before its step started drops the step, answered as the busy refusal → the off's step
+   * stays the last write; an act begun after the off writes, and the off keeps the listener closed.
+   * @param offCount - the switch's off count when the act began
+   */
+  async #write(step: AccessStep & { readonly act: "on" | "trust" }, offCount: number): Promise<AccessApplyResult> {
+    const outcome = await this.#runStep(() => (this.#offCount === offCount ? this.deps.runStep(step) : Promise.resolve("act_in_progress" as const)));
     return outcome === "written" ? this.#apply(step.act) : { outcome, trustedCount: null };
   }
 
-  // a widening step not started when the off came is refused → the off's step stays the last write
-  #runStep(step: AccessStep): Promise<AccessStepOutcome> {
-    const run = this.#steps.then(() => {
-      if (step.act !== "off" && this.#isTurnedOff) throw new Error(`remote access ${step.act} refused: the page's off came before its step`);
-      return this.deps.runStep(step);
-    });
+  // one write step at a time → an off overtaking an act still writes after a step already running
+  #runStep<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.#steps.then(work);
     this.#steps = run.catch(() => undefined);
     return run;
   }
@@ -361,6 +367,7 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     try {
       this.#stage = "close";
       await getWithin(this.#closeCurrent(), this.deps);
+      this.#stage = null;
       const settings = await this.deps.readSettings();
       this.#settings = this.#isTurnedOff ? { ...settings, enabled: false } : settings;
       if (act === "on" && !settings.enabled) throw new Error("remote access settings still off after the on step");
@@ -404,13 +411,11 @@ export class RemoteAccessSwitch implements RemoteAccessActs {
     if (controller !== null) await this.#turnOff(controller);
   }
 
+  // a close may stop listening only after its off answered → the set keeps only those still listening at each off
   async #turnOff(controller: SwitchedController): Promise<void> {
+    for (const closing of this.#closing) if (!closing.isListening) this.#closing.delete(closing);
     this.#closing.add(controller);
-    try {
-      await controller.turnOff();
-    } finally {
-      if (!controller.isListening) this.#closing.delete(controller);
-    }
+    await controller.turnOff();
   }
 }
 
