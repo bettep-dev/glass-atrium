@@ -856,6 +856,86 @@ describe("an owner action's answer", () => {
   }
 });
 
+// a close that ends a connection mid-request → the page cannot know the send landed: never "sent", and a re-read shows where it stands
+describe("a send cut off in transport", () => {
+  const cuts = [
+    { name: "the request never answered", fetch: async () => { throw new TypeError("Failed to fetch"); } },
+    { name: "a 2xx answer whose body broke off", fetch: async () => ({ status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } }) },
+  ];
+  const outageLine = realUi.FETCH_ERROR_NEXT_STEP as { network: string };
+  const loadWith = async (fetch: () => Promise<unknown>) => (await loadScreenModule(QUEUE_SRC, { window: { UI: uiStub() }, fetch })) as ScreenModule;
+  const runAction = async (fetch: () => Promise<unknown>, action: "answer" | "seen") => {
+    const module = await loadWith(fetch);
+    const draft = { 41: { code: "R2", text: "keep the shadow DB" } };
+    let drafts: Record<string, unknown> = { ...draft };
+    let busy: { error: { message: string } | null } = { error: null };
+    const counts = { reload: 0 };
+    const isDone = await (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
+      id: 41,
+      action,
+      body: action === "answer" ? { code: "R2", text: "keep the shadow DB" } : undefined,
+      setBusy: (next: typeof busy) => { busy = next; },
+      setDrafts: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { drafts = next(drafts); },
+      reload: () => { counts.reload += 1; },
+    });
+    return { isDone, line: busy.error?.message ?? null, sentLines: [], isTextKept: JSON.stringify(drafts) === JSON.stringify(draft), rereads: counts.reload };
+  };
+  const runOrder = async (fetch: () => Promise<unknown>) => {
+    const module = await loadWith(fetch);
+    let composer: { text: string; error: string | null } = { text: "rebase on main", error: null };
+    const sentLines: unknown[] = [];
+    const counts = { reread: 0 };
+    const isDone = await (module.sendMessageQ as (deps: unknown) => Promise<boolean>)({
+      body: { sessionIds: [SESSION_ID], text: "rebase on main" },
+      names: ["harbor"],
+      setComposer: (next: (prev: typeof composer) => typeof composer) => { composer = next(composer); },
+      setStatus: (next: unknown) => sentLines.push(next),
+      onSent: () => sentLines.push("onSent"),
+      onRefused: () => { counts.reread += 1; },
+    });
+    return { isDone, line: composer.error, sentLines, isTextKept: composer.text === "rebase on main", rereads: counts.reread };
+  };
+  const sends = [
+    { name: "an answer", run: (fetch: () => Promise<unknown>) => runAction(fetch, "answer") },
+    { name: "a mark as read", run: (fetch: () => Promise<unknown>) => runAction(fetch, "seen") },
+    { name: "an order", run: runOrder },
+  ];
+
+  for (const send of sends) {
+    for (const cut of cuts) {
+      test(`${send.name} cut off reads as not answered, keeps what was written and re-reads the page: ${cut.name}`, async () => {
+        const result = await send.run(cut.fetch);
+        assert.deepEqual(
+          { isDone: result.isDone, line: result.line, sentLines: result.sentLines, isTextKept: result.isTextKept, rereads: result.rereads },
+          { isDone: false, line: outageLine.network, sentLines: [], isTextKept: true, rereads: 1 },
+        );
+      });
+    }
+  }
+
+  test("an order send cut off re-reads the order thread, so an order that landed shows before a second send", async () => {
+    const stateful = createStatefulReact();
+    const reads: string[] = [];
+    const module = (await loadScreenModule(QUEUE_SRC, {
+      React: stateful.react, URLSearchParams, window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
+      fetch: async (url: string, init?: { method?: string }) => {
+        if (init?.method === "POST") throw new TypeError("Failed to fetch");
+        reads.push(url);
+        return { status: 200, json: async () => ({ items: [], nextCursor: null }) };
+      },
+    })) as ScreenModule;
+    const useOrders = module.useOrdersQ as (deps: unknown) => { send: (body: unknown, names: string[], shots: unknown[]) => Promise<boolean> };
+    stateful.resetCursor();
+    const orders = useOrders({ selectedIds: [SESSION_ID], sendAction: () => undefined, setStatus: () => undefined, reload: () => undefined });
+    stateful.flushEffects();
+    await new Promise((resolve) => setImmediate(resolve));
+    reads.length = 0;
+    assert.equal(await orders.send({ sessionIds: [SESSION_ID], text: "rebase on main" }, ["harbor"], []), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads.filter((url) => url.startsWith("/api/queue/owner/orders?")).length, 1, reads.join(" | "));
+  });
+});
+
 describe("sheet composer buttons", () => {
   const foot = (item: unknown, draft: unknown) => {
     const { calls, queue } = buildQueue();

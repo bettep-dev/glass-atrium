@@ -5,7 +5,7 @@ import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { X509Certificate, randomBytes } from "node:crypto";
+import { X509Certificate, randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import { connect as connectTcp, createServer } from "node:net";
 import https from "node:https";
@@ -20,7 +20,7 @@ import { type PeerCertificate, type TLSSocket, checkServerIdentity as checkTlsId
 import Fastify, { type FastifyInstance } from "fastify";
 
 import { buildRemoteApp } from "../src/server/app.js";
-import { disconnectPrisma } from "../src/server/db.js";
+import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
@@ -30,6 +30,7 @@ import {
   REMOTE_TIMEOUTS,
   type RemoteTimeouts,
   type RemoteTls,
+  closeRemoteApp,
   getRemoteServerOptions,
   isLeafDue,
   setRemoteCertificate,
@@ -38,7 +39,8 @@ import {
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRouteClass } from "../src/server/remote/route-classes.js";
 import { buildRemoteOpener } from "../src/server/remote/start.js";
-import { DEVICE_COOKIE } from "../src/server/remote/session.js";
+import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
+import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
@@ -313,6 +315,119 @@ test("closing the opened listener force-ends connections no request completes on
   const reopened = await open(STAND_IN, null, tls);
   await reopened.close();
   assert.equal(forced, held.length);
+});
+
+/** One owner answer from the device's page → its status, or the transport error when the connection ends before a whole answer. */
+function postAnswer(port: number, ca: Buffer, presented: string, itemId: bigint): Promise<number> {
+  const body = JSON.stringify({ code: "R1" });
+  const headers = {
+    cookie: `${DEVICE_COOKIE.NAME}=${presented}`,
+    origin: `https://${STAND_IN}:${port}`,
+    [CSRF_HEADER]: getCsrfToken(presented),
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  };
+  return new Promise((resolve, reject) => {
+    const request = https.request({ host: STAND_IN, port, method: "POST", path: `/api/queue/owner/items/${itemId}/answer`, ca, agent: false, headers }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode ?? 0));
+      response.on("error", reject);
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+/** Holds the item's row lock until `release` → an answer's guarded write waits inside its handler meanwhile. */
+function holdItemRow(itemId: bigint): { held: Promise<void>; release: () => void } {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const held = getPrisma().$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM "monitor"."queue_items" WHERE "id" = ${itemId} FOR UPDATE`;
+      await released;
+    },
+    { timeout: 15_000 },
+  );
+  return { held, release };
+}
+
+/** Resolves once some query waits on a row lock — the answer has reached its write. */
+async function waitForLockWaiter(limitMs: number): Promise<void> {
+  const start = performance.now();
+  while (performance.now() - start < limitMs) {
+    const [row] = await getPrisma().$queryRaw<Array<{ waiting: bigint }>>`SELECT count(*) AS waiting FROM pg_locks WHERE NOT granted`;
+    if ((row?.waiting ?? 0n) > 0n) return;
+    await delay(50);
+  }
+  throw new Error(`no answer reached its write within ${limitMs} ms`);
+}
+
+async function waitForStatus(itemId: bigint, status: string, limitMs: number) {
+  const start = performance.now();
+  while (performance.now() - start < limitMs) {
+    const item = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId } });
+    if (item.status === status) return item;
+    await delay(50);
+  }
+  throw new Error(`item ${itemId} not ${status} within ${limitMs} ms`);
+}
+
+/** A live session with one open decision → the decision's id. */
+async function seedDecision(sessionId: string): Promise<bigint> {
+  const prisma = getPrisma();
+  await prisma.queueSession.create({
+    data: { sessionId, isConfigDirSet: false, profileLabel: "default", cwd: "/tmp/atrium-test", worktreeRoot: "/tmp/atrium-test", processStartTime: "Mon Nov  9 08:01:12 2026", state: "live", lastSeenAt: new Date(), pid: 700_001 },
+  });
+  const options = [
+    { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
+    { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
+  ];
+  const item = await prisma.queueItem.create({ data: { kind: "decision", sessionId, title: "Keep the index?", body: "Reads or writes.", isFreeTextAllowed: true, options, recommendedCode: "R1" } });
+  return item.id;
+}
+
+test("an answer still in its handler when the close grace ends is cut off, stands at most once, and a re-send after re-reading is refused", async () => {
+  const tls = await getTls();
+  const presented = randomBytes(32).toString("base64url");
+  const devices = new Map<string, DeviceSummary>([[presented, { id: 1n, label: "Owner phone" }]]);
+  const sessionId = randomUUID();
+  const prisma = getPrisma();
+  const apps: FastifyInstance[] = [];
+  let release = () => undefined as void;
+  await lockQueueRows();
+  try {
+    const itemId = await seedDecision(sessionId);
+    const lock = holdItemRow(itemId);
+    release = lock.release;
+    const first = await openStandIn(tls, devices);
+    apps.push(first.app);
+    const sent = postAnswer(first.port, tls.cert, presented, itemId).then(String, (error: NodeJS.ErrnoException) => error.code ?? error.message);
+    await waitForLockWaiter(3_000);
+    const startedAt = performance.now();
+    const forced = await closeRemoteApp(first.app);
+    const closedMs = performance.now() - startedAt;
+    const cut = await sent;
+    lock.release();
+    await lock.held;
+    const answered = await waitForStatus(itemId, "answered", 3_000);
+    const second = await openStandIn(tls, devices);
+    apps.push(second.app);
+    const resent = await postAnswer(second.port, tls.cert, presented, itemId);
+    const after = await prisma.queueItem.findUniqueOrThrow({ where: { id: itemId } });
+    assert.ok(forced >= 1 && closedMs >= REMOTE_TIMEOUTS.CLOSE_GRACE_MS && closedMs <= 5_000, `forced ${forced} after ${closedMs} ms`);
+    assert.equal(cut, "ECONNRESET", "the page sees a transport failure, never a status");
+    assert.equal(resent, 409);
+    assert.deepEqual([after.status, after.answerCode, after.answeredAt?.getTime()], ["answered", "R1", answered.answeredAt?.getTime()]);
+  } finally {
+    release();
+    for (const app of apps) await app.close();
+    await prisma.queueItem.deleteMany({ where: { sessionId } });
+    await prisma.queueSession.deleteMany({ where: { sessionId } });
+    await unlockQueueRows();
+  }
 });
 
 /** The remote server's transport alone — its options and connection caps, no routes → no database. */
