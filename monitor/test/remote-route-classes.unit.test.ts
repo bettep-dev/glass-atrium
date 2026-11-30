@@ -118,14 +118,29 @@ const SIGNAL_REMOVAL_CID = "2026-11-25T1530_qb3-server_5e2a";
 const SCAN_APPROVAL_CIDS = ["2026-11-26T1135_sa-verdict-a_1c7e", "2026-11-26T1135_sa-verdict-b_9a02"];
 // five queue reasons re-signed in place for the scan-approval facts, caps and link removal: route, class and order kept, so the 122-row digest stays
 const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
-// the session item-post reason re-signed in place for the sweep's withdrawal of an item whose request is gone: route, class and order kept, so the 122-row digest stays
-// the SR-4 ruling carries its run id, no CID
+// the session item-post, pending and pending-count reasons re-signed in place for the sweep's withdrawal of an item whose request is gone and its notice:
+// route, class and order kept, so the 122-row digest stays; the SR-4 ruling carries its run id, no CID
 const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
-// the item-post clause the SR-4 ruling replaced, and its signed text in full
-const REMOVAL_CLAUSE = {
-  replaced: "an item whose removal still fails stays open naming a request the store no longer holds",
-  signed: "an item whose removal still fails stays open naming a request the store no longer holds until the next sweep pass withdraws it; nothing can approve it meanwhile",
-};
+// each clause the SR-4 ruling and its sign-off replaced, and its signed text in full
+const RESIGNED_CLAUSES = [
+  {
+    route: "POST /api/queue/items",
+    replaced: "an item whose removal still fails stays open naming a request the store no longer holds",
+    signed: "an item whose removal still fails stays open naming a request the store no longer holds until the next sweep pass withdraws it; nothing can approve it meanwhile",
+  },
+  {
+    route: "POST /api/queue/pending",
+    replaced:
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
+    signed:
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items and monitor withdrawal notices per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items and notices",
+  },
+  {
+    route: "POST /api/queue/pending/count",
+    replaced: "returns the count and first 200 ids of that session's answered items, claims nothing",
+    signed: "returns the count and first 200 ids of that session's answered items and monitor withdrawal notices, claims nothing",
+  },
+];
 // SHA-256 over every row's `route reason` line as the scan-reasons sign-off signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
 const SIGNED_SCAN_APPROVAL_LINES = [
@@ -243,11 +258,14 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [GONE_WITHDRAWAL_CID] });
   });
 
-  test("the item-post reason carries the signed withdrawal clause word for word, and with the replaced clause put back every reason is the scan-reasons sign-off's text", () => {
-    const itemPost = REVIEWED_ROUTES.find((entry) => entry.route === "POST /api/queue/items");
-    const reverted = REVIEWED_ROUTES.map((entry) => (entry === itemPost ? { ...entry, reason: entry.reason.replace(REMOVAL_CLAUSE.signed, REMOVAL_CLAUSE.replaced) } : entry));
+  test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
+    const signedCounts = RESIGNED_CLAUSES.map((clause) => (REVIEWED_ROUTES.find((entry) => entry.route === clause.route)?.reason.split(clause.signed).length ?? 0) - 1);
+    const reverted = REVIEWED_ROUTES.map((entry) => {
+      const clause = RESIGNED_CLAUSES.find((candidate) => candidate.route === entry.route);
+      return clause === undefined ? entry : { ...entry, reason: entry.reason.replace(clause.signed, clause.replaced) };
+    });
     const digest = createHash("sha256").update(reverted.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
-    assert.deepEqual([itemPost?.reason.split(REMOVAL_CLAUSE.signed).length, digest], [2, SCAN_REASONS_TEXT_SHA256]);
+    assert.deepEqual([signedCounts, digest], [RESIGNED_CLAUSES.map(() => 1), SCAN_REASONS_TEXT_SHA256]);
   });
 
   test("every superseded table an append extended and no removal cut still verifies over the live table's leading rows, so new rows were appended, not inserted", () => {

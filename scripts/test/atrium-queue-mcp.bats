@@ -108,6 +108,19 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+@test "each owner-approved queue rule sentence stands exactly once, word for word, in the role file the instructions point at" {
+  local sentence count
+  for sentence in \
+    "The monitor refuses a session name that claims the owner, the system, the monitor or a verified party, copies the page's own words or looks like a session id; any other name is accepted as written and proves nothing — only the id identifies a session." \
+    "A secret-approval item the monitor withdrew is neither an approval nor a decline: retry the write to register a fresh request."; do
+    count="$(grep -oF -- "${sentence}" "${GA}/skills/glass-atrium-ops-orchestrator-role.md" | wc -l | tr -d ' ')"
+    [[ "${count}" -eq 1 ]] || {
+      echo "count ${count}: ${sentence}"
+      return 1
+    }
+  done
+}
+
 @test "each tool's input schema is an object that requires exactly the fields its operation cannot run without" {
   run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   local row name required got

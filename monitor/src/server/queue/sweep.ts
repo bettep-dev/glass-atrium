@@ -19,7 +19,7 @@ import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcom
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
 import { secretRequests } from "./scan-approvals.js";
 
-const BATCH_LIMIT = 200;
+export const BATCH_LIMIT = 200;
 const EXITED_MOVABLE: QueueItemStatus[] = ["answered", "unacked", "held", "expired"];
 // Waiting on an ack deadline: a claim in flight, or a socket-era held receipt nothing else moves on a live row
 const ACK_WAITING: QueueItemStatus[] = ["delivering", "held"];
@@ -50,6 +50,11 @@ interface SettleSession {
   state: QueueSessionState;
   exitReason: QueueSessionExitReason | null;
   lastSeenAt: Date;
+}
+
+interface ScanApprovalItem {
+  id: bigint;
+  secretRequestId: string | null;
 }
 
 interface SettleItem {
@@ -153,18 +158,29 @@ async function spawnClaimed(claim: ResumeClaim, resume: ResumeDeps, deps: SweepD
  * Guarded on id + open → an owner answer committed first wins and this write matches no row.
  */
 async function withdrawGoneScanApprovals(deps: SweepDeps): Promise<void> {
-  const items = await getPrisma().queueItem.findMany({
-    where: { ...getScopeWhere(deps), status: "open", kind: "decision", secretRequestId: { not: null } },
+  let withdrawnCount = 0;
+  let afterId: bigint | undefined;
+  let items: ScanApprovalItem[];
+  do {
+    items = await findOpenScanApprovals(deps, afterId);
+    for (const item of items) {
+      if (item.secretRequestId === null || secretRequests.find(item.secretRequestId) !== null) continue;
+      const moved = await getPrisma().queueItem.updateMany({ where: { id: item.id, status: "open" }, data: { status: "withdrawn", withdrawReason: "monitor_request_gone" } });
+      withdrawnCount += moved.count;
+    }
+    afterId = items.at(-1)?.id;
+  } while (items.length === BATCH_LIMIT);
+  if (withdrawnCount > 0) logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
+}
+
+// One batch in id order after the last id read → held items filling a batch never hide a gone one behind them
+function findOpenScanApprovals(deps: SweepDeps, afterId: bigint | undefined): Promise<ScanApprovalItem[]> {
+  return getPrisma().queueItem.findMany({
+    where: { ...getScopeWhere(deps), status: "open", kind: "decision", secretRequestId: { not: null }, ...(afterId === undefined ? {} : { id: { gt: afterId } }) },
     select: { id: true, secretRequestId: true },
+    orderBy: { id: "asc" },
     take: BATCH_LIMIT,
   });
-  let withdrawnCount = 0;
-  for (const item of items) {
-    if (item.secretRequestId === null || secretRequests.find(item.secretRequestId) !== null) continue;
-    const moved = await getPrisma().queueItem.updateMany({ where: { id: item.id, status: "open" }, data: { status: "withdrawn", withdrawReason: "monitor_request_gone" } });
-    withdrawnCount += moved.count;
-  }
-  if (withdrawnCount > 0) logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
 }
 
 async function settleItems(deps: SweepDeps): Promise<void> {

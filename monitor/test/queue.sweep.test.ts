@@ -23,7 +23,7 @@ import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { registerSession } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
-import { type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
+import { BATCH_LIMIT, type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 
@@ -447,6 +447,23 @@ describe("monitor withdrawal of a secret-approval item whose request is gone", (
 
     const rows = await Promise.all([answered.itemId, plain.id, foreign.itemId].map(getWithdrawal));
     assert.deepEqual(rows.map((row) => [row.status, row.withdrawReason]), [["answered", null], ["open", null], ["open", null]]);
+  });
+
+  test("a gone item behind more held items than one read batch is still withdrawn in the same pass, and every held item stays open", async (t) => {
+    const sessionId = await seedSession();
+    const held: Array<{ itemId: bigint; requestId: string }> = [];
+    for (let count = 0; count <= BATCH_LIMIT; count += 1) held.push(await postApproval(sessionId));
+    // frees the store's linked-request ceiling for the tests after this one
+    t.after(() => {
+      for (const { requestId } of held) secretRequests.delete(requestId);
+    });
+    const gone = await postApproval(sessionId);
+    secretRequests.delete(gone.requestId);
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    const heldOpenCount = await getPrisma().queueItem.count({ where: { id: { in: held.map(({ itemId }) => itemId) }, status: "open" } });
+    assert.deepEqual([(await getWithdrawal(gone.itemId)).status, heldOpenCount], ["withdrawn", held.length]);
   });
 });
 
