@@ -416,10 +416,10 @@ describe("relay senders and recipients", () => {
     assert.deepEqual([unknown.statusCode, unknown.json().error], [404, "unknown_session"]);
   });
 
-  test("refuses a relay to the sender itself, named by its prefix or its name", async () => {
+  test("refuses a relay to the sender itself, named by its prefix, its name or a name with its key", async () => {
     const sender = await seedSession({ name: "relay sender" });
     const other = await seedSession();
-    for (const self of [prefixOf(sender), "relay sender"]) {
+    for (const self of [prefixOf(sender), "relay sender", "Relay  Sender!"]) {
       const response = await relay({ sessionId: sender, recipients: [prefixOf(other), self], text: "Lint is green." });
       assert.deepEqual([response.statusCode, response.json().error], [409, "relay_self"], self);
     }
@@ -462,6 +462,46 @@ describe("relay senders and recipients", () => {
       twins.map((id) => ({ sessionIdPrefix: prefixOf(id), name: "review twin" })).sort((a, b) => a.sessionIdPrefix.localeCompare(b.sessionIdPrefix)),
     );
     for (const id of twins) assert.ok(!response.body.includes(id), "no full candidate id");
+  });
+
+  test("two live peers sharing a name key refuse that name even where one spelling matches exactly; either id prefix still relays", async () => {
+    const sender = await seedSession();
+    const peers = [await seedSession({ name: "harbor" }), await seedSession({ name: "Harbor " })];
+
+    const response = await relay({ sessionId: sender, recipients: ["harbor"], text: "Lint is green." });
+
+    assert.equal(response.statusCode, 409, response.body);
+    const reply = response.json();
+    assert.deepEqual([reply.error, reply.reason], ["relay_recipient_ambiguous", "a recipient names more than one peer, or names that look alike — name it by the id prefix that sessions lists"]);
+    const byPrefix = (a: { sessionIdPrefix: string }, b: { sessionIdPrefix: string }) => a.sessionIdPrefix.localeCompare(b.sessionIdPrefix);
+    assert.deepEqual([...reply.candidates].sort(byPrefix), [{ sessionIdPrefix: prefixOf(peers[0] ?? ""), name: "harbor" }, { sessionIdPrefix: prefixOf(peers[1] ?? ""), name: "Harbor " }].sort(byPrefix));
+    for (const peer of peers) {
+      const byId = await relay({ sessionId: sender, recipients: [prefixOf(peer)], text: "Lint is green." });
+      assert.deepEqual([byId.statusCode, byId.json().copies?.map((copy: { sessionIdPrefix: string }) => copy.sessionIdPrefix)], [201, [prefixOf(peer)]], byId.body);
+    }
+  });
+
+  test("a name key reaches the one live peer holding it; ended, replaced, stale and probe rows of that name never count", async () => {
+    const sender = await seedSession();
+    const live = await seedSession({ name: "atrium" });
+    for (const row of [{ state: "exited" as const, exitReason: "ended" as const }, { state: "exited" as const, exitReason: "replaced" as const }, { state: "stale" as const }, { isProbe: true }]) {
+      await seedSession({ name: "atrium", ...row });
+    }
+    for (const recipient of ["atrium", "ATRIUM"]) {
+      const response = await relay({ sessionId: sender, recipients: [recipient], text: "Lint is green." });
+      assert.deepEqual([response.statusCode, response.json().copies?.map((copy: { sessionIdPrefix: string }) => copy.sessionIdPrefix)], [201, [prefixOf(live)]], `${recipient}: ${response.body}`);
+    }
+  });
+
+  test("a recipient whose key names the sender and a peer is ambiguous and lists only the peer", async () => {
+    const sender = await seedSession({ name: "lumen" });
+    const peer = await seedSession({ name: "Lumen" });
+    for (const recipient of ["lumen", "Lumen"]) {
+      const response = await relay({ sessionId: sender, recipients: [recipient], text: "Lint is green." });
+      const reply = response.json();
+      assert.deepEqual([response.statusCode, reply.error, reply.candidates], [409, "relay_recipient_ambiguous", [{ sessionIdPrefix: prefixOf(peer), name: "Lumen" }]], recipient);
+    }
+    assert.equal((await findRelaysFrom(sender)).length, 0);
   });
 });
 

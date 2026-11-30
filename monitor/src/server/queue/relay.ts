@@ -10,6 +10,7 @@ import type { AuditTarget } from "../middleware/audit-log.js";
 import { getComparableText, getStrippedText, hasEnvelopeToken } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
 import { assertLinkedDocsExist } from "./items.js";
+import { getNameKey } from "./name-key.js";
 import { type ListedSessionRow, createCopies, getPeerRows } from "./owner-sessions.js";
 import { RELAY_REFUSAL_FILTER, SESSION_ID_PREFIX_LENGTH, getSessionIdPrefix, getSessionName } from "./owner-views.js";
 import { scanText } from "./relay-scan.js";
@@ -54,7 +55,7 @@ const REFUSAL: Record<RelayRefusalReason, { statusCode: number; message: string 
   sender_not_live: { statusCode: 409, message: "the sending session is not live — a replaced or ended id sends no relay" },
   self: { statusCode: 409, message: "a session relays to its peers, never to itself" },
   recipient: { statusCode: 404, message: "every recipient must name one live, listed peer by its id prefix or name" },
-  recipient_ambiguous: { statusCode: 409, message: "a recipient names more than one peer — name it by its id prefix" },
+  recipient_ambiguous: { statusCode: 409, message: "a recipient names more than one peer, or names that look alike — name it by the id prefix that sessions lists" },
   token: { statusCode: 400, message: "relay text may not carry an envelope header" },
   secret: { statusCode: 422, message: "relay text matches a credential pattern" },
   scan_unavailable: { statusCode: 503, message: "the secret scan could not run — relay refused" },
@@ -163,22 +164,28 @@ async function getSenderOrThrow(sessionId: string): Promise<SenderRow> {
 
 // Every input is resolved before any refusal → the record names all the sessions the call did resolve to
 async function resolveRecipients(sender: SenderRow, recipients: string[]): Promise<{ ids: string[] } | { refusal: RelayRefusal }> {
-  if (recipients.some((recipient) => isNamedBy(sender, recipient))) return refuse("self", [sender.id]);
   const peers = await getPeerRows(sender.id);
-  const matches = recipients.map((recipient) => peers.filter((peer) => isNamedBy(peer, recipient)));
-  const ids = [...new Set(matches.flatMap((match) => (match.length === 1 ? match.map((peer) => peer.id) : [])))];
-  const unresolvedCount = matches.filter((match) => match.length !== 1).length;
-  if (matches.some((match) => match.length === 0)) return { refusal: { reason: "recipient", recipientIds: ids, unresolvedCount } };
-  const ambiguous = matches.find((match) => match.length > 1);
-  if (ambiguous !== undefined) return { refusal: { reason: "recipient_ambiguous", recipientIds: ids, unresolvedCount, candidates: ambiguous.map(toCandidate) } };
+  const matches = recipients.map((recipient) => ({ isSelf: isNamedBy(sender, recipient), peers: peers.filter((peer) => isNamedBy(peer, recipient)) }));
+  // the sender alone → self; the sender beside a peer → ambiguous, the peers alone listed
+  if (matches.some((match) => match.isSelf && match.peers.length === 0)) return refuse("self", [sender.id]);
+  const ids = [...new Set(matches.filter(isResolved).flatMap((match) => match.peers.map((peer) => peer.id)))];
+  const unresolvedCount = matches.filter((match) => !isResolved(match)).length;
+  if (matches.some((match) => match.peers.length === 0)) return { refusal: { reason: "recipient", recipientIds: ids, unresolvedCount } };
+  const ambiguous = matches.find((match) => !isResolved(match));
+  if (ambiguous !== undefined) return { refusal: { reason: "recipient_ambiguous", recipientIds: ids, unresolvedCount, candidates: ambiguous.peers.map(toCandidate) } };
   return { ids };
 }
 
-// An id prefix as the peers read shows it (or a few characters longer), or the shown name exactly
+// No exact-spelling tie-break: the sender cannot know which of two look-alike names is genuine
+function isResolved(match: { isSelf: boolean; peers: ListedSessionRow[] }): boolean {
+  return !match.isSelf && match.peers.length === 1;
+}
+
+// An id prefix as the peers read shows it (or a few characters longer), or a shown name whose key is the recipient's
 function isNamedBy(row: Pick<ListedSessionRow, "id" | "name" | "cwd">, recipient: string): boolean {
   const isPrefixLength = recipient.length >= SESSION_ID_PREFIX_LENGTH && recipient.length <= RELAY.RECIPIENT_PREFIX_MAX;
   const isPrefix = isPrefixLength && row.id.startsWith(recipient.toLowerCase());
-  return isPrefix || getSessionName(row).name === recipient;
+  return isPrefix || getNameKey(getSessionName(row).name) === getNameKey(recipient);
 }
 
 function toCandidate(row: ListedSessionRow): RecipientCandidate {
