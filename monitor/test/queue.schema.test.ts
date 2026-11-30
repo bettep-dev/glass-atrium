@@ -367,6 +367,71 @@ describe("monitor.queue_items secret request link", () => {
   });
 });
 
+describe("monitor.queue_items withdraw reason", () => {
+  // Raw SQL write of the reason → the enum type and the reason CHECK reach Postgres, not the typed client's own checks.
+  const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
+    ...buildDecision(sessionId),
+    isApprovalClass: true,
+    isFreeTextAllowed: false,
+    secretRequestId: randomUUID(),
+    status: "withdrawn",
+  });
+  const rows: readonly {
+    name: string;
+    item: (sessionId: string) => Prisma.QueueItemUncheckedCreateInput;
+    reason?: string;
+    error?: RegExp;
+  }[] = [
+    { name: "accepts the monitor reason on a withdrawn secret-approval decision", item: buildWithdrawnApproval },
+    {
+      name: "rejects the reason on a decision still open",
+      item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), status: "open" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the reason on a withdrawn report",
+      item: (sessionId) => ({ ...buildReport(sessionId), status: "withdrawn" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the reason on a withdrawn decision naming no scan-approval request",
+      item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), secretRequestId: null }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the reason on a decision carrying an answer code",
+      item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), answerCode: "R1" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the reason on a decision carrying an answer time",
+      item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), answeredAt: SENT_AT }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the reason on a decision carrying an answer record",
+      item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), answerRoute: "answer", answerSignal: "fetch_metadata" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects a reason outside the monitor reasons", item: buildWithdrawnApproval, reason: "session_withdrew", error: /invalid input value for enum/ },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41043), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: row.item(sessionId), select: { id: true } });
+        await tx.$executeRaw`
+          UPDATE "monitor"."queue_items"
+          SET "withdraw_reason" = ${row.reason ?? "monitor_request_gone"}::"monitor"."QueueItemWithdrawReason"
+          WHERE "id" = ${id}`;
+      });
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+});
+
 interface RelayIds {
   senderId: string;
   recipientId: string;
