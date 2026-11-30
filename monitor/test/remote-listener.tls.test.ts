@@ -17,14 +17,24 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type PeerCertificate, type TLSSocket, checkServerIdentity as checkTlsIdentity, connect as connectTls } from "node:tls";
 
-import type { FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance } from "fastify";
 
 import { buildRemoteApp } from "../src/server/app.js";
 import { disconnectPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { DeviceConnections } from "../src/server/remote/connections.js";
 import type { DeviceSummary } from "../src/server/remote/devices.js";
-import { LEAF_REISSUE_AHEAD_MS, type RemoteTls, isLeafDue, setRemoteCertificate } from "../src/server/remote/listener.js";
+import { REMOTE_LIMITS, buildRefusalLog } from "../src/server/remote/limits.js";
+import {
+  LEAF_REISSUE_AHEAD_MS,
+  REMOTE_TIMEOUTS,
+  type RemoteTimeouts,
+  type RemoteTls,
+  getRemoteServerOptions,
+  isLeafDue,
+  setRemoteCertificate,
+  setRemoteSocketLimits,
+} from "../src/server/remote/listener.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRouteClass } from "../src/server/remote/route-classes.js";
 import { buildRemoteOpener } from "../src/server/remote/start.js";
@@ -303,6 +313,85 @@ test("closing the opened listener force-ends connections no request completes on
   const reopened = await open(STAND_IN, null, tls);
   await reopened.close();
   assert.equal(forced, held.length);
+});
+
+/** The remote server's transport alone — its options and connection caps, no routes → no database. */
+async function openTransport(tls: RemoteTls, timeouts: RemoteTimeouts = REMOTE_TIMEOUTS): Promise<{ app: FastifyInstance; port: number }> {
+  const logRefusal = buildRefusalLog();
+  const app = Fastify(getRemoteServerOptions(tls, logRefusal, timeouts));
+  setRemoteSocketLimits(app, logRefusal);
+  await app.listen({ host: STAND_IN, port: 0 });
+  return { app, port: (app.server.address() as AddressInfo).port };
+}
+
+test("the remote server's own bounds for an unauthenticated peer stay within the ruled limits", () => {
+  const { https: server } = getRemoteServerOptions({ key: Buffer.alloc(0), cert: Buffer.alloc(0) }, () => undefined);
+  const rows = [
+    { name: "header wait", value: server.headersTimeout, maxMs: 10_000 },
+    { name: "connection check interval", value: server.connectionsCheckingInterval, maxMs: 5_000 },
+    { name: "TLS handshake", value: server.handshakeTimeout, maxMs: 10_000 },
+  ];
+  for (const row of rows) assert.ok(typeof row.value === "number" && row.value > 0 && row.value <= row.maxMs, `${row.name}: ${row.value}`);
+});
+
+// scheduling slack over a bound → a loaded machine does not fail a bound the server met
+const TIMER_SLACK_MS = 600;
+
+/** Milliseconds from `openedAt` until the server ends the socket; Infinity when it is still open past `limitMs`. */
+function getMsUntilClose(socket: Socket, openedAt: number, limitMs: number): Promise<number> {
+  const closed = once(socket, "close").then(() => performance.now() - openedAt);
+  // the server answers before it ends the socket → an unread answer holds back "close"
+  socket.resume();
+  return Promise.race([closed, delay(limitMs, Number.POSITIVE_INFINITY, { ref: false })]);
+}
+
+test("an open remote server ends a silent handshaken connection within header wait plus check interval, and a stalled handshake within its bound", async () => {
+  const tls = await getTls();
+  const timeouts = { ...REMOTE_TIMEOUTS, HEADERS_MS: 400, CONNECTIONS_CHECK_MS: 200, HANDSHAKE_MS: 400 };
+  const { app, port } = await openTransport(tls, timeouts);
+  const info = mock.method(logger, "info", () => undefined);
+  const stalledAt = performance.now();
+  const stalled = connectTcp(port, STAND_IN);
+  const silentAt = performance.now();
+  const silent = connectTls({ host: STAND_IN, port, ca: tls.cert });
+  for (const socket of [stalled, silent]) socket.on("error", () => undefined);
+  const rows = [
+    { name: "silent after the handshake", socket: silent, openedAt: silentAt, boundMs: timeouts.HEADERS_MS + timeouts.CONNECTIONS_CHECK_MS },
+    { name: "no ClientHello", socket: stalled, openedAt: stalledAt, boundMs: timeouts.HANDSHAKE_MS },
+  ];
+  try {
+    const lifetimes = await Promise.all(rows.map((row) => getMsUntilClose(row.socket, row.openedAt, row.boundMs + TIMER_SLACK_MS)));
+    rows.forEach((row, index) => assert.ok((lifetimes[index] ?? Infinity) <= row.boundMs + TIMER_SLACK_MS, `${row.name}: ${lifetimes[index]} ms`));
+  } finally {
+    info.mock.restore();
+    for (const row of rows) row.socket.destroy();
+    await app.close();
+  }
+});
+
+test("the remote server refuses a connection past the per-address cap at accept, and keeps the ones under it", async () => {
+  const { app, port } = await openTransport(await getTls());
+  const info = mock.method(logger, "info", () => undefined);
+  const kept: Socket[] = [];
+  try {
+    for (let index = 0; index < REMOTE_LIMITS.CONNECTIONS.perAddress; index += 1) {
+      const socket = connectTcp(port, STAND_IN);
+      socket.on("error", () => undefined);
+      kept.push(socket);
+      await once(socket, "connect");
+    }
+    const extra = connectTcp(port, STAND_IN);
+    extra.on("error", () => undefined);
+    kept.push(extra);
+    assert.ok((await getMsUntilClose(extra, performance.now(), 1_000)) < 1_000, "the connection past the cap is closed at once");
+    assert.equal(kept.slice(0, -1).filter((socket) => socket.closed).length, 0, "the connections under the cap stay open");
+  } finally {
+    info.mock.restore();
+    for (const socket of kept) socket.destroy();
+    await app.close();
+  }
+  const refusals = info.mock.calls.map((call) => call.arguments[0]).filter((fields) => typeof fields === "object" && fields !== null && "reason" in fields);
+  assert.deepEqual(refusals, [{ reason: "connection_cap", address: STAND_IN }]);
 });
 
 test("a leaf is due when it expires within 30 days or no longer names the current host and address", async () => {

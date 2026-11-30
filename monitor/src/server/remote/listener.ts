@@ -26,8 +26,16 @@ export interface LeafNames {
   readonly address: string;
 }
 
+// header wait + check interval ≤ 15 s clears a silent handshaken peer; handshake ≤ 10 s → no credential is checked before either
 // close grace: above the up to 1.5 s a 304 or an answer takes under load
-const REMOTE_TIMEOUTS = { HEADERS_MS: 10_000, KEEP_ALIVE_MS: 60_000, CLOSE_GRACE_MS: 2_000 } as const;
+export const REMOTE_TIMEOUTS = {
+  HEADERS_MS: 10_000,
+  CONNECTIONS_CHECK_MS: 5_000,
+  HANDSHAKE_MS: 10_000,
+  KEEP_ALIVE_MS: 60_000,
+  CLOSE_GRACE_MS: 2_000,
+} as const;
+export type RemoteTimeouts = { readonly [Key in keyof typeof REMOTE_TIMEOUTS]: number };
 export const LEAF_REISSUE_AHEAD_MS = 30 * 86_400_000;
 
 /** The one answer to a request refused before any gate hook — no framework code, no echoed path. */
@@ -37,11 +45,19 @@ const FRAMEWORK_REFUSAL_BODY = JSON.stringify({ error: "bad_request" });
  * Fastify server options for the remote instance: TLS 1.3 only → a plain-HTTP request fails at the handshake.
  * A request the parser or the router rejects never reaches the gate → it gets the fixed refusal body.
  * A TLS or parser error reaches `logRefusal`, the instance's one refusal log.
+ * @param timeouts - tests pass shorter ones; REMOTE_TIMEOUTS otherwise
  */
-export function getRemoteServerOptions(tls: RemoteTls, logRefusal: RefusalLog) {
+export function getRemoteServerOptions(tls: RemoteTls, logRefusal: RefusalLog, timeouts: RemoteTimeouts = REMOTE_TIMEOUTS) {
   return {
-    https: { key: tls.key, cert: tls.cert, minVersion: "TLSv1.3" as const },
-    keepAliveTimeout: REMOTE_TIMEOUTS.KEEP_ALIVE_MS,
+    https: {
+      key: tls.key,
+      cert: tls.cert,
+      minVersion: "TLSv1.3" as const,
+      handshakeTimeout: timeouts.HANDSHAKE_MS,
+      headersTimeout: timeouts.HEADERS_MS,
+      connectionsCheckingInterval: timeouts.CONNECTIONS_CHECK_MS,
+    },
+    keepAliveTimeout: timeouts.KEEP_ALIVE_MS,
     frameworkErrors: refuseUnroutable,
     clientErrorHandler: (error: ConnectionError, socket: Socket) => refuseUnparsed(error, socket, logRefusal),
   };
@@ -71,9 +87,8 @@ function refuseUnparsed(error: ConnectionError, socket: Socket, logRefusal: Refu
 // accepted connections per remote instance → its close reaches every one; written only by setRemoteSocketLimits
 const openConnections = new WeakMap<FastifyInstance, ReadonlySet<Socket>>();
 
-/** Header timeout and connection caps on the instance's own server; call once, before listen. */
+/** Connection caps on the instance's own server; call once, before listen. */
 export function setRemoteSocketLimits(app: FastifyInstance, logRefusal: RefusalLog): void {
-  app.server.headersTimeout = REMOTE_TIMEOUTS.HEADERS_MS;
   openConnections.set(app, attachConnectionCaps(app.server, REMOTE_LIMITS.CONNECTIONS, logRefusal));
 }
 
