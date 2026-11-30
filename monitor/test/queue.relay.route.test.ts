@@ -747,7 +747,7 @@ describe("relay delivery to its recipient", () => {
     const response = await post("/api/queue/pending/count", { sessionId: recipient, pid });
 
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 1, answeredItemIds: [Number(relayId), Number(messageId)] });
+    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 1, noticeWaiting: 0, answeredItemIds: [Number(relayId), Number(messageId)] });
   });
 
   test("a relay fetched by id with no claim counts toward the hop from its first fetch, and a later fetch keeps that stamp", async () => {

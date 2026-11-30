@@ -515,7 +515,7 @@ describe("register", () => {
     const sessionId = await seedSession({ state: "exited", exitReason: "dead" });
     await seedItem(sessionId, { isFreeTextAllowed: false, status: "open" });
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
-    assert.deepEqual([response.statusCode, response.json()], [200, { answeredWaiting: 0, relayWaiting: 0, awaitingItemIds: [] }]);
+    assert.deepEqual([response.statusCode, response.json()], [200, { answeredWaiting: 0, relayWaiting: 0, noticeWaiting: 0, awaitingItemIds: [] }]);
   });
 
   test("the awaiting list stops at its limit and keeps the newest ids", async () => {
@@ -1161,7 +1161,7 @@ describe("pending count (listener read)", () => {
     const response = await send("POST", "/api/queue/pending/count", { sessionId: caller, pid });
 
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 0, answeredItemIds: [Number(items[0]), Number(items[1])] });
+    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [Number(items[0]), Number(items[1])] });
     assert.deepEqual(await Promise.all(items.map(getStatus)), statusesBefore);
     assert.equal(await getPrisma().queueDelivery.count({ where: { itemId: { in: items } } }), 0);
   });
@@ -1394,15 +1394,47 @@ describe("monitor withdrawal notice", () => {
     assert.deepEqual(acks, ["first", "already_handled"]);
   });
 
-  test("the listener's count names an unclaimed notice among the items waiting and lists its id", async () => {
-    const pid = 700_000 + Math.floor(Math.random() * 100_000);
-    const sessionId = await seedSession({ pid });
-    const { itemId } = await postGoneApproval(sessionId);
-    await sweepSessions(sessionId);
+  describe("the waiting counts name answers, relays and unclaimed notices apart; an acked notice counts in none", () => {
+    type WaitingMix = { sessionId: string; pid: number; ids: number[] };
+    /** An acked notice, then an unclaimed notice, an owner answer and a peer relay waiting, in that id order. */
+    const seedWaitingMix = async (): Promise<WaitingMix> => {
+      const pid = 700_000 + Math.floor(Math.random() * 100_000);
+      const [sessionId, peer] = [await seedSession({ pid }), await seedSession()];
+      const acked = await postGoneApproval(sessionId);
+      await sweepSessions(sessionId);
+      const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+      await send("POST", `/api/queue/items/${acked.itemId}/ack`, { sessionId, msgId: claim?.id.msg });
+      const notice = await postGoneApproval(sessionId);
+      await sweepSessions(sessionId);
+      const answer = await seedItem(sessionId, { status: "answered" });
+      const relay = await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+      return { sessionId, pid, ids: [notice.itemId, Number(answer), Number(relay)] };
+    };
+    const COUNTS = { answeredWaiting: 3, relayWaiting: 1, noticeWaiting: 1 };
+    const rows = [
+      {
+        name: "the register reply",
+        read: async ({ sessionId }: WaitingMix): Promise<object> => {
+          const { answeredWaiting, relayWaiting, noticeWaiting } = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+          return { answeredWaiting, relayWaiting, noticeWaiting };
+        },
+        expected: (): object => COUNTS,
+      },
+      {
+        name: "the listener's count, with every waiting id",
+        read: async ({ sessionId, pid }: WaitingMix): Promise<object> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json(),
+        expected: ({ ids }: WaitingMix): object => ({ ...COUNTS, answeredItemIds: ids }),
+      },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const mix = await seedWaitingMix();
 
-    const response = await send("POST", "/api/queue/pending/count", { sessionId, pid });
+        const payload = await row.read(mix);
 
-    assert.deepEqual(response.json(), { answeredWaiting: 1, relayWaiting: 0, answeredItemIds: [itemId] }, response.body);
+        assert.deepEqual(payload, row.expected(mix));
+      });
+    }
   });
 
   test("a notice whose claim lapsed unacked is offered again under a new msg id", async () => {

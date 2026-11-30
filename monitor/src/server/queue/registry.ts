@@ -80,10 +80,11 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays among them. */
+/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays and the notices among them. */
 export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
+  noticeWaiting: number;
 }
 
 export interface RegisterResult extends WaitingCount {
@@ -108,11 +109,18 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
   });
 }
 
-/** The register pointer line and the listener poll read this one count → both name relays apart from owner items. */
+/**
+ * The register pointer line and the listener poll read this one count → both name relays and monitor notices apart from owner items.
+ * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
+ */
 export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
   const where = getClaimableWhere(sessionId, now);
-  const [answeredWaiting, relayWaiting] = await Promise.all([tx.queueItem.count({ where }), tx.queueItem.count({ where: { ...where, kind: "relay" } })]);
-  return { answeredWaiting, relayWaiting };
+  const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
+    tx.queueItem.count({ where }),
+    tx.queueItem.count({ where: { ...where, kind: "relay" } }),
+    tx.queueItem.count({ where: { ...where, withdrawReason: { not: null } } }),
+  ]);
+  return { answeredWaiting, relayWaiting, noticeWaiting };
 }
 
 /**
