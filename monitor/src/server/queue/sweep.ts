@@ -1,5 +1,6 @@
 // Database-driven sweep pass: the worktree root refresh, the stale / exited rule on live and stale rows, the automatic
-// resume of exited sessions, then overdue and exited-row item moves and the relay lapse. An answered item waits for its session's pull.
+// resume of exited sessions, the withdrawal of a secret-approval item whose request is gone, then overdue and exited-row
+// item moves and the relay lapse. An answered item waits for its session's pull.
 // No delivery window lives in a process timer → a restart loses nothing.
 // Every transaction touching items locks the registry row first (registry.ts lock order).
 
@@ -16,6 +17,7 @@ import { lockSession } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
+import { secretRequests } from "./scan-approvals.js";
 
 const BATCH_LIMIT = 200;
 const EXITED_MOVABLE: QueueItemStatus[] = ["answered", "unacked", "held", "expired"];
@@ -62,6 +64,7 @@ export async function runSweepPass(deps: SweepDeps): Promise<void> {
   await putWorktreeRoots(getScopeWhere(deps));
   await putSessionStates(deps);
   await resumeExitedSessions(deps);
+  await withdrawGoneScanApprovals(deps);
   await settleItems(deps);
 }
 
@@ -142,6 +145,26 @@ async function resumeSession(sessionId: string, resume: ResumeDeps, deps: SweepD
 async function spawnClaimed(claim: ResumeClaim, resume: ResumeDeps, deps: SweepDeps): Promise<void> {
   const isStarted = await startResumeSpawn(claim, buildResumePayload(claim.items, deps.cliPath), resume, deps.now);
   if (!isStarted) await putSpawnFailed(claim);
+}
+
+/**
+ * Withdraws each open secret-approval item whose request the running store no longer holds: gone is permanent (no id returns),
+ * and the store is the one source of "still held" → no age or database-only signal. Reads the store only, changes no request.
+ * Guarded on id + open → an owner answer committed first wins and this write matches no row.
+ */
+async function withdrawGoneScanApprovals(deps: SweepDeps): Promise<void> {
+  const items = await getPrisma().queueItem.findMany({
+    where: { ...getScopeWhere(deps), status: "open", kind: "decision", secretRequestId: { not: null } },
+    select: { id: true, secretRequestId: true },
+    take: BATCH_LIMIT,
+  });
+  let withdrawnCount = 0;
+  for (const item of items) {
+    if (item.secretRequestId === null || secretRequests.find(item.secretRequestId) !== null) continue;
+    const moved = await getPrisma().queueItem.updateMany({ where: { id: item.id, status: "open" }, data: { status: "withdrawn", withdrawReason: "monitor_request_gone" } });
+    withdrawnCount += moved.count;
+  }
+  if (withdrawnCount > 0) logger.info({ withdrawnCount }, "secret-approval items withdrawn by the monitor — their requests are gone");
 }
 
 async function settleItems(deps: SweepDeps): Promise<void> {

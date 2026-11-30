@@ -20,6 +20,7 @@ import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
@@ -464,6 +465,56 @@ describe("scan-approval answer and withdraw", () => {
     assert.deepEqual([response.statusCode, response.json().error, secretRequests.find(requestId)?.state], [409, "not_open", "pending"]);
   });
 
+  describe("the owner's answer and the monitor's withdrawal of an item whose request is gone, sent at the same moment", () => {
+    /** A sweep pass over this session alone, its row kept live → only the withdrawal step can move the item. */
+    const sweepSession = async (sessionId: string): Promise<void> => {
+      const { processStartTime } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { processStartTime: true } });
+      await runSweepPass({ readStartTime: async () => processStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+    };
+    /** Both writes queue on the held item row in `order`; the row is released once both wait → the first in line commits first. */
+    const raceOnHeldRow = async (itemId: number, sessionId: string, order: "sweep first" | "owner first"): Promise<LightMyRequestResponse> => {
+      const blocker = new Client({ connectionString: process.env.DATABASE_URL });
+      await blocker.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(`SELECT 1 FROM "monitor"."queue_items" WHERE "id" = $1 FOR UPDATE`, [itemId]);
+        const first = order === "sweep first" ? sweepSession(sessionId) : answer(itemId, SECRET_APPROVAL_CODE.DECLINE);
+        await waitForBlockedBackend(blocker, 1);
+        const second = order === "sweep first" ? answer(itemId, SECRET_APPROVAL_CODE.DECLINE) : sweepSession(sessionId);
+        await waitForBlockedBackend(blocker, 2);
+        await blocker.query("COMMIT");
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        return (order === "sweep first" ? secondResult : firstResult) as LightMyRequestResponse;
+      } finally {
+        await blocker.end();
+      }
+    };
+
+    test("the sweep first: the item is withdrawn by the monitor and the owner's answer is refused 409 not_open, no answer recorded", async () => {
+      const { sessionId, requestId, itemId } = await postApproval();
+      secretRequests.delete(requestId);
+
+      const response = await raceOnHeldRow(itemId, sessionId, "sweep first");
+
+      const item = await getItemRow(BigInt(itemId));
+      assert.deepEqual([response.statusCode, response.json().error], [409, "not_open"], response.body);
+      assert.deepEqual([item.status, item.withdrawReason, item.answerCode, item.answeredAt], ["withdrawn", "monitor_request_gone", null, null]);
+    });
+
+    test("the owner first: the answer stands and the sweep's update matches no row, so no monitor withdrawal is recorded or sent", async () => {
+      const { sessionId, requestId, itemId } = await postApproval();
+      secretRequests.delete(requestId);
+
+      const response = await raceOnHeldRow(itemId, sessionId, "owner first");
+
+      const item = await getItemRow(BigInt(itemId));
+      const pulled = await send("POST", "/api/queue/pending", { sessionId }, { headers: {} });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual([item.status, item.answerCode, item.withdrawReason], ["answered", SECRET_APPROVAL_CODE.DECLINE, null]);
+      assert.deepEqual(pulled.json().items.map((claim: { id: { item: number }; source: string }) => [claim.id.item, claim.source]), [[itemId, "owner"]]);
+    });
+  });
+
   test("the owner list, done thread and item detail carry a scan approval's path, rule, agent type and request id while the store holds it, all null once gone; never a line, a hash, the session id or the agent id", async () => {
     const pending = await postApproval();
     const approved = await postApproval();
@@ -526,13 +577,14 @@ describe("scan-approval answer and withdraw", () => {
   });
 });
 
-/** Resolves once another backend waits on a lock `blocker` holds; bounded, so a request that never blocks fails the test. */
-async function waitForBlockedBackend(blocker: Client): Promise<void> {
+/** Resolves once `count` other backends wait behind `blocker`, directly or behind an earlier waiter; bounded, so a request that never blocks fails the test. */
+async function waitForBlockedBackend(blocker: Client, count = 1): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const { rows } = await blocker.query(
-      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+      `WITH RECURSIVE chain(pid) AS (SELECT pg_backend_pid() UNION SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid)))
+       SELECT (count(*) - 1)::int AS n FROM chain`,
     );
-    if (rows[0].n > 0) return;
+    if (rows[0].n >= count) return;
     await delay(25);
   }
   throw new Error("the answer never waited on the held item row");

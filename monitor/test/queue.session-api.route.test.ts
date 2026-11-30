@@ -23,6 +23,7 @@ import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../sr
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { AWAITING_IDS_LIMIT } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
@@ -140,6 +141,12 @@ async function seedDelivery(itemId: bigint, attempt = 1): Promise<string> {
     data: { msgId, itemId, route: "socket", attempt, result: "sent", sentAt, ackDeadlineAt: new Date(sentAt.getTime() + ACK_DEADLINE_MS) },
   });
   return msgId;
+}
+
+/** A sweep pass over these sessions, each row kept live by its seeded start time. */
+function sweepSessions(...sessionIds: string[]): Promise<void> {
+  const deps: SweepDeps = { readStartTime: async () => "Mon Nov  9 08:01:12 2026", now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds } };
+  return runSweepPass(deps);
 }
 
 async function getStatus(itemId: bigint): Promise<string> {
@@ -769,6 +776,42 @@ describe("secret-approval post", () => {
     }
   });
 
+  describe("a refused link's item removal racing the sweep ends with the item deleted or withdrawn, never open, and the post keeps the link error", () => {
+    const rows = [
+      { name: "the pass runs between two removal tries: the retry deletes the withdrawn item", failures: 1, left: [] },
+      { name: "the pass runs and every removal try fails: the item left is withdrawn by the monitor", failures: Infinity, left: [["withdrawn", "monitor_request_gone"]] },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+        const sessionId = await seedSession();
+        const requestId = createRequest(sessionId);
+        interceptTransaction(t, () => t.mock.timers.tick(SECRET_REQUEST_LIMIT.UNLINKED_MS));
+        const items = getPrisma().queueItem;
+        const original = items.delete;
+        let failed = 0;
+        const failingDelete = async (args: Parameters<typeof original>[0]) => {
+          if (failed === 0) await sweepSessions(sessionId);
+          if (failed >= row.failures) return original.call(items, args);
+          failed += 1;
+          throw new Error("connection terminated unexpectedly");
+        };
+        // mock.method finds no method on the Prisma delegate → a plain swap; the cast holds: the stub forwards the one argument unchanged
+        items.delete = failingDelete as unknown as typeof original;
+        t.after(() => {
+          items.delete = original;
+        });
+        t.mock.method(logger, "error", () => undefined);
+
+        const posted = await send("POST", "/api/queue/items", approvalPost(sessionId, requestId));
+
+        const left = await getPrisma().queueItem.findMany({ where: { secretRequestId: requestId }, select: { status: true, withdrawReason: true } });
+        assert.deepEqual([posted.statusCode, posted.json().error], [409, "secret_request_gone"], posted.body);
+        assert.deepEqual(left.map((item) => [item.status, item.withdrawReason]), row.left);
+      });
+    }
+  });
+
   test("a request past its 15-minute lapse is refused as unknown and links no item", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const sessionId = await seedSession();
@@ -1165,6 +1208,81 @@ describe("withdraw", () => {
         assert.equal(await getStatus(itemId), status, `${kind.name} ${status}`);
       }
     }
+  });
+});
+
+describe("monitor withdrawal notice", () => {
+  const NOTICE =
+    "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
+    "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.";
+  const WRITE_PATH = "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/config.ts";
+  /** A posted secret-approval item whose request then left the store, as after a monitor restart. */
+  const postGoneApproval = async (sessionId: string): Promise<{ itemId: number; line: string; hash: string }> => {
+    const line = `retries_${randomUUID().replaceAll("-", "")} = 3`;
+    const requestId = secretRequests.create({ sessionId, agent: { id: "a3f9c2d17b4e8f05", type: "glass-atrium-dev-node" }, path: WRITE_PATH, rule: "SEC-013", lines: [{ text: line, hash: getLineHash(line) }] });
+    const posted = await send("POST", "/api/queue/items", { kind: "secret-approval", sessionId, requestId });
+    assert.equal(posted.statusCode, 201, posted.body);
+    secretRequests.delete(requestId);
+    return { itemId: posted.json().id, line, hash: getLineHash(line) };
+  };
+  type Claim = { id: { item: number; msg: string }; source: string };
+
+  test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const polls = [];
+    for (let poll = 0; poll < 2; poll += 1) polls.push((await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items as Claim[]);
+
+    assert.deepEqual(polls.map((items) => items.map((claim) => [claim.id.item, claim.source])), [[[itemId, "monitor"]], []]);
+  });
+
+  test("a status read by item id returns withdrawn with the monitor's reason and its fixed notice, no answer, and no line, hash, path or rule", async () => {
+    const sessionId = await seedSession();
+    const { itemId, line, hash } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const read = await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+
+    const item = read.json();
+    assert.deepEqual([item.status, item.withdrawReason, item.source, item.answer, item.notice], ["withdrawn", "monitor_request_gone", "monitor", { code: null, text: null }, NOTICE]);
+    for (const fact of [line, hash, WRITE_PATH, "SEC-013"]) assert.ok(!item.notice.includes(fact), `the notice carries ${fact}`);
+  });
+
+  test("the notice's first ack answers first and every later ack already handled", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    const acks = [];
+    for (let ack = 0; ack < 2; ack += 1) acks.push((await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: claim?.id.msg })).json().result);
+
+    assert.deepEqual(acks, ["first", "already_handled"]);
+  });
+
+  test("a session's own withdraw sends it no notice: the pull claims nothing and no monitor reason is stored", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+    const pulled = await send("POST", "/api/queue/pending", { sessionId });
+
+    const item = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: BigInt(itemId) }, select: { status: true, withdrawReason: true } });
+    assert.deepEqual([pulled.json().items, item.status, item.withdrawReason], [[], "withdrawn", null]);
+  });
+
+  test("a session's withdraw of an item the monitor already withdrew is refused with a reply saying the monitor withdrew it", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+    assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
+    assert.match(response.json().reason, /^the monitor already withdrew this item/);
   });
 });
 

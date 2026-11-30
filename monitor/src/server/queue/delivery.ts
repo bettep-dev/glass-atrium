@@ -1,4 +1,5 @@
-// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls), ack (first valid ack wins),
+// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of the monitor's
+// withdrawal notices, ack (first valid ack wins),
 // withdraw (never an owner message or a relay), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
@@ -45,23 +46,29 @@ export interface WaitPoll {
 // session id → last accepted wait poll; in memory only → a running wait repopulates it within one poll after a restart
 const lastWaitPollAt = new Map<string, number>();
 
+// An answer is claimed by its move to delivering; a monitor withdrawal stays withdrawn and is claimed once by its delivered stamp
+const CLAIMABLE = {
+  answered: { status: "answered" },
+  notice: { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null },
+} as const satisfies Record<string, Prisma.QueueItemWhereInput>;
+
 /**
- * Claims the caller's own answered items (route pull), one Delivery row per claimed item.
+ * Claims the caller's own answered items and monitor withdrawal notices (route pull), one Delivery row per claimed item.
  * @param wait - present for a wait poll: refused with 409 unless the row is live for its pid; accepted → the session is waiting
  */
 export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Promise<PullClaim[]> {
   const claims = await getPrisma().$transaction(async (tx) => {
     const session = await lockOwnSession(tx, sessionId);
     if (wait !== undefined) assertLiveFor(session, wait.pid);
-    const answered = await tx.queueItem.findMany({
-      where: { sessionId, status: "answered" },
+    const items = await tx.queueItem.findMany({
+      where: { sessionId, OR: [CLAIMABLE.answered, CLAIMABLE.notice] },
       orderBy: { queuePosition: "asc" },
       take: PULL.BATCH_LIMIT,
-      select: { id: true, nextAttempt: true },
+      select: { id: true, nextAttempt: true, status: true },
     });
     const claims: PullClaim[] = [];
-    for (const item of answered) {
-      const claim = await claimOne(tx, item.id, item.nextAttempt);
+    for (const item of items) {
+      const claim = await claimOne(tx, item.id, item.nextAttempt, item.status === "answered" ? "answered" : "notice");
       if (claim !== null) claims.push(claim);
     }
     return claims;
@@ -113,7 +120,7 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
       where: { id: BigInt(itemId), status: { in: ACKABLE } },
       data: { status: "delivered", deliveredAt: now },
     });
-    if (moved.count === 0) return "already_handled";
+    if (moved.count === 0) return ackNotice(tx, delivery.id, now);
     // an aborted resume row keeps its result → the abort-reason CHECK pairs reason with aborted
     if (delivery.result !== "aborted") {
       await tx.queueDelivery.update({ where: { id: delivery.id }, data: { result: "acked", receiptAt: now } });
@@ -132,7 +139,7 @@ export async function withdrawItem(itemId: number, sessionId: string): Promise<v
       where: { id: BigInt(itemId), status: { in: WITHDRAWABLE } },
       data: { status: "withdrawn" },
     });
-    if (moved.count === 0) throw new QueueRequestError(409, "not_withdrawable", `item in state ${status} cannot be withdrawn`);
+    if (moved.count === 0) await throwNotWithdrawable(tx, itemId, status);
     return secretRequestId;
   });
   if (requestId !== null && secretRequests.delete(requestId)) {
@@ -146,11 +153,27 @@ function putWaitPoll(sessionId: string, nowMs: number): void {
   lastWaitPollAt.set(sessionId, nowMs);
 }
 
-async function claimOne(tx: Prisma.TransactionClient, itemId: bigint, attempt: number): Promise<PullClaim | null> {
-  const moved = await tx.queueItem.updateMany({ where: { id: itemId, status: "answered" }, data: { status: "delivering" } });
+// A notice is acked on its pull row alone → its first ack is the one that turns that row acked
+async function ackNotice(tx: Prisma.TransactionClient, deliveryId: bigint, now: Date): Promise<AckResult> {
+  const acked = await tx.queueDelivery.updateMany({ where: { id: deliveryId, result: "sent", item: { withdrawReason: { not: null } } }, data: { result: "acked", receiptAt: now } });
+  return acked.count === 1 ? "first" : "already_handled";
+}
+
+// Re-read after the guarded write missed → a monitor withdrawal committed meanwhile is named, not reported as the earlier read's state
+async function throwNotWithdrawable(tx: Prisma.TransactionClient, itemId: number, readStatus: QueueItemStatus): Promise<never> {
+  const item = await tx.queueItem.findUnique({ where: { id: BigInt(itemId) }, select: { status: true, withdrawReason: true } });
+  if (item?.withdrawReason === "monitor_request_gone") {
+    throw new QueueRequestError(409, "withdrawn_by_monitor", "the monitor already withdrew this item: its scan approval request is gone; nothing was approved or declined");
+  }
+  throw new QueueRequestError(409, "not_withdrawable", `item in state ${item?.status ?? readStatus} cannot be withdrawn`);
+}
+
+async function claimOne(tx: Prisma.TransactionClient, itemId: bigint, attempt: number, claimable: keyof typeof CLAIMABLE): Promise<PullClaim | null> {
+  const sentAt = new Date();
+  const data: Prisma.QueueItemUpdateManyMutationInput = claimable === "answered" ? { status: "delivering" } : { deliveredAt: sentAt };
+  const moved = await tx.queueItem.updateMany({ where: { id: itemId, ...CLAIMABLE[claimable] }, data });
   if (moved.count !== 1) return null;
   const msgId = randomUUID();
-  const sentAt = new Date();
   await tx.queueDelivery.create({
     data: { msgId, itemId, route: "pull", attempt, result: "sent", sentAt, ackDeadlineAt: new Date(sentAt.getTime() + PULL.ACK_WINDOW_MS) },
   });

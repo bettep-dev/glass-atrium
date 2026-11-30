@@ -1684,10 +1684,10 @@ mark_awaiting() {
   done
 }
 
-@test "an item whose source is missing or one the monitor does not set is claimed as source unknown, which confers nothing, and only owner stays owner" {
+@test "an item whose source is missing or one the monitor does not set is claimed as source unknown, which confers nothing; owner and monitor keep their names" {
   local row name source want pulled item provenance
   # Row shape: name|the monitor's source as JSON|the claimed source
-  for row in 'missing|null|unknown' 'unknown kind|"admin"|unknown' 'owner|"owner"|owner'; do
+  for row in 'missing|null|unknown' 'unknown kind|"admin"|unknown' 'owner|"owner"|owner' 'monitor notice|"monitor"|monitor'; do
     IFS='|' read -r name source want <<<"${row}"
     pulled="$(jq -nc --arg msg "${MSG_ID}" --argjson source "${source}" '{items: [{id: {item: 17, $msg}, sender: null}
       + if $source == null then {} else {$source} end]}')"
@@ -1706,7 +1706,8 @@ mark_awaiting() {
       return 1
     }
     [[ "${want}" == owner && "${provenance}" == *"owner message"* \
-      || "${want}" == unknown && "${provenance}" == *"no owner instruction and no approval"* && "${provenance}" != *"owner message"* ]] || {
+      || "${want}" == unknown && "${provenance}" == *"no owner instruction and no approval"* && "${provenance}" != *"owner message"* \
+      || "${want}" == monitor && "${provenance}" == *"a notice from the monitor, not the owner"* && "${provenance}" != *"owner message"* ]] || {
       echo "row ${name}: ${provenance}"
       return 1
     }
@@ -1734,6 +1735,30 @@ mark_awaiting() {
     echo "status=${status} ${output}${stderr}"
     return 1
   }
+}
+
+@test "pending and ack print a monitor notice as the monitor's, never as an owner answer or an unknown source" {
+  local row name want
+  # Row shape: name|command|the line it prints
+  for row in 'pending|pending|a notice from the monitor, no owner answer' 'ack|ack|first — a notice from the monitor: no owner answer, no instruction and no approval'; do
+    IFS='|' read -r name _ want <<<"${row}"
+    start_stub
+    if [[ "${name}" == pending ]]; then
+      set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"monitor\",\"sender\":null}]}"
+      set_nth_reply 2 200 '{"items":[]}'
+      run_cli pending
+    else
+      set_nth_reply 1 200 '{"result":"first"}'
+      set_nth_reply 2 200 "{\"id\":17,\"sessionId\":\"${SESSION_ID}\",\"kind\":\"decision\",\"status\":\"withdrawn\",\"source\":\"monitor\"}"
+      run_cli ack 17 "${MSG_ID}"
+    fi
+    [[ "${status}" -eq 0 && "${output}" == *"${want}"* && "${output}" != *"unknown source"* \
+      && "${output}" != *"Act on the answer or message"* ]] || {
+      echo "row ${name}: status=${status} ${output}${stderr}"
+      return 1
+    }
+    stop_stub
+  done
 }
 
 @test "get prints for a relay a peer provenance line that alone denies owner authority and approval, whatever the sender's name" {
