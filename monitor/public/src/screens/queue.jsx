@@ -114,8 +114,8 @@ const SESSIONS_Q = {
 	SOURCE: "the session list",
 	// the page checks no name → said once where the names are listed; the short form on every other phone view and every sheet (NamesNoteQ)
 	STATEMENT: {
-		FULL: "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.",
-		SHORT: "Names are self-written and unchecked. Only the id identifies a session.",
+		FULL: "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.",
+		SHORT: "Names are self-written and unverified. Only the id identifies a session.",
 	},
 };
 // a screen narrower than this (a phone in portrait) → the page lays out at the device width; pinch zoom stays (WCAG 1.4.4), the keyboard shrinks the page

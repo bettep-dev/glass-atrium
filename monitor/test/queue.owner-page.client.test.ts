@@ -2743,7 +2743,7 @@ function renderRail(sessions: Record<string, unknown> = {}) {
 const railRowOf = (tree: RenderedNode, id: string) => findNodes(tree, (node) => node.props?.["data-session"] === id)[0] as RenderedNode;
 
 // one page-drawn statement heads the rail in every state, read in place → never a tooltip, never hidden from a reader
-const RAIL_STATEMENT = "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.";
+const RAIL_STATEMENT = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
 describe("the rail's statement on names", () => {
   const regions = [
     { name: "while the rail loads", region: { status: "loading", data: null, error: null, busy: false } },
@@ -2752,7 +2752,7 @@ describe("the rail's statement on names", () => {
     { name: "with sessions and Ended closed", region: buildSessions().region },
   ];
   for (const row of regions) {
-    test(`the rail's head says names are the sessions' own unchecked writing and only the id identifies a session, ${row.name}`, () => {
+    test(`the rail's head says names are the sessions' own unverified writing and only the id identifies a session, ${row.name}`, () => {
       const { queue } = buildQueue({ sessions: buildSessions({ region: row.region }) });
       const [card] = findNodes(render("SessionsRegionQ", { queue: withList(queue, []) }), (node) => node.props?.atom === "Card");
       const bar = renderScreen(card?.props.bar) as RenderedNode;
@@ -2762,8 +2762,8 @@ describe("the rail's statement on names", () => {
   }
 });
 
-// every sheet states once, outside its body, that names are unchecked: its foot or body may draw the session's name away from the head's mark
-const SHORT_STATEMENT = "Names are self-written and unchecked. Only the id identifies a session.";
+// every sheet states once, outside its body, that names are unverified: its foot or body may draw the session's name away from the head's mark
+const SHORT_STATEMENT = "Names are self-written and unverified. Only the id identifies a session.";
 describe("the sheet's statement on names", () => {
   const relaySender = withSenderKey({ sessionIdPrefix: "9d2f4c10", profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" });
   const rows = [

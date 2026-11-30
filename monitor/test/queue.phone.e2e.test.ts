@@ -96,8 +96,8 @@ function getShownCount(locator: Locator): Promise<number> {
 
 // the statement on names (SR-3, SR-3b): the rail's sentence, the short form of every other view drawing names; both end alike
 const STATEMENT = {
-  FULL: "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.",
-  SHORT: "Names are self-written and unchecked. Only the id identifies a session.",
+  FULL: "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.",
+  SHORT: "Names are self-written and unverified. Only the id identifies a session.",
   END: "Only the id identifies a session.",
 };
 
@@ -648,8 +648,8 @@ describe("the Queue page on a phone", () => {
     }
   });
 
-  // every view and every sheet states once, under its head, that names are unchecked — the rail the full sentence, every other view and every sheet the short one
-  describe("states once in each view and each sheet that names are unchecked, under its head", () => {
+  // every view and every sheet states once, under its head, that names are unverified — the rail the full sentence, every other view and every sheet the short one
+  describe("states once in each view and each sheet that names are unverified, under its head", () => {
     const CLOSE_SHEET = ".queue-sheet-head .queue-back button";
     const PLACES = [
       { name: "list", statement: STATEMENT.SHORT, open: VIEWS[0]!.open, close: async () => undefined },

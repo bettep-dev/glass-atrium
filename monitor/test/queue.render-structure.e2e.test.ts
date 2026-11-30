@@ -2315,8 +2315,8 @@ describe("queue page on the mockup fixtures", () => {
     // the page cannot check a name → it says so where the names are listed, read in place by eye and by a reader
     // the phone's short form (SR-3b) is the phone's alone → at 1280 neither the list, Orders nor a relay's sheet draws it
     test("at 1280 the rail's head shows the statement on names in full, in view, and in the accessibility tree, and the short form is nowhere", async () => {
-      const statement = "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.";
-      const short = "Names are self-written and unchecked. Only the id identifies a session.";
+      const statement = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
+      const short = "Names are self-written and unverified. Only the id identifies a session.";
       harness.fixture = getRelayRowFixture();
       const page = await openQueuePage(harness, MIN_WINDOW, getRestReadyText(harness.fixture));
       const shown = await page.locator(".queue-sessions > .card-bar").evaluate((bar) => {
