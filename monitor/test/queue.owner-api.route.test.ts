@@ -18,8 +18,10 @@ import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
+import { getNameKey } from "../src/server/queue/name-key.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
@@ -464,6 +466,56 @@ describe("scan-approval answer and withdraw", () => {
     assert.deepEqual([response.statusCode, response.json().error, secretRequests.find(requestId)?.state], [409, "not_open", "pending"]);
   });
 
+  describe("the owner's answer and the monitor's withdrawal of an item whose request is gone, sent at the same moment", () => {
+    /** A sweep pass over this session alone, its row kept live → only the withdrawal step can move the item. */
+    const sweepSession = async (sessionId: string): Promise<void> => {
+      const { processStartTime } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { processStartTime: true } });
+      await runSweepPass({ readStartTime: async () => processStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+    };
+    /** Both writes queue on the held item row in `order`; the row is released once both wait → the first in line commits first. */
+    const raceOnHeldRow = async (itemId: number, sessionId: string, order: "sweep first" | "owner first"): Promise<LightMyRequestResponse> => {
+      const blocker = new Client({ connectionString: process.env.DATABASE_URL });
+      await blocker.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(`SELECT 1 FROM "monitor"."queue_items" WHERE "id" = $1 FOR UPDATE`, [itemId]);
+        const first = order === "sweep first" ? sweepSession(sessionId) : answer(itemId, SECRET_APPROVAL_CODE.DECLINE);
+        await waitForBlockedBackend(blocker, 1);
+        const second = order === "sweep first" ? answer(itemId, SECRET_APPROVAL_CODE.DECLINE) : sweepSession(sessionId);
+        await waitForBlockedBackend(blocker, 2);
+        await blocker.query("COMMIT");
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        return (order === "sweep first" ? secondResult : firstResult) as LightMyRequestResponse;
+      } finally {
+        await blocker.end();
+      }
+    };
+
+    test("the sweep first: the item is withdrawn by the monitor and the owner's answer is refused 409 not_open, no answer recorded", async () => {
+      const { sessionId, requestId, itemId } = await postApproval();
+      secretRequests.delete(requestId);
+
+      const response = await raceOnHeldRow(itemId, sessionId, "sweep first");
+
+      const item = await getItemRow(BigInt(itemId));
+      assert.deepEqual([response.statusCode, response.json().error, response.json().withdrawReason], [409, "not_open", "monitor_request_gone"], response.body);
+      assert.deepEqual([item.status, item.withdrawReason, item.answerCode, item.answeredAt], ["withdrawn", "monitor_request_gone", null, null]);
+    });
+
+    test("the owner first: the answer stands and the sweep's update matches no row, so no monitor withdrawal is recorded or sent", async () => {
+      const { sessionId, requestId, itemId } = await postApproval();
+      secretRequests.delete(requestId);
+
+      const response = await raceOnHeldRow(itemId, sessionId, "owner first");
+
+      const item = await getItemRow(BigInt(itemId));
+      const pulled = await send("POST", "/api/queue/pending", { sessionId }, { headers: {} });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual([item.status, item.answerCode, item.withdrawReason], ["answered", SECRET_APPROVAL_CODE.DECLINE, null]);
+      assert.deepEqual(pulled.json().items.map((claim: { id: { item: number }; source: string }) => [claim.id.item, claim.source]), [[itemId, "owner"]]);
+    });
+  });
+
   test("the owner list, done thread and item detail carry a scan approval's path, rule, agent type and request id while the store holds it, all null once gone; never a line, a hash, the session id or the agent id", async () => {
     const pending = await postApproval();
     const approved = await postApproval();
@@ -506,6 +558,31 @@ describe("scan-approval answer and withdraw", () => {
     }
   });
 
+  // the row's facts are the item's own: the store is never read for it, so a dropped or re-filled store changes nothing on it
+  test("an item the monitor withdrew leaves the owner list and reads in Done with its reason and no request fact, built without reading the store", async (t) => {
+    const { sessionId, requestId, itemId } = await postApproval();
+    secretRequests.delete(requestId);
+    const { processStartTime } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { processStartTime: true } });
+    await runSweepPass({ readStartTime: async () => processStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+    t.mock.method(secretRequests, "find", () => {
+      throw new Error("the owner views read the store for a monitor-withdrawn item");
+    });
+
+    const [listed, done, detail] = await Promise.all([
+      send("GET", `/api/queue/owner/items?sessionId=${sessionId}`),
+      send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`),
+      send("GET", `/api/queue/owner/items/${itemId}`),
+    ]);
+
+    const views = [...done.json().items.filter((item: { id: number }) => item.id === itemId), detail.json()];
+    assert.deepEqual(listed.json().items.map((item: { id: number }) => item.id), [], listed.body);
+    assert.deepEqual(
+      views.map((view: { status: string; withdrawReason: string | null; scanApproval: unknown }) => [view.status, view.withdrawReason, view.scanApproval]),
+      views.map(() => ["withdrawn", "monitor_request_gone", { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null }]),
+      done.body,
+    );
+  });
+
   test("the session's withdraw removes its item's request, pending or approved; a refused withdraw keeps it", async () => {
     const rows = [
       { name: "open item, pending request", prepare: async (_: PostedApproval) => {}, status: 200, isKept: false },
@@ -526,13 +603,14 @@ describe("scan-approval answer and withdraw", () => {
   });
 });
 
-/** Resolves once another backend waits on a lock `blocker` holds; bounded, so a request that never blocks fails the test. */
-async function waitForBlockedBackend(blocker: Client): Promise<void> {
+/** Resolves once `count` other backends wait behind `blocker`, directly or behind an earlier waiter; bounded, so a request that never blocks fails the test. */
+async function waitForBlockedBackend(blocker: Client, count = 1): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const { rows } = await blocker.query(
-      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+      `WITH RECURSIVE chain(pid) AS (SELECT pg_backend_pid() UNION SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid)))
+       SELECT (count(*) - 1)::int AS n FROM chain`,
     );
-    if (rows[0].n > 0) return;
+    if (rows[0].n >= count) return;
     await delay(25);
   }
   throw new Error("the answer never waited on the held item row");
@@ -655,6 +733,7 @@ describe("list and item detail", () => {
       isWaiting: false,
       permissionHint: null,
       marker: null,
+      key: { name: getNameKey("monitor"), directory: getNameKey("monitor"), idPrefix: getNameKey(sessionId.slice(0, 8)) },
     });
     assert.deepEqual(items.map((item) => [item.deviation, item.canResend]), [[null, false], ["unacked", true]]);
   });
@@ -1176,6 +1255,11 @@ describe("relay history", () => {
     await getPrisma().auditLog.deleteMany({ where: { id: { in: placedRefusalIds } } });
   });
 
+  // a seeded sender's facts as an entry carries them (seedSession's profile and cwd)
+  const getSenderFacts = (sessionId: string, selfDeclaredName: string | null) => ({ sessionIdPrefix: sessionId.slice(0, 8), profileLabel: "default", selfDeclaredName, cwdTail: "glass-atrium/monitor" });
+  // the keys the page compares (name-key.ts → getNameKey) of a session's drawn name, start-directory name and id prefix
+  const getKey = (sessionId: string, name: string | null, directory: string) => ({ name: name === null ? null : getNameKey(name), directory: getNameKey(directory), idPrefix: getNameKey(sessionId.slice(0, 8)) });
+
   function seedRelay(from: string, to: string, askedAt: Date, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
     return seedItem(to, {
       kind: "relay", fromSessionId: from, relayHop: 0, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: text,
@@ -1231,17 +1315,38 @@ describe("relay history", () => {
 
     assert.deepEqual(items.find((item) => item.id === Number(childId))?.relay, {
       hop: 1,
-      parent: { id: Number(parentId), sender: { sessionIdPrefix: recipient.slice(0, 8), profileLabel: "default", selfDeclaredName: "parent sender", cwdTail: "glass-atrium/monitor" }, sentAt: parentSentAt.toISOString() },
-      sender: { sessionIdPrefix: sender.slice(0, 8), profileLabel: "default", selfDeclaredName: "relay sender", cwdTail: "glass-atrium/monitor" },
+      parent: { id: Number(parentId), sender: { ...getSenderFacts(recipient, "parent sender"), key: getKey(recipient, "parent sender", "monitor") }, sentAt: parentSentAt.toISOString() },
+      sender: { ...getSenderFacts(sender, "relay sender"), key: getKey(sender, "relay sender", "monitor") },
       fetchedAt: redacted.relayFetchedAt?.toISOString(),
       redaction: { at: redacted.relayRedactedAt?.toISOString(), length: text.length },
       lapsedAt: null,
     });
     assert.deepEqual(items.find((item) => item.id === Number(lapsedId))?.relay, {
-      hop: 0, parent: null, sender: { sessionIdPrefix: sender.slice(0, 8), profileLabel: "default", selfDeclaredName: "relay sender", cwdTail: "glass-atrium/monitor" },
+      hop: 0, parent: null, sender: { ...getSenderFacts(sender, "relay sender"), key: getKey(sender, "relay sender", "monitor") },
       fetchedAt: null, redaction: null, lapsedAt: lapsedAt.toISOString(),
     });
     assert.equal(order.relay, null);
+  });
+
+  // the page compares names by these keys alone → a copy with an invisible character or a look-alike letter keys as the name it copies
+  test("an entry's sender and session and their session-list rows carry the key of each text the page compares, the name kept as written", async () => {
+    const copied = "har\u200bb\u043er";
+    const profileLabel = `.claude-key-${randomUUID().slice(0, 8)}`;
+    const [named, nameless] = [await seedSession({ profileLabel, name: copied, cwd: "/Users/owner/Desktop/git/meadow" }), await seedSession({ profileLabel })];
+    const ids = { fromNamed: await seedRelay(named, nameless, minutesAgo(6)), fromNameless: await seedRelay(nameless, named, minutesAgo(5)) };
+
+    const entries = (await getHistory(`sessionIds=${named}`)).json().items as Array<{ id: number; session: { key: unknown }; relay: { sender: { selfDeclaredName: string | null; key: unknown } } }>;
+    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`, undefined, { headers: {} })).json().sessions as Array<{ id: string; key: unknown }>;
+
+    const [fromNamed, fromNameless] = [ids.fromNamed, ids.fromNameless].map((id) => entries.find((entry) => entry.id === Number(id)));
+    const key = { named: getKey(named, "harbor", "meadow"), nameless: getKey(nameless, "monitor", "monitor") };
+    assert.deepEqual(
+      {
+        named: [fromNamed?.relay.sender.key, fromNameless?.session.key, rows.find((row) => row.id === named)?.key, fromNamed?.relay.sender.selfDeclaredName],
+        nameless: [fromNameless?.relay.sender.key, fromNamed?.session.key, rows.find((row) => row.id === nameless)?.key],
+      },
+      { named: [key.named, key.named, key.named, copied], nameless: [{ ...key.nameless, name: null }, key.nameless, key.nameless] },
+    );
   });
 
   test("an entry names its recipient by the 8-character id prefix beside its sender's", async () => {

@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { getImageFacts } from "../../src/server/queue/image-format.js";
 import { ITEM_TITLE_MAX, SESSION_NAME_MAX } from "../../src/server/queue/schemas.js";
 import type { ImageView } from "../../src/server/queue/images.js";
-import type { OwnerItemView, OwnerSessionView, RecentResume, RelayFacts, RelayRefusalView, RelaySender, ScanApprovalFacts, ScanApprovalLines } from "../../src/server/queue/owner-views.js";
-import { getSessionIdPrefix } from "../../src/server/queue/owner-views.js";
+import type { OwnerItemView, OwnerRelaySender, OwnerSessionView, RecentResume, RelayFacts, RelayRefusalView, RelaySender, ScanApprovalFacts, ScanApprovalLines } from "../../src/server/queue/owner-views.js";
+import { getSenderKey, getSessionIdPrefix, getSessionKey } from "../../src/server/queue/owner-views.js";
 import { getLineDisplay, getLineHash } from "../../src/server/queue/scan-approvals.js";
 import type { OwnerSessionRow } from "../../src/server/queue/owner-sessions.js";
 
@@ -70,7 +70,7 @@ function getAt(minutesAgo: number): string {
 }
 
 function buildSessionView(key: SessionKey): OwnerSessionView {
-  return {
+  return withKey({
     id: SESSION_IDS[key],
     sessionIdPrefix: SESSION_IDS[key].slice(0, 8),
     name: key,
@@ -83,12 +83,17 @@ function buildSessionView(key: SessionKey): OwnerSessionView {
     isWaiting: key !== "portfolio",
     permissionHint: "default",
     marker: null,
-  };
+  });
+}
+
+/** A view or row as the server sends it: the keys of its drawn texts beside them (owner-views.ts → getSessionKey). */
+export function withKey<T extends { name: string; cwdTail: string; sessionIdPrefix: string }>(view: T): T & Pick<OwnerSessionView, "key"> {
+  return { ...view, key: getSessionKey(view) };
 }
 
 function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minutesAgo: number): OwnerSessionRow {
   const view = buildSessionView(key);
-  return {
+  return withKey({
     id: view.id,
     sessionIdPrefix: view.id.slice(0, 8),
     name: view.name,
@@ -104,14 +109,14 @@ function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minut
     markerSetAt: null,
     isSelectable: true,
     isHidden: false,
-  };
+  });
 }
 
 function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>): OwnerItemView {
   return {
     id, kind: "decision", title: "", body: "", linkedDocIds: [], options: [], recommendedCode: null,
     isFreeTextAllowed: true, isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
-    answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, sendId: null,
+    answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, sendId: null,
     attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [],
     deviation: null, skipReason: null, canResend: false, relay: null, scanApproval: null,
     ...fields,
@@ -428,8 +433,8 @@ const EDGE_IMAGES: FixtureImage[] = Array.from({ length: 8 }, (_, index) => {
 export const EDGE_FIXTURE_IMAGES: ReadonlyMap<string, FixtureImage> = new Map(EDGE_IMAGES.map((image) => [image.view.id, image]));
 
 function buildEdgeSession(id: string, name: string, awaiting: number): { view: OwnerSessionView; row: OwnerSessionRow } {
-  const view: OwnerSessionView = { ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name };
-  const row: OwnerSessionRow = { ...buildSessionRow("atrium", { awaiting, inDelivery: 0 }, 12), id, sessionIdPrefix: id.slice(0, 8), name };
+  const view: OwnerSessionView = withKey({ ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name });
+  const row: OwnerSessionRow = withKey({ ...buildSessionRow("atrium", { awaiting, inDelivery: 0 }, 12), id, sessionIdPrefix: id.slice(0, 8), name });
   return { view, row };
 }
 
@@ -552,8 +557,8 @@ export const NOT_LISTENING_IDS = {
 } as const;
 
 function buildNotListeningSession(id: string, name: string, state: "live" | "stale", inDelivery: number): { view: OwnerSessionView; row: OwnerSessionRow } {
-  const view: OwnerSessionView = { ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name, state, isWaiting: false };
-  const row: OwnerSessionRow = { ...buildSessionRow("atrium", { awaiting: 0, inDelivery }, 7), id, sessionIdPrefix: id.slice(0, 8), name, state, isWaiting: false };
+  const view: OwnerSessionView = withKey({ ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name, state, isWaiting: false });
+  const row: OwnerSessionRow = withKey({ ...buildSessionRow("atrium", { awaiting: 0, inDelivery }, 7), id, sessionIdPrefix: id.slice(0, 8), name, state, isWaiting: false });
   return { view, row };
 }
 
@@ -601,7 +606,7 @@ const WIDE_ROLL_UP_NAMES = ["wiki", "docs", "billing", "search", "mobile"];
 
 function buildWideRollUpSession(name: string, index: number): OwnerSessionView {
   const id = `c5d6e7f8-7a8b-4c9d-8e0f-1a2b3c4d5e${index.toString(16).padStart(2, "0")}`;
-  return { ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name };
+  return withKey({ ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name });
 }
 
 const NOT_LISTENING_EDGE_ORDERS = [
@@ -693,9 +698,14 @@ interface RelaySend {
   linkedDocIds?: number[];
 }
 
-function buildRelaySender(key: SessionKey): RelaySender {
+function buildRelaySender(key: SessionKey): OwnerRelaySender {
   const { sessionIdPrefix, profileLabel, cwdTail } = buildSessionView(key);
-  return { sessionIdPrefix, profileLabel, selfDeclaredName: key, cwdTail };
+  return withSenderKey({ sessionIdPrefix, profileLabel, selfDeclaredName: key, cwdTail });
+}
+
+/** A relay sender as the server sends the owner: its keys beside its facts (owner-views.ts → getSenderKey). */
+export function withSenderKey(sender: RelaySender): OwnerRelaySender {
+  return { ...sender, key: getSenderKey(sender) };
 }
 
 // one copy per recipient under one send id, as relay.ts stores them: answered at send time, the title the text's first line

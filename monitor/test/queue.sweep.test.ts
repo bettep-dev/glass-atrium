@@ -1,5 +1,5 @@
 // Owner queue sweep: no socket delivery, the stale / exited rule, overdue and exited-row item moves,
-// the token directory drain, the unused image clean-up and the `claude` child env allowlist.
+// the monitor's withdrawal of a secret-approval item whose request is gone, the token directory drain, the unused image clean-up and the `claude` child env allowlist.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.sweep.test.ts
 // Every sweep pass is scoped to this file's session ids → rows other test files seed are never probed or moved.
 
@@ -13,16 +13,17 @@ import path from "node:path";
 
 import "dotenv/config";
 
-import type { QueueDelivery, QueueDeliveryRoute, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
+import type { Prisma, QueueDelivery, QueueDeliveryRoute, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { buildClaudeChildEnv } from "../src/server/queue/child-env.js";
 import { UNUSED_IMAGE_TTL_MS, createImage } from "../src/server/queue/images.js";
+import { createItem } from "../src/server/queue/items.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { registerSession } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
-import { type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
+import { BATCH_LIMIT, type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 
@@ -318,6 +319,151 @@ describe("scan-approval expiry", () => {
     await scheduler.stop();
 
     assert.deepEqual([secretRequests.find(approvedId), secretRequests.find(pendingId)?.state], [null, "pending"]);
+  });
+});
+
+describe("monitor withdrawal of a secret-approval item whose request is gone", () => {
+  const createRequest = (sessionId: string): string => {
+    const line = `retries_${randomUUID().replaceAll("-", "")} = 3`;
+    return secretRequests.create({
+      sessionId,
+      agent: { id: "a3f9c2d17b4e8f05", type: "glass-atrium-dev-node" },
+      path: "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/config.ts",
+      rule: "SEC-013",
+      lines: [{ text: line, hash: getLineHash(line) }],
+    });
+  };
+  /** A posted, linked secret-approval item and its request. */
+  const postApproval = async (sessionId: string): Promise<{ itemId: bigint; requestId: string }> => {
+    const requestId = createRequest(sessionId);
+    const { id } = await createItem({ kind: "secret-approval", sessionId, requestId });
+    return { itemId: BigInt(id), requestId };
+  };
+  /** The row a refused link leaves when its removal fails: the item committed, its request still held unlinked. */
+  const seedLeftover = async (sessionId: string): Promise<{ itemId: bigint; requestId: string }> => {
+    const posted = await postApproval(sessionId);
+    const { title, body, options, recommendedCode } = await getPrisma().queueItem.delete({ where: { id: posted.itemId } });
+    secretRequests.delete(posted.requestId);
+    const requestId = createRequest(sessionId);
+    const item = await getPrisma().queueItem.create({
+      data: { kind: "decision", sessionId, title, body, options: options ?? [], recommendedCode, isFreeTextAllowed: false, isApprovalClass: true, secretRequestId: requestId },
+    });
+    return { itemId: item.id, requestId };
+  };
+  const getWithdrawal = (itemId: bigint) =>
+    getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId }, select: { status: true, withdrawReason: true, answerCode: true, answeredAt: true, relayClosedAt: true, closedAt: true } });
+  const runScheduledPass = async (deps: SweepDeps): Promise<void> => {
+    const scheduler = startQueueScheduler(deps, 60 * MINUTE_MS);
+    await scheduler.stop();
+  };
+
+  test("a link-cap leftover whose request is held unlinked stays open on every pass until its 15-minute lapse, then is withdrawn on the next pass", async () => {
+    const sessionId = await seedSession();
+    const { itemId, requestId } = await seedLeftover(sessionId);
+    const createdAt = secretRequests.find(requestId)?.createdAt.getTime() ?? Number.NaN;
+
+    const states: string[] = [];
+    for (const offsetMs of [0, SECRET_REQUEST_LIMIT.UNLINKED_MS - MINUTE_MS, SECRET_REQUEST_LIMIT.UNLINKED_MS]) {
+      await runScheduledPass(buildDeps([sessionId], { now: () => new Date(createdAt + offsetMs) }));
+      states.push((await getWithdrawal(itemId)).status);
+    }
+
+    assert.deepEqual(states, ["open", "open", "withdrawn"]);
+  });
+
+  test("after a store reset standing in for a restart, the start pass withdraws every open secret-approval item in scope with the monitor's reason", async () => {
+    const sessionId = await seedSession();
+    const posted = [await postApproval(sessionId), await postApproval(sessionId), await seedLeftover(sessionId)];
+    for (const { requestId } of posted) secretRequests.delete(requestId);
+
+    await runScheduledPass(buildDeps([sessionId]));
+
+    const rows = await Promise.all(posted.map(({ itemId }) => getWithdrawal(itemId)));
+    assert.deepEqual(rows.map((row) => [row.status, row.withdrawReason]), posted.map(() => ["withdrawn", "monitor_request_gone"]));
+  });
+
+  test("a pass between the item's commit and its request's link never withdraws it", async (t) => {
+    const sessionId = await seedSession();
+    const requestId = createRequest(sessionId);
+    const prisma = getPrisma();
+    const original = prisma.$transaction;
+    // restored before the pass → the pass's own transactions run unintercepted
+    const intercepted = async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      prisma.$transaction = original;
+      const result = await original.call(prisma, work);
+      await runSweepPass(buildDeps([sessionId]));
+      return result;
+    };
+    // the client is a Proxy node:test's mock.method finds no method descriptor on → a plain swap; the item post uses the callback form only
+    prisma.$transaction = intercepted as typeof original;
+    t.after(() => {
+      prisma.$transaction = original;
+    });
+
+    const { id } = await createItem({ kind: "secret-approval", sessionId, requestId });
+    await runSweepPass(buildDeps([sessionId]));
+
+    assert.deepEqual([(await getWithdrawal(BigInt(id))).status, secretRequests.find(requestId)?.state], ["open", "pending"]);
+  });
+
+  test("a pass leaves every request the store holds exactly as it was", async () => {
+    const sessionId = await seedSession();
+    const held = [await postApproval(sessionId), await seedLeftover(sessionId), await postApproval(sessionId)];
+    secretRequests.approve(held[2].requestId);
+    const gone = await postApproval(sessionId);
+    secretRequests.delete(gone.requestId);
+    const before = held.map(({ requestId }) => secretRequests.find(requestId));
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    assert.deepEqual(held.map(({ requestId }) => secretRequests.find(requestId)), before);
+    assert.equal((await getWithdrawal(gone.itemId)).status, "withdrawn");
+  });
+
+  test("a withdrawn item gets a close time and no answer code, answer time or relay close stamp", async () => {
+    const sessionId = await seedSession();
+    const { itemId, requestId } = await postApproval(sessionId);
+    secretRequests.delete(requestId);
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    const { closedAt, ...row } = await getWithdrawal(itemId);
+    assert.deepEqual(row, { status: "withdrawn", withdrawReason: "monitor_request_gone", answerCode: null, answeredAt: null, relayClosedAt: null });
+    assert.ok(closedAt !== null, "a withdrawn item has no close time");
+  });
+
+  test("only an open secret-approval item in the pass's scope is withdrawn; an answered one, a plain decision and another scope's item stay as they were", async () => {
+    const sessionId = await seedSession();
+    const outside = await seedSession();
+    const answered = await postApproval(sessionId);
+    await getPrisma().queueItem.update({ where: { id: answered.itemId }, data: { status: "answered", answerCode: "R2", answeredAt: new Date() } });
+    const foreign = await postApproval(outside);
+    for (const { requestId } of [answered, foreign]) secretRequests.delete(requestId);
+    const plain = await getPrisma().queueItem.create({
+      data: { kind: "decision", sessionId, title: "Pick the cache backend", body: "Two options fit.", isFreeTextAllowed: false, options: [{ code: "R1", label: "Postgres", pros: "no new service", cons: "slower" }, { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" }], recommendedCode: "R1" },
+    });
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    const rows = await Promise.all([answered.itemId, plain.id, foreign.itemId].map(getWithdrawal));
+    assert.deepEqual(rows.map((row) => [row.status, row.withdrawReason]), [["answered", null], ["open", null], ["open", null]]);
+  });
+
+  test("a gone item behind more held items than one read batch is still withdrawn in the same pass, and every held item stays open", async (t) => {
+    const sessionId = await seedSession();
+    const held: Array<{ itemId: bigint; requestId: string }> = [];
+    for (let count = 0; count <= BATCH_LIMIT; count += 1) held.push(await postApproval(sessionId));
+    // frees the store's linked-request ceiling for the tests after this one
+    t.after(() => {
+      for (const { requestId } of held) secretRequests.delete(requestId);
+    });
+    const gone = await postApproval(sessionId);
+    secretRequests.delete(gone.requestId);
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    const heldOpenCount = await getPrisma().queueItem.count({ where: { id: { in: held.map(({ itemId }) => itemId) }, status: "open" } });
+    assert.deepEqual([(await getWithdrawal(gone.itemId)).status, heldOpenCount], ["withdrawn", held.length]);
   });
 });
 

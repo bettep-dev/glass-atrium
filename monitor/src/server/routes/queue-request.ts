@@ -54,7 +54,7 @@ export async function handleQueueRequest<R>(request: FastifyRequest, reply: Fast
   } catch (error) {
     if (error instanceof QueueRequestError) {
       reply.code(error.statusCode);
-      return { error: error.code, reason: error.message };
+      return { ...error.facts, error: error.code, reason: error.message };
     }
     if (error instanceof QueueEnvironmentError) {
       request.log.error({ err: error, route: spec.route }, "queue environment read failed");

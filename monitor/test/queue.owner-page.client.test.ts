@@ -16,7 +16,7 @@ import { IMAGE_BYTES_MAX } from "../src/server/queue/images.js";
 import { getLineDisplay, getLineHash } from "../src/server/queue/scan-approvals.js";
 import { getSessionIdPrefix } from "../src/server/queue/owner-views.js";
 import { collectText, createEffectReact, createFakeDocument, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
-import { FIXTURE_NOW, FIXTURE_SESSION_IDS, getRelayThreadFixture } from "./lib/queue-render-fixtures.js";
+import { FIXTURE_NOW, FIXTURE_SESSION_IDS, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
@@ -82,7 +82,7 @@ function buildSession(overrides: Record<string, unknown> = {}) {
     marker: null,
     ...overrides,
   };
-  return { sessionIdPrefix: getSessionIdPrefix(String(session.id)), ...session };
+  return withKey({ sessionIdPrefix: getSessionIdPrefix(String(session.id)), ...session });
 }
 
 function buildItem(overrides: Record<string, unknown> = {}) {
@@ -969,6 +969,11 @@ describe("action refusal copy", () => {
     { name: "a refusal with no reason shows fixed copy", answer: { status: 400, data: { error: "invalid_input", issues: [] } }, expected: "The monitor refused this action. Try again." },
     { name: "a refusal with no body shows fixed copy", answer: { status: 400, data: null }, expected: "The monitor refused this action. Try again." },
     { name: "a state change says the list shows where the item is now", answer: { status: 409, data: { error: "conflict", reason: "item is answered" } }, expected: "Refused: the item changed state. The list shows where it is now." },
+    {
+      name: "an answer the monitor's withdrawal beat says the monitor withdrew it and nothing was approved",
+      answer: { status: 409, data: { error: "not_open", reason: "the monitor withdrew this item because its request is gone; nothing was approved", withdrawReason: "monitor_request_gone" } },
+      expected: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
+    },
   ];
   // spec §10: the page has no Refresh, so no refusal line names one
   for (const row of rows) {
@@ -1491,7 +1496,7 @@ describe("relays in the Done part", () => {
 
   test("a send with one copy redacted is one In delivery row holding the open list's copy and the relay read's redacted one", () => {
     const [redacted] = relays.items.filter((copy) => copy.id === 415);
-    const other = { ...redacted!, id: 416, session: { ...redacted!.session, id: FIXTURE_SESSION_IDS.meadow, sessionIdPrefix: FIXTURE_SESSION_IDS.meadow.slice(0, 8), name: "meadow" }, relay: { ...redacted!.relay!, redaction: null } };
+    const other = { ...redacted!, id: 416, session: withKey({ ...redacted!.session, id: FIXTURE_SESSION_IDS.meadow, sessionIdPrefix: FIXTURE_SESSION_IDS.meadow.slice(0, 8), name: "meadow" }), relay: { ...redacted!.relay!, redaction: null } };
     const open = getGroups([other], { done: thread(), relays: relayRead({ items: [redacted, other], refusals: [] }) }).filter((group) => !group.isDone);
     assert.deepEqual(open.map((group) => group.rows.map((row) => (row.copies as Array<{ id: number }>).map((copy) => copy.id))), [[[415, 416]]]);
   });
@@ -1538,10 +1543,10 @@ describe("relays in the Done part", () => {
   // a refused relay's row (layout §1, §5): its sender, `→` its recipients and the reason's name; a name by id prefix from the loaded relays, else the rail's rows, else the id
   const HARBOR = FIXTURE_SESSION_IDS.harbor.slice(0, 8);
   const MEADOW = FIXTURE_SESSION_IDS.meadow.slice(0, 8);
-  const railRows = [{ sessionIdPrefix: HARBOR, name: "harbor", isNameRegistered: true, cwdTail: "Users/owner" }, { sessionIdPrefix: MEADOW, name: "meadow", isNameRegistered: true, cwdTail: "Users/owner" }];
+  const railRows = [withKey({ sessionIdPrefix: HARBOR, name: "harbor", isNameRegistered: true, cwdTail: "Users/owner" }), withKey({ sessionIdPrefix: MEADOW, name: "meadow", isNameRegistered: true, cwdTail: "Users/owner" })];
   const startDirectoryRail = railRows.map((session) => ({ ...session, isNameRegistered: false }));
   // a send from HARBOR under the name its session registered, to a session that is not HARBOR
-  const sentAs = (selfDeclaredName: string) => [{ ...FORWARDED[0]!, relay: { ...FORWARDED[0]!.relay!, sender: { ...FORWARDED[0]!.relay!.sender, sessionIdPrefix: HARBOR, selfDeclaredName } } }];
+  const sentAs = (selfDeclaredName: string) => [{ ...FORWARDED[0]!, relay: { ...FORWARDED[0]!.relay!, sender: withSenderKey({ ...FORWARDED[0]!.relay!.sender, sessionIdPrefix: HARBOR, selfDeclaredName }) } }];
   // every registered name is the session's own writing → marked, the recipient bare in the title cell and in words in the accessible name
   const BOTH_NAMED = { who: "harbor", isMarked: true, title: "→ meadow Too many to one session", label: "Refused relay from harbor (self-named) to meadow (self-named): Too many to one session" };
   const refusedRows = [
@@ -1696,7 +1701,7 @@ describe("relays in the Done part", () => {
 describe("a relay on its way", () => {
   const TITLE = "필드 이름이 바뀌었습니다.";
   const BODY = `${TITLE}\n초원 쪽 문서도 같은 이름으로 맞춰 주세요.`;
-  const sender = { sessionIdPrefix: "aca91592", profileLabel: "work", selfDeclaredName: "quartz", cwdTail: "git/quartz" };
+  const sender = withSenderKey({ sessionIdPrefix: "aca91592", profileLabel: "work", selfDeclaredName: "quartz", cwdTail: "git/quartz" });
   const NAMED = "quartz (self-named)";
   // one copy per recipient under one send id, as the open list returns them: answered at the send, the title the text's first line
   const buildCopies = (recipients: Array<[string, Record<string, unknown>]>, facts: Record<string, unknown> = {}) =>
@@ -1856,7 +1861,7 @@ describe("a relay on its way", () => {
   // a peer writes its own name → wherever the queue names the sender, a written name is marked as the sender's own
   const NAME_ROWS = [
     { name: "a name the sender gave itself is marked self-named", sender, shown: NAMED, plain: "quartz", cell: { who: "quartz", mark: "self" } },
-    { name: "a sender that gave no name reads as its id prefix, unmarked", sender: { ...sender, selfDeclaredName: null }, shown: "aca91592", plain: "aca91592", cell: { who: "aca91592", mark: null } },
+    { name: "a sender that gave no name reads as its id prefix, unmarked", sender: withSenderKey({ ...sender, selfDeclaredName: null }), shown: "aca91592", plain: "aca91592", cell: { who: "aca91592", mark: null } },
   ];
   for (const row of NAME_ROWS) {
     test(`the sender in the row's name column, the sheet head, the sheet title, the From line, the text's label and the standing line: ${row.name}`, () => {
@@ -1955,7 +1960,7 @@ describe("a relay on its way", () => {
   const hopRows = [
     {
       name: "a relay passed on paints its parent's relay id, sender and send time in one short line, the full sentence in its title and to a reader",
-      facts: { hop: 1, parent: { id: 398, sender: { ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }, sentAt: "2026-11-18T03:00:00.000Z" } },
+      facts: { hop: 1, parent: { id: 398, sender: withSenderKey({ ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }), sentAt: "2026-11-18T03:00:00.000Z" } },
       lines: [{ shown: "Hop 1 · passed on from #398 · atrium (self-named) · 2026-11-18 12:00", title: hopSentence, spoken: hopSentence }],
     },
     { name: "a relay sent first has none", facts: {}, lines: [] },
@@ -2160,6 +2165,16 @@ describe("what the sheet shows", () => {
     assert.equal(collectText(head as RenderedNode).includes("Decision"), true, "the held item's letterhead");
     assert.equal(collectText(foot).replace(/\s+/g, " ").trim(), "ℹ This item left the queue.");
     assert.equal(findNodes(foot, (node) => node.type === "button" || node.type === "textarea").length, 0);
+  });
+
+  // the refused answer re-reads the list → the item leaves as the refusal lands, so the left foot still says why nothing was answered
+  test("an item that left the queue as the owner's answer was refused keeps the refusal under its left line", () => {
+    const message = "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.";
+    const { queue } = buildQueue({ busy: { id: null, error: { id: 3, message } } });
+    const tree = render("QueueSheetQ", { queue: { ...withList(queue, [arrived]), sheet: { kind: "left", id: 3, item: held } } });
+    const [foot] = byClass(tree, "card-foot");
+    const alerts = findNodes(foot, (node) => node.type === "p" && node.props?.role === "alert");
+    assert.deepEqual([collectText(foot).replace(/\s+/g, " ").trim(), alerts.length], [`ℹ This item left the queue. ✕ ${message}`, 1]);
   });
 
   test("with no row opened yet, the first row holds the list's one tab stop and no row is current", () => {
@@ -2658,7 +2673,7 @@ const OTHER_RAIL_ID = "8e2b4f61-0d3a-4c97-b5e8-1f6a9c2d7b30";
 
 function buildSessionRow(overrides: Record<string, unknown> = {}) {
   const id = String(overrides.id ?? SESSION_ID);
-  return {
+  return withKey({
     id,
     sessionIdPrefix: id.slice(0, 8),
     name: "nightly-docs-sweep",
@@ -2674,7 +2689,7 @@ function buildSessionRow(overrides: Record<string, unknown> = {}) {
     markerSetAt: null,
     isSelectable: true,
     ...overrides,
-  };
+  });
 }
 
 const SESSION_ROWS = [
@@ -2728,7 +2743,7 @@ function renderRail(sessions: Record<string, unknown> = {}) {
 const railRowOf = (tree: RenderedNode, id: string) => findNodes(tree, (node) => node.props?.["data-session"] === id)[0] as RenderedNode;
 
 // one page-drawn statement heads the rail in every state, read in place → never a tooltip, never hidden from a reader
-const RAIL_STATEMENT = "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.";
+const RAIL_STATEMENT = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
 describe("the rail's statement on names", () => {
   const regions = [
     { name: "while the rail loads", region: { status: "loading", data: null, error: null, busy: false } },
@@ -2737,7 +2752,7 @@ describe("the rail's statement on names", () => {
     { name: "with sessions and Ended closed", region: buildSessions().region },
   ];
   for (const row of regions) {
-    test(`the rail's head says names are the sessions' own unchecked writing and only the id identifies a session, ${row.name}`, () => {
+    test(`the rail's head says names are the sessions' own unverified writing and only the id identifies a session, ${row.name}`, () => {
       const { queue } = buildQueue({ sessions: buildSessions({ region: row.region }) });
       const [card] = findNodes(render("SessionsRegionQ", { queue: withList(queue, []) }), (node) => node.props?.atom === "Card");
       const bar = renderScreen(card?.props.bar) as RenderedNode;
@@ -2747,10 +2762,10 @@ describe("the rail's statement on names", () => {
   }
 });
 
-// every sheet states once, outside its body, that names are unchecked: its foot or body may draw the session's name away from the head's mark
-const SHORT_STATEMENT = "Names are self-written and unchecked. Only the id identifies a session.";
+// every sheet states once, outside its body, that names are unverified: its foot or body may draw the session's name away from the head's mark
+const SHORT_STATEMENT = "Names are self-written and unverified. Only the id identifies a session.";
 describe("the sheet's statement on names", () => {
-  const relaySender = { sessionIdPrefix: "9d2f4c10", profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" };
+  const relaySender = withSenderKey({ sessionIdPrefix: "9d2f4c10", profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" });
   const rows = [
     { name: "an open decision", item: buildItem(), isDone: false },
     { name: "a relay to its recipient", item: buildItem({ kind: "relay", status: "answered", options: [], sendId: "relay-send-7", relay: { hop: 0, parent: null, sender: relaySender, fetchedAt: null, redaction: null, lapsedAt: null } }), isDone: false },
@@ -2922,7 +2937,7 @@ describe("the ticks as the one selection", () => {
     lumen: buildSession({ id: "41aa0b7e-8c2d-4f6a-b3e9-5d1c7a0f2e94", name: "lumen", profileLabel: "personal" }),
     atrium: buildSession({ id: "5c0e91aa-2b7f-4d3e-a8c6-0f9e1d4b7a53", name: "atrium", profileLabel: "personal" }),
   };
-  const relaySender = { sessionIdPrefix: SENDER_ID.slice(0, 8), profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" };
+  const relaySender = withSenderKey({ sessionIdPrefix: SENDER_ID.slice(0, 8), profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" });
   const relayCopy = (id: number, session: unknown) => buildItem({
     id, kind: "relay", status: "answered", options: [], sendId: "relay-send-7", session,
     relay: { hop: 0, parent: null, sender: relaySender, fetchedAt: null, redaction: null, lapsedAt: null },
@@ -3717,7 +3732,7 @@ describe("desk keys", () => {
   const relayRails = [...SESSION_ROWS, buildSessionRow({ id: OTHER_TICK_ID, name: "lumen" }), buildSessionRow({ id: RELAY_SENDER_ID, name: "harbor" })];
   const relayTo = (firstId: number, sessionIds: string[], sendId: string) => sessionIds.map((sessionId, index) => buildItem({
     id: firstId + index, kind: "relay", status: "answered", options: [], sendId, session: buildSession({ id: sessionId }),
-    relay: { hop: 0, parent: null, sender: { sessionIdPrefix: RELAY_SENDER_ID.slice(0, 8), profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" }, fetchedAt: null, redaction: null, lapsedAt: null },
+    relay: { hop: 0, parent: null, sender: withSenderKey({ sessionIdPrefix: RELAY_SENDER_ID.slice(0, 8), profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" }), fetchedAt: null, redaction: null, lapsedAt: null },
   }));
   const pressOnRelay = (selected: number, ticked: string[], target: unknown = desk) => {
     let ticks = ticked;
@@ -4350,7 +4365,7 @@ describe("In delivery rows", () => {
     { name: "a report from a registered name", item: buildItem({ kind: "report", session: buildSession({ name: "atrium" }) }), copies: 1, cell: markedCell("atrium") },
     { name: "a relay from a registered sender", item: relay398, copies: 1, cell: markedCell("atrium") },
     { name: "a decision from a start-directory name", item: buildItem({ session: buildSession({ name: "atrium-hooks", isNameRegistered: false }) }), copies: 1, cell: unmarkedCell("atrium-hooks") },
-    { name: "a relay from a sender that registered none", item: { ...relay398, relay: { ...relay398.relay!, sender: { ...relay398.relay!.sender, selfDeclaredName: null } } }, copies: 1, cell: unmarkedCell(relay398.relay!.sender.sessionIdPrefix) },
+    { name: "a relay from a sender that registered none", item: { ...relay398, relay: { ...relay398.relay!, sender: withSenderKey({ ...relay398.relay!.sender, selfDeclaredName: null }) } }, copies: 1, cell: unmarkedCell(relay398.relay!.sender.sessionIdPrefix) },
     { name: "an order to several registered sessions", item: buildItem({ kind: "message", sendId: "send-1" }), copies: 2, cell: unmarkedCell("2 sessions") },
   ];
   for (const row of rowMarks) {
@@ -4535,10 +4550,12 @@ describe("the sheet's letterhead and record", () => {
   const OWN = SESSION_ID.slice(0, 8);
   const railOf = (overrides: Record<string, unknown>) => buildSessionRow({ id: CONFUSED_ID, cwd: "/Users/owner/Desktop/git/meadow", cwdTail: "git/meadow", ...overrides });
   const relayed = getRelayThreadFixture().items.find((copy) => copy.id === 412)!;
-  const relayFrom = (selfDeclaredName: string) => ({ ...relayed, relay: { ...relayed.relay!, sender: { ...relayed.relay!.sender, sessionIdPrefix: CONFUSED, selfDeclaredName, cwdTail: "git/sender" } } });
+  const relayFrom = (selfDeclaredName: string) => ({ ...relayed, relay: { ...relayed.relay!, sender: withSenderKey({ ...relayed.relay!.sender, sessionIdPrefix: CONFUSED, selfDeclaredName, cwdTail: "git/sender" }) } });
   const confusableRows = [
     { name: "a name and the same name in another case with a trailing space show both ids", items: [buildItem({ session: buildSession({ name: "Harbor" }) })], rail: [railOf({ name: "harbor " })], shown: [CONFUSED, OWN] },
     { name: "a full-width copy of a name shows both ids", items: [buildItem({ session: buildSession({ name: "ｈａｒｂｏｒ" }) })], rail: [railOf({ name: "harbor" })], shown: [CONFUSED, OWN] },
+    { name: "a copy of a name with an invisible character inside shows both ids", items: [buildItem({ session: buildSession({ name: "Harbor" }) })], rail: [railOf({ name: "har\u200bbor" })], shown: [CONFUSED, OWN] },
+    { name: "a copy of a name with a look-alike letter shows both ids", items: [buildItem({ session: buildSession({ name: "harbor" }) })], rail: [railOf({ name: "harb\u043er" })], shown: [CONFUSED, OWN] },
     { name: "a registered name equal to another session's id prefix shows the id", items: [buildItem({ session: buildSession({ name: OTHER }) })], rail: [buildSessionRow({ id: OTHER_RAIL_ID, name: "meadow", cwd: "/Users/owner/Desktop/git/meadow", cwdTail: "git/meadow" })], shown: [OTHER, OWN] },
     { name: "a registered name equal to another session's start-directory name shows the id", items: [buildItem({ session: buildSession({ name: "meadow" }) })], rail: [railOf({ name: "quartz" })], shown: [CONFUSED, OWN] },
     { name: "two start-directory names alike show both ids", items: [buildItem({ session: buildSession({ name: "glass-atrium", isNameRegistered: false }) })], rail: [railOf({ name: "glass-atrium", isNameRegistered: false, cwd: "/Users/owner/Desktop/git/glass-atrium", cwdTail: "git/glass-atrium" })], shown: [CONFUSED, OWN] },
@@ -4705,6 +4722,12 @@ describe("the secret-approval card", () => {
     scanApproval: getHeldFacts("pending", FAR), ...overrides,
   });
   const READY = (lines: string[], agentType?: string) => ({ status: "ready", data: getRead(lines, agentType) });
+  const MONITOR_WITHDRAWN = "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.";
+  // the server's view of an item the monitor withdrew: the stored reason, and request facts built without the store
+  const monitorWithdrawn = () => scanItem({
+    status: "withdrawn", withdrawReason: "monitor_request_gone", closedAt: "2026-11-19T05:30:00.000Z",
+    scanApproval: { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null },
+  });
   const renderCard = (item: unknown, scanRead: unknown = READY([getLine("hello")])) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, scanRead });
   const plates = (tree: RenderedNode) => byClass(tree, "scan-plate");
   const childrenOf = (node: RenderedNode) => (node.children ?? []).flat(Infinity as 1) as Array<RenderedNode | string>;
@@ -4917,6 +4940,7 @@ describe("the secret-approval card", () => {
       { name: "approved, window over", item: answered("R1", "approved", "2020-01-01T00:00:00.000Z"), expected: "Approval ended: used, expired or lost in a monitor restart." },
       { name: "declined", item: answered("R2", "gone", null), expected: "Declined 14:54. The line was dropped; nothing was written." },
       { name: "withdrawn", item: scanItem({ status: "withdrawn", scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "The session withdrew the request. The line was dropped." },
+      { name: "withdrawn by the monitor", item: monitorWithdrawn(), expected: MONITOR_WITHDRAWN },
       { name: "pending expired", item: scanItem({ scanApproval: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" } }), expected: "Expired: no answer within 24 hours. The line was dropped." },
       { name: "gone after a monitor restart", item: scanItem({ scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Gone: the monitor restarted. The session must ask again." },
     ];
@@ -4987,6 +5011,17 @@ describe("the secret-approval card", () => {
       { name: "done, withdrawn", item: scanItem({ status: "withdrawn" }), isDone: true, expected: [["Withdrawn"], "Decision", []] },
     ];
     for (const entry of rows) test(entry.name, () => assert.deepEqual(row(entry.item, entry.isDone), entry.expected));
+  });
+
+  test("a monitor-withdrawn approval's Done row and foot line say, word for word, that nothing was approved or declined, and show no request fact", () => {
+    const item = monitorWithdrawn();
+    const tree = render("QueueRowQ", { row: { id: item.id, item, copies: [item], isDone: true }, isSelected: false, cols: ["tag", "fact"], view: { isNameShown: true, isAccountShown: false, tabStopId: item.id }, onSelect: () => undefined, onOrder: () => undefined });
+    const [tag] = byClass(tree, "queue-row-tag");
+    const [foot] = findNodes(render("EndLineQ", { item }), (node) => node.type === "p");
+    assert.deepEqual(
+      [textOf(tag), byClass(tag as RenderedNode, "queue-row-kind")[0]?.props.title, textOf(foot), foot?.props.title, byClass(renderCard(item), "scan-facts").length],
+      ["Withdrawn", MONITOR_WITHDRAWN, `Withdrawn · ${call<string>("getEndTimeQ", "2026-11-19T05:30:00.000Z")}`, MONITOR_WITHDRAWN, 0],
+    );
   });
 
   test("the sheet reads the captured lines once, from the owner read route, only while the request is pending", async () => {

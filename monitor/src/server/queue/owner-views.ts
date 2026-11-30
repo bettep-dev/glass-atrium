@@ -10,12 +10,14 @@ import {
   type QueueItem,
   type QueueItemKind,
   type QueueItemStatus,
+  type QueueItemWithdrawReason,
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
+import { getNameKey } from "./name-key.js";
 import { TERMINAL } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
@@ -55,6 +57,18 @@ export interface SessionName {
   isNameRegistered: boolean;
 }
 
+/** getNameKey of each text the page compares across sessions, sent beside it: never drawn, never stored. */
+export interface SessionKey {
+  name: string;
+  directory: string;
+  idPrefix: string;
+}
+
+/** A sender's keys: its name's null where it registered none, as selfDeclaredName is. */
+export interface SenderKey extends Omit<SessionKey, "name"> {
+  name: string | null;
+}
+
 export interface OwnerSessionView extends SessionName {
   id: string;
   sessionIdPrefix: string;
@@ -69,6 +83,7 @@ export interface OwnerSessionView extends SessionName {
   permissionHint: string | null;
   /** Session marker: an automatic resume spawned and not yet registered; `bgId` from that spawn's resume rows. */
   marker: { setAt: string; bgId: string | null } | null;
+  key: SessionKey;
 }
 
 export interface ResumeRecord {
@@ -95,6 +110,11 @@ export interface RelaySender {
   cwdTail: string;
 }
 
+/** A relay's sender as the owner page reads it: the page compares names by these keys. */
+export interface OwnerRelaySender extends RelaySender {
+  key: SenderKey;
+}
+
 export type RelaySenderRow = Pick<QueueSession, "sessionId" | "profileLabel" | "name" | "cwd">;
 
 export const SENDER_ARGS = { select: { sessionId: true, profileLabel: true, name: true, cwd: true } } as const satisfies Prisma.QueueSessionDefaultArgs;
@@ -102,7 +122,7 @@ export const SENDER_ARGS = { select: { sessionId: true, profileLabel: true, name
 /** The relay that set a hop-1 or hop-2 relay's hop. */
 export interface RelayParent {
   id: number;
-  sender: RelaySender;
+  sender: OwnerRelaySender;
   sentAt: string;
 }
 
@@ -110,7 +130,7 @@ export interface RelayParent {
 export interface RelayFacts {
   hop: number;
   parent: RelayParent | null;
-  sender: RelaySender;
+  sender: OwnerRelaySender;
   /** The recipient's first fetch; null → never fetched. */
   fetchedAt: string | null;
   redaction: { at: string; length: number } | null;
@@ -175,6 +195,8 @@ export interface OwnerItemView {
   deliveredAt: string | null;
   /** When the owner's wait ended; null while open, and on every message and relay. */
   closedAt: string | null;
+  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  withdrawReason: QueueItemWithdrawReason | null;
   /** Shared by every copy of one owner send; null → not a send, or a message sent before send ids existed. */
   sendId: string | null;
   /** The owner's images on this order, report reply or decision answer, in the order sent. */
@@ -490,6 +512,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     answeredAt: item.answeredAt?.toISOString() ?? null,
     deliveredAt: item.deliveredAt?.toISOString() ?? null,
     closedAt: item.closedAt?.toISOString() ?? null,
+    withdrawReason: item.withdrawReason,
     sendId: item.sendId,
     attachments: getImageViews(item.images),
     ...getAnswerRecordView(item),
@@ -499,14 +522,18 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
     relay: getRelayFacts(item),
-    scanApproval: getScanApprovalFacts(item.secretRequestId),
+    scanApproval: getScanApprovalFacts(item),
   };
 }
 
-function getScanApprovalFacts(requestId: string | null): ScanApprovalFacts | null {
-  if (requestId === null) return null;
-  const request = secretRequests.find(requestId);
-  if (request === null) return { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };
+const GONE_FACTS: ScanApprovalFacts = { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };
+
+// a monitor withdrawal means the store held no request → its facts are the item's own, never a store read
+function getScanApprovalFacts(item: Pick<QueueItem, "secretRequestId" | "withdrawReason">): ScanApprovalFacts | null {
+  if (item.secretRequestId === null) return null;
+  if (item.withdrawReason !== null) return GONE_FACTS;
+  const request = secretRequests.find(item.secretRequestId);
+  if (request === null) return GONE_FACTS;
   return {
     state: request.state,
     lineCount: request.hashes.length,
@@ -525,7 +552,7 @@ function getRelayFacts(item: ItemWithRelations): RelayFacts | null {
   return {
     hop: item.relayHop,
     parent: getRelayParent(item.relayParent),
-    sender: toRelaySender(item.fromSession),
+    sender: toOwnerSender(item.fromSession),
     fetchedAt: item.relayFetchedAt?.toISOString() ?? null,
     redaction: redactedAt === null || redactedLength === null ? null : { at: redactedAt.toISOString(), length: redactedLength },
     lapsedAt: item.relayClosedAt?.toISOString() ?? null,
@@ -535,7 +562,7 @@ function getRelayFacts(item: ItemWithRelations): RelayFacts | null {
 // A parent is itself a relay → its sender is set (queue_items_relay_check)
 function getRelayParent(parent: ItemWithRelations["relayParent"]): RelayParent | null {
   if (parent?.fromSession == null) return null;
-  return { id: Number(parent.id), sender: toRelaySender(parent.fromSession), sentAt: parent.askedAt.toISOString() };
+  return { id: Number(parent.id), sender: toOwnerSender(parent.fromSession), sentAt: parent.askedAt.toISOString() };
 }
 
 export function toRelaySender(session: RelaySenderRow): RelaySender {
@@ -545,6 +572,11 @@ export function toRelaySender(session: RelaySenderRow): RelaySender {
     selfDeclaredName: session.name,
     cwdTail: getCwdTail(session.cwd),
   };
+}
+
+function toOwnerSender(session: RelaySenderRow): OwnerRelaySender {
+  const sender = toRelaySender(session);
+  return { ...sender, key: getSenderKey(sender) };
 }
 
 // CHECK queue_items_answer_record_check pairs the two columns → one null means both are
@@ -558,7 +590,7 @@ function getAnswerRecordView(item: QueueItem): Pick<OwnerItemView, "answerRecord
 
 function toSessionView(session: QueueSession, lastResumeBgId: string | null): OwnerSessionView {
   const markedAt = session.resumeAwaitingRegisterAt;
-  return {
+  const view = {
     id: session.sessionId,
     sessionIdPrefix: getSessionIdPrefix(session.sessionId),
     ...getSessionName(session),
@@ -571,6 +603,7 @@ function toSessionView(session: QueueSession, lastResumeBgId: string | null): Ow
     permissionHint: session.permissionHint,
     marker: markedAt === null ? null : { setAt: markedAt.toISOString(), bgId: lastResumeBgId },
   };
+  return { ...view, key: getSessionKey(view) };
 }
 
 function toResumeRecord(delivery: QueueDelivery): ResumeRecord {
@@ -619,6 +652,20 @@ function toMarkedOccupant(facts: SessionFacts): MarkedOccupant {
 
 export function getSessionName(session: { name: string | null; cwd: string }): SessionName {
   return { name: session.name ?? getCwdBasename(session.cwd), isNameRegistered: session.name !== null };
+}
+
+/** The keys of a session view's shown name, start-directory name and id prefix. */
+export function getSessionKey(view: Pick<OwnerSessionView, "name" | "cwdTail" | "sessionIdPrefix">): SessionKey {
+  return { ...getPlaceKey(view), name: getNameKey(view.name) };
+}
+
+export function getSenderKey(sender: Pick<RelaySender, "selfDeclaredName" | "cwdTail" | "sessionIdPrefix">): SenderKey {
+  return { ...getPlaceKey(sender), name: sender.selfDeclaredName === null ? null : getNameKey(sender.selfDeclaredName) };
+}
+
+// the start-directory name is the tail's last segment
+function getPlaceKey(view: Pick<OwnerSessionView, "cwdTail" | "sessionIdPrefix">): Omit<SessionKey, "name"> {
+  return { directory: getNameKey(view.cwdTail.split("/").at(-1) ?? ""), idPrefix: getNameKey(view.sessionIdPrefix) };
 }
 
 /** The short id every surface shows in place of a session's full id. */

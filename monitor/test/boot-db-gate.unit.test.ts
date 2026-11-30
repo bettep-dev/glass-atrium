@@ -51,6 +51,14 @@ test("main.ts: prewarmPool also runs BEFORE app.listen (DB assertion + prewarm =
   assert.ok(prewarmIdx < listenIdx, "prewarm must precede app.listen()");
 });
 
+test("main.ts: the session name go-live pass also runs BEFORE app.listen, so no route serves a refused name", () => {
+  const passIdx = mainSrc.indexOf("await clearRefusedNames()");
+  const listenIdx = mainSrc.indexOf("await app.listen(");
+  assert.ok(passIdx >= 0, "clearRefusedNames() call not found in main.ts");
+  assert.ok(listenIdx >= 0, "app.listen() call not found in main.ts");
+  assert.ok(passIdx < listenIdx, "the go-live name pass must precede app.listen()");
+});
+
 test("main.ts: a failed DB assertion is fatal (process.exit(1) → launchd respawn, not a wedge)", () => {
   // the assertion sits in a try/catch whose catch exits the process, so a DB-down boot cannot
   // silently continue past the gate.

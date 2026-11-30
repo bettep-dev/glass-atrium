@@ -552,17 +552,36 @@ run_lib() {
   done
 }
 
-@test "the pointer line names peer relays apart from owner answers or messages, and a relay alone never as the owner's" {
+@test "the pointer line names peer relays and monitor notices apart from owner answers or messages, and counts neither as the owner's" {
   start_stub
   local row label reply want lacks
   for row in "owner only|{\"answeredWaiting\":2,\"relayWaiting\":0}|2 owner queue answer(s) or message(s) wait|peer relay" \
     "relay only|{\"answeredWaiting\":1,\"relayWaiting\":1}|1 peer relay(s)|owner queue answer(s) or message(s)" \
-    "both|{\"answeredWaiting\":3,\"relayWaiting\":1}|2 owner queue answer(s) or message(s) and 1 peer relay(s) wait|[ATRIUM-QUEUE] 3 "; do
+    "both|{\"answeredWaiting\":3,\"relayWaiting\":1}|2 owner queue answer(s) or message(s) and 1 peer relay(s) wait|[ATRIUM-QUEUE] 3 " \
+    "notice only|{\"answeredWaiting\":1,\"relayWaiting\":0,\"noticeWaiting\":1}|0 owner queue answer(s) or message(s), 1 monitor notice(s) wait|1 owner" \
+    "owner and notice|{\"answeredWaiting\":3,\"relayWaiting\":0,\"noticeWaiting\":2}|1 owner queue answer(s) or message(s), 2 monitor notice(s) wait|3 owner" \
+    "all three|{\"answeredWaiting\":4,\"relayWaiting\":1,\"noticeWaiting\":1}|2 owner queue answer(s) or message(s), 1 monitor notice(s) and 1 peer relay(s) wait|3 owner"; do
     IFS='|' read -r label reply want lacks <<<"${row}"
     set_reply 200 "${reply}"
     run_register
     [[ "${status}" -eq 0 && "${#lines[@]}" -eq 1 && "${output}" == *"${want}"* && "${output}" != *"${lacks}"* ]] || {
       echo "row ${label}: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a reply counting more relays and monitor notices than items waiting prints no pointer line" {
+  start_stub
+  local row label reply
+  for row in "relays and notices past the count|{\"answeredWaiting\":1,\"relayWaiting\":1,\"noticeWaiting\":1}" \
+    "notices past the count|{\"answeredWaiting\":1,\"noticeWaiting\":2}" \
+    "a notice count no whole number|{\"answeredWaiting\":2,\"noticeWaiting\":0.5}"; do
+    IFS='|' read -r label reply <<<"${row}"
+    set_reply 200 "${reply}"
+    run_register
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "row ${label}: status=${status} ${output}"
       return 1
     }
   done

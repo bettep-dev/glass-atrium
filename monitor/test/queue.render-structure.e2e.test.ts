@@ -17,7 +17,7 @@ import {
   FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
-  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS,
+  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey,
 } from "./lib/queue-render-fixtures.js";
 import {
   addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages,
@@ -2315,8 +2315,8 @@ describe("queue page on the mockup fixtures", () => {
     // the page cannot check a name → it says so where the names are listed, read in place by eye and by a reader
     // the phone's short form (SR-3b) is the phone's alone → at 1280 neither the list, Orders nor a relay's sheet draws it
     test("at 1280 the rail's head shows the statement on names in full, in view, and in the accessibility tree, and the short form is nowhere", async () => {
-      const statement = "Session names are written by the sessions themselves and are not checked. Only the id identifies a session.";
-      const short = "Names are self-written and unchecked. Only the id identifies a session.";
+      const statement = "Session names are written by the sessions themselves and are not verified. Only the id identifies a session.";
+      const short = "Names are self-written and unverified. Only the id identifies a session.";
       harness.fixture = getRelayRowFixture();
       const page = await openQueuePage(harness, MIN_WINDOW, getRestReadyText(harness.fixture));
       const shown = await page.locator(".queue-sessions > .card-bar").evaluate((bar) => {
@@ -2413,7 +2413,7 @@ describe("queue page on the mockup fixtures", () => {
       const edge = getEdgeFixture();
       const sessionId = "da5b0a2d-0000-4000-8000-000000000004";
       const harbor = { view: edge.items.find((item) => item.id === EDGE_IDS.nineOptions)!.session, row: edge.sessions.find((row) => row.name === "harbor")! };
-      const dashboard = { ...harbor.view, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" };
+      const dashboard = withKey({ ...harbor.view, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" });
       const moved = new Map<number, number>([[EDGE_IDS.declaredReport, ids.report], [EDGE_IDS.nineOptions, ids.decision]]);
       const fixture = {
         ...edge,
@@ -2421,7 +2421,7 @@ describe("queue page on the mockup fixtures", () => {
           const id = moved.get(item.id);
           return id === undefined ? item : { ...item, id, session: dashboard };
         }),
-        sessions: [...edge.sessions, { ...harbor.row, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" }],
+        sessions: [...edge.sessions, withKey({ ...harbor.row, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" })],
       };
       const shown = [];
       for (const viewport of [MIN_WINDOW, VIEWPORTS[0]]) {

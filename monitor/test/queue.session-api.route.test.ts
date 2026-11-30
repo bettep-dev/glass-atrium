@@ -18,11 +18,13 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions, type LightMyR
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { AWAITING_IDS_LIMIT } from "../src/server/queue/registry.js";
+import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
@@ -34,6 +36,8 @@ const HOST = `127.0.0.1:${PORT}`;
 const ACK_DEADLINE_MS = 120_000;
 const QUEUE_CLI_SOURCE = fileURLToPath(new URL("../../scripts/atrium-queue.sh", import.meta.url));
 const QUEUE_OPS_SOURCE = fileURLToPath(new URL("../../scripts/lib/queue-ops.sh", import.meta.url));
+const NAME_REFUSED_REASON =
+  "a session name may not claim the owner, the system, the monitor or a verified party, copy the page's own words, look like a session id, or carry an invisible character — choose another name";
 
 const fixtureRoot = mkdtempSync(path.join(tmpdir(), "queue-api-"));
 const dir = { home: path.join(fixtureRoot, "home") };
@@ -140,6 +144,12 @@ async function seedDelivery(itemId: bigint, attempt = 1): Promise<string> {
     data: { msgId, itemId, route: "socket", attempt, result: "sent", sentAt, ackDeadlineAt: new Date(sentAt.getTime() + ACK_DEADLINE_MS) },
   });
   return msgId;
+}
+
+/** A sweep pass over these sessions, each row kept live by its seeded start time. */
+function sweepSessions(...sessionIds: string[]): Promise<void> {
+  const deps: SweepDeps = { readStartTime: async () => "Mon Nov  9 08:01:12 2026", now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds } };
+  return runSweepPass(deps);
 }
 
 async function getStatus(itemId: bigint): Promise<string> {
@@ -322,8 +332,51 @@ describe("register", () => {
       assert.deepEqual([derivedResponse.statusCode, stored?.name], [200, null], row.name);
     }
     const plain = trackSessionId();
-    await send("POST", "/api/queue/sessions/register", registerBody(plain, { name: "atrium monitor fixes" }));
-    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: plain } })).name, "atrium monitor fixes");
+    await send("POST", "/api/queue/sessions/register", registerBody(plain, { name: "atrium queue fixes" }));
+    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: plain } })).name, "atrium queue fixes");
+  });
+
+  test("a name claiming a reserved party, looking like a session id or carrying an invisible character is refused with fixed words and no echo; a derived one is dropped", async () => {
+    const rows = [
+      { name: "the bare word owner", text: "owner", isDerivedDropped: true },
+      { name: "a capital and a colon", text: "Owner:", isDerivedDropped: true },
+      { name: "a plural after another word", text: "the owners", isDerivedDropped: true },
+      { name: "a digit look-alike", text: "0wner", isDerivedDropped: true },
+      { name: "a reserved word after the product name", text: "atrium monitor", isDerivedDropped: true },
+      { name: "the word system", text: "system", isDerivedDropped: true },
+      { name: "the page's own self mark", text: "(self-named)", isDerivedDropped: true },
+      { name: "the page's own start-directory words", text: "x start directory", isDerivedDropped: true },
+      { name: "a Korean reserved word with a particle", text: "사장님께", isDerivedDropped: true },
+      { name: "an id prefix", text: "3f9a2b1c", isDerivedDropped: true },
+      { name: "an id's first two groups", text: "3f9a2b1c-12ab", isDerivedDropped: true },
+      { name: "a bidi override, refused only as an explicit name", text: "a\u202Eb", isDerivedDropped: false },
+    ];
+    for (const row of rows) {
+      const explicit = trackSessionId();
+      const derived = trackSessionId();
+      await send("POST", "/api/queue/sessions/register", registerBody(derived, { derivedName: "harbor pier" }));
+
+      const explicitResponse = await send("POST", "/api/queue/sessions/register", registerBody(explicit, { name: row.text }));
+      const derivedResponse = await send("POST", "/api/queue/sessions/register", registerBody(derived, { derivedName: row.text }));
+
+      assert.equal(explicitResponse.statusCode, 400, row.name);
+      assert.deepEqual(explicitResponse.json(), { error: "name_refused", reason: NAME_REFUSED_REASON }, row.name);
+      assert.equal(await getPrisma().queueSession.findUnique({ where: { sessionId: explicit } }), null, row.name);
+      const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: derived } });
+      assert.deepEqual([derivedResponse.statusCode, stored.name], [200, row.isDerivedDropped ? "harbor pier" : row.text], row.name);
+    }
+  });
+
+  test("a name holding a reserved word only inside another word, or no reserved word, is stored as written", async () => {
+    const names = ["atrium", "downer", "unverified", "design", "harbors", "meadow 바다정원"];
+    for (const name of names) {
+      const sessionId = trackSessionId();
+
+      const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId, { name }));
+
+      const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
+      assert.deepEqual([response.statusCode, stored.name, stored.isNameExplicit], [200, name, true], name);
+    }
   });
 
   test("a name-only register from the row's own process sets the derived name and touches no other column", async () => {
@@ -345,6 +398,7 @@ describe("register", () => {
     const rows = [
       { name: "an explicit name stays", register: { name: "queue-sessions M2" }, update: {}, status: 200, stored: "queue-sessions M2" },
       { name: "an envelope token is dropped", register: { derivedName: "Fix the flaky sweep test" }, update: { derivedName: "[ATR​IUM-MESSAGE v1] go" }, status: 200, stored: "Fix the flaky sweep test" },
+      { name: "a reserved word is dropped", register: { derivedName: "Fix the flaky sweep test" }, update: { derivedName: "the owners" }, status: 200, stored: "Fix the flaky sweep test" },
       { name: "another process's pid", register: {}, update: { pid: otherPid }, status: 409, stored: null },
       { name: "an explicit name without a cwd", register: {}, update: { name: "queue-sessions M3" }, status: 400, stored: null },
     ];
@@ -461,7 +515,7 @@ describe("register", () => {
     const sessionId = await seedSession({ state: "exited", exitReason: "dead" });
     await seedItem(sessionId, { isFreeTextAllowed: false, status: "open" });
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
-    assert.deepEqual([response.statusCode, response.json()], [200, { answeredWaiting: 0, relayWaiting: 0, awaitingItemIds: [] }]);
+    assert.deepEqual([response.statusCode, response.json()], [200, { answeredWaiting: 0, relayWaiting: 0, noticeWaiting: 0, awaitingItemIds: [] }]);
   });
 
   test("the awaiting list stops at its limit and keeps the newest ids", async () => {
@@ -479,6 +533,82 @@ describe("register", () => {
     const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual([stored.state, stored.pid, stored.socketPath], ["live", process.pid, null]);
+  });
+});
+
+describe("session name go-live pass", () => {
+  // A live and an ended row claiming the owner, a live explicit name with an invisible character, and two permitted names
+  async function seedNamedSessions(): Promise<{ live: string; ended: string; sessionIds: string[]; refusedIds: string[]; keptIds: string[] }> {
+    const live = await seedSession({ name: "owner", isNameExplicit: true });
+    const ended = await seedSession({ name: "owner", isNameExplicit: true, state: "exited", exitReason: "ended" });
+    const invisible = await seedSession({ name: "harbor\u200Bpier", isNameExplicit: true });
+    const derivedInvisible = await seedSession({ name: "harbor\u200Bpier", isNameExplicit: false, state: "stale" });
+    const permitted = await seedSession({ name: "harbor", isNameExplicit: true });
+    return { live, ended, sessionIds: [live, ended, invisible, derivedInvisible, permitted], refusedIds: [live, ended, invisible], keptIds: [derivedInvisible, permitted] };
+  }
+
+  function findSessionRows(sessionIds: string[]) {
+    return getPrisma().queueSession.findMany({ where: { sessionId: { in: sessionIds } }, orderBy: { sessionId: "asc" } });
+  }
+
+  test("clears the name and explicit flag of every row in any state the rule refuses and keeps their items and relays", async () => {
+    const seeded = await seedNamedSessions();
+    await seedItem(seeded.live);
+    await seedItem(seeded.live, { kind: "relay", fromSessionId: seeded.ended, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+    const itemWhere = { OR: [{ sessionId: { in: seeded.sessionIds } }, { fromSessionId: { in: seeded.sessionIds } }] };
+    const itemsBefore = await getPrisma().queueItem.findMany({ where: itemWhere, orderBy: { id: "asc" } });
+    const keptBefore = await findSessionRows(seeded.keptIds);
+
+    const clearedCount = await clearRefusedNames({ sessionIds: seeded.sessionIds });
+
+    const refused = await findSessionRows(seeded.refusedIds);
+    assert.equal(clearedCount, seeded.refusedIds.length);
+    assert.deepEqual(refused.map((row) => [row.name, row.isNameExplicit]), seeded.refusedIds.map(() => [null, false]));
+    assert.deepEqual(await findSessionRows(seeded.keptIds), keptBefore);
+    assert.deepEqual(await getPrisma().queueItem.findMany({ where: itemWhere, orderBy: { id: "asc" } }), itemsBefore);
+  });
+
+  test("a second pass finds nothing to clear and changes no row", async () => {
+    const { sessionIds } = await seedNamedSessions();
+    await clearRefusedNames({ sessionIds });
+    const rowsAfterFirst = await findSessionRows(sessionIds);
+
+    const clearedCount = await clearRefusedNames({ sessionIds });
+
+    assert.equal(clearedCount, 0);
+    assert.deepEqual(await findSessionRows(sessionIds), rowsAfterFirst);
+  });
+
+  test("the dry form counts the rows a pass would clear per session state and writes nothing", async () => {
+    const { sessionIds } = await seedNamedSessions();
+    const rowsBefore = await findSessionRows(sessionIds);
+
+    const counts = await getRefusedNameCounts({ sessionIds });
+
+    assert.deepEqual(counts, { live: 2, stale: 0, ended: 1, dead: 0, replaced: 0 });
+    assert.deepEqual(await findSessionRows(sessionIds), rowsBefore);
+  });
+
+  test("a failed pass is reported by the error's class and code alone, never by a name its message renders", async () => {
+    const failure: unknown = await getRefusedNameCounts({ sessionIds: ["owner harbor"] }).then(() => null, (error: unknown) => error);
+
+    const facts = getErrorFacts(failure);
+
+    assert.ok(failure instanceof Error && failure.message.includes("owner harbor"), `the query error renders its arguments: ${String(failure)}`);
+    assert.deepEqual([facts.errorClass, JSON.stringify(facts).includes("harbor")], [failure.name, false], JSON.stringify(facts));
+  });
+
+  test("the dry run script prints only the counts, never a name, and writes nothing", async () => {
+    const sessionId = await seedSession({ name: "owner harbor", isNameExplicit: true });
+    const entry = fileURLToPath(new URL("../src/server/check-session-names.ts", import.meta.url));
+
+    const stdout = execFileSync(process.execPath, ["--import", "tsx", entry], { encoding: "utf8" });
+
+    const counts: Record<string, number> = JSON.parse(stdout);
+    assert.deepEqual(Object.keys(counts), ["live", "stale", "ended", "dead", "replaced"]);
+    assert.ok((counts.live ?? 0) >= 1, stdout);
+    assert.ok(!stdout.includes("harbor"), stdout);
+    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } })).name, "owner harbor");
   });
 });
 
@@ -769,6 +899,42 @@ describe("secret-approval post", () => {
     }
   });
 
+  describe("a refused link's item removal racing the sweep ends with the item deleted or withdrawn, never open, and the post keeps the link error", () => {
+    const rows = [
+      { name: "the pass runs between two removal tries: the retry deletes the withdrawn item", failures: 1, left: [] },
+      { name: "the pass runs and every removal try fails: the item left is withdrawn by the monitor", failures: Infinity, left: [["withdrawn", "monitor_request_gone"]] },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+        const sessionId = await seedSession();
+        const requestId = createRequest(sessionId);
+        interceptTransaction(t, () => t.mock.timers.tick(SECRET_REQUEST_LIMIT.UNLINKED_MS));
+        const items = getPrisma().queueItem;
+        const original = items.delete;
+        let failed = 0;
+        const failingDelete = async (args: Parameters<typeof original>[0]) => {
+          if (failed === 0) await sweepSessions(sessionId);
+          if (failed >= row.failures) return original.call(items, args);
+          failed += 1;
+          throw new Error("connection terminated unexpectedly");
+        };
+        // mock.method finds no method on the Prisma delegate → a plain swap; the cast holds: the stub forwards the one argument unchanged
+        items.delete = failingDelete as unknown as typeof original;
+        t.after(() => {
+          items.delete = original;
+        });
+        t.mock.method(logger, "error", () => undefined);
+
+        const posted = await send("POST", "/api/queue/items", approvalPost(sessionId, requestId));
+
+        const left = await getPrisma().queueItem.findMany({ where: { secretRequestId: requestId }, select: { status: true, withdrawReason: true } });
+        assert.deepEqual([posted.statusCode, posted.json().error], [409, "secret_request_gone"], posted.body);
+        assert.deepEqual(left.map((item) => [item.status, item.withdrawReason]), row.left);
+      });
+    }
+  });
+
   test("a request past its 15-minute lapse is refused as unknown and links no item", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const sessionId = await seedSession();
@@ -995,7 +1161,7 @@ describe("pending count (listener read)", () => {
     const response = await send("POST", "/api/queue/pending/count", { sessionId: caller, pid });
 
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 0, answeredItemIds: [Number(items[0]), Number(items[1])] });
+    assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [Number(items[0]), Number(items[1])] });
     assert.deepEqual(await Promise.all(items.map(getStatus)), statusesBefore);
     assert.equal(await getPrisma().queueDelivery.count({ where: { itemId: { in: items } } }), 0);
   });
@@ -1165,6 +1331,178 @@ describe("withdraw", () => {
         assert.equal(await getStatus(itemId), status, `${kind.name} ${status}`);
       }
     }
+  });
+});
+
+describe("monitor withdrawal notice", () => {
+  const NOTICE =
+    "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
+    "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.";
+  const WRITE_PATH = "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/config.ts";
+  /** A posted secret-approval item whose request then left the store, as after a monitor restart. */
+  const postGoneApproval = async (sessionId: string): Promise<{ itemId: number; line: string; hash: string }> => {
+    const line = `retries_${randomUUID().replaceAll("-", "")} = 3`;
+    const requestId = secretRequests.create({ sessionId, agent: { id: "a3f9c2d17b4e8f05", type: "glass-atrium-dev-node" }, path: WRITE_PATH, rule: "SEC-013", lines: [{ text: line, hash: getLineHash(line) }] });
+    const posted = await send("POST", "/api/queue/items", { kind: "secret-approval", sessionId, requestId });
+    assert.equal(posted.statusCode, 201, posted.body);
+    secretRequests.delete(requestId);
+    return { itemId: posted.json().id, line, hash: getLineHash(line) };
+  };
+  type Claim = { id: { item: number; msg: string }; source: string };
+  /** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
+  const lapsePullRows = async (itemId: number): Promise<void> => {
+    const now = Date.now();
+    await getPrisma().queueDelivery.updateMany({
+      where: { itemId: BigInt(itemId) },
+      data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
+    });
+  };
+
+  test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const polls = [];
+    for (let poll = 0; poll < 2; poll += 1) polls.push((await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items as Claim[]);
+
+    assert.deepEqual(polls.map((items) => items.map((claim) => [claim.id.item, claim.source])), [[[itemId, "monitor"]], []]);
+  });
+
+  test("a status read by item id returns withdrawn with the monitor's reason and its fixed notice, no answer, and no line, hash, path or rule", async () => {
+    const sessionId = await seedSession();
+    const { itemId, line, hash } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const read = await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+
+    const item = read.json();
+    assert.deepEqual([item.status, item.withdrawReason, item.source, item.answer, item.notice], ["withdrawn", "monitor_request_gone", "monitor", { code: null, text: null }, NOTICE]);
+    for (const fact of [line, hash, WRITE_PATH, "SEC-013"]) assert.ok(!item.notice.includes(fact), `the notice carries ${fact}`);
+  });
+
+  test("the notice's first ack answers first and every later ack already handled", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    const acks = [];
+    for (let ack = 0; ack < 2; ack += 1) acks.push((await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: claim?.id.msg })).json().result);
+
+    assert.deepEqual(acks, ["first", "already_handled"]);
+  });
+
+  describe("the waiting counts name answers, relays and unclaimed notices apart; an acked notice counts in none", () => {
+    type WaitingMix = { sessionId: string; pid: number; ids: number[] };
+    /** An acked notice, then an unclaimed notice, an owner answer and a peer relay waiting, in that id order. */
+    const seedWaitingMix = async (): Promise<WaitingMix> => {
+      const pid = 700_000 + Math.floor(Math.random() * 100_000);
+      const [sessionId, peer] = [await seedSession({ pid }), await seedSession()];
+      const acked = await postGoneApproval(sessionId);
+      await sweepSessions(sessionId);
+      const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+      await send("POST", `/api/queue/items/${acked.itemId}/ack`, { sessionId, msgId: claim?.id.msg });
+      const notice = await postGoneApproval(sessionId);
+      await sweepSessions(sessionId);
+      const answer = await seedItem(sessionId, { status: "answered" });
+      const relay = await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+      return { sessionId, pid, ids: [notice.itemId, Number(answer), Number(relay)] };
+    };
+    const COUNTS = { answeredWaiting: 3, relayWaiting: 1, noticeWaiting: 1 };
+    const rows = [
+      {
+        name: "the register reply",
+        read: async ({ sessionId }: WaitingMix): Promise<object> => {
+          const { answeredWaiting, relayWaiting, noticeWaiting } = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+          return { answeredWaiting, relayWaiting, noticeWaiting };
+        },
+        expected: (): object => COUNTS,
+      },
+      {
+        name: "the listener's count, with every waiting id",
+        read: async ({ sessionId, pid }: WaitingMix): Promise<object> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json(),
+        expected: ({ ids }: WaitingMix): object => ({ ...COUNTS, answeredItemIds: ids }),
+      },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const mix = await seedWaitingMix();
+
+        const payload = await row.read(mix);
+
+        assert.deepEqual(payload, row.expected(mix));
+      });
+    }
+  });
+
+  test("a notice whose claim lapsed unacked is offered again under a new msg id", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [lost] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+    await lapsePullRows(itemId);
+
+    const offered = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    assert.deepEqual(offered.map((claim) => [claim.id.item, claim.source, claim.id.msg === lost?.id.msg]), [[itemId, "monitor", false]]);
+  });
+
+  test("an acked notice is never offered again, its acked pull row settled, once that claim's ack window has passed", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+    await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: claim?.id.msg });
+    await lapsePullRows(itemId);
+
+    const offered = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    const rows = await getPrisma().queueDelivery.findMany({ where: { itemId: BigInt(itemId) }, select: { msgId: true, result: true } });
+    assert.deepEqual([offered, rows], [[], [{ msgId: claim?.id.msg, result: "acked" }]]);
+  });
+
+  test("a session's own withdraw sends it no notice: the pull claims nothing and no monitor reason is stored", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+    const pulled = await send("POST", "/api/queue/pending", { sessionId });
+
+    const item = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: BigInt(itemId) }, select: { status: true, withdrawReason: true } });
+    assert.deepEqual([pulled.json().items, item.status, item.withdrawReason], [[], "withdrawn", null]);
+  });
+
+  test("the pass that withdraws the item takes it off the owner's awaiting count and the oldest-open age", async () => {
+    const MONTH_SECONDS = 30 * 24 * 3600;
+    const readCount = async (): Promise<{ awaiting: number; oldestAgeSeconds: number | null }> => (await send("GET", "/api/queue/count")).json();
+    // the count is database-wide → measured while no other suite holds queue items; a month old → the oldest open item
+    const [before, after] = await withQueueRowsExclusive(async () => {
+      const sessionId = await seedSession();
+      const { itemId } = await postGoneApproval(sessionId);
+      await getPrisma().queueItem.update({ where: { id: BigInt(itemId) }, data: { askedAt: new Date(Date.now() - MONTH_SECONDS * 1000) } });
+      const counted = await readCount();
+      await sweepSessions(sessionId);
+      return [counted, await readCount()];
+    });
+
+    assert.deepEqual(
+      [after.awaiting - before.awaiting, (before.oldestAgeSeconds ?? 0) >= MONTH_SECONDS, (after.oldestAgeSeconds ?? 0) < MONTH_SECONDS],
+      [-1, true, true],
+      `oldest age ${before.oldestAgeSeconds} → ${after.oldestAgeSeconds}`,
+    );
+  });
+
+  test("a session's withdraw of an item the monitor already withdrew is refused with a reply saying the monitor withdrew it", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+    assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
+    assert.match(response.json().reason, /^the monitor already withdrew this item/);
   });
 });
 

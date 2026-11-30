@@ -1,14 +1,15 @@
-// Session registry writes: register (live + replaced rule + marker clear) and deregister (exited + pid-gated marker clear).
+// Session registry writes: register (live + replaced rule + marker clear), deregister (exited + pid-gated marker clear) and the name go-live pass.
 // Lock order shared with every queue transaction: registry rows (ascending session id) before any item row.
 
 import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
-import type { Prisma, QueueItemStatus, QueuePermissionHint } from "../../generated/prisma/client.js";
+import type { Prisma, QueueItemStatus, QueuePermissionHint, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { hasEnvelopeToken } from "./envelope.js";
 import { QueueEnvironmentError, QueueRequestError } from "./errors.js";
+import { isRefusedName } from "./name-rule.js";
 import { getProcessStartTime } from "./process-start-time.js";
 import type { DeregisterBody, NameUpdateBody, PERMISSION_HINTS, RegisterBody } from "./schemas.js";
 
@@ -17,6 +18,10 @@ const DEFAULT_CONFIG_DIR_NAME = ".claude";
 // $HOME/.claude or $HOME/.claude-<name>; the label column is varchar(64)
 const CONFIG_DIR_NAME = /^\.claude(-[A-Za-z0-9._-]{1,56})?$/;
 const CONFINED_SOCKET_PATH = /^(?:\/private)?\/tmp\/cc-socks\/([1-9][0-9]{0,9})\.sock$/;
+const NAME_REFUSED_REASON =
+  "a session name may not claim the owner, the system, the monitor or a verified party, copy the page's own words, look like a session id, or carry an invisible character — choose another name";
+// Named rows the go-live pass reads per page (cursor on session id)
+const NAME_PASS_PAGE = 500;
 /** Awaiting ids a register reply carries at most (newest kept). */
 export const AWAITING_IDS_LIMIT = 200;
 // Defined here, not in the owner views → registry stays below delivery/owner-views, no import cycle
@@ -75,13 +80,14 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items in status answered waiting for one session's pull: every kind, and the peers' relays among them. */
-export interface AnsweredCount {
+/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays and the notices among them. */
+export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
+  noticeWaiting: number;
 }
 
-export interface RegisterResult extends AnsweredCount {
+export interface RegisterResult extends WaitingCount {
   /** this session's non-terminal items that expect an owner answer, newest first → the lib re-derives its awaiting marks */
   awaitingItemIds: number[];
 }
@@ -99,15 +105,36 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
     await putLiveSession(tx, body, facts);
     await markReplaced(tx, replacedIds, identity);
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
-    return { ...(await getAnsweredCount(tx, body.sessionId)), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
+    return { ...(await getWaitingCount(tx, body.sessionId, new Date())), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
 }
 
-/** The register pointer line and the listener poll read this one count → both name relays apart from owner items. */
-export async function getAnsweredCount(tx: Prisma.TransactionClient, sessionId: string): Promise<AnsweredCount> {
-  const where = { sessionId, status: "answered" } as const;
-  const [answeredWaiting, relayWaiting] = await Promise.all([tx.queueItem.count({ where }), tx.queueItem.count({ where: { ...where, kind: "relay" } })]);
-  return { answeredWaiting, relayWaiting };
+/**
+ * The register pointer line and the listener poll read this one count → both name relays and monitor notices apart from owner items.
+ * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
+ */
+export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
+  const where = getClaimableWhere(sessionId, now);
+  const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
+    tx.queueItem.count({ where }),
+    tx.queueItem.count({ where: { ...where, kind: "relay" } }),
+    tx.queueItem.count({ where: { ...where, withdrawReason: { not: null } } }),
+  ]);
+  return { answeredWaiting, relayWaiting, noticeWaiting };
+}
+
+/**
+ * What one session's pull claims: an answered item, or a monitor withdrawal notice not yet acked and held by no claim inside
+ * its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
+ */
+export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {
+  const notice = {
+    status: "withdrawn",
+    withdrawReason: { not: null },
+    deliveredAt: null,
+    deliveries: { none: { result: "sent", ackDeadlineAt: { gt: now } } },
+  } satisfies Prisma.QueueItemWhereInput;
+  return { sessionId, OR: [{ status: "answered" }, notice] };
 }
 
 /**
@@ -168,6 +195,68 @@ function getDeregisterPid(body: DeregisterBody): number | null {
   const match = CONFINED_SOCKET_PATH.exec(body.socketPath);
   if (match === null) throw new QueueRequestError(400, "invalid_socket_path", "socket path is not a cc-socks/<pid>.sock path");
   return Number(match[1]);
+}
+
+/** Rows a refused-name read counts per session state: live · stale · an exited row's exit reason. */
+export type RefusedNameCounts = Record<Exclude<QueueSessionState, "exited"> | QueueSessionExitReason, number>;
+
+interface NamedSessionRow {
+  sessionId: string;
+  name: string;
+  isNameExplicit: boolean;
+  state: QueueSessionState;
+  exitReason: QueueSessionExitReason | null;
+}
+
+/**
+ * Go-live pass (server start, before the queue routes listen): every row in any state whose stored name the name rule
+ * refuses loses its name and explicit flag; its id, items and relays stay, so the session may register a permitted name.
+ * Idempotent: a cleared row holds no name. Each write is guarded by the name read → a rename in between is kept.
+ * @param scope - only these session ids (tests); absent → every row
+ * @returns the cleared row count
+ */
+export async function clearRefusedNames(scope?: { sessionIds: string[] }): Promise<number> {
+  const rows = await findRefusedNameRows(scope);
+  if (rows.length === 0) return 0;
+  const cleared = await getPrisma().queueSession.updateMany({
+    where: { OR: rows.map(({ sessionId, name }) => ({ sessionId, name })) },
+    data: { name: null, isNameExplicit: false },
+  });
+  return cleared.count;
+}
+
+/** Dry form of clearRefusedNames for the deploy's check of the live rows: counts only, no write, no name. */
+export async function getRefusedNameCounts(scope?: { sessionIds: string[] }): Promise<RefusedNameCounts> {
+  const counts: RefusedNameCounts = { live: 0, stale: 0, ended: 0, dead: 0, replaced: 0 };
+  for (const row of await findRefusedNameRows(scope)) counts[getCountKey(row)] += 1;
+  return counts;
+}
+
+async function findRefusedNameRows(scope: { sessionIds: string[] } | undefined): Promise<NamedSessionRow[]> {
+  const refused: NamedSessionRow[] = [];
+  for (let after: string | undefined; ; ) {
+    const page = await findNamedSessionPage(scope, after);
+    refused.push(...page.filter((row) => isRefusedName(row.name, row.isNameExplicit ? "explicit" : "derived")));
+    if (page.length < NAME_PASS_PAGE) return refused;
+    after = page.at(-1)?.sessionId;
+  }
+}
+
+async function findNamedSessionPage(scope: { sessionIds: string[] } | undefined, after: string | undefined): Promise<NamedSessionRow[]> {
+  const rows = await getPrisma().queueSession.findMany({
+    where: { name: { not: null }, AND: [scope === undefined ? {} : { sessionId: { in: scope.sessionIds } }, after === undefined ? {} : { sessionId: { gt: after } }] },
+    orderBy: { sessionId: "asc" },
+    take: NAME_PASS_PAGE,
+    select: { sessionId: true, name: true, isNameExplicit: true, state: true, exitReason: true },
+  });
+  return rows.flatMap((row) => (row.name === null ? [] : [{ ...row, name: row.name }]));
+}
+
+// exited ⇔ exit reason set (queue_sessions_exit_reason_check) → an exited row counts under its reason
+function getCountKey(row: NamedSessionRow): keyof RefusedNameCounts {
+  if (row.state !== "exited") return row.state;
+  if (row.exitReason === null) throw new Error(`session row ${row.sessionId} is exited without an exit reason`);
+  return row.exitReason;
 }
 
 async function getSessionFactsOrThrow(body: RegisterBody, homeDir: string): Promise<SessionFacts> {
@@ -287,17 +376,18 @@ async function putLiveSession(tx: Prisma.TransactionClient, body: RegisterBody, 
 /**
  * Name precedence, read under the registry row lock: an explicit name (`register --name`) always wins and is flagged;
  * a derived name (job state, transcript title — re-sent at every SessionStart) replaces only a derived or absent one;
- * neither → the stored name stays. An envelope token refuses an explicit name and drops a derived one (a resumed
- * session's title may quote its own envelope, and a refused register would leave it unregistered).
- * @throws QueueRequestError 400 envelope_token
+ * neither → the stored name stays. An envelope token or the name rule (name-rule.ts) refuses an explicit name and drops a
+ * derived one (a resumed session's title may quote its own envelope, and a refused register would leave it unregistered).
+ * @throws QueueRequestError 400 envelope_token · 400 name_refused, whose body never carries the name
  */
 async function getNameUpdate(
   tx: Prisma.TransactionClient,
   body: Pick<RegisterBody, "sessionId" | "name" | "derivedName">,
 ): Promise<{ name?: string; isNameExplicit?: boolean }> {
   if (body.name !== undefined && hasEnvelopeToken(body.name)) throw new QueueRequestError(400, "envelope_token", "a session name may not carry an envelope token");
+  if (body.name !== undefined && isRefusedName(body.name, "explicit")) throw new QueueRequestError(400, "name_refused", NAME_REFUSED_REASON);
   if (body.name !== undefined) return { name: body.name, isNameExplicit: true };
-  if (body.derivedName === undefined || hasEnvelopeToken(body.derivedName)) return {};
+  if (body.derivedName === undefined || hasEnvelopeToken(body.derivedName) || isRefusedName(body.derivedName, "derived")) return {};
   const stored = await tx.queueSession.findUnique({ where: { sessionId: body.sessionId }, select: { isNameExplicit: true } });
   return stored?.isNameExplicit === true ? {} : { name: body.derivedName, isNameExplicit: false };
 }

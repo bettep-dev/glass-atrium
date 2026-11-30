@@ -2,7 +2,7 @@
 
 import { setTimeout } from "node:timers/promises";
 
-import { Prisma, type QueueItem, type QueueItemKind } from "../../generated/prisma/client.js";
+import { Prisma, type QueueItem, type QueueItemKind, type QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PullClaim } from "./delivery.js";
@@ -34,6 +34,13 @@ const SECRET_APPROVAL_ITEM = {
   recommendedCode: SECRET_APPROVAL_CODE.DECLINE,
 };
 
+/** The posting session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule. */
+const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
+  monitor_request_gone:
+    "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
+    "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.",
+};
+
 export interface QueueItemView {
   id: number;
   kind: string;
@@ -52,10 +59,14 @@ export interface QueueItemView {
   askedAt: string;
   answeredAt: string | null;
   deliveredAt: string | null;
+  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  withdrawReason: QueueItemWithdrawReason | null;
+  /** The monitor's fixed words for that withdrawal; null on every other item. */
+  notice: string | null;
   /** The owner's images on this order, reply or answer, each a local file the session reads. */
   attachments: SessionImageView[];
-  /** From the stored kind: a relay is a peer session's text, every other item carries the owner's answer or message. */
-  source: "owner" | "peer";
+  /** From the stored facts: a relay is a peer session's text, a monitor withdrawal the monitor's notice, every other item the owner's answer or message. */
+  source: "owner" | "peer" | "monitor";
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
   sender: RelaySender | null;
 }
@@ -103,7 +114,7 @@ export type ClaimView = PullClaim & SourceFacts;
 export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   const items = await getPrisma().queueItem.findMany({
     where: { id: { in: claims.map((claim) => BigInt(claim.id.item)) } },
-    select: { id: true, kind: true, fromSession: SENDER_ARGS },
+    select: { id: true, kind: true, withdrawReason: true, fromSession: SENDER_ARGS },
   });
   const byId = new Map(items.map((item) => [Number(item.id), item]));
   return claims.map((claim) => {
@@ -187,8 +198,13 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
 }
 
-function getSourceFacts(item: { kind: QueueItemKind; fromSession: RelaySenderRow | null }): SourceFacts {
-  return { source: item.kind === "relay" ? "peer" : "owner", sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
+function getSourceFacts(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null; fromSession: RelaySenderRow | null }): SourceFacts {
+  return { source: getSource(item), sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
+}
+
+function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null }): QueueItemView["source"] {
+  if (item.kind === "relay") return "peer";
+  return item.withdrawReason === null ? "owner" : "monitor";
 }
 
 function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "source" | "sender"> {
@@ -209,5 +225,7 @@ function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "sourc
     askedAt: item.askedAt.toISOString(),
     answeredAt: item.answeredAt?.toISOString() ?? null,
     deliveredAt: item.deliveredAt?.toISOString() ?? null,
+    withdrawReason: item.withdrawReason,
+    notice: item.withdrawReason === null ? null : WITHDRAWAL_NOTICE[item.withdrawReason],
   };
 }

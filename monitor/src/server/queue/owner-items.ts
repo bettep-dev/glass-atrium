@@ -166,7 +166,7 @@ async function getOpenItemOrThrow(id: number, kind: QueueItem["kind"]): Promise<
   const item = await getPrisma().queueItem.findUnique({ where: { id: BigInt(id) } });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found");
   if (item.kind !== kind) throw new QueueRequestError(409, "wrong_kind", `this action applies to a ${kind}, not a ${item.kind}`);
-  if (item.status !== "open") throw new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
+  if (item.status !== "open") throw getNotOpenError(item);
   return item;
 }
 
@@ -180,9 +180,16 @@ async function putOpenTransition(
 }
 
 async function throwNotOpen(id: number): Promise<never> {
-  const item = await getPrisma().queueItem.findUnique({ where: { id: BigInt(id) }, select: { status: true } });
+  const item = await getPrisma().queueItem.findUnique({ where: { id: BigInt(id) }, select: { status: true, withdrawReason: true } });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found");
-  throw new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
+  throw getNotOpenError(item);
+}
+
+function getNotOpenError(item: Pick<QueueItem, "status" | "withdrawReason">): QueueRequestError {
+  if (item.withdrawReason === "monitor_request_gone") {
+    return new QueueRequestError(409, "not_open", "the monitor withdrew this item because its request is gone; nothing was approved", { withdrawReason: item.withdrawReason });
+  }
+  return new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
 }
 
 function getOptionCodes(options: Prisma.JsonValue): string[] {

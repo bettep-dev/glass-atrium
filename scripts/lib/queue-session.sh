@@ -224,8 +224,9 @@ queue_get_transcript_title() {
       // (map(select(.type == "ai-title") | .aiTitle | strings) | last) // empty' 2>/dev/null || return 0
 }
 
-# The register step: the register POST → "<owner count> <relay count>" on stdout (queue_get_answered_counts), after writing back an awaiting mark for
-# each item the reply lists (the marks a SessionEnd cleared → a resumed session gets them back).
+# The register step: the register POST → "<owner count> <relay count> <notice count>" on stdout
+# (queue_get_answered_counts), after writing back an awaiting mark for each item the reply lists (the marks a
+# SessionEnd cleared → a resumed session gets them back).
 # All optional: $1 permission mode hint (dropped unless one the monitor accepts) · $2 max seconds ·
 # $3 cwd and $4 session id from a hook payload (queue_get_cwd / queue_get_session_id fallbacks) ·
 # $5 an explicit session name, already in shown form (queue_get_shown_name), sent as name ·
@@ -254,8 +255,8 @@ queue_register_session() {
   queue_get_register_counts "${session_id}" "${reply}" "${derived_name}"
 }
 
-# <session id> <register reply> <derived name sent> → "<owner count> <relay count>", after the reply's awaiting marks
-# and the name stamp (queue_put_session_name) are written; non-zero for a reply naming no count
+# <session id> <register reply> <derived name sent> → "<owner count> <relay count> <notice count>", after the reply's
+# awaiting marks and the name stamp (queue_put_session_name) are written; non-zero for a reply naming no count
 queue_get_register_counts() {
   local counts
   counts="$(queue_get_answered_counts "$2")" || return 1
@@ -264,20 +265,23 @@ queue_get_register_counts() {
   printf '%s\n' "${counts}"
 }
 
-# <register or count reply> → "<owner count> <relay count>": answeredWaiting counts every kind, relayWaiting the
-# relays among them; non-zero for a reply whose counts are no whole numbers or disagree
+# <register or count reply> → "<owner count> <relay count> <notice count>": answeredWaiting counts every kind,
+# relayWaiting the relays and noticeWaiting the monitor notices among them; non-zero for a reply whose counts are no
+# whole numbers or disagree
 queue_get_answered_counts() {
-  jq -r '[.answeredWaiting // 0, .relayWaiting // 0]
-    | if all(.[]; type == "number" and . >= 0 and floor == .) and .[0] >= .[1] then "\(.[0] - .[1]) \(.[1])"
-      else error end' <<<"$1" 2>/dev/null
+  # no noticeWaiting (a monitor older than this CLI) → 0 notices; the live monitor is updated before sessions restart
+  jq -r '[.answeredWaiting // 0, .relayWaiting // 0, .noticeWaiting // 0]
+    | if all(.[]; type == "number" and . >= 0 and floor == .) and .[0] >= .[1] + .[2]
+      then "\(.[0] - .[1] - .[2]) \(.[1]) \(.[2])" else error end' <<<"$1" 2>/dev/null
 }
 
-# <owner count> <relay count> → the line naming them and the pending command, nothing when both are 0; a relay is
-# named apart, so a peer's text never reads as an owner answer or message
+# <owner count> <relay count> <notice count> → the line naming them and the pending command, nothing when all are 0;
+# a relay and a monitor notice are named apart, so neither reads as an owner answer or message
 queue_get_count_line() {
   local fetch owner="" relay=""
   fetch="fetch them with: $(queue_get_cli_path) pending"
-  if (($1 > 0)); then owner="$1 owner queue answer(s) or message(s)"; fi
+  if (($1 > 0 || $3 > 0)); then owner="$1 owner queue answer(s) or message(s)"; fi
+  if (($3 > 0)); then owner+=", $3 monitor notice(s)"; fi
   if (($2 > 0)); then relay="$2 peer relay(s)"; fi
   if [[ -n "${owner}" && -n "${relay}" ]]; then
     printf '%s and %s wait for this session — %s\n' "${owner}" "${relay}" "${fetch}"

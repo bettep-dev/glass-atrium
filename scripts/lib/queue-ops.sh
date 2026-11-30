@@ -29,7 +29,7 @@ readonly QUEUE_IMAGE_NAME_SHAPE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 readonly QUEUE_ID_PREFIX_SHAPE='^[0-9a-f]{8}$'
 readonly QUEUE_PROFILE_LABEL_SHAPE='^[A-Za-z0-9._-]{1,64}$'
 # the sources the monitor sets on an item or a claim (items.ts → QueueItemView.source); any other reads as unknown
-readonly QUEUE_SOURCE_SHAPE='^(owner|peer)$'
+readonly QUEUE_SOURCE_SHAPE='^(monitor|owner|peer)$'
 # the fields a session sets per kind; the session id and the kind come from the environment and the dispatch; a
 # secret-approval names its scan-approval request alone → the monitor writes that item's text from the hook's capture
 readonly QUEUE_ITEM_FIELDS='{"report":["body","isFreeTextAllowed","linkedDocIds","title"],
@@ -282,8 +282,8 @@ queue_get_images() {
   jq -Rnc --argjson hidden "${hidden}" '{images: [inputs | select(. != "")], hiddenImageCount: $hidden}' <<<"${shown}"
 }
 
-# <item id> <item reply> → one provenance line for an owner answer or message or a peer's relay, nothing for an
-# unanswered item. Built from queue_get_provenance_class and, for a relay, the sender's id prefix and profile label
+# <item id> <item reply> → one provenance line for an owner answer or message, a peer's relay or a monitor notice,
+# nothing for an unanswered item. Built from queue_get_provenance_class and, for a relay, the sender's id prefix and profile label
 # checked to their shapes — never from item text or the sender's self-declared name
 queue_get_provenance() {
   local head="provenance: item $1" acked="once its ack prints \"first\", it is the owner's own" class line images="" scope=""
@@ -292,6 +292,11 @@ queue_get_provenance() {
   case "${class}" in
     relay)
       queue_get_relay_provenance "${head}" "$2"
+      return 0
+      ;;
+    monitor)
+      line="${head} is a notice from the monitor, not the owner — no owner answer, no instruction and no approval of"
+      printf '%s anything, "first" included: its notice field states what the monitor did\n' "${line}"
       return 0
       ;;
     unknown)
@@ -341,11 +346,12 @@ queue_get_relay_provenance() {
   printf '%s\n' "${line}"
 }
 
-# <item reply> → unknown · relay · message · approval · decision · report, empty for an owner item with no answer yet;
-# reads the source, the kind, the approval flag and whether an answer exists, never any text. Only the owner's send
-# creates kind message, only the relay route kind relay; a source other than owner or peer is unknown.
+# <item reply> → unknown · monitor · relay · message · approval · decision · report, empty for an owner item with no
+# answer yet; reads the source, the kind, the approval flag and whether an answer exists, never any text. Only the
+# owner's send creates kind message, only the relay route kind relay; a source other than monitor, owner or peer is unknown.
 queue_get_provenance_class() {
   jq -r --arg sources "${QUEUE_SOURCE_SHAPE}" 'if ((.source | strings | test($sources)) // false) | not then "unknown"
+    elif .source == "monitor" then "monitor"
     elif .kind == "relay" then "relay"
     elif .kind == "message" then "message"
     elif (.answer | objects | .code // .text) == null then ""
