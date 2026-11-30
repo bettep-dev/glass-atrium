@@ -80,13 +80,13 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items in status answered waiting for one session's pull: every kind, and the peers' relays among them. */
-export interface AnsweredCount {
+/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays among them. */
+export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
 }
 
-export interface RegisterResult extends AnsweredCount {
+export interface RegisterResult extends WaitingCount {
   /** this session's non-terminal items that expect an owner answer, newest first → the lib re-derives its awaiting marks */
   awaitingItemIds: number[];
 }
@@ -104,15 +104,29 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
     await putLiveSession(tx, body, facts);
     await markReplaced(tx, replacedIds, identity);
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
-    return { ...(await getAnsweredCount(tx, body.sessionId)), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
+    return { ...(await getWaitingCount(tx, body.sessionId, new Date())), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
 }
 
 /** The register pointer line and the listener poll read this one count → both name relays apart from owner items. */
-export async function getAnsweredCount(tx: Prisma.TransactionClient, sessionId: string): Promise<AnsweredCount> {
-  const where = { sessionId, status: "answered" } as const;
+export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
+  const where = getClaimableWhere(sessionId, now);
   const [answeredWaiting, relayWaiting] = await Promise.all([tx.queueItem.count({ where }), tx.queueItem.count({ where: { ...where, kind: "relay" } })]);
   return { answeredWaiting, relayWaiting };
+}
+
+/**
+ * What one session's pull claims: an answered item, or a monitor withdrawal notice not yet acked and held by no claim inside
+ * its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
+ */
+export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {
+  const notice = {
+    status: "withdrawn",
+    withdrawReason: { not: null },
+    deliveredAt: null,
+    deliveries: { none: { result: "sent", ackDeadlineAt: { gt: now } } },
+  } satisfies Prisma.QueueItemWhereInput;
+  return { sessionId, OR: [{ status: "answered" }, notice] };
 }
 
 /**

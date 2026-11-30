@@ -8,6 +8,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp, warmHotRoutes } from "./app.js";
 import { logger } from "./logger.js";
 import { assertSessionTimezoneIsUtc, disconnectPrisma, getPrisma } from "./db.js";
+import { getErrorFacts } from "./errno.js";
 import { probeBrowserLaunch } from "./clauded-docs/browser-pool.js";
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
@@ -121,7 +122,8 @@ async function main(): Promise<void> {
   try {
     app.log.info({ clearedCount: await clearRefusedNames() }, "session name go-live pass done");
   } catch (error) {
-    app.log.error({ err: error }, "session name go-live pass failed — fatal");
+    // a query error's message may render the names it read → class and code only
+    app.log.error(getErrorFacts(error), "session name go-live pass failed — fatal");
     process.exit(1);
   }
 

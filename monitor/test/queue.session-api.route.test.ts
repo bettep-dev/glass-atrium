@@ -18,6 +18,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions, type LightMyR
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
@@ -586,6 +587,15 @@ describe("session name go-live pass", () => {
 
     assert.deepEqual(counts, { live: 2, stale: 0, ended: 1, dead: 0, replaced: 0 });
     assert.deepEqual(await findSessionRows(sessionIds), rowsBefore);
+  });
+
+  test("a failed pass is reported by the error's class and code alone, never by a name its message renders", async () => {
+    const failure: unknown = await getRefusedNameCounts({ sessionIds: ["owner harbor"] }).then(() => null, (error: unknown) => error);
+
+    const facts = getErrorFacts(failure);
+
+    assert.ok(failure instanceof Error && failure.message.includes("owner harbor"), `the query error renders its arguments: ${String(failure)}`);
+    assert.deepEqual([facts.errorClass, JSON.stringify(facts).includes("harbor")], [failure.name, false], JSON.stringify(facts));
   });
 
   test("the dry run script prints only the counts, never a name, and writes nothing", async () => {
@@ -1339,6 +1349,14 @@ describe("monitor withdrawal notice", () => {
     return { itemId: posted.json().id, line, hash: getLineHash(line) };
   };
   type Claim = { id: { item: number; msg: string }; source: string };
+  /** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
+  const lapsePullRows = async (itemId: number): Promise<void> => {
+    const now = Date.now();
+    await getPrisma().queueDelivery.updateMany({
+      where: { itemId: BigInt(itemId) },
+      data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
+    });
+  };
 
   test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
     const pid = 700_000 + Math.floor(Math.random() * 100_000);
@@ -1374,6 +1392,43 @@ describe("monitor withdrawal notice", () => {
     for (let ack = 0; ack < 2; ack += 1) acks.push((await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: claim?.id.msg })).json().result);
 
     assert.deepEqual(acks, ["first", "already_handled"]);
+  });
+
+  test("the listener's count names an unclaimed notice among the items waiting and lists its id", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+
+    const response = await send("POST", "/api/queue/pending/count", { sessionId, pid });
+
+    assert.deepEqual(response.json(), { answeredWaiting: 1, relayWaiting: 0, answeredItemIds: [itemId] }, response.body);
+  });
+
+  test("a notice whose claim lapsed unacked is offered again under a new msg id", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [lost] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+    await lapsePullRows(itemId);
+
+    const offered = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    assert.deepEqual(offered.map((claim) => [claim.id.item, claim.source, claim.id.msg === lost?.id.msg]), [[itemId, "monitor", false]]);
+  });
+
+  test("an acked notice is never offered again, its acked pull row settled, once that claim's ack window has passed", async () => {
+    const sessionId = await seedSession();
+    const { itemId } = await postGoneApproval(sessionId);
+    await sweepSessions(sessionId);
+    const [claim] = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+    await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: claim?.id.msg });
+    await lapsePullRows(itemId);
+
+    const offered = (await send("POST", "/api/queue/pending", { sessionId })).json().items as Claim[];
+
+    const rows = await getPrisma().queueDelivery.findMany({ where: { itemId: BigInt(itemId) }, select: { msgId: true, result: true } });
+    assert.deepEqual([offered, rows], [[], [{ msgId: claim?.id.msg, result: "acked" }]]);
   });
 
   test("a session's own withdraw sends it no notice: the pull claims nothing and no monitor reason is stored", async () => {

@@ -4,12 +4,14 @@
 import "dotenv/config";
 
 import { disconnectPrisma } from "./db.js";
+import { getErrorFacts } from "./errno.js";
 import { getRefusedNameCounts } from "./queue/registry.js";
 
 try {
   process.stdout.write(`${JSON.stringify(await getRefusedNameCounts())}\n`);
 } catch (error) {
-  process.stderr.write(`session name check failed: ${error instanceof Error ? error.message : String(error)}\n`);
+  // a query error's message may render the names it read → class and code only
+  process.stderr.write(`session name check failed: ${JSON.stringify(getErrorFacts(error))}\n`);
   process.exitCode = 1;
 } finally {
   await disconnectPrisma();
