@@ -497,7 +497,7 @@ describe("scan-approval answer and withdraw", () => {
       const response = await raceOnHeldRow(itemId, sessionId, "sweep first");
 
       const item = await getItemRow(BigInt(itemId));
-      assert.deepEqual([response.statusCode, response.json().error], [409, "not_open"], response.body);
+      assert.deepEqual([response.statusCode, response.json().error, response.json().withdrawReason], [409, "not_open", "monitor_request_gone"], response.body);
       assert.deepEqual([item.status, item.withdrawReason, item.answerCode, item.answeredAt], ["withdrawn", "monitor_request_gone", null, null]);
     });
 
@@ -555,6 +555,31 @@ describe("scan-approval answer and withdraw", () => {
       assert.deepEqual(facts.flatMap((fact) => Object.keys(fact ?? {}).filter((key) => forbiddenKeys.includes(key))), [], row.name);
       assert.deepEqual(payloads.map((response) => capturedTexts.filter((text) => response.body.includes(text))), payloads.map(() => []), row.name);
     }
+  });
+
+  // the row's facts are the item's own: the store is never read for it, so a dropped or re-filled store changes nothing on it
+  test("an item the monitor withdrew leaves the owner list and reads in Done with its reason and no request fact, built without reading the store", async (t) => {
+    const { sessionId, requestId, itemId } = await postApproval();
+    secretRequests.delete(requestId);
+    const { processStartTime } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { processStartTime: true } });
+    await runSweepPass({ readStartTime: async () => processStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+    t.mock.method(secretRequests, "find", () => {
+      throw new Error("the owner views read the store for a monitor-withdrawn item");
+    });
+
+    const [listed, done, detail] = await Promise.all([
+      send("GET", `/api/queue/owner/items?sessionId=${sessionId}`),
+      send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`),
+      send("GET", `/api/queue/owner/items/${itemId}`),
+    ]);
+
+    const views = [...done.json().items.filter((item: { id: number }) => item.id === itemId), detail.json()];
+    assert.deepEqual(listed.json().items.map((item: { id: number }) => item.id), [], listed.body);
+    assert.deepEqual(
+      views.map((view: { status: string; withdrawReason: string | null; scanApproval: unknown }) => [view.status, view.withdrawReason, view.scanApproval]),
+      views.map(() => ["withdrawn", "monitor_request_gone", { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null }]),
+      done.body,
+    );
   });
 
   test("the session's withdraw removes its item's request, pending or approved; a refused withdraw keeps it", async () => {

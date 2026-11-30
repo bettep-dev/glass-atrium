@@ -78,6 +78,8 @@ const SCAN_APPROVAL_CID = "2026-11-26T1135_sa-verdict-a_1c7e";
 const SCAN_APPROVAL_B_CID = "2026-11-26T1135_sa-verdict-b_9a02";
 // five queue reasons re-signed in place for the scan-approval facts, caps and link removal (q-signoff.md): route, class and order kept → same digest
 const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
+// the POST /api/queue/items reason re-signed in place for the sweep's withdrawal (sr4-ruling.md, which carries its run id, no CID): route, class and order kept → same digest
+const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -670,6 +672,20 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     cids: [SCAN_REASONS_CID],
     rowCount: 122,
     sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
+    supersededBy: GONE_WITHDRAWAL_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "S5",
+    // every row carried unchanged in route, class and order, so the 122-row digest of the entry before it still verifies;
+    // one clause of the POST /api/queue/items reason replaced with the ruling's signed wording, the rest of that row and every other reason as signed before
+    // C1-C5 of the entry before it and its open condition stand, not re-judged by this verdict; conditions of this sign-off — a later change that breaks one needs a new sign-off:
+    // D1 the sweep withdraws an open secret-approval item only when the store finds no request for its id, by one update guarded on id and status open; it never changes a request in the store
+    // D2 the owner's answer write is guarded on status open in the same statement, so the sweep and the owner never both commit
+    // D3 the session notice and the owner's Done trace carry the ruling's fixed words and the item's own fields only: no captured line, hash, path or rule, and never source owner
+    cids: [GONE_WITHDRAWAL_CID],
+    rowCount: 122,
+    sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
   },
 ];
 
@@ -750,7 +766,7 @@ export const REVIEWED_ROUTES: readonly ReviewedRoute[] = [
   { route: "GET /api/queue/count", cls: "page", reason: "page calls it (nav badge and Queue page); route read: no caller input, item counts only (behind the queue Host allowlist, see notes); count function not opened at this sign-off — the build notes state relays and probe sessions' items are left out of the counts and the oldest age" },
   { route: "POST /api/queue/sessions/register", cls: "agent", reason: "no page call site; called by the session-start hook and the queue CLI (call sites as the build notes list them, not re-read); route read: the body is either a full register, which registers whatever session and config directory it names, or a name-only update sent to the name writer when it carries no cwd; no credential beyond a named session id, plus a pid on the name-only shape; body schema and both work functions not opened" },
   { route: "POST /api/queue/sessions/deregister", cls: "agent", reason: "no page call site; called by scripts/lib/queue-session.sh only; no credential, acts on whatever session id the body names; work function not opened" },
-  { route: "POST /api/queue/items", cls: "agent", reason: "no page call site; called by scripts/atrium-queue.sh only; a remote caller could post items to the owner as any session; work function not opened; a secret-approval post is a strict body of session id and request id only, any other field refused 400; it links only a request held in the store that belongs to the posting session (another session's request answers 404 as a missing one), is still pending (409 otherwise), has no item yet (409, backed by the UNIQUE secret_request_id column) and fits under the machine ceiling of 256 linked requests (429 secret_request_link_cap otherwise), checked under the session lock in the item's transaction; the link itself is made after the item's commit, outside the session lock, and a link refused then (the request lapsed, 409, or the ceiling reached, 429) removes the committed item, up to 3 tries, and the post answers with that link error; an item whose removal still fails stays open naming a request the store no longer holds, and one error log carries its item and request ids and the database error, never a line; the item's title, body and options are fixed server text, never caller text, so the item carries no line or hash" },
+  { route: "POST /api/queue/items", cls: "agent", reason: "no page call site; called by scripts/atrium-queue.sh only; a remote caller could post items to the owner as any session; work function not opened; a secret-approval post is a strict body of session id and request id only, any other field refused 400; it links only a request held in the store that belongs to the posting session (another session's request answers 404 as a missing one), is still pending (409 otherwise), has no item yet (409, backed by the UNIQUE secret_request_id column) and fits under the machine ceiling of 256 linked requests (429 secret_request_link_cap otherwise), checked under the session lock in the item's transaction; the link itself is made after the item's commit, outside the session lock, and a link refused then (the request lapsed, 409, or the ceiling reached, 429) removes the committed item, up to 3 tries, and the post answers with that link error; an item whose removal still fails stays open naming a request the store no longer holds until the next sweep pass withdraws it; nothing can approve it meanwhile, and one error log carries its item and request ids and the database error, never a line; the item's title, body and options are fixed server text, never caller text, so the item carries no line or hash" },
   { route: "GET /api/queue/items/:id", cls: "agent", reason: "no page call site; called by scripts/atrium-queue.sh and hooks/queue-turn-end-check.sh; work function read (getItemOrThrow): returns one item only when it belongs to the named session, another session's item answering the same as a missing one; returns the owner's answer, option code and free text, and every image linked to the item, an answer's images among them, as an image view carrying its absolute file path inside the queue image folder; stamps a relay's first fetch; no credential beyond a named session id" },
   { route: "POST /api/queue/pending", cls: "agent", reason: "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items" },
   { route: "POST /api/queue/items/:id/ack", cls: "agent", reason: "no page call site; called by scripts/atrium-queue.sh only; no credential beyond a named session id; work function not opened" },

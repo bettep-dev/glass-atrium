@@ -3,6 +3,7 @@
 
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +118,16 @@ const SIGNAL_REMOVAL_CID = "2026-11-25T1530_qb3-server_5e2a";
 const SCAN_APPROVAL_CIDS = ["2026-11-26T1135_sa-verdict-a_1c7e", "2026-11-26T1135_sa-verdict-b_9a02"];
 // five queue reasons re-signed in place for the scan-approval facts, caps and link removal: route, class and order kept, so the 122-row digest stays
 const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
+// the session item-post reason re-signed in place for the sweep's withdrawal of an item whose request is gone: route, class and order kept, so the 122-row digest stays
+// the SR-4 ruling carries its run id, no CID
+const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
+// the item-post clause the SR-4 ruling replaced, and its signed text in full
+const REMOVAL_CLAUSE = {
+  replaced: "an item whose removal still fails stays open naming a request the store no longer holds",
+  signed: "an item whose removal still fails stays open naming a request the store no longer holds until the next sweep pass withdraws it; nothing can approve it meanwhile",
+};
+// SHA-256 over every row's `route reason` line as the scan-reasons sign-off signed them
+const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
   "POST /api/queue/scan-approvals/consume agent",
@@ -227,9 +238,16 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the scan-reasons verdict", () => {
+  test("the latest sign-off names the reviewer and the gone-withdrawal verdict", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [SCAN_REASONS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [GONE_WITHDRAWAL_CID] });
+  });
+
+  test("the item-post reason carries the signed withdrawal clause word for word, and with the replaced clause put back every reason is the scan-reasons sign-off's text", () => {
+    const itemPost = REVIEWED_ROUTES.find((entry) => entry.route === "POST /api/queue/items");
+    const reverted = REVIEWED_ROUTES.map((entry) => (entry === itemPost ? { ...entry, reason: entry.reason.replace(REMOVAL_CLAUSE.signed, REMOVAL_CLAUSE.replaced) } : entry));
+    const digest = createHash("sha256").update(reverted.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
+    assert.deepEqual([itemPost?.reason.split(REMOVAL_CLAUSE.signed).length, digest], [2, SCAN_REASONS_TEXT_SHA256]);
   });
 
   test("every superseded table an append extended and no removal cut still verifies over the live table's leading rows, so new rows were appended, not inserted", () => {
@@ -269,6 +287,7 @@ describe("reviewer sign-offs", () => {
         [[IMAGE_PATH_ROWS_CID], IMAGE_PATH_TABLE.rowCount, IMAGE_PATH_TABLE.sha256, SIGNAL_REMOVAL_CID],
         [[SIGNAL_REMOVAL_CID], SIGNAL_REMOVAL_TABLE.rowCount, SIGNAL_REMOVAL_TABLE.sha256, SCAN_APPROVAL_CIDS[0]],
         [SCAN_APPROVAL_CIDS, SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, SCAN_REASONS_CID],
+        [[SCAN_REASONS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, GONE_WITHDRAWAL_CID],
       ],
     );
   });

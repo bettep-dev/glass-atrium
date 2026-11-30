@@ -7,6 +7,8 @@ export class QueueRequestError extends Error {
     readonly statusCode: QueueRequestStatus,
     readonly code: string,
     message: string,
+    /** Stored facts the refusal body carries beside `error` and `reason`; never caller text. */
+    readonly facts: Readonly<Record<string, string>> = {},
   ) {
     super(message);
     this.name = "QueueRequestError";

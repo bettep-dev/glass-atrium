@@ -1274,6 +1274,26 @@ describe("monitor withdrawal notice", () => {
     assert.deepEqual([pulled.json().items, item.status, item.withdrawReason], [[], "withdrawn", null]);
   });
 
+  test("the pass that withdraws the item takes it off the owner's awaiting count and the oldest-open age", async () => {
+    const MONTH_SECONDS = 30 * 24 * 3600;
+    const readCount = async (): Promise<{ awaiting: number; oldestAgeSeconds: number | null }> => (await send("GET", "/api/queue/count")).json();
+    // the count is database-wide → measured while no other suite holds queue items; a month old → the oldest open item
+    const [before, after] = await withQueueRowsExclusive(async () => {
+      const sessionId = await seedSession();
+      const { itemId } = await postGoneApproval(sessionId);
+      await getPrisma().queueItem.update({ where: { id: BigInt(itemId) }, data: { askedAt: new Date(Date.now() - MONTH_SECONDS * 1000) } });
+      const counted = await readCount();
+      await sweepSessions(sessionId);
+      return [counted, await readCount()];
+    });
+
+    assert.deepEqual(
+      [after.awaiting - before.awaiting, (before.oldestAgeSeconds ?? 0) >= MONTH_SECONDS, (after.oldestAgeSeconds ?? 0) < MONTH_SECONDS],
+      [-1, true, true],
+      `oldest age ${before.oldestAgeSeconds} → ${after.oldestAgeSeconds}`,
+    );
+  });
+
   test("a session's withdraw of an item the monitor already withdrew is refused with a reply saying the monitor withdrew it", async () => {
     const sessionId = await seedSession();
     const { itemId } = await postGoneApproval(sessionId);

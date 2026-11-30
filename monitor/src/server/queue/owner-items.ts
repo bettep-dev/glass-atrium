@@ -186,7 +186,9 @@ async function throwNotOpen(id: number): Promise<never> {
 }
 
 function getNotOpenError(item: Pick<QueueItem, "status" | "withdrawReason">): QueueRequestError {
-  if (item.withdrawReason === "monitor_request_gone") return new QueueRequestError(409, "not_open", "the monitor withdrew this item because its request is gone; nothing was approved");
+  if (item.withdrawReason === "monitor_request_gone") {
+    return new QueueRequestError(409, "not_open", "the monitor withdrew this item because its request is gone; nothing was approved", { withdrawReason: item.withdrawReason });
+  }
   return new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
 }
 

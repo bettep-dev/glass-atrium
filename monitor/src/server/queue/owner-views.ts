@@ -10,6 +10,7 @@ import {
   type QueueItem,
   type QueueItemKind,
   type QueueItemStatus,
+  type QueueItemWithdrawReason,
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
@@ -175,6 +176,8 @@ export interface OwnerItemView {
   deliveredAt: string | null;
   /** When the owner's wait ended; null while open, and on every message and relay. */
   closedAt: string | null;
+  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  withdrawReason: QueueItemWithdrawReason | null;
   /** Shared by every copy of one owner send; null → not a send, or a message sent before send ids existed. */
   sendId: string | null;
   /** The owner's images on this order, report reply or decision answer, in the order sent. */
@@ -490,6 +493,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     answeredAt: item.answeredAt?.toISOString() ?? null,
     deliveredAt: item.deliveredAt?.toISOString() ?? null,
     closedAt: item.closedAt?.toISOString() ?? null,
+    withdrawReason: item.withdrawReason,
     sendId: item.sendId,
     attachments: getImageViews(item.images),
     ...getAnswerRecordView(item),
@@ -499,14 +503,18 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
     relay: getRelayFacts(item),
-    scanApproval: getScanApprovalFacts(item.secretRequestId),
+    scanApproval: getScanApprovalFacts(item),
   };
 }
 
-function getScanApprovalFacts(requestId: string | null): ScanApprovalFacts | null {
-  if (requestId === null) return null;
-  const request = secretRequests.find(requestId);
-  if (request === null) return { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };
+const GONE_FACTS: ScanApprovalFacts = { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };
+
+// a monitor withdrawal means the store held no request → its facts are the item's own, never a store read
+function getScanApprovalFacts(item: Pick<QueueItem, "secretRequestId" | "withdrawReason">): ScanApprovalFacts | null {
+  if (item.secretRequestId === null) return null;
+  if (item.withdrawReason !== null) return GONE_FACTS;
+  const request = secretRequests.find(item.secretRequestId);
+  if (request === null) return GONE_FACTS;
   return {
     state: request.state,
     lineCount: request.hashes.length,

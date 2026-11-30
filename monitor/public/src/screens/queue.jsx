@@ -161,7 +161,8 @@ const EXIT_REASON_LABEL_Q = { ended: "Ended", dead: "Ended · process gone", rep
 // a relay copy whose session never took it: its Done row's tag, its fact and its outcome on the sheet
 const RELAY_LAPSED_Q = "Lapsed";
 const ORDER_NOTE_Q = { NO_RELAY_RECIPIENT: "No recipient of this relay takes orders now." };
-// a secret-approval card's page words: the cue and class names for the server's codes, the fixed warning, the closed-Approve reason, the gone answer
+// a secret-approval card's page words: the cue and class names for the server's codes, the fixed warning, the closed-Approve reason, the gone answer,
+// the monitor's withdrawal (its Done words and the answer it beat)
 const SCAN_Q = {
 	CUE: { literal: "Literal value", environment: "Env reference", identifier: "Name reference", member: "Field reference" },
 	CLASS: { lower: "a–z", upper: "A–Z", digit: "0–9", space: "space", symbol: "symbol", "non-ascii": "non-ASCII" },
@@ -169,6 +170,8 @@ const SCAN_Q = {
 	WARNING: "If any line holds a real password or key, decline.",
 	CLOSED: "Approve needs the captured lines on screen.",
 	GONE_ANSWER: "Not approved: the request is gone. Nothing will pass.",
+	MONITOR_WITHDRAWN: "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.",
+	MONITOR_REFUSAL: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
 };
 const EMPTY_SCAN_READ_Q = Object.freeze({ status: "loading", data: null });
 const COMPOSER_ERROR_Q = {
@@ -1599,6 +1602,7 @@ function getActionErrorQ(answer) {
 	const outage = getOutageStepQ(answer);
 	if (outage !== null) return outage;
 	if (answer.data?.error === "secret_request_gone") return SCAN_Q.GONE_ANSWER;
+	if (answer.data?.withdrawReason === "monitor_request_gone") return SCAN_Q.MONITOR_REFUSAL;
 	if (answer.status === 409) return "Refused: the item changed state. The list shows where it is now.";
 	return getRefusalReasonQ(answer) ?? "The monitor refused this action. Try again.";
 }
@@ -2196,7 +2200,7 @@ function getRowCellsQ(row, isAccountShown) {
  * followed — then a withdraw; any other end is a report marked read.
  */
 function getEndQ(item) {
-	if (item.scanApproval) return { text: getScanEndWordQ(getScanStateQ(item)) };
+	if (item.scanApproval) return getScanEndTagQ(getScanStateQ(item));
 	if (item.isAnsweredOutside) return { text: "Answered", title: "Answered outside the Queue page." };
 	if (item.answeredAt && item.kind === "report") return { text: "Replied" };
 	if (item.answeredAt) return { text: item.answer?.code ? `Answer ${item.answer.code}` : "Answered", title: ANSWER_ROUTE_LABEL_Q[item.answerRecord?.route] };
@@ -2391,7 +2395,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone }) {
 	if (item.kind === "relay") return <RelayFootQ copies={copies} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
 	if (isDone) return <EndLineQ item={item} />;
-	if (hasLeft) return <LeftQueueLineQ />;
+	if (hasLeft) return <LeftQueueLineQ error={error} />;
 	// on its way with nothing to resend and no error → no foot; the body's state lines say where it stands
 	if (item.status !== "open" && !item.canResend && !error) return null;
 	return <SheetFootQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
@@ -2598,12 +2602,12 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 /**
  * A secret approval's request on the page: the list read's state, its expiry judged against now on each read and on open.
  * The recommended option is the server's Decline → an answer with it declined, any other approved; no copy of the server's codes.
- * @returns "pending" | "expired" | "gone" | "approved" | "ended" | "declined" | "withdrawn"; null on any other item
+ * @returns "pending" | "expired" | "gone" | "approved" | "ended" | "declined" | "withdrawn" | "withdrawn_by_monitor"; null on any other item
  */
 function getScanStateQ(item, now = Date.now()) {
 	const facts = item.scanApproval;
 	if (!facts) return null;
-	if (item.status === "withdrawn") return "withdrawn";
+	if (item.status === "withdrawn") return item.withdrawReason ? "withdrawn_by_monitor" : "withdrawn";
 	if (item.answeredAt) return item.answer?.code === item.recommendedCode ? "declined" : getApprovedStateQ(facts, now);
 	if (facts.state !== "pending") return "gone";
 	return Date.parse(facts.expiresAt) <= now ? "expired" : "pending";
@@ -2629,9 +2633,11 @@ function getScanEndFactQ(item) {
 	return state === "expired" || state === "gone" ? getScanFactQ(item) : undefined;
 }
 
-function getScanEndWordQ(state) {
-	if (state === "declined") return "Declined";
-	return state === "withdrawn" ? "Withdrawn" : "Approved";
+// a done request's tag `{ text, title? }`: the monitor's withdrawal titled with its fixed words
+function getScanEndTagQ(state) {
+	if (state === "declined") return { text: "Declined" };
+	if (state === "withdrawn_by_monitor") return { text: "Withdrawn", title: SCAN_Q.MONITOR_WITHDRAWN };
+	return { text: state === "withdrawn" ? "Withdrawn" : "Approved" };
 }
 
 // Approve opens only on a waiting request whose lines are on screen
@@ -2798,6 +2804,7 @@ function getScanEndLineQ(state, at) {
 	if (state === "ended") return "Approval ended: used, expired or lost in a monitor restart.";
 	if (state === "declined") return `Declined ${at}. The line was dropped; nothing was written.`;
 	if (state === "withdrawn") return "The session withdrew the request. The line was dropped.";
+	if (state === "withdrawn_by_monitor") return SCAN_Q.MONITOR_WITHDRAWN;
 	if (state === "expired") return "Expired: no answer within 24 hours. The line was dropped.";
 	return "Gone: the monitor restarted. The session must ask again.";
 }
@@ -3075,8 +3082,14 @@ function NotePartsQ({ parts }) {
 }
 
 // answered elsewhere, withdrawn or received while on the sheet → it stays until the owner moves on, with nothing left to send
-function LeftQueueLineQ() {
-	return <div className="queue-composer"><ToneLineQ tone="info">This item left the queue.</ToneLineQ></div>;
+// `error` → the owner's action refused as the item left: why stays under the line
+function LeftQueueLineQ({ error }) {
+	return (
+		<div className="queue-composer">
+			<ToneLineQ tone="info">This item left the queue.</ToneLineQ>
+			{error && <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ>}
+		</div>
+	);
 }
 
 /** The sheet's foot: the composer in its decision or report use; an item already answered or sent → its buttons alone. */

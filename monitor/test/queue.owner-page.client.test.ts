@@ -969,6 +969,11 @@ describe("action refusal copy", () => {
     { name: "a refusal with no reason shows fixed copy", answer: { status: 400, data: { error: "invalid_input", issues: [] } }, expected: "The monitor refused this action. Try again." },
     { name: "a refusal with no body shows fixed copy", answer: { status: 400, data: null }, expected: "The monitor refused this action. Try again." },
     { name: "a state change says the list shows where the item is now", answer: { status: 409, data: { error: "conflict", reason: "item is answered" } }, expected: "Refused: the item changed state. The list shows where it is now." },
+    {
+      name: "an answer the monitor's withdrawal beat says the monitor withdrew it and nothing was approved",
+      answer: { status: 409, data: { error: "not_open", reason: "the monitor withdrew this item because its request is gone; nothing was approved", withdrawReason: "monitor_request_gone" } },
+      expected: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
+    },
   ];
   // spec §10: the page has no Refresh, so no refusal line names one
   for (const row of rows) {
@@ -2160,6 +2165,16 @@ describe("what the sheet shows", () => {
     assert.equal(collectText(head as RenderedNode).includes("Decision"), true, "the held item's letterhead");
     assert.equal(collectText(foot).replace(/\s+/g, " ").trim(), "ℹ This item left the queue.");
     assert.equal(findNodes(foot, (node) => node.type === "button" || node.type === "textarea").length, 0);
+  });
+
+  // the refused answer re-reads the list → the item leaves as the refusal lands, so the left foot still says why nothing was answered
+  test("an item that left the queue as the owner's answer was refused keeps the refusal under its left line", () => {
+    const message = "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.";
+    const { queue } = buildQueue({ busy: { id: null, error: { id: 3, message } } });
+    const tree = render("QueueSheetQ", { queue: { ...withList(queue, [arrived]), sheet: { kind: "left", id: 3, item: held } } });
+    const [foot] = byClass(tree, "card-foot");
+    const alerts = findNodes(foot, (node) => node.type === "p" && node.props?.role === "alert");
+    assert.deepEqual([collectText(foot).replace(/\s+/g, " ").trim(), alerts.length], [`ℹ This item left the queue. ✕ ${message}`, 1]);
   });
 
   test("with no row opened yet, the first row holds the list's one tab stop and no row is current", () => {
@@ -4705,6 +4720,12 @@ describe("the secret-approval card", () => {
     scanApproval: getHeldFacts("pending", FAR), ...overrides,
   });
   const READY = (lines: string[], agentType?: string) => ({ status: "ready", data: getRead(lines, agentType) });
+  const MONITOR_WITHDRAWN = "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.";
+  // the server's view of an item the monitor withdrew: the stored reason, and request facts built without the store
+  const monitorWithdrawn = () => scanItem({
+    status: "withdrawn", withdrawReason: "monitor_request_gone", closedAt: "2026-11-19T05:30:00.000Z",
+    scanApproval: { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null },
+  });
   const renderCard = (item: unknown, scanRead: unknown = READY([getLine("hello")])) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, scanRead });
   const plates = (tree: RenderedNode) => byClass(tree, "scan-plate");
   const childrenOf = (node: RenderedNode) => (node.children ?? []).flat(Infinity as 1) as Array<RenderedNode | string>;
@@ -4917,6 +4938,7 @@ describe("the secret-approval card", () => {
       { name: "approved, window over", item: answered("R1", "approved", "2020-01-01T00:00:00.000Z"), expected: "Approval ended: used, expired or lost in a monitor restart." },
       { name: "declined", item: answered("R2", "gone", null), expected: "Declined 14:54. The line was dropped; nothing was written." },
       { name: "withdrawn", item: scanItem({ status: "withdrawn", scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "The session withdrew the request. The line was dropped." },
+      { name: "withdrawn by the monitor", item: monitorWithdrawn(), expected: MONITOR_WITHDRAWN },
       { name: "pending expired", item: scanItem({ scanApproval: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" } }), expected: "Expired: no answer within 24 hours. The line was dropped." },
       { name: "gone after a monitor restart", item: scanItem({ scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Gone: the monitor restarted. The session must ask again." },
     ];
@@ -4987,6 +5009,17 @@ describe("the secret-approval card", () => {
       { name: "done, withdrawn", item: scanItem({ status: "withdrawn" }), isDone: true, expected: [["Withdrawn"], "Decision", []] },
     ];
     for (const entry of rows) test(entry.name, () => assert.deepEqual(row(entry.item, entry.isDone), entry.expected));
+  });
+
+  test("a monitor-withdrawn approval's Done row and foot line say, word for word, that nothing was approved or declined, and show no request fact", () => {
+    const item = monitorWithdrawn();
+    const tree = render("QueueRowQ", { row: { id: item.id, item, copies: [item], isDone: true }, isSelected: false, cols: ["tag", "fact"], view: { isNameShown: true, isAccountShown: false, tabStopId: item.id }, onSelect: () => undefined, onOrder: () => undefined });
+    const [tag] = byClass(tree, "queue-row-tag");
+    const [foot] = findNodes(render("EndLineQ", { item }), (node) => node.type === "p");
+    assert.deepEqual(
+      [textOf(tag), byClass(tag as RenderedNode, "queue-row-kind")[0]?.props.title, textOf(foot), foot?.props.title, byClass(renderCard(item), "scan-facts").length],
+      ["Withdrawn", MONITOR_WITHDRAWN, `Withdrawn · ${call<string>("getEndTimeQ", "2026-11-19T05:30:00.000Z")}`, MONITOR_WITHDRAWN, 0],
+    );
   });
 
   test("the sheet reads the captured lines once, from the owner read route, only while the request is pending", async () => {
