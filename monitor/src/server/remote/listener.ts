@@ -9,6 +9,7 @@ import path from "node:path";
 import type { ConnectionError, FastifyError, FastifyInstance, FastifyReply } from "fastify";
 
 import { logger } from "../logger.js";
+import { getWithin } from "./admin-routes.js";
 import { REMOTE_LIMITS, type RefusalLog, attachConnectionCaps } from "./limits.js";
 
 export interface RemoteTls {
@@ -25,7 +26,8 @@ export interface LeafNames {
   readonly address: string;
 }
 
-const REMOTE_TIMEOUTS = { HEADERS_MS: 10_000, KEEP_ALIVE_MS: 60_000 } as const;
+// close grace: above the up to 1.5 s a 304 or an answer takes under load
+const REMOTE_TIMEOUTS = { HEADERS_MS: 10_000, KEEP_ALIVE_MS: 60_000, CLOSE_GRACE_MS: 2_000 } as const;
 export const LEAF_REISSUE_AHEAD_MS = 30 * 86_400_000;
 
 /** The one answer to a request refused before any gate hook — no framework code, no echoed path. */
@@ -66,10 +68,29 @@ function refuseUnparsed(error: ConnectionError, socket: Socket, logRefusal: Refu
   socket.destroy();
 }
 
+// accepted connections per remote instance → its close reaches every one; written only by setRemoteSocketLimits
+const openConnections = new WeakMap<FastifyInstance, ReadonlySet<Socket>>();
+
 /** Header timeout and connection caps on the instance's own server; call once, before listen. */
 export function setRemoteSocketLimits(app: FastifyInstance, logRefusal: RefusalLog): void {
   app.server.headersTimeout = REMOTE_TIMEOUTS.HEADERS_MS;
-  attachConnectionCaps(app.server, REMOTE_LIMITS.CONNECTIONS, logRefusal);
+  openConnections.set(app, attachConnectionCaps(app.server, REMOTE_LIMITS.CONNECTIONS, logRefusal));
+}
+
+/**
+ * Stops listening, lets in-flight responses finish within the grace, then destroys every connection still open — a
+ * silent handshaken one and one still in its TLS handshake included → the close never waits on a peer.
+ * Resolves once the listen socket reports closed and the forced end has run.
+ * @returns how many connections were force-ended
+ */
+export async function closeRemoteApp(app: FastifyInstance): Promise<number> {
+  const closing = app.close();
+  // grace expiry is the expected path, not an error → the forced end below follows either way
+  await getWithin(closing, { waitTimeoutMs: REMOTE_TIMEOUTS.CLOSE_GRACE_MS }).catch(() => undefined);
+  const remaining = [...(openConnections.get(app) ?? [])].filter((socket) => !socket.destroyed);
+  for (const socket of remaining) socket.destroy();
+  await closing;
+  return remaining.length;
 }
 
 export async function readRemoteTls(directory: string): Promise<RemoteTls> {

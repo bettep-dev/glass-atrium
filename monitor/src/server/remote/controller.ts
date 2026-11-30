@@ -5,11 +5,13 @@ import type { NetworkInterfaceInfo } from "node:os";
 
 import type { FastifyBaseLogger } from "fastify";
 
+import { getWithin } from "./admin-routes.js";
 import type { LeafNames, RemoteTls } from "./listener.js";
 import { type ListenReason, type NetworkIdentity, type TrustedNetwork, getListenDecision } from "./network.js";
 
 export interface RemoteListenerHandle {
-  close(): Promise<void>;
+  /** @returns how many connections the close force-ended */
+  close(): Promise<number>;
   setTls(tls: RemoteTls): void;
 }
 
@@ -39,6 +41,8 @@ interface Target extends LeafNames {
 
 // a reissue that failed, or left the leaf still due, waits this long unless the network or the name changes
 const REISSUE_RETRY_MS = 3_600_000;
+// above the opener's close grace + its forced end → past it the old listener is abandoned and checks go on
+const CLOSE_TIMEOUT_MS = 5_000;
 
 interface OpenListener {
   readonly handle: RemoteListenerHandle;
@@ -52,6 +56,7 @@ export class RemoteListenerController {
   #current: OpenListener | null = null;
   #isTurnedOff = false;
   #queue: Promise<void> = Promise.resolve();
+  #pendingSync: Promise<void> | null = null;
   #reissueAttempt: { readonly key: string; readonly at: number } | null = null;
   #watch: NodeJS.Timeout | null = null;
 
@@ -73,7 +78,12 @@ export class RemoteListenerController {
 
   /** One network check; checks run one at a time and never reject → safe to call from a timer. */
   sync(): Promise<void> {
-    return this.#enqueue(() => this.#sync());
+    // at most one check waits behind the running one; later calls join it → a slow close never piles checks up
+    this.#pendingSync ??= this.#enqueue(() => {
+      this.#pendingSync = null;
+      return this.#sync();
+    });
+    return this.#pendingSync;
   }
 
   /** A device's off: closes now and every later check in this process stays closed. */
@@ -166,13 +176,14 @@ export class RemoteListenerController {
     const current = this.#current;
     if (current === null) return;
     this.#current = null;
-    try {
-      await current.handle.close();
-    } catch (error) {
-      this.deps.log?.warn({ err: error, reason }, "remote listener close failed");
-      return;
-    }
-    this.deps.log?.info({ reason }, "remote listener closed");
+    this.deps.log?.info({ reason }, "remote listener closing");
+    const closed = current.handle.close().then(
+      (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
+      (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),
+    );
+    await getWithin(closed, { waitTimeoutMs: CLOSE_TIMEOUT_MS }).catch(() => {
+      this.deps.log?.warn({ reason, timeoutMs: CLOSE_TIMEOUT_MS }, "remote listener close_timeout: the old listener is abandoned");
+    });
   }
 }
 

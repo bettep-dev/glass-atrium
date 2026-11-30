@@ -24,6 +24,7 @@ interface HarnessState {
   failOpen: boolean;
   isLeafDue: boolean;
   failReissue: boolean;
+  isCloseStalled: boolean;
   now: number;
 }
 
@@ -32,6 +33,8 @@ interface Harness {
   readonly state: HarnessState;
   readonly opened: { address: string; hostName: string | null; closed: boolean; tls: RemoteTls[] }[];
   readonly reissues: { count: number };
+  readonly checks: { count: number };
+  readonly logs: { message: string; fields: unknown }[];
 }
 
 function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enabled = true): Harness {
@@ -43,13 +46,20 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     failOpen: false,
     isLeafDue: false,
     failReissue: false,
+    isCloseStalled: false,
     now: 0,
   };
   const opened: Harness["opened"] = [];
   const reissues = { count: 0 };
+  const checks = { count: 0 };
+  const logs: Harness["logs"] = [];
+  const record = (...args: unknown[]) => logs.push({ message: String(args.find((arg) => typeof arg === "string")), fields: args[0] });
   const controller = new RemoteListenerController({
     settings: { enabled, trusted },
-    readIdentity: async () => state.identity,
+    readIdentity: async () => {
+      checks.count += 1;
+      return state.identity;
+    },
     readHostName: async () => state.hostName,
     getAddress: () => state.address,
     readTls: async () => {
@@ -69,14 +79,17 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
       const record = { address, hostName, closed: false, tls: [tls] };
       opened.push(record);
       return {
-        close: async () => {
+        close: () => {
+          if (state.isCloseStalled) return new Promise<number>(() => undefined);
           record.closed = true;
+          return Promise.resolve(0);
         },
         setTls: (next) => record.tls.push(next),
       };
     },
+    log: { info: record, warn: record },
   });
-  return { controller, state, opened, reissues };
+  return { controller, state, opened, reissues, checks, logs };
 }
 
 function getOpenAddresses(opened: Harness["opened"]): string[] {
@@ -188,6 +201,77 @@ describe("the network watch", () => {
     context.mock.timers.tick(10_000);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual([openedByWatch, opened.length], [["192.168.0.10"], 1]);
+  });
+});
+
+describe("a listener close that never ends", () => {
+  const CLOSE_BOUND_MS = 5_000;
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const getMessages = (logs: Harness["logs"]) => logs.map((entry) => entry.message);
+
+  test("the reason is logged while the close is still pending, and close_timeout at the bound, not before", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state, logs } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    const closing = logs.find((entry) => entry.message.includes("closing"));
+    context.mock.timers.tick(CLOSE_BOUND_MS - 1);
+    await flush();
+    const isTimedOutEarly = getMessages(logs).some((message) => message.includes("close_timeout"));
+    context.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual([closing?.fields, isTimedOutEarly], [{ reason: "identity_unreadable" }, false]);
+    assert.ok(getMessages(logs).some((message) => message.includes("close_timeout")));
+  });
+
+  test("the next check after a stalled close runs within one interval and reopens the listener", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const { controller, state, opened } = buildHarness();
+    await controller.sync();
+    controller.watch(10_000);
+    state.isCloseStalled = true;
+    state.identity = null;
+    context.mock.timers.tick(10_000);
+    await flush();
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    state.identity = HOME;
+    state.isCloseStalled = false;
+    context.mock.timers.tick(10_000 - CLOSE_BOUND_MS);
+    await flush();
+    assert.deepEqual(opened.map((record) => record.address), ["192.168.0.10", "192.168.0.10"]);
+  });
+
+  test("stop resolves at the bound when the close never ends", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    let isStopped = false;
+    void controller.stop().then(() => (isStopped = true));
+    await flush();
+    const isStoppedEarly = isStopped;
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    assert.deepEqual([isStoppedEarly, isStopped], [false, true]);
+  });
+
+  test("checks called during a stalled close run once behind it, never once per call", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state, checks } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    const checksBefore = checks.count;
+    for (let call = 0; call < 5; call += 1) void controller.sync();
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    assert.equal(checks.count - checksBefore, 1);
   });
 });
 

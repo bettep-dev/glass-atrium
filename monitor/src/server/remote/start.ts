@@ -30,7 +30,7 @@ import type { DeviceConnections } from "./connections.js";
 import { type RemoteListenerOpener, RemoteListenerController, getInterfaceAddress } from "./controller.js";
 import { DEVICE, createDevice, findActiveDevice, revokeAllDevices, revokeDevice } from "./devices.js";
 import type { RemoteAuditEvent, RemoteGateDeps } from "./gate.js";
-import { isLeafDue, readRemoteTls, setRemoteCertificate } from "./listener.js";
+import { closeRemoteApp, isLeafDue, readRemoteTls, setRemoteCertificate } from "./listener.js";
 import {
   type NetworkIdentity,
   type NetworkLink,
@@ -113,7 +113,7 @@ export function buildRemoteOpener(input: RemoteOpenerInput): RemoteListenerOpene
       await app.close();
       throw error;
     }
-    return { close: () => app.close(), setTls: (next) => setRemoteCertificate(app, next) };
+    return { close: () => closeRemoteApp(app), setTls: (next) => setRemoteCertificate(app, next) };
   };
 }
 

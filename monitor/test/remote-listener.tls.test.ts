@@ -4,6 +4,7 @@
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { X509Certificate, randomBytes } from "node:crypto";
 import http from "node:http";
 import { connect as connectTcp, createServer } from "node:net";
@@ -11,6 +12,7 @@ import https from "node:https";
 import type { AddressInfo } from "node:net";
 import type { Socket } from "node:net";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type PeerCertificate, type TLSSocket, checkServerIdentity as checkTlsIdentity, connect as connectTls } from "node:tls";
@@ -263,6 +265,44 @@ test("the opener admits only the bound address and the .local name at the remote
   }
   const reopened = await open(STAND_IN, "owner-mac.local", tls);
   await reopened.close();
+});
+
+/** Three connections no request completes on → the raw one first, so the server has accepted it once the two handshakes finish. */
+async function holdConnections(port: number, ca: Buffer): Promise<Socket[]> {
+  const beforeClientHello = connectTcp(port, STAND_IN);
+  beforeClientHello.on("error", () => undefined);
+  await once(beforeClientHello, "connect");
+  const silent = connectTls({ host: STAND_IN, port, ca });
+  const partialHeaders = connectTls({ host: STAND_IN, port, ca }, () => partialHeaders.write(`GET /api/health HTTP/1.1\r\nHost: ${STAND_IN}:${port}\r\n`));
+  for (const socket of [silent, partialHeaders]) socket.on("error", () => undefined);
+  await Promise.all([once(silent, "secureConnect"), once(partialHeaders, "secureConnect")]);
+  return [beforeClientHello, silent, partialHeaders];
+}
+
+test("closing the opened listener force-ends connections no request completes on, within the bound, and frees the port at once", async () => {
+  const tls = await getTls();
+  const port = await getFreePort();
+  const open = buildRemoteOpener({
+    port,
+    gate: {
+      findDevice: async () => null,
+      audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
+      connections: new DeviceConnections(),
+    },
+    registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
+    device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
+  });
+  const handle = await open(STAND_IN, null, tls);
+  const held = await holdConnections(port, tls.cert);
+  let forced: number | "close_timeout";
+  try {
+    forced = await Promise.race([handle.close(), delay(5_000, "close_timeout" as const, { ref: false })]);
+  } finally {
+    for (const socket of held) socket.destroy();
+  }
+  const reopened = await open(STAND_IN, null, tls);
+  await reopened.close();
+  assert.equal(forced, held.length);
 });
 
 test("a leaf is due when it expires within 30 days or no longer names the current host and address", async () => {
