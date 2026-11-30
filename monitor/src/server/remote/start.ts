@@ -371,9 +371,10 @@ export function buildRemoteAccessSwitch(input: RemoteAccessInput & { readonly se
       open: (settings) => openRemoteAccess(settings, input),
       isDeviceOff: () => isDeviceOff(dataDir),
       setDeviceOff: () => setDeviceOff(dataDir),
-      readIdentity: () => getNetworkIdentity(),
+      // the Mac page's reads show a failed command as nothing read → only the listener's own check closes on it
+      readIdentity: () => getNetworkIdentity().catch(() => null),
       readLink: (networkInterface) => getNetworkLink(networkInterface),
-      readHostName: () => getLocalHostName(),
+      readHostName: () => getLocalHostName().catch(() => null),
       getAddress: (networkInterface) => getInterfaceAddress(networkInterfaces(), networkInterface),
       readCertificate: () => readCaCertificate(dataDir),
       log: input.log,

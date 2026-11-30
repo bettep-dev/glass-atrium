@@ -1,5 +1,5 @@
 // Fastify server entry — the login-free app binds 127.0.0.1 ONLY (never 0.0.0.0 / ::); the opt-in remote listener is remote/start.ts.
-// Static public/ at /, API at /api/*; graceful shutdown SIGINT/SIGTERM -> queue scheduler stop, app.close() + prisma.$disconnect().
+// Static public/ at /, API at /api/*; graceful shutdown on SIGINT/SIGTERM → shutdown.ts.
 
 import "dotenv/config";
 
@@ -21,6 +21,7 @@ import { buildRemoteAuditWriter } from "./middleware/audit-log.js";
 import { RegistrationCodes } from "./remote/registration-code.js";
 import { getRemoteSettings } from "./remote/settings.js";
 import { buildRemoteAccessSwitch } from "./remote/start.js";
+import { attachShutdown } from "./shutdown.js";
 
 const HOST = process.env.ATRIUM_MONITOR_HOST ?? "127.0.0.1";
 const PORT = getMonitorPort();
@@ -55,34 +56,6 @@ const remoteAccess = buildRemoteAccessSwitch({
   log: logger,
 });
 
-function attachShutdown(app: FastifyInstance): void {
-  let shuttingDown = false;
-  const handle = (signal: NodeJS.Signals): void => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    app.log.info({ signal }, "received shutdown signal");
-    void shutdown(app, signal);
-  };
-  process.once("SIGINT", handle);
-  process.once("SIGTERM", handle);
-}
-
-async function shutdown(app: FastifyInstance, signal: NodeJS.Signals): Promise<void> {
-  try {
-    await queueScheduler?.stop();
-    await remoteAccess.stop();
-    await app.close();
-    await disconnectPrisma();
-    app.log.info({ signal }, "graceful shutdown complete");
-    process.exit(0);
-  } catch (error) {
-    app.log.error({ err: error, signal }, "graceful shutdown failed");
-    process.exit(1);
-  }
-}
-
 async function main(): Promise<void> {
   const app = await buildApp(PORT, {
     admin: {
@@ -93,7 +66,13 @@ async function main(): Promise<void> {
       access: remoteAccess,
     },
   });
-  attachShutdown(app);
+  attachShutdown(app, {
+    stopQueue: async () => {
+      await queueScheduler?.stop();
+    },
+    stopRemote: () => remoteAccess.stop(),
+    disconnect: () => disconnectPrisma(),
+  });
   // Top-level handlers — log + exit so launchd respawns cleanly.
   process.on("unhandledRejection", (reason) => {
     app.log.error({ err: reason }, "unhandledRejection");

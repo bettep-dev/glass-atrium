@@ -7,7 +7,7 @@ import type { NetworkInterfaceInfo } from "node:os";
 
 import { type RemoteListenerHandle, RemoteListenerController, getInterfaceAddress } from "../src/server/remote/controller.js";
 import type { RemoteTls } from "../src/server/remote/listener.js";
-import type { NetworkIdentity } from "../src/server/remote/network.js";
+import { type NetworkIdentity, type NetworkReadFailure, NetworkReadError } from "../src/server/remote/network.js";
 
 const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "50:0e:a5:07:1c:f2", interface: "en1" };
 const OFFICE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "a4:5e:60:11:22:33", interface: "en1" };
@@ -18,8 +18,10 @@ const HOUR_MS = 3_600_000;
 
 interface HarnessState {
   identity: NetworkIdentity | null;
+  identityFailure: NetworkReadFailure | null;
   address: string | null;
   hostName: string | null;
+  hostNameFailure: NetworkReadFailure | null;
   tls: RemoteTls | null;
   failOpen: boolean;
   isLeafDue: boolean;
@@ -40,8 +42,10 @@ interface Harness {
 function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enabled = true): Harness {
   const state: HarnessState = {
     identity: HOME,
+    identityFailure: null,
     address: "192.168.0.10",
     hostName: "studio-mac.local",
+    hostNameFailure: null,
     tls: LEAF,
     failOpen: false,
     isLeafDue: false,
@@ -58,9 +62,13 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     settings: { enabled, trusted },
     readIdentity: async () => {
       checks.count += 1;
+      if (state.identityFailure !== null) throw new NetworkReadError(state.identityFailure);
       return state.identity;
     },
-    readHostName: async () => state.hostName,
+    readHostName: async () => {
+      if (state.hostNameFailure !== null) throw new NetworkReadError(state.hostNameFailure);
+      return state.hostName;
+    },
     getAddress: () => state.address,
     readTls: async () => {
       if (state.tls === null) throw new Error("ENOENT leaf.pem");
@@ -187,6 +195,35 @@ describe("opening and closing with the network", () => {
     await controller.stop();
     assert.deepEqual(getOpenAddresses(opened), []);
   });
+});
+
+describe("a network read that fails", () => {
+  // a hardware address in any octet form, or a Wi-Fi name field → never in the log
+  const NETWORK_SECRET_PATTERN = /\b[0-9a-f]{1,2}(?::[0-9a-f]{1,2}){5}\b|ssid/i;
+  const rows: { name: string; target: "identityFailure" | "hostNameFailure"; failure: NetworkReadFailure }[] = [
+    { name: "the route read timed out", target: "identityFailure", failure: { read: "route", kind: "timeout", elapsedMs: 2_004, limitMs: 2_000 } },
+    { name: "configd's service read exited non-zero", target: "identityFailure", failure: { read: "Service", kind: "exit", exitCode: 1, signal: null } },
+    { name: "the host name read timed out", target: "hostNameFailure", failure: { read: "LocalHostName", kind: "timeout", elapsedMs: 2_011, limitMs: 2_000 } },
+    { name: "the host name read was killed", target: "hostNameFailure", failure: { read: "LocalHostName", kind: "exit", exitCode: null, signal: "SIGKILL" } },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: one identity_unreadable close naming the read, and the next good read reopens on the confirmed names`, async () => {
+      const { controller, state, opened, logs } = buildHarness();
+      await controller.sync();
+      state[row.target] = row.failure;
+      await controller.sync();
+      state[row.target] = null;
+      await controller.sync();
+      await controller.sync();
+      const closing = logs.filter((entry) => entry.message.includes("closing")).map((entry) => entry.fields);
+      assert.deepEqual(closing, [{ reason: "identity_unreadable", ...row.failure }]);
+      assert.deepEqual(opened.map((record) => [record.address, record.hostName, record.closed]), [
+        ["192.168.0.10", "studio-mac.local", true],
+        ["192.168.0.10", "studio-mac.local", false],
+      ]);
+      assert.doesNotMatch(JSON.stringify(logs), NETWORK_SECRET_PATTERN);
+    });
+  }
 });
 
 describe("the network watch", () => {

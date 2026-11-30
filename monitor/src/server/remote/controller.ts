@@ -7,7 +7,14 @@ import type { FastifyBaseLogger } from "fastify";
 
 import { getWithin } from "./admin-routes.js";
 import type { LeafNames, RemoteTls } from "./listener.js";
-import { type ListenReason, type NetworkIdentity, type TrustedNetwork, getListenDecision } from "./network.js";
+import {
+  type ListenReason,
+  type NetworkIdentity,
+  type NetworkReadFailure,
+  type TrustedNetwork,
+  NetworkReadError,
+  getListenDecision,
+} from "./network.js";
 
 export interface RemoteListenerHandle {
   /** @returns how many connections the close force-ended */
@@ -20,8 +27,9 @@ export type RemoteListenerOpener = (address: string, hostName: string | null, tl
 
 export interface RemoteControllerDeps {
   readonly settings: { readonly enabled: boolean; readonly trusted: readonly TrustedNetwork[] };
+  /** rejects with NetworkReadError when a command fails */
   readonly readIdentity: () => Promise<NetworkIdentity | null>;
-  /** `<name>.local`; null when unreadable */
+  /** `<name>.local`; null when unusable; rejects with NetworkReadError when the command fails */
   readonly readHostName: () => Promise<string | null>;
   /** IPv4 address of the named interface; null when it has none */
   readonly getAddress: (networkInterface: string) => string | null;
@@ -119,6 +127,8 @@ export class RemoteListenerController {
       await this.#close("network_changed");
       await this.#open(found.target, tls);
     } catch (error) {
+      // first failed read closes → never kept open, nor keyed, on a network it could not confirm
+      if (error instanceof NetworkReadError) return await this.#close("identity_unreadable", error.failure);
       this.deps.log?.warn({ err: error }, "remote listener check failed — closing");
       await this.#close("check_failed");
     }
@@ -172,11 +182,12 @@ export class RemoteListenerController {
     this.deps.log?.info("remote listener leaf reissued");
   }
 
-  async #close(reason: string): Promise<void> {
+  /** @param readFailure - the failed read behind an identity_unreadable close → named on the closing line */
+  async #close(reason: string, readFailure?: NetworkReadFailure): Promise<void> {
     const current = this.#current;
     if (current === null) return;
     this.#current = null;
-    this.deps.log?.info({ reason }, "remote listener closing");
+    this.deps.log?.info({ reason, ...readFailure }, "remote listener closing");
     const closed = current.handle.close().then(
       (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
       (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),

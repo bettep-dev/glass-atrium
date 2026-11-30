@@ -374,12 +374,20 @@ async function putAccessOff(request: FastifyRequest, deps: RemoteAdminDeps): Pro
   return { failed, revoked };
 }
 
-/** @returns the work's value; rejects once the wait bound passes, the work left running */
+/** The wait bound passed → told apart from the work's own failure. */
+export class WaitTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`no answer within ${timeoutMs} ms`);
+    this.name = "WaitTimeoutError";
+  }
+}
+
+/** @returns the work's value; rejects with WaitTimeoutError once the wait bound passes, the work left running */
 export async function getWithin<T>(work: Promise<T>, deps: Pick<RemoteAdminDeps, "waitTimeoutMs">): Promise<T> {
   const timeoutMs = deps.waitTimeoutMs ?? WAIT_TIMEOUT_MS;
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+    timer = setTimeout(() => reject(new WaitTimeoutError(timeoutMs)), timeoutMs);
   });
   try {
     return await Promise.race([work, timeout]);
