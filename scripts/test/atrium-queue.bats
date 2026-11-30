@@ -1151,14 +1151,19 @@ SHIM
   done
 }
 
-@test "register names the waiting count and the absolute pending command when answers wait" {
+@test "register names the waiting counts, a monitor notice apart from the owner's, and the absolute pending command" {
   start_stub
-  set_reply 200 '{"answeredWaiting":3}'
-  run_cli register
-  [[ "${status}" -eq 0 && "${output}" == *"3 owner queue answer(s) or message(s) wait"* && "${output}" == *"${GA_ROOT}/scripts/atrium-queue.sh pending"* ]] || {
-    echo "status=${status} ${output}${stderr}"
-    return 1
-  }
+  local row label reply want
+  for row in "answers, a monitor with no notice count|{\"answeredWaiting\":3}|3 owner queue answer(s) or message(s) wait" \
+    "an answer and a notice|{\"answeredWaiting\":2,\"noticeWaiting\":1}|1 owner queue answer(s) or message(s), 1 monitor notice(s) wait"; do
+    IFS='|' read -r label reply want <<<"${row}"
+    set_reply 200 "${reply}"
+    run_cli register
+    [[ "${status}" -eq 0 && "${output}" == *"${want} for this session — fetch them with: ${GA_ROOT}/scripts/atrium-queue.sh pending"* ]] || {
+      echo "row ${label}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
 }
 
 # the one line the CLI prints to start this session's wait, and the one it prints while a wait of this session runs

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # queue-session-register.sh — SessionStart hook (startup · resume · fork · clear): registers this session
 # with the Atrium owner queue, writes back the awaiting marks the reply lists (queue_register_session) and, when owner
-# answers or messages or peer relays wait for it, prints one context line naming each count and the CLI pending
-# command — never their text; a project or local MCP server shadowing the queue server's name adds one line.
+# answers or messages, monitor notices or peer relays wait for it, prints one context line naming each count and the
+# CLI pending command — never their text; a project or local MCP server shadowing the queue server's name adds one line.
 # Disposition noop: fail-open, always exit 0 with nothing printed on any failure (monitor down, slow or
 # refusing). No block channel (SessionStart cannot block).
 
@@ -44,8 +44,8 @@ fi
 queue_set_shadow_mark "$(queue_get_session_id "${session_id}")" "${shown_dir}" || true
 # shellcheck disable=SC2310  # a failed register is the fail-open exit, never an errexit
 counts="$(queue_register_session "${hint}" "" "${start_dir}" "${session_id}" "" "${transcript}" 2>/dev/null)" || exit 0
-IFS=' ' read -r owner_count relay_count <<<"${counts}"
-line="$(queue_get_count_line "${owner_count}" "${relay_count}")"
+IFS=' ' read -r owner_count relay_count notice_count <<<"${counts}"
+line="$(queue_get_count_line "${owner_count}" "${relay_count}" "${notice_count}")"
 if [[ -n "${line}" ]]; then
   # subshell write → no interrupt from an un-waited child reaches it; the exit stays 0 either way
   (printf '[ATRIUM-QUEUE] %s\n' "${line}") || true

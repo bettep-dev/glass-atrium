@@ -54,8 +54,8 @@ readonly LISTEN_REARM_LINE='the listener re-arms and nothing arrived for this se
 is_listening=false
 listen_child=""
 listen_count=0
-# the relays among listen_count, read with it → the wake names them apart (queue_get_count_line)
-listen_relay_count=0
+# listen_count split "<owner> <relay> <notice>", read with it → the wake names each apart (queue_get_count_line)
+listen_counts="0 0 0"
 listen_set=""
 LISTEN_OUT=""
 main() {
@@ -564,7 +564,7 @@ set_listen_count() {
   code="$(queue_get_reply_code "${reply}")"
   if [[ "${code}" == 404 || "${code}" == 409 ]] && (($2 == 1)); then
     listen_count=0
-    listen_relay_count=0
+    listen_counts="0 0 0"
     listen_set=""
     return 0
   fi
@@ -586,7 +586,7 @@ set_listen_answered() {
   # shellcheck disable=SC2310  # unreadable counts → the named failure
   counts="$(queue_get_answered_counts "$1")" || fail 1 "the monitor's count reply is malformed"
   listen_count="${answered%%:*}"
-  listen_relay_count="${counts#* }"
+  listen_counts="${counts}"
   listen_set="${answered}"
 }
 
@@ -644,11 +644,12 @@ get_announce_count() {
 # <count> → the wake line: the count and the pending command, or the re-arm line at 0; subshell write → no interrupt
 # from an un-waited child reaches it, and the exit comes from the caller's code path
 print_wake() {
-  local line
+  local line owner relay notice
   if (($1 == 0)); then
     line="${LISTEN_WAKE_LEAD} ${LISTEN_REARM_LINE}"
   else
-    line="${LISTEN_WAKE_LEAD} $(queue_get_count_line "$(($1 - listen_relay_count))" "${listen_relay_count}")"
+    IFS=' ' read -r owner relay notice <<<"${listen_counts}"
+    line="${LISTEN_WAKE_LEAD} $(queue_get_count_line "${owner}" "${relay}" "${notice}")"
   fi
   (printf '%s\n' "${line}") >&2 || true
 }
@@ -665,7 +666,7 @@ stop_listening() {
 }
 
 register_session() {
-  local name="" counts owner_count relay_count line pid session_id
+  local name="" counts owner_count relay_count notice_count line pid session_id
   if (($# > 0)); then
     [[ "$1" == --name && $# -eq 2 ]] || fail_usage "register takes no argument but --name <name>"
     name="$(queue_get_shown_name "$2")"
@@ -678,8 +679,8 @@ register_session() {
   counts="$(queue_register_session "" "${QUEUE_OPS_MAX_TIME_S}" "" "" "${name}")" \
     || fail 1 "register failed (monitor down, slow or refusing)"
   printf 'registered this session with the Atrium queue\n'
-  IFS=' ' read -r owner_count relay_count <<<"${counts}"
-  line="$(queue_get_count_line "${owner_count}" "${relay_count}")"
+  IFS=' ' read -r owner_count relay_count notice_count <<<"${counts}"
+  line="$(queue_get_count_line "${owner_count}" "${relay_count}" "${notice_count}")"
   if [[ -n "${line}" ]]; then printf '%s\n' "${line}"; fi
   print_wait_step "${session_id}"
 }

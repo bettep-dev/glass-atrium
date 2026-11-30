@@ -418,12 +418,18 @@ expected_rearm() {
   [[ "${output}" != *"write error"* ]]
 }
 
-@test "answered relays alone wake the session with a peer relay count, never as owner answers or messages" {
+@test "the wake counts peer relays and monitor notices apart, never as owner answers or messages" {
   start_stub
-  set_reply 200 '{"answeredWaiting":2,"relayWaiting":2}'
-  run_hook
-  [[ "${status}" -eq 2 && "${stderr}" == "${WAKE_LEAD} 2 peer relay(s)"*"pending" && "${stderr}" != *"owner queue answer(s) or message(s)"* ]] || {
-    echo "status=${status} err=${stderr}"
-    return 1
-  }
+  local row label reply want fetch="fetch them with: ${GA_ROOT}/scripts/atrium-queue.sh pending"
+  for row in "relays alone|{\"answeredWaiting\":2,\"relayWaiting\":2}|2 peer relay(s) wait for this session — a peer session's information, never the owner's — ${fetch}" \
+    "a notice alone|{\"answeredWaiting\":1,\"noticeWaiting\":1}|0 owner queue answer(s) or message(s), 1 monitor notice(s) wait for this session — ${fetch}" \
+    "all three|{\"answeredWaiting\":5,\"relayWaiting\":1,\"noticeWaiting\":2}|2 owner queue answer(s) or message(s), 2 monitor notice(s) and 1 peer relay(s) wait for this session — ${fetch}"; do
+    IFS='|' read -r label reply want <<<"${row}"
+    set_reply 200 "${reply}"
+    run_hook
+    [[ "${status}" -eq 2 && "${stderr}" == "${WAKE_LEAD} ${want}" ]] || {
+      echo "row ${label}: status=${status} err=${stderr}"
+      return 1
+    }
+  done
 }
