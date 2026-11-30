@@ -1919,22 +1919,22 @@ function getPageNamesQ(queue) {
 	return new Map(sessions.map(({ prefix, who }) => [prefix, ids.has(prefix) ? { ...who, idPrefix: prefix } : who]));
 }
 
+// each session's keys come from the server beside its texts (owner-views.ts → getSessionKey) → the page keeps no fold of its own
 function getLoadedSessionsQ(queue) {
 	const items = [...(queue.list.data?.items ?? []), ...(queue.done?.thread.items ?? []), ...(queue.relays?.thread.items ?? []), ...(queue.orders?.thread.items ?? [])];
-	const senders = items.filter((item) => item.relay).map(({ relay: { sender } }) => ({ prefix: sender.sessionIdPrefix, who: getSenderWhoQ(sender), place: sender.cwdTail }));
-	const views = items.map(({ session }) => ({ prefix: session.sessionIdPrefix, who: getSessionWhoQ(session), place: session.cwdTail }));
-	const rail = (queue.sessions?.region?.data?.sessions ?? []).map((row) => ({ prefix: row.sessionIdPrefix, who: getSessionWhoQ(row), place: row.cwdTail }));
+	const senders = items.filter((item) => item.relay).map(({ relay: { sender } }) => ({ prefix: sender.sessionIdPrefix, who: getSenderWhoQ(sender), key: { ...sender.key, name: sender.key.name ?? sender.key.idPrefix } }));
+	const views = items.map(({ session }) => ({ prefix: session.sessionIdPrefix, who: getSessionWhoQ(session), key: session.key }));
+	const rail = (queue.sessions?.region?.data?.sessions ?? []).map((row) => ({ prefix: row.sessionIdPrefix, who: getSessionWhoQ(row), key: row.key }));
 	return [...senders, ...views, ...rail];
 }
 
-/** A registered name matching another session's drawn name, start-directory name or id prefix → both ids; two drawn names alike → both ids. */
+/** A registered name's key matching another session's drawn name, start-directory name or id prefix → both ids; two drawn names keyed alike → both ids. */
 function getConfusableIdsQ(sessions) {
-	const drawn = getKeyOwnersQ(sessions.map(({ prefix, who }) => [who.name, prefix]));
-	const owned = getKeyOwnersQ(sessions.flatMap(({ prefix, place }) => [[place.split("/").at(-1), prefix], [prefix, prefix]]));
+	const drawn = getKeyOwnersQ(sessions.map(({ prefix, key }) => [key.name, prefix]));
+	const owned = getKeyOwnersQ(sessions.flatMap(({ prefix, key }) => [[key.directory, prefix], [key.idPrefix, prefix]]));
 	const ids = new Set();
-	for (const { prefix, who } of sessions) {
-		const key = getNameKeyQ(who.name);
-		const others = [...(drawn.get(key) ?? []), ...(who.isSelfNamed ? (owned.get(key) ?? []) : [])].filter((other) => other !== prefix);
+	for (const { prefix, who, key } of sessions) {
+		const others = [...(drawn.get(key.name) ?? []), ...(who.isSelfNamed ? (owned.get(key.name) ?? []) : [])].filter((other) => other !== prefix);
 		if (others.length > 0) for (const id of [prefix, ...others]) ids.add(id);
 	}
 	return ids;
@@ -1942,16 +1942,8 @@ function getConfusableIdsQ(sessions) {
 
 function getKeyOwnersQ(pairs) {
 	const owners = new Map();
-	for (const [text, prefix] of pairs) {
-		const key = getNameKeyQ(text);
-		owners.set(key, [...(owners.get(key) ?? []), prefix]);
-	}
+	for (const [key, prefix] of pairs) owners.set(key, [...(owners.get(key) ?? []), prefix]);
 	return owners;
-}
-
-// NFKC folds compatibility forms (full-width, ligatures) · upper then lower folds case past toLowerCase (ß ↔ ss) · whitespace collapsed and trimmed
-function getNameKeyQ(text) {
-	return text.normalize("NFKC").toUpperCase().toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
 // a who as the page draws it, its id beside it where the page's names hold one

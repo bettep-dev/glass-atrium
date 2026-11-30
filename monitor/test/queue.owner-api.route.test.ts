@@ -18,6 +18,7 @@ import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
+import { getNameKey } from "../src/server/queue/name-key.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { runSweepPass } from "../src/server/queue/sweep.js";
@@ -732,6 +733,7 @@ describe("list and item detail", () => {
       isWaiting: false,
       permissionHint: null,
       marker: null,
+      key: { name: getNameKey("monitor"), directory: getNameKey("monitor"), idPrefix: getNameKey(sessionId.slice(0, 8)) },
     });
     assert.deepEqual(items.map((item) => [item.deviation, item.canResend]), [[null, false], ["unacked", true]]);
   });
@@ -1253,6 +1255,11 @@ describe("relay history", () => {
     await getPrisma().auditLog.deleteMany({ where: { id: { in: placedRefusalIds } } });
   });
 
+  // a seeded sender's facts as an entry carries them (seedSession's profile and cwd)
+  const getSenderFacts = (sessionId: string, selfDeclaredName: string | null) => ({ sessionIdPrefix: sessionId.slice(0, 8), profileLabel: "default", selfDeclaredName, cwdTail: "glass-atrium/monitor" });
+  // the keys the page compares (name-key.ts → getNameKey) of a session's drawn name, start-directory name and id prefix
+  const getKey = (sessionId: string, name: string | null, directory: string) => ({ name: name === null ? null : getNameKey(name), directory: getNameKey(directory), idPrefix: getNameKey(sessionId.slice(0, 8)) });
+
   function seedRelay(from: string, to: string, askedAt: Date, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
     return seedItem(to, {
       kind: "relay", fromSessionId: from, relayHop: 0, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: text,
@@ -1308,17 +1315,38 @@ describe("relay history", () => {
 
     assert.deepEqual(items.find((item) => item.id === Number(childId))?.relay, {
       hop: 1,
-      parent: { id: Number(parentId), sender: { sessionIdPrefix: recipient.slice(0, 8), profileLabel: "default", selfDeclaredName: "parent sender", cwdTail: "glass-atrium/monitor" }, sentAt: parentSentAt.toISOString() },
-      sender: { sessionIdPrefix: sender.slice(0, 8), profileLabel: "default", selfDeclaredName: "relay sender", cwdTail: "glass-atrium/monitor" },
+      parent: { id: Number(parentId), sender: { ...getSenderFacts(recipient, "parent sender"), key: getKey(recipient, "parent sender", "monitor") }, sentAt: parentSentAt.toISOString() },
+      sender: { ...getSenderFacts(sender, "relay sender"), key: getKey(sender, "relay sender", "monitor") },
       fetchedAt: redacted.relayFetchedAt?.toISOString(),
       redaction: { at: redacted.relayRedactedAt?.toISOString(), length: text.length },
       lapsedAt: null,
     });
     assert.deepEqual(items.find((item) => item.id === Number(lapsedId))?.relay, {
-      hop: 0, parent: null, sender: { sessionIdPrefix: sender.slice(0, 8), profileLabel: "default", selfDeclaredName: "relay sender", cwdTail: "glass-atrium/monitor" },
+      hop: 0, parent: null, sender: { ...getSenderFacts(sender, "relay sender"), key: getKey(sender, "relay sender", "monitor") },
       fetchedAt: null, redaction: null, lapsedAt: lapsedAt.toISOString(),
     });
     assert.equal(order.relay, null);
+  });
+
+  // the page compares names by these keys alone → a copy with an invisible character or a look-alike letter keys as the name it copies
+  test("an entry's sender and session and their session-list rows carry the key of each text the page compares, the name kept as written", async () => {
+    const copied = "har\u200bb\u043er";
+    const profileLabel = `.claude-key-${randomUUID().slice(0, 8)}`;
+    const [named, nameless] = [await seedSession({ profileLabel, name: copied, cwd: "/Users/owner/Desktop/git/meadow" }), await seedSession({ profileLabel })];
+    const ids = { fromNamed: await seedRelay(named, nameless, minutesAgo(6)), fromNameless: await seedRelay(nameless, named, minutesAgo(5)) };
+
+    const entries = (await getHistory(`sessionIds=${named}`)).json().items as Array<{ id: number; session: { key: unknown }; relay: { sender: { selfDeclaredName: string | null; key: unknown } } }>;
+    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`, undefined, { headers: {} })).json().sessions as Array<{ id: string; key: unknown }>;
+
+    const [fromNamed, fromNameless] = [ids.fromNamed, ids.fromNameless].map((id) => entries.find((entry) => entry.id === Number(id)));
+    const key = { named: getKey(named, "harbor", "meadow"), nameless: getKey(nameless, "monitor", "monitor") };
+    assert.deepEqual(
+      {
+        named: [fromNamed?.relay.sender.key, fromNameless?.session.key, rows.find((row) => row.id === named)?.key, fromNamed?.relay.sender.selfDeclaredName],
+        nameless: [fromNameless?.relay.sender.key, fromNamed?.session.key, rows.find((row) => row.id === nameless)?.key],
+      },
+      { named: [key.named, key.named, key.named, copied], nameless: [{ ...key.nameless, name: null }, key.nameless, key.nameless] },
+    );
   });
 
   test("an entry names its recipient by the 8-character id prefix beside its sender's", async () => {

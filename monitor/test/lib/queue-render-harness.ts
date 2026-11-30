@@ -20,7 +20,7 @@ import {
   buildSentCopies, DONE_IDS, EDGE_FIXTURE_IMAGES, EDGE_IDS, EDGE_LONG_SESSION_NAME, FIXTURE_CLI_PATH, FIXTURE_IMAGES, FIXTURE_NOW,
   FIXTURE_ORDER_TEXT, getAnswerNotReceivedFixture, getArrivalFixture, getDoneFixture, getDoneOnlyFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNoneListeningFixture, getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOneListFixture, getOneReceivedFixture, getProseFixture, getHiddenSessionsFixture, getRailFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture, getUnreachableFixture,
-  FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, type QueueFixture,
+  FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, type QueueFixture, withSenderKey,
 } from "./queue-render-fixtures.js";
 import { createBrowser } from "./house-face.js";
 import { deleteTempDirectory } from "./remove-dir.js";
@@ -883,7 +883,7 @@ export async function showMoreDone(page: Page): Promise<void> {
 
 // relay copy `id` sent under a name its sender gave itself
 export function getSelfNamedFixture(fixture: QueueFixture, id: number, selfDeclaredName: string): QueueFixture {
-  return { ...fixture, items: fixture.items.map((item) => (item.id === id && item.relay !== null ? { ...item, relay: { ...item.relay, sender: { ...item.relay.sender, selfDeclaredName } } } : item)) };
+  return { ...fixture, items: fixture.items.map((item) => (item.id === id && item.relay !== null ? { ...item, relay: { ...item.relay, sender: withSenderKey({ ...item.relay.sender, selfDeclaredName }) } } : item)) };
 }
 
 // every decision and report from the named session under the name its start directory gives, as for a session that registered none

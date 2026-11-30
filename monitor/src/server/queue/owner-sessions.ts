@@ -12,7 +12,7 @@ import type { PageOriginSignal } from "../request-guards.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages } from "./images.js";
-import { type SessionName, getCwdTail, getSessionIdPrefix, getSessionName } from "./owner-views.js";
+import { type SessionKey, type SessionName, getCwdTail, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
 import { lockSessions } from "./registry.js";
 import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST_LIMIT } from "./schemas.js";
 
@@ -36,6 +36,7 @@ export interface OwnerSessionRow extends SessionName {
   isSelectable: boolean;
   /** A probe row, or an item-less row whose transcript file does not exist yet; listed only with the include-hidden option. */
   isHidden: boolean;
+  key: SessionKey;
 }
 
 /** The relay-facing projection of a session-list row: never the full session id, the one credential the session routes ask for. */
@@ -192,7 +193,7 @@ export async function createCopies(tx: Prisma.TransactionClient, send: CopySend,
 }
 
 function toSessionRow(row: ListedSessionRow): OwnerSessionRow {
-  return {
+  const view = {
     id: row.id,
     sessionIdPrefix: getSessionIdPrefix(row.id),
     ...getSessionName(row),
@@ -208,6 +209,7 @@ function toSessionRow(row: ListedSessionRow): OwnerSessionRow {
     isSelectable: isMessageTarget(row) && !row.isProbe,
     isHidden: row.isHidden,
   };
+  return { ...view, key: getSessionKey(view) };
 }
 
 function toPeerRow(row: ListedSessionRow): PeerSessionRow {

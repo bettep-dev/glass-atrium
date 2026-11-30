@@ -17,7 +17,7 @@ import {
   FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
-  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS,
+  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey,
 } from "./lib/queue-render-fixtures.js";
 import {
   addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages,
@@ -2413,7 +2413,7 @@ describe("queue page on the mockup fixtures", () => {
       const edge = getEdgeFixture();
       const sessionId = "da5b0a2d-0000-4000-8000-000000000004";
       const harbor = { view: edge.items.find((item) => item.id === EDGE_IDS.nineOptions)!.session, row: edge.sessions.find((row) => row.name === "harbor")! };
-      const dashboard = { ...harbor.view, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" };
+      const dashboard = withKey({ ...harbor.view, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" });
       const moved = new Map<number, number>([[EDGE_IDS.declaredReport, ids.report], [EDGE_IDS.nineOptions, ids.decision]]);
       const fixture = {
         ...edge,
@@ -2421,7 +2421,7 @@ describe("queue page on the mockup fixtures", () => {
           const id = moved.get(item.id);
           return id === undefined ? item : { ...item, id, session: dashboard };
         }),
-        sessions: [...edge.sessions, { ...harbor.row, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" }],
+        sessions: [...edge.sessions, withKey({ ...harbor.row, id: sessionId, sessionIdPrefix: sessionId.slice(0, 8), name: "dashboard" })],
       };
       const shown = [];
       for (const viewport of [MIN_WINDOW, VIEWPORTS[0]]) {
