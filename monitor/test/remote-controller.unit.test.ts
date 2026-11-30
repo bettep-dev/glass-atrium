@@ -7,7 +7,7 @@ import type { NetworkInterfaceInfo } from "node:os";
 
 import { type RemoteListenerHandle, RemoteListenerController, getInterfaceAddress } from "../src/server/remote/controller.js";
 import type { RemoteTls } from "../src/server/remote/listener.js";
-import type { NetworkIdentity } from "../src/server/remote/network.js";
+import { type NetworkIdentity, type NetworkReadFailure, NetworkReadError } from "../src/server/remote/network.js";
 
 const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "50:0e:a5:07:1c:f2", interface: "en1" };
 const OFFICE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "a4:5e:60:11:22:33", interface: "en1" };
@@ -18,12 +18,17 @@ const HOUR_MS = 3_600_000;
 
 interface HarnessState {
   identity: NetworkIdentity | null;
+  identityFailure: NetworkReadFailure | null;
   address: string | null;
   hostName: string | null;
+  hostNameFailure: NetworkReadFailure | null;
   tls: RemoteTls | null;
   failOpen: boolean;
   isLeafDue: boolean;
   failReissue: boolean;
+  isCloseStalled: boolean;
+  /** each open lands only once this settles */
+  openHold: Promise<void>;
   now: number;
 }
 
@@ -32,25 +37,41 @@ interface Harness {
   readonly state: HarnessState;
   readonly opened: { address: string; hostName: string | null; closed: boolean; tls: RemoteTls[] }[];
   readonly reissues: { count: number };
+  readonly checks: { count: number };
+  readonly logs: { message: string; fields: unknown }[];
 }
 
 function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enabled = true): Harness {
   const state: HarnessState = {
     identity: HOME,
+    identityFailure: null,
     address: "192.168.0.10",
     hostName: "studio-mac.local",
+    hostNameFailure: null,
     tls: LEAF,
     failOpen: false,
     isLeafDue: false,
     failReissue: false,
+    isCloseStalled: false,
+    openHold: Promise.resolve(),
     now: 0,
   };
   const opened: Harness["opened"] = [];
   const reissues = { count: 0 };
+  const checks = { count: 0 };
+  const logs: Harness["logs"] = [];
+  const record = (...args: unknown[]) => logs.push({ message: String(args.find((arg) => typeof arg === "string")), fields: args[0] });
   const controller = new RemoteListenerController({
     settings: { enabled, trusted },
-    readIdentity: async () => state.identity,
-    readHostName: async () => state.hostName,
+    readIdentity: async () => {
+      checks.count += 1;
+      if (state.identityFailure !== null) throw new NetworkReadError(state.identityFailure);
+      return state.identity;
+    },
+    readHostName: async () => {
+      if (state.hostNameFailure !== null) throw new NetworkReadError(state.hostNameFailure);
+      return state.hostName;
+    },
     getAddress: () => state.address,
     readTls: async () => {
       if (state.tls === null) throw new Error("ENOENT leaf.pem");
@@ -66,17 +87,24 @@ function buildHarness(trusted: readonly NetworkIdentity[] = [HOME, OFFICE], enab
     getNow: () => state.now,
     open: async (address, hostName, tls): Promise<RemoteListenerHandle> => {
       if (state.failOpen) throw new Error("EADDRNOTAVAIL");
+      await state.openHold;
       const record = { address, hostName, closed: false, tls: [tls] };
       opened.push(record);
       return {
-        close: async () => {
+        close: () => {
+          if (state.isCloseStalled) return new Promise<number>(() => undefined);
           record.closed = true;
+          return Promise.resolve(0);
         },
         setTls: (next) => record.tls.push(next),
+        get isListening() {
+          return !record.closed;
+        },
       };
     },
+    log: { info: record, warn: record },
   });
-  return { controller, state, opened, reissues };
+  return { controller, state, opened, reissues, checks, logs };
 }
 
 function getOpenAddresses(opened: Harness["opened"]): string[] {
@@ -176,6 +204,35 @@ describe("opening and closing with the network", () => {
   });
 });
 
+describe("a network read that fails", () => {
+  // a hardware address in any octet form, or a Wi-Fi name field → never in the log
+  const NETWORK_SECRET_PATTERN = /\b[0-9a-f]{1,2}(?::[0-9a-f]{1,2}){5}\b|ssid/i;
+  const rows: { name: string; target: "identityFailure" | "hostNameFailure"; failure: NetworkReadFailure }[] = [
+    { name: "the route read timed out", target: "identityFailure", failure: { read: "route", kind: "timeout", elapsedMs: 2_004, limitMs: 2_000 } },
+    { name: "configd's service read exited non-zero", target: "identityFailure", failure: { read: "Service", kind: "exit", exitCode: 1, signal: null } },
+    { name: "the host name read timed out", target: "hostNameFailure", failure: { read: "LocalHostName", kind: "timeout", elapsedMs: 2_011, limitMs: 2_000 } },
+    { name: "the host name read was killed", target: "hostNameFailure", failure: { read: "LocalHostName", kind: "exit", exitCode: null, signal: "SIGKILL" } },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: one identity_unreadable close naming the read, and the next good read reopens on the confirmed names`, async () => {
+      const { controller, state, opened, logs } = buildHarness();
+      await controller.sync();
+      state[row.target] = row.failure;
+      await controller.sync();
+      state[row.target] = null;
+      await controller.sync();
+      await controller.sync();
+      const closing = logs.filter((entry) => entry.message.includes("closing")).map((entry) => entry.fields);
+      assert.deepEqual(closing, [{ reason: "identity_unreadable", ...row.failure }]);
+      assert.deepEqual(opened.map((record) => [record.address, record.hostName, record.closed]), [
+        ["192.168.0.10", "studio-mac.local", true],
+        ["192.168.0.10", "studio-mac.local", false],
+      ]);
+      assert.doesNotMatch(JSON.stringify(logs), NETWORK_SECRET_PATTERN);
+    });
+  }
+});
+
 describe("the network watch", () => {
   test("checks every interval, and once stopped reopens nothing at the next interval", async (context) => {
     context.mock.timers.enable({ apis: ["setInterval"] });
@@ -189,6 +246,144 @@ describe("the network watch", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual([openedByWatch, opened.length], [["192.168.0.10"], 1]);
   });
+});
+
+describe("a listener close that never ends", () => {
+  const CLOSE_BOUND_MS = 5_000;
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const getMessages = (logs: Harness["logs"]) => logs.map((entry) => entry.message);
+
+  test("the reason is logged while the close is still pending, and close_timeout at the bound, not before", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state, logs } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    const closing = logs.find((entry) => entry.message.includes("closing"));
+    context.mock.timers.tick(CLOSE_BOUND_MS - 1);
+    await flush();
+    const isTimedOutEarly = getMessages(logs).some((message) => message.includes("close_timeout"));
+    context.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual([closing?.fields, isTimedOutEarly], [{ reason: "identity_unreadable" }, false]);
+    assert.ok(getMessages(logs).some((message) => message.includes("close_timeout")));
+  });
+
+  test("the next check after a stalled close runs within one interval and reopens the listener", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const { controller, state, opened } = buildHarness();
+    await controller.sync();
+    controller.watch(10_000);
+    state.isCloseStalled = true;
+    state.identity = null;
+    context.mock.timers.tick(10_000);
+    await flush();
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    state.identity = HOME;
+    state.isCloseStalled = false;
+    context.mock.timers.tick(10_000 - CLOSE_BOUND_MS);
+    await flush();
+    assert.deepEqual(opened.map((record) => record.address), ["192.168.0.10", "192.168.0.10"]);
+  });
+
+  test("stop resolves at the bound when the close never ends", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    let isStopped = false;
+    void controller.stop().then(() => (isStopped = true));
+    await flush();
+    const isStoppedEarly = isStopped;
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    assert.deepEqual([isStoppedEarly, isStopped], [false, true]);
+  });
+
+  test("checks called during a stalled close run once behind it, never once per call", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state, checks } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    const checksBefore = checks.count;
+    for (let call = 0; call < 5; call += 1) void controller.sync();
+    context.mock.timers.tick(CLOSE_BOUND_MS);
+    await flush();
+    assert.equal(checks.count - checksBefore, 1);
+  });
+});
+
+describe("turning off while a check is still waiting", () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  test("an off during a stalled close answers before the close bound", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const { controller, state } = buildHarness();
+    await controller.sync();
+    state.isCloseStalled = true;
+    state.identity = null;
+    void controller.sync();
+    await flush();
+    let isOff = false;
+    void controller.turnOff().then(() => (isOff = true));
+    await flush();
+    assert.equal(isOff, true);
+  });
+
+  test("an off during a pending open answers before the open lands, and the listener landing after it is closed at once", async () => {
+    let land = () => undefined as void;
+    const { controller, state, opened } = buildHarness();
+    state.openHold = new Promise<void>((resolve) => {
+      land = resolve;
+    });
+    const check = controller.sync();
+    await flush();
+    let isOff = false;
+    void controller.turnOff().then(() => (isOff = true));
+    await flush();
+    const isOffBeforeLanding = isOff;
+    land();
+    await check;
+    assert.deepEqual([isOffBeforeLanding, opened.map((record) => record.closed), controller.isListening], [true, [true], false]);
+  });
+
+  // arrange → leaves a check in the wait the row names; the off reads that wait before it closes
+  const waits: { name: string; arrange: (harness: Harness) => Promise<void>; expected: "close" | "open" | null }[] = [
+    { name: "an open listener no check is waiting on", arrange: async ({ controller }) => controller.sync(), expected: null },
+    {
+      name: "a check stuck in its close",
+      arrange: async ({ controller, state }) => {
+        await controller.sync();
+        state.isCloseStalled = true;
+        state.identity = null;
+        void controller.sync();
+      },
+      expected: "close",
+    },
+    {
+      name: "a check waiting on its open",
+      arrange: async ({ controller, state }) => {
+        state.openHold = new Promise(() => undefined);
+        void controller.sync();
+      },
+      expected: "open",
+    },
+  ];
+  for (const row of waits) {
+    test(`the pending stage an off reads is ${String(row.expected)} for ${row.name}`, async (context) => {
+      context.mock.timers.enable({ apis: ["setTimeout"] });
+      const harness = buildHarness();
+      await row.arrange(harness);
+      await flush();
+      assert.equal(harness.controller.pendingStage, row.expected);
+    });
+  }
 });
 
 describe("the leaf on disk", () => {

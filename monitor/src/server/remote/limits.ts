@@ -99,26 +99,30 @@ export function buildRefusalLog(now: () => number = Date.now): RefusalLog {
   };
 }
 
-/** Closes any connection past the total or per-address cap as soon as it is accepted. */
-export function attachConnectionCaps(server: Server, caps: { readonly total: number; readonly perAddress: number }, logRefusal: RefusalLog): void {
+/**
+ * Closes any connection past the total or per-address cap as soon as it is accepted.
+ * @returns the accepted connections still open, raw sockets from accept on → a forced close reaches one still in its TLS handshake
+ */
+export function attachConnectionCaps(server: Server, caps: { readonly total: number; readonly perAddress: number }, logRefusal: RefusalLog): ReadonlySet<Socket> {
+  const open = new Set<Socket>();
   const perAddress = new Map<string, number>();
-  let total = 0;
   // prepended → runs before the server's own handler (TLS handshake, HTTP parser) sees the socket
   server.prependListener("connection", (socket: Socket) => {
     const address = socket.remoteAddress ?? "";
     const addressCount = perAddress.get(address) ?? 0;
-    if (total >= caps.total || addressCount >= caps.perAddress) {
+    if (open.size >= caps.total || addressCount >= caps.perAddress) {
       logRefusal({ reason: "connection_cap", address });
       socket.destroy();
       return;
     }
-    total += 1;
+    open.add(socket);
     perAddress.set(address, addressCount + 1);
     socket.once("close", () => {
-      total -= 1;
+      open.delete(socket);
       const remaining = (perAddress.get(address) ?? 1) - 1;
       if (remaining === 0) perAddress.delete(address);
       else perAddress.set(address, remaining);
     });
   });
+  return open;
 }

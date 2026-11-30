@@ -3,12 +3,14 @@
 // Registered by the loopback assembly alone (buildApp) → the remote listener never carries them.
 
 import { X509Certificate } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { AUDIT_ACTOR } from "../middleware/audit-log.js";
 import { getPageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition, setNoStoreHeader } from "../response-headers.js";
+import { type WaitBound, getWithin } from "../wait.js";
 import type { DeviceConnections } from "./connections.js";
 import type { DeviceListing } from "./devices.js";
 import { type RemoteAuditEvent, getRoutePayload, recordEvent, replyOpaqueError } from "./gate.js";
@@ -51,8 +53,8 @@ export const REMOTE_ADMIN_LIMITS = {
   CONFIRM_READ: { limit: 20, windowMs: 60_000 },
 } as const;
 
-/** How long the off and a widening act wait on a store call, the listener close or its reopen → a stalled call counts as failed. */
-const WAIT_TIMEOUT_MS = 5_000;
+// no event marks a server that stopped listening → the off reads it at this interval until the wait bound
+const LISTEN_POLL_MS = 50;
 
 // the whole file one certificate block → the download carries nothing outside the fingerprint shown
 const PEM_CERTIFICATE = /^-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+?)\r?\n-----END CERTIFICATE-----\r?\n?$/;
@@ -78,8 +80,9 @@ export type ConfirmRefusal = "confirm_stale" | "network_changed";
 /**
  * start_failed → the step wrote, this process could not apply it; the next restart does.
  * act_failed → the act threw → what it wrote is unknown until the next restart.
+ * act_in_progress → an off came before the act's step started → nothing written, the busy refusal's answer.
  */
-export type AccessApplyOutcome = AccessStepOutcome | "start_failed" | "act_failed" | ConfirmRefusal;
+export type AccessApplyOutcome = AccessStepOutcome | "start_failed" | "act_failed" | "act_in_progress" | ConfirmRefusal;
 
 export interface AccessApplyResult {
   readonly outcome: AccessApplyOutcome;
@@ -120,6 +123,9 @@ export interface SetupFacts {
   readonly deviceLimit: number;
 }
 
+/** The wait a widening act or the listener's own check is in: closing the old listener or opening the new one. */
+export type ActStage = "close" | "open";
+
 /** The Mac page's on, off and trust: the shell step writes, this process applies. */
 export interface RemoteAccessActs {
   /** remembers the network it read under the confirm value it returns → an on or trust carrying that value acts on it or refuses */
@@ -129,14 +135,18 @@ export interface RemoteAccessActs {
   trust(confirm: string | null): Promise<AccessApplyResult>;
   /** persists the off only → the route revokes and closes */
   setOff(): Promise<AccessStepOutcome>;
-  /** closes the listener; stays closed until the next on */
+  /** the off: marks access off before its first await → no open starts after it, a pending one closes on landing; stays off until the next on */
   close(): Promise<void>;
+  /** a remote listener of this process still listens, a closing one included */
+  readonly isListening: boolean;
+  /** the close or open a widening act, else the listener's own check, is waiting on; null when none */
+  readonly pendingStage: ActStage | null;
   getSetupFacts(): Promise<SetupFacts>;
   /** the CA certificate file's bytes; null when none was created */
   readCertificate(): Promise<Buffer | null>;
 }
 
-export interface RemoteAdminDeps {
+export interface RemoteAdminDeps extends WaitBound {
   /** shared with the remote code POST, which consumes the code */
   readonly codes: Pick<RegistrationCodes, "open">;
   readonly devices: {
@@ -151,8 +161,6 @@ export interface RemoteAdminDeps {
   readonly audit: { insertEvent(event: RemoteAuditEvent): Promise<void> };
   readonly access: RemoteAccessActs;
   readonly now?: () => number;
-  /** tests pass a short one; WAIT_TIMEOUT_MS otherwise */
-  readonly waitTimeoutMs?: number;
 }
 
 /** The acts the Mac page and the CLI share → one code path per act (revoke → close sockets → audit). */
@@ -260,6 +268,14 @@ class ActQueue {
     this.#tail = result.catch(() => undefined);
     return result;
   }
+
+  /** Starts at once, never behind the act in flight; counts as busy until it settles → no widening act starts meanwhile. */
+  overtake<T>(work: () => Promise<T>): Promise<T> {
+    this.#pending += 1;
+    return work().finally(() => {
+      this.#pending -= 1;
+    });
+  }
 }
 
 interface AccessRoute {
@@ -277,6 +293,7 @@ const FAILED_ACT_STATUS: Record<Exclude<AccessApplyOutcome, "written">, number> 
   write_failed: 500,
   start_failed: 500,
   act_failed: 500,
+  act_in_progress: 409,
   confirm_stale: 409,
   network_changed: 409,
 };
@@ -343,20 +360,22 @@ async function putAccessRequest(request: FastifyRequest, deps: RemoteAdminDeps, 
 }
 
 /**
- * Reduce-only: runs without its request row and behind an act in flight; persist, revoke, close — each step runs when another fails.
- * Every wait bounded: the store calls and the close by WAIT_TIMEOUT_MS, the persist by its own step timeout.
+ * Reduce-only: runs without its request row and overtakes an act in flight; close, persist, revoke — each step runs when another fails.
+ * Every wait bounded: the store calls and the stop of listening by the wait bound, the persist by its own step timeout.
  */
 async function turnOffAccess(request: FastifyRequest, reply: FastifyReply, route: AccessRoute): Promise<FastifyReply> {
-  const { failed, revoked } = await route.queue.run(async () => {
-    await putAccessRequest(request, route.deps);
-    return putAccessOff(request, route.deps);
-  });
+  const { failed, revoked } = await route.queue.overtake(() => putAccessOff(request, route.deps));
   const result = failed.length === 0 ? "success" : "error";
   recordEvent(request, route.deps.audit, { actor: AUDIT_ACTOR, actionKind: "remote.access_disabled", result, payload: { count: revoked, failed: failed.join(",") } });
   return failed.length === 0 ? reply.send({ revoked }) : reply.code(500).send({ error: "off_incomplete", failed, revoked });
 }
 
+/** Success needs the listener not listening and the off persisted → a close still inside its grace or bound is not waited on. */
 async function putAccessOff(request: FastifyRequest, deps: RemoteAdminDeps): Promise<{ failed: string[]; revoked: number }> {
+  // before any await → a fast success is told apart from a skipped close
+  request.log.info({ overtook: deps.access.pendingStage }, "remote access off: closing");
+  deps.access.close().catch((error: unknown) => request.log.error({ err: error }, "remote access off: the listener close failed"));
+  await putAccessRequest(request, deps);
   const failed: string[] = [];
   const persisted = await deps.access.setOff().catch(() => "write_failed");
   if (persisted !== "written") failed.push("persist");
@@ -367,25 +386,28 @@ async function putAccessOff(request: FastifyRequest, deps: RemoteAdminDeps): Pro
     request.log.error({ err: error }, "remote access off: revoking the registered devices failed");
     failed.push("revoke");
   }
-  await getWithin(deps.access.close(), deps).catch((error: unknown) => {
-    request.log.error({ err: error }, "remote access off: the listener did not close");
+  if (!(await isStoppedWithin(deps))) {
+    request.log.error("remote access off: the listener still listens at the wait bound");
     failed.push("close");
-  });
+  }
   return { failed, revoked };
 }
 
-/** @returns the work's value; rejects once the wait bound passes, the work left running */
-export async function getWithin<T>(work: Promise<T>, deps: Pick<RemoteAdminDeps, "waitTimeoutMs">): Promise<T> {
-  const timeoutMs = deps.waitTimeoutMs ?? WAIT_TIMEOUT_MS;
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
-  });
+/** @returns false when a remote listener still listens once the getWithin bound passes */
+async function isStoppedWithin(deps: RemoteAdminDeps): Promise<boolean> {
+  const polling = new AbortController();
   try {
-    return await Promise.race([work, timeout]);
+    await getWithin(waitForNotListening(deps.access, polling.signal), deps);
+    return true;
+  } catch {
+    return false;
   } finally {
-    clearTimeout(timer);
+    polling.abort();
   }
+}
+
+async function waitForNotListening(access: Pick<RemoteAccessActs, "isListening">, signal: AbortSignal): Promise<void> {
+  while (access.isListening && !signal.aborted) await delay(LISTEN_POLL_MS);
 }
 
 /** Field by field → the router's hardware address and the interface never reach the page. */

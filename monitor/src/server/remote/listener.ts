@@ -9,6 +9,7 @@ import path from "node:path";
 import type { ConnectionError, FastifyError, FastifyInstance, FastifyReply } from "fastify";
 
 import { logger } from "../logger.js";
+import { getWithin } from "../wait.js";
 import { REMOTE_LIMITS, type RefusalLog, attachConnectionCaps } from "./limits.js";
 
 export interface RemoteTls {
@@ -25,7 +26,16 @@ export interface LeafNames {
   readonly address: string;
 }
 
-const REMOTE_TIMEOUTS = { HEADERS_MS: 10_000, KEEP_ALIVE_MS: 60_000 } as const;
+// header wait + check interval ≤ 15 s clears a silent handshaken peer; handshake ≤ 10 s → no credential is checked before either
+// close grace: above the up to 1.5 s a 304 or an answer takes under load
+export const REMOTE_TIMEOUTS = {
+  HEADERS_MS: 10_000,
+  CONNECTIONS_CHECK_MS: 5_000,
+  HANDSHAKE_MS: 10_000,
+  KEEP_ALIVE_MS: 60_000,
+  CLOSE_GRACE_MS: 2_000,
+} as const;
+export type RemoteTimeouts = { readonly [Key in keyof typeof REMOTE_TIMEOUTS]: number };
 export const LEAF_REISSUE_AHEAD_MS = 30 * 86_400_000;
 
 /** The one answer to a request refused before any gate hook — no framework code, no echoed path. */
@@ -35,11 +45,19 @@ const FRAMEWORK_REFUSAL_BODY = JSON.stringify({ error: "bad_request" });
  * Fastify server options for the remote instance: TLS 1.3 only → a plain-HTTP request fails at the handshake.
  * A request the parser or the router rejects never reaches the gate → it gets the fixed refusal body.
  * A TLS or parser error reaches `logRefusal`, the instance's one refusal log.
+ * @param timeouts - tests pass shorter ones; REMOTE_TIMEOUTS otherwise
  */
-export function getRemoteServerOptions(tls: RemoteTls, logRefusal: RefusalLog) {
+export function getRemoteServerOptions(tls: RemoteTls, logRefusal: RefusalLog, timeouts: RemoteTimeouts = REMOTE_TIMEOUTS) {
   return {
-    https: { key: tls.key, cert: tls.cert, minVersion: "TLSv1.3" as const },
-    keepAliveTimeout: REMOTE_TIMEOUTS.KEEP_ALIVE_MS,
+    https: {
+      key: tls.key,
+      cert: tls.cert,
+      minVersion: "TLSv1.3" as const,
+      handshakeTimeout: timeouts.HANDSHAKE_MS,
+      headersTimeout: timeouts.HEADERS_MS,
+      connectionsCheckingInterval: timeouts.CONNECTIONS_CHECK_MS,
+    },
+    keepAliveTimeout: timeouts.KEEP_ALIVE_MS,
     frameworkErrors: refuseUnroutable,
     clientErrorHandler: (error: ConnectionError, socket: Socket) => refuseUnparsed(error, socket, logRefusal),
   };
@@ -66,10 +84,30 @@ function refuseUnparsed(error: ConnectionError, socket: Socket, logRefusal: Refu
   socket.destroy();
 }
 
-/** Header timeout and connection caps on the instance's own server; call once, before listen. */
+// accepted connections per remote instance → its close reaches every one; written only by setRemoteSocketLimits
+const openConnections = new WeakMap<FastifyInstance, ReadonlySet<Socket>>();
+
+/** Connection caps on the instance's own server; call once, before listen. */
 export function setRemoteSocketLimits(app: FastifyInstance, logRefusal: RefusalLog): void {
-  app.server.headersTimeout = REMOTE_TIMEOUTS.HEADERS_MS;
-  attachConnectionCaps(app.server, REMOTE_LIMITS.CONNECTIONS, logRefusal);
+  openConnections.set(app, attachConnectionCaps(app.server, REMOTE_LIMITS.CONNECTIONS, logRefusal));
+}
+
+/**
+ * Stops listening, lets in-flight responses finish within the grace, then destroys every connection still open — a
+ * silent handshaken one and one still in its TLS handshake included → the close never waits on a peer.
+ * Resolves once the listen socket reports closed and the forced end has run.
+ * @returns how many connections were force-ended
+ */
+export async function closeRemoteApp(app: FastifyInstance): Promise<number> {
+  const closing = app.close();
+  // a close failing early still gets the whole grace → its error surfaces from the await below, after the forced end
+  const settledInGrace = closing.catch(() => new Promise<never>(() => undefined));
+  // rejects only at the grace → settledInGrace itself never rejects
+  await getWithin(settledInGrace, { waitTimeoutMs: REMOTE_TIMEOUTS.CLOSE_GRACE_MS }).catch(() => undefined);
+  const remaining = [...(openConnections.get(app) ?? [])].filter((socket) => !socket.destroyed);
+  for (const socket of remaining) socket.destroy();
+  await closing;
+  return remaining.length;
 }
 
 export async function readRemoteTls(directory: string): Promise<RemoteTls> {

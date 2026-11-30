@@ -81,6 +81,8 @@ const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
 // the POST /api/queue/items, POST /api/queue/pending and POST /api/queue/pending/count reasons re-signed in place for the sweep's withdrawal and its notice
 // (sr4-ruling.md, which carries its run id, no CID, and its sign-off): route, class and order kept → same digest
 const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
+// the off overtaking a pending close or open (C5); the SR-6b ruling carries no CID or run id → its ruling id
+const LISTENER_OFF_RULING = "SR-6b";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -686,6 +688,16 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // D2 the owner's answer write is guarded on status open in the same statement, so the sweep and the owner never both commit
     // D3 the session notice, the owner's Done trace and the owner's refused answer carry the ruling's fixed words and the item's own fields only: source never owner, answer code empty, and no captured line, hash, path or rule from the store
     cids: [GONE_WITHDRAWAL_CID],
+    rowCount: 122,
+    sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
+    supersededBy: LISTENER_OFF_RULING,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "S7",
+    // every row carried unchanged in route, class and order, so the 122-row digest of the entry before it still verifies; no reason re-signed
+    // C5 met (SR-6b): admin-routes.ts → putAccessOff does not queue behind a pending close or open; it marks the state off, a pending open closes on landing through #openWithin, and the off answers success once the listener is not listening and the revoke is persisted, else off_incomplete at getWithin (5 s)
+    cids: [LISTENER_OFF_RULING],
     rowCount: 122,
     sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
   },

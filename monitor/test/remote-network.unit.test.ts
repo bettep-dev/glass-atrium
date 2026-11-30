@@ -1,14 +1,17 @@
-// Trusted network guard: the remote listener opens only on a trusted, readable network with a private address, and
-// an unreadable identity (missing route, no usable ARP entry and no matching configd record, failed command) means closed.
+// Trusted network guard: the remote listener opens only on a trusted, readable network with a private address; an
+// unreadable identity (missing route, no usable ARP entry and no matching configd record) is none, a failed command names its read.
 
 import { readFileSync } from "node:fs";
-import test, { mock } from "node:test";
+import test, { describe, mock } from "node:test";
 import assert from "node:assert/strict";
 
 import { logger } from "../src/server/logger.js";
 import {
+  type CommandFailure,
   type CommandRunner,
   type NetworkIdentity,
+  CommandError,
+  NetworkReadError,
   getListenDecision,
   getLocalHostName,
   getNetworkIdentity,
@@ -122,7 +125,6 @@ test("the identity is the default gateway plus its zero-padded hardware address,
 test("an unreadable identity is null", async () => {
   const rows = [
     { name: "no default route", outputs: { route: "route: writing to routing socket: not in table\n", arp: ARP_OUTPUT } },
-    { name: "route command fails", outputs: { route: new Error("spawn failed"), arp: ARP_OUTPUT } },
     { name: "missing ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "192.168.45.1 (192.168.45.1) -- no entry\n" } },
     { name: "incomplete ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.45.1) at (incomplete) on en1 ifscope [ethernet]\n" } },
     { name: "ARP entry for another address", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.45.7) at 50:e:a5:7:1c:f2 on en1 ifscope [ethernet]\n" } },
@@ -131,7 +133,6 @@ test("an unreadable identity is null", async () => {
     ...[
       { name: "configd has no primary service", configd: { global: "<dictionary> {\n  Router : 192.168.45.1\n}\n", service: CONFIGD_SERVICE } },
       { name: "configd service id that is not an id", configd: { global: "  PrimaryService : x\nshow Setup:/\n", service: CONFIGD_SERVICE } },
-      { name: "scutil fails", configd: { global: new Error("timeout"), service: CONFIGD_SERVICE } },
     ].map((row) => ({ name: `no ARP entry and ${row.name}`, outputs: { route: ROUTE_OUTPUT, arp: NO_ARP_ENTRY, configd: row.configd } })),
   ];
   for (const row of rows) assert.equal(await getNetworkIdentity(createRunner(row.outputs).run), null, row.name);
@@ -222,10 +223,9 @@ test("the listener opens only when on, trusted, readable and private", () => {
   for (const row of rows) assert.deepEqual(getListenDecision(row.input), row.expected, row.name);
 });
 
-test("the Bonjour host name is the .local name the Host allowlist admits, and an unreadable or unusable one is none", async () => {
+test("the Bonjour host name is the .local name the Host allowlist admits, and an unusable one is none", async () => {
   const rows = [
     { name: "local host name, lower-cased", output: "Studio-Mac\n", expected: "studio-mac.local" },
-    { name: "command failed", output: new Error("scutil exited 1"), expected: null },
     { name: "empty name", output: "\n", expected: null },
     { name: "name with a character no Host can carry", output: "owner mac\n", expected: null },
   ];
@@ -233,7 +233,6 @@ test("the Bonjour host name is the .local name the Host allowlist admits, and an
     const calls: string[][] = [];
     const run: CommandRunner = async (file, args) => {
       calls.push([file, ...args]);
-      if (row.output instanceof Error) throw row.output;
       return row.output;
     };
     assert.equal(await getLocalHostName(run), row.expected, row.name);
@@ -267,4 +266,49 @@ test("the real command runner survives stdin input its child never reads", async
     assert.equal(await runCommand(NON_READING_BINARY, [], UNREAD_INPUT), "");
   });
   assert.deepEqual(faults, []);
+});
+
+// a hardware address in any octet form, or a Wi-Fi name field → none may reach an error or a log
+const NETWORK_SECRET_PATTERN = /\b[0-9a-f]{1,2}(?::[0-9a-f]{1,2}){5}\b|ssid/i;
+
+describe("a failed trigger read names the read and how its command failed", () => {
+  const TIMEOUT: CommandFailure = { kind: "timeout", elapsedMs: 2_004, limitMs: 2_000 };
+  const EXIT: CommandFailure = { kind: "exit", exitCode: 1, signal: null };
+  const rows = [
+    { name: "route timed out", read: () => getNetworkIdentity(createRunner({ route: new CommandError(TIMEOUT), arp: ARP_OUTPUT }).run), expected: { read: "route", ...TIMEOUT } },
+    {
+      name: "configd's global record exited non-zero",
+      read: () => getNetworkIdentity(createRunner({ route: ROUTE_OUTPUT, arp: NO_ARP_ENTRY, configd: { global: new CommandError(EXIT), service: CONFIGD_SERVICE } }).run),
+      expected: { read: "Global", ...EXIT },
+    },
+    {
+      name: "configd's service record timed out",
+      read: () => getNetworkIdentity(createRunner({ route: ROUTE_OUTPUT, arp: NO_ARP_ENTRY, configd: { global: CONFIGD_GLOBAL, service: new CommandError(TIMEOUT) } }).run),
+      expected: { read: "Service", ...TIMEOUT },
+    },
+    { name: "LocalHostName exited non-zero", read: () => getLocalHostName(async () => Promise.reject(new CommandError(EXIT))), expected: { read: "LocalHostName", ...EXIT } },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const error: unknown = await row.read().then(() => null, (rejection: unknown) => rejection);
+      assert.ok(error instanceof NetworkReadError, `${row.name}: resolved or rejected with another error`);
+      assert.deepEqual(error.failure, row.expected);
+    });
+  }
+});
+
+describe("the real command runner's failure facts", () => {
+  test("a command past the 2000 ms limit fails as a timeout with its elapsed ms", async () => {
+    const error: unknown = await runCommand("/bin/sleep", ["5"]).then(() => null, (rejection: unknown) => rejection);
+    assert.ok(error instanceof CommandError, "resolved or rejected with another error");
+    assert.ok(error.failure.kind === "timeout" && error.failure.limitMs === 2_000 && error.failure.elapsedMs >= 2_000, JSON.stringify(error.failure));
+  });
+
+  test("a command that exits non-zero fails with its exit code and signal, and carries none of what it printed", async () => {
+    const printed = "IPv4.RouterHardwareAddress=50:0e:a5:07:1c:f2 SSID_STR home";
+    const error: unknown = await runCommand("/bin/sh", ["-c", `echo "${printed}"; echo "${printed}" >&2; exit 3`]).then(() => null, (rejection: unknown) => rejection);
+    assert.ok(error instanceof CommandError, "resolved or rejected with another error");
+    assert.deepEqual(error.failure, { kind: "exit", exitCode: 3, signal: null });
+    assert.doesNotMatch(`${JSON.stringify({ ...error, message: error.message })} ${String(error.stack)} ${String(error.cause)}`, NETWORK_SECRET_PATTERN);
+  });
 });

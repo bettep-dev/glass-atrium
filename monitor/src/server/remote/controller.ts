@@ -5,12 +5,24 @@ import type { NetworkInterfaceInfo } from "node:os";
 
 import type { FastifyBaseLogger } from "fastify";
 
+import { getWithin } from "../wait.js";
+import type { ActStage } from "./admin-routes.js";
 import type { LeafNames, RemoteTls } from "./listener.js";
-import { type ListenReason, type NetworkIdentity, type TrustedNetwork, getListenDecision } from "./network.js";
+import {
+  type ListenReason,
+  type NetworkIdentity,
+  type NetworkReadFailure,
+  type TrustedNetwork,
+  NetworkReadError,
+  getListenDecision,
+} from "./network.js";
 
 export interface RemoteListenerHandle {
-  close(): Promise<void>;
+  /** @returns how many connections the close force-ended */
+  close(): Promise<number>;
   setTls(tls: RemoteTls): void;
+  /** false once the close stopped the listen socket, its open connections still inside the grace */
+  readonly isListening: boolean;
 }
 
 /** Binds exactly the given address, never all interfaces; admits the host name beside it when not null. */
@@ -18,8 +30,9 @@ export type RemoteListenerOpener = (address: string, hostName: string | null, tl
 
 export interface RemoteControllerDeps {
   readonly settings: { readonly enabled: boolean; readonly trusted: readonly TrustedNetwork[] };
+  /** rejects with NetworkReadError when a command fails */
   readonly readIdentity: () => Promise<NetworkIdentity | null>;
-  /** `<name>.local`; null when unreadable */
+  /** `<name>.local`; null when unusable; rejects with NetworkReadError when the command fails */
   readonly readHostName: () => Promise<string | null>;
   /** IPv4 address of the named interface; null when it has none */
   readonly getAddress: (networkInterface: string) => string | null;
@@ -39,6 +52,8 @@ interface Target extends LeafNames {
 
 // a reissue that failed, or left the leaf still due, waits this long unless the network or the name changes
 const REISSUE_RETRY_MS = 3_600_000;
+// above the opener's close grace + its forced end → past it the old listener is abandoned and checks go on
+const CLOSE_TIMEOUT_MS = 5_000;
 
 interface OpenListener {
   readonly handle: RemoteListenerHandle;
@@ -50,8 +65,12 @@ type ListenTarget = { readonly target: Target } | { readonly reason: ListenReaso
 
 export class RemoteListenerController {
   #current: OpenListener | null = null;
+  // closes not yet settled, an abandoned one included → still counted while it listens
+  readonly #closing = new Set<RemoteListenerHandle>();
   #isTurnedOff = false;
+  #isOpening = false;
   #queue: Promise<void> = Promise.resolve();
+  #pendingSync: Promise<void> | null = null;
   #reissueAttempt: { readonly key: string; readonly at: number } | null = null;
   #watch: NodeJS.Timeout | null = null;
 
@@ -66,6 +85,16 @@ export class RemoteListenerController {
     return this.#current !== null;
   }
 
+  get isListening(): boolean {
+    return [this.#current?.handle, ...this.#closing].some((handle) => handle?.isListening === true);
+  }
+
+  /** The open a check waits on, else a close not yet settled (an abandoned one included); null when neither → an off names what it overtook. */
+  get pendingStage(): ActStage | null {
+    if (this.#isOpening) return "open";
+    return this.#closing.size > 0 ? "close" : null;
+  }
+
   /** A check every interval until turned off or stopped → a replaced controller leaves no timer behind. */
   watch(intervalMs: number): void {
     this.#watch ??= setInterval(() => void this.sync(), intervalMs).unref();
@@ -73,14 +102,19 @@ export class RemoteListenerController {
 
   /** One network check; checks run one at a time and never reject → safe to call from a timer. */
   sync(): Promise<void> {
-    return this.#enqueue(() => this.#sync());
+    // at most one check waits behind the running one; later calls join it → a slow close never piles checks up
+    this.#pendingSync ??= this.#enqueue(() => {
+      this.#pendingSync = null;
+      return this.#sync();
+    });
+    return this.#pendingSync;
   }
 
-  /** A device's off: closes now and every later check in this process stays closed. */
+  /** An off: closes now, never behind a running check, and every later check in this process stays closed. */
   turnOff(): Promise<void> {
     this.#isTurnedOff = true;
     this.#stopWatch();
-    return this.#enqueue(() => this.#close("turned_off"));
+    return this.#close("turned_off");
   }
 
   stop(): Promise<void> {
@@ -109,6 +143,8 @@ export class RemoteListenerController {
       await this.#close("network_changed");
       await this.#open(found.target, tls);
     } catch (error) {
+      // first failed read closes → never kept open, nor keyed, on a network it could not confirm
+      if (error instanceof NetworkReadError) return await this.#close("identity_unreadable", error.failure);
       this.deps.log?.warn({ err: error }, "remote listener check failed — closing");
       await this.#close("check_failed");
     }
@@ -146,8 +182,15 @@ export class RemoteListenerController {
   }
 
   async #open(target: Target, tls: RemoteTls): Promise<void> {
+    if (this.#isTurnedOff) return;
+    this.#isOpening = true;
+    const opening = this.deps.open(target.address, target.hostName, tls).finally(() => {
+      this.#isOpening = false;
+    });
     try {
-      this.#current = { handle: await this.deps.open(target.address, target.hostName, tls), key: target.key, cert: tls.cert };
+      this.#current = { handle: await opening, key: target.key, cert: tls.cert };
+      // an off while it opened → closed on landing, never left listening
+      if (this.#isTurnedOff) return await this.#close("turned_off");
       this.deps.log?.info({ address: target.address }, "remote listener open");
     } catch (error) {
       // the next check retries → a transient bind failure never needs a restart
@@ -162,17 +205,23 @@ export class RemoteListenerController {
     this.deps.log?.info("remote listener leaf reissued");
   }
 
-  async #close(reason: string): Promise<void> {
+  /** @param readFailure - the failed read behind an identity_unreadable close → named on the closing line */
+  async #close(reason: string, readFailure?: NetworkReadFailure): Promise<void> {
     const current = this.#current;
     if (current === null) return;
     this.#current = null;
-    try {
-      await current.handle.close();
-    } catch (error) {
-      this.deps.log?.warn({ err: error, reason }, "remote listener close failed");
-      return;
-    }
-    this.deps.log?.info({ reason }, "remote listener closed");
+    this.deps.log?.info({ reason, ...readFailure }, "remote listener closing");
+    this.#closing.add(current.handle);
+    const closed = current.handle
+      .close()
+      .then(
+        (forcedSocketCount) => this.deps.log?.info({ reason, forcedSocketCount }, "remote listener closed"),
+        (error: unknown) => this.deps.log?.warn({ err: error, reason }, "remote listener close failed"),
+      )
+      .finally(() => this.#closing.delete(current.handle));
+    await getWithin(closed, { waitTimeoutMs: CLOSE_TIMEOUT_MS }).catch(() => {
+      this.deps.log?.warn({ reason, timeoutMs: CLOSE_TIMEOUT_MS }, "remote listener close_timeout: the old listener is abandoned");
+    });
   }
 }
 

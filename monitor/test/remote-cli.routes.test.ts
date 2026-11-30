@@ -38,6 +38,8 @@ const ACCESS: RemoteAccessActs = {
     throw new Error("the setup read is not part of this test");
   },
   readCertificate: async () => null,
+  isListening: false,
+  pendingStage: null,
 };
 
 class Rollback extends Error {}

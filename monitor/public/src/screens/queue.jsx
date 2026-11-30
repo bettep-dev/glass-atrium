@@ -241,6 +241,7 @@ function getCountBadgesQ(countState) {
 
 /**
  * One owner request; never rejects on an HTTP status.
+ * A 2xx whose body breaks off reads as no answer (status 0) → a cut send is never taken for a sent one.
  * @returns status, parsed body (null when none) and the network error when the request never answered
  */
 async function sendOwnerRequestQ(path, body) {
@@ -249,7 +250,11 @@ async function sendOwnerRequestQ(path, body) {
 		: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) };
 	try {
 		const response = await fetch(`${OWNER_API_Q}${path}`, init);
-		const data = await response.json().catch(() => null);
+		const isOk = isOkAnswerQ(response);
+		const data = await response.json().catch((error) => {
+			if (isOk) throw error;
+			return null;
+		});
 		return { status: response.status, data, error: null };
 	} catch (error) {
 		return { status: 0, data: null, error };
@@ -1297,7 +1302,7 @@ function getSessionStateLabelQ(row) {
  * a refusal keeps the text and shows in the note slot.
  * @param names - the targets' names, for the list's status line
  * @param onSent - re-reads the list and the thread, so the new order shows
- * @param onRefused - re-reads the page, so the refusal line meets the state it names (spec §4.4)
+ * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @returns true once the server took the send
  */
 async function sendMessageQ({ body, names, shots = [], setComposer, setStatus, onSent, onRefused }) {
@@ -1339,7 +1344,8 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	const putError = useCallbackQ((error) => setComposer((prev) => ({ ...prev, error })), []);
 	const setImages = useCallbackQ((update) => setComposer((prev) => ({ ...prev, images: update(prev.images ?? []) })), []);
 	const onSent = useCallbackQ(() => { reload(); read(); }, [reload, read]);
-	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, setComposer, setStatus, onSent, onRefused: reload }), [setStatus, onSent, reload]);
+	// a send cut off may still have landed → a refusal re-reads the thread too, so a landed order shows before a second send
+	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
 	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
 	const focus = useCallbackQ(() => document.getElementById(ORDERS_Q.BOX_ID)?.focus(), []);
 	// a fresh object per press → the same order shown twice is aimed at twice
