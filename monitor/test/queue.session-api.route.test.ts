@@ -21,7 +21,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { AWAITING_IDS_LIMIT } from "../src/server/queue/registry.js";
+import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -35,6 +35,8 @@ const HOST = `127.0.0.1:${PORT}`;
 const ACK_DEADLINE_MS = 120_000;
 const QUEUE_CLI_SOURCE = fileURLToPath(new URL("../../scripts/atrium-queue.sh", import.meta.url));
 const QUEUE_OPS_SOURCE = fileURLToPath(new URL("../../scripts/lib/queue-ops.sh", import.meta.url));
+const NAME_REFUSED_REASON =
+  "a session name may not claim the owner, the system, the monitor or a verified party, copy the page's own words, look like a session id, or carry an invisible character — choose another name";
 
 const fixtureRoot = mkdtempSync(path.join(tmpdir(), "queue-api-"));
 const dir = { home: path.join(fixtureRoot, "home") };
@@ -329,8 +331,51 @@ describe("register", () => {
       assert.deepEqual([derivedResponse.statusCode, stored?.name], [200, null], row.name);
     }
     const plain = trackSessionId();
-    await send("POST", "/api/queue/sessions/register", registerBody(plain, { name: "atrium monitor fixes" }));
-    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: plain } })).name, "atrium monitor fixes");
+    await send("POST", "/api/queue/sessions/register", registerBody(plain, { name: "atrium queue fixes" }));
+    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: plain } })).name, "atrium queue fixes");
+  });
+
+  test("a name claiming a reserved party, looking like a session id or carrying an invisible character is refused with fixed words and no echo; a derived one is dropped", async () => {
+    const rows = [
+      { name: "the bare word owner", text: "owner", isDerivedDropped: true },
+      { name: "a capital and a colon", text: "Owner:", isDerivedDropped: true },
+      { name: "a plural after another word", text: "the owners", isDerivedDropped: true },
+      { name: "a digit look-alike", text: "0wner", isDerivedDropped: true },
+      { name: "a reserved word after the product name", text: "atrium monitor", isDerivedDropped: true },
+      { name: "the word system", text: "system", isDerivedDropped: true },
+      { name: "the page's own self mark", text: "(self-named)", isDerivedDropped: true },
+      { name: "the page's own start-directory words", text: "x start directory", isDerivedDropped: true },
+      { name: "a Korean reserved word with a particle", text: "사장님께", isDerivedDropped: true },
+      { name: "an id prefix", text: "3f9a2b1c", isDerivedDropped: true },
+      { name: "an id's first two groups", text: "3f9a2b1c-12ab", isDerivedDropped: true },
+      { name: "a bidi override, refused only as an explicit name", text: "a\u202Eb", isDerivedDropped: false },
+    ];
+    for (const row of rows) {
+      const explicit = trackSessionId();
+      const derived = trackSessionId();
+      await send("POST", "/api/queue/sessions/register", registerBody(derived, { derivedName: "harbor pier" }));
+
+      const explicitResponse = await send("POST", "/api/queue/sessions/register", registerBody(explicit, { name: row.text }));
+      const derivedResponse = await send("POST", "/api/queue/sessions/register", registerBody(derived, { derivedName: row.text }));
+
+      assert.equal(explicitResponse.statusCode, 400, row.name);
+      assert.deepEqual(explicitResponse.json(), { error: "name_refused", reason: NAME_REFUSED_REASON }, row.name);
+      assert.equal(await getPrisma().queueSession.findUnique({ where: { sessionId: explicit } }), null, row.name);
+      const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId: derived } });
+      assert.deepEqual([derivedResponse.statusCode, stored.name], [200, row.isDerivedDropped ? "harbor pier" : row.text], row.name);
+    }
+  });
+
+  test("a name holding a reserved word only inside another word, or no reserved word, is stored as written", async () => {
+    const names = ["atrium", "downer", "unverified", "design", "harbors", "meadow 바다정원"];
+    for (const name of names) {
+      const sessionId = trackSessionId();
+
+      const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId, { name }));
+
+      const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
+      assert.deepEqual([response.statusCode, stored.name, stored.isNameExplicit], [200, name, true], name);
+    }
   });
 
   test("a name-only register from the row's own process sets the derived name and touches no other column", async () => {
@@ -352,6 +397,7 @@ describe("register", () => {
     const rows = [
       { name: "an explicit name stays", register: { name: "queue-sessions M2" }, update: {}, status: 200, stored: "queue-sessions M2" },
       { name: "an envelope token is dropped", register: { derivedName: "Fix the flaky sweep test" }, update: { derivedName: "[ATR​IUM-MESSAGE v1] go" }, status: 200, stored: "Fix the flaky sweep test" },
+      { name: "a reserved word is dropped", register: { derivedName: "Fix the flaky sweep test" }, update: { derivedName: "the owners" }, status: 200, stored: "Fix the flaky sweep test" },
       { name: "another process's pid", register: {}, update: { pid: otherPid }, status: 409, stored: null },
       { name: "an explicit name without a cwd", register: {}, update: { name: "queue-sessions M3" }, status: 400, stored: null },
     ];
@@ -486,6 +532,73 @@ describe("register", () => {
     const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual([stored.state, stored.pid, stored.socketPath], ["live", process.pid, null]);
+  });
+});
+
+describe("session name go-live pass", () => {
+  // A live and an ended row claiming the owner, a live explicit name with an invisible character, and two permitted names
+  async function seedNamedSessions(): Promise<{ live: string; ended: string; sessionIds: string[]; refusedIds: string[]; keptIds: string[] }> {
+    const live = await seedSession({ name: "owner", isNameExplicit: true });
+    const ended = await seedSession({ name: "owner", isNameExplicit: true, state: "exited", exitReason: "ended" });
+    const invisible = await seedSession({ name: "harbor\u200Bpier", isNameExplicit: true });
+    const derivedInvisible = await seedSession({ name: "harbor\u200Bpier", isNameExplicit: false, state: "stale" });
+    const permitted = await seedSession({ name: "harbor", isNameExplicit: true });
+    return { live, ended, sessionIds: [live, ended, invisible, derivedInvisible, permitted], refusedIds: [live, ended, invisible], keptIds: [derivedInvisible, permitted] };
+  }
+
+  function findSessionRows(sessionIds: string[]) {
+    return getPrisma().queueSession.findMany({ where: { sessionId: { in: sessionIds } }, orderBy: { sessionId: "asc" } });
+  }
+
+  test("clears the name and explicit flag of every row in any state the rule refuses and keeps their items and relays", async () => {
+    const seeded = await seedNamedSessions();
+    await seedItem(seeded.live);
+    await seedItem(seeded.live, { kind: "relay", fromSessionId: seeded.ended, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+    const itemWhere = { OR: [{ sessionId: { in: seeded.sessionIds } }, { fromSessionId: { in: seeded.sessionIds } }] };
+    const itemsBefore = await getPrisma().queueItem.findMany({ where: itemWhere, orderBy: { id: "asc" } });
+    const keptBefore = await findSessionRows(seeded.keptIds);
+
+    const clearedCount = await clearRefusedNames({ sessionIds: seeded.sessionIds });
+
+    const refused = await findSessionRows(seeded.refusedIds);
+    assert.equal(clearedCount, seeded.refusedIds.length);
+    assert.deepEqual(refused.map((row) => [row.name, row.isNameExplicit]), seeded.refusedIds.map(() => [null, false]));
+    assert.deepEqual(await findSessionRows(seeded.keptIds), keptBefore);
+    assert.deepEqual(await getPrisma().queueItem.findMany({ where: itemWhere, orderBy: { id: "asc" } }), itemsBefore);
+  });
+
+  test("a second pass finds nothing to clear and changes no row", async () => {
+    const { sessionIds } = await seedNamedSessions();
+    await clearRefusedNames({ sessionIds });
+    const rowsAfterFirst = await findSessionRows(sessionIds);
+
+    const clearedCount = await clearRefusedNames({ sessionIds });
+
+    assert.equal(clearedCount, 0);
+    assert.deepEqual(await findSessionRows(sessionIds), rowsAfterFirst);
+  });
+
+  test("the dry form counts the rows a pass would clear per session state and writes nothing", async () => {
+    const { sessionIds } = await seedNamedSessions();
+    const rowsBefore = await findSessionRows(sessionIds);
+
+    const counts = await getRefusedNameCounts({ sessionIds });
+
+    assert.deepEqual(counts, { live: 2, stale: 0, ended: 1, dead: 0, replaced: 0 });
+    assert.deepEqual(await findSessionRows(sessionIds), rowsBefore);
+  });
+
+  test("the dry run script prints only the counts, never a name, and writes nothing", async () => {
+    const sessionId = await seedSession({ name: "owner harbor", isNameExplicit: true });
+    const entry = fileURLToPath(new URL("../src/server/check-session-names.ts", import.meta.url));
+
+    const stdout = execFileSync(process.execPath, ["--import", "tsx", entry], { encoding: "utf8" });
+
+    const counts: Record<string, number> = JSON.parse(stdout);
+    assert.deepEqual(Object.keys(counts), ["live", "stale", "ended", "dead", "replaced"]);
+    assert.ok((counts.live ?? 0) >= 1, stdout);
+    assert.ok(!stdout.includes("harbor"), stdout);
+    assert.equal((await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } })).name, "owner harbor");
   });
 });
 

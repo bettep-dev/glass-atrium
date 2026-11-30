@@ -12,6 +12,7 @@ import { probeBrowserLaunch } from "./clauded-docs/browser-pool.js";
 import { auditHtmlRootAtBoot } from "./maintenance/html-root-audit.js";
 import { isLoopbackHost } from "./host-guard.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { clearRefusedNames } from "./queue/registry.js";
 import { type QueueScheduler, getSweepDeps, startQueueScheduler } from "./queue/scheduler.js";
 import { DeviceConnections } from "./remote/connections.js";
 import { listActiveDevices, revokeAllDevices, revokeDevice } from "./remote/devices.js";
@@ -115,6 +116,14 @@ async function main(): Promise<void> {
   // boot-stage pool pre-warm — cold-start latency 제거 (app.listen 이전, DB gate 직후).
   // db.ts idleTimeoutMillis:0 + min:1 은 reactive only → 여기서 첫 커넥션 생성; Prisma 7 per-query-shape JS compile 을 미리 지불해 실제 첫 요청은 무비용.
   await prewarmPool(app);
+
+  // before listen → no queue route serves a session name the name rule refuses; fatal like the DB gate, never served unchecked
+  try {
+    app.log.info({ clearedCount: await clearRefusedNames() }, "session name go-live pass done");
+  } catch (error) {
+    app.log.error({ err: error }, "session name go-live pass failed — fatal");
+    process.exit(1);
+  }
 
   // DB gate + pre-warm 통과 후에만 포트 bind — DB unavailable 은 여기 도달 전 exit
   await app.listen({ host: HOST, port: PORT });

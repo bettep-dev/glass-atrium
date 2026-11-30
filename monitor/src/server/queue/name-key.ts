@@ -11,14 +11,15 @@ const INVISIBLE_ONE = new RegExp(`^${INVISIBLE_CHARACTER.source}$`, "u");
 // Co-located UTS #39 data (confusables.provenance.json pins it), copied into dist by build:assets; read once at module init
 const PROTOTYPE = getPrototypes(new URL("./confusables.json", import.meta.url));
 
-/**
- * NFKC + invisible strip (getStrippedText) → full case fold + NFKC → separator runs to one space, trimmed →
- * per-character confusable skeleton → lower case.
- */
+/** getFoldedName → per-character confusable skeleton → lower case. */
 export function getNameKey(text: string): string {
+  return Array.from(getFoldedName(text), (char) => PROTOTYPE.get(char) ?? char).join("").toLowerCase();
+}
+
+/** The key before its skeleton step: NFKC + invisible strip (getStrippedText) → full case fold + NFKC → separator runs to one space, trimmed. */
+export function getFoldedName(text: string): string {
   const folded = getStrippedText(text).toUpperCase().toLowerCase().normalize("NFKC");
-  const spaced = folded.replace(SEPARATOR_RUN, " ").trim();
-  return Array.from(spaced, (char) => PROTOTYPE.get(char) ?? char).join("").toLowerCase();
+  return folded.replace(SEPARATOR_RUN, " ").trim();
 }
 
 /** A character steps 1-4 can hand to the skeleton step: NFKC-stable, visible, no separator → the data holds only these. */
