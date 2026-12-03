@@ -104,7 +104,7 @@ async function seedSession(): Promise<string> {
 
 async function seedReport(sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
   const item = await getPrisma().queueItem.create({
-    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", isFreeTextAllowed: true, ...overrides },
+    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", ...overrides },
   });
   return item.id;
 }
@@ -435,10 +435,10 @@ describe("images on a decision answer", () => {
     }
   });
 
-  test("an answer with images is refused where the decision takes no words, and with neither a code nor a text", async () => {
+  test("an answer with images is refused on a secret-approval item, and with neither a code nor a text", async () => {
     const sessionId = await seedSession();
     const rows = [
-      { name: "a decision that takes an option code only", seed: { isFreeTextAllowed: false }, body: { code: "R1" }, error: "free_text_not_allowed", reason: "this item takes an option code only" },
+      { name: "a secret-approval item", seed: { isApprovalClass: true, secretRequestId: randomUUID() }, body: { code: "R1" }, error: "free_text_not_allowed", reason: "this item takes an option code only" },
       { name: "neither a code nor a text", seed: {}, body: {}, error: "invalid_input", reason: "an option code or free text is required" },
     ];
     for (const row of rows) {

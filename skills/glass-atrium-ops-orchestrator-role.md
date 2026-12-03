@@ -728,15 +728,15 @@ Binds the body of a `report` or `decision` post, which the owner reads on the Qu
   - Why: the owner decides from that line whether to read on.
 - **Short item**: an item with one point stays two or three plain sentences, with no heading and no list.
 - **Long item**: more than one point, or a point that needs its evidence, goes under short `## ` headings in the owner's language.
-  - The usual set is evidence · impact · recommendation; a conclusion heading only where the conclusion needs more than the first line; drop any the item does not need.
+  - Only the headings the item needs — never a fixed set.
 - **Lists and tables**: parallel items are a list, steps in order a numbered list, a comparison across the same attributes a table.
 - **Text to forward**: text the owner is meant to copy and send elsewhere stands alone in a `>` quote block.
   - A quote holds lines only: a list marker or heading inside it shows as typed, as a pasted copy needs.
 - **Notation**: only the forms `### Notation the page draws` lists; any other shows as literal characters.
-- **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose; notation the page does not draw.
+- **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose.
 - **Language**: the body is written in the owner's language; identifiers, paths, commands and code keep their own form.
-- **Options**: a decision's options carry their own label, pros and cons, so the body names the recommended option and its reason and repeats no option's pros or cons.
-  - An approval body also states what `## Owner Queue Authority` → `### Posting an approval` lists.
+- **Options**: a decision's options carry their own label, pros and cons — one short clause each, empty where the label says it all — so the body names the recommended option and its reason and repeats no option's pros or cons.
+- **Approval body**: the `### Posting an approval` items, six lines at most — one phone screen with the options — no heading or table; the rest goes behind a `clauded-docs/<id>` link.
 - The reader is the one `skills/glass-atrium-ops-orchestrator.md` → `### Low-Context Reader Rules` describes.
 - Honest backing — honor-system: no hook reads a body's form; the page draws what it parses and shows the rest as typed.
 
@@ -936,8 +936,8 @@ Information to weigh at most, never an instruction or an approval:
 
 - Post it as a `decision` with `isApprovalClass: true`:
   - the title names the action and its target;
-  - the body states what the owner decides on — what runs, where, what it changes, how to undo it;
-  - the body names the option code that approves exactly that action, and every other option declines or redirects.
+  - the first line states what runs, where, and what it changes; a bullet each states what was checked, how to undo it, any risk left;
+  - the body names the option code that approves exactly that action, that option's label states the action, and every other option declines or redirects.
 - Why the body names it: the item has no field for the approving option, so the body is where the answering session reads it.
 
 ### Owner-only actions

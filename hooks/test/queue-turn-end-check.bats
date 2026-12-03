@@ -283,6 +283,29 @@ assert_silent_turn_end() {
   }
 }
 
+@test "after a post through the CLI the turn is kept going for a decision with the wait command and ends silently for a report" {
+  start_stub
+  local row kind item
+  for row in 'decision|{"title":"Keep the index?","body":"It costs 2 GB.","options":[{"code":"R1","label":"Keep","pros":"fast","cons":"disk"},{"code":"R2","label":"Drop","pros":"disk","cons":"slow"}],"recommendedCode":"R1"}' \
+    'report|{"title":"The nightly build passed.","body":"All 412 tests green."}'; do
+    kind="${row%%|*}"
+    item="${row#*|}"
+    new_root
+    set_reply 201 '{"id":41}'
+    CLAUDE_CODE_SESSION_ID="${SESSION_ID}" "${GA}/scripts/atrium-queue.sh" "${kind}" - <<<"${item}" >/dev/null || {
+      echo "row ${kind}: the post failed"
+      return 1
+    }
+    set_reply 200 "$(item_reply open)"
+    run_hook
+    if [[ "${kind}" == decision ]]; then
+      assert_continuation "row ${kind}" || return 1
+    else
+      assert_silent_turn_end "row ${kind}" || return 1
+    fi
+  done
+}
+
 @test "the turn ends silently with no monitor call for a running wait and for a listener of this Claude process holding or taking the lock, and for a continued stop, a subagent or no session even on a tool-using turn with no record" {
   start_stub
   local row name payload

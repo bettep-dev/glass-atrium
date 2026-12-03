@@ -102,7 +102,6 @@ async function seedRelay(from: string, to: string, overrides: Partial<Prisma.Que
       relayHop: 0,
       title: "Rebased feature/queue-mcp onto main",
       body: "Rebased feature/queue-mcp onto main; the relay suite is green.",
-      isFreeTextAllowed: false,
       status: "answered",
       ...overrides,
     },
@@ -125,7 +124,6 @@ async function seedOwnerMessageAckedFirst(sessionId: string, deliveredAt: Date):
       sessionId,
       title: "Rebase onto main",
       body: "Rebase onto main before the review.",
-      isFreeTextAllowed: false,
       status: "delivered",
       answeredAt: new Date(deliveredAt.getTime() - 60_000),
       answerRoute: "message",
@@ -712,7 +710,7 @@ describe("relay delivery to its recipient", () => {
 
   async function seedOwnerMessage(sessionId: string): Promise<bigint> {
     const item = await getPrisma().queueItem.create({
-      data: { kind: "message", sessionId, title: "Rebase onto main", body: "Rebase onto main before the review.", isFreeTextAllowed: false, status: "answered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" },
+      data: { kind: "message", sessionId, title: "Rebase onto main", body: "Rebase onto main before the review.", status: "answered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" },
     });
     return item.id;
   }

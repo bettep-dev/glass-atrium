@@ -58,12 +58,11 @@ function buildDecision(sessionId: string): Prisma.QueueItemUncheckedCreateInput 
       { code: "R2", label: "2 minutes", pros: "fewer probes", cons: "slower recovery" },
     ],
     recommendedCode: "R1",
-    isFreeTextAllowed: true,
   };
 }
 
 function buildReport(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
-  return { kind: "report", sessionId, title: "Deploy 70 finished", body: "The monitor restarted and every probe passed.", isFreeTextAllowed: true };
+  return { kind: "report", sessionId, title: "Deploy 70 finished", body: "The monitor restarted and every probe passed." };
 }
 
 function buildDelivery(
@@ -317,9 +316,9 @@ describe("monitor.queue_items message kind", () => {
         const { sessionId } = await tx.queueSession.create({ data: buildSession(41013), select: { sessionId: true } });
         const [message] = await tx.$queryRaw<Array<{ id: bigint }>>`
           INSERT INTO "monitor"."queue_items"
-            ("kind", "session_id", "title", "body", "free_text_allowed", "status", "answered_at", "answer_route", "answer_signal")
+            ("kind", "session_id", "title", "body", "status", "answered_at", "answer_route", "answer_signal")
           VALUES ('message', ${sessionId}::uuid, 'Rebase onto main before the review', ${"Rebase onto main before the review\nthen rerun the suite"},
-                  false, 'answered', ${SENT_AT}, 'message', 'fetch_metadata')
+                  'answered', ${SENT_AT}, 'message', 'fetch_metadata')
           RETURNING "id"`;
         assert.ok(message !== undefined, "insert returned no row");
         if (row.change !== null) await tx.$executeRaw`UPDATE "monitor"."queue_items" SET ${row.change} WHERE "id" = ${message.id}`;
@@ -333,12 +332,11 @@ describe("monitor.queue_items message kind", () => {
 describe("monitor.queue_items secret request link", () => {
   // Raw SQL → the link CHECK reaches Postgres, not the typed client's own checks.
   const rows: readonly { name: string; change: Prisma.Sql; error?: RegExp }[] = [
-    { name: "accepts a link on an approval-class decision taking no free text", change: Prisma.sql`"approval_class" = true, "free_text_allowed" = false` },
-    { name: "rejects a link on a decision outside the approval class", change: Prisma.sql`"approval_class" = false, "free_text_allowed" = false`, error: /queue_items_secret_request_check/ },
-    { name: "rejects a link on a decision taking free text", change: Prisma.sql`"approval_class" = true, "free_text_allowed" = true`, error: /queue_items_secret_request_check/ },
+    { name: "accepts a link on an approval-class decision", change: Prisma.sql`"approval_class" = true` },
+    { name: "rejects a link on a decision outside the approval class", change: Prisma.sql`"approval_class" = false`, error: /queue_items_secret_request_check/ },
     {
       name: "rejects a link on a report",
-      change: Prisma.sql`"kind" = 'report', "options" = NULL, "recommended_code" = NULL, "approval_class" = true, "free_text_allowed" = false`,
+      change: Prisma.sql`"kind" = 'report', "options" = NULL, "recommended_code" = NULL, "approval_class" = true`,
       error: /queue_items_secret_request_check/,
     },
   ];
@@ -358,7 +356,7 @@ describe("monitor.queue_items secret request link", () => {
     await assert.rejects(
       runRolledBack(async (tx) => {
         const { sessionId } = await tx.queueSession.create({ data: buildSession(41042), select: { sessionId: true } });
-        const link = { ...buildDecision(sessionId), isApprovalClass: true, isFreeTextAllowed: false, secretRequestId: randomUUID() };
+        const link = { ...buildDecision(sessionId), isApprovalClass: true, secretRequestId: randomUUID() };
         await tx.queueItem.create({ data: link });
         await tx.queueItem.create({ data: link });
       }),
@@ -377,7 +375,6 @@ describe("monitor.queue_items send key", () => {
           sessionId,
           title: "Rebase onto main",
           body: "Rebase onto main.",
-          isFreeTextAllowed: false,
           status: "answered",
           answeredAt: SENT_AT,
           answerRoute: "message",
@@ -397,7 +394,6 @@ describe("monitor.queue_items withdraw reason", () => {
   const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
     ...buildDecision(sessionId),
     isApprovalClass: true,
-    isFreeTextAllowed: false,
     secretRequestId: randomUUID(),
     status: "withdrawn",
   });
@@ -468,9 +464,9 @@ interface RelayIds {
 async function insertRelay(tx: Prisma.TransactionClient, senderId: string, recipientId: string, hop: number, parentId: bigint | null): Promise<bigint> {
   const [relay] = await tx.$queryRaw<Array<{ id: bigint }>>`
     INSERT INTO "monitor"."queue_items"
-      ("kind", "session_id", "from_session_id", "relay_hop", "relay_parent_id", "title", "body", "free_text_allowed", "status")
+      ("kind", "session_id", "from_session_id", "relay_hop", "relay_parent_id", "title", "body", "status")
     VALUES ('relay', ${recipientId}::uuid, ${senderId}::uuid, ${hop}, ${parentId}, 'Schema review is done',
-            ${"Schema review is done\nthe relay CHECKs are in the migration"}, false, 'answered')
+            ${"Schema review is done\nthe relay CHECKs are in the migration"}, 'answered')
     RETURNING "id"`;
   assert.ok(relay !== undefined, "insert returned no row");
   return relay.id;

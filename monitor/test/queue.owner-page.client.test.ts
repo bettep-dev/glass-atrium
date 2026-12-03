@@ -16,7 +16,7 @@ import { IMAGE_BYTES_MAX } from "../src/server/queue/images.js";
 import { getLineDisplay, getLineHash } from "../src/server/queue/scan-approvals.js";
 import { getSessionIdPrefix } from "../src/server/queue/owner-views.js";
 import { collectText, createEffectReact, createFakeDocument, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
-import { FIXTURE_NOW, FIXTURE_SESSION_IDS, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
+import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
@@ -97,7 +97,6 @@ function buildItem(overrides: Record<string, unknown> = {}) {
       { code: "R2", label: "Data first", pros: "short lock", cons: "two deploys" },
     ],
     recommendedCode: "R2",
-    isFreeTextAllowed: true,
     isApprovalClass: false,
     status: "open",
     queuePosition: 7,
@@ -427,7 +426,7 @@ describe("sheet state lines", () => {
     const tree = foot(buildItem({ isApprovalClass: true }));
     const [line] = byClass(tree, "queue-approval-line");
     const [send] = buttonLabelled(tree, "Send answer");
-    assert.equal(collectText(line as RenderedNode).replace(/\s+/g, " ").trim(), "ℹ Approval: approving here approves the action once. glass-atrium does not ask again in its terminal.");
+    assert.equal(getLineText(line as RenderedNode), "ℹ Approves the action once. No terminal prompt.");
     assert.doesNotMatch(collectText(tree), /confirm once more/);
     assert.deepEqual([send?.props["aria-describedby"], byClass(foot(buildItem()), "queue-approval-line").length], [(line as RenderedNode).props.id, 0]);
   });
@@ -1031,21 +1030,22 @@ describe("the queue page spaces on role keys only", () => {
 });
 
 describe("report reply", () => {
-  const rows = [
-    { name: "a report that takes an order shows the order field in the sheet's foot", isFreeTextAllowed: true, fields: 1 },
-    { name: "a report that takes no order shows no order field", isFreeTextAllowed: false, fields: 0 },
-  ];
-  for (const row of rows) {
-    test(row.name, () => {
-      const tree = render("SheetFootQ", { item: buildItem({ kind: "report", isFreeTextAllowed: row.isFreeTextAllowed }), draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
-      assert.equal(findNodes(tree, (node) => node.type === "textarea").length, row.fields);
-    });
-  }
+  test("every open report shows the order field, Add images and Send order in the sheet's foot", () => {
+    const tree = render("SheetFootQ", { item: buildItem({ kind: "report", options: [] }), draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
+    assert.deepEqual(
+      [
+        findNodes(tree, (node) => node.type === "textarea").length,
+        findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length,
+        findNodes(tree, (node) => node.type === "button" && collectText(node) === "Send order").length,
+      ],
+      [1, 1, 1],
+    );
+  });
 });
 
 describe("action refusal copy", () => {
   const rows = [
-    { name: "the server's worded reason is shown", answer: { status: 400, data: { error: "free_text_not_allowed", reason: "this report takes no reply" } }, expected: "Refused: this report takes no reply." },
+    { name: "the server's worded reason is shown", answer: { status: 400, data: { error: "free_text_not_allowed", reason: "this item takes an option code only" } }, expected: "Refused: this item takes an option code only." },
     { name: "a refusal with no reason shows fixed copy", answer: { status: 400, data: { error: "invalid_input", issues: [] } }, expected: "The monitor refused this action. Try again." },
     { name: "a refusal with no body shows fixed copy", answer: { status: 400, data: null }, expected: "The monitor refused this action. Try again." },
     { name: "a state change says the list shows where the item is now", answer: { status: 409, data: { error: "conflict", reason: "item is answered" } }, expected: "Refused: the item changed state. The list shows where it is now." },
@@ -1786,7 +1786,7 @@ describe("a relay on its way", () => {
   // one copy per recipient under one send id, as the open list returns them: answered at the send, the title the text's first line
   const buildCopies = (recipients: Array<[string, Record<string, unknown>]>, facts: Record<string, unknown> = {}) =>
     recipients.map(([name, overrides], index) => buildItem({
-      id: 412 + index, kind: "relay", title: TITLE, body: BODY, options: [], isFreeTextAllowed: false, status: "answered",
+      id: 412 + index, kind: "relay", title: TITLE, body: BODY, options: [], status: "answered",
       askedAt: "2026-11-19T05:20:00.000Z", answeredAt: "2026-11-19T05:20:00.000Z", sendId: "relay-send-1",
       session: buildSession({ id: `5e55a0${index}0-0000-4000-8000-000000000000`, sessionIdPrefix: `5e55a0${index}0`, name, state: "live", isWaiting: true }),
       relay: { hop: 0, parent: null, sender, fetchedAt: null, redaction: null, lapsedAt: null, ...facts },
@@ -3233,8 +3233,8 @@ describe("order composer", () => {
 // spec §4.5 → two composers on one screen: the sheet's label names the item, the Orders label the people
 describe("the two composers told apart", () => {
   const labels = [
-    { name: "a decision's box is about the decision", item: buildItem({ id: 3, isFreeTextAllowed: true }), label: "Your own answer or a note on this decision (optional)" },
-    { name: "a report's box is an order on the report, to its session", item: buildItem({ id: 5, kind: "report", options: [], isFreeTextAllowed: true, session: buildSession({ name: "meadow" }) }), label: "Order to meadow on this report (optional)" },
+    { name: "a decision's box is about the decision", item: buildItem({ id: 3 }), label: "Your own answer or a note on this decision (optional)" },
+    { name: "a report's box is an order on the report, to its session", item: buildItem({ id: 5, kind: "report", options: [], session: buildSession({ name: "meadow" }) }), label: "Order to meadow on this report (optional)" },
   ];
   for (const row of labels) {
     test(`the sheet's label: ${row.name}`, () => {
@@ -4206,16 +4206,23 @@ describe("images in a composer", () => {
     assert.deepEqual([input?.props.accept, input?.props.multiple], ["image/png,image/jpeg,image/webp,image/gif", true]);
   });
 
-  // spec §6 → Foot, §9.8 → On an answer: images go only where the session asked for words, an approval-class decision included
+  // every open decision takes images beside its words, an approval-class decision included; a secret approval is decided by its option alone
+  const secretApproval = buildItem({
+    isApprovalClass: true,
+    scanApproval: { state: "pending", lineCount: 1, expiresAt: "2099-11-27T05:50:00.000Z", path: "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/config.ts", rule: "SEC-013", agentType: "glass-atrium-dev-front", requestId: "6f1c2a9e-4b7d-4e21-9c3a-8d5f0b2e7a14" },
+  });
   const decisionBoxes = [
     { name: "a decision with a box", item: buildItem(), count: 1 },
     { name: "an approval-class decision with a box", item: buildItem({ isApprovalClass: true }), count: 1 },
-    { name: "a decision that takes no words", item: buildItem({ isFreeTextAllowed: false }), count: 0 },
+    { name: "a secret approval", item: secretApproval, count: 0 },
   ];
   for (const row of decisionBoxes) {
-    test(`Add images on ${row.name}: ${row.count}`, () => {
+    test(`the box and Add images on ${row.name}: ${row.count}`, () => {
       const tree = render("SheetFootQ", { item: row.item, draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
-      assert.equal(findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length, row.count);
+      assert.deepEqual(
+        [findNodes(tree, (node) => node.type === "textarea").length, findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length],
+        [row.count, row.count],
+      );
     });
   }
 
@@ -4253,13 +4260,32 @@ describe("images in a composer", () => {
   // C-approval-line: no image, upload or refusal line ever takes the approval line's place
   const approvalRows = [
     { name: "an upload in flight and a missing answer", draft: { images: [shot(0, { status: "uploading" })], error: "Pick an option or write an answer, then send." }, tray: "Uploading 1 image…", note: "✕ Pick an option or write an answer, then send." },
-    { name: "an image refused at the door", draft: { imageError: "plan.pdf was not added: only PNG, JPEG, WebP or GIF images." }, tray: "✕ plan.pdf was not added: only PNG, JPEG, WebP or GIF images.", note: "No option picked. Goes to glass-atrium." },
-    { name: "a stored image at rest", draft: { code: "R1", images: [shot(0)] }, tray: "Reference only — not part of the approval.", note: "R1 picked. Goes to glass-atrium." },
+    { name: "an image refused at the door", draft: { imageError: "plan.pdf was not added: only PNG, JPEG, WebP or GIF images." }, tray: "✕ plan.pdf was not added: only PNG, JPEG, WebP or GIF images.", note: "No option picked. Goes to glass-atrium (self-named)." },
+    { name: "a stored image at rest", draft: { code: "R1", images: [shot(0)] }, tray: "Reference only — not part of the approval.", note: "R1 picked. Goes to glass-atrium (self-named)." },
   ];
   for (const row of approvalRows) {
     test(`an approval-class decision with ${row.name} shows the approval line, the tray line and the note line apart`, () => {
       const { lines } = decision({ isApprovalClass: true }, row.draft);
       assert.deepEqual([lines("queue-approval-line").length, lines("queue-tray-line"), lines("queue-note-text")], [1, [row.tray], [row.note]]);
+    });
+  }
+
+  // the foot's note line names its session as the letterhead does: a name the session wrote with the page's mark element, a start directory's name with its label
+  const footNameRows = [
+    { name: "a decision's Goes to line, a self-named session", item: { isApprovalClass: true }, session: {}, note: "No option picked. Goes to glass-atrium (self-named).", marks: [SELF_MARK_CLASS] },
+    { name: "a decision's Goes to line, a start-directory name", item: { isApprovalClass: true }, session: { isNameRegistered: false }, note: "No option picked. Goes to glass-atrium start directory.", marks: [] },
+    { name: "a report's Mark as read line, a self-named session", item: { kind: "report", options: [] }, session: {}, note: "Mark as read closes this report. glass-atrium (self-named) hears nothing.", marks: [SELF_MARK_CLASS] },
+    { name: "a report's Mark as read line, a start-directory name", item: { kind: "report", options: [] }, session: { isNameRegistered: false }, note: "Mark as read closes this report. glass-atrium start directory hears nothing.", marks: [] },
+  ];
+  for (const row of footNameRows) {
+    test(`the foot names its session as the letterhead does: ${row.name}`, () => {
+      const tree = renderSheet({ item: buildItem({ ...row.item, session: buildSession(row.session) }), queue: buildQueue().queue });
+      // the head's name without its id note, which the foot never carries
+      const head = byClass(tree, "queue-letter-name").map((node) => getLineText(node).replace(byClass(node, "queue-letter-id").map(getLineText).join(""), "").trim());
+      const notes = byClass(tree, "queue-note-text");
+      const marks = notes.flatMap((note) => findNodes(note, (node) => collectText(node).trim() === "(self-named)" && typeof node.props?.className === "string"));
+      const [note] = notes.map((node) => getLineText(node).replace(/\s+/g, " ").trim());
+      assert.deepEqual([head.length, notes.length, note, note?.includes(head[0]!), marks.map((mark) => mark.props.className)], [1, 1, row.note, true, row.marks]);
     });
   }
 
@@ -4854,7 +4880,6 @@ describe("twelve words a sentence", () => {
 // the owner judges the hook's own capture → the server's display form drawn as it is, never the line as markup, never cut
 describe("the secret-approval card", () => {
   const QUOTE = String.fromCharCode(34);
-  const SCAN_BODY = "Approve this write once (R1) lets the write pass once, within 10 minutes of the answer. Decline (R2) when a line holds a real password or key.";
   const SCAN_PATH = "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/queue/example-config.ts";
   const FAR = "2099-11-27T05:50:00.000Z";
   const REQUEST_ID = "5ca1ab1e-0000-4000-8000-000000000077";
@@ -4867,10 +4892,10 @@ describe("the secret-approval card", () => {
     lines: lines.map((line) => ({ hash: getLineHash(line), ...getLineDisplay(line) })),
   });
   const scanItem = (overrides: Record<string, unknown> = {}) => buildItem({
-    id: 77, title: "Secret-scan refusal: approve one write?", body: SCAN_BODY, isFreeTextAllowed: false, isApprovalClass: true, recommendedCode: "R2",
+    id: 77, title: "Secret scan refused: approve one write?", body: SCAN_ITEM_BODY, isApprovalClass: true, recommendedCode: "R2",
     options: [
-      { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
-      { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line." },
+      { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+      { code: "R2", label: "Decline", pros: "", cons: "" },
     ],
     scanApproval: getHeldFacts("pending", FAR), ...overrides,
   });
@@ -4951,13 +4976,29 @@ describe("the secret-approval card", () => {
     const line = getLine(`Ab9 ${String.fromCodePoint(0xe9)}${"x".repeat(1200)}`);
     const { value } = getLineDisplay(line);
     const [head] = byClass(renderCard(scanItem(), READY([line])), "scan-line-head");
-    assert.deepEqual(childrenOf(head as RenderedNode).map((child) => collectText(child as RenderedNode)), ["Literal value", `${value.length.toLocaleString("en-US")} characters`, "a–z, A–Z, 0–9, space, non-ASCII"]);
+    assert.deepEqual(childrenOf(head as RenderedNode).map((child) => textOf(child as RenderedNode)), ["⚠ Literal value", `${value.length.toLocaleString("en-US")} characters`, "a–z, A–Z, 0–9, space, non-ASCII"]);
   });
 
-  describe("the cue summary is the first part after the title", () => {
+  // one captured line → its head's cue cell is the cue, glyph plus words; no summary sentence above it
+  describe("a single captured line draws no cue summary, its head cell the cue", () => {
     const rows = [
-      { name: "one literal line", lines: [getLine("hello")], expected: "⚠ The line assigns a literal value." },
-      { name: "one reference line", lines: ["const x = other;"], expected: "The line assigns a reference, not a literal value." },
+      { name: "one literal line", lines: [getLine("hello")], cell: "⚠ Literal value" },
+      { name: "one reference line", lines: ["const x = other;"], cell: "Name reference" },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const tree = renderCard(scanItem(), READY(row.lines));
+        const [body] = byClass(tree, "queue-sheet-body");
+        const parts = hostChildren(body as RenderedNode);
+        const titleAt = parts.findIndex((part) => part.type === "h3");
+        const [head] = byClass(tree, "scan-line-head");
+        assert.deepEqual([byClass(tree, "scan-cue").length, parts[titleAt + 1]?.props.className, textOf(childrenOf(head as RenderedNode)[0] as RenderedNode)], [0, "scan-line", row.cell]);
+      });
+    }
+  });
+
+  describe("the cue summary of several lines is the first part after the title", () => {
+    const rows = [
       { name: "some of several lines literal", lines: [getLine("a"), "const x = other;", getLine("b")], expected: "⚠ 2 of 3 lines assign a literal value." },
       { name: "none of several lines literal", lines: ["const x = other;", "const x = config.field;", "const x = process.env.HOME;"], expected: "None of the 3 lines assigns a literal value." },
     ];
@@ -5059,7 +5100,7 @@ describe("the secret-approval card", () => {
     const parts = hostChildren(body as RenderedNode);
     const optionsAt = parts.findIndex((part) => part.type === "fieldset");
     assert.equal(textOf(parts[optionsAt - 1]), "⚠ If any line holds a real password or key, decline.");
-    assert.equal(collectText(body as RenderedNode).includes(SCAN_BODY), false);
+    assert.equal(collectText(body as RenderedNode).includes(SCAN_ITEM_BODY), false);
   });
 
   describe("Approve stays closed until the captured lines are on screen; Decline stays open", () => {
@@ -5072,6 +5113,11 @@ describe("the secret-approval card", () => {
       { name: "the lines are on screen", item: scanItem(), read: READY([getLine("hello")]), expected: [false, false] },
     ];
     for (const row of rows) test(row.name, () => assert.deepEqual(optionInputs(renderCard(row.item, row.read)).map((input) => Boolean(input.props.disabled)), row.expected));
+
+    test("a closed Approve says why under it, an open one says nothing", () => {
+      const reasons = (read: unknown) => byClass(renderCard(scanItem(), read), "queue-option-reason").map((node) => textOf(node));
+      assert.deepEqual([reasons({ status: "loading", data: null }), reasons(READY([getLine("hello")]))], [["Needs the captured lines on screen."], []]);
+    });
 
     test("key 1 picks nothing while Approve is closed, and picks it once open", () => {
       const pick = (isDisabled: boolean) => {
@@ -5088,14 +5134,14 @@ describe("the secret-approval card", () => {
     const rows = [
       { name: "reading the capture", item: scanItem(), read: { status: "loading", data: null }, expected: "Reading the captured lines…" },
       { name: "the read failed", item: scanItem(), read: { status: "failed", data: null }, expected: "⚠ The captured lines could not be read. Retry" },
-      { name: "approved, window open", item: answered("R1", "approved", FAR), expected: "✓ Approved 14:54. The line was dropped; its hash remains." },
-      { name: "approved, request gone", item: answered("R1", "gone", null), expected: "Approval ended: used, expired or lost in a monitor restart." },
-      { name: "approved, window over", item: answered("R1", "approved", "2020-01-01T00:00:00.000Z"), expected: "Approval ended: used, expired or lost in a monitor restart." },
-      { name: "declined", item: answered("R2", "gone", null), expected: "Declined 14:54. The line was dropped; nothing was written." },
-      { name: "withdrawn", item: scanItem({ status: "withdrawn", scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "The session withdrew the request. The line was dropped." },
+      { name: "approved, window open", item: answered("R1", "approved", FAR), expected: "✓ Approved 14:54 · line dropped, hash kept" },
+      { name: "approved, request gone", item: answered("R1", "gone", null), expected: "Ended: used, expired or lost in a monitor restart." },
+      { name: "approved, window over", item: answered("R1", "approved", "2020-01-01T00:00:00.000Z"), expected: "Ended: used, expired or lost in a monitor restart." },
+      { name: "declined", item: answered("R2", "gone", null), expected: "Declined 14:54 · line dropped, nothing written" },
+      { name: "withdrawn", item: scanItem({ status: "withdrawn", scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Withdrawn by the session · line dropped" },
       { name: "withdrawn by the monitor", item: monitorWithdrawn(), expected: MONITOR_WITHDRAWN },
-      { name: "pending expired", item: scanItem({ scanApproval: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" } }), expected: "Expired: no answer within 24 hours. The line was dropped." },
-      { name: "gone after a monitor restart", item: scanItem({ scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Gone: the monitor restarted. The session must ask again." },
+      { name: "pending expired", item: scanItem({ scanApproval: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" } }), expected: "Expired: no answer in 24 h · line dropped" },
+      { name: "gone after a monitor restart", item: scanItem({ scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Gone: monitor restarted · session must ask again" },
     ];
     for (const row of rows) {
       test(row.name, () => {
@@ -5113,7 +5159,7 @@ describe("the secret-approval card", () => {
   });
 
   describe("Send answer on a request the server no longer holds", () => {
-    const GONE_ANSWER = "Not approved: the request is gone. Nothing will pass.";
+    const GONE_ANSWER = "Not approved: request gone. Nothing passes.";
 
     test("says nothing passes, keeps the item open and re-reads the page at once", async () => {
       const page = (await loadScreenModule(QUEUE_SRC, {
@@ -5130,8 +5176,8 @@ describe("the secret-approval card", () => {
 
     // the re-read's list facts → the request ended; the owner's pick of Approve was made on lines no longer there
     const rows = [
-      { name: "gone", facts: { state: "gone", lineCount: null, expiresAt: null }, line: "Gone: the monitor restarted. The session must ask again." },
-      { name: "expired", facts: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" }, line: "Expired: no answer within 24 hours. The line was dropped." },
+      { name: "gone", facts: { state: "gone", lineCount: null, expiresAt: null }, line: "Gone: monitor restarted · session must ask again" },
+      { name: "expired", facts: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" }, line: "Expired: no answer in 24 h · line dropped" },
     ];
     for (const row of rows) {
       test(`after the re-read reads ${row.name}: its line, no plate, Approve closed and unpicked, Send answer quiet, the alert kept`, () => {

@@ -17,7 +17,8 @@ import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/g
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { ackItem } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
-import { putResend } from "../src/server/queue/owner-items.js";
+import { createItem } from "../src/server/queue/items.js";
+import { putReply, putResend } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { getOwnerItemOrThrow } from "../src/server/queue/owner-views.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
@@ -182,7 +183,6 @@ async function seedItem(sessionId: string, status: QueueItemStatus, options: { i
         { code: "R2", label: "Keep them", pros: "safe", cons: "clutter" },
       ],
       recommendedCode: "R2",
-      isFreeTextAllowed: false,
       isApprovalClass: options.isApprovalClass ?? false,
       status,
       answerCode: "R2",
@@ -261,7 +261,6 @@ describe("automatic resume of an exited session", () => {
         relayHop: 0,
         title: "Schema review is done",
         body: "Schema review is done; the relay CHECKs are in the migration.",
-        isFreeTextAllowed: false,
         status: "answered",
       },
     });
@@ -288,6 +287,20 @@ describe("automatic resume of an exited session", () => {
     assert.ok(call?.args[3]?.includes(`[ATRIUM-MESSAGE v1] item ${message.id}`), "the resume payload carries the message envelope");
     assert.ok(!call?.args[3]?.includes("Rebase onto main"), "the message text is fetched, never put in the payload");
     assert.equal((await getResumeRows(BigInt(message.id))).length, 1);
+  });
+
+  test("an owner order on a report of a session with no wait and no listener is resumed exactly once, under the report header", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("report-order") });
+    const { id } = await createItem({ kind: "report", sessionId, title: "Nightly sweep report", body: "Sweep finished with 3 stale branches.", linkedDocIds: [] });
+    await putReply(id, { text: "Delete the stale branches.", attachmentIds: [] }, "fetch_metadata");
+    const harness = buildHarness([sessionId]);
+
+    await runPasses(harness, 3);
+
+    const [call] = harness.fake.calls;
+    assert.equal(harness.fake.calls.length, 1);
+    assert.ok(call?.args[3]?.includes(`[ATRIUM-REPORT v1] item ${id}`), "the resume payload carries the report envelope");
+    assert.equal((await getResumeRows(BigInt(id))).length, 1);
   });
 
   const neverResumed: Array<{ name: string; state: QueueSessionState }> = [

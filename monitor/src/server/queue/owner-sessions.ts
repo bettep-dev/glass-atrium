@@ -245,7 +245,6 @@ export async function createCopies(tx: Prisma.TransactionClient, send: CopySend,
       sessionId,
       title,
       body: send.text,
-      isFreeTextAllowed: false,
       status: "answered" as const,
       sendId: send.sendId,
       // one row per send holds the key → its unique index counts sends, not copies

@@ -1447,7 +1447,7 @@ model QueueSession {
 ///     or approval class, never open or seen · parent, fetch and redaction stamps on a relay only
 ///   - relay_redacted_at ⇔ relay_redacted_length (1..4000) · relay_closed_at ⇔ a relay in withdrawn (lapsed)
 ///   - closed_at ⇔ a decision or report not open; stamped by trigger queue_items_set_closed_at (answer time, else the closing write's time)
-///   - secret_request_id only on an approval-class decision taking no free text
+///   - secret_request_id only on an approval-class decision
 ///   - withdraw_reason only on a withdrawn decision naming a secret_request_id, with no answer code, answer time or answer route
 /// Per-entry option shape and unique codes → the post route's Zod schema (a CHECK cannot iterate the array).
 model QueueItem {
@@ -1461,7 +1461,6 @@ model QueueItem {
   // Ordered [{ code: "R1", label, pros, cons }, …]
   options           Json?
   recommendedCode   String?         @map("recommended_code") @db.VarChar(2)
-  isFreeTextAllowed Boolean         @map("free_text_allowed")
   // Approves a high-impact action → the card carries the Approval tag; the answer is the owner's approval of that one action, resumed like any other
   isApprovalClass   Boolean         @default(false) @map("approval_class")
   status            QueueItemStatus @default(open)

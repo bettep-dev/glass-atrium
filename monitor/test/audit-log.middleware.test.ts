@@ -502,7 +502,6 @@ test("assembly: one owner answer through the production buildApp writes exactly 
       sessionId,
       title: "Pick a merge order",
       body: "S2a first or S2b first?",
-      isFreeTextAllowed: false,
       options: [
         { code: "R1", label: "S2a first", pros: "", cons: "" },
         { code: "R2", label: "S2b first", pros: "", cons: "" },

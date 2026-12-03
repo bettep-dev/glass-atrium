@@ -27,6 +27,7 @@ import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { SCAN_ITEM_BODY } from "./lib/queue-render-fixtures.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { recordQueries } from "./lib/query-recorder.js";
 
@@ -104,7 +105,7 @@ async function seedSession(overrides: Partial<Prisma.QueueSessionUncheckedCreate
 
 async function seedItem(sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
   const item = await getPrisma().queueItem.create({
-    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", isFreeTextAllowed: true, ...overrides },
+    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", ...overrides },
   });
   return item.id;
 }
@@ -119,7 +120,6 @@ function decisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> =
       { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" },
     ],
     recommendedCode: "R1",
-    isFreeTextAllowed: false,
     ...overrides,
   };
 }
@@ -129,7 +129,6 @@ function ownerMessageItem(): Partial<Prisma.QueueItemUncheckedCreateInput> {
     kind: "message",
     title: "Rebase onto main",
     body: "Rebase onto main before the review.",
-    isFreeTextAllowed: false,
     status: "answered",
     answeredAt: new Date(),
     answerRoute: "message",
@@ -486,7 +485,7 @@ describe("register", () => {
     const resumePending = await seedItem(sessionId, { status: "resume_pending" });
     await seedItem(sessionId, { status: "answered" });
     await seedItem(sessionId, { status: "open" });
-    await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+    await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" });
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
     const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
     assert.equal(response.statusCode, 200);
@@ -495,33 +494,34 @@ describe("register", () => {
     assert.equal(await getStatus(resumePending), "answered");
   });
 
-  test("lists this session's non-terminal items that expect an answer, newest first, and no other session's", async () => {
+  test("lists this session's non-terminal decisions, newest first; never a report and no other session's", async () => {
     const sessionId = await seedSession({ state: "exited", exitReason: "dead" });
     const otherSessionId = await seedSession();
     const id = {
       openDecision: await seedItem(sessionId, decisionItem({ status: "open" })),
-      answeredFreeTextReport: await seedItem(sessionId, { status: "answered" }),
-      reportTakingNoReply: await seedItem(sessionId, { isFreeTextAllowed: false, status: "open" }),
+      answeredDecision: await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" })),
+      answeredReport: await seedItem(sessionId, { status: "answered", answerText: "Rerun the sweep.", answeredAt: new Date(), answerRoute: "reply", answerSignal: "fetch_metadata" }),
+      openReport: await seedItem(sessionId, { status: "open" }),
       deliveredDecision: await seedItem(sessionId, decisionItem({ status: "delivered" })),
       ownerMessage: await seedItem(sessionId, ownerMessageItem()),
       otherSessionDecision: await seedItem(otherSessionId, decisionItem({ status: "open" })),
     };
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json().awaitingItemIds, [Number(id.answeredFreeTextReport), Number(id.openDecision)]);
+    assert.deepEqual(response.json().awaitingItemIds, [Number(id.answeredDecision), Number(id.openDecision)]);
   });
 
   test("the awaiting list is an added key: a session with none gets an empty list beside the answered count", async () => {
     const sessionId = await seedSession({ state: "exited", exitReason: "dead" });
-    await seedItem(sessionId, { isFreeTextAllowed: false, status: "open" });
+    await seedItem(sessionId, { status: "open" });
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
     assert.deepEqual([response.statusCode, response.json()], [200, { answeredWaiting: 0, relayWaiting: 0, noticeWaiting: 0, awaitingItemIds: [] }]);
   });
 
   test("the awaiting list stops at its limit and keeps the newest ids", async () => {
     const sessionId = await seedSession({ state: "exited", exitReason: "dead" });
-    const report = { kind: "report" as const, sessionId, title: "Nightly sweep", body: "One mismatch needs a reply.", isFreeTextAllowed: true };
-    await getPrisma().queueItem.createMany({ data: Array.from({ length: AWAITING_IDS_LIMIT + 1 }, () => report) });
+    const decision = { ...decisionItem(), sessionId } as Prisma.QueueItemUncheckedCreateInput;
+    await getPrisma().queueItem.createMany({ data: Array.from({ length: AWAITING_IDS_LIMIT + 1 }, () => decision) });
     const newest = await getPrisma().queueItem.findMany({ where: { sessionId }, orderBy: { id: "desc" }, take: AWAITING_IDS_LIMIT, select: { id: true } });
     const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
     assert.deepEqual(response.json().awaitingItemIds, newest.map((row) => Number(row.id)));
@@ -554,7 +554,7 @@ describe("session name go-live pass", () => {
   test("clears the name and explicit flag of every row in any state the rule refuses and keeps their items and relays", async () => {
     const seeded = await seedNamedSessions();
     await seedItem(seeded.live);
-    await seedItem(seeded.live, { kind: "relay", fromSessionId: seeded.ended, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+    await seedItem(seeded.live, { kind: "relay", fromSessionId: seeded.ended, relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" });
     const itemWhere = { OR: [{ sessionId: { in: seeded.sessionIds } }, { fromSessionId: { in: seeded.sessionIds } }] };
     const itemsBefore = await getPrisma().queueItem.findMany({ where: itemWhere, orderBy: { id: "asc" } });
     const keptBefore = await findSessionRows(seeded.keptIds);
@@ -668,7 +668,6 @@ describe("post and get by id", () => {
       { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" },
     ],
     recommendedCode: "R1",
-    isFreeTextAllowed: true,
     ...extra,
   });
 
@@ -687,12 +686,21 @@ describe("post and get by id", () => {
     assert.equal(foreign.statusCode, 404);
   });
 
-  test("a report posted without its free-text flag is stored as taking no reply", async () => {
+  // retired-key tolerance → remove it and this test once no session registered before this deploy is live
+  test("a report or decision still carrying the retired free-text key is accepted and the key is dropped, whatever its value", async () => {
     const sessionId = await seedSession();
-    const posted = await send("POST", "/api/queue/items", { kind: "report", sessionId, title: "Deploy 75 finished", body: "The monitor restarted and every probe passed." });
-    const fetched = await send("GET", `/api/queue/items/${posted.json().id}?sessionId=${sessionId}`);
-    assert.equal(posted.statusCode, 201, posted.body);
-    assert.equal(fetched.json().isFreeTextAllowed, false);
+    const report = { kind: "report", sessionId, title: "Deploy 75 finished", body: "The monitor restarted and every probe passed." };
+    const rows = [
+      { name: "a report saying true", body: { ...report, isFreeTextAllowed: true } },
+      { name: "a report saying false", body: { ...report, isFreeTextAllowed: false } },
+      { name: "a decision saying true", body: decision(sessionId, { isFreeTextAllowed: true }) },
+    ];
+    for (const row of rows) {
+      const posted = await send("POST", "/api/queue/items", row.body);
+      assert.equal(posted.statusCode, 201, `${row.name}: ${posted.body}`);
+      const fetched = await send("GET", `/api/queue/items/${posted.json().id}?sessionId=${sessionId}`);
+      assert.equal(Object.hasOwn(fetched.json(), "isFreeTextAllowed"), false, row.name);
+    }
   });
 
   test("accepts linked doc ids that exist", async () => {
@@ -827,8 +835,8 @@ describe("secret-approval post", () => {
     const item = await findLinkedItem(requestId);
     assert.equal(posted.statusCode, 201, posted.body);
     assert.deepEqual(
-      [Number(item?.id), item?.kind, item?.isApprovalClass, item?.isFreeTextAllowed, item?.status],
-      [posted.json().id, "decision", true, false, "open"],
+      [Number(item?.id), item?.kind, item?.isApprovalClass, item?.status],
+      [posted.json().id, "decision", true, "open"],
     );
     assert.deepEqual([secretRequests.find(requestId)?.state, getLifetimeMs(requestId)], ["pending", SECRET_REQUEST_LIMIT.LINKED_MS]);
   });
@@ -987,6 +995,24 @@ describe("secret-approval post", () => {
     assert.deepEqual([second.title, second.body, second.options, second.recommendedCode], [first.title, first.body, first.options, first.recommendedCode]);
     assert.deepEqual(Object.keys(labels), ["R1", "R2"]);
     assert.ok(first.body.includes(`${labels.R1} (R1)`), first.body);
+  });
+
+  // the refusal stays in the title + approving's consequence and time bound stay in sight, the body never shortened → the owner never approves blind
+  test("the item's title names the scan's refusal, Approve carries only its consequence line and Decline carries no sides", async () => {
+    const sessionId = await seedSession();
+    const requestId = createRequest(sessionId);
+    await send("POST", "/api/queue/items", approvalPost(sessionId, requestId));
+    const item = await findLinkedItem(requestId);
+    assert.ok(item, "an approval post stored no linked item");
+    assert.deepEqual([item.title, item.body, item.options], [
+      "Secret scan refused: approve one write?",
+      SCAN_ITEM_BODY,
+      [
+        { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+        { code: "R2", label: "Decline", pros: "", cons: "" },
+      ],
+    ]);
+    assert.ok(item.body.includes(`within ${SECRET_REQUEST_LIMIT.APPROVED_MS / 60_000} minutes of the answer`), item.body);
   });
 
   test("refuses a request that is not this session's, not pending or already linked, and links no further item", async () => {
@@ -1321,7 +1347,7 @@ describe("withdraw", () => {
     const peer = await seedSession();
     const kinds = [
       { name: "owner message", fields: ownerMessageItem() },
-      { name: "relay", fields: { kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false } },
+      { name: "relay", fields: { kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." } },
     ];
     for (const kind of kinds) {
       for (const status of ["answered", "unacked", "held", "expired", "resume_pending"] as const) {
@@ -1407,7 +1433,7 @@ describe("monitor withdrawal notice", () => {
       const notice = await postGoneApproval(sessionId);
       await sweepSessions(sessionId);
       const answer = await seedItem(sessionId, { status: "answered" });
-      const relay = await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", isFreeTextAllowed: false, status: "answered" });
+      const relay = await seedItem(sessionId, { kind: "relay", fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" });
       return { sessionId, pid, ids: [notice.itemId, Number(answer), Number(relay)] };
     };
     const COUNTS = { answeredWaiting: 3, relayWaiting: 1, noticeWaiting: 1 };
@@ -1582,7 +1608,7 @@ describe("count", () => {
       const probe = await seedSession({ isProbe: true });
       for (const status of ["open", "unacked"] as const) await seedItem(probe, { status, askedAt: new Date(Date.now() - 7_200_000) });
       for (const status of ["unacked", "held", "expired"] as const) {
-        await seedItem(live, { kind: "relay", fromSessionId: stale, relayHop: 0, isFreeTextAllowed: false, status, askedAt: new Date(Date.now() - 7_200_000) });
+        await seedItem(live, { kind: "relay", fromSessionId: stale, relayHop: 0, status, askedAt: new Date(Date.now() - 7_200_000) });
       }
       const counted = await readCount();
       return { awaiting: counted.awaiting - baseline.awaiting, deviations: counted.deviations - baseline.deviations, oldestAgeSeconds: counted.oldestAgeSeconds };

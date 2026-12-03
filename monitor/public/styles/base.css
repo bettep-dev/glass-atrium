@@ -1973,13 +1973,10 @@ label.ctl-checkbox-hit {
 	flex: 1 1 auto;
 	min-width: 0;
 }
-/* a decision's foot lines (spec §6 → Foot lines): the approval's two sentences one line each above the label, the image lines on a reserved line of their own */
+/* a decision's foot lines (spec §6 → Foot lines): the approval line above the label, the image lines on a reserved line of their own */
 .queue-composer > .queue-approval-line {
 	margin-bottom: var(--gap-label);
 	line-height: var(--lh-row);
-}
-.queue-approval-line > :last-child {
-	display: block;
 }
 .queue-tray-line {
 	min-height: var(--lh-row);

@@ -12,7 +12,7 @@ import { ITEM_TITLE_MAX, SESSION_NAME_MAX } from "../../src/server/queue/schemas
 import type { ImageView } from "../../src/server/queue/images.js";
 import type { OwnerItemView, OwnerRelaySender, OwnerSessionView, RecentResume, RelayFacts, RelayRefusalView, RelaySender, ScanApprovalFacts, ScanApprovalLines } from "../../src/server/queue/owner-views.js";
 import { getSenderKey, getSessionIdPrefix, getSessionKey } from "../../src/server/queue/owner-views.js";
-import { getLineDisplay, getLineHash } from "../../src/server/queue/scan-approvals.js";
+import { SECRET_REQUEST_LIMIT, getLineDisplay, getLineHash } from "../../src/server/queue/scan-approvals.js";
 import type { OwnerSessionRow } from "../../src/server/queue/owner-sessions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -115,7 +115,7 @@ function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minut
 function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>): OwnerItemView {
   return {
     id, kind: "decision", title: "", body: "", linkedDocIds: [], options: [], recommendedCode: null,
-    isFreeTextAllowed: true, isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
+    isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
     answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, sendId: null,
     attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [],
     deviation: null, skipReason: null, canResend: false, relay: null, scanApproval: null,
@@ -126,7 +126,7 @@ function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>):
 // one copy per recipient, as createMessages writes them: one send id, one answeredAt, one body
 function buildOrderCopies(firstId: number, send: { sendId: string; minutesAgo: number; text: string; to: Array<[SessionKey, Partial<OwnerItemView>]>; images?: ImageView[] }): OwnerItemView[] {
   return send.to.map(([key, fields], index) => buildItem(firstId + index, key, {
-    kind: "message", title: send.text.split("\n")[0], body: send.text, isFreeTextAllowed: false, status: "delivered",
+    kind: "message", title: send.text.split("\n")[0], body: send.text, status: "delivered",
     askedAt: getAt(send.minutesAgo), answeredAt: getAt(send.minutesAgo), sendId: send.sendId,
     attachments: send.images ?? [], answerRecord: { route: "message", signal: "fetch_metadata" },
     ...fields,
@@ -712,7 +712,7 @@ export function withSenderKey(sender: RelaySender): OwnerRelaySender {
 function buildRelayCopies(send: RelaySend): OwnerItemView[] {
   const sender = buildRelaySender(send.from);
   return send.to.map(([key, copy], index) => buildItem(send.firstId + index, key, {
-    kind: "relay", title: send.text.split("\n")[0], body: send.text, isFreeTextAllowed: false,
+    kind: "relay", title: send.text.split("\n")[0], body: send.text,
     status: copy.lapsedAt ? "withdrawn" : copy.deliveredAt ? "delivered" : "answered",
     askedAt: getAt(send.minutesAgo), answeredAt: getAt(send.minutesAgo), deliveredAt: copy.deliveredAt ?? null, sendId: send.sendId,
     linkedDocIds: send.linkedDocIds ?? [],
@@ -864,16 +864,22 @@ function getScanHeldFacts(id: number, state: "pending" | "approved", lineCount: 
   return { state, lineCount, expiresAt, path: SCAN_PATH, rule: "SEC-013", agentType: SCAN_AGENT, requestId: `5ca1ab1e-0000-4000-8000-${String(id).padStart(12, "0")}` };
 }
 
+/** The server's secret-approval item body in full (items.ts → SECRET_APPROVAL_ITEM); the session-api test pins the stored body to it, so neither is shortened alone. */
+export const SCAN_ITEM_BODY =
+  "Approve this write once (R1) lets the write this request names pass the secret-scan hook once: the same lines, file, rule and session, " +
+  `within ${SECRET_REQUEST_LIMIT.APPROVED_MS / 60_000} minutes of the answer. ` +
+  "Decline (R2) when a line holds a real password or key: the session then writes an environment-variable reference instead.";
+
 /** The server's secret-approval item text (items.ts → SECRET_APPROVAL_ITEM) on a fixture row. */
 function buildScanItem(id: number, fields: Partial<OwnerItemView>): OwnerItemView {
   return buildItem(id, "harbor", {
-    title: "Secret-scan refusal: approve one write?",
-    body: "Approve this write once (R1) lets the write this request names pass the secret-scan hook once: the same lines, file, rule and session, within 10 minutes of the answer. Decline (R2) when a line holds a real password or key: the session then writes an environment-variable reference instead.",
+    title: "Secret scan refused: approve one write?",
+    body: SCAN_ITEM_BODY,
     options: [
-      { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
-      { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line, e.g. as an environment-variable reference." },
+      { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+      { code: "R2", label: "Decline", pros: "", cons: "" },
     ],
-    recommendedCode: "R2", isFreeTextAllowed: false, isApprovalClass: true, ...fields,
+    recommendedCode: "R2", isApprovalClass: true, ...fields,
   });
 }
 

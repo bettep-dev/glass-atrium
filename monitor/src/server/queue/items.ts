@@ -22,14 +22,14 @@ export const SECRET_APPROVAL_CODE = { APPROVE: "R1", DECLINE: "R2" } as const;
 
 /** A secret-approval item's fixed text → the owner judges the hook's own capture, shown beside it, never a session's words. */
 const SECRET_APPROVAL_ITEM = {
-  title: "Secret-scan refusal: approve one write?",
+  title: "Secret scan refused: approve one write?",
   body:
     `${APPROVE_LABEL} (${SECRET_APPROVAL_CODE.APPROVE}) lets the write this request names pass the secret-scan hook once: the same lines, file, rule and session, ` +
     `within ${SECRET_REQUEST_LIMIT.APPROVED_MS / 60_000} minutes of the answer. ` +
     `Decline (${SECRET_APPROVAL_CODE.DECLINE}) when a line holds a real password or key: the session then writes an environment-variable reference instead.`,
   options: [
-    { code: SECRET_APPROVAL_CODE.APPROVE, label: APPROVE_LABEL, pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
-    { code: SECRET_APPROVAL_CODE.DECLINE, label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line, e.g. as an environment-variable reference." },
+    { code: SECRET_APPROVAL_CODE.APPROVE, label: APPROVE_LABEL, pros: "", cons: "A real secret in a line gets written to the file." },
+    { code: SECRET_APPROVAL_CODE.DECLINE, label: "Decline", pros: "", cons: "" },
   ],
   recommendedCode: SECRET_APPROVAL_CODE.DECLINE,
 };
@@ -50,7 +50,6 @@ export interface QueueItemView {
   linkedDocIds: number[];
   options: Prisma.JsonValue;
   recommendedCode: string | null;
-  isFreeTextAllowed: boolean;
   isApprovalClass: boolean;
   status: string;
   nextAttempt: number;
@@ -184,7 +183,7 @@ async function deleteUnlinkedItem(itemId: number, requestId: string): Promise<vo
 
 function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput {
   if (body.kind === "secret-approval") {
-    return { ...SECRET_APPROVAL_ITEM, kind: "decision", sessionId: body.sessionId, isFreeTextAllowed: false, isApprovalClass: true, secretRequestId: body.requestId };
+    return { ...SECRET_APPROVAL_ITEM, kind: "decision", sessionId: body.sessionId, isApprovalClass: true, secretRequestId: body.requestId };
   }
   const shared = {
     kind: body.kind,
@@ -192,7 +191,6 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
     title: body.title,
     body: body.body,
     linkedDocIds: body.linkedDocIds.map(BigInt),
-    isFreeTextAllowed: body.isFreeTextAllowed,
   };
   if (body.kind === "report") return shared;
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
@@ -217,7 +215,6 @@ function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "sourc
     linkedDocIds: item.linkedDocIds.map(Number),
     options: item.options,
     recommendedCode: item.recommendedCode,
-    isFreeTextAllowed: item.isFreeTextAllowed,
     isApprovalClass: item.isApprovalClass,
     status: item.status,
     nextAttempt: item.nextAttempt,

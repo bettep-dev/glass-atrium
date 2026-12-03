@@ -87,7 +87,7 @@ print_usage() {
   relay="$(jq -r .relay <<<"${QUEUE_TOOL_DESCRIPTIONS}")"
   cat <<USAGE
 Usage — run by this absolute path, no interpreter or env prefix in front:
-  ${cli} report <item.json|->     post a report; prints the new item id, then the wait step when it allows a reply
+  ${cli} report <item.json|->     post a report; prints the new item id (a report never waits; an owner order on it is delivered to this session)
   ${cli} decision <item.json|->   post a decision; prints the new item id, then the wait step
   ${cli} secret-approval <item.json|->
                                   answer a secret-scan refusal that names a request id: the item is
@@ -123,7 +123,7 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
                                   prints the wait step last
 The wait step: start a background wait, or start none — a wait of this session already runs, or its listener announces for it.
   ${cli} help
-Item JSON: title, body, optional isFreeTextAllowed (default false), optional linkedDocIds; a decision adds options
+Item JSON: title, body, optional linkedDocIds; a decision adds options
   [{code R1-R9, label, pros, cons}] (2 to 9), recommendedCode and optional isApprovalClass.
 The session id comes from CLAUDE_CODE_SESSION_ID — never pass it.
 Exit codes: 0 done · 1 monitor unreachable or failing · 2 refused by the monitor · 3 item of another session, or a

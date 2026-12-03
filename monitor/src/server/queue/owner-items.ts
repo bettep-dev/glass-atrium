@@ -23,8 +23,8 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
   if (body.code !== undefined && !getOptionCodes(item.options).includes(body.code)) {
     throw new QueueRequestError(400, "unknown_option", "the code is not one of this item's options");
   }
-  // images ride on words → refused wherever free text is
-  if ((body.text !== undefined || body.attachmentIds.length > 0) && !item.isFreeTextAllowed) {
+  // a secret approval is decided by its code alone → no text, and no images, which ride on words
+  if ((body.text !== undefined || body.attachmentIds.length > 0) && item.secretRequestId !== null) {
     throw new QueueRequestError(400, "free_text_not_allowed", "this item takes an option code only");
   }
   if (item.secretRequestId === null) await putAnswerRow(id, body, signal);
@@ -32,8 +32,7 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
 }
 
 export async function putReply(id: number, body: ReplyBody, signal: PageOriginSignal): Promise<void> {
-  const item = await getOpenItemOrThrow(id, "report");
-  if (!item.isFreeTextAllowed) throw new QueueRequestError(400, "free_text_not_allowed", "this report takes no reply");
+  await getOpenItemOrThrow(id, "report");
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
