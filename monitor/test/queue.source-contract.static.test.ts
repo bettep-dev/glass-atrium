@@ -1,4 +1,4 @@
-// Source contract over public/src/screens/queue.jsx: images drawn with <img> only, no embedding element, no raw HTML (SR-11 I19).
+// Source contract over public/src/screens/queue.jsx: images drawn with <img> only, no embedding element, no raw HTML.
 // Read as a syntax tree, never evaluated → a word inside a string or a comment is no hit.
 // Runner: npx tsx --test test/queue.source-contract.static.test.ts
 
