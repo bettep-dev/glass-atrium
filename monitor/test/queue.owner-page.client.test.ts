@@ -4217,9 +4217,12 @@ describe("images in a composer", () => {
     { name: "a secret approval", item: secretApproval, count: 0 },
   ];
   for (const row of decisionBoxes) {
-    test(`Add images on ${row.name}: ${row.count}`, () => {
+    test(`the box and Add images on ${row.name}: ${row.count}`, () => {
       const tree = render("SheetFootQ", { item: row.item, draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
-      assert.equal(findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length, row.count);
+      assert.deepEqual(
+        [findNodes(tree, (node) => node.type === "textarea").length, findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length],
+        [row.count, row.count],
+      );
     });
   }
 
