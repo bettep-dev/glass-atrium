@@ -11,7 +11,7 @@ import { insertAudit, setAuditRecorded, setAuditTarget } from "../middleware/aud
 import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
-import { IMAGE_BYTES_MAX, UPLOAD_CONTENT_TYPES, createImage, getQueueImageDir } from "../queue/images.js";
+import { getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
@@ -34,7 +34,7 @@ import {
   sessionUploadQuerySchema,
 } from "../queue/schemas.js";
 import { ownerRoutesPlugin } from "./queue-owner.js";
-import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest } from "./queue-request.js";
+import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest, registerImageUploadRoute } from "./queue-request.js";
 
 /** Title 200 + body 20000 + options 20000 chars at up to 4 UTF-8 bytes each, plus JSON framing. */
 const POST_ROUTE_OPTIONS = { bodyLimit: 192 * 1024 } as const;
@@ -125,25 +125,14 @@ function registerItemRoutes(app: FastifyInstance, imageDir: string): void {
   );
 }
 
-/**
- * A session's upload: one image as the raw body, never a path. Its own encapsulated plugin → the image parsers reach this route alone;
- * the session id is an accounting and claim partition, not a credential (images.ts → createImage).
- */
+// A session's upload in its own encapsulated plugin; the session id is an accounting and claim partition, not a credential (images.ts → createImage)
 async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
-  app.addContentTypeParser(UPLOAD_CONTENT_TYPES, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
-  app.post("/api/queue/attachments", { bodyLimit: IMAGE_BYTES_MAX, onRequest: refuseBrowserRequest }, async (request, reply) =>
-    handleParsed(request, reply, {
-      route: "/api/queue/attachments",
-      schema: sessionUploadQuerySchema,
-      input: request.query,
-      work: async (query) => {
-        const created = await createImage(options.imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, query.sessionId);
-        setAuditTarget(request, { sessionId: query.sessionId, imageId: created.id });
-        reply.code(201);
-        return created;
-      },
-    }),
-  );
+  registerImageUploadRoute(app, options.imageDir, {
+    route: "/api/queue/attachments",
+    schema: sessionUploadQuerySchema,
+    onRequest: refuseBrowserRequest,
+    getUploader: (query) => query.sessionId,
+  });
 }
 
 function registerDeliveryRoutes(app: FastifyInstance): void {

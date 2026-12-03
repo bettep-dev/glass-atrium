@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueRequestError } from "../queue/errors.js";
-import { IMAGE_BYTES_MAX, UPLOAD_CONTENT_TYPES, createImage, getImageFileOrThrow } from "../queue/images.js";
+import { getImageFileOrThrow } from "../queue/images.js";
 import { putAnswer, putLater, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
 import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
@@ -25,11 +25,10 @@ import {
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import type { QueueRouteOptions } from "./queue.js";
-import { type IdParams, handleItemRequest, handleParsed } from "./queue-request.js";
+import { type IdParams, handleItemRequest, handleParsed, registerImageUploadRoute } from "./queue-request.js";
 
 /** Answer, reply or message text 20000 chars at up to 4 UTF-8 bytes each, plus 20 session ids and JSON framing. */
 const OWNER_ROUTE_OPTIONS = { bodyLimit: 96 * 1024 } as const;
-const UPLOAD_ROUTE_OPTIONS = { bodyLimit: IMAGE_BYTES_MAX } as const;
 // An image is shown by the page's <img> or saved as a file: never sniffed into a document, never run, never embedded by another site
 const IMAGE_SERVE_HEADERS = {
   "x-content-type-options": "nosniff",
@@ -178,25 +177,9 @@ function registerSessionRoutes(app: FastifyInstance): void {
   );
 }
 
-/**
- * Upload: one image as the raw body. Its own encapsulated plugin → the image parsers reach this route alone, and no
- * CORS-simple type (text/plain, form, multipart) is ever parsed; the parent's page-origin hook still runs first.
- */
+// The owner's upload in its own encapsulated plugin; the parent's page-origin hook still runs first
 async function imageUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
-  app.addContentTypeParser(UPLOAD_CONTENT_TYPES, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
-  app.post("/api/queue/owner/images", UPLOAD_ROUTE_OPTIONS, async (request, reply) =>
-    handleParsed(request, reply, {
-      route: "/api/queue/owner/images",
-      schema: imageUploadQuerySchema,
-      input: request.query,
-      work: async (query) => {
-        const created = await createImage(options.imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, null);
-        setAuditTarget(request, { imageId: created.id });
-        reply.code(201);
-        return created;
-      },
-    }),
-  );
+  registerImageUploadRoute(app, options.imageDir, { route: "/api/queue/owner/images", schema: imageUploadQuerySchema, getUploader: () => null });
 }
 
 function registerImageServeRoute(app: FastifyInstance, imageDir: string): void {

@@ -20,7 +20,8 @@ export const ITEM_TITLE_MAX = 200;
 export const SESSION_NAME_MAX = 100;
 const MAX_LIST_LIMIT = 200;
 const MAX_MESSAGE_TARGETS = 20;
-const MAX_ATTACHMENTS = 8;
+// a post's image count → the queue CLI's and MCP adapter's copies are test-bound (queue.images.route.test.ts)
+export const MAX_ATTACHMENTS = 8;
 // the uploader's file name, kept as a label only (queue_images.name TEXT → this cap is the only one)
 const IMAGE_NAME_MAX = 255;
 const RECENT_RESUME_LIMIT = { DEFAULT: 10, MAX: 50 } as const;

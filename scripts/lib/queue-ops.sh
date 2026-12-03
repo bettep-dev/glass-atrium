@@ -36,7 +36,7 @@ readonly QUEUE_ITEM_FIELDS='{"report":["attachments","body","linkedDocIds","titl
   "decision":["attachments","body","isApprovalClass","linkedDocIds","options","recommendedCode","title"],
   "secret-approval":["requestId"]}'
 # a post's attachment count and one file's bytes, the monitor's caps (schemas.ts → MAX_ATTACHMENTS, images.ts →
-# IMAGE_BYTES_MAX) → a file past either is refused before any upload
+# IMAGE_BYTES_MAX, test-bound) → a file past either is refused before any upload
 readonly QUEUE_ATTACHMENTS_MAX=8
 readonly QUEUE_ATTACHMENT_BYTES_MAX=10485760
 # credential file names, lower-cased, an attachment never reads; a dot-named file is refused apart

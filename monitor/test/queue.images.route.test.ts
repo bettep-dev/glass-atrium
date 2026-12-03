@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
 
@@ -17,6 +18,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { IMAGE_BYTES_MAX, SESSION_IMAGES_BYTES_MAX, UNCLAIMED_IMAGES_MAX, createImage, getUnusedCutoff } from "../src/server/queue/images.js";
+import { MAX_ATTACHMENTS } from "../src/server/queue/schemas.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -26,6 +28,8 @@ const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
 const SAME_ORIGIN = { "sec-fetch-site": "same-origin" } as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const QUEUE_OPS_SOURCE = fileURLToPath(new URL("../../scripts/lib/queue-ops.sh", import.meta.url));
+const QUEUE_MCP_SOURCE = fileURLToPath(new URL("../../scripts/atrium-queue-mcp.sh", import.meta.url));
 
 // Real 3 × 2 files (PNG built by zlib, JPEG and GIF converted from it by sips); WebP is a real 1 × 1 lossless file
 const IMAGE = {
@@ -517,6 +521,20 @@ describe("images on a session post", () => {
     }
     assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id } })).usedAt, null);
     assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+
+  test("the queue CLI and MCP adapter refuse attachments at the monitor's own count and file size caps", () => {
+    const library = readFileSync(QUEUE_OPS_SOURCE, "utf8");
+    const getLibraryCap = (name: string) => Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(library)?.[1]);
+    const adapter: { tools?: { name: string; inputSchema: { properties: { attachments?: { maxItems?: number } } } }[] } = JSON.parse(
+      /<<'JSON'[^\n]*\n([\s\S]*?)\nJSON\n/.exec(readFileSync(QUEUE_MCP_SOURCE, "utf8"))?.[1] ?? "{}",
+    );
+    const attachments = adapter.tools?.find((tool) => tool.name === "post")?.inputSchema.properties.attachments;
+
+    assert.deepEqual(
+      { cliCount: getLibraryCap("QUEUE_ATTACHMENTS_MAX"), cliBytes: getLibraryCap("QUEUE_ATTACHMENT_BYTES_MAX"), mcpCount: attachments?.maxItems },
+      { cliCount: MAX_ATTACHMENTS, cliBytes: IMAGE_BYTES_MAX, mcpCount: MAX_ATTACHMENTS },
+    );
   });
 });
 
