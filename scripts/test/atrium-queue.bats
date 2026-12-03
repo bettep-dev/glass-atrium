@@ -363,6 +363,141 @@ get_hostile_text() {
   }
 }
 
+# a session's start directory and per-user temp folder under the test dir → the CLI's two attachment roots
+use_attachment_roots() {
+  WORK="${BATS_TEST_TMPDIR}/work"
+  export TMPDIR="${BATS_TEST_TMPDIR}/tmp"
+  mkdir -p "${WORK}" "${TMPDIR}" "${HOME}" "${BATS_TEST_TMPDIR}/elsewhere"
+  cd "${WORK}" || return
+}
+
+# <path> → a PNG signature and IHDR chunk of a 2 x 2 image
+write_png() {
+  mkdir -p "${1%/*}"
+  printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\002\000\000\000\002\010\006\000\000\000' >"$1"
+}
+
+# → per upload request: its method, its query decoded as the monitor decodes it, its content type and length
+get_uploads() {
+  python3 -I -c 'import json, sys, urllib.parse as url
+for line in open(sys.argv[1], encoding="utf-8"):
+    request = json.loads(line)
+    target = url.urlsplit(request["path"])
+    if target.path == "/api/queue/attachments":
+        headers = request["headers"]
+        print(json.dumps([request["method"], url.parse_qs(target.query), headers["content-type"], headers["content-length"]], separators=(",", ":"), sort_keys=True))' \
+    "${BATS_TEST_TMPDIR}/requests.log"
+}
+
+# <attachments JSON> → the CLI's report post of REPORT carrying them
+post_attachments() {
+  jq -c --argjson a "$1" '. + {attachments: $a}' <<<"${REPORT}" >"${BATS_TEST_TMPDIR}/item.json"
+  run_cli report "${BATS_TEST_TMPDIR}/item.json"
+}
+
+@test "a report's attachment the read guard rules out fails the post with its code, and nothing reaches the monitor" {
+  use_attachment_roots
+  start_stub
+  local w="${WORK}" row label attachments code
+  write_png "${w}/good.png"
+  write_png "${w}/.cache/shot.png"
+  write_png "${BATS_TEST_TMPDIR}/elsewhere/shot.png"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere/shot.png" "${w}/link.png"
+  mkfifo "${w}/pipe.png"
+  mkdir -p "${w}/folder.png"
+  head -c 10485761 /dev/zero >"${w}/big.png"
+  printf 'A short note about the garden.\n' >"${w}/id_ed25519"
+  write_png "${HOME}/home.png"
+  for row in "dot segment|[\"${w}/.cache/shot.png\"]|dot_segment" \
+    "outside both roots|[\"${BATS_TEST_TMPDIR}/elsewhere/shot.png\"]|outside_root" \
+    "symlink to a file outside|[\"${w}/link.png\"]|outside_root" \
+    "FIFO|[\"${w}/pipe.png\"]|not_regular_file" \
+    "directory|[\"${w}/folder.png\"]|not_regular_file" \
+    "over 10 MiB|[\"${w}/big.png\"]|too_large" \
+    "credential file name|[\"${w}/id_ed25519\"]|credential_name" \
+    "second of two refused, first never sent|[\"${w}/good.png\",\"${w}/.cache/shot.png\"]|dot_segment" \
+    "relative path|[\"good.png\"]|invalid" \
+    "nine paths|$(jq -nc --arg p "${w}/good.png" '[range(9) | $p]')|invalid"; do
+    IFS='|' read -r label attachments code <<<"${row}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    post_attachments "${attachments}"
+    [[ "${status}" -eq 64 && "${stderr}" == *"${code}"* && ! -s "${BATS_TEST_TMPDIR}/requests.log" ]] || {
+      echo "row ${label}: status=${status} ${stderr} $(cat "${BATS_TEST_TMPDIR}/requests.log")"
+      return 1
+    }
+  done
+  cd "${HOME}" || return
+  post_attachments "[\"${HOME}/home.png\"]"
+  [[ "${status}" -eq 64 && "${stderr}" == *outside_root* && ! -s "${BATS_TEST_TMPDIR}/requests.log" ]] || {
+    echo "row start directory is home: status=${status} ${stderr}"
+    return 1
+  }
+}
+
+@test "a report's attachments upload as raw bytes under this session's id and file name, and the post carries the returned ids" {
+  use_attachment_roots
+  start_stub
+  local first="3c0d7e1a-5b2f-4c6d-8e9a-0b1c2d3e4f5a" second="7e1a3c0d-2f5b-4d6c-9a8e-4f5a0b1c2d3e" size uploads
+  write_png "${WORK}/screen shot.png"
+  write_png "${TMPDIR}/chart.png"
+  set_nth_reply 1 201 "{\"id\":\"${first}\",\"name\":\"screen shot.png\"}"
+  set_nth_reply 2 201 "{\"id\":\"${second}\",\"name\":\"chart.png\"}"
+  set_nth_reply 3 201 '{"id":17}'
+  post_attachments "[\"${WORK}/screen shot.png\",\"${TMPDIR}/chart.png\"]"
+  [[ "${status}" -eq 0 && "${output}" == *"item 17"* ]] || {
+    echo "status=${status} ${output}${stderr}"
+    return 1
+  }
+  size="$(wc -c <"${TMPDIR}/chart.png" | tr -d ' ')"
+  uploads="$(get_uploads)"
+  [[ "${uploads}" == "$(jq -c --arg s "${SESSION_ID}" --arg size "${size}" '[["screen shot.png", "chart.png"][]
+    | ["POST", {name: [.], sessionId: [$s]}, "application/octet-stream", $size]] | .[]' <<<null)" ]] || {
+    echo "uploads: ${uploads}"
+    return 1
+  }
+  [[ "$(request_body /api/queue/items | jq -Sc .)" == "$(jq -Sc --arg s "${SESSION_ID}" --arg a "${first}" --arg b "${second}" \
+    '. + {kind: "report", sessionId: $s, attachmentIds: [$a, $b]}' <<<"${REPORT}")" ]] || {
+    echo "post: $(request_body /api/queue/items)"
+    return 1
+  }
+}
+
+@test "the monitor's refusal of any upload fails the post with the monitor's code, and no item is posted" {
+  use_attachment_roots
+  start_stub
+  local row label attachments reply code
+  printf 'A short note about the garden.\n' >"${WORK}/note.png"
+  write_png "${WORK}/a.png"
+  write_png "${WORK}/b.png"
+  for row in "non-image bytes|[\"${WORK}/note.png\"]|415|unsupported_image" \
+    "second upload refused after the first was taken|[\"${WORK}/a.png\",\"${WORK}/b.png\"]|429|session_unclaimed_full"; do
+    IFS='|' read -r label attachments reply code <<<"${row}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    stop_stub
+    start_stub
+    if [[ "${code}" == session_unclaimed_full ]]; then
+      set_nth_reply 1 201 '{"id":"3c0d7e1a-5b2f-4c6d-8e9a-0b1c2d3e4f5a"}'
+      set_nth_reply 2 "${reply}" "{\"error\":\"${code}\",\"reason\":\"this session holds 16 unclaimed images\"}"
+    else
+      set_nth_reply 1 "${reply}" "{\"error\":\"${code}\",\"reason\":\"only PNG, JPEG, WebP or GIF images are taken\"}"
+    fi
+    post_attachments "${attachments}"
+    [[ "${status}" -eq 2 && "${stderr}" == *"${code}"* && -z "$(request_body /api/queue/items)" ]] || {
+      echo "row ${label}: status=${status} ${stderr} $(cat "${BATS_TEST_TMPDIR}/requests.log")"
+      return 1
+    }
+  done
+}
+
+@test "help names attachments in the item JSON as absolute image paths this CLI reads and uploads" {
+  run_cli help
+  [[ "${status}" -eq 0 && "${output}" == *"Item JSON: title, body, optional linkedDocIds and attachments (1 to 8 absolute paths of PNG, JPEG, WebP or GIF
+  images, read and uploaded by this CLI); a decision adds options"* ]] || {
+    echo "status=${status} ${output}"
+    return 1
+  }
+}
+
 @test "get fetches the item by id for this session and prints it" {
   start_stub
   set_reply 200 "{\"id\":17,\"source\":\"owner\",\"sessionId\":\"${SESSION_ID}\",\"answer\":{\"code\":\"R2\",\"text\":null}}"

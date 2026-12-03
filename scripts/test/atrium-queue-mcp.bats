@@ -202,6 +202,34 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+@test "the post tool's attachments take 1 to 8 path strings, described in the owner-approved words" {
+  local words="a report's or decision's images: 1 to 8 absolute paths of PNG, JPEG, WebP or GIF files, read and uploaded by this session's own process for the owner to view and download, never one showing a credential, token, key or personal data"
+  run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  get_response 2 | jq -e --arg words "${words}" '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments
+    | .type == "array" and .minItems == 1 and .maxItems == 8 and .items.type == "string" and .description == $words' >/dev/null || {
+    echo "attachments: $(get_response 2 | jq -c '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments')"
+    return 1
+  }
+}
+
+@test "a post's attachments upload from the adapter's start directory and the post carries the returned ids" {
+  local id="3c0d7e1a-5b2f-4c6d-8e9a-0b1c2d3e4f5a"
+  mkdir -p "${BATS_TEST_TMPDIR}/work"
+  cd "${BATS_TEST_TMPDIR}/work" || return
+  printf '\211PNG\r\n\032\n' >shot.png
+  start_stub
+  set_nth_reply 1 201 "{\"id\":\"${id}\"}"
+  set_nth_reply 2 201 '{"id":17}'
+  run_adapter "$(get_call 3 post "$(jq -c --arg p "${PWD}/shot.png" '. + {attachments: [$p]}' <<<"${REPORT_ARGS}")")"
+  [[ "$(get_document 3 | jq -r '.id')" == 17 \
+    && "$(jq -r 'select(.path | startswith("/api/queue/attachments")) | .path' "${BATS_TEST_TMPDIR}/requests.log")" \
+      == "/api/queue/attachments?sessionId=${SESSION_ID}&name=shot.png" \
+    && "$(request_body /api/queue/items | jq -c '.attachmentIds')" == "[\"${id}\"]" ]] || {
+    echo "${output} ${stderr} $(cat "${BATS_TEST_TMPDIR}/requests.log")"
+    return 1
+  }
+}
+
 @test "a session that does not face the owner gets no instructions, lists no tools and has every call refused before the monitor" {
   export CLAUDE_CODE_ENTRYPOINT=sdk-cli
   start_stub
