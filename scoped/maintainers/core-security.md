@@ -30,8 +30,7 @@
     - install files against the `manifest.json` hashes, and the vendor-owned part of each file the updater merges (agent bodies, the roster files);
     - `agents/*.md` and top-level `hooks/*.sh` on disk that the manifest does not list;
     - `manifest.json` against the updater's record of the applied release;
-    - the Atrium hook bindings in the target `settings.json` — missing, altered or surplus;
-    - each profile branch's `settings.json` being a link to that file.
+    - the Atrium hook bindings in the target `settings.json` — missing, altered or surplus.
   - The doctor is the independent surface: the session-start line is itself one of the compared bindings.
   - A surplus file or binding is not restored by the update; it is removed by hand or with `glass-atrium retire-hook-bindings <basename>`.
 

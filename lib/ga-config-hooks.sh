@@ -984,7 +984,7 @@ is_queue_mcp_write_confirmed() {
 }
 
 # [line prefix] → the one wording of the remedy for a missing registration: the doctor's note, and the line the
-# unapproved add prints, which the update replays as its summary (update_report_queue_mcp_post_apply)
+# unapproved add prints
 print_queue_mcp_remedy() {
   log "${1:-}queue MCP: registration incomplete — '${GA_ROOT}/glass-atrium queue-mcp' at a terminal shows each write and asks before any"
 }
@@ -1030,10 +1030,16 @@ get_profile_config_files() {
   [[ -r "${grammar}" ]] || return 1
   # shellcheck disable=SC2311  # the -r guard above keeps its grammar source from failing
   branches="$(get_profile_branches "${grammar}")"
-  printf '%s\x1f\n' "${TARGET_HOME%/*}/.claude.json"
+  # shellcheck disable=SC2312  # a printf of a variable, nothing to mask
+  printf '%s\x1f\n' "$(get_target_config_file)"
   while IFS= read -r branch; do
     [[ -z "${branch}" ]] || printf '%s\x1f%s\n' "${branch}/.claude.json" "${branch}"
   done <<<"${branches}"
+}
+
+# The target home's own config file, beside it: where the host keeps its user-scope MCP entries.
+get_target_config_file() {
+  printf '%s\n' "${TARGET_HOME%/*}/.claude.json"
 }
 
 # Branches: target-home siblings matching the shared config-root grammar.

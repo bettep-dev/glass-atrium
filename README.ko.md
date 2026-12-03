@@ -280,8 +280,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
 - 아트리움은 `~/.claude` 에만 설치됩니다.
 - `CLAUDE_CONFIG_DIR` 로 쓰는 다른 설정 디렉터리(예: `~/.claude-work`)는 `agents`·`rules`·`skills`·`settings.json` 을 `~/.claude` 쪽으로 심링크해야 합니다.
 - 브랜치 세션에 아트리움 규칙이 로드되는지는 `$HOME` 밖 디렉터리에서 연 Claude 세션으로 확인하세요 — `$HOME` 안에서는 누락이 가려질 수 있습니다.
-- `glass-atrium doctor` 는 실행 위치와 무관하게, 링크가 빠진 브랜치와 그대로 실행할 수 있는 수정 명령을 알려 줍니다.
-  - 검사 대상: `~/.claude` 옆의 `~/.claude-*` 디렉터리 중 한 번 이상 실행된(`.claude.json` 이 있는) 것만 — 다른 경로의 브랜치는 직접 확인하세요.
+- 프로필 브랜치의 링크와 설정은 사용자 몫입니다. Atrium은 브랜치를 검사하거나 복구하지 않으므로, `settings.json`이 `~/.claude/settings.json`에 연결되지 않은 브랜치는 Atrium 훅(비밀 검사, 커밋 가드) 없이 실행되며 아무 보고도 나오지 않습니다.
 
 ### 업데이트
 
