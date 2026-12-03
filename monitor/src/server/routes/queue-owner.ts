@@ -189,7 +189,7 @@ async function imageUploadPlugin(app: FastifyInstance, options: QueueRouteOption
       schema: imageUploadQuerySchema,
       input: request.query,
       work: async (query) => {
-        const created = await createImage(options.imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name);
+        const created = await createImage(options.imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, null);
         setAuditTarget(request, { imageId: created.id });
         reply.code(201);
         return created;

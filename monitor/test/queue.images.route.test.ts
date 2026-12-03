@@ -1,5 +1,6 @@
-// Owner images on orders, report replies and decision answers: upload (type by content, byte size, pixel bounds, page origin), serve
-// (image-only headers), the link from a send, reply or answer to its images (count, reuse, age), the views that return them, the session-side paths.
+// Images on orders, report replies and decision answers: upload (type by content, byte size, pixel bounds, page origin), the owner's and the
+// sessions' pools, serve (image-only headers), the link from a send, reply or answer to its images (count, reuse, age, uploader), the views
+// that return them, the session-side paths.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.images.route.test.ts
 
 import test, { after, before, describe } from "node:test";
@@ -15,7 +16,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
-import { IMAGE_BYTES_MAX, UNCLAIMED_IMAGES_MAX, getUnusedCutoff } from "../src/server/queue/images.js";
+import { IMAGE_BYTES_MAX, SESSION_IMAGES_BYTES_MAX, UNCLAIMED_IMAGES_MAX, createImage, getUnusedCutoff } from "../src/server/queue/images.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -107,6 +108,33 @@ async function seedReport(sessionId: string, overrides: Partial<Prisma.QueueItem
     data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", ...overrides },
   });
   return item.id;
+}
+
+const OPTIONS = [
+  { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
+  { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
+];
+
+function seedDecision(sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
+  return seedReport(sessionId, { kind: "decision", title: "Keep the index?", options: OPTIONS, recommendedCode: "R1", ...overrides });
+}
+
+// A session's upload through the store itself: the session upload route is not this file's subject
+async function createSessionImageId(uploaderSessionId: string, name = "session-shot.png"): Promise<string> {
+  const created = await createImage(imageDir, IMAGE.png, name, uploaderSessionId);
+  trackedImageIds.push(created.id);
+  return created.id;
+}
+
+// Rows as an upload leaves them; `bytes` carries the stored size without writing the file.
+async function seedUploads(count: number, bytes: number, fields: Partial<Prisma.QueueImageUncheckedCreateInput> = {}): Promise<void> {
+  const ids = Array.from({ length: count }, () => randomUUID());
+  trackedImageIds.push(...ids);
+  await getPrisma().queueImage.createMany({ data: ids.map((id) => ({ id, name: "seed.png", type: "png", bytes, width: 3, height: 2, ...fields })) });
+}
+
+async function deleteUnclaimed(): Promise<void> {
+  await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, usedAt: null } });
 }
 
 function getStoredNames(): string[] {
@@ -273,27 +301,21 @@ describe("pixel bounds", () => {
   });
 });
 
-describe("unclaimed upload cap", () => {
-  // Rows as an upload leaves them; `bytes` carries the stored size without writing the file.
-  async function seedUnclaimed(count: number, bytes: number, createdAt = new Date()): Promise<void> {
-    const ids = Array.from({ length: count }, () => randomUUID());
-    trackedImageIds.push(...ids);
-    await getPrisma().queueImage.createMany({ data: ids.map((id) => ({ id, name: "seed.png", type: "png", bytes, width: 3, height: 2, createdAt })) });
-  }
-
+describe("owner's unclaimed upload cap", () => {
   async function getUnclaimedUsage(): Promise<{ count: number; bytes: number }> {
-    const usage = await getPrisma().queueImage.aggregate({ where: { usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } }, _count: true, _sum: { bytes: true } });
+    const usage = await getPrisma().queueImage.aggregate({
+      where: { uploaderSessionId: null, usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } },
+      _count: true,
+      _sum: { bytes: true },
+    });
     return { count: usage._count, bytes: usage._sum.bytes ?? 0 };
   }
 
-  async function deleteUnclaimed(): Promise<void> {
-    await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, usedAt: null } });
-  }
-
-  test("an upload past the unclaimed count cap is refused and stores nothing; past-window uploads do not count", async () => {
+  test("an upload past the owner's unclaimed count cap is refused and stores nothing; past-window and session uploads do not count", async () => {
     await deleteUnclaimed();
-    await seedUnclaimed(5, 1, new Date(Date.now() - DAY_MS - 60_000));
-    await seedUnclaimed(UNCLAIMED_IMAGES_MAX.count - 1 - (await getUnclaimedUsage()).count, 1);
+    await seedUploads(5, 1, { createdAt: new Date(Date.now() - DAY_MS - 60_000) });
+    await seedUploads(UNCLAIMED_IMAGES_MAX.owner.count, UNCLAIMED_IMAGES_MAX.owner.bytes / UNCLAIMED_IMAGES_MAX.owner.count, { uploaderSessionId: await seedSession() });
+    await seedUploads(UNCLAIMED_IMAGES_MAX.owner.count - 1 - (await getUnclaimedUsage()).count, 1);
     await uploadPngId("last-free.png");
     const before = getStoredNames().length;
     const response = await upload(IMAGE.png, "one-over.png", "image/png");
@@ -305,8 +327,8 @@ describe("unclaimed upload cap", () => {
 
   test("an upload is taken up to the unclaimed byte cap and refused one byte past it", async () => {
     await deleteUnclaimed();
-    const free = UNCLAIMED_IMAGES_MAX.bytes - (await getUnclaimedUsage()).bytes;
-    await seedUnclaimed(1, free - IMAGE.png.length);
+    const free = UNCLAIMED_IMAGES_MAX.owner.bytes - (await getUnclaimedUsage()).bytes;
+    await seedUploads(1, free - IMAGE.png.length);
     await uploadPngId("exact-fit.png");
     await getPrisma().queueImage.deleteMany({ where: { id: trackedImageIds.at(-1) } });
     await getPrisma().queueImage.updateMany({ where: { id: trackedImageIds.at(-2) }, data: { bytes: free - IMAGE.png.length + 1 } });
@@ -314,6 +336,78 @@ describe("unclaimed upload cap", () => {
     assert.equal(response.statusCode, 429, response.body);
     assert.equal(response.json().error, "unclaimed_images_full");
     await deleteUnclaimed();
+  });
+});
+
+describe("session upload pools", () => {
+  // Session uploads inside the window (machine-wide) and every session byte kept, linked or unclaimed
+  async function getSessionUsage(): Promise<{ count: number; bytes: number; totalBytes: number }> {
+    const where = { uploaderSessionId: { not: null }, usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } };
+    const unclaimed = await getPrisma().queueImage.aggregate({ where, _count: true, _sum: { bytes: true } });
+    const linked = await getPrisma().queueImage.aggregate({ where: { uploaderSessionId: { not: null }, usedAt: { not: null } }, _sum: { bytes: true } });
+    const bytes = unclaimed._sum.bytes ?? 0;
+    return { count: unclaimed._count, bytes, totalBytes: bytes + (linked._sum.bytes ?? 0) };
+  }
+
+  // Each arrange leaves its pool one PNG short of its cap; seeded rows of another session never count against the uploader's own pool
+  const rows = [
+    {
+      name: "one session's unclaimed count",
+      error: "session_unclaimed_full",
+      arrange: (uploader: string) => seedUploads(UNCLAIMED_IMAGES_MAX.perSession.count - 1, 1, { uploaderSessionId: uploader }),
+    },
+    {
+      name: "one session's unclaimed bytes",
+      error: "session_unclaimed_full",
+      arrange: (uploader: string) => seedUploads(1, UNCLAIMED_IMAGES_MAX.perSession.bytes - IMAGE.png.length, { uploaderSessionId: uploader }),
+    },
+    {
+      name: "every session's unclaimed count",
+      error: "all_sessions_unclaimed_full",
+      arrange: async () => seedUploads(UNCLAIMED_IMAGES_MAX.allSessions.count - 1 - (await getSessionUsage()).count, 1, { uploaderSessionId: await seedSession() }),
+    },
+    {
+      name: "every session's unclaimed bytes",
+      error: "all_sessions_unclaimed_full",
+      arrange: async () => seedUploads(1, UNCLAIMED_IMAGES_MAX.allSessions.bytes - (await getSessionUsage()).bytes - IMAGE.png.length, { uploaderSessionId: await seedSession() }),
+    },
+    {
+      name: "every session byte kept, linked or unclaimed",
+      error: "session_images_total_full",
+      arrange: async () =>
+        seedUploads(1, SESSION_IMAGES_BYTES_MAX - (await getSessionUsage()).totalBytes - IMAGE.png.length, { uploaderSessionId: await seedSession(), usedAt: new Date() }),
+    },
+  ];
+  for (const row of rows) {
+    test(`a session upload is taken up to ${row.name} and refused one past it with its own code, storing nothing; the owner's upload still is`, async () => {
+      await deleteUnclaimed();
+      const uploader = await seedSession();
+      await row.arrange(uploader);
+      await createSessionImageId(uploader, "last-fit.png");
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
+      await assert.rejects(createImage(imageDir, IMAGE.png, "one-over.png", uploader), { code: row.error });
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count() }, before);
+      await uploadPngId("owner-beside-full-sessions.png");
+      await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, items: { none: {} } } });
+    });
+  }
+
+  test("concurrent uploads from different sessions never pass the pool they share", async () => {
+    await deleteUnclaimed();
+    await seedUploads(UNCLAIMED_IMAGES_MAX.allSessions.count - 2 - (await getSessionUsage()).count, 1, { uploaderSessionId: await seedSession() });
+    const uploaders = await Promise.all(Array.from({ length: 6 }, () => seedSession()));
+    const results = await Promise.allSettled(uploaders.map((uploader) => createImage(imageDir, IMAGE.png, "race.png", uploader)));
+    trackedImageIds.push(...results.flatMap((result) => (result.status === "fulfilled" ? [result.value.id] : [])));
+    // a refusal carries its code; any other rejection reads as undefined and fails the comparison
+    const outcomes = results.map((result) => (result.status === "fulfilled" ? "stored" : (result.reason as { code?: unknown }).code)).sort();
+    assert.deepEqual(outcomes, [...Array(4).fill("all_sessions_unclaimed_full"), "stored", "stored"]);
+    await deleteUnclaimed();
+  });
+
+  test("an upload naming no registered session is refused and stores nothing", async () => {
+    const before = getStoredNames().length;
+    await assert.rejects(createImage(imageDir, IMAGE.png, "stray.png", randomUUID()), { code: "unknown_session" });
+    assert.equal(getStoredNames().length, before);
   });
 });
 
@@ -409,12 +503,6 @@ describe("images on a report reply", () => {
 });
 
 describe("images on a decision answer", () => {
-  const OPTIONS = [
-    { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
-    { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
-  ];
-  const seedDecision = (sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}) =>
-    seedReport(sessionId, { kind: "decision", title: "Keep the index?", options: OPTIONS, recommendedCode: "R1", ...overrides });
   const getAttachedIds = (view: { attachments: Array<{ id: string }> }) => view.attachments.map((image) => image.id);
 
   test("an answer's images, an approval's included, reach the owner's item view, the done list and the session", async () => {
@@ -471,6 +559,43 @@ describe("images on a decision answer", () => {
     assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id } })).usedAt, null);
     assert.equal(await getPrisma().queueItemImage.count({ where: { itemId: decisionId } }), 0);
   });
+});
+
+describe("uploader binding", () => {
+  // Every owner act names an upload of the item's own session → even that session's image is never the owner's to claim
+  const rows = [
+    {
+      name: "a send",
+      act: (target: string, imageId: string) => send("POST", "/api/queue/owner/messages/send", { sessionIds: [target], text: "Look.", attachmentIds: [imageId] }),
+      statuses: [],
+    },
+    {
+      name: "a reply",
+      act: async (target: string, imageId: string) => send("POST", `/api/queue/owner/items/${await seedReport(target)}/reply`, { text: "See it.", attachmentIds: [imageId] }),
+      statuses: ["open"],
+    },
+    {
+      name: "an answer",
+      act: async (target: string, imageId: string) =>
+        send("POST", `/api/queue/owner/items/${await seedDecision(target)}/answer`, { code: "R1", text: "See it.", attachmentIds: [imageId] }),
+      statuses: ["open"],
+    },
+  ];
+  for (const row of rows) {
+    test(`${row.name} naming a session's upload is refused as a missing image, records and links nothing, and leaves the upload unclaimed`, async () => {
+      const target = await seedSession();
+      const imageId = await createSessionImageId(target);
+      const response = await row.act(target, imageId);
+      const missing = await row.act(await seedSession(), randomUUID());
+      assert.equal(response.statusCode, 409, response.body);
+      assert.equal(response.json().error, "image_unavailable");
+      assert.deepEqual(response.json(), missing.json());
+      const items = await getPrisma().queueItem.findMany({ where: { sessionId: target }, select: { status: true } });
+      assert.deepEqual(items.map((item) => item.status), row.statuses);
+      assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id: imageId } })).usedAt, null);
+      assert.equal(await getPrisma().queueItemImage.count({ where: { imageId } }), 0);
+    });
+  }
 });
 
 describe("images on the session-side read", () => {

@@ -36,7 +36,7 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
-    await putItemImages(tx, [BigInt(id)], body.attachmentIds);
+    await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
 }
 
@@ -105,7 +105,7 @@ async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSign
       { status: "answered", answerCode: body.code ?? null, answerText: body.text ?? null, answeredAt, answerRoute: "answer", answerSignal: signal },
       tx,
     );
-    await putItemImages(tx, [BigInt(id)], body.attachmentIds);
+    await putItemImages(tx, [BigInt(id)], body.attachmentIds, null);
   });
 }
 

@@ -1,5 +1,6 @@
-// Owner images on orders, report replies and decision answers: upload into the queue image folder, the file read back,
-// the claim by one send, reply or answer, and the views. The folder is always passed in (routes/queue.ts, scheduler.ts) → no default root here.
+// Images on orders, report replies and decision answers, the owner's or a session's: upload into the queue image folder under its
+// uploader's pools, the file read back, the claim by one send, reply or answer, and the views. The folder is always passed in
+// (routes/queue.ts, scheduler.ts) → no default root here.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -15,8 +16,17 @@ import { PIXEL_MAX, getImageFacts, isWithinPixelMax } from "./image-format.js";
 export const IMAGE_BYTES_MAX = 10 * 1024 * 1024;
 /** An upload no send, reply or answer claimed within this window: refused by a send, deleted by the sweep. */
 export const UNUSED_IMAGE_TTL_MS = 24 * 60 * 60 * 1000;
-/** Uploads inside the window that no send, reply or answer claimed yet: 50 files, 200 MiB → a device cannot fill the disk before the sweep. */
-export const UNCLAIMED_IMAGES_MAX = { count: 50, bytes: 200 * 1024 * 1024 } as const;
+/**
+ * Uploads inside the window that no claim took yet, each pool counted apart → neither a device nor a session can fill the disk before
+ * the sweep, and session uploads never take room from the owner's.
+ */
+export const UNCLAIMED_IMAGES_MAX = {
+  owner: { count: 50, bytes: 200 * 1024 * 1024 },
+  perSession: { count: 16, bytes: 80 * 1024 * 1024 },
+  allSessions: { count: 50, bytes: 200 * 1024 * 1024 },
+} as const;
+/** Every session byte kept, linked or unclaimed: linked images are never deleted → past it a session upload is refused. */
+export const SESSION_IMAGES_BYTES_MAX = 2 * 1024 * 1024 * 1024;
 
 const IMAGE_FORMATS = {
   png: { mime: "image/png", extension: "png" },
@@ -37,7 +47,7 @@ export const ITEM_IMAGES_ARGS = { orderBy: { position: "asc" }, include: { image
 
 export interface ImageView {
   id: string;
-  /** The owner's file name, a label only. */
+  /** The uploader's file name, a label only. */
   name: string;
   type: QueueImageType;
   bytes: number;
@@ -59,18 +69,26 @@ export interface ImageFile {
 
 type ImageLink = { image: QueueImage };
 
+interface PoolUsage {
+  count: number;
+  bytes: number;
+}
+
 export function getQueueImageDir(gaRoot: string): string {
   return path.join(gaRoot, "data", "queue", "images");
 }
 
 /**
  * Stores one upload: type and pixel size from its bytes, file `<random id>.<extension>` (owner-only), then its row.
- * Room check + write + row under one transaction lock → concurrent uploads cannot both pass the unclaimed cap.
+ * Room check + write + row under one transaction lock, shared by every pool → concurrent uploads cannot both pass a cap.
+ * @param uploaderSessionId - null for the owner's upload; a session id is an accounting and claim partition, never a credential
  * @throws QueueRequestError 415 when the bytes hold none of the four image types
  * @throws QueueRequestError 422 when the header declares a canvas past PIXEL_MAX
- * @throws QueueRequestError 429 when the upload would pass UNCLAIMED_IMAGES_MAX
+ * @throws QueueRequestError 404 unknown_session when the uploader names no registered session
+ * @throws QueueRequestError 429 when the upload would pass its pool in UNCLAIMED_IMAGES_MAX
+ * @throws QueueRequestError 409 session_images_total_full when a session upload would pass SESSION_IMAGES_BYTES_MAX
  */
-export async function createImage(imageDir: string, bytes: Buffer, name: string): Promise<ImageView> {
+export async function createImage(imageDir: string, bytes: Buffer, name: string, uploaderSessionId: string | null): Promise<ImageView> {
   const facts = getImageFacts(bytes);
   if (facts === null) throw new QueueRequestError(415, "unsupported_image", "only PNG, JPEG, WebP or GIF images are taken");
   if (!isWithinPixelMax(facts)) {
@@ -81,9 +99,9 @@ export async function createImage(imageDir: string, bytes: Buffer, name: string)
   await mkdir(imageDir, { recursive: true, mode: 0o700 });
   try {
     return await getPrisma().$transaction(async (tx) => {
-      await assertUnclaimedRoom(tx, bytes.length);
+      await assertPoolRoom(tx, bytes.length, uploaderSessionId);
       await writeFile(filePath, bytes, { flag: "wx", mode: 0o600 });
-      return toImageView(await tx.queueImage.create({ data: { id, name, bytes: bytes.length, ...facts } }));
+      return toImageView(await tx.queueImage.create({ data: { id, name, bytes: bytes.length, uploaderSessionId, ...facts } }));
     });
   } catch (error) {
     await deleteImageFile(filePath);
@@ -91,16 +109,65 @@ export async function createImage(imageDir: string, bytes: Buffer, name: string)
   }
 }
 
-async function assertUnclaimedRoom(tx: Prisma.TransactionClient, uploadBytes: number): Promise<void> {
+async function assertPoolRoom(tx: Prisma.TransactionClient, uploadBytes: number, uploaderSessionId: string | null): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('monitor.queue_images.upload', 0))`;
+  if (uploaderSessionId === null) await assertOwnerRoom(tx, uploadBytes);
+  else await assertSessionRoom(tx, uploadBytes, uploaderSessionId);
+}
+
+/** Owner uploads only (uploader NULL) → session uploads never take room from the owner's pool. */
+async function assertOwnerRoom(tx: Prisma.TransactionClient, uploadBytes: number): Promise<void> {
   const usage = await tx.queueImage.aggregate({
-    where: { usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } },
+    where: { uploaderSessionId: null, usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } },
     _count: true,
     _sum: { bytes: true },
   });
-  if (usage._count + 1 > UNCLAIMED_IMAGES_MAX.count || (usage._sum.bytes ?? 0) + uploadBytes > UNCLAIMED_IMAGES_MAX.bytes) {
+  if (isPastPool({ count: usage._count, bytes: usage._sum.bytes ?? 0 }, uploadBytes, UNCLAIMED_IMAGES_MAX.owner)) {
     throw new QueueRequestError(429, "unclaimed_images_full", "too many uploads wait for a send; send or wait for the daily clean-up");
   }
+}
+
+async function assertSessionRoom(tx: Prisma.TransactionClient, uploadBytes: number, uploaderSessionId: string): Promise<void> {
+  const session = await tx.queueSession.findUnique({ where: { sessionId: uploaderSessionId }, select: { sessionId: true } });
+  if (session === null) throw new QueueRequestError(404, "unknown_session", "session not registered");
+  const usage = await getSessionPoolUsage(tx, uploaderSessionId);
+  if (isPastPool(usage.session, uploadBytes, UNCLAIMED_IMAGES_MAX.perSession)) {
+    throw new QueueRequestError(429, "session_unclaimed_full", "this session's uploads waiting for a post fill its pool; post them or wait for the daily clean-up");
+  }
+  if (isPastPool(usage.allSessions, uploadBytes, UNCLAIMED_IMAGES_MAX.allSessions)) {
+    throw new QueueRequestError(429, "all_sessions_unclaimed_full", "the sessions' uploads waiting for a post fill their shared pool; wait for a post or the daily clean-up");
+  }
+  if (usage.totalBytes + uploadBytes > SESSION_IMAGES_BYTES_MAX) {
+    throw new QueueRequestError(409, "session_images_total_full", "session images kept reached their total; no further session upload is taken");
+  }
+}
+
+/** One read of every session pool: this session's and all sessions' unclaimed uploads inside the window, and every session byte kept. */
+async function getSessionPoolUsage(
+  tx: Prisma.TransactionClient,
+  uploaderSessionId: string,
+): Promise<{ session: PoolUsage; allSessions: PoolUsage; totalBytes: number }> {
+  // float8 → a JS number; a bigint sum would come back as BigInt
+  const rows = await tx.$queryRaw<Array<{ sessionCount: number; sessionBytes: number; allCount: number; allBytes: number; totalBytes: number }>>`
+    SELECT
+      count(*) FILTER (WHERE "used_at" IS NULL AND "uploader_session_id" = ${uploaderSessionId}::uuid)::int AS "sessionCount",
+      coalesce(sum("bytes") FILTER (WHERE "used_at" IS NULL AND "uploader_session_id" = ${uploaderSessionId}::uuid), 0)::float8 AS "sessionBytes",
+      count(*) FILTER (WHERE "used_at" IS NULL)::int AS "allCount",
+      coalesce(sum("bytes") FILTER (WHERE "used_at" IS NULL), 0)::float8 AS "allBytes",
+      coalesce(sum("bytes"), 0)::float8 AS "totalBytes"
+    FROM "monitor"."queue_images"
+    WHERE "uploader_session_id" IS NOT NULL AND ("used_at" IS NOT NULL OR "created_at" > ${getUnusedCutoff(new Date())})`;
+  // an aggregate without GROUP BY always returns one row
+  const usage = rows[0] ?? { sessionCount: 0, sessionBytes: 0, allCount: 0, allBytes: 0, totalBytes: 0 };
+  return {
+    session: { count: usage.sessionCount, bytes: usage.sessionBytes },
+    allSessions: { count: usage.allCount, bytes: usage.allBytes },
+    totalBytes: usage.totalBytes,
+  };
+}
+
+function isPastPool(usage: PoolUsage, uploadBytes: number, max: PoolUsage): boolean {
+  return usage.count + 1 > max.count || usage.bytes + uploadBytes > max.bytes;
 }
 
 /** @throws QueueRequestError 404 when no row or no file holds the id */
@@ -119,13 +186,16 @@ export async function getImageFileOrThrow(imageDir: string, id: string): Promise
 /**
  * Claims every image for one send, reply or answer, then links each to every item in order — inside the caller's transaction,
  * so a send, reply or answer that fails claims nothing. One guarded write → two sends racing for an image cannot both take it.
- * @throws QueueRequestError 409 when an image is unknown, already used, or past the window
+ * Only uploads of the claimer's own uploader → an owner act never takes a session's upload, a session never another's or the owner's.
+ * @param uploaderSessionId - null for an owner act; the posting session's id for its own post
+ * @throws QueueRequestError 409 when an image is unknown, another uploader's, already used, or past the window — one answer for all
  */
-export async function putItemImages(tx: Prisma.TransactionClient, itemIds: bigint[], imageIds: string[]): Promise<void> {
+export async function putItemImages(tx: Prisma.TransactionClient, itemIds: bigint[], imageIds: string[], uploaderSessionId: string | null): Promise<void> {
   if (imageIds.length === 0) return;
   const claimed = await tx.$executeRaw`
     UPDATE "monitor"."queue_images" SET "used_at" = now()
-    WHERE "id" = ANY(${imageIds}::uuid[]) AND "used_at" IS NULL AND "created_at" > ${getUnusedCutoff(new Date())}`;
+    WHERE "id" = ANY(${imageIds}::uuid[]) AND "used_at" IS NULL AND "created_at" > ${getUnusedCutoff(new Date())}
+      AND "uploader_session_id" IS NOT DISTINCT FROM ${uploaderSessionId}::uuid`;
   if (claimed !== imageIds.length) {
     throw new QueueRequestError(409, "image_unavailable", "every image must be an upload from the last day that no other order used");
   }

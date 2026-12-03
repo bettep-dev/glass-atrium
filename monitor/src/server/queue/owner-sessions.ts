@@ -205,7 +205,7 @@ async function insertMessages(body: MessageBody, signal: PageOriginSignal): Prom
     if (locked.some((row) => row.isProbe)) throw new QueueRequestError(409, "session_probe", "a probe session takes no message");
     const fields = { kind: "message", answeredAt: new Date(), answerRoute: "message", answerSignal: signal } as const;
     const items = await createCopies(tx, { sessionIds: body.sessionIds, text: body.text, sendId, sendKey: body.sendKey }, fields);
-    await putItemImages(tx, items.map((item) => BigInt(item.id)), body.attachmentIds);
+    await putItemImages(tx, items.map((item) => BigInt(item.id)), body.attachmentIds, null);
     return { sendId, items };
   });
 }

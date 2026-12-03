@@ -489,20 +489,22 @@ describe("unused image clean-up", () => {
   // a real 3 × 2 PNG
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
 
-  test("an upload no send claimed within the window is deleted with its file; a fresh, a claimed or another folder's upload stays", async (t) => {
+  test("an upload no claim took within the window, the owner's or a session's, is deleted with its file; a fresh, a claimed or another folder's upload stays", async (t) => {
     const imageDir = path.join(fixtureRoot, "clean-images");
     const otherDir = path.join(fixtureRoot, "other-images");
     const now = new Date();
     const pastWindow = new Date(now.getTime() - UNUSED_IMAGE_TTL_MS - MINUTE_MS);
     const images = {
-      unusedOld: await createImage(imageDir, png, "old.png"),
-      unusedFresh: await createImage(imageDir, png, "fresh.png"),
-      usedOld: await createImage(imageDir, png, "used.png"),
-      otherFolderOld: await createImage(otherDir, png, "elsewhere.png"),
+      unusedOld: await createImage(imageDir, png, "old.png", null),
+      sessionUnusedOld: await createImage(imageDir, png, "session-old.png", await seedSession()),
+      unusedFresh: await createImage(imageDir, png, "fresh.png", null),
+      usedOld: await createImage(imageDir, png, "used.png", null),
+      otherFolderOld: await createImage(otherDir, png, "elsewhere.png", null),
     };
     const ids = Object.values(images).map((image) => image.id);
     t.after(() => getPrisma().queueImage.deleteMany({ where: { id: { in: ids } } }));
     await getPrisma().queueImage.updateMany({ where: { id: { in: [images.unusedOld.id, images.otherFolderOld.id] } }, data: { createdAt: pastWindow } });
+    await getPrisma().queueImage.update({ where: { id: images.sessionUnusedOld.id }, data: { createdAt: pastWindow } });
     await getPrisma().queueImage.update({ where: { id: images.usedOld.id }, data: { createdAt: pastWindow, usedAt: pastWindow } });
     writeFileSync(path.join(imageDir, "notes.txt"), "kept");
 
