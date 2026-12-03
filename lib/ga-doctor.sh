@@ -1566,11 +1566,6 @@ run_doctor() {
     log "  ok   : launchd user domain carries no ${leak_name}"
   fi
 
-  # 27. profile-branch links — registration kind B (report-only).
-  #     Note rows only: no counter, no warning-total term, exit code unchanged.
-  #     Branches come from the owner's shell setup, not from Atrium → report, never write into one.
-  _doctor_report_profile_links
-
   # 28. canary trial surface — registration kind A, on the canary_warns counter §10 opened with its
   #     shed count. Read-only: a digest-tool probe and one ledger SELECT; the daemon owns every repair.
   #     Branch states mirror §25: opt-out, psql-less mode, a database not there yet and a failed read
@@ -1622,10 +1617,10 @@ run_doctor() {
 
   # 30. harness integrity — the tamper detector beside §6 (missing bindings) and §8 (file content):
   #     surplus agent/hook files, the manifest vs the applied-release record (consumer install only:
-  #     a source tree's manifest names the NEXT release), altered or surplus Atrium bindings, and
-  #     profile settings.json files not linked to the target one. Registration kind A, never FAIL —
-  #     detection, not a gate. Also records the whole verdict (§8 drift + these findings + every
-  #     binding kind, or `unread`) for the session-start line (hooks/inject-session-context.sh).
+  #     a source tree's manifest names the NEXT release), and altered or surplus Atrium bindings.
+  #     Registration kind A, never FAIL — detection, not a gate. Also records the whole verdict
+  #     (§8 drift + these findings + every binding kind, or `unread`) for the session-start line
+  #     (hooks/inject-session-context.sh).
   local integrity_drift=0
   # shellcheck disable=SC2311
   integrity_drift="$(_doctor_report_integrity "${drift}" "${integrity_unread}")"
@@ -1649,9 +1644,9 @@ run_doctor() {
     esac
   done <<<"${remote_rows}"
 
-  # 32. owner queue MCP registration — registration kind B (report-only): each profile's entry runs this
+  # 32. owner queue MCP registration — registration kind B (report-only): the target home's entry runs this
   #     install's adapter, the tools' allow lines are present, and no shared switch starts a project server
-  #     that would shadow the name. Reads one mcpServers key per profile file; never writes.
+  #     that would shadow the name. Reads one mcpServers key of the target home's file; never writes.
   _doctor_report_queue_mcp
 
   if [[ "${fail}" -eq 0 ]]; then
@@ -1879,55 +1874,25 @@ _doctor_report_rewire_marker() {
   fi
 }
 
-# §27, kind B (report-only): every profile branch missing a link to a required Atrium item.
-# Profile branch = a CLAUDE_CONFIG_DIR dir beside the target home.
-# A branch loads Atrium only through those links + Atrium never installed it → nothing else sees a gap.
-# CLAUDE_CONFIG_DIR deliberately unread — a branch-launched session sets it.
-# Reading it would point every sandboxed doctor run at that real branch.
-_doctor_report_profile_links() {
-  local grammar="${BASH_SOURCE[0]%/*}/../hooks/lib/claude-config-dirs.sh"
-  local branches branch items
-  # a partial engine tree (staged lib/ only) lacks hooks/lib → skip with a row, never abort run_doctor
-  if [[ ! -r "${grammar}" ]]; then
-    log "  note : profile branch link check skipped — needs the config-root grammar (${grammar})"
-    return 0
-  fi
-  # shellcheck disable=SC2311  # the -r guard above keeps its grammar source from failing; the rest is a glob loop
-  branches="$(get_profile_branches "${grammar}")"
-  [[ -n "${branches}" ]] || return 0 # GA-ABSORB[benign]: no profile branch is the nothing-to-report state
-  if ! command -v jq >/dev/null 2>&1 || ! jq -e '.files | type == "array"' -- "${MANIFEST}" >/dev/null 2>&1; then
-    log "  note : profile branch link check skipped — needs jq and a readable manifest (${MANIFEST})"
-    return 0
-  fi
-  # shellcheck disable=SC2311  # a failed manifest read yields a short set; the jq gate above proved it parses
-  items="$(_get_profile_link_required_items)"
-  while IFS= read -r branch; do
-    _doctor_report_profile_branch "${branch}" "${items}"
-  done <<<"${branches}"
-}
-
 # §32 — one note per gap, then one fix line; else one ok row.
 _doctor_report_queue_mcp() {
-  local identity profiles name lines gaps=0 count=0 file dir state line
+  local identity name lines file state gaps=0 line
   # shellcheck disable=SC2310,SC2311  # each failed read is the skip note
-  if ! identity="$(get_queue_mcp_identity)" || ! profiles="$(_get_command_output get_profile_config_files)" \
+  if ! identity="$(get_queue_mcp_identity)" \
     || ! lines="$(_get_command_output get_queue_mcp_allow_writes add "${identity}")"; then
-    log "  note : queue MCP: check skipped — needs ${QUEUE_MCP_ADAPTER} answering its name and tools, the config-root grammar and a JSON ${SETTINGS_JSON}"
+    log "  note : queue MCP: check skipped — needs ${QUEUE_MCP_ADAPTER} answering its name and tools and a JSON ${SETTINGS_JSON}"
     return 0
   fi
   name="${identity%%$'\n'*}"
-  while IFS=$'\x1f' read -r file dir; do
-    [[ -n "${file}" ]] || continue
-    count=$((count + 1))
-    state="$(get_queue_mcp_entry_state "${file}" "${name}")"
-    case "${state}" in
-      ok) continue ;;
-      missing) log "  note : queue MCP: ${file} has no ${name} entry" ;;
-      elsewhere) log "  note : queue MCP: ${file}: ${name} points elsewhere, not at ${QUEUE_MCP_ADAPTER}" ;;
-      *) log "  note : queue MCP: ${file} is not valid JSON — its ${name} entry is unread" ;;
-    esac
-    gaps=$((gaps + 1))
-  done <<<"${profiles}"
+  file="$(get_target_config_file)"
+  state="$(get_queue_mcp_entry_state "${file}" "${name}")"
+  case "${state}" in
+    ok) ;;
+    missing) log "  note : queue MCP: ${file} has no ${name} entry" ;;
+    elsewhere) log "  note : queue MCP: ${file}: ${name} points elsewhere, not at ${QUEUE_MCP_ADAPTER}" ;;
+    *) log "  note : queue MCP: ${file} is not valid JSON — its ${name} entry is unread" ;;
+  esac
+  [[ "${state}" == ok ]] || gaps=1
   while IFS= read -r line; do
     [[ -n "${line}" ]] || continue
     log "  note : queue MCP: ${SETTINGS_JSON} is missing ${line} in permissions.allow"
@@ -1937,9 +1902,8 @@ _doctor_report_queue_mcp() {
   if [[ "${gaps}" -gt 0 ]]; then
     print_queue_mcp_remedy "  note : "
   else
-    gaps=0
     while IFS= read -r line; do gaps=$((gaps + 1)); done <<<"${identity#*$'\n'}"
-    log "  ok   : queue MCP ${name} registered in ${count} profile(s), its ${gaps} allow line(s) present"
+    log "  ok   : queue MCP ${name} registered in ${file}, its ${gaps} allow line(s) present"
   fi
 }
 
@@ -1949,85 +1913,6 @@ _doctor_report_queue_mcp_switch() {
   if jq -e '.enableAllProjectMcpServers == true' -- "${SETTINGS_JSON}" >/dev/null; then
     log "  note : queue MCP: ${SETTINGS_JSON} sets enableAllProjectMcpServers — every project's .mcp.json server starts unasked, so a project server named $1 shadows this one and that session must use the queue CLI"
   fi
-}
-
-# Required items: every top-level manifest component the farm deploys into the target home.
-# Deployed-or-not verdict = is_symlink_excluded, the farm's own query.
-# + settings.json — the installer writes it there instead of shipping it.
-_get_profile_link_required_items() {
-  local rel
-  # read_manifest_files dies on its own failure; the caller already proved the manifest parses.
-  # shellcheck disable=SC2312
-  while IFS= read -r rel; do
-    [[ -n "${rel}" ]] || continue
-    printf '%s\t' "${rel%%/*}"
-    is_symlink_excluded "${rel}"
-  done < <(read_manifest_files) | awk -F'\t' '$2 == "no" { print $1 }' | sort -u
-  printf 'settings.json\n'
-}
-
-# One branch: a row per defective item, else one ok row naming every item. $1 = branch, $2 = required items.
-_doctor_report_profile_branch() {
-  local item is_bad=0 nl=$'\n'
-  while IFS= read -r item; do
-    # shellcheck disable=SC2310  # the defect verdict is the branch taken — a defect is a row, never an abort
-    _profile_link_check_item "${1}" "${item}" || is_bad=1
-  done <<<"${2}"
-  [[ "${is_bad}" -eq 1 ]] || log "  ok   : profile branch ${1} links ${2//${nl}/, } to ${TARGET_HOME}"
-}
-
-# Log branch $1's item $2 defect row; return 1 on a defect.
-# Target home lacks the item → a target-home repair row, no link fix: that link would dangle + recur every run.
-_profile_link_check_item() {
-  local want="${TARGET_HOME}/${2}" class
-  # shellcheck disable=SC2311  # printing helper: tests only, no command that can fail
-  class="$(_get_profile_link_defect "${1}/${2}" "${want}")"
-  case "${class}" in
-    ok) return 0 ;;
-    no-target) log "  note : profile branch ${1}: ${2} has no link target — the target home lacks ${want}; repair the target home first (its own rows above name how), then rerun the doctor" ;;
-    *) _doctor_report_profile_link_defect "${1}" "${2}" "${class}" ;;
-  esac
-  return 1
-}
-
-# Defect class of link $1 against its expected target $2: ok · no-target · dangling · elsewhere · real · missing.
-_get_profile_link_defect() {
-  if [[ ! -e "${2}" ]]; then
-    printf 'no-target\n'
-  elif [[ -L "${1}" && "${1}" -ef "${2}" ]]; then
-    printf 'ok\n'
-  elif [[ -L "${1}" && ! -e "${1}" ]]; then
-    printf 'dangling\n'
-  elif [[ -L "${1}" ]]; then
-    printf 'elsewhere\n'
-  elif [[ -e "${1}" ]]; then
-    printf 'real\n'
-  else
-    printf 'missing\n'
-  fi
-}
-
-# Log branch $1's item $2 link defect of class $3 + a fix line that runs as printed.
-# Fix per defect class:
-#   missing → a plain link
-#   dangling or misdirected link → replaced in place (-n: never nests into the dir it points at)
-#   real file or directory → moved to the Trash first, never removed
-_doctor_report_profile_link_defect() {
-  local link="${1}/${2}" want="${TARGET_HOME}/${2}" defect fix qlink qwant trashed
-  printf -v qlink '%q' "${link}"
-  printf -v qwant '%q' "${want}"
-  case "${3}" in
-    missing) defect="missing" fix="ln -s ${qwant} ${qlink}" ;;
-    dangling) defect="is a dangling link" fix="ln -sfn ${qwant} ${qlink}" ;;
-    elsewhere) defect="links elsewhere ($(readlink "${link}"))" fix="ln -sfn ${qwant} ${qlink}" ;;
-    *)
-      trashed="${1##*/}-${2}.ga-replaced.$(date +%Y%m%d-%H%M%S)"
-      printf -v trashed '%q' "${trashed#.}"
-      defect="is a real file or directory" fix="mv ${qlink} ~/.Trash/${trashed} && ln -s ${qwant} ${qlink}"
-      ;;
-  esac
-  log "  note : profile branch ${1}: ${2} ${defect} — expected a link to ${want} (report-only; the doctor never writes into a branch)"
-  log "         fix : ${fix}"
 }
 
 # Classify the inject-scope-rules shed log against a YYYY-MM-DD cutoff. Producer line grammar
@@ -2325,15 +2210,15 @@ _sha_hex() {
   printf '%s\n' "${out%% *}"
 }
 
-# §30 body: logs the surplus-file, manifest-anchor, altered/surplus-binding and profile-settings
+# §30 body: logs the surplus-file, manifest-anchor and altered/surplus-binding
 # findings (stdout = their count, the doctor's harness-integrity warning term) and records the whole
 # verdict for the session-start line. The recorded binding term comes from get_hook_binding_drift all,
 # the term get_integrity_drift records, so the doctor and the update preflight record one number for
 # one state. $1 = the §8 file drift · $2 = 1 when §6 or §8 could not compare (verdict `unread`).
 _doctor_report_integrity() {
   local other binding_extra found
-  # shellcheck disable=SC2311,SC2312
-  other=$(($(get_surplus_file_drift) + $(get_profile_settings_drift)))
+  # shellcheck disable=SC2311
+  other="$(get_surplus_file_drift)"
   if [[ ! -e "${GA_ROOT}/.git" ]]; then
     # shellcheck disable=SC2311,SC2312
     other=$((other + $(get_manifest_anchor_drift)))
@@ -2342,10 +2227,10 @@ _doctor_report_integrity() {
   binding_extra="$(get_hook_binding_drift extra)"
   found=$((other + binding_extra))
   if [[ "${found}" -eq 0 ]]; then
-    log "  ok   : harness integrity — no surplus agent/hook file, manifest anchor intact, no altered or surplus Atrium binding, every profile settings.json linked to the target one"
+    log "  ok   : harness integrity — no surplus agent/hook file, manifest anchor intact, no altered or surplus Atrium binding"
   else
     log "  ---- ${found} harness integrity finding(s) ----"
-    log "         remedy: run 'glass-atrium update' to restore files and bindings; a surplus file or binding is not the release's — remove it, or 'glass-atrium retire-hook-bindings <basename>'; a profile's own settings.json takes the §27 fix"
+    log "         remedy: run 'glass-atrium update' to restore files and bindings; a surplus file or binding is not the release's — remove it, or 'glass-atrium retire-hook-bindings <basename>'"
   fi
   _set_doctor_integrity_verdict "$1" "$2" "${other}"
   printf '%d\n' "${found}"
@@ -2660,8 +2545,8 @@ get_manifest_anchor_drift() {
 # declared option key whose live value differs (both modes: run_doctor §6 never reads options). altered = an expected hook bound
 # under a matcher the table does not list for it; surplus = an Atrium hook the table does not bind
 # under that event; missing = an expected binding absent (mode `all` only — run_doctor §6 counts
-# those itself). Foreign user hooks are never read (get_live_hook_bindings). Profile branches reach
-# this file through links, which get_profile_settings_drift checks. Logs each; stdout = the count.
+# those itself). Foreign user hooks are never read (get_live_hook_bindings).
+# Profile branches are not compared: their wiring is the user's own. Logs each; stdout = the count.
 get_hook_binding_drift() {
   local mode="${1:-all}" expected live count
   if ! command -v jq >/dev/null 2>&1 || [[ ! -f "${SETTINGS_JSON}" ]]; then
@@ -2751,28 +2636,6 @@ _get_missing_binding_count() {
   printf '%d\n' "${count}"
 }
 
-# Profile branches (§27's set) whose settings.json is not a link to SETTINGS_JSON: such a branch carries
-# its own hook wiring, which get_hook_binding_drift never reads. Logs each; stdout = the count.
-get_profile_settings_drift() {
-  local grammar="${BASH_SOURCE[0]%/*}/../hooks/lib/claude-config-dirs.sh" branches branch class count=0
-  if [[ ! -r "${grammar}" ]]; then
-    log "  warn : binding DRIFT — profile branch settings unread (needs the config-root grammar ${grammar})"
-    printf '1\n'
-    return 0
-  fi
-  # shellcheck disable=SC2311
-  branches="$(get_profile_branches "${grammar}")"
-  while IFS= read -r branch; do
-    [[ -n "${branch}" ]] || continue
-    # shellcheck disable=SC2311
-    class="$(_get_profile_link_defect "${branch}/settings.json" "${SETTINGS_JSON}")"
-    [[ "${class}" != "ok" && "${class}" != "no-target" ]] || continue
-    log "  warn : binding DRIFT — profile branch ${branch}: settings.json is ${class}, not a link to ${SETTINGS_JSON} — its hook wiring is outside this comparison; doctor §27 prints the fix"
-    count=$((count + 1))
-  done <<<"${branches}"
-  printf '%d\n' "${count}"
-}
-
 # Whole harness integrity verdict — the update preflight's report: install files, surplus files, the
 # manifest anchor and every binding kind. Detection only: logs findings, records the verdict for the
 # session-start line, stdout = the finding count, rc 0. A comparison that cannot run counts as one.
@@ -2793,7 +2656,7 @@ get_integrity_drift() {
     part=1
   }
   # shellcheck disable=SC2311,SC2312
-  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_hook_binding_drift all) + $(get_profile_settings_drift)))
+  total=$((part + $(get_surplus_file_drift) + $(get_manifest_anchor_drift) + $(get_hook_binding_drift all)))
   set_integrity_verdict "${total}"
   printf '%d\n' "${total}"
 }
