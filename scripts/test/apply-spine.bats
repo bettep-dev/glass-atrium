@@ -427,7 +427,7 @@ unsafe_row() {
   [[ "${stderr}" != *"UNSAFE"* ]] || return 1
 }
 
-@test "#13 retired: a non-canonical spelling of a shipped path is refused, never selected" {
+@test "retired sweep: a non-canonical spelling of a shipped path is refused, never selected" {
   seed_file "${NEW}" "scripts/tool.sh" "shipped"
   seed_file "${LIVE}" "scripts/tool.sh" "shipped"
   local key
