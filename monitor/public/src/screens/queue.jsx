@@ -1303,16 +1303,17 @@ function getSessionStateLabelQ(row) {
  * @param names - the targets' names, for the list's status line
  * @param onSent - re-reads the list and the thread, so the new order shows
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
+ * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, setComposer, setStatus, onSent, onRefused }) {
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
 		setComposer((prev) => ({ ...prev, isBusy: false }));
 		return false;
 	}
-	const answer = await sendOwnerRequestQ("/messages/send", getImageBodyQ(body, ids));
+	const answer = await postOrderQ(getImageBodyQ(body, ids), sendKey);
 	if (isOkAnswerQ(answer)) {
 		setComposer(() => EMPTY_COMPOSER_Q);
 		setStatus({ text: getOrderSentStatusQ(names), orderId: answer.data?.items?.[0]?.id ?? null });
@@ -1323,6 +1324,24 @@ async function sendMessageQ({ body, names, shots = [], setComposer, setStatus, o
 	setComposer((prev) => ({ ...prev, isBusy: false, error: getSendErrorQ(answer) }));
 	onRefused?.();
 	return false;
+}
+
+/**
+ * One key per composed order, kept until the server takes it → a re-send after a cut or an unreadable answer meets the landed order, never a second.
+ * Refused `send_key_reused` → the key names another order → dropped, so the next send gets its own.
+ */
+async function postOrderQ(order, sendKey) {
+	sendKey.current = getSendKeyQ(sendKey.current, order);
+	const answer = await sendOwnerRequestQ("/messages/send", { ...order, sendKey: sendKey.current.id });
+	if (isOkAnswerQ(answer) || answer.data?.error === "send_key_reused") sendKey.current = null;
+	return answer;
+}
+
+// the held key while the text, the ticks and the images are unchanged · any change → a new key
+// randomUUID needs a secure context: both the loopback page (127.0.0.1) and the remote listener (TLS) are one
+function getSendKeyQ(held, order) {
+	const content = JSON.stringify(order);
+	return held?.content === content ? held : { id: crypto.randomUUID(), content };
 }
 
 function getSendErrorQ(answer) {
@@ -1344,8 +1363,10 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	const putError = useCallbackQ((error) => setComposer((prev) => ({ ...prev, error })), []);
 	const setImages = useCallbackQ((update) => setComposer((prev) => ({ ...prev, images: update(prev.images ?? []) })), []);
 	const onSent = useCallbackQ(() => { reload(); read(); }, [reload, read]);
+	// ponytail: page memory only → a reload drops the key (the reloaded thread shows a landed order); keep it in the draft store if reloads re-send
+	const sendKey = useRefQ(null);
 	// a send cut off may still have landed → a refusal re-reads the thread too, so a landed order shows before a second send
-	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
+	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, sendKey, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
 	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
 	const focus = useCallbackQ(() => document.getElementById(ORDERS_Q.BOX_ID)?.focus(), []);
 	// a fresh object per press → the same order shown twice is aimed at twice

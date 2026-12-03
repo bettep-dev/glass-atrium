@@ -3271,7 +3271,9 @@ describe("an order send's answer", () => {
   // spec §9.3 → After sending: the ticks stay, so the next line goes to the same sessions; the list's status line names them
   test("a taken send posts every ticked id with the text, empties the box, says who it went to and re-reads", async () => {
     const result = await run(201, { items: [{ id: 81, sessionId: SESSION_ID }, { id: 82, sessionId: ENDED_ID }] });
-    assert.deepEqual(result.posts, [{ url: "/api/queue/owner/messages/send", body: { sessionIds: [SESSION_ID, ENDED_ID], text: "rebase on main" } }]);
+    // the send key has its own rule ("an order's send key")
+    const posts = result.posts.map(({ url, body }) => { const { sendKey: _sendKey, ...order } = body as Record<string, unknown>; return { url, body: order }; });
+    assert.deepEqual(posts, [{ url: "/api/queue/owner/messages/send", body: { sessionIds: [SESSION_ID, ENDED_ID], text: "rebase on main" } }]);
     assert.equal(result.isDone, true);
     assert.deepEqual(result.composer, { text: "", isBusy: false, error: null });
     assert.deepEqual(result.statuses, [{ text: "✓ Order sent to harbor and meadow", orderId: 81 }]);
@@ -3303,6 +3305,76 @@ describe("an order send's answer", () => {
     { name: "three sessions", names: ["harbor", "meadow", "atrium"], line: "✓ Order sent to harbor, meadow and atrium" },
   ];
   for (const row of sentLines) test(`the sent line names every recipient: ${row.name}`, () => assert.equal(call("getOrderSentStatusQ", row.names), row.line));
+});
+
+// one composed order → one key: a re-send after a cut or an unreadable answer meets the order that landed, never makes a second
+describe("an order's send key", () => {
+  const order = { sessionIds: [SESSION_ID], text: "rebase on main" };
+  const cut = async () => { throw new TypeError("Failed to fetch"); };
+  const brokenBody = async () => ({ status: 201, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } });
+  const answer = (status: number, body: unknown) => async () => ({ status, json: async () => body });
+  const taken = answer(201, { sendId: "8f14e45f-ceea-4e7a-9a5b-2c1d0e3f4a5b", items: [{ id: 81, sessionId: SESSION_ID }] });
+  const storedShot = { key: "s0", name: "shot-1.png", bytes: 1258291, status: "stored", id: "0b6f3c1e-7a2d-4e8b-9c5f-1d2e3f4a5b6c" };
+  // the Orders hook kept across sends; each POST takes the next answer → every POST's key and the composer's line after the last send
+  const runSends = async (answers: Array<() => Promise<unknown>>, sends: Array<{ body: unknown; shots?: unknown[] }>) => {
+    const keys: unknown[] = [];
+    const stateful = createStatefulReact();
+    const module = (await loadScreenModule(QUEUE_SRC, {
+      React: stateful.react, URLSearchParams, window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
+      fetch: async (_url: string, init?: { method?: string; body?: string }) => {
+        if (init?.method !== "POST") return { status: 200, json: async () => ({ items: [], nextCursor: null }) };
+        keys.push(JSON.parse(String(init.body)).sendKey);
+        return (answers[keys.length - 1] as () => Promise<unknown>)();
+      },
+    })) as ScreenModule;
+    const useOrders = module.useOrdersQ as (deps: unknown) => { send: (body: unknown, names: string[], shots: unknown[]) => Promise<boolean>; composer: { error: string | null } };
+    const deps = { selectedIds: [SESSION_ID], sendAction: () => undefined, setStatus: () => undefined, reload: () => undefined };
+    const render = () => { stateful.resetCursor(); const orders = useOrders(deps); stateful.flushEffects(); return orders; };
+    const orders = render();
+    for (const send of sends) await orders.send(send.body, ["harbor"], send.shots ?? []);
+    await new Promise((resolve) => setImmediate(resolve));
+    return { keys, line: render().composer.error };
+  };
+
+  const cuts = [{ name: "the request never answered", fetch: cut }, { name: "a 2xx answer whose body broke off", fetch: brokenBody }];
+  for (const row of cuts) {
+    test(`a second send of the same order after a cut carries the first send's key: ${row.name}`, async () => {
+      const { keys } = await runSends([row.fetch, taken], [{ body: order }, { body: order }]);
+      assert.match(String(keys[0]), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      assert.deepEqual(keys, [keys[0], keys[0]]);
+    });
+  }
+
+  const changes = [
+    { name: "the text changed", second: { body: { ...order, text: "rebase on main, then push" } } },
+    { name: "the ticks changed", second: { body: { ...order, sessionIds: [SESSION_ID, ENDED_ID] } } },
+    { name: "an image joined the order", second: { body: order, shots: [storedShot] } },
+  ];
+  for (const row of changes) {
+    test(`a send after a cut of an order since changed carries a new key: ${row.name}`, async () => {
+      const { keys } = await runSends([cut, taken], [{ body: order }, row.second]);
+      assert.equal(keys.length, 2);
+      assert.notEqual(keys[1], keys[0]);
+    });
+  }
+
+  test("a taken send drops its key, so the next order of the same words is a new order", async () => {
+    const { keys } = await runSends([taken, taken], [{ body: order }, { body: order }]);
+    assert.equal(keys.length, 2);
+    assert.notEqual(keys[1], keys[0]);
+  });
+
+  const reused = answer(409, { error: "send_key_reused", reason: "this send key names another order" });
+  test("a key the server holds for another order shows the server's refusal in the composer", async () => {
+    const { line } = await runSends([cut, reused], [{ body: order }, { body: order }]);
+    assert.equal(line, "Refused: this send key names another order.");
+  });
+
+  test("the send after a key the server holds for another order carries a new key", async () => {
+    const { keys } = await runSends([cut, reused, taken], [{ body: order }, { body: order }, { body: order }]);
+    assert.equal(keys[1], keys[0]);
+    assert.notEqual(keys[2], keys[1]);
+  });
 });
 
 describe("Orders", () => {
@@ -4224,7 +4296,8 @@ describe("images in a composer", () => {
       body: { sessionIds: [SESSION_ID], text: "rebase on main" }, names: ["harbor"], shots: [shot(0)],
       setComposer: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { composer = next(composer); }, setStatus: () => undefined, onSent: () => undefined,
     });
-    assert.deepEqual(getPlain(posts), [{ sessionIds: [SESSION_ID], text: "rebase on main", attachmentIds: [IMAGE_ID[0]] }]);
+    const orders = (getPlain(posts) as Array<Record<string, unknown>>).map(({ sendKey: _sendKey, ...order }) => order);
+    assert.deepEqual(orders, [{ sessionIds: [SESSION_ID], text: "rebase on main", attachmentIds: [IMAGE_ID[0]] }]);
     assert.deepEqual(getPlain(composer), { text: "", isBusy: false, error: null });
   });
 
