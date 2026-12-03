@@ -34,6 +34,7 @@ const ACK_DEADLINE_MS = 120_000;
 
 const fixtureRoot = mkdtempSync(path.join(tmpdir(), "queue-owner-api-"));
 const trackedSessionIds: string[] = [];
+const trackedImageIds: string[] = [];
 const suiteStart = new Date();
 let app: FastifyInstance;
 
@@ -47,8 +48,9 @@ after(async () => {
   const prisma = getPrisma();
   await prisma.queueDelivery.deleteMany({ where: { item: { sessionId: { in: trackedSessionIds } } } });
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await prisma.queueImage.deleteMany({ where: { id: { in: trackedImageIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
-  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact"] }, eventTs: { gte: suiteStart } } });
+  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send"] }, eventTs: { gte: suiteStart } } });
   await unlockQueueRows();
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
@@ -1133,20 +1135,58 @@ describe("owner message send", () => {
   describe("send key", () => {
     const sendOrder = (body: object) => send("POST", "/api/queue/owner/messages/send", body);
 
-    test("a repeat with the same key, text and recipients answers with the first order and creates nothing", async () => {
+    // Rows as an upload leaves them; a send claims rows only, never reads a file
+    async function seedImages(count: number): Promise<string[]> {
+      const ids = Array.from({ length: count }, () => randomUUID());
+      trackedImageIds.push(...ids);
+      await getPrisma().queueImage.createMany({ data: ids.map((id) => ({ id, name: "shot.png", type: "png", bytes: 1024, width: 3, height: 2 })) });
+      return ids;
+    }
+
+    // Fire-and-forget rows → polled until the expected count lands
+    async function getSendAuditChanges(itemIds: number[], count: number): Promise<unknown[]> {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        const rows = await getPrisma().auditLog.findMany({ where: { actionKind: "queue-message.send", payload: { path: ["change", "itemIds"], equals: itemIds } } });
+        if (rows.length >= count) return rows.map((row) => (row.payload as { change: unknown }).change);
+        await delay(50);
+      }
+      return [];
+    }
+
+    test("a repeat with the same key, text, recipients and images answers with the first order and creates nothing", async () => {
       const targets = [await seedSession(), await seedSession()];
+      const attachmentIds = await seedImages(2);
       const sendKey = randomUUID();
-      const first = await sendOrder({ sessionIds: targets, text: "Rebase onto main.", sendKey });
+      const first = await sendOrder({ sessionIds: targets, text: "Rebase onto main.", attachmentIds, sendKey });
       const rows = [
-        { name: "the same body", sessionIds: targets },
-        { name: "the recipients in another order and letter case", sessionIds: [targets[1]!.toUpperCase(), targets[0]!] },
+        { name: "the same body", sessionIds: targets, attachmentIds },
+        { name: "the recipients in another order and letter case", sessionIds: [targets[1]!.toUpperCase(), targets[0]!], attachmentIds },
+        { name: "the image ids in another letter case", sessionIds: targets, attachmentIds: attachmentIds.map((id) => id.toUpperCase()) },
       ];
       for (const row of rows) {
-        const again = await sendOrder({ sessionIds: row.sessionIds, text: "Rebase onto main.", sendKey });
+        const again = await sendOrder({ sessionIds: row.sessionIds, text: "Rebase onto main.", attachmentIds: row.attachmentIds, sendKey });
         assert.deepEqual([again.statusCode, again.json()], [201, first.json()], row.name);
       }
-      assert.equal(first.statusCode, 201);
+      assert.equal(first.statusCode, 201, first.body);
       assert.equal((await getMessages(targets)).length, 2);
+    });
+
+    test("the audit row of a repeat names the first order's items and says the request created nothing", async () => {
+      const audited = await buildApp(true);
+      const body = { sessionIds: [await seedSession()], text: "Rebase onto main.", sendKey: randomUUID() };
+      const post = () => audited.inject({ method: "POST", url: "/api/queue/owner/messages/send", headers: { host: HOST, ...SAME_ORIGIN }, payload: body });
+      try {
+        const first = await post();
+        await post();
+        const itemIds = (first.json().items as Array<{ id: number }>).map((item) => item.id);
+
+        const changes = await getSendAuditChanges(itemIds, 2);
+
+        const getSorted = (list: unknown[]) => list.map((change) => JSON.stringify(change)).sort();
+        assert.deepEqual(getSorted(changes), getSorted([{ itemIds, isCreated: true }, { itemIds, isCreated: false }]));
+      } finally {
+        await audited.close();
+      }
     });
 
     test("two sends with one key at the same moment create one order and get the same answer", async () => {
@@ -1182,18 +1222,23 @@ describe("owner message send", () => {
       assert.equal((await getMessages([target])).length, 2);
     });
 
-    test("a repeat with the same key but another text or recipient set is refused without its text and creates nothing", async () => {
+    test("a repeat with the same key but another text, recipient set or image list is refused without its text and creates nothing", async () => {
       const [harbor, meadow] = [await seedSession(), await seedSession()];
+      const [lighthouse, pier, dune] = await seedImages(3);
       const sendKey = randomUUID();
-      await sendOrder({ sessionIds: [harbor], text: "Rebase onto main.", sendKey });
+      const sent = await sendOrder({ sessionIds: [harbor], text: "Rebase onto main.", attachmentIds: [lighthouse, pier], sendKey });
+      assert.equal(sent.statusCode, 201, sent.body);
       const otherText = `Ship lumen ${randomUUID()}`;
       const rows = [
-        { name: "another text", sessionIds: [harbor], text: otherText },
-        { name: "an added recipient", sessionIds: [harbor, meadow], text: "Rebase onto main." },
-        { name: "another recipient", sessionIds: [meadow], text: "Rebase onto main." },
+        { name: "another text", sessionIds: [harbor], text: otherText, attachmentIds: [lighthouse, pier] },
+        { name: "an added recipient", sessionIds: [harbor, meadow], text: "Rebase onto main.", attachmentIds: [lighthouse, pier] },
+        { name: "another recipient", sessionIds: [meadow], text: "Rebase onto main.", attachmentIds: [lighthouse, pier] },
+        { name: "another image", sessionIds: [harbor], text: "Rebase onto main.", attachmentIds: [lighthouse, dune] },
+        { name: "the images in another order", sessionIds: [harbor], text: "Rebase onto main.", attachmentIds: [pier, lighthouse] },
+        { name: "no image", sessionIds: [harbor], text: "Rebase onto main.", attachmentIds: [] },
       ];
       for (const row of rows) {
-        const response = await sendOrder({ sessionIds: row.sessionIds, text: row.text, sendKey });
+        const response = await sendOrder({ sessionIds: row.sessionIds, text: row.text, attachmentIds: row.attachmentIds, sendKey });
         assert.deepEqual([response.statusCode, response.json().error, response.body.includes(otherText)], [409, "send_key_reused", false], row.name);
       }
       assert.equal((await getMessages([harbor, meadow])).length, 1);

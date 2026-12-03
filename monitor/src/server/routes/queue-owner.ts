@@ -167,8 +167,9 @@ function registerSessionRoutes(app: FastifyInstance): void {
       schema: messageBodySchema,
       input: request.body,
       work: async (body) => {
-        const created = await createMessages(body, getPageOriginSignalOrThrow(request));
-        (request as FastifyRequest & AuditChangeCarrier).auditChange = { itemIds: created.items.map((item) => item.id) };
+        const { isCreated, ...created } = await createMessages(body, getPageOriginSignalOrThrow(request));
+        // a keyed repeat answers as the first send did, but its row says this request inserted nothing
+        setAuditTarget(request, { itemIds: created.items.map((item) => item.id), isCreated });
         reply.code(201);
         return created;
       },

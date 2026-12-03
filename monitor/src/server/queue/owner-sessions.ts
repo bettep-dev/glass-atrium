@@ -59,6 +59,18 @@ export interface CreatedSend {
   items: CreatedCopy[];
 }
 
+/** A send as createMessages returns it: false → the key's stored order answered, this request inserted nothing. */
+export interface MessageSend extends CreatedSend {
+  isCreated: boolean;
+}
+
+/** The send stored under a key, with what a repeat must match: its text and its image ids in sent order. */
+interface KeyedSend {
+  text: string;
+  imageIds: string[];
+  send: CreatedSend;
+}
+
 export interface CopySend {
   sessionIds: string[];
   text: string;
@@ -166,17 +178,17 @@ async function hasFile(filePath: string): Promise<boolean> {
  * answered message per target, stamped with the send route, the page-origin signal and one send id shared by every copy;
  * every copy links the same images. A send key already stored → no insert: the stored send is the answer.
  * @throws QueueRequestError 404 when an id names no session · 409 when a target was replaced or an image cannot be taken,
- *   or when the send key names an order of another text or recipient set
+ *   or when the send key names an order of another text, recipient set or image list
  */
-export async function createMessages(body: MessageBody, signal: PageOriginSignal): Promise<CreatedSend> {
+export async function createMessages(body: MessageBody, signal: PageOriginSignal): Promise<MessageSend> {
   try {
-    return await insertMessages(body, signal);
+    return { ...(await insertMessages(body, signal)), isCreated: true };
   } catch (error) {
     // the key's unique index refused the insert → the order under that key already stands
     const keyed = body.sendKey !== undefined && isUniqueViolation(error) ? await getKeyedSend(body.sendKey) : null;
     if (keyed === null) throw error;
     assertSameSend(keyed, body);
-    return keyed.send;
+    return { ...keyed.send, isCreated: false };
   }
 }
 
@@ -198,19 +210,30 @@ function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 }
 
-/** The send stored under a key: its text, send id and every copy in insert order; null when no row holds the key. */
-async function getKeyedSend(sendKey: string): Promise<{ text: string; send: CreatedSend } | null> {
+/** The send stored under a key, copies in insert order; null when no row holds the key. Every copy links the same images → the head's links stand for all. */
+async function getKeyedSend(sendKey: string): Promise<KeyedSend | null> {
   const prisma = getPrisma();
-  const head = await prisma.queueItem.findUnique({ where: { sendKey }, select: { sendId: true, body: true } });
+  const head = await prisma.queueItem.findUnique({
+    where: { sendKey },
+    select: { sendId: true, body: true, images: { orderBy: { position: "asc" }, select: { imageId: true } } },
+  });
   if (head?.sendId == null) return null;
   const copies = await prisma.queueItem.findMany({ where: { sendId: head.sendId }, orderBy: { id: "asc" }, select: { id: true, sessionId: true } });
-  return { text: head.body, send: { sendId: head.sendId, items: copies.map((copy) => ({ id: Number(copy.id), sessionId: copy.sessionId })) } };
+  return {
+    text: head.body,
+    imageIds: head.images.map((link) => link.imageId),
+    send: { sendId: head.sendId, items: copies.map((copy) => ({ id: Number(copy.id), sessionId: copy.sessionId })) },
+  };
 }
 
-// one key is one composed order → another text or recipient set under it is refused, never echoed
-function assertSameSend(keyed: { text: string; send: CreatedSend }, body: MessageBody): void {
+// one key is one composed order, as the page keys it → another text, recipient set or image list under it is refused, never echoed
+function assertSameSend(keyed: KeyedSend, body: MessageBody): void {
   const getIdSet = (ids: string[]) => ids.map((id) => id.toLowerCase()).sort().join(",");
-  const isSame = keyed.text === body.text && getIdSet(keyed.send.items.map((item) => item.sessionId)) === getIdSet(body.sessionIds);
+  const getIdList = (ids: string[]) => ids.map((id) => id.toLowerCase()).join(",");
+  const isSame =
+    keyed.text === body.text &&
+    getIdSet(keyed.send.items.map((item) => item.sessionId)) === getIdSet(body.sessionIds) &&
+    getIdList(keyed.imageIds) === getIdList(body.attachmentIds);
   if (!isSame) throw new QueueRequestError(409, "send_key_reused", "this send key names another order");
 }
 
