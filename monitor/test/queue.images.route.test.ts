@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -17,6 +18,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { IMAGE_BYTES_MAX, SESSION_IMAGES_BYTES_MAX, UNCLAIMED_IMAGES_MAX, createImage, getUnusedCutoff } from "../src/server/queue/images.js";
 import { MAX_ATTACHMENTS } from "../src/server/queue/schemas.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
@@ -486,6 +488,62 @@ describe("session upload route", () => {
     const response = await uploadAsSession(await seedSession(), oversized, "huge.png");
     assert.equal(response.statusCode, 413, response.body);
     assert.equal(getStoredNames().length, before);
+  });
+});
+
+// Its own app → the only audit hook in this file, so every attachment row these tests read is their own
+describe("session upload audit", () => {
+  const ROUTE = "/api/queue/attachments";
+  const suiteStart = new Date();
+  let auditedApp: FastifyInstance;
+
+  before(async () => {
+    auditedApp = Fastify({ logger: false });
+    registerRequestGuards(auditedApp);
+    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+    registerAuditLogHook(auditedApp);
+    await auditedApp.ready();
+  });
+
+  after(async () => {
+    await auditedApp.close();
+    await getPrisma().auditLog.deleteMany({ where: { actionKind: "queue-image.attachments", eventTs: { gte: suiteStart } } });
+  });
+
+  async function uploadAudited(sessionId: string, bytes: Buffer): Promise<LightMyRequestResponse> {
+    const response = await auditedApp.inject({ method: "POST", url: `${ROUTE}?sessionId=${sessionId}&name=shot.png`, headers: { host: HOST, "content-type": "application/octet-stream" }, payload: bytes });
+    if (response.statusCode === 201) trackedImageIds.push(response.json().id);
+    return response;
+  }
+
+  /** The rows of this route's responses with `statusCode`, once one has landed → the hook writes after the reply, unawaited. */
+  async function findAuditRows(statusCode: number): Promise<{ actor: string; actionKind: string; targetTable: string | null; resultCode: string; payload: unknown }[]> {
+    const where = { payload: { path: ["status_code"], equals: statusCode }, AND: { payload: { path: ["route"], equals: ROUTE } }, eventTs: { gte: suiteStart } };
+    for (let attempt = 0; attempt < 40 && (await getPrisma().auditLog.count({ where })) === 0; attempt += 1) await delay(25);
+    return getPrisma().auditLog.findMany({ where, select: { actor: true, actionKind: true, targetTable: true, resultCode: true, payload: true } });
+  }
+
+  test("a session's upload writes one row naming the session and the image it stored", async () => {
+    const sessionId = await seedSession();
+    const response = await uploadAudited(sessionId, IMAGE.png);
+    assert.equal(response.statusCode, 201, response.body);
+    assert.deepEqual(await findAuditRows(201), [
+      {
+        actor: "monitor-web",
+        actionKind: "queue-image.attachments",
+        targetTable: "queue-image",
+        resultCode: "success",
+        payload: { method: "POST", route: ROUTE, status_code: 201, change: { sessionId, imageId: response.json().id } },
+      },
+    ]);
+  });
+
+  test("a refused upload writes one blocked row naming no session and no image", async () => {
+    const response = await uploadAudited(await seedSession(), Buffer.from("The meadow path ran past the quartz quarry to the harbor.\n"));
+    assert.equal(response.statusCode, 415, response.body);
+    assert.deepEqual(await findAuditRows(415), [
+      { actor: "monitor-web", actionKind: "queue-image.attachments", targetTable: "queue-image", resultCode: "blocked", payload: { method: "POST", route: ROUTE, status_code: 415 } },
+    ]);
   });
 });
 
