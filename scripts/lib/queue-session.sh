@@ -184,14 +184,21 @@ queue_get_reply_body() {
   printf '%s\n' "${1%$'\n'*}"
 }
 
-# POST <route> <json body> [max seconds] → reply body on stdout; non-zero when unreachable, slow or refused.
+# POST <route> <json body> [max seconds] → reply body on stdout; 2 and the reply body for a 4xx refusal; 1 and nothing
+# when unreachable, slow or failing.
 queue_post() {
   local reply code
   # shellcheck disable=SC2310  # no reply → this function's own failure, never an errexit
   reply="$(queue_send POST "$1" "$2" "${3:-}")" || return 1
   code="$(queue_get_reply_code "${reply}")"
-  [[ "${code}" == 2?? ]] || return 1
-  queue_get_reply_body "${reply}"
+  case "${code}" in
+    2??) queue_get_reply_body "${reply}" ;;
+    4??)
+      queue_get_reply_body "${reply}"
+      return 2
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 # <text> → the name the monitor accepts: control characters as spaces, trimmed, cut to QUEUE_NAME_MAX; nothing when blank
@@ -232,7 +239,8 @@ queue_get_transcript_title() {
 # $5 an explicit session name, already in shown form (queue_get_shown_name), sent as name ·
 # $6 the payload's transcript path, sent as transcriptPath (the monitor keeps it only under the profile's projects/)
 # and, without $5, read by queue_get_derived_name, sent as derivedName
-# (the monitor lets only an explicit name replace an explicit one)
+# (the monitor lets only an explicit name replace an explicit one).
+# Non-zero for a failed register: 2 with the monitor's own words on stdout when it refused the explicit name, else 1.
 queue_register_session() {
   local hint="${1:-}" max_time="${2:-}" cwd session_id pid name="${5:-}" derived_name="" transcript="${6:-}" body reply
   local is_probe=false
@@ -251,8 +259,19 @@ queue_register_session() {
     --argjson isProbe "${is_probe}" \
     '{$sessionId, $pid, $cwd, $configDir, $permissionHint, $name, $derivedName, $transcriptPath, $isProbe}
       | with_entries(select(.value != ""))')" || return 1
-  reply="$(queue_post /api/queue/sessions/register "${body}" "${max_time}")" || return 1
+  # shellcheck disable=SC2310  # a failed POST → the refusal check below, never an errexit
+  if ! reply="$(queue_post /api/queue/sessions/register "${body}" "${max_time}")"; then
+    queue_get_name_refusal "${reply}" || return 1
+    return 2
+  fi
   queue_get_register_counts "${session_id}" "${reply}" "${derived_name}"
+}
+
+# <register refusal body> → the monitor's fixed words for a refused name (code name_refused) as one control-free
+# line; non-zero for any other body → no other part of a refusal reaches the caller
+queue_get_name_refusal() {
+  jq -er 'select(.error == "name_refused") | .reason | strings | gsub("[[:cntrl:]]"; " ") | .[:300] | select(. != "")' \
+    <<<"$1" 2>/dev/null
 }
 
 # <session id> <register reply> <derived name sent> → "<owner count> <relay count> <notice count>", after the reply's

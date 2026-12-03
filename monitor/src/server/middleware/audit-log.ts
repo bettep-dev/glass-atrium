@@ -47,7 +47,7 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/queue/owner/items/:id/seen", "queue-item"],
   ["/api/queue/owner/items/:id/reply", "queue-item"],
   ["/api/queue/owner/items/:id/resend", "queue-item"],
-  // Owner message send: one row per send; the handler attaches the created item ids, never the text.
+  // Owner message send: one row per send; the handler attaches the send's item ids and whether this request created them, never the text.
   ["/api/queue/owner/messages/send", "queue-message"],
   ["/api/queue/relay", "queue-relay"],
   // Owner redaction of a relay's text: the row names the relay (target id) and the page-origin signal that admitted it

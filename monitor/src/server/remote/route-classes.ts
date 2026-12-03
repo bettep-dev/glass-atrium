@@ -83,6 +83,8 @@ const SCAN_REASONS_CID = "2026-11-27T0140_q-signoff_9b2d";
 const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
 // the off overtaking a pending close or open (C5); the SR-6b ruling carries no CID or run id → its ruling id
 const LISTENER_OFF_RULING = "SR-6b";
+// the owner order send key (SR-8): replay answer, 409 on other content, one row per key
+const ORDER_SEND_KEY_RULING = "SR-8";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -700,6 +702,18 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     cids: [LISTENER_OFF_RULING],
     rowCount: 122,
     sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
+    supersededBy: ORDER_SEND_KEY_RULING,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "SR-8",
+    // every row carried unchanged in route and class, so the 122-row digest still verifies; one reason re-signed: POST /api/queue/owner/messages/send, now naming the send key
+    // K1: the key lookup is unscoped by caller, which holds only while every caller of a page row is the owner's own surface; a second principal on page routes voids this sign-off
+    // K2: a key match answers only with ids the same surface can already list, and only when text, recipient set and image list all match; a mismatch answers 409 with no stored content
+    // K3: only the send key's unique index may route a failed insert to the replay path
+    cids: [ORDER_SEND_KEY_RULING],
+    rowCount: 122,
+    sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",
   },
 ];
 
@@ -792,7 +806,7 @@ export const REVIEWED_ROUTES: readonly ReviewedRoute[] = [
   { route: "POST /api/queue/owner/items/:id/answer", cls: "page", reason: "page function, high-impact kept page by owner decision: the answer counts as the owner's word, approvals included, and for an ended session the sweep starts a local claude process to deliver it; handlers read: option code R1-R9 and one of the item's own, free text only where the item allows it, at most 20000 chars, up to 8 unique image ids of unused uploads from the last day taken only where free text is allowed and claimed in the answer's own transaction, so a failed claim or a lost open race records no answer and links no image, bound writes only; the resumed process takes its session id, directory and config directory from the registry row and a fixed text naming item and message ids, never the answer; page-origin stamp required and recorded; the page-origin check refuses a request with neither a same-origin Sec-Fetch-Site nor an allowlisted Origin header and is not a proof of the owner: a local non-browser process that sets either header itself is accepted and recorded with that signal, and for a secret-approval item that answer approves the capture (the disclosed residual, queue item 473; the plan's Honest backing)" },
   { route: "POST /api/queue/owner/items/:id/reply", cls: "page", reason: "page function, high-impact kept page by owner decision: the reply counts as the owner's word and for an ended session the sweep starts a local claude process to deliver it; handlers read: open report that allows a reply, text at most 20000 chars, up to 8 image ids of unused uploads from the last day, bound writes only; no value reaches the resume command, directory, environment or text; page-origin stamp required and recorded" },
   { route: "GET /api/queue/owner/sessions", cls: "page", reason: "page calls it; handler read: optional profile filter bound, at most 200 rows; returns full session ids, names, profile labels, absolute working directories, state and exit reason, waiting flag, item counts and the resume marker time" },
-  { route: "POST /api/queue/owner/messages/send", cls: "page", reason: "page function, high-impact kept page by owner decision: one owner message per target, up to 20 registered sessions, and for each ended target the sweep starts a local claude process to deliver it; handlers read: session ids must be UUIDs of registered rows not replaced, text at most 20000 chars, up to 8 image ids of unused uploads from the last day, bound writes only; no value reaches the resume command, directory, environment or text; page-origin stamp required and recorded" },
+  { route: "POST /api/queue/owner/messages/send", cls: "page", reason: "page function, high-impact kept page by owner decision: one owner message per target, up to 20 registered sessions, and for each ended target the sweep starts a local claude process to deliver it; handlers read: session ids must be UUIDs of registered rows not replaced, text at most 20000 chars, up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index with no expiry, where a repeat with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, and any other content under that key is refused with 409 send_key_reused carrying none of the stored order, bound writes only; no value reaches the resume command, directory, environment or text; page-origin stamp required and recorded" },
   { route: "POST /api/queue/owner/images", cls: "page", reason: "page function, high-impact (file write) kept page by owner decision; route and store read: type and size from the bytes alone (PNG, JPEG, WebP, GIF), a header-declared side past 16,384 or area past 50,000,000 pixels refused 422 before any write, 10 MiB route cap, server-made UUID file name in the queue image folder, caller name stored as a label only" },
   { route: "GET /api/queue/owner/images/:id", cls: "page", reason: "page calls it; route read: serves image bytes with nosniff, same-origin resource policy and a sandbox CSP" },
   { route: "POST /api/queue/owner/items/:id/later", cls: "page", reason: "page calls it; route read: item status transition, empty body schema" },

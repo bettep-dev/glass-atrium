@@ -427,6 +427,29 @@ unsafe_row() {
   [[ "${stderr}" != *"UNSAFE"* ]] || return 1
 }
 
+@test "retired sweep: a non-canonical spelling of a shipped path is refused, never selected" {
+  seed_file "${NEW}" "scripts/tool.sh" "shipped"
+  seed_file "${LIVE}" "scripts/tool.sh" "shipped"
+  local key
+  for key in "./scripts/tool.sh" "scripts//tool.sh" "scripts/./tool.sh"; do
+    build_manifest_retired "${WORK}/manifest.json" "${NEW}" \
+      "$(retired_live_map "${key}")" "scripts/tool.sh"
+    run --separate-stderr spine spine_find_removed_files "${WORK}/manifest.json" "${LIVE}"
+    [ "${status}" -eq 0 ] || {
+      echo "${key}: status ${status}: ${stderr}"
+      return 1
+    }
+    [ -z "${output}" ] || {
+      echo "${key}: selected ${output}"
+      return 1
+    }
+    [[ "${stderr}" == *"retired UNSAFE — ${key} is not a canonical path; skipped"* ]] || {
+      echo "${key}: ${stderr}"
+      return 1
+    }
+  done
+}
+
 @test "#13 retired: the un-moved record path is the baseline state dir's own" {
   run spine spine_retired_unmoved_path
   [[ "${status}" -eq 0 ]] || return 1

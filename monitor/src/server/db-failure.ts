@@ -106,6 +106,12 @@ function truncateReason(message: string | null): string {
     : oneLine;
 }
 
+/** A unique violation on exactly `index`: only pg's message names the index — the adapter's own fields name key columns. */
+export function isUniqueViolationOn(error: unknown, index: string): boolean {
+  const hit = findSqlState(error);
+  return hit?.sqlState === "23505" && hit.message?.includes(`"${index}"`) === true;
+}
+
 export function classifyDbFailure(error: unknown): DbFailureClassification {
   const hit = findSqlState(error);
   if (hit !== null) {

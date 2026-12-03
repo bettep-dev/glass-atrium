@@ -4484,10 +4484,15 @@ update_retire_swept_hook_bindings() {
 # residue is a reportable state, not a reason to strand a landed apply before its
 # remaining finalize steps.
 #
-# Args: $1 = new manifest · $2 = live install root.
+# Leftovers join the same removal set: members of the installed manifest the release
+# neither ships nor retires (spine_find_leftover_files), so a tree applied over a newer
+# install leaves nothing it never shipped.
+#
+# Args: $1 = new manifest · $2 = live install root · $3 = installed manifest, read before
+# the apply (optional).
 update_sweep_removed_files() {
-  local manifest="$1" root="$2"
-  local removed rows_file refusals_file row path ts record refused_record
+  local manifest="$1" root="$2" installed="${3:-}"
+  local removed leftover rows_file refusals_file row path ts record refused_record
   local removed_n=0 preserved_n=0 family_n=0 unmoved_n=0 refused_n=0
   record="$(spine_retired_unmoved_path)"
   refused_record="$(spine_retired_refused_path)"
@@ -4501,6 +4506,15 @@ update_sweep_removed_files() {
     if ga_guard_path "${rows_file}"; then rm -f -- "${rows_file:?}"; fi
     if ga_guard_path "${refusals_file}"; then rm -f -- "${refusals_file:?}"; fi
     return 0
+  fi
+  if leftover="$(spine_find_leftover_files "${installed}" "${manifest}" "${root}" "${refusals_file}" 2>>"${rows_file}")"; then
+    if [[ -n "${leftover}" && -n "${removed}" ]]; then
+      removed="${removed}"$'\n'"${leftover}"
+    elif [[ -n "${leftover}" ]]; then
+      removed="${leftover}"
+    fi
+  else
+    update_log "WARN: installed manifest absent or unreadable — files an older release no longer ships stay in place"
   fi
   while IFS= read -r row; do
     [[ -n "${row}" ]] || continue
@@ -4599,9 +4613,10 @@ update_retire_lesson_store() {
 # shared path — not the headless-only update_job section — is why an INTERACTIVE run
 # reaches Postgres (boundary note at the top of the file).
 # finding #9 (anchors advance for landed agent merges even on an agent-only
-# update). Args: $1 = new-release tree · $2 = manifest · $3 = install root.
+# update). Args: $1 = new-release tree · $2 = manifest · $3 = install root · $4 = installed
+# manifest, read before the apply (optional).
 update_finalize_merge_and_anchors() {
-  local new_dir="$1" manifest="$2" root="$3"
+  local new_dir="$1" manifest="$2" root="$3" installed="${4:-}"
   # The whole span below sits between two stage-boundary ticks and can outlast the
   # stale cutoff on its own, so it runs under the timer instead.
   update_ticker_start
@@ -4612,7 +4627,7 @@ update_finalize_merge_and_anchors() {
   update_dispatch_roster_merge "${new_dir}" "${manifest}" "${root}"
   update_capture_base_content "${new_dir}"
   update_consume_editable_reset "${root}"
-  update_sweep_removed_files "${manifest}" "${root}"
+  update_sweep_removed_files "${manifest}" "${root}" "${installed}"
   update_retire_lesson_store
   update_capture_baseline "${manifest}"
   update_ticker_stop
@@ -4723,7 +4738,7 @@ update_enforce_manifest_modes() {
 }
 
 update_run() {
-  local root work dl_dir new_dir manifest staging snapshot baseline_manifest
+  local root work dl_dir new_dir manifest staging snapshot baseline_manifest installed_manifest
   local changed apply_paths rc=0 name
   local orphan_removes
   root="$(update_ga_root)"
@@ -4756,6 +4771,11 @@ update_run() {
   staging="${work}/staging"
   snapshot="${work}/snapshot"
   mkdir -p -- "${staging}" "${snapshot}"
+  # Copied before any swap or persist: the leftover sweep compares the release with it.
+  installed_manifest="${work}/installed-manifest.json"
+  if [[ -f "${root}/manifest.json" ]]; then
+    cp -p -- "${root}/manifest.json" "${installed_manifest}" || true # GA-ABSORB[handled@update_sweep_removed_files]: no copy → its absent-manifest WARN
+  fi
   update_heartbeat
   update_fetch_release "${dl_dir}" "${new_dir}"
   manifest="${dl_dir}/manifest.json"
@@ -4828,7 +4848,7 @@ update_run() {
     update_log "already up to date — no non-agent files changed"
     # Agent-only release path (finding #9): still advance the anchors for landed
     # merges (outcome-keyed), even with no non-agent content change.
-    update_finalize_merge_and_anchors "${new_dir}" "${manifest}" "${root}"
+    update_finalize_merge_and_anchors "${new_dir}" "${manifest}" "${root}" "${installed_manifest}"
     # post-landing mode enforcement (D6 R1) — agent merges may still have landed
     update_enforce_manifest_modes "${manifest}" "${root}"
     # Persist the new-version manifest even with no non-agent file change, so an
@@ -4867,7 +4887,7 @@ update_run() {
   # Steps 5b/6 — agent EDITABLE-region merge (E4), then capture the applied manifest
   # as the base@install anchor + persist the new-release agent bodies into the
   # base-content store (T24 — real base TEXT for the next 3-way merge).
-  update_finalize_merge_and_anchors "${new_dir}" "${manifest}" "${root}"
+  update_finalize_merge_and_anchors "${new_dir}" "${manifest}" "${root}" "${installed_manifest}"
 
   # Step 6.5 — post-landing mode enforcement (D6 R1): every landing surface of
   # this run (spine sync, agent merges) has completed — converge on manifest.modes.

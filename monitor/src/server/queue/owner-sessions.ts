@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 
 import { Prisma } from "../../generated/prisma/client.js";
+import { isUniqueViolationOn } from "../db-failure.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import type { PageOriginSignal } from "../request-guards.js";
@@ -15,6 +16,9 @@ import { putItemImages } from "./images.js";
 import { type SessionKey, type SessionName, getCwdTail, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
 import { lockSessions } from "./registry.js";
 import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST_LIMIT } from "./schemas.js";
+
+// schema.prisma → QueueItem.sendKey @unique(map:)
+const SEND_KEY_INDEX = "queue_items_send_key_key";
 
 export interface OwnerSessionRow extends SessionName {
   id: string;
@@ -54,10 +58,29 @@ export interface CreatedCopy {
 }
 
 /** One send: the same text to every target under one send id. */
+export interface CreatedSend {
+  sendId: string;
+  items: CreatedCopy[];
+}
+
+/** A send as createMessages returns it: false → the key's stored order answered, this request inserted nothing. */
+export interface MessageSend extends CreatedSend {
+  isCreated: boolean;
+}
+
+/** The send stored under a key, with what a repeat must match: its text and its image ids in sent order. */
+interface KeyedSend {
+  text: string;
+  imageIds: string[];
+  send: CreatedSend;
+}
+
 export interface CopySend {
   sessionIds: string[];
   text: string;
   sendId: string;
+  /** The page's key for an owner message; a relay carries none. */
+  sendKey?: string;
 }
 
 /** What sets a copy's kind apart: the owner's answer record, or the relay's sender, hop and parent. */
@@ -157,10 +180,23 @@ async function hasFile(filePath: string): Promise<boolean> {
 /**
  * All or nothing: locks every target's registry row (ascending id, before any item row), then inserts one
  * answered message per target, stamped with the send route, the page-origin signal and one send id shared by every copy;
- * every copy links the same images.
- * @throws QueueRequestError 404 when an id names no session · 409 when a target was replaced or an image cannot be taken
+ * every copy links the same images. A send key already stored → no insert: the stored send is the answer.
+ * @throws QueueRequestError 404 when an id names no session · 409 when a target was replaced or an image cannot be taken,
+ *   or when the send key names an order of another text, recipient set or image list
  */
-export async function createMessages(body: MessageBody, signal: PageOriginSignal): Promise<{ sendId: string; items: CreatedCopy[] }> {
+export async function createMessages(body: MessageBody, signal: PageOriginSignal): Promise<MessageSend> {
+  try {
+    return { ...(await insertMessages(body, signal)), isCreated: true };
+  } catch (error) {
+    // the key's own unique index refused the insert → the order under that key already stands; any other refusal is this request's
+    const keyed = body.sendKey !== undefined && isUniqueViolationOn(error, SEND_KEY_INDEX) ? await getKeyedSend(body.sendKey) : null;
+    if (keyed === null) throw error;
+    assertSameSend(keyed, body);
+    return { ...keyed.send, isCreated: false };
+  }
+}
+
+async function insertMessages(body: MessageBody, signal: PageOriginSignal): Promise<CreatedSend> {
   const sendId = randomUUID();
   return getPrisma().$transaction(async (tx) => {
     const locked = await lockSessions(tx, body.sessionIds);
@@ -168,23 +204,52 @@ export async function createMessages(body: MessageBody, signal: PageOriginSignal
     if (!locked.every(isMessageTarget)) throw new QueueRequestError(409, "session_replaced", "a replaced session takes no message");
     if (locked.some((row) => row.isProbe)) throw new QueueRequestError(409, "session_probe", "a probe session takes no message");
     const fields = { kind: "message", answeredAt: new Date(), answerRoute: "message", answerSignal: signal } as const;
-    const items = await createCopies(tx, { sessionIds: body.sessionIds, text: body.text, sendId }, fields);
+    const items = await createCopies(tx, { sessionIds: body.sessionIds, text: body.text, sendId, sendKey: body.sendKey }, fields);
     await putItemImages(tx, items.map((item) => BigInt(item.id)), body.attachmentIds);
     return { sendId, items };
   });
+}
+
+/** The send stored under a key, copies in insert order; null when no row holds the key. Every copy links the same images → the head's links stand for all. */
+async function getKeyedSend(sendKey: string): Promise<KeyedSend | null> {
+  const prisma = getPrisma();
+  const head = await prisma.queueItem.findUnique({
+    where: { sendKey },
+    select: { sendId: true, body: true, images: { orderBy: { position: "asc" }, select: { imageId: true } } },
+  });
+  if (head?.sendId == null) return null;
+  const copies = await prisma.queueItem.findMany({ where: { sendId: head.sendId }, orderBy: { id: "asc" }, select: { id: true, sessionId: true } });
+  return {
+    text: head.body,
+    imageIds: head.images.map((link) => link.imageId),
+    send: { sendId: head.sendId, items: copies.map((copy) => ({ id: Number(copy.id), sessionId: copy.sessionId })) },
+  };
+}
+
+// one key is one composed order, as the page keys it → another text, recipient set or image list under it is refused, never echoed
+function assertSameSend(keyed: KeyedSend, body: MessageBody): void {
+  const getIdSet = (ids: string[]) => ids.map((id) => id.toLowerCase()).sort().join(",");
+  const getIdList = (ids: string[]) => ids.map((id) => id.toLowerCase()).join(",");
+  const isSame =
+    keyed.text === body.text &&
+    getIdSet(keyed.send.items.map((item) => item.sessionId)) === getIdSet(body.sessionIds) &&
+    getIdList(keyed.imageIds) === getIdList(body.attachmentIds);
+  if (!isSame) throw new QueueRequestError(409, "send_key_reused", "this send key names another order");
 }
 
 /** The one insert of an owner message or a relay: one answered copy per target; the caller holds the target rows locked. */
 export async function createCopies(tx: Prisma.TransactionClient, send: CopySend, fields: CopyFields): Promise<CreatedCopy[]> {
   const title = getMessageTitle(send.text);
   const created = await tx.queueItem.createManyAndReturn({
-    data: send.sessionIds.map((sessionId) => ({
+    data: send.sessionIds.map((sessionId, index) => ({
       sessionId,
       title,
       body: send.text,
       isFreeTextAllowed: false,
       status: "answered" as const,
       sendId: send.sendId,
+      // one row per send holds the key → its unique index counts sends, not copies
+      sendKey: index === 0 ? send.sendKey : undefined,
       ...fields,
     })),
     select: { id: true, sessionId: true },

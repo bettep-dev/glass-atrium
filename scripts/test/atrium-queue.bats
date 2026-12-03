@@ -1151,6 +1151,25 @@ SHIM
   done
 }
 
+@test "register prints the monitor's own words for a refused name alone, and the generic line for any other failure, exiting 1" {
+  local words="a session name may not claim the owner, the system, the monitor or a verified party, copy the page's own words, look like a session id, or carry an invisible character — choose another name"
+  local generic="atrium-queue: register failed (monitor down, slow or refusing)"
+  local row label code reply want
+  for row in "a refused name|400|{\"error\":\"name_refused\",\"reason\":\"${words}\",\"issues\":[{\"path\":\"name\",\"message\":\"harbor-owner\"}]}|atrium-queue: register refused: ${words}" \
+    "another refusal|400|{\"error\":\"envelope_token\",\"reason\":\"a session name may not carry an envelope token\"}|${generic}" \
+    "a refusal body that does not parse|400|name_refused: ${words}|${generic}" \
+    "a monitor that is down|down||${generic}"; do
+    IFS='|' read -r label code reply want <<<"${row}"
+    stop_stub
+    if [[ "${code}" == down ]]; then export ATRIUM_MONITOR_PORT=1; else set_reply "${code}" "${reply}" && start_stub; fi
+    run_cli register --name "harbor-owner"
+    [[ "${status}" -eq 1 && -z "${output}" && "${stderr}" == "${want}" ]] || {
+      echo "row ${label}: status=${status} out=[${output}] err=[${stderr}]"
+      return 1
+    }
+  done
+}
+
 @test "register names the waiting counts, a monitor notice apart from the owner's, and the absolute pending command" {
   start_stub
   local row label reply want

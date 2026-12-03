@@ -3220,6 +3220,237 @@ refused_record() {
 }
 
 # ---------------------------------------------------------------------------
+# Leftovers: a member of the INSTALLED manifest that the release neither ships nor
+# retires — what applying an older tree over a newer install leaves behind.
+# ---------------------------------------------------------------------------
+
+# Write ${INSTALL}/manifest.json listing $@, each hashed from its live file — the
+# installed-manifest shape install.sh persists. A key with no live file gets a zero hash.
+seed_installed_manifest() {
+  local rel hash files="" hashes=""
+  for rel in "$@"; do
+    hash="$(sha256_of "${INSTALL}/${rel}" 2>/dev/null)"
+    [[ -n "${hash}" ]] || hash="$(printf '%064d' 0)"
+    files="${files}$(printf '%s' "${rel}" | jq -R .),"
+    hashes="${hashes}$(printf '%s' "${rel}" | jq -R .):\"${hash}\","
+  done
+  printf '{"version":"1.1.0","files":[%s],"hashes":{%s}}\n' \
+    "${files%,}" "${hashes%,}" >"${INSTALL}/manifest.json"
+}
+
+@test "leftover: an installed member the release neither ships nor retires is moved the retired way, and an unlisted file beside it stays" {
+  sweep_sandbox
+  seed_file "${INSTALL}" "monitor/src/server/check-names.ts" "added by the newer tree"
+  seed_file "${INSTALL}" "monitor/src/server/local-note.ts" "never listed"
+  seed_file "${INSTALL}" "scripts/tool.sh" "newer"
+  seed_installed_manifest "monitor/src/server/check-names.ts" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "older"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == *"retired file removed → Trash: monitor/src/server/check-names.ts"* ]] || return 1
+  [[ "${output}" == *"retired sweep: removed=1 preserved=0 family-skipped=0 unmoved=0 refused=0"* ]] || return 1
+  [[ ! -e "${INSTALL}/monitor/src/server/check-names.ts" ]] || return 1
+  [[ "$(cat "$(sink_dir)/monitor/src/server/check-names.ts")" == "added by the newer tree" ]] || return 1
+  [[ "$(cat "${INSTALL}/monitor/src/server/local-note.ts")" == "never listed" ]] || return 1
+  [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "older" ]] || return 1
+}
+
+@test "leftover: an installed member that is not a candidate stays in place under its named row" {
+  sweep_sandbox
+  local entry rel row
+  # <path>|<row the sweep logs for it>; an empty row is a path the sweep passes silently.
+  local rows=(
+    "agents/dev-z.md|"
+    "data/state.json|family-excluded, never removed"
+    "monitor/node_modules/pkg/index.js|family-excluded, never removed"
+    "monitor/dist/server.js|family-excluded, never removed"
+    "monitor/prisma/migrations/20990101000000_add/migration.sql|family-excluded, never removed"
+    "scripts/lib/edited.sh|user-modified, preserved"
+  )
+  for entry in "${rows[@]}"; do
+    seed_file "${INSTALL}" "${entry%%|*}" "vendor body"
+  done
+  seed_file "${INSTALL}" "scripts/tool.sh" "newer"
+  seed_installed_manifest "${rows[@]%%|*}" "scripts/tool.sh"
+  printf '%s' "user edit" >"${INSTALL}/scripts/lib/edited.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "older"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  for entry in "${rows[@]}"; do
+    rel="${entry%%|*}"
+    row="${entry#*|}"
+    [[ -f "${INSTALL}/${rel}" ]] || {
+      echo "removed: ${rel}"
+      return 1
+    }
+    [[ -z "${row}" || "${output}" == *"retired ${row} — ${rel}"* ]] || {
+      echo "no row '${row}' for ${rel}"
+      return 1
+    }
+  done
+  [[ "${output}" == *"retired sweep: removed=0 preserved=1 family-skipped=4 unmoved=0 refused=0"* ]] || return 1
+}
+
+@test "leftover: an installed key outside the install root removes nothing and is refused with a WARN" {
+  sweep_sandbox
+  printf '%s' "parent body" >"${WORK}/escape.sh"
+  printf '%s' "absolute body" >"${WORK}/abs.sh"
+  mkdir -p -- "${WORK}/outside" "${INSTALL}/scripts"
+  printf '%s' "linked body" >"${WORK}/outside/old.sh"
+  ln -s -- "${WORK}/outside" "${INSTALL}/scripts/linked"
+  seed_file "${INSTALL}" "scripts/tool.sh" "newer"
+  seed_installed_manifest "../escape.sh" "${WORK}/abs.sh" "scripts/linked/old.sh" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "older"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  local key
+  for key in "../escape.sh" "${WORK}/abs.sh" "scripts/linked/old.sh"; do
+    [[ "${output}" == *"retired UNSAFE — ${key} escapes install root; skipped"* ]] || {
+      echo "not refused: ${key}"
+      return 1
+    }
+  done
+  [[ "${output}" == *"WARN: 3 retired manifest key(s) refused by the sweep"* ]] || return 1
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=3"* ]] || return 1
+  [[ "$(cat "${WORK}/escape.sh")" == "parent body" ]] || return 1
+  [[ "$(cat "${WORK}/abs.sh")" == "absolute body" ]] || return 1
+  [[ "$(cat "${WORK}/outside/old.sh")" == "linked body" ]] || return 1
+}
+
+@test "leftover: a non-canonical spelling of a shipped path removes nothing and is refused with a WARN" {
+  sweep_sandbox
+  local keys=("./scripts/tool.sh" "scripts//tool.sh" "scripts/./tool.sh") key
+  seed_file "${INSTALL}" "scripts/tool.sh" "shipped"
+  seed_installed_manifest "${keys[@]}" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  for key in "${keys[@]}"; do
+    [[ "${output}" == *"retired UNSAFE — ${key} is not a canonical path; skipped"* ]] || {
+      echo "not refused: ${key}"
+      return 1
+    }
+  done
+  [[ "${output}" == *"WARN: 3 retired manifest key(s) refused by the sweep"* ]] || return 1
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=3"* ]] || return 1
+  [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "shipped" ]] || return 1
+}
+
+@test "leftover: a key under an in-root directory symlink removes nothing" {
+  sweep_sandbox
+  local entry key real
+  # <key through the link>|<real path it reaches>: a shipped file, and a runtime file the
+  # key's spelling hides from the runtime-path exclusion.
+  local rows=("lnk/tool.sh|scripts/tool.sh" "rt/state.json|data/state.json")
+  seed_file "${INSTALL}" "scripts/tool.sh" "shipped"
+  seed_file "${INSTALL}" "data/state.json" "runtime"
+  ln -s -- scripts "${INSTALL}/lnk"
+  ln -s -- data "${INSTALL}/rt"
+  seed_installed_manifest "${rows[@]%%|*}" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  for entry in "${rows[@]}"; do
+    key="${entry%%|*}"
+    real="${entry#*|}"
+    [[ -f "${INSTALL}/${real}" ]] || {
+      echo "${key}: removed ${real}"
+      return 1
+    }
+    [[ "${output}" == *"retired skip, symlinked directory in path — ${key}"* ]] || {
+      echo "${key}: no skip row"
+      return 1
+    }
+  done
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=0"* ]] || return 1
+}
+
+@test "leftover: a forward update that drops nothing prints no leftover line" {
+  sweep_sandbox
+  seed_file "${INSTALL}" "scripts/tool.sh" "older"
+  seed_installed_manifest "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "newer"
+  seed_file "${NEWSRC}" "scripts/added.sh" "added"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh" "scripts/added.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "$(cat "${INSTALL}/scripts/added.sh")" == "added" ]] || return 1
+  [[ "${output}" != *"retired file removed"* ]] || return 1
+  [[ "${output}" != *"installed manifest"* ]] || return 1
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=0"* ]] || return 1
+}
+
+@test "leftover: an absent or unparseable installed manifest warns once and the update still applies" {
+  sweep_sandbox
+  seed_file "${NEWSRC}" "scripts/tool.sh" "older"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+  local row
+  for row in absent unparseable; do
+    INSTALL="${WORK}/install-${row}"
+    STATE="${WORK}/state-${row}"
+    seed_file "${INSTALL}" "scripts/tool.sh" "newer"
+    seed_file "${INSTALL}" "scripts/lib/kept.sh" "kept"
+    if [[ "${row}" == unparseable ]]; then
+      printf '%s' '{"files": [' >"${INSTALL}/manifest.json"
+    fi
+
+    run_update_sweep
+
+    [[ "${status}" -eq 0 ]] || {
+      echo "${row}: ${output}"
+      return 1
+    }
+    [[ "$(grep -c 'installed manifest absent or unreadable' <<<"${output}")" -eq 1 ]] || {
+      echo "${row}: ${output}"
+      return 1
+    }
+    [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "older" ]] || {
+      echo "${row}: not applied"
+      return 1
+    }
+    [[ "$(cat "${INSTALL}/scripts/lib/kept.sh")" == "kept" ]] || {
+      echo "${row}: kept.sh touched"
+      return 1
+    }
+  done
+}
+
+# ---------------------------------------------------------------------------
 # The retired lesson store. Runtime data carries no shipped hash, so the retired map
 # cannot select it; the finalize step moves it from the data root (GA_DATA_ROOT) and
 # the legacy root (run_update_sweep pins GA_TARGET_HOME to FARM) on every run.
