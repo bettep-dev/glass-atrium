@@ -1075,6 +1075,7 @@ describe("owner message send", () => {
       { name: "blank text", body: { sessionIds: [target], text: " \n " } },
       { name: "text past 20000 characters", body: { sessionIds: [target], text: "t".repeat(20_001) } },
       { name: "an unknown key", body: { sessionIds: [target], text: "Rebase onto main.", isApprovalClass: true } },
+      { name: "a send key that is no uuid", body: { sessionIds: [target], text: "Rebase onto main.", sendKey: "order-1" } },
     ];
     for (const row of rows) {
       const response = await send("POST", "/api/queue/owner/messages/send", row.body);
@@ -1126,6 +1127,77 @@ describe("owner message send", () => {
     assert.equal(foreign.statusCode, 404);
     assert.deepEqual(ack.json(), { result: "first" });
     assert.equal((await getItemRow(BigInt(item.id))).status, "delivered");
+  });
+
+  // a send cut off after it landed is sent again with its key → the first order stands alone
+  describe("send key", () => {
+    const sendOrder = (body: object) => send("POST", "/api/queue/owner/messages/send", body);
+
+    test("a repeat with the same key, text and recipients answers with the first order and creates nothing", async () => {
+      const targets = [await seedSession(), await seedSession()];
+      const sendKey = randomUUID();
+      const first = await sendOrder({ sessionIds: targets, text: "Rebase onto main.", sendKey });
+      const rows = [
+        { name: "the same body", sessionIds: targets },
+        { name: "the recipients in another order and letter case", sessionIds: [targets[1]!.toUpperCase(), targets[0]!] },
+      ];
+      for (const row of rows) {
+        const again = await sendOrder({ sessionIds: row.sessionIds, text: "Rebase onto main.", sendKey });
+        assert.deepEqual([again.statusCode, again.json()], [201, first.json()], row.name);
+      }
+      assert.equal(first.statusCode, 201);
+      assert.equal((await getMessages(targets)).length, 2);
+    });
+
+    test("two sends with one key at the same moment create one order and get the same answer", async () => {
+      const targets = [await seedSession(), await seedSession()];
+      const body = { sessionIds: targets, text: "Rebase onto main.", sendKey: randomUUID() };
+
+      const answers = await Promise.all([sendOrder(body), sendOrder(body)]);
+
+      assert.deepEqual(answers.map((answer) => answer.statusCode), [201, 201]);
+      assert.deepEqual(answers[1]!.json(), answers[0]!.json());
+      assert.equal((await getMessages(targets)).length, 2);
+    });
+
+    test("two sends with one key to different sessions at the same moment create one order and refuse the other", async () => {
+      const [harbor, meadow] = [await seedSession(), await seedSession()];
+      const sendKey = randomUUID();
+
+      const answers = await Promise.all([
+        sendOrder({ sessionIds: [harbor], text: "Rebase onto main.", sendKey }),
+        sendOrder({ sessionIds: [meadow], text: "Rebase onto main.", sendKey }),
+      ]);
+
+      assert.deepEqual(answers.map((answer) => answer.statusCode).sort(), [201, 409]);
+      assert.equal((await getMessages([harbor, meadow])).length, 1);
+    });
+
+    test("a different key is another order", async () => {
+      const target = await seedSession();
+      const sends = [];
+      for (const sendKey of [randomUUID(), randomUUID()]) sends.push((await sendOrder({ sessionIds: [target], text: "Rebase onto main.", sendKey })).json());
+
+      assert.notEqual(sends[0].sendId, sends[1].sendId);
+      assert.equal((await getMessages([target])).length, 2);
+    });
+
+    test("a repeat with the same key but another text or recipient set is refused without its text and creates nothing", async () => {
+      const [harbor, meadow] = [await seedSession(), await seedSession()];
+      const sendKey = randomUUID();
+      await sendOrder({ sessionIds: [harbor], text: "Rebase onto main.", sendKey });
+      const otherText = `Ship lumen ${randomUUID()}`;
+      const rows = [
+        { name: "another text", sessionIds: [harbor], text: otherText },
+        { name: "an added recipient", sessionIds: [harbor, meadow], text: "Rebase onto main." },
+        { name: "another recipient", sessionIds: [meadow], text: "Rebase onto main." },
+      ];
+      for (const row of rows) {
+        const response = await sendOrder({ sessionIds: row.sessionIds, text: row.text, sendKey });
+        assert.deepEqual([response.statusCode, response.json().error, response.body.includes(otherText)], [409, "send_key_reused", false], row.name);
+      }
+      assert.equal((await getMessages([harbor, meadow])).length, 1);
+    });
   });
 });
 

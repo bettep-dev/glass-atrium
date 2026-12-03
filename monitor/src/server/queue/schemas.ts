@@ -171,6 +171,8 @@ export const messageBodySchema = z.strictObject({
     .refine(uniqueIds, "session ids must be unique"),
   text: requiredText(MAX_TEXT),
   attachmentIds,
+  // one per composed order → a repeat after a cut connection answers with the stored order (owner-sessions.ts → createMessages)
+  sendKey: z.uuid().optional(),
 });
 
 // A recipient is named by an id prefix or its shown name (owner-sessions.ts → getPeerRows); no image, no caller-chosen kind

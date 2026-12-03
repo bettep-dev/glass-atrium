@@ -367,6 +367,31 @@ describe("monitor.queue_items secret request link", () => {
   });
 });
 
+describe("monitor.queue_items send key", () => {
+  test("a second message carrying the same send key is rejected", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41051), select: { sessionId: true } });
+        const message = {
+          kind: "message",
+          sessionId,
+          title: "Rebase onto main",
+          body: "Rebase onto main.",
+          isFreeTextAllowed: false,
+          status: "answered",
+          answeredAt: SENT_AT,
+          answerRoute: "message",
+          answerSignal: "fetch_metadata",
+          sendKey: randomUUID(),
+        } as const;
+        await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
+        await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
+      }),
+      expectUniqueViolation("queue_items_send_key_key"),
+    );
+  });
+});
+
 describe("monitor.queue_items withdraw reason", () => {
   // Raw SQL write of the reason → the enum type and the reason CHECK reach Postgres, not the typed client's own checks.
   const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({

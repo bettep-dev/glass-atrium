@@ -1480,7 +1480,9 @@ model QueueItem {
   deliveredAt       DateTime?       @map("delivered_at") @db.Timestamptz(6)
   // One id on every copy of one owner send; NULL on other kinds and on messages sent before the column existed
   sendId            String?         @map("send_id") @db.Uuid
-  fromSessionId     String?         @map("from_session_id") @db.Uuid
+  // The page's key for one composed order, on its send's first copy only → a repeated send cannot insert a second order
+  sendKey           String?         @unique(map: "queue_items_send_key_key") @map("send_key") @db.Uuid
+  fromSessionId    String?         @map("from_session_id") @db.Uuid
   // One more than the highest hop the sender claimed or fetched in its window; the relay that set it → relayParentId
   relayHop          Int?            @map("relay_hop") @db.SmallInt
   relayParentId     BigInt?         @map("relay_parent_id")
