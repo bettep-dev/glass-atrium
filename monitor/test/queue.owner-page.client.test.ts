@@ -16,7 +16,7 @@ import { IMAGE_BYTES_MAX } from "../src/server/queue/images.js";
 import { getLineDisplay, getLineHash } from "../src/server/queue/scan-approvals.js";
 import { getSessionIdPrefix } from "../src/server/queue/owner-views.js";
 import { collectText, createEffectReact, createFakeDocument, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
-import { FIXTURE_NOW, FIXTURE_SESSION_IDS, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
+import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
@@ -4874,7 +4874,6 @@ describe("twelve words a sentence", () => {
 // the owner judges the hook's own capture → the server's display form drawn as it is, never the line as markup, never cut
 describe("the secret-approval card", () => {
   const QUOTE = String.fromCharCode(34);
-  const SCAN_BODY = "Approve this write once (R1) lets the write pass once, within 10 minutes of the answer. Decline (R2) when a line holds a real password or key.";
   const SCAN_PATH = "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/queue/example-config.ts";
   const FAR = "2099-11-27T05:50:00.000Z";
   const REQUEST_ID = "5ca1ab1e-0000-4000-8000-000000000077";
@@ -4887,7 +4886,7 @@ describe("the secret-approval card", () => {
     lines: lines.map((line) => ({ hash: getLineHash(line), ...getLineDisplay(line) })),
   });
   const scanItem = (overrides: Record<string, unknown> = {}) => buildItem({
-    id: 77, title: "Secret scan refused: approve one write?", body: SCAN_BODY, isApprovalClass: true, recommendedCode: "R2",
+    id: 77, title: "Secret scan refused: approve one write?", body: SCAN_ITEM_BODY, isApprovalClass: true, recommendedCode: "R2",
     options: [
       { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
       { code: "R2", label: "Decline", pros: "", cons: "" },
@@ -5095,7 +5094,7 @@ describe("the secret-approval card", () => {
     const parts = hostChildren(body as RenderedNode);
     const optionsAt = parts.findIndex((part) => part.type === "fieldset");
     assert.equal(textOf(parts[optionsAt - 1]), "⚠ If any line holds a real password or key, decline.");
-    assert.equal(collectText(body as RenderedNode).includes(SCAN_BODY), false);
+    assert.equal(collectText(body as RenderedNode).includes(SCAN_ITEM_BODY), false);
   });
 
   describe("Approve stays closed until the captured lines are on screen; Decline stays open", () => {

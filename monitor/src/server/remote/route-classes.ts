@@ -722,11 +722,11 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     reviewer: "glass-atrium-sec-guard",
     stream: "SR-9",
     // every row carried unchanged in route and class, so the 122-row digest still verifies; two reasons re-signed: POST /api/queue/owner/items/:id/answer (two clauses) and POST /api/queue/owner/items/:id/reply (one clause); Q1's opening re-signed
-    // conditions (drafted by the builder for the reviewer to confirm):
-    // I1: text and images are accepted on every open report and every open decision, except a secretRequestId item, which refuses them with "this item takes an option code only"
-    // I2: images never come alone
-    // I3: no server path reads answer text to decide an approval
-    // I4: the retired key is accepted only within the point-6 bound
+    // I1: every open report takes text, and every open decision takes a code or text with images; a secretRequestId item takes an option code only and refuses text or images with "this item takes an option code only"
+    // I2: images never come alone: an answer carries a code or text, a reply carries text
+    // I3: no server path reads answer text to decide an approval; a secret approval is decided by its option code alone
+    // I4: the retired isFreeTextAllowed key is accepted only on a report or decision post (POST /api/queue/items); the item-body schema drops its value before the row is built, whatever the value, and a secret-approval post carrying it is refused 400
+    // I4 bound: the key and its test are removed once no session registered before the SR-9 deploy is live; the tolerance must not outlive that, and the removal is a tracked owner follow-up item
     cids: [INPUT_ALWAYS_RULING],
     rowCount: 122,
     sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd",

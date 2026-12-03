@@ -27,6 +27,7 @@ import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { SCAN_ITEM_BODY } from "./lib/queue-render-fixtures.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { recordQueries } from "./lib/query-recorder.js";
 
@@ -996,20 +997,22 @@ describe("secret-approval post", () => {
     assert.ok(first.body.includes(`${labels.R1} (R1)`), first.body);
   });
 
-  // the refusal stays in the title + approving's consequence stays in sight → the owner never approves blind
+  // the refusal stays in the title + approving's consequence and time bound stay in sight, the body never shortened → the owner never approves blind
   test("the item's title names the scan's refusal, Approve carries only its consequence line and Decline carries no sides", async () => {
     const sessionId = await seedSession();
     const requestId = createRequest(sessionId);
     await send("POST", "/api/queue/items", approvalPost(sessionId, requestId));
     const item = await findLinkedItem(requestId);
     assert.ok(item, "an approval post stored no linked item");
-    assert.deepEqual([item.title, item.options], [
+    assert.deepEqual([item.title, item.body, item.options], [
       "Secret scan refused: approve one write?",
+      SCAN_ITEM_BODY,
       [
         { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
         { code: "R2", label: "Decline", pros: "", cons: "" },
       ],
     ]);
+    assert.ok(item.body.includes(`within ${SECRET_REQUEST_LIMIT.APPROVED_MS / 60_000} minutes of the answer`), item.body);
   });
 
   test("refuses a request that is not this session's, not pending or already linked, and links no further item", async () => {
