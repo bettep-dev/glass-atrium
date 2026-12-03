@@ -2926,9 +2926,28 @@ function ItemTextQ({ item }) {
 	return (
 		<>
 			<ItemProseQ item={item} />
+			<SessionImagesQ item={item} />
 			<DocumentsLineQ item={item} />
 		</>
 	);
+}
+
+// the session's own images on its item, apart from the owner's → a row and a viewer of their own
+function SessionImagesQ({ item }) {
+	const [viewer, setViewer] = useStateQ(null);
+	const images = getUploaderImagesQ(item, "session");
+	if (images.length === 0) return null;
+	return (
+		<>
+			<ImageRowQ images={images} onOpenImage={(_, index) => setViewer({ index })} />
+			{viewer && <ImageViewerQ images={images} index={viewer.index} onStep={(index) => setViewer({ index })} onClose={() => setViewer(null)} />}
+		</>
+	);
+}
+
+// one uploader's images on an item: "owner" (his answer) or "session" (the item as posted)
+function getUploaderImagesQ(item, uploader) {
+	return (item.attachments ?? []).filter((image) => image.uploader === uploader);
 }
 
 /**
@@ -3007,7 +3026,7 @@ function OptionRowQ({ itemId, option, isRecommended, isChecked, isClosed = false
 function YourAnswerQ({ item, isDone = false }) {
 	const [viewer, setViewer] = useStateQ(null);
 	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
-	const images = item.attachments ?? [];
+	const images = getUploaderImagesQ(item, "owner");
 	return (
 		<div>
 			<p className="queue-label">Your answer</p>
@@ -3027,6 +3046,7 @@ function OriginalQuestionQ({ item }) {
 		<details className="queue-kind">
 			<summary className="group disclosure queue-fold"><window.UI.DisclosureChevron /><span>{`Show the question and its ${options.length} ${options.length === 1 ? "option" : "options"}`}</span></summary>
 			<ItemProseQ item={item} />
+			<SessionImagesQ item={item} />
 			<ul className="prose-text">{options.map((option) => <li key={option.code}>{`${option.code} · ${option.label}`}</li>)}</ul>
 		</details>
 	);
@@ -3785,7 +3805,7 @@ function OrderEntryQ({ entry, pageNames, busy, onResend, onOpenImage }) {
 				{item.kind === "report" && <span className="queue-order-re">{`Re: ${item.title}`}</span>}
 				<time dateTime={item.answeredAt}>{formatKstTime(item.answeredAt)}</time>
 			</p>
-			<OrderBubbleQ item={item} text={getOrderTextQ(item)} images={item.attachments ?? []} onOpenImage={onOpenImage} />
+			<OrderBubbleQ item={item} text={getOrderTextQ(item)} images={getUploaderImagesQ(item, "owner")} onOpenImage={onOpenImage} />
 			<RecipientsQ copies={copies} pageNames={pageNames} busy={busy} onResend={onResend} />
 		</article>
 	);
@@ -3814,7 +3834,7 @@ function OrderBubbleQ({ item, text = item.body, images = [], onOpenImage }) {
 	);
 }
 
-// an order's or an answer's 96 thumbnails, each opening the viewer at its place among them
+// an order's, an answer's or a session's 96 thumbnails, each opening the viewer at its place among them
 function ImageRowQ({ images, onOpenImage }) {
 	return (
 		<div className="queue-bubble-images">
@@ -3828,11 +3848,13 @@ function BubbleImageQ({ image, label, onOpen }) {
 	const [isBroken, setBroken] = useStateQ(false);
 	return (
 		<button type="button" className="queue-bubble-image" aria-label={label} title={`${image.name} · ${getSizeTextQ(image.bytes)}`} onClick={onOpen}>
-			{isBroken
-				? <span className="queue-bubble-broken"><span aria-hidden="true" className="text-crit">✕</span><span className="queue-bubble-broken-name">{image.name}</span></span>
-				: <img src={getImageUrlQ(image.id)} alt="" onError={() => setBroken(true)} />}
+			{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />}
 		</button>
 	);
+}
+
+function BrokenImageQ({ name }) {
+	return <span className="queue-bubble-broken"><span aria-hidden="true" className="text-crit">✕</span><span className="queue-bubble-broken-name">{name}</span></span>;
 }
 
 function getImageUrlQ(id) {
@@ -3840,12 +3862,14 @@ function getImageUrlQ(id) {
 }
 
 /**
- * One order's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, previous / next, Close.
+ * One row's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, previous / next, Download, Close.
  * Left / Right step, Esc or Close closes and focus goes back to the thumbnail (DetailSurface).
  */
 function ImageViewerQ({ images, index, onStep, onClose }) {
 	const { DetailSurface } = window.UI;
 	const image = images[index];
+	const [brokenId, setBrokenId] = useStateQ(null);
+	const isBroken = brokenId === image.id;
 	useEffectQ(() => {
 		const onKey = (event) => {
 			const next = getSteppedIndexQ(index, images.length, event.key);
@@ -3859,9 +3883,9 @@ function ImageViewerQ({ images, index, onStep, onClose }) {
 	return (
 		<DetailSurface open bare variant="fullscreen" title={image.name} onClose={onClose} panelClassName="queue-viewer" bodyClassName="queue-viewer-body">
 			<figure className="queue-viewer-figure">
-				<img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} />
+				{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} onError={() => setBrokenId(image.id)} />}
 			</figure>
-			<ViewerBarQ image={image} index={index} count={images.length} onStep={onStep} onClose={onClose} />
+			<ViewerBarQ image={image} index={index} count={images.length} isBroken={isBroken} onStep={onStep} onClose={onClose} />
 		</DetailSurface>
 	);
 }
@@ -3870,16 +3894,30 @@ function ShowEarlierQ({ isBusy, onShow, busyLabel = "Loading…" }) {
 	return <BusyButtonQ className="btn ghost sm queue-earlier" label="Show earlier" busyLabel={busyLabel} isBusy={isBusy} onPress={onShow} />;
 }
 
-function ViewerBarQ({ image, index, count, onStep, onClose }) {
+// the name gives way first; the place is never cut (base.css → .queue-viewer-name)
+function ViewerBarQ({ image, index, count, isBroken, onStep, onClose }) {
 	const { Icon } = window.UI;
 	return (
 		<div className="queue-viewer-bar">
-			<span className="queue-viewer-name">{`${image.name} · ${getSizeTextQ(image.bytes)} · ${index + 1} of ${count}`}</span>
+			<span className="queue-viewer-name">
+				<span className="queue-viewer-label">{image.name}</span>
+				<span className="queue-viewer-size">{` · ${getSizeTextQ(image.bytes)}`}</span>
+				<span className="queue-viewer-place">{` · ${index + 1} of ${count}`}</span>
+			</span>
 			<button type="button" className="btn ghost sm icon" aria-label="Previous image" title="Previous image (←)" disabled={index === 0} onClick={() => onStep(index - 1)}><Icon name="chevron-left" size={16} /></button>
 			<button type="button" className="btn ghost sm icon" aria-label="Next image" title="Next image (→)" disabled={index === count - 1} onClick={() => onStep(index + 1)}><Icon name="chevron-right" size={16} /></button>
+			<DownloadImageQ id={image.id} isBroken={isBroken} />
 			<button type="button" className="btn ghost sm icon" aria-label="Close" title="Close (Esc)" onClick={onClose}><Icon name="x" size={16} /></button>
 		</div>
 	);
+}
+
+// the serve route's download flag → the server names the file; an image that did not load has nothing to save
+function DownloadImageQ({ id, isBroken }) {
+	const { Icon } = window.UI;
+	const glyph = <Icon name="download" size={16} />;
+	if (isBroken) return <button type="button" className="btn ghost sm icon" aria-label="Download image" title="Download image" disabled>{glyph}</button>;
+	return <a className="btn ghost sm icon" href={`${getImageUrlQ(id)}?download=1`} download aria-label="Download image" title="Download image">{glyph}</a>;
 }
 
 function getSteppedIndexQ(index, count, key) {

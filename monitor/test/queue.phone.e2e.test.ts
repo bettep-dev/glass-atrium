@@ -15,7 +15,7 @@ import {
   closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, getAnswerNotReceivedFixture, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  EDGE_IDS, EDGE_SESSION_IDS, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 
 const PHONES: Viewport[] = [{ width: 360, height: 740, isMobile: true }, { width: 412, height: 915, isMobile: true }];
@@ -102,6 +102,18 @@ const STATEMENT = {
 };
 
 const DECISION = getRestFixture().items.find((item) => item.id === 103)!;
+const REPORT = getRestFixture().items.find((item) => item.id === SESSION_IMAGE_IDS.report)!;
+
+// the open sheet's first image in the viewer, its picture loaded
+async function openFirstImage(page: Page): Promise<void> {
+  await page.locator(".queue-sheet .queue-bubble-image").first().tap();
+  await page.waitForFunction(() => (document.querySelector<HTMLImageElement>(".queue-viewer img")?.naturalWidth ?? 0) > 0);
+}
+
+async function openReportViewer(page: Page): Promise<void> {
+  await openSheet(page, REPORT.id, REPORT.title);
+  await openFirstImage(page);
+}
 const SECOND_ACCOUNT = ".claude-personal";
 
 // the first open item under a second account → the list tells two accounts apart and draws its Account filter
@@ -548,6 +560,7 @@ describe("the Queue page on a phone", () => {
       { name: "Sessions", open: VIEWS[1]!.open },
       { name: "Orders", open: VIEWS[2]!.open },
       { name: "a decision's sheet", open: (page: Page) => openSheet(page, DECISION.id, DECISION.title) },
+      { name: "the viewer over a report's sheet", getFixture: () => getSessionImagesFixture(SESSION_IMAGES), open: openReportViewer },
     ];
     // each drawn glyph button's faults: no name, no tooltip, not 44 square, words drawn, its Lucide glyph unresolved
     const getGlyphFaults = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".queue-screen .btn.icon")]
@@ -569,7 +582,7 @@ describe("the Queue page on a phone", () => {
 
     for (const place of PLACES) {
       test(`in ${place.name} every drawn glyph button is named, titled, 44 by 44 and draws its glyph with no words`, async () => {
-        harness.fixture = getTwoAccountFixture();
+        harness.fixture = place.getFixture?.() ?? getTwoAccountFixture();
         const page = await openPhoneQueue(harness);
         await place.open(page);
         const faults = await getGlyphFaults(page);
@@ -732,6 +745,47 @@ describe("the Queue page on a phone", () => {
           assert.deepEqual({ isPageInside: widths.isPageInside, hasBody: widths.bodies > 0, wide: widths.wide }, { isPageInside: true, hasBody: true, wide: [] });
         });
       }
+    }
+  });
+
+  // design note → phone: eight of a session's images wrap inside the sheet; the viewer runs the picture edge to edge and never cuts its place
+  describe("draws a session's images on a report's sheet and in the viewer inside the screen", () => {
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} with eight images neither the page nor the sheet's body scrolls sideways, and the viewer's picture spans the screen with its place whole`, async () => {
+        harness.fixture = getSessionImagesFixture(SESSION_IMAGES);
+        const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+        await openSheet(page, REPORT.id, REPORT.title);
+        const sheet = await page.locator(".queue-sheet > .card-body").evaluate((body) => ({
+          isPageInside: document.scrollingElement!.scrollWidth <= document.documentElement.clientWidth, isBodyInside: body.scrollWidth <= body.clientWidth, tiles: body.querySelectorAll(".queue-bubble-image").length,
+        }));
+        await openFirstImage(page);
+        const viewer = await page.evaluate(() => {
+          const place = document.querySelector<HTMLElement>(".queue-viewer-place")!;
+          return { isPlaceWhole: place.scrollWidth <= place.clientWidth && place.getClientRects().length > 0, image: Math.round(document.querySelector(".queue-viewer img")!.getBoundingClientRect().width), isSizeDrawn: document.querySelector(".queue-viewer-size")!.getClientRects().length > 0 };
+        });
+        await page.close();
+
+        assert.deepEqual({ sheet, viewer }, { sheet: { isPageInside: true, isBodyInside: true, tiles: 8 }, viewer: { isPlaceWhole: true, image: viewport.width, isSizeDrawn: false } });
+      });
+
+      test(`at ${viewport.width} eight images leave the sheet's foot, its one names statement and the 44 row naming them as they are with none`, async () => {
+        const getFacts = async (count: number) => {
+          harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, count));
+          const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+          const row = await page.locator(`#queue-row-${REPORT.id}`).evaluate((node) => ({ height: Math.round(node.getBoundingClientRect().height), name: node.getAttribute("aria-label") ?? "" }));
+          await openSheet(page, REPORT.id, REPORT.title);
+          const sheet = await page.locator(".queue-sheet").evaluate((card) => ({
+            foot: JSON.stringify(card.querySelector(":scope > .card-foot")!.getBoundingClientRect()),
+            notes: [...card.querySelectorAll(".queue-names-note")].filter((node) => node.getClientRects().length > 0).length,
+          }));
+          await page.close();
+          return { row, sheet };
+        };
+        const [none, eight] = [await getFacts(0), await getFacts(8)];
+
+        assert.deepEqual({ foot: eight.sheet.foot, notes: [none.sheet.notes, eight.sheet.notes], heights: [none.row.height, eight.row.height], isNamed: eight.row.name.includes("8 images") },
+          { foot: none.sheet.foot, notes: [1, 1], heights: [44, 44], isNamed: true });
+      });
     }
   });
 

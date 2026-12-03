@@ -914,9 +914,20 @@ export async function openEndedBand(page: Page): Promise<void> {
   await page.locator('.queue-rail-band .disclosure[aria-expanded="true"]').waitFor();
 }
 
-// a capture taken before the bubbles' images decode shows empty squares
+// a capture taken before the bubbles' images decode shows empty squares; a lazy picture clipped off screen is never fetched → not awaited
 export async function waitForImages(page: Page): Promise<void> {
-  await page.waitForFunction(() => [...document.querySelectorAll("img")].every((img) => img.complete));
+  await page.waitForFunction(() => {
+    const isOnScreen = (img: HTMLImageElement) => {
+      let { top, bottom, left, right } = img.getBoundingClientRect();
+      for (let parent = img.parentElement; parent !== null; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflow === "visible") continue;
+        const clip = parent.getBoundingClientRect();
+        [top, bottom, left, right] = [Math.max(top, clip.top), Math.min(bottom, clip.bottom), Math.max(left, clip.left), Math.min(right, clip.right)];
+      }
+      return Math.max(top, 0) < Math.min(bottom, window.innerHeight) && Math.max(left, 0) < Math.min(right, window.innerWidth);
+    };
+    return [...document.querySelectorAll("img")].every((img) => img.complete || (img.loading === "lazy" && !isOnScreen(img)));
+  });
 }
 
 export function getImageFile(index: number): { name: string; mimeType: string; buffer: Buffer } {

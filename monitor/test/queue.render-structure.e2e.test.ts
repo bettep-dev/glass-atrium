@@ -17,7 +17,7 @@ import {
   FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
-  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey,
+  getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey, getSessionImagesFixture, MISSING_SESSION_IMAGE, SESSION_IMAGE_IDS, SESSION_IMAGES,
 } from "./lib/queue-render-fixtures.js";
 import {
   addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages,
@@ -418,6 +418,111 @@ describe("queue page on the mockup fixtures", () => {
     assert.match(row ?? "", /2 images/);
     assert.deepEqual(thumbs, [{ label: "Open image 1 of 2: queue-01.webp", size: [96, 96] }, { label: "Open image 2 of 2: queue-02.webp", size: [96, 96] }]);
     assert.match(viewer, /queue-02\.webp · .* · 2 of 2/);
+  });
+
+  // design note → Where the images sit: a session's images with its item, the owner's with his answer, never one row or one viewer
+  describe("a session's images on its item", () => {
+    // the report sheet's body parts in drawn order, and its image row's tiles
+    const getReportFacts = (page: Page) => page.locator(".queue-sheet .queue-sheet-body").evaluate((body) => {
+      const row = body.querySelector<HTMLElement>(":scope > .queue-bubble-images");
+      const tiles = [...(row?.querySelectorAll<HTMLElement>(".queue-bubble-image") ?? [])].map((tile) => tile.getBoundingClientRect());
+      return {
+        parts: [...body.children].flatMap((child) => (child.matches("div.prose-text") ? ["text"] : child === row ? ["images"] : child.textContent?.startsWith("Documents: ") ? ["documents"] : [])),
+        sizes: [...new Set(tiles.map((tile) => `${Math.round(tile.width)}x${Math.round(tile.height)}`))],
+        rows: new Set(tiles.map((tile) => Math.round(tile.top))).size,
+        perRow: Math.floor(((row?.clientWidth ?? 0) + 8) / 104),
+        loading: [...new Set([...(row?.querySelectorAll("img") ?? [])].map((img) => img.getAttribute("loading")))],
+      };
+    });
+
+    for (const viewport of [VIEWPORTS[0], MIN_WINDOW]) {
+      for (const count of [1, 3, 8]) {
+        test(`at ${viewport.width} a report with ${count} of the session's images draws them between its text and its documents line as lazy 96 squares, wrapping by the row's width`, async () => {
+          harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, count));
+          const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+          await selectRow(page, SESSION_IMAGE_IDS.report);
+          await page.locator(".queue-sheet .queue-bubble-image").nth(count - 1).waitFor();
+          const facts = await getReportFacts(page);
+          await page.close();
+
+          assert.deepEqual({ ...facts, perRow: undefined }, { parts: ["text", "images", "documents"], sizes: ["96x96"], rows: Math.ceil(count / facts.perRow), perRow: undefined, loading: ["lazy"] });
+        });
+      }
+    }
+
+    test("a thumbnail's box is the same before its picture arrives and after", async () => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 3));
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route("**/api/queue/owner/images/**", async (route) => { await held; await route.continue(); });
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      const getTiles = () => page.locator(".queue-sheet .queue-bubble-image").evaluateAll((tiles) => tiles.map((tile) => JSON.stringify(tile.getBoundingClientRect())));
+      await page.locator(".queue-sheet .queue-bubble-image").nth(2).waitFor();
+      const before = await getTiles();
+      const isPending = await page.locator(".queue-sheet .queue-bubble-image img").evaluateAll((imgs) => imgs.every((img) => (img as HTMLImageElement).naturalWidth === 0));
+      release();
+      await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".queue-sheet .queue-bubble-image img")].every((img) => img.complete && img.naturalWidth > 0));
+      const after = await getTiles();
+      await page.close();
+
+      assert.deepEqual({ isPending, after }, { isPending: true, after: before });
+    });
+
+    test("an answered decision draws the session's images in its question's fold and the owner's under his answer, never in one row", async () => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 2));
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.answered);
+      await page.locator(".queue-sheet details.queue-kind > summary").click();
+      const rows = await page.locator(".queue-sheet .queue-bubble-images").evaluateAll((nodes) => nodes.map((row) => ({
+        place: row.closest("details.queue-kind") !== null ? "question" : row.parentElement?.querySelector(":scope > .queue-label")?.textContent,
+        opens: [...row.querySelectorAll(".queue-bubble-image")].map((tile) => tile.getAttribute("aria-label")),
+      })));
+      await page.close();
+
+      assert.deepEqual(rows, [
+        { place: "Your answer", opens: ["Open image 1 of 2: queue-01.webp", "Open image 2 of 2: queue-02.webp"] },
+        { place: "question", opens: ["Open image 1 of 2: harbor-shot-01.webp", "Open image 2 of 2: harbor-shot-02.webp"] },
+      ]);
+    });
+
+    test("the viewer over a session's images steps among them alone; its bar reads prev, next, a 32 Download link carrying the download flag, close", async () => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 2));
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-image").nth(1).click();
+      await page.locator(".queue-viewer img").waitFor();
+      const bar = await page.locator(".queue-viewer-bar .btn").evaluateAll((nodes) => nodes.map((node) => {
+        const box = node.getBoundingClientRect();
+        return { tag: node.tagName.toLowerCase(), name: node.getAttribute("aria-label"), title: node.getAttribute("title"), href: node.getAttribute("href"), isDownload: node.hasAttribute("download"), size: [Math.round(box.width), Math.round(box.height)] };
+      }));
+      const text = (await page.locator(".queue-viewer").innerText()).replace(/\s+/g, " ");
+      await page.close();
+
+      const button = (name: string, title: string) => ({ tag: "button", name, title, href: null, isDownload: false, size: [32, 32] });
+      assert.deepEqual(bar, [
+        button("Previous image", "Previous image (←)"), button("Next image", "Next image (→)"),
+        { tag: "a", name: "Download image", title: "Download image", href: `/api/queue/owner/images/${SESSION_IMAGES[1]!.id}?download=1`, isDownload: true, size: [32, 32] },
+        button("Close", "Close (Esc)"),
+      ]);
+      assert.match(text, /harbor-shot-02\.webp · .* · 2 of 2/);
+    });
+
+    test("a missing image draws ✕ and its name in the row and in the viewer, whose Download is then a disabled button", async () => {
+      harness.fixture = getSessionImagesFixture([SESSION_IMAGES[0]!, MISSING_SESSION_IMAGE]);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      const getBroken = (scope: string) => page.locator(`${scope} .queue-bubble-broken`).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).innerText.replace(/\s+/g, " ")));
+      await page.locator(".queue-sheet .queue-bubble-broken").waitFor();
+      const inRow = await getBroken(".queue-sheet .queue-bubble-images");
+      await page.locator(".queue-sheet .queue-bubble-image").nth(1).click();
+      await page.locator(".queue-viewer .queue-bubble-broken").waitFor();
+      const inViewer = await getBroken(".queue-viewer");
+      const download = await page.locator(".queue-viewer-bar").getByRole("button", { name: "Download image" }).evaluate((node) => ({ tag: node.tagName.toLowerCase(), isDisabled: (node as HTMLButtonElement).disabled, title: node.getAttribute("title") }));
+      await page.close();
+
+      assert.deepEqual({ inRow, inViewer, download }, { inRow: ["✕ harbor-gone.webp"], inViewer: ["✕ harbor-gone.webp"], download: { tag: "button", isDisabled: true, title: "Download image" } });
+    });
   });
 
   // spec §3.3 / §14.4: the list keeps its place while a report is read
@@ -1182,7 +1287,7 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Keyboard shortcuts", "Next image", "Next item", "Previous image", "Previous item"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Keyboard shortcuts", "Next image", "Next item", "Previous image", "Previous item"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
         ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled ? tokens.faint : tokens.dim, isDrawn: true,

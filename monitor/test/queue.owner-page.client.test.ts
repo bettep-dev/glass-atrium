@@ -4344,7 +4344,7 @@ describe("images in a composer", () => {
 });
 
 describe("images in an order's bubble", () => {
-  const images = [0, 1, 2].map((index) => ({ id: IMAGE_ID[index], name: `shot-${index + 1}.png`, type: "png", bytes: 1258291, width: 2880, height: 1800 }));
+  const images = [0, 1, 2].map((index) => ({ id: IMAGE_ID[index], name: `shot-${index + 1}.png`, type: "png", bytes: 1258291, width: 2880, height: 1800, uploader: "owner" }));
   const order = buildItem({ id: 81, kind: "message", title: "Order", body: "see the red box", options: [], status: "delivered", answeredAt: "2026-11-13T05:40:00.000Z", attachments: images });
 
   test("the images sit inside the bubble under the text, each a button naming its place and file that opens the viewer at it", () => {
@@ -4359,6 +4359,13 @@ describe("images in an order's bubble", () => {
     assert.deepEqual(getPlain(opened), [[images, 1]]);
   });
 
+  // a reply's images link to the report it answers, beside the session's own → the bubble draws the owner's alone
+  test("a reply's bubble draws the owner's images alone, never the replied report's own", () => {
+    const reply = buildItem({ id: 101, kind: "report", title: "Shipped", body: "Shipped.", options: null, status: "answered", answer: { code: null, text: "see the red box" }, answeredAt: "2026-11-13T05:40:00.000Z", sendId: "s", attachments: [{ ...images[0], uploader: "session" }, images[1], images[2]] });
+    const tree = render("OrderEntryQ", { entry: { id: 101, item: reply, copies: [reply] }, onResend: () => undefined, onOpenImage: () => undefined });
+    assert.deepEqual(findNodes(tree, (node) => node.type === "img").map((node) => node.props.src), [images[1], images[2]].map((image) => `/api/queue/owner/images/${image?.id}`));
+  });
+
   test("an order with no images draws no image row", () => {
     const tree = render("OrderEntryQ", { entry: { id: 82, item: { ...order, attachments: [] }, copies: [order] }, onResend: () => undefined, onOpenImage: () => undefined });
     assert.equal(findNodes(tree, (node) => node.type === "img").length, 0);
@@ -4369,7 +4376,24 @@ describe("images in an order's bubble", () => {
     const [surface] = findNodes(tree, (node) => node.props?.atom === "DetailSurface");
     assert.equal(surface?.props.variant, "fullscreen");
     assert.deepEqual(findNodes(tree, (node) => node.type === "img").map((node) => [node.props.src, node.props.alt]), [[`/api/queue/owner/images/${IMAGE_ID[1]}`, "shot-2.png"]]);
-    assert.ok(collectText(tree).includes("shot-2.png · 1.2 MB · 2 of 3"), collectText(tree));
+    assert.equal(getLineText(byClass(tree, "queue-viewer-name")[0] as RenderedNode), "shot-2.png · 1.2 MB · 2 of 3");
+  });
+
+  // the bar's controls in drawn order: step back, step on, download through the serve route's flag, close
+  test("the viewer's bar holds Previous, Next, a Download link to the image's serve route with the download flag, and Close", () => {
+    const tree = render("ImageViewerQ", { images, index: 1, onStep: () => undefined, onClose: () => undefined });
+    const controls = byClass(tree, "btn").map((node) => [node.type, node.props["aria-label"], node.props.title, node.props.href ?? null, node.props.download ?? null]);
+    assert.deepEqual(controls, [
+      ["button", "Previous image", "Previous image (←)", null, null],
+      ["button", "Next image", "Next image (→)", null, null],
+      ["a", "Download image", "Download image", `/api/queue/owner/images/${IMAGE_ID[1]}?download=1`, true],
+      ["button", "Close", "Close (Esc)", null, null],
+    ]);
+  });
+
+  test("a thumbnail's picture loads lazily and decodes off the main thread inside its fixed square", () => {
+    const tree = render("BubbleImageQ", { image: images[0], label: "Open image 1 of 3: shot-1.png", onOpen: () => undefined });
+    assert.deepEqual(findNodes(tree, (node) => node.type === "img").map((node) => [node.props.loading, node.props.decoding]), [["lazy", "async"]]);
   });
 
   // spec §9.8 → Opening one large: Left / Right step through one order's images and stop at its ends
@@ -4385,7 +4409,7 @@ describe("images in an order's bubble", () => {
 
 // spec §7, §9.8 → On an answer → Afterwards: the images the session received, under Your answer, on the sheet in delivery and once handled
 describe("images on an answer", () => {
-  const images = [0, 1].map((index) => ({ id: IMAGE_ID[index], name: `shot-${index + 1}.png`, type: "png", bytes: 1258291, width: 2880, height: 1800 }));
+  const images = [0, 1].map((index) => ({ id: IMAGE_ID[index], name: `shot-${index + 1}.png`, type: "png", bytes: 1258291, width: 2880, height: 1800, uploader: "owner" }));
   const answered = (overrides: Record<string, unknown>) => buildItem({ status: "answered", answer: { code: "R1", text: "after the deploy" }, answeredAt: "2026-11-12T12:26:40.118Z", attachments: images, ...overrides });
   const reference = "Reference only — not part of the approval.";
 
@@ -4404,9 +4428,42 @@ describe("images on an answer", () => {
     });
   }
 
-  test("an answered decision's images ride its row's title and accessible name, its fact column unchanged", () => {
-    const item = answered({});
-    assert.deepEqual(call("getRowCellsQ", { item, copies: [item] }, false), { tags: [], fact: "Answer R1", extras: ["2 images"] });
+  test("an answered decision's images, the session's and the owner's together, ride its row's title and accessible name, its fact column unchanged", () => {
+    const item = answered({ attachments: [...images, { ...images[0], id: IMAGE_ID[2], uploader: "session" }] });
+    assert.deepEqual(call("getRowCellsQ", { item, copies: [item] }, false), { tags: [], fact: "Answer R1", extras: ["3 images"] });
+  });
+});
+
+// a session's images ride its item, the owner's his answer → the two never share one row or one viewer
+describe("a session's images on its item", () => {
+  const view = (index: number, uploader: string) => ({ id: IMAGE_ID[index], name: `shot-${index + 1}.png`, type: "png", bytes: 1258291, width: 2880, height: 1800, uploader });
+  const src = (index: number) => `/api/queue/owner/images/${IMAGE_ID[index]}`;
+  const getRowSources = (tree: RenderedNode) => byClass(tree, "queue-bubble-images").map((row) => findNodes(row, (node) => node.type === "img").map((node) => node.props.src));
+  // the text, the image rows, the documents line and the question's option list, in drawn order
+  const getParts = (tree: RenderedNode) => findNodes(tree, (node) => node.props?.atom === "ProseText" || String(node.props?.className ?? "").split(" ").includes("queue-bubble-images")
+    || (node.type === "p" && getLineText(node).startsWith("Documents: ")) || (node.type === "ul" && node.props?.className === "prose-text"))
+    .map((node) => (node.props?.atom === "ProseText" ? "text" : node.type === "div" ? "images" : node.type === "p" ? "documents" : "options"));
+  const report = { kind: "report", options: null, recommendedCode: null, linkedDocIds: [44071] };
+  const answered = { status: "answered", answer: { code: "R1", text: "after the deploy" }, answeredAt: "2026-11-12T12:26:40.118Z" };
+
+  const rows = [
+    { name: "an open report: its text, its images, then the documents line", item: buildItem({ ...report, attachments: [view(0, "session"), view(1, "session")] }), parts: ["text", "images", "documents"], rows: [[src(0), src(1)]] },
+    { name: "a handled report keeps the same order", item: buildItem({ ...report, status: "seen", closedAt: "2026-11-12T13:00:00.000Z", attachments: [view(0, "session")] }), isDone: true, parts: ["text", "images", "documents"], rows: [[src(0)]] },
+    { name: "an open decision: its text, its images, then the documents line", item: buildItem({ linkedDocIds: [44071], attachments: [view(0, "session")] }), parts: ["text", "images", "documents"], rows: [[src(0)]] },
+    { name: "a report with no images draws no row", item: buildItem({ ...report, attachments: [] }), parts: ["text", "documents"], rows: [] },
+    { name: "an answered decision: the owner's under his answer, the session's in the question's fold under its text", item: buildItem({ ...answered, attachments: [view(0, "session"), view(1, "owner"), view(2, "owner")] }), parts: ["text", "images", "text", "images", "options"], rows: [[src(1), src(2)], [src(0)]] },
+  ];
+  for (const row of rows) {
+    test(`on the sheet: ${row.name}`, () => {
+      const tree = renderSheet({ item: row.item, queue: buildQueue().queue, cliPath: CLI_PATH, isDone: row.isDone ?? false });
+      assert.deepEqual({ parts: getParts(tree), rows: getRowSources(tree) }, { parts: row.parts, rows: row.rows });
+    });
+  }
+
+  test("the question's fold holds the session's images alone, each opening a viewer of the session's images", () => {
+    const tree = render("OriginalQuestionQ", { item: buildItem({ ...answered, attachments: [view(0, "session"), view(1, "owner"), view(2, "session")] }) });
+    const opens = findNodes(tree, (node) => node.type === "button" && /^Open image /.test(String(node.props["aria-label"])));
+    assert.deepEqual([opens.map((node) => node.props["aria-label"]), getRowSources(tree)], [["Open image 1 of 2: shot-1.png", "Open image 2 of 2: shot-3.png"], [[src(0), src(2)]]]);
   });
 });
 
