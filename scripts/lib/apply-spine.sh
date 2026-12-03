@@ -355,7 +355,7 @@ spine_retired_refused_path() {
 # the pass.
 spine_find_removed_files() {
   local manifest="$1" install_root="$2" refusals="${3:-}"
-  local path target live hashes new_files
+  local path hashes new_files
   spine_require_tools jq || return 1
   if [[ ! -f "${manifest}" ]]; then
     printf 'apply-spine: retired scan needs a manifest: %s\n' "${manifest}" >&2
@@ -402,27 +402,96 @@ spine_find_removed_files() {
       spine_refuse_retired_key MALFORMED "${path}" 'carries no non-empty 64-hex hash list' "${refusals}"
       continue
     fi
-    target="${install_root}/${path}"
-    if [[ -L "${target}" ]]; then
-      printf 'apply-spine: retired skip, not a regular file (symlink) — %s\n' "${path}" >&2
-      continue
-    fi
-    [[ -e "${target}" ]] || continue
-    if [[ ! -f "${target}" ]]; then
-      printf 'apply-spine: retired skip, not a regular file — %s\n' "${path}" >&2
-      continue
-    fi
-    # shellcheck disable=SC2310
-    if spine_is_escaping_retired_target "${target}" "${install_root}"; then
-      spine_refuse_retired_key UNSAFE "${path}" 'escapes install root' "${refusals}"
-      continue
-    fi
-    live="$(spine_sha256_of "${target}")" || return 1
-    case $'\n'"${hashes}"$'\n' in
-      *$'\n'"${live}"$'\n'*) printf '%s\n' "${path}" ;;
-      *) printf 'apply-spine: retired user-modified, preserved — %s\n' "${path}" >&2 ;;
-    esac
+    spine_check_sweep_target "${install_root}" "${path}" "${hashes}" "${refusals}" || return 1
   done < <(jq -r '.retired | keys[]' -- "${manifest}")
+}
+
+# Emit $2 on stdout when its live file under root $1 is a regular file physically inside
+# the root whose sha256 is one of the newline-separated vendor hashes $3, else its named
+# stderr row (none for an absent file) — the provenance guard both sweeps share.
+# Args: $1 = install root · $2 = relative path · $3 = vendor hashes · $4 = refusal file, or
+# empty. Returns 1 only when the live file cannot be hashed.
+spine_check_sweep_target() {
+  local install_root="$1" path="$2" hashes="$3" refusals="$4" target live
+  target="${install_root}/${path}"
+  if [[ -L "${target}" ]]; then
+    printf 'apply-spine: retired skip, not a regular file (symlink) — %s\n' "${path}" >&2
+    return 0
+  fi
+  [[ -e "${target}" ]] || return 0
+  if [[ ! -f "${target}" ]]; then
+    printf 'apply-spine: retired skip, not a regular file — %s\n' "${path}" >&2
+    return 0
+  fi
+  # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
+  if spine_is_escaping_retired_target "${target}" "${install_root}"; then
+    spine_refuse_retired_key UNSAFE "${path}" 'escapes install root' "${refusals}"
+    return 0
+  fi
+  live="$(spine_sha256_of "${target}")" || return 1
+  case $'\n'"${hashes}"$'\n' in
+    *$'\n'"${live}"$'\n'*) printf '%s\n' "${path}" ;;
+    *) printf 'apply-spine: retired user-modified, preserved — %s\n' "${path}" >&2 ;;
+  esac
+}
+
+# Emit (one relative path per line) every member of the INSTALLED manifest that the
+# release neither ships nor retires and that is safe to sweep — what an older tree
+# applied over a newer install leaves behind, since no `retired` map can name a file
+# its release never knew. The installed manifest is the vendor-hash source, so the
+# provenance guard and every row match spine_find_removed_files. Detection only.
+#
+# Args: $1 = installed manifest.json · $2 = new-release manifest.json · $3 = live install
+# root · $4 = optional refusal file. Returns 1 with nothing selected when the installed
+# manifest is absent or does not parse.
+spine_find_leftover_files() {
+  local installed="$1" manifest="$2" install_root="$3" refusals="${4:-}"
+  local path kept members
+  spine_require_tools jq || return 1
+  jq -e '.files | type == "array"' -- "${installed}" >/dev/null 2>&1 || return 1
+  members="$(jq -r '.files[]' -- "${installed}")" || return 1
+  kept="$(jq -r '.files[], (.retired | objects | keys[])' -- "${manifest}")" || return 1
+  while IFS= read -r path; do
+    [[ -n "${path}" ]] || continue
+    case $'\n'"${kept}"$'\n' in
+      *$'\n'"${path}"$'\n'*) continue ;;
+      *) ;;
+    esac
+    spine_check_leftover_path "${installed}" "${install_root}" "${path}" "${refusals}" || return 1
+  done <<<"${members}"
+}
+
+# Emit leftover $3 on stdout when it is safe to sweep, else its named stderr row (none for
+# a merge-claimed or absent path). Args: $1 = installed manifest · $2 = install root ·
+# $3 = path · $4 = refusal file, or empty. Returns 1 only when a lookup or hash fails.
+spine_check_leftover_path() {
+  local installed="$1" install_root="$2" path="$3" refusals="$4" want
+  # shellcheck disable=SC2310  # predicates in conditions by design — verdict branched on
+  if spine_is_escaping_key "${path}"; then
+    spine_refuse_retired_key UNSAFE "${path}" 'escapes install root' "${refusals}"
+    return 0
+  fi
+  # shellcheck disable=SC2310
+  if spine_is_excluded_path "${path}"; then
+    return 0
+  fi
+  # shellcheck disable=SC2310
+  if spine_is_retired_excluded_path "${path}" || spine_is_runtime_path "${path}"; then
+    printf 'apply-spine: retired family-excluded, never removed — %s\n' "${path}" >&2
+    return 0
+  fi
+  want="$(jq -r --arg p "${path}" '.hashes[$p] // empty' -- "${installed}")" || return 1
+  spine_check_sweep_target "${install_root}" "${path}" "${want}" "${refusals}"
+}
+
+# True when relative path $1 sits under a runtime or build directory at any depth — data,
+# logs and wiki stores, installed packages, build output — which an install owns at run
+# time whatever a manifest once listed.
+spine_is_runtime_path() {
+  case "/$1" in
+    */data/* | */logs/* | */wiki/* | */node_modules/* | */dist/*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Emit the named stderr row for a refused retired key and, when a refusal file is given,
