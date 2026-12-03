@@ -70,10 +70,10 @@ IFS= read -r -d '' TOOLS <<'JSON' || true # GA-ABSORB[benign]: status 1 at the t
  "inputSchema":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{
   "kind":{"type":"string","enum":["report","decision","secret-approval"]},
   "title":{"type":"string","description":"required on a report or a decision"},
-  "body":{"type":"string","description":"required on a report or a decision; its first line is the conclusion, and its form is the `## Owner Queue Body` section of ~/.glass-atrium/skills/glass-atrium-ops-orchestrator-role.md"},
+  "body":{"type":"string","description":"required on a report or a decision; its first line is the conclusion; an approval's body is six lines at most, no heading or table; its full form is the `## Owner Queue Body` section of ~/.glass-atrium/skills/glass-atrium-ops-orchestrator-role.md"},
   "requestId":{"type":"string","description":"a secret-approval's one field: the request id its secret-scan refusal named"},
   "linkedDocIds":{"type":"array","items":{"type":"integer"}},
-  "options":{"type":"array","description":"a decision's options, codes R1 to R9","items":{"type":"object","additionalProperties":false,
+  "options":{"type":"array","description":"a decision's options, codes R1 to R9; pros and cons one short clause each, or empty to hide","items":{"type":"object","additionalProperties":false,
    "required":["code","label","pros","cons"],"properties":{"code":{"type":"string"},"label":{"type":"string"},"pros":{"type":"string"},"cons":{"type":"string"}}}},
   "recommendedCode":{"type":"string","description":"a decision's recommended option code, one of its options' codes: required on a decision"},
   "isApprovalClass":{"type":"boolean","description":"true for a decision that asks the owner to approve one action"},
