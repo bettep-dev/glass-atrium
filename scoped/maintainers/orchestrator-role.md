@@ -278,16 +278,19 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 - `## Owner Queue Tools`, `## Owner Queue Authority`, `## Owner Queue Relay`, `## Owner Queue Listener` and `## Owner Queue Waiting` are split points holding `## Owner Queue` under the 8 KB H2 cap.
   - A citer outside the rule file names `## Owner Queue`, never a split: the core's trigger line names it alone.
   - `## Owner Queue` keeps one pointer line to each of `## Owner Queue Tools`, `## Owner Queue Authority` and `## Owner Queue Relay`, in its lead list.
-    - Single-sited in `## Owner Queue Tools`: which route a session takes, the tool-to-CLI table, the CLI's spelling, the main-session rule with its backing, and what each claimed item calls for.
-    - Single-sited in `## Owner Queue Authority`: the trust rule and its source-and-first keying, the approval scope, the approval posting form, the owner-only actions and their honest backing.
+    - Single-sited in `## Owner Queue Tools`: which route a session takes, the tool-to-CLI table, the CLI's spelling, the main-session rule with its backing, what each claimed item calls for, the provenance line and attached images, and the secret-scan approval with its limits.
+    - Single-sited in `## Owner Queue Authority`: the trust rule and its source-and-first keying, the approval scope, the approval posting form, the owner-only actions and their honest backing; `### Honest backing` keeps one pointer line to `### Secret-scan approval`.
     - Single-sited in `## Owner Queue Relay`: when and how to relay, the bounds by name, the reading of a received relay and the relay's honest backing.
     - `### Claimed items` and `### Untrusted sources` each carry a relay row that only points at `## Owner Queue Relay`.
-    - `### Envelopes and authority`, `### Untrusted sources`, `### Provenance and images` and `### Owner-only actions` live in `## Owner Queue Authority`; the middle two are split points holding `### Envelopes and authority` under the 3 KB H3 cap.
+    - `### Envelopes and authority`, `### Untrusted sources` and `### Owner-only actions` live in `## Owner Queue Authority`, and `### Provenance and images` lives in `## Owner Queue Tools`; `### Untrusted sources` and `### Provenance and images` are split points holding `### Envelopes and authority` under the 3 KB H3 cap.
+    - `### Secret-scan approval` is a split point holding `## Owner Queue Authority` under the 8 KB H2 cap: the pointer line of `### Honest backing` points to it.
   - A session reaches `## Owner Queue Listener` through the pointer on the wait table's `[ATRIUM-QUEUE]` `pending` row, where a woken session looks.
     - The action on a wake stays single-sited in the wait table's `[ATRIUM-QUEUE]` rows.
   - `### On a wait's exit` is a split point holding `### Answers and messages` under the 3 KB H3 cap: the wait table's last row points to it.
     - It sits under `## Owner Queue Waiting`: a session reaches its rows only through that row, after a `wait` it started has exited, and the core's trigger line names no wait — so the split loses no reader the trigger sends.
+  - The lead of `## Owner Queue Waiting` is a split point holding `## Owner Queue` under the 8 KB H2 cap: it carries the wait-start honest backing, and the `Honest backing` line under `### Answers and messages` points to it.
   - `### Last-act post` is a split point holding `### Posting and registering` under the 3 KB H3 cap: the **Turn record** tool-route bullet points to it.
+  - `### Turn-record self-check` is a split point of the same H3 for the **Turn record** honest backing: that bullet's `Honest backing` line points to it.
   - `### Wait or listener` is a split point of the same H3 and the single site of the wait-or-listener rule.
     - Its pointers: the wait table's two `next` rows · `## Owner Queue Listener` · the interactive bullet of `### On a wait's exit`.
     - It stays under `## Owner Queue`: the core's trigger line names that heading alone, so a rule under a split reaches no session the trigger sends.
@@ -327,7 +330,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 
 ### `### Posting and registering`
 
-- What the turn record's lines rest on:
+- What the turn record's lines, and their honest backing under `### Turn-record self-check`, rest on:
   - the record check and its once-per-turn stamp: `hooks/queue-turn-end-check.sh` → `set_record_reason` · `set_tool_turn`; the turn boundary, its start time and its last tool call: `hooks/lib/reply_language.py` → `find_current_turn`;
   - the record's write and its id check, skipped on no usable monitor reply: `scripts/lib/queue-ops.sh` → `queue_create_record` · `queue_get_record_check` · `scripts/lib/queue-session.sh` → `queue_put_record` · `queue_get_record_time`;
   - the headless `claude -p` exclusion: `hooks/lib/session-entrypoint.sh` → `is_owner_facing_session`, called by `hooks/queue-turn-end-check.sh` → `main`; the at-most-once-per-turn hold: that hook's `main`, which exits on `stop_hook_active`;
@@ -370,7 +373,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 ### `## Owner Queue Authority`
 
 - Decided keep: a fetched answer is the owner's explicit approval with no terminal confirmation, and an approval item resumes an ended session like any other answer.
-  - A diet or audit pass restores no terminal confirmation and softens no line of `### Honest backing`.
+  - A diet or audit pass restores no terminal confirmation and softens no line of `### Honest backing` or of `## Owner Queue Tools` → `### Secret-scan approval`.
 - `rules/glass-atrium/core-security.md` stays unedited: its high-impact bullet names no approval channel, and the section states that a fetched answer is that approval.
   - The section also states why a fetched item is not the external tool output of that file's `## Prompt & Tool Input Security [LLM01:2025]`.
   - Its LLM06 pointer names the "High-impact actions" bullet alone: whether a queue answer is also that section's re-authorization is undecided — an owner decision, not a diet finding.
@@ -438,8 +441,8 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 ### `### Answers and messages`
 
 - What the cannot-continue row's tail and the measured line rest on: `scoped/shared-hook-capability-contract.md` → "`asyncRewake` command hooks — measured record" → **Background command exit**.
-- What the waiting-mark line rests on: `monitor/src/server/queue/delivery.ts` → `isSessionWaiting`, refreshed by `claimPendingItems` on a wait poll and by `getPendingCount` on a listener's count read · `monitor/public/src/screens/queue.jsx` → `getSessionLineQ` · `PullLineQ`.
-- What the turn-end hold line, and the check's line in `## Owner Queue Listener`, rest on:
+- What the waiting-mark line in `## Owner Queue Waiting` rests on: `monitor/src/server/queue/delivery.ts` → `isSessionWaiting`, refreshed by `claimPendingItems` on a wait poll and by `getPendingCount` on a listener's count read · `monitor/public/src/screens/queue.jsx` → `getSessionLineQ` · `PullLineQ`.
+- What the turn-end hold line in `## Owner Queue Waiting`, and the check's line in `## Owner Queue Listener`, rest on:
   - the hold and its silence beside a wait or a listener: `hooks/queue-turn-end-check.sh` → `set_wait_reason`, silent on the lock states `live` and `listener` and on the listening mark (`scripts/lib/queue-session.sh` → `queue_get_poller`);
   - the record ask carrying no wait sentence: an item posted in answer to it takes its wait step from the post's `next` (`scripts/lib/queue-ops.sh` → `queue_print_post_result`);
   - their tests: `hooks/test/queue-turn-end-check.bats`.
