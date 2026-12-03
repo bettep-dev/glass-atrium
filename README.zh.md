@@ -280,8 +280,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
 - Atrium 只安装在 `~/.claude` 中。
 - 你通过 `CLAUDE_CONFIG_DIR` 使用的其他配置目录（例如 `~/.claude-work`），必须把 `agents`、`rules`、`skills`、`settings.json` 符号链接到 `~/.claude` 一侧。
 - 要确认分支会话是否加载了 Atrium 规则，请在 `$HOME` 之外的目录中打开 Claude 会话进行检查——在 `$HOME` 之内，缺失可能会被掩盖。
-- `glass-atrium doctor` 无论在何处运行，都会指出缺少链接的分支，并给出可直接运行的修复命令。
-  - 检查对象：仅限 `~/.claude` 旁边、至少运行过一次（存在 `.claude.json`）的 `~/.claude-*` 目录——其他路径下的分支请自行检查。
+- 配置档分支的链接和设置由你自己负责。Atrium 不检查也不修复分支，因此 `settings.json` 未链接到 `~/.claude/settings.json` 的分支会在没有 Atrium 钩子（密钥扫描、提交守卫）的情况下运行，并且不会有任何报告。
 
 ### 更新
 

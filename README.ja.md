@@ -280,8 +280,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
 - Atrium は `~/.claude` にだけインストールされます。
 - `CLAUDE_CONFIG_DIR` で使う別の設定ディレクトリ(例: `~/.claude-work`)は、`agents`・`rules`・`skills`・`settings.json` を `~/.claude` 側へシンボリックリンクする必要があります。
 - ブランチのセッションに Atrium の規則がロードされるかは、`$HOME` の外のディレクトリで開いた Claude セッションで確かめてください — `$HOME` の中では欠落が隠れることがあります。
-- `glass-atrium doctor` は実行場所にかかわらず、リンクが抜けたブランチと、そのまま実行できる修正コマンドを知らせます。
-  - 検査対象: `~/.claude` の隣にある `~/.claude-*` ディレクトリのうち、一度以上実行された(`.claude.json` がある)ものだけ — ほかのパスにあるブランチはご自身で確かめてください。
+- プロファイルブランチのリンクと設定はユーザーの責任です。Atrium はブランチを検査も修復もしないため、`settings.json` が `~/.claude/settings.json` にリンクされていないブランチは Atrium のフック(シークレットスキャン・コミットガード)なしで動作し、何の報告も出ません。
 
 ### アップデート
 

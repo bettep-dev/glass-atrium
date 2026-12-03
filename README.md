@@ -280,8 +280,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
 - The Atrium installs into `~/.claude` only.
 - Any other config directory you use through `CLAUDE_CONFIG_DIR` (for example `~/.claude-work`) must symlink `agents`, `rules`, `skills`, and `settings.json` to their `~/.claude` counterparts.
 - To check that a branch session loads the Atrium rules, open a Claude session from a directory outside `$HOME` — inside `$HOME` a missing link can be masked.
-- `glass-atrium doctor`, wherever you run it, reports the branches with missing links and a fix command you can run as-is.
-  - What it checks: only the `~/.claude-*` directories next to `~/.claude` that have been run at least once (that have a `.claude.json`) — check branches at other paths yourself.
+- A profile branch's links and settings are yours to maintain. The Atrium neither checks nor repairs branches, so a branch whose `settings.json` is not linked to `~/.claude/settings.json` runs without the Atrium hooks (secret scan, commit guard), and nothing is reported.
 
 ### Update
 
