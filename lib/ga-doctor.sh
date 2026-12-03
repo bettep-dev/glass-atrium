@@ -1618,9 +1618,9 @@ run_doctor() {
   # 30. harness integrity — the tamper detector beside §6 (missing bindings) and §8 (file content):
   #     surplus agent/hook files, the manifest vs the applied-release record (consumer install only:
   #     a source tree's manifest names the NEXT release), and altered or surplus Atrium bindings.
-  #     Registration kind A, never FAIL —
-  #     detection, not a gate. Also records the whole verdict (§8 drift + these findings + every
-  #     binding kind, or `unread`) for the session-start line (hooks/inject-session-context.sh).
+  #     Registration kind A, never FAIL — detection, not a gate. Also records the whole verdict
+  #     (§8 drift + these findings + every binding kind, or `unread`) for the session-start line
+  #     (hooks/inject-session-context.sh).
   local integrity_drift=0
   # shellcheck disable=SC2311
   integrity_drift="$(_doctor_report_integrity "${drift}" "${integrity_unread}")"
