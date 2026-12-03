@@ -2517,8 +2517,7 @@ function LetterheadQ({ item, copies = [item], kind, note = {}, names = null }) {
 			<Badge fill="tag">{kind}</Badge>
 			<span className="sr-only">{" from "}</span>
 			<span className="queue-letter-name" title={where}>
-				<span className="queue-letter-text"><ItemSessionNameQ session={session} /></span>
-				{getSessionWhoQ(session).isSelfNamed && <SelfNamedQ />}
+				<WhoNameQ who={getSessionWhoQ(session)}><span className="queue-letter-text"><ItemSessionNameQ session={session} /></span></WhoNameQ>
 				{note.idPrefix !== undefined && <span className="queue-letter-id"><IdNoteQ idPrefix={note.idPrefix} /></span>}
 				{note.account && <span className="queue-letter-note">{`${note.idPrefix === undefined ? " " : ""}· ${note.account}`}</span>}
 			</span>
@@ -2541,9 +2540,14 @@ function RelayLetterheadQ({ kind, from, to }) {
 	);
 }
 
-// a name drawn as the session wrote it, the page's (self-named) its own element beside it
-function WhoNameQ({ who, className }) {
-	return <><span className={className}>{who.name}</span>{who.isSelfNamed && <SelfNamedQ />}</>;
+// a name drawn as the session wrote it, the page's (self-named) its own element beside it · `children` the name's element where the caller draws its own
+function WhoNameQ({ who, className, children = <span className={className}>{who.name}</span> }) {
+	return <>{children}{who.isSelfNamed && <SelfNamedQ />}</>;
+}
+
+// the session a foot's sentence names, as the letterhead draws it: a start directory's label inside the name, kept whole, the page's mark beside it
+function FootNameQ({ session }) {
+	return <WhoNameQ who={getSessionWhoQ(session)}><window.UI.NoWrap><ItemSessionNameQ session={session} /></window.UI.NoWrap></WhoNameQ>;
 }
 
 // the page's mark on a name the session wrote: one look wherever drawn, whole (pre), never joined into the name's text
@@ -3129,8 +3133,8 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error }) {
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
 	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend") }] : [];
-	// the approval line names no one → the name the answer goes to keeps the page's mark
-	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>{getSessionWhoQ(item.session).isSelfNamed && <SelfNamedQ />}{"."}</>;
+	// the approval line names no one → the name the answer goes to reads as the letterhead's
+	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
 			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
@@ -3176,7 +3180,7 @@ function sendAnswerQ(queue, item, draft, box) {
 
 // Mark as read carries the ink while the box is empty, Send order once it holds text or an image; order, labels and widths never change
 function ReportComposerQ({ item, draft, queue, isBusy, error }) {
-	const name = <window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>;
+	const name = <FootNameQ session={item.session} />;
 	const fieldId = `queue-reply-${item.id}`;
 	const box = getDraftBoxQ(queue, item.id, draft);
 	const hasText = box.text.trim() !== "";
@@ -3186,7 +3190,7 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 	const sendOrder = () => (hasText ? sendDraftQ(queue, item.id, box, (ids) => queue.settle(item.id, "reply", getImageBodyQ({ text: box.text }, ids))) : putInvalidQ(queue, item.id, COMPOSER_ERROR_Q.noOrder, fieldId));
 	const rest = hasContent ? <>{"Send order delivers this to "}{name}{" and closes the report."}</> : <>{"Mark as read closes this report. "}{name}{" hears nothing."}</>;
 	return (
-		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}{name}{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
+		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}<window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
 			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
 			buttons={[{ label: "Mark as read", isInk: !hasContent, keyName: "e", onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}

@@ -4270,16 +4270,22 @@ describe("images in a composer", () => {
     });
   }
 
-  // the approval line names no one → the note line's name is the foot's only target, so a name the session wrote carries the page's own mark there
-  const markRows = [
-    { name: "a self-named session's name carries the page's mark element", session: {}, note: "No option picked. Goes to glass-atrium (self-named).", marks: [SELF_MARK_CLASS] },
-    { name: "a start-directory name carries none", session: { isNameRegistered: false }, note: "No option picked. Goes to glass-atrium.", marks: [] },
+  // the foot's note line names its session as the letterhead does: a name the session wrote with the page's mark element, a start directory's name with its label
+  const footNameRows = [
+    { name: "a decision's Goes to line, a self-named session", item: { isApprovalClass: true }, session: {}, note: "No option picked. Goes to glass-atrium (self-named).", marks: [SELF_MARK_CLASS] },
+    { name: "a decision's Goes to line, a start-directory name", item: { isApprovalClass: true }, session: { isNameRegistered: false }, note: "No option picked. Goes to glass-atrium start directory.", marks: [] },
+    { name: "a report's Mark as read line, a self-named session", item: { kind: "report", options: [] }, session: {}, note: "Mark as read closes this report. glass-atrium (self-named) hears nothing.", marks: [SELF_MARK_CLASS] },
+    { name: "a report's Mark as read line, a start-directory name", item: { kind: "report", options: [] }, session: { isNameRegistered: false }, note: "Mark as read closes this report. glass-atrium start directory hears nothing.", marks: [] },
   ];
-  for (const row of markRows) {
-    test(`an approval-class decision's Goes to line: ${row.name}`, () => {
-      const { tree, lines } = decision({ isApprovalClass: true, session: buildSession(row.session) }, {});
-      const marks = byClass(tree, "queue-note-text").flatMap((note) => findNodes(note, (node) => collectText(node).trim() === "(self-named)" && typeof node.props?.className === "string"));
-      assert.deepEqual([lines("queue-note-text"), marks.map((mark) => mark.props.className)], [[row.note], row.marks]);
+  for (const row of footNameRows) {
+    test(`the foot names its session as the letterhead does: ${row.name}`, () => {
+      const tree = renderSheet({ item: buildItem({ ...row.item, session: buildSession(row.session) }), queue: buildQueue().queue });
+      // the head's name without its id note, which the foot never carries
+      const head = byClass(tree, "queue-letter-name").map((node) => getLineText(node).replace(byClass(node, "queue-letter-id").map(getLineText).join(""), "").trim());
+      const notes = byClass(tree, "queue-note-text");
+      const marks = notes.flatMap((note) => findNodes(note, (node) => collectText(node).trim() === "(self-named)" && typeof node.props?.className === "string"));
+      const [note] = notes.map((node) => getLineText(node).replace(/\s+/g, " ").trim());
+      assert.deepEqual([head.length, notes.length, note, note?.includes(head[0]!), marks.map((mark) => mark.props.className)], [1, 1, row.note, true, row.marks]);
     });
   }
 
