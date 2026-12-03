@@ -1909,15 +1909,15 @@ describe("queue page on the mockup fixtures", () => {
       await selectRow(page, id);
       await page.locator(".queue-sheet").getByText(ready).first().waitFor();
     };
-    const GONE_ANSWER = "Not approved: the request is gone. Nothing will pass.";
+    const GONE_ANSWER = "Not approved: request gone. Nothing passes.";
     // the server drops the request after the lines are read → R1 answers its 409 and the list then reads gone; the wait stays under the 15 s check
     const sendDroppedApproval = async (page: Page) => {
-      await openScanSheet(page, SCAN_IDS.one, "The line assigns a literal value.");
+      await openScanSheet(page, SCAN_IDS.one, "⚠ Literal value");
       await page.locator(`#queue-option-${SCAN_IDS.one}-R1`).check();
       harness.refusals.set("action", { status: 409, body: { error: "secret_request_gone" } });
       harness.fixture = { ...harness.fixture, items: harness.fixture.items.map((item) => (item.id === SCAN_IDS.one ? { ...item, scanApproval: SCAN_GONE_FACTS } : item)) };
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
-      await page.locator(".queue-sheet").getByText("Gone: the monitor restarted.").waitFor({ timeout: 5_000 });
+      await page.locator(".queue-sheet").getByText("Gone: monitor restarted · session must ask again").waitFor({ timeout: 5_000 });
     };
 
     // the phone's width: queue.phone.e2e.test.ts
@@ -1981,7 +1981,7 @@ describe("queue page on the mockup fixtures", () => {
 
     test("a closed Approve is drawn closed: code, label and sides dim at 400, the radio disabled-looking with no hover, its reason line in ink", async () => {
       const page = await openScanPage(MIN_WINDOW);
-      await openScanSheet(page, SCAN_IDS.expired, "Expired: no answer within 24 hours.");
+      await openScanSheet(page, SCAN_IDS.expired, "Expired: no answer in 24 h · line dropped");
       const radio = page.locator(`#queue-option-${SCAN_IDS.expired}-R1`);
       const readLook = () => page.evaluate((id) => {
         const option = document.getElementById(id)!.closest<HTMLElement>(".queue-option")!;
@@ -2008,7 +2008,7 @@ describe("queue page on the mockup fixtures", () => {
     test("at 1440 the Session fact holds the whole session id, then the name, on one line", async () => {
       const page = await openScanPage(VIEWPORTS[0]);
       const { session } = harness.fixture.items.find((item) => item.id === SCAN_IDS.one)!;
-      await openScanSheet(page, SCAN_IDS.one, "The line assigns a literal value.");
+      await openScanSheet(page, SCAN_IDS.one, "⚠ Literal value");
       const fact = await page.evaluate(() => {
         const label = [...document.querySelectorAll(".queue-sheet .scan-facts > dt")].find((dt) => dt.textContent === "Session")!;
         const value = label.nextElementSibling as HTMLElement;
@@ -2021,7 +2021,7 @@ describe("queue page on the mockup fixtures", () => {
 
     test("the warning line sits 24 under the facts and 12 above the Options heading", async () => {
       const page = await openScanPage(MIN_WINDOW);
-      await openScanSheet(page, SCAN_IDS.one, "The line assigns a literal value.");
+      await openScanSheet(page, SCAN_IDS.one, "⚠ Literal value");
       const gaps = await page.evaluate(() => {
         const facts = document.querySelector(".queue-sheet .scan-facts")!.getBoundingClientRect();
         const warning = document.querySelector(".queue-sheet .scan-warning")!.getBoundingClientRect();
@@ -2081,7 +2081,7 @@ describe("queue page on the mockup fixtures", () => {
 
     test("the approved sheet keeps what the approval binds from the list, with no read of the lines after the yes", async () => {
       const page = await openScanPage(MIN_WINDOW);
-      await openScanSheet(page, SCAN_IDS.approved, "The line was dropped; its hash remains.");
+      await openScanSheet(page, SCAN_IDS.approved, "line dropped, hash kept");
       const labels = await page.locator(".queue-sheet .scan-facts dt").allTextContents();
       const request = await page.locator(".queue-sheet .scan-facts dd").nth(labels.indexOf("Request")).textContent();
       await page.close();
@@ -2095,7 +2095,7 @@ describe("queue page on the mockup fixtures", () => {
       const page = await openScanPage(MIN_WINDOW);
       harness.fixture = { ...harness.fixture, items: harness.fixture.items.map((item) => (item.id === SCAN_IDS.unread ? { ...item, scanApproval: SCAN_GONE_FACTS } : item)) };
       await selectRow(page, SCAN_IDS.unread);
-      await page.locator(".queue-sheet").getByText("Gone: the monitor restarted.").waitFor({ timeout: 5_000 });
+      await page.locator(".queue-sheet").getByText("Gone: monitor restarted · session must ask again").waitFor({ timeout: 5_000 });
       const facts = await page.locator(".queue-sheet .scan-facts dt").count();
       await page.close();
 
@@ -2106,7 +2106,7 @@ describe("queue page on the mockup fixtures", () => {
       const page = await openScanPage(MIN_WINDOW);
       const before = [...harness.scanReadIds];
       const row = await page.locator(`#queue-row-${SCAN_IDS.one}`).getAttribute("aria-label");
-      await openScanSheet(page, SCAN_IDS.one, "The line assigns a literal value.");
+      await openScanSheet(page, SCAN_IDS.one, "⚠ Literal value");
       await page.close();
 
       assert.deepEqual({ before, after: harness.scanReadIds, isRowFactOnly: /, Approval, 1 line, posted /.test(row ?? "") && !/hello|world|U\+/.test(row ?? "") }, { before: [], after: [SCAN_IDS.one], isRowFactOnly: true });
@@ -2123,8 +2123,8 @@ describe("queue page on the mockup fixtures", () => {
       const shots: Array<{ name: string; viewport: Viewport; setUp?: (page: Page) => Promise<void> }> = [
         { name: "1280-list", viewport: MIN_WINDOW },
         { name: "1280-list-delivery", viewport: MIN_WINDOW, setUp: (page) => page.locator(`#queue-row-${SCAN_IDS.approved}`).scrollIntoViewIfNeeded() },
-        { name: "1280-sheet-pending", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.one, "The line assigns a literal value.") },
-        { name: "360-sheet-pending", viewport: PHONE, setUp: sheet(SCAN_IDS.one, "The line assigns a literal value.") },
+        { name: "1280-sheet-pending", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.one, "⚠ Literal value") },
+        { name: "360-sheet-pending", viewport: PHONE, setUp: sheet(SCAN_IDS.one, "⚠ Literal value") },
         { name: "360-sheet-options-foot", viewport: PHONE, setUp: showEnd(SCAN_IDS.long, "2 of 3 lines assign a literal value.", ".queue-sheet .queue-options") },
         { name: "360-decision-sheet", viewport: PHONE, setUp: sheet(103, "Options") },
         {
@@ -2139,12 +2139,12 @@ describe("queue page on the mockup fixtures", () => {
         { name: "1280-sheet-long-line-tail", viewport: MIN_WINDOW, setUp: showEnd(SCAN_IDS.long, "2 of 3 lines assign a literal value.", ".queue-sheet .scan-plate >> nth=1") },
         { name: "1280-sheet-third-plate", viewport: MIN_WINDOW, setUp: showEnd(SCAN_IDS.long, "2 of 3 lines assign a literal value.", ".queue-sheet .scan-line >> nth=2") },
         { name: "360-sheet-marks-long-line", viewport: PHONE, setUp: sheet(SCAN_IDS.long, "2 of 3 lines assign a literal value.") },
-        { name: "1280-sheet-approved", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.approved, "The line was dropped; its hash remains.") },
-        { name: "1280-sheet-ended", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.ended, "Approval ended: used, expired or lost in a monitor restart.") },
-        { name: "1280-sheet-declined", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.declined, "The line was dropped; nothing was written.") },
-        { name: "1280-sheet-withdrawn", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.withdrawn, "The session withdrew the request. The line was dropped.") },
-        { name: "1280-sheet-expired", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.expired, "Expired: no answer within 24 hours.") },
-        { name: "1280-sheet-gone", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.gone, "Gone: the monitor restarted.") },
+        { name: "1280-sheet-approved", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.approved, "line dropped, hash kept") },
+        { name: "1280-sheet-ended", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.ended, "Ended: used, expired or lost in a monitor restart.") },
+        { name: "1280-sheet-declined", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.declined, "line dropped, nothing written") },
+        { name: "1280-sheet-withdrawn", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.withdrawn, "Withdrawn by the session · line dropped") },
+        { name: "1280-sheet-expired", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.expired, "Expired: no answer in 24 h · line dropped") },
+        { name: "1280-sheet-gone", viewport: MIN_WINDOW, setUp: sheet(SCAN_IDS.gone, "Gone: monitor restarted · session must ask again") },
         { name: "1280-sheet-conflict", viewport: MIN_WINDOW, setUp: sendDroppedApproval },
       ];
       t.after(() => harness.refusals.delete("action"));
@@ -2173,7 +2173,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.deepEqual(shown, { codes: ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9"], picked: 0, hasCount: true });
     });
 
-    test("an approval-class decision carries the Approval tag on its row and its date line, and its approval line says in ink after an info glyph that an approving answer approves the stated action once", async () => {
+    test("an approval-class decision carries the Approval tag on its row and its date line, and its approval line says in ink after an info glyph, on one line, that an approving answer approves the stated action once", async () => {
       const page = await openEdgePage(harness);
       // the space between `2 options` and the Approval tag on the date line
       const getGap = (selector: string) => page.evaluate((within) => {
@@ -2189,13 +2189,17 @@ describe("queue page on the mockup fixtures", () => {
       const shown = await page.evaluate(() => ({
         letterhead: [...document.querySelectorAll(".queue-sheet > .card-head .pill--tag, .queue-date-line .pill--tag")].map((badge) => badge.textContent),
         note: document.querySelector(".queue-sheet .queue-approval-line")?.textContent ?? "",
+        lines: (() => {
+          const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
+          return Math.round(line.getBoundingClientRect().height / parseFloat(getComputedStyle(line).lineHeight));
+        })(),
         // the sentence's own colour against the ink and the glyph's against the info token
         tones: (() => {
           const line = document.querySelector(".queue-sheet .queue-approval-line") as HTMLElement;
           const getToken = (name: string) => `rgb(${getComputedStyle(line).getPropertyValue(name).trim().split(/\s+/).join(", ")})`;
           const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
           let sentence: Node | null = walker.nextNode();
-          while (sentence !== null && !sentence.textContent?.startsWith("Approval:")) sentence = walker.nextNode();
+          while (sentence !== null && !sentence.textContent?.startsWith("Approves")) sentence = walker.nextNode();
           return {
             text: sentence?.parentElement ? getComputedStyle(sentence.parentElement).color === getToken("--ink") : false,
             glyph: getComputedStyle(line.querySelector("[aria-hidden]") as Element).color === getToken("--info"),
@@ -2206,7 +2210,7 @@ describe("queue page on the mockup fixtures", () => {
 
       assert.deepEqual({ row, letterhead: shown.letterhead }, { row: ["Approval"], letterhead: ["Decision", "Approval"] });
       assert.equal(dateGap, 6, "the date line keeps 6 between the count and the tag");
-      assert.match(shown.note, /Approval: approving here approves the action once\. quartz does not ask again in its terminal\./);
+      assert.deepEqual([shown.note, shown.lines], ["ℹ Approves the action once. No terminal prompt.", 1]);
       assert.deepEqual(shown.tones, { text: true, glyph: true }, "the sentence in ink, its glyph in info");
     });
 
@@ -2227,7 +2231,7 @@ describe("queue page on the mockup fixtures", () => {
     });
 
     // C-approval-line: a failed upload and a press with nothing picked land on their own lines, the approval line in view above them
-    test("an approval-class decision keeps its approval line in view, one 20 line a sentence, through a failed upload on the tray line and a missing answer on the note line", async () => {
+    test("an approval-class decision keeps its approval line in view, one 20 line, through a failed upload on the tray line and a missing answer on the note line", async () => {
       const page = await openEdgePage(harness);
       harness.refusals.set("upload", { status: 500, body: { error: "server" } });
       await selectRow(page, EDGE_IDS.approval);
@@ -2251,7 +2255,7 @@ describe("queue page on the mockup fixtures", () => {
       await page.close();
 
       assert.deepEqual(shown, {
-        isInView: true, height: 40,
+        isInView: true, height: 20,
         tray: "✕ queue-01.webp could not be uploaded: the monitor answered 500.Try again",
         note: "✕ Pick an option or write an answer, then send.",
         description: true,

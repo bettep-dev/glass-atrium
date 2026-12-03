@@ -119,7 +119,7 @@ const SHEETS = [
   { name: "a report", row: "#queue-row-101", ready: "마이그레이션 순서" },
   { name: "a relay", row: `#queue-row-${RELAY_ROW_IDS.one}`, ready: "응답 예시 표도 함께" },
   { name: "a refused relay", row: '.queue-row[aria-label^="Refused relay"]', ready: "Refused relay from" },
-  { name: "a one-line secret approval", row: `#queue-row-${SCAN_IDS.one}`, ready: "The line assigns a literal value." },
+  { name: "a one-line secret approval", row: `#queue-row-${SCAN_IDS.one}`, ready: "⚠ Literal value" },
   { name: "the three-line secret approval with its 4,000-character line", row: `#queue-row-${SCAN_IDS.long}`, ready: LONG_SCAN_READY },
 ];
 

@@ -168,8 +168,8 @@ const SCAN_Q = {
 	CLASS: { lower: "a–z", upper: "A–Z", digit: "0–9", space: "space", symbol: "symbol", "non-ascii": "non-ASCII" },
 	RULE: { "SEC-013": "credential assignment" },
 	WARNING: "If any line holds a real password or key, decline.",
-	CLOSED: "Approve needs the captured lines on screen.",
-	GONE_ANSWER: "Not approved: the request is gone. Nothing will pass.",
+	CLOSED: "Needs the captured lines on screen.",
+	GONE_ANSWER: "Not approved: request gone. Nothing passes.",
 	MONITOR_WITHDRAWN: "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.",
 	MONITOR_REFUSAL: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
 };
@@ -2744,8 +2744,9 @@ function ScanCaptureQ({ read }) {
 	);
 }
 
-// one ⚠ for the cue, on the summary alone
+// several lines → one summary, its ⚠ the cue's only one; a single line's cue is its head cell
 function ScanCueQ({ lines }) {
+	if (lines.length === 1) return null;
 	const { text, isLiteral } = getCueSummaryQ(lines);
 	if (!isLiteral) return <p className="scan-cue">{text}</p>;
 	return <p className="scan-cue"><span aria-hidden="true" className="text-warn">{`${window.UI.TONE_GLYPH.warn} `}</span><span className="font-semibold">{text}</span></p>;
@@ -2753,7 +2754,6 @@ function ScanCueQ({ lines }) {
 
 function getCueSummaryQ(lines) {
 	const literal = lines.filter((line) => line.value.cue === "literal").length;
-	if (lines.length === 1) return literal ? { text: "The line assigns a literal value.", isLiteral: true } : { text: "The line assigns a reference, not a literal value.", isLiteral: false };
 	if (literal > 0) return { text: `${literal} of ${lines.length} lines assign a literal value.`, isLiteral: true };
 	return { text: `None of the ${lines.length} lines assigns a literal value.`, isLiteral: false };
 }
@@ -2762,7 +2762,7 @@ function getCueSummaryQ(lines) {
 function ScanLineHeadQ({ value, index, count }) {
 	return (
 		<p className="scan-line-head">
-			<span className={value.cue === "literal" ? "font-semibold" : "text-dim"}>{SCAN_Q.CUE[value.cue] ?? value.cue}</span>
+			<span className={value.cue === "literal" ? "font-semibold" : "text-dim"}>{count === 1 && value.cue === "literal" && <span aria-hidden="true" className="text-warn">{`${window.UI.TONE_GLYPH.warn} `}</span>}{SCAN_Q.CUE[value.cue] ?? value.cue}</span>
 			<span className="tabular-nums">{`${value.length.toLocaleString("en-US")} ${value.length === 1 ? "character" : "characters"}`}</span>
 			<span>{value.classes.map((name) => SCAN_Q.CLASS[name] ?? name).join(", ")}{count > 1 && <span className="text-dim whitespace-nowrap">{` · ${index + 1} of ${count}`}</span>}</span>
 		</p>
@@ -2812,7 +2812,7 @@ function ScanEndQ({ item, state }) {
 	return (
 		<>
 			{state === "approved"
-				? <div className="scan-state"><ToneLineQ tone="ok">{`Approved ${at}. The line was dropped; its hash remains.`}</ToneLineQ></div>
+				? <div className="scan-state"><ToneLineQ tone="ok">{`Approved ${at} · line dropped, hash kept`}</ToneLineQ></div>
 				: <p className="scan-state fs-meta text-dim">{getScanEndLineQ(state, at)}</p>}
 			{state === "approved" && <ScanFactsQ item={item} read={null} />}
 		</>
@@ -2820,12 +2820,12 @@ function ScanEndQ({ item, state }) {
 }
 
 function getScanEndLineQ(state, at) {
-	if (state === "ended") return "Approval ended: used, expired or lost in a monitor restart.";
-	if (state === "declined") return `Declined ${at}. The line was dropped; nothing was written.`;
-	if (state === "withdrawn") return "The session withdrew the request. The line was dropped.";
+	if (state === "ended") return "Ended: used, expired or lost in a monitor restart.";
+	if (state === "declined") return `Declined ${at} · line dropped, nothing written`;
+	if (state === "withdrawn") return "Withdrawn by the session · line dropped";
 	if (state === "withdrawn_by_monitor") return SCAN_Q.MONITOR_WITHDRAWN;
-	if (state === "expired") return "Expired: no answer within 24 hours. The line was dropped.";
-	return "Gone: the monitor restarted. The session must ask again.";
+	if (state === "expired") return "Expired: no answer in 24 h · line dropped";
+	return "Gone: monitor restarted · session must ask again";
 }
 
 /**
@@ -3129,7 +3129,8 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error }) {
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
 	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend") }] : [];
-	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>{"."}</>;
+	// the approval line names no one → the name the answer goes to keeps the page's mark
+	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>{getSessionWhoQ(item.session).isSelfNamed && <SelfNamedQ />}{"."}</>;
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
 			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
@@ -3148,7 +3149,7 @@ function getDecisionLinesQ(item, draft, tray, fieldId, isPhone) {
 	const reference = item.isApprovalClass && (tray?.shots.length ?? 0) > 0 ? <span className="text-dim">{REFERENCE_LINE_Q}</span> : null;
 	const hasLine = Boolean(draft.imageError) || reference !== null || (tray !== null && getImageNoteQ(tray.shots, tray.isOver) !== null);
 	return {
-		head: approvalId ? <ApprovalLineQ id={approvalId} name={item.session.name} /> : null,
+		head: approvalId ? <ApprovalLineQ id={approvalId} /> : null,
 		trayNote: tray && (hasLine || !isPhone) ? <ComposerNoteQ error={draft.imageError} tray={tray} fieldId={fieldId} rest={reference} /> : null,
 		approvalId,
 		tray,
@@ -3156,12 +3157,11 @@ function getDecisionLinesQ(item, draft, tray, fieldId, isPhone) {
 }
 
 // the press is the approval, nobody asks again in a terminal → a line no image or refusal line replaces (spec §6 → Foot lines)
-function ApprovalLineQ({ id, name }) {
+function ApprovalLineQ({ id }) {
 	return (
 		<p id={id} className="fs-meta queue-approval-line">
 			<span aria-hidden="true" className="text-info">{`${window.UI.TONE_GLYPH.info} `}</span>
-			<span className="text-ink">Approval: approving here approves the action once.</span>{" "}
-			<span className="text-ink"><window.UI.NoWrap>{name}</window.UI.NoWrap>{" does not ask again in its terminal."}</span>
+			<span className="text-ink">Approves the action once. No terminal prompt.</span>
 		</p>
 	);
 }
