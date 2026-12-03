@@ -96,7 +96,7 @@ token_usage: input=N, output=N                           # OPTIONAL, OTel gen_ai
 agent_version: 1.0.0                                     # OPTIONAL, instruction-version tracking
 qa_score: cov=N,ins=N,instr=N,clar=N                     # OPTIONAL, QA review only — coverage/insight/instruction-following/clarity (each 1-5)
 style_ref: relative/path/to/sibling.ts                   # OPTIONAL, populated by Project Convention Probe — see ### Role-scoped fields → style_ref
-confidence_observed: 0.0-1.0                             # OPTIONAL, daemon-populated empirical posterior — writer does not fill
+confidence_observed: 0.0-1.0                             # OPTIONAL, reserved (nothing populates it) — writer does not fill
 grader_verdict: verified_pass|unverified|verified_fail   # OPTIONAL, grader-populated — writer does not fill; advisory, never overwrites metric_pass
 downgrade_origin: writer_true_downgraded|writer_false|synthesized  # OPTIONAL, grader-populated — writer does not fill
 cid: correlation_id from orchestrator                    # OPTIONAL, omit if not delegated
@@ -144,7 +144,7 @@ Field rules: `#### Self-assessment fields` · `### Correction fields` · `### Co
 | `metric_pass` | Yes | `false` | writer |
 | `grader_verdict` | No | omit — absent means not yet graded | grader |
 | `downgrade_origin` | No | omit | grader |
-| `confidence_observed` | No | omit | daemon |
+| `confidence_observed` | No | omit | none |
 | `concerns` | No | omit | writer |
 | `lesson` | Recommended | omit | writer |
 | `revision_count` | No | `0` | writer |

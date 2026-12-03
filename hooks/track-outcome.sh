@@ -1550,7 +1550,7 @@ GRADER_WRITE_PATHS=$(printf '%s\n' "$PARSED" | sed -n 's/^@@grader_write_path@@/
 # Same write history, snapshotted for the scope-excess leg further down: the grader block unsets
 # the exported original once it has run, so reading it there would be an unbound-variable abort.
 SCOPE_WRITE_PATHS="${GRADER_WRITE_PATHS}"
-# confidence_observed: daemon-computed posterior float 0.0-1.0. Passive recognition only —
+# confidence_observed: float 0.0-1.0, no producer. Passive recognition only —
 # valid → keep · invalid → warn+skip (no block) · absent → no-op.
 CONFIDENCE_OBSERVED=$(extract_field c_confidence_observed)
 if [ -n "${CONFIDENCE_OBSERVED}" ]; then
@@ -1564,15 +1564,15 @@ if [ -n "${CONFIDENCE_OBSERVED}" ]; then
     emit_error "DATA-110" "info" \
       "Outcome record: confidence_observed not a valid float 0.0-1.0 — skipped (non-blocking)" \
       "Outcome record: confidence_observed not a valid float 0.0-1.0 — skipped (non-blocking)" \
-      "confidence_observed is daemon-computed (P2.3); writer should not emit it manually" \
-      "confidence_observed is daemon-computed (P2.3); the writer must not emit it manually" \
+      "confidence_observed has no producer; writer should not emit it" \
+      "confidence_observed has no producer; the writer must not emit it" \
       "{\"value\":\"${CONFIDENCE_OBSERVED}\"}"
     CONFIDENCE_OBSERVED=""
   fi
 fi
-# Diagnostic log (recognition not yet persisted); read also blocks SC2034
+# Diagnostic log (a recognized value is not persisted); read also blocks SC2034
 if [ -n "${CONFIDENCE_OBSERVED}" ]; then
-  printf '[outcome-record] confidence_observed recognized (value=%s, persistence deferred to P2.4)\n' \
+  printf '[outcome-record] confidence_observed recognized (value=%s, not persisted)\n' \
     "${CONFIDENCE_OBSERVED}" >&2
 fi
 S_REVISION_COUNT=$(extract_field c_revision_count)

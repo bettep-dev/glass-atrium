@@ -111,9 +111,9 @@ The columns the rule file's template marks "writer does not fill": `grader_verdi
 | `writer_false` | writer self-reported `metric_pass=false` — an honest negative |
 | `synthesized` | assembled by the SubagentStop transcript-synthesis backstop — no writer-emitted block |
 
-- **`confidence_observed`**: a Beta-Binomial posterior mean (float `0.0`-`1.0`) the daemon computes from the empirical tuple `revision_count` + `result` + `evaluative_signal`.
-  - It corrects the systematically inflated writer `confidence` enum and is not the same field.
-  - Backing: its storage column is the `core.autoagent_proposals` per-pattern aggregate; the parser only recognizes the field passively and does not persist it yet, so an absent value is silently ignored.
+- **`confidence_observed`**: a float `0.0`-`1.0` that no code computes — every write path stores NULL.
+  - It is not the writer `confidence` enum.
+  - Backing: its column is on `core.autoagent_proposals`, written NULL by `scripts/_pg_dual_write_daemon.py` → `write_autoagent_proposal`; `hooks/track-outcome.sh` validates an emitted value, logs it to stderr and persists nothing.
 
 ## `style_ref` review flag
 

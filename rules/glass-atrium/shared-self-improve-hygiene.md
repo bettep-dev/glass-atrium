@@ -24,7 +24,9 @@ Applies to two audiences, both loaded on a Read whose path matches the `paths:` 
   - Failure handling: `## Apply-Side Rollback Contract`.
 - **The serial-writer assumption is enforced by the shared `.apply-lock`** — both writers (daemon-apply.sh + update.sh) acquire it via `scripts/lib/apply-lock.sh` (pid liveness + TTL stale-reclaim; a live holder always blocks).
 - **On a restore-stage failure**, the before-image stays in `agents-bak`: recover by hand from it — automatic resolution FORBIDDEN.
-- **Backup retention**: the retention prune (default 14 days, `AUTOAGENT_BACKUP_TTL_DAYS`) never removes the newest cycle subdir.
+- **Backup retention**: two prunes share `agents-bak`; neither removes its newest subdir.
+  - The daemon apply, once per real cycle: `AUTOAGENT_BACKUP_TTL_DAYS`, default 14 days (`autoagent/daemon-apply.sh` → `prune_backup_retention`).
+  - `glass-atrium update`, at the start of every run: `ATRIUM_UPDATE_AGENTS_BAK_RETENTION_DAYS`, default 14 days (`scripts/update.sh` → `update_prune_agents_bak`).
 - **On a multi-file cascade** → one commit per meaning unit, so no dirty state accumulates under the loop.
   - Who authors it: `core-git-workflow.md` → `### Worktree occupancy` → **Who commits**; in an interactive session, prefer a manual user commit.
   - In an autonomous run (user absent), keep a per-file diff record of the cascade.
