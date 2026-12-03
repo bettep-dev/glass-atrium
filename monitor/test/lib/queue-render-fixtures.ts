@@ -867,11 +867,11 @@ function getScanHeldFacts(id: number, state: "pending" | "approved", lineCount: 
 /** The server's secret-approval item text (items.ts → SECRET_APPROVAL_ITEM) on a fixture row. */
 function buildScanItem(id: number, fields: Partial<OwnerItemView>): OwnerItemView {
   return buildItem(id, "harbor", {
-    title: "Secret-scan refusal: approve one write?",
+    title: "Secret scan refused: approve one write?",
     body: "Approve this write once (R1) lets the write this request names pass the secret-scan hook once: the same lines, file, rule and session, within 10 minutes of the answer. Decline (R2) when a line holds a real password or key: the session then writes an environment-variable reference instead.",
     options: [
-      { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
-      { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line, e.g. as an environment-variable reference." },
+      { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+      { code: "R2", label: "Decline", pros: "", cons: "" },
     ],
     recommendedCode: "R2", isApprovalClass: true, ...fields,
   });

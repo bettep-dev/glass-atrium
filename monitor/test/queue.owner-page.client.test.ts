@@ -4874,10 +4874,10 @@ describe("the secret-approval card", () => {
     lines: lines.map((line) => ({ hash: getLineHash(line), ...getLineDisplay(line) })),
   });
   const scanItem = (overrides: Record<string, unknown> = {}) => buildItem({
-    id: 77, title: "Secret-scan refusal: approve one write?", body: SCAN_BODY, isApprovalClass: true, recommendedCode: "R2",
+    id: 77, title: "Secret scan refused: approve one write?", body: SCAN_BODY, isApprovalClass: true, recommendedCode: "R2",
     options: [
-      { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
-      { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line." },
+      { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+      { code: "R2", label: "Decline", pros: "", cons: "" },
     ],
     scanApproval: getHeldFacts("pending", FAR), ...overrides,
   });

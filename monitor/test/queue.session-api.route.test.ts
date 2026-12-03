@@ -996,6 +996,22 @@ describe("secret-approval post", () => {
     assert.ok(first.body.includes(`${labels.R1} (R1)`), first.body);
   });
 
+  // the refusal stays in the title + approving's consequence stays in sight → the owner never approves blind
+  test("the item's title names the scan's refusal, Approve carries only its consequence line and Decline carries no sides", async () => {
+    const sessionId = await seedSession();
+    const requestId = createRequest(sessionId);
+    await send("POST", "/api/queue/items", approvalPost(sessionId, requestId));
+    const item = await findLinkedItem(requestId);
+    assert.ok(item, "an approval post stored no linked item");
+    assert.deepEqual([item.title, item.options], [
+      "Secret scan refused: approve one write?",
+      [
+        { code: "R1", label: "Approve this write once", pros: "", cons: "A real secret in a line gets written to the file." },
+        { code: "R2", label: "Decline", pros: "", cons: "" },
+      ],
+    ]);
+  });
+
   test("refuses a request that is not this session's, not pending or already linked, and links no further item", async () => {
     const sessionId = await seedSession();
     const rows = [
