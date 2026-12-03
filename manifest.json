@@ -1550,7 +1550,7 @@
     "lib/ga-daemons.sh": "2f7e1d5e7e2362ee1d9199117e0a48421a34e687466ae2c363e8a544ac063ec0",
     "lib/ga-db.sh": "4aab24cb98aabb4de636716cdfb5019d69216e5f0df1bb7cbbe508254548542f",
     "lib/ga-deps.sh": "53ee90b118e166429d4f8f0a27c780bfaae3dde128ca343f491d2a59dbe85655",
-    "lib/ga-doctor.sh": "0d75e571a4533d17d6fe0ab4174ea012d22d8c540cf6cd4801401b5fa1ad909a",
+    "lib/ga-doctor.sh": "caa337863b0a58dbb0253be1d341720528cbbf5fb896ebc9b0a66cbccf69f057",
     "lib/ga-env.sh": "16a04760280ad2317eaa2ab5efc5558e7b95a028cc8ee43564bd19b84e825285",
     "lib/ga-launchd.sh": "2554bfc82363c2f65bdf8f15dc91d1c86bfa62e5a86b7e5e5036b14119a8a10f",
     "lib/ga-remote.sh": "a5175eaee823c773eb6f920aafe076e17b7f1045a67397414428cb166db62480",
