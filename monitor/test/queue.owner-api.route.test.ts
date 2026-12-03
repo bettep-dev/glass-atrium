@@ -223,6 +223,7 @@ describe("request validation", () => {
       { route: `POST /api/queue/owner/items/${itemId}/resend`, body: {} },
       { route: "POST /api/queue/owner/messages/send", body: { sessionIds: [randomUUID()], text: "Rebase onto main." } },
       { route: `POST /api/queue/owner/images?name=shot.png&${key}=1`, body: {} },
+      { route: `GET /api/queue/owner/images/${randomUUID()}?${key}=1`, body: undefined },
     ];
     const replies = [];
     for (const row of rows) {

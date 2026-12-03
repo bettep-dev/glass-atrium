@@ -61,7 +61,7 @@ function getFixtureImage(file: string, index: number): FixtureImage {
   const facts = getImageFacts(bytes);
   if (facts === null) throw new Error(`fixture image ${file} is not a PNG, JPEG, WebP or GIF`);
   const id = `0f1e2d3c-4b5a-4968-8778-6a5b4c3d2e1${index}`;
-  const view: ImageView = { id, name: `queue-0${index + 1}.webp`, type: facts.type, bytes: bytes.length, width: facts.width, height: facts.height };
+  const view: ImageView = { id, name: `queue-0${index + 1}.webp`, type: facts.type, bytes: bytes.length, width: facts.width, height: facts.height, uploader: "owner" };
   return { view, bytes, mime: `image/${facts.type}` };
 }
 
@@ -431,6 +431,22 @@ const EDGE_IMAGES: FixtureImage[] = Array.from({ length: 8 }, (_, index) => {
 
 /** The edge orders' image bytes by id, beside FIXTURE_IMAGES for the harness's serve route. */
 export const EDGE_FIXTURE_IMAGES: ReadonlyMap<string, FixtureImage> = new Map(EDGE_IMAGES.map((image) => [image.view.id, image]));
+
+/** A session's own uploads: the edge images' ids and bytes under the session's mark. */
+export const SESSION_IMAGES: ImageView[] = EDGE_IMAGES.map((image, index) => ({ ...image.view, name: `harbor-shot-0${index + 1}.${image.view.type}`, uploader: "session" }));
+/** A session's upload the serve route no longer has → 404, the broken tile. */
+export const MISSING_SESSION_IMAGE: ImageView = { ...SESSION_IMAGES[0]!, id: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4cff", name: "harbor-gone.webp" };
+export const SESSION_IMAGE_IDS = { report: 101, answered: 108 } as const;
+
+/** The rest state with a session's images on report 101 (its text, then the images, then a declared document) and in answered decision 108's question. */
+export function getSessionImagesFixture(images: ImageView[]): QueueFixture {
+  const rest = getRestFixture();
+  const withImages = (item: OwnerItemView): OwnerItemView => {
+    if (item.id === SESSION_IMAGE_IDS.report) return { ...item, linkedDocIds: [44071], attachments: images };
+    return item.id === SESSION_IMAGE_IDS.answered ? { ...item, attachments: [...images, ...item.attachments] } : item;
+  };
+  return { ...rest, items: rest.items.map(withImages) };
+}
 
 function buildEdgeSession(id: string, name: string, awaiting: number): { view: OwnerSessionView; row: OwnerSessionRow } {
   const view: OwnerSessionView = withKey({ ...buildSessionView("atrium"), id, sessionIdPrefix: getSessionIdPrefix(id), name });

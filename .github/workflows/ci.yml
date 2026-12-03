@@ -957,7 +957,9 @@ jobs:
           TEST_DB: glass_atrium_test
         run: |
           set -Eeuo pipefail
-          if ! psql -h /tmp -lqtA | cut -d'|' -f1 | grep -qx "$TEST_DB"; then
+          # list captured first → a psql failure stops the step; grep -q reads no pipe writer it could SIGPIPE
+          db_names="$(psql -h /tmp -lqtA | cut -d'|' -f1)"
+          if ! grep -qx "$TEST_DB" <<<"$db_names"; then
             createdb -h /tmp "$TEST_DB"
           fi
           psql -h /tmp -d "$TEST_DB" -v ON_ERROR_STOP=1 -q \

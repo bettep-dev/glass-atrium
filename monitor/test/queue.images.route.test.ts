@@ -1,13 +1,16 @@
-// Owner images on orders, report replies and decision answers: upload (type by content, byte size, pixel bounds, page origin), serve
-// (image-only headers), the link from a send, reply or answer to its images (count, reuse, age), the views that return them, the session-side paths.
+// Images on orders, report replies and decision answers: upload (type by content, byte size, pixel bounds, page origin), the owner's and the
+// sessions' pools, serve (image-only headers), the link from a send, reply or answer to its images (count, reuse, age, uploader), the views
+// that return them, the session-side paths.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.images.route.test.ts
 
-import test, { after, before, describe } from "node:test";
+import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
 
@@ -15,7 +18,9 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
-import { IMAGE_BYTES_MAX, UNCLAIMED_IMAGES_MAX, getUnusedCutoff } from "../src/server/queue/images.js";
+import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
+import { IMAGE_BYTES_MAX, SESSION_IMAGES_BYTES_MAX, UNCLAIMED_IMAGES_MAX, createImage, getUnusedCutoff } from "../src/server/queue/images.js";
+import { MAX_ATTACHMENTS } from "../src/server/queue/schemas.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -25,6 +30,8 @@ const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
 const SAME_ORIGIN = { "sec-fetch-site": "same-origin" } as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const QUEUE_OPS_SOURCE = fileURLToPath(new URL("../../scripts/lib/queue-ops.sh", import.meta.url));
+const QUEUE_MCP_SOURCE = fileURLToPath(new URL("../../scripts/atrium-queue-mcp.sh", import.meta.url));
 
 // Real 3 × 2 files (PNG built by zlib, JPEG and GIF converted from it by sips); WebP is a real 1 × 1 lossless file
 const IMAGE = {
@@ -107,6 +114,48 @@ async function seedReport(sessionId: string, overrides: Partial<Prisma.QueueItem
     data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", ...overrides },
   });
   return item.id;
+}
+
+const OPTIONS = [
+  { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
+  { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
+];
+
+function seedDecision(sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
+  return seedReport(sessionId, { kind: "decision", title: "Keep the index?", options: OPTIONS, recommendedCode: "R1", ...overrides });
+}
+
+// A session's raw-body upload, sent as its CLI sends it: no browser header
+async function uploadAsSession(sessionId: string, bytes: Buffer, name: string, contentType = "application/octet-stream", query = ""): Promise<LightMyRequestResponse> {
+  const response = await app.inject({
+    method: "POST",
+    url: `/api/queue/attachments?sessionId=${sessionId}&name=${encodeURIComponent(name)}${query}`,
+    headers: { host: HOST, "content-type": contentType },
+    payload: bytes,
+  });
+  if (response.statusCode === 201) trackedImageIds.push(response.json().id);
+  return response;
+}
+
+async function createSessionImageId(uploaderSessionId: string, name = "session-shot.png"): Promise<string> {
+  const response = await uploadAsSession(uploaderSessionId, IMAGE.png, name);
+  assert.equal(response.statusCode, 201, response.body);
+  return response.json().id;
+}
+
+function postAsSession(body: object): Promise<LightMyRequestResponse> {
+  return send("POST", "/api/queue/items", body, {});
+}
+
+// Rows as an upload leaves them; `bytes` carries the stored size without writing the file.
+async function seedUploads(count: number, bytes: number, fields: Partial<Prisma.QueueImageUncheckedCreateInput> = {}): Promise<void> {
+  const ids = Array.from({ length: count }, () => randomUUID());
+  trackedImageIds.push(...ids);
+  await getPrisma().queueImage.createMany({ data: ids.map((id) => ({ id, name: "seed.png", type: "png", bytes, width: 3, height: 2, ...fields })) });
+}
+
+async function deleteUnclaimed(): Promise<void> {
+  await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, usedAt: null } });
 }
 
 function getStoredNames(): string[] {
@@ -195,6 +244,41 @@ describe("pixel bounds", () => {
     return bytes;
   }
 
+  // acTL claiming `frames`, then `fcTls` frame controls each covering the whole canvas, between IHDR and IDAT
+  function buildApng(width: number, height: number, frames: number, fcTls = frames): Buffer {
+    const controls = Array.from({ length: fcTls }, () => buildFrameControl({ width, height }));
+    return insertPngChunks(buildPng(width, height), [buildAnimationControl(frames), ...controls]);
+  }
+
+  // chunk CRCs left zero (the walk reads none); after IHDR, or after IDAT just before IEND
+  function insertPngChunks(png: Buffer, chunks: Buffer[], isAfterImageData = false): Buffer {
+    const at = isAfterImageData ? png.length - 12 : 33;
+    return Buffer.concat([png.subarray(0, at), ...chunks, png.subarray(at)]);
+  }
+
+  function buildAnimationControl(frames: number): Buffer {
+    const control = Buffer.alloc(8);
+    control.writeUInt32BE(frames, 0);
+    return buildPngChunk("acTL", control);
+  }
+
+  // fcTL: sequence, width, height, x and y offset (uint32 each), delays, dispose and blend → 26 bytes, `size` cuts it
+  function buildFrameControl(frame: { width: number; height: number; x?: number; y?: number }, size = 26): Buffer {
+    const control = Buffer.alloc(26);
+    control.writeUInt32BE(frame.width, 4);
+    control.writeUInt32BE(frame.height, 8);
+    control.writeUInt32BE(frame.x ?? 0, 12);
+    control.writeUInt32BE(frame.y ?? 0, 16);
+    return buildPngChunk("fcTL", control.subarray(0, size));
+  }
+
+  function buildPngChunk(type: string, data: Buffer): Buffer {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, "latin1");
+    return Buffer.concat([head, data, Buffer.alloc(4)]);
+  }
+
   function buildJpeg(width: number, height: number): Buffer {
     const bytes = Buffer.from(IMAGE.jpeg);
     const frame = bytes.indexOf(Buffer.from([0xff, 0xc0]));
@@ -203,8 +287,8 @@ describe("pixel bounds", () => {
     return bytes;
   }
 
-  // GIF89a, 2-colour table, NETSCAPE2.0 loop, two 1 × 1 frames
-  function buildAnimatedGif(width: number, height: number): Buffer {
+  // GIF89a, 2-colour table, NETSCAPE2.0 loop, 1 × 1 frames, the last one with a local colour table
+  function buildAnimatedGif(width: number, height: number, frames = 2): Buffer {
     const screen = Buffer.alloc(13);
     screen.write("GIF89a", 0, "latin1");
     screen.writeUInt16LE(width, 6);
@@ -212,11 +296,13 @@ describe("pixel bounds", () => {
     screen.writeUInt8(0x80, 10);
     const loop = Buffer.concat([Buffer.from([0x21, 0xff, 0x0b]), Buffer.from("NETSCAPE2.0", "latin1"), Buffer.from([0x03, 0x01, 0x00, 0x00, 0x00])]);
     const frame = Buffer.from([0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0x02, 0x02, 0x44, 0x01, 0x00]);
-    return Buffer.concat([screen, Buffer.from([0, 0, 0, 0xff, 0xff, 0xff]), loop, frame, frame, Buffer.from([0x3b])]);
+    const localTableFrame = Buffer.from([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0x02, 0x02, 0x44, 0x01, 0x00]);
+    const body = [...Array.from({ length: frames - 1 }, () => frame), localTableFrame];
+    return Buffer.concat([screen, Buffer.from([0, 0, 0, 0xff, 0xff, 0xff]), loop, ...body, Buffer.from([0x3b])]);
   }
 
-  // VP8X with the animation flag, ANIM, two ANMF frames each holding the 1 × 1 lossless bitstream
-  function buildAnimatedWebp(width: number, height: number): Buffer {
+  // VP8X with the animation flag, ANIM, ANMF frames each holding the 1 × 1 lossless bitstream
+  function buildAnimatedWebp(width: number, height: number, frames = 2): Buffer {
     const canvas = Buffer.alloc(18);
     canvas.write("VP8X", 0, "latin1");
     canvas.writeUInt32LE(10, 4);
@@ -231,7 +317,7 @@ describe("pixel bounds", () => {
     frame.write("ANMF", 0, "latin1");
     frame.writeUInt32LE(16 + bitstream.length, 4);
     frame.writeUIntLE(100, 20, 3);
-    const body = Buffer.concat([Buffer.from("WEBP", "latin1"), canvas, anim, frame, bitstream, frame, bitstream]);
+    const body = Buffer.concat([Buffer.from("WEBP", "latin1"), canvas, anim, ...Array.from({ length: frames }, () => [frame, bitstream]).flat()]);
     const riff = Buffer.alloc(8);
     riff.write("RIFF", 0, "latin1");
     riff.writeUInt32LE(body.length, 4);
@@ -271,29 +357,298 @@ describe("pixel bounds", () => {
       assert.deepEqual({ type: view.type, width: view.width, height: view.height }, { type: row.type, width: row.width, height: row.height }, row.name);
     }
   });
+
+  test("a session upload past 8,192 a side, 25 megapixels, 100 frames or 100 million frame-pixels is refused with its code and nothing is stored", async () => {
+    await deleteUnclaimed();
+    const uploader = await seedSession();
+    const refused = [
+      { name: "a PNG one pixel wider than a session side may be", bytes: buildPng(8_193, 1), error: "image_too_large" },
+      { name: "a JPEG one pixel taller than a session side may be", bytes: buildJpeg(2, 8_193), error: "image_too_large" },
+      { name: "a PNG with both sides inside whose area passes 25 megapixels", bytes: buildPng(5_000, 5_001), error: "image_too_large" },
+      { name: "a GIF of 101 frames", bytes: buildAnimatedGif(1, 1, 101), error: "animation_too_large" },
+      { name: "a GIF whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildAnimatedGif(5_000, 5_000, 5), error: "animation_too_large" },
+      { name: "a WebP of 101 frames", bytes: buildAnimatedWebp(1, 1, 101), error: "animation_too_large" },
+      { name: "a WebP whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildAnimatedWebp(5_000, 5_000, 5), error: "animation_too_large" },
+      { name: "an APNG of 101 frames", bytes: buildApng(1, 1, 101), error: "animation_too_large" },
+      { name: "an APNG whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildApng(5_000, 5_000, 5), error: "animation_too_large" },
+      { name: "an APNG whose acTL claims 1 frame over 101 frame controls", bytes: buildApng(1, 1, 1, 101), error: "animation_too_large" },
+      { name: "an APNG cut inside its acTL", bytes: buildApng(1, 1, 2).subarray(0, 33 + 8 + 4), error: "animation_too_large" },
+      { name: "an APNG whose acTL claims 101 frames over 2 frame controls", bytes: buildApng(1, 1, 101, 2), error: "animation_too_large" },
+      {
+        name: "an APNG whose acTL follows the first IDAT, with 101 frame controls",
+        bytes: insertPngChunks(buildPng(1, 1), [buildAnimationControl(1), ...Array.from({ length: 101 }, () => buildFrameControl({ width: 1, height: 1 }))], true),
+        error: "animation_too_large",
+      },
+      {
+        name: "an APNG frame control whose frame runs past the canvas's right edge",
+        bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 2, x: 1 })]),
+        error: "animation_too_large",
+      },
+      {
+        name: "an APNG frame control whose frame runs past the canvas's bottom edge",
+        bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 2, y: 1 })]),
+        error: "animation_too_large",
+      },
+      { name: "an APNG frame control of zero width", bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 0, height: 2 })]), error: "animation_too_large" },
+      { name: "an APNG frame control of zero height", bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 0 })]), error: "animation_too_large" },
+      { name: "an APNG frame control cut to 20 bytes", bytes: insertPngChunks(buildPng(1, 1), [buildAnimationControl(1), buildFrameControl({ width: 1, height: 1 }, 20)]), error: "animation_too_large" },
+    ];
+    for (const row of refused) {
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
+      const response = await uploadAsSession(uploader, row.bytes, "plan.png");
+      assert.deepEqual([response.statusCode, response.json().error], [422, row.error], `${row.name}: ${response.body}`);
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count() }, before, row.name);
+    }
+  });
+
+  test("a session upload at the side, area, frame or frame-pixel bound is stored; the owner's own bounds stay wider", async () => {
+    await deleteUnclaimed();
+    const uploader = await seedSession();
+    const taken = [
+      { name: "a PNG at the session side bound", bytes: buildPng(8_192, 3_051) },
+      { name: "a PNG at the session area bound", bytes: buildPng(5_000, 5_000) },
+      { name: "a GIF of 100 frames on a 1-megapixel canvas", bytes: buildAnimatedGif(1_000, 1_000, 100) },
+      { name: "a WebP of 4 frames on a 25-megapixel canvas", bytes: buildAnimatedWebp(5_000, 5_000, 4) },
+      { name: "an APNG of 100 frames on a 1-megapixel canvas", bytes: buildApng(1_000, 1_000, 100) },
+      { name: "an APNG of 4 frames on a 25-megapixel canvas", bytes: buildApng(5_000, 5_000, 4) },
+    ];
+    for (const row of taken) {
+      const response = await uploadAsSession(uploader, row.bytes, "plan.png");
+      assert.equal(response.statusCode, 201, `${row.name}: ${response.body}`);
+    }
+    const owner = await upload(buildAnimatedGif(10_000, 5_000, 101), "owner-long.gif", "image/gif");
+    assert.equal(owner.statusCode, 201, owner.body);
+    await deleteUnclaimed();
+  });
 });
 
-describe("unclaimed upload cap", () => {
-  // Rows as an upload leaves them; `bytes` carries the stored size without writing the file.
-  async function seedUnclaimed(count: number, bytes: number, createdAt = new Date()): Promise<void> {
-    const ids = Array.from({ length: count }, () => randomUUID());
-    trackedImageIds.push(...ids);
-    await getPrisma().queueImage.createMany({ data: ids.map((id) => ({ id, name: "seed.png", type: "png", bytes, width: 3, height: 2, createdAt })) });
+describe("session upload route", () => {
+  beforeEach(deleteUnclaimed);
+
+  test("each image type is stored as the naming session's upload, its type from the bytes alone and its name a label", async () => {
+    const uploader = await seedSession();
+    const rows = [
+      { name: "a PNG declared as JPEG", bytes: IMAGE.png, declared: "image/jpeg", type: "png", file: "png" },
+      { name: "a JPEG declared as octet-stream", bytes: IMAGE.jpeg, declared: "application/octet-stream", type: "jpeg", file: "jpg" },
+      { name: "a WebP", bytes: IMAGE.webp, declared: "image/webp", type: "webp", file: "webp" },
+      { name: "a GIF declared as PNG", bytes: IMAGE.gif, declared: "image/png", type: "gif", file: "gif" },
+    ];
+    for (const row of rows) {
+      const response = await uploadAsSession(uploader, row.bytes, "../../etc/passwd shot.png", row.declared);
+      assert.equal(response.statusCode, 201, `${row.name}: ${response.body}`);
+      const view = response.json();
+      const stored = await getPrisma().queueImage.findUniqueOrThrow({ where: { id: view.id } });
+      assert.deepEqual([view.type, view.name, stored.uploaderSessionId], [row.type, "../../etc/passwd shot.png", uploader], row.name);
+      assert.deepEqual(readFileSync(path.join(imageDir, `${view.id}.${row.file}`)), row.bytes, row.name);
+    }
+    await deleteUnclaimed();
+  });
+
+  test("bytes that are no image, a renamed SVG or HTML page included, are refused 415 and nothing is stored", async () => {
+    const uploader = await seedSession();
+    const refused = [
+      { name: "a PDF declared as PNG", bytes: Buffer.from("%PDF-1.7\n1 0 obj << >> endobj\n"), declared: "image/png" },
+      { name: "an SVG named and declared as PNG", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), declared: "image/png" },
+      { name: "an HTML page declared as octet-stream", bytes: Buffer.from("<!doctype html><script>alert(1)</script>"), declared: "application/octet-stream" },
+      { name: "plain text declared as octet-stream", bytes: Buffer.from("The harbor lights came on one by one as the evening tide rolled in.\n"), declared: "application/octet-stream" },
+    ];
+    for (const row of refused) {
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
+      const response = await uploadAsSession(uploader, row.bytes, "shot.png", row.declared);
+      assert.deepEqual([response.statusCode, response.json().error], [415, "unsupported_image"], `${row.name}: ${response.body}`);
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count() }, before, row.name);
+    }
+  });
+
+  test("an upload naming no registered session, a path, a multi-line name or a browser signal is refused and nothing is stored", async () => {
+    const uploader = await seedSession();
+    const rows = [
+      { name: "an unregistered session", act: () => uploadAsSession(randomUUID(), IMAGE.png, "shot.png"), status: 404, error: "unknown_session" },
+      { name: "a path beside the bytes", act: () => uploadAsSession(uploader, IMAGE.png, "shot.png", "image/png", "&path=%2Fetc%2Fhosts"), status: 400, error: "invalid_input" },
+      { name: "a multi-line name", act: () => uploadAsSession(uploader, IMAGE.png, "a\nb.png"), status: 400, error: "invalid_input" },
+      {
+        name: "a browser signal",
+        act: () =>
+          app.inject({ method: "POST", url: `/api/queue/attachments?sessionId=${uploader}&name=shot.png`, headers: { host: HOST, "content-type": "image/png", ...SAME_ORIGIN }, payload: IMAGE.png }),
+        status: 403,
+        error: "browser_request_refused",
+      },
+    ];
+    for (const row of rows) {
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
+      const response = await row.act();
+      assert.deepEqual([response.statusCode, response.json().error], [row.status, row.error], `${row.name}: ${response.body}`);
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count() }, before, row.name);
+    }
+  });
+
+  test("a body over the size limit is refused and nothing is stored", async () => {
+    const before = getStoredNames().length;
+    const oversized = Buffer.concat([IMAGE.png, Buffer.alloc(IMAGE_BYTES_MAX - IMAGE.png.length + 1)]);
+    const response = await uploadAsSession(await seedSession(), oversized, "huge.png");
+    assert.equal(response.statusCode, 413, response.body);
+    assert.equal(getStoredNames().length, before);
+  });
+});
+
+// Its own app → the only audit hook in this file, so every attachment row these tests read is their own
+describe("session upload audit", () => {
+  const ROUTE = "/api/queue/attachments";
+  const suiteStart = new Date();
+  let auditedApp: FastifyInstance;
+
+  before(async () => {
+    auditedApp = Fastify({ logger: false });
+    registerRequestGuards(auditedApp);
+    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+    registerAuditLogHook(auditedApp);
+    await auditedApp.ready();
+  });
+
+  after(async () => {
+    await auditedApp.close();
+    await getPrisma().auditLog.deleteMany({ where: { actionKind: "queue-image.attachments", eventTs: { gte: suiteStart } } });
+  });
+
+  async function uploadAudited(sessionId: string, bytes: Buffer): Promise<LightMyRequestResponse> {
+    const response = await auditedApp.inject({ method: "POST", url: `${ROUTE}?sessionId=${sessionId}&name=shot.png`, headers: { host: HOST, "content-type": "application/octet-stream" }, payload: bytes });
+    if (response.statusCode === 201) trackedImageIds.push(response.json().id);
+    return response;
   }
 
+  /** The rows of this route's responses with `statusCode`, once one has landed → the hook writes after the reply, unawaited. */
+  async function findAuditRows(statusCode: number): Promise<{ actor: string; actionKind: string; targetTable: string | null; resultCode: string; payload: unknown }[]> {
+    const where = { payload: { path: ["status_code"], equals: statusCode }, AND: { payload: { path: ["route"], equals: ROUTE } }, eventTs: { gte: suiteStart } };
+    for (let attempt = 0; attempt < 40 && (await getPrisma().auditLog.count({ where })) === 0; attempt += 1) await delay(25);
+    return getPrisma().auditLog.findMany({ where, select: { actor: true, actionKind: true, targetTable: true, resultCode: true, payload: true } });
+  }
+
+  test("a session's upload writes one row naming the session and the image it stored", async () => {
+    const sessionId = await seedSession();
+    const response = await uploadAudited(sessionId, IMAGE.png);
+    assert.equal(response.statusCode, 201, response.body);
+    assert.deepEqual(await findAuditRows(201), [
+      {
+        actor: "monitor-web",
+        actionKind: "queue-image.attachments",
+        targetTable: "queue-image",
+        resultCode: "success",
+        payload: { method: "POST", route: ROUTE, status_code: 201, change: { sessionId, imageId: response.json().id } },
+      },
+    ]);
+  });
+
+  test("a refused upload writes one blocked row naming no session and no image", async () => {
+    const response = await uploadAudited(await seedSession(), Buffer.from("The meadow path ran past the quartz quarry to the harbor.\n"));
+    assert.equal(response.statusCode, 415, response.body);
+    assert.deepEqual(await findAuditRows(415), [
+      { actor: "monitor-web", actionKind: "queue-image.attachments", targetTable: "queue-image", resultCode: "blocked", payload: { method: "POST", route: ROUTE, status_code: 415 } },
+    ]);
+  });
+});
+
+describe("images on a session post", () => {
+  beforeEach(deleteUnclaimed);
+
+  const getLinkedIds = async (itemId: number) =>
+    (await getPrisma().queueItemImage.findMany({ where: { itemId: BigInt(itemId) }, orderBy: { position: "asc" } })).map((link) => link.imageId);
+
+  test("a report or a decision links the session's own uploads in the order named and marks them used", async () => {
+    const sessionId = await seedSession();
+    const posts = [
+      { kind: "report", title: "Build finished", body: "See the two shots." },
+      { kind: "decision", title: "Keep the index?", body: "See the two shots.", options: OPTIONS, recommendedCode: "R1" },
+    ];
+    for (const post of posts) {
+      const ids = [await createSessionImageId(sessionId, "second.png"), await createSessionImageId(sessionId, "first.png")];
+      const response = await postAsSession({ ...post, sessionId, attachmentIds: ids });
+      assert.equal(response.statusCode, 201, `${post.kind}: ${response.body}`);
+      assert.deepEqual(await getLinkedIds(response.json().id), ids, post.kind);
+      const used = await getPrisma().queueImage.findMany({ where: { id: { in: ids } }, select: { usedAt: true } });
+      assert.ok(used.every((image) => image.usedAt !== null), post.kind);
+    }
+  });
+
+  test("a post naming an owner upload, another session's, a used, a past-window or a missing id is refused as one, creates no item and claims nothing", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "an owner upload", id: () => uploadPngId() },
+      { name: "another session's upload", id: async () => createSessionImageId(await seedSession()) },
+      {
+        name: "an upload already used",
+        id: async () => {
+          const id = await createSessionImageId(sessionId);
+          await getPrisma().queueImage.update({ where: { id }, data: { usedAt: new Date() } });
+          return id;
+        },
+      },
+      {
+        name: "an upload past the window",
+        id: async () => {
+          const id = await createSessionImageId(sessionId);
+          await getPrisma().queueImage.update({ where: { id }, data: { createdAt: new Date(Date.now() - DAY_MS - 60_000) } });
+          return id;
+        },
+      },
+      { name: "a missing id", id: async () => randomUUID() },
+    ];
+    const missing = await postAsSession({ kind: "report", sessionId, title: "Shots", body: "See them.", attachmentIds: [randomUUID()] });
+    for (const row of rows) {
+      const own = await createSessionImageId(sessionId);
+      const response = await postAsSession({ kind: "report", sessionId, title: "Shots", body: "See them.", attachmentIds: [own, await row.id()] });
+      assert.deepEqual([response.statusCode, response.json()], [409, missing.json()], `${row.name}: ${response.body}`);
+      assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id: own } })).usedAt, null, row.name);
+    }
+    assert.equal(missing.json().error, "image_unavailable");
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+
+  test("a post takes at most 8 images, each named once, and a secret-approval post takes none", async () => {
+    const sessionId = await seedSession();
+    const id = await createSessionImageId(sessionId);
+    const rows = [
+      { name: "nine images", body: { kind: "report", title: "Shots", body: "See them.", attachmentIds: Array.from({ length: 9 }, () => randomUUID()) } },
+      { name: "one image named twice", body: { kind: "report", title: "Shots", body: "See them.", attachmentIds: [id, id.toUpperCase()] } },
+      { name: "a secret-approval post", body: { kind: "secret-approval", requestId: randomUUID(), attachmentIds: [id] } },
+    ];
+    for (const row of rows) {
+      const response = await postAsSession({ ...row.body, sessionId });
+      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], `${row.name}: ${response.body}`);
+    }
+    assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id } })).usedAt, null);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+
+  test("the queue CLI and MCP adapter refuse attachments at the monitor's own count and file size caps", () => {
+    const library = readFileSync(QUEUE_OPS_SOURCE, "utf8");
+    const getLibraryCap = (name: string) => Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(library)?.[1]);
+    const adapter: { tools?: { name: string; inputSchema: { properties: { attachments?: { maxItems?: number } } } }[] } = JSON.parse(
+      /<<'JSON'[^\n]*\n([\s\S]*?)\nJSON\n/.exec(readFileSync(QUEUE_MCP_SOURCE, "utf8"))?.[1] ?? "{}",
+    );
+    const attachments = adapter.tools?.find((tool) => tool.name === "post")?.inputSchema.properties.attachments;
+
+    assert.deepEqual(
+      { cliCount: getLibraryCap("QUEUE_ATTACHMENTS_MAX"), cliBytes: getLibraryCap("QUEUE_ATTACHMENT_BYTES_MAX"), mcpCount: attachments?.maxItems },
+      { cliCount: MAX_ATTACHMENTS, cliBytes: IMAGE_BYTES_MAX, mcpCount: MAX_ATTACHMENTS },
+    );
+  });
+});
+
+describe("owner's unclaimed upload cap", () => {
   async function getUnclaimedUsage(): Promise<{ count: number; bytes: number }> {
-    const usage = await getPrisma().queueImage.aggregate({ where: { usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } }, _count: true, _sum: { bytes: true } });
+    const usage = await getPrisma().queueImage.aggregate({
+      where: { uploaderSessionId: null, usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } },
+      _count: true,
+      _sum: { bytes: true },
+    });
     return { count: usage._count, bytes: usage._sum.bytes ?? 0 };
   }
 
-  async function deleteUnclaimed(): Promise<void> {
-    await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, usedAt: null } });
-  }
-
-  test("an upload past the unclaimed count cap is refused and stores nothing; past-window uploads do not count", async () => {
+  test("an upload past the owner's unclaimed count cap is refused and stores nothing; past-window and session uploads do not count", async () => {
     await deleteUnclaimed();
-    await seedUnclaimed(5, 1, new Date(Date.now() - DAY_MS - 60_000));
-    await seedUnclaimed(UNCLAIMED_IMAGES_MAX.count - 1 - (await getUnclaimedUsage()).count, 1);
+    await seedUploads(5, 1, { createdAt: new Date(Date.now() - DAY_MS - 60_000) });
+    await seedUploads(UNCLAIMED_IMAGES_MAX.owner.count, UNCLAIMED_IMAGES_MAX.owner.bytes / UNCLAIMED_IMAGES_MAX.owner.count, { uploaderSessionId: await seedSession() });
+    await seedUploads(UNCLAIMED_IMAGES_MAX.owner.count - 1 - (await getUnclaimedUsage()).count, 1);
     await uploadPngId("last-free.png");
     const before = getStoredNames().length;
     const response = await upload(IMAGE.png, "one-over.png", "image/png");
@@ -305,8 +660,8 @@ describe("unclaimed upload cap", () => {
 
   test("an upload is taken up to the unclaimed byte cap and refused one byte past it", async () => {
     await deleteUnclaimed();
-    const free = UNCLAIMED_IMAGES_MAX.bytes - (await getUnclaimedUsage()).bytes;
-    await seedUnclaimed(1, free - IMAGE.png.length);
+    const free = UNCLAIMED_IMAGES_MAX.owner.bytes - (await getUnclaimedUsage()).bytes;
+    await seedUploads(1, free - IMAGE.png.length);
     await uploadPngId("exact-fit.png");
     await getPrisma().queueImage.deleteMany({ where: { id: trackedImageIds.at(-1) } });
     await getPrisma().queueImage.updateMany({ where: { id: trackedImageIds.at(-2) }, data: { bytes: free - IMAGE.png.length + 1 } });
@@ -317,17 +672,142 @@ describe("unclaimed upload cap", () => {
   });
 });
 
+describe("session upload pools", () => {
+  // Session uploads inside the window (machine-wide) and every session byte kept, linked or unclaimed
+  async function getSessionUsage(): Promise<{ count: number; bytes: number; totalBytes: number }> {
+    const where = { uploaderSessionId: { not: null }, usedAt: null, createdAt: { gt: getUnusedCutoff(new Date()) } };
+    const unclaimed = await getPrisma().queueImage.aggregate({ where, _count: true, _sum: { bytes: true } });
+    const linked = await getPrisma().queueImage.aggregate({ where: { uploaderSessionId: { not: null }, usedAt: { not: null } }, _sum: { bytes: true } });
+    const bytes = unclaimed._sum.bytes ?? 0;
+    return { count: unclaimed._count, bytes, totalBytes: bytes + (linked._sum.bytes ?? 0) };
+  }
+
+  // Each arrange leaves its pool one PNG short of its cap; seeded rows of another session never count against the uploader's own pool
+  const rows = [
+    {
+      name: "one session's unclaimed count",
+      error: "session_unclaimed_full",
+      arrange: (uploader: string) => seedUploads(UNCLAIMED_IMAGES_MAX.perSession.count - 1, 1, { uploaderSessionId: uploader }),
+    },
+    {
+      name: "one session's unclaimed bytes",
+      error: "session_unclaimed_full",
+      arrange: (uploader: string) => seedUploads(1, UNCLAIMED_IMAGES_MAX.perSession.bytes - IMAGE.png.length, { uploaderSessionId: uploader }),
+    },
+    {
+      name: "every session's unclaimed count",
+      error: "all_sessions_unclaimed_full",
+      arrange: async () => seedUploads(UNCLAIMED_IMAGES_MAX.allSessions.count - 1 - (await getSessionUsage()).count, 1, { uploaderSessionId: await seedSession() }),
+    },
+    {
+      name: "every session's unclaimed bytes",
+      error: "all_sessions_unclaimed_full",
+      arrange: async () => seedUploads(1, UNCLAIMED_IMAGES_MAX.allSessions.bytes - (await getSessionUsage()).bytes - IMAGE.png.length, { uploaderSessionId: await seedSession() }),
+    },
+    {
+      name: "every session byte kept, linked or unclaimed",
+      error: "session_images_total_full",
+      arrange: async () =>
+        seedUploads(1, SESSION_IMAGES_BYTES_MAX - (await getSessionUsage()).totalBytes - IMAGE.png.length, { uploaderSessionId: await seedSession(), usedAt: new Date() }),
+    },
+  ];
+  for (const row of rows) {
+    test(`a session upload is taken up to ${row.name} and refused one past it with its own code, storing nothing; the owner's upload still is`, async () => {
+      await deleteUnclaimed();
+      const uploader = await seedSession();
+      await row.arrange(uploader);
+      await createSessionImageId(uploader, "last-fit.png");
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
+      await assert.rejects(createImage(imageDir, IMAGE.png, "one-over.png", uploader), { code: row.error });
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count() }, before);
+      await uploadPngId("owner-beside-full-sessions.png");
+      await getPrisma().queueImage.deleteMany({ where: { id: { in: trackedImageIds }, items: { none: {} } } });
+    });
+  }
+
+  test("concurrent uploads from different sessions never pass the pool they share", async () => {
+    await deleteUnclaimed();
+    await seedUploads(UNCLAIMED_IMAGES_MAX.allSessions.count - 2 - (await getSessionUsage()).count, 1, { uploaderSessionId: await seedSession() });
+    const uploaders = await Promise.all(Array.from({ length: 6 }, () => seedSession()));
+    const results = await Promise.allSettled(uploaders.map((uploader) => createImage(imageDir, IMAGE.png, "race.png", uploader)));
+    trackedImageIds.push(...results.flatMap((result) => (result.status === "fulfilled" ? [result.value.id] : [])));
+    // a refusal carries its code; any other rejection reads as undefined and fails the comparison
+    const outcomes = results.map((result) => (result.status === "fulfilled" ? "stored" : (result.reason as { code?: unknown }).code)).sort();
+    assert.deepEqual(outcomes, [...Array(4).fill("all_sessions_unclaimed_full"), "stored", "stored"]);
+    await deleteUnclaimed();
+  });
+
+  test("an upload naming no registered session is refused and stores nothing", async () => {
+    const before = getStoredNames().length;
+    await assert.rejects(createImage(imageDir, IMAGE.png, "stray.png", randomUUID()), { code: "unknown_session" });
+    assert.equal(getStoredNames().length, before);
+  });
+});
+
 describe("image serve", () => {
-  test("a stored image is served back with its checked type, as an image no other site can embed", async () => {
-    const id = await uploadPngId();
-    const response = await send("GET", `/api/queue/owner/images/${id}`, undefined, {});
-    assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.rawPayload, IMAGE.png);
-    assert.equal(response.headers["content-type"], "image/png");
-    assert.equal(response.headers["x-content-type-options"], "nosniff");
-    assert.equal(response.headers["content-disposition"], `inline; filename="${id}.png"`);
-    assert.equal(response.headers["cross-origin-resource-policy"], "same-origin");
-    assert.match(String(response.headers["content-security-policy"]), /default-src 'none'/);
+  const DISPOSITION_SHAPE = /^attachment; filename="([^"]+)"; filename\*=UTF-8''(\S+)$/;
+
+  // A row as an upload leaves it, its label written past the upload schema → the serve route's own sanitizing is what is seen
+  async function seedStoredImage(name: string, type: "png" | "gif" = "png"): Promise<string> {
+    const id = randomUUID();
+    trackedImageIds.push(id);
+    await getPrisma().queueImage.create({ data: { id, name, type, bytes: IMAGE[type].length, width: 3, height: 2 } });
+    writeFileSync(path.join(imageDir, `${id}.${type}`), IMAGE[type]);
+    return id;
+  }
+
+  function getDownload(id: string, query = "?download=1"): Promise<LightMyRequestResponse> {
+    return send("GET", `/api/queue/owner/images/${id}${query}`, undefined, {});
+  }
+
+  test("both dispositions serve the stored bytes with the sniffed type, nosniff, the same-origin resource policy and exactly the sandbox policy", async () => {
+    const id = await seedStoredImage("x.png", "gif");
+    const rows = [
+      { name: "inline", query: "", disposition: `inline; filename="${id}.gif"` },
+      { name: "download", query: "?download=1", disposition: `attachment; filename="${id}.gif"; filename*=UTF-8''x.png.gif` },
+    ];
+    for (const row of rows) {
+      const response = await getDownload(id, row.query);
+      assert.equal(response.statusCode, 200, `${row.name}: ${response.body}`);
+      assert.deepEqual(
+        {
+          bytes: response.rawPayload,
+          type: response.headers["content-type"],
+          nosniff: response.headers["x-content-type-options"],
+          resourcePolicy: response.headers["cross-origin-resource-policy"],
+          contentPolicy: response.headers["content-security-policy"],
+          disposition: response.headers["content-disposition"],
+        },
+        { bytes: IMAGE.gif, type: "image/gif", nosniff: "nosniff", resourcePolicy: "same-origin", contentPolicy: "default-src 'none'; sandbox", disposition: row.disposition },
+        row.name,
+      );
+    }
+  });
+
+  test("a download is named from the label stripped of control, quote, slash and leading-dot characters, its extension forced to the sniffed type, with a <uuid>.<ext> ASCII fallback", async () => {
+    const rows = [
+      { name: "a document extension", label: "x.html", saved: "x.html.png" },
+      { name: "the sniffed extension in another letter case", label: "Shot.PNG", saved: "Shot.PNG" },
+      { name: "path, quote and backslash characters", label: '..\\..\\etc/"pass\'wd".png', saved: "etcpasswd.png" },
+      { name: "control characters and a line break", label: "line\r\nbreak\u0007\u202e.png", saved: "linebreak.png" },
+      { name: "a hidden-file label", label: ".profile", saved: "profile.png" },
+      { name: "a label with nothing left", label: "../..", saved: null },
+      { name: "a non-ASCII label", label: "스크린샷 1.png", saved: "스크린샷 1.png" },
+    ];
+    for (const row of rows) {
+      const id = await seedStoredImage(row.label);
+      const disposition = String((await getDownload(id)).headers["content-disposition"]);
+      const [, fallback, encoded] = DISPOSITION_SHAPE.exec(disposition) ?? [];
+      assert.deepEqual([fallback, decodeURIComponent(encoded ?? "")], [`${id}.png`, row.saved ?? `${id}.png`], `${row.name}: ${disposition}`);
+    }
+  });
+
+  test("a query parameter other than the download flag, or another flag value, is refused", async () => {
+    const id = await seedStoredImage("shot.png");
+    for (const query of ["?download=1&inline=1", "?name=x.html", "?download=true", "?download=1&download=1"]) {
+      const response = await getDownload(id, query);
+      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], `${query}: ${response.body}`);
+    }
   });
 
   test("an unknown id answers 404 and a malformed id 400", async () => {
@@ -409,12 +889,6 @@ describe("images on a report reply", () => {
 });
 
 describe("images on a decision answer", () => {
-  const OPTIONS = [
-    { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
-    { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
-  ];
-  const seedDecision = (sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}) =>
-    seedReport(sessionId, { kind: "decision", title: "Keep the index?", options: OPTIONS, recommendedCode: "R1", ...overrides });
   const getAttachedIds = (view: { attachments: Array<{ id: string }> }) => view.attachments.map((image) => image.id);
 
   test("an answer's images, an approval's included, reach the owner's item view, the done list and the session", async () => {
@@ -473,6 +947,43 @@ describe("images on a decision answer", () => {
   });
 });
 
+describe("uploader binding", () => {
+  // Every owner act names an upload of the item's own session → even that session's image is never the owner's to claim
+  const rows = [
+    {
+      name: "a send",
+      act: (target: string, imageId: string) => send("POST", "/api/queue/owner/messages/send", { sessionIds: [target], text: "Look.", attachmentIds: [imageId] }),
+      statuses: [],
+    },
+    {
+      name: "a reply",
+      act: async (target: string, imageId: string) => send("POST", `/api/queue/owner/items/${await seedReport(target)}/reply`, { text: "See it.", attachmentIds: [imageId] }),
+      statuses: ["open"],
+    },
+    {
+      name: "an answer",
+      act: async (target: string, imageId: string) =>
+        send("POST", `/api/queue/owner/items/${await seedDecision(target)}/answer`, { code: "R1", text: "See it.", attachmentIds: [imageId] }),
+      statuses: ["open"],
+    },
+  ];
+  for (const row of rows) {
+    test(`${row.name} naming a session's upload is refused as a missing image, records and links nothing, and leaves the upload unclaimed`, async () => {
+      const target = await seedSession();
+      const imageId = await createSessionImageId(target);
+      const response = await row.act(target, imageId);
+      const missing = await row.act(await seedSession(), randomUUID());
+      assert.equal(response.statusCode, 409, response.body);
+      assert.equal(response.json().error, "image_unavailable");
+      assert.deepEqual(response.json(), missing.json());
+      const items = await getPrisma().queueItem.findMany({ where: { sessionId: target }, select: { status: true } });
+      assert.deepEqual(items.map((item) => item.status), row.statuses);
+      assert.equal((await getPrisma().queueImage.findUniqueOrThrow({ where: { id: imageId } })).usedAt, null);
+      assert.equal(await getPrisma().queueItemImage.count({ where: { imageId } }), 0);
+    });
+  }
+});
+
 describe("images on the session-side read", () => {
   test("the owning session gets each image's absolute file path; another session gets nothing", async () => {
     const owner = await seedSession();
@@ -484,5 +995,28 @@ describe("images on the session-side read", () => {
     assert.deepEqual(own.json().attachments.map((image: { path: string }) => image.path), [path.join(imageDir, `${id}.png`)]);
     const other = await send("GET", `/api/queue/items/${itemId}?sessionId=${await seedSession()}`, undefined, {});
     assert.equal(other.statusCode, 404);
+  });
+
+  test("a session gets its own uploads on its item as ids and names only and the owner's answer images as files; the owner views mark whose upload each is", async () => {
+    await deleteUnclaimed();
+    const sessionId = await seedSession();
+    const uploadId = await createSessionImageId(sessionId, "failing-test.png");
+    const posted = await postAsSession({ kind: "decision", sessionId, title: "Keep the index?", body: "See the shot.", options: OPTIONS, recommendedCode: "R1", attachmentIds: [uploadId] });
+    assert.equal(posted.statusCode, 201, posted.body);
+    const itemId = posted.json().id;
+    const ownerId = await uploadPngId("marked.png");
+    const answered = await send("POST", `/api/queue/owner/items/${itemId}/answer`, { code: "R1", text: "See the red box.", attachmentIds: [ownerId] });
+    assert.equal(answered.statusCode, 200, answered.body);
+
+    const session = (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`, undefined, {})).json();
+    const ownerView = (await send("GET", `/api/queue/owner/items/${itemId}`, undefined, {})).json();
+    const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`, undefined, {})).json();
+    const getMarks = (view: { attachments: Array<{ id: string; uploader: string }> }) => view.attachments.map((image) => [image.id, image.uploader]);
+    assert.deepEqual(session.uploads, [{ id: uploadId, name: "failing-test.png" }]);
+    assert.deepEqual(session.attachments.map((image: { id: string; path: string }) => [image.id, image.path]), [[ownerId, path.join(imageDir, `${ownerId}.png`)]]);
+    assert.deepEqual([getMarks(ownerView), getMarks(done.items[0])], [
+      [[uploadId, "session"], [ownerId, "owner"]],
+      [[uploadId, "session"], [ownerId, "owner"]],
+    ]);
   });
 });

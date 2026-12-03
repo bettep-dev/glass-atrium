@@ -20,8 +20,9 @@ export const ITEM_TITLE_MAX = 200;
 export const SESSION_NAME_MAX = 100;
 const MAX_LIST_LIMIT = 200;
 const MAX_MESSAGE_TARGETS = 20;
-const MAX_ATTACHMENTS = 8;
-// the owner's file name, kept as a label only (queue_images.name TEXT → this cap is the only one)
+// a post's image count → the queue CLI's and MCP adapter's copies are test-bound (queue.images.route.test.ts)
+export const MAX_ATTACHMENTS = 8;
+// the uploader's file name, kept as a label only (queue_images.name TEXT → this cap is the only one)
 const IMAGE_NAME_MAX = 255;
 const RECENT_RESUME_LIMIT = { DEFAULT: 10, MAX: 50 } as const;
 const ORDER_PAGE_LIMIT = { DEFAULT: 30, MAX: 100 } as const;
@@ -102,6 +103,8 @@ const itemFields = {
   title: requiredText(ITEM_TITLE_MAX),
   body: requiredText(MAX_TEXT),
   linkedDocIds: linkedDocIds(MAX_LINKED_DOCS),
+  // the session's own uploads (images.ts → putItemImages); a secret-approval post has no such field
+  attachmentIds,
   // retired key a session registered before its removal still sends → accepted, its value dropped here; remove once no such session is live
   isFreeTextAllowed: z.boolean().transform(() => undefined).optional(),
 };
@@ -184,9 +187,18 @@ export const relayBodySchema = z.strictObject({
   linkedDocIds: linkedDocIds(RELAY_LIMIT.LINKED_DOCS),
 });
 
-export const imageUploadQuerySchema = z.strictObject({ name: oneLineText(IMAGE_NAME_MAX) });
+const imageName = oneLineText(IMAGE_NAME_MAX);
 
-export const imageParamsSchema = z.strictObject({ id: z.uuid() });
+export const imageUploadQuerySchema = z.strictObject({ name: imageName });
+
+// The bytes are the body → no field names a path
+export const sessionUploadQuerySchema = z.strictObject({ sessionId, name: imageName });
+
+// One flag and nothing else → the serve route reads no other caller value
+export const imageServeSchema = z.strictObject({
+  params: z.strictObject({ id: z.uuid() }),
+  query: z.strictObject({ download: z.literal("1").optional() }),
+});
 
 // "<order time epoch µs>:<first copy id>" from the previous page → 18 digits each stay inside int8
 const orderCursor = z

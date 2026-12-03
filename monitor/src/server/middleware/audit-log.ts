@@ -55,6 +55,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   // Secret-scan approvals, session-only as the relay: the store is process memory → this row is the one durable trace; session + request id, never a line or hash
   ["/api/queue/scan-approvals", "queue-scan-approval"],
   ["/api/queue/scan-approvals/consume", "queue-scan-approval"],
+  // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
+  ["/api/queue/attachments", "queue-image"],
 ]);
 
 // Routes whose handler writes files with no transaction to roll back → the trail must hold the attempt before the write

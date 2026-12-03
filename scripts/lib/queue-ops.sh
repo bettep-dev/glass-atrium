@@ -32,9 +32,15 @@ readonly QUEUE_PROFILE_LABEL_SHAPE='^[A-Za-z0-9._-]{1,64}$'
 readonly QUEUE_SOURCE_SHAPE='^(monitor|owner|peer)$'
 # the fields a session sets per kind; the session id and the kind come from the environment and the dispatch; a
 # secret-approval names its scan-approval request alone → the monitor writes that item's text from the hook's capture
-readonly QUEUE_ITEM_FIELDS='{"report":["body","linkedDocIds","title"],
-  "decision":["body","isApprovalClass","linkedDocIds","options","recommendedCode","title"],
+readonly QUEUE_ITEM_FIELDS='{"report":["attachments","body","linkedDocIds","title"],
+  "decision":["attachments","body","isApprovalClass","linkedDocIds","options","recommendedCode","title"],
   "secret-approval":["requestId"]}'
+# a post's attachment count and one file's bytes, the monitor's caps (schemas.ts → MAX_ATTACHMENTS, images.ts →
+# IMAGE_BYTES_MAX, test-bound) → a file past either is refused before any upload
+readonly QUEUE_ATTACHMENTS_MAX=8
+readonly QUEUE_ATTACHMENT_BYTES_MAX=10485760
+# credential file names, lower-cased, an attachment never reads; a dot-named file is refused apart
+readonly QUEUE_CREDENTIAL_NAME_SHAPE='^(id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.*\.(pem|key|p12|pfx|kdbx|keychain(-db)?))$'
 # the adapter's tool descriptions the CLI's usage text shares, by tool name; the relay text cap is the monitor's
 # (schemas.ts → RELAY_TEXT_MAX, test-bound)
 # shellcheck disable=SC2034  # read by both front ends
@@ -87,15 +93,17 @@ queue_check_item_id() {
   [[ "${1:-}" =~ ${QUEUE_ITEM_ID_SHAPE} ]] || queue_put_error 64 invalid "item id must be a positive integer, got '${1:-}'"
 }
 
-# <method> <route> [json body] → the 2xx reply body; else the error document (queue_get_reply_result)
+# <method> <route> [json body | -] [content type] [query name=value…] → the 2xx reply body; else the error document
+# (queue_get_reply_result)
 queue_call_monitor() {
-  local reply
+  local method="$1" route="$2" body="${3:-}" reply
+  shift "$(($# < 3 ? $# : 3))"
   # shellcheck disable=SC2310  # no reply → the error document below
-  if ! reply="$(queue_send "$1" "$2" "${3:-}" "${QUEUE_OPS_MAX_TIME_S}")"; then
-    queue_put_error 1 unreachable "no reply from the monitor on $2 (down or slow)"
+  if ! reply="$(queue_send "${method}" "${route}" "${body}" "${QUEUE_OPS_MAX_TIME_S}" "$@")"; then
+    queue_put_error 1 unreachable "no reply from the monitor on ${route} (down or slow)"
     return
   fi
-  queue_get_reply_result "$2" "${reply}"
+  queue_get_reply_result "${route}" "${reply}"
 }
 
 # <route> <queue_send reply> → its body on a 2xx; else the error document and 2 for a 4xx refusal (an ambiguous relay
@@ -133,13 +141,17 @@ queue_get_error_reason() {
 # awaiting an answer gets its awaiting mark, and next names the wait step (queue_get_wait_step). As the turn's last act
 # it also writes the turn's record, form posted with this id, and adds isRecorded.
 queue_create_item() {
-  local kind="$1" session_id body reply id is_recorded=""
+  local kind="$1" session_id ids body reply id is_recorded=""
   queue_check_item_form "${kind}" "$2" || return
   session_id="$(queue_require_session_id)" || {
     queue_put_back "$?" "${session_id}"
     return
   }
-  body="$(queue_build_item_body "${kind}" "${session_id}" "$2")" || {
+  ids="$(queue_create_attachments "${session_id}" "$2")" || {
+    queue_put_back "$?" "${ids}"
+    return
+  }
+  body="$(queue_build_item_body "${kind}" "${session_id}" "$2" "${ids}")" || {
     queue_put_error 64 invalid "the ${kind} item is not a JSON object"
     return
   }
@@ -184,12 +196,151 @@ queue_check_item_form() {
   fi
 }
 
-# <kind> <session id> <item JSON> → the request body: the kind's named fields only, session id and kind applied last;
-# non-zero for anything but a JSON object
+# <kind> <session id> <item JSON> [uploaded image ids JSON] → the request body: the kind's named fields only, the
+# attachment paths replaced by their uploaded ids, session id and kind applied last; non-zero for anything but a JSON
+# object
 queue_build_item_body() {
-  jq -ce --arg kind "$1" --arg sessionId "$2" --argjson fields "${QUEUE_ITEM_FIELDS}" \
-    'select(type == "object") | with_entries(select(.key as $key | $fields[$kind] | index($key)))
+  jq -ce --arg kind "$1" --arg sessionId "$2" --argjson fields "${QUEUE_ITEM_FIELDS}" --argjson ids "${4:-[]}" \
+    'select(type == "object") | with_entries(select(.key as $key | $fields[$kind] | index($key))) | del(.attachments)
+      + (if $ids == [] then {} else {attachmentIds: $ids} end)
       + {kind: $kind, sessionId: $sessionId}' <<<"$3" 2>/dev/null
+}
+
+# <session id> <item JSON> → the JSON array of the item's uploaded image ids, [] when it names none; every file passes
+# its read guard before the first upload → a local refusal uploads nothing, and any refusal fails the post
+queue_create_attachments() {
+  local files
+  files="$(queue_get_attachment_files "$2")" || {
+    queue_put_back "$?" "${files}"
+    return
+  }
+  queue_create_attachment_ids "$1" "${files}"
+}
+
+# <item JSON> → one line per attachment, its resolved path and its file name tab-separated; else the error document
+queue_get_attachment_files() {
+  local paths path index=0 file files=""
+  paths="$(queue_get_attachment_paths "$1")" || {
+    queue_put_back "$?" "${paths}"
+    return
+  }
+  while IFS= read -r path; do
+    [[ -n "${path}" ]] || continue
+    index=$((index + 1))
+    file="$(queue_get_attachment_file "${index}" "${path}")" || {
+      queue_put_back "$?" "${file}"
+      return
+    }
+    files+="${file}"$'\t'"${path##*/}"$'\n'
+  done <<<"${paths}"
+  printf '%s' "${files}"
+}
+
+# <item JSON> → its attachment paths, one per line, nothing when it names none or is no JSON object (left to
+# queue_build_item_body's refusal); else the error document and 64
+queue_get_attachment_paths() {
+  # shellcheck disable=SC2016  # $max is jq's own variable
+  local paths filter='objects | .attachments // empty | if type == "array" and length >= 1 and length <= $max
+    and all(.[]; type == "string" and startswith("/") and (test("[[:cntrl:]]") | not)) then .[] else error end'
+  # GA-ABSORB[handled@queue_get_attachment_paths]: a failed read is branched on below, as invalid or as no object
+  if ! paths="$(jq -r --argjson max "${QUEUE_ATTACHMENTS_MAX}" "${filter}" <<<"$1" 2>/dev/null)"; then
+    if jq -e 'type == "object"' <<<"$1" >/dev/null 2>&1; then
+      queue_put_error 64 invalid \
+        "attachments refused (invalid): 1 to ${QUEUE_ATTACHMENTS_MAX} absolute paths, each free of control characters"
+    fi
+    return
+  fi
+  printf '%s\n' "${paths}"
+}
+
+# <index> <path> → the file's resolved path, its symlinks followed before any check; else the error document naming
+# the refusal's code, and 64
+queue_get_attachment_file() {
+  local resolved refusal
+  # GA-ABSORB[handled@queue_get_attachment_refusal]: an unresolvable path is refused there as no regular file
+  resolved="$(readlink -f -- "$2" 2>/dev/null)" || resolved=""
+  refusal="$(queue_get_attachment_refusal "${resolved}")"
+  if [[ -n "${refusal}" ]]; then
+    queue_put_error 64 "${refusal%% *}" "attachment $1 refused (${refusal%% *}): it ${refusal#* }"
+    return
+  fi
+  printf '%s\n' "${resolved}"
+}
+
+# <resolved path> → "<code> <reason>" for a file the session's read guard rules out, nothing for one it admits; an
+# accident guard only → the monitor's byte sniff is what refuses a non-image
+queue_get_attachment_refusal() {
+  local name size
+  if [[ -z "$1" || ! -f "$1" || ! -r "$1" ]]; then
+    printf 'not_regular_file is no readable regular file\n'
+  elif ! queue_is_attachment_root "$1"; then
+    printf 'outside_root lies outside the start directory and the per-user temp folder\n'
+  elif [[ "$1" == */.* ]]; then
+    printf 'dot_segment has a path part starting with a dot\n'
+  else
+    name="$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')"
+    size="$(wc -c <"$1" | tr -d ' ')"
+    if [[ "${name}" =~ ${QUEUE_CREDENTIAL_NAME_SHAPE} ]]; then
+      printf 'credential_name carries a credential file name\n'
+    elif ((size > QUEUE_ATTACHMENT_BYTES_MAX)); then
+      printf 'too_large is over %s bytes\n' "${QUEUE_ATTACHMENT_BYTES_MAX}"
+    fi
+  fi
+}
+
+# <resolved path> → 0 when it lies under an attachment root (queue_get_attachment_roots)
+queue_is_attachment_root() {
+  local root
+  while IFS= read -r root; do
+    if [[ -n "${root}" && "$1" == "${root%/}/"* ]]; then return 0; fi
+  done <<<"$(queue_get_attachment_roots)"
+  return 1
+}
+
+# → the resolved roots an attachment may come from, one per line: the per-user temp folder, and the session's start
+# directory unless it is the home folder or above it — such a root would admit every dot-free file of the home folder
+queue_get_attachment_roots() {
+  local cwd home
+  if [[ "${TMPDIR:-}" == /* && -d "${TMPDIR}" ]]; then readlink -f -- "${TMPDIR}"; fi
+  cwd="$(queue_get_cwd)"
+  cwd="$(readlink -f -- "${cwd}")"
+  home="$(readlink -f -- "${HOME:-/}")"
+  if [[ "${home%/}/" != "${cwd%/}/"* ]]; then printf '%s\n' "${cwd}"; fi
+}
+
+# <session id> <attachment lines (queue_get_attachment_files)> → the JSON array of uploaded image ids; else the first
+# refusal's error document → the uploads before it stay unclaimed for the monitor's sweep, and nothing is posted
+queue_create_attachment_ids() {
+  local file name index=0 id ids='[]'
+  while IFS=$'\t' read -r file name; do
+    [[ -n "${file}" ]] || continue
+    index=$((index + 1))
+    id="$(queue_create_attachment "$1" "${index}" "${file}" "${name}")" || {
+      queue_put_back "$?" "${id}"
+      return
+    }
+    ids="$(jq -nc --argjson ids "${ids}" --arg id "${id}" '$ids + [$id]')"
+  done <<<"$2"
+  printf '%s\n' "${ids}"
+}
+
+# <session id> <index> <resolved path> <file name> → the image id the monitor made for the file's raw bytes; the
+# request carries the bytes, the session id and the name, never the path
+queue_create_attachment() {
+  local reply id
+  local -a query=("sessionId=$1" "name=$4")
+  reply="$(queue_call_monitor POST /api/queue/attachments - application/octet-stream "${query[@]}" <"$3")" || {
+    queue_put_back "$?" "$(jq -c --arg index "$2" '.message = "attachment \($index): \(.message)"' <<<"${reply}" \
+      | queue_print_json)"
+    return
+  }
+  # GA-ABSORB[handled@queue_create_attachment]: an unreadable reply fails the id shape check below as malformed
+  id="$(jq -r '.id | strings' <<<"${reply}" 2>/dev/null)" || id=""
+  [[ "${id}" =~ ${QUEUE_UUID_SHAPE} ]] || {
+    queue_put_error 1 malformed "the monitor's reply to attachment $2 named no image id"
+    return
+  }
+  printf '%s\n' "${id}"
 }
 
 # <kind> <session id> <item id> <is recorded: true, false or empty> → the post result; a decision or a secret-approval

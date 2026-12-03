@@ -1,13 +1,23 @@
 // Shared request pipeline of the queue route files: id param → Zod parse → work → error mapping.
 
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptions } from "fastify";
 import type { z } from "zod";
 
 import { respondDbFailure } from "../db-failure.js";
+import { setAuditTarget } from "../middleware/audit-log.js";
 import { QueueEnvironmentError, QueueRequestError } from "../queue/errors.js";
+import { IMAGE_BYTES_MAX, UPLOAD_CONTENT_TYPES, createImage } from "../queue/images.js";
 import { parseIdParam } from "../route-params.js";
 
 export type IdParams = { id: string };
+
+/** One image upload route: its path, its query schema, its own request guard and the uploader its query names (null = the owner). */
+export interface ImageUploadSpec<S extends z.ZodType<{ name: string }>> {
+  route: string;
+  schema: S;
+  onRequest?: RouteShorthandOptions["onRequest"];
+  getUploader: (query: z.infer<S>) => string | null;
+}
 
 /** One queue route call: route label (logs), the schema its raw input must pass, and the work it then runs. */
 export interface RequestSpec<S extends z.ZodType, W> {
@@ -18,6 +28,28 @@ export interface RequestSpec<S extends z.ZodType, W> {
 }
 
 export type RouteWork<R> = Pick<RequestSpec<z.ZodType, () => Promise<R>>, "route" | "work">;
+
+/**
+ * Upload: one image as the raw body, never a path. Call it inside the route's own encapsulated plugin → the image parsers
+ * reach that route alone, and no CORS-simple type (text/plain, form, multipart) is ever parsed.
+ */
+export function registerImageUploadRoute<S extends z.ZodType<{ name: string }>>(app: FastifyInstance, imageDir: string, spec: ImageUploadSpec<S>): void {
+  app.addContentTypeParser(UPLOAD_CONTENT_TYPES, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+  app.post(spec.route, { bodyLimit: IMAGE_BYTES_MAX, onRequest: spec.onRequest }, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: spec.route,
+      schema: spec.schema,
+      input: request.query,
+      work: async (query) => {
+        const uploader = spec.getUploader(query);
+        const created = await createImage(imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, uploader);
+        setAuditTarget(request, uploader === null ? { imageId: created.id } : { sessionId: uploader, imageId: created.id });
+        reply.code(201);
+        return created;
+      },
+    }),
+  );
+}
 
 export async function handleItemRequest<S extends z.ZodType, R>(
   request: FastifyRequest<{ Params: IdParams }>,

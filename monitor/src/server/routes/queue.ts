@@ -31,9 +31,10 @@ import {
   scanApprovalConsumeBodySchema,
   scanApprovalRegisterBodySchema,
   sessionBodySchema,
+  sessionUploadQuerySchema,
 } from "../queue/schemas.js";
 import { ownerRoutesPlugin } from "./queue-owner.js";
-import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest } from "./queue-request.js";
+import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest, registerImageUploadRoute } from "./queue-request.js";
 
 /** Title 200 + body 20000 + options 20000 chars at up to 4 UTF-8 bytes each, plus JSON framing. */
 const POST_ROUTE_OPTIONS = { bodyLimit: 192 * 1024 } as const;
@@ -46,7 +47,7 @@ export interface QueueRouteOptions {
   homeDir: string;
   /** Installed queue CLI → the owner page's pull command names the real path on a non-default install. */
   cliPath: string;
-  /** Owner image folder: uploads land here, the serve route and the session-side read name files in it. */
+  /** Queue image folder: the owner's and the sessions' uploads land here, the serve route and the session-side read name files in it. */
   imageDir: string;
   /** The install's secret scanner the relay route runs, fixed here so no request can name another. */
   scannerPath: string;
@@ -81,6 +82,7 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
   registerScanApprovalRoutes(app);
+  await app.register(sessionUploadPlugin, options);
   await app.register(ownerRoutesPlugin, options);
 }
 
@@ -121,6 +123,16 @@ function registerItemRoutes(app: FastifyInstance, imageDir: string): void {
       work: (id, query) => getItemOrThrow(id, query.sessionId, imageDir),
     }),
   );
+}
+
+// A session's upload in its own encapsulated plugin; the session id is an accounting and claim partition, not a credential (images.ts → createImage)
+async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
+  registerImageUploadRoute(app, options.imageDir, {
+    route: "/api/queue/attachments",
+    schema: sessionUploadQuerySchema,
+    onRequest: refuseBrowserRequest,
+    getUploader: (query) => query.sessionId,
+  });
 }
 
 function registerDeliveryRoutes(app: FastifyInstance): void {

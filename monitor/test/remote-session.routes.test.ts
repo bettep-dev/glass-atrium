@@ -5,6 +5,7 @@
 
 import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 import "dotenv/config";
@@ -285,6 +286,29 @@ describe("the session-only scan-approval paths on the remote listener", () => {
         assert.deepEqual([response.statusCode, JSON.parse(response.body)], [403, { error: "route_not_available" }], url);
         assert.deepEqual(events.map((event) => event.actionKind), ["remote.route_denied"], url);
       }
+    });
+  });
+});
+
+describe("the session upload path on the remote listener", () => {
+  test("refuses a registered device's image before the handler, storing nothing, with a route_denied row", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+    await runRolledBack(async () => {
+      const caller = await addDevice("Owner iPhone");
+      const before = await getPrisma().queueImage.count();
+      events.length = 0;
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/queue/attachments?sessionId=${randomUUID()}&name=shot.png`,
+        remoteAddress: PHONE,
+        headers: { ...asPageMutation(caller.presented), "content-type": "image/png" },
+        payload: png,
+      });
+      await nextTurn();
+      assert.deepEqual([response.statusCode, JSON.parse(response.body)], [403, { error: "route_not_available" }]);
+      assert.deepEqual(events.map((event) => event.actionKind), ["remote.route_denied"]);
+      assert.equal(getRouteClass("POST", "/api/queue/attachments"), "agent");
+      assert.equal(await getPrisma().queueImage.count(), before);
     });
   });
 });
