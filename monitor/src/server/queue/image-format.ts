@@ -20,7 +20,7 @@ export const PIXEL_MAX = {
   session: { side: 8_192, area: 25_000_000 },
 } as const;
 
-/** A session's animated GIF or WebP, counted by a walk of its blocks without decoding → its decoded frames stay bounded. */
+/** A session's animated GIF, WebP or PNG, counted by a walk of its blocks without decoding → its decoded frames stay bounded. */
 export const ANIMATION_MAX = { frames: 100, framePixels: 100_000_000 } as const;
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -45,9 +45,17 @@ export function isWithinPixelMax(size: PixelSize, max: { side: number; area: num
 
 /** Frames × the largest area any frame or the canvas declares, against ANIMATION_MAX; a still image is one frame. */
 export function isWithinAnimationMax(bytes: Buffer, facts: ImageFacts): boolean {
-  const animation = facts.type === "gif" ? getGifFrames(bytes, facts) : facts.type === "webp" ? { count: getWebpFrameCount(bytes), area: facts.width * facts.height } : null;
+  const animation = getAnimation(bytes, facts);
   if (animation === null) return true;
   return animation.count <= ANIMATION_MAX.frames && animation.count * animation.area <= ANIMATION_MAX.framePixels;
+}
+
+function getAnimation(bytes: Buffer, facts: ImageFacts): { count: number; area: number } | null {
+  const area = facts.width * facts.height;
+  if (facts.type === "gif") return getGifFrames(bytes, facts);
+  if (facts.type === "webp") return { count: getWebpFrameCount(bytes), area };
+  if (facts.type === "png") return { count: getPngFrameCount(bytes), area };
+  return null;
 }
 
 function readPng(bytes: Buffer): ImageFacts | null {
@@ -139,4 +147,27 @@ function getWebpFrameCount(bytes: Buffer): number {
     offset += 8 + size + (size % 2);
   }
   return Math.max(frames, 1);
+}
+
+/**
+ * APNG frames: the larger of the acTL count (read before the first IDAT, as a player reads it) and the fcTL chunks present → an acTL
+ * claiming fewer frames than it holds is bounded by the chunks, and one cut short has no known count → Infinity, refused.
+ * Every fcTL sits inside the header canvas, so frames × the header's area bounds the decoded pixels. A chunk running past the end stops the walk.
+ */
+function getPngFrameCount(bytes: Buffer): number {
+  const frames = { declared: 0, controls: 0, isImageDataSeen: false };
+  for (let offset = 8; offset + 8 <= bytes.length; ) {
+    const size = bytes.readUInt32BE(offset);
+    const type = bytes.toString("latin1", offset + 4, offset + 8);
+    const isWhole = offset + 8 + size <= bytes.length;
+    if (type === "acTL" && !frames.isImageDataSeen) {
+      if (!isWhole || size < 8) return Infinity;
+      frames.declared = bytes.readUInt32BE(offset + 8);
+    }
+    if (!isWhole) break;
+    if (type === "fcTL") frames.controls += 1;
+    if (type === "IDAT") frames.isImageDataSeen = true;
+    offset += 12 + size;
+  }
+  return Math.max(frames.declared, frames.controls, 1);
 }

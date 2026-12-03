@@ -193,7 +193,11 @@ export const imageUploadQuerySchema = z.strictObject({ name: imageName });
 // The bytes are the body → no field names a path
 export const sessionUploadQuerySchema = z.strictObject({ sessionId, name: imageName });
 
-export const imageParamsSchema = z.strictObject({ id: z.uuid() });
+// One flag and nothing else → the serve route reads no other caller value
+export const imageServeSchema = z.strictObject({
+  params: z.strictObject({ id: z.uuid() }),
+  query: z.strictObject({ download: z.literal("1").optional() }),
+});
 
 // "<order time epoch µs>:<first copy id>" from the previous page → 18 digits each stay inside int8
 const orderCursor = z

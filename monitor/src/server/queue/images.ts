@@ -38,6 +38,9 @@ const IMAGE_FORMATS = {
 /** Declared types the upload route parses: the four image types plus a type-less upload; the bytes alone decide. */
 export const UPLOAD_CONTENT_TYPES = [...Object.values(IMAGE_FORMATS).map((format) => format.mime), "application/octet-stream"];
 
+// control, format (bidi override) and lone-surrogate code points, quotes, slashes, backslashes → none reach a saved file name
+const DOWNLOAD_NAME_REFUSED = /[\p{Cc}\p{Cf}\p{Cs}"'/\\]/gu;
+
 const STORED_NAME_SHAPE = new RegExp(
   `^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:${Object.values(IMAGE_FORMATS).map((format) => format.extension).join("|")})$`,
 );
@@ -70,6 +73,8 @@ export interface ImageFile {
   mime: string;
   /** Server-made: `<id>.<extension>`. */
   fileName: string;
+  /** The label as a saved file name: see getDownloadName. */
+  downloadName: string;
 }
 
 type ImageLink = { image: QueueImage };
@@ -190,11 +195,24 @@ export async function getImageFileOrThrow(imageDir: string, id: string): Promise
   if (row === null) throw new QueueRequestError(404, "unknown_image", "image not found");
   const filePath = getImagePath(imageDir, row.id, row.type);
   try {
-    return { bytes: await readFile(filePath), mime: IMAGE_FORMATS[row.type].mime, fileName: path.basename(filePath) };
+    const fileName = path.basename(filePath);
+    const downloadName = getDownloadName(row.name, IMAGE_FORMATS[row.type].extension) ?? fileName;
+    return { bytes: await readFile(filePath), mime: IMAGE_FORMATS[row.type].mime, fileName, downloadName };
   } catch (error) {
     if (errnoCode(error) === "ENOENT") throw new QueueRequestError(404, "unknown_image", "image file not found");
     throw error;
   }
+}
+
+/**
+ * The label as a saved file name: refused characters and leading dots removed (never a hidden file), the extension forced to the
+ * sniffed type → a label `x.html` saves as `x.html.png`, never as a document the browser would open.
+ * @returns null when nothing of the label is left
+ */
+function getDownloadName(label: string, extension: string): string | null {
+  const name = label.replace(DOWNLOAD_NAME_REFUSED, "").replace(/^\.+/, "");
+  if (name === "") return null;
+  return name.toLowerCase().endsWith(`.${extension}`) ? name : `${name}.${extension}`;
 }
 
 /**

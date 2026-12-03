@@ -6,7 +6,7 @@
 import test, { after, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -238,6 +238,22 @@ describe("pixel bounds", () => {
     return bytes;
   }
 
+  // acTL claiming `frames`, then `fcTls` frame-control chunks, between IHDR and IDAT; chunk CRCs left zero (the walk reads none)
+  function buildApng(width: number, height: number, frames: number, fcTls = frames): Buffer {
+    const png = buildPng(width, height);
+    const control = Buffer.alloc(8);
+    control.writeUInt32BE(frames, 0);
+    const chunks = [buildPngChunk("acTL", control), ...Array.from({ length: fcTls }, () => buildPngChunk("fcTL", Buffer.alloc(26)))];
+    return Buffer.concat([png.subarray(0, 33), ...chunks, png.subarray(33)]);
+  }
+
+  function buildPngChunk(type: string, data: Buffer): Buffer {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, "latin1");
+    return Buffer.concat([head, data, Buffer.alloc(4)]);
+  }
+
   function buildJpeg(width: number, height: number): Buffer {
     const bytes = Buffer.from(IMAGE.jpeg);
     const frame = bytes.indexOf(Buffer.from([0xff, 0xc0]));
@@ -328,6 +344,10 @@ describe("pixel bounds", () => {
       { name: "a GIF whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildAnimatedGif(5_000, 5_000, 5), error: "animation_too_large" },
       { name: "a WebP of 101 frames", bytes: buildAnimatedWebp(1, 1, 101), error: "animation_too_large" },
       { name: "a WebP whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildAnimatedWebp(5_000, 5_000, 5), error: "animation_too_large" },
+      { name: "an APNG of 101 frames", bytes: buildApng(1, 1, 101), error: "animation_too_large" },
+      { name: "an APNG whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildApng(5_000, 5_000, 5), error: "animation_too_large" },
+      { name: "an APNG whose acTL claims 1 frame over 101 frame controls", bytes: buildApng(1, 1, 1, 101), error: "animation_too_large" },
+      { name: "an APNG cut inside its acTL", bytes: buildApng(1, 1, 2).subarray(0, 33 + 8 + 4), error: "animation_too_large" },
     ];
     for (const row of refused) {
       const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
@@ -345,6 +365,8 @@ describe("pixel bounds", () => {
       { name: "a PNG at the session area bound", bytes: buildPng(5_000, 5_000) },
       { name: "a GIF of 100 frames on a 1-megapixel canvas", bytes: buildAnimatedGif(1_000, 1_000, 100) },
       { name: "a WebP of 4 frames on a 25-megapixel canvas", bytes: buildAnimatedWebp(5_000, 5_000, 4) },
+      { name: "an APNG of 100 frames on a 1-megapixel canvas", bytes: buildApng(1_000, 1_000, 100) },
+      { name: "an APNG of 4 frames on a 25-megapixel canvas", bytes: buildApng(5_000, 5_000, 4) },
     ];
     for (const row of taken) {
       const response = await uploadAsSession(uploader, row.bytes, "plan.png");
@@ -384,6 +406,7 @@ describe("session upload route", () => {
       { name: "a PDF declared as PNG", bytes: Buffer.from("%PDF-1.7\n1 0 obj << >> endobj\n"), declared: "image/png" },
       { name: "an SVG named and declared as PNG", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), declared: "image/png" },
       { name: "an HTML page declared as octet-stream", bytes: Buffer.from("<!doctype html><script>alert(1)</script>"), declared: "application/octet-stream" },
+      { name: "plain text declared as octet-stream", bytes: Buffer.from("The harbor lights came on one by one as the evening tide rolled in.\n"), declared: "application/octet-stream" },
     ];
     for (const row of refused) {
       const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
@@ -608,16 +631,69 @@ describe("session upload pools", () => {
 });
 
 describe("image serve", () => {
-  test("a stored image is served back with its checked type, as an image no other site can embed", async () => {
-    const id = await uploadPngId();
-    const response = await send("GET", `/api/queue/owner/images/${id}`, undefined, {});
-    assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.rawPayload, IMAGE.png);
-    assert.equal(response.headers["content-type"], "image/png");
-    assert.equal(response.headers["x-content-type-options"], "nosniff");
-    assert.equal(response.headers["content-disposition"], `inline; filename="${id}.png"`);
-    assert.equal(response.headers["cross-origin-resource-policy"], "same-origin");
-    assert.match(String(response.headers["content-security-policy"]), /default-src 'none'/);
+  const DISPOSITION_SHAPE = /^attachment; filename="([^"]+)"; filename\*=UTF-8''(\S+)$/;
+
+  // A row as an upload leaves it, its label written past the upload schema → the serve route's own sanitizing is what is seen
+  async function seedStoredImage(name: string, type: "png" | "gif" = "png"): Promise<string> {
+    const id = randomUUID();
+    trackedImageIds.push(id);
+    await getPrisma().queueImage.create({ data: { id, name, type, bytes: IMAGE[type].length, width: 3, height: 2 } });
+    writeFileSync(path.join(imageDir, `${id}.${type}`), IMAGE[type]);
+    return id;
+  }
+
+  function getDownload(id: string, query = "?download=1"): Promise<LightMyRequestResponse> {
+    return send("GET", `/api/queue/owner/images/${id}${query}`, undefined, {});
+  }
+
+  test("both dispositions serve the stored bytes with the sniffed type, nosniff, the same-origin resource policy and exactly the sandbox policy", async () => {
+    const id = await seedStoredImage("x.png", "gif");
+    const rows = [
+      { name: "inline", query: "", disposition: `inline; filename="${id}.gif"` },
+      { name: "download", query: "?download=1", disposition: `attachment; filename="${id}.gif"; filename*=UTF-8''x.png.gif` },
+    ];
+    for (const row of rows) {
+      const response = await getDownload(id, row.query);
+      assert.equal(response.statusCode, 200, `${row.name}: ${response.body}`);
+      assert.deepEqual(
+        {
+          bytes: response.rawPayload,
+          type: response.headers["content-type"],
+          nosniff: response.headers["x-content-type-options"],
+          resourcePolicy: response.headers["cross-origin-resource-policy"],
+          contentPolicy: response.headers["content-security-policy"],
+          disposition: response.headers["content-disposition"],
+        },
+        { bytes: IMAGE.gif, type: "image/gif", nosniff: "nosniff", resourcePolicy: "same-origin", contentPolicy: "default-src 'none'; sandbox", disposition: row.disposition },
+        row.name,
+      );
+    }
+  });
+
+  test("a download is named from the label stripped of control, quote, slash and leading-dot characters, its extension forced to the sniffed type, with a <uuid>.<ext> ASCII fallback", async () => {
+    const rows = [
+      { name: "a document extension", label: "x.html", saved: "x.html.png" },
+      { name: "the sniffed extension in another letter case", label: "Shot.PNG", saved: "Shot.PNG" },
+      { name: "path, quote and backslash characters", label: '..\\..\\etc/"pass\'wd".png', saved: "etcpasswd.png" },
+      { name: "control characters and a line break", label: "line\r\nbreak\u0007\u202e.png", saved: "linebreak.png" },
+      { name: "a hidden-file label", label: ".profile", saved: "profile.png" },
+      { name: "a label with nothing left", label: "../..", saved: null },
+      { name: "a non-ASCII label", label: "스크린샷 1.png", saved: "스크린샷 1.png" },
+    ];
+    for (const row of rows) {
+      const id = await seedStoredImage(row.label);
+      const disposition = String((await getDownload(id)).headers["content-disposition"]);
+      const [, fallback, encoded] = DISPOSITION_SHAPE.exec(disposition) ?? [];
+      assert.deepEqual([fallback, decodeURIComponent(encoded ?? "")], [`${id}.png`, row.saved ?? `${id}.png`], `${row.name}: ${disposition}`);
+    }
+  });
+
+  test("a query parameter other than the download flag, or another flag value, is refused", async () => {
+    const id = await seedStoredImage("shot.png");
+    for (const query of ["?download=1&inline=1", "?name=x.html", "?download=true", "?download=1&download=1"]) {
+      const response = await getDownload(id, query);
+      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], `${query}: ${response.body}`);
+    }
   });
 
   test("an unknown id answers 404 and a malformed id 400", async () => {

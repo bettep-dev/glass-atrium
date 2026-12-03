@@ -13,7 +13,7 @@ import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../
 import {
   answerBodySchema,
   emptyBodySchema,
-  imageParamsSchema,
+  imageServeSchema,
   imageUploadQuerySchema,
   messageBodySchema,
   ownerListQuerySchema,
@@ -23,13 +23,14 @@ import {
   replyBodySchema,
 } from "../queue/schemas.js";
 import type { PageOriginSignal } from "../request-guards.js";
+import { getAttachmentDisposition } from "../response-headers.js";
 import type { QueueRouteOptions } from "./queue.js";
 import { type IdParams, handleItemRequest, handleParsed } from "./queue-request.js";
 
 /** Answer, reply or message text 20000 chars at up to 4 UTF-8 bytes each, plus 20 session ids and JSON framing. */
 const OWNER_ROUTE_OPTIONS = { bodyLimit: 96 * 1024 } as const;
 const UPLOAD_ROUTE_OPTIONS = { bodyLimit: IMAGE_BYTES_MAX } as const;
-// An image is shown by the page's <img> only: never sniffed into a document, never run, never embedded by another site
+// An image is shown by the page's <img> or saved as a file: never sniffed into a document, never run, never embedded by another site
 const IMAGE_SERVE_HEADERS = {
   "x-content-type-options": "nosniff",
   "cross-origin-resource-policy": "same-origin",
@@ -202,11 +203,12 @@ function registerImageServeRoute(app: FastifyInstance, imageDir: string): void {
   app.get("/api/queue/owner/images/:id", async (request, reply) =>
     handleParsed(request, reply, {
       route: "/api/queue/owner/images/:id",
-      schema: imageParamsSchema,
-      input: request.params,
-      work: async (params) => {
+      schema: imageServeSchema,
+      input: { params: request.params, query: request.query },
+      work: async ({ params, query }) => {
         const file = await getImageFileOrThrow(imageDir, params.id);
-        reply.headers({ ...IMAGE_SERVE_HEADERS, "content-type": file.mime, "content-disposition": `inline; filename="${file.fileName}"` });
+        const disposition = query.download === undefined ? `inline; filename="${file.fileName}"` : getAttachmentDisposition(file.downloadName, file.fileName);
+        reply.headers({ ...IMAGE_SERVE_HEADERS, "content-type": file.mime, "content-disposition": disposition });
         return file.bytes;
       },
     }),

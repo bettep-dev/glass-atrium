@@ -127,7 +127,10 @@ const LISTENER_OFF_RULING = "SR-6b";
 const ORDER_SEND_KEY_RULING = "SR-8";
 // the queue input box on every open report and decision, a secret-approval item code-only (SR-9)
 const INPUT_ALWAYS_RULING = "SR-9";
-// each clause the SR-4 ruling, its sign-off and the SR-8 and SR-9 sign-offs replaced, and its signed text in full
+// session images on reports and decisions (SR-11): the attachments row appended, nine queue reasons re-signed
+const SESSION_IMAGES_RULING = "SR-11";
+const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9 and SR-11 sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -164,8 +167,62 @@ const RESIGNED_CLAUSES = [
     replaced: "handlers read: open report that allows a reply, text",
     signed: "handlers read: open report, text",
   },
+  {
+    route: "POST /api/queue/items",
+    replaced: "so the item carries no line or hash",
+    signed:
+      "so the item carries no line or hash. POST /api/queue/items claims 0 to 8 unique UUIDs only where the uploader is the posting session, unused and from the last day, in the post's own transaction; an owner upload, another session's upload or a lost race answers the same as a missing id and the post records and links nothing; a secret-approval item takes no attachments. Item titles and bodies are not scanned for secrets; that scan is its own backlog item and is not part of this feature.",
+  },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "and every image linked to the item, an answer's images among them, as an image view carrying its absolute file path inside the queue image folder",
+    signed:
+      "and the owner's images linked to the item, an answer's images among them, as image views carrying their absolute file paths inside the queue image folder, plus the session's own uploads linked to the item as id and label only, never a path; no upload of another session and no upload not linked to this item is returned",
+  },
+  {
+    route: "GET /api/queue/owner/items",
+    replaced: "once the request is gone, only the state",
+    signed:
+      "once the request is gone, only the state; every image view marks whose upload it is, the owner's or the item's own session's",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "once the request is gone, only the state; writes nothing",
+    signed:
+      "once the request is gone, only the state; writes nothing; every image view marks whose upload it is, the owner's or the item's own session's",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/answer",
+    replaced: "(the disclosed residual, queue item 473; the plan's Honest backing)",
+    signed:
+      "(the disclosed residual, queue item 473; the plan's Honest backing). An owner answer, reply or send claims only owner uploads (uploader NULL); a session upload named there is refused the same as a missing one and nothing is recorded or linked.",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/reply",
+    replaced: "page-origin stamp required and recorded",
+    signed:
+      "page-origin stamp required and recorded. An owner answer, reply or send claims only owner uploads (uploader NULL); a session upload named there is refused the same as a missing one and nothing is recorded or linked.",
+  },
+  {
+    route: "POST /api/queue/owner/messages/send",
+    replaced: "page-origin stamp required and recorded",
+    signed:
+      "page-origin stamp required and recorded. An owner answer, reply or send claims only owner uploads (uploader NULL); a session upload named there is refused the same as a missing one and nothing is recorded or linked.",
+  },
+  {
+    route: "POST /api/queue/owner/images",
+    replaced: "caller name stored as a label only",
+    signed:
+      "caller name stored as a label only. POST /api/queue/owner/images stores no uploader and its unclaimed pool counts owner uploads only; session uploads never take room from it.",
+  },
+  {
+    route: "GET /api/queue/owner/images/:id",
+    replaced: "serves image bytes with nosniff, same-origin resource policy and a sandbox CSP",
+    signed:
+      "serves image bytes with content type from the stored sniffed type only, nosniff, same-origin resource policy and the sandbox CSP on both dispositions; the download flag sets an attachment disposition whose file name comes from the label, stripped of control and path characters, with its extension forced to the sniffed type and a <uuid>.<ext> ASCII fallback; any same-user local process can read any image by id (accepted residual: same OS-user boundary as the folder on disk).",
+  },
 ];
-// SHA-256 over every row's `route reason` line as the scan-reasons sign-off signed them
+// SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
@@ -185,8 +242,10 @@ const MERGED_TABLE = { rowCount: 119, sha256: "2cc9a6d9344907ac72b66d563d0282584
 const AGENT_PIN_TABLE = { rowCount: 120, sha256: "38fd87db9eea6512dbedfc059638dfa49224b5632aa0fd6214b77b8a18a7547f" };
 // the 119-row table the scan-approval rows extend → its digest still verifies over the live table's leading rows
 const SIGNAL_REMOVAL_TABLE = { rowCount: 119, sha256: "a67d39760625054c89ca4100a4e50e016dc7794ddb5d9ecc97d28e27afc68719" };
+// the 122-row table the attachments row extends → its digest still verifies over the live table's leading rows
+const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
+const SIGNED_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -279,16 +338,16 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the input-always ruling", () => {
+  test("the latest sign-off names the reviewer and the session-images ruling", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [INPUT_ALWAYS_RULING] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [SESSION_IMAGES_RULING] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
     const signedCounts = RESIGNED_CLAUSES.map((clause) => (REVIEWED_ROUTES.find((entry) => entry.route === clause.route)?.reason.split(clause.signed).length ?? 0) - 1);
-    const reverted = REVIEWED_ROUTES.map((entry) => {
-      const clause = RESIGNED_CLAUSES.find((candidate) => candidate.route === entry.route);
-      return clause === undefined ? entry : { ...entry, reason: entry.reason.replace(clause.signed, clause.replaced) };
+    const reverted = REVIEWED_ROUTES.slice(0, SCAN_APPROVAL_TABLE.rowCount).map((entry) => {
+      const clauses = RESIGNED_CLAUSES.filter((candidate) => candidate.route === entry.route).reverse();
+      return { ...entry, reason: clauses.reduce((reason, clause) => reason.replace(clause.signed, clause.replaced), entry.reason) };
     });
     const digest = createHash("sha256").update(reverted.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
     assert.deepEqual([signedCounts, digest], [RESIGNED_CLAUSES.map(() => 1), SCAN_REASONS_TEXT_SHA256]);
@@ -300,6 +359,7 @@ describe("reviewer sign-offs", () => {
       { name: "before the access and relay appends", table: SUPERSEDED_TABLE },
       { name: "before the relay append", table: ACCESS_TABLE },
       { name: "before the scan-approval append", table: SIGNAL_REMOVAL_TABLE },
+      { name: "before the attachments append", table: SCAN_APPROVAL_TABLE },
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, row.table.rowCount)), row.table.sha256, row.name);
   });
@@ -330,18 +390,19 @@ describe("reviewer sign-offs", () => {
         [[ANSWER_IMAGES_CID], IMAGE_PATH_TABLE.rowCount, IMAGE_PATH_TABLE.sha256, IMAGE_PATH_ROWS_CID],
         [[IMAGE_PATH_ROWS_CID], IMAGE_PATH_TABLE.rowCount, IMAGE_PATH_TABLE.sha256, SIGNAL_REMOVAL_CID],
         [[SIGNAL_REMOVAL_CID], SIGNAL_REMOVAL_TABLE.rowCount, SIGNAL_REMOVAL_TABLE.sha256, SCAN_APPROVAL_CIDS[0]],
-        [SCAN_APPROVAL_CIDS, SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, SCAN_REASONS_CID],
-        [[SCAN_REASONS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, GONE_WITHDRAWAL_CID],
-        [[GONE_WITHDRAWAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, LISTENER_OFF_RULING],
-        [[LISTENER_OFF_RULING], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, ORDER_SEND_KEY_RULING],
-        [[ORDER_SEND_KEY_RULING], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, INPUT_ALWAYS_RULING],
+        [SCAN_APPROVAL_CIDS, SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SCAN_REASONS_CID],
+        [[SCAN_REASONS_CID], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, GONE_WITHDRAWAL_CID],
+        [[GONE_WITHDRAWAL_CID], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, LISTENER_OFF_RULING],
+        [[LISTENER_OFF_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, ORDER_SEND_KEY_RULING],
+        [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
+        [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
       ],
     );
   });
 
   test("every row past the first 94 is the reviewer's signed line at its place", () => {
     const added = REVIEWED_ROUTES.slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {
