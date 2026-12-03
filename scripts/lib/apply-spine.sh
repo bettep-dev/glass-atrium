@@ -373,6 +373,11 @@ spine_find_removed_files() {
       spine_refuse_retired_key UNSAFE "${path}" 'escapes install root' "${refusals}"
       continue
     fi
+    # shellcheck disable=SC2310
+    if spine_is_noncanonical_key "${path}"; then
+      spine_refuse_retired_key UNSAFE "${path}" 'is not a canonical path' "${refusals}"
+      continue
+    fi
     # Tripwire: the generator guarantees retired and files[] are disjoint, so a path
     # in both is a malformed manifest rather than a removal decision to act on.
     case $'\n'"${new_files}"$'\n' in
@@ -407,8 +412,9 @@ spine_find_removed_files() {
 }
 
 # Emit $2 on stdout when its live file under root $1 is a regular file physically inside
-# the root whose sha256 is one of the newline-separated vendor hashes $3, else its named
-# stderr row (none for an absent file) — the provenance guard both sweeps share.
+# the root, reached through no symlinked directory, whose sha256 is one of the
+# newline-separated vendor hashes $3, else its named stderr row (none for an absent
+# file) — the provenance guard both sweeps share.
 # Args: $1 = install root · $2 = relative path · $3 = vendor hashes · $4 = refusal file, or
 # empty. Returns 1 only when the live file cannot be hashed.
 spine_check_sweep_target() {
@@ -426,6 +432,11 @@ spine_check_sweep_target() {
   # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
   if spine_is_escaping_retired_target "${target}" "${install_root}"; then
     spine_refuse_retired_key UNSAFE "${path}" 'escapes install root' "${refusals}"
+    return 0
+  fi
+  # shellcheck disable=SC2310
+  if spine_has_symlinked_dir "${install_root}" "${path}"; then
+    printf 'apply-spine: retired skip, symlinked directory in path — %s\n' "${path}" >&2
     return 0
   fi
   live="$(spine_sha256_of "${target}")" || return 1
@@ -472,6 +483,11 @@ spine_check_leftover_path() {
     return 0
   fi
   # shellcheck disable=SC2310
+  if spine_is_noncanonical_key "${path}"; then
+    spine_refuse_retired_key UNSAFE "${path}" 'is not a canonical path' "${refusals}"
+    return 0
+  fi
+  # shellcheck disable=SC2310
   if spine_is_excluded_path "${path}"; then
     return 0
   fi
@@ -514,6 +530,29 @@ spine_is_escaping_key() {
 
 spine_is_escaping_retired_key() {
   spine_is_escaping_key "$1"
+}
+
+# True when sweep key $1 carries an empty or `.` segment — a second spelling of a path
+# the sweeps' exact-string kept and exclusion checks would not recognise.
+spine_is_noncanonical_key() {
+  case "/$1/" in
+    *//* | */./*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# True when a directory component of relative path $2 under root $1 is a symlink — an
+# in-root link re-spells the path, so the kept and runtime-path checks judge the wrong one.
+spine_has_symlinked_dir() {
+  local walk="$1" rest="$2"
+  while [[ "${rest}" == */* ]]; do
+    walk="${walk}/${rest%%/*}"
+    rest="${rest#*/}"
+    if [[ -L "${walk}" ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # True when existing target $1 physically sits outside install root $2 — the escape a

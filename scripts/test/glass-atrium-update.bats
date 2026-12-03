@@ -3463,6 +3463,66 @@ seed_installed_manifest() {
   [[ "$(cat "${WORK}/outside/old.sh")" == "linked body" ]] || return 1
 }
 
+@test "leftover: a non-canonical spelling of a shipped path removes nothing and is refused with a WARN" {
+  sweep_sandbox
+  local keys=("./scripts/tool.sh" "scripts//tool.sh" "scripts/./tool.sh") key
+  seed_file "${INSTALL}" "scripts/tool.sh" "shipped"
+  seed_installed_manifest "${keys[@]}" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  for key in "${keys[@]}"; do
+    [[ "${output}" == *"retired UNSAFE — ${key} is not a canonical path; skipped"* ]] || {
+      echo "not refused: ${key}"
+      return 1
+    }
+  done
+  [[ "${output}" == *"WARN: 3 retired manifest key(s) refused by the sweep"* ]] || return 1
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=3"* ]] || return 1
+  [[ "$(cat "${INSTALL}/scripts/tool.sh")" == "shipped" ]] || return 1
+}
+
+@test "leftover: a key under an in-root directory symlink removes nothing" {
+  sweep_sandbox
+  local entry key real
+  # <key through the link>|<real path it reaches>: a shipped file, and a runtime file the
+  # key's spelling hides from the runtime-path exclusion.
+  local rows=("lnk/tool.sh|scripts/tool.sh" "rt/state.json|data/state.json")
+  seed_file "${INSTALL}" "scripts/tool.sh" "shipped"
+  seed_file "${INSTALL}" "data/state.json" "runtime"
+  ln -s -- scripts "${INSTALL}/lnk"
+  ln -s -- data "${INSTALL}/rt"
+  seed_installed_manifest "${rows[@]%%|*}" "scripts/tool.sh"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "shipped"
+  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+
+  run_update_sweep
+
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  for entry in "${rows[@]}"; do
+    key="${entry%%|*}"
+    real="${entry#*|}"
+    [[ -f "${INSTALL}/${real}" ]] || {
+      echo "${key}: removed ${real}"
+      return 1
+    }
+    [[ "${output}" == *"retired skip, symlinked directory in path — ${key}"* ]] || {
+      echo "${key}: no skip row"
+      return 1
+    }
+  done
+  [[ "${output}" == *"retired sweep: removed=0 preserved=0 family-skipped=0 unmoved=0 refused=0"* ]] || return 1
+}
+
 @test "leftover: a forward update that drops nothing prints no leftover line" {
   sweep_sandbox
   seed_file "${INSTALL}" "scripts/tool.sh" "older"
