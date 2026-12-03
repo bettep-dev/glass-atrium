@@ -47,8 +47,8 @@ Applies to all agents, alongside each agent's own security rules.
 - **Harness integrity**: detected and restored, never blocked — no hook stops a write to the live install, a profile's settings or an agent body, for any caller.
   - Not being blocked authorizes nothing: the approval rules above bind every caller.
   - Detector: `lib/ga-doctor.sh` → `get_integrity_drift` compares the install with its release.
-    - Compared: install files · the vendor-owned part of merged files (agent frontmatter {name, tools, scope}, text outside preserved regions) · unlisted agent and hook files · the Atrium hook bindings.
-    - Not compared, as the user's own: a live `model:` pin, a preserved region, any other settings key.
+    - Compared: install files · the vendor-owned part of merged files (agent frontmatter {name, tools, scope}, text outside preserved regions) · unlisted agent and hook files · the Atrium hook bindings in the target `settings.json`.
+    - Not compared, as the user's own: a live `model:` pin, a preserved region, any other settings key, a profile directory's settings and links — a profile whose `settings.json` does not link to the target runs without the Atrium hooks, unreported.
   - Reported by `glass-atrium doctor`, by the `[INTEGRITY]` session-start line (the last recorded verdict) and in the update log.
   - Restored by `glass-atrium update`.
   - Detection follows the write, so a change acts until the next comparison.
