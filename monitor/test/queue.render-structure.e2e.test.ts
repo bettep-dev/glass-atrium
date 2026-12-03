@@ -486,6 +486,22 @@ describe("queue page on the mockup fixtures", () => {
       ]);
     });
 
+    // design read → Fold gap: the option list stands off the session's images by the gap the row takes above itself
+    test("an answered decision's fold sets its option list the row's own top gap below the session's images", async () => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 3));
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.answered);
+      await page.locator(".queue-sheet details.queue-kind > summary").click();
+      const gaps = await page.locator(".queue-sheet details.queue-kind > .queue-bubble-images").evaluate((row) => ({
+        below: Math.round((row.nextElementSibling?.getBoundingClientRect().top ?? Number.NaN) - row.getBoundingClientRect().bottom),
+        rowTop: parseFloat(getComputedStyle(row).marginTop),
+      }));
+      await page.close();
+
+      assert.ok(gaps.rowTop > 0, "the row keeps a top gap of its own");
+      assert.equal(gaps.below, gaps.rowTop);
+    });
+
     test("the viewer over a session's images steps among them alone; its bar reads prev, next, a 32 Download link carrying the download flag, close", async () => {
       harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 2));
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
@@ -522,6 +538,30 @@ describe("queue page on the mockup fixtures", () => {
       await page.close();
 
       assert.deepEqual({ inRow, inViewer, download }, { inRow: ["✕ harbor-gone.webp"], inViewer: ["✕ harbor-gone.webp"], download: { tag: "button", isDisabled: true, title: "Download image" } });
+    });
+
+    // design read → Broken tile: the placeholder fill belongs to the picture → a missing image's tile draws its line alone, as the viewer's does
+    test("a loading picture lies on the placeholder fill while a missing image's tile draws no fill", async () => {
+      harness.fixture = getSessionImagesFixture([SESSION_IMAGES[0]!, MISSING_SESSION_IMAGE]);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      const [, tintFill] = await getTintFills(page);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(`**/api/queue/owner/images/${SESSION_IMAGES[0]!.id}`, async (route) => { await held; await route.continue(); });
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-broken").waitFor();
+      const tiles = await page.locator(".queue-sheet .queue-bubble-image").evaluateAll((nodes) => nodes.map((tile) => {
+        const inner = tile.firstElementChild as HTMLElement;
+        return { inner: inner.className || inner.tagName.toLowerCase(), isLoaded: inner instanceof HTMLImageElement && inner.naturalWidth > 0, fill: [getComputedStyle(tile).backgroundColor, getComputedStyle(inner).backgroundColor] };
+      }));
+      release();
+      await page.close();
+
+      const none = "rgba(0, 0, 0, 0)";
+      assert.deepEqual(tiles, [
+        { inner: "img", isLoaded: false, fill: [none, tintFill] },
+        { inner: "queue-bubble-broken", isLoaded: false, fill: [none, none] },
+      ]);
     });
   });
 

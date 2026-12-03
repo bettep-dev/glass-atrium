@@ -1043,14 +1043,17 @@ label.ctl-checkbox-hit {
 	gap: var(--space-2);
 	margin-top: var(--space-2);
 }
+/* a decision's fold → its option list stands off the session's images by the row's own top gap */
+.queue-kind > .queue-bubble-images + .prose-text {
+	margin-top: var(--space-2);
+}
 .queue-bubble-image {
 	flex: none;
 	width: var(--queue-thumb);
 	height: var(--queue-thumb);
 	padding: 0;
 	border: 0;
-	/* the lazy picture's placeholder: a quiet square until it covers it */
-	background: var(--tint-fill);
+	background: transparent;
 	border-radius: var(--radius-control);
 	cursor: zoom-in;
 }
@@ -1061,6 +1064,10 @@ label.ctl-checkbox-hit {
 	height: 100%;
 	object-fit: cover;
 	border-radius: var(--radius-control);
+}
+/* the lazy picture's placeholder, on the picture alone → a broken tile draws line only, as in the viewer */
+.queue-bubble-image > img {
+	background: var(--tint-fill);
 }
 .queue-bubble-broken {
 	display: flex;
