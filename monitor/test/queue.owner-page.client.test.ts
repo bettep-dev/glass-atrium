@@ -97,7 +97,6 @@ function buildItem(overrides: Record<string, unknown> = {}) {
       { code: "R2", label: "Data first", pros: "short lock", cons: "two deploys" },
     ],
     recommendedCode: "R2",
-    isFreeTextAllowed: true,
     isApprovalClass: false,
     status: "open",
     queuePosition: 7,
@@ -1031,21 +1030,22 @@ describe("the queue page spaces on role keys only", () => {
 });
 
 describe("report reply", () => {
-  const rows = [
-    { name: "a report that takes an order shows the order field in the sheet's foot", isFreeTextAllowed: true, fields: 1 },
-    { name: "a report that takes no order shows no order field", isFreeTextAllowed: false, fields: 0 },
-  ];
-  for (const row of rows) {
-    test(row.name, () => {
-      const tree = render("SheetFootQ", { item: buildItem({ kind: "report", isFreeTextAllowed: row.isFreeTextAllowed }), draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
-      assert.equal(findNodes(tree, (node) => node.type === "textarea").length, row.fields);
-    });
-  }
+  test("every open report shows the order field, Add images and Send order in the sheet's foot", () => {
+    const tree = render("SheetFootQ", { item: buildItem({ kind: "report", options: [] }), draft: {}, queue: buildQueue().queue, isBusy: false, error: null });
+    assert.deepEqual(
+      [
+        findNodes(tree, (node) => node.type === "textarea").length,
+        findNodes(tree, (node) => node.props?.["aria-label"] === "Add images").length,
+        findNodes(tree, (node) => node.type === "button" && collectText(node) === "Send order").length,
+      ],
+      [1, 1, 1],
+    );
+  });
 });
 
 describe("action refusal copy", () => {
   const rows = [
-    { name: "the server's worded reason is shown", answer: { status: 400, data: { error: "free_text_not_allowed", reason: "this report takes no reply" } }, expected: "Refused: this report takes no reply." },
+    { name: "the server's worded reason is shown", answer: { status: 400, data: { error: "free_text_not_allowed", reason: "this item takes an option code only" } }, expected: "Refused: this item takes an option code only." },
     { name: "a refusal with no reason shows fixed copy", answer: { status: 400, data: { error: "invalid_input", issues: [] } }, expected: "The monitor refused this action. Try again." },
     { name: "a refusal with no body shows fixed copy", answer: { status: 400, data: null }, expected: "The monitor refused this action. Try again." },
     { name: "a state change says the list shows where the item is now", answer: { status: 409, data: { error: "conflict", reason: "item is answered" } }, expected: "Refused: the item changed state. The list shows where it is now." },
@@ -1786,7 +1786,7 @@ describe("a relay on its way", () => {
   // one copy per recipient under one send id, as the open list returns them: answered at the send, the title the text's first line
   const buildCopies = (recipients: Array<[string, Record<string, unknown>]>, facts: Record<string, unknown> = {}) =>
     recipients.map(([name, overrides], index) => buildItem({
-      id: 412 + index, kind: "relay", title: TITLE, body: BODY, options: [], isFreeTextAllowed: false, status: "answered",
+      id: 412 + index, kind: "relay", title: TITLE, body: BODY, options: [], status: "answered",
       askedAt: "2026-11-19T05:20:00.000Z", answeredAt: "2026-11-19T05:20:00.000Z", sendId: "relay-send-1",
       session: buildSession({ id: `5e55a0${index}0-0000-4000-8000-000000000000`, sessionIdPrefix: `5e55a0${index}0`, name, state: "live", isWaiting: true }),
       relay: { hop: 0, parent: null, sender, fetchedAt: null, redaction: null, lapsedAt: null, ...facts },
@@ -3233,8 +3233,8 @@ describe("order composer", () => {
 // spec §4.5 → two composers on one screen: the sheet's label names the item, the Orders label the people
 describe("the two composers told apart", () => {
   const labels = [
-    { name: "a decision's box is about the decision", item: buildItem({ id: 3, isFreeTextAllowed: true }), label: "Your own answer or a note on this decision (optional)" },
-    { name: "a report's box is an order on the report, to its session", item: buildItem({ id: 5, kind: "report", options: [], isFreeTextAllowed: true, session: buildSession({ name: "meadow" }) }), label: "Order to meadow on this report (optional)" },
+    { name: "a decision's box is about the decision", item: buildItem({ id: 3 }), label: "Your own answer or a note on this decision (optional)" },
+    { name: "a report's box is an order on the report, to its session", item: buildItem({ id: 5, kind: "report", options: [], session: buildSession({ name: "meadow" }) }), label: "Order to meadow on this report (optional)" },
   ];
   for (const row of labels) {
     test(`the sheet's label: ${row.name}`, () => {
@@ -4206,11 +4206,15 @@ describe("images in a composer", () => {
     assert.deepEqual([input?.props.accept, input?.props.multiple], ["image/png,image/jpeg,image/webp,image/gif", true]);
   });
 
-  // spec §6 → Foot, §9.8 → On an answer: images go only where the session asked for words, an approval-class decision included
+  // every open decision takes images beside its words, an approval-class decision included; a secret approval is decided by its option alone
+  const secretApproval = buildItem({
+    isApprovalClass: true,
+    scanApproval: { state: "pending", lineCount: 1, expiresAt: "2099-11-27T05:50:00.000Z", path: "/Users/owner/Desktop/git/glass-atrium/monitor/src/server/config.ts", rule: "SEC-013", agentType: "glass-atrium-dev-front", requestId: "6f1c2a9e-4b7d-4e21-9c3a-8d5f0b2e7a14" },
+  });
   const decisionBoxes = [
     { name: "a decision with a box", item: buildItem(), count: 1 },
     { name: "an approval-class decision with a box", item: buildItem({ isApprovalClass: true }), count: 1 },
-    { name: "a decision that takes no words", item: buildItem({ isFreeTextAllowed: false }), count: 0 },
+    { name: "a secret approval", item: secretApproval, count: 0 },
   ];
   for (const row of decisionBoxes) {
     test(`Add images on ${row.name}: ${row.count}`, () => {
@@ -4867,7 +4871,7 @@ describe("the secret-approval card", () => {
     lines: lines.map((line) => ({ hash: getLineHash(line), ...getLineDisplay(line) })),
   });
   const scanItem = (overrides: Record<string, unknown> = {}) => buildItem({
-    id: 77, title: "Secret-scan refusal: approve one write?", body: SCAN_BODY, isFreeTextAllowed: false, isApprovalClass: true, recommendedCode: "R2",
+    id: 77, title: "Secret-scan refusal: approve one write?", body: SCAN_BODY, isApprovalClass: true, recommendedCode: "R2",
     options: [
       { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
       { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line." },

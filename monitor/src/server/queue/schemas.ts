@@ -102,7 +102,8 @@ const itemFields = {
   title: requiredText(ITEM_TITLE_MAX),
   body: requiredText(MAX_TEXT),
   linkedDocIds: linkedDocIds(MAX_LINKED_DOCS),
-  isFreeTextAllowed: z.boolean().default(false),
+  // retired key a session registered before its removal still sends → accepted, its value dropped here; remove once no such session is live
+  isFreeTextAllowed: z.boolean().transform(() => undefined).optional(),
 };
 
 const reportSchema = z.strictObject({ kind: z.literal("report"), ...itemFields });

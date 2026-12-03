@@ -423,7 +423,7 @@ async function seedDecision(sessionId: string): Promise<bigint> {
     { code: "R1", label: "Keep the index", pros: "fast reads", cons: "slower writes" },
     { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
   ];
-  const item = await prisma.queueItem.create({ data: { kind: "decision", sessionId, title: "Keep the index?", body: "Reads or writes.", isFreeTextAllowed: true, options, recommendedCode: "R1" } });
+  const item = await prisma.queueItem.create({ data: { kind: "decision", sessionId, title: "Keep the index?", body: "Reads or writes.", options, recommendedCode: "R1" } });
   return item.id;
 }
 

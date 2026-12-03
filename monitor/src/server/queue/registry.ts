@@ -26,8 +26,8 @@ const NAME_PASS_PAGE = 500;
 export const AWAITING_IDS_LIMIT = 200;
 // Defined here, not in the owner views → registry stays below delivery/owner-views, no import cycle
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
-/** An item awaits its session's answer: a decision, or an item allowing a free-text reply; atrium-queue.bats binds the CLI's post-time marks to it */
-export const AWAITING_WHERE = { OR: [{ kind: "decision" }, { isFreeTextAllowed: true }] } satisfies Prisma.QueueItemWhereInput;
+/** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
+export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
   default: "default",

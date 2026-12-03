@@ -125,7 +125,6 @@ async function seedItem(sessionId: string, status: QueueItemStatus, nextAttempt 
       sessionId,
       title: "Nightly sweep report",
       body: "Sweep finished with 3 stale branches.",
-      isFreeTextAllowed: true,
       status,
       answerText: "Delete the stale branches.",
       nextAttempt,
@@ -273,7 +272,7 @@ describe("relay settlement", () => {
     test(row.name, async () => {
       const [senderId, recipientId] = [await seedSession(), await seedSession(row.recipient)];
       const { id: itemId } = await getPrisma().queueItem.create({
-        data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", isFreeTextAllowed: false, status: row.status },
+        data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status: row.status },
       });
       if (row.route !== undefined) await seedDelivery(itemId, row.route, -MINUTE_MS);
 
@@ -346,7 +345,7 @@ describe("monitor withdrawal of a secret-approval item whose request is gone", (
     secretRequests.delete(posted.requestId);
     const requestId = createRequest(sessionId);
     const item = await getPrisma().queueItem.create({
-      data: { kind: "decision", sessionId, title, body, options: options ?? [], recommendedCode, isFreeTextAllowed: false, isApprovalClass: true, secretRequestId: requestId },
+      data: { kind: "decision", sessionId, title, body, options: options ?? [], recommendedCode, isApprovalClass: true, secretRequestId: requestId },
     });
     return { itemId: item.id, requestId };
   };
@@ -440,7 +439,7 @@ describe("monitor withdrawal of a secret-approval item whose request is gone", (
     const foreign = await postApproval(outside);
     for (const { requestId } of [answered, foreign]) secretRequests.delete(requestId);
     const plain = await getPrisma().queueItem.create({
-      data: { kind: "decision", sessionId, title: "Pick the cache backend", body: "Two options fit.", isFreeTextAllowed: false, options: [{ code: "R1", label: "Postgres", pros: "no new service", cons: "slower" }, { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" }], recommendedCode: "R1" },
+      data: { kind: "decision", sessionId, title: "Pick the cache backend", body: "Two options fit.", options: [{ code: "R1", label: "Postgres", pros: "no new service", cons: "slower" }, { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" }], recommendedCode: "R1" },
     });
 
     await runSweepPass(buildDeps([sessionId]));

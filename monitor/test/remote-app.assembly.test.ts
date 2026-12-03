@@ -105,7 +105,7 @@ async function seedDecision(): Promise<bigint> {
     { code: "R2", label: "Drop the index", pros: "fast writes", cons: "slow reads" },
   ];
   const item = await getPrisma().queueItem.create({
-    data: { kind: "decision", sessionId, title: "Index choice", body: "Pick one.", isFreeTextAllowed: true, options, recommendedCode: "R1" },
+    data: { kind: "decision", sessionId, title: "Index choice", body: "Pick one.", options, recommendedCode: "R1" },
   });
   return item.id;
 }

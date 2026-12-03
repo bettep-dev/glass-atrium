@@ -104,7 +104,7 @@ const DECISION_OPTIONS = [
 
 async function seedItem(sessionId: string, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
   const item = await getPrisma().queueItem.create({
-    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", isFreeTextAllowed: true, ...overrides },
+    data: { kind: "report", sessionId, title: "Build finished", body: "All 12 suites green.", ...overrides },
   });
   return item.id;
 }
@@ -287,7 +287,7 @@ describe("answer record", () => {
     for (const status of ["answered", "delivering", "unacked", "held", "expired", "delivered", "withdrawn"] as const) {
       const relayId = await seedItem(recipient, {
         kind: "relay", fromSessionId: sender, relayHop: 0, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: "The relay suite is green.",
-        isFreeTextAllowed: false, status, relayClosedAt: status === "withdrawn" ? new Date() : null,
+        status, relayClosedAt: status === "withdrawn" ? new Date() : null,
       });
       const detail = (await send("GET", `/api/queue/owner/items/${relayId}`)).json();
       assert.deepEqual([detail.answerRecord, detail.isAnsweredOutside], [null, false], status);
@@ -310,7 +310,8 @@ describe("answer, reply, seen", () => {
       { name: "an option code", seed: {}, body: { code: "R2" }, status: 200, after: { status: "answered", answer: { code: "R2", text: null } } },
       { name: "a code and free text", seed: {}, body: { code: "R1", text: "and keep it partial" }, status: 200, after: { status: "answered", answer: { code: "R1", text: "and keep it partial" } } },
       { name: "a code that is not an option", seed: {}, body: { code: "R3" }, status: 400, after: { status: "open", answer: unanswered } },
-      { name: "free text when the item forbids it", seed: { isFreeTextAllowed: false }, body: { text: "my own idea" }, status: 400, after: { status: "open", answer: unanswered } },
+      { name: "free text alone", seed: {}, body: { text: "my own idea" }, status: 200, after: { status: "answered", answer: { code: null, text: "my own idea" } } },
+      { name: "free text on an approval-class decision", seed: { isApprovalClass: true }, body: { text: "not yet" }, status: 200, after: { status: "answered", answer: { code: null, text: "not yet" } } },
       { name: "neither code nor text", seed: {}, body: {}, status: 400, after: { status: "open", answer: unanswered } },
       { name: "an unknown key", seed: {}, body: { code: "R1", sessionId }, status: 400, after: { status: "open", answer: unanswered } },
       { name: "an item already answered", seed: { status: "answered" as const }, body: { code: "R1" }, status: 409, after: { status: "answered", answer: unanswered } },
@@ -348,13 +349,6 @@ describe("answer, reply, seen", () => {
     assert.equal((await getItemRow(seen)).status, "seen");
     assert.equal((await send("POST", `/api/queue/owner/items/${replied}/reply`, { text: "again" })).statusCode, 409);
     assert.equal((await send("POST", `/api/queue/owner/items/${seen}/seen`)).statusCode, 409);
-  });
-
-  test("a reply on a report that forbids free text is refused", async () => {
-    const itemId = await seedItem(await seedSession(), { isFreeTextAllowed: false });
-    const response = await send("POST", `/api/queue/owner/items/${itemId}/reply`, { text: "noted" });
-    assert.equal(response.statusCode, 400, response.body);
-    assert.equal((await getItemRow(itemId)).status, "open");
   });
 
   test("an unknown item id answers 404 and a malformed one 400", async () => {
@@ -410,6 +404,21 @@ describe("scan-approval answer and withdraw", () => {
       await blocker.end();
     }
   };
+
+  test("free text beside or instead of a code is refused with the option-code-only reason and decides nothing", async () => {
+    const rows = [
+      { name: "an approve with a note", body: { code: SECRET_APPROVAL_CODE.APPROVE, text: "approve it" } },
+      { name: "text alone", body: { text: "approve it" } },
+    ];
+    for (const row of rows) {
+      const posted = await postApproval();
+      const response = await send("POST", `/api/queue/owner/items/${posted.itemId}/answer`, row.body);
+      assert.deepEqual([response.statusCode, response.json().error, response.json().reason], [400, "free_text_not_allowed", "this item takes an option code only"], row.name);
+      const item = await getItemRow(BigInt(posted.itemId));
+      assert.deepEqual([item.status, item.answerCode, item.answerText], ["open", null, null], row.name);
+      assert.equal(secretRequests.find(posted.requestId)?.state, "pending", row.name);
+    }
+  });
 
   test("the owner's approve turns the request approved for exactly ten minutes from the recorded yes, its line removed and its hash kept", async () => {
     const { requestId, itemId, line } = await postApproval();
@@ -754,7 +763,7 @@ describe("list and item detail", () => {
     const sentAt = new Date(Date.now() - 60_000);
     const seedRelay = (overrides: Partial<Prisma.QueueItemUncheckedCreateInput>) => seedItem(recipient, {
       kind: "relay", fromSessionId: sender, relayHop: 0, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: "The relay suite is green.",
-      isFreeTextAllowed: false, status: "answered", askedAt: sentAt, ...overrides,
+      status: "answered", askedAt: sentAt, ...overrides,
     });
     const orderId = await seedItem(recipient);
     const onItsWay = { notFetched: await seedRelay({}), unackedFetched: await seedRelay({ status: "unacked", relayFetchedAt: sentAt }) };
@@ -1037,8 +1046,8 @@ describe("owner message send", () => {
       assert.deepEqual(response.json().items.map((item: { id: number }) => item.id).sort(), created.map((item) => Number(item.id)).sort(), row.name);
       for (const item of created) {
         assert.deepEqual(
-          [item.status, item.answerRoute, item.answerSignal, item.body, item.title, item.isFreeTextAllowed, item.answeredAt !== null],
-          ["answered", "message", row.signal, text, firstLine.trim().slice(0, 200), false, true],
+          [item.status, item.answerRoute, item.answerSignal, item.body, item.title, item.answeredAt !== null],
+          ["answered", "message", row.signal, text, firstLine.trim().slice(0, 200), true],
           row.name,
         );
       }
@@ -1276,7 +1285,6 @@ describe("order history", () => {
       kind: "message",
       title: "Rebase onto main.",
       body: "Rebase onto main.",
-      isFreeTextAllowed: false,
       status: "delivered",
       answeredAt,
       answerRoute: "message",
@@ -1352,7 +1360,7 @@ describe("order history", () => {
     const keptCopy = await seedMessage(kept, minutesAgo(30), { sendId });
     await seedMessage(probe, minutesAgo(30), { sendId });
     await seedReply(probe, minutesAgo(20), "delivered");
-    const relay = { kind: "relay" as const, fromSessionId: kept, relayHop: 0, sendId: randomUUID(), isFreeTextAllowed: false, status: "answered" as const };
+    const relay = { kind: "relay" as const, fromSessionId: kept, relayHop: 0, sendId: randomUUID(), status: "answered" as const };
     await seedItem(probe, relay);
     await getPrisma().queueSession.update({ where: { sessionId: probe }, data: { isProbe: true } });
 
@@ -1401,7 +1409,7 @@ describe("relay history", () => {
   function seedRelay(from: string, to: string, askedAt: Date, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
     return seedItem(to, {
       kind: "relay", fromSessionId: from, relayHop: 0, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: text,
-      isFreeTextAllowed: false, status: "delivered", askedAt, deliveredAt: askedAt, relayFetchedAt: askedAt, ...overrides,
+      status: "delivered", askedAt, deliveredAt: askedAt, relayFetchedAt: askedAt, ...overrides,
     });
   }
 
@@ -1575,7 +1583,7 @@ describe("done items", () => {
       seenReport: await seedItem(mine, { status: "seen", closedAt: closedAt.seen }),
     };
     await seedItem(mine);
-    await seedItem(mine, { kind: "message", title: "Rebase onto main.", body: "Rebase onto main.", isFreeTextAllowed: false, status: "delivered", answeredAt: minutesAgo(5), answerRoute: "message", answerSignal: "fetch_metadata" });
+    await seedItem(mine, { kind: "message", title: "Rebase onto main.", body: "Rebase onto main.", status: "delivered", answeredAt: minutesAgo(5), answerRoute: "message", answerSignal: "fetch_metadata" });
     await seedItem(probe, { status: "seen", closedAt: minutesAgo(5) });
 
     const response = await getDone(`sessionIds=${mine},${probe}`);
@@ -1640,7 +1648,7 @@ describe("relay redaction", () => {
     const deliveredAt = new Date(Date.now() - 60_000);
     return seedItem(recipient, {
       kind: "relay", fromSessionId: sender, relayHop: 1, sendId: randomUUID(), title: "Rebased feature/queue-mcp onto main", body: text,
-      isFreeTextAllowed: false, status: "delivered", deliveredAt, relayFetchedAt: deliveredAt, askedAt: new Date(Date.now() - 120_000), ...overrides,
+      status: "delivered", deliveredAt, relayFetchedAt: deliveredAt, askedAt: new Date(Date.now() - 120_000), ...overrides,
     });
   }
 
@@ -1737,7 +1745,7 @@ describe("relay redaction", () => {
   test("refuses replacement text, an owner message, a report, a request without the page-origin signal and any session route", async () => {
     const rows = [
       { name: "replacement text in the body", itemId: await seedRelay(), call: (id: bigint) => redact(id, { text: "nothing happened" }), status: 400 },
-      { name: "an owner message", itemId: await seedItem(await seedSession(), { kind: "message", isFreeTextAllowed: false, status: "delivered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" }), call: (id: bigint) => redact(id), status: 409 },
+      { name: "an owner message", itemId: await seedItem(await seedSession(), { kind: "message", status: "delivered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" }), call: (id: bigint) => redact(id), status: 409 },
       { name: "a report", itemId: await seedItem(await seedSession()), call: (id: bigint) => redact(id), status: 409 },
       { name: "no page-origin header", itemId: await seedRelay(), call: (id: bigint) => redact(id, undefined, { headers: {} }), status: 403 },
       { name: "a session route", itemId: await seedRelay(), call: (id: bigint) => send("POST", `/api/queue/items/${id}/redact`, { sessionId: randomUUID() }, { headers: {} }), status: 404 },

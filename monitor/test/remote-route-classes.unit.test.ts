@@ -125,7 +125,9 @@ const GONE_WITHDRAWAL_CID = "wf_1d900d44-32f";
 const LISTENER_OFF_RULING = "SR-6b";
 // the owner order send key (SR-8): replay answer, 409 on other content, one row per key
 const ORDER_SEND_KEY_RULING = "SR-8";
-// each clause the SR-4 ruling, its sign-off and the SR-8 sign-off replaced, and its signed text in full
+// the queue input box on every open report and decision, a secret-approval item code-only (SR-9)
+const INPUT_ALWAYS_RULING = "SR-9";
+// each clause the SR-4 ruling, its sign-off and the SR-8 and SR-9 sign-offs replaced, and its signed text in full
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -149,6 +151,18 @@ const RESIGNED_CLAUSES = [
     replaced: "up to 8 image ids of unused uploads from the last day, bound writes only",
     signed:
       "up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index with no expiry, where a repeat with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, and any other content under that key is refused with 409 send_key_reused carrying none of the stored order, bound writes only",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/answer",
+    replaced:
+      "free text only where the item allows it, at most 20000 chars, up to 8 unique image ids of unused uploads from the last day taken only where free text is allowed and claimed",
+    signed:
+      "free text on every open decision except a secret-approval item, which takes an option code only, at most 20000 chars, up to 8 unique image ids of unused uploads from the last day taken only beside a code or text, never on a secret-approval item and claimed",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/reply",
+    replaced: "handlers read: open report that allows a reply, text",
+    signed: "handlers read: open report, text",
   },
 ];
 // SHA-256 over every row's `route reason` line as the scan-reasons sign-off signed them
@@ -265,9 +279,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the order send-key ruling", () => {
+  test("the latest sign-off names the reviewer and the input-always ruling", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [ORDER_SEND_KEY_RULING] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [INPUT_ALWAYS_RULING] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -320,6 +334,7 @@ describe("reviewer sign-offs", () => {
         [[SCAN_REASONS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, GONE_WITHDRAWAL_CID],
         [[GONE_WITHDRAWAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, LISTENER_OFF_RULING],
         [[LISTENER_OFF_RULING], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, ORDER_SEND_KEY_RULING],
+        [[ORDER_SEND_KEY_RULING], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, INPUT_ALWAYS_RULING],
       ],
     );
   });

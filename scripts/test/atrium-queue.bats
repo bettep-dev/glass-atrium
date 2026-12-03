@@ -1191,13 +1191,12 @@ start_wait_line() {
 }
 WAIT_RUNS_LINE="next: a wait of this session already runs — owner answers and messages reach this session through it; start no other wait"
 
-@test "a decision or a report allowing a reply prints the start-wait line after the id line; a no-reply report only the id" {
+@test "a decision prints the start-wait line after the id line; a report only the id" {
   start_stub
   set_reply 201 '{"id":17}'
   local row kind item expected start_line
   start_line="$(start_wait_line)"
-  local no_reply_report="${REPORT/\"isFreeTextAllowed\":true/\"isFreeTextAllowed\":false}"
-  for row in "decision|${DECISION}|2" "report|${REPORT}|2" "report|${no_reply_report}|1"; do
+  for row in "decision|${DECISION}|2" "report|${REPORT}|1"; do
     IFS='|' read -r kind item expected <<<"${row}"
     run_cli "${kind}" - <<<"${item}"
     [[ "${status}" -eq 0 && "${lines[0]}" == "posted ${kind} item 17" && "${#lines[@]}" -eq "${expected}" ]] || {
@@ -1225,28 +1224,26 @@ mark_awaiting() {
 
 @test "a post leaves its item awaiting exactly when the monitor's register rule lists it, newest first" {
   local rule
-  # the monitor's rule as JSON: [{ kind: "decision" }, ...] → [{"kind":"decision"}, ...]
-  rule="$(sed -n 's/^export const AWAITING_WHERE = { OR: \(\[.*\]\) } satisfies .*;$/\1/p' \
+  # the monitor's rule as JSON: { kind: "decision" } → {"kind":"decision"}
+  rule="$(sed -n 's/^export const AWAITING_WHERE = \({.*}\) satisfies .*;$/\1/p' \
     "${GA}/monitor/src/server/queue/registry.ts" | sed -E 's/([A-Za-z]+):/"\1":/g')"
-  jq -e 'type == "array" and length > 0' <<<"${rule}" >/dev/null || {
+  jq -e 'type == "object" and length > 0' <<<"${rule}" >/dev/null || {
     echo "no AWAITING_WHERE in registry.ts: [${rule}]"
     return 1
   }
   start_stub
-  local row kind id flag item expected=""
-  for row in "decision|9|false" "decision|10|true" "report|17|true" "report|18|false"; do
-    IFS='|' read -r kind id flag <<<"${row}"
+  local row kind id item expected=""
+  for row in "decision|9" "report|17" "decision|10" "report|18"; do
+    IFS='|' read -r kind id <<<"${row}"
     if [[ "${kind}" == decision ]]; then item="${DECISION}"; else item="${REPORT}"; fi
-    item="$(jq -c --argjson flag "${flag}" '.isFreeTextAllowed = $flag' <<<"${item}")"
     set_reply 201 "{\"id\":${id}}"
     run_cli "${kind}" - <<<"${item}"
     [[ "${status}" -eq 0 ]] || {
-      echo "row ${kind}/${flag}: status=${status} ${output}${stderr}"
+      echo "row ${kind}/${id}: status=${status} ${output}${stderr}"
       return 1
     }
-    if jq -e --argjson rule "${rule}" --arg kind "${kind}" --argjson flag "${flag}" \
-      '{kind: $kind, isFreeTextAllowed: $flag} as $item | any($rule[]; to_entries | all(.value == $item[.key]))' \
-      <<<'null' >/dev/null; then
+    if jq -e --argjson rule "${rule}" --arg kind "${kind}" \
+      '{kind: $kind} as $item | $rule | to_entries | all(.value == $item[.key])' <<<'null' >/dev/null; then
       expected="${id}${expected:+$'\n'}${expected}"
     fi
   done

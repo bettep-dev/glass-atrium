@@ -183,7 +183,6 @@ export interface OwnerItemView {
   linkedDocIds: number[];
   options: Prisma.JsonValue;
   recommendedCode: string | null;
-  isFreeTextAllowed: boolean;
   isApprovalClass: boolean;
   status: string;
   queuePosition: number;
@@ -501,7 +500,6 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     linkedDocIds: item.linkedDocIds.map(Number),
     options: item.options,
     recommendedCode: item.recommendedCode,
-    isFreeTextAllowed: item.isFreeTextAllowed,
     isApprovalClass: item.isApprovalClass,
     status: item.status,
     queuePosition: Number(item.queuePosition),

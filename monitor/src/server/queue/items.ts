@@ -50,7 +50,6 @@ export interface QueueItemView {
   linkedDocIds: number[];
   options: Prisma.JsonValue;
   recommendedCode: string | null;
-  isFreeTextAllowed: boolean;
   isApprovalClass: boolean;
   status: string;
   nextAttempt: number;
@@ -184,7 +183,7 @@ async function deleteUnlinkedItem(itemId: number, requestId: string): Promise<vo
 
 function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput {
   if (body.kind === "secret-approval") {
-    return { ...SECRET_APPROVAL_ITEM, kind: "decision", sessionId: body.sessionId, isFreeTextAllowed: false, isApprovalClass: true, secretRequestId: body.requestId };
+    return { ...SECRET_APPROVAL_ITEM, kind: "decision", sessionId: body.sessionId, isApprovalClass: true, secretRequestId: body.requestId };
   }
   const shared = {
     kind: body.kind,
@@ -192,7 +191,6 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
     title: body.title,
     body: body.body,
     linkedDocIds: body.linkedDocIds.map(BigInt),
-    isFreeTextAllowed: body.isFreeTextAllowed,
   };
   if (body.kind === "report") return shared;
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
@@ -217,7 +215,6 @@ function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "sourc
     linkedDocIds: item.linkedDocIds.map(Number),
     options: item.options,
     recommendedCode: item.recommendedCode,
-    isFreeTextAllowed: item.isFreeTextAllowed,
     isApprovalClass: item.isApprovalClass,
     status: item.status,
     nextAttempt: item.nextAttempt,

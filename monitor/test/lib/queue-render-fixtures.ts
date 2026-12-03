@@ -115,7 +115,7 @@ function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minut
 function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>): OwnerItemView {
   return {
     id, kind: "decision", title: "", body: "", linkedDocIds: [], options: [], recommendedCode: null,
-    isFreeTextAllowed: true, isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
+    isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
     answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, sendId: null,
     attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [],
     deviation: null, skipReason: null, canResend: false, relay: null, scanApproval: null,
@@ -126,7 +126,7 @@ function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>):
 // one copy per recipient, as createMessages writes them: one send id, one answeredAt, one body
 function buildOrderCopies(firstId: number, send: { sendId: string; minutesAgo: number; text: string; to: Array<[SessionKey, Partial<OwnerItemView>]>; images?: ImageView[] }): OwnerItemView[] {
   return send.to.map(([key, fields], index) => buildItem(firstId + index, key, {
-    kind: "message", title: send.text.split("\n")[0], body: send.text, isFreeTextAllowed: false, status: "delivered",
+    kind: "message", title: send.text.split("\n")[0], body: send.text, status: "delivered",
     askedAt: getAt(send.minutesAgo), answeredAt: getAt(send.minutesAgo), sendId: send.sendId,
     attachments: send.images ?? [], answerRecord: { route: "message", signal: "fetch_metadata" },
     ...fields,
@@ -712,7 +712,7 @@ export function withSenderKey(sender: RelaySender): OwnerRelaySender {
 function buildRelayCopies(send: RelaySend): OwnerItemView[] {
   const sender = buildRelaySender(send.from);
   return send.to.map(([key, copy], index) => buildItem(send.firstId + index, key, {
-    kind: "relay", title: send.text.split("\n")[0], body: send.text, isFreeTextAllowed: false,
+    kind: "relay", title: send.text.split("\n")[0], body: send.text,
     status: copy.lapsedAt ? "withdrawn" : copy.deliveredAt ? "delivered" : "answered",
     askedAt: getAt(send.minutesAgo), answeredAt: getAt(send.minutesAgo), deliveredAt: copy.deliveredAt ?? null, sendId: send.sendId,
     linkedDocIds: send.linkedDocIds ?? [],
@@ -873,7 +873,7 @@ function buildScanItem(id: number, fields: Partial<OwnerItemView>): OwnerItemVie
       { code: "R1", label: "Approve this write once", pros: "The refused write lands as written.", cons: "A real secret in a line would be written to the file." },
       { code: "R2", label: "Decline", pros: "Nothing is written and the request is dropped.", cons: "The session rewrites the line, e.g. as an environment-variable reference." },
     ],
-    recommendedCode: "R2", isFreeTextAllowed: false, isApprovalClass: true, ...fields,
+    recommendedCode: "R2", isApprovalClass: true, ...fields,
   });
 }
 

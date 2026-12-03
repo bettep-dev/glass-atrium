@@ -160,7 +160,7 @@ queue_create_item() {
       queue_warn "item ${id} is posted, but the turn record could not be written — make the record step"
     }
   fi
-  queue_print_post_result "${kind}" "${session_id}" "${id}" "$2" "${is_recorded}"
+  queue_print_post_result "${kind}" "${session_id}" "${id}" "${is_recorded}"
 }
 
 # <kind> <item JSON> → 0 for a report or a decision, or a secret-approval whose item, its kind key aside, is its UUID
@@ -192,17 +192,17 @@ queue_build_item_body() {
       + {kind: $kind, sessionId: $sessionId}' <<<"$3" 2>/dev/null
 }
 
-# <kind> <session id> <item id> <item JSON> <is recorded: true, false or empty> → the post result; a decision or a
-# secret-approval, or a report allowing a reply, awaits
+# <kind> <session id> <item id> <is recorded: true, false or empty> → the post result; a decision or a secret-approval
+# awaits, a report never
 queue_print_post_result() {
-  local is_awaiting next=""
-  is_awaiting="$(jq -r --arg kind "$1" '$kind != "report" or .isFreeTextAllowed == true' <<<"$4")"
+  local is_awaiting=false next=""
+  [[ "$1" == report ]] || is_awaiting=true
   if [[ "${is_awaiting}" == true ]]; then
     queue_put_awaiting_item "$2" "$3"
     next="$(queue_get_wait_step "$2")"
   fi
   jq -nc --argjson id "$3" --arg kind "$1" --argjson isAwaiting "${is_awaiting}" --arg next "${next}" \
-    --arg isRecorded "${5:-}" '{$id, $kind, $isAwaiting, next: ($next | if . == "" then null else . end)}
+    --arg isRecorded "${4:-}" '{$id, $kind, $isAwaiting, next: ($next | if . == "" then null else . end)}
       + if $isRecorded == "" then {} else {isRecorded: ($isRecorded == "true")} end' | queue_print_json
 }
 
