@@ -54,7 +54,7 @@ function getAnimation(bytes: Buffer, facts: ImageFacts): { count: number; area: 
   const area = facts.width * facts.height;
   if (facts.type === "gif") return getGifFrames(bytes, facts);
   if (facts.type === "webp") return { count: getWebpFrameCount(bytes), area };
-  if (facts.type === "png") return { count: getPngFrameCount(bytes), area };
+  if (facts.type === "png") return { count: getPngFrameCount(bytes, facts), area };
   return null;
 }
 
@@ -152,9 +152,10 @@ function getWebpFrameCount(bytes: Buffer): number {
 /**
  * APNG frames: the larger of the acTL count (read before the first IDAT, as a player reads it) and the fcTL chunks present → an acTL
  * claiming fewer frames than it holds is bounded by the chunks, and one cut short has no known count → Infinity, refused.
- * Every fcTL sits inside the header canvas, so frames × the header's area bounds the decoded pixels. A chunk running past the end stops the walk.
+ * A whole fcTL under 26 bytes, of zero size or outside the header canvas → Infinity, refused; so frames × the header's area bounds the
+ * decoded pixels without trusting the decoder. A chunk running past the end stops the walk.
  */
-function getPngFrameCount(bytes: Buffer): number {
+function getPngFrameCount(bytes: Buffer, canvas: PixelSize): number {
   const frames = { declared: 0, controls: 0, isImageDataSeen: false };
   for (let offset = 8; offset + 8 <= bytes.length; ) {
     const size = bytes.readUInt32BE(offset);
@@ -165,9 +166,17 @@ function getPngFrameCount(bytes: Buffer): number {
       frames.declared = bytes.readUInt32BE(offset + 8);
     }
     if (!isWhole) break;
+    if (type === "fcTL" && !isPngFrameInCanvas(bytes.subarray(offset + 8, offset + 8 + size), canvas)) return Infinity;
     if (type === "fcTL") frames.controls += 1;
     if (type === "IDAT") frames.isImageDataSeen = true;
     offset += 12 + size;
   }
   return Math.max(frames.declared, frames.controls, 1);
+}
+
+// fcTL data: sequence number, width, height, x and y offset (uint32 each), then delays, dispose and blend → 26 bytes
+function isPngFrameInCanvas(control: Buffer, canvas: PixelSize): boolean {
+  if (control.length < 26) return false;
+  const frame = { width: control.readUInt32BE(4), height: control.readUInt32BE(8), x: control.readUInt32BE(12), y: control.readUInt32BE(16) };
+  return frame.width > 0 && frame.height > 0 && frame.x + frame.width <= canvas.width && frame.y + frame.height <= canvas.height;
 }

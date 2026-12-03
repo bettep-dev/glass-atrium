@@ -221,6 +221,18 @@ const RESIGNED_CLAUSES = [
     signed:
       "serves image bytes with content type from the stored sniffed type only, nosniff, same-origin resource policy and the sandbox CSP on both dispositions; the download flag sets an attachment disposition whose file name comes from the label, stripped of control and path characters, with its extension forced to the sniffed type and a <uuid>.<ext> ASCII fallback; any same-user local process can read any image by id (accepted residual: same OS-user boundary as the folder on disk).",
   },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "stamps a relay's first fetch; no credential beyond a named session id",
+    signed:
+      "stamps a relay's first fetch; no credential beyond a named session id. Point (4) reads: an agent-class route returns an upload only when it is linked to an item of the asking session (the owner's images there as image views with their file paths, the session's own uploads as id and label only) and never returns, as bytes, id or path, an upload by another session or an owner upload not linked to that session's item.",
+  },
+  {
+    route: "GET /api/queue/owner/images/:id",
+    replaced: "(accepted residual: same OS-user boundary as the folder on disk).",
+    signed:
+      "(accepted residual: same OS-user boundary as the folder on disk). Session images keep their metadata (EXIF and text chunks) in slice 1; they reach the owner's own devices only, and a strip is required before any route sends them further.",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";

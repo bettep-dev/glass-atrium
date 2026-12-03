@@ -242,13 +242,32 @@ describe("pixel bounds", () => {
     return bytes;
   }
 
-  // acTL claiming `frames`, then `fcTls` frame-control chunks, between IHDR and IDAT; chunk CRCs left zero (the walk reads none)
+  // acTL claiming `frames`, then `fcTls` frame controls each covering the whole canvas, between IHDR and IDAT
   function buildApng(width: number, height: number, frames: number, fcTls = frames): Buffer {
-    const png = buildPng(width, height);
+    const controls = Array.from({ length: fcTls }, () => buildFrameControl({ width, height }));
+    return insertPngChunks(buildPng(width, height), [buildAnimationControl(frames), ...controls]);
+  }
+
+  // chunk CRCs left zero (the walk reads none); after IHDR, or after IDAT just before IEND
+  function insertPngChunks(png: Buffer, chunks: Buffer[], isAfterImageData = false): Buffer {
+    const at = isAfterImageData ? png.length - 12 : 33;
+    return Buffer.concat([png.subarray(0, at), ...chunks, png.subarray(at)]);
+  }
+
+  function buildAnimationControl(frames: number): Buffer {
     const control = Buffer.alloc(8);
     control.writeUInt32BE(frames, 0);
-    const chunks = [buildPngChunk("acTL", control), ...Array.from({ length: fcTls }, () => buildPngChunk("fcTL", Buffer.alloc(26)))];
-    return Buffer.concat([png.subarray(0, 33), ...chunks, png.subarray(33)]);
+    return buildPngChunk("acTL", control);
+  }
+
+  // fcTL: sequence, width, height, x and y offset (uint32 each), delays, dispose and blend → 26 bytes, `size` cuts it
+  function buildFrameControl(frame: { width: number; height: number; x?: number; y?: number }, size = 26): Buffer {
+    const control = Buffer.alloc(26);
+    control.writeUInt32BE(frame.width, 4);
+    control.writeUInt32BE(frame.height, 8);
+    control.writeUInt32BE(frame.x ?? 0, 12);
+    control.writeUInt32BE(frame.y ?? 0, 16);
+    return buildPngChunk("fcTL", control.subarray(0, size));
   }
 
   function buildPngChunk(type: string, data: Buffer): Buffer {
@@ -352,6 +371,25 @@ describe("pixel bounds", () => {
       { name: "an APNG whose 5 frames on a 25-megapixel canvas pass 100 million frame-pixels", bytes: buildApng(5_000, 5_000, 5), error: "animation_too_large" },
       { name: "an APNG whose acTL claims 1 frame over 101 frame controls", bytes: buildApng(1, 1, 1, 101), error: "animation_too_large" },
       { name: "an APNG cut inside its acTL", bytes: buildApng(1, 1, 2).subarray(0, 33 + 8 + 4), error: "animation_too_large" },
+      { name: "an APNG whose acTL claims 101 frames over 2 frame controls", bytes: buildApng(1, 1, 101, 2), error: "animation_too_large" },
+      {
+        name: "an APNG whose acTL follows the first IDAT, with 101 frame controls",
+        bytes: insertPngChunks(buildPng(1, 1), [buildAnimationControl(1), ...Array.from({ length: 101 }, () => buildFrameControl({ width: 1, height: 1 }))], true),
+        error: "animation_too_large",
+      },
+      {
+        name: "an APNG frame control whose frame runs past the canvas's right edge",
+        bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 2, x: 1 })]),
+        error: "animation_too_large",
+      },
+      {
+        name: "an APNG frame control whose frame runs past the canvas's bottom edge",
+        bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 2, y: 1 })]),
+        error: "animation_too_large",
+      },
+      { name: "an APNG frame control of zero width", bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 0, height: 2 })]), error: "animation_too_large" },
+      { name: "an APNG frame control of zero height", bytes: insertPngChunks(buildPng(2, 2), [buildAnimationControl(1), buildFrameControl({ width: 2, height: 0 })]), error: "animation_too_large" },
+      { name: "an APNG frame control cut to 20 bytes", bytes: insertPngChunks(buildPng(1, 1), [buildAnimationControl(1), buildFrameControl({ width: 1, height: 1 }, 20)]), error: "animation_too_large" },
     ];
     for (const row of refused) {
       const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count() };
