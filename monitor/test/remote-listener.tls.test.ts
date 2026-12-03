@@ -317,6 +317,19 @@ test("closing the opened listener force-ends connections no request completes on
   assert.equal(forced, held.length);
 });
 
+/**
+ * Grace reference armed just before the close → same-duration Node timers fire in arming order → over before the close's grace timer can force an end.
+ * Timers run on the loop's whole-millisecond clock → an elapsed `performance.now()` reads up to 1 ms under a grace the timer kept.
+ * @returns whether the grace is over
+ */
+function createGraceTimer(): () => boolean {
+  let isOver = false;
+  setTimeout(() => {
+    isOver = true;
+  }, REMOTE_TIMEOUTS.CLOSE_GRACE_MS).unref();
+  return () => isOver;
+}
+
 test("a close that fails early still waits out the grace before force-ending a connection mid-request, then reports the failure", async () => {
   const app = Fastify();
   setRemoteSocketLimits(app, buildRefusalLog());
@@ -341,11 +354,13 @@ test("a close that fails early still waits out the grace before force-ending a c
   // the instance's close rejects at once while the real close goes on underneath
   const close = app.close.bind(app);
   Object.assign(app, { close: () => Promise.all([close(), Promise.reject(new Error("close failed early"))]) });
+  const isGraceOver = createGraceTimer();
   const start = performance.now();
-  const closing = closeRemoteApp(app).then(() => "closed", (error: Error) => error.message);
+  // read at the report → right after the forced end, never a loop turn later at the peer's close event
+  const closing = closeRemoteApp(app).then(() => ["closed", isGraceOver()], (error: Error) => [error.message, isGraceOver()]);
   await ended;
   const endedMs = performance.now() - start;
-  assert.deepEqual([await closing, endedMs >= REMOTE_TIMEOUTS.CLOSE_GRACE_MS - 50], ["close failed early", true], `ended after ${endedMs} ms`);
+  assert.deepEqual(await closing, ["close failed early", true], `ended after ${endedMs} ms`);
 });
 
 /** One owner answer from the device's page → its status, or the transport error when the connection ends before a whole answer. */
@@ -444,8 +459,10 @@ test("an answer still in its handler when the close grace ends is cut off, stand
     apps.push(first.app);
     const sent = postAnswer(first.port, tls.cert, presented, itemId).then(String, (error: NodeJS.ErrnoException) => error.code ?? error.message);
     await waitForLockWaiter(3_000);
+    const isGraceOver = createGraceTimer();
     const startedAt = performance.now();
     const forced = await closeRemoteApp(first.app);
+    const isClosedAfterGrace = isGraceOver();
     const closedMs = performance.now() - startedAt;
     const cut = await sent;
     lock.release();
@@ -455,7 +472,7 @@ test("an answer still in its handler when the close grace ends is cut off, stand
     apps.push(second.app);
     const resent = await postAnswer(second.port, tls.cert, presented, itemId);
     const after = await prisma.queueItem.findUniqueOrThrow({ where: { id: itemId } });
-    assert.ok(forced >= 1 && closedMs >= REMOTE_TIMEOUTS.CLOSE_GRACE_MS && closedMs <= 5_000, `forced ${forced} after ${closedMs} ms`);
+    assert.ok(forced >= 1 && isClosedAfterGrace && closedMs <= 5_000, `forced ${forced} after ${closedMs} ms, grace over: ${isClosedAfterGrace}`);
     assert.equal(cut, "ECONNRESET", "the page sees a transport failure, never a status");
     assert.equal(resent, 409);
     assert.deepEqual([after.status, after.answerCode, after.answeredAt?.getTime()], ["answered", "R1", answered.answeredAt?.getTime()]);
