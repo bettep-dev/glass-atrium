@@ -25,6 +25,7 @@ import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { getRouteClass } from "../src/server/remote/route-classes.js";
 import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
+import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { createStandInTls } from "./lib/remote-tls.js";
@@ -32,6 +33,10 @@ import { createStandInTls } from "./lib/remote-tls.js";
 const HOST = "owner-mac.local:16146";
 const ORIGIN = `https://${HOST}`;
 const PHONE = "192.168.0.31";
+// the Mac page's own host on a port no live monitor uses → requests are injected, nothing listens
+const LOOPBACK_PORT = 16245;
+const LOOPBACK_HOST = `127.0.0.1:${LOOPBACK_PORT}`;
+const SEND_URL = "/api/queue/owner/messages/send";
 const SUITE_MARKER = `remote-audit-target-${randomUUID()}`;
 // a real 3 × 2 PNG (queue.images.route.test.ts → IMAGE.png)
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
@@ -47,6 +52,7 @@ const rows = new Map<bigint, AuditRow>();
 const presented = randomBytes(32).toString("base64url");
 const device: DeviceSummary = { id: 41n, label: "Owner phone" };
 const trackedImageIds: string[] = [];
+const trackedSessionIds: string[] = [];
 let nextAuditId = 1n;
 let remote: FastifyInstance;
 let local: FastifyInstance;
@@ -63,6 +69,7 @@ before(async () => {
   tlsDir = tls.dir;
   const getHosts = () => new Set([HOST]);
   const getPageOrigins = () => new Set([ORIGIN]);
+  const queue = { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" };
   remote = await buildRemoteApp({
     tls,
     listener: { kind: "remote", getHosts, getPageOrigins },
@@ -88,12 +95,13 @@ before(async () => {
     },
     registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
     device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
-    queue: { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" },
+    queue,
   });
   await remote.ready();
   // documents are created by local agents only (POST /api/clauded-docs is agent class) → seeded over a loopback-style app
   local = Fastify({ logger: false });
   await registerClaudedDocsRoutes(local);
+  await registerQueueRoutes(local, { ...queue, port: LOOPBACK_PORT });
   await local.ready();
 });
 
@@ -103,6 +111,8 @@ after(async () => {
   const prisma = getPrisma();
   await prisma.$executeRaw`DELETE FROM monitor.documents WHERE title LIKE ${`%${SUITE_MARKER}%`}`;
   await prisma.queueImage.deleteMany({ where: { id: { in: trackedImageIds } } });
+  await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await unlockQueueRows();
   await disconnectPrisma();
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
@@ -207,5 +217,63 @@ describe("a remote mutation's audit row", () => {
     const { row } = await sendRemote({ method: "PUT", url: `/api/clauded-docs/${doc.id}`, payload: { expected_hash: doc.contentHash, html_body: getHtmlBody(secretSalt) } });
     const recorded = JSON.stringify(row, (_key, value: unknown) => (typeof value === "bigint" ? String(value) : value));
     assert.ok(!recorded.includes(secretSalt) && !recorded.includes(presented), recorded);
+  });
+});
+
+// a device resending an order the Mac page sent, under the page's key → the page's order stands alone
+describe("an owner order repeated from a registered device under the key the Mac page sent it with", () => {
+  async function seedSession(): Promise<string> {
+    const sessionId = randomUUID();
+    trackedSessionIds.push(sessionId);
+    await getPrisma().queueSession.create({
+      data: {
+        sessionId,
+        isConfigDirSet: false,
+        profileLabel: "default",
+        cwd: "/Users/owner/Desktop/git/glass-atrium/monitor",
+        worktreeRoot: `/Users/owner/Desktop/git/wt-${sessionId.slice(0, 8)}`,
+        processStartTime: "Mon Nov  9 08:01:12 2026",
+        socketPath: null,
+        state: "live",
+        lastSeenAt: new Date(),
+        pid: 700_000 + Math.floor(Math.random() * 100_000),
+      },
+    });
+    return sessionId;
+  }
+
+  async function sendFromPage(order: object): Promise<{ sendId: string; items: Array<{ id: number; sessionId: string }> }> {
+    const response = await local.inject({ method: "POST", url: SEND_URL, headers: { host: LOOPBACK_HOST, "sec-fetch-site": "same-origin" }, payload: order });
+    assert.equal(response.statusCode, 201, response.body);
+    return response.json();
+  }
+
+  const countMessages = (sessionId: string) => getPrisma().queueItem.count({ where: { sessionId, kind: "message" } });
+
+  test("the same order answers 201 with the page's send, creates nothing, and the gate's row says this request created nothing", async () => {
+    const target = await seedSession();
+    const order = { sessionIds: [target], text: "Rebase onto main.", sendKey: randomUUID() };
+    const sent = await sendFromPage(order);
+
+    const { status, body, row } = await sendRemote({ method: "POST", url: SEND_URL, payload: order });
+
+    assert.deepEqual(
+      [status, JSON.parse(body), row.result, row.target],
+      [201, sent, "success", { itemIds: sent.items.map((item) => item.id), isCreated: false }],
+    );
+    assert.equal(await countMessages(target), 1);
+  });
+
+  test("another text under the key answers 409 carrying no text and no id of either order", async () => {
+    const target = await seedSession();
+    const order = { sessionIds: [target], text: "Rebase onto main.", sendKey: randomUUID() };
+    const sent = await sendFromPage(order);
+    const otherText = `Ship lumen ${randomUUID()}`;
+
+    const { status, body } = await sendRemote({ method: "POST", url: SEND_URL, payload: { ...order, text: otherText } });
+
+    const leaked = [order.text, otherText, sent.sendId, ...sent.items.flatMap((item) => [String(item.id), item.sessionId])].filter((value) => body.includes(value));
+    assert.deepEqual([status, JSON.parse(body).error, leaked], [409, "send_key_reused", []]);
+    assert.equal(await countMessages(target), 1);
   });
 });

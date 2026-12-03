@@ -24,7 +24,7 @@ import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server
 import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
-import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 
 const PORT = 16145;
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
@@ -1242,6 +1242,27 @@ describe("owner message send", () => {
         assert.deepEqual([response.statusCode, response.json().error, response.body.includes(otherText)], [409, "send_key_reused", false], row.name);
       }
       assert.equal((await getMessages([harbor, meadow])).length, 1);
+    });
+
+    test("a keyed repeat whose insert breaks another unique index answers that failure, never the stored order", async () => {
+      const target = await seedSession();
+      const body = { sessionIds: [target], text: "Rebase onto main.", sendKey: randomUUID() };
+      const first = await sendOrder(body);
+      assert.equal(first.statusCode, 201, first.body);
+      const headId = BigInt(first.json().items[0].id);
+
+      // the item id sequence rewound onto the head row → the repeat's insert breaks the primary key, not the send key
+      const repeat = await withQueueRowsExclusive(async () => {
+        await getPrisma().$executeRaw`SELECT setval(pg_get_serial_sequence('monitor.queue_items', 'id'), ${headId}, false)`;
+        try {
+          return await sendOrder(body);
+        } finally {
+          await getPrisma().$executeRaw`SELECT setval(pg_get_serial_sequence('monitor.queue_items', 'id'), (SELECT max(id) FROM monitor.queue_items))`;
+        }
+      });
+
+      assert.deepEqual([repeat.statusCode, repeat.json().error, String(repeat.json().reason).includes("queue_items_pkey")], [400, "invalid_input", true], repeat.body);
+      assert.equal((await getMessages([target])).length, 1);
     });
   });
 });

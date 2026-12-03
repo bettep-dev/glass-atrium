@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 
 import { Prisma } from "../../generated/prisma/client.js";
+import { isUniqueViolationOn } from "../db-failure.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import type { PageOriginSignal } from "../request-guards.js";
@@ -15,6 +16,9 @@ import { putItemImages } from "./images.js";
 import { type SessionKey, type SessionName, getCwdTail, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
 import { lockSessions } from "./registry.js";
 import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST_LIMIT } from "./schemas.js";
+
+// schema.prisma → QueueItem.sendKey @unique(map:)
+const SEND_KEY_INDEX = "queue_items_send_key_key";
 
 export interface OwnerSessionRow extends SessionName {
   id: string;
@@ -184,8 +188,8 @@ export async function createMessages(body: MessageBody, signal: PageOriginSignal
   try {
     return { ...(await insertMessages(body, signal)), isCreated: true };
   } catch (error) {
-    // the key's unique index refused the insert → the order under that key already stands
-    const keyed = body.sendKey !== undefined && isUniqueViolation(error) ? await getKeyedSend(body.sendKey) : null;
+    // the key's own unique index refused the insert → the order under that key already stands; any other refusal is this request's
+    const keyed = body.sendKey !== undefined && isUniqueViolationOn(error, SEND_KEY_INDEX) ? await getKeyedSend(body.sendKey) : null;
     if (keyed === null) throw error;
     assertSameSend(keyed, body);
     return { ...keyed.send, isCreated: false };
@@ -204,10 +208,6 @@ async function insertMessages(body: MessageBody, signal: PageOriginSignal): Prom
     await putItemImages(tx, items.map((item) => BigInt(item.id)), body.attachmentIds);
     return { sendId, items };
   });
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
 }
 
 /** The send stored under a key, copies in insert order; null when no row holds the key. Every copy links the same images → the head's links stand for all. */
