@@ -726,19 +726,22 @@ Binds the body of a `report` or `decision` post, which the owner reads on the Qu
 
 - **First line**: the conclusion in one sentence — what happened, or what the owner decides.
   - Why: the owner decides from that line whether to read on.
-- **Short item**: an item with one point stays two or three plain sentences, with no heading and no list.
-- **Long item**: more than one point, or a point that needs its evidence, goes under short `## ` headings in the owner's language.
+- **Short item**: one point stays two or three plain sentences, no heading or list.
+- **Long item**: more than one point, or a point that needs its evidence, goes under short `## ` headings.
   - Only the headings the item needs — never a fixed set.
 - **Lists and tables**: parallel items are a list, steps in order a numbered list, a comparison across the same attributes a table.
 - **Text to forward**: text the owner is meant to copy and send elsewhere stands alone in a `>` quote block.
   - A quote holds lines only: a list marker or heading inside it shows as typed, as a pasted copy needs.
 - **Notation**: only the forms `### Notation the page draws` lists; any other shows as literal characters.
+- **Images**: an image the owner should see travels in `attachments`, never as notation.
+  - A session's images are not scanned for secrets: a screenshot can show a secret and nothing on the server can find it; never attach an image that shows a credential, token, key or personal data.
+  - A refused upload fails the post: repost without it, its refusal code in the body; never retry it re-encoded or renamed.
 - **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose.
 - **Language**: the body is written in the owner's language; identifiers, paths, commands and code keep their own form.
 - **Options**: a decision's options carry their own label, pros and cons — one short clause each, empty where the label says it all — so the body names the recommended option and its reason and repeats no option's pros or cons.
 - **Approval body**: the `### Posting an approval` items, six lines at most — one phone screen with the options — no heading or table; the rest goes behind a `clauded-docs/<id>` link.
 - The reader is the one `skills/glass-atrium-ops-orchestrator.md` → `### Low-Context Reader Rules` describes.
-- Honest backing — honor-system: no hook reads a body's form; the page draws what it parses and shows the rest as typed.
+- Honest backing — honor-system: no hook reads a body's form.
 
 ### Notation the page draws
 
@@ -760,7 +763,7 @@ Parser: `monitor/public/src/ui.jsx` → `getProseBlocks`, for a report or decisi
 | document link | `clauded-docs/<id>`, or a bare id the post lists in `linkedDocIds` |
 
 - Shown as typed, never drawn: italic, strikethrough, checkboxes, HTML, tab indents, and web addresses, which are not clickable.
-- `[label](target)` shows as `label (target)`, and an image `![alt](src)` as `alt (src)` with no image drawn: only a document address inside it links.
+- `[label](target)` shows as `label (target)`, and an image `![alt](src)` as `alt (src)`: only a document address inside it links.
 
 ### Worked pair
 
