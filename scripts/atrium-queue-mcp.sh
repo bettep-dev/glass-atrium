@@ -72,7 +72,6 @@ IFS= read -r -d '' TOOLS <<'JSON' || true # GA-ABSORB[benign]: status 1 at the t
   "title":{"type":"string","description":"required on a report or a decision"},
   "body":{"type":"string","description":"required on a report or a decision; its first line is the conclusion, and its form is the `## Owner Queue Body` section of ~/.glass-atrium/skills/glass-atrium-ops-orchestrator-role.md"},
   "requestId":{"type":"string","description":"a secret-approval's one field: the request id its secret-scan refusal named"},
-  "isFreeTextAllowed":{"type":"boolean","description":"true lets the owner answer in free text"},
   "linkedDocIds":{"type":"array","items":{"type":"integer"}},
   "options":{"type":"array","description":"a decision's options, codes R1 to R9","items":{"type":"object","additionalProperties":false,
    "required":["code","label","pros","cons"],"properties":{"code":{"type":"string"},"label":{"type":"string"},"pros":{"type":"string"},"cons":{"type":"string"}}}},

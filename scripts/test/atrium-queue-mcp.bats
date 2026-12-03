@@ -18,8 +18,8 @@ MSG_ID="6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"
 # a text no response, log or stderr line may carry: each row plants it in the input it sends
 MARK="q7Zmark"
 END_TURN_META='{"claude/endTurn":true,"claude/endTurnHonorsStopHooks":true}'
-REPORT_ARGS='{"kind":"report","title":"Nightly backup failed twice","body":"The 02:00 run hit a full disk; rerun after cleanup?","isFreeTextAllowed":true,"linkedDocIds":[43944]}'
-DECISION_ARGS='{"kind":"decision","title":"Pick the retention window","body":"Backups now take 40 GB a week.","isFreeTextAllowed":false,"options":[{"code":"R1","label":"Keep 14 days","pros":"cheap","cons":"short history"},{"code":"R2","label":"Keep 30 days","pros":"longer history","cons":"twice the disk"}],"recommendedCode":"R1"}'
+REPORT_ARGS='{"kind":"report","title":"Nightly backup failed twice","body":"The 02:00 run hit a full disk; rerun after cleanup?","linkedDocIds":[43944]}'
+DECISION_ARGS='{"kind":"decision","title":"Pick the retention window","body":"Backups now take 40 GB a week.","options":[{"code":"R1","label":"Keep 14 days","pros":"cheap","cons":"short history"},{"code":"R2","label":"Keep 30 days","pros":"longer history","cons":"twice the disk"}],"recommendedCode":"R1"}'
 
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the adapter under test
@@ -157,6 +157,17 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
       return 1
     }
   done
+}
+
+@test "the post tool offers exactly the kind, the last-act flag and the fields the library sends for some kind" {
+  local fields
+  fields="$(bash -c 'source "$1" && jq -c "[.[][]] + [\"kind\", \"lastAct\"] | unique" <<<"${QUEUE_ITEM_FIELDS}"' _ \
+    "${GA}/scripts/lib/queue-ops.sh")"
+  run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  [[ "$(get_response 2 | jq -c '.result.tools[] | select(.name == "post") | .inputSchema.properties | keys')" == "${fields}" ]] || {
+    echo "post properties: $(get_response 2 | jq -c '.result.tools[] | select(.name == "post") | .inputSchema.properties | keys') · library fields: ${fields}"
+    return 1
+  }
 }
 
 @test "the post tool says what a report or decision requires and when its secret-approval form applies, and the relay tool states the monitor's relay text limit" {

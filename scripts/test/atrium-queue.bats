@@ -18,8 +18,8 @@ SESSION_ID="3f1c2b9a-7d4e-4f5a-9b6c-0e1d2c3b4a59"
 FOREIGN_SESSION_ID="0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 MSG_ID="6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"
 SOCKET_AUTH="tok-81f3c2e9d0b7a6f5"
-REPORT='{"title":"Nightly backup failed twice","body":"The 02:00 run hit a full disk; rerun after cleanup?","isFreeTextAllowed":true,"linkedDocIds":[43944]}'
-DECISION='{"title":"Pick the retention window","body":"Backups now take 40 GB a week.","isFreeTextAllowed":false,"options":[{"code":"R1","label":"Keep 14 days","pros":"cheap","cons":"short history"},{"code":"R2","label":"Keep 30 days","pros":"longer history","cons":"twice the disk"}],"recommendedCode":"R1"}'
+REPORT='{"title":"Nightly backup failed twice","body":"The 02:00 run hit a full disk; rerun after cleanup?","linkedDocIds":[43944]}'
+DECISION='{"title":"Pick the retention window","body":"Backups now take 40 GB a week.","options":[{"code":"R1","label":"Keep 14 days","pros":"cheap","cons":"short history"},{"code":"R2","label":"Keep 30 days","pros":"longer history","cons":"twice the disk"}],"recommendedCode":"R1"}'
 
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the CLI under test
@@ -426,6 +426,30 @@ get_hostile_text() {
     }
     [[ "$(grep -v '^provenance:' <<<"${output}" | jq -r '.body')" == "${text}" ]] || {
       echo "row ${label}: item text not printed intact as JSON: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "an approval answer with no option code ends its provenance line saying it approves nothing; one with a code does not" {
+  start_stub
+  local no_code="No option was chosen: this answer approves nothing, and the action stays unapproved until the owner picks the approving option."
+  local row label approval answer count tail found
+  # label|isApprovalClass|answer|statements expected
+  for row in 'text-alone|true|{"code":null,"text":"Go ahead and deploy."}|1' \
+    'code-alone|true|{"code":"R1","text":null}|0' \
+    'code-and-text|true|{"code":"R2","text":"Not tonight."}|0' \
+    'plain-decision-text-alone|false|{"code":null,"text":"Go ahead and deploy."}|0'; do
+    IFS='|' read -r label approval answer count <<<"${row}"
+    tail="once, as this item states it"
+    if ((count == 1)); then tail+=". ${no_code}"; fi
+    set_reply 200 "$(jq -cn --arg s "${SESSION_ID}" --argjson a "${approval}" --argjson ans "${answer}" '{id: 17,
+      kind: "decision", source: "owner", sessionId: $s, title: "Deploy build 412?", body: "Deploy build 412?",
+      isApprovalClass: $a, answer: $ans}')"
+    run_cli get 17
+    found="$(jq -rn --arg p "${lines[0]:-}" --arg s "${no_code}" '$p | split($s) | length - 1')"
+    [[ "${status}" -eq 0 && "${lines[0]}" == "provenance: item 17 "*"${tail}" && "${found}" == "${count}" ]] || {
+      echo "row ${label}: status=${status} ${output}${stderr}"
       return 1
     }
   done
@@ -1515,7 +1539,8 @@ mark_awaiting() {
   start_stub
   set_reply 201 '{"id":17}'
   local item
-  item="$(jq -c --arg s "${FOREIGN_SESSION_ID}" '. + {sessionId: $s, kind: "decision", priority: 1}' <<<"${REPORT}")"
+  # the retired free-text key a session's item may still carry is dropped like any unnamed field
+  item="$(jq -c --arg s "${FOREIGN_SESSION_ID}" '. + {sessionId: $s, kind: "decision", priority: 1, isFreeTextAllowed: true}' <<<"${REPORT}")"
   run_ops queue_create_item report "${item}"
   [[ "${status}" -eq 0 && "$(jq -r '.id' <<<"${output}")" == 17 ]] || {
     echo "status=${status} ${output}${stderr}"
