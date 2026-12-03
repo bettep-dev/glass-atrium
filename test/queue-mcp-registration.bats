@@ -3,7 +3,7 @@
 # The owner queue's MCP registration: the one writer of every profile's user-scope entry and the shared allow lines,
 # and the doctor's read of them. Protects: a dry run and an unapproved run print each write and write nothing; an
 # approved run writes exactly the printed set, once; a removal restores every file it wrote to; the doctor reports
-# each gap and the project-server auto-approval switch and never writes.
+# the target home's gaps and the project-server auto-approval switch, reads no profile branch, and never writes.
 #
 # Hermetic: HOME, the target home and every profile are temp dirs; `claude` is a stand-in that records its argv and
 # edits the config file the host would, so no real profile and no real registration command is touched.
@@ -359,32 +359,42 @@ run_tui_gate() {
   done
 }
 
-@test "the doctor reports each unregistered profile, each missing allow line and the project-server switch, and writes nothing" {
-  local before row
+@test "the doctor reports the target home's entry gap, each missing allow line and the project-server switch, names no profile branch, and writes nothing" {
+  local before row name entry want line
+  local -a rows=(
+    "target home without the entry|del(.mcpServers)|${HOME}/.claude.json has no atrium-queue entry"
+    "target home entry run by another adapter|.mcpServers[\"atrium-queue\"] = {command: \"/bin/bash\", args: [\"/elsewhere/adapter.sh\"]}|${HOME}/.claude.json: atrium-queue points elsewhere"
+  )
   jq '.enableAllProjectMcpServers = true' "${GA_TARGET_HOME}/settings.json" >"${BATS_TEST_TMPDIR}/s" \
     && mv "${BATS_TEST_TMPDIR}/s" "${GA_TARGET_HOME}/settings.json"
   jq '.mcpServers["atrium-queue"] = {command: "/bin/bash", args: ["/elsewhere/adapter.sh"]}' \
     "${HOME}/.claude-personal/.claude.json" >"${BATS_TEST_TMPDIR}/p" && mv "${BATS_TEST_TMPDIR}/p" "${HOME}/.claude-personal/.claude.json"
-  before="$(get_snapshot)"
-  run_doctor_row
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output} ${stderr}"
-    return 1
-  }
-  for row in "${HOME}/.claude.json has no atrium-queue entry" "${HOME}/.claude-personal/.claude.json: atrium-queue points elsewhere" \
-    "missing mcp__atrium-queue__post" "enableAllProjectMcpServers"; do
-    [[ "${stderr}" == *"${row}"* ]] || {
-      echo "missing row: ${row}"
-      echo "${stderr}"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name entry want <<<"${row}"
+    jq "${entry}" "${HOME}/.claude.json" >"${BATS_TEST_TMPDIR}/t" && mv "${BATS_TEST_TMPDIR}/t" "${HOME}/.claude.json"
+    before="$(get_snapshot)"
+    run_doctor_row
+    [[ "${status}" -eq 0 ]] || {
+      echo "${name}: ${output} ${stderr}"
+      return 1
+    }
+    for line in "${want}" "missing mcp__atrium-queue__post" "enableAllProjectMcpServers"; do
+      [[ "${stderr}" == *"${line}"* ]] || {
+        echo "${name}: missing row: ${line}"
+        echo "${stderr}"
+        return 1
+      }
+    done
+    [[ "${stderr}" != *"ok   : queue MCP"* && "${stderr}" != *".claude-work"* && "${stderr}" != *".claude-personal"* ]] || {
+      echo "${name}: ${stderr}"
+      return 1
+    }
+    [[ "$(get_snapshot)" == "${before}" ]] || {
+      echo "${name}: the doctor wrote"
       return 1
     }
   done
-  [[ "${stderr}" != *"ok   : queue MCP"* ]] || {
-    echo "${stderr}"
-    return 1
-  }
-  [[ "$(get_snapshot)" == "${before}" ]] || return 1
-  # the remedy is the asking writer at a terminal, in the words the dry run (and so the update's summary) prints
+  # the remedy is the asking writer at a terminal, in the words the dry run prints
   local doctor_line writer_line
   doctor_line="$(get_remedy_line "${stderr}")"
   [[ "${stderr}" != *"--approve-profile-writes"* ]] || {
@@ -399,18 +409,20 @@ run_tui_gate() {
   }
 }
 
-@test "the doctor reads a registered install as registered and the switch off as no finding" {
+@test "the doctor reads a registered target home as registered whatever a profile branch holds, and the switch off as no finding" {
   run_writer add --approve-profile-writes
   [[ "${status}" -eq 0 ]] || {
     echo "${output} ${stderr}"
     return 1
   }
+  jq 'del(.mcpServers["atrium-queue"])' "${HOME}/.claude-work/.claude.json" >"${BATS_TEST_TMPDIR}/w" \
+    && mv "${BATS_TEST_TMPDIR}/w" "${HOME}/.claude-work/.claude.json"
   run_doctor_row
   [[ "${status}" -eq 0 ]] || {
     echo "${output} ${stderr}"
     return 1
   }
-  [[ "${stderr}" == *"ok   : queue MCP atrium-queue registered in 3 profile(s), its 5 allow line(s) present"* ]] \
+  [[ "${stderr}" == *"ok   : queue MCP atrium-queue registered in ${HOME}/.claude.json, its 5 allow line(s) present"* ]] \
     || {
       echo "${stderr}"
       return 1

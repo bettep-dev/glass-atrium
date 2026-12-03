@@ -121,7 +121,7 @@ fi
 # Harness integrity — one line from the verdict the doctor or update preflight last recorded
 #   · writer and path: lib/ga-doctor.sh → set_integrity_verdict at lib/ga-env.sh → INTEGRITY_VERDICT (pinned by this hook's bats)
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
-#   · a manifest-listed file, the agents/ or hooks/ dir, settings.json or a profile branch's settings.json newer than the verdict → named as changed since
+#   · a manifest-listed file, the agents/ or hooks/ dir or settings.json newer than the verdict → named as changed since
 #   · detection only — the doctor is the authoritative surface; any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
@@ -156,23 +156,12 @@ get_changed_count() {
   local root="$1" settings="$2" listed line changed
   local -a paths=("${root}/agents" "${root}/hooks" "${root}/manifest.json" "${settings}")
   listed="$(jq -r --arg r "${root}" '(.files // [])[] | $r + "/" + .' -- "${root}/manifest.json" 2>/dev/null)" || return 1
-  listed+=$'\n'"$(get_branch_settings "${settings}")"
   while IFS= read -r line; do
     [[ -z "${line}" ]] || paths+=("${line}")
   done <<<"${listed}"
   # a start point that no longer exists makes find exit 1 after listing the rest — the verdict reports it at the next check
   changed="$(find "${paths[@]}" -maxdepth 0 -newer "${INTEGRITY_VERDICT}" -print 2>/dev/null)" || true
   grep -c . <<<"${changed}" || true
-}
-
-# settings.json of every profile branch beside the target home of settings file $1 — the doctor's
-# branch set: a `.claude-*` sibling holding a .claude.json. A replaced link is newer than the verdict.
-get_branch_settings() {
-  local home="${1%/*}" branch
-  for branch in "${home%/*}"/.claude-*; do
-    [[ -f "${branch}/.claude.json" && ! "${branch}" -ef "${home}" ]] || continue
-    [[ ! -e "${branch}/settings.json" && ! -L "${branch}/settings.json" ]] || printf '%s\n' "${branch}/settings.json"
-  done
 }
 
 # shellcheck disable=SC2310  # any failure is answered by the unread line below

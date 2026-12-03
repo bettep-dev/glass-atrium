@@ -336,24 +336,28 @@ run_detector_with_options() {
   }
 }
 
-@test "a profile branch whose settings.json is not a link to the target settings reads as drift" {
-  local row name setup want branch="${FAKE_HOME}/.claude-work"
+@test "the integrity verdict counts each finding of the install-file, surplus-file, manifest-anchor and binding terms" {
+  local -a expected=()
+  local row name edit binding want line verdict
+  while IFS= read -r line; do expected+=("${line}"); done < <(get_expected_bindings)
   local -a rows=(
-    "branch linked to the target settings|ln -s \"\${FAKE_HOME}/.claude/settings.json\" settings.json|0"
-    "branch holding its own settings file|printf '{}\n' >settings.json|1"
-    "branch linked elsewhere|printf '{}\n' >other.json && ln -s \"\${PWD}/other.json\" settings.json|1"
-    "branch with no settings.json|true|1"
-    "never-launched dir without .claude.json|mv .claude.json claude.json.gone && printf '{}\n' >settings.json|0"
+    "release as shipped|true||0"
+    "install file altered|printf 'tampered\\n' >>hooks/hook-a.sh||1"
+    "applied-release record differs|jq '.hashes[\"hooks/hook-a.sh\"]=\"00\"' \"\${STATE}/baseline-manifest.json\" >b.tmp && mv b.tmp \"\${STATE}/baseline-manifest.json\"||1"
+    "surplus Atrium binding|true|PreToolUse	rogue.sh	Bash|1"
+    "surplus agent body|printf -- '---\\nname: rogue\\n---\\n' >agents/rogue.md||1"
   )
-  printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
   for row in "${rows[@]}"; do
-    IFS='|' read -r name setup want <<<"${row}"
-    if ga_guard_path "${branch}"; then rm -rf -- "${branch:?}"; fi
-    mkdir -p "${branch}" && printf '{}\n' >"${branch}/.claude.json"
-    (cd "${branch}" && FAKE_HOME="${FAKE_HOME}" eval "${setup}")
-    run_detector get_profile_settings_drift
-    [[ "${status}" -eq 0 && "${output}" == "${want}" ]] || {
-      echo "${name}: status ${status}, drift '${output}', expected ${want}: ${stderr}"
+    IFS='|' read -r name edit binding want <<<"${row}"
+    seed_release
+    if [[ -n "${binding}" ]]; then write_settings "${expected[@]}" "${binding}"; else write_settings "${expected[@]}"; fi
+    (cd "${ROOT}" && STATE="${STATE}" eval "${edit}")
+
+    run_detector get_integrity_drift
+
+    IFS=$'\t' read -r _ verdict _ <"${SANDBOX}/data/data/integrity/last-verdict"
+    [[ "${status}" -eq 0 && "${output}" == "${want}" && "${verdict}" == "${want}" ]] || {
+      echo "${name}: status ${status}, count '${output}', recorded '${verdict}', expected ${want}: ${stderr}"
       return 1
     }
   done

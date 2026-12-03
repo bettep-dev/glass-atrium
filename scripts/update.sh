@@ -2884,47 +2884,6 @@ update_wire_hooks_post_apply() {
   update_log "settings.json hook bindings reconciled to the applied release"
 }
 
-# the update's last line while any profile lacks the queue MCP registration (update_report_queue_mcp_summary)
-_UPDATE_QUEUE_MCP_SUMMARY=""
-
-# Post-apply queue MCP registration — every profile present now, one created after the last registration included.
-# A CLI update at a terminal runs the launcher's queue-mcp writer, which shows each write and asks (default No).
-# Any other update has no one to answer, so the dry run only reports and leaves the summary line. The terminal
-# test comes from the running updater's own lib, as update_reissue_remote_leaf sources it. A failure WARNs
-# and never fails the applied update; the doctor reports the same gaps.
-update_report_queue_mcp_post_apply() {
-  local launcher report rc=0 line
-  launcher="$(update_ga_root)/glass-atrium"
-  if [[ ! -x "${launcher}" ]]; then
-    update_log "WARN: launcher missing or not executable (${launcher}) — the queue MCP registration was not checked"
-    return 0
-  fi
-  if ! declare -F ga_remote_is_terminal >/dev/null; then
-    # shellcheck source=/dev/null
-    source "${_update_script_dir}/../lib/ga-remote.sh"
-  fi
-  # shellcheck disable=SC2310  # pure predicate — the terminal decides who answers
-  if [[ "${_update_headless}" -ne 1 ]] && ga_remote_is_terminal; then
-    "${launcher}" queue-mcp || update_log "WARN: the queue MCP registration failed (rc=$?) — '${launcher} queue-mcp' repeats it"
-    return 0
-  fi
-  report="$("${launcher}" queue-mcp --dry-run 2>&1)" || rc=$?
-  printf '%s\n' "${report}" >&2
-  if [[ "${rc}" -ne 0 ]]; then
-    update_log "WARN: the queue MCP registration check failed (rc=${rc}) — '${launcher} queue-mcp --dry-run' repeats it"
-  else
-    # the launcher's own remedy line (print_queue_mcp_remedy), the doctor's words too
-    while IFS= read -r line; do
-      [[ "${line}" != "queue MCP: registration incomplete"* ]] || _UPDATE_QUEUE_MCP_SUMMARY="${line}"
-    done <<<"${report}"
-  fi
-}
-
-# The summary line the post-apply report left, as the update's last line; never a write
-update_report_queue_mcp_summary() {
-  [[ -z "${_UPDATE_QUEUE_MCP_SUMMARY}" ]] || update_log "${_UPDATE_QUEUE_MCP_SUMMARY}"
-}
-
 # Post-apply `npm ci` / `prisma generate` on an apply-set trigger or a self-heal need
 # (update_get_monitor_heal): a release ships a new package-lock or schema but never node_modules
 # or the git-ignored generated client, and the build's tsc fails on them yet still emits dist/server.
@@ -4928,7 +4887,6 @@ update_run() {
   # Runs AFTER the verified apply + farm refresh so the atomic-restore/rollback
   # contract is intact and the hook files the bindings point at already exist.
   update_wire_hooks_post_apply
-  update_report_queue_mcp_post_apply
 
   # Step 8.5 — refresh the monitor dependencies / Prisma client BEFORE migrate (so it runs
   # the CLI the release pins) and before the build — see update_install_monitor_deps.
@@ -4949,7 +4907,6 @@ update_run() {
   # changed monitor and re-renders the env and plists, with no restart.
   update_finalize_success 1
   update_log "update complete"
-  update_report_queue_mcp_summary
 }
 
 # Usage checks for the operator reset flags, once every argument is read (flag order is
