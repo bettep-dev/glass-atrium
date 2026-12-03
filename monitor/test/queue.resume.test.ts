@@ -17,6 +17,7 @@ import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/g
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { ackItem } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
+import { createImage } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
 import { putReply, putResend } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
@@ -52,6 +53,7 @@ after(async () => {
   const prisma = getPrisma();
   await prisma.queueDelivery.deleteMany({ where: { item: { sessionId: { in: trackedSessionIds } } } });
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await prisma.queueImage.deleteMany({ where: { uploaderSessionId: { in: trackedSessionIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await unlockQueueRows();
   await disconnectPrisma();
@@ -291,7 +293,7 @@ describe("automatic resume of an exited session", () => {
 
   test("an owner order on a report of a session with no wait and no listener is resumed exactly once, under the report header", async () => {
     const sessionId = await seedSession({ cwd: newFixtureDir("report-order") });
-    const { id } = await createItem({ kind: "report", sessionId, title: "Nightly sweep report", body: "Sweep finished with 3 stale branches.", linkedDocIds: [] });
+    const { id } = await createItem({ kind: "report", sessionId, title: "Nightly sweep report", body: "Sweep finished with 3 stale branches.", linkedDocIds: [], attachmentIds: [] });
     await putReply(id, { text: "Delete the stale branches.", attachmentIds: [] }, "fetch_metadata");
     const harness = buildHarness([sessionId]);
 
@@ -301,6 +303,22 @@ describe("automatic resume of an exited session", () => {
     assert.equal(harness.fake.calls.length, 1);
     assert.ok(call?.args[3]?.includes(`[ATRIUM-REPORT v1] item ${id}`), "the resume payload carries the report envelope");
     assert.equal((await getResumeRows(BigInt(id))).length, 1);
+  });
+
+  test("a resume of a report carrying the session's own upload names no image id, label or file in its argv, environment or directory", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("report-upload") });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+    const upload = await createImage(dir.images, png, "failing-test-shot.png", sessionId);
+    const { id } = await createItem({ kind: "report", sessionId, title: "Nightly sweep report", body: "See the shot.", linkedDocIds: [], attachmentIds: [upload.id] });
+    await putReply(id, { text: "Delete the stale branches.", attachmentIds: [] }, "fetch_metadata");
+    const harness = buildHarness([sessionId]);
+
+    await runPasses(harness, 3);
+
+    const [call] = harness.fake.calls;
+    assert.ok(call?.args[3]?.includes(`[ATRIUM-REPORT v1] item ${id}`), "the report was resumed");
+    const launched = JSON.stringify({ args: call?.args, env: call?.env, cwd: call?.cwd });
+    for (const fact of [upload.id, "failing-test-shot", dir.images]) assert.ok(!launched.includes(fact), `the resume carries ${fact}`);
   });
 
   const neverResumed: Array<{ name: string; state: QueueSessionState }> = [

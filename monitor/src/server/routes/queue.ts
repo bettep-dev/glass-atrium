@@ -11,7 +11,7 @@ import { insertAudit, setAuditRecorded, setAuditTarget } from "../middleware/aud
 import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
-import { getQueueImageDir } from "../queue/images.js";
+import { IMAGE_BYTES_MAX, UPLOAD_CONTENT_TYPES, createImage, getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
@@ -31,6 +31,7 @@ import {
   scanApprovalConsumeBodySchema,
   scanApprovalRegisterBodySchema,
   sessionBodySchema,
+  sessionUploadQuerySchema,
 } from "../queue/schemas.js";
 import { ownerRoutesPlugin } from "./queue-owner.js";
 import { type IdParams, handleItemRequest, handleParsed, handleQueueRequest } from "./queue-request.js";
@@ -46,7 +47,7 @@ export interface QueueRouteOptions {
   homeDir: string;
   /** Installed queue CLI → the owner page's pull command names the real path on a non-default install. */
   cliPath: string;
-  /** Owner image folder: uploads land here, the serve route and the session-side read name files in it. */
+  /** Queue image folder: the owner's and the sessions' uploads land here, the serve route and the session-side read name files in it. */
   imageDir: string;
   /** The install's secret scanner the relay route runs, fixed here so no request can name another. */
   scannerPath: string;
@@ -81,6 +82,7 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
   registerScanApprovalRoutes(app);
+  await app.register(sessionUploadPlugin, options);
   await app.register(ownerRoutesPlugin, options);
 }
 
@@ -119,6 +121,27 @@ function registerItemRoutes(app: FastifyInstance, imageDir: string): void {
       schema: sessionBodySchema,
       input: request.query,
       work: (id, query) => getItemOrThrow(id, query.sessionId, imageDir),
+    }),
+  );
+}
+
+/**
+ * A session's upload: one image as the raw body, never a path. Its own encapsulated plugin → the image parsers reach this route alone;
+ * the session id is an accounting and claim partition, not a credential (images.ts → createImage).
+ */
+async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
+  app.addContentTypeParser(UPLOAD_CONTENT_TYPES, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+  app.post("/api/queue/attachments", { bodyLimit: IMAGE_BYTES_MAX, onRequest: refuseBrowserRequest }, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/attachments",
+      schema: sessionUploadQuerySchema,
+      input: request.query,
+      work: async (query) => {
+        const created = await createImage(options.imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, query.sessionId);
+        setAuditTarget(request, { sessionId: query.sessionId, imageId: created.id });
+        reply.code(201);
+        return created;
+      },
     }),
   );
 }

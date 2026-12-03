@@ -7,7 +7,7 @@ import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
-import { ITEM_IMAGES_ARGS, type SessionImageView, getSessionImageViews } from "./images.js";
+import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
 import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, toRelaySender } from "./owner-views.js";
 import { lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
@@ -64,6 +64,8 @@ export interface QueueItemView {
   notice: string | null;
   /** The owner's images on this order, reply or answer, each a local file the session reads. */
   attachments: SessionImageView[];
+  /** The session's own images it posted the item with. */
+  uploads: SessionUploadView[];
   /** From the stored facts: a relay is a peer session's text, a monitor withdrawal the monitor's notice, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
@@ -87,6 +89,7 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
     if (body.kind === "secret-approval") await assertSecretRequestLinkable(tx, body);
     else await assertLinkedDocsExist(tx, body.linkedDocIds);
     const item = await tx.queueItem.create({ data: buildItemRow(body) });
+    if (body.kind !== "secret-approval") await putItemImages(tx, [item.id], body.attachmentIds, body.sessionId);
     return { id: Number(item.id) };
   });
   if (body.kind === "secret-approval") await linkSecretRequest(created.id, body.requestId);
@@ -104,7 +107,12 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
   if (item.kind === "relay" && item.relayFetchedAt === null) {
     await getPrisma().queueItem.updateMany({ where: { id: item.id, relayFetchedAt: null }, data: { relayFetchedAt: new Date() } });
   }
-  return { ...toItemView(item), attachments: getSessionImageViews(imageDir, item.images), ...getSourceFacts(item) };
+  return {
+    ...toItemView(item),
+    attachments: getSessionImageViews(imageDir, item.images),
+    uploads: getSessionUploadViews(item.images, item.sessionId),
+    ...getSourceFacts(item),
+  };
 }
 
 /** A pull claim with the facts that tell a peer's relay from an owner item before the session fetches it. */
@@ -205,7 +213,7 @@ function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdra
   return item.withdrawReason === null ? "owner" : "monitor";
 }
 
-function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "source" | "sender"> {
+function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "source" | "sender"> {
   return {
     id: Number(item.id),
     kind: item.kind,

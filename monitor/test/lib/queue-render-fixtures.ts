@@ -61,7 +61,7 @@ function getFixtureImage(file: string, index: number): FixtureImage {
   const facts = getImageFacts(bytes);
   if (facts === null) throw new Error(`fixture image ${file} is not a PNG, JPEG, WebP or GIF`);
   const id = `0f1e2d3c-4b5a-4968-8778-6a5b4c3d2e1${index}`;
-  const view: ImageView = { id, name: `queue-0${index + 1}.webp`, type: facts.type, bytes: bytes.length, width: facts.width, height: facts.height };
+  const view: ImageView = { id, name: `queue-0${index + 1}.webp`, type: facts.type, bytes: bytes.length, width: facts.width, height: facts.height, uploader: "owner" };
   return { view, bytes, mime: `image/${facts.type}` };
 }
 

@@ -11,7 +11,7 @@ import { assertPathInsideRoot } from "../clauded-docs/storage.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { QueueRequestError } from "./errors.js";
-import { PIXEL_MAX, getImageFacts, isWithinPixelMax } from "./image-format.js";
+import { ANIMATION_MAX, type ImageFacts, PIXEL_MAX, getImageFacts, isWithinAnimationMax, isWithinPixelMax } from "./image-format.js";
 
 export const IMAGE_BYTES_MAX = 10 * 1024 * 1024;
 /** An upload no send, reply or answer claimed within this window: refused by a send, deleted by the sweep. */
@@ -53,12 +53,17 @@ export interface ImageView {
   bytes: number;
   width: number;
   height: number;
+  /** Whose upload: the owner's, or the session's that posted the item it is linked to. */
+  uploader: "owner" | "session";
 }
 
-/** A session reads the file itself → its absolute path. */
+/** A session reads the owner's file itself → its absolute path. */
 export interface SessionImageView extends ImageView {
   path: string;
 }
+
+/** A session's own upload on its item: the id and label it named, never a path. */
+export type SessionUploadView = Pick<ImageView, "id" | "name">;
 
 export interface ImageFile {
   bytes: Buffer;
@@ -83,7 +88,7 @@ export function getQueueImageDir(gaRoot: string): string {
  * Room check + write + row under one transaction lock, shared by every pool → concurrent uploads cannot both pass a cap.
  * @param uploaderSessionId - null for the owner's upload; a session id is an accounting and claim partition, never a credential
  * @throws QueueRequestError 415 when the bytes hold none of the four image types
- * @throws QueueRequestError 422 when the header declares a canvas past PIXEL_MAX
+ * @throws QueueRequestError 422 image_too_large past the uploader's PIXEL_MAX · animation_too_large for a session's animation past ANIMATION_MAX
  * @throws QueueRequestError 404 unknown_session when the uploader names no registered session
  * @throws QueueRequestError 429 when the upload would pass its pool in UNCLAIMED_IMAGES_MAX
  * @throws QueueRequestError 409 session_images_total_full when a session upload would pass SESSION_IMAGES_BYTES_MAX
@@ -91,9 +96,7 @@ export function getQueueImageDir(gaRoot: string): string {
 export async function createImage(imageDir: string, bytes: Buffer, name: string, uploaderSessionId: string | null): Promise<ImageView> {
   const facts = getImageFacts(bytes);
   if (facts === null) throw new QueueRequestError(415, "unsupported_image", "only PNG, JPEG, WebP or GIF images are taken");
-  if (!isWithinPixelMax(facts)) {
-    throw new QueueRequestError(422, "image_too_large", `an image may be at most ${PIXEL_MAX.side} pixels a side and ${PIXEL_MAX.area / 1_000_000} megapixels`);
-  }
+  assertWithinBounds(bytes, facts, uploaderSessionId === null ? "owner" : "session");
   const id = randomUUID();
   const filePath = getImagePath(imageDir, id, facts.type);
   await mkdir(imageDir, { recursive: true, mode: 0o700 });
@@ -106,6 +109,17 @@ export async function createImage(imageDir: string, bytes: Buffer, name: string,
   } catch (error) {
     await deleteImageFile(filePath);
     throw error;
+  }
+}
+
+function assertWithinBounds(bytes: Buffer, facts: ImageFacts, uploader: ImageView["uploader"]): void {
+  const max = PIXEL_MAX[uploader];
+  if (!isWithinPixelMax(facts, max)) {
+    throw new QueueRequestError(422, "image_too_large", `an image may be at most ${max.side} pixels a side and ${max.area / 1_000_000} megapixels`);
+  }
+  if (uploader === "session" && !isWithinAnimationMax(bytes, facts)) {
+    const limit = `${ANIMATION_MAX.frames} frames and ${ANIMATION_MAX.framePixels / 1_000_000} million frame-pixels`;
+    throw new QueueRequestError(422, "animation_too_large", `an animation may hold at most ${limit}`);
   }
 }
 
@@ -199,7 +213,12 @@ export async function putItemImages(tx: Prisma.TransactionClient, itemIds: bigin
   if (claimed !== imageIds.length) {
     throw new QueueRequestError(409, "image_unavailable", "every image must be an upload from the last day that no other order used");
   }
-  await tx.queueItemImage.createMany({ data: itemIds.flatMap((itemId) => imageIds.map((imageId, position) => ({ itemId, position, imageId }))) });
+  // an answer's images follow the ones its session posted the item with
+  const linked = await tx.queueItemImage.groupBy({ by: ["itemId"], where: { itemId: { in: itemIds } }, _max: { position: true } });
+  const nextPosition = new Map(linked.map((row) => [row.itemId, (row._max.position ?? -1) + 1]));
+  await tx.queueItemImage.createMany({
+    data: itemIds.flatMap((itemId) => imageIds.map((imageId, index) => ({ itemId, position: (nextPosition.get(itemId) ?? 0) + index, imageId }))),
+  });
 }
 
 export function getUnusedCutoff(now: Date): Date {
@@ -230,10 +249,17 @@ export function getImageViews(links: ImageLink[]): ImageView[] {
   return links.map((link) => toImageView(link.image));
 }
 
+/** The owner's images only → a session reads no path of any session's upload, its own included. */
 export function getSessionImageViews(imageDir: string, links: ImageLink[]): SessionImageView[] {
-  return links.map((link) => ({ ...toImageView(link.image), path: getImagePath(imageDir, link.image.id, link.image.type) }));
+  return links
+    .filter((link) => link.image.uploaderSessionId === null)
+    .map((link) => ({ ...toImageView(link.image), path: getImagePath(imageDir, link.image.id, link.image.type) }));
+}
+
+export function getSessionUploadViews(links: ImageLink[], sessionId: string): SessionUploadView[] {
+  return links.filter((link) => link.image.uploaderSessionId === sessionId).map((link) => ({ id: link.image.id, name: link.image.name }));
 }
 
 function toImageView(row: QueueImage): ImageView {
-  return { id: row.id, name: row.name, type: row.type, bytes: row.bytes, width: row.width, height: row.height };
+  return { id: row.id, name: row.name, type: row.type, bytes: row.bytes, width: row.width, height: row.height, uploader: row.uploaderSessionId === null ? "owner" : "session" };
 }
