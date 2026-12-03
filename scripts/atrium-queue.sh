@@ -666,7 +666,7 @@ stop_listening() {
 }
 
 register_session() {
-  local name="" counts owner_count relay_count notice_count line pid session_id
+  local name="" counts owner_count relay_count notice_count line pid session_id status=0
   if (($# > 0)); then
     [[ "$1" == --name && $# -eq 2 ]] || fail_usage "register takes no argument but --name <name>"
     name="$(queue_get_shown_name "$2")"
@@ -675,9 +675,10 @@ register_session() {
   session_id="$(get_result queue_require_session_id)"
   pid="$(queue_get_pid)"
   [[ -n "${pid}" ]] || fail 64 "CLAUDE_PID is unset or not a pid — run this inside a Claude Code session"
-  # shellcheck disable=SC2310  # a failed register → the named exit below
-  counts="$(queue_register_session "" "${QUEUE_OPS_MAX_TIME_S}" "" "" "${name}")" \
-    || fail 1 "register failed (monitor down, slow or refusing)"
+  # shellcheck disable=SC2310  # a failed register → the named exits below
+  counts="$(queue_register_session "" "${QUEUE_OPS_MAX_TIME_S}" "" "" "${name}")" || status=$?
+  if ((status == 2)); then fail 1 "register refused: ${counts}"; fi
+  ((status == 0)) || fail 1 "register failed (monitor down, slow or refusing)"
   printf 'registered this session with the Atrium queue\n'
   IFS=' ' read -r owner_count relay_count notice_count <<<"${counts}"
   line="$(queue_get_count_line "${owner_count}" "${relay_count}" "${notice_count}")"

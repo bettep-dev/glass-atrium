@@ -304,13 +304,14 @@ run_deregister() {
 
 @test "both hooks exit 0 silently within the timeout when the monitor is down, slow or refusing" {
   local row condition hook started elapsed
-  for row in "down|register" "down|deregister" "slow|register" "slow|deregister" "refusing|register"; do
+  for row in "down|register" "down|deregister" "slow|register" "slow|deregister" "refusing|register" "name-refused|register"; do
     IFS='|' read -r condition hook <<<"${row}"
     stop_stub
     case "${condition}" in
       down) export ATRIUM_MONITOR_PORT=1 ;;
       slow) set_reply hang '' && start_stub ;;
       refusing) set_reply 403 '{"error":"forbidden_host"}' && start_stub ;;
+      name-refused) set_reply 400 '{"error":"name_refused","reason":"a session name may not claim the owner — choose another name"}' && start_stub ;;
     esac
     started=${SECONDS}
     if [[ "${hook}" == register ]]; then run_register; else run_deregister; fi
