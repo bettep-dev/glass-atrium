@@ -183,8 +183,8 @@ export interface ImprovementTierBreakdown {
   pre_3tier_baseline_count: number;
 }
 
-// confidence_observed distribution by promotion_tier — daemon-populated
-// empirical-posterior partition for the FE promotion-lane histogram. NULL
+// confidence_observed distribution by promotion_tier — partition for the FE
+// promotion-lane histogram; the value has no producer, so each mean is null. NULL
 // promotion_tier rows fold into the 'unassigned' key (no silent drop).
 export interface ImprovementConfidenceTierBucket {
   // lane label, OR 'unassigned' for NULL promotion_tier.
@@ -342,9 +342,9 @@ export interface ImprovementProposalRow {
   pre_verify_axes: unknown;
   pre_verify_status: string | null;
   pre_verify_passed: boolean | null;
-  // Daemon-populated, all NULL until the daemon-wiring spawn populates them.
-  // confidence_observed = Beta-Binomial posterior mean (0.0-1.0) from the
-  // EMPIRICAL signal tuple, NOT the writer self-report confidence enum ·
+  // Proposal-row labels written by the daemon cycle's upsert.
+  // confidence_observed = float 0.0-1.0 with no producer, always NULL —
+  // NOT the writer self-report confidence enum ·
   // project_key = per-project partition (NULL = global) · promotion_tier = lane label.
   confidence_observed: number | null;
   project_key: string | null;

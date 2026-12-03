@@ -143,7 +143,7 @@ test("rowToProposalSummary: 3 confidence fields populated → pass-through (post
 });
 
 test("rowToProposalSummary: confidence_observed 0.0 → preserved (not coerced to null)", () => {
-  // Boundary: 0.0 is a valid empirical posterior (all-failure pattern), MUST NOT
+  // Boundary: 0.0 is a valid confidence_observed value, MUST NOT
   // be folded to null (that would mis-render as "not computed" instead of "0%").
   const row = makeRow({ confidence_observed: 0 });
   const out = rowToProposalSummary(row);

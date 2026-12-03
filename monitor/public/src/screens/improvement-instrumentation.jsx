@@ -361,7 +361,7 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 	);
 
 	const overallBadge = confidenceBadgeMetaI(overallAvg);
-	// C5: 실측 신뢰도(0-1 empirical posterior)를 척도상 위치(BulletBar)로 표시 — 숫자는 유지.
+	// C5: confidence_observed 평균(0-1, 생산자 없음 → 항상 null)을 척도상 위치(BulletBar)로 표시 — 숫자는 유지.
 	// zone 밴드 = confidenceBadgeMetaI 의 0.4/0.7 cut-point 와 동일(low/medium/high).
 	const hasOverall =
 		overallAvg !== null &&

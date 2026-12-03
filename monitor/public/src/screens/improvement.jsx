@@ -1475,7 +1475,7 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 	);
 }
 
-// confidence_observed(NN%) 배지 — empirical posterior (0.0-1.0).
+// confidence_observed(NN%) 배지 — 0.0-1.0 값, 생산자 없음(항상 NULL).
 // canonical status Badge(.pill)로 렌더 — 밴드 tone 은 선행 Icon(TONE_ICON[tone])이 운반, shell 은 neutral.
 // not measured → no chip (spec 44084 §2.2 has no n/a word) · label "Confidence " 접두 제거(percent 만).
 function ConfidenceBadgeI({ value }) {
