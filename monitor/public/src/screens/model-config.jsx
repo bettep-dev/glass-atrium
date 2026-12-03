@@ -1541,7 +1541,7 @@ function BudgetsSectionMC({
 	errors,
 	onBudgetChange,
 }) {
-	const { Card, Cluster, Link, SkeletonRows, Table } = window.UI;
+	const { Card, Link, SkeletonRows, Table } = window.UI;
 	const rows = sortBudgetsMC(budgets || []);
 	const timing = getApplyTimingMC(rows);
 
@@ -1549,14 +1549,12 @@ function BudgetsSectionMC({
 		<Card
 			size="M"
 			title="Per-call budget caps"
+			mark={state === "ready" ? <UnreadMarkMC rows={rows} metaOf={BUDGET_META_MC} /> : null}
 			right={
-				<Cluster gap="control-group">
-					{state === "ready" && <UnreadMarkMC rows={rows} metaOf={BUDGET_META_MC} />}
-					{/* cost/outcome payload carries no per-call maximum → Cost & usage is the reference point */}
-					<Link href="#cost" className="fs-meta inline-target">
-						Recent costs
-					</Link>
-				</Cluster>
+				// cost/outcome payload carries no per-call maximum → Cost & usage is the reference point
+				<Link href="#cost" className="fs-meta inline-target">
+					Recent costs
+				</Link>
 			}
 			sub={timing.meta}
 			info={
