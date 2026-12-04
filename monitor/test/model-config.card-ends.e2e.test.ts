@@ -323,8 +323,12 @@ for (const width of [1280, 1568]) {
   test(`${width}px: the agent card spans the page above the split row, and ticking an agent moves no row`, async () => {
     const app = Fastify({ logger: false });
     await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
-    // a model row read from no file and named by no source → the Daemon model head draws its own mark
-    app.get("/api/model-config", async () => ({ ...AGENTS_CONFIG, domains: [...AGENTS_CONFIG.domains, { ...AGENTS_CONFIG.domains[0], domain: "model.future_worker", actual: null }] }));
+    // a model row and a cap row read from no file and named by no source → the Daemon model and caps heads each draw their own mark
+    app.get("/api/model-config", async () => ({
+      ...AGENTS_CONFIG,
+      domains: [...AGENTS_CONFIG.domains, { ...AGENTS_CONFIG.domains[0], domain: "model.future_worker", actual: null }],
+      budgets: [...AGENTS_CONFIG.budgets, { ...AGENTS_CONFIG.budgets[0], domain: "budget.future_max_usd", actual: null }],
+    }));
     app.get("/api/*", async () => ({ rows: [] }));
     const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
     const browser = await chromium.launch({ headless: true });
@@ -349,10 +353,15 @@ for (const width of [1280, 1568]) {
         const [domainsMarkBox, domainsInfoBox] = [domainsMarks[0], domainsHead.querySelector("button[aria-haspopup=dialog]")!].map((node) => node?.getBoundingClientRect());
         // drawn head items whose box lies between the mark and ⓘ, and after ⓘ
         const domainsPast = [...domainsHead.querySelectorAll("*")].filter((node) => node.getClientRects().length > 0 && domainsMarkBox !== undefined && node.getBoundingClientRect().left > domainsMarkBox.right && !node.closest("button[aria-haspopup=dialog]"));
+        const capsHead = [...document.querySelectorAll(".card-head")].find((node) => node.querySelector(".card-title")?.textContent === "Per-call budget caps")!;
+        const capsMarks = [...capsHead.querySelectorAll("span")].filter((span) => span.textContent === "1 not read");
+        const capsLink = [...capsHead.querySelectorAll("a")].find((a) => a.textContent?.includes("Recent costs"))!;
+        const [capsMarkBox, capsInfoBox, capsLinkBox] = [capsMarks[0], capsHead.querySelector("button[aria-haspopup=dialog]")!, capsLink].map((node) => node?.getBoundingClientRect());
         return {
           agentWidth: agent.width, splitWidth: split.width, agentBottom: agent.bottom, splitTop: split.top,
           headOrder: { marks: marks.length, isMarkFirst: markBox !== undefined && markBox.left < infoBox!.left && infoBox!.left < linkBox!.left, between: between.length },
           domainsHeadOrder: { marks: domainsMarks.length, isMarkFirst: domainsMarkBox !== undefined && domainsMarkBox.right <= domainsInfoBox!.left, past: domainsPast.length },
+          capsHeadOrder: { marks: capsMarks.length, isMarkFirst: capsMarkBox !== undefined && capsMarkBox.right <= capsInfoBox!.left && capsInfoBox!.right <= capsLinkBox!.left },
         };
       });
       const before = await readRows();
@@ -366,6 +375,7 @@ for (const width of [1280, 1568]) {
       assert.deepStrictEqual(after, before, `${width}px: ticking a row moved the rows`);
       assert.deepStrictEqual(layout.headOrder, { marks: 1, isMarkFirst: true, between: 0 }, `${width}px: the head reads the mark, then ⓘ, then Cost & usage`);
       assert.deepStrictEqual(layout.domainsHeadOrder, { marks: 1, isMarkFirst: true, past: 0 }, `${width}px: the Daemon model head reads its mark, then ⓘ last`);
+      assert.deepStrictEqual(layout.capsHeadOrder, { marks: 1, isMarkFirst: true }, `${width}px: the caps head reads its mark, then ⓘ, then Recent costs`);
     } finally {
       await browser.close();
       await app.close();

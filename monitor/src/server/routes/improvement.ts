@@ -175,9 +175,8 @@ interface ProposalListDbRow {
   pre_verify_axes: Prisma.JsonValue | null;
   pre_verify_status: string | null;
   pre_verify_passed: boolean | null;
-  // Daemon-populated empirical posterior + project partition + promotion lane.
-  // REAL → number | null on the Prisma raw mapping; all NULL until the
-  // daemon-wiring populates them.
+  // confidence_observed (no producer, NULL) + project partition + promotion lane.
+  // REAL → number | null on the Prisma raw mapping.
   confidence_observed: number | null;
   project_key: string | null;
   promotion_tier: string | null;
@@ -3030,8 +3029,7 @@ export function rowToProposalSummary(row: ProposalListDbRow): ImprovementProposa
     pre_verify_axes: row.pre_verify_axes,
     pre_verify_status: row.pre_verify_status,
     pre_verify_passed: row.pre_verify_passed,
-    // Empirical posterior + partition + lane. Direct pass-through (all NULL
-    // until daemon-wiring spawn populates them).
+    // confidence_observed (no producer, NULL) + partition + lane — direct pass-through.
     confidence_observed: row.confidence_observed,
     project_key: row.project_key,
     promotion_tier: row.promotion_tier,

@@ -674,9 +674,9 @@ model AutoagentProposal {
 
   // Phase 2 (plan doc 1782 ADR-6) — confidence-weighted instinct learning loop.
   // Per-pattern AGGREGATE columns (not per-event → NOT on core.outcomes).
-  // All nullable + forward-looking: daemon fills on next cycle, existing rows NULL.
-  //   confidenceObserved — Beta posterior mean from empirical tuple (revision_count
-  //     + result + evaluative_signal), NOT writer self-report (lib/confidence.py P2.3).
+  // All nullable: written by the daemon cycle's upsert, existing rows NULL.
+  //   confidenceObserved — float 0.0-1.0 with no producer, always NULL;
+  //     NOT the writer self-report confidence enum.
   //   projectKey — 12-char hex isolation key (lib/project_key.py 3-tier resolver P2.2).
   //   promotionTier — ladder state: mention/candidate/proposal/instruction-edit/skill-candidate (P3).
   confidenceObserved Float?  @map("confidence_observed") @db.Real
