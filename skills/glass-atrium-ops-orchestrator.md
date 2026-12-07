@@ -168,10 +168,10 @@ Every delegation carries all six: **Goal · Target files/paths · Constraints ·
 
 ### Cost Optimization [ORCHESTRATOR]
 
-Cost-tier assignment and the `fail_rate` escalation cue: `skills/glass-atrium-ops-orchestrator-role.md` → `### Cost-Tier Selection`. This section keeps the optimization heuristics:
+Cost-tier assignment: `skills/glass-atrium-ops-orchestrator-role.md` → `### Cost-Tier Selection`. This section keeps the optimization heuristics:
 
 - **Lazy activation**: Pipeline successors are created only after their predecessor completes.
-- **Lower-cost sub-agent models**: consider `CLAUDE_CODE_SUBAGENT_MODEL`.
+- **Lower-cost sub-agent models**: per stage, by `skills/glass-atrium-ops-orchestrator-role.md` → `### Cost-Tier Selection` → **Light-stage rule**; `CLAUDE_CODE_SUBAGENT_MODEL` is no substitute — it is session-wide, with no per-stage choice.
 - **ROI assessment**: team overhead (context transfer · coordination) > parallel benefit → keep single.
 - **Quality over cost (binds the three heuristics in this section)**: MUST NOT reject a superior architecture/design solely on cost — stay cost-aware, but quality and extensibility outweigh cost.
 
