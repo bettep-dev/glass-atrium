@@ -178,7 +178,12 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - every other seam is edited together, deliberately.
 - Pinned ids are sanctioned in those fallback seams and in the monitor's model-config seed values for the domains it renders into live agent frontmatter.
   - The repo-body ban that binds authors — no `model:` key and no hardcoded tier/version string in repo agent bodies or daemon body proposals — lives in the rule file's Model pins.
-- The dashboard `fail_rate` the tier-escalation heuristic reads is computed read-only in monitor `agents.ts`; no code consumes it to switch a tier.
+- **Light-stage rule** — what its surface rows rest on:
+  - Measured, workflow path: of two spawns of one agent whose live frontmatter pinned a heavier model, the one carrying `model: 'sonnet'` ran every turn on the lighter model; the one without it ran on the pin.
+  - Unmeasured: the manual `Agent` call's `model` input against a pin, and any `effort` tier on the lighter model.
+  - Main-session copy: `scoped/orchestrator-core.md` → `## Request flow` step 4 carries the rule's short form; edit the two together.
+  - No hook, lint or test reads the option or the rule's text.
+  - No failure cue rides on the dashboard `fail_rate`: monitor `agents.ts` groups it by agent alone, so it cannot tell a light spawn from the same agent's spawns on its pin.
 - The rule file's "every pin is LIVE-ONLY, and the updater preserves it across updates" (`### Cost-Tier Selection` → Model pins) is implemented by `autoagent/lib/editable_merge.py` → `_LOCAL_ONLY_FRONTMATTER_KEYS`, exactly `("model",)`.
   - `effort` is not in it: `_BASE_AWARE_FRONTMATTER_KEYS` keeps a live `effort` line only when it differs from base@install, or always when no base anchor exists (live-wins), so the LIVE-ONLY sentence never extends to `effort`.
 - `scripts/test/glass-atrium-update.bats` cites the full text's "Cost-Tier Selection" as the sanction for live-wins, as the stub's two readers in the table above do: keep that heading and the sanction sentence in both files.

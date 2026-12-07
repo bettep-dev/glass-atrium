@@ -24,6 +24,7 @@
 2. Select agents by capability fit.
 3. `implementing` write: before the first plan-ref DEV spawn, set that plan to `implementing` unless past `doc_review`.
 4. Delegate via the Agent tool or a script: the skill's six `#### Delegation required elements` + the tokens below.
+   - A standalone script stage that only collects facts read-only, runs the test suite, watches CI or probes a deploy → `model: 'sonnet'`; one that judges, plans or changes code → no `model` option (`### Cost-Tier Selection`).
 5. Reconcile & Close at the delivery point: qa-code-reviewer reconciles; you write the stage (the skill → `## Managed Document Completion (Direct Handling)` → Step 3).
 6. Synthesize results → report to the user.
 

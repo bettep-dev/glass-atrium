@@ -336,18 +336,32 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
 
 | Task type | Model tier | Trigger |
 |-----------|-----------|---------|
-| Simple / file-ops / repetitive | Haiku | Low reasoning demand |
+| Light stage | Sonnet | **Light-stage rule** |
 | Implementation / review / design | default (settings.json `model`) | Default for DEV · QA · PLANNING agents |
 | Strategic decisions (cascade effect) | Opus | Orchestrator itself only |
 
-- **Tier-escalation heuristic (observability, not a mechanism)**: a Haiku sub-agent whose dashboard `fail_rate` on a task type stays above ~20% hints at the default model next time.
-  - No code switches the tier.
+- **Light-stage rule**: in a workflow script, a light stage spawns with the `agent()` option `model: 'sonnet'`.
+  - Light: a standalone stage whose whole job is read-only fact collection, or a test-suite, CI-watch or deploy-probe run.
+  - Never light, so no `model` option: a stage that judges, plans or changes code — review, diagnosis, security ruling, planning, implementation.
+    - A test run inside an implementing agent's own loop is never split off as a light stage.
+  - Unsure of a stage's class → not light.
+  - The option sets the model only, never an `effort` tier.
+    - In `agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Thinking Budget Policy [ALL]`, "`agent()` option" means the `effort` option: a spawn carrying `model` alone carries none, so **Default tier** and the frontmatter `effort:` key apply unchanged.
+  - Honest backing: honor-system — no hook or lint reads the option.
+- **Where a spawn's model is set**, per spawn path:
+
+| Spawn path | Model surface |
+|---|---|
+| workflow spawn | the `agent()` `model` option, per spawn; measured to outrank the agent's frontmatter pin |
+| manual `Agent` call | the call's `model` input, not measured against a pin; the rule does not bind there |
+
 - **Model pins**:
   - Repo `agents/*.md` bodies and daemon body proposals carry no `model:` key.
   - They never hardcode a tier/version string either — they follow settings.json `model`.
   - A live-environment operator MAY pin a model in an agent's frontmatter as local-only config, never ported to git — a sanctioned override, not a violation.
   - In agent frontmatter every pin is LIVE-ONLY, and the updater preserves it across updates.
   - A delegation never authors a `model:` pin.
+    - The per-spawn option is no pin: a family alias, never a version string, for one spawn.
 
 ## Spawn Sizing and Team Composition
 
