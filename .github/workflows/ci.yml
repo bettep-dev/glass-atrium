@@ -307,6 +307,9 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
+              # scripts/test runs this composite's step body against stubs. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - '.github/actions/install-playwright-chromium/action.yml'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -334,6 +337,9 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
+              # The Playwright install test-monitor and test-e2e run. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - '.github/actions/install-playwright-chromium/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
               - '**'
@@ -976,10 +982,11 @@ jobs:
 
       # Real chromium for the browser-pool / export test boundary (no mock).
       # postinstall already ran `playwright install chromium` during npm ci, but
-      # --with-deps pulls the shared libs a hosted runner lacks.
+      # --with-deps pulls the shared libs a hosted runner lacks. The step bound
+      # outlasts the composite's two bounded attempts plus their cleanup.
       - name: Install Playwright chromium with system deps
-        working-directory: monitor
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 14
+        uses: ./.github/actions/install-playwright-chromium
 
       # The suite gets its OWN database. oss-db-setup.sh above rendered .env at the
       # main DB, so that one stays the "live" store here — which is what gives the
@@ -1362,10 +1369,15 @@ jobs:
 
       # npm ci is required: the fake-HOME clone has no node_modules, and the
       # script's preflight + playwright cache reuse depend on the installed deps.
-      - name: Install Playwright chromium with system deps
+      - name: Install monitor npm dependencies
         working-directory: monitor
         timeout-minutes: 12
-        run: npm ci && npx playwright install --with-deps chromium
+        run: npm ci
+
+      # Same composite and step bound as test-monitor: only the Playwright install retries.
+      - name: Install Playwright chromium with system deps
+        timeout-minutes: 14
+        uses: ./.github/actions/install-playwright-chromium
 
       - name: Run sandboxed E2E bootstrap
         run: bash test/oss-e2e-bootstrap.sh
