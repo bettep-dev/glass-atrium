@@ -14,6 +14,8 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 CI_YML="${GA}/.github/workflows/ci.yml"
+# shellcheck source=scripts/test/ci-workflow.bash
+source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 
 # Hand-maintained `<leg> <path>` rows — a new cross-tree read must be added here AND to the
 # filter. The glob evaluation below catches a filter-side regression; a missing row is invisible.
@@ -123,30 +125,12 @@ EOF
   }
 }
 
-# Emits the dedented `run: |` body of the step carrying `id: decide`; stops at the next step.
-_decide_run_body() {
-  awk '
-    /^[[:space:]]*id:[[:space:]]*decide[[:space:]]*$/ { in_step = 1; next }
-    in_step && !in_run && /^[[:space:]]*- / { exit }
-    in_step && !in_run && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ {
-      match($0, /^[[:space:]]*/); run_indent = RLENGTH; in_run = 1; next
-    }
-    in_run {
-      if ($0 ~ /^[[:space:]]*$/) { print ""; next }
-      match($0, /^[[:space:]]*/)
-      if (RLENGTH <= run_indent) exit
-      if (!body_indent) body_indent = RLENGTH
-      print substr($0, body_indent + 1)
-    }
-  ' "$1"
-}
-
 # A changed path no stack filter claims must not let every stack skip while ci-pass goes green.
 @test "decide: an unclaimed path runs every stack, a claimed path runs only the stacks it reaches" {
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   local body="${BATS_TEST_TMPDIR:?}/decide.sh" out="${BATS_TEST_TMPDIR:?}/github-output"
-  _decide_run_body "${CI_YML}" >"${body}"
+  get_step_run_body "${CI_YML}" decide >"${body}"
   [[ -s "${body}" ]] || {
     printf 'no run body for the decide step (id: decide) in %s\n' "${CI_YML}" >&2
     return 1

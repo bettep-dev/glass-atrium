@@ -102,8 +102,37 @@ jobs:
         with:
           persist-credentials: false
 
+      # Release archives pinned by sha256 → a new shellcheck rule reaches this gate only through a
+      # bump here. The actionlint Docker action rebuilds per job from floating base tags and the
+      # runner's apt shellcheck moves with the image, so neither holds a version still.
+      - name: Install pinned actionlint and shellcheck
+        id: lint-tools
+        run: |
+          set -Eeuo pipefail
+          readonly actionlint_version=1.7.12
+          readonly actionlint_sha256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          readonly shellcheck_version=v0.12.0
+          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          bin_dir="${RUNNER_TEMP}/lint-bin"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --max-time 60 -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_amd64.tar.gz"
+          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "${actionlint_sha256}" actionlint.tar.gz "${shellcheck_sha256}" shellcheck.tar.xz \
+            | sha256sum -c -
+          mkdir -p "${bin_dir}"
+          tar -xzf actionlint.tar.gz -C "${bin_dir}" actionlint
+          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          echo "LINT_BIN_DIR=${bin_dir}" >>"${GITHUB_ENV}"
+
       - name: Run actionlint
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        id: lint
+        run: |
+          set -Eeuo pipefail
+          "${LINT_BIN_DIR:?}/shellcheck" --version
+          "${LINT_BIN_DIR}/actionlint" -version
+          "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
 
   # ---------------------------------------------------------------------------
   # Monitor typecheck WITHOUT a live database. `tsc --noEmit` needs the
