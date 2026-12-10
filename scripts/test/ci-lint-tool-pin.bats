@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
 # ci-lint-tool-pin.bats — the gate-lint job's actionlint and shellcheck come only from archives
-# matching pinned sha256 digests, and the lint runs that installed shellcheck, never one on PATH.
+# matching pinned sha256 digests, and the lint runs that installed shellcheck, never one on PATH,
+# over workflow and composite action run: bodies alike.
 # Runs the job's real step bodies against stub tools; repo-only, like ci-change-filter-coverage.
 #
 # Run via: bats scripts/test/ci-lint-tool-pin.bats
-# Requires: bats >= 1.5.0, bash 3.2+, sha256sum, tar with gzip + xz
+# Requires: bats >= 1.5.0, bash 3.2+, sha256sum, tar with gzip + xz, git, shellcheck
 
 bats_require_minimum_version 1.5.0
 # shellcheck disable=SC2154  # bats sets BATS_TEST_DIRNAME, status and output
@@ -133,5 +134,49 @@ STUB
   done <<'EOF'
 a clean lint passes|0|0
 a lint finding fails the step|1|1
+EOF
+}
+
+@test "composite lint: every run body of every tracked composite action is shellchecked in its step's shell by the installed shellcheck" {
+  local body="${BATS_TEST_TMPDIR:?}/lint-composite.sh" lint_bin="${BATS_TEST_TMPDIR:?}/lint-bin"
+  local path_bin="${BATS_TEST_TMPDIR:?}/path-bin" real_shellcheck
+  real_shellcheck="$(command -v shellcheck)" || {
+    echo "shellcheck is not on PATH"
+    return 1
+  }
+  get_step_run_body "${CI_YML}" lint-composite >"${body}"
+  mkdir -p "${lint_bin}" "${path_bin}"
+  ln -s "${real_shellcheck}" "${lint_bin}/shellcheck"
+  # A PATH shellcheck that passes everything → a finding row goes green if the step uses it.
+  printf '#!/bin/sh\nexit 0\n' >"${path_bin}/shellcheck"
+  chmod +x "${path_bin}/shellcheck"
+  local row=0 name path want_status want_text steps repo
+  while IFS=';' read -r name path want_status want_text steps; do
+    row=$((row + 1))
+    repo="${BATS_TEST_TMPDIR}/repo-${row}"
+    mkdir -p "${repo}/scripts/test" "${repo}/${path%/*}" "${repo}-runner-temp"
+    cp "${BATS_TEST_DIRNAME}/ci-workflow.bash" "${repo}/scripts/test/"
+    printf 'name: fixture\ndescription: fixture\nruns:\n  using: composite\n  steps:\n%b\n' \
+      "${steps}" >"${repo}/${path}"
+    git -C "${repo}" init -q
+    git -C "${repo}" add -- "${path}"
+    # shellcheck disable=SC2016  # the inner script expands its own arguments
+    run env PATH="${path_bin}:${PATH}" LINT_BIN_DIR="${lint_bin}" RUNNER_TEMP="${repo}-runner-temp" \
+      bash -c 'cd -- "$1" && exec bash "$2"' _ "${repo}" "${body}" </dev/null
+    [[ "${status}" -eq "${want_status}" && "${output}" == *"${want_text}"* ]] || {
+      echo "${name}: exit ${status}, want ${want_status} with: ${want_text}"
+      echo "${output}"
+      return 1
+    }
+  done <<'EOF'
+a clean body passes;.github/actions/harbor/action.yml;0;run bodies checked: 1;    - name: harbor\n      shell: bash\n      run: |\n        echo "$1"
+a composite with no run step passes;.github/actions/harbor/action.yml;0;run bodies checked: 0;    - uses: ./.github/actions/meadow
+a finding in a step with no id fails;.github/actions/meadow/action.yml;1;SC2086;    - name: meadow\n      shell: bash\n      run: |\n        echo $1
+a finding in a body whose shell key follows it fails;.github/actions/meadow/action.yml;1;SC2086;    - run: |\n        echo $1\n      shell: bash
+a finding in the first of two steps fails;.github/actions/meadow/action.yml;1;SC2086;    - shell: bash\n      run: |\n        echo $1\n    - shell: bash\n      run: |\n        echo "$1"
+a composite outside .github/actions fails on its finding;tools/quartz/action.yml;1;SC2086;    - shell: bash\n      run: |\n        echo $1
+an sh step is checked as sh;.github/actions/lumen/action.yml;1;SC3010;    - shell: sh\n      run: |\n        [[ -n "$1" ]] && echo ok
+a run key without a block body fails;.github/actions/lumen/action.yml;1;not a block scalar;    - shell: bash\n      run: echo "$1"
+a run step without a plain shell name fails;.github/actions/lumen/action.yml;1;no plain shell;    - run: |\n        echo "$1"
 EOF
 }

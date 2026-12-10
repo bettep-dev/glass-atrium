@@ -23,7 +23,7 @@ runs:
         LOCK_WAIT: "45"
         LOCK_FILES: /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
       run: |
-        read -r -a lock_files <<<"${LOCK_FILES}"
+        read -r -a locks <<<"${LOCK_FILES}"
 
         # Runs one install attempt; past ATTEMPT_TIMEOUT seconds → its process tree ended, exit 124.
         run_attempt() {
@@ -83,7 +83,7 @@ runs:
             echo "::error title=Playwright install::fuser not found; cannot confirm the apt/dpkg locks are free, so attempt 2 is not started"
             return 1
           }
-          while sudo fuser "${lock_files[@]}" >/dev/null 2>&1; do
+          while sudo fuser "${locks[@]}" >/dev/null 2>&1; do
             if ((waited >= LOCK_WAIT)); then
               echo "::error title=Playwright install::an apt/dpkg lock is still held ${LOCK_WAIT}s after attempt 1 ended; attempt 2 not started, lock files left in place: ${LOCK_FILES}"
               return 1

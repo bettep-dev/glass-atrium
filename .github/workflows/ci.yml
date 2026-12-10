@@ -88,7 +88,8 @@ jobs:
   # ---------------------------------------------------------------------------
   # Lint the workflow files themselves (rhysd/actionlint). Catches expression
   # typos, invalid `needs`, shellcheck issues in run: blocks — before any of the
-  # heavier jobs spend runner minutes.
+  # heavier jobs spend runner minutes. Composite action run: bodies, which
+  # actionlint never reads, get the same pinned shellcheck in their own step.
   # ---------------------------------------------------------------------------
   gate-lint:
     name: "gate: lint workflows (actionlint)"
@@ -133,6 +134,31 @@ jobs:
           "${LINT_BIN_DIR:?}/shellcheck" --version
           "${LINT_BIN_DIR}/actionlint" -version
           "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
+
+      # actionlint reads workflow files only → every tracked action.yml's run: bodies are
+      # shellchecked here, each in its step's shell; a body is reported as <action>/<line>.<shell>.
+      - name: Shellcheck composite action run bodies
+        id: lint-composite
+        run: |
+          set -Eeuo pipefail
+          source scripts/test/ci-workflow.bash
+          bodies_dir="${RUNNER_TEMP:?}/composite-run-bodies"
+          actions="$(git ls-files -- ':(glob)**/action.yml' ':(glob)**/action.yaml')"
+          checked=0 status=0
+          while IFS= read -r action; do
+            [[ -n "${action}" ]] || continue
+            mkdir -p "${bodies_dir}/${action}"
+            get_run_bodies "${action}" "${bodies_dir}/${action}" || status=1
+            for body in "${bodies_dir}/${action}"/*; do
+              [[ -f "${body}" ]] || continue
+              name="${body##*/}"
+              echo "shellcheck ${action}:${name%.*} (${name##*.})"
+              (cd "${bodies_dir}" && "${LINT_BIN_DIR:?}/shellcheck" --norc --shell "${name##*.}" "${action}/${name}") || status=1
+              checked=$((checked + 1))
+            done
+          done <<<"${actions}"
+          echo "run bodies checked: ${checked}"
+          exit "${status}"
 
   # ---------------------------------------------------------------------------
   # Monitor typecheck WITHOUT a live database. `tsc --noEmit` needs the
