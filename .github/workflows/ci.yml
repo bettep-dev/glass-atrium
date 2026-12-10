@@ -736,14 +736,16 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
-  # AutoAgent self-improvement loop: Python stdlib `unittest` suites. No DB, no
+  # AutoAgent self-improvement loop + hook writers: Python stdlib `unittest` suites. No DB, no
   # `claude` CLI; the only third-party install is the pinned requirements.txt set,
   # whose database drivers hooks/test/test_pg_write.py needs (it talks to a fake
   # server, never a real DB).
-  # fail-fast:false so one version's failure does not cancel the other.
+  # One leg per discover root (`unittest discover` takes a single -s) → each leg's
+  # timeout covers one root, not the sum of both.
+  # fail-fast:false so one leg's failure does not cancel the others.
   # ---------------------------------------------------------------------------
   test-python:
-    name: "test: autoagent unittest"
+    name: "test: unittest (${{ matrix.suite }}, ${{ matrix.python-version }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -754,6 +756,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+        suite: [autoagent, hooks]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -765,11 +768,13 @@ jobs:
       # the PATH for every later step.
       - name: Set up Python 3.9 (daemon import floor)
         id: python-floor
+        if: matrix.suite == 'autoagent'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.9"
 
       - name: Import daemon_cycle on Python 3.9
+        if: matrix.suite == 'autoagent'
         working-directory: autoagent
         env:
           PYTHON_FLOOR: ${{ steps.python-floor.outputs.python-path }}
@@ -787,34 +792,26 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check -r requirements.txt
 
-      # unittest prints its "Ran N tests ... OK/FAILED (...)" trailer to STDERR.
-      # We tee that stream to a file, then emit a GITHUB_STEP_SUMMARY aggregate
-      # line — WITHOUT swallowing the exit code. `set -o pipefail` makes each
-      # discover pipeline exit non-zero on failure; the rc latch (`|| rc=1`, NOT
-      # `|| true`) carries that failure across BOTH roots so a regression in
-      # either suite still reddens the job + the ci-pass gate. Two roots because
-      # `unittest discover` takes a single -s: autoagent/test AND hooks/test (the
-      # home-anchored ga_paths seam suite lives under hooks/test). The summary
-      # step below (if:always()) reads the one combined log.
-      - name: Run autoagent + hooks unittest suites
+      # unittest prints its "Ran N tests ... OK/FAILED (...)" trailer to STDERR → teed
+      # to the log the summary step (if:always()) reads; pipefail keeps discover's exit
+      # status, not tee's, as the step's verdict.
+      - name: Run the ${{ matrix.suite }}/test unittest suite
         id: unittest
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
           set -o pipefail
-          log="unittest-${{ matrix.python-version }}.log"
-          : >"${log}"
-          rc=0
-          for root in autoagent/test hooks/test; do
-            python3 -m unittest discover -s "${root}" -p 'test_*.py' -v \
-              2>&1 | tee -a "${log}" || rc=1
-          done
-          exit "${rc}"
+          python3 -m unittest discover -s "${SUITE}/test" -p 'test_*.py' -v 2>&1 | tee unittest.log
 
-      - name: Summarize autoagent unittest results
+      - name: Summarize unittest results
         if: always()
+        env:
+          SUITE: ${{ matrix.suite }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          log="unittest-${{ matrix.python-version }}.log"
+          log="unittest.log"
           {
-            echo "## autoagent unittest (Python ${{ matrix.python-version }})"
+            echo "## ${SUITE} unittest (Python ${PYTHON_VERSION})"
             echo ""
             if [[ ! -f "${log}" ]]; then
               echo "> no unittest output captured (suite did not run)"
@@ -825,11 +822,13 @@ jobs:
             verdict="$(grep -E '^(OK|FAILED)' "${log}" | tail -n1)"
             echo "- ${ran:-Ran ? tests}"
             echo "- result: ${verdict:-unknown}"
-            # a skip-decorated class still reads OK above → its own ran/skipped count
-            connect_re='^test_[a-z_]+ \(test_pg_write\.ConnectTolerance\.'
-            connect_total="$(grep -cE "${connect_re}" "${log}" || true)"
-            connect_skipped="$(grep -E "${connect_re}" "${log}" | grep -c ' \.\.\. skipped' || true)"
-            echo "- hooks ConnectTolerance: $((${connect_total:-0} - ${connect_skipped:-0})) ran, ${connect_skipped:-0} skipped"
+            if [[ "${SUITE}" == hooks ]]; then
+              # a skip-decorated class still reads OK above → its own ran/skipped count
+              connect_re='^test_[a-z_]+ \(test_pg_write\.ConnectTolerance\.'
+              connect_total="$(grep -cE "${connect_re}" "${log}" || true)"
+              connect_skipped="$(grep -E "${connect_re}" "${log}" | grep -c ' \.\.\. skipped' || true)"
+              echo "- ConnectTolerance: $((${connect_total:-0} - ${connect_skipped:-0})) ran, ${connect_skipped:-0} skipped"
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
