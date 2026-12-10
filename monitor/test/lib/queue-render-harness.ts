@@ -1366,12 +1366,10 @@ async function readFirstLoad<T>(harness: Harness, viewport: Viewport, read: (pag
   const page = await createPage(harness, { viewport });
   try {
     await page.clock.setFixedTime(FIXTURE_NOW);
-    const waitForReady = async () => {
-      await page.locator(".queue-screen").waitFor({ timeout: READY_TIMEOUT_MS });
-      for (const text of ["Loading sessions…", "Loading the queue…", "Loading orders…"]) await page.getByText(text).waitFor({ timeout: READY_TIMEOUT_MS });
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    };
-    await openPage(page, `${harness.url}/#queue`, { waitForReady });
+    await openPage(page, `${harness.url}/#queue`);
+    await page.locator(".queue-screen").waitFor({ timeout: READY_TIMEOUT_MS });
+    for (const text of ["Loading sessions…", "Loading the queue…", "Loading orders…"]) await page.getByText(text).waitFor({ timeout: READY_TIMEOUT_MS });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     return await read(page);
   } finally {
     release();
