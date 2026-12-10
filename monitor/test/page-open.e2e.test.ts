@@ -15,6 +15,7 @@ const STALL_PATH = "/stall.js";
 const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.quartz.example/lumen.css"];
 const PAGES: Record<string, string> = {
   "/stalled.html": `<script src="${STALL_PATH}"></script>`,
+  "/stalled-after-load.html": `<script>addEventListener("load", () => fetch("${STALL_PATH}"))</script>`,
   "/external.html": [
     `<script src="/local.js"></script>`,
     `<script src="${EXTERNAL_URLS[0]}"></script>`,
@@ -53,13 +54,28 @@ test("a page open past its bound prints each pending request with its host and e
   const printed = t.mock.method(console, "error", () => undefined);
   const page = await browser.newPage();
   try {
-    await assert.rejects(openPage(page, `${serverUrl}/stalled.html`, 500), errors.TimeoutError);
+    await assert.rejects(openPage(page, `${serverUrl}/stalled.html`, { timeoutMs: 500 }), errors.TimeoutError);
   } finally {
     await page.close();
   }
   const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
   const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
   assert.ok(pendingLine, `no printed line names the stalled request: ${lines.join(" | ")}`);
+  assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a readiness wait that times out after load prints the request issued after load and still pending, and rethrows the timeout", async (t) => {
+  const printed = t.mock.method(console, "error", () => undefined);
+  const page = await browser.newPage();
+  try {
+    const waitForReady = () => page.waitForSelector("#ready", { timeout: 500 });
+    await assert.rejects(openPage(page, `${serverUrl}/stalled-after-load.html`, { waitForReady }), errors.TimeoutError);
+  } finally {
+    await page.close();
+  }
+  const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
+  const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
+  assert.ok(pendingLine, `no printed line names the request pending at the readiness timeout: ${lines.join(" | ")}`);
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
 });
 
