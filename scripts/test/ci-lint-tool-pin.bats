@@ -14,6 +14,11 @@ CI_YML="${GA}/.github/workflows/ci.yml"
 # shellcheck source=scripts/test/ci-workflow.bash
 source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 
+setup() {
+  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
+}
+
 # curl stub: serves, for each release URL, a well-formed archive holding a fake tool — so an
 # install that extracted before verifying would leave that fake tool behind.
 _create_curl_stub() {
@@ -65,15 +70,9 @@ STUB
 }
 
 @test "install: an archive that differs from its pinned sha256 stops the step before any tool is installed" {
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   local body="${BATS_TEST_TMPDIR:?}/install.sh" runner_temp="${BATS_TEST_TMPDIR:?}/runner-temp"
   local github_env="${BATS_TEST_TMPDIR:?}/github-env" fixture_dir="${BATS_TEST_TMPDIR:?}/fixture"
   get_step_run_body "${CI_YML}" lint-tools >"${body}"
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the lint tool install step (id: lint-tools) in %s\n' "${CI_YML}" >&2
-    return 1
-  }
   mkdir -p "${runner_temp}" "${fixture_dir}"
   : >"${github_env}"
   _create_curl_stub "${BATS_TEST_TMPDIR}/stub-bin"
@@ -104,15 +103,9 @@ STUB
 }
 
 @test "lint: actionlint runs with the installed shellcheck, the log shows its version, and a finding fails the step" {
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   local body="${BATS_TEST_TMPDIR:?}/lint.sh" lint_bin="${BATS_TEST_TMPDIR:?}/lint-bin"
   local path_bin="${BATS_TEST_TMPDIR:?}/path-bin" calls="${BATS_TEST_TMPDIR:?}/tool-calls"
   get_step_run_body "${CI_YML}" lint >"${body}"
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the lint step (id: lint) in %s\n' "${CI_YML}" >&2
-    return 1
-  }
   _create_tool_stub "${lint_bin}/shellcheck" 'version: 0.0.0-installed'
   _create_tool_stub "${lint_bin}/actionlint" '0.0.0-installed'
   _create_tool_stub "${path_bin}/shellcheck" 'version: 0.0.0-from-path'

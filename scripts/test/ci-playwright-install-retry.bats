@@ -75,11 +75,7 @@ STUB
 # Runs the composite's install step body the way a composite `shell: bash` step runs it.
 _run_install_step() {
   local body="${BATS_TEST_TMPDIR}/install.sh"
-  get_step_run_body "${ACTION_YML}" playwright-install >"${body}" 2>/dev/null || true
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the Playwright install step (id: playwright-install) in %s\n' "${ACTION_YML}" >&2
-    return 1
-  }
+  get_step_run_body "${ACTION_YML}" playwright-install >"${body}"
   _create_stubs
   run env PATH="${BATS_TEST_TMPDIR}/stub-bin:${PATH}" STATE="${STATE}" NPX_PLAN="$1" \
     ATTEMPT_TIMEOUT=1 STOP_GRACE=4 LOCK_WAIT=2 LOCK_FILES="${STATE}/lock-frontend ${STATE}/lock" \

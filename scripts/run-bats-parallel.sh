@@ -13,8 +13,8 @@
 # scrub but WITHOUT a sandbox HOME (measured reason at the stage), and only when pytest
 # is importable. Every python stage runs on a dead PGHOST (reason at PG_ROUTING_SCRUB).
 #
-# TWO unittest roots because `unittest discover` takes a single -s — the same reason the
-# CI test-python leg loops over the identical pair. They are separate STAGES rather than
+# TWO unittest roots because `unittest discover` takes a single -s — the same reason CI's
+# test-python job runs one matrix leg per root. They are separate STAGES rather than
 # one looping stage because their environments differ: each runs under its OWN sandbox
 # HOME (reason at SANDBOX_ROOT).
 #

@@ -137,10 +137,6 @@ EOF
     || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   local body="${BATS_TEST_TMPDIR:?}/decide.sh" out="${BATS_TEST_TMPDIR:?}/github-output"
   get_step_run_body "${CI_YML}" decide >"${body}"
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the decide step (id: decide) in %s\n' "${CI_YML}" >&2
-    return 1
-  }
   local name all bash_files python_files monitor_files bash_on python_on monitor_on expected got
   while IFS='|' read -r name all bash_files python_files monitor_files bash_on python_on monitor_on expected; do
     : >"${out}"

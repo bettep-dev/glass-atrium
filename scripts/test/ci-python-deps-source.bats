@@ -19,8 +19,13 @@ _get_requirement_lines() {
   sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$1"
 }
 
-# python3 stub modelling `python3 -m pip install`: writes each requirement it would install,
-# one per line — the lines of every `-r <file>` plus each bare argument — to INSTALLED.
+setup() {
+  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
+}
+
+# python3 stub modelling `python3 -m pip install`: appends what it would install to INSTALLED —
+# the content of every `-r <file>` plus each bare argument on its own line.
 _create_pip_stub() {
   local bin_dir="$1"
   mkdir -p "${bin_dir}"
@@ -32,7 +37,7 @@ shift 3
 while (($#)); do
   case "$1" in
     -r | --requirement)
-      sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$2" >>"${INSTALLED:?}"
+      cat -- "$2" >>"${INSTALLED:?}"
       shift 2
       ;;
     -*) shift ;;
@@ -47,10 +52,6 @@ STUB
 _run_install_step() {
   local body="${BATS_TEST_TMPDIR:?}/install.sh"
   get_step_run_body "${CI_YML}" python-deps >"${body}"
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the python package install step (id: python-deps) in %s\n' "${CI_YML}" >&2
-    return 1
-  }
   _create_pip_stub "${BATS_TEST_TMPDIR}/stub-bin"
   : >"${BATS_TEST_TMPDIR}/installed"
   cd -- "${GA}" || return 1
@@ -64,13 +65,12 @@ _run_install_step() {
 }
 
 @test "install: the test-python step installs exactly the requirement lines of requirements.txt" {
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   _run_install_step
   local declared installed
   declared="$(_get_requirement_lines "${GA}/requirements.txt")"
   declared="$(sort <<<"${declared}")"
-  installed="$(sort "${BATS_TEST_TMPDIR}/installed")"
+  installed="$(_get_requirement_lines "${BATS_TEST_TMPDIR}/installed")"
+  installed="$(sort <<<"${installed}")"
   [[ -n "${declared}" && "${installed}" == "${declared}" ]] || {
     printf 'installed:\n%s\ndeclared (requirements.txt):\n%s\n' "${installed}" "${declared}"
     return 1
@@ -78,14 +78,13 @@ _run_install_step() {
 }
 
 @test "install: every requirement the test-python step installs is an exact version pin" {
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   _run_install_step
-  local unpinned
-  unpinned="$(grep -vE '^[A-Za-z0-9][A-Za-z0-9._-]*==[0-9][A-Za-z0-9.]*$' "${BATS_TEST_TMPDIR}/installed" || true)"
-  [[ -s "${BATS_TEST_TMPDIR}/installed" && -z "${unpinned}" ]] || {
+  local installed unpinned
+  installed="$(_get_requirement_lines "${BATS_TEST_TMPDIR}/installed")"
+  unpinned="$(grep -vE '^[A-Za-z0-9][A-Za-z0-9._-]*==[0-9][A-Za-z0-9.]*$' <<<"${installed}" || true)"
+  [[ -n "${installed}" && -z "${unpinned}" ]] || {
     printf 'installed requirements without an exact == pin (a CI run could float):\n%s\n' "${unpinned}"
-    cat "${BATS_TEST_TMPDIR}/installed"
+    printf 'installed:\n%s\n' "${installed}"
     return 1
   }
 }
