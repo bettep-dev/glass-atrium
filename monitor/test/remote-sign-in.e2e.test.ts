@@ -15,6 +15,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright";
 import { chromium } from "playwright";
 
 import { REGISTRATION_CODE } from "../src/server/remote/registration-code.js";
+import { openPage } from "./lib/page-open.js";
 
 const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
 const REGISTER_PATH = "/api/remote/register";
@@ -73,7 +74,7 @@ describe("sign-in page load", () => {
       page.on("response", (response) => loaded.set(response.url(), response.status()));
       page.on("console", (message) => /Content Security Policy/i.test(message.text()) && blocked.push(message.text()));
 
-      await page.goto(`${serverUrl}/sign-in.html`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/sign-in.html`, { waitUntil: "networkidle" });
 
       const expected = SIGN_IN_FILES.map((path) => `${serverUrl}${path}`).sort();
       assert.deepEqual([...requested].sort(), expected, "every request on load = the signed file list, nothing more");
@@ -110,7 +111,7 @@ describe("sign-in page load", () => {
   test("a phone lays the form out at its own width with no sideways scroll", async () => {
     await withPage(
       async (page) => {
-        await page.goto(`${serverUrl}/sign-in.html`, { waitUntil: "load" });
+        await openPage(page, `${serverUrl}/sign-in.html`);
 
         const width = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
 
@@ -224,7 +225,7 @@ describe("a code in the address fragment, from the Mac's QR code", () => {
       sent.push(route.request().postDataJSON());
       return route.abort();
     });
-    await page.goto(`${serverUrl}${PAGE_PATH}${suffix}`, { waitUntil: "networkidle" });
+    await openPage(page, `${serverUrl}${PAGE_PATH}${suffix}`, { waitUntil: "networkidle" });
     const state = await page.evaluate(() => ({
       href: window.location.href,
       historyState: window.history.state as unknown,
@@ -311,7 +312,7 @@ describe("a code in the address fragment, from the Mac's QR code", () => {
   test("a refused filled code empties the field, and the lead asks for a code again", async () => {
     await withPage(async (page) => {
       await page.route(`**${REGISTER_PATH}`, (route) => answerRegister(route, { status: 400, error: "registration_refused" }));
-      await page.goto(`${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`, { waitUntil: "load" });
+      await openPage(page, `${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`);
 
       await page.getByLabel("Device name").fill("Pixel 9");
       await page.getByRole("button", { name: "Register device" }).click();
@@ -344,12 +345,12 @@ describe("the page at a phone's width", () => {
   const COLUMN = { left: 16, width: 358, groupGap: 32, headGap: 8, fieldGap: 16, stackGap: 4, warningGap: 12 };
   const states = [
     { name: "empty", open: (page: Page) => openSignIn(page) },
-    { name: "filled by a scan", open: (page: Page) => page.goto(`${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`, { waitUntil: "load" }).then(() => undefined) },
+    { name: "filled by a scan", open: (page: Page) => openPage(page, `${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`).then(() => undefined) },
     {
       name: "refused",
       open: async (page: Page) => {
         await page.route(`**${REGISTER_PATH}`, (route) => answerRegister(route, { status: 400, error: "registration_refused" }));
-        await page.goto(`${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`, { waitUntil: "load" });
+        await openPage(page, `${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`);
         await page.getByLabel("Device name").fill("Minji's iPhone");
         await page.getByRole("button", { name: "Register device" }).click();
         await page.waitForFunction(() => (document.getElementById("sign-in-status")?.textContent ?? "") !== "", null, { timeout: WAIT_TIMEOUT_MS });
@@ -499,7 +500,7 @@ async function withPage(body: (page: Page) => Promise<void>, options: Parameters
 }
 
 async function openSignIn(page: Page): Promise<void> {
-  await page.goto(`${serverUrl}/sign-in.html`, { waitUntil: "load" });
+  await openPage(page, `${serverUrl}/sign-in.html`);
 }
 
 async function submit(page: Page, entry: { code: string; label: string }): Promise<void> {

@@ -19,6 +19,7 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REPO_ONLY_PATHS='install.sh
 scripts/publish-release.sh
 .github/workflows/ci.yml
+.github/actions/install-playwright-chromium/action.yml
 autoagent/reviewer-catch-rate'
 
 setup() {

@@ -17,6 +17,7 @@ import type { Browser, Page } from "playwright";
 
 import { REMOTE_ADMIN_PATH } from "../src/server/remote/admin-routes.js";
 import { createBrowser } from "./lib/house-face.js";
+import { openPage } from "./lib/page-open.js";
 
 const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
 const ROUTER = "192.168.0.1";
@@ -69,11 +70,13 @@ async function openRenderContext(setup: Record<string, unknown>, devices: unknow
   const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
   const browser = await createBrowser();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
-  await page.goto(`${serverUrl}/#remote-access`, { waitUntil: "load" });
-  await page.getByRole("heading", { name: "Remote access", level: 1 }).waitFor({ timeout: WAIT_TIMEOUT_MS });
-  await page.locator(".pill").first().waitFor({ timeout: WAIT_TIMEOUT_MS });
-  // every measure in the page's own faces, never the fallback painted before they arrive
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const waitForReady = async () => {
+    await page.getByRole("heading", { name: "Remote access", level: 1 }).waitFor({ timeout: WAIT_TIMEOUT_MS });
+    await page.locator(".pill").first().waitFor({ timeout: WAIT_TIMEOUT_MS });
+    // every measure in the page's own faces, never the fallback painted before they arrive
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  };
+  await openPage(page, `${serverUrl}/#remote-access`, { waitForReady });
   return { app, browser, page, acts };
 }
 

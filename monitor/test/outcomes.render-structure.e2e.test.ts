@@ -15,6 +15,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -56,8 +58,7 @@ describe("outcomes crosstab header", () => {
     test(`the title, share and mismatch status share one line at ${width}px`, async () => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
-        await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
-        await page.waitForSelector(CROSSTAB_STATUS, { timeout: 30_000 });
+        await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector(CROSSTAB_STATUS, { timeout: 30_000 }) });
         await page.evaluate(() => document.fonts.ready);
         const status = await page.textContent(CROSSTAB_STATUS);
         const centres = await page.$$eval(`#outcomes-crosstab :is(h3, [data-role="head-status"], span[title$="%"])`, (els) =>
@@ -75,8 +76,7 @@ describe("outcomes crosstab header", () => {
   test("the cross table's body and total rows sit on the 40 step, each count on its row's centre line", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
-      await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
-      await page.waitForSelector("#outcomes-crosstab table tbody tr", { timeout: 30_000 });
+      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("#outcomes-crosstab table tbody tr", { timeout: 30_000 }) });
       await page.evaluate(() => document.fonts.ready);
       // inline callbacks only — a named helper inside the page function picks up tsx's __name shim, absent in the page
       const rows = await page.$$eval("#outcomes-crosstab table :is(tbody, tfoot) > tr", (trs) => trs.map((tr) => {
@@ -154,8 +154,7 @@ describe("outcomes status band and ledger as painted", () => {
     test(`the band is one stat row, no stat states a range, every summary starts at one x at ${width}px`, async () => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
-        await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
-        await page.waitForSelector("tr.outcome-row td", { timeout: 30_000 });
+        await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("tr.outcome-row td", { timeout: 30_000 }) });
         await page.waitForFunction(() => / pt\b|\bLevel\b/.test(document.body.innerText), null, { timeout: 30_000 });
         await page.evaluate(() => document.fonts.ready);
         const painted = await page.evaluate(() => {
@@ -244,7 +243,7 @@ describe("the outcomes drawer at 1024px", () => {
   test("facts sit in one column, an absent fact or section is left out, paths read as machine strings, nothing scrolls sideways", async () => {
     const page = await browser.newPage({ viewport: { width: 1024, height: 900 } });
     try {
-      await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
+      await openPage(page, `${serverUrl}/#outcomes`);
       await page.locator("tr.outcome-row").first().click();
       await page.waitForFunction(() => /Moved the drawer onto one column/.test(document.querySelector('[role="dialog"]')?.textContent ?? ""), null, { timeout: 30_000 });
       await page.evaluate(() => document.fonts.ready);
@@ -318,8 +317,7 @@ describe("the Results filter bar drives the ledger fetch", () => {
   test("every filter axis is a trigger on the bar naming its value, with no Filters popover left", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
-      await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
-      await page.waitForSelector(`${BAR} .filter-trigger`, { timeout: 30_000 });
+      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector(`${BAR} .filter-trigger`, { timeout: 30_000 }) });
       const triggers = await page.$$eval(`${BAR} .filter-trigger`, (buttons) => buttons.map((button) =>
         [button.querySelector(".filter-trigger-axis")!.textContent, button.querySelector(".filter-trigger-value")!.textContent]));
       assert.deepEqual(triggers, [
@@ -340,7 +338,7 @@ describe("the Results filter bar drives the ledger fetch", () => {
     test(row.name, async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       try {
-        await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
+        await openPage(page, `${serverUrl}/#outcomes`);
         const trigger = page.locator(`${BAR} .filter-trigger`, { hasText: row.axis });
         await trigger.click();
         const request = page.waitForRequest((req) => {
@@ -401,8 +399,7 @@ describe("a refresh that shrinks the match count under a held page", () => {
       return url.pathname === "/api/outcomes/search" && isLedgerRead(url.searchParams) && url.searchParams.get("offset") === offset;
     }, { timeout: 30_000 });
     try {
-      await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
-      await page.waitForSelector("#outcomes-ledger tr.outcome-row td", { timeout: 30_000 });
+      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("#outcomes-ledger tr.outcome-row td", { timeout: 30_000 }) });
       for (const offset of ["50", "100"]) {
         const response = getLedgerResponse(offset);
         await getPager(page).getByRole("button", { name: "Next page" }).click();
@@ -478,7 +475,7 @@ describe("outcomes screen at 1440px, sticky table heads", () => {
     test(`${row.name}: the column head sticks to the top of ${row.scroller} after a scroll into the body`, async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       try {
-        await page.goto(`${serverUrl}/#outcomes`, { waitUntil: "load" });
+        await openPage(page, `${serverUrl}/#outcomes`);
         if (row.fold) await page.getByRole("button", { name: new RegExp(row.fold) }).click();
         await page.waitForFunction((id) => (document.querySelector(`#${id} tbody`)?.getBoundingClientRect().height ?? 0) > 800, row.cardId, { timeout: 30_000 });
         const result = await page.evaluate(({ cardId, rowPx }) => {

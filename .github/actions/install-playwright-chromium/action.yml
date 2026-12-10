@@ -1,0 +1,105 @@
+# Composite action: Playwright chromium plus the system packages a hosted runner lacks.
+#
+# Shared by test-monitor and test-e2e. The --with-deps apt fetch can stall with no output, so
+# each attempt is bounded and a failed attempt 1 gets exactly one retry. Attempt 2 runs only
+# once attempt 1's whole process tree has exited and no apt/dpkg lock has a holder; a lock file
+# is never deleted. Composite steps take no timeout-minutes: each caller sets the step bound.
+name: Install Playwright chromium with system deps
+description: >-
+  Run `npx playwright install --with-deps chromium` in monitor/, each attempt bounded, with one
+  retry after a failed first attempt once its processes and the apt/dpkg locks are released.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Playwright chromium with system deps (one bounded retry)
+      id: playwright-install
+      shell: bash
+      working-directory: monitor
+      env:
+        # Slowest observed success 303 s (apt fetch at ~72 kB/s).
+        ATTEMPT_TIMEOUT: "360"
+        STOP_GRACE: "15"
+        LOCK_WAIT: "45"
+        LOCK_FILES: /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+      run: |
+        read -r -a locks <<<"${LOCK_FILES}"
+
+        # Runs one install attempt; past ATTEMPT_TIMEOUT seconds → its process tree ended, exit 124.
+        run_attempt() {
+          local pid waited=0
+          npx playwright install --with-deps chromium &
+          pid=$!
+          while is_running "${pid}"; do
+            if ((waited >= ATTEMPT_TIMEOUT)); then
+              echo "Playwright install attempt exceeded ${ATTEMPT_TIMEOUT}s; ending its process tree"
+              stop_tree "${pid}"
+              return 124
+            fi
+            sleep 1
+            waited=$((waited + 1))
+          done
+          wait "${pid}"
+        }
+
+        # ps, not kill -0: sudo's apt children are root-owned, and a zombie counts as exited.
+        is_running() {
+          local stat
+          stat="$(ps -o stat= -p "$1")" || return 1
+          [[ "${stat}" != *Z* ]]
+        }
+
+        # TERM to <pid> and every descendant (sudo relays it to apt-get), KILL after STOP_GRACE.
+        stop_tree() {
+          local -a tree=()
+          add_tree "$1"
+          sudo kill -TERM "${tree[@]}" 2>/dev/null || true
+          wait_until_stopped "${tree[@]}" && return 0
+          sudo kill -KILL "${tree[@]}" 2>/dev/null || true
+        }
+
+        # Snapshot first: a killed parent's children are reparented and drop out of the walk.
+        add_tree() {
+          local child
+          tree+=("$1")
+          for child in $(pgrep -P "$1" || true); do add_tree "${child}"; done
+        }
+
+        wait_until_stopped() {
+          local pid waited=0
+          for pid in "$@"; do
+            while is_running "${pid}"; do
+              ((waited < STOP_GRACE)) || return 1
+              sleep 1
+              waited=$((waited + 1))
+            done
+          done
+        }
+
+        # fuser exits 0 while any process has one of the lock files open.
+        wait_for_locks() {
+          local waited=0
+          command -v fuser >/dev/null || {
+            echo "::error title=Playwright install::fuser not found; cannot confirm the apt/dpkg locks are free, so attempt 2 is not started"
+            return 1
+          }
+          while sudo fuser "${locks[@]}" >/dev/null 2>&1; do
+            if ((waited >= LOCK_WAIT)); then
+              echo "::error title=Playwright install::an apt/dpkg lock is still held ${LOCK_WAIT}s after attempt 1 ended; attempt 2 not started, lock files left in place: ${LOCK_FILES}"
+              return 1
+            fi
+            sleep 1
+            waited=$((waited + 1))
+          done
+        }
+
+        status=0
+        run_attempt || status=$?
+        if ((status != 0)); then
+          echo "::warning title=Playwright install::attempt 1 of 2 failed (exit ${status}); retrying once after its processes and the apt/dpkg locks are released"
+          wait_for_locks
+          sudo dpkg --configure -a
+          status=0
+          run_attempt || status=$?
+        fi
+        exit "${status}"

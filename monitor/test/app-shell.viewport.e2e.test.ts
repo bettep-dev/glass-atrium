@@ -14,6 +14,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
 // the Queue desk needs 1012 → the page's own declared layout width
 const DESKTOP_LAYOUT_WIDTH = 1280;
@@ -48,7 +50,7 @@ describe("app-shell layout width per device", () => {
       try {
         const page = await context.newPage();
         await page.route("**/*", (route) => (route.request().url().startsWith(serverUrl) ? route.continue() : route.abort()));
-        await page.goto(`${serverUrl}/`, { waitUntil: "domcontentloaded" });
+        await openPage(page, `${serverUrl}/`, { waitUntil: "domcontentloaded" });
 
         const layoutWidth = await page.evaluate(() => document.documentElement.clientWidth);
 

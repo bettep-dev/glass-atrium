@@ -17,6 +17,7 @@ import {
 import {
   EDGE_IDS, EDGE_SESSION_IDS, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
+import { openPage } from "./lib/page-open.js";
 
 const PHONES: Viewport[] = [{ width: 360, height: 740, isMobile: true }, { width: 412, height: 915, isMobile: true }];
 const PHONE = PHONES[0]!;
@@ -174,9 +175,11 @@ describe("the Queue page on a phone", () => {
       if (url.pathname === "/api/remote/session") return route.fulfill({ json: { csrf: "c3Jm", device: { id: "3", label: DEVICE_LABEL } } });
       return route.fulfill({ response: await route.fetch({ url: `${harness.url}${url.pathname}${url.search}` }) });
     });
-    await page.goto(`${REMOTE_ORIGIN}/#queue`, { waitUntil: "load" });
-    await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
-    await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
+    const waitForReady = async () => {
+      await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
+      await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
+    };
+    await openPage(page, `${REMOTE_ORIGIN}/#queue`, { waitForReady });
     return page;
   };
 

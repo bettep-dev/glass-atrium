@@ -47,6 +47,7 @@ import {
 	type FallbackWatch,
 	type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -84,7 +85,7 @@ async function openPageContext(): Promise<PageContext> {
 		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 		// 감시는 첫 렌더보다 먼저 붙어야 함 — goto 이후에 붙이면 초기 경고를 놓침.
 		const watch = createFallbackWatch(page);
-		await page.goto(`${serverUrl}/`, { waitUntil: "load" });
+		await openPage(page, `${serverUrl}/`);
 
 		// 여기서 단정하지 않는 이유: 던지면 호출부의 ctx 가 영영 대입되지 않아 after() 의 `ctx?.…` 정리가
 		// 통째로 건너뛰어지고, 살아남은 브라우저와 리스닝 서버가 이벤트 루프를 붙잡는다. node 는

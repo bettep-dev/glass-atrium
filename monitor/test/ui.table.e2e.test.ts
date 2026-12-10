@@ -11,6 +11,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const WIDE_PX = 900;
@@ -71,10 +73,12 @@ const MOUNT_FIXTURE = `(widthPx, tableProps) => {
 
 async function openFixture(widthPx: number, tableProps: Record<string, unknown> = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`${serverUrl}/#dashboard`, { waitUntil: "load" });
-  await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
-  await page.evaluate(`(${MOUNT_FIXTURE})(${widthPx}, ${JSON.stringify(tableProps)})`);
-  await page.waitForSelector(`#fixture [data-table-mode="${widthPx < 700 ? "stacked" : "wide"}"]`, { timeout: 30_000 });
+  const waitForReady = async () => {
+    await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
+    await page.evaluate(`(${MOUNT_FIXTURE})(${widthPx}, ${JSON.stringify(tableProps)})`);
+    await page.waitForSelector(`#fixture [data-table-mode="${widthPx < 700 ? "stacked" : "wide"}"]`, { timeout: 30_000 });
+  };
+  await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
   return page;
 }
 
@@ -192,11 +196,13 @@ const nextFrames = (page: Page) => page.evaluate(() => new Promise<void>((done) 
 
 async function openLayout(opts: LayoutOptions, mode: string, viewportPx = 1440): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: viewportPx, height: 900 } });
-  await page.goto(`${serverUrl}/#dashboard`, { waitUntil: "load" });
-  await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
-  await page.evaluate(`(${MOUNT_LAYOUT})(${JSON.stringify(opts)})`);
-  await nextFrames(page);
-  await page.waitForSelector(`#fixture [data-table-mode="${mode}"]`, { timeout: 5_000 });
+  const waitForReady = async () => {
+    await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
+    await page.evaluate(`(${MOUNT_LAYOUT})(${JSON.stringify(opts)})`);
+    await nextFrames(page);
+    await page.waitForSelector(`#fixture [data-table-mode="${mode}"]`, { timeout: 5_000 });
+  };
+  await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
   return page;
 }
 
@@ -425,10 +431,12 @@ const MOUNT_ROW_ACTIONS = `() => {
 
 async function openRowActions(): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`${serverUrl}/#dashboard`, { waitUntil: "load" });
-  await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
-  await page.evaluate(`(${MOUNT_ROW_ACTIONS})()`);
-  await page.waitForSelector("#fixture [data-roving-row]", { timeout: 30_000 });
+  const waitForReady = async () => {
+    await page.waitForFunction(() => Boolean((window as unknown as { UI?: unknown; ReactDOM?: unknown }).UI && (window as unknown as { ReactDOM?: unknown }).ReactDOM), null, { timeout: 30_000 });
+    await page.evaluate(`(${MOUNT_ROW_ACTIONS})()`);
+    await page.waitForSelector("#fixture [data-roving-row]", { timeout: 30_000 });
+  };
+  await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
   return page;
 }
 

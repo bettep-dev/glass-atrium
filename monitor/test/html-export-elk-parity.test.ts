@@ -42,6 +42,7 @@ import {
   getRenderProbe,
   type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MONITOR_ROOT = resolve(HERE, "..");
@@ -139,21 +140,22 @@ async function openViewerHarness(): Promise<ViewerHarness> {
     viewport: { width: 1440, height: 900 },
     screen: { ...EXPORT_SCREEN },
   });
-  await page.goto(`${serverUrl}/`, { waitUntil: "load" });
-
-  const runtimeReady = await page
-    .waitForFunction(() => Boolean((window as never as { mermaid?: unknown }).mermaid), null, {
-      timeout: 30_000,
-    })
-    .then(
-      () => true,
-      () => false,
+  const waitForReady = async () => {
+    const runtimeReady = await page
+      .waitForFunction(() => Boolean((window as never as { mermaid?: unknown }).mermaid), null, {
+        timeout: 30_000,
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    assert.equal(
+      runtimeReady,
+      true,
+      "page-level network prerequisite unmet — the mermaid CDN runtime did not load",
     );
-  assert.equal(
-    runtimeReady,
-    true,
-    "page-level network prerequisite unmet — the mermaid CDN runtime did not load",
-  );
+  };
+  await openPage(page, `${serverUrl}/`, { waitForReady });
 
   // The vendored bundle now arrives on the first window.ensureElkLayout() call, and the viewer's
   // render paths await that promise before mermaid.render. This harness calls mermaid.render

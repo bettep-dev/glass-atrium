@@ -14,6 +14,8 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 CI_YML="${GA}/.github/workflows/ci.yml"
+# shellcheck source=scripts/test/ci-workflow.bash
+source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 
 # Hand-maintained `<leg> <path>` rows — a new cross-tree read must be added here AND to the
 # filter. The glob evaluation below catches a filter-side regression; a missing row is invisible.
@@ -24,7 +26,9 @@ CI_YML="${GA}/.github/workflows/ci.yml"
 # test/licenses-audit-gate.bats reads that document as its sole input, so a licenses-only PR
 # that skipped the bash leg would retire the gate on exactly the change kind it polices.
 # python / monitor rows: files outside each leg's own source globs that its tests read by
-# path (test-python + test-python-pytest share the `python` output).
+# path, or that its jobs install from (test-python + test-python-pytest share the `python`
+# output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
+# install composite, whose step body the bash-leg ci-playwright-install-retry.bats also runs).
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -34,10 +38,13 @@ bash config.toml.example
 bash agent-registry.json
 bash glass-atrium
 bash .github/workflows/ci.yml
+bash .github/actions/install-playwright-chromium/action.yml
 bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
 bash autoagent/reviewer-catch-rate/labels.tsv
+python requirements.txt
+python requirements-dev.txt
 python hooks/track-outcome.sh
 python hooks/pricing.json
 python hooks/inject-scope-rules.sh
@@ -46,7 +53,8 @@ monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
 monitor hooks/pricing.json
-monitor test/fixtures/configd/global-ipv4.txt'
+monitor test/fixtures/configd/global-ipv4.txt
+monitor .github/actions/install-playwright-chromium/action.yml'
 
 LEGS=(bash python monitor)
 
@@ -123,34 +131,12 @@ EOF
   }
 }
 
-# Emits the dedented `run: |` body of the step carrying `id: decide`; stops at the next step.
-_decide_run_body() {
-  awk '
-    /^[[:space:]]*id:[[:space:]]*decide[[:space:]]*$/ { in_step = 1; next }
-    in_step && !in_run && /^[[:space:]]*- / { exit }
-    in_step && !in_run && /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ {
-      match($0, /^[[:space:]]*/); run_indent = RLENGTH; in_run = 1; next
-    }
-    in_run {
-      if ($0 ~ /^[[:space:]]*$/) { print ""; next }
-      match($0, /^[[:space:]]*/)
-      if (RLENGTH <= run_indent) exit
-      if (!body_indent) body_indent = RLENGTH
-      print substr($0, body_indent + 1)
-    }
-  ' "$1"
-}
-
 # A changed path no stack filter claims must not let every stack skip while ci-pass goes green.
 @test "decide: an unclaimed path runs every stack, a claimed path runs only the stacks it reaches" {
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
   local body="${BATS_TEST_TMPDIR:?}/decide.sh" out="${BATS_TEST_TMPDIR:?}/github-output"
-  _decide_run_body "${CI_YML}" >"${body}"
-  [[ -s "${body}" ]] || {
-    printf 'no run body for the decide step (id: decide) in %s\n' "${CI_YML}" >&2
-    return 1
-  }
+  get_step_run_body "${CI_YML}" decide >"${body}"
   local name all bash_files python_files monitor_files bash_on python_on monitor_on expected got
   while IFS='|' read -r name all bash_files python_files monitor_files bash_on python_on monitor_on expected; do
     : >"${out}"

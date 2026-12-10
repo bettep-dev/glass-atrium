@@ -102,8 +102,62 @@ jobs:
         with:
           persist-credentials: false
 
+      # Release archives pinned by sha256 → a new shellcheck rule reaches this gate only through a
+      # bump here. The actionlint Docker action rebuilds per job from floating base tags and the
+      # runner's apt shellcheck moves with the image, so neither holds a version still.
+      - name: Install pinned actionlint and shellcheck
+        id: lint-tools
+        run: |
+          set -Eeuo pipefail
+          readonly actionlint_version=1.7.12
+          readonly actionlint_sha256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          readonly shellcheck_version=v0.12.0
+          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          bin_dir="${RUNNER_TEMP}/lint-bin"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --max-time 60 -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_amd64.tar.gz"
+          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "${actionlint_sha256}" actionlint.tar.gz "${shellcheck_sha256}" shellcheck.tar.xz \
+            | sha256sum -c -
+          mkdir -p "${bin_dir}"
+          tar -xzf actionlint.tar.gz -C "${bin_dir}" actionlint
+          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          echo "LINT_BIN_DIR=${bin_dir}" >>"${GITHUB_ENV}"
+
       - name: Run actionlint
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        id: lint
+        run: |
+          set -Eeuo pipefail
+          "${LINT_BIN_DIR:?}/shellcheck" --version
+          "${LINT_BIN_DIR}/actionlint" -version
+          "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
+
+      # actionlint reads workflow files only → every tracked composite action's run: bodies are
+      # shellchecked here, each in its step's shell; a body is named <action>/<line>.<shell>.
+      - name: Shellcheck composite action run bodies
+        id: lint-composite
+        run: |
+          set -Eeuo pipefail
+          source scripts/test/ci-workflow.bash
+          bodies_dir="${RUNNER_TEMP:?}/composite-run-bodies"
+          actions="$(git ls-files -- ':(glob)**/action.yml' ':(glob)**/action.yaml')"
+          checked=0 status=0
+          while IFS= read -r action; do
+            [[ -n "${action}" ]] || continue
+            mkdir -p "${bodies_dir}/${action}"
+            get_run_bodies "${action}" "${bodies_dir}/${action}" || status=1
+            for body in "${bodies_dir}/${action}"/*; do
+              [[ -f "${body}" ]] || continue
+              name="${body##*/}"
+              echo "shellcheck ${action}/${name}"
+              (cd "${bodies_dir}" && "${LINT_BIN_DIR:?}/shellcheck" --norc --shell "${name##*.}" "${action}/${name}") || status=1
+              checked=$((checked + 1))
+            done
+          done <<<"${actions}"
+          echo "run bodies checked: ${checked}"
+          exit "${status}"
 
   # ---------------------------------------------------------------------------
   # Monitor typecheck WITHOUT a live database. `tsc --noEmit` needs the
@@ -278,6 +332,9 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
+              # scripts/test runs this composite's step body against stubs. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - '.github/actions/install-playwright-chromium/action.yml'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -285,6 +342,10 @@ jobs:
               # pricing.json, inject-scope-rules.sh, …). Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'hooks/**'
+              # The files test-python and test-python-pytest install from. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - 'requirements.txt'
+              - 'requirements-dev.txt'
             monitor:
               - 'monitor/**'
               - '**/*.ts'
@@ -301,6 +362,9 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
+              # The Playwright install test-monitor and test-e2e run. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - '.github/actions/install-playwright-chromium/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
               - '**'
@@ -703,13 +767,16 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
-  # AutoAgent self-improvement loop: Python stdlib `unittest` suites. No DB, no
-  # `claude` CLI; the only third-party install is the two pinned database drivers
-  # hooks/test/test_pg_write.py needs (it talks to a fake server, never a real DB).
-  # fail-fast:false so one version's failure does not cancel the other.
+  # AutoAgent self-improvement loop + hook writers: Python stdlib `unittest` suites. No DB, no
+  # `claude` CLI; the only third-party install is the pinned requirements.txt set,
+  # whose database drivers hooks/test/test_pg_write.py needs (it talks to a fake
+  # server, never a real DB).
+  # One leg per discover root (`unittest discover` takes a single -s) → each leg's
+  # timeout covers one root, not the sum of both.
+  # fail-fast:false so one leg's failure does not cancel the others.
   # ---------------------------------------------------------------------------
   test-python:
-    name: "test: autoagent unittest"
+    name: "test: unittest (${{ matrix.suite }}, ${{ matrix.python-version }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -720,6 +787,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+        suite: [autoagent, hooks]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -731,11 +799,13 @@ jobs:
       # the PATH for every later step.
       - name: Set up Python 3.9 (daemon import floor)
         id: python-floor
+        if: matrix.suite == 'autoagent'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.9"
 
       - name: Import daemon_cycle on Python 3.9
+        if: matrix.suite == 'autoagent'
         working-directory: autoagent
         env:
           PYTHON_FLOOR: ${{ steps.python-floor.outputs.python-path }}
@@ -747,37 +817,32 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       # test_pg_write.py → ConnectTolerance skips unless both import: psycopg (v3 writers) + psycopg2 (_pg-write.py).
-      - name: Install the hook writers' database drivers
-        run: python3 -m pip install --disable-pip-version-check psycopg==3.3.4 psycopg2-binary==2.9.12
+      # The one source of the package names and pins (scripts/test/ci-python-deps-source.bats).
+      - name: Install the declared python packages
+        id: python-deps
+        run: |
+          python3 -m pip install --disable-pip-version-check -r requirements.txt
 
-      # unittest prints its "Ran N tests ... OK/FAILED (...)" trailer to STDERR.
-      # We tee that stream to a file, then emit a GITHUB_STEP_SUMMARY aggregate
-      # line — WITHOUT swallowing the exit code. `set -o pipefail` makes each
-      # discover pipeline exit non-zero on failure; the rc latch (`|| rc=1`, NOT
-      # `|| true`) carries that failure across BOTH roots so a regression in
-      # either suite still reddens the job + the ci-pass gate. Two roots because
-      # `unittest discover` takes a single -s: autoagent/test AND hooks/test (the
-      # home-anchored ga_paths seam suite lives under hooks/test). The summary
-      # step below (if:always()) reads the one combined log.
-      - name: Run autoagent + hooks unittest suites
+      # unittest prints its "Ran N tests ... OK/FAILED (...)" trailer to STDERR → teed
+      # to the log the summary step (if:always()) reads; pipefail keeps discover's exit
+      # status, not tee's, as the step's verdict.
+      - name: Run the ${{ matrix.suite }}/test unittest suite
         id: unittest
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
           set -o pipefail
-          log="unittest-${{ matrix.python-version }}.log"
-          : >"${log}"
-          rc=0
-          for root in autoagent/test hooks/test; do
-            python3 -m unittest discover -s "${root}" -p 'test_*.py' -v \
-              2>&1 | tee -a "${log}" || rc=1
-          done
-          exit "${rc}"
+          python3 -m unittest discover -s "${SUITE}/test" -p 'test_*.py' -v 2>&1 | tee unittest.log
 
-      - name: Summarize autoagent unittest results
+      - name: Summarize unittest results
         if: always()
+        env:
+          SUITE: ${{ matrix.suite }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          log="unittest-${{ matrix.python-version }}.log"
+          log="unittest.log"
           {
-            echo "## autoagent unittest (Python ${{ matrix.python-version }})"
+            echo "## ${SUITE} unittest (Python ${PYTHON_VERSION})"
             echo ""
             if [[ ! -f "${log}" ]]; then
               echo "> no unittest output captured (suite did not run)"
@@ -788,16 +853,18 @@ jobs:
             verdict="$(grep -E '^(OK|FAILED)' "${log}" | tail -n1)"
             echo "- ${ran:-Ran ? tests}"
             echo "- result: ${verdict:-unknown}"
-            # a skip-decorated class still reads OK above → its own ran/skipped count
-            connect_re='^test_[a-z_]+ \(test_pg_write\.ConnectTolerance\.'
-            connect_total="$(grep -cE "${connect_re}" "${log}" || true)"
-            connect_skipped="$(grep -E "${connect_re}" "${log}" | grep -c ' \.\.\. skipped' || true)"
-            echo "- hooks ConnectTolerance: $((${connect_total:-0} - ${connect_skipped:-0})) ran, ${connect_skipped:-0} skipped"
+            if [[ "${SUITE}" == hooks ]]; then
+              # a skip-decorated class still reads OK above → its own ran/skipped count
+              connect_re='^test_[a-z_]+ \(test_pg_write\.ConnectTolerance\.'
+              connect_total="$(grep -cE "${connect_re}" "${log}" || true)"
+              connect_skipped="$(grep -E "${connect_re}" "${log}" | grep -c ' \.\.\. skipped' || true)"
+              echo "- ConnectTolerance: $((${connect_total:-0} - ${connect_skipped:-0})) ran, ${connect_skipped:-0} skipped"
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
   # scripts/test Python suites: a SIBLING job rather than a step inside
-  # test-python, because that job installs only the hook database drivers and
+  # test-python, because that job installs only the requirements.txt runtime set and
   # this one installs pytest. pytest natively collects the unittest-style files too, so a
   # single invocation covers every scripts/test/test_*.py — none of which any CI
   # job read before. Dependencies come from requirements-dev.txt (CI-only) so the
@@ -940,10 +1007,11 @@ jobs:
 
       # Real chromium for the browser-pool / export test boundary (no mock).
       # postinstall already ran `playwright install chromium` during npm ci, but
-      # --with-deps pulls the shared libs a hosted runner lacks.
+      # --with-deps pulls the shared libs a hosted runner lacks. The step bound
+      # outlasts the composite's two bounded attempts plus their cleanup.
       - name: Install Playwright chromium with system deps
-        working-directory: monitor
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 14
+        uses: ./.github/actions/install-playwright-chromium
 
       # The suite gets its OWN database. oss-db-setup.sh above rendered .env at the
       # main DB, so that one stays the "live" store here — which is what gives the
@@ -980,7 +1048,11 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}
-        run: NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
+        # the page-open lines (test/lib/page-open.ts) are read against these two: node:test reports its own file concurrency on a no-file run
+        run: |
+          set -Eeuo pipefail
+          echo "runner cores: $(nproc) · node:test $(NODE_DEBUG=test_runner node --test 'no-test-file-*.test.ts' 2>&1 | grep -o 'max concurrency: [0-9]*')"
+          NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
 
   # ---------------------------------------------------------------------------
   # macOS install path. install.sh is macOS-ONLY by hard gate (preflight kills a
@@ -1326,10 +1398,15 @@ jobs:
 
       # npm ci is required: the fake-HOME clone has no node_modules, and the
       # script's preflight + playwright cache reuse depend on the installed deps.
-      - name: Install Playwright chromium with system deps
+      - name: Install monitor npm dependencies
         working-directory: monitor
         timeout-minutes: 12
-        run: npm ci && npx playwright install --with-deps chromium
+        run: npm ci
+
+      # Same composite and step bound as test-monitor: only the Playwright install retries.
+      - name: Install Playwright chromium with system deps
+        timeout-minutes: 14
+        uses: ./.github/actions/install-playwright-chromium
 
       - name: Run sandboxed E2E bootstrap
         run: bash test/oss-e2e-bootstrap.sh
@@ -1349,8 +1426,11 @@ jobs:
   # it observes every upstream result, then asserts the gate in a bash STEP
   # (not a job-level if:), so a real upstream failure yields a non-zero job exit
   # the branch protection observes. test-e2e is deliberately NOT in `needs`
-  # (it is advisory/continue-on-error). A SKIPPED upstream (path-filter miss)
-  # counts as OK; only 'failure' or 'cancelled' fails the gate.
+  # (it is advisory/continue-on-error). An allowlist, not a denylist: a needed
+  # job passes only on 'success', or on 'skipped' where its own `if:` reads a
+  # detect-changes output that is 'false'. Any other result fails the gate — a
+  # job no hosted runner ever acquired ends with zero steps and a result that is
+  # neither 'failure' nor 'cancelled'. Pinned by scripts/test/ci-pass-gate.bats.
   # ===========================================================================
   ci-pass:
     name: ci-pass (required)
@@ -1367,6 +1447,7 @@ jobs:
       - gate-lint
       - gate-typecheck
       - gate-doctor
+      - detect-changes
       - test-bash
       - test-python
       - test-python-pytest
@@ -1374,27 +1455,33 @@ jobs:
       - test-install-macos
       - test-naming-ratchet
     steps:
-      # SECURITY (audited-safe — expression-injection avoidance): the `${{ }}`
-      # results are bound to ENV VARS (HAS_FAILURE / HAS_CANCELLED) and the run:
-      # body dereferences only the shell vars "${HAS_FAILURE}" — the GitHub
-      # expression is NEVER interpolated directly into the script text. This is
-      # the same env-var INDIRECTION pattern the composites use for their
-      # `${{ inputs.* }}` values (setup-postgres-peer-auth SOCKET_DIR/PG_DATABASE)
-      # and the test-python / summarize steps use for `${{ matrix.* }}`: binding
-      # an expression to an env var and quoting the shell var closes the classic
-      # `run:`-block expression-injection hole (a crafted context value being
-      # spliced into the executed command). Here the values are booleans/results
-      # (not attacker-controllable), but the indirection is applied uniformly so
-      # the pattern is never the weak link. actionlint enforces this shape.
-      - name: Assert no upstream failure or cancellation
+      # SECURITY (expression-injection avoidance): the `needs` context reaches
+      # the run: body only through the NEEDS env var, parsed by jq as data — the
+      # expression is never spliced into the script text.
+      - name: Assert every needed job succeeded or was skipped by the change filter
+        id: assert-needs
         env:
-          HAS_FAILURE: ${{ contains(needs.*.result, 'failure') }}
-          HAS_CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          if [[ "${HAS_FAILURE}" == "true" || "${HAS_CANCELLED}" == "true" ]]; then
-            echo "FATAL: a required upstream job failed or was cancelled" >&2
-            echo "  failure present:   ${HAS_FAILURE}" >&2
-            echo "  cancelled present: ${HAS_CANCELLED}" >&2
+          set -Eeuo pipefail
+          # each judged result in the log, so a value the gate accepts is visible on a pass
+          echo "ci-pass: needed job results"
+          jq -rn --argjson needs "${NEEDS}" \
+            '$needs | to_entries[] | "  \(.key): \(.value.result)"'
+          # job → the detect-changes output its own `if:` reads
+          not_proven="$(jq -rn --argjson needs "${NEEDS}" '
+            {"test-bash": "bash", "test-python": "python",
+             "test-python-pytest": "python", "test-monitor": "monitor"} as $legs
+            | ($needs["detect-changes"] // {}) as $filter
+            | $needs | to_entries[]
+            | select(.value.result != "success")
+            | select((.value.result == "skipped" and $filter.result == "success"
+                and $legs[.key] != null
+                and $filter.outputs[$legs[.key]] == "false") | not)
+            | "\(.key): \(.value.result)"')"
+          if [[ -n "${not_proven}" ]]; then
+            echo "FATAL: a needed job neither succeeded nor was skipped by the change filter" >&2
+            printf '  %s\n' "${not_proven}" >&2
             exit 1
           fi
-          echo "ci-pass: all required upstream jobs succeeded or were skipped"
+          echo "ci-pass: every needed job succeeded or was skipped by the change filter"

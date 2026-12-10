@@ -67,6 +67,7 @@ import {
 	type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
 import { compositeOver, contrastRatio, parseColor, type Rgba } from "./lib/wcag-contrast.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -295,44 +296,45 @@ async function openMap(
 	healthCounts.clear();
 	queueCounts.clear();
 	await page.goto("about:blank");
-	await page.goto(`${serverUrl}/#architecture`, { waitUntil: "load" });
-
-	const runtimeReady = await page
-		.waitForFunction(
-			() => {
-				const w = window as never as { mermaid?: unknown; React?: unknown };
-				return Boolean(w.mermaid && w.React);
-			},
-			null,
-			{ timeout: 30_000 },
-		)
-		.then(
-			() => true,
-			() => false,
+	const waitForReady = async () => {
+		const runtimeReady = await page
+			.waitForFunction(
+				() => {
+					const w = window as never as { mermaid?: unknown; React?: unknown };
+					return Boolean(w.mermaid && w.React);
+				},
+				null,
+				{ timeout: 30_000 },
+			)
+			.then(
+				() => true,
+				() => false,
+			);
+		assert.equal(
+			runtimeReady,
+			true,
+			"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
 		);
-	assert.equal(
-		runtimeReady,
-		true,
-		"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
-	);
 
-	selectors = await page.evaluate(
-		() =>
-			(
-				window as never as {
-					ARCH_SELECTORS: { canvas: string; tabControl: string; desc: string };
-				}
-			).ARCH_SELECTORS,
-	);
-	assert.ok(
-		selectors && selectors.canvas && selectors.tabControl && selectors.desc,
-		"screen must expose window.ARCH_SELECTORS (canvas + tabControl + desc SoT)",
-	);
+		selectors = await page.evaluate(
+			() =>
+				(
+					window as never as {
+						ARCH_SELECTORS: { canvas: string; tabControl: string; desc: string };
+					}
+				).ARCH_SELECTORS,
+		);
+		assert.ok(
+			selectors && selectors.canvas && selectors.tabControl && selectors.desc,
+			"screen must expose window.ARCH_SELECTORS (canvas + tabControl + desc SoT)",
+		);
 
-	// svg insertion and node-id stamping are separate commits — a starved CPU lets a probe land between them
-	await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
-		timeout: 30_000,
-	});
+		// svg insertion and node-id stamping are separate commits — a starved CPU lets a probe land between them
+		await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
+			timeout: 30_000,
+		});
+	};
+	await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
 }
 
 // health 픽스처만 갈아끼우는 케이스용 — 큐를 기본값으로 다시 적는 자리 인자를 지움.
@@ -3634,26 +3636,27 @@ async function collectVendorRequests(
 		if (new URL(request.url()).pathname === `/${VENDOR_BUNDLE_PATH}`) requests.push(request.url());
 	});
 	try {
-		await probe.goto(`${serverUrl}/#${hash}`, { waitUntil: "load" });
-
-		const runtimeReady = await probe
-			.waitForFunction(
-				() => {
-					const w = window as never as { mermaid?: unknown; React?: unknown };
-					return Boolean(w.mermaid && w.React);
-				},
-				null,
-				{ timeout: 30_000 },
-			)
-			.then(
-				() => true,
-				() => false,
+		const waitForReady = async () => {
+			const runtimeReady = await probe
+				.waitForFunction(
+					() => {
+						const w = window as never as { mermaid?: unknown; React?: unknown };
+						return Boolean(w.mermaid && w.React);
+					},
+					null,
+					{ timeout: 30_000 },
+				)
+				.then(
+					() => true,
+					() => false,
+				);
+			assert.equal(
+				runtimeReady,
+				true,
+				`#${hash}: page-level network prerequisite unmet — React/mermaid CDN runtime did not load`,
 			);
-		assert.equal(
-			runtimeReady,
-			true,
-			`#${hash}: page-level network prerequisite unmet — React/mermaid CDN runtime did not load`,
-		);
+		};
+		await openPage(probe, `${serverUrl}/#${hash}`, { waitForReady });
 
 		// 로더는 어느 라우트에서나 실려야 한다. 실리지 않았다면 0 건은 "받을 시점을 미룬 것" 이
 		// 아니라 "받을 주체가 없는 것" 이라, 그 값으로는 배치를 증명하지 못한다.

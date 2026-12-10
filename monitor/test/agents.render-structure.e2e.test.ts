@@ -16,6 +16,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const AGENT_NAMES = ["dev-react", "dev-shell", "dev-db"];
@@ -97,11 +99,12 @@ async function openRenderContext(width = 1024): Promise<RenderContext> {
   const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width, height: 900 } });
-  await page.goto(`${serverUrl}/#agents`, { waitUntil: "load" });
-
-  for (const table of ROW_TABLES) {
-    await page.waitForSelector(table.selector, { timeout: 30_000 });
-  }
+  const waitForReady = async () => {
+    for (const table of ROW_TABLES) {
+      await page.waitForSelector(table.selector, { timeout: 30_000 });
+    }
+  };
+  await openPage(page, `${serverUrl}/#agents`, { waitForReady });
   return { app, browser, page };
 }
 

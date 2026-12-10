@@ -43,6 +43,7 @@ import {
 	getProbe,
 	type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MONITOR_ROOT = resolve(HERE, "..");
@@ -397,25 +398,27 @@ async function measureDoc(doc: DocFixture): Promise<DocMeasurement> {
 		if (request.url().includes(VENDOR_REQUEST_MARK)) vendorRequests.push(request.url());
 	});
 
-	await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "load" });
-	const runtimeReady = await page
-		.waitForFunction(
-			() => {
-				const w = window as never as { mermaid?: unknown; React?: unknown };
-				return Boolean(w.mermaid && w.React);
-			},
-			null,
-			{ timeout: 30_000 },
-		)
-		.then(
-			() => true,
-			() => false,
+	const waitForReady = async () => {
+		const runtimeReady = await page
+			.waitForFunction(
+				() => {
+					const w = window as never as { mermaid?: unknown; React?: unknown };
+					return Boolean(w.mermaid && w.React);
+				},
+				null,
+				{ timeout: 30_000 },
+			)
+			.then(
+				() => true,
+				() => false,
+			);
+		assert.equal(
+			runtimeReady,
+			true,
+			"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
 		);
-	assert.equal(
-		runtimeReady,
-		true,
-		"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
-	);
+	};
+	await openPage(page, `${serverUrl}/#clauded-docs`, { waitForReady });
 	// 전제 먼저 — logLevel 이 3 을 넘으면 아래 "경고 0건" 이 공허해진다.
 	await assertFallbackWarningVisible(page);
 

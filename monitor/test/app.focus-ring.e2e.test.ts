@@ -13,6 +13,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const MODEL = "claude-opus-5-5";
@@ -53,8 +55,7 @@ after(async () => {
 
 async function openApp(): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`${serverUrl}/#model-config`, { waitUntil: "load" });
-  await page.waitForSelector("tbody select", { timeout: 30_000 });
+  await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("tbody select", { timeout: 30_000 }) });
   return page;
 }
 
@@ -236,7 +237,7 @@ const ROUTE_MOVE_ROWS: Array<{ name: string; move: (page: Page) => Promise<unkno
   },
   {
     name: "a hash URL opened in the tab with no page input moves focus to its h1 without a ring",
-    move: (page) => page.goto(`${serverUrl}/#agents`, { waitUntil: "load" }),
+    move: async (page) => { await openPage(page, `${serverUrl}/#agents`); },
     isFocusVisible: false,
     outline: "none",
   },

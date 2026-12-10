@@ -25,6 +25,7 @@ import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js"
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { createBrowser } from "./lib/house-face.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
+import { openPage } from "./lib/page-open.js";
 
 // shared fixtures.
 
@@ -256,7 +257,7 @@ test("load-more: 60 seeds → initial 50 visible + Load More button → click �
       // 화면 진입 — hash router screen id 'clauded-docs' (app.jsx NAV 항목 id 와 동일 · '#clauded-docs' 패턴).
       // app.jsx parseHashScreen 가 raw hash 를 그대로 NAV.id 와 비교 — '#screen-clauded-docs' 같은 prefix 사용 시 fallback=dashboard.
       // default 'Open' filter — 60 open seeds guarantee a full page 1 plus a Load More, whoever owns its rows.
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
 
       // 최초 fetch — limit=50 → 50 행 가시 (총 group ≥ 60 → first page 50).
       await waitForRowCountAtLeast(page, 50);
@@ -291,7 +292,7 @@ test("filter-reset: Load More 누적 후 doc_status chip 변경 → 페이지 re
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
 
       // default 'Open' filter — 60 open seeds guarantee a full page 1 plus a Load More, whoever owns its rows.
       await waitForRowCountAtLeast(page, 50);
@@ -339,7 +340,7 @@ test("load-more: a doc created between page 1 and Load More still renders every 
       if (msg.text().includes("same key")) keyWarnings.push(msg.text());
     });
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await waitForRowCountAtLeast(page, 50);
 
       const interleavedDoc = await postCreate({
@@ -398,7 +399,7 @@ test("superseded-drawer: supersedes_id 가진 doc 선택 → meta sidebar 'Versi
     const page: Page = await context.newPage();
     try {
       // default 'Open' filter — the successor can sit past page 1 → revealRowByTitle below.
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
       // successor 행 클릭 → fullscreen viewer 진입 → meta sidebar 노출.
@@ -508,7 +509,7 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
 
       // default 'Open' filter — wait for the initial list before switching chips.
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
@@ -654,7 +655,7 @@ test("group-create: 격리 3 doc multi-select → 'Group' 클릭 → POST /group
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
       // 3 doc multi-select — checkbox 토글 (selection_count = 3 → canGroup 활성).
@@ -735,7 +736,7 @@ test("ungroup: 2-doc grouped pre-seed → multi-select → 'Ungroup' 클릭 → 
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
       // group root row (B = 최신) expand → A member 가시화 (multi-select 가능 상태).
@@ -934,7 +935,7 @@ test("cascade-toast: 3-doc group 생성 → 'Grouped 3' toast 가시 + TOAST_DUR
     // toast lifetime runs on the page clock, not wall time → deterministic under full-suite load.
     await page.clock.install();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
       // select 3 docs + group — with the clock paused, toast timers advance only via runFor.
@@ -1007,7 +1008,7 @@ test("column-width: 1010px 카드 바닥에서 제목 본문 상자가 목록·�
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await revealRowByTitle(page, wideTitle);
 
       const listBox = await measureTitleBox(page, "widthpin");
@@ -1045,7 +1046,7 @@ test("search mode: the snippet line and the Title header label start at the titl
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("input.bar-search-field").fill("alignpin");
       const row = page.locator("tr.doc-row", { hasText: "alignpin" }).first();
       await row.locator(".doc-snippet").waitFor({ state: "visible" });
@@ -1072,7 +1073,7 @@ test("search mode: entering and leaving it moves neither the focused search fiel
   const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page: Page = await context.newPage();
   try {
-    await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+    await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
     const search = page.locator("input.bar-search-field");
     const show = filterTrigger(page, "Show");
     const audience = filterTrigger(page, "Audience");
@@ -1130,7 +1131,7 @@ test("list rows: a row with a lineage, a stage actor or both is one row-height l
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       const rowHeightPx = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h")));
       for (const row of rows) {
         const tr = await revealRowByTitle(page, row.title);
@@ -1152,7 +1153,7 @@ test("list rows: the row last opened keeps its viewer fill, 600 title and aria-c
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       const first = await revealRowByTitle(page, `${SUITE_MARKER}-opened-000`);
       const second = await revealRowByTitle(page, `${SUITE_MARKER}-opened-001`);
       // the hover fill fades out → read once the row's transitions settle
@@ -1203,7 +1204,7 @@ test("list card: a mouse click never rings the card, a keyboard-driven handoff r
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page: Page = await context.newPage();
     try {
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       const card = page.locator("#docs-list");
       await card.waitFor({ state: "visible" });
       const ring = () => card.evaluate((el) => {
@@ -1289,7 +1290,7 @@ describe("ledger columns: Tags and the title floor follow the ledger's width", (
   async function openLedger(width: number, font?: string): Promise<{ context: BrowserContext; page: Page }> {
     const context: BrowserContext = await browser.newContext({ viewport: { width, height: 900 } });
     const page: Page = await context.newPage();
-    await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+    await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
     if (font) await page.addStyleTag({ content: `.doc-ledger, .doc-ledger * { font-family: ${font} !important; }` });
     await page.locator("table.tbl").waitFor({ state: "visible" });
     return { context, page };
@@ -1484,7 +1485,7 @@ describe("Type floor on the Documents screen, its viewer, version history and st
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     try {
       const page: Page = await context.newPage();
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await revealRowByTitle(page, title.successor);
       await openViewerPanels(page);
       await page.keyboard.press("Escape");
@@ -1500,7 +1501,7 @@ describe("Type floor on the Documents screen, its viewer, version history and st
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     try {
       const page: Page = await context.newPage();
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       const row = await revealRowByTitle(page, title.successor);
       await row.getByRole("button", { name: /^Change stage of / }).click();
       const menu = page.getByRole("menu", { name: /^Change stage of / });
@@ -1517,7 +1518,7 @@ describe("Type floor on the Documents screen, its viewer, version history and st
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     try {
       const page: Page = await context.newPage();
-      await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+      await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       const row = await revealRowByTitle(page, title.successor);
       await row.getByRole("button", { name: /^Change stage of / }).click();
       const menu = row.getByRole("menu", { name: /^Change stage of / });
@@ -1547,7 +1548,7 @@ describe("Type floor on the Documents screen, its viewer, version history and st
       const context: BrowserContext = await browser.newContext({ viewport: { width: row.width, height: 900 } });
       try {
         const page: Page = await context.newPage();
-        await page.goto(`${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
+        await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
         await row.open(page);
         assert.deepEqual(await getBelowFloorText(page), []);
       } finally {
