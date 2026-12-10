@@ -16,6 +16,7 @@ const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.qu
 const PAGES: Record<string, string> = {
   "/stalled.html": `<script src="${STALL_PATH}"></script>`,
   "/stalled-after-load.html": `<script>addEventListener("load", () => fetch("${STALL_PATH}"))</script>`,
+  "/stalled-image.html": `<p id="parsed">parsed</p><img src="${STALL_PATH}">`,
   "/external.html": [
     `<script src="/local.js"></script>`,
     `<script src="${EXTERNAL_URLS[0]}"></script>`,
@@ -77,6 +78,17 @@ test("a readiness wait that times out after load prints the request issued after
   const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
   assert.ok(pendingLine, `no printed line names the request pending at the readiness timeout: ${lines.join(" | ")}`);
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a page open settles at the load state the caller names, so an image that holds load back does not hold a DOMContentLoaded open", async (t) => {
+  t.mock.method(console, "log", () => undefined);
+  const page = await browser.newPage();
+  try {
+    await openPage(page, `${serverUrl}/stalled-image.html`, { timeoutMs: 2_000, waitUntil: "domcontentloaded" });
+    assert.equal(await page.textContent("#parsed"), "parsed");
+  } finally {
+    await page.close();
+  }
 });
 
 test("a page open reports its duration and counts only the requests that leave the loopback", async (t) => {

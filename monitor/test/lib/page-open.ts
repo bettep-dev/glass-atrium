@@ -1,4 +1,4 @@
-// Page open for the browser e2e files, instrumented: every open prints its duration and non-loopback request count at load;
+// Page open for the browser e2e files, instrumented: every open prints its duration and non-loopback request count at its load state;
 // an open that fails — at load or in the caller's readiness wait — prints the requests still pending.
 // Observes only — the waits, their bounds and the error stay the caller's and Playwright's.
 
@@ -12,9 +12,13 @@ export interface PageOpenReading {
   nonLoopbackCount: number;
 }
 
+type LoadState = NonNullable<Parameters<Page["goto"]>[1]>["waitUntil"];
+
 export interface PageOpenOptions {
   /** the navigation bound; omitted → Playwright's default */
   timeoutMs?: number;
+  /** the load state the navigation settles at; omitted → "load" */
+  waitUntil?: LoadState;
   /** the caller's wait after load — requests stay tracked through it, so its failure prints those still pending */
   waitForReady?: () => Promise<unknown>;
 }
@@ -26,7 +30,7 @@ interface RequestWatch {
 }
 
 /**
- * page.goto(url) until the load event, measured, then the caller's readiness wait.
+ * page.goto(url) until its load state, measured, then the caller's readiness wait.
  * @throws the goto or readiness error unchanged
  */
 export async function openPage(page: Page, url: string, options: PageOpenOptions = {}): Promise<PageOpenReading> {
@@ -34,7 +38,7 @@ export async function openPage(page: Page, url: string, options: PageOpenOptions
   const startedAt = performance.now();
   let phase = "load";
   try {
-    await page.goto(url, { waitUntil: "load", timeout: options.timeoutMs });
+    await page.goto(url, { waitUntil: options.waitUntil ?? "load", timeout: options.timeoutMs });
     const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount };
     console.log(`[page-open] ${url} ${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`);
     phase = "readiness";
