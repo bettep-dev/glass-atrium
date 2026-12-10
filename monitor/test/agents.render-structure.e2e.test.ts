@@ -99,12 +99,10 @@ async function openRenderContext(width = 1024): Promise<RenderContext> {
   const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width, height: 900 } });
-  const waitForReady = async () => {
-    for (const table of ROW_TABLES) {
-      await page.waitForSelector(table.selector, { timeout: 30_000 });
-    }
-  };
-  await openPage(page, `${serverUrl}/#agents`, { waitForReady });
+  await openPage(page, `${serverUrl}/#agents`);
+  for (const table of ROW_TABLES) {
+    await page.waitForSelector(table.selector, { timeout: 30_000 });
+  }
   return { app, browser, page };
 }
 

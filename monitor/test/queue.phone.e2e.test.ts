@@ -175,11 +175,9 @@ describe("the Queue page on a phone", () => {
       if (url.pathname === "/api/remote/session") return route.fulfill({ json: { csrf: "c3Jm", device: { id: "3", label: DEVICE_LABEL } } });
       return route.fulfill({ response: await route.fetch({ url: `${harness.url}${url.pathname}${url.search}` }) });
     });
-    const waitForReady = async () => {
-      await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
-      await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
-    };
-    await openPage(page, `${REMOTE_ORIGIN}/#queue`, { waitForReady });
+    await openPage(page, `${REMOTE_ORIGIN}/#queue`);
+    await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
+    await page.locator(".remote-banner").getByText(DEVICE_LABEL).waitFor({ timeout: READY_TIMEOUT_MS });
     return page;
   };
 

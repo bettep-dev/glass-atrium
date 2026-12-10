@@ -62,19 +62,18 @@ after(async () => {
 
 async function openDashboard(viewport: Viewport): Promise<Page> {
   const page = await browser.newPage({ viewport });
-  const waitForReady = () =>
-    page.waitForFunction(
-      () => {
-        const harness = document.querySelector("#dash-status .stat")?.textContent ?? "";
-        const hasStrip = document.querySelector("#dash-week-spend ol") !== null;
-        const hasResults = (document.querySelector("#dash-week-results")?.textContent ?? "").includes(" task results");
-        const hasHours = document.querySelector("#dash-week-hours [role=img]") !== null;
-        return / (up|down)/.test(harness) && hasStrip && hasResults && hasHours;
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
-  await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+  await openPage(page, `${serverUrl}/#dashboard`);
+  await page.waitForFunction(
+    () => {
+      const harness = document.querySelector("#dash-status .stat")?.textContent ?? "";
+      const hasStrip = document.querySelector("#dash-week-spend ol") !== null;
+      const hasResults = (document.querySelector("#dash-week-results")?.textContent ?? "").includes(" task results");
+      const hasHours = document.querySelector("#dash-week-hours [role=img]") !== null;
+      return / (up|down)/.test(harness) && hasStrip && hasResults && hasHours;
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
   return page;
 }
 
@@ -174,10 +173,8 @@ const STATUS_CARD_STATES: Array<{ name: string; open: () => Promise<Page> }> = [
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       // never answered → every stat stays on its placeholder (the shell's harness fold reads these too)
       await page.route(/\/api\/(cost\/kpi|agents\/summary|outcomes\/cross-analysis)/, () => {});
-      const waitForReady = async () => {
-        await page.waitForFunction(() => document.querySelectorAll("#dash-status .stat-value [role=status]").length === 4, undefined, { timeout: 30_000 });
-      };
-      await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+      await openPage(page, `${serverUrl}/#dashboard`);
+      await page.waitForFunction(() => document.querySelectorAll("#dash-status .stat-value [role=status]").length === 4, undefined, { timeout: 30_000 });
       return page;
     },
   },
@@ -212,15 +209,13 @@ const STATUS_CARD_STATES: Array<{ name: string; open: () => Promise<Page> }> = [
         ...agents,
         meta: { ...agents.meta, circuit_breaker: { ...agents.meta.circuit_breaker, streak_count: 3 } },
       } }));
-      const waitForReady = async () => {
-        await page.waitForFunction(
-          () => Array.from(document.querySelectorAll("#dash-status .stat-context")).map((el) => el.textContent ?? "")
-            .filter((text) => /with open caveats$|on a failing streak$/.test(text)).length === 2,
-          undefined,
-          { timeout: 30_000 },
-        );
-      };
-      await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+      await openPage(page, `${serverUrl}/#dashboard`);
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll("#dash-status .stat-context")).map((el) => el.textContent ?? "")
+          .filter((text) => /with open caveats$|on a failing streak$/.test(text)).length === 2,
+        undefined,
+        { timeout: 30_000 },
+      );
       return page;
     },
   },
@@ -239,15 +234,13 @@ const STATUS_CARD_STATES: Array<{ name: string; open: () => Promise<Page> }> = [
         ...agents,
         meta: { ...agents.meta, circuit_breaker: { ...agents.meta.circuit_breaker, streak_count: 3 } },
       } }));
-      const waitForReady = async () => {
-        await page.waitForFunction(
-          () => Array.from(document.querySelectorAll("#dash-status .stat-context")).map((el) => el.textContent ?? "")
-            .filter((text) => /with open caveats$|on a failing streak$/.test(text)).length === 2,
-          undefined,
-          { timeout: 30_000 },
-        );
-      };
-      await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+      await openPage(page, `${serverUrl}/#dashboard`);
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll("#dash-status .stat-context")).map((el) => el.textContent ?? "")
+          .filter((text) => /with open caveats$|on a failing streak$/.test(text)).length === 2,
+        undefined,
+        { timeout: 30_000 },
+      );
       return page;
     },
   },
@@ -256,10 +249,8 @@ const STATUS_CARD_STATES: Array<{ name: string; open: () => Promise<Page> }> = [
     open: async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await page.route(/\/api\/agents\/summary/, (route) => route.fulfill({ status: 500, json: {} }));
-      const waitForReady = async () => {
-        await page.waitForFunction(() => (document.querySelector("#dash-status")?.textContent ?? "").includes("Couldn't load agents."), undefined, { timeout: 30_000 });
-      };
-      await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+      await openPage(page, `${serverUrl}/#dashboard`);
+      await page.waitForFunction(() => (document.querySelector("#dash-status")?.textContent ?? "").includes("Couldn't load agents."), undefined, { timeout: 30_000 });
       return page;
     },
   },
@@ -325,11 +316,9 @@ describe("Alarm rows at 1440×900", () => {
     Object.assign(overrides, ALARM_PAYLOADS);
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
-      const waitForReady = async () => {
-        await page.waitForFunction(() => document.querySelectorAll(".dash-alarm-list .alarm-row").length === 2, undefined, { timeout: 30_000 });
-        await page.evaluate(() => document.fonts.ready);
-      };
-      await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+      await openPage(page, `${serverUrl}/#dashboard`);
+      await page.waitForFunction(() => document.querySelectorAll(".dash-alarm-list .alarm-row").length === 2, undefined, { timeout: 30_000 });
+      await page.evaluate(() => document.fonts.ready);
       // the hairline between rows is the list's, not the row's → border-box height less the bottom border
       rows = await page.$$eval(".dash-alarm-list .alarm-row", (els) => els.map((el) => ({
         height: el.getBoundingClientRect().height - parseFloat(getComputedStyle(el).borderBottomWidth),
@@ -599,10 +588,8 @@ describe("Nav counts at the icon rail", () => {
     const downLive = { ...live, daemons: live.daemons.map((d, i) => (i === 0 ? { ...d, effective_status: "error" } : d)) };
     await page.route("**/api/dashboard/kpi", (route) => route.fulfill({ json: kpi }));
     await page.route("**/api/architecture/live", (route) => route.fulfill({ json: downLive }));
-    const waitForReady = async () => {
-      await page.locator(".nav-item .nav-count").nth(1).waitFor({ state: "attached", timeout: 30_000 });
-    };
-    await openPage(page, `${serverUrl}/#dashboard`, { waitForReady });
+    await openPage(page, `${serverUrl}/#dashboard`);
+    await page.locator(".nav-item .nav-count").nth(1).waitFor({ state: "attached", timeout: 30_000 });
     const rows = await page.evaluate(() => {
       return Array.from(document.querySelectorAll(".nav-item")).filter((item) => item.querySelector(".nav-count")).map((item) => {
         const icon = (item.querySelector("svg") as Element).getBoundingClientRect();

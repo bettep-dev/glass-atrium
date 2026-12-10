@@ -55,7 +55,8 @@ after(async () => {
 
 async function openApp(): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("tbody select", { timeout: 30_000 }) });
+  await openPage(page, `${serverUrl}/#model-config`);
+  await page.waitForSelector("tbody select", { timeout: 30_000 });
   return page;
 }
 

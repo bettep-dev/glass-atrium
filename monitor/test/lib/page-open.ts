@@ -19,8 +19,6 @@ export interface PageOpenOptions {
   timeoutMs?: number;
   /** the load state the navigation settles at; omitted → "load" */
   waitUntil?: LoadState;
-  /** the caller's wait after load, part of the open */
-  waitForReady?: () => Promise<unknown>;
 }
 
 /** Playwright's client instrumentation — the hook its own test runner reads; each API call's end arrives here before its caller sees it */
@@ -43,8 +41,8 @@ const watches = new Map<Page, RequestWatch>();
 const instrumentations = new WeakSet<ClientInstrumentation>();
 
 /**
- * page.goto(url) until its load state, measured, then the caller's readiness wait.
- * @throws the goto or readiness error unchanged
+ * page.goto(url) until its load state, measured.
+ * @throws the goto error unchanged
  */
 export async function openPage(page: Page, url: string, options: PageOpenOptions = {}): Promise<PageOpenReading> {
   const requests = getRequestWatch(page);
@@ -53,7 +51,6 @@ export async function openPage(page: Page, url: string, options: PageOpenOptions
   await page.goto(url, { waitUntil: options.waitUntil ?? "load", timeout: options.timeoutMs });
   const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount - countAtStart };
   console.log(`[page-open] ${url} ${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`);
-  await options.waitForReady?.();
   return reading;
 }
 

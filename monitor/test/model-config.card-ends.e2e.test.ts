@@ -63,7 +63,8 @@ for (const width of [1280, 1440, 1568, 1920]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 });
       // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
       const ends = await page.evaluate(() => {
         const row = document.querySelector(".split-row")!;
@@ -124,7 +125,8 @@ for (const width of [1280, 1440, 1568]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 });
       // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
       const form = await page.evaluate(() => {
         const tierColumn = document.querySelector(".split-row")!.children[1];
@@ -191,7 +193,8 @@ test("every tier-table cell takes the shared .tbl padding, a text cell starting 
 
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 }) });
+    await openPage(page, `${serverUrl}/#model-config`);
+    await page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 });
     // no named helper inside evaluate — tsx would wrap it in a __name call the page does not define
     const tables = await page.evaluate(() => {
       const controls = ".btn, .seg, .field, .field-affix, .disclosure";
@@ -248,7 +251,8 @@ for (const width of [1024, 1280, 1440, 1920]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector(".split-row .split-col table tbody tr td input", { timeout: 30_000 });
       // no named helper inside evaluate — tsx would wrap it in a __name call the page does not define
       const geometry = await page.evaluate(() => {
         const controls = ".btn, .seg, .field, .field-affix, .disclosure";
@@ -333,7 +337,8 @@ for (const width of [1280, 1568]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("[data-roving-row] input[type=checkbox]", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("[data-roving-row] input[type=checkbox]", { timeout: 30_000 });
       const readRows = () => page.evaluate(() => [...document.querySelectorAll("[data-roving-row]")].map((row) => row.getBoundingClientRect().top));
       const layout = await page.evaluate(() => {
         const agent = document.querySelector("#mc-models .card")!.getBoundingClientRect();
@@ -394,7 +399,8 @@ for (const width of [960, 768, 640]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("#mc-models table.tbl--stacked [data-roving-row]", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models table.tbl--stacked [data-roving-row]", { timeout: 30_000 });
       // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
       const read = await page.evaluate((lineTwo) => {
         const rows = [...document.querySelectorAll("#mc-models tbody [data-roving-row]")].map((row) => {
@@ -489,7 +495,8 @@ for (const width of [1280, 1920, 768]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
       // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
       const read = await page.evaluate(() => {
         const table = document.querySelector("#mc-models table")!;
@@ -543,7 +550,8 @@ test("1280px: a refused agent's reason line sits under its main line on the row'
 
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 }) });
+    await openPage(page, `${serverUrl}/#model-config`);
+    await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
     await page.click("label[for='mc-agent-glass-atrium-dev-android']");
     await page.selectOption("#mc-agent-model", MODEL);
     await page.click(".card-bar .btn.primary");
@@ -587,7 +595,8 @@ for (const width of [960, 768]) {
 
     try {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
-      await openPage(page, `${serverUrl}/#model-config`, { waitForReady: () => page.waitForSelector("#mc-models table.tbl--stacked [data-roving-row]", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models table.tbl--stacked [data-roving-row]", { timeout: 30_000 });
       await page.click("label[for='mc-agent-glass-atrium-sec-guard']");
       await page.selectOption("#mc-agent-model", MODEL);
       await page.click(".card-bar .btn.primary");

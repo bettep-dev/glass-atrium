@@ -58,7 +58,8 @@ describe("outcomes crosstab header", () => {
     test(`the title, share and mismatch status share one line at ${width}px`, async () => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
-        await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector(CROSSTAB_STATUS, { timeout: 30_000 }) });
+        await openPage(page, `${serverUrl}/#outcomes`);
+        await page.waitForSelector(CROSSTAB_STATUS, { timeout: 30_000 });
         await page.evaluate(() => document.fonts.ready);
         const status = await page.textContent(CROSSTAB_STATUS);
         const centres = await page.$$eval(`#outcomes-crosstab :is(h3, [data-role="head-status"], span[title$="%"])`, (els) =>
@@ -76,7 +77,8 @@ describe("outcomes crosstab header", () => {
   test("the cross table's body and total rows sit on the 40 step, each count on its row's centre line", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
-      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("#outcomes-crosstab table tbody tr", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#outcomes`);
+      await page.waitForSelector("#outcomes-crosstab table tbody tr", { timeout: 30_000 });
       await page.evaluate(() => document.fonts.ready);
       // inline callbacks only — a named helper inside the page function picks up tsx's __name shim, absent in the page
       const rows = await page.$$eval("#outcomes-crosstab table :is(tbody, tfoot) > tr", (trs) => trs.map((tr) => {
@@ -154,7 +156,8 @@ describe("outcomes status band and ledger as painted", () => {
     test(`the band is one stat row, no stat states a range, every summary starts at one x at ${width}px`, async () => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
-        await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("tr.outcome-row td", { timeout: 30_000 }) });
+        await openPage(page, `${serverUrl}/#outcomes`);
+        await page.waitForSelector("tr.outcome-row td", { timeout: 30_000 });
         await page.waitForFunction(() => / pt\b|\bLevel\b/.test(document.body.innerText), null, { timeout: 30_000 });
         await page.evaluate(() => document.fonts.ready);
         const painted = await page.evaluate(() => {
@@ -317,7 +320,8 @@ describe("the Results filter bar drives the ledger fetch", () => {
   test("every filter axis is a trigger on the bar naming its value, with no Filters popover left", async () => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
-      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector(`${BAR} .filter-trigger`, { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#outcomes`);
+      await page.waitForSelector(`${BAR} .filter-trigger`, { timeout: 30_000 });
       const triggers = await page.$$eval(`${BAR} .filter-trigger`, (buttons) => buttons.map((button) =>
         [button.querySelector(".filter-trigger-axis")!.textContent, button.querySelector(".filter-trigger-value")!.textContent]));
       assert.deepEqual(triggers, [
@@ -399,7 +403,8 @@ describe("a refresh that shrinks the match count under a held page", () => {
       return url.pathname === "/api/outcomes/search" && isLedgerRead(url.searchParams) && url.searchParams.get("offset") === offset;
     }, { timeout: 30_000 });
     try {
-      await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("#outcomes-ledger tr.outcome-row td", { timeout: 30_000 }) });
+      await openPage(page, `${serverUrl}/#outcomes`);
+      await page.waitForSelector("#outcomes-ledger tr.outcome-row td", { timeout: 30_000 });
       for (const offset of ["50", "100"]) {
         const response = getLedgerResponse(offset);
         await getPager(page).getByRole("button", { name: "Next page" }).click();

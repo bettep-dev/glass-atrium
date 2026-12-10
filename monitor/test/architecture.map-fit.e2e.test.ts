@@ -203,60 +203,51 @@ async function openFittedPage(width: number, height: number, extraSource?: strin
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
 		if (extraSource) await addDiagramSource(page, extraSource);
-		let canvasSelector = "";
-		const waitForReady = async () => {
-			canvasSelector = await waitForFit(page);
-		};
-		await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
+		await openPage(page, `${serverUrl}/#architecture`);
+		const runtimeReady = await page
+			.waitForFunction(
+				() => {
+					const w = window as never as { mermaid?: unknown; React?: unknown };
+					return Boolean(w.mermaid && w.React);
+				},
+				null,
+				{ timeout: 30_000 },
+			)
+			.then(
+				() => true,
+				() => false,
+			);
+		assert.equal(
+			runtimeReady,
+			true,
+			"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
+		);
+
+		const canvasSelector = await page.evaluate(
+			() => (window as never as { ARCH_SELECTORS: { canvas: string } }).ARCH_SELECTORS.canvas,
+		);
+		// 미적용 상태는 배율 1 이 아니라 svg-pan-zoom 초기화의 viewBox meet 배율 — 각인 뒤 두 프레임가량 남아
+		// 1024 에서 기본 보기 배율과 어긋나게 읽힘. 그래서 fit 표식 + 그 배율이 CTM 에 실린 것까지 기다림.
+		await page.waitForSelector(`${canvasSelector} svg g.node[data-arch-node-id]`, {
+			timeout: 30_000,
+		});
+		await page.waitForFunction(
+			(sel) => {
+				const vp = document.querySelector(`${sel} .svg-pan-zoom_viewport`);
+				const m = vp instanceof SVGGraphicsElement ? vp.getCTM() : null;
+				const fitScale = Number(vp?.getAttribute("data-arch-fit-scale"));
+				return Boolean(m && fitScale > 0 && Math.abs(m.a - fitScale) < 1e-3);
+			},
+			canvasSelector,
+			{ timeout: 30_000 },
+		);
+		// 배율이 meet 과 같은 뷰포트는 위 대조로 pan 반영을 못 가림 — 라이브러리의 다음 프레임 반영을 한 프레임 넘겨 보장.
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 		return { page, canvasSelector };
 	} catch (e) {
 		await page.close();
 		throw e;
 	}
-}
-
-// CDN runtime → fit mark → fit scale on the CTM → one more frame; returns the canvas selector
-async function waitForFit(page: Page): Promise<string> {
-	const runtimeReady = await page
-		.waitForFunction(
-			() => {
-				const w = window as never as { mermaid?: unknown; React?: unknown };
-				return Boolean(w.mermaid && w.React);
-			},
-			null,
-			{ timeout: 30_000 },
-		)
-		.then(
-			() => true,
-			() => false,
-		);
-	assert.equal(
-		runtimeReady,
-		true,
-		"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
-	);
-
-	const canvasSelector = await page.evaluate(
-		() => (window as never as { ARCH_SELECTORS: { canvas: string } }).ARCH_SELECTORS.canvas,
-	);
-	// 미적용 상태는 배율 1 이 아니라 svg-pan-zoom 초기화의 viewBox meet 배율 — 각인 뒤 두 프레임가량 남아
-	// 1024 에서 기본 보기 배율과 어긋나게 읽힘. 그래서 fit 표식 + 그 배율이 CTM 에 실린 것까지 기다림.
-	await page.waitForSelector(`${canvasSelector} svg g.node[data-arch-node-id]`, {
-		timeout: 30_000,
-	});
-	await page.waitForFunction(
-		(sel) => {
-			const vp = document.querySelector(`${sel} .svg-pan-zoom_viewport`);
-			const m = vp instanceof SVGGraphicsElement ? vp.getCTM() : null;
-			const fitScale = Number(vp?.getAttribute("data-arch-fit-scale"));
-			return Boolean(m && fitScale > 0 && Math.abs(m.a - fitScale) < 1e-3);
-		},
-		canvasSelector,
-		{ timeout: 30_000 },
-	);
-	// 배율이 meet 과 같은 뷰포트는 위 대조로 pan 반영을 못 가림 — 라이브러리의 다음 프레임 반영을 한 프레임 넘겨 보장.
-	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-	return canvasSelector;
 }
 
 async function measureFit(page: Page, canvasSelector: string): Promise<FitReading> {
@@ -453,15 +444,13 @@ async function readZones(width: number, height: number, extraSource?: string): P
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
 		if (extraSource) await addDiagramSource(page, extraSource);
-		const waitForReady = async () => {
-			await page.waitForFunction(
-				() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
-				null,
-				{ timeout: 60_000 },
-			);
-			await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-		};
-		await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
+		await openPage(page, `${serverUrl}/#architecture`);
+		await page.waitForFunction(
+			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
+			null,
+			{ timeout: 60_000 },
+		);
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 
 		return await page.evaluate(() => {
 			const zones = Array.from(document.querySelectorAll(".arch-mermaid-canvas svg g.cluster")).map((el) => {
@@ -525,14 +514,12 @@ async function readLabelLines(width: number, height: number, of: keyof typeof LA
 	assert.ok(browser, "browser must be up");
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
-		const waitForReady = async () => {
-			await page.waitForFunction(
-				() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
-				null,
-				{ timeout: 60_000 },
-			);
-		};
-		await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
+		await openPage(page, `${serverUrl}/#architecture`);
+		await page.waitForFunction(
+			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
+			null,
+			{ timeout: 60_000 },
+		);
 		return await page.evaluate((selectors) =>
 			Array.from(document.querySelectorAll(`.arch-mermaid-canvas svg ${selectors.group}`)).map((node) => {
 				const label = node.querySelector(selectors.label) ?? node;
