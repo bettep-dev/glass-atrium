@@ -1,6 +1,6 @@
 # ci-workflow.bash — reads GitHub Actions workflow and action text for the repo-only CI suites, so
 # a suite can run a step's real `run:` body against stubs instead of pinning its source text, and
-# for the gate-lint job, which shellchecks composite action bodies actionlint never reads.
+# for the gate-lint job's composite action run-body lint.
 
 # Awk core both readers share: open_run_body at a `run: |` key; read_run_line appends $0 dedented
 # to `body` and returns 1 while the line belongs to it, 0 once the indent returns to the key's.

@@ -88,8 +88,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Lint the workflow files themselves (rhysd/actionlint). Catches expression
   # typos, invalid `needs`, shellcheck issues in run: blocks — before any of the
-  # heavier jobs spend runner minutes. Composite action run: bodies, which
-  # actionlint never reads, get the same pinned shellcheck in their own step.
+  # heavier jobs spend runner minutes.
   # ---------------------------------------------------------------------------
   gate-lint:
     name: "gate: lint workflows (actionlint)"
@@ -135,8 +134,8 @@ jobs:
           "${LINT_BIN_DIR}/actionlint" -version
           "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
 
-      # actionlint reads workflow files only → every tracked action.yml's run: bodies are
-      # shellchecked here, each in its step's shell; a body is reported as <action>/<line>.<shell>.
+      # actionlint reads workflow files only → every tracked composite action's run: bodies are
+      # shellchecked here, each in its step's shell; a body is named <action>/<line>.<shell>.
       - name: Shellcheck composite action run bodies
         id: lint-composite
         run: |
@@ -152,7 +151,7 @@ jobs:
             for body in "${bodies_dir}/${action}"/*; do
               [[ -f "${body}" ]] || continue
               name="${body##*/}"
-              echo "shellcheck ${action}:${name%.*} (${name##*.})"
+              echo "shellcheck ${action}/${name}"
               (cd "${bodies_dir}" && "${LINT_BIN_DIR:?}/shellcheck" --norc --shell "${name##*.}" "${action}/${name}") || status=1
               checked=$((checked + 1))
             done

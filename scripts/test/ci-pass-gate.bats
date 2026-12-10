@@ -38,7 +38,7 @@ _get_filter_key() {
     $0 == "  " job ":" { in_job = 1; next }
     in_job && /^  [a-z]/ { exit }
     in_job && /^    if:/ && match($0, /needs\.detect-changes\.outputs\.[a-z]+ == .true./) {
-      key = substr($0, RSTART + 29); sub(/ .*/, "", key); print key; exit
+      key = substr($0, RSTART + length("needs.detect-changes.outputs.")); sub(/ .*/, "", key); print key; exit
     }
   ' "${CI_YML}"
 }
