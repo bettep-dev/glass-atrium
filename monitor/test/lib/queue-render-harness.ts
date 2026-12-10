@@ -24,7 +24,7 @@ import {
 } from "./queue-render-fixtures.js";
 import { createBrowser } from "./house-face.js";
 import { deleteTempDirectory } from "./remove-dir.js";
-import { openPage, waitOnPage } from "./page-open.js";
+import { openPage } from "./page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHOTS_PREFIX = "queue-shots-";
@@ -748,10 +748,8 @@ function isOrderBefore(order: { at: bigint; id: bigint }, bound: { at: bigint; i
  */
 export async function openQueuePage(harness: Harness, viewport: Viewport, readyText: string, isClockDriven = false, scale = 1): Promise<Page> {
   const page = await openShellPage(harness, viewport, "queue", isClockDriven, scale);
-  await waitOnPage(page, async () => {
-    await page.getByText(readyText).first().waitFor({ timeout: READY_TIMEOUT_MS });
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  });
+  await page.getByText(readyText).first().waitFor({ timeout: READY_TIMEOUT_MS });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   return page;
 }
 

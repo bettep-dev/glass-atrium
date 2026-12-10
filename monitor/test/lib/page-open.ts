@@ -1,5 +1,5 @@
 // Page open for the browser e2e files, instrumented: every open prints its duration and non-loopback request count at its load state;
-// an open that fails — at load or in the caller's readiness wait — and a later wait on that page that fails print the requests still pending.
+// any Playwright call that times out prints the requests still pending on each page opened here and not yet closed.
 // Observes only — the waits, their bounds and the error stay the caller's and Playwright's.
 
 import type { Page, Request } from "playwright";
@@ -19,17 +19,28 @@ export interface PageOpenOptions {
   timeoutMs?: number;
   /** the load state the navigation settles at; omitted → "load" */
   waitUntil?: LoadState;
-  /** the caller's wait after load — requests stay tracked through it, so its failure prints those still pending */
+  /** the caller's wait after load, part of the open */
   waitForReady?: () => Promise<unknown>;
 }
 
-const watches = new WeakMap<Page, RequestWatch>();
+/** Playwright's client instrumentation — the hook its own test runner reads; each API call's end arrives here before its caller sees it */
+interface ClientInstrumentation {
+  addListener(listener: { onApiCallEnd: (call: ApiCall) => void }): void;
+}
+
+interface ApiCall {
+  apiName: string;
+  error?: Error;
+}
 
 interface RequestWatch {
   pending: Map<Request, number>;
   nonLoopbackCount: number;
   stop: () => void;
 }
+
+const watches = new Map<Page, RequestWatch>();
+const instrumentations = new WeakSet<ClientInstrumentation>();
 
 /**
  * page.goto(url) until its load state, measured, then the caller's readiness wait.
@@ -39,39 +50,18 @@ export async function openPage(page: Page, url: string, options: PageOpenOptions
   const requests = getRequestWatch(page);
   const countAtStart = requests.nonLoopbackCount;
   const startedAt = performance.now();
-  let phase = "load";
-  try {
-    await page.goto(url, { waitUntil: options.waitUntil ?? "load", timeout: options.timeoutMs });
-    const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount - countAtStart };
-    console.log(`[page-open] ${url} ${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`);
-    phase = "readiness";
-    await options.waitForReady?.();
-    return reading;
-  } catch (error) {
-    printPending(url, phase, startedAt, requests.pending);
-    throw error;
-  }
-}
-
-/**
- * A later wait on a page (after a click, a tab change, a test's own check), tracked by the page's open-time watch.
- * @throws the wait's error unchanged, after printing the page's requests still pending
- */
-export async function waitOnPage<T>(page: Page, wait: () => Promise<T>): Promise<T> {
-  const requests = getRequestWatch(page);
-  const startedAt = performance.now();
-  try {
-    return await wait();
-  } catch (error) {
-    printPending(page.url(), "wait", startedAt, requests.pending);
-    throw error;
-  }
+  await page.goto(url, { waitUntil: options.waitUntil ?? "load", timeout: options.timeoutMs });
+  const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount - countAtStart };
+  console.log(`[page-open] ${url} ${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`);
+  await options.waitForReady?.();
+  return reading;
 }
 
 // one watch per page for its life → a later wait sees requests issued at open; reopening reuses it, close detaches it
 function getRequestWatch(page: Page): RequestWatch {
   const existing = watches.get(page);
   if (existing) return existing;
+  addTimeoutListener(page);
   const watch = createRequestWatch(page);
   watches.set(page, watch);
   page.once("close", () => {
@@ -79,6 +69,21 @@ function getRequestWatch(page: Page): RequestWatch {
     watches.delete(page);
   });
   return watch;
+}
+
+// one listener per Playwright connection, for the process — not per page or test
+function addTimeoutListener(page: Page): void {
+  // not in Playwright's public types → read through the narrow shape above; absent → the instrument's own test goes red
+  const instrumentation = (page as unknown as { _instrumentation?: ClientInstrumentation })._instrumentation;
+  if (!instrumentation || instrumentations.has(instrumentation)) return;
+  instrumentations.add(instrumentation);
+  instrumentation.addListener({ onApiCallEnd: printPendingOnTimeout });
+}
+
+// timeouts only → a call that fails by design in a passing run (a route answered after its page closed) prints nothing
+function printPendingOnTimeout({ apiName, error }: ApiCall): void {
+  if (error?.name !== "TimeoutError") return;
+  for (const [page, watch] of watches) printPending(apiName, page.url(), watch.pending);
 }
 
 function createRequestWatch(page: Page): RequestWatch {
@@ -102,9 +107,9 @@ function isLeavingLoopback(url: string): boolean {
   return hostname !== "" && !isLoopbackHost(hostname);
 }
 
-function printPending(url: string, phase: string, startedAt: number, pending: Map<Request, number>): void {
+function printPending(apiName: string, url: string, pending: Map<Request, number>): void {
   const now = performance.now();
-  console.error(`[page-open] ${phase} failed ${url} after ${Math.round(now - startedAt)}ms, ${pending.size} pending`);
+  console.error(`[page-open] ${apiName} timed out · ${url} · ${pending.size} pending`);
   for (const [request, requestedAt] of pending) {
     const elapsedMs = Math.round(now - requestedAt);
     console.error(`[page-open] pending host=${new URL(request.url()).host} elapsed=${elapsedMs}ms ${request.url()}`);

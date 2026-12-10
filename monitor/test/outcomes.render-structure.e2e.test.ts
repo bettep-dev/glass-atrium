@@ -15,7 +15,7 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
-import { openPage, waitOnPage } from "./lib/page-open.js";
+import { openPage } from "./lib/page-open.js";
 
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -155,7 +155,7 @@ describe("outcomes status band and ledger as painted", () => {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         await openPage(page, `${serverUrl}/#outcomes`, { waitForReady: () => page.waitForSelector("tr.outcome-row td", { timeout: 30_000 }) });
-        await waitOnPage(page, () => page.waitForFunction(() => / pt\b|\bLevel\b/.test(document.body.innerText), null, { timeout: 30_000 }));
+        await page.waitForFunction(() => / pt\b|\bLevel\b/.test(document.body.innerText), null, { timeout: 30_000 });
         await page.evaluate(() => document.fonts.ready);
         const painted = await page.evaluate(() => {
           const band = [...document.querySelectorAll<HTMLElement>(".stat-row")].find((row) => /Needs you/.test(row.textContent ?? ""));
@@ -245,7 +245,7 @@ describe("the outcomes drawer at 1024px", () => {
     try {
       await openPage(page, `${serverUrl}/#outcomes`);
       await page.locator("tr.outcome-row").first().click();
-      await waitOnPage(page, () => page.waitForFunction(() => /Moved the drawer onto one column/.test(document.querySelector('[role="dialog"]')?.textContent ?? ""), null, { timeout: 30_000 }));
+      await page.waitForFunction(() => /Moved the drawer onto one column/.test(document.querySelector('[role="dialog"]')?.textContent ?? ""), null, { timeout: 30_000 });
       await page.evaluate(() => document.fonts.ready);
       const drawer = await page.evaluate(() => {
         const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -346,7 +346,7 @@ describe("the Results filter bar drives the ledger fetch", () => {
           return url.pathname === "/api/outcomes/search" && url.searchParams.get(row.param) === row.wire;
         }, { timeout: 30_000 });
         await page.getByRole("menuitemradio", { name: row.option }).click();
-        await waitOnPage(page, () => request);
+        await request;
         assert.equal(await trigger.locator(".filter-trigger-value").textContent(), row.option);
       } finally {
         await page.close();
@@ -477,7 +477,7 @@ describe("outcomes screen at 1440px, sticky table heads", () => {
       try {
         await openPage(page, `${serverUrl}/#outcomes`);
         if (row.fold) await page.getByRole("button", { name: new RegExp(row.fold) }).click();
-        await waitOnPage(page, () => page.waitForFunction((id) => (document.querySelector(`#${id} tbody`)?.getBoundingClientRect().height ?? 0) > 800, row.cardId, { timeout: 30_000 }));
+        await page.waitForFunction((id) => (document.querySelector(`#${id} tbody`)?.getBoundingClientRect().height ?? 0) > 800, row.cardId, { timeout: 30_000 });
         const result = await page.evaluate(({ cardId, rowPx }) => {
           const head = document.querySelector(`#${cardId} thead th`) as HTMLElement;
           const body = document.querySelector(`#${cardId} tbody`) as HTMLElement;

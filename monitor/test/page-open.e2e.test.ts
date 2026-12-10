@@ -1,21 +1,22 @@
 // Page-open instrument (lib/page-open.ts) on a loopback server: a stalled request named at the timeout, a normal open measured.
 // No outbound network → the non-loopback hosts below are fulfilled by the test's own page.route.
 
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import type { Browser } from "playwright";
+import type { Browser, Page } from "playwright";
 import { chromium, errors } from "playwright";
 
-import { openPage, waitOnPage } from "./lib/page-open.js";
+import { openPage } from "./lib/page-open.js";
 
 const STALL_PATH = "/stall.js";
 const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.quartz.example/lumen.css"];
 const PAGES: Record<string, string> = {
   "/stalled.html": `<script src="${STALL_PATH}"></script>`,
   "/stalled-after-load.html": `<script>addEventListener("load", () => fetch("${STALL_PATH}"))</script>`,
+  "/stalled-on-click.html": `<button id="send" onclick="fetch('${STALL_PATH}')">send</button>`,
   "/stalled-image.html": `<p id="parsed">parsed</p><img src="${STALL_PATH}">`,
   "/external.html": [
     `<script src="/local.js"></script>`,
@@ -65,28 +66,14 @@ test("a page open past its bound prints each pending request with its host and e
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
 });
 
-test("a readiness wait that times out after load prints the request issued after load and still pending, and rethrows the timeout", async (t) => {
-  const printed = t.mock.method(console, "error", () => undefined);
-  const page = await browser.newPage();
-  try {
-    const waitForReady = () => page.waitForSelector("#ready", { timeout: 500 });
-    await assert.rejects(openPage(page, `${serverUrl}/stalled-after-load.html`, { waitForReady }), errors.TimeoutError);
-  } finally {
-    await page.close();
-  }
-  const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
-  const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
-  assert.ok(pendingLine, `no printed line names the request pending at the readiness timeout: ${lines.join(" | ")}`);
-  assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
-});
-
-test("a wait after the open that times out prints the request the page issued after load and still pending, and rethrows the timeout", async (t) => {
+test("a plain wait that times out after an in-page action on an opened page prints the request the action left pending, and rethrows the timeout", async (t) => {
   t.mock.method(console, "log", () => undefined);
   const printed = t.mock.method(console, "error", () => undefined);
   const page = await browser.newPage();
   try {
-    await openPage(page, `${serverUrl}/stalled-after-load.html`);
-    await assert.rejects(waitOnPage(page, () => page.waitForSelector("#ready", { timeout: 500 })), errors.TimeoutError);
+    await openPage(page, `${serverUrl}/stalled-on-click.html`);
+    await page.click("#send");
+    await assert.rejects(page.waitForSelector("#sent", { timeout: 500 }), errors.TimeoutError);
   } finally {
     await page.close();
   }
@@ -94,6 +81,40 @@ test("a wait after the open that times out prints the request the page issued af
   const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
   assert.ok(pendingLine, `no printed line names the request pending at the wait's timeout: ${lines.join(" | ")}`);
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+describe("nothing is printed", () => {
+  const rows = [
+    {
+      name: "for a call on an opened page that fails without timing out",
+      fail: async (page: Page) => {
+        await openPage(page, `${serverUrl}/stalled-after-load.html`);
+        await page.evaluate(() => Promise.reject(new Error("refused by the page")));
+      },
+    },
+    {
+      name: "for a timeout after the opened page has closed, so a closed page's requests never reach a later test",
+      fail: async (page: Page) => {
+        const opened = await browser.newPage();
+        await openPage(opened, `${serverUrl}/stalled-after-load.html`);
+        await opened.close();
+        await page.waitForSelector("#sent", { timeout: 500 });
+      },
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      t.mock.method(console, "log", () => undefined);
+      const printed = t.mock.method(console, "error", () => undefined);
+      const page = await browser.newPage();
+      try {
+        await assert.rejects(row.fail(page));
+      } finally {
+        await page.close();
+      }
+      assert.deepEqual(printed.mock.calls.map((call) => String(call.arguments[0])), []);
+    });
+  }
 });
 
 test("a page open settles at the load state the caller names, so an image that holds load back does not hold a DOMContentLoaded open", async (t) => {

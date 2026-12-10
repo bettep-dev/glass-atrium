@@ -15,7 +15,7 @@ import fastifyStatic from "@fastify/static";
 import { chromium, type Page } from "playwright";
 
 import { TEXT_SCALE, getWidenedMetaFits } from "./lib/painted-text.js";
-import { openPage, waitOnPage } from "./lib/page-open.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -70,7 +70,7 @@ async function withLearningPage(width: number, events: unknown[], check: (page: 
 for (const width of [1440, 1024]) {
   test(`the trend's y labels sit whole inside their card at ${width}px`, async () => {
     await withLearningPage(width, getLoopEvents(), async (page) => {
-      await waitOnPage(page, () => page.waitForSelector(TREND_LABELS, { timeout: 30_000 }));
+      await page.waitForSelector(TREND_LABELS, { timeout: 30_000 });
       const labels = await page.evaluate((selector) => {
         const card = document.getElementById("improvement-trend")!.getBoundingClientRect();
         return [...document.querySelectorAll<HTMLElement>(selector)].map((span) => {
@@ -95,7 +95,7 @@ for (const width of [1440, 1024]) {
 for (const width of [1280, 1440]) {
   test(`every loop card shows its whole header meta with its header text ${TEXT_SCALE}× as wide at ${width}px`, async () => {
     await withLearningPage(width, getCutLoopEvents(), async (page) => {
-      await waitOnPage(page, () => page.waitForSelector(LOOP_METAS, { timeout: 30_000 }));
+      await page.waitForSelector(LOOP_METAS, { timeout: 30_000 });
       await page.evaluate(() => document.fonts.ready);
       const metas = await page.$$eval(LOOP_METAS, getWidenedMetaFits, TEXT_SCALE);
 
@@ -114,7 +114,7 @@ for (const width of [1280, 1440]) {
 // peer cards share the row's tracks → a card whose plot is missing still ends its foot on its neighbours' line
 test("the three loop cards set their foot lines on one y at 1440px", async () => {
   await withLearningPage(1440, getLoopEvents(), async (page) => {
-    await waitOnPage(page, () => page.waitForSelector(TREND_LABELS, { timeout: 30_000 }));
+    await page.waitForSelector(TREND_LABELS, { timeout: 30_000 });
     const tops = await page.$$eval(
       ["#improvement-change-summary", "#improvement-trend", "#improvement-learning-memory"].map((card) => `${card} > .card-foot`).join(", "),
       (feet) => feet.map((foot) => foot.getBoundingClientRect().top),
