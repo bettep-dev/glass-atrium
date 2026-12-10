@@ -139,13 +139,11 @@ async function withInstrumentationPage(
 
   try {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
-    const waitForReady = async () => {
-      await page.getByRole("tab", { name: "Instrumentation", exact: true }).click();
-      await page.getByRole("heading", { name: "Add-only patches" }).waitFor({ timeout: 30_000 });
-      await page.getByRole("heading", { name: "Results by check status" }).waitFor({ timeout: 30_000 });
-      await page.evaluate(() => document.fonts.ready);
-    };
-    await openPage(page, `${serverUrl}/#improvement`, { waitForReady });
+    await openPage(page, `${serverUrl}/#improvement`);
+    await page.getByRole("tab", { name: "Instrumentation", exact: true }).click();
+    await page.getByRole("heading", { name: "Add-only patches" }).waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { name: "Results by check status" }).waitFor({ timeout: 30_000 });
+    await page.evaluate(() => document.fonts.ready);
     await check(page);
   } finally {
     await browser.close();
