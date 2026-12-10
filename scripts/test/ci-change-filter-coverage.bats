@@ -26,7 +26,8 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # test/licenses-audit-gate.bats reads that document as its sole input, so a licenses-only PR
 # that skipped the bash leg would retire the gate on exactly the change kind it polices.
 # python / monitor rows: files outside each leg's own source globs that its tests read by
-# path (test-python + test-python-pytest share the `python` output).
+# path, or that its jobs install from (test-python + test-python-pytest share the `python`
+# output, and each installs one requirements file).
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -40,6 +41,8 @@ bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
 bash autoagent/reviewer-catch-rate/labels.tsv
+python requirements.txt
+python requirements-dev.txt
 python hooks/track-outcome.sh
 python hooks/pricing.json
 python hooks/inject-scope-rules.sh

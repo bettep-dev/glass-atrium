@@ -314,6 +314,10 @@ jobs:
               # pricing.json, inject-scope-rules.sh, …). Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'hooks/**'
+              # The files test-python and test-python-pytest install from. Pinned by
+              # scripts/test/ci-change-filter-coverage.bats.
+              - 'requirements.txt'
+              - 'requirements-dev.txt'
             monitor:
               - 'monitor/**'
               - '**/*.ts'
@@ -733,8 +737,9 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # AutoAgent self-improvement loop: Python stdlib `unittest` suites. No DB, no
-  # `claude` CLI; the only third-party install is the two pinned database drivers
-  # hooks/test/test_pg_write.py needs (it talks to a fake server, never a real DB).
+  # `claude` CLI; the only third-party install is the pinned requirements.txt set,
+  # whose database drivers hooks/test/test_pg_write.py needs (it talks to a fake
+  # server, never a real DB).
   # fail-fast:false so one version's failure does not cancel the other.
   # ---------------------------------------------------------------------------
   test-python:
@@ -776,8 +781,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       # test_pg_write.py → ConnectTolerance skips unless both import: psycopg (v3 writers) + psycopg2 (_pg-write.py).
-      - name: Install the hook writers' database drivers
-        run: python3 -m pip install --disable-pip-version-check psycopg==3.3.4 psycopg2-binary==2.9.12
+      # The one source of the package names and pins (scripts/test/ci-python-deps-source.bats).
+      - name: Install the declared python packages
+        id: python-deps
+        run: |
+          python3 -m pip install --disable-pip-version-check -r requirements.txt
 
       # unittest prints its "Ran N tests ... OK/FAILED (...)" trailer to STDERR.
       # We tee that stream to a file, then emit a GITHUB_STEP_SUMMARY aggregate
@@ -826,7 +834,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # scripts/test Python suites: a SIBLING job rather than a step inside
-  # test-python, because that job installs only the hook database drivers and
+  # test-python, because that job installs only the requirements.txt runtime set and
   # this one installs pytest. pytest natively collects the unittest-style files too, so a
   # single invocation covers every scripts/test/test_*.py — none of which any CI
   # job read before. Dependencies come from requirements-dev.txt (CI-only) so the
