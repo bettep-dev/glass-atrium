@@ -1023,7 +1023,11 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ strategy.job-total }}
-        run: NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
+        # the page-open lines (test/lib/page-open.ts) are read against these two: node:test reports its own file concurrency on a no-file run
+        run: |
+          set -Eeuo pipefail
+          echo "runner cores: $(nproc) · node:test $(NODE_DEBUG=test_runner node --test 'no-test-file-*.test.ts' 2>&1 | grep -o 'max concurrency: [0-9]*')"
+          NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
 
   # ---------------------------------------------------------------------------
   # macOS install path. install.sh is macOS-ONLY by hard gate (preflight kills a
