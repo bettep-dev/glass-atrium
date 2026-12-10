@@ -50,6 +50,7 @@ import {
 	PART_NODE_BINDINGS,
 } from "../src/server/architecture/diagrams-source.js";
 import type { ArchitectureLiveResponse } from "../src/server/types/architecture.js";
+import { openPage } from "./lib/page-open.js";
 import { compositeOver, contrastRatio, parseColor, type Rgba } from "./lib/wcag-contrast.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -202,7 +203,7 @@ async function openFittedPage(width: number, height: number, extraSource?: strin
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
 		if (extraSource) await addDiagramSource(page, extraSource);
-		await page.goto(`${serverUrl}/#architecture`, { waitUntil: "load" });
+		await openPage(page, `${serverUrl}/#architecture`);
 		const runtimeReady = await page
 			.waitForFunction(
 				() => {
@@ -443,7 +444,7 @@ async function readZones(width: number, height: number, extraSource?: string): P
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
 		if (extraSource) await addDiagramSource(page, extraSource);
-		await page.goto(`${serverUrl}/#architecture`, { waitUntil: "load" });
+		await openPage(page, `${serverUrl}/#architecture`);
 		await page.waitForFunction(
 			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
 			null,
@@ -513,7 +514,7 @@ async function readLabelLines(width: number, height: number, of: keyof typeof LA
 	assert.ok(browser, "browser must be up");
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
-		await page.goto(`${serverUrl}/#architecture`, { waitUntil: "load" });
+		await openPage(page, `${serverUrl}/#architecture`);
 		await page.waitForFunction(
 			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
 			null,

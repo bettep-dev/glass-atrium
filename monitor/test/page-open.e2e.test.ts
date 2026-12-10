@@ -1,0 +1,79 @@
+// Page-open instrument (lib/page-open.ts) on a loopback server: a stalled request named at the timeout, a normal open measured.
+// No outbound network → the non-loopback hosts below are fulfilled by the test's own page.route.
+
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import type { Browser } from "playwright";
+import { chromium, errors } from "playwright";
+
+import { openPage } from "./lib/page-open.js";
+
+const STALL_PATH = "/stall.js";
+const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.quartz.example/lumen.css"];
+const PAGES: Record<string, string> = {
+  "/stalled.html": `<script src="${STALL_PATH}"></script>`,
+  "/external.html": [
+    `<script src="/local.js"></script>`,
+    `<script src="${EXTERNAL_URLS[0]}"></script>`,
+    `<link rel="stylesheet" href="${EXTERNAL_URLS[1]}">`,
+  ].join(""),
+  "/local.js": "",
+};
+
+let server: Server;
+let serverUrl: string;
+let browser: Browser;
+
+before(async () => {
+  server = createServer((request, response) => {
+    if (request.url === STALL_PATH) return;
+    const body = PAGES[request.url ?? ""];
+    if (body === undefined) {
+      response.writeHead(404).end();
+      return;
+    }
+    const type = request.url?.endsWith(".js") ? "text/javascript" : "text/html";
+    response.writeHead(200, { "content-type": type }).end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; // listen(0, host) → always an AddressInfo
+  browser = await chromium.launch({ headless: true });
+});
+
+after(async () => {
+  await browser?.close();
+  server?.closeAllConnections();
+  await new Promise<void>((resolve) => server?.close(() => resolve()) ?? resolve());
+});
+
+test("a page open past its bound prints each pending request with its host and elapsed time, and rethrows the timeout", async (t) => {
+  const printed = t.mock.method(console, "error", () => undefined);
+  const page = await browser.newPage();
+  try {
+    await assert.rejects(openPage(page, `${serverUrl}/stalled.html`, 500), errors.TimeoutError);
+  } finally {
+    await page.close();
+  }
+  const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
+  const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
+  assert.ok(pendingLine, `no printed line names the stalled request: ${lines.join(" | ")}`);
+  assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a page open reports its duration and counts only the requests that leave the loopback", async (t) => {
+  const printed = t.mock.method(console, "log", () => undefined);
+  const page = await browser.newPage();
+  try {
+    await page.route(/\.example\//, (route) => route.fulfill({ status: 200, body: "" }));
+    const reading = await openPage(page, `${serverUrl}/external.html`);
+    assert.equal(reading.nonLoopbackCount, EXTERNAL_URLS.length);
+    assert.ok(reading.durationMs > 0, `duration ${reading.durationMs}ms`);
+    const line = printed.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+    assert.match(line, new RegExp(`${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`));
+  } finally {
+    await page.close();
+  }
+});
