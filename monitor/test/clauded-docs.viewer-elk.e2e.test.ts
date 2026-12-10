@@ -398,27 +398,25 @@ async function measureDoc(doc: DocFixture): Promise<DocMeasurement> {
 		if (request.url().includes(VENDOR_REQUEST_MARK)) vendorRequests.push(request.url());
 	});
 
-	const waitForReady = async () => {
-		const runtimeReady = await page
-			.waitForFunction(
-				() => {
-					const w = window as never as { mermaid?: unknown; React?: unknown };
-					return Boolean(w.mermaid && w.React);
-				},
-				null,
-				{ timeout: 30_000 },
-			)
-			.then(
-				() => true,
-				() => false,
-			);
-		assert.equal(
-			runtimeReady,
-			true,
-			"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
+	await openPage(page, `${serverUrl}/#clauded-docs`);
+	const runtimeReady = await page
+		.waitForFunction(
+			() => {
+				const w = window as never as { mermaid?: unknown; React?: unknown };
+				return Boolean(w.mermaid && w.React);
+			},
+			null,
+			{ timeout: 30_000 },
+		)
+		.then(
+			() => true,
+			() => false,
 		);
-	};
-	await openPage(page, `${serverUrl}/#clauded-docs`, { waitForReady });
+	assert.equal(
+		runtimeReady,
+		true,
+		"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
+	);
 	// 전제 먼저 — logLevel 이 3 을 넘으면 아래 "경고 0건" 이 공허해진다.
 	await assertFallbackWarningVisible(page);
 
