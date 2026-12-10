@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import type { Browser } from "playwright";
 import { chromium, errors } from "playwright";
 
-import { openPage } from "./lib/page-open.js";
+import { openPage, waitOnPage } from "./lib/page-open.js";
 
 const STALL_PATH = "/stall.js";
 const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.quartz.example/lumen.css"];
@@ -77,6 +77,22 @@ test("a readiness wait that times out after load prints the request issued after
   const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
   const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
   assert.ok(pendingLine, `no printed line names the request pending at the readiness timeout: ${lines.join(" | ")}`);
+  assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a wait after the open that times out prints the request the page issued after load and still pending, and rethrows the timeout", async (t) => {
+  t.mock.method(console, "log", () => undefined);
+  const printed = t.mock.method(console, "error", () => undefined);
+  const page = await browser.newPage();
+  try {
+    await openPage(page, `${serverUrl}/stalled-after-load.html`);
+    await assert.rejects(waitOnPage(page, () => page.waitForSelector("#ready", { timeout: 500 })), errors.TimeoutError);
+  } finally {
+    await page.close();
+  }
+  const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
+  const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
+  assert.ok(pendingLine, `no printed line names the request pending at the wait's timeout: ${lines.join(" | ")}`);
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
 });
 

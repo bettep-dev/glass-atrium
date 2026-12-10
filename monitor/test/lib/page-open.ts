@@ -1,5 +1,5 @@
 // Page open for the browser e2e files, instrumented: every open prints its duration and non-loopback request count at its load state;
-// an open that fails — at load or in the caller's readiness wait — prints the requests still pending.
+// an open that fails — at load or in the caller's readiness wait — and a later wait on that page that fails print the requests still pending.
 // Observes only — the waits, their bounds and the error stay the caller's and Playwright's.
 
 import type { Page, Request } from "playwright";
@@ -23,6 +23,8 @@ export interface PageOpenOptions {
   waitForReady?: () => Promise<unknown>;
 }
 
+const watches = new WeakMap<Page, RequestWatch>();
+
 interface RequestWatch {
   pending: Map<Request, number>;
   nonLoopbackCount: number;
@@ -34,12 +36,13 @@ interface RequestWatch {
  * @throws the goto or readiness error unchanged
  */
 export async function openPage(page: Page, url: string, options: PageOpenOptions = {}): Promise<PageOpenReading> {
-  const requests = createRequestWatch(page);
+  const requests = getRequestWatch(page);
+  const countAtStart = requests.nonLoopbackCount;
   const startedAt = performance.now();
   let phase = "load";
   try {
     await page.goto(url, { waitUntil: options.waitUntil ?? "load", timeout: options.timeoutMs });
-    const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount };
+    const reading = { durationMs: Math.round(performance.now() - startedAt), nonLoopbackCount: requests.nonLoopbackCount - countAtStart };
     console.log(`[page-open] ${url} ${reading.durationMs}ms non-loopback=${reading.nonLoopbackCount}`);
     phase = "readiness";
     await options.waitForReady?.();
@@ -47,9 +50,35 @@ export async function openPage(page: Page, url: string, options: PageOpenOptions
   } catch (error) {
     printPending(url, phase, startedAt, requests.pending);
     throw error;
-  } finally {
-    requests.stop();
   }
+}
+
+/**
+ * A later wait on a page (after a click, a tab change, a test's own check), tracked by the page's open-time watch.
+ * @throws the wait's error unchanged, after printing the page's requests still pending
+ */
+export async function waitOnPage<T>(page: Page, wait: () => Promise<T>): Promise<T> {
+  const requests = getRequestWatch(page);
+  const startedAt = performance.now();
+  try {
+    return await wait();
+  } catch (error) {
+    printPending(page.url(), "wait", startedAt, requests.pending);
+    throw error;
+  }
+}
+
+// one watch per page for its life → a later wait sees requests issued at open; reopening reuses it, close detaches it
+function getRequestWatch(page: Page): RequestWatch {
+  const existing = watches.get(page);
+  if (existing) return existing;
+  const watch = createRequestWatch(page);
+  watches.set(page, watch);
+  page.once("close", () => {
+    watch.stop();
+    watches.delete(page);
+  });
+  return watch;
 }
 
 function createRequestWatch(page: Page): RequestWatch {
