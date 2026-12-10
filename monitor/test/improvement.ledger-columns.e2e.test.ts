@@ -15,7 +15,7 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { chromium } from "playwright";
 
-import { openPage } from "./lib/page-open.js";
+import { openPage, waitOnPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -380,7 +380,7 @@ test(`a live row opens its pattern drawer by click and by Enter, under a title r
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
     await openPage(page, `${serverUrl}/#improvement`);
     const rows = page.locator("#improvement-pattern-ledger tbody tr[data-roving-row]");
-    await rows.first().waitFor({ timeout: 30_000 });
+    await waitOnPage(page, () => rows.first().waitFor({ timeout: 30_000 }));
     await page.evaluate(() => document.fonts.ready);
     const titleInsets = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>("#improvement-pattern-ledger tbody th[role='heading']")]

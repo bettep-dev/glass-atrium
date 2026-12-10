@@ -122,7 +122,7 @@ async function waitForSettled({ page, pending }: Shell): Promise<void> {
     const isQuiet = pending.size === 0 && !isBusy;
     if (isQuiet && wasQuiet) return;
     wasQuiet = isQuiet;
-    assert.ok(Date.now() < deadline, `page never settled — ${pending.size} requests in flight, busy region ${isBusy}`);
+    assert.ok(Date.now() < deadline, `page never settled — ${pending.size} requests in flight (${[...pending].map((request) => new URL(request.url()).host).join(", ")}), busy region ${isBusy}`);
   }
 }
 
