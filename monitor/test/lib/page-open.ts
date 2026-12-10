@@ -15,7 +15,7 @@ export interface PageOpenReading {
 /**
  * page.goto(url) until the load event, measured.
  * @param timeoutMs - the navigation bound; omitted → Playwright's default
- * @throws the goto error unchanged; a TimeoutError is preceded by one stderr line per pending request
+ * @throws the goto error unchanged
  */
 export async function openPage(page: Page, url: string, timeoutMs?: number): Promise<PageOpenReading> {
   const pending = new Map<Request, number>();
@@ -28,7 +28,7 @@ export async function openPage(page: Page, url: string, timeoutMs?: number): Pro
   page.on("request", onRequest).on("requestfinished", onSettled).on("requestfailed", onSettled);
   const startedAt = performance.now();
   try {
-    await page.goto(url, timeoutMs === undefined ? { waitUntil: "load" } : { waitUntil: "load", timeout: timeoutMs });
+    await page.goto(url, { waitUntil: "load", timeout: timeoutMs });
   } catch (error) {
     if (error instanceof errors.TimeoutError) printPending(url, startedAt, pending);
     throw error;
