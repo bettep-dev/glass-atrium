@@ -89,6 +89,37 @@ detect-changes failed and every job it gates skipped;;.["detect-changes"].result
 EOF
 }
 
+@test "ci-pass: every run logs each needed job with the result the gate judged, pass or fail" {
+  local name filter override expected needs verdict listing line
+  while IFS=';' read -r name filter override expected; do
+    needs="$(_build_needs "${filter}" "${override}")"
+    _run_gate "${needs}"
+    verdict=fail
+    [[ "${status}" -eq 0 ]] && verdict=pass
+    [[ "${verdict}" == "${expected}" ]] || {
+      echo "${name}: want ${expected}, got exit ${status}"
+      echo "${output}"
+      return 1
+    }
+    listing="$(jq -r 'to_entries[] | "  \(.key): \(.value.result)"' <<<"${needs}")"
+    [[ -n "${listing}" ]] || {
+      echo "${name}: no needed jobs to list"
+      return 1
+    }
+    while IFS= read -r line; do
+      grep -Fqx -- "${line}" <<<"${output}" || {
+        echo "${name}: the log lacks the line '${line}'"
+        echo "${output}"
+        return 1
+      }
+    done <<<"${listing}"
+  done <<'EOF'
+a green run with a filter-skipped job;false;.["test-monitor"].result = "skipped";pass
+a run with a failed job;true;.["test-bash"].result = "failure";fail
+a never-acquired job reported with no result;true;.["test-install-macos"].result = "";fail
+EOF
+}
+
 @test "ci-pass: a skipped needed job passes the gate exactly when its own if: reads a filter output the run set to false" {
   local job jobs key filter verdict want needs count=0
   jobs="$(_get_gate_needs)"

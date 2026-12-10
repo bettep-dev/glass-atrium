@@ -1464,6 +1464,10 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -Eeuo pipefail
+          # each judged result in the log, so a value the gate accepts is visible on a pass
+          echo "ci-pass: needed job results"
+          jq -rn --argjson needs "${NEEDS}" \
+            '$needs | to_entries[] | "  \(.key): \(.value.result)"'
           # job → the detect-changes output its own `if:` reads
           not_proven="$(jq -rn --argjson needs "${NEEDS}" '
             {"test-bash": "bash", "test-python": "python",
