@@ -41,6 +41,7 @@ import {
 import type { ArchitectureLiveResponse } from "../src/server/types/architecture.js";
 import type { HealthDaemonsResponse } from "../src/server/types/health-detail.js";
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -184,44 +185,46 @@ async function openRenderContext(
 
 	const browser = await chromium.launch({ headless: true });
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-	await page.goto(`${serverUrl}/#architecture`, { waitUntil: "load" });
-
-	// 페이지 수준 네트워크 전제 — CDN 런타임이 실제로 로드돼야 아래 단언들이 성립함.
-	const runtimeReady = await page
-		.waitForFunction(
-			() => {
-				const w = window as never as { mermaid?: unknown; React?: unknown };
-				return Boolean(w.mermaid && w.React);
-			},
-			null,
-			{ timeout: 30_000 },
-		)
-		.then(
-			() => true,
-			() => false,
+	let selectors: ArchSelectors = { canvas: "", tabControl: "", desc: "" };
+	const waitForReady = async () => {
+		// 페이지 수준 네트워크 전제 — CDN 런타임이 실제로 로드돼야 아래 단언들이 성립함.
+		const runtimeReady = await page
+			.waitForFunction(
+				() => {
+					const w = window as never as { mermaid?: unknown; React?: unknown };
+					return Boolean(w.mermaid && w.React);
+				},
+				null,
+				{ timeout: 30_000 },
+			)
+			.then(
+				() => true,
+				() => false,
+			);
+		assert.equal(
+			runtimeReady,
+			true,
+			"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
 		);
-	assert.equal(
-		runtimeReady,
-		true,
-		"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
-	);
 
-	const selectors = await page.evaluate(
-		() => (window as never as { ARCH_SELECTORS: ArchSelectors }).ARCH_SELECTORS,
-	);
-	assert.ok(
-		selectors && selectors.canvas && selectors.tabControl && selectors.desc,
-		"screen must expose window.ARCH_SELECTORS (canvas + tabControl + desc SoT)",
-	);
+		selectors = await page.evaluate(
+			() => (window as never as { ARCH_SELECTORS: ArchSelectors }).ARCH_SELECTORS,
+		);
+		assert.ok(
+			selectors && selectors.canvas && selectors.tabControl && selectors.desc,
+			"screen must expose window.ARCH_SELECTORS (canvas + tabControl + desc SoT)",
+		);
 
-	// 렌더 완료 대기 — canvas 안에 svg 가 붙을 때까지.
-	await page.waitForSelector(`${selectors.canvas} svg`, { timeout: 30_000 });
-	// 링 효과의 선행 효과(라벨→node id 각인)까지 대기. 링 효과는 같은 commit 에서
-	// 그 뒤에 도므로, 각인이 보이면 링 판정도 끝난 뒤임 — 링 유무를 미리 전제하지 않고
-	// 타이밍만 고정함. 동시에 "링 0개" 가 각인 0개의 부작용이 아님을 여기서 성립시킴.
-	await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
-		timeout: 30_000,
-	});
+		// 렌더 완료 대기 — canvas 안에 svg 가 붙을 때까지.
+		await page.waitForSelector(`${selectors.canvas} svg`, { timeout: 30_000 });
+		// 링 효과의 선행 효과(라벨→node id 각인)까지 대기. 링 효과는 같은 commit 에서
+		// 그 뒤에 도므로, 각인이 보이면 링 판정도 끝난 뒤임 — 링 유무를 미리 전제하지 않고
+		// 타이밍만 고정함. 동시에 "링 0개" 가 각인 0개의 부작용이 아님을 여기서 성립시킴.
+		await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
+			timeout: 30_000,
+		});
+	};
+	await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
 
 	return { app, browser, page, selectors, expectedDescription };
 }

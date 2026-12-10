@@ -16,6 +16,8 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, BrowserContext, Page, Request } from "playwright";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const PAYLOADS: Record<string, unknown> = {
@@ -102,7 +104,7 @@ async function openShell(hash: string): Promise<Shell> {
   page.on("request", (request) => shell.pending.add(request));
   page.on("requestfinished", (request) => shell.pending.delete(request));
   page.on("requestfailed", (request) => shell.pending.delete(request));
-  await page.goto(`${serverUrl}/#${hash}`, { waitUntil: "load" });
+  await openPage(page, `${serverUrl}/#${hash}`);
   return shell;
 }
 

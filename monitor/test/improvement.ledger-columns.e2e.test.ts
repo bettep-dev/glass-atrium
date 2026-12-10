@@ -15,6 +15,8 @@ import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { chromium } from "playwright";
 
+import { openPage } from "./lib/page-open.js";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const COLUMNS = "#improvement-pattern-ledger .i-ledger-cols > .split-col";
@@ -81,8 +83,7 @@ async function getColumnReadings(learningLog: unknown): Promise<ColumnReading[]>
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.waitForSelector(COLUMNS, { timeout: 30_000 });
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady: () => page.waitForSelector(COLUMNS, { timeout: 30_000 }) });
     await page.evaluate(() => document.fonts.ready);
     return await page.evaluate((selector) =>
       [...document.querySelectorAll<HTMLElement>(selector)].map((column) => {
@@ -163,8 +164,7 @@ test(`inert rows line their agent and date up in columns whatever the pattern an
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.waitForSelector("#improvement-pattern-ledger details", { timeout: 30_000 });
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady: () => page.waitForSelector("#improvement-pattern-ledger details", { timeout: 30_000 }) });
     await page.evaluate(() => document.fonts.ready);
     // the disclosure whose summary names the inert rows, opened, then its row list
     const rows = await page.evaluate(() => {
@@ -209,8 +209,7 @@ test(`the recurrence table's body rows sit on the ${RECURRENCE_ROW_PX} compact s
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.waitForSelector("#improvement-pattern-ledger table", { timeout: 30_000 });
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady: () => page.waitForSelector("#improvement-pattern-ledger table", { timeout: 30_000 }) });
     await page.evaluate(() => document.fonts.ready);
     // the ledger table headed by "Cause" — found by its head, not by the class the fix added
     const heights = await page.evaluate(() => {
@@ -238,8 +237,7 @@ test(`every empty line on the Learning screen starts on its card's inline edge a
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.waitForSelector("#improvement-pattern-ledger .placeholder", { timeout: 30_000 });
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady: () => page.waitForSelector("#improvement-pattern-ledger .placeholder", { timeout: 30_000 }) });
     await page.evaluate(() => document.fonts.ready);
     const lines = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>(".card .placeholder")]
@@ -275,8 +273,7 @@ async function getPageReading<T>(routes: Routes, readySelector: string, measure:
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.waitForSelector(readySelector, { timeout: 30_000 });
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady: () => page.waitForSelector(readySelector, { timeout: 30_000 }) });
     await page.evaluate(() => document.fonts.ready);
     return await page.evaluate(measure);
   } finally {
@@ -381,7 +378,7 @@ test(`a live row opens its pattern drawer by click and by Enter, under a title r
 
   try {
     const page = await browser.newPage({ viewport: { width: SIDE_BY_SIDE_WIDTH, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
+    await openPage(page, `${serverUrl}/#improvement`);
     const rows = page.locator("#improvement-pattern-ledger tbody tr[data-roving-row]");
     await rows.first().waitFor({ timeout: 30_000 });
     await page.evaluate(() => document.fonts.ready);

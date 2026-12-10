@@ -15,6 +15,7 @@ import fastifyStatic from "@fastify/static";
 import { chromium, type Page } from "playwright";
 
 import { TEXT_SCALE, getWidenedMetaFits } from "./lib/painted-text.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -58,7 +59,7 @@ async function withLearningPage(width: number, events: unknown[], check: (page: 
 
   try {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
+    await openPage(page, `${serverUrl}/#improvement`);
     await check(page);
   } finally {
     await browser.close();

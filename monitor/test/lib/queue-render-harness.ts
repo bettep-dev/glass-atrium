@@ -24,6 +24,7 @@ import {
 } from "./queue-render-fixtures.js";
 import { createBrowser } from "./house-face.js";
 import { deleteTempDirectory } from "./remove-dir.js";
+import { openPage } from "./page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHOTS_PREFIX = "queue-shots-";
@@ -762,7 +763,7 @@ export async function openShellPage(harness: Harness, viewport: Viewport, hash: 
   // tsx keeps function names through an injected __name helper → the evaluated fact readers need it on the page
   await page.addInitScript("globalThis.__name = (fn) => fn");
   await (isClockDriven ? page.clock.install({ time: FIXTURE_NOW }) : page.clock.setFixedTime(FIXTURE_NOW));
-  await page.goto(`${harness.url}/#${hash}`, { waitUntil: "load" });
+  await openPage(page, `${harness.url}/#${hash}`);
   return page;
 }
 
@@ -1365,10 +1366,12 @@ async function readFirstLoad<T>(harness: Harness, viewport: Viewport, read: (pag
   const page = await createPage(harness, { viewport });
   try {
     await page.clock.setFixedTime(FIXTURE_NOW);
-    await page.goto(`${harness.url}/#queue`, { waitUntil: "load" });
-    await page.locator(".queue-screen").waitFor({ timeout: READY_TIMEOUT_MS });
-    for (const text of ["Loading sessions…", "Loading the queue…", "Loading orders…"]) await page.getByText(text).waitFor({ timeout: READY_TIMEOUT_MS });
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const waitForReady = async () => {
+      await page.locator(".queue-screen").waitFor({ timeout: READY_TIMEOUT_MS });
+      for (const text of ["Loading sessions…", "Loading the queue…", "Loading orders…"]) await page.getByText(text).waitFor({ timeout: READY_TIMEOUT_MS });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    };
+    await openPage(page, `${harness.url}/#queue`, { waitForReady });
     return await read(page);
   } finally {
     release();

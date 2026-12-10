@@ -19,6 +19,7 @@ import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -188,42 +189,43 @@ async function openRenderContext(fixture: CostFixture): Promise<RenderContext> {
 
   const browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(`${serverUrl}/#cost`, { waitUntil: "load" });
-
-  const runtimeReady = await page
-    .waitForFunction(
-      () => {
-        const w = window as never as { React?: unknown; Recharts?: unknown };
-        return Boolean(w.React && w.Recharts);
-      },
-      null,
-      { timeout: 30_000 },
-    )
-    .then(
-      () => true,
-      () => false,
+  const waitForReady = async () => {
+    const runtimeReady = await page
+      .waitForFunction(
+        () => {
+          const w = window as never as { React?: unknown; Recharts?: unknown };
+          return Boolean(w.React && w.Recharts);
+        },
+        null,
+        { timeout: 30_000 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+    assert.equal(
+      runtimeReady,
+      true,
+      "page-level network prerequisite unmet — React/Recharts CDN runtime did not load",
     );
-  assert.equal(
-    runtimeReady,
-    true,
-    "page-level network prerequisite unmet — React/Recharts CDN runtime did not load",
-  );
 
-  if (fixture.isOutage) {
-    await page.waitForSelector('.cost-screen [role="alert"]', { timeout: 30_000 });
-    return { app, browser, page };
-  }
+    if (fixture.isOutage) {
+      await page.waitForSelector('.cost-screen [role="alert"]', { timeout: 30_000 });
+      return;
+    }
 
-  // Render complete = the wave resolved: the stat row has left its loading state, so the
-  // alarm rows have had their inputs and absent rows are a verdict rather than a pending state.
-  await page.waitForSelector(SPEND_STAT_SELECTOR, { timeout: 30_000 });
-  await page.waitForFunction(
-    ({ expected, selector }: { expected: number; selector: string }) =>
-      document.querySelectorAll(selector).length === expected
-      && document.querySelector('.cost-screen [aria-busy="true"] > .stat-row') === null,
-    { expected: SPEND_STAT_COUNT, selector: SPEND_STAT_SELECTOR },
-    { timeout: 30_000 },
-  );
+    // Render complete = the wave resolved: the stat row has left its loading state, so the
+    // alarm rows have had their inputs and absent rows are a verdict rather than a pending state.
+    await page.waitForSelector(SPEND_STAT_SELECTOR, { timeout: 30_000 });
+    await page.waitForFunction(
+      ({ expected, selector }: { expected: number; selector: string }) =>
+        document.querySelectorAll(selector).length === expected
+        && document.querySelector('.cost-screen [aria-busy="true"] > .stat-row') === null,
+      { expected: SPEND_STAT_COUNT, selector: SPEND_STAT_SELECTOR },
+      { timeout: 30_000 },
+    );
+  };
+  await openPage(page, `${serverUrl}/#cost`, { waitForReady });
 
   return { app, browser, page };
 }

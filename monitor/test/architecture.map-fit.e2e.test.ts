@@ -453,13 +453,15 @@ async function readZones(width: number, height: number, extraSource?: string): P
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
 		if (extraSource) await addDiagramSource(page, extraSource);
-		await openPage(page, `${serverUrl}/#architecture`);
-		await page.waitForFunction(
-			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
-			null,
-			{ timeout: 60_000 },
-		);
-		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+		const waitForReady = async () => {
+			await page.waitForFunction(
+				() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
+				null,
+				{ timeout: 60_000 },
+			);
+			await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+		};
+		await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
 
 		return await page.evaluate(() => {
 			const zones = Array.from(document.querySelectorAll(".arch-mermaid-canvas svg g.cluster")).map((el) => {
@@ -523,12 +525,14 @@ async function readLabelLines(width: number, height: number, of: keyof typeof LA
 	assert.ok(browser, "browser must be up");
 	const page = await browser.newPage({ viewport: { width, height } });
 	try {
-		await openPage(page, `${serverUrl}/#architecture`);
-		await page.waitForFunction(
-			() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
-			null,
-			{ timeout: 60_000 },
-		);
+		const waitForReady = async () => {
+			await page.waitForFunction(
+				() => Number(document.querySelector(".svg-pan-zoom_viewport")?.getAttribute("data-arch-fit-scale")) > 0,
+				null,
+				{ timeout: 60_000 },
+			);
+		};
+		await openPage(page, `${serverUrl}/#architecture`, { waitForReady });
 		return await page.evaluate((selectors) =>
 			Array.from(document.querySelectorAll(`.arch-mermaid-canvas svg ${selectors.group}`)).map((node) => {
 				const label = node.querySelector(selectors.label) ?? node;

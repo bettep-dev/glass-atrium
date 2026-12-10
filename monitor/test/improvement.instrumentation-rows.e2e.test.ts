@@ -15,6 +15,7 @@ import fastifyStatic from "@fastify/static";
 import type { Page } from "playwright";
 
 import { createBrowser } from "./lib/house-face.js";
+import { openPage } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -138,11 +139,13 @@ async function withInstrumentationPage(
 
   try {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
-    await page.goto(`${serverUrl}/#improvement`, { waitUntil: "load" });
-    await page.getByRole("tab", { name: "Instrumentation", exact: true }).click();
-    await page.getByRole("heading", { name: "Add-only patches" }).waitFor({ timeout: 30_000 });
-    await page.getByRole("heading", { name: "Results by check status" }).waitFor({ timeout: 30_000 });
-    await page.evaluate(() => document.fonts.ready);
+    const waitForReady = async () => {
+      await page.getByRole("tab", { name: "Instrumentation", exact: true }).click();
+      await page.getByRole("heading", { name: "Add-only patches" }).waitFor({ timeout: 30_000 });
+      await page.getByRole("heading", { name: "Results by check status" }).waitFor({ timeout: 30_000 });
+      await page.evaluate(() => document.fonts.ready);
+    };
+    await openPage(page, `${serverUrl}/#improvement`, { waitForReady });
     await check(page);
   } finally {
     await browser.close();
