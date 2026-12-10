@@ -1401,8 +1401,11 @@ jobs:
   # it observes every upstream result, then asserts the gate in a bash STEP
   # (not a job-level if:), so a real upstream failure yields a non-zero job exit
   # the branch protection observes. test-e2e is deliberately NOT in `needs`
-  # (it is advisory/continue-on-error). A SKIPPED upstream (path-filter miss)
-  # counts as OK; only 'failure' or 'cancelled' fails the gate.
+  # (it is advisory/continue-on-error). An allowlist, not a denylist: a needed
+  # job passes only on 'success', or on 'skipped' where its own `if:` reads a
+  # detect-changes output that is 'false'. Any other result fails the gate — a
+  # job no hosted runner ever acquired ends with zero steps and a result that is
+  # neither 'failure' nor 'cancelled'. Pinned by scripts/test/ci-pass-gate.bats.
   # ===========================================================================
   ci-pass:
     name: ci-pass (required)
@@ -1419,6 +1422,7 @@ jobs:
       - gate-lint
       - gate-typecheck
       - gate-doctor
+      - detect-changes
       - test-bash
       - test-python
       - test-python-pytest
@@ -1426,27 +1430,29 @@ jobs:
       - test-install-macos
       - test-naming-ratchet
     steps:
-      # SECURITY (audited-safe — expression-injection avoidance): the `${{ }}`
-      # results are bound to ENV VARS (HAS_FAILURE / HAS_CANCELLED) and the run:
-      # body dereferences only the shell vars "${HAS_FAILURE}" — the GitHub
-      # expression is NEVER interpolated directly into the script text. This is
-      # the same env-var INDIRECTION pattern the composites use for their
-      # `${{ inputs.* }}` values (setup-postgres-peer-auth SOCKET_DIR/PG_DATABASE)
-      # and the test-python / summarize steps use for `${{ matrix.* }}`: binding
-      # an expression to an env var and quoting the shell var closes the classic
-      # `run:`-block expression-injection hole (a crafted context value being
-      # spliced into the executed command). Here the values are booleans/results
-      # (not attacker-controllable), but the indirection is applied uniformly so
-      # the pattern is never the weak link. actionlint enforces this shape.
-      - name: Assert no upstream failure or cancellation
+      # SECURITY (expression-injection avoidance): the `needs` context reaches
+      # the run: body only through the NEEDS env var, parsed by jq as data — the
+      # expression is never spliced into the script text.
+      - name: Assert every needed job succeeded or was skipped by the change filter
+        id: assert-needs
         env:
-          HAS_FAILURE: ${{ contains(needs.*.result, 'failure') }}
-          HAS_CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          if [[ "${HAS_FAILURE}" == "true" || "${HAS_CANCELLED}" == "true" ]]; then
-            echo "FATAL: a required upstream job failed or was cancelled" >&2
-            echo "  failure present:   ${HAS_FAILURE}" >&2
-            echo "  cancelled present: ${HAS_CANCELLED}" >&2
+          set -Eeuo pipefail
+          # job → the detect-changes output its own `if:` reads
+          not_proven="$(jq -rn --argjson needs "${NEEDS}" '
+            {"test-bash": "bash", "test-python": "python",
+             "test-python-pytest": "python", "test-monitor": "monitor"} as $legs
+            | ($needs["detect-changes"] // {}) as $filter
+            | $needs | to_entries[]
+            | select(.value.result != "success")
+            | select((.value.result == "skipped" and $filter.result == "success"
+                and $legs[.key] != null
+                and $filter.outputs[$legs[.key]] == "false") | not)
+            | "\(.key): \(.value.result)"')"
+          if [[ -n "${not_proven}" ]]; then
+            echo "FATAL: a needed job neither succeeded nor was skipped by the change filter" >&2
+            printf '  %s\n' "${not_proven}" >&2
             exit 1
           fi
-          echo "ci-pass: all required upstream jobs succeeded or were skipped"
+          echo "ci-pass: every needed job succeeded or was skipped by the change filter"
