@@ -1,5 +1,5 @@
-// audit-log 미들웨어 통합 테스트 (monitor.audit_log re-wiring).
-// 변이 라우트 → audit row · GET/미커버 라우트 → row 없음 · INSERT 실패 격리 · coverage-drift guard (A09 회귀 방지).
+// audit-log middleware integration test (monitor.audit_log re-wiring).
+// mutating route → audit row · GET/uncovered routes → no row · INSERT failure isolation · coverage-drift guard (prevents regression).
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -362,8 +362,8 @@ test("an awaited-intent route whose row cannot be written answers 503 and its ha
   }
 });
 
-// Coverage-drift guard — ROUTE_RESOURCE 가 등록된 모든 변이 라우트의 superset 유지.
-// A09 orphan-class 회귀 방지 — map 등록을 빠뜨린 새 변이 라우트는 silently un-audited 가 됨.
+// Coverage-drift guard — ROUTE_RESOURCE stays a superset of every registered mutating route.
+// Prevents an orphan-class regression — a new mutating route missing its map entry would silently go un-audited.
 
 // Mutating routes that are deliberately NOT audited. Each entry MUST carry a reason so the
 // exclusion is intentional and visible — these are read/export operations using POST for a

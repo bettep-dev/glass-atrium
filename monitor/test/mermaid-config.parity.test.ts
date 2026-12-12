@@ -130,7 +130,7 @@ test("P1-2 the export injects the config file itself, with nothing appended", as
   );
 });
 
-// ── 후속-5 document language parity ──────────────────────────────────────────
+// ── follow-up 5 document language parity ─────────────────────────────────────
 // The two surfaces render the same stored bodies, and the document language is an input
 // to that render: mermaid's C4 renderer measures its row-wrap limit from text metrics the
 // document language feeds, so a viewer body declaring one language and the export another lay

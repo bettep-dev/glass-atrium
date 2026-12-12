@@ -47,25 +47,25 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 const UI_SRC = fileURLToPath(new URL("../public/src/ui.jsx", import.meta.url));
 
-// 화면이 고르는 canonical 맵 id — screens/architecture.jsx 의 같은 상수와 짝.
+// The canonical map id the screen picks — paired with the same constant in screens/architecture.jsx.
 const CANONICAL_DIAGRAM_ID = "v2-overview-entry";
 
-// 링이 켜지는 tone 클래스 — 화면이 공유 상수로 내보내지 않으므로 하네스가 목록을 소유함.
-// 한계: SoT 결합이 없는 하네스 리터럴이라 이름이 바뀐 링은 잡지 못함. 그래서 아래 두
-// 단언은 접두사 패턴 다리를 함께 검사함 — 그 다리도 `arch-node-live-` 접두사 유지에
-// 의존하므로, 접두사까지 바꾼 복원은 두 다리 모두 통과함(잔여 한계).
+// Tone classes that turn rings on — the screen doesn't export them as a shared constant, so the harness owns the list.
+// Limitation: a harness literal with no SoT coupling can't catch a renamed ring. So the two assertions below
+// also check a prefix-pattern leg — that leg too depends on keeping the `arch-node-live-` prefix,
+// so a restoration that changes even the prefix passes both legs (residual limitation).
 const LIVE_TONE_CLASS = {
 	ok: "arch-node-live-ok",
 	warn: "arch-node-live-warn",
 	crit: "arch-node-live-crit",
 };
 
-// 값은 DAEMON_NODE_BINDINGS 의 실제 키여야 함 — 키가 아니면 node_ids 가 비어 전제가 무너짐.
+// The value must be a real key of DAEMON_NODE_BINDINGS — if not, node_ids is empty and the premise collapses.
 const BOUND_DAEMON = "autoagent";
 
-// 픽스처가 싣는 판정값 — 두 값 모두 ui.jsx 의 DAEMON_STATUS_TONE 실제 키여야 함.
-// 그 전제는 각 컨텍스트의 before 에서 화면과 같은 테이블을 불러 직접 잼(getDaemonStatusTone).
-// 키가 아닌 값은 tone 이 info 로 떨어져 링이 꺼지고, fault 픽스처가 조용히 no-data 픽스처가 됨.
+// Verdict values the fixture carries — both must be real keys of DAEMON_STATUS_TONE in ui.jsx.
+// That premise is measured directly in each context's before by loading the same table as the screen (getDaemonStatusTone).
+// A non-key value drops the tone to info and turns the ring off, quietly turning the fault fixture into a no-data fixture.
 const HEALTHY_VERDICT = "ok";
 const FAULT_VERDICT = "stale";
 
@@ -97,15 +97,15 @@ function getLiveFixture(
 			last_outcome_at: null,
 		},
 		governance: { absent: [], sourceMissing: false },
-		// 서버 표 그대로 각인함 — `{}` 로 두면 AC-B2-3c 가 공허해짐. 그 AC 는 `pg_db` 와
-		// `hook_pipeline` 이 비어 있지 않게 각인된 것을 먼저 단언한 뒤 그 두 노드에 링이
-		// 없음을 재는데, 각인이 없으면 "바인딩이 없어서 링이 없다"와 구별되지 않음.
-		// 하네스는 데몬 health 만 세우므로 pg·hook 부품은 각인은 있고 판정만 비는 상태가 됨.
+		// Stamps the server table as is — leaving it `{}` would make AC-B2-3c vacuous. That AC first asserts that `pg_db` and
+		// `hook_pipeline` are stamped non-empty and then measures that those two nodes have no ring;
+		// without the stamp it is indistinguishable from "no ring because there is no binding".
+		// The harness stands up only daemon health, so the pg/hook parts end up stamped but with empty verdicts.
 		part_bindings: PART_NODE_BINDINGS,
 	};
 }
 
-// /api/health/daemons 픽스처 — 데몬 부품의 판정이 도착해야 그 노드가 unverified 를 벗고 판정 링을 닮.
+// /api/health/daemons fixture — a daemon part's node leaves unverified and takes a verdict ring only once its verdict arrives.
 function getDaemonHealthFixture(verdict: string): HealthDaemonsResponse {
 	return {
 		daemons: [
@@ -126,13 +126,13 @@ function getDaemonHealthFixture(verdict: string): HealthDaemonsResponse {
 	};
 }
 
-// 공백 정규화 — 연속 공백·개행을 단일 공백으로 접고 양끝 trim (AC-11 비교 전제).
+// Whitespace normalization — fold runs of whitespace/newlines into a single space and trim both ends (premise of the AC-11 comparison).
 function getNormalized(s: string): string {
 	return (s || "").replace(/\s+/g, " ").trim();
 }
 
-// architecture.jsx 의 unscopedNodeIdAR 사본 — 스키마 node id(`${diagramId}.${mermaidId}`)를 mermaid id 로 되돌림.
-// 화면이 내보내지 않는 함수라 하네스가 규칙을 복제함(결합 없음).
+// Copy of architecture.jsx's unscopedNodeIdAR — turns a schema node id (`${diagramId}.${mermaidId}`) back into a mermaid id.
+// The screen doesn't export the function, so the harness duplicates the rule (no coupling).
 function getUnscopedNodeId(nodeId: string): string {
 	const idx = nodeId.lastIndexOf(".");
 	return idx >= 0 ? nodeId.slice(idx + 1) : nodeId;
@@ -152,8 +152,8 @@ interface RenderContext {
 	expectedDescription: string;
 }
 
-// 픽스처 하나 = 렌더 컨텍스트 하나.
-// 서버·브라우저·페이지를 모두 새로 세우므로 두 컨텍스트는 서로의 DOM 도 폴링 상태도 보지 못함.
+// One fixture = one render context.
+// Server, browser and page are all built fresh, so the two contexts see neither each other's DOM nor polling state.
 async function openRenderContext(
 	liveFixture: ArchitectureLiveResponse,
 	daemonHealth?: HealthDaemonsResponse,
@@ -164,8 +164,8 @@ async function openRenderContext(
 		prefix: "/",
 		index: ["index.html"],
 	});
-	// 다이어그램 라우트 손수 등록 — 사설 handleDiagrams 를 흉내내는 것이 아니라
-	// 그 핸들러가 쓰는 내보내진 진입점을 같이 씀.
+	// Registers the diagram route by hand — not imitating the private handleDiagrams, but
+	// using the same exported entry point that handler uses.
 	app.get("/api/architecture/diagrams", async (request: FastifyRequest) => {
 		const { doc } = await getArchitecture(request.log);
 		return doc.diagrams;
@@ -175,7 +175,7 @@ async function openRenderContext(
 	await app.ready();
 	const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
 
-	// 라우트 왕복 대신 같은 생산자를 직접 부름 — 위 라우트가 쓰는 진입점과 동일.
+	// Calls the same producer directly instead of a route round-trip — identical to the entry point the route above uses.
 	const { doc } = await getArchitecture(app.log);
 	const canonical =
 		doc.diagrams.diagrams.find((d) => d.id === CANONICAL_DIAGRAM_ID) ??
@@ -186,7 +186,7 @@ async function openRenderContext(
 	const browser = await chromium.launch({ headless: true });
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 	await openPage(page, `${serverUrl}/#architecture`);
-	// 페이지 수준 네트워크 전제 — CDN 런타임이 실제로 로드돼야 아래 단언들이 성립함.
+	// Page-level network premise — the CDN runtime must really load for the assertions below to hold.
 	const runtimeReady = await page
 		.waitForFunction(
 			() => {
@@ -214,11 +214,11 @@ async function openRenderContext(
 		"screen must expose window.ARCH_SELECTORS (canvas + tabControl + desc SoT)",
 	);
 
-	// 렌더 완료 대기 — canvas 안에 svg 가 붙을 때까지.
+	// Wait for render completion — until an svg attaches inside the canvas.
 	await page.waitForSelector(`${selectors.canvas} svg`, { timeout: 30_000 });
-	// 링 효과의 선행 효과(라벨→node id 각인)까지 대기. 링 효과는 같은 commit 에서
-	// 그 뒤에 도므로, 각인이 보이면 링 판정도 끝난 뒤임 — 링 유무를 미리 전제하지 않고
-	// 타이밍만 고정함. 동시에 "링 0개" 가 각인 0개의 부작용이 아님을 여기서 성립시킴.
+	// Also wait for the ring effect's preceding effect (label→node id stamping). The ring effect runs after it
+	// in the same commit, so once the stamps are visible the ring verdict is also done — fixes only timing
+	// without presupposing rings. At the same time this establishes that "0 rings" isn't a side effect of 0 stamps.
 	await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
 		timeout: 30_000,
 	});
@@ -265,7 +265,7 @@ async function withDiagramsHeld(
 	}
 }
 
-// 리터럴 tone 클래스 한 종의 캔버스 내 개수.
+// Count of one literal tone class inside the canvas.
 function countLiveToneClass(
 	page: Page,
 	canvas: string,
@@ -277,8 +277,8 @@ function countLiveToneClass(
 	);
 }
 
-// 이름이 바뀐 링까지 잡는 두 번째 다리 — 리터럴 목록이 아니라 접두사 패턴.
-// SVG 요소의 className 은 SVGAnimatedString 이므로 class 속성을 직접 읽음.
+// The second leg that catches even renamed rings — a prefix pattern, not a literal list.
+// An SVG element's className is an SVGAnimatedString, so read the class attribute directly.
 function countLiveClassPattern(page: Page, canvas: string): Promise<number> {
 	return page.evaluate((sel) => {
 		const els = Array.from(document.querySelectorAll(`${sel} svg *`));
@@ -287,7 +287,7 @@ function countLiveClassPattern(page: Page, canvas: string): Promise<number> {
 	}, canvas);
 }
 
-// 캔버스가 실제로 각인한 node id 전수 (스키마 id 그대로).
+// All node ids the canvas actually stamped (schema ids as is).
 function getStampedNodeIds(page: Page, canvas: string): Promise<string[]> {
 	return page.evaluate(
 		(sel) =>
@@ -298,7 +298,7 @@ function getStampedNodeIds(page: Page, canvas: string): Promise<string[]> {
 	);
 }
 
-// 링이 실제로 켜진 노드의 node id 전수 — 개수만이 아니라 "어느 노드인가" 를 잼.
+// All node ids whose ring actually turned on — measures "which nodes", not only the count.
 function getLitNodeIds(page: Page, canvas: string): Promise<string[]> {
 	return page.evaluate((sel) => {
 		const els = Array.from(document.querySelectorAll(`${sel} svg *`));
@@ -308,9 +308,9 @@ function getLitNodeIds(page: Page, canvas: string): Promise<string[]> {
 	}, canvas);
 }
 
-// 바인딩 id 중 이 캔버스가 실제로 그린 것들 — 링이 켜져야 하는(또는 켜지지 않아야 하는) 정확한 집합.
-// 캔버스가 그리는 것은 canonical 맵 한 장뿐이므로 바인딩 id 전부가 나오지는 않음.
-// 리터럴 상수로 박지 않고 매 실행 교집합으로 구함 — 바인딩 SoT 가 바뀌면 기대값이 같이 움직임.
+// Binding ids this canvas actually drew — the exact set whose rings must (or must not) turn on.
+// The canvas draws only the one canonical map, so not every binding id appears.
+// Computed as an intersection every run rather than a literal constant — if the binding SoT changes, the expected value moves with it.
 async function getRenderedBoundIds(
 	page: Page,
 	canvas: string,
@@ -328,8 +328,8 @@ function getRenderedBoundNodeIds(page: Page, canvas: string): Promise<string[]> 
 	return getRenderedBoundIds(page, canvas, DAEMON_NODE_BINDINGS[BOUND_DAEMON] ?? []);
 }
 
-// 화면과 같은 tone 테이블을 vm 샌드박스로 불러 판정값→tone 을 직접 잼.
-// 픽스처가 실은 판정값이 테이블의 실제 키인지 확인하는 유일한 결합점임.
+// Loads the same tone table as the screen in a vm sandbox and measures verdict→tone directly.
+// The only coupling point confirming that the verdict values the fixture carries are real keys of the table.
 async function getDaemonStatusTone(verdict: string): Promise<string> {
 	const ui = await buildScreenSandbox<{
 		window: { UI: { daemonStatusTone: (status: string) => string } };
@@ -341,7 +341,7 @@ describe("healthy live fixture", () => {
 	let ctx: RenderContext;
 
 	before(async () => {
-		// 라우트 핸들러 안에서 만들면 전제 위반이 500 으로 바뀌어 테스트가 초록으로 통과함 — before 에서 한 번만 만듦.
+		// Built inside the route handler, a premise violation would turn into a 500 and the test would pass green — built once in before.
 		const tone = await getDaemonStatusTone(HEALTHY_VERDICT);
 		assert.equal(
 			tone,
@@ -358,8 +358,8 @@ describe("healthy live fixture", () => {
 		await closeRenderContext(ctx);
 	});
 
-	// 셀렉터 상수가 아니라 렌더된 svg 의 aria-describedby 를 기점으로 잼 — 상수만 읽으면
-	// 접근성 배선이 끊겨도 초록임(속성을 지우고 재어 확인).
+	// Measured from the rendered svg's aria-describedby rather than a selector constant — reading only the constant
+	// would stay green even if the accessibility wiring broke (confirmed by deleting the attribute and measuring).
 
 	test("AC-11 full description lives on the rendered aria-describedby target", async () => {
 		const probe = await ctx.page.evaluate((sel) => {
@@ -370,7 +370,7 @@ describe("healthy live fixture", () => {
 				describedby,
 				idCount: describedby ? document.querySelectorAll(`#${describedby}`).length : 0,
 				tagName: target ? target.tagName.toLowerCase() : "",
-				// 렌더 박스 수 — innerText 는 렌더 트리를 벗어난 노드에서 textContent 로 조용히 후퇴함.
+				// Rendered box count — innerText quietly falls back to textContent on nodes outside the render tree.
 				boxCount: target ? target.getClientRects().length : 0,
 				exposed: target ? target.innerText : "",
 			};
@@ -454,10 +454,10 @@ describe("healthy live fixture", () => {
 	});
 
 	test("AC-18 exactly one rendered diagram SVG", async () => {
-		// 계수 단위 = 캔버스 하위 svg 중 컨트롤 아이콘을 뺀 것 — 캔버스는 줌 버튼 셋의
-		// 아이콘 svg 도 품으므로 [measured: .arch-zoom-controls button > svg] 하위 svg
-		// 전수는 정상 트리에서 4 임. 두 번째 맵은 버튼 밖에 그려지므로 이 제외가
-		// "맵은 한 장" 이라는 사실을 약화시키지 않음.
+		// Counting unit = svgs under the canvas minus control icons — the canvas also holds the icon svgs of the three zoom
+		// buttons, so all svgs under [measured: .arch-zoom-controls button > svg] number 4
+		// in a normal tree. A second map would be drawn outside the buttons, so this exclusion doesn't
+		// weaken the fact that "the map is a single one".
 		const svgCount = await ctx.page.evaluate((sel) => {
 			const canvas = document.querySelector(sel.canvas);
 			if (!canvas) return -1;
@@ -682,10 +682,10 @@ describe("healthy live fixture", () => {
 	});
 
 	/**
-	 * AC-B2-3a — 정상 판정도 링을 켬.
-	 * 링 근거원이 데몬 판정 ∪ 부품 판정이므로 '정상은 안 켠다' 는 계약이 아님.
-	 * 하네스는 데몬 health 만 세우므로 도착하는 부품 판정은 데몬 부품뿐임.
-	 * 여기서 켜지는 것은 데몬 원천뿐 — 기대 집합이 데몬 바인딩 ∩ 각인 id 로 정확히 닫힘.
+	 * AC-B2-3a — a normal verdict also turns the ring on.
+	 * The ring's evidence source is daemon verdicts ∪ part verdicts, so 'normal doesn't turn it on' is not the contract.
+	 * The harness stands up only daemon health, so the only part verdicts arriving are daemon parts.
+	 * What turns on here is only the daemon source — the expected set closes exactly at daemon bindings ∩ stamped ids.
 	 */
 	test("AC-B2-3a healthy verdict lights the ok ring on exactly the bound rendered nodes", async () => {
 		const expectedIds = await getRenderedBoundNodeIds(ctx.page, ctx.selectors.canvas);
@@ -705,9 +705,9 @@ describe("healthy live fixture", () => {
 			`${LIVE_TONE_CLASS.ok} count vs bound rendered nodes ${expectedIds.join(", ")}`,
 		);
 
-		// 링 규칙 (39731 S2) — ok 는 판정 클래스를 달되 테두리를 그리지 않음. 클래스 수만 재면
-		// '판정이 왔음' 과 '테두리가 섰음' 이 한 값으로 접혀, 아홉 노드가 다 둘린 지도도 초록임.
-		// 링 사각형의 존재를 먼저 단언함 — 없으면 아래 읽기는 빈 목록 위의 공허한 초록임.
+		// Ring rule (39731 S2) — ok carries the verdict class but draws no border. Measuring only class counts
+		// folds 'a verdict arrived' and 'a border stood' into one value, so a map with all nine nodes outlined would be green.
+		// Assert the ring rectangles exist first — otherwise the reads below are a vacuous green over an empty list.
 		const okRingDisplays = await ctx.page.evaluate(
 			(sel) =>
 				Array.from(
@@ -732,7 +732,7 @@ describe("healthy live fixture", () => {
 			assert.equal(count, 0, `${cls} present under a healthy verdict`);
 		}
 
-		// 접두사 다리 — 리터럴 3종 밖의 이름으로 켜진 링까지 총계에 포함시켜 잼.
+		// Prefix leg — includes in the total even rings turned on under names outside the three literals.
 		const patternCount = await countLiveClassPattern(ctx.page, ctx.selectors.canvas);
 		assert.equal(
 			patternCount,
@@ -749,11 +749,11 @@ describe("healthy live fixture", () => {
 	});
 
 	/**
-	 * AC-B2-3c — 각인된 부품 바인딩에 판정이 없으면 그 노드는 켜지지 않음.
-	 * 각인 전제를 먼저 세우는 이유 — 각인이 없으면 "바인딩이 없어서 안 켜졌다" 와 구별되지 않음.
-	 * 그래서 (1) 픽스처가 싣는 표가 두 부품을 비어 있지 않게 각인함.
-	 * (2) 그 id 들이 실제로 그려졌음을 먼저 재고, 그 다음에야 링 부재를 잼.
-	 * 하네스가 pg·hook health 라우트를 세우지 않으므로 각인은 있고 판정만 비는 상태가 성립함.
+	 * AC-B2-3c — if a stamped part binding has no verdict, that node doesn't turn on.
+	 * Why the stamp premise is established first — without the stamp it is indistinguishable from "didn't turn on because there is no binding".
+	 * So (1) the table the fixture carries stamps the two parts non-empty.
+	 * (2) First measure that those ids were actually drawn, and only then measure the ring's absence.
+	 * The harness doesn't stand up the pg/hook health routes, so the stamped-but-verdictless state holds.
 	 */
 	const UNVERDICTED_PARTS = ["pg", "hook-chain"] as const;
 
@@ -912,19 +912,19 @@ describe("fault live fixture", () => {
 	});
 
 	/**
-	 * AC-T6 — 링의 양면.
-	 * 정상 픽스처에서 두 다리가 0 이고, 결함 픽스처에서는 같은 두 다리가 켜져야 할 노드 수만큼임을 잼.
+	 * AC-T6 — both sides of the ring.
+	 * Measures that both legs are 0 in the normal fixture, and in the fault fixture the same two legs equal the number of nodes that should light.
 	 *
-	 * 왜 결함 쪽을 재는가: 서버 판정을 맵과 상태판이 하나로 통일했는지 눈으로 확인할 표면은
-	 * 캔버스 링 하나뿐임. 링이 아예 없으면 그 통일은 화면에서 검증 불가능한 주장으로 남음.
+	 * Why measure the fault side: the only surface to visually confirm that map and status board unified the server verdict
+	 * is the canvas ring. With no ring at all, that unification would remain an unverifiable claim on screen.
 	 *
-	 * 왜 픽스처가 effective_status 를 실어야 하는가: 판정의 기준 필드가 그것이기 때문임
-	 * (types/architecture.ts — status 는 과도기 사본). 키가 아닌 값은 tone 이 info 로 떨어지므로
-	 * before 가 판정값이 tone 테이블의 실제 키인지부터 재고, 기대 개수는 리터럴이 아니라
-	 * 바인딩 SoT ∩ 실제 각인 id 로 매번 구함 — 바인딩이 끊기거나 링이 사라지면 붉어짐.
+	 * Why the fixture must carry effective_status: it is the verdict's reference field
+	 * (types/architecture.ts — status is a transitional copy). A non-key value drops the tone to info, so
+	 * before first measures whether the verdict values are real keys of the tone table, and the expected count is computed every time
+	 * as binding SoT ∩ actually stamped ids rather than a literal — if bindings break or rings vanish, it turns red.
 	 *
-	 * 켜지는 클래스는 crit 한 종뿐이어야 함 — 3종 합계만 재면 crit↔warn 뒤바뀜이 합계 안에서
-	 * 상쇄되어 초록으로 지나가므로, 클래스별로 나눠 잼.
+	 * The class turning on must be crit alone — measuring only the three-class total would let a crit↔warn swap
+	 * cancel out within the total and pass green, so it is measured per class.
 	 */
 	test("AC-T6 fault verdict lights the ring on exactly the bound rendered nodes", async () => {
 		const expectedIds = await getRenderedBoundNodeIds(ctx.page, ctx.selectors.canvas);
@@ -965,7 +965,7 @@ describe("fault live fixture", () => {
 			`arch-node-live-* pattern count vs bound rendered nodes ${expectedIds.join(", ")}`,
 		);
 
-		// 개수만 맞고 엉뚱한 노드가 켜진 경우를 가르는 다리.
+		// The leg separating the case where the count matches but the wrong nodes lit.
 		const litIds = await getLitNodeIds(ctx.page, ctx.selectors.canvas);
 		assert.deepStrictEqual(
 			[...new Set(litIds.map(getUnscopedNodeId))].sort(),

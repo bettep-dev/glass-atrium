@@ -1,5 +1,5 @@
-// agent-registry compatibility 필드 단위 테스트.
-// 핵심 invariant — compatibility 미선언 시 null (throw 금지) · 손상/부재 registry 는 빈 Map fallback.
+// agent-registry compatibility field unit tests.
+// Core invariant — null when compatibility is undeclared (no throw) · a corrupt/missing registry falls back to an empty Map.
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import {
 let tmpRoot: string;
 let registryPath: string;
 
-// 3 agent · 일부만 compatibility 선언 (react-dev 미선언 = backwards-compat 검증 대상).
+// 3 agents · only some declare compatibility (react-dev undeclared = the backwards-compat check target).
 const FIXTURE_PARTIAL_COMPATIBILITY = {
   $schema: "agent-registry",
   version: "1.1",
@@ -33,7 +33,7 @@ const FIXTURE_PARTIAL_COMPATIBILITY = {
       compatibility: "monitor api /clauded-docs available",
     },
     "react-dev": {
-      // compatibility 의도적 누락 — backwards-compat 검증용.
+      // compatibility deliberately omitted — for the backwards-compat check.
       domains: ["react"],
       phase: "implementation",
       dual_phase: true,
@@ -53,22 +53,22 @@ after(async () => {
 });
 
 beforeEach(() => {
-  // 각 테스트 hermetic — 캐시 reset + env 재주입.
+  // Each test hermetic — cache reset + env re-injected.
   resetAgentRegistryCache();
   process.env.AGENT_REGISTRY_PATH = registryPath;
 });
 
-test("loadAgentRegistry: 정상 JSON → entries 로 파싱", async () => {
+test("loadAgentRegistry: valid JSON → parsed into entries", async () => {
   await writeFile(registryPath, JSON.stringify(FIXTURE_PARTIAL_COMPATIBILITY), "utf8");
   const entries = await loadAgentRegistry();
-  // 3 agent 모두 반환.
+  // All 3 agents returned.
   assert.strictEqual(entries.size, 3);
   assert.ok(entries.has("nodejs-dev"));
   assert.ok(entries.has("reporter"));
   assert.ok(entries.has("react-dev"));
 });
 
-test("loadAgentRegistry: compatibility 선언 agent → 값 그대로", async () => {
+test("loadAgentRegistry: agent declaring compatibility → value as is", async () => {
   await writeFile(registryPath, JSON.stringify(FIXTURE_PARTIAL_COMPATIBILITY), "utf8");
   const entries = await loadAgentRegistry();
   const nodejsDev = entries.get("nodejs-dev");
@@ -76,33 +76,33 @@ test("loadAgentRegistry: compatibility 선언 agent → 값 그대로", async ()
   assert.strictEqual(nodejsDev.compatibility, "monitor running at 127.0.0.1:16145");
 });
 
-test("loadAgentRegistry: compatibility 미선언 agent → null (backwards-compat invariant)", async () => {
+test("loadAgentRegistry: agent without compatibility → null (backwards-compat invariant)", async () => {
   await writeFile(registryPath, JSON.stringify(FIXTURE_PARTIAL_COMPATIBILITY), "utf8");
   const entries = await loadAgentRegistry();
   const reactDev = entries.get("react-dev");
   assert.ok(reactDev !== undefined);
-  // 핵심 invariant — 누락 = null (throw 아님).
+  // Core invariant — omission = null (not a throw).
   assert.strictEqual(reactDev.compatibility, null);
 });
 
-test("loadAgentRegistry: ENOENT (파일 없음) → 빈 Map fallback (서버 기동 차단 금지)", async () => {
-  // 일부러 존재하지 않는 경로 주입.
+test("loadAgentRegistry: ENOENT (no file) → empty Map fallback (must not block server startup)", async () => {
+  // Deliberately injects a nonexistent path.
   process.env.AGENT_REGISTRY_PATH = join(tmpRoot, "does-not-exist.json");
   resetAgentRegistryCache();
   const entries = await loadAgentRegistry();
-  // 빈 Map — monitor 서버는 registry 없이도 부팅 가능해야 함 (degrade gracefully).
+  // Empty Map — the monitor server must boot without a registry (degrade gracefully).
   assert.strictEqual(entries.size, 0);
 });
 
-test("loadAgentRegistry: 잘못된 JSON → 빈 Map fallback (서버 기동 차단 금지)", async () => {
+test("loadAgentRegistry: invalid JSON → empty Map fallback (must not block server startup)", async () => {
   await writeFile(registryPath, "{ this is not valid json", "utf8");
   const entries = await loadAgentRegistry();
-  // 손상된 registry 가 서버 전체를 다운시키면 안 됨 — 빈 Map 으로 fallback.
+  // A corrupt registry must not take down the whole server — falls back to an empty Map.
   assert.strictEqual(entries.size, 0);
 });
 
-test("AgentRegistryEntry.compatibility: 타입은 string | null 만 허용", async () => {
-  // 비-string·비-null 값 (number 42) → null 로 강제 변환 (방어적 정규화).
+test("AgentRegistryEntry.compatibility: the type allows only string | null", async () => {
+  // A non-string, non-null value (number 42) → coerced to null (defensive normalization).
   const malformed = {
     $schema: "agent-registry",
     version: "1.1",
@@ -111,7 +111,7 @@ test("AgentRegistryEntry.compatibility: 타입은 string | null 만 허용", asy
         domains: ["x"],
         phase: "implementation",
         dual_phase: true,
-        compatibility: 42, // 의도적 잘못된 타입.
+        compatibility: 42, // deliberately wrong type.
       },
     },
   };
@@ -119,12 +119,12 @@ test("AgentRegistryEntry.compatibility: 타입은 string | null 만 허용", asy
   const entries = await loadAgentRegistry();
   const bad = entries.get("bad-agent");
   assert.ok(bad !== undefined);
-  // 방어적 normalize — number 등 비-string 은 null 로 (런타임 가드).
+  // Defensive normalize — non-strings such as numbers become null (runtime guard).
   assert.strictEqual(bad.compatibility, null);
 });
 
-test("AgentRegistryEntry: 빈 string compatibility → null 로 normalize", async () => {
-  // 빈 문자열은 의미 없음 — null 동치 취급.
+test("AgentRegistryEntry: empty string compatibility → normalized to null", async () => {
+  // An empty string is meaningless — treated as equivalent to null.
   const fixture = {
     $schema: "agent-registry",
     version: "1.1",

@@ -11,14 +11,14 @@ export interface Rgba {
 	a: number;
 }
 
-/** `rgb(12, 10, 9)` / `rgba(…)` 등 계산된 색 문자열 → 채널. 알파가 없으면 1. */
+/** Computed color strings like `rgb(12, 10, 9)` / `rgba(…)` → channels. Alpha is 1 when absent. */
 export function parseColor(value: string): Rgba {
 	const nums = (value.match(/-?\d*\.?\d+/g) ?? []).map(Number);
 	assert.ok(nums.length >= 3, `computed colour "${value}" is not an rgb()/rgba() triplet`);
 	return { r: nums[0], g: nums[1], b: nums[2], a: nums.length > 3 ? nums[3] : 1 };
 }
 
-/** 반투명 stroke 는 자기 면 위에 합성한 뒤라야 대비를 말할 수 있다. */
+/** A translucent stroke can only speak of contrast after being composited over its own surface. */
 export function compositeOver(fg: Rgba, bg: Rgba): Rgba {
 	return {
 		r: bg.r + (fg.r - bg.r) * fg.a,

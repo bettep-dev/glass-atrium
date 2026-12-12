@@ -50,11 +50,11 @@ const MONITOR_ROOT = resolve(HERE, "..");
 const PUBLIC_ROOT = resolve(MONITOR_ROOT, "public");
 const DECLARATION_PATH = resolve(MONITOR_ROOT, "src/server/clauded-docs/diagram-types.json");
 
-// 벤더 IIFE 요청 식별자 — 파일명 일부. 경로가 바뀌면 개수 판정이 조용히 0 이 되므로
-// 아래 "요청 1건" 단언이 그 변화를 붉게 만든다.
+// Vendor IIFE request identifier — part of the file name. If the path changes, the count verdict quietly becomes 0,
+// so the "1 request" assertion below turns that change red.
 const VENDOR_REQUEST_MARK = "mermaid-layout-elk";
 
-// 곡선 명령 — ELK 렌더러는 M/L/Q 만 낸다. 하나라도 나오면 dagre 로 떨어진 것.
+// Curve commands — the ELK renderer emits only M/L/Q. If any appears, it fell back to dagre.
 const CUBIC_COMMAND = /[CcSs]/;
 
 interface DiagramTypesDeclaration {
@@ -69,11 +69,11 @@ const ADOPTED_TYPES = new Set(DECLARATION.adopted.map((entry) => entry.type));
 const EXCLUDED_TYPES = new Set(DECLARATION.excluded.map((entry) => entry.type));
 
 interface DiagramFixture {
-	/** data-probe 값 — 렌더 후 블록을 되찾는 열쇠. */
+	/** data-probe value — the key to find the block again after rendering. */
 	probe: string;
-	/** diagram-types.json 의 타입 토큰. 채택/제외 판정의 근거. */
+	/** Type token from diagram-types.json. The basis for the adopted/excluded verdict. */
 	type: string;
-	/** 폭 프리셋 클래스 — 본문폭 · 넓게 · 전폭. */
+	/** Width preset class — body width · wide · full width. */
 	preset: string;
 	source: string;
 }
@@ -84,7 +84,7 @@ interface DocFixture {
 	diagrams: DiagramFixture[];
 }
 
-// 대조군 짝의 원본 — 같은 소스를 두 레이아웃으로 그려야 좌표 차이가 의미를 가진다.
+// Source of the control pair — the same source must be drawn with both layouts for coordinate differences to mean something.
 const CONTROL_FLOWCHART = [
 	"flowchart TD",
 	"  Root[Plan direction gate] --> Reviewer[Reviewer verdict]",
@@ -93,8 +93,8 @@ const CONTROL_FLOWCHART = [
 	"  Dev --> Entry",
 ].join("\n");
 
-// ADR-5 의 문서별 opt-out — 물리적 한 줄 지시자. 뷰어의 normalizeMermaidSource 를
-// 그대로 통과해야 하므로 하네스가 아니라 본문 안에 둔다.
+// ADR-5's per-document opt-out — a physical one-line directive. It must pass through the viewer's normalizeMermaidSource
+// as is, so it lives inside the body rather than in the harness.
 const DAGRE_OPT_OUT = '%%{init: {"layout":"dagre"}}%%';
 
 const FLOWCHART_HEAVY: DocFixture = {
@@ -268,7 +268,7 @@ const EXCLUDED_BESIDE_ADOPTED: DocFixture = {
 
 const DOC_FIXTURES = [FLOWCHART_HEAVY, NON_FLOWCHART, EXCLUDED_BESIDE_ADOPTED];
 
-/** 본문 HTML — 실제 문서와 같은 모양(프리셋 클래스를 단 pre.mermaid)으로 조립. */
+/** Body HTML — assembled in the same shape as real documents (pre.mermaid carrying a preset class). */
 function getDocBody(doc: DocFixture): string {
 	const blocks = doc.diagrams
 		.map(
@@ -329,7 +329,7 @@ function getDocGroups(): Record<string, unknown> {
 	};
 }
 
-/** 한 블록에서 잰 값 — 폭 계약 세 다리(인라인 max-width · overflow-x · 스크롤)와 렌더 여부. */
+/** Values measured on one block — the three legs of the width contract (inline max-width · overflow-x · scroll) and whether it rendered. */
 interface BlockMeasurement {
 	probe: string;
 	type: string;
@@ -341,7 +341,7 @@ interface BlockMeasurement {
 	clientWidth: number;
 }
 
-/** 문서 하나를 연 결과 — 페이지를 닫은 뒤에도 판정할 수 있도록 값만 남긴다. */
+/** Result of opening one document — keeps only values so it can be judged after the page closes. */
 interface DocMeasurement {
 	blocks: BlockMeasurement[];
 	probes: Record<string, RenderProbe>;
@@ -356,7 +356,7 @@ const measured = new Map<number, DocMeasurement>();
 
 async function measureBlocks(page: Page): Promise<BlockMeasurement[]> {
 	return await page.evaluate(() => {
-		// 콜백은 chromium 에서 돎 — tsconfig lib 이 ES2022(DOM 없음)라 브라우저 타입은 국소 선언으로 받음.
+		// The callback runs in chromium — tsconfig lib is ES2022 (no DOM), so browser types come from local declarations.
 		type BlockNode = {
 			getAttribute: (name: string) => string | null;
 			querySelector: (sel: string) => {
@@ -388,10 +388,10 @@ async function measureBlocks(page: Page): Promise<BlockMeasurement[]> {
 	});
 }
 
-/** 목록에서 문서를 열어 본문 다이어그램이 전부 SVG 가 될 때까지 기다린 뒤 잰다. */
+/** Opens a document from the list, waits until every body diagram becomes SVG, then measures. */
 async function measureDoc(doc: DocFixture): Promise<DocMeasurement> {
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-	// 감시와 요청 수집은 첫 렌더보다 먼저 붙어야 함 — goto 이후면 초기 건을 놓친다.
+	// Watching and request collection must attach before the first render — after goto, the initial ones are missed.
 	const watch = createFallbackWatch(page);
 	const vendorRequests: string[] = [];
 	page.on("request", (request) => {
@@ -417,7 +417,7 @@ async function measureDoc(doc: DocFixture): Promise<DocMeasurement> {
 		true,
 		"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
 	);
-	// 전제 먼저 — logLevel 이 3 을 넘으면 아래 "경고 0건" 이 공허해진다.
+	// Premise first — if logLevel exceeded 3, the "0 warnings" below would be vacuous.
 	await assertFallbackWarningVisible(page);
 
 	await page.click(`tr.doc-row[aria-label="${doc.title}"]`, { timeout: 30_000 });
@@ -481,9 +481,9 @@ after(async () => {
 });
 
 describe("document diagrams under the shared ELK config", () => {
-	// 픽스처가 조용히 한쪽으로 쏠리는 것을 막는 다리 — 이게 없으면 flowchart 만 남아도 초록이다.
-	// AC1 이 요구하는 것은 "채택 타입 중 몇 개" 가 아니라 전부이므로, 선언(diagram-types.json)을
-	// 기준으로 빠진 타입을 이름으로 부른다. 채택 목록이 늘면 이 다리가 먼저 붉어진다.
+	// The leg preventing the fixture from quietly skewing to one side — without it, it would be green with only flowchart left.
+	// AC1 requires all adopted types, not "some of them", so missing types are called by name based on the declaration
+	// (diagram-types.json). If the adopted list grows, this leg turns red first.
 	test("P1-3 the sample set covers every adopted type and an excluded one", () => {
 		const types = new Set(DOC_FIXTURES.flatMap((doc) => doc.diagrams.map((d) => d.type)));
 		const missing = [...ADOPTED_TYPES].filter((type) => !types.has(type));
@@ -537,7 +537,7 @@ describe("document diagrams under the shared ELK config", () => {
 		}
 	});
 
-	// 대조군 없는 "ELK 로 그렸다" 는 공허함 — 미등록 레이아웃도 dagre 로 조용히 그려지기 때문.
+	// "Drew it with ELK" without a control is vacuous — an unregistered layout also draws quietly with dagre.
 	test("P1-3 a one-line dagre opt-out directive still overrides the global default", () => {
 		const probes = getMeasurement(FLOWCHART_HEAVY).probes;
 		const elk = probes["fc-control"];
@@ -550,8 +550,8 @@ describe("document diagrams under the shared ELK config", () => {
 		);
 	});
 
-	// 폭 계약(cycle A) — 정적 useMaxWidth:false 는 mermaid-config.contract.test.ts 소유,
-	// 여기서는 그 설정이 실제 산출 SVG 에 남긴 결과만 잰다.
+	// Width contract (cycle A) — the static useMaxWidth:false is owned by mermaid-config.contract.test.ts;
+	// here only the result that setting leaves in the actual output SVG is measured.
 	test("P1-3 adopted-type blocks keep the cycle-A width contract", () => {
 		for (const doc of DOC_FIXTURES) {
 			for (const diagram of doc.diagrams) {
@@ -570,8 +570,8 @@ describe("document diagrams under the shared ELK config", () => {
 		}
 	});
 
-	// 제외 타입은 타입별 useMaxWidth 해제를 받지 못해 mermaid 가 인라인 max-width 를 찍는다.
-	// 위 계약의 양성 대조군 — 이게 없으면 "인라인 max-width 없음" 은 측정이 항상 빈 문자열이어도 초록이다.
+	// Excluded types don't get the per-type useMaxWidth release, so mermaid stamps an inline max-width.
+	// The positive control of the contract above — without it, "no inline max-width" would be green even if the measurement were always an empty string.
 	test("P1-3 the excluded type shows the inline max-width the adopted contract removes", () => {
 		const gantt = getBlock(EXCLUDED_BESIDE_ADOPTED, "gantt-phases");
 		assert.ok(
@@ -580,7 +580,7 @@ describe("document diagrams under the shared ELK config", () => {
 		);
 	});
 
-	// 위 계약이 "아무것도 넘치지 않아서" 통과하는 경우를 배제 — 넘치는 표본이 최소 하나 있어야 한다.
+	// Rules out the contract above passing "because nothing overflows" — there must be at least one overflowing sample.
 	test("P1-3 the widest sample overflows its container and scrolls instead of clipping", () => {
 		const wide = getBlock(FLOWCHART_HEAVY, "fc-wide");
 		assert.ok(
@@ -589,13 +589,13 @@ describe("document diagrams under the shared ELK config", () => {
 		);
 	});
 
-	// 벤더 IIFE 는 5MB 짜리 단일 파일 — 문서를 여는 동안 두 번 실려서는 안 되고,
-	// 0 건이면 위 "폴백 경고 0건" 이 등록 없이 통과한 것이다.
+	// The vendor IIFE is a single 5MB file — it must not load twice while a document is open,
+	// and 0 would mean the "0 fallback warnings" above passed without registration.
 	//
-	// 이 단언은 "미뤄서 받는가" 를 재지 않는다: 청취기가 #clauded-docs 로 가는 goto 에 붙어 있어,
-	// 모든 라우트에서 동기로 받던 예전 <script src> 배치도 여기서는 똑같이 1 건으로 보인다.
-	// 그 구별(다이어그램 없는 라우트 0 건 · 다이어그램 라우트 1 건)은 AC-후속-4a(i) 의 몫이고
-	// test/architecture.merged-surface.e2e.test.ts 에 산다.
+	// This assertion doesn't measure "is it deferred": the listener is attached to the goto to #clauded-docs, so
+	// the old <script src> placement that loaded synchronously on every route also looks like exactly 1 here.
+	// That distinction (0 on diagram-free routes · 1 on diagram routes) belongs to the follow-up 4a(i) tests and
+	// lives in test/architecture.merged-surface.e2e.test.ts.
 	test("P1-3 opening a document pulls the vendor loader exactly once", () => {
 		for (const doc of DOC_FIXTURES) {
 			assert.equal(

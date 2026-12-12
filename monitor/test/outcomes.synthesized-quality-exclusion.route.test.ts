@@ -16,7 +16,7 @@
 //
 // Expectations are derived from SEED_ROWS on both sides — no maintained literal counts.
 //
-// DB: real Postgres — seed summary carries SUITE_MARKER → ?q 한정 조회, cleanup 은 cid LIKE.
+// DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -38,20 +38,20 @@ const SUITE_MARKER = `synthesized-quality-test-${randomUUID()}`;
 const SYNTHESIZED_ORIGIN = "synthesized";
 let app: FastifyInstance;
 
-// Seed 설계 — 합성 3채널 + writer 대조군. 모든 합성행이 downgrade_origin 을 싣는 이유는
-// buildReconstructedRowFilter() 가 기대는 전제를 그대로 재현하기 위해서다:
-// downgrade_origin='synthesized' 와 합성 채널 집합(attribution-sources.ts 의
-// RECONSTRUCTED_ATTRIBUTION_SOURCES)이 양방향으로 일치한다 — 즉 판별식이 attribution 이
-// 아닌 provenance 로 잠긴다. 라이브에서 이 전제가 아직 유지되는지는 두 반대 방향 질의로
-// 재도출한다(건수 census 아님 — 양쪽 모두 0행이라는 부재 확인):
-//   (i)  attribution_source ∈ 채널집합 AND downgrade_origin IS DISTINCT FROM 'synthesized'
-//   (ii) downgrade_origin = 'synthesized' AND attribution_source NOT IN 채널집합
-// (i) 이 0 → provenance 가 필요조건, (ii) 가 0 → 충분조건. 어느 한쪽이라도 행이 나오면
-// buildReconstructedRowFilter() 의 OR 두 팔이 갈라진 것이므로 이 seed 의 전제가 깨진다.
-//   done_with_concerns: writer + 합성(completion-synthesized)
-//   done              : writer + 합성(structuredoutput-derived — 문서화된 예외)
-//   blocked           : 합성 단독(writer 대조군 없음) — track-outcome.sh 의
-//                       rate-limit/timeout/quota 키워드 분기가 고르는 result
+// Seed design — 3 synthesized channels + a writer control group. Every synthesized row carries downgrade_origin
+// to reproduce exactly the premise buildReconstructedRowFilter() relies on:
+// downgrade_origin='synthesized' and the synthesized channel set (attribution-sources.ts's
+// RECONSTRUCTED_ATTRIBUTION_SOURCES) agree in both directions — i.e. the discriminator is locked to provenance,
+// not attribution. Whether this premise still holds live is re-derived with two opposite-direction queries
+// (not a count census — confirming absence, 0 rows on both sides):
+//   (i)  attribution_source ∈ channel set AND downgrade_origin IS DISTINCT FROM 'synthesized'
+//   (ii) downgrade_origin = 'synthesized' AND attribution_source NOT IN channel set
+// (i) at 0 → provenance is a necessary condition, (ii) at 0 → a sufficient condition. If either side yields rows,
+// the two OR arms of buildReconstructedRowFilter() have diverged and this seed's premise breaks.
+//   done_with_concerns: writer + synthesized (completion-synthesized)
+//   done              : writer + synthesized (structuredoutput-derived — the documented exception)
+//   blocked           : synthesized only (no writer control) — the result picked by track-outcome.sh's
+//                       rate-limit/timeout/quota keyword branch
 interface SeedRow {
   result: "done" | "done_with_concerns" | "blocked";
   attribution_source: string;
@@ -144,7 +144,7 @@ async function seedRows(): Promise<void> {
   for (let i = 0; i < SEED_ROWS.length; i++) {
     const row = SEED_ROWS[i];
     if (row === undefined) continue;
-    const minutesAgo = i + 1; // window 무관(days=all 조회).
+    const minutesAgo = i + 1; // window-independent (queried with days=all).
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary,
@@ -162,7 +162,7 @@ async function seedRows(): Promise<void> {
   }
 }
 
-// include_all=1 — 합성 비-레지스트리 seed agent 를 forensic 뷰에서 조회(레지스트리 게이트와 직교).
+// include_all=1 — queries synthetic non-registry seed agents in the forensic view (orthogonal to the registry gate).
 async function fetchCrossAnalysisSeed(): Promise<OutcomeCrossAnalysisResponse> {
   const res = await app.inject({
     method: "GET",
@@ -172,7 +172,7 @@ async function fetchCrossAnalysisSeed(): Promise<OutcomeCrossAnalysisResponse> {
   return res.json() as OutcomeCrossAnalysisResponse;
 }
 
-// (a) 분모 — 제외 모집단은 'synthesized' provenance 그 자체.
+// (a) Denominator — the excluded population is the 'synthesized' provenance itself.
 
 test("/cross-analysis reconstructed_total names the synthesized provenance as the excluded population", async () => {
   const body = await fetchCrossAnalysisSeed();
@@ -189,7 +189,7 @@ test("/cross-analysis reconstructed_total names the synthesized provenance as th
   );
 });
 
-// (b) 분자 — 결과 버킷별 writer 발신 미종결 건수.
+// (b) Numerator — writer-originated unresolved counts per result bucket.
 
 test("/cross-analysis by_result writer_open_count excludes synthesized rows from every bucket", async () => {
   const body = await fetchCrossAnalysisSeed();
@@ -213,13 +213,13 @@ test("/cross-analysis a wholly synthesized result bucket contributes nothing to 
   const body = await fetchCrossAnalysisSeed();
   const byResult = new Map(body.by_result.map((row) => [row.result, row]));
 
-  // blocked seed 는 합성 단독 — rate-limit 절단 분기가 DWC 가 아닌 result 를 고르는 실재 경로.
+  // The blocked seed is synthesized only — the real path where the rate-limit truncation branch picks a result other than DWC.
   const blocked = byResult.get("blocked");
   assert.ok(blocked, "blocked bucket present");
   assert.strictEqual(blocked.writer_open_count, 0, "no writer-emitted blocked row exists in the seed");
 });
 
-// (c) 문서화된 예외 — structuredoutput-derived(result=done)도 같은 판별식으로 제외.
+// (c) Documented exception — structuredoutput-derived (result=done) is excluded by the same discriminator too.
 
 test("/cross-analysis excludes the structuredoutput-derived done row by the same predicate", async () => {
   const body = await fetchCrossAnalysisSeed();
@@ -240,7 +240,7 @@ test("/cross-analysis excludes the structuredoutput-derived done row by the same
   );
 });
 
-// (d) 에이전트별 분자 — 같은 판별식이 per-agent 행에도 그대로 적용된다.
+// (d) Per-agent numerator — the same discriminator applies as is to per-agent rows.
 
 test("/cross-analysis by_agent_top_10 writer_open_count applies the same exclusion per agent", async () => {
   const body = await fetchCrossAnalysisSeed();

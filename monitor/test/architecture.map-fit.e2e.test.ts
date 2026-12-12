@@ -102,8 +102,8 @@ const MAX_CENTRING_SKEW_PX = 8;
 // CTM-derived reads (labelPx, scale) carry float noise → the zoomed-in label floor and the natural-size default share compare within it
 const CTM_FLOAT_TOLERANCE = 1e-6;
 
-// 서브픽셀 여유. 링(stroke-width 2.5 사용자 단위)까지 client rect 에 들어오므로
-// 실측 여유는 이 값보다 훨씬 커야 정상이고, 1px 은 반올림만 흡수함.
+// Subpixel headroom. Even the ring (stroke-width 2.5 user units) enters the client rect, so
+// the measured headroom should normally be far larger than this; 1px only absorbs rounding.
 const EPS_PX = 1;
 
 const VIEWPORTS = [
@@ -140,7 +140,7 @@ function getLiveFixture(): ArchitectureLiveResponse {
 	assert.ok(nodeIds.length > 0, `fixture precondition: ${BOUND_DAEMON} must carry node bindings`);
 	return {
 		computed_at: new Date().toISOString(),
-		// 링이 켜진 상태로 잼 — 링은 stroke 를 넓혀 상자를 키우므로 링 없는 픽스처보다 보수적임.
+		// Measured with rings on — rings widen the stroke and grow the box, so it is more conservative than a ring-free fixture.
 		daemons: [
 			{
 				daemon_name: BOUND_DAEMON,
@@ -185,9 +185,9 @@ after(async () => {
 	await app?.close();
 });
 
-// 뷰포트 하나를 열어 실측 한 벌을 돌려줌.
-// 화면에 resize 리스너가 없어 fit 은 최초 렌더에서 한 번만 적용됨 — 그래서 뷰포트마다 새 페이지를 염
-// (이미 뜬 페이지의 크기를 바꾸면 fit 이 다시 걸리지 않아 이전 폭의 배율을 재게 됨).
+// Opens one viewport and returns one set of measurements.
+// The screen has no resize listener, so fit applies only once on the first render — hence a new page per viewport
+// (resizing an already loaded page doesn't re-run fit, so the previous width's scale would be measured).
 async function readFit(width: number, height: number, extraSource?: string): Promise<FitReading> {
 	const { page, canvasSelector } = await openFittedPage(width, height, extraSource);
 	try {
@@ -226,8 +226,8 @@ async function openFittedPage(width: number, height: number, extraSource?: strin
 		const canvasSelector = await page.evaluate(
 			() => (window as never as { ARCH_SELECTORS: { canvas: string } }).ARCH_SELECTORS.canvas,
 		);
-		// 미적용 상태는 배율 1 이 아니라 svg-pan-zoom 초기화의 viewBox meet 배율 — 각인 뒤 두 프레임가량 남아
-		// 1024 에서 기본 보기 배율과 어긋나게 읽힘. 그래서 fit 표식 + 그 배율이 CTM 에 실린 것까지 기다림.
+		// The unapplied state isn't scale 1 but the viewBox meet scale of the svg-pan-zoom init — it lingers about two frames after stamping
+		// and reads off from the default view scale at 1024. So it waits for the fit marker + that scale landing in the CTM.
 		await page.waitForSelector(`${canvasSelector} svg g.node[data-arch-node-id]`, {
 			timeout: 30_000,
 		});
@@ -241,7 +241,7 @@ async function openFittedPage(width: number, height: number, extraSource?: strin
 			canvasSelector,
 			{ timeout: 30_000 },
 		);
-		// 배율이 meet 과 같은 뷰포트는 위 대조로 pan 반영을 못 가림 — 라이브러리의 다음 프레임 반영을 한 프레임 넘겨 보장.
+		// A viewport whose scale equals meet can't distinguish pan application via the comparison above — passes one frame to guarantee the library's next-frame application.
 		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 		return { page, canvasSelector };
 	} catch (e) {
@@ -265,7 +265,7 @@ async function measureFit(page: Page, canvasSelector: string): Promise<FitReadin
 			const declared = sizes.length ? Math.min(...sizes) : 0;
 			const largest = sizes.length ? Math.max(...sizes) : 0;
 
-			// 노드와 존 상자 전부 — 존이 잘리면 그 안의 제목이 잘림.
+			// All node and zone boxes — if a zone is clipped, the title inside it is clipped.
 			const boxes = Array.from(canvas.querySelectorAll("svg g.node, svg g.cluster"));
 			let worstOverflowPx = Number.NEGATIVE_INFINITY;
 			let worstId = "";
@@ -280,7 +280,7 @@ async function measureFit(page: Page, canvasSelector: string): Promise<FitReadin
 				drawn.right = Math.max(drawn.right, r.right);
 				drawn.top = Math.min(drawn.top, r.top);
 				drawn.bottom = Math.max(drawn.bottom, r.bottom);
-				// 네 변 각각이 pane 안쪽으로 얼마나 들어와 있는지 — 음수면 그만큼 밖으로 나감.
+				// How far each of the four sides sits inside the pane — negative means it goes that far outside.
 				const inset = Math.min(
 					r.left - pane.left,
 					pane.right - r.right,
@@ -438,7 +438,7 @@ async function addDiagramSource(page: Page, extraSource: string): Promise<void> 
 	});
 }
 
-// 존 상자끼리의 겹침과, 보이는 존 제목의 양 끝이 제 존 위에서 읽히는지를 잼.
+// Measures overlap between zone boxes, and whether both ends of each visible zone title read over its own zone.
 async function readZones(width: number, height: number, extraSource?: string): Promise<ZoneReading> {
 	assert.ok(browser, "browser must be up");
 	const page = await browser.newPage({ viewport: { width, height } });
@@ -471,7 +471,7 @@ async function readZones(width: number, height: number, extraSource?: string): P
 						overlaps.push(`${zones[i].name} ∩ ${zones[j].name} ${overlapX.toFixed(0)}x${overlapY.toFixed(0)}px`);
 				}
 
-			// 제목의 첫 글자와 끝 글자 자리에서 맨 위에 그려진 것이 제 존이어야 함 — 이웃 존이 덮으면 잘려 읽힘.
+			// What is drawn topmost at the title's first and last character positions must be its own zone — if a neighbouring zone covers it, it reads clipped.
 			const occludedTitles = zones
 				.filter((zone) => zone.titleBox && zone.titleBox.width > 0)
 				.filter((zone) => {
@@ -898,7 +898,7 @@ for (const { width, height } of VIEWPORTS) {
 
 	test(`AC-FIT-1 the whole map is inside the pane at ${width}x${height}`, async (t) => {
 		const r = await readFit(width, height);
-		// 통과했을 때의 여유를 남김 — 다음 사람이 "얼마나 아슬아슬한가" 를 다시 재지 않아도 됨.
+		// Leaves the headroom when passing — so the next person doesn't have to re-measure "how close is it".
 		t.diagnostic(
 			`pane ${r.paneWidth.toFixed(0)}x${r.paneHeight.toFixed(0)} · scale ${r.scale.toFixed(4)} · ` +
 				`labels ${r.labelPx.toFixed(2)}px · drawn ${r.drawnWidthPx.toFixed(0)}x${r.drawnHeightPx.toFixed(0)} · closest box \`${r.worstId}\` clears the edge by ` +
