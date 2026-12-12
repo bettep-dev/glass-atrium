@@ -353,7 +353,9 @@ class TrialTrustRefusalTest(_DataRootCase):
         unsealed = {k: v for k, v in trial.payload.items() if k != dc.PROVENANCE_KEY}
 
         self.assertIn("no provenance", dc.get_trial_trust_refusal(trial._replace(payload=unsealed)))
-        self.assertIn("awaits the owner's approval", dc.get_trial_trust_refusal(trial))
+        refusal = dc.get_trial_trust_refusal(trial)
+        self.assertIn("awaits the owner's approval", refusal)
+        self.assertIn(f"glass-atrium approve-trial {trial.key}", refusal)
         daemon_signing.write_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256, "now")
         self.assertIsNone(dc.get_trial_trust_refusal(trial))
 

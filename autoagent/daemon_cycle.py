@@ -16866,8 +16866,8 @@ def get_trial_trust_refusal(trial: "TrialCanary") -> str | None:
     text_sha256 = trial.payload["canary"]["text_sha256"]
     if not daemon_signing.has_trial_approval(trial.key, trial.agent, text_sha256):
         return (
-            "its canary text awaits the owner's approval — review it with "
-            f"`python3 {Path(__file__).resolve()} --approve-trial {trial.key}`"
+            "its canary text awaits the owner's approval — review it in a terminal with "
+            f"`glass-atrium approve-trial {trial.key}`"
         )
     return None
 
