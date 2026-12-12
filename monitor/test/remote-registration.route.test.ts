@@ -16,6 +16,7 @@ import { DeviceConnections } from "../src/server/remote/connections.js";
 import { DEVICE, createDevice, findActiveDevice } from "../src/server/remote/devices.js";
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { REGISTRATION_CODE, RegistrationCodes } from "../src/server/remote/registration-code.js";
+import { REMOTE_LIMITS } from "../src/server/remote/limits.js";
 import { REMOTE_PRE_AUTH_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { DEVICE_COOKIE } from "../src/server/remote/session.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -27,7 +28,7 @@ const PHONE = "192.168.0.31";
 const LABEL = "Owner iPhone 15";
 const PAGE_HEADERS = { host: HOST, "sec-fetch-site": "same-origin" };
 // a well-formed code no open registration holds (the open one is random)
-const UNISSUED_CODE = "23456789";
+const UNISSUED_CODE = "23456789ABCD";
 
 class Rollback extends Error {}
 
@@ -88,7 +89,7 @@ async function buildStandIn(tls: Awaited<ReturnType<typeof createStandInTls>>, p
       now,
     },
     registration: {
-      codes: { consume: (entry) => codes.consume(entry) },
+      codes: { consume: (entry, address) => codes.consume(entry, address) },
       createDevice: (label) => {
         timeline.push("createDevice");
         return isStoreDown ? Promise.reject(new Error("device store unavailable")) : createDevice(db, label);
@@ -273,10 +274,27 @@ describe("a request refused before the code check", () => {
 });
 
 describe("code entry limits", () => {
+  test("one LAN host's wrong entries never close the owner's open code; past its cap that host is refused even with the right code", async () => {
+    await runRolledBack(async () => {
+      clock += 60 * 60_000;
+      codes = new RegistrationCodes({ now });
+      const code = codes.open();
+      // more wrong entries than the old per-code burn, spread over minutes so the request window never answers 429
+      for (let index = 0; index < REGISTRATION_CODE.MAX_FAILURES_PER_ADDRESS; index += 1) {
+        await postRegistration({ code: UNISSUED_CODE, label: LABEL }, { remoteAddress: "192.168.4.66" });
+        clock += 21_000;
+      }
+      const blocked = await postRegistration({ code, label: LABEL }, { remoteAddress: "192.168.4.66" });
+      assert.notEqual(blocked.statusCode, 201, "the guessing host is refused");
+      const owner = await postRegistration({ code, label: LABEL }, { remoteAddress: "192.168.4.10" });
+      assert.equal(owner.statusCode, 201, `the owner's phone still registers: ${owner.body}`);
+    });
+  });
+
   test("an entry past the per-address or total budget gets 429 even with the right code, and spends nothing", async () => {
     const rows = [
       { name: "per address", spentAddresses: ["192.168.2.1", "192.168.2.1", "192.168.2.1"], finalAddress: "192.168.2.1" },
-      { name: "in total", spentAddresses: Array.from({ length: 10 }, (_value, index) => `192.168.3.${index + 1}`), finalAddress: "192.168.3.99" },
+      { name: "in total", spentAddresses: Array.from({ length: REMOTE_LIMITS.CODE_TOTAL.limit }, (_value, index) => `192.168.${3 + Math.floor(index / 250)}.${(index % 250) + 1}`), finalAddress: "192.168.9.99" },
     ];
     await runRolledBack(async () => {
       for (const row of rows) {
