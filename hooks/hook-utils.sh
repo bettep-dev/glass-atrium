@@ -143,6 +143,58 @@ for f in sys.argv[1:]:
   }
 }
 
+# Single-pass extractor for top-level AND tool_input fields — one python3 start for what would
+# otherwise be a mix of hook_get_field and hook_get_tool_input calls. A name of the form
+# `tool_input.<key>` reads <key> from the tool_input object; any other name reads a top-level key.
+# Per-field output is byte-identical to the separate call it replaces:
+#   top-level  → hook_get_field:       str(value), missing → empty
+#   tool_input → hook_get_tool_input:  str(value), missing key or tool_input absent → empty,
+#                                      tool_input present but not an object → empty
+# Trailing newlines and NUL bytes are stripped (mirrors the $() capture), then each value is
+# NUL-terminated in argument order. Each field is written under its own try, so one value that
+# cannot be encoded yields an empty value for THAT field only — exactly what its separate call
+# would have printed — and the remaining fields keep their values and alignment. Fail-open:
+# python3 absent / malformed JSON / non-object root → every field empty.
+# Args: $1=json_input; $2..=field names.
+# Consume with one `IFS= read -r -d '' var` per field, e.g.:
+#   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } < <(hook_get_input_fields "${in}" tool_name tool_input.command)
+hook_get_input_fields() {
+  local input="${1}" _f
+  shift
+  if [[ "$#" -eq 0 ]]; then
+    return 0
+  fi
+  printf '%s\n' "${input}" \
+    | python3 -I -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+out = sys.stdout
+for f in sys.argv[1:]:
+    try:
+        if f.startswith("tool_input."):
+            ti = d.get("tool_input", {})
+            v = ti.get(f[len("tool_input."):], "") if isinstance(ti, dict) else ""
+        else:
+            v = d.get(f, "")
+        s = str(v).rstrip("\n").replace("\x00", "")
+        s.encode(out.encoding or "utf-8", out.errors or "strict")
+    except Exception:
+        s = ""
+    out.write(s)
+    out.write("\0")
+' "$@" 2>/dev/null || {
+    # python3 absent / hard failure → N empty NUL-terminated values.
+    for _f in "$@"; do
+      printf '\0'
+    done
+  }
+}
+
 # Escape a raw string for safe embedding as a JSON string value — pure-bash (Bash 3.2 ${//}),
 # no jq/python dependency, so it is safe even in the python3-absent path (hook_require_python3
 # emits an error PRECISELY when python3 is missing). Order matters: backslash FIRST, then the

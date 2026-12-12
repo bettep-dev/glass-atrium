@@ -72,11 +72,13 @@ count_session_spawns() {
 # 1. Read input + Agent tool gate.
 input="$(hook_read_input)"
 
-tool_name="$(hook_get_field "${input}" "tool_name")"
+# One parse for both fields this hook reads.
+tool_name='' session_id=''
+{ IFS= read -r -d '' tool_name; IFS= read -r -d '' session_id; } \
+  < <(hook_get_fields "${input}" tool_name session_id || true)
 [[ "${tool_name}" != "Agent" ]] && exit 0
 
 # 2. Resolve session_id (stdin → CLAUDE_SESSION_ID fallback); absent → fail-open.
-session_id="$(hook_get_field "${input}" "session_id")"
 if [[ -z "${session_id}" ]]; then
   session_id="${CLAUDE_SESSION_ID:-}"
 fi
