@@ -3724,7 +3724,7 @@ def _log_haiku_parse_failure(
     """
     try:
         reports_dir.mkdir(parents=True, exist_ok=True)
-    except (OSError, IOError) as exc:
+    except OSError as exc:
         sys.stderr.write(
             f"[daemon-cycle] WARN: cannot create haiku-debug dir "
             f"{reports_dir}: {exc}\n"
@@ -3746,7 +3746,7 @@ def _log_haiku_parse_failure(
     try:
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    except (OSError, IOError) as exc:
+    except OSError as exc:
         # C2: silent ignore but stderr-trace — never raise into daemon flow.
         sys.stderr.write(
             f"[daemon-cycle] WARN: haiku-debug log write failed "
@@ -7297,7 +7297,7 @@ def get_recorded_timeout_ceiling(rationale: str) -> int | None:
 
 
 def build_backoff_state(
-    rationales: "list[str]",
+    rationales: list[str],
     *,
     ceiling_sec: int | None = None,
     probe_cycles: int | None = None,
@@ -11852,7 +11852,7 @@ def _get_aa_arm_criteria(
 def get_spawn_arm(salt_id: int | str, agent_id: str) -> int:
     """sha256 over the salt — a trial's decimal row id, or a re-draw's namespaced text — then
     the MANIFEST agent_id (the hook's `printf '%s%s'` bytes), mod 2."""
-    digest = hashlib.sha256(f"{salt_id}{agent_id}".encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{salt_id}{agent_id}".encode()).hexdigest()
     return int(digest, 16) % 2
 
 

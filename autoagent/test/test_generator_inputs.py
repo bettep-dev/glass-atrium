@@ -24,7 +24,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -71,7 +71,7 @@ _SELF_REPORT_SENTINELS = {
 def _write_outcome_record(directory: Path) -> Path:
     """A prior-day outcome record carrying a sentinel in every self-reported field."""
     s = _SELF_REPORT_SENTINELS
-    yesterday = datetime.now(timezone.utc).astimezone() - timedelta(days=1)
+    yesterday = datetime.now(UTC).astimezone() - timedelta(days=1)
     record = directory / f"{yesterday:%Y-%m-%d}-0900_dev-python_feature.md"
     record.write_text(
         "---\n"
@@ -411,7 +411,7 @@ class TestGeneratorInputVersionStamp(unittest.TestCase):
 
 
 _NOW = datetime(
-    2026, 10, 5, 1, tzinfo=timezone.utc
+    2026, 10, 5, 1, tzinfo=UTC
 )  # 1 h past D: a stopless 23:00 spawn is pending
 _WINDOWS = sig.get_pair_windows(_NOW)
 _EVIDENCE_FIELDS = (

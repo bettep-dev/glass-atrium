@@ -98,10 +98,10 @@ except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
 
 
 class _ScriptedCursor:
-    def __init__(self, conn: "_ScriptedConn") -> None:
+    def __init__(self, conn: _ScriptedConn) -> None:
         self._conn = conn
 
-    def __enter__(self) -> "_ScriptedCursor":
+    def __enter__(self) -> _ScriptedCursor:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -129,7 +129,7 @@ class _ScriptedConn:
         self.has_metric_key = has_metric_key
         self.statements: list[str] = []
 
-    def __enter__(self) -> "_ScriptedConn":
+    def __enter__(self) -> _ScriptedConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:

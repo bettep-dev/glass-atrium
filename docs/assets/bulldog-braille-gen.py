@@ -213,10 +213,8 @@ def _silhouette_axis(dots, cols, rows) -> float | None:
         row = dots[y]
         for x in range(cols):
             if row[x]:
-                if x < minx:
-                    minx = x
-                if x > maxx:
-                    maxx = x
+                minx = min(minx, x)
+                maxx = max(maxx, x)
     if maxx < 0:
         return None
     return (minx + maxx) / 2.0
@@ -237,7 +235,7 @@ def _mirror_left_to_right(dots, cols, rows, *, mode, cheek_box) -> float | None:
         return None
 
     def source_x(x: int) -> int:
-        return int(round(2 * axis - x))
+        return round(2 * axis - x)
 
     if mode == "full":
         rx0, rx1, ry0, ry1 = 0, cols, 0, rows

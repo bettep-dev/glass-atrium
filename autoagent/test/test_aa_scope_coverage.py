@@ -1854,7 +1854,7 @@ _HANDOFF_ROWS = (
         "env $'LIB=hooks/lib/style_ref_match.py' ./run.sh",
         [("env $'LIB=hooks/lib/style_ref_match.py'", "hooks/lib/style_ref_match.py")],
     ),
-    ("export operand quoted whole", f'export "A=$(pick)"', [('"A=$(pick)"', None)]),
+    ("export operand quoted whole", 'export "A=$(pick)"', [('"A=$(pick)"', None)]),
     (
         "export operand single-quoted code path",
         "export 'LIB=hooks/lib/style_ref_match.py'",

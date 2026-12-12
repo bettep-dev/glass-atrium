@@ -93,7 +93,7 @@ def _patch_result(
     status: str,
     haiku_status: str = "ok",
     rationale: str = _QUALITY_RATIONALE,
-) -> "dc.PatchResult":
+) -> dc.PatchResult:
     return dc.PatchResult(
         pattern_label="probe pattern",
         pattern_agent="probe-agent",
@@ -107,7 +107,7 @@ def _patch_result(
     )
 
 
-def _cycle_report(patches: list["dc.PatchResult"]) -> "dc.CycleReport":
+def _cycle_report(patches: list[dc.PatchResult]) -> dc.CycleReport:
     return dc.CycleReport(
         cycle_date=_CYCLE_DATE,
         generated_at="2026-06-10T00:00:00.000Z",
@@ -119,7 +119,7 @@ def _cycle_report(patches: list["dc.PatchResult"]) -> "dc.CycleReport":
 
 def _report(
     statuses: list[str], markers: int = 0, rationale: str = _QUALITY_RATIONALE
-) -> "dc.CycleReport":
+) -> dc.CycleReport:
     patches = [_patch_result(s, rationale=rationale) for s in statuses]
     # Markers take the status the back-off arm stores: _is_non_adjudication_reject
     # sets an 'unadjudicated' row aside by status alone, whatever its rationale.
@@ -132,7 +132,7 @@ def _report(
     return _cycle_report(patches)
 
 
-def _dated_report(cycle_date: str, statuses: list[str]) -> "dc.CycleReport":
+def _dated_report(cycle_date: str, statuses: list[str]) -> dc.CycleReport:
     return dataclasses.replace(_report(statuses), cycle_date=cycle_date)
 
 
@@ -167,7 +167,7 @@ class _AlertFixture(unittest.TestCase):
         threshold.start()
         self.addCleanup(threshold.stop)
 
-    def _run(self, report: "dc.CycleReport", prior: int) -> str:
+    def _run(self, report: dc.CycleReport, prior: int) -> str:
         stderr = io.StringIO()
         with mock.patch.object(
             dc, "_prior_all_reject_cycle_count", return_value=prior
@@ -531,7 +531,7 @@ class TestCycleVerdictWiring(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _run(self, *, skip_loop_emit: bool) -> "dc.CycleReport":
+    def _run(self, *, skip_loop_emit: bool) -> dc.CycleReport:
         with contextlib.redirect_stderr(io.StringIO()):
             report = dc.run_cycle(
                 log_path=self.root / "learning-log.md",
@@ -598,13 +598,13 @@ class TestCycleVerdictsLivePg(unittest.TestCase):
             "FROM core.autoagent_cycle_verdicts ORDER BY cycle_date"
         )
 
-    def _create_verdicts(self, report: "dc.CycleReport") -> tuple[int, str]:
+    def _create_verdicts(self, report: dc.CycleReport) -> tuple[int, str]:
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             inserted = dc.create_cycle_verdicts(report, reports_dir=self.reports_dir)
         return inserted, stderr.getvalue()
 
-    def _write_report(self, report: "dc.CycleReport") -> None:
+    def _write_report(self, report: dc.CycleReport) -> None:
         dc.emit_report(report, self.reports_dir / f"autoagent-{report.cycle_date}.json")
 
     def _insert_proposal(self, cycle_date: str, status: str, reviewed_at: str | None = None) -> None:

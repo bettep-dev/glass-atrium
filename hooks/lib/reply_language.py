@@ -191,8 +191,7 @@ def _get_lines_backward(fh, size, window, cap, scan):
         lines = (fh.read(step) + carry).split(b"\n")
         scan["bytes_read"] += step
         carry = lines[0]  # partial until the read reaches byte 0
-        for line in reversed(lines[1:]):
-            yield line
+        yield from reversed(lines[1:])
         window *= 2
     scan["truncated"] = pos > 0
     if pos == 0:

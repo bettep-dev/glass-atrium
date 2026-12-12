@@ -54,7 +54,6 @@ class _RefuseDriver:
         root = fullname.split(".", 1)[0]
         if root in _BLOCKED_ROOTS:
             raise ImportError(f"No module named {fullname!r} (blocked by test)")
-        return None
 
 
 @contextlib.contextmanager

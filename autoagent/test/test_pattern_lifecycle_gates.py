@@ -39,7 +39,7 @@ import contextlib
 import io
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -83,7 +83,7 @@ def _pattern(
     agent: str = "wiki-curator",
     row_id: int = 15,
     discovered_date: str = "2026-06-01",
-) -> "dc.Pattern":
+) -> dc.Pattern:
     return dc.Pattern(
         date=discovered_date,
         label=label,
@@ -107,7 +107,7 @@ def _applied(label: str = _LEGACY_PROPOSAL_LABEL) -> tuple[str, str, str]:
     return ("applied", label, "landed")
 
 
-_NOW = datetime(2026, 10, 5, 23, 55, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 5, 23, 55, tzinfo=UTC)
 _DETECTION = "2026-09-21"
 _KEYED_AGENT = "glass-atrium-dev-python"
 _BUDGET_KEY = "budget_overage"
@@ -115,7 +115,7 @@ _EMIT_KEY = "emit_failure"
 _KEYED_LABELS = {_BUDGET_KEY: "budget-overage concentration", _EMIT_KEY: "emit-failure concentration"}
 
 
-def _keyed_pattern(metric_key: str, row_id: int = 21) -> "dc.Pattern":
+def _keyed_pattern(metric_key: str, row_id: int = 21) -> dc.Pattern:
     label = _KEYED_LABELS[metric_key]
     return dc.Pattern(
         date=_DETECTION,
@@ -505,10 +505,10 @@ class TestDropPairFailingPatterns(_GateFixture):
     def test_the_pair_read_is_the_utc_day_pair_evaluated_at_its_day_anchor(self) -> None:
         self._drop({}, [_keyed_pattern(_BUDGET_KEY)])
         agents, windows, evaluated_at = self.floor_reads[0]
-        day = datetime(2026, 10, 5, tzinfo=timezone.utc)
+        day = datetime(2026, 10, 5, tzinfo=UTC)
         self.assertEqual(
             (agents, windows.start.detection, windows.end, evaluated_at),
-            ([_KEYED_AGENT], datetime(2026, 9, 21, tzinfo=timezone.utc), day, day),
+            ([_KEYED_AGENT], datetime(2026, 9, 21, tzinfo=UTC), day, day),
         )
 
     def test_reads_unavailable_skip_every_row_without_a_floor_read(self) -> None:
@@ -541,7 +541,7 @@ class _NonCommittingConn:
     def __init__(self, conn: object) -> None:
         self._conn = conn
 
-    def __enter__(self) -> "_NonCommittingConn":
+    def __enter__(self) -> _NonCommittingConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:

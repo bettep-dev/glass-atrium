@@ -425,7 +425,7 @@ class TestPureAddPrompt(unittest.TestCase):
 class TestLoopEventRemovedLines(unittest.TestCase):
     """Line counts are measured from the FULL diff — never the stored one, never the generator's claim."""
 
-    def _proposal_from_raw(self, diff: str) -> "dc.PatchProposal":
+    def _proposal_from_raw(self, diff: str) -> dc.PatchProposal:
         raw = f"RATIONALE: fixture\nTOUCHES_FRONTMATTER: false\nADDED_LINES: 1\nDIFF:\n{diff}"
         with mock.patch.object(dc, "_gate_validated_diff", lambda d, t: d):
             return dc._parse_haiku_response(raw, Path("dev-python.md"))

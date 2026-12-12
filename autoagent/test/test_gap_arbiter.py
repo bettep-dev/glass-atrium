@@ -131,7 +131,7 @@ def _run_get_decision_in_fresh_process(
     )
 
 
-def _adjacency_request() -> "ga.GapRequest":
+def _adjacency_request() -> ga.GapRequest:
     """Build the pass-1 adjacency gap through the real merge, not a paraphrase."""
     _merged, hunks = em.three_way_merge_hunks(
         ["- rule A", "- rule B"],
@@ -151,7 +151,7 @@ def _adjacency_request() -> "ga.GapRequest":
     )
 
 
-def _both_insert_request() -> "ga.GapRequest":
+def _both_insert_request() -> ga.GapRequest:
     """Build the both-insert control gap, whose base tuple the merge leaves empty."""
     _merged, hunks = em.three_way_merge_hunks(
         ["- rule A"],
@@ -171,7 +171,7 @@ def _both_insert_request() -> "ga.GapRequest":
     )
 
 
-def _both_sides_request() -> "ga.GapRequest":
+def _both_sides_request() -> ga.GapRequest:
     """Build a gap whose two runs share one line — the shape the keep clauses read
     by value rather than by position, and the only one that can duplicate."""
     return ga.GapRequest(
@@ -185,7 +185,7 @@ def _both_sides_request() -> "ga.GapRequest":
     )
 
 
-def _answer(choice: str, refs: tuple[tuple[str, int], ...] = ()) -> "ga.Answer":
+def _answer(choice: str, refs: tuple[tuple[str, int], ...] = ()) -> ga.Answer:
     return ga.Answer(
         choice=choice,
         refs=tuple(ga.LineRef(source=s, ordinal=o) for s, o in refs),
@@ -660,7 +660,7 @@ class FailureLadderTest(unittest.TestCase):
 
     def test_a_judged_answer_carries_its_choice_rationale_and_resolved_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
-            request, decision, _state, calls = self._drive(
+            _request, decision, _state, calls = self._drive(
                 {
                     "ARB_STUB_ANSWER": "CHOICE: INTERLEAVE\n"
                     "LINES: L1, R2\nRATIONALE: independent edits"

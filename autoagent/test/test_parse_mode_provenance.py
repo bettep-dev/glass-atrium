@@ -122,7 +122,7 @@ class EscalationProvenance(unittest.TestCase):
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
 
-    def _timeout_early_exit(self, timeout_sec: int) -> "dc.PatchProposal":
+    def _timeout_early_exit(self, timeout_sec: int) -> dc.PatchProposal:
         return dc.PatchProposal(
             target_file="",
             rationale=f"{dc.HAIKU_TIMEOUT_RATIONALE_PREFIX} {timeout_sec}s",
@@ -133,7 +133,7 @@ class EscalationProvenance(unittest.TestCase):
             parse_mode="skipped",
         )
 
-    def _run(self, script: list[str | None]) -> "dc.PatchProposal":
+    def _run(self, script: list[str | None]) -> dc.PatchProposal:
         """Drive the retry core over a scripted CLI ladder.
 
         Each element is one _invoke_haiku_cli outcome: a stdout string for a
@@ -143,7 +143,7 @@ class EscalationProvenance(unittest.TestCase):
 
         def _fake_cli(
             *, prompt: str, claude_bin: str, timeout_sec: int
-        ) -> tuple[subprocess.CompletedProcess[str] | None, "dc.PatchProposal | None", int]:
+        ) -> tuple[subprocess.CompletedProcess[str] | None, dc.PatchProposal | None, int]:
             outcome = script[len(calls)]
             calls.append(timeout_sec)
             if outcome is None:
@@ -271,7 +271,7 @@ class CycleStatusDerivation(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.pg_reach = seal_pg_reach(self)
 
-    def _run(self, proposal: "dc.PatchProposal") -> "dc.PatchResult":
+    def _run(self, proposal: dc.PatchProposal) -> dc.PatchResult:
         with mock.patch.object(dc, "consecutive_timeout_count", lambda _t: 0):
             with mock.patch.object(
                 dc, "generate_consolidated_proposal", lambda *a, **k: proposal
@@ -290,7 +290,7 @@ class CycleStatusDerivation(unittest.TestCase):
         self.assertEqual(self.pg_reach, [])
         return patch
 
-    def _proposal(self, *, parse_mode: str, **extra: object) -> "dc.PatchProposal":
+    def _proposal(self, *, parse_mode: str, **extra: object) -> dc.PatchProposal:
         return dc.PatchProposal(
             target_file=str(self.target_md),
             rationale="probe",

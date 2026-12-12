@@ -38,7 +38,7 @@ import io
 import os
 import sys
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -107,7 +107,7 @@ LABEL_A_3 = (
 # Solo proposal label — stored as the bare label, no join.
 LABEL_SOLO_BUDGET = _BUDGET_CORE
 
-_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=UTC)
 
 
 def _ts(days_ago: float) -> datetime:
@@ -128,7 +128,7 @@ def _index() -> dict:
         return dc.get_pattern_rows_by_agent()
 
 
-def _pattern(row_id: int, agent: str, label: str) -> "dc.Pattern":
+def _pattern(row_id: int, agent: str, label: str) -> dc.Pattern:
     return dc.Pattern(
         date="2026-07-01",
         label=label,
@@ -328,7 +328,7 @@ class DryRunReportTest(unittest.TestCase):
     def _report(self):
         # build_* resolves liveness against the real clock, so the fixture age
         # is a delta from it rather than from the frozen instant.
-        fresh = datetime.now(timezone.utc) - timedelta(days=9)
+        fresh = datetime.now(UTC) - timedelta(days=9)
         with mock.patch.object(
             dc, "_fetch_regression_warnings", return_value=[(fresh, _AGENT_B)]
         ):

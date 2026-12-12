@@ -215,7 +215,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         self.reads.append(None)
         return _READ_HELD_TRIALS()
 
-    def _generate(self, agent: str, *_args: object, **_kwargs: object) -> "dc.PatchProposal":
+    def _generate(self, agent: str, *_args: object, **_kwargs: object) -> dc.PatchProposal:
         self.generated.append(agent)
         return dc.PatchProposal(
             target_file=self._target(agent),
@@ -247,7 +247,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         return err.getvalue()
 
     @staticmethod
-    def _pattern(agent: str) -> "dc.Pattern":
+    def _pattern(agent: str) -> dc.Pattern:
         return dc.Pattern(
             date="2026-10-10",
             label="another passing pattern",

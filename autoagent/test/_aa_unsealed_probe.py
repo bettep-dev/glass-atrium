@@ -11,11 +11,11 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-_NOW = datetime(2026, 10, 9, 4, 30, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 9, 4, 30, tzinfo=UTC)
 
 for _anchor in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent"):
     if str(_anchor) not in sys.path:

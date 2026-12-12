@@ -24,6 +24,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -190,7 +191,7 @@ class GuardVerdictRuleTest(unittest.TestCase):
 class GuardWriteFlagTest(unittest.TestCase):
     """The guarded-reject write runs only under --reject-parked, and only for guarded rows."""
 
-    _ROWS = [_row(5120, _SIZE_EST_CORE, "rejected")]
+    _ROWS: ClassVar[list[dict]] = [_row(5120, _SIZE_EST_CORE, "rejected")]
 
     def test_should_write_iff_the_explicit_flag_is_passed(self) -> None:
         for argv, expect_write in (
@@ -262,7 +263,7 @@ class GuardedRejectWriteTest(unittest.TestCase):
         self.assertEqual(rejected, [8215])
         self.assertEqual(len(executed), 2)
         conn.commit.assert_called_once()
-        for (sql, params), entry in zip(executed, parked):
+        for (sql, params), entry in zip(executed, parked, strict=True):
             self.assertIn("status IN ('pending', 'snoozed')", sql)
             # A parked reject is a guard, never a verdict → the non-verdict status is requested.
             requested_status, rationale = params[0], params[1]
