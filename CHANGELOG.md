@@ -24,6 +24,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
+- The monitor UI loads nothing from the internet: Tailwind is precompiled to a
+  committed stylesheet (`npm run build:css`), and its libraries and fonts are
+  served from repository copies of their npm packages (`npm run vendor:assets`).
+
+### Fixed
+
+- `scripts/generate-manifest.sh` writes the manifest again on Linux once the
+  tracked set outgrows a single 128 KiB command-line argument.
 
 ## [1.0.5] - 2026-11-27
 
