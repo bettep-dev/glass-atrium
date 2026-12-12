@@ -3353,7 +3353,8 @@ a.prose-link:hover {
 	display: none;
 }
 @media (max-width: 640px) {
-	.shell-sidebar {
+	/* the route attribute lifts this over the sidebar's own display utility, which the Tailwind runtime writes after this file */
+	[data-route] > .shell-sidebar {
 		display: none;
 	}
 	.shell-phone-bar {

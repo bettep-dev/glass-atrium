@@ -1678,7 +1678,7 @@
     "monitor/public/src/screens/wiki.jsx": "f1513e55ff169efa9b8e6515d1f94d60dc49e9a40c9acfa52b16ca577837b47f",
     "monitor/public/src/tweaks-panel.jsx": "2a636aed72aa9cf1850a142e7aa51608a7677b52d48d067ef42be9f4e2cd0d1f",
     "monitor/public/src/ui.jsx": "38931766fc8a2413085bb622ceccee0cb7f8fda520ea6d860ea7ab1c4671619b",
-    "monitor/public/styles/base.css": "e662e1eb82ce58f2804135d24a2da2398f2b3ae6efe3bf134998ca7dbce8cad6",
+    "monitor/public/styles/base.css": "a84bdadf3ec7df07884ad7a2c2015a91bd70d1238f7d22847097d15b91033aea",
     "monitor/public/styles/tokens.css": "15fe3ab6e45f87fa3fc55e0541f24fc81bbcf528639cb5bdc299645f6778bcea",
     "monitor/scripts/generate-confusables.ts": "05dc6fbb9b1324568f2ea04eb8ea17a8ba2a8133d0eaae5f5c432a3d514615bc",
     "monitor/scripts/oss-db-setup.sh": "b996dad7235b93b8a713658d30dbc8ccab1f749f4fad9cce6cec2c35768af096",
