@@ -25,6 +25,9 @@ if [[ "${TOTAL}" -gt "${LARGE_DIFF_THRESHOLD}" ]]; then
     "Request qa-code-reviewer review before committing" \
     "커밋 전 qa-code-reviewer 리뷰를 요청하세요" \
     "{\"total_lines\":${TOTAL}}"
+  # stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+  hook_add_advisory "[large-diff] Large diff detected: ${TOTAL} changed lines (over ${LARGE_DIFF_THRESHOLD}). Request qa-code-reviewer review before committing. Non-blocking."
+  hook_flush_advisory PostToolUse
 fi
 
 exit 0
