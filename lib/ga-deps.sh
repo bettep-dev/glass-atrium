@@ -585,7 +585,7 @@ ga_pg_data_dir() {
 # initialized, keyed on the PG_VERSION marker initdb writes. 'yes' (initdb SKIPPED) in two cases: (1) no
 # brew postgresql@N keg — a system/non-brew cluster owns its own data dir, so GA must NOT initdb an
 # unused brew path; (2) the keg's data dir already has PG_VERSION. 'no' ONLY when a brew keg exists but
-# lacks the marker — the confirmed "@18 install 중단" bug (`brew install postgresql@18` pours binaries
+# lacks the marker — the confirmed "@18 install aborted" bug (`brew install postgresql@18` pours binaries
 # but post_install fails to init the data dir). Read-only, always exit 0.
 ga_pg_data_dir_initialized() {
   local major dir
@@ -604,7 +604,7 @@ ga_pg_data_dir_initialized() {
 }
 
 # ga_pg_initdb — IN-PROCESS fallback init of an UNINITIALIZED brew postgresql@N cluster data dir
-# (the confirmed "@18 install 중단": `brew install postgresql@18` errors post_install with "unknown
+# (the confirmed "@18 install aborted": `brew install postgresql@18` errors post_install with "unknown
 # install step: init_data_dir" on older Homebrew → binaries pour but the data dir is never made → no
 # server/socket → the install hangs at the monitor health gate). Runs `initdb -D <datadir> --encoding=UTF8`.
 # In-process (word-split argv can't express a guarded multi-statement command; same pattern as ga_pg_ensure_role).

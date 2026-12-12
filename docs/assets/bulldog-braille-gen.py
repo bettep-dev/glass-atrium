@@ -24,7 +24,7 @@ leather + nostrils / scowl mouth / brow notch instead of gray noise.
 Symmetry pass (supersedes the old right-cheek smoothing):
 The viewer-right cheek was over-smoothed, so the face read asymmetric. The fix
 reflects the LEFT half of the dot bitmap — which keeps env-085's defined jowl
-굴곡 (fold contour) — onto the RIGHT across the silhouette vertical center axis
+fold contour — onto the RIGHT across the silhouette vertical center axis
 (`_mirror_left_to_right`). The axis is the horizontal midpoint of the silhouette
 bounding box (a nose-bridge proxy). Two modes:
   - "full": reflect the entire left half onto the right -> a perfectly symmetric
@@ -33,7 +33,7 @@ bounding box (a nose-bridge proxy). Two modes:
     muzzle) from the left jowl, keeping the central eyes/nose/brow/mouth and the
     ears as env-085 rendered them.
 The mirror runs at the dot-bitmap level (deterministic column reflection), so the
-right jowl ends up with the SAME defined 굴곡 as the left. The legacy right-only
+right jowl ends up with the SAME defined fold contour as the left. The legacy right-only
 silhouette/body smoothing is gone — the reflection supersedes it.
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ FINAL_MIRROR = "full"
 # Right-jowl target box for the "cheek" mirror mode: below the eyes (y>=0.55),
 # right of the muzzle (x>=0.66) — the exact region that had been over-smoothed.
 # The reflected source is the matching LEFT jowl, so central features + ears keep
-# their env-085 rendering while only the right cheek picks up the left's 굴곡.
+# their env-085 rendering while only the right cheek picks up the left's fold contour.
 MIRROR_CHEEK_BOX = (0.66, 0.55, 1.00, 0.90)
 
 
@@ -226,7 +226,7 @@ def _mirror_left_to_right(dots, cols, rows, *, mode, cheek_box) -> float | None:
     """Reflect the LEFT half of the dot bitmap onto the RIGHT across the axis.
 
     The right side (over-smoothed) is replaced by the reflection of the left
-    (which carries env-085's defined jowl 굴곡), so the face becomes symmetric.
+    (which carries env-085's defined jowl fold contour), so the face becomes symmetric.
     "full" reflects the whole right half; "cheek" reflects only the right jowl
     box, leaving the central features + ears as env-085 rendered them.
     """
@@ -300,7 +300,7 @@ def to_braille(crop, width, squish, *, radius, percent, threshold, contrast,
                 dots[y][x] = dp[x, y] == 0  # sharpened feature dither
             else:
                 dots[y][x] = bp[x, y] > 0  # flat solid body
-    # Mirror the good LEFT jowl 굴곡 onto the RIGHT -> symmetric face.
+    # Mirror the good LEFT jowl fold contour onto the RIGHT -> symmetric face.
     _mirror_left_to_right(dots, cols, rows, mode=mirror, cheek_box=MIRROR_CHEEK_BOX)
     _remove_orphans(dots, cols, rows)
 

@@ -299,14 +299,14 @@ render_report() {
 
 samples: ${files} files · total_cost: \$${total_cost} · total_tools: ${tools}
 
-| KPI | 목표 | 실측 | 판정 |
+| KPI | Target | Actual | Verdict |
 |---|---|---|---|
-| 파일당 컴파일 시간 | < ${TARGET_TIME_S}s | ${avg_time}s | ${time_v} |
-| 파일당 비용 | < \$${TARGET_COST} | \$${avg_cost} | ${cost_v} |
+| Compile time per file | < ${TARGET_TIME_S}s | ${avg_time}s | ${time_v} |
+| Cost per file | < \$${TARGET_COST} | \$${avg_cost} | ${cost_v} |
 | tool call/file | < ${TARGET_TOOLS} | ${tools_per_file} | ${tools_v} |
 | wiki-query avg | < ${TARGET_QUERY_MS}ms | ${query_ms}ms | ${query_v} |
-| 인덱스 자동화 | type=index+generated | ${index_state} | ${index_v} |
-| raw 규약 위반 | 0 | N/A (log 미집계) | N/A |
+| Index automated | type=index+generated | ${index_state} | ${index_v} |
+| Raw convention violations | 0 | N/A (not tallied from logs) | N/A |
 EOF
   else
     printf '=== Wiki KPI Report (%s) ===\n' "${today}"
