@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# PreToolUse(Bash) — refuse an agent shell call that speaks as the owner.
+#
+# The owner acts through two doors an agent must not open for itself:
+#   1. the monitor's owner routes (queue owner reads and answers, improvement approve/reject, model-config
+#      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export). The monitor
+#      tells the page from a script only by the page's own origin headers (Sec-Fetch-Site / Origin /
+#      Referer), which any local process can write itself;
+#   2. autoagent/daemon-apply.sh run with the operator actor (`--actor monitor-user`), which bypasses the
+#      auto-tier gate because it is meant to be the owner's click.
+# The human owner path never passes through this hook: the browser page calls the monitor itself and the
+# monitor server starts daemon-apply.sh as its own child. An agent session has no owner business on either
+# door, so its Bash call is refused before it runs.
+#
+# Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
+#   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
+#                   the monitor's page signal, forged
+#   owner-route   — a path that only the monitor page calls
+#   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
+#   owner-actor   — daemon-apply given --actor together with the operator actor token
+# The first three rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
+#
+# Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
+# variable, is not read here. The durable fix is an owner secret no agent can read; until the monitor has
+# one, this keeps the plain spellings out of an agent's reach.
+set -Eeuo pipefail
+IFS=$'\n\t'
+
+source "${BASH_SOURCE%/*}/hook-utils.sh"
+
+export -n INPUT CMD
+INPUT=$(hook_read_input)
+
+hook_require_python3_unless_empty "${INPUT}" "SEC-020" \
+  "Owner-route gate unavailable: python3 is required to parse hook input"
+
+# shellcheck disable=SC2310  # predicate calls
+if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
+  emit_error "SEC-020" "block" "Owner-route gate: hook input is not a readable JSON object" \
+    "Retry the command; a malformed hook envelope is refused rather than read as an empty command" "{}"
+  exit 2
+fi
+CMD=$(hook_get_tool_input "${INPUT}" "command")
+[[ -n "${CMD}" ]] || exit 0
+
+readonly LOOPBACK='(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|::1|0\.0\.0\.0)'
+OWNER_ROWS=(
+  'page-header=sec-fetch-site'
+  "page-header=(origin|referer)[\"']?[[:space:]]*[:=,][[:space:]]*[\"']?https?://${LOOPBACK}"
+  'owner-route=/api/queue/owner(/|[^a-z0-9_-]|$)'
+  'owner-route=/api/improvement/[^/[:space:]]+/(approve|reject)'
+  'owner-route=/api/dashboard/update'
+  'owner-route=/api/outcomes/[^/[:space:]]+/close'
+  'owner-route=/api/clauded-docs/(group([^s]|$)|ungroup|html-export([^/]|$))'
+  'page-mutation=(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)([^a-z].*)?/api/(model-config|agents)'
+  'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
+  'owner-actor=daemon-apply.*--actor.*monitor-user'
+  'owner-actor=monitor-user.*daemon-apply.*--actor'
+)
+
+# The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
+# reading or grepping the monitor's own source for these strings stays open.
+readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|$)'
+
+# The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
+# keeps its parts on the same match line.
+FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
+SPEAKS_HTTP=0
+if printf '%s\n' "${FLAT}" | grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+for row in "${OWNER_ROWS[@]}"; do
+  if [[ "${row%%=*}" != "owner-actor" && "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
+  if printf '%s\n' "${FLAT}" | grep -qiE -- "${row#*=}"; then
+    emit_error "SEC-020" "block" \
+      "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
+      "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
+      "{\"row\":\"${row%%=*}\"}"
+    exit 2
+  fi
+done
+exit 0

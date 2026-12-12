@@ -232,6 +232,7 @@ ga_init_env() {
     "PreToolUse	advisory-subagent-budget.sh	"
     "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit"
     "PreToolUse	block-dangerous-commands.sh	Bash"
+    "PreToolUse	block-owner-impersonation.sh	Bash"
     "PreToolUse	enforce-commit-guard.sh	Bash"
     "PreToolUse	enforce-delegation.sh	NotebookEdit"
     "PreToolUse	enforce-delegation.sh	Write|Edit"
