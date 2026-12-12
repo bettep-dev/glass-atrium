@@ -26,6 +26,8 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { parseIdParam } from "../route-params.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
+import { getMonitorPort } from "../monitor-port.js";
 import { TASK_TYPES } from "../task-types.js";
 import type {
   ApproveProposalResponse,
@@ -637,7 +639,10 @@ export async function registerImprovementRoutes(app: FastifyInstance): Promise<v
   // Interactive approval writers. approve shells to daemon-apply.sh (high-impact; an
   // unwanted apply is recoverable via the agents-bak before-image restore below). reject
   // is a status-only, low-risk transition to 'rejected'.
-  app.post("/api/improvement/:id/approve", handleApprove);
+  // Owner-only: like the other high-impact page acts, approve needs the monitor page's own
+  // origin signal, so a header-less local client (a curl, a hook, a prompt-injected agent)
+  // cannot apply a proposal. restore stays open — its route class is agent (no page caller).
+  app.post<{ Params: { id: string } }>("/api/improvement/:id/approve", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleApprove);
   app.post("/api/improvement/:id/reject", handleReject);
   // Git-free recovery for an applied proposal: rolls the touched agent .md files back from
   // the agents-bak before-image (handleRestore → scripts/update.sh --restore-agents). The

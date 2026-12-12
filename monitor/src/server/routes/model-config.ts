@@ -122,7 +122,8 @@ export function getApplyLockPath(): string {
 
 export async function registerModelConfigRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/model-config", handleGet);
-  app.put("/api/model-config", handlePut);
+  // Owner-only, the same page-origin hook as the agents pin write below.
+  app.put<{ Body: ModelConfigPutBody }>("/api/model-config", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handlePut);
   app.put(
     AGENT_PIN_ROUTE,
     { onRequest: [(request, reply) => agentPinWrite.limitHook(request, reply), buildPageOriginHook(getPageOrigins(getMonitorPort()))] },

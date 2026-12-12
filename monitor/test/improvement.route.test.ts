@@ -39,6 +39,9 @@ import {
   registerImprovementRoutes,
 } from "../src/server/routes/improvement.js";
 
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 let app: FastifyInstance;
 
 // Temp dir holding the daemon-apply stub scripts (one per exit-code branch).
@@ -668,7 +671,7 @@ test("POST approve: an apply script still running past the timeout is ended with
   process.env.AUTOAGENT_APPLY_TIMEOUT_MS = "300";
   const started = Date.now();
   try {
-    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 504, res.body);
     assert.strictEqual((res.json() as { status: string }).status, "apply_error");
     assert.ok(Date.now() - started < 4000, "the route answers at the timeout, not when the child's children exit");
@@ -679,7 +682,7 @@ test("POST approve: an apply script still running past the timeout is ended with
 
 test("POST approve: exit 0 → 200 { status: 'applied' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-ok.sh", 0);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 200);
   const body = res.json() as { id: number; status: string };
   assert.strictEqual(body.id, 4242);
@@ -688,7 +691,7 @@ test("POST approve: exit 0 → 200 { status: 'applied' }", async () => {
 
 test("POST approve: exit 8 → 409 { status: 'noop' } (already terminal / idempotent)", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-noop.sh", 8);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 409);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "noop");
@@ -699,7 +702,7 @@ test("POST approve: exit 8 → 409 { status: 'noop' } (already terminal / idempo
 
 test("POST approve: exit 9 → 422 { status: 'apply_failed', reason: 'needs_regen' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-fail.sh", 9);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "apply_failed");
@@ -710,7 +713,7 @@ test("POST approve: exit 9 → 422 { status: 'apply_failed', reason: 'needs_rege
 
 test("POST approve: exit 10 → 200 { status: 'applied', regenerated: true }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-after-regen.sh", 10);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 200);
   const body = res.json() as { id: number; status: string; regenerated?: boolean };
   assert.strictEqual(body.id, 4242);
@@ -720,7 +723,7 @@ test("POST approve: exit 10 → 200 { status: 'applied', regenerated: true }", a
 
 test("POST approve: exit 12 → 200 { status: 'applied', already_applied: true }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-already.sh", 12);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 200);
   const body = res.json() as { id: number; status: string; already_applied?: boolean };
   assert.strictEqual(body.status, "applied");
@@ -729,7 +732,7 @@ test("POST approve: exit 12 → 200 { status: 'applied', already_applied: true }
 
 test("POST approve: exit 11 → 422 { status: 'regen_failed' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-regen-failed.sh", 11);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "regen_failed");
@@ -743,7 +746,7 @@ test("POST approve: exit 13 → 422 { status: 'regen_invalid', axes: {C3:false} 
     13,
     "[daemon-apply] auto-regen: id=4242 INVALID — pre-verify failed, row left pending (axes: C1=true,C2=true,C3=false,C4=true)",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as {
     status: string;
@@ -764,7 +767,7 @@ test("POST approve: exit 13 with no parseable axes → 422 { status: 'regen_inva
     13,
     "[daemon-apply] auto-regen: id=4242 INVALID — pre-verify failed (no axis dump)",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as { status: string; reason: string; axes?: unknown };
   assert.strictEqual(body.status, "regen_invalid");
@@ -774,7 +777,7 @@ test("POST approve: exit 13 with no parseable axes → 422 { status: 'regen_inva
 
 test("POST approve: exit 14 → 422 { status: 'unrecoverable' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-unrecoverable.sh", 14);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "unrecoverable");
@@ -790,7 +793,7 @@ test("POST approve: exit 18 → 409 { status: 'parked_pattern' } naming the park
     18,
     "[daemon-apply] parked-pattern guard REFUSED proposal id=4242 — every covering pattern row is terminal (rows 5120:rejected, 7:applied); nothing applied, proposal left as it was. Reject it from the monitor if it should not stay queued.",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 409);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "parked_pattern");
@@ -806,7 +809,7 @@ test("POST approve: exit 18 with no parseable rows → 409 { status: 'parked_pat
     18,
     "[daemon-apply] parked-pattern guard REFUSED proposal id=4242 — every covering pattern row is terminal (rows <unreadable>); nothing applied",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 409);
   const body = res.json() as { status: string; reason: string };
   assert.strictEqual(body.status, "parked_pattern");
@@ -818,7 +821,7 @@ test("POST approve: exit 18 with no parseable rows → 409 { status: 'parked_pat
 
 test("POST approve: exit 19 → 404 { status: 'not_found' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-not-found.sh", 19);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 404);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "not_found");
@@ -835,7 +838,7 @@ test("POST approve: exit 20 → 409 { status: 'generation_not_ok' } leading with
       20,
       `[daemon-apply] use Reject — proposal id=4242 generation outcome haiku_status=${outcome} is not ok-prefixed, so its diff was never quality-screened; nothing applied, row left as it was (operator override: AUTOAGENT_ALLOW_HAIKU_SKIP=1)`,
     );
-    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 409, `outcome ${outcome}`);
     const body = res.json() as { status: string; id: number; reason: string };
     assert.strictEqual(body.status, "generation_not_ok");
@@ -853,7 +856,7 @@ test("POST approve: exit 20 with no parseable outcome → 409 { status: 'generat
     20,
     "[daemon-apply] use Reject — proposal id=4242 generation outcome haiku_status=skipped garbled tail is not ok-prefixed",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 409);
   const body = res.json() as { status: string; reason: string };
   assert.strictEqual(body.status, "generation_not_ok");
@@ -868,7 +871,7 @@ test("POST approve: exit 21 → 503 { status: 'apply_error' } naming the failed 
     21,
     "[daemon-apply] FATAL: proposal id=4242 lookup failed — nothing applied (DB query error, not a no-op)",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 503, "a DB outage is unavailable, not the generic infra 500");
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "apply_error");
@@ -885,7 +888,7 @@ test("POST approve: exit 23 → 422 { status: 'row_unreadable' } leading with Re
     23,
     "[daemon-apply] FATAL: proposal id=4242 row is unreadable — nothing applied (stored row data, not a DB outage)",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 422, "stored row data is unprocessable, not an outage or the generic 500");
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "row_unreadable");
@@ -903,7 +906,7 @@ test("POST approve: exit 25 → 503 { status: 'apply_error' } leading with the p
     25,
     "[daemon-apply] FATAL: core.autoagent_apply_records not confirmed (probe rc=0 answer=f err=) — nothing applied; run the pending monitor migration",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 503, "nothing changed and a retry after the migration succeeds — never the generic 500");
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "apply_error");
@@ -922,7 +925,7 @@ test("POST approve: exit 26 → 200 { status: 'applied', record_missing: true } 
       26,
       `[daemon-apply] FATAL: apply record NOT written cause=${cause} target=agents/glass-atrium-dev-shell.md pattern=p-shell — the row is applied and its JSONL applied row holds the record`,
     );
-    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 200, `cause ${cause}: the row is applied, so the answer is a success the card refreshes on`);
     const body = res.json() as { id: number; status: string; record_missing?: boolean; reason?: string };
     assert.strictEqual(body.id, 4242);
@@ -939,7 +942,7 @@ test("POST approve: exit 26 with no parseable cause → 200 record_missing, no s
     26,
     "[daemon-apply] FATAL: apply record NOT written cause=Garbled tail",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 200);
   const body = res.json() as { status: string; record_missing?: boolean; reason?: string };
   assert.strictEqual(body.status, "applied");
@@ -963,7 +966,7 @@ test("POST approve: exit 27 → 409 { status: 'live_trial' } naming the trial st
       27,
       `[daemon-apply] REFUSED proposal id=4242 actor=monitor-user — its live trial is ${leg}; nothing applied, row left as it was`,
     );
-    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 409, `state ${state}: a policy refusal, never the infra 500`);
     const body = res.json() as { status: string; id: number; reason: string };
     assert.strictEqual(body.status, "live_trial");
@@ -979,7 +982,7 @@ test("POST approve: exit 27 on an unread trial state → 500 { status: 'apply_er
     27,
     "[daemon-apply] FATAL: proposal id=4242 live-trial decision state could not be read — nothing applied (never read as no trial)",
   );
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 500);
   const body = res.json() as { status: string; reason: string };
   assert.strictEqual(body.status, "apply_error");
@@ -998,7 +1001,7 @@ test("POST approve: exit 28 → 409 { status: 'tier_not_auto' } naming the store
       28,
       `[daemon-apply] REFUSED proposal id=4242 actor=monitor-user — its ${leg}; nothing applied, row left as it was`,
     );
-    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 409, `${name}: a policy refusal, never the infra 500`);
     const body = res.json() as { status: string; id: number; reason: string };
     assert.strictEqual(body.status, "tier_not_auto");
@@ -1010,7 +1013,7 @@ test("POST approve: exit 28 → 409 { status: 'tier_not_auto' } naming the store
 
 test("POST approve: exit 2 (bad arg) → 500 { status: 'apply_error' }", async () => {
   process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-badarg.sh", 2);
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 500);
   const body = res.json() as { status: string; id: number; reason: string };
   assert.strictEqual(body.status, "apply_error");
@@ -1021,7 +1024,7 @@ test("POST approve: spawn error (script missing / ENOENT) → 500 { status: 'app
   // Non-existent path → execFile rejects with a string code (ENOENT), no numeric
   // exit code → infra sentinel → 500 (defense-in-depth: never silently 200).
   process.env.AUTOAGENT_APPLY_SCRIPT = path.join(stubDir, "does-not-exist.sh");
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 500);
   const body = res.json() as { status: string };
   assert.strictEqual(body.status, "apply_error");
@@ -1029,7 +1032,7 @@ test("POST approve: spawn error (script missing / ENOENT) → 500 { status: 'app
 
 test("POST approve: non-integer :id → 400 { status: 'invalid_param' }", async () => {
   // No stub needed — the id guard rejects before any shell-out.
-  const res = await app.inject({ method: "POST", url: "/api/improvement/abc/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/abc/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 400);
   const body = res.json() as { status: string; param: string };
   assert.strictEqual(body.status, "invalid_param");
@@ -1037,7 +1040,7 @@ test("POST approve: non-integer :id → 400 { status: 'invalid_param' }", async 
 });
 
 test("POST approve: zero :id → 400 { status: 'invalid_param' }", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/improvement/0/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/0/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 400);
   const body = res.json() as { status: string; param: string };
   assert.strictEqual(body.status, "invalid_param");
@@ -1134,7 +1137,7 @@ test("POST approve: hands the operator actor to daemon-apply instead of letting 
   const stub = writeArgvCaptureStub("apply-argv.sh", 0);
   process.env.AUTOAGENT_APPLY_SCRIPT = stub.script;
 
-  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 200);
 
   const argv = readFileSync(stub.argvPath, "utf8").split("\n").filter((a) => a.length > 0);

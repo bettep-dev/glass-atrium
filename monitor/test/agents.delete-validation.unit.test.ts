@@ -14,6 +14,9 @@ import {
   validateDeleteRequest,
 } from "../src/server/routes/agents.js";
 
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 test("validateDeleteRequest: 선행 하이픈 이름은 error (CLI-플래그 주입 차단)", () => {
   const v = validateDeleteRequest("--dry-run", { mode: "commit", confirm: "--dry-run" });
   assert.strictEqual(v.kind, "error");
@@ -75,7 +78,7 @@ test("route DELETE /api/agents/:name: 선행 하이픈 이름 → 400 (DB/CLI �
   try {
     const res = await app.inject({
       method: "DELETE",
-      url: "/api/agents/--dry-run",
+      url: "/api/agents/--dry-run", headers: PAGE_HEADERS,
       payload: { mode: "commit", confirm: "--dry-run" },
     });
     assert.strictEqual(res.statusCode, 400);

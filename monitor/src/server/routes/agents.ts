@@ -22,6 +22,8 @@ import { getPrisma } from "../db.js";
 import type { AuditChangeCarrier } from "../middleware/audit-log.js";
 import { respondDbFailure } from "../db-failure.js";
 import { putChildStdin } from "../child-stdin.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
+import { getMonitorPort } from "../monitor-port.js";
 import { TASK_TYPES } from "../task-types.js";
 import { buildDayWindow, computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../timezone.js";
 import type {
@@ -325,7 +327,9 @@ export async function registerAgentsRoutes(app: FastifyInstance): Promise<void> 
   // signal or a non-loopback Origin is rejected), and the content-type restriction in the
   // same module. None of them identifies a human — a local non-browser client still reaches
   // this handler. The CLI's `run_delete` is the single owner of the registry-mutation lock.
-  app.delete("/api/agents/:name", handleDeleteAgent);
+  // Owner-only: the page-origin hook refuses a header-less local client, as on the other
+  // high-impact page acts (queue owner routes, PUT /api/model-config/agents).
+  app.delete<{ Params: { name: string }; Body: unknown }>("/api/agents/:name", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleDeleteAgent);
 }
 
 // GET /api/agents/budget-overages?days={7|30|90}
