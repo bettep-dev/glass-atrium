@@ -1578,6 +1578,70 @@ assert_removal_evidence() {
     return 0
 }
 
+# diff_shape_violation — print why a stored diff is NOT a plain text edit of the
+# one target file, and return 1; return 0 (printing nothing) when it is.
+#
+# The landing-zone and removal gates read only hunk bodies and '---'/'+++'
+# pairs. `git apply` also honours git extended headers — a binary section
+# (GIT binary patch) replaces a file wholesale, 'rename from'/'copy from'
+# lands one file over another, 'new file mode' creates one — so a stored row
+# carrying one legitimate hunk plus such a section would pass every gate and
+# then rewrite OTHER agent bodies outside any editable region (and outside the
+# before-image this transaction restores). Two independent checks:
+#   1. Textual: no column-0 extended-header line. Inside a hunk every line
+#      starts with ' ', '+', '-' or '\', so agent body text cannot trip it.
+#   2. Git's own reading: `git apply --numstat --summary` must report one path,
+#      numeric (non-binary) counts, the target basename, no structural line.
+# Mirror of daemon_cycle._get_diff_shape_violation (proposal-time gate); this
+# is the apply-time half, which also covers a row written to the DB directly.
+#
+# shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
+diff_shape_violation() {
+    local target_base="$1"
+    local diff_file="$2"
+    local line
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            'GIT binary patch'*|'Binary files '*|'literal '*|'delta '* \
+            |'rename from'*|'rename to'*|'rename old'*|'rename new'* \
+            |'copy from'*|'copy to'*|'new file mode'*|'deleted file mode'* \
+            |'old mode'*|'new mode'*|'similarity index'*|'dissimilarity index'*)
+                printf 'extended git header: %s' "${line:0:40}"
+                return 1
+                ;;
+        esac
+    done <"${diff_file}"
+    local report
+    # A parse failure is not a shape verdict: the apply step owns parseability.
+    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
+    local count=0 added removed rest
+    while IFS= read -r line; do
+        [[ -n "${line// /}" ]] || continue
+        case "${line# }" in
+            'create mode'*|'delete mode'*|'rename '*|'copy '*|'mode change'*)
+                printf 'git reports a structural change: %s' "${line:0:60}"
+                return 1
+                ;;
+        esac
+        [[ "${line}" == *$'\t'*$'\t'* ]] || continue
+        IFS=$'\t' read -r added removed rest <<<"${line}"
+        if [[ ! "${added}" =~ ^[0-9]+$ || ! "${removed}" =~ ^[0-9]+$ ]]; then
+            printf 'git reports a binary change to %s' "${rest}"
+            return 1
+        fi
+        if [[ -n "${rest}" && "${rest##*/}" != "${target_base}" ]]; then
+            printf 'git reports the diff touches %s' "${rest}"
+            return 1
+        fi
+        count=$((count + 1))
+    done <<<"${report}"
+    if [[ "${count}" -gt 1 ]]; then
+        printf 'diff touches %s files' "${count}"
+        return 1
+    fi
+    return 0
+}
+
 # apply_diff — write proposal patch to a tempfile and apply.
 # Return codes (caller branches on the specific value):
 #   0 — applied. Either Strategy A (unified diff landed at its intended mid-file
@@ -1640,6 +1704,21 @@ apply_diff() {
         diff_body="${diff_body%$'\n'}"
     done
     printf '%s\n' "${diff_body}" >"${tmp}"
+
+    # Shape gate — a plain text edit of THIS target only (see
+    # diff_shape_violation). Refused as malformed (rc 1): no bytes written.
+    local shape_reason
+    # shellcheck disable=SC2310  # the verdict is the tested condition
+    if ! shape_reason="$(diff_shape_violation "$(basename -- "${diff_target:-${target}}")" "${tmp}")"; then
+        printf '[daemon-apply] WARN diff_shape_reject target=%s pattern=%s reason=%s (NOT applied)\n' \
+            "${target}" "${label}" "${shape_reason}" >&2
+        emit_log "$(printf '{"ts":%s,"status":"error","reason":"diff_shape_reject","pattern_label":%s,"target_file":%s,"detail":%s}' \
+            "$(ts_now_json)" \
+            "$(printf '%s' "${label}" | json_escape)" \
+            "$(printf '%s' "${diff_target:-${target}}" | json_escape)" \
+            "$(printf '%s' "${shape_reason}" | json_escape)")"
+        return 1
+    fi
 
     # Strategy A — located unified diff (has '--- '/'+++ ' headers).
     if grep -q '^--- ' "${tmp}" && grep -q '^+++ ' "${tmp}"; then

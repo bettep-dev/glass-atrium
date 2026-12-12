@@ -4449,6 +4449,90 @@ def _diff_deletes_file(diff: str) -> bool:
     )
 
 
+# Git extended-header lines a single-agent-body text edit never carries. Each one
+# makes `git apply` do something the textual gates below cannot see: replace a
+# file wholesale from a binary blob, rename or copy another file over a target,
+# create a new file, or change modes. Matched at column 0 only: inside a hunk
+# every line starts with ' ', '+', '-' or '\\', so body text cannot trip it.
+_FORBIDDEN_DIFF_HEADER_PREFIXES: tuple[str, ...] = (
+    "GIT binary patch",
+    "Binary files ",
+    "literal ",
+    "delta ",
+    "rename from",
+    "rename to",
+    "rename old",
+    "rename new",
+    "copy from",
+    "copy to",
+    "new file mode",
+    "deleted file mode",
+    "old mode",
+    "new mode",
+    "similarity index",
+    "dissimilarity index",
+)
+
+# `git apply --summary` lines that announce a structural change (create, delete,
+# rename, copy, mode change). A plain content edit prints none.
+_FORBIDDEN_SUMMARY_PREFIXES: tuple[str, ...] = (
+    "create mode", "delete mode", "rename ", "copy ", "mode change",
+)
+
+
+def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
+    """Why ``diff`` is not a plain text edit of ``target_name`` alone, else None.
+
+    Two independent checks, both required to pass:
+
+    1. Textual: no column-0 git extended-header line (binary, rename, copy,
+       create, delete, mode). Paths are left to git's own reading below and to
+       the basename gate (``_get_foreign_header_basename``), which tells a
+       header from a hunk line that merely starts with dashes.
+    2. Git's own reading: ``git apply --numstat --summary`` must list exactly one
+       path, with numeric (non-binary) counts, basename ``target_name``, and no
+       structural summary line. A parse failure is not a violation here — the
+       applicability gate owns parseability and its repair ladder.
+    """
+    for line in diff.splitlines():
+        if line.startswith(_FORBIDDEN_DIFF_HEADER_PREFIXES):
+            return f"extended git header {line[:40]!r}"
+    payload = diff if diff.endswith("\n") else diff + "\n"
+    try:
+        result = subprocess.run(  # nosec — list form, no shell=True
+            ["git", "apply", "--numstat", "--summary", "-"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"git apply --numstat failed to run: {type(exc).__name__}"
+    if result.returncode != 0:
+        return None
+    paths: list[str] = []
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(_FORBIDDEN_SUMMARY_PREFIXES):
+            return f"git reports a structural change {stripped[:60]!r}"
+        fields = line.split("\t")
+        if len(fields) == 3:
+            added, removed, path = fields
+            if not (added.isdigit() and removed.isdigit()):
+                return f"git reports a binary change to {path!r}"
+            paths.append(path)
+    if len(paths) > 1:
+        return f"diff touches {len(paths)} files"
+    # An empty path (a quoted-empty header) names no file; the basename gate's
+    # quoted-path correction rewrites it onto the target before storage.
+    if paths and paths[0] and paths[0].rsplit("/", 1)[-1] != target_name:
+        return f"git reports the diff touches {paths[0]!r}"
+    return None
+
+
 def _gate_validated_diff(
     diff: str,
     target_file: Path,
@@ -4504,6 +4588,19 @@ def _gate_validated_diff(
         sys.stderr.write(
             f"[daemon-cycle] F2 GATE: diff '+++' header targets {declared!r} but "
             f"proposal target is {target_file.name!r} — wrong-file diff rejected "
+            f"(stored empty)\n"
+        )
+        return ""
+
+    # Shape assertion — a plain text edit of target_file and nothing else. The
+    # basename check below reads only '---'/'+++' pairs; binary, rename, copy,
+    # create and mode sections carry no such pair yet still make `git apply`
+    # rewrite or create OTHER files, outside every editable-region check.
+    violation = _get_diff_shape_violation(diff, target_file.name)
+    if violation is not None:
+        sys.stderr.write(
+            f"[daemon-cycle] F2 GATE: diff is not a plain text edit of "
+            f"{target_file.name!r} ({flatten_log_field(violation)}) — rejected "
             f"(stored empty)\n"
         )
         return ""
@@ -4740,6 +4837,7 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
             not diff.strip()
             and _diff_is_replace_shape(gate_input)
             and _get_foreign_header_basename(gate_input, target_file.name) is None
+            and _get_diff_shape_violation(gate_input, target_file.name) is None
         )
 
     if is_removal_refused:
@@ -11254,6 +11352,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_connect.py",
                 "hooks/ga_paths.py",
                 "hooks/daemon_config.py",
+                "hooks/claude_call_sandbox.py",
                 "hooks/compliance_telemetry.py",
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",
