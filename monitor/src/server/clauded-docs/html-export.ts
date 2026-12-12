@@ -93,6 +93,29 @@ export class HtmlExportError extends Error {
 }
 
 /**
+ * The policy every exported file carries: no script runs when it is opened — not an external one, not an inline one,
+ * not an event handler and not a `javascript:` link — whatever a parser makes of the stored body.
+ * Styles, images and inline <svg> are left as they are.
+ */
+export const EXPORT_CSP = "script-src 'none'; object-src 'none'; base-uri 'none'";
+const EXPORT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">`;
+const LEADING_DOCTYPE_RE = /^<!doctype html>\s*/i;
+
+/**
+ * Puts the export policy ahead of everything the stored body contributed: right after the doctype, before <html>.
+ * The HTML parser opens <head> for a <meta> met there, so the policy is in force before any later markup is read,
+ * and the placement never depends on where this module's own parser believes <head> starts.
+ * Call it on the finished document only — a policy present during the render would stop the injected mermaid driver.
+ */
+export function sealExportHtml(html: string): string {
+  const doctype = LEADING_DOCTYPE_RE.exec(html)?.[0] ?? null;
+  if (doctype === null) {
+    return `<!DOCTYPE html>\n${EXPORT_CSP_META}${html}`;
+  }
+  return `${doctype}${EXPORT_CSP_META}${html.slice(doctype.length)}`;
+}
+
+/**
  * Extracts HTML-entity-decoded mermaid sources from the raw stored body, in DOM
  * order (index → source mapping consumed by driveMermaidRender).
  *
@@ -268,10 +291,10 @@ export async function renderSelfContainedHtml(
         // the degradation is visible in the artifact rather than silent — NOT the
         // artifact md exported before fences were spliced; see degradeMdToPlainShell
         // for what that shell actually renders.
-        return degradeMdToPlainShell(shell, error);
+        return sealExportHtml(degradeMdToPlainShell(shell, error));
       }
     }
-    return shell;
+    return sealExportHtml(shell);
   }
   return runExclusiveRender(() => renderHtmlThroughBrowser(storedBody), signal);
 }
@@ -440,6 +463,13 @@ async function renderHtmlThroughBrowser(storedBody: string): Promise<string> {
     }
 
     try {
+      // The browser that built this DOM removes its scripts → the string pass below is a second net, not the only one:
+      // a second parser reading the serialized text need not see every element this one made.
+      await page.evaluate(() => {
+        // Runs in chromium; tsconfig lib has no DOM → the same locally-typed globalThis cast the mermaid driver uses.
+        const g = globalThis as unknown as { document: { querySelectorAll: (sel: string) => ArrayLike<{ remove: () => void }> } };
+        for (const script of Array.from(g.document.querySelectorAll("script"))) script.remove();
+      });
       serialized = await page.content();
     } catch (error) {
       throw new HtmlExportError(
@@ -690,16 +720,28 @@ const DIAGRAM_CONTAINER_STYLE =
  * Removes CDN <script src> / runtime inline scripts + webfont <link>/@import
  * refs from the serialized HTML, leaving the Tailwind-injected <style> and the
  * inline Mermaid <svg> intact. Uses node-html-parser (NOT regex). Inserts the
- * offline-fonts + pinned-mermaid-version marker comments.
+ * offline-fonts + pinned-mermaid-version marker comments, then seals the document
+ * with the export policy (sealExportHtml) — the script removal here is best effort,
+ * the policy is what holds when a parser disagrees.
  *
  * NEVER calls sanitizeHtmlBody — that would strip the <svg> (svg-strip invariant).
  */
 export function stripCdnScriptsAndFonts(html: string): string {
   const root = parseHtml(html, {
     comment: true,
-    // Keep <style>/<script> bodies intact so we decide per-node what to drop.
-    blockTextElements: { script: true, style: true, pre: true, code: true },
+    // Keep <style>/<script> bodies intact so we decide per-node what to drop. <pre> and <code> are NOT kept as text:
+    // a <script> nested in one is an element to the browser, and as raw text it would pass the loop below unseen.
+    blockTextElements: { script: true, style: true },
   });
+
+  // Inside <svg> or <math> a <style> is no raw-text element: the browser parses what it holds as markup. Its
+  // serialized text carries a "<" only when it holds elements, so only then is it re-read the browser's way.
+  for (const style of root.querySelectorAll("svg style, math style")) {
+    const held = style.innerHTML;
+    if (held.includes("<")) {
+      style.set_content(held, { comment: true, blockTextElements: {} });
+    }
+  }
 
   // Drop ALL <script> — none are load-bearing post-capture (CDN scripts already
   // ran; inline runtime scripts would re-fetch/mutate on open). An offline file
@@ -749,13 +791,9 @@ export function stripCdnScriptsAndFonts(html: string): string {
   // beforeend, not afterbegin — a later sheet wins specificity ties with the stored body's own styles.
   head.insertAdjacentHTML("beforeend", `<style>${DIAGRAM_CONTAINER_STYLE}</style>`);
 
-  // node-html-parser toString() drops the DOCTYPE → prepend unconditionally,
-  // guarding double-prepend in case a future version preserves it.
-  const serialized = root.toString();
-  if (/^<!doctype\s/i.test(serialized)) {
-    return serialized;
-  }
-  return `<!DOCTYPE html>\n${serialized}`;
+  // node-html-parser toString() drops the DOCTYPE → sealExportHtml writes one when none leads the text,
+  // and keeps the one a future version might preserve.
+  return sealExportHtml(root.toString());
 }
 
 const HTML_ESCAPE_MAP: ReadonlyMap<string, string> = new Map([
