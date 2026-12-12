@@ -233,6 +233,12 @@ jobs:
         run: |
           GA_TARGET_HOME="$(mktemp -d)" ./glass-atrium doctor
 
+      # The release workflow runs the same scan before it builds the bundle; running it here
+      # catches a credential-shaped line at PR time. --no-machine-ids: the runner's own
+      # HOME/USER/hostname are not the publisher's, and the shallow checkout has no history.
+      - name: Scan the tracked tree for PII and credential shapes
+        run: ./scripts/pii-scan.sh --worktree-only --no-machine-ids
+
       # Registry `tools` mirror vs. agent frontmatter, REPORTED not enforced. The frontmatter is the
       # SoT and both remedies (write the mirror, or correct the frontmatter) are the PR author's
       # call, so a mismatch annotates and this job stays green — the same kind-B posture doctor §23

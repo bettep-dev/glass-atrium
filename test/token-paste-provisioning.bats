@@ -39,8 +39,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 source "${GA}/scripts/lib/path-guard.sh"
 
 # Fake token shapes (clearly non-real; the `sk-ant-` hyphens keep them off every secret-scan pattern).
-FULL_VAL="sk-ant-oat01batsfakevalue0000aaaa1111bbbb"
-WRAP_A="sk-ant-oat01batsfakevalue0000"
+FULL_VAL="sk-ant-oat01batsfakevalue0000aaaa1111bbbb" # pii-scan: allow (fake token)
+WRAP_A="sk-ant-oat01batsfakevalue0000" # pii-scan: allow (fake token)
 WRAP_B="aaaa1111bbbb"
 
 setup() {
@@ -332,7 +332,7 @@ close_tty() { exec 9<&- 2>/dev/null || true; }
   # a valid-SHAPE but WRONG stale token exported in the install shell (the leftover `export` line);
   # valid shape so it clears sanitize + render's guard — the exact condition that reproduces the bug.
   local oauth_env="CLAUDE_CODE_OAUTH_TOKEN"
-  local stale_val="sk-ant-oat01batsSTALEwrong9999cccc8888dddd"
+  local stale_val="sk-ant-oat01batsSTALEwrong9999cccc8888dddd" # pii-scan: allow (fake token)
   export "${oauth_env}=${stale_val}"
   # Source A renders the stale token → self-test 401s → falls through to the reliable paste path.
   GA_AUTH_FORCE_TTY=0                           # paste-only path

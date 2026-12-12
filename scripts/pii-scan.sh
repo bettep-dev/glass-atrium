@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pii-scan.sh — PII release-gate scanner (personal paths · emails · hostnames).
+# pii-scan.sh — PII release-gate scanner (personal paths · emails · hostnames · credentials).
 #
 # Blocks the publisher's personal identifying strings from leaking into release
 #   artifacts. Called by the release-gate (T62) PII stage; the artifact-tree
@@ -9,6 +9,13 @@
 #   PII, so that is forbidden. Single exception: the approved-disclosure
 #   identifier constants (APPROVED_MAINTAINER_IDS — not PII per the maintainer
 #   disclosure decision, see below).
+# A fixed set of credential shapes (private key headers · GitHub · sk- style ·
+#   AWS · Slack tokens) is scanned on every run, machine patterns or not. A line
+#   carrying the marker "pii-scan: allow" is exempt from the credential shapes
+#   only (test fixtures holding fake tokens); hits print path:line, never the line.
+# Every candidate file is read as text (grep -a). A file is skipped as binary only
+#   when it holds a NUL byte, so neither its extension, a .gitattributes binary
+#   mark nor grep's own guess can hide a text file from the scan.
 # tracked mode reports two separate checks: worktree-clean (git grep) ·
 #   history-clean (git log -S pickaxe). A clean worktree can still leave PII in
 #   history, so the two checks report via independent exit bits.
@@ -16,11 +23,15 @@
 # Usage:
 #   pii-scan.sh                  scan the git TRACKED set (worktree + history, release-gate)
 #   pii-scan.sh --worktree-only  skip the history check (worktree only)
+#   pii-scan.sh --no-machine-ids skip the machine-derived patterns (a CI runner's
+#                                own HOME/USER/hostname are not the publisher's);
+#                                the credential shapes still run
 #   pii-scan.sh <dir>...         recursive scan of arbitrary trees (artifact mode, .git/node_modules excluded)
+#   The two flags combine and come before any directory argument.
 #
 # Exit (bitwise-OR composition — separates the two checks in tracked mode):
 #   0 = all clean
-#   1 = worktree hit (worktree PII — gate FAIL, fix immediately)
+#   1 = worktree hit (worktree PII or a credential shape — gate FAIL, fix immediately)
 #   2 = precondition unmet (no git / not a git repo / bad arguments)
 #   4 = history hit (history PII — a non-approved identifier persists in commit history, reported separately)
 #   5 = worktree(1) + history(4) both hit · dir mode uses 0/1/2 only.
@@ -29,6 +40,8 @@ IFS=$'\n\t'
 
 GA_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 readonly GA_ROOT
+# shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
+source "${GA_ROOT}/scripts/lib/path-guard.sh"
 
 trap 'echo "[pii-scan] ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
@@ -123,29 +136,139 @@ filter_public_org() {
   done
 }
 
-# Scans (per mode)
-# Output = matching lines (file:line:content) → the caller gates on hit presence.
-# grep exit 1 (no match) is normal → || true. All pattern matching is -F fixed-string.
-scan_tracked() {
-  local pat="$1" flag="$2"
-  if [[ "${flag}" == "w" ]]; then
-    # GA-ABSORB[benign]: git grep exits 1 on no-match - zero hits is data
-    git -C "${GA_ROOT}" grep -I -n -w -F -e "${pat}" -- ':!node_modules' || true
+# Credential shapes — fixed, not machine-derived, so they are tracked as plain
+#   constants. ERE under LC_ALL=C; each shape carries its own left boundary so a
+#   longer word ending in the prefix ("risk-…", "xghp_…") is not a hit.
+#   CRED_NAMES[i] labels CRED_PATTERNS[i] in the log.
+CRED_PATTERNS=(
+  '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----'
+  '(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})'
+  '(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}'
+  '(^|[^A-Z0-9])(AKIA|ASIA)[A-Z0-9]{16}([^A-Z0-9]|$)'
+  '(^|[^A-Za-z0-9_])xox[abposr]-[A-Za-z0-9-]{10,}'
+)
+CRED_NAMES=(
+  "private key header"
+  "GitHub token"
+  "sk- style API key"
+  "AWS access key id"
+  "Slack token"
+)
+readonly CRED_PATTERNS CRED_NAMES
+readonly CRED_ALLOW_MARKER="pii-scan: allow"
+
+# Candidate files (per mode) → TEXT_LIST, one NUL-terminated path per entry.
+# tracked: git ls-files (paths relative to GA_ROOT) · dir: find under each dir
+#   argument, .git/ and node_modules/ pruned at any depth, regular files only (the
+#   grep -R recursion it replaces followed no symlinks either).
+# A candidate is dropped as binary only when it holds a NUL byte. grep -I is used
+#   first, purely to narrow which files get that byte check: every file it does
+#   not report as text (its binary guess, or an empty file) is re-checked here, so
+#   a text file grep mis-guesses is still scanned. A tracked symlink stays a
+#   candidate: git grep reads its link text, as before.
+WORK_DIR=""
+TEXT_LIST=""
+BINARY_SKIPPED=0
+
+# shellcheck disable=SC2329  # invoked through the EXIT trap set in main
+cleanup_work_dir() {
+  # shellcheck disable=SC2310  # guard verdict branched on — empty before build_text_list runs
+  if ga_guard_path "${WORK_DIR}"; then rm -rf -- "${WORK_DIR:?}"; fi
+}
+
+list_candidates() {
+  local mode="$1" dir
+  shift
+  if [[ "${mode}" == "tracked" ]]; then
+    git -C "${GA_ROOT}" ls-files -z -- ':(exclude)node_modules' ':(exclude,glob)**/node_modules/**'
   else
-    # GA-ABSORB[benign]: git grep exits 1 on no-match - zero hits is data
-    git -C "${GA_ROOT}" grep -I -n -F -e "${pat}" -- ':!node_modules' || true
+    for dir in "$@"; do
+      find "${dir}" \( -name .git -o -name node_modules \) -prune -o -type f -print0
+    done
   fi
 }
 
-scan_tree() {
-  local pat="$1" flag="$2" dir="$3"
-  if [[ "${flag}" == "w" ]]; then
-    grep -R -I -n -w -F -e "${pat}" \
-      --exclude-dir=.git --exclude-dir=node_modules -- "${dir}" || true # GA-ABSORB[benign]: grep exit 1 = no match
-  else
-    grep -R -I -n -F -e "${pat}" \
-      --exclude-dir=.git --exclude-dir=node_modules -- "${dir}" || true # GA-ABSORB[benign]: grep exit 1 = no match
+# True when file $1 holds at least one NUL byte (tr keeps only NULs; any output byte is one).
+has_nul_byte() {
+  local nul_count
+  nul_count="$(LC_ALL=C tr -dc '\000' <"$1" | wc -c)"
+  [[ "${nul_count// /}" -gt 0 ]]
+}
+
+build_text_list() {
+  local mode="$1" path abs binaries=$'\n'
+  shift
+  WORK_DIR="$(mktemp -d -t pii-scan.XXXXXX)"
+  local all="${WORK_DIR}/candidates" guess="${WORK_DIR}/text-guess" suspects="${WORK_DIR}/suspects"
+  TEXT_LIST="${WORK_DIR}/text"
+  list_candidates "${mode}" "$@" >"${all}"
+  : >"${guess}"
+  if [[ -s "${all}" ]]; then
+    if [[ "${mode}" == "tracked" ]]; then
+      # GA-ABSORB[benign]: grep exits 1 when it guesses no file is text; every miss is byte-checked below
+      (cd -- "${GA_ROOT}" && xargs -0 grep -I -l -e '' -- <"${all}") >"${guess}" 2>/dev/null || true
+    else
+      # GA-ABSORB[benign]: grep exits 1 when it guesses no file is text; every miss is byte-checked below
+      xargs -0 grep -I -l -e '' -- <"${all}" >"${guess}" 2>/dev/null || true
+    fi
   fi
+  # Suspects = candidates grep did not report as text. Newline-separated: a path
+  #   holding a newline splits into fragments that name no file, so it is never
+  #   marked binary and stays scanned.
+  LC_ALL=C tr '\000' '\n' <"${all}" | LC_ALL=C sort -u >"${WORK_DIR}/all-sorted"
+  LC_ALL=C sort -u "${guess}" >"${WORK_DIR}/guess-sorted"
+  LC_ALL=C comm -23 "${WORK_DIR}/all-sorted" "${WORK_DIR}/guess-sorted" >"${suspects}"
+  while IFS= read -r path; do
+    if [[ "${mode}" == "tracked" ]]; then abs="${GA_ROOT}/${path}"; else abs="${path}"; fi
+    [[ -L "${abs}" || ! -f "${abs}" ]] && continue
+    # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
+    if has_nul_byte "${abs}"; then
+      binaries+="${path}"$'\n'
+      BINARY_SKIPPED=$((BINARY_SKIPPED + 1))
+    fi
+  done <"${suspects}"
+  while IFS= read -r -d '' path; do
+    if [[ "${mode}" == "tracked" ]]; then abs="${GA_ROOT}/${path}"; else abs="${path}"; fi
+    [[ -e "${abs}" || -L "${abs}" ]] || continue # tracked but deleted in the worktree: nothing to read
+    [[ "${binaries}" == *$'\n'"${path}"$'\n'* ]] && continue
+    printf '%s\0' "${path}"
+  done <"${all}" >"${TEXT_LIST}"
+}
+
+# Scans (per mode)
+# Output = matching lines (file:line:content) → the caller gates on hit presence.
+# grep exit 1 (no match) is normal → || true. Machine patterns are -F fixed-string,
+#   credential shapes -E; every scan reads the TEXT_LIST files as text (-a).
+# $1 = mode · remaining args = grep matching options (e.g. -w -F -e <pat>).
+scan_text_list() {
+  local mode="$1"
+  shift
+  [[ -s "${TEXT_LIST}" ]] || return 0 # GA-ABSORB[benign]: no text file to read is zero hits, not a failure
+  if [[ "${mode}" == "tracked" ]]; then
+    # --literal-pathspecs: a path holding glob characters names exactly that file
+    # GA-ABSORB[benign]: git grep exits 1 on no-match (xargs then 123) - zero hits is data
+    LC_ALL=C xargs -0 git -C "${GA_ROOT}" --literal-pathspecs grep -a -n "$@" -- <"${TEXT_LIST}" || true
+  else
+    # GA-ABSORB[benign]: grep exit 1 = no match (xargs then 123) - zero hits is data
+    LC_ALL=C xargs -0 grep -a -H -n "$@" -- <"${TEXT_LIST}" || true
+  fi
+}
+
+# stdin hit lines minus those carrying CRED_ALLOW_MARKER.
+drop_allowed_lines() {
+  grep -v -F -e "${CRED_ALLOW_MARKER}" || true # GA-ABSORB[benign]: grep -v exits 1 when every hit carries the marker
+}
+
+# Credential-shape scan for shape $2 — prints path:line per hit, never the matched
+#   line (the line may hold a live secret). Lines carrying CRED_ALLOW_MARKER drop out.
+scan_credential() {
+  local mode="$1" pattern="$2" line path rest
+  scan_text_list "${mode}" --null -E -e "${pattern}" | LC_ALL=C tr '\000' '\t' | drop_allowed_lines \
+    | while IFS= read -r line; do
+      path="${line%%$'\t'*}"
+      rest="${line#*$'\t'}"
+      printf '%s:%s\n' "${path}" "${rest%%:*}"
+    done
 }
 
 # Tracked-HISTORY pickaxe — whether the pattern ever appeared in a HEAD-reachable commit.
@@ -164,23 +287,20 @@ scan_history() {
 #   the serial-daemon assumption makes a single global slot safe.
 CHECK_HITS=0
 
-# Worktree check — git grep (tracked mode) or grep -R (dir mode).
-# CHECK_HITS = number of patterns that hit (>0 → worktree FAIL). Dir arguments arrive as positionals.
+# Worktree check — every machine pattern, then every credential shape, over TEXT_LIST.
+# CHECK_HITS = number of patterns that hit (>0 → worktree FAIL).
 scan_worktree_check() {
   local mode="$1"
-  shift
-  local i pat flag hits dir
+  local i pat flag hits
   CHECK_HITS=0
-  for i in "${!PATTERNS[@]}"; do
+  # bash 3.2 + set -u: expanding an empty array's indices is unbound, so --no-machine-ids skips the loop
+  for i in ${PATTERNS[@]+"${!PATTERNS[@]}"}; do
     pat="${PATTERNS[${i}]}"
     flag="${WORD_FLAGS[${i}]}"
-    if [[ "${mode}" == "tracked" ]]; then
-      hits="$(scan_tracked "${pat}" "${flag}")"
+    if [[ "${flag}" == "w" ]]; then
+      hits="$(scan_text_list "${mode}" -w -F -e "${pat}")"
     else
-      hits=""
-      for dir in "$@"; do
-        hits+="$(scan_tree "${pat}" "${flag}" "${dir}")"
-      done
+      hits="$(scan_text_list "${mode}" -F -e "${pat}")"
     fi
     if [[ -n "${hits}" && "${flag}" == "w" ]]; then
       hits="$(printf '%s\n' "${hits}" | filter_public_org "${pat}")"
@@ -188,6 +308,14 @@ scan_worktree_check() {
     if [[ -n "${hits}" ]]; then
       # The pattern itself (personal info) is masked in the log — the hit lines alone locate the finding
       log "WORKTREE HIT pattern #$((i + 1)) (${#pat} chars):"
+      printf '%s\n' "${hits}"
+      CHECK_HITS=$((CHECK_HITS + 1))
+    fi
+  done
+  for i in "${!CRED_PATTERNS[@]}"; do
+    hits="$(scan_credential "${mode}" "${CRED_PATTERNS[${i}]}")"
+    if [[ -n "${hits}" ]]; then
+      log "WORKTREE HIT credential shape: ${CRED_NAMES[${i}]} (line content withheld):"
       printf '%s\n' "${hits}"
       CHECK_HITS=$((CHECK_HITS + 1))
     fi
@@ -215,11 +343,17 @@ scan_history_check() {
 main() {
   command -v git >/dev/null 2>&1 || fail "git not found"
 
-  local worktree_only=""
-  if [[ "${1:-}" == "--worktree-only" ]]; then
-    worktree_only="1"
+  local worktree_only="" machine_ids="1"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --worktree-only) worktree_only="1" ;;
+      --no-machine-ids) machine_ids="" ;;
+      --) shift; break ;;
+      -*) fail "unknown option: $1" ;;
+      *) break ;;
+    esac
     shift
-  fi
+  done
 
   local mode
   if [[ $# -eq 0 ]]; then
@@ -235,22 +369,31 @@ main() {
     done
   fi
 
-  collect_patterns
-  log "patterns: ${#PATTERNS[@]} (derived from HOME/USER/email/hostname)"
+  if [[ -n "${machine_ids}" ]]; then
+    collect_patterns
+    log "patterns: ${#PATTERNS[@]} (derived from HOME/USER/email/hostname) + ${#CRED_PATTERNS[@]} credential shapes"
+  else
+    log "patterns: machine-derived set skipped (--no-machine-ids) + ${#CRED_PATTERNS[@]} credential shapes"
+  fi
+  local total=$((${#PATTERNS[@]} + ${#CRED_PATTERNS[@]}))
+
+  trap cleanup_work_dir EXIT
+  build_text_list "${mode}" "$@"
+  log "binary files skipped (hold a NUL byte): ${BINARY_SKIPPED}"
 
   # Check 1: worktree-clean
   local exit_code=0
   log "check 1/2: worktree-clean (${mode} mode)"
-  scan_worktree_check "${mode}" "$@"
+  scan_worktree_check "${mode}"
   if [[ "${CHECK_HITS}" -gt 0 ]]; then
-    log "worktree-clean: FAIL — ${CHECK_HITS}/${#PATTERNS[@]} pattern(s) hit (publication halt — fix the worktree)"
+    log "worktree-clean: FAIL — ${CHECK_HITS}/${total} pattern(s) hit (publication halt — fix the worktree)"
     exit_code=$((exit_code | 1))
   else
-    log "worktree-clean: PASS — 0 hits across ${#PATTERNS[@]} patterns"
+    log "worktree-clean: PASS — 0 hits across ${total} patterns"
   fi
 
-  # Check 2: history-clean (tracked mode + not --worktree-only)
-  if [[ "${mode}" == "tracked" && -z "${worktree_only}" ]]; then
+  # Check 2: history-clean (tracked mode + not --worktree-only + machine patterns to look for)
+  if [[ "${mode}" == "tracked" && -z "${worktree_only}" && ${#PATTERNS[@]} -gt 0 ]]; then
     log "check 2/2: history-clean (tracked HISTORY via git log -S)"
     scan_history_check
     if [[ "${CHECK_HITS}" -gt 0 ]]; then
@@ -261,7 +404,7 @@ main() {
       log "history-clean: PASS — 0 patterns present in tracked history"
     fi
   else
-    log "check 2/2: history-clean SKIPPED (${mode} mode or --worktree-only)"
+    log "check 2/2: history-clean SKIPPED (${mode} mode, --worktree-only or no machine-derived patterns)"
   fi
 
   if [[ "${exit_code}" -eq 0 ]]; then
