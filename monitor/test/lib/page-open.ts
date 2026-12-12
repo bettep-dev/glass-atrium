@@ -1,5 +1,6 @@
 // Page open for the browser e2e files, instrumented: every open prints its duration and non-loopback request count at its load state;
 // any Playwright call that times out prints the requests still pending on each page opened here and not yet closed.
+// A test's own Node-side wait (a deadline loop that ends in an assertion) prints the same lines through pollUntil or printPendingRequests.
 // Observes only — the waits, their bounds and the error stay the caller's and Playwright's.
 
 import type { Page, Request } from "playwright";
@@ -54,6 +55,36 @@ export async function openPage(page: Page, url: string, options: PageOpenOptions
   return reading;
 }
 
+export interface PollOptions {
+  /** the wait's bound, measured from the call */
+  timeoutMs: number;
+  /** the pause between two reads */
+  intervalMs: number;
+}
+
+/**
+ * Reads until `isDone` accepts a value or `timeoutMs` has passed. On expiry it prints the requests still pending on each page
+ * opened here, under `label`, the same lines a Playwright timeout prints, and returns the last value read.
+ * The verdict stays the caller's: the caller asserts on the returned value, so the wait's outcome is unchanged.
+ */
+export async function pollUntil<T>(label: string, read: () => T | Promise<T>, isDone: (value: T) => boolean, options: PollOptions): Promise<T> {
+  const deadline = performance.now() + options.timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (isDone(value)) return value;
+    if (performance.now() >= deadline) {
+      printPendingRequests(label);
+      return value;
+    }
+    await new Promise((resolve) => setTimeout(resolve, options.intervalMs));
+  }
+}
+
+/** Prints, under `label`, the requests still pending on each page opened here and not yet closed — for a wait that expired outside Playwright. */
+export function printPendingRequests(label: string): void {
+  for (const [page, watch] of watches) printPending(label, page.url(), watch.pending);
+}
+
 // one watch per page for its life → a later wait sees requests issued at open; reopening reuses it, close detaches it
 function getRequestWatch(page: Page): RequestWatch {
   const existing = watches.get(page);
@@ -80,7 +111,7 @@ function addTimeoutListener(page: Page): void {
 // timeouts only → a call that fails by design in a passing run (a route answered after its page closed) prints nothing
 function printPendingOnTimeout({ apiName, error }: ApiCall): void {
   if (error?.name !== "TimeoutError") return;
-  for (const [page, watch] of watches) printPending(apiName, page.url(), watch.pending);
+  printPendingRequests(apiName);
 }
 
 function createRequestWatch(page: Page): RequestWatch {

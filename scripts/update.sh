@@ -133,7 +133,11 @@
 # db-setup`, then `npm run build` in the monitor, then restart it) · 19 the release's
 # hooks/pricing.json has no row for a model id this install ran in the last 30 days or holds
 # in its model config (update_check_pricing_roster) — caught after verify, before the swap,
-# nothing applied; ATRIUM_UPDATE_ALLOW_UNPRICED=1 applies past it with a WARN.
+# nothing applied; ATRIUM_UPDATE_ALLOW_UNPRICED=1 applies past it with a WARN · 20 an arriving
+# migration drops or renames what the running monitor reads and is not the contract half of an
+# expand → contract pair whose expand half is installed (update_check_migration_contract) — caught
+# after verify, before the swap, nothing applied; ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1 applies
+# past it with a WARN.
 # The record subcommand also exits 16, writing nothing, for a pending request, an
 # invalid or non-merge-claimed name, an absent body, or a body without EDITABLE
 # regions; the reset restore exits 10 (the restore code) on any missing, refused or
@@ -180,6 +184,7 @@
 # ATRIUM_UPDATE_RENDER_LAUNCHD · ATRIUM_UPDATE_RENDER_MONITOR_ENV ·
 # ATRIUM_UPDATE_CLAUDE_BIN · ATRIUM_UPDATE_PRISMA (the monitor's prisma CLI) ·
 # ATRIUM_UPDATE_PRICING_CHECK (scripts/check-pricing-roster.sh beside the running updater) ·
+# ATRIUM_UPDATE_MIGRATION_CHECK (scripts/check-migration-contract.py beside the running updater) ·
 # AUTOAGENT_BACKUP_DIR (agents-bak base). GA_SKIP_DB_SETUP (the shared install /
 # doctor DB opt-out) additionally skips the post-apply migrate step.
 
@@ -4331,6 +4336,43 @@ update_refuse_unpriced_models() {
   update_die_code 19 "the release's hooks/pricing.json has no row for model id(s) this install ran: ${ids} — the cost hook would price them at a guessed rate; update once a release adds the rows, or apply anyway with ATRIUM_UPDATE_ALLOW_UNPRICED=1"
 }
 
+# Migration contract gate. Step 9 migrates while the old monitor server still runs and restarts it only
+# afterwards, so a migration that drops or renames what that server reads leaves it failing those requests
+# until the restart. Such a migration ships as the contract half of an expand → contract pair, the expand
+# half in an earlier release (CONTRIBUTING.md → Database migrations); scripts/check-migration-contract.py
+# reads the arriving migrations against the installed ones. $1 = staging dir (the verified copies) ·
+# $2 = install root · $3 = the apply set file. No arriving migration → no check.
+update_check_migration_contract() {
+  local staging="$1" root="$2" apply_paths="$3" checker verdict rc=0
+  local -a names=()
+  local path name
+  while IFS= read -r path; do
+    name="${path#monitor/prisma/migrations/}"
+    [[ "${name}" != "${path}" && "${name}" == */migration.sql && "${name%/migration.sql}" != */* ]] || continue
+    names+=("${name%/migration.sql}")
+  done <"${apply_paths}"
+  [[ "${#names[@]}" -gt 0 ]] || return 0
+  checker="${ATRIUM_UPDATE_MIGRATION_CHECK:-${_update_script_dir}/check-migration-contract.py}"
+  verdict="$(python3 "${checker}" update "${staging}/monitor/prisma/migrations" "${root}/monitor/prisma/migrations" "${names[@]}")" || rc=$? # GA-ABSORB[handled@update_check_migration_contract]: rc selects pass, refuse or no-verdict below
+  case "${rc}" in
+    0)
+      update_log "migration contract check: ${#names[@]} arriving migration(s), none drops or renames what the running server reads"
+      return 0
+      ;;
+    3) ;;
+    *) verdict="the check gave no verdict (rc=${rc}) — see its stderr above" ;;
+  esac
+  if [[ -n "${ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION:-}" ]]; then
+    update_log "WARN: ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION set — applying past the migration contract check; the running monitor fails requests that read what is dropped until its restart:"
+    update_log "  ${verdict//$'\n'/$'\n'  }"
+    return 0
+  fi
+  update_log "migration contract check refused:"
+  update_log "  ${verdict//$'\n'/$'\n'  }"
+  update_job_fail "migration contract: a destructive migration without its expand half installed (exit=20)"
+  update_die_code 20 "the release brings a migration that drops or renames what the running monitor reads, and its expand half is not installed — nothing was applied; update to the release that ships the expand half first, or stop the monitor and apply anyway with ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1"
+}
+
 # The committing callback for the non-agent sync: snapshot+swap the staged change
 # set via the spine. Globals carry the paths, so the callback takes no arguments.
 #
@@ -4872,6 +4914,10 @@ update_run() {
   # Step 4.5 — pricing-roster gate: exit 19 before the swap on a model id this install ran that
   # the release's pricing.json cannot price.
   update_check_pricing_roster "${new_dir}" "${manifest}" "${root}"
+
+  # Step 4.6 — migration contract gate: exit 20 before the swap on an arriving migration that drops
+  # or renames what the still-running old server reads, unless it is the contract half of a pair.
+  update_check_migration_contract "${staging}" "${root}" "${apply_paths}"
 
   # Step 5 — deterministic snapshot+swap of every staged change.
   _update_apply_paths="$(cat "${apply_paths}")"

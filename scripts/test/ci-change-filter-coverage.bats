@@ -28,7 +28,10 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # python / monitor rows: files outside each leg's own source globs that its tests read by
 # path, or that its jobs install from (test-python + test-python-pytest share the `python`
 # output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
-# install composite, whose step body the bash-leg ci-playwright-install-retry.bats also runs).
+# install and Postgres setup composites, whose step bodies the bash-leg
+# ci-playwright-install-retry.bats and ci-postgres-install-retry.bats also run).
+# The migration bash row stands for every migration, which check-migration-contract.bats reads
+# as its tree check's input.
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -39,6 +42,8 @@ bash agent-registry.json
 bash glass-atrium
 bash .github/workflows/ci.yml
 bash .github/actions/install-playwright-chromium/action.yml
+bash .github/actions/setup-postgres-peer-auth/action.yml
+bash monitor/prisma/migrations/20261203000000_add_queue_image_uploader/migration.sql
 bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
@@ -54,7 +59,8 @@ monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
 monitor hooks/pricing.json
 monitor test/fixtures/configd/global-ipv4.txt
-monitor .github/actions/install-playwright-chromium/action.yml'
+monitor .github/actions/install-playwright-chromium/action.yml
+monitor .github/actions/setup-postgres-peer-auth/action.yml'
 
 LEGS=(bash python monitor)
 

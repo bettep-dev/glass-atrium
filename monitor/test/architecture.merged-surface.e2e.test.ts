@@ -67,7 +67,7 @@ import {
 	type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
 import { compositeOver, contrastRatio, parseColor, type Rgba } from "./lib/wcag-contrast.js";
-import { openPage } from "./lib/page-open.js";
+import { openPage, pollUntil } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -756,12 +756,13 @@ async function getCanvasSvgId(): Promise<string> {
 
 // Wait until the cumulative request count for the path reaches the target — the evidence that a polling tick actually went out.
 async function waitForHealthPoll(path: string, target: number): Promise<boolean> {
-	const deadline = Date.now() + HEALTH.POLL_WAIT_MS;
-	while (Date.now() < deadline) {
-		if ((getHealthCounts()[path] || 0) >= target) return true;
-		await new Promise((resolve) => setTimeout(resolve, 250));
-	}
-	return false;
+	const count = await pollUntil(
+		`waitForHealthPoll ${path}`,
+		() => getHealthCounts()[path] || 0,
+		(seen) => seen >= target,
+		{ timeoutMs: HEALTH.POLL_WAIT_MS, intervalMs: 250 },
+	);
+	return count >= target;
 }
 
 function getDaemon(name: string, effectiveStatus: string): DaemonLiveStatus {
@@ -948,14 +949,12 @@ function assertNodeUnringed(probe: RingProbe, partId: string, zoneId: string): v
 
 // Wait until the zone ring carries the expected class — absorbs only the gap between response arrival and DOM update (zone version of the part ring wait).
 async function waitForZoneRing(zoneId: string, expected: string): Promise<ZoneRingProbe> {
-	const deadline = Date.now() + 10_000;
-	let probe = await getZoneRingProbe();
-	while (Date.now() < deadline) {
-		if ((probe.zoneClasses[zoneId] || []).includes(expected)) return probe;
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		probe = await getZoneRingProbe();
-	}
-	return probe;
+	return await pollUntil(
+		`waitForZoneRing ${zoneId} ${expected}`,
+		getZoneRingProbe,
+		(probe) => (probe.zoneClasses[zoneId] || []).includes(expected),
+		{ timeoutMs: 10_000, intervalMs: 200 },
+	);
 }
 
 // Whether every drawn node of one part carries exactly this one class — measures the premise (drawn) together.
@@ -977,16 +976,15 @@ function assertPartRing(probe: RingProbe, partId: string, expected: string): voi
 
 // part counterpart of waitForZoneRing — on timeout returns the last probe and leaves the verdict to the caller
 async function waitForPartRing(partId: string, expected: string): Promise<RingProbe> {
-	const deadline = Date.now() + 10_000;
-	let probe = await getRingProbe();
-	while (Date.now() < deadline) {
-		const nodes = getRenderedPart(probe.rendered, partId);
-		if (nodes.length > 0 && nodes.every((id) => (probe.classByNode[id] || []).includes(expected)))
-			return probe;
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		probe = await getRingProbe();
-	}
-	return probe;
+	return await pollUntil(
+		`waitForPartRing ${partId} ${expected}`,
+		getRingProbe,
+		(probe) => {
+			const nodes = getRenderedPart(probe.rendered, partId);
+			return nodes.length > 0 && nodes.every((id) => (probe.classByNode[id] || []).includes(expected));
+		},
+		{ timeoutMs: 10_000, intervalMs: 200 },
+	);
 }
 
 test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", async () => {
@@ -1693,10 +1691,12 @@ test("the map requests every health response it absorbed", async () => {
 	await waitForPartVerdict("pg");
 	// The anchor stands on four verdicts, so the payload round trip may not be done yet — wait with a deadline.
 	// Exceeding the deadline turns red as an absorption omission (no silent pass).
-	const deadline = Date.now() + 10_000;
-	while (healthHits.size < ABSORBED_HEALTH_PATHS.length && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
+	await pollUntil(
+		"absorbed health requests",
+		() => healthHits.size,
+		(size) => size >= ABSORBED_HEALTH_PATHS.length,
+		{ timeoutMs: 10_000, intervalMs: 50 },
+	);
 
 	assert.deepEqual(
 		ABSORBED_HEALTH_PATHS.filter((path) => !healthHits.has(path)),
@@ -1767,10 +1767,12 @@ test("AC-B2-6c the map requests neither self-improvement store", async () => {
 	// Whether the gauge is alive — a 0 on a counter that doesn't count proves nothing.
 	await page.evaluate(() => fetch("/api/improvement").then(() => undefined));
 
-	const deadline = Date.now() + 10_000;
-	while (!queueCounts.has("/api/improvement") && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
+	await pollUntil(
+		"counted /api/improvement request",
+		() => queueCounts.has("/api/improvement"),
+		(counted) => counted,
+		{ timeoutMs: 10_000, intervalMs: 50 },
+	);
 
 	assert.deepEqual(
 		getQueueCounts(),
@@ -1868,18 +1870,18 @@ async function getHookRowText(): Promise<string> {
 async function openHookHealth(needle: string): Promise<string> {
 	await openPartHealth(HOOK_ROW_ID);
 
-	const deadline = Date.now() + 15_000;
-	let text = "";
-	while (Date.now() < deadline) {
-		// each hook event starts collapsed — open them so the whole served configuration is on screen
-		await page.evaluate(() => {
-			for (const details of document.querySelectorAll<HTMLDetailsElement>(".arch-hook-chain details")) details.open = true;
-		});
-		text = await getHookRowText();
-		if (text.includes(needle)) return text;
-		await new Promise((r) => setTimeout(r, 50));
-	}
-	return text;
+	return await pollUntil(
+		`openHookHealth ${needle}`,
+		async () => {
+			// each hook event starts collapsed — open them so the whole served configuration is on screen
+			await page.evaluate(() => {
+				for (const details of document.querySelectorAll<HTMLDetailsElement>(".arch-hook-chain details")) details.open = true;
+			});
+			return await getHookRowText();
+		},
+		(text) => text.includes(needle),
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 // The clause that measured collapse/expand disappeared along with what it collapsed — the panel is already narrowed to one node, so there is
@@ -2379,23 +2381,19 @@ async function getPartFacts(partId: string): Promise<PartFacts> {
 
 // The detail region fills only after the payload round trip — wait with a deadline, and a timeout turns red.
 async function waitForRegionText(daemon: string, needle: string): Promise<string> {
-	const deadline = Date.now() + 15_000;
-	let text = "";
-	while (Date.now() < deadline) {
-		text = (await getPanelDetailProbe(daemon)).regionText;
-		if (text.includes(needle)) return text;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return text;
+	return await pollUntil(
+		`waitForRegionText ${daemon} ${needle}`,
+		async () => (await getPanelDetailProbe(daemon)).regionText,
+		(text) => text.includes(needle),
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 async function waitForHealthHit(path: string): Promise<boolean> {
-	const deadline = Date.now() + 15_000;
-	while (Date.now() < deadline) {
-		if (healthHits.has(path)) return true;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return false;
+	return await pollUntil(`waitForHealthHit ${path}`, () => healthHits.has(path), (hit) => hit, {
+		timeoutMs: 15_000,
+		intervalMs: 50,
+	});
 }
 
 test("AC-T8 a daemon part's detail stands open in the panel, named by the part it belongs to", async () => {
@@ -3039,14 +3037,12 @@ async function refreshMap(): Promise<void> {
 // Wait with a deadline for the row count to reach the expected value — on timeout return the last count read as is
 // so the assertion message records what it saw.
 async function waitForRowCount(expected: number): Promise<number> {
-	const deadline = Date.now() + 15_000;
-	let count = -1;
-	while (Date.now() < deadline) {
-		count = (await getPartRowIds()).length;
-		if (count === expected) return count;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return count;
+	return await pollUntil(
+		`waitForRowCount ${expected}`,
+		async () => (await getPartRowIds()).length,
+		(count) => count === expected,
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 // Daemon rows — the two of the three with expand controls, minus the hook row. Only these two take daemon responses as their source.

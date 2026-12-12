@@ -51,6 +51,7 @@ readonly OPTIONAL_SCOPE_FILE='install.sh'
 # scripts/test/audit-rm.bats fails when a tracked shell file sits outside scope without an entry here.
 UNREAD_FILES=(
   build-glass-atrium.sh
+  monitor/scripts/create-label-absent-db.sh
   monitor/scripts/oss-db-setup.sh
   monitor/scripts/prune-dist.sh
   skills/glass-atrium-design-md-lint/lint.sh
