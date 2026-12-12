@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 import type {
   WikiBacklog,
   WikiBacklogResponse,
@@ -68,6 +69,7 @@ async function handleSummary(
   try {
     // Single round-trip — core.daemon_runs aggregates (p95 / last-row status / freshness) + a wiki.notes COUNT scalar subquery.
     // PERCENTILE_CONT runs only over completed cycles (ended_at IS NOT NULL) · 0-row → NULL p95 + NULL last → graceful zeros below.
+    const switchedOffRead = readSwitchedOffDaemons();
     const rows = await prisma.$queryRaw<SummaryRow[]>`
       SELECT
         (
@@ -112,6 +114,7 @@ async function handleSummary(
 
     const row = rows[0];
     const lastStartedAt = row?.last_cycle_started_at ?? null;
+    const switchedOff = await switchedOffRead;
     const summary: WikiSummary = {
       latest_compiled_count: row?.latest_compiled_count ?? null,
       notes_total: row === undefined ? 0 : bigintToNumber(row.notes_total),
@@ -132,6 +135,7 @@ async function handleSummary(
         lastStartedAt === null
           ? null
           : Math.max(0, Math.floor((Date.now() - lastStartedAt.getTime()) / 3_600_000)),
+      switched_off: switchedOff.has("wiki"),
       timezone: "UTC",
     };
 

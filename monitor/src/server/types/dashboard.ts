@@ -75,6 +75,8 @@ export interface DaemonStatusItem {
   daemon_name: "autoagent" | "wiki";
   last_run_at: string | null;
   last_status: DaemonStatusValue | null;
+  // The user turned this daemon off (`glass-atrium daemons off`) → no next fire, never overdue.
+  switched_off: boolean;
   expected_next_at: string | null;
 }
 

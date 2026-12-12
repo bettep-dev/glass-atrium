@@ -38,11 +38,13 @@ source "${_PROGRESS_SCRIPT_DIR}/../hooks/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${_PROGRESS_SCRIPT_DIR}/lib/path-guard.sh"
 
-# Progress files live alongside MEMORY.md; path fixed by GLOBAL_RULES Cross-Session
-# Continuity. Claude-Code project-dir cwd encoding: $HOME '/' -> '-' (leading '-').
+# Progress files live alongside MEMORY.md in Claude Code's project memory dir; path fixed
+# by GLOBAL_RULES Cross-Session Continuity. The config dir is Claude Code's own
+# CLAUDE_CONFIG_DIR when set, else ~/.claude; GA_PROGRESS_DIR overrides the whole path.
+# Claude-Code project-dir cwd encoding: $HOME '/' -> '-' (leading '-').
 _proj_dir="-${HOME#/}"
 _proj_dir="${_proj_dir//\//-}"
-readonly PROGRESS_DIR="${HOME}/.claude-personal/projects/${_proj_dir}/memory"
+readonly PROGRESS_DIR="${GA_PROGRESS_DIR:-${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/projects/${_proj_dir}/memory}"
 readonly PROGRESS_TEMPLATE="${HOME}/.claude/agents/templates/progress.md"
 
 # Slug derivation — free-form task name → [a-z0-9-]+ (spec: progress-{slug}.md):

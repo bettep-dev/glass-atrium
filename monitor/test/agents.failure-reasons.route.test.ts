@@ -1,4 +1,4 @@
-// GET /api/agents/failure-reasons `result` param 확장 (blocked-cause 가시화) 통합 테스트.
+// GET /api/agents/failure-reasons `result` param extension (blocked-cause visibility) integration test.
 //
 // Hermetic — AGENT_REGISTRY_PATH points at a fixture holding ONLY this suite's
 // marker agent (mirrors test/agents.failure-gate.route.test.ts), and the breakage
@@ -137,14 +137,14 @@ async function seedOutcomes(): Promise<void> {
   }
 }
 
-// pct sum = 100 invariant — totalBreakages > 0 일 때만 의미.
+// pct sum = 100 invariant — meaningful only when totalBreakages > 0.
 function assertPctSum100(body: AgentFailureReasonsResponse): void {
   if (body.meta.total_failures === 0) {
     assert.strictEqual(body.reasons.length, 0, "0 breakages → no reason rows");
     return;
   }
   const sum = body.reasons.reduce((acc, r) => acc + r.pct, 0);
-  // ±0.05 허용 — rebalancePctSum 이 마지막 행에서 drift 흡수 후 정확히 100.
+  // ±0.05 tolerance — rebalancePctSum absorbs drift in the last row, then exactly 100.
   assert.ok(Math.abs(sum - 100) < 0.05, `pct sum ${sum} expected ~100`);
 }
 
@@ -158,7 +158,7 @@ test("default (no result param) → result_type='fail' (backward-compat invarian
   assert.strictEqual(res.statusCode, 200);
   const body = res.json() as AgentFailureReasonsResponse;
 
-  // 기존 contract 보존 — result_type 이 'fail' 로 기본값.
+  // Existing contract preserved — result_type defaults to 'fail'.
   assert.strictEqual(body.meta.result_type, "fail");
   assert.strictEqual(body.meta.agent, BLOCKED_DOMINANT_AGENT);
   assert.strictEqual(body.meta.days, 90);
@@ -169,7 +169,7 @@ test("default (no result param) → result_type='fail' (backward-compat invarian
   assertPctSum100(body);
 });
 
-test("explicit result=fail → result_type='fail' (param 동일성)", async (t) => {
+test("explicit result=fail → result_type='fail' (param identity)", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   const res = await app.inject({
     method: "GET",
@@ -183,7 +183,7 @@ test("explicit result=fail → result_type='fail' (param 동일성)", async (t) 
 });
 
 // blocked-cause visibility.
-test("result=blocked → result_type='blocked' + meta shape 유지", async (t) => {
+test("result=blocked → result_type='blocked' + meta shape kept", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   const res = await app.inject({
     method: "GET",
@@ -194,13 +194,13 @@ test("result=blocked → result_type='blocked' + meta shape 유지", async (t) =
 
   assert.strictEqual(body.meta.result_type, "blocked");
   assert.strictEqual(body.meta.agent, BLOCKED_DOMINANT_AGENT);
-  // honesty 라벨 — blocked 차원에서도 동일 분류 방식.
+  // honesty label — the same classification method on the blocked dimension too.
   assert.strictEqual(body.meta.classification_method, "keyword_approximate");
   assert.strictEqual(body.meta.total_failures, SEED_BLOCKED_COUNT, "seeded blocked count");
   assertPctSum100(body);
 });
 
-test("blocked breakages 가시화 — blocked count > fail count (marker agent)", async (t) => {
+test("blocked breakages made visible — blocked count > fail count (marker agent)", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   const failRes = await app.inject({
     method: "GET",
@@ -216,12 +216,12 @@ test("blocked breakages 가시화 — blocked count > fail count (marker agent)"
   const failBody = failRes.json() as AgentFailureReasonsResponse;
   const blockedBody = blockedRes.json() as AgentFailureReasonsResponse;
 
-  // 핵심 invariant — blocked 차원이 fail 차원보다 많은 breakage 노출 (blocked-dominant seed) → fail-only 가 가렸던 지배적 breakage 타입이 result=blocked 로 가시.
+  // Core invariant — the blocked dimension exposes more breakages than the fail dimension (blocked-dominant seed) → the dominant breakage type fail-only hid becomes visible via result=blocked.
   assert.ok(
     blockedBody.meta.total_failures > failBody.meta.total_failures,
     `blocked total (${blockedBody.meta.total_failures}) expected > fail total (${failBody.meta.total_failures}) for ${BLOCKED_DOMINANT_AGENT}`,
   );
-  // blocked 분류 결과가 비어있지 않음 — cause 분석이 실효 정보 회복.
+  // The blocked classification result isn't empty — cause analysis recovers useful information.
   assert.ok(
     blockedBody.reasons.length > 0,
     "blocked cause analysis returns at least one category (non-empty)",
@@ -242,7 +242,7 @@ test("result=<invalid> → 400 invalid_param param=result", async () => {
   }
 });
 
-test("missing agent param → 400 invalid_param param=agent (기존 검증 유지)", async () => {
+test("missing agent param → 400 invalid_param param=agent (existing validation kept)", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/agents/failure-reasons?days=90&result=blocked`,
@@ -255,7 +255,7 @@ test("missing agent param → 400 invalid_param param=agent (기존 검증 유�
   }
 });
 
-test("days out-of-range → 400 invalid_param param=days (result 와 직교)", async () => {
+test("days out-of-range → 400 invalid_param param=days (orthogonal to result)", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/agents/failure-reasons?agent=${encodeURIComponent(BLOCKED_DOMINANT_AGENT)}&days=999&result=blocked`,

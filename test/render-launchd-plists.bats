@@ -265,3 +265,39 @@ run_render() {
   run find "${cwd}/rel" -name '*.ga-render.*'
   [[ -z "${output}" ]] || { echo "relative out: the temp outlived the failed render: ${output}"; return 1; }
 }
+
+# The <string> after `-c` in a rendered plist, XML-unescaped.
+plist_c_command() {
+  awk '/<string>-c<\/string>/ { getline; print; exit }
+       /<string>-lc<\/string>/ { getline; print; exit }' "$1" \
+    | sed -e 's|^[[:space:]]*<string>||' -e 's|</string>[[:space:]]*$||' \
+      -e 's|&lt;|<|g' -e 's|&gt;|>|g' -e 's|&amp;|\&|g'
+}
+
+@test "bash -c command strings keep a root path with spaces as one word" {
+  local home="${SANDBOX}/home with space" root job cmd
+  root="${home}/.glass-atrium"
+  sed -e "s|\${HOME}|${home}|g" \
+    -e 's|^timezone = .*|timezone = "Asia/Seoul"|' \
+    "${TEMPLATE}" >"${FAKE_CONFIG}"
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  # Stub every script the commands name; each records that it ran.
+  mkdir -p "${root}/scripts" "${root}/autoagent"
+  for job in scripts/pg-backup.sh autoagent/daemon-cycle.sh \
+    scripts/wiki-daily-compile.sh scripts/wiki-daemon-cycle.sh; do
+    printf '#!/bin/bash\nprintf "%%s\\n" "%s" >>"%s"\n' "${job}" "${SANDBOX}/ran.log" >"${root}/${job}"
+    chmod +x "${root}/${job}"
+  done
+  for job in pg-backup autoagent-cycle wiki-compile; do
+    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || continue
+    cmd="$(plist_c_command "${OUT}/com.glass-atrium.${job}.plist")"
+    [[ -n "${cmd}" ]] || { echo "no -c command in ${job}"; return 1; }
+    # Point the wiki log redirect at the sandbox so the run stays hermetic.
+    cmd="${cmd//\/tmp\/wiki-daemon-loop.log/${SANDBOX}/wiki.log}"
+    bash -c "${cmd}" || { echo "${job}: command failed: ${cmd}"; return 1; }
+  done
+  grep -qxF 'autoagent/daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
+  grep -qxF 'scripts/wiki-daily-compile.sh' "${SANDBOX}/ran.log" || return 1
+  grep -qxF 'scripts/wiki-daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
+}

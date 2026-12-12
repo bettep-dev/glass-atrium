@@ -44,9 +44,9 @@ interface HealthStates {
   hookFailState: FetchState;
 }
 
-// 카드 facts 집계 — KPI 가 세던 것과 같은 셈을 카드에서 직접 냄.
-// 버킷 이름은 KPI 의 것을 그대로 씀: 재는 사실이 같으므로 이름까지 바꾸면 무엇이
-// 이사했는지가 아니라 무엇이 사라졌는지로 읽힘.
+// Card facts aggregation — yields the same count the KPI did, directly from the cards.
+// Bucket names are the KPI's as is: the measured facts are the same, so renaming them too would read as
+// what disappeared rather than what moved.
 interface CardTally {
   ok: number;
   degraded: number;
@@ -137,17 +137,17 @@ function statesWithDaemon(name: string, overrides: Record<string, unknown>): Hea
   });
 }
 
-// 세 버킷이 아는 tone 어휘 — KPI fold 의 else 가지가 'info = info + neutral' 이라고
-// 명시 귀속을 적어 두었던 그 목록임. 밖의 값은 조용히 info 로 떨어지므로 어휘를 직접 잼.
+// The tone vocabulary the three buckets know — exactly the list for which the KPI fold's else branch wrote the explicit
+// attribution 'info = info + neutral'. Values outside quietly drop to info, so the vocabulary is measured directly.
 const BUCKET_TONES = new Set(["ok", "warn", "crit", "info", "neutral"]);
 
-// 카드 facts 집계 — KPI 접기 전에는 모델의 집계 fold 가 같은 셈을 냈음. 그 fold 는 카드
-// facts 위의 얇은 층이었으므로 사실은 카드에 그대로 남았고, 아래 절들이 그것을 직접 잼.
+// Card facts aggregation — before the KPI fold, the model's aggregate fold yielded the same count. That fold was a thin layer
+// over the card facts, so the facts stayed on the cards as is, and the clauses below measure them directly.
 //
-// 옛 계기가 함께 내던 분할 불변식(ok + degraded + info === 분모)은 여기 다시 적지 않음:
-// 이 함수가 분모와 버킷을 같은 루프에서 세므로 그 등식은 어떤 코드 변경으로도 깨지지
-// 않는 항진명제가 됨 — 붉어질 수 없는 단언은 초록으로 안심만 시킴. 그 등식이 실제로
-// 지키던 것(ready 카드가 반드시 어느 버킷 하나에 귀속됨)은 tone 어휘 단언이 대신 잼.
+// The partition invariant the old gauge also emitted (ok + degraded + info === denominator) isn't rewritten here:
+// this function counts the denominator and buckets in the same loop, so that equation becomes a tautology no code change
+// can break — an assertion that can't turn red only reassures in green. What that equation actually
+// guarded (every ready card is attributed to exactly one bucket) is measured instead by the tone vocabulary assertion.
 function tallyCardFacts(states: HealthStates): CardTally {
   const tally: CardTally = { ok: 0, degraded: 0, info: 0, stale: 0, ready: 0 };
   for (const def of HealthModel.HEALTH_CARD_DEFS) {
@@ -202,7 +202,7 @@ test("hook config not ready: the hook card stops resolving", () => {
 });
 
 test("bucket attribution: missing daemon row → info; quota_exceeded → degraded (warn re-tone)", () => {
-  // quota_exceeded 는 warn 톤으로 재분류 → degraded 버킷. missing 행만 info 유지.
+  // quota_exceeded is reclassified to the warn tone → degraded bucket. Only missing rows stay info.
   const tally = tallyCardFacts(
     allHealthyStates({
       daemonState: ready({
@@ -304,9 +304,9 @@ test("AC-T3 count: a row the server calls fresh is never counted stale, however 
   );
 });
 
-// KPI 가 '—' 로 내던 '아직 안 옴' 은 이제 행이 냄 — 판정이 없는 데몬 행은 tone 없이 '—' 를
-// 실음. 그 사실은 화면 계기가 재야 하므로 AC-B2-6f(merged-surface e2e)로 옮겼고,
-// 여기서는 카드가 애초에 ready 로 서지 않는다는 그 앞단만 남김.
+// The 'not here yet' the KPI emitted as '—' is now emitted by the row — a daemon row without a verdict carries '—'
+// with no tone. That fact must be measured by a screen gauge, so it moved to AC-B2-6f (merged-surface e2e),
+// and only the earlier stage — the card never stands up as ready — remains here.
 test("daemonState not ready: the daemon cards do not resolve, so nothing counts them", () => {
   const tally = tallyCardFacts(allHealthyStates({ daemonState: LOADING }));
   assert.strictEqual(
@@ -345,7 +345,7 @@ test("AC-T4 the server threshold moves, the row does not, and the card moves wit
   );
 });
 
-// T14 는 분모가 정의 목록을 따른다는 사실이었음. 그 분모는 표의 행 수였다가 표가 걷히며
-// (ADR-20) 노드 상세 패널의 부품 항목 수가 됐고, 그 사실은 AC-B2-4b(merged-surface e2e —
-// '항목이 명부를 따르고 빈 명부는 항목을 남기지 않음')가 화면에서 직접 잼.
-// 여기 있던 splice 기구는 그 계기를 두 번 세우던 자리라 함께 접음.
+// T14 was the fact that the denominator follows the definition list. That denominator was the table's row count, then with the table removed
+// (ADR-20) it became the part-entry count of the node detail panel, and that fact is measured directly on screen by AC-B2-4b
+// (merged-surface e2e — 'entries follow the roster and an empty roster leaves no entries').
+// The splice machinery that was here built that gauge a second time, so it was folded too.

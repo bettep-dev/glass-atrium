@@ -669,6 +669,7 @@ const TIER_FILE_KEY: Readonly<Record<string, string>> = {
   "tier.pre_verify_effort": "pre_verify_effort",
   "tier.worker_max_output_tokens": "worker_max_output_tokens",
   "tier.pre_verify_max_output_tokens": "pre_verify_max_output_tokens",
+  "tier.cycle_max_budget_usd": "cycle_max_budget_usd",
 };
 
 function tierOf(body: ModelConfigGetResponse, key: string): TierDomainStatus {
@@ -774,6 +775,72 @@ test("PUT tiers: a value outside the accepted set → 400 naming the field, and 
   assert.strictEqual(tierRows, 0, "no tier row written");
   assert.strictEqual(await getDbValue("budget.worker_max_usd"), "10.00", "the valid budget was not written either");
   assert.strictEqual(readFileSync(daemonConfigPath, "utf8"), fileBefore, "daemon-config.json untouched");
+});
+
+test("PUT tiers: the per-cycle ceiling renders as a 2-decimal string, and 'inherit' removes it (no ceiling)", async () => {
+  await resetTierState();
+  const saved = await putTiers({ "tier.cycle_max_budget_usd": "25.00" });
+  const rendered = JSON.parse(readFileSync(daemonConfigPath, "utf8")) as Record<string, unknown>;
+  assert.strictEqual(rendered.cycle_max_budget_usd, "25.00", "the ceiling stays a JSON string");
+  assert.deepStrictEqual(
+    { desired: tierOf(saved, "tier.cycle_max_budget_usd").desired, actual: tierOf(saved, "tier.cycle_max_budget_usd").actual },
+    { desired: "25.00", actual: "25.00" },
+  );
+
+  const cleared = await putTiers({ "tier.cycle_max_budget_usd": "inherit" });
+  const after = JSON.parse(readFileSync(daemonConfigPath, "utf8")) as Record<string, unknown>;
+  assert.ok(!("cycle_max_budget_usd" in after), "inherit removes the key, so the loop runs with no ceiling");
+  assert.strictEqual(tierOf(cleared, "tier.cycle_max_budget_usd").actual, null);
+  assert.strictEqual(cleared.daemon_config_sync, "ok");
+  await resetTierState();
+});
+
+test("PUT tiers: a per-cycle ceiling outside the accepted form → 400 naming the field", async () => {
+  await resetTierState();
+  const fileBefore = readFileSync(daemonConfigPath, "utf8");
+  const rows: ReadonlyArray<{ name: string; value: unknown }> = [
+    { name: "one decimal", value: "25.0" },
+    { name: "no decimals", value: "25" },
+    { name: "below the floor", value: "0.01" },
+    { name: "a zero ceiling", value: "0.00" },
+    { name: "five integer digits", value: "10000.00" },
+    { name: "an empty string", value: "" },
+    { name: "a JSON number", value: 25 },
+  ];
+  for (const row of rows) {
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { tiers: { "tier.cycle_max_budget_usd": row.value } } });
+    assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
+    assert.strictEqual((res.json() as { field: string }).field, "tiers.tier.cycle_max_budget_usd", row.name);
+  }
+  assert.strictEqual(readFileSync(daemonConfigPath, "utf8"), fileBefore, "daemon-config.json untouched");
+});
+
+// the loader checks only the 2-decimal shape; a malformed value fails closed to 0.00 → no agent runs that cycle
+test("tier read-back: the per-cycle ceiling follows the loader's own acceptance rule", async () => {
+  await resetTierState();
+  const write = (value: unknown): void =>
+    writeFileSync(daemonConfigPath, `${JSON.stringify({ ...DAEMON_CONFIG_FIXTURE, cycle_max_budget_usd: value }, null, 2)}\n`, "utf8");
+  const read = async (): Promise<ModelConfigGetResponse> =>
+    (await app.inject({ method: "GET", url: "/api/model-config" })).json() as ModelConfigGetResponse;
+
+  write("0.01");
+  const small = await read();
+  assert.deepStrictEqual(
+    { actual: tierOf(small, "tier.cycle_max_budget_usd").actual, file_error: tierOf(small, "tier.cycle_max_budget_usd").file_error },
+    { actual: "0.01", file_error: null },
+    "a value below the write floor is still in effect for the daemon",
+  );
+
+  write("");
+  assert.strictEqual(tierOf(await read(), "tier.cycle_max_budget_usd").actual, null, "an empty string is no ceiling");
+
+  write("40");
+  const bad = await read();
+  const tier = tierOf(bad, "tier.cycle_max_budget_usd");
+  assert.ok(tier.file_error?.includes('"40" is not a valid cycle budget'), tier.file_error ?? "no file_error");
+  assert.strictEqual(tier.actual, null);
+  assert.strictEqual(bad.daemon_config_sync, "file-invalid");
+  await resetTierState();
 });
 
 test("tier drift: a file that disagrees with the saved knob drifts that row and the file state", async () => {

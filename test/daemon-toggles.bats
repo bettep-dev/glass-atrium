@@ -4,6 +4,7 @@
 # `[daemon.<job>] enabled = false` keeps load_launchd_jobs from loading the job (settled bootout + deployed plist
 # removed), and `glass-atrium daemons list|on|off <name>` reads and writes that key, then reloads. The core jobs
 # (monitor, monitor-log-rotate, pg-backup) cannot be switched; a value other than true/false warns and stays on.
+# `daemons list` shows each job's switch beside whether launchd has it loaded (n/a where launchctl is absent).
 #
 # Hermetic: launchctl is a PATH recorder, HOME (so LaunchAgents) and the reports dir are sandbox paths, the
 # renderer is a recorder writing one plist per active job, and the daemon retirement is shadowed in-process.
@@ -47,7 +48,9 @@ setup() {
   REC="${SANDBOX}/rec"
   mkdir -p "${SANDBOX}/bin" "${SANDBOX}/home/Library/LaunchAgents" "${SANDBOX}/rendered" "${SANDBOX}/reports"
   : >"${REC}"
-  printf '#!/bin/bash\nprintf "launchctl %%s\\n" "$*" >>"%s"\n[[ "$1" != print ]]\n' "${REC}" >"${SANDBOX}/bin/launchctl"
+  # `launchctl list` prints ${SANDBOX}/listing when present (the loaded jobs) and fails when ${SANDBOX}/list-fails exists
+  printf '#!/bin/bash\nprintf "launchctl %%s\\n" "$*" >>"%s"\nif [[ "$1" == list ]]; then [[ -e "%s/list-fails" ]] && exit 1; [[ -f "%s/listing" ]] && cat "%s/listing"; exit 0; fi\n[[ "$1" != print ]]\n' \
+    "${REC}" "${SANDBOX}" "${SANDBOX}" "${SANDBOX}" >"${SANDBOX}/bin/launchctl"
   chmod +x "${SANDBOX}/bin/launchctl"
   export HOME="${SANDBOX}/home" GA_PLIST_OUT="${SANDBOX}/rendered" GA_CONFIG_TOML="${SANDBOX}/config.toml"
   export GA_DATA_ROOT="${SANDBOX}/data" AUTOAGENT_REPORTS_DIR="${SANDBOX}/reports" GA_PG_SOCKET="${SANDBOX}"
@@ -110,15 +113,68 @@ bootstraps_of() { grep -c "^launchctl bootstrap .*${LAUNCHD_LABEL_PREFIX}\.$1\.p
   [[ "${status}" -eq 0 ]] || { echo "pg-backup read as off"; return 1; }
 }
 
+# loaded_listing <job>... — a `launchctl list` table (PID, status, label) with each named job loaded
+loaded_listing() {
+  local job
+  printf 'PID\tStatus\tLabel\n' >"${SANDBOX}/listing"
+  for job in "$@"; do printf -- '-\t0\t%s.%s\n' "${LAUNCHD_LABEL_PREFIX}" "${job}" >>"${SANDBOX}/listing"; done
+}
+
 @test "daemons list shows each job's switch, and the core jobs as always-on" {
   write_config "enabled = false" "enabled = true"
   run ga_daemons_main list
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"autoagent-cycle      off        calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"wiki-compile         on         calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        not loaded  calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         not loaded  calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"monitor              always-on"* ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"pg-backup            always-on"* ]] || { echo "${output}"; return 1; }
+  # read-only: `launchctl list` once, nothing that changes the domain
+  [[ "$(cat "${REC}")" == "launchctl list" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list shows the loaded state beside the switch and names each mismatch" {
+  write_config "enabled = false" ""
+  loaded_listing autoagent-cycle monitor
+  run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        loaded      calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         not loaded  calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"monitor              always-on  loaded      core job, cannot be switched off"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"pg-backup            always-on  not loaded  core job"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"Switched off but still loaded: autoagent-cycle — run 'glass-atrium reload-launchd' to unload."* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"On but not loaded: monitor-log-rotate pg-backup wiki-compile — run 'glass-atrium reload-launchd' to load."* ]] \
+    || { echo "${output}"; return 1; }
+  [[ "$(cat "${REC}")" == "launchctl list" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list degrades to the switches alone when launchctl is absent or cannot list" {
+  write_config "enabled = false" ""
+  : >"${SANDBOX}/list-fails"
+  run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        n/a         calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"LAUNCHD n/a: launchctl is not available here"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *"loaded"* ]] || { echo "${output}"; return 1; }
+
+  # no launchctl on PATH at all (Linux): only awk is needed to read config.toml
+  mkdir -p "${SANDBOX}/nolaunchctl"
+  ln -s "$(command -v awk)" "${SANDBOX}/nolaunchctl/awk"
+  : >"${REC}"
+  PATH="${SANDBOX}/nolaunchctl" run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         n/a         calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"LAUNCHD n/a"* ]] || { echo "${output}"; return 1; }
   [[ ! -s "${REC}" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list surfaces a switch value that is neither true nor false (the job stays on)" {
+  write_config "" 'enabled = "nope"'
+  run --separate-stderr ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         not loaded  calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${stderr}" == "daemons: warn : [daemon.wiki-compile] enabled = 'nope' is neither true nor false — wiki-compile stays on" ]] \
+    || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${output}" != *"warn"* ]] || { echo "${output}"; return 1; }
 }
 
 @test "daemons off writes enabled = false into that stanza only, then reloads without the job" {
@@ -178,4 +234,40 @@ bootstraps_of() { grep -c "^launchctl bootstrap .*${LAUNCHD_LABEL_PREFIX}\.$1\.p
 @test "glass-atrium routes the daemons subcommand to the switch (usage error exits 2)" {
   run bash "${GA}/glass-atrium" daemons frobnicate
   [[ "${status}" -eq 2 && "${output}" == *"usage: glass-atrium daemons"* ]] || { echo "${status} ${output}"; return 1; }
+}
+
+@test "the entry point's newline IFS keeps the usage and refusal messages on one line" {
+  # glass-atrium runs with IFS=$'\n\t' — a bare "${array[*]}" would put each name on its own line
+  run bash "${GA}/glass-atrium" daemons frobnicate
+  [[ "${status}" -eq 2 ]] || { echo "${status} ${output}"; return 1; }
+  [[ "${lines[0]}" == "usage: glass-atrium daemons [list | on <name> | off <name>]   (names: autoagent-cycle wiki-compile)" ]] \
+    || { echo "${output}"; return 1; }
+  run bash "${GA}/glass-atrium" daemons off monitor
+  [[ "${status}" -eq 2 ]] || { echo "${status} ${output}"; return 1; }
+  [[ "${lines[0]}" == "daemons: 'monitor' cannot be switched — only the jobs that call Claude can: autoagent-cycle wiki-compile" ]] \
+    || { echo "${output}"; return 1; }
+}
+
+@test "daemons list runs under the entry point's strict mode with a switched-off job and a bad value" {
+  write_config "enabled = false" 'enabled = "nope"'
+  loaded_listing monitor
+  run bash "${GA}/glass-atrium" daemons list
+  [[ "${status}" -eq 0 ]] || { echo "${status} ${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        not loaded"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         not loaded"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"daemons: warn : [daemon.wiki-compile] enabled = 'nope'"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"On but not loaded: monitor-log-rotate pg-backup wiki-compile —"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "a dry run counts only the jobs it would load, not the switched-off ones" {
+  write_config "enabled = false" "enabled = false"
+  render_plists
+  : >"${REC}"
+  DRY_RUN=true LOAD_LAUNCHD=true
+  run load_launchd_jobs
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  local want=$((${#LAUNCHD_JOBS[@]} - 2))
+  [[ "${output}" == *"would load ${want}/${#LAUNCHD_JOBS[@]} jobs (2 switched off, no launchctl invoked)"* ]] || { echo "${output}"; return 1; }
+  [[ "$(grep -c 'dry-run: would load ' <<<"${output}")" -eq "${want}" ]] || { echo "${output}"; return 1; }
+  [[ ! -s "${REC}" ]] || { cat "${REC}"; return 1; }
 }

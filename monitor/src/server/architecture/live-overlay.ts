@@ -25,6 +25,7 @@ import {
 	STALE_MULTIPLIER,
 	expectedIntervalMinutes,
 } from "../schedule-next-fire.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 
 export interface OverlayLogger {
 	warn(obj: object, msg?: string): void;
@@ -222,8 +223,11 @@ async function getLiveOverlayUncached(
 // ----- queries --------------------------------------------------------------
 
 async function queryDaemons(prisma: PrismaClient): Promise<DaemonLiveStatus[]> {
-	const [rows, installAnchor] = await queryDaemonAggRows(prisma);
-	return resolveDaemonStatuses(rows, Date.now(), installAnchor);
+	const [[rows, installAnchor], switchedOff] = await Promise.all([
+		queryDaemonAggRows(prisma),
+		readSwitchedOffDaemons(),
+	]);
+	return resolveDaemonStatuses(rows, Date.now(), installAnchor, switchedOff);
 }
 
 /**
@@ -277,12 +281,16 @@ export async function queryInstallAnchor(
  * within cadence ⇒ the real last_status. No new enum — 'stale' reuses DAEMON_STATUS_TONE.
  * installAnchor = min(started_at) across all daemon_runs (queryInstallAnchor); null ⇒ no
  * escalation (unknown/empty history stays fresh-install-safe).
+ * switchedOff = the daemons the user turned off (`glass-atrium daemons off`, read by daemon-switches.ts):
+ * such a daemon is not expected to run, so its verdict is 'disabled' ahead of every clock rule —
+ * never 'stale' however long it has been silent. Its last run and staleness are still reported.
  * Verdict lands on both `status` and `effective_status` — the name /api/health/daemons mirrors.
  */
 export function resolveDaemonStatuses(
 	rows: DaemonAggRow[],
 	now: number,
 	installAnchor: Date | null,
+	switchedOff: ReadonlySet<string> = new Set(),
 ): DaemonLiveStatus[] {
 	const byName = new Map<string, DaemonAggRow>();
 	for (const row of rows) {
@@ -296,15 +304,17 @@ export function resolveDaemonStatuses(
 	return DAEMON_NAMES.map((name): DaemonLiveStatus => {
 		const row = byName.get(name);
 		const cadence = EXPECTED_CADENCE_MINUTES[name];
+		const isSwitchedOff = switchedOff.has(name);
 		if (row === undefined || row.last_run_at === null) {
 			// No usable last run. Default 'missing' (info) is fresh-install-safe; escalate to
 			// 'stale' (crit) only when the anchor proves a full cadence window has elapsed since
 			// the system first ran — the daemon has missed its entire first interval (dead).
 			const isDead = isSystemOlderThanCadence(installAnchor, now, cadence);
-			const verdict = isDead ? "stale" : "missing";
+			const verdict = isSwitchedOff ? "disabled" : isDead ? "stale" : "missing";
 			return {
 				daemon_name: name,
 				effective_status: verdict,
+				switched_off: isSwitchedOff,
 				last_run_at: null,
 				staleness_minutes: null,
 				node_ids: [...(DAEMON_NODE_BINDINGS[name] ?? [])],
@@ -315,10 +325,15 @@ export function resolveDaemonStatuses(
 			(now - row.last_run_at.getTime()) / 60_000,
 		);
 		const isOverdue = stalenessMinutes > cadence * STALE_MULTIPLIER;
-		const verdict = isOverdue ? "stale" : (row.last_status ?? "missing");
+		const verdict = isSwitchedOff
+			? "disabled"
+			: isOverdue
+				? "stale"
+				: (row.last_status ?? "missing");
 		return {
 			daemon_name: name,
 			effective_status: verdict,
+			switched_off: isSwitchedOff,
 			last_run_at: row.last_run_at.toISOString(),
 			staleness_minutes: stalenessMinutes,
 			node_ids: [...(DAEMON_NODE_BINDINGS[name] ?? [])],
@@ -436,6 +451,7 @@ function emptyDaemons(): DaemonLiveStatus[] {
 		(name): DaemonLiveStatus => ({
 			daemon_name: name,
 			effective_status: "missing",
+			switched_off: false,
 			last_run_at: null,
 			staleness_minutes: null,
 			node_ids: [...(DAEMON_NODE_BINDINGS[name] ?? [])],

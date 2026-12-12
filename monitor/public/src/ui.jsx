@@ -3059,6 +3059,8 @@ function resolveBadge(key) {
 // missing = 0 run rows → info (safe default for a new install). 'Installed but never ran' is
 // promoted to stale (crit) by the server (resolveDaemonStatuses) once the system has been up longer than 1 cadence
 // since the install anchor (min(started_at)) — only a genuinely new install (under one cadence) stays info.
+// disabled = the user switched the daemon off (`glass-atrium daemons off`); the server emits it ahead of
+// every clock rule, so a switched-off daemon reads neutral 'Off', never crit 'Overdue'.
 const DAEMON_STATUS_TONE = {
   ok:                { tone: 'ok',      label: BADGE_TONE_META.ok.label },
   partial:           { tone: 'warn',    label: 'Warning' },
@@ -3068,6 +3070,7 @@ const DAEMON_STATUS_TONE = {
   quota_exceeded:    { tone: 'warn',    label: 'Usage limit' },
   apply_failed:      { tone: 'crit',    label: 'Apply failed' },
   apply_unavailable: { tone: 'warn',    label: 'Apply unavailable' },
+  disabled:          { tone: 'neutral', label: 'Off' },
 };
 
 function daemonStatusTone(status) {

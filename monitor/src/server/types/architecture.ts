@@ -4,8 +4,10 @@
 export type DaemonLiveStatus = {
 	daemon_name: string;
 	// Cross-route daemon verdict — /api/health/daemons carries the same field name.
-	// Overdue ⇒ 'stale' · otherwise the last reported status · never reported ⇒ 'missing'.
+	// Switched off ⇒ 'disabled' · overdue ⇒ 'stale' · otherwise the last reported status · never reported ⇒ 'missing'.
 	effective_status: string;
+	// The user turned this daemon off (`glass-atrium daemons off`) — it is not expected to run.
+	switched_off: boolean;
 	last_run_at: string | null;
 	staleness_minutes: number | null;
 	// Mermaid node ids bound to this daemon (DAEMON_NODE_BINDINGS) — ring overlay target.
