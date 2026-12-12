@@ -6,7 +6,12 @@ Protected invariants:
     and an agent that would not fit is deferred (returned, not built), never failed;
 (3) the reserve leaves the pre-verify cap out when pre-verify is skipped;
 (4) the ledger charges each call at its per-call cap — the worst case, never an undercount;
-(5) a malformed ceiling arrives as "0.00" (loader fails closed) → no agent starts.
+(5) a malformed ceiling arrives as "0.00" (loader fails closed) → no agent starts;
+(6) a ceiling below one agent's reserve says so by name, not as "budget reached";
+(7) the worker and the pre-verify call each charge the ledger at their cap;
+(8) a cycle never starts on a config that would drop or break the ceiling — an unusable
+    file, a rejected ceiling, or a per-call cap that is not an amount exits
+    DAEMON_CONFIG_INVALID with a FATAL line, with or without a ceiling set.
 
 No database: seal_pg_reach covers every PG seam, build_patch_result is a stand-in that
 charges the ledger the way the real worker + pre-verify calls do.
@@ -19,7 +24,7 @@ from __future__ import annotations
 import io
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -130,6 +135,19 @@ class TestCycleBudgetCeiling(unittest.TestCase):
         self.assertEqual(self._loop("0.00"), list(_AGENTS))
         self.assertEqual(self.built, [])
 
+    def test_a_ceiling_below_one_reserve_is_named_as_such(self) -> None:
+        # 15.00 per agent (10.00 + 5.00) — a 12.00 ceiling can never start one
+        self.assertEqual(self._loop("12.00"), list(_AGENTS))
+        self.assertEqual(self.built, [])
+        stderr = self.stderr.getvalue()
+        self.assertIn("cycle budget 12.00 USD is below one agent's reserve of 15.00 USD", stderr)
+        self.assertIn("worker cap 10.00 + pre-verify cap 5.00", stderr)
+        self.assertNotIn("reached", stderr)
+
+    def test_the_below_reserve_line_leaves_out_a_skipped_pre_verify(self) -> None:
+        self.assertEqual(self._loop("9.00", skip_pre_verify=True), list(_AGENTS))
+        self.assertIn("reserve of 10.00 USD (worker cap 10.00)", self.stderr.getvalue())
+
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class TestCycleSpendLedger(unittest.TestCase):
@@ -156,6 +174,106 @@ class TestCycleSpendLedger(unittest.TestCase):
         ):
             dc._invoke_haiku_cli(prompt="p", claude_bin="claude", timeout_sec=5)
         self.assertEqual((ledger.charged, ledger.calls), (Decimal(_WORKER_CAP), 1))
+
+    def test_the_pre_verify_call_charges_the_ledger(self) -> None:
+        ledger = dc.CycleSpendLedger(ceiling=Decimal("40.00"))
+        completed = SimpleNamespace(returncode=0, stdout="", stderr="")
+        patch = dc.PatchProposal(
+            target_file="agents/dev-a.md",
+            rationale="r",
+            proposed_diff="@@ -1 +1 @@\n-a\n+b\n",
+            touched_frontmatter=False,
+            estimated_added_lines=1,
+            raw_response="",
+            parse_mode="strict",
+        )
+        with (
+            mock.patch.object(dc, "_CYCLE_LEDGER", ledger),
+            mock.patch.object(dc, "PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
+            mock.patch.object(dc, "_build_pre_verify_prompt", lambda _patch, _pattern: "p"),
+            mock.patch.object(dc, "resolve_verifier_model", lambda: "verifier-model"),
+            mock.patch.object(dc.subprocess, "run", return_value=completed) as run,
+        ):
+            dc.run_pre_verify(patch, _pattern("dev-a"), claude_bin="claude", timeout_sec=5)
+        run.assert_called_once()
+        self.assertEqual((ledger.charged, ledger.calls), (Decimal(_PRE_VERIFY_CAP), 1))
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestCycleBudgetConfigGate(unittest.TestCase):
+    """_main exits DAEMON_CONFIG_INVALID before run_cycle on a config that drops or breaks the ceiling."""
+
+    def setUp(self) -> None:
+        self.pg_reach = seal_pg_reach(self)
+        self.run_cycle = mock.MagicMock(side_effect=AssertionError("run_cycle reached past the gate"))
+        for name, value in (
+            ("HAS_PAUSE_LIB", False),
+            ("run_cycle", self.run_cycle),
+            ("KNOB_ERRORS", {}),
+            ("VALUE_ERRORS", {}),
+            ("CONFIG_FILE_ERROR", ""),
+            ("CYCLE_BUDGET_ERROR", ""),
+            ("CYCLE_MAX_BUDGET_USD", ""),
+            ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
+            ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
+        ):
+            patcher = mock.patch.object(dc, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def tearDown(self) -> None:
+        self.assertEqual(self.pg_reach, [])
+
+    def _run_main(self, argv: list[str], **config: str) -> tuple[int, list[str]]:
+        stderr = io.StringIO()
+        with (
+            mock.patch.multiple(dc, **config) if config else nullcontext(),
+            mock.patch.object(sys, "stdin", io.StringIO("")),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(stderr),
+        ):
+            rc = dc._main(argv)
+        return rc, [line for line in stderr.getvalue().splitlines() if "FATAL" in line]
+
+    def test_an_unusable_config_file_fails_the_cycle(self) -> None:
+        reason = "JSONDecodeError: Expecting ',' delimiter: line 1 column 30 (char 29)"
+        for argv in ([], ["--dry-run"]):
+            with self.subTest(argv=argv):
+                rc, fatal = self._run_main(argv, CONFIG_FILE_ERROR=reason)
+                self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
+                self.assertEqual(len(fatal), 1, fatal)
+                self.assertIn("daemon-config.json could not be used (JSONDecodeError", fatal[0])
+                self.assertIn("cycle_max_budget_usd included", fatal[0])
+        self.run_cycle.assert_not_called()
+
+    def test_a_rejected_ceiling_fails_the_cycle(self) -> None:
+        reason = '"40" is not a valid cycle budget (allowed: a 2-decimal string such as "40.00")'
+        rc, fatal = self._run_main(
+            [], CYCLE_BUDGET_ERROR=reason, CYCLE_MAX_BUDGET_USD="0.00"
+        )
+        self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
+        self.assertEqual(len(fatal), 1, fatal)
+        self.assertIn('daemon-config.json cycle_max_budget_usd="40" is not a valid', fatal[0])
+        self.run_cycle.assert_not_called()
+
+    def test_a_per_call_cap_that_is_not_an_amount_fails_the_cycle_without_a_ceiling(self) -> None:
+        for key, value in (
+            ("WORKER_MAX_BUDGET_USD", "ten"),
+            ("WORKER_MAX_BUDGET_USD", "NaN"),
+            ("PRE_VERIFY_MAX_BUDGET_USD", "-1.00"),
+        ):
+            with self.subTest(key=key, value=value):
+                rc, fatal = self._run_main([], **{key: value})
+                self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
+                self.assertEqual(len(fatal), 1, fatal)
+                self.assertIn(f"{key.lower()}={value!r} is not a USD amount", fatal[0])
+        self.run_cycle.assert_not_called()
+
+    def test_a_clean_config_reaches_the_cycle(self) -> None:
+        self.run_cycle.side_effect = RuntimeError("reached")
+        with self.assertRaises(RuntimeError):
+            self._run_main(["--dry-run"])
+        self.run_cycle.assert_called_once()
 
 
 if __name__ == "__main__":
