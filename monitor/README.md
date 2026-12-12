@@ -63,14 +63,16 @@ routing key, `label` the displayed (English UI) name.
 
 ### Frontend (no bundler · esbuild precompile)
 
-- **React 18.3.1 UMD** (`react` / `react-dom` UMD CDN)
+- **React 18.3.1 UMD** (`react` / `react-dom` production builds)
+- **No CDN**: every browser library, stylesheet and font is a repository copy under `public/assets/vendor/npm/<package>@<version>/`, byte for byte from the npm tarball and pinned by `vendor-assets.json` — the UI works with no internet. `npm run vendor:assets` refetches them after a version bump
 - **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to IIFE-format (`--format=iife`, `--jsx=transform`) `public/dist/*.js`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
 - **Load-order dependency**: `tweaks-panel → ui → screens/* → app` (window-globals) — guaranteed by the `<script src="dist/...">` order in `index.html`
-- **Tailwind CDN (JIT)** + in-house token CSS (`public/styles/tokens.css`, `base.css`) — the clauded-docs viewer depends on runtime className scanning, so do NOT replace this with a PostCSS build
+- **Tailwind 3.4.17, precompiled**: `public/styles/tailwind.css` is committed, built by `npm run build:css` from the classes in `public/index.html` + `public/src/` with the theme in `public/tailwind-config.js`; `test/tailwind.static-css.unit.test.ts` fails while it is stale. After adding a class to a screen, run `npm run build:css`. A class only a variable names (`text-${tone}`) needs a safelist entry in `tailwind.config.cjs`. Stored HTML documents carry their own utility classes, which no source names: the document viewer starts the vendored Tailwind runtime for those only (`public/tailwind-runtime-loader.js`)
+- In-house token CSS (`public/styles/tokens.css`, `base.css`)
 - **Charts**: Recharts 2.15.4 UMD (with the `prop-types` UMD peer dep)
-- **Architecture diagrams**: Mermaid 11 CDN (`mermaid.render()` to SVG, `startOnLoad:false`) + svg-pan-zoom 3.6.2 (wheel zoom + drag pan)
+- **Architecture diagrams**: Mermaid 11.15.0, the same bytes as the installed dependency (`mermaid.render()` to SVG, `startOnLoad:false`) + svg-pan-zoom 3.6.2 (wheel zoom + drag pan)
 - **Document-viewer extras**: highlight.js 11 (agent-only YAML/JSON syntax highlight) · marked 13 (Outcome markdown parser) · DOMPurify 3 (sanitizer)
-- **Fonts**: Pretendard + JetBrains Mono CDN
+- **Fonts**: Pretendard (variable) + JetBrains Mono (variable), self-hosted through `public/styles/fonts.css`
 
 ## Directory Layout
 
@@ -111,9 +113,11 @@ monitor/
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
-    ├── index.html              # CDN script tags + dist/* load order
+    ├── index.html              # same-origin script tags + dist/* load order
+    ├── tailwind-config.js      # Tailwind theme (static build + the viewer's runtime)
+    ├── assets/vendor/npm/      # browser libraries + fonts, copied from npm tarballs (vendor:assets)
     ├── dist/                   # esbuild output (build:jsx) — *.js IIFE
-    ├── styles/                 # tokens.css + base.css
+    ├── styles/                 # tokens.css + base.css + tailwind.css (build:css, committed) + fonts.css
     └── src/
         ├── app.jsx             # NAV registry + screen dispatcher
         ├── ui.jsx              # shared UI helpers
