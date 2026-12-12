@@ -106,9 +106,12 @@ if ((context_tokens <= context_threshold)); then
   exit 0
 fi
 
-# 5. STDERR advisory fire (no stdout JSON · not a block · exit 0).
+# 5. STDERR advisory fire + stdout additionalContext for the model (not a block · exit 0).
 tokens_k=$((context_tokens / 1000))
 reason="Context-budget advisory: the most recent turn carried ~${tokens_k}k context tokens (cache_read), past the $((context_threshold / 1000))k per-turn-occupancy threshold — context drift degrades system-rule adherence at 80k+ (GLOBAL_RULES Context Engineering). Compact completed sections now: snip finished tool results to summaries, drop redundant context, summarize before the 80% auto-compact boundary. Non-blocking — the spawn proceeds. NOTE: cache_read is a per-turn occupancy PROXY and the persisted row lags the live turn by ~1 turn. This complements (does NOT duplicate) the lifetime-SUM session-cost advisory."
 printf '[context-budget-advisory] %s\n' "${reason}" >&2
+# stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+hook_add_advisory "[context-budget-advisory] ${reason}"
+hook_flush_advisory PreToolUse
 
 exit 0

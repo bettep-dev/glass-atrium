@@ -18,21 +18,19 @@ name: release
   push:
     tags: ["v*"]
 
-# Least privilege: only the write scope a Release needs. `contents: write` is
-# REQUIRED here (unlike ci.yml's deny-all) because `gh release create` creates a
-# Release object + uploads assets — a read-only token would 403. This is scoped
-# to release.yml alone; ci.yml keeps its own `permissions: {}` deny-all.
-#
-# SECURITY (audited-safe): no OIDC (`id-token: write`) block — this workflow
-# authenticates to GitHub itself via the ambient, keyless `github.token`, which
-# needs no OIDC exchange. OIDC would only matter if a step federated into an
-# external cloud (none does). Omitting `id-token` keeps the token surface tight.
+# Least privilege: the workflow token is deny-all, and the one job below gets
+# exactly the three write scopes it uses.
+#   - `contents: write`: `gh release create` creates a Release object and uploads
+#     assets; a read-only token would 403.
+#   - `id-token: write` + `attestations: write`: the provenance step requests a
+#     short-lived OIDC token from GitHub's own issuer (no external cloud, no
+#     stored key) to sign a build-provenance attestation for each asset, and
+#     stores it in this repository's attestation store.
 # The GH_TOKEN is NOT declared at the workflow/job level: it is set STEP-SCOPED
 # (see the two `env: GH_TOKEN:` blocks below) so only the two steps that
 # actually call `gh` see it — the manifest-verify / tag-assert / build steps run
 # with no GH_TOKEN in their environment (least-privilege token exposure).
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -42,6 +40,10 @@ jobs:
   publish:
     name: publish GitHub Release (manifest + hashed bundle)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,6 +153,18 @@ jobs:
       # Stage manifest.json + the hashed bundle into a runner temp dir.
       - name: Build release assets
         run: ./scripts/publish-release.sh build --out "${RUNNER_TEMP}/release"
+
+      # Build provenance: a signed statement that these exact asset bytes were
+      # built by this workflow, from this commit, in this repository. Users can
+      # check it with `gh attestation verify <asset> --repo bettep-dev/glass-atrium`
+      # (see SECURITY.md). The per-file SHA-256 manifest proves integrity; this
+      # adds the origin.
+      - name: Attest build provenance for the release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/manifest.json
+            ${{ runner.temp }}/release/glass-atrium-bundle-*.tar.gz
 
       # Upload both assets to a Release for the pushed tag. gh resolves
       # owner/repo from the github context — no URL hardcoded.
