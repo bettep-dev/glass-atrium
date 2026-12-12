@@ -33,6 +33,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor UI loads nothing from the internet: Tailwind is precompiled to a
   committed stylesheet (`npm run build:css`), and its libraries and fonts are
   served from repository copies of their npm packages (`npm run vendor:assets`).
+- Monitor pages carry less text and fewer controls: counts shown twice, hint
+  lines under cards and empty states, the automatic-resume record button at the
+  foot of Queue's Sessions, and single-key shortcuts with their key list are
+  gone. Enter on a list row, Cmd/Ctrl+Enter to send, Esc and the arrow keys
+  stay. System map's open control is an icon button with an accessible label.
 
 ### Fixed
 
@@ -54,6 +59,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
+- The monitor's full-screen viewer covers the whole window; a 12px band of the
+  page no longer shows above it. An untagged Queue row no longer leaves an empty
+  tag column, touch screens keep their native scrollbar on the sign-in page,
+  phone tap targets of segmented choices reach 44px, and a cut remote-device
+  label opens in full on a press.
 
 ## [1.0.5] - 2026-11-27
 
