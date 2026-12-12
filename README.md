@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
-![Node 24](https://img.shields.io/badge/node-24.x-339933?logo=nodedotjs&logoColor=white)
+![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
 
@@ -24,6 +24,7 @@
 > [!WARNING]
 > - Once installed, background daemons start running **automatically**.
 >   - Some of them call Claude on a daily schedule, so tokens (and cost) are spent even if you never touch it.
+>   - Two of the five call Claude: autoagent-cycle and wiki-compile. Switch either off with `glass-atrium daemons off <name>` (`glass-atrium daemons list` shows the switches); the monitor, log rotation and DB backup always run.
 > - This harness is a **high-token-usage system**.
 >   - Because the orchestrator splits a single request across a team of specialist agents, one request fans out into many subagent calls, and token consumption can run to several times that of a single agent.
 > - That said, these tokens are not billed per use through a direct Anthropic API connection.
@@ -59,7 +60,7 @@
 - On top of that, a default install alone adds five things that come together as one coherent system.
   - A **capability-routed fleet of specialist agents** in place of a single general-purpose prompt (developers per stack, plus QA, planning, research, reporting, design, security, wiki, and meta)
   - A **layered rule system** that defines, in a matrix, which agent loads which rules
-  - A **lifecycle hook pipeline** that enforces those rules (secrets, dangerous commands, budgets, deliverables) *mechanically* at every tool boundary
+  - A **lifecycle hook pipeline** that checks those rules (secrets, dangerous commands, budgets, deliverables) at every tool boundary
   - A **real-time monitoring dashboard** (the Atrium Monitor) that gathers every cost, outcome, and agent event in one place
   - A **self-improvement loop** designed to turn recurring failures into agent-instruction patches
     - Automatic instruction patches apply only after they win a live trial against the unchanged instructions, and risky changes apply only after user approval.
@@ -87,8 +88,8 @@
   - It *decomposes* your intent into sub-tasks, *delegates* each one to a specialist, and *synthesizes* the results.
   - It holds the full context alone and keeps control at every delegation boundary.
 - The only work it does itself is a tiny fix where handing it off would cost more than the work, and it first tells you why in one line.
-  - Targets a hook blocks, so they are always delegated: harness paths · sensitive files such as `.env`, credentials, and keys · new document files · the target files of an in-progress (`implementing`) plan
-  - If the plan list cannot be read, the edit is blocked (fail closed).
+  - Targets a hook blocks, so they are always delegated: sensitive files such as `.env`, credentials, and keys, judged on the path as written and on its physical path
+  - If the hook cannot judge a target path, the edit is blocked (fail closed).
 - The opposite model, the **Handoff Pattern** (agents transferring control directly among themselves), is **deliberately not supported** — and that is precisely the point.
 - **Delegation and recovery**
   - Each sub-task is routed by capability rather than by keyword or alias matching, so it is always clear who is doing what.
@@ -98,7 +99,7 @@
 - **Limits**
   - Per-agent turn budget: the harness applies it as a hard cap at spawn time.
   - Concurrency cap: the workflow engine runtime enforces it.
-  - Spawn depth: bounded structurally rather than by a policy number — no agent's frontmatter grants a re-spawn tool (Agent/Task/Workflow), and that tool list is frozen at spawn time.
+  - Spawn depth: bounded structurally rather than by a policy number — no agent's frontmatter grants a re-spawn tool (Agent/Task/Workflow), and that tool list is frozen at spawn time. A `claude` process started from a shell is outside this bound and falls under the `MAX_DEPTH=2` policy below.
 - **Mechanical layer and discipline layer** — the repository's rule files describe themselves the same way.
   - Mechanical layer (real code): the PreToolUse hook pipeline · harness integrity detection that compares the install against the release manifest (`glass-atrium doctor` — it detects rather than blocks; `glass-atrium update` restores) · the spawn-time tool freeze
   - Discipline (honor-system) layer: delegation retry, fallback, and escalation · the `MAX_DEPTH=2` policy number and its depth counting
@@ -144,12 +145,12 @@
 - **Fleet of specialist agents** — routed by a capability registry (`agent-registry.json`) rather than by keyword (developers per stack, plus QA, planning · research · reporting, design, security, wiki, and meta).
 - **Layered rule system** — a global charter (`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), core cross-cutting rules (`rules/`), and per-scope rules (`scoped/`), bound together by an explicit compliance matrix.
   - The rules loaded in every session hold only the sentences every session needs; the detail lives in reference files read on demand.
-    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 69,405 UTF-16 units
+    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 79,104 UTF-16 units
       - The largest share is the always-loaded rule `rules/glass-atrium/orchestrator-role.md` (66,061 → 775 units) — its body moved to the on-demand `skills/glass-atrium-ops-orchestrator-role.md`, leaving only a stub.
-    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,504 units), added by the SessionStart hook.
-    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 99,449 bytes
+    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,731 units), added by the SessionStart hook.
+    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,557 bytes
   - A CI test (`scripts/test/startup-budget.bats`) keeps the always-loaded set under 145,000 UTF-16 units.
-- **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that mechanically enforce secrets, dangerous commands, budgets, and outcome records at every tool boundary.
+- **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that check secrets, dangerous commands, budgets, and outcome records at every tool boundary. The dangerous-command filter is a heuristic safety net, not a security boundary.
 - **Self-improvement loop** — the autoagent daemon (`autoagent/`) is designed to turn accumulated outcome records and correction signals into agent-instruction patches.
   - It auto-applies only safe patches, keeps the original before each apply, and restores it if verification fails.
   - Risky changes (deletion, external calls, permissions, agent identity, and the like) go to a user-approval queue.
@@ -185,6 +186,7 @@
   - Daemon cards: the model for self-improvement and wiki-compile calls · a per-call budget cap · effort and output-token limits for each generation and pre-verify stage
     - The budget is not a monthly billing limit but a per-call hard cap that stops a single call from running away.
     - The daemon reads `daemon-config.json` once per cycle and applies it; a drift warning appears when the saved value differs from the one actually applied.
+    - To cap a whole self-improvement cycle, add `"cycle_max_budget_usd": "40.00"` (any 2-decimal amount) to `daemon-config.json`. Each call counts at its per-call cap, and once the next agent would not fit, the rest wait for the next cycle. Unset means no cycle cap; a malformed value stops generation until it is fixed.
 - **Owner queue** — on the monitor's **Queue** screen you answer the decisions and reports that sessions post, and send work orders to sessions.
   - The screen is a desk that fills one PC screen (for a phone, see Remote access below), and its three columns stay put: the session list on the left · the item list in the middle · **Orders** on the right.
     - A decision or report picked from the list opens in the middle column as a one-page sheet in place of the list, and you answer in the input below the sheet.

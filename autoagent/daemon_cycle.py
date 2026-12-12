@@ -48,6 +48,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from enum import IntEnum
 from fractions import Fraction
@@ -276,8 +277,48 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     PRE_VERIFY_MAX_BUDGET_USD,
     TIER_KNOBS,
     KNOB_ERRORS,
+    CYCLE_MAX_BUDGET_USD,
+    CYCLE_BUDGET_ERROR,
+    VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
+
+
+@dataclass
+class CycleSpendLedger:
+    """Worst-case spend of one cycle's worker and pre-verify calls.
+
+    The CLI runs with --output-format text, so the loop never learns a call's real
+    cost. Each call is charged at its own --max-budget-usd cap instead: the most it
+    may spend. ``charged`` therefore never undercounts, and a cycle that stops at
+    the ceiling has spent at most that much (plus the retries of the agent it was
+    on, see _run_generation_loop).
+
+    ceiling None = no ceiling (daemon-config.json cycle_max_budget_usd unset).
+    """
+
+    ceiling: Decimal | None
+    charged: Decimal = Decimal("0.00")
+    calls: int = 0
+
+    def charge(self, per_call_cap: str) -> None:
+        self.charged += Decimal(per_call_cap)
+        self.calls += 1
+
+    def has_room_for(self, amount: Decimal) -> bool:
+        return self.ceiling is None or self.charged + amount <= self.ceiling
+
+
+def _parse_cycle_ceiling(value: str) -> Decimal | None:
+    """daemon-config.json cycle_max_budget_usd → Decimal; "" → None (no ceiling).
+
+    The loader already validated the shape (a malformed value arrives as "0.00").
+    """
+    return Decimal(value) if value else None
+
+
+# The current cycle's ledger — replaced at the start of every run_cycle.
+_CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD))
 
 # Per-cycle agent cap sentinel — 0/negative/None → unlimited (ALL agents).
 # Positive int → ceiling. cost_guard is informational only (not a gate).
@@ -2721,6 +2762,7 @@ def _invoke_haiku_cli(
             parse_mode="skipped",
         ), 0
     tier_argv, env = _get_tier_call("worker")
+    _CYCLE_LEDGER.charge(WORKER_MAX_BUDGET_USD)
     started = time.perf_counter()
     try:
         completed = subprocess.run(  # nosec — list form, no shell=True
@@ -5787,6 +5829,7 @@ def run_pre_verify(
     # AD-9: resolve the verifier model (warns on same-class-as-author, advisory).
     verifier_model = resolve_verifier_model()
     tier_argv, env = _get_tier_call("pre_verify")
+    _CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
 
     try:
         completed = subprocess.run(  # nosec — list form, no shell=True
@@ -15618,6 +15661,14 @@ def run_cycle(
     for _warn_line in _pg_import_degradation_lines():
         sys.stderr.write(_warn_line)
     agent_cap = _resolve_agent_limit(limit)
+    global _CYCLE_LEDGER
+    _CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD))
+    if CYCLE_BUDGET_ERROR:
+        sys.stderr.write(
+            f"[daemon-cycle] CRIT: daemon-config.json cycle_max_budget_usd rejected — "
+            f"{CYCLE_BUDGET_ERROR}; no agent is generated this cycle until it is fixed "
+            f"(path={DAEMON_CONFIG_PATH})\n"
+        )
     report = CycleReport(
         cycle_date=now.strftime("%Y-%m-%d"),
         generated_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -15629,6 +15680,8 @@ def run_cycle(
             "agent_cap": agent_cap,
             "worker_max_budget_usd_per_call": WORKER_MAX_BUDGET_USD,
             "pre_verify_max_budget_usd_per_call": PRE_VERIFY_MAX_BUDGET_USD,
+            # "" = no ceiling. Each call is charged at its per-call cap (worst case).
+            "cycle_max_budget_usd": CYCLE_MAX_BUDGET_USD,
             "skip_haiku": str(skip_haiku),
             "skip_pre_verify": str(skip_pre_verify),
         },
@@ -15701,7 +15754,7 @@ def run_cycle(
             # cycle continues.
             emit_corpus_audit(corpus_signal, report.cycle_date)
 
-    _run_generation_loop(
+    deferred_agents = _run_generation_loop(
         report,
         agent_groups,
         GenerationRun(
@@ -15713,6 +15766,9 @@ def run_cycle(
             power=power,
         ),
     )
+    report.cost_guard["cycle_charged_usd"] = str(_CYCLE_LEDGER.charged)
+    report.cost_guard["cycle_calls"] = _CYCLE_LEDGER.calls
+    report.cost_guard["cycle_deferred_agents"] = len(deferred_agents)
 
     # Just before cycle end, UPSERT the loop_event row directly to PG.
     # skip_loop_emit=True → block the PG call in unit-test / preflight paths.
@@ -15857,10 +15913,11 @@ def _run_generation_loop(
     report: CycleReport,
     agent_groups: list[tuple[str, list[Pattern]]],
     run: GenerationRun,
-) -> None:
+) -> list[str]:
     """Per-agent generation loop — gates, then one routed row per agent.
 
-    Appends each row to ``report.patches``. The promotion tier is a label only; a
+    Appends each row to ``report.patches``. Returns the agents the cycle budget
+    deferred to the next cycle (empty when there is no ceiling or it was not reached). The promotion tier is a label only; a
     candidate bound to a live pre-registration stays pending auto, and
     resolve_floor_terminalization terminalizes every other auto candidate.
     """
@@ -15869,11 +15926,22 @@ def _run_generation_loop(
     # PG gates in full-real mode only — skipped under skip_haiku and skip_loop_emit (test/preflight)
     if not run.skip_haiku and not run.skip_loop_emit:
         agent_groups = _drop_trial_held_agents(agent_groups)
+    # One agent's first pass: one worker call and one pre-verify call, each at its cap.
+    # The gate is checked before an agent starts; an agent already started finishes its
+    # own retries, so a cycle can pass the ceiling by at most that agent's retry calls.
+    agent_reserve = Decimal(WORKER_MAX_BUDGET_USD) + (
+        Decimal("0.00") if run.skip_pre_verify else Decimal(PRE_VERIFY_MAX_BUDGET_USD)
+    )
+    deferred: list[str] = []
     for agent, agent_patterns in agent_groups:
         if not run.skip_haiku and not run.skip_loop_emit:
             agent_patterns = _drop_gated_patterns(agent, agent_patterns, run.regression_gate)
             if not agent_patterns:
                 continue
+        if not run.skip_haiku and not _CYCLE_LEDGER.has_room_for(agent_reserve):
+            # Not a failure: the agent keeps its patterns and is picked up next cycle.
+            deferred.append(agent)
+            continue
         report.patches.append(
             build_patch_result(
                 agent,
@@ -15887,6 +15955,14 @@ def _run_generation_loop(
                 preregistration=preregistration,
             )
         )
+    if deferred:
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: cycle budget {_CYCLE_LEDGER.ceiling} USD reached "
+            f"({_CYCLE_LEDGER.calls} calls charged {_CYCLE_LEDGER.charged} USD at their "
+            f"per-call caps) — {len(deferred)} agent(s) deferred to the next cycle: "
+            f"{', '.join(deferred[:10])}\n"
+        )
+    return deferred
 
 
 def _get_preregistration_source(run: GenerationRun) -> PreregistrationSource | None:
@@ -16781,6 +16857,13 @@ def _main(argv: list[str]) -> int:
         )
         sys.stdout.write(json.dumps(results, ensure_ascii=False, indent=2) + "\n")
         return 0
+
+    # A rejected budget/model value already fell back to its default; say so once per key.
+    for key, reason in VALUE_ERRORS.items():
+        sys.stderr.write(
+            flatten_log_field(f"[daemon-config] WARN: {key}={reason} (path={DAEMON_CONFIG_PATH})")
+            + "\n"
+        )
 
     # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob too
     knob_errors = _get_knob_errors("worker", "pre_verify")

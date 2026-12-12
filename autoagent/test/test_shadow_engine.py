@@ -4685,7 +4685,8 @@ class CycleWiringTest(_ShadowFixture):
             ("run_trial_stage", lambda: frozenset()),
             ("run_shadow_stage", lambda *args: None),
             ("run_aa_stage", lambda *args, **kwargs: None),
-            ("_run_generation_loop", lambda *args: called_ahead_of_generation.append(list(calls))),
+            # returns the empty deferred list the real loop returns when no budget is reached
+            ("_run_generation_loop", lambda *args: called_ahead_of_generation.append(list(calls)) or []),
         ):
             self._patch(name, value)
         self._open_writing_stages()
@@ -4729,7 +4730,8 @@ class CycleWiringTest(_ShadowFixture):
                 "_run_generation_loop",
                 lambda _report, groups, _run: generated.append(
                     sorted(agent for agent, _ in dc._drop_trial_held_agents(groups))
-                ),
+                )
+                or [],
             ),
         ):
             self._patch(name, value)

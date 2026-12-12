@@ -54,3 +54,53 @@ _array_pip_names() {
     return 1
   fi
 }
+
+# name==version pairs, case-folded name; a line without an exact pin prints as name==<unpinned>.
+_pins() {
+  python3 -c '
+import re, sys
+out = set()
+for line in sys.stdin:
+    line = line.split("#", 1)[0].strip()
+    if not line or line.startswith("-"):
+        continue
+    m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*([A-Za-z0-9.+!-]+)", line)
+    if m:
+        out.add(re.sub(r"[-_.]+", "-", m.group(1)).lower() + "==" + m.group(2))
+    else:
+        out.add(re.sub(r"[-_.]+", "-", re.split(r"[<>=!~;\[ ]", line, maxsplit=1)[0]).lower() + "==<unpinned>")
+print("\n".join(sorted(out)))
+'
+}
+
+@test "parity: GA_PYTHON_IMPORTS installs the exact pins declared in requirements.txt" {
+  command -v python3 >/dev/null 2>&1 \
+    || skip "python3 absent — the pin comparison has no runner"
+  local declared executed
+  declared="$(_pins <"${GA_ROOT}/requirements.txt")"
+  executed="$(_array_pip_names | _pins)"
+  [[ "${declared}" != *"<unpinned>"* ]] || { printf 'unpinned in requirements.txt:\n%s\n' "${declared}" >&2; return 1; }
+  if [[ "${declared}" != "${executed}" ]]; then
+    printf 'declared (requirements.txt):\n%s\n' "${declared}" >&2
+    printf 'executed (GA_PYTHON_IMPORTS):\n%s\n' "${executed}" >&2
+    return 1
+  fi
+}
+
+@test "requirements-dev.txt pins every CI test package exactly" {
+  command -v python3 >/dev/null 2>&1 \
+    || skip "python3 absent — the pin comparison has no runner"
+  local pins
+  pins="$(_pins <"${GA_ROOT}/requirements-dev.txt")"
+  [[ -n "${pins}" && "${pins}" != *"<unpinned>"* ]] || { printf '%s\n' "${pins}" >&2; return 1; }
+}
+
+@test "the pip install line carries the pins for a missing package" {
+  run bash -c '
+    source "$1/lib/ga-deps.sh"
+    ga_python_import_present() { printf "no\n"; }
+    ga_cmd_python_libs_user
+  ' _ "${GA_ROOT}"
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "python3 -m pip install --user psycopg==3.3.4 psycopg2-binary==2.9.12 PyYAML==6.0.3" ]]
+}

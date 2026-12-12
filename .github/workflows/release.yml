@@ -1,17 +1,15 @@
 # Glass Atrium release publishing — fires on a pushed `v*` tag.
 #
-# SCAFFOLD (E1/T04). This workflow creates a GitHub Release carrying the two
+# This workflow creates a GitHub Release carrying the two
 # update-system assets — manifest.json (version + per-file SHA-256) and the
 # hashed file bundle — over the authenticated GitHub host. The update badge +
 # skill read the release `manifest.json` over HTTPS; integrity is per-file
 # SHA-256 (never raw `main`, no git remote on the consumer).
 #
 # No repo URL is hardcoded: `${{ github.repository }}` and `${{ github.token }}`
-# resolve at runtime. Nothing fires until a user pushes the first `v*` tag —
-# this scaffold creates no remote and no tag on its own.
-#
-#   TODO (PENDING USER STEP): the GitHub repo does not exist yet. Once the user
-#   creates the repo + remote and pushes tag `v<manifest.version>`, this runs.
+# resolve at runtime. It runs once per pushed `v<manifest.version>` tag and
+# creates no tag on its own. GitHub's generated notes (the merged PRs since the
+# previous tag) follow the fixed line; CHANGELOG.md holds the curated summary.
 
 name: release
 
@@ -158,5 +156,6 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Glass Atrium ${manifest_version}" \
             --notes "Glass Atrium release ${manifest_version} (manifest + hashed bundle)." \
+            --generate-notes \
             "${RUNNER_TEMP}/release/manifest.json" \
             "${RUNNER_TEMP}/release/glass-atrium-bundle-${manifest_version}.tar.gz"

@@ -8,4 +8,5 @@
 #
 # The scripts/test suites import stdlib + pytest + in-repo packages only
 # (psycopg is a degrade-on-absence local import), so pytest is the whole set.
-pytest
+# Pinned like requirements.txt, so a new pytest release cannot change CI results on its own.
+pytest==9.2.0
