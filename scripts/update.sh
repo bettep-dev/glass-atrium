@@ -2203,7 +2203,7 @@ update_merge_agent_editable_regions() {
     # body and leaves the run's total at the body count times the ceiling. The file
     # lives in this run's merge dir, so it is created and torn down with the run.
     plan_line="$(GA_ARBITER_RUN_COUNTER="${merge_dir}/arbiter-calls" \
-      python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
+      update_run_with_claude_auth python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
       --target "agents/${base}" --local "${local_file}" --release "${file}" \
       --out "${candidate}" --agent "${base%.md}" \
       --diff-out "${merge_dir}/${base}.resolved.diff" \
@@ -3454,12 +3454,25 @@ update_verify_claude_precondition() {
   update_log "claude precondition ok (resolved in the job env)"
 }
 
-# Headless-guarded auth load: source claude-auth-env.sh's exporter (a launchd job
+# Headless-guarded auth load: claude-auth-env.sh's non-exporting loader (a launchd job
 # cannot use the GUI keychain; the 0600 token file is the headless path). Best-effort.
+# The token is held in CLAUDE_AUTH_TOKEN_HELD, never exported: git, curl, tar, npm, psql
+# and every other child of the update run without it, and only the merge planner — whose
+# gap arbiter makes the claude call — gets it (update_run_with_claude_auth).
 update_headless_load_claude_auth() {
   [[ "${_update_headless}" -eq 1 ]] || return 0
-  if declare -F claude_auth_load_env >/dev/null 2>&1; then
-    claude_auth_load_env || true
+  if declare -F claude_auth_load_token >/dev/null 2>&1; then
+    claude_auth_load_token || true
+  fi
+}
+
+# update_run_with_claude_auth CMD... — CMD with the held token in its environment alone (none held,
+# or an interactive run that loaded none → CMD as is).
+update_run_with_claude_auth() {
+  if declare -F claude_auth_run >/dev/null 2>&1; then
+    claude_auth_run "$@"
+  else
+    "$@"
   fi
 }
 
@@ -4805,8 +4818,8 @@ update_run() {
   update_serialize_begin
 
   # Headless only: open the update_job tracking row (single-active enforced by the
-  # partial unique index → exit 8 on a 2nd active) + load the launchd claude auth
-  # token so the merge stage's gap arbiter inherits it (no-ops interactively).
+  # partial unique index → exit 8 on a 2nd active) + hold the launchd claude auth
+  # token for the merge stage's gap arbiter alone (no-ops interactively).
   update_job_begin
   update_headless_load_claude_auth
 
@@ -5139,7 +5152,7 @@ update_main() {
   # shellcheck source=/dev/null
   source "${lib_dir}/apply-spine.sh"
   # Headless claude auth: a launchd job cannot use the GUI keychain, so the merge
-  # stage's gap arbiter needs the 0600 token file's exporter. Function-only source.
+  # stage's gap arbiter needs the 0600 token file's loader. Function-only source.
   # shellcheck source=/dev/null
   source "${lib_dir}/claude-auth-env.sh"
   # The facade mirror-farm refresh wrapper (incident #58325) — farm_refresh /

@@ -102,12 +102,16 @@ export CLAUDE_BIN="${AUTOAGENT_CLAUDE_BIN}"
 
 # -- Headless claude auth (launchd keychain-bypass) ------------------------
 # A launchd-spawned `claude -p` (non-GUI session) authenticating ONLY via the
-# GUI macOS Keychain OAuth item returns 401; the env token bypasses it. Source
-# the 0600 secrets file (render-claude-auth.sh output) so CLAUDE_CODE_OAUTH_TOKEN
-# is exported into daemon_cycle.py's subprocess env (it spawns claude with full
-# os.environ inheritance). Absent file → loud WARN + keychain fallback. The lib
+# GUI macOS Keychain OAuth item returns 401; the env token bypasses it. Read
+# the 0600 secrets file (render-claude-auth.sh output) with the lib's
+# non-exporting loader. Absent file → loud WARN + keychain fallback. The lib
 # is resolved relative to ~/.glass-atrium/scripts/lib (the canonical store) since
 # daemon-cycle.sh's own dir has no shared lib.
+# The token is held in an unexported variable (CLAUDE_AUTH_TOKEN_HELD) and handed to the two
+# daemon_cycle.py stages that make `claude -p` calls (run_with_claude_auth), never exported to every
+# child: psql, curl, the apply script, the aggregator and the doctor run without it. daemon_cycle.py in
+# turn takes it out of its own environment and adds it to the claude call alone.
+CLAUDE_AUTH_TOKEN_HELD=""
 CLAUDE_AUTH_ENV_LIB="${HOME}/.glass-atrium/scripts/lib/claude-auth-env.sh"
 if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
     # Runtime-resolved HOME-anchored path, not statically followable; the `-f`
@@ -115,16 +119,17 @@ if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
     # SC1091 (file-not-found at lint time) are both expected here.
     # shellcheck disable=SC1090,SC1091
     . "${CLAUDE_AUTH_ENV_LIB}"
-    claude_auth_load_env
+    if declare -F claude_auth_load_token >/dev/null 2>&1; then
+        claude_auth_load_token
+    else
+        # a lib from before the non-exporting loader: export, then hold and unset below
+        claude_auth_load_env
+    fi
 else
     printf '[daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
         "${CLAUDE_AUTH_ENV_LIB}" >&2
 fi
-# The token is held in an unexported variable and handed to the two daemon_cycle.py stages that make
-# `claude -p` calls (run_with_claude_auth), never exported to every child: psql, curl, the apply
-# script, the aggregator and the doctor run without it. daemon_cycle.py in turn takes it out of its
-# own environment and adds it to the claude call alone.
-CLAUDE_AUTH_TOKEN_HELD="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+CLAUDE_AUTH_TOKEN_HELD="${CLAUDE_AUTH_TOKEN_HELD:-${CLAUDE_CODE_OAUTH_TOKEN:-}}"
 unset CLAUDE_CODE_OAUTH_TOKEN
 
 # run_with_claude_auth CMD... — run CMD with the held token in its environment (none held → as is).

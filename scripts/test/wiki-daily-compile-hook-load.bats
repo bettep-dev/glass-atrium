@@ -747,3 +747,37 @@ load_ancestor_walk() {
   log_body | grep -q 'withheld: secret pattern SEC-001'
   grep -q 'alpha.md' "${WIKI_ROOT}/index/compile-skips.tsv"
 }
+
+# ---------------------------------------------------------------------------
+# Headless auth: the held token reaches the claude call and no other child
+# ---------------------------------------------------------------------------
+
+@test "the headless token reaches the claude call alone: the lock, sync and PG helpers run without it" {
+  make_sandbox
+  seed_raw alpha.md
+  cp "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/claude-auth-env.sh"
+  mkdir -p "${HOME}/.glass-atrium/secrets"
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-bats-sandbox-value\n' >"${HOME}/.glass-atrium/secrets/claude-auth.env"
+  chmod 600 "${HOME}/.glass-atrium/secrets/claude-auth.env"
+  TOKEN_TRACE="${SANDBOX}/token-trace"
+  export TOKEN_TRACE
+  # Each stub records whether it saw the token, then does its usual job.
+  local stub
+  for stub in claude-stub wiki-lock.sh wiki-sync.sh; do
+    { printf '#!/bin/sh\nprintf "%%s=%%s\\n" "%s" "${CLAUDE_CODE_OAUTH_TOKEN:+set}" >>"${TOKEN_TRACE}"\n' "${stub}"; tail -n +2 "${SANDBOX}/${stub}"; } >"${SANDBOX}/${stub}.new"
+    mv "${SANDBOX}/${stub}.new" "${SANDBOX}/${stub}"
+    chmod +x "${SANDBOX}/${stub}"
+  done
+  cat >>"${SANDBOX}/_pg_dual_write_daemon.py" <<'PY'
+with open(os.environ["TOKEN_TRACE"], "a") as fh:
+    fh.write("pg-helper=%s\n" % ("set" if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") else ""))
+PY
+
+  run env -u CLAUDE_CODE_OAUTH_TOKEN -u GA_ROOT bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { echo "status ${status}: ${output}"; return 1; }
+  grep -qx 'claude-stub=set' "${TOKEN_TRACE}" || { echo "claude got no token: $(cat "${TOKEN_TRACE}")"; return 1; }
+  grep -qx 'wiki-lock.sh=' "${TOKEN_TRACE}" || { echo "lock helper trace: $(cat "${TOKEN_TRACE}")"; return 1; }
+  grep -qx 'wiki-sync.sh=' "${TOKEN_TRACE}" || { echo "sync trace: $(cat "${TOKEN_TRACE}")"; return 1; }
+  grep -qx 'pg-helper=' "${TOKEN_TRACE}" || { echo "PG helper trace: $(cat "${TOKEN_TRACE}")"; return 1; }
+  ! grep -Eq '^(wiki-lock\.sh|wiki-sync\.sh|pg-helper)=set$' "${TOKEN_TRACE}" || { echo "a non-claude child saw the token: $(cat "${TOKEN_TRACE}")"; return 1; }
+}

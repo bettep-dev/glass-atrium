@@ -66,3 +66,37 @@ setup() {
   [[ "${output}" != *"PATH=/evil"* ]] || { echo "a non-allowlisted key was exported"; return 1; }
   [[ "${output}" != *"touch"* ]] || { echo "a WARN echoed the line text: ${output}"; return 1; }
 }
+
+@test "the non-exporting loader holds the token: only the command claude_auth_run wraps receives it" {
+  local lib="${BATS_TEST_DIRNAME}/../lib/claude-auth-env.sh"
+  mkdir -p "${GA_ROOT}/secrets"
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "${PLAUSIBLE_VALUE}" >"${GA_ROOT}/secrets/claude-auth.env"
+  chmod 600 "${GA_ROOT}/secrets/claude-auth.env"
+  # An inherited export is taken out of the environment too: the file's value is the one held.
+  run env CLAUDE_CODE_OAUTH_TOKEN=inherited-value bash -c '
+    set -Eeuo pipefail; source "$1"; source "$1"; claude_auth_load_token
+    printf "child=[%s]\n" "$(sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN:-}\"")"
+    printf "wrapped=[%s]\n" "$(claude_auth_run sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN:-}\"")"
+    printf "after=[%s]\n" "$(sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN:-}\"")"
+    if declare -p CLAUDE_AUTH_TOKEN_HELD | grep -q "^declare -x"; then echo "held=exported"; fi
+  ' _ "${lib}"
+  [[ "${status}" -eq 0 ]] || { echo "loader failed: ${output}"; return 1; }
+  [[ "${output}" == *"child=[]"* && "${output}" == *"after=[]"* ]] || { echo "an unwrapped child saw a token: ${output}"; return 1; }
+  [[ "${output}" == *"wrapped=[${PLAUSIBLE_VALUE}]"* ]] || { echo "the wrapped command did not get the file's token: ${output}"; return 1; }
+  [[ "${output}" != *"held=exported"* ]] || { echo "the held token is exported: ${output}"; return 1; }
+}
+
+@test "with no secrets file the non-exporting loader holds an inherited token, and nothing sets an empty one" {
+  local lib="${BATS_TEST_DIRNAME}/../lib/claude-auth-env.sh"
+  run env CLAUDE_CODE_OAUTH_TOKEN=inherited-value bash -c '
+    set -Eeuo pipefail; source "$1"; claude_auth_load_token 2>/dev/null
+    printf "child=[%s] wrapped=[%s]\n" "$(sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN-unset}\"")" \
+      "$(claude_auth_run sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN-unset}\"")"
+  ' _ "${lib}"
+  [[ "${status}" -eq 0 && "${output}" == *"child=[unset] wrapped=[inherited-value]"* ]] || { echo "inherited token: ${output}"; return 1; }
+  run env -u CLAUDE_CODE_OAUTH_TOKEN bash -c '
+    set -Eeuo pipefail; source "$1"; claude_auth_load_token 2>/dev/null
+    printf "wrapped=[%s]\n" "$(claude_auth_run sh -c "printf %s \"\${CLAUDE_CODE_OAUTH_TOKEN-unset}\"")"
+  ' _ "${lib}"
+  [[ "${status}" -eq 0 && "${output}" == *"wrapped=[unset]"* ]] || { echo "no token held, yet the wrapper set one: ${output}"; return 1; }
+}

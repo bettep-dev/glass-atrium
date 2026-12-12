@@ -148,16 +148,20 @@ else
 fi
 
 # Headless claude auth (launchd keychain-bypass): a launchd-spawned `claude -p` authing
-# ONLY via the GUI Keychain OAuth item returns 401; the env token bypasses it. Source the
-# 0600 secrets file (render-claude-auth.sh) BEFORE the claude call so
-# CLAUDE_CODE_OAUTH_TOKEN is exported. Absent → loud WARN + keychain fallback.
+# ONLY via the GUI Keychain OAuth item returns 401; the env token bypasses it. Read the
+# 0600 secrets file (render-claude-auth.sh) with the lib's non-exporting loader: the token
+# is held in CLAUDE_AUTH_TOKEN_HELD (never exported) and reaches the single claude call
+# below through claude_auth_run alone — the lock helper, wiki-sync, psql and the PG helper
+# run without it. Absent → loud WARN + keychain fallback.
 CLAUDE_AUTH_ENV_LIB="$WIKI_COMPILE_SELF_DIR/lib/claude-auth-env.sh"
 if [ -f "$CLAUDE_AUTH_ENV_LIB" ]; then
   # shellcheck source=lib/claude-auth-env.sh
   . "$CLAUDE_AUTH_ENV_LIB"
-  claude_auth_load_env
+  claude_auth_load_token
 else
   echo "[wiki-daily-compile] WARN: claude-auth-env lib missing ($CLAUDE_AUTH_ENV_LIB) — keychain auth only" >&2
+  # no lib → no held token: the claude call runs with whatever the environment already carries
+  claude_auth_run() { "$@"; }
 fi
 
 # Quota-footer timezone — RESOLVED [meta].timezone (env-overridable), ERE-escaped for the
@@ -884,7 +888,7 @@ echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude -p batch call (budget=\$${BUDGET},
 cd -- "$RUN_DIR"
 # stdout is the envelope (the model's only return channel) so it is captured for the parser;
 # stderr still appends to LOG_FILE, keeping the CLI's own diagnostics where they always were.
-"$CLAUDE" -p \
+claude_auth_run "$CLAUDE" -p \
   --model "$WORKER_MODEL" \
   --system-prompt "$SYSTEM_PROMPT_CONTENT" \
   --setting-sources project,local \
