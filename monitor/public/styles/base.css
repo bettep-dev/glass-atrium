@@ -1043,6 +1043,41 @@ label.ctl-checkbox-hit {
 	gap: var(--space-2);
 	margin-top: var(--space-2);
 }
+/* a session's text and PDF files: one row each, a text file's start under its row as plain preformatted text */
+.queue-files {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap-list);
+	margin-top: var(--space-2);
+}
+.queue-file-head {
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	min-width: 0;
+}
+.queue-file-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.queue-file-size {
+	flex: none;
+}
+.queue-file-text {
+	max-height: 24rem;
+	margin-top: var(--space-1);
+	padding: var(--space-2);
+	overflow: auto;
+	border: 1px solid rgb(var(--line));
+	border-radius: var(--radius-tile);
+	background: rgb(var(--sunken));
+	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+	font-size: var(--fs-meta);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 /* a decision's fold → its option list stands off the session's images by the row's own top gap */
 .queue-kind > .queue-bubble-images + .prose-text {
 	margin-top: var(--space-2);

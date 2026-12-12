@@ -25,6 +25,7 @@ import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -55,7 +56,7 @@ before(async () => {
   app = Fastify({ logger: false });
   // the app's own guard order (app.ts → buildApp): text/plain gone before any route → the upload sees production parsers
   registerRequestGuards(app);
-  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
 
@@ -500,7 +501,7 @@ describe("session upload audit", () => {
   before(async () => {
     auditedApp = Fastify({ logger: false });
     registerRequestGuards(auditedApp);
-    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
     registerAuditLogHook(auditedApp);
     await auditedApp.ready();
   });
@@ -619,6 +620,19 @@ describe("images on a session post", () => {
     assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
   });
 
+  test("two posts racing for one upload: one takes it, the other is refused with image_unavailable, and the upload is linked once", async () => {
+    const sessionId = await seedSession();
+    const id = await createSessionImageId(sessionId);
+    const responses = await Promise.all([1, 2].map((n) => postAsSession({ kind: "report", sessionId, title: `Shots ${n}`, body: "See them.", attachmentIds: [id] })));
+    const outcomes = responses.map((response) => [response.statusCode, response.statusCode === 201 ? "created" : response.json().error]).sort();
+    assert.deepEqual(outcomes, [
+      [201, "created"],
+      [409, "image_unavailable"],
+    ]);
+    assert.equal(await getPrisma().queueItemImage.count({ where: { imageId: id } }), 1);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
   test("the queue CLI and MCP adapter refuse attachments at the monitor's own count and file size caps", () => {
     const library = readFileSync(QUEUE_OPS_SOURCE, "utf8");
     const getLibraryCap = (name: string) => Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(library)?.[1]);
@@ -668,6 +682,23 @@ describe("owner's unclaimed upload cap", () => {
     const response = await upload(IMAGE.png, "one-byte-over.png", "image/png");
     assert.equal(response.statusCode, 429, response.body);
     assert.equal(response.json().error, "unclaimed_images_full");
+    await deleteUnclaimed();
+  });
+
+  test("session uploads, unclaimed or linked, take nothing from the owner's byte cap", async (t) => {
+    await deleteUnclaimed();
+    const uploader = await seedSession();
+    await seedUploads(1, UNCLAIMED_IMAGES_MAX.owner.bytes, { uploaderSessionId: uploader });
+    await seedUploads(1, UNCLAIMED_IMAGES_MAX.owner.bytes, { uploaderSessionId: uploader, usedAt: new Date() });
+    const linkedId = trackedImageIds.at(-1);
+    t.after(() => getPrisma().queueImage.deleteMany({ where: { id: linkedId } }));
+    const free = UNCLAIMED_IMAGES_MAX.owner.bytes - (await getUnclaimedUsage()).bytes;
+    await seedUploads(1, free - IMAGE.png.length);
+    await uploadPngId("exact-fit-beside-sessions.png");
+    await getPrisma().queueImage.deleteMany({ where: { id: trackedImageIds.at(-1) } });
+    await getPrisma().queueImage.updateMany({ where: { id: trackedImageIds.at(-2) }, data: { bytes: free - IMAGE.png.length + 1 } });
+    const response = await upload(IMAGE.png, "one-byte-over-beside-sessions.png", "image/png");
+    assert.deepEqual([response.statusCode, response.json().error], [429, "unclaimed_images_full"], response.body);
     await deleteUnclaimed();
   });
 });
@@ -799,6 +830,19 @@ describe("image serve", () => {
       const disposition = String((await getDownload(id)).headers["content-disposition"]);
       const [, fallback, encoded] = DISPOSITION_SHAPE.exec(disposition) ?? [];
       assert.deepEqual([fallback, decodeURIComponent(encoded ?? "")], [`${id}.png`, row.saved ?? `${id}.png`], `${row.name}: ${disposition}`);
+    }
+  });
+
+  test("a download's filename* is the saved name percent-encoded byte by byte, with the sub-delims encodeURIComponent leaves raw escaped too", async () => {
+    const rows = [
+      { name: "a non-ASCII label with a space", label: "스크린샷 1.png", encoded: "%EC%8A%A4%ED%81%AC%EB%A6%B0%EC%83%B7%201.png" },
+      { name: "parentheses, bang and star", label: "report (final)!*.png", encoded: "report%20%28final%29%21%2A.png" },
+      { name: "an accent, a semicolon and a percent sign", label: "café;100%.png", encoded: "caf%C3%A9%3B100%25.png" },
+    ];
+    for (const row of rows) {
+      const id = await seedStoredImage(row.label);
+      const disposition = (await getDownload(id)).headers["content-disposition"];
+      assert.equal(disposition, `attachment; filename="${id}.png"; filename*=UTF-8''${row.encoded}`, row.name);
     }
   });
 
@@ -1018,5 +1062,127 @@ describe("images on the session-side read", () => {
       [[uploadId, "session"], [ownerId, "owner"]],
       [[uploadId, "session"], [ownerId, "owner"]],
     ]);
+  });
+});
+
+describe("session files", () => {
+  beforeEach(deleteUnclaimed);
+
+  const TEXT = Buffer.from("Build log\n\tstep 1 passed\r\nstep 2 passed\n스텝 3 통과\n");
+  const PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+  const credential = `${["pass", "word"].join("")} = correct-horse-battery`;
+
+  async function uploadFileId(sessionId: string, bytes: Buffer, name: string): Promise<string> {
+    const response = await uploadAsSession(sessionId, bytes, name);
+    assert.equal(response.statusCode, 201, `${name}: ${response.body}`);
+    return response.json().id;
+  }
+
+  function getServed(id: string, query = ""): Promise<LightMyRequestResponse> {
+    return send("GET", `/api/queue/owner/images/${id}${query}`, undefined, {});
+  }
+
+  test("a text file of each allowed kind is stored as text with no pixel size, and a post links it beside an image", async () => {
+    const sessionId = await seedSession();
+    const names = ["notes.txt", "README.md", "result.json", "rows.csv", "run.log", "main.ts", "build.sh", "Query.SQL"];
+    const ids: string[] = [];
+    for (const name of names) {
+      const response = await uploadAsSession(sessionId, TEXT, name);
+      assert.equal(response.statusCode, 201, `${name}: ${response.body}`);
+      assert.deepEqual([response.json().type, response.json().width, response.json().height, response.json().uploader], ["text", 0, 0, "session"], name);
+      ids.push(response.json().id);
+    }
+    const imageId = await createSessionImageId(sessionId);
+    const posted = await postAsSession({ kind: "report", sessionId, title: "Build finished", body: "Logs attached.", attachmentIds: [imageId, ids[0], ids[1]] });
+    assert.equal(posted.statusCode, 201, posted.body);
+    const view = (await send("GET", `/api/queue/owner/items/${posted.json().id}`, undefined, {})).json();
+    assert.deepEqual(view.attachments.map((file: { type: string }) => file.type), ["png", "text", "text"]);
+    assert.deepEqual(getStoredNames().filter((name) => name.startsWith(ids[0])), [`${ids[0]}.txt`]);
+  });
+
+  test("a PDF is stored as pdf", async () => {
+    const response = await uploadAsSession(await seedSession(), PDF, "plan.pdf");
+    assert.equal(response.statusCode, 201, response.body);
+    assert.deepEqual([response.json().type, response.json().width, response.json().height], ["pdf", 0, 0]);
+  });
+
+  test("a file is always served as a download with its own type, nosniff and the sandbox policy, with or without the download flag", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "a Markdown file", id: await uploadFileId(sessionId, TEXT, "README.md"), bytes: TEXT, type: "text/plain; charset=utf-8", saved: "README.md", stored: "txt" },
+      { name: "a source file", id: await uploadFileId(sessionId, TEXT, "main.ts"), bytes: TEXT, type: "text/plain; charset=utf-8", saved: "main.ts", stored: "txt" },
+      { name: "a PDF", id: await uploadFileId(sessionId, PDF, "Plan v2.pdf"), bytes: PDF, type: "application/pdf", saved: "Plan%20v2.pdf", stored: "pdf" },
+    ];
+    for (const row of rows) {
+      for (const query of ["", "?download=1"]) {
+        const response = await getServed(row.id, query);
+        assert.equal(response.statusCode, 200, `${row.name}${query}: ${response.body}`);
+        assert.deepEqual(
+          {
+            bytes: response.rawPayload,
+            type: response.headers["content-type"],
+            nosniff: response.headers["x-content-type-options"],
+            contentPolicy: response.headers["content-security-policy"],
+            disposition: response.headers["content-disposition"],
+          },
+          {
+            bytes: row.bytes,
+            type: row.type,
+            nosniff: "nosniff",
+            contentPolicy: "default-src 'none'; sandbox",
+            disposition: `attachment; filename="${row.id}.${row.stored}"; filename*=UTF-8''${row.saved}`,
+          },
+          `${row.name}${query}`,
+        );
+      }
+    }
+  });
+
+  test("an extension outside the allowlist, bytes that do not fit the extension, an empty file or one past its size is refused and stores nothing", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "a web page", bytes: Buffer.from("<html><script>1</script></html>"), file: "page.html", status: 415, error: "unsupported_file" },
+      { name: "a vector image", bytes: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>"), file: "logo.svg", status: 415, error: "unsupported_file" },
+      { name: "a program", bytes: Buffer.from("MZ\u0090\u0000"), file: "tool.exe", status: 415, error: "unsupported_file" },
+      { name: "no extension", bytes: TEXT, file: "Makefile", status: 415, error: "unsupported_file" },
+      { name: "text named as an image", bytes: TEXT, file: "shot.png", status: 415, error: "unsupported_image" },
+      { name: "a NUL byte in text", bytes: Buffer.from("line one\u0000line two"), file: "notes.txt", status: 415, error: "file_content_mismatch" },
+      { name: "an escape character in text", bytes: Buffer.from("red \u001b[31mtext"), file: "run.log", status: 415, error: "file_content_mismatch" },
+      { name: "bytes that are not UTF-8", bytes: Buffer.from([0x68, 0x69, 0xff, 0xfe]), file: "notes.txt", status: 415, error: "file_content_mismatch" },
+      { name: "an empty text file", bytes: Buffer.alloc(0), file: "notes.txt", status: 415, error: "file_content_mismatch" },
+      { name: "text named as a PDF", bytes: TEXT, file: "plan.pdf", status: 415, error: "file_content_mismatch" },
+      { name: "a PDF named as text", bytes: Buffer.concat([PDF, Buffer.from([0x00, 0xff])]), file: "plan.txt", status: 415, error: "file_content_mismatch" },
+      { name: "text one byte past its cap", bytes: Buffer.alloc(1024 * 1024 + 1, "a"), file: "big.txt", status: 422, error: "file_too_large" },
+    ];
+    for (const row of rows) {
+      const before = { names: getStoredNames().length, rows: await getPrisma().queueImage.count({ where: { uploaderSessionId: sessionId } }) };
+      const response = await uploadAsSession(sessionId, row.bytes, row.file);
+      assert.deepEqual([response.statusCode, response.json().error], [row.status, row.error], `${row.name}: ${response.body}`);
+      assert.deepEqual({ names: getStoredNames().length, rows: await getPrisma().queueImage.count({ where: { uploaderSessionId: sessionId } }) }, before, row.name);
+    }
+  });
+
+  test("a text file at exactly its cap is taken", async () => {
+    await uploadFileId(await seedSession(), Buffer.alloc(1024 * 1024, "a"), "big.txt");
+  });
+
+  test("a file whose text matches a credential pattern is refused naming only the pattern code, and stores nothing", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "a text file", bytes: Buffer.from(`deploy notes\nthe db ${credential}\n`), file: "notes.md" },
+      { name: "a PDF's readable text", bytes: Buffer.concat([PDF, Buffer.from(`% the db ${credential}\n`)]), file: "notes.pdf" },
+    ];
+    for (const row of rows) {
+      const before = getStoredNames().length;
+      const response = await uploadAsSession(sessionId, row.bytes, row.file);
+      assert.deepEqual([response.statusCode, response.json().error, response.json().pattern], [422, "secret_match", "SEC-013"], `${row.name}: ${response.body}`);
+      assert.ok(!response.body.includes("correct-horse-battery"), row.name);
+      assert.equal(getStoredNames().length, before, row.name);
+    }
+  });
+
+  test("the owner's upload route still takes images only", async () => {
+    const response = await upload(TEXT, "notes.txt", "application/octet-stream");
+    assert.deepEqual([response.statusCode, response.json().error], [415, "unsupported_image"]);
   });
 });

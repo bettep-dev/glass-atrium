@@ -25,6 +25,7 @@ import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
@@ -58,7 +59,7 @@ after(async () => {
 
 async function buildApp(isAudited = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
-  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   if (isAudited) registerAuditLogHook(instance);
   await instance.ready();
   return instance;
@@ -800,7 +801,7 @@ describe("list and item detail", () => {
 
   test("an item's session carries the same name and registered flag as its session-list row", async () => {
     const profileLabel = `.claude-name-${randomUUID().slice(0, 8)}`;
-    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library" })];
+    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard" })];
     const itemIds = await Promise.all(ids.map((sessionId) => seedItem(sessionId)));
 
     const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`)).json().sessions as Array<Record<string, unknown>>;
@@ -957,7 +958,7 @@ describe("session list", () => {
     const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
     const id = {
       liveOld: await seedSession({ profileLabel, name: "queue-sessions M2", lastSeenAt: minutesAgo(30) }),
-      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library", lastSeenAt: minutesAgo(1) }),
+      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard", lastSeenAt: minutesAgo(1) }),
       stale: await seedSession({ profileLabel, state: "stale", lastSeenAt: minutesAgo(5) }),
       exitedWithItems: await seedSession({ profileLabel, state: "exited", exitReason: "ended", lastSeenAt: minutesAgo(60), resumeAwaitingRegisterAt: minutesAgo(2) }),
       replaced: await seedSession({ profileLabel, state: "exited", exitReason: "replaced", lastSeenAt: minutesAgo(70) }),
@@ -980,7 +981,7 @@ describe("session list", () => {
       "exited without items left out; live first, then newest activity",
     );
     const [liveNew, liveOld, , exitedWithItems, replaced] = sessions;
-    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["library", false], "start-directory fallback");
+    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["orchard", false], "start-directory fallback");
     assert.deepEqual([liveOld.name, liveOld.isNameRegistered], ["queue-sessions M2", true]);
     assert.deepEqual(liveOld.count, { awaiting: 1, inDelivery: 1 });
     assert.deepEqual([liveOld.profileLabel, liveOld.cwdTail, liveOld.sessionIdPrefix], [profileLabel, "glass-atrium/monitor", id.liveOld.slice(0, 8)]);
@@ -1252,6 +1253,32 @@ describe("owner message send", () => {
         assert.deepEqual([response.statusCode, response.json().error, response.body.includes(otherText)], [409, "send_key_reused", false], row.name);
       }
       assert.equal((await getMessages([harbor, meadow])).length, 1);
+    });
+
+    test("a repeat with the same key matches the stored order inside the replay window and is refused after it", async () => {
+      const rows = [
+        { name: "sent 23 hours before the repeat", hoursAgo: 23, expected: { statusCode: 201, error: undefined, copies: 1 } },
+        { name: "sent 25 hours before the repeat", hoursAgo: 25, expected: { statusCode: 409, error: "send_key_expired", copies: 1 } },
+      ];
+      for (const row of rows) {
+        const target = await seedSession();
+        const body = { sessionIds: [target], text: `Rebase onto main ${randomUUID()}.`, sendKey: randomUUID() };
+        const first = await sendOrder(body);
+        assert.equal(first.statusCode, 201, first.body);
+        await getPrisma().$executeRaw`
+          UPDATE monitor.queue_items SET asked_at = asked_at - make_interval(hours => ${row.hoursAgo}) WHERE send_key = ${body.sendKey}::uuid
+        `;
+
+        const repeat = await sendOrder(body);
+
+        assert.deepEqual(
+          { statusCode: repeat.statusCode, error: repeat.json().error, copies: (await getMessages([target])).length },
+          row.expected,
+          row.name,
+        );
+        assert.equal(repeat.body.includes(body.text), false, `${row.name}: the stored text is never echoed`);
+        if (row.expected.statusCode === 201) assert.equal(repeat.json().sendId, first.json().sendId, row.name);
+      }
     });
 
     test("a keyed repeat whose insert breaks another unique index answers that failure, never the stored order", async () => {

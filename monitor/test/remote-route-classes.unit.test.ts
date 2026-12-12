@@ -153,7 +153,7 @@ const RESIGNED_CLAUSES = [
     route: "POST /api/queue/owner/messages/send",
     replaced: "up to 8 image ids of unused uploads from the last day, bound writes only",
     signed:
-      "up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index with no expiry, where a repeat with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, and any other content under that key is refused with 409 send_key_reused carrying none of the stored order, bound writes only",
+      "up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index, where a repeat within 24 hours of the stored order with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, a repeat after those 24 hours is refused with 409 send_key_expired, and any other content under that key is refused with 409 send_key_reused, neither carrying any of the stored order, bound writes only",
   },
   {
     route: "POST /api/queue/owner/items/:id/answer",
@@ -171,7 +171,7 @@ const RESIGNED_CLAUSES = [
     route: "POST /api/queue/items",
     replaced: "so the item carries no line or hash",
     signed:
-      "so the item carries no line or hash. POST /api/queue/items claims 0 to 8 unique UUIDs only where the uploader is the posting session, unused and from the last day, in the post's own transaction; an owner upload, another session's upload or a lost race answers the same as a missing id and the post records and links nothing; a secret-approval item takes no attachments. Item titles and bodies are not scanned for secrets; that scan is its own backlog item and is not part of this feature.",
+      "so the item carries no line or hash. POST /api/queue/items claims 0 to 8 unique UUIDs only where the uploader is the posting session, unused and from the last day, in the post's own transaction; an owner upload, another session's upload or a lost race answers the same as a missing id and the post records and links nothing; a secret-approval item takes no attachments. A report's or decision's title, body and option text pass the install's secret scanner before any lock or row: a match is refused 422 secret_match naming at most the pattern code, never the text, and a scanner that cannot run refuses the post 503 scan_unavailable; a secret-approval post carries no session text to scan.",
   },
   {
     route: "GET /api/queue/items/:id",
@@ -232,6 +232,13 @@ const RESIGNED_CLAUSES = [
     replaced: "(accepted residual: same OS-user boundary as the folder on disk).",
     signed:
       "(accepted residual: same OS-user boundary as the folder on disk). Session images keep their metadata (EXIF and text chunks) in slice 1; they reach the owner's own devices only, and a strip is required before any route sends them further.",
+  },
+  // a session's text and PDF files: served as a download only (awaiting the owner's sign-off with this change)
+  {
+    route: "GET /api/queue/owner/images/:id",
+    replaced: "a strip is required before any route sends them further.",
+    signed:
+      "a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension.",
   },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them

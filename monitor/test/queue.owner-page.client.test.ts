@@ -1317,7 +1317,7 @@ describe("done items in the one list", () => {
     assert.deepEqual(Object.fromEntries(new URL(urls[0] as string, "http://monitor").searchParams), { limit: "30", kind: "item", sessionIds: SESSION_ID, profile: "personal" });
   });
 
-  const portfolio = buildSession({ id: "d4", name: "portfolio", profileLabel: "personal" });
+  const pebble = buildSession({ id: "d4", name: "pebble", profileLabel: "personal" });
   const open = (id: number, overrides: Record<string, unknown> = {}) => buildItem({ id, ...overrides });
   const getGroups = (items: unknown[], done: unknown[], filter: Record<string, string> = { profile: "" }, ids: string[] = []) =>
     call<Array<{ key: string; isDone?: boolean; label: string; rows: Array<{ id: number; item: { status: string } }> }>>("getListGroupsQ", items, { done: { items: done, nextCursor: null }, relays: { items: [], refusals: [], nextCursor: null } }, filter, ids);
@@ -1338,7 +1338,7 @@ describe("done items in the one list", () => {
   ];
   for (const row of scopes) {
     test(`the list's scope: ${row.name}`, () => {
-      const groups = getGroups([open(1), open(2, { session: portfolio })], [doneReport(), doneReport({ id: 807, session: portfolio })], row.filter, row.ids);
+      const groups = getGroups([open(1), open(2, { session: pebble })], [doneReport(), doneReport({ id: 807, session: pebble })], row.filter, row.ids);
       assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), row.expected);
     });
   }
@@ -1566,7 +1566,7 @@ describe("relays in the Done part", () => {
   // a relay is in scope by either end, a refusal too (the relay read takes the ticks as sessionIds and matches either end)
   const ticks = [
     { name: "only the sender ticked shows its relay", ids: [FIXTURE_SESSION_IDS.quartz], expected: [[412]] },
-    { name: "only one of its recipients ticked shows it", ids: [FIXTURE_SESSION_IDS.portfolio], expected: [[412]] },
+    { name: "only one of its recipients ticked shows it", ids: [FIXTURE_SESSION_IDS.pebble], expected: [[412]] },
     { name: "a third session ticked hides it", ids: [FIXTURE_SESSION_IDS.atrium], expected: [[398]] },
     { name: "a refusal shows by its sender, beside a relay to that session", ids: [FIXTURE_SESSION_IDS.harbor], expected: [["refused pair_cap"], [398]] },
   ];
@@ -3372,6 +3372,18 @@ describe("an order's send key", () => {
 
   test("the send after a key the server holds for another order carries a new key", async () => {
     const { keys } = await runSends([cut, reused, taken], [{ body: order }, { body: order }, { body: order }]);
+    assert.equal(keys[1], keys[0]);
+    assert.notEqual(keys[2], keys[1]);
+  });
+
+  const expired = answer(409, { error: "send_key_expired", reason: "this send key names an order sent more than 24 hours ago" });
+  test("a key whose order is past the replay window shows the server's refusal in the composer", async () => {
+    const { line } = await runSends([cut, expired], [{ body: order }, { body: order }]);
+    assert.equal(line, "Refused: this send key names an order sent more than 24 hours ago.");
+  });
+
+  test("the send after a key past the replay window carries a new key", async () => {
+    const { keys } = await runSends([cut, expired, taken], [{ body: order }, { body: order }, { body: order }]);
     assert.equal(keys[1], keys[0]);
     assert.notEqual(keys[2], keys[1]);
   });
@@ -5289,5 +5301,51 @@ describe("the secret-approval card", () => {
     })) as ScreenModule;
     const answer = getPlain(await (page.readScanLinesQ as (id: number) => Promise<unknown>)(77));
     assert.deepEqual([paths, answer], [["/api/queue/owner/items/77/scan-approval"], { status: "ready", data: read }]);
+  });
+});
+
+describe("a session's text and PDF files on its item", () => {
+  const attachment = (id: string, type: string, name: string, uploader = "session") => ({ id, name, type, bytes: 2048, width: 0, height: 0, uploader });
+  const shot = { ...attachment("11111111-1111-4111-8111-111111111111", "png", "shot.png"), width: 3, height: 2 };
+  const notes = attachment("22222222-2222-4222-8222-222222222222", "text", "notes.md");
+  const plan = attachment("33333333-3333-4333-8333-333333333333", "pdf", "plan.pdf");
+  const item = { id: 9001, kind: "report", attachments: [shot, notes, plan] };
+
+  test("images and files split apart, and the row's title counts each", () => {
+    assert.deepEqual(
+      [call<Array<{ id: string }>>("getUploaderImagesQ", item, "session").map((image) => image.id), call<Array<{ id: string }>>("getSessionFilesQ", item).map((file) => file.id)],
+      [[shot.id], [notes.id, plan.id]],
+    );
+    const rows = [
+      { attachments: [shot], word: "1 image" },
+      { attachments: [notes], word: "1 file" },
+      { attachments: [shot, shot, notes, plan], word: "2 images, 2 files" },
+      { attachments: [], word: false },
+    ];
+    for (const row of rows) assert.equal(call("getImagesWordQ", { attachments: row.attachments }), row.word, String(row.word));
+  });
+
+  test("a text file shows at most its first 20000 characters, never half a surrogate pair", () => {
+    const short = "a".repeat(20000);
+    const long = `${"a".repeat(19999)}😀tail`;
+    assert.deepEqual(call("getShownTextQ", short), { text: short, isCut: false });
+    assert.deepEqual(call("getShownTextQ", long), { text: "a".repeat(19999), isCut: true });
+    assert.equal(call("getFileCutLineQ"), "Showing the first 20,000 characters; download the file for the rest.");
+  });
+
+  test("each file is a row with its name, kind, size and a download link; only a text file reads its text, and nothing is embedded", () => {
+    const tree = render("SessionFilesQ", { item });
+    const links = findNodes(tree, (node) => node.type === "a");
+    assert.deepEqual(
+      links.map((node) => [node.props.href, node.props.download, node.props["aria-label"]]),
+      [
+        [`/api/queue/owner/images/${notes.id}?download=1`, true, "Download notes.md"],
+        [`/api/queue/owner/images/${plan.id}?download=1`, true, "Download plan.pdf"],
+      ],
+    );
+    assert.deepEqual(byClass(tree, "queue-file-size").map((node) => collectText(node).trim()), ["· text · 2 KB", "· PDF · 2 KB"]);
+    assert.equal(findNodes(tree, (node) => ["iframe", "object", "embed", "img"].includes(node.type)).length, 0);
+    assert.deepEqual(findNodes(tree, (node) => node.type === "FileTextQ").map((node) => node.props.id), [notes.id]);
+    assert.equal(findNodes(render("SessionFilesQ", { item: { ...item, attachments: [shot] } }), (node) => node.type === "li").length, 0);
   });
 });

@@ -68,7 +68,7 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
   const failures = [
     {
       name: "one refused of three → one line, singular",
-      results: [ok("glass-atrium-dev-android"), { name: "glass-atrium-dev-react", status: "refused", reason: "File is outside the agents folder" }, ok("glass-atrium-intel-researcher", "unchanged")],
+      results: [ok("glass-atrium-dev-android"), { name: "glass-atrium-dev-react", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" }, ok("glass-atrium-intel-researcher", "unchanged")],
       title: "1 of 3 agents not changed — reason on its row",
       retry: ["glass-atrium-dev-react"],
     },
@@ -77,7 +77,7 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
       results: [
         ok("glass-atrium-dev-android"),
         { name: "glass-atrium-dev-shell", status: "changed_since_load" },
-        { name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder" },
+        { name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" },
         ok("glass-atrium-intel-researcher", "unchanged"),
         { name: "glass-atrium-old-agent", status: "gone" },
       ],
@@ -101,6 +101,9 @@ describe("each per-file failure reads as the spec's words on its row", () => {
   const rows = [
     { name: "a pin moved since the page loaded", result: { status: "changed_since_load" }, words: "Not changed — the file changed after this page loaded" },
     { name: "a refusal the screen has no words for keeps the server's reason", result: { status: "refused", reason: "More than one model line" }, words: "Not changed — more than one model line" },
+    { name: "the screen's own words follow the code, whatever the reason text", result: { status: "refused", reason: "Reworded by the server", code: "outside_folder" }, words: "Not changed — the file is outside the agents folder" },
+    { name: "a reason text with no code is never matched to the screen's words", result: { status: "refused", reason: "File is outside the agents folder" }, words: "Not changed — file is outside the agents folder" },
+    { name: "a code the screen does not know keeps the server's reason", result: { status: "refused", reason: "Some new refusal", code: "toString" }, words: "Not changed — some new refusal" },
   ];
   for (const row of rows) {
     test(row.name, () => assert.strictEqual(fn("getAgentReasonMC")({ name: "x", ...row.result }), row.words));

@@ -11,9 +11,10 @@ import { insertAudit, setAuditRecorded, setAuditTarget } from "../middleware/aud
 import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
-import { getQueueImageDir } from "../queue/images.js";
+import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
+import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
 import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
@@ -49,7 +50,7 @@ export interface QueueRouteOptions {
   cliPath: string;
   /** Queue image folder: the owner's and the sessions' uploads land here, the serve route and the session-side read name files in it. */
   imageDir: string;
-  /** The install's secret scanner the relay route runs, fixed here so no request can name another. */
+  /** The install's secret scanner the relay and post routes run, fixed here so no request can name another. */
   scannerPath: string;
 }
 
@@ -75,7 +76,7 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
     handleQueueRequest(request, reply, { route: "/api/queue/count", work: () => getCount() }),
   );
   registerSessionRoutes(app, options.homeDir);
-  registerItemRoutes(app, options.imageDir);
+  registerItemRoutes(app, options.imageDir, options.scannerPath);
   registerDeliveryRoutes(app);
   registerPendingCountRoute(app);
   registerWithdrawRoute(app);
@@ -105,14 +106,19 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
   );
 }
 
-function registerItemRoutes(app: FastifyInstance, imageDir: string): void {
+function registerItemRoutes(app: FastifyInstance, imageDir: string, scannerPath: string): void {
   app.post("/api/queue/items", POST_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {
       route: "/api/queue/items",
       schema: postItemBodySchema,
       input: request.body,
-      // 201 only once the row exists → a failed post keeps its own error status
-      work: (body) => createItem(body).then((created) => { reply.code(201); return created; }),
+      // scanned before any lock or row; 201 only once the row exists → a failed post keeps its own error status
+      work: async (body) => {
+        await assertTextsClean(scannerPath, getPostTexts(body), "the post's text");
+        const created = await createItem(body);
+        reply.code(201);
+        return created;
+      },
     }),
   );
   app.get<{ Params: IdParams }>("/api/queue/items/:id", async (request, reply) =>
@@ -125,13 +131,15 @@ function registerItemRoutes(app: FastifyInstance, imageDir: string): void {
   );
 }
 
-// A session's upload in its own encapsulated plugin; the session id is an accounting and claim partition, not a credential (images.ts → createImage)
+// A session's upload (an image, a text file or a PDF) in its own encapsulated plugin; the session id is an accounting and claim
+// partition, not a credential (images.ts → createSessionUpload)
 async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
-  registerImageUploadRoute(app, options.imageDir, {
+  registerImageUploadRoute(app, {
     route: "/api/queue/attachments",
     schema: sessionUploadQuerySchema,
     onRequest: refuseBrowserRequest,
     getUploader: (query) => query.sessionId,
+    store: (bytes, query) => createSessionUpload(options.imageDir, bytes, query.name, query.sessionId, options.scannerPath),
   });
 }
 

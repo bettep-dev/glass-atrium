@@ -19,6 +19,8 @@ import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST
 
 // schema.prisma → QueueItem.sendKey @unique(map:)
 const SEND_KEY_INDEX = "queue_items_send_key_key";
+// A repeat under a key matches the stored order only this long after that order was sent; later it is refused, never echoed
+export const SEND_KEY_REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface OwnerSessionRow extends SessionName {
   id: string;
@@ -71,6 +73,8 @@ export interface MessageSend extends CreatedSend {
 /** The send stored under a key, with what a repeat must match: its text and its image ids in sent order. */
 interface KeyedSend {
   text: string;
+  /** The stored head copy's asked_at — when the order under the key was sent */
+  sentAt: Date;
   imageIds: string[];
   send: CreatedSend;
 }
@@ -180,9 +184,10 @@ async function hasFile(filePath: string): Promise<boolean> {
 /**
  * All or nothing: locks every target's registry row (ascending id, before any item row), then inserts one
  * answered message per target, stamped with the send route, the page-origin signal and one send id shared by every copy;
- * every copy links the same images. A send key already stored → no insert: the stored send is the answer.
+ * every copy links the same images. A send key already stored → no insert: the stored send is the answer while it is
+ * inside the replay window.
  * @throws QueueRequestError 404 when an id names no session · 409 when a target was replaced or an image cannot be taken,
- *   or when the send key names an order of another text, recipient set or image list
+ *   when the send key names an order of another text, recipient set or image list, or an order sent before the replay window
  */
 export async function createMessages(body: MessageBody, signal: PageOriginSignal): Promise<MessageSend> {
   try {
@@ -191,6 +196,9 @@ export async function createMessages(body: MessageBody, signal: PageOriginSignal
     // the key's own unique index refused the insert → the order under that key already stands; any other refusal is this request's
     const keyed = body.sendKey !== undefined && isUniqueViolationOn(error, SEND_KEY_INDEX) ? await getKeyedSend(body.sendKey) : null;
     if (keyed === null) throw error;
+    if (Date.now() - keyed.sentAt.getTime() > SEND_KEY_REPLAY_WINDOW_MS) {
+      throw new QueueRequestError(409, "send_key_expired", "this send key names an order sent more than 24 hours ago");
+    }
     assertSameSend(keyed, body);
     return { ...keyed.send, isCreated: false };
   }
@@ -215,12 +223,13 @@ async function getKeyedSend(sendKey: string): Promise<KeyedSend | null> {
   const prisma = getPrisma();
   const head = await prisma.queueItem.findUnique({
     where: { sendKey },
-    select: { sendId: true, body: true, images: { orderBy: { position: "asc" }, select: { imageId: true } } },
+    select: { sendId: true, body: true, askedAt: true, images: { orderBy: { position: "asc" }, select: { imageId: true } } },
   });
   if (head?.sendId == null) return null;
   const copies = await prisma.queueItem.findMany({ where: { sendId: head.sendId }, orderBy: { id: "asc" }, select: { id: true, sessionId: true } });
   return {
     text: head.body,
+    sentAt: head.askedAt,
     imageIds: head.images.map((link) => link.imageId),
     send: { sendId: head.sendId, items: copies.map((copy) => ({ id: Number(copy.id), sessionId: copy.sessionId })) },
   };

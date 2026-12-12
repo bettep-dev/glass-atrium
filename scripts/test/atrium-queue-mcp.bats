@@ -203,7 +203,7 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
 }
 
 @test "the post tool's attachments take 1 to 8 path strings, described in the owner-approved words" {
-  local words="a report's or decision's images: 1 to 8 absolute paths of PNG, JPEG, WebP or GIF files, read and uploaded by this session's own process for the owner to view and download, never one showing a credential, token, key or personal data"
+  local words="a report's or decision's files: 1 to 8 absolute paths of PNG, JPEG, WebP or GIF images, text files (.txt, .md, .json, .csv, .log or source code) or PDFs, read and uploaded by this session's own process for the owner to view and download, never one showing a credential, token, key or personal data"
   run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   get_response 2 | jq -e --arg words "${words}" '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments
     | .type == "array" and .minItems == 1 and .maxItems == 8 and .items.type == "string" and .description == $words' >/dev/null || {

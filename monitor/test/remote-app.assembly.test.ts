@@ -23,6 +23,7 @@ import { CSRF_HEADER, DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/s
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { createStandInTls } from "./lib/remote-tls.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const HOST = "owner-mac.local:16146";
 const ORIGIN = `https://${HOST}`;
@@ -59,7 +60,7 @@ before(async () => {
       homeDir: path.join(fixtureRoot, "home"),
       cliPath: "/opt/atrium-test/scripts/atrium-queue.sh",
       imageDir: path.join(fixtureRoot, "images"),
-      scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh",
+      scannerPath: REPO_SECRET_SCANNER_PATH,
     },
   });
   await app.ready();
