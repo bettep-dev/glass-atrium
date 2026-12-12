@@ -572,11 +572,36 @@ record_integrity_verdict() {
     IFS='|' read -r name verdict touch want <<<"${row}"
     if ga_guard_path "${FAKE_HOME}"; then rm -rf -- "${FAKE_HOME:?}/.glass-atrium/data"; fi
     [[ -z "${verdict}" ]] || record_integrity_verdict "${verdict}"
-    [[ -z "${touch}" ]] || touch -t 209901010000 "${SANDBOX}/ga/${touch}"
+    # ctime has one-second grain on some filesystems: step past the verdict's second before the change
+    [[ -z "${touch}" ]] || { sleep 1; touch -t 209901010000 "${SANDBOX}/ga/${touch}"; }
     run_hook
     [[ "${status}" -eq 0 && "${output}" == *"${want}"* ]] || {
       echo "${name}: status ${status}, no '${want}' in: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
       return 1
     }
   done
+}
+
+@test "an edited tracked file back-dated with touch is still named as changed since (H2-7)" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  sleep 1
+  printf 'exit 1\n' >"${SANDBOX}/ga/hooks/hook-a.sh"
+  touch -t 200001010000 "${SANDBOX}/ga/hooks/hook-a.sh" "${SANDBOX}/ga/hooks"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"tracked file(s) changed since"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
+}
+
+@test "a verdict re-dated past its recorded stamp reads as re-dated, never clean (H2-7)" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  touch -t 209901010000 "${FAKE_HOME}/.glass-atrium/data/integrity/last-verdict"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[INTEGRITY] the verdict file was re-dated"* && "${output}" != *"clean at the last check"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
 }

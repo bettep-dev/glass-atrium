@@ -420,6 +420,10 @@ LIVE_CHILD_TTL_MIN=360
 # Host is fixed too: queue_send only ever dials 127.0.0.1.
 HOOK_MONITOR_PORT_PIN="${HOOK_DATA_DIR}/monitor-port.pin"
 HOOK_DEFAULT_MONITOR_PORT=16145
+# Integrity verdict dir (lib/ga-doctor.sh set_integrity_verdict writes it; inject-session-context.sh reads it).
+# The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
+# that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
+HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
 hook_approval_port() {
   local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
   if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then

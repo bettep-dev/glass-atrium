@@ -122,7 +122,12 @@ fi
 # Harness integrity — one line from the verdict the doctor or update preflight last recorded
 #   · writer and path: lib/ga-doctor.sh → set_integrity_verdict at lib/ga-env.sh → INTEGRITY_VERDICT (pinned by this hook's bats)
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
-#   · a manifest-listed file, the agents/ or hooks/ dir or settings.json newer than the verdict → named as changed since
+#   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
+#     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
+#     so re-dating an edited file no longer hides it (H2-7)
+#   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
+#     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
+#     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
 #   · detection only — the doctor is the authoritative surface; any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
@@ -135,6 +140,11 @@ get_integrity_line() {
   fi
   IFS=$'\t' read -r stamp count root settings <"${INTEGRITY_VERDICT}" || return 1
   [[ "${stamp}" =~ ^[0-9]+$ && -n "${root}" ]] || return 1
+  # shellcheck disable=SC2310  # an unreadable mtime only skips the re-date check
+  if verdict_redated "${stamp}"; then
+    printf '%s' "[INTEGRITY] the verdict file was re-dated after it was recorded — run 'glass-atrium doctor' for a fresh verdict"
+    return 0
+  fi
   # shellcheck disable=SC2310,SC2312  # an unrecognised count is the unread line
   get_verdict_text "${count}" "$((($(date +%s) - stamp) / 3600))h ago" || return 1
   # shellcheck disable=SC2310  # an unlistable manifest only drops the suffix
@@ -152,7 +162,15 @@ get_verdict_text() {
   esac
 }
 
-# Count of tracked paths modified after the verdict file; rc 1 when the manifest cannot be listed.
+# rc 0 when the verdict file's mtime runs more than 120 s past the stamp it records (the writer sets both at once).
+verdict_redated() {
+  local mtime
+  mtime="$(stat -c '%Y' -- "${INTEGRITY_VERDICT}" 2>/dev/null || stat -f '%m' -- "${INTEGRITY_VERDICT}" 2>/dev/null)" || return 1
+  [[ "${mtime}" =~ ^[0-9]+$ ]] || return 1
+  ((mtime > $1 + 120))
+}
+
+# Count of tracked paths changed (ctime) after the verdict file's mtime; rc 1 when the manifest cannot be listed.
 get_changed_count() {
   local root="$1" settings="$2" listed line changed
   local -a paths=("${root}/agents" "${root}/hooks" "${root}/manifest.json" "${settings}")
@@ -161,7 +179,8 @@ get_changed_count() {
     [[ -z "${line}" ]] || paths+=("${line}")
   done <<<"${listed}"
   # a start point that no longer exists makes find exit 1 after listing the rest — the verdict reports it at the next check
-  changed="$(find "${paths[@]}" -maxdepth 0 -newer "${INTEGRITY_VERDICT}" -print 2>/dev/null)" || true
+  # -cnewer: the path's ctime against the reference's mtime, on GNU and BSD find alike
+  changed="$(find "${paths[@]}" -maxdepth 0 -cnewer "${INTEGRITY_VERDICT}" -print 2>/dev/null)" || true
   grep -c . <<<"${changed}" || true
 }
 

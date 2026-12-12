@@ -92,6 +92,11 @@ passed() {
   passed 'grep -n monitor-user autoagent/daemon-apply.sh'
 }
 
+@test "a shell command that rewrites or re-dates the integrity verdict is refused (H2-7)" {
+  blocked 'touch -t 209901010000 ~/.glass-atrium/data/integrity/last-verdict' owner-trust
+  blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
+}
+
 @test "a shell write to the approval-lookup port pin is refused" {
   blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
 }
