@@ -3399,5 +3399,321 @@
     "test/wire-hooks-restart-notice.bats": "644",
     "test/workbox-bar-count-visible-during-resolve.bats": "644"
   },
-  "retired": {}
+  "retired": {
+    "autoagent/baseline/baseline-2026-07-22.md": [
+      "0245801bb318346197bb3a06619d47f9d73f9d818f1b605d39f39fb125d75b85"
+    ],
+    "autoagent/test/daemon-apply-backlog-anomaly-row.bats": [
+      "50125fc8f722a5188c35908a892281631e7010b9e32358ef50ad71c367765e85"
+    ],
+    "autoagent/test/test_all_reject_alert_e2e.py": [
+      "c60cc86a887b71c9fee99befafd40885d86809acf02f6e89541213ce85567590"
+    ],
+    "autoagent/test/test_generation_outcome_polarity.py": [
+      "a48daf3fb90ae8fe3c96246399a05ba2f8e5628ffbe24410aaea2e12f337d5f5"
+    ],
+    "hooks/block-doc-routing-leak.sh": [
+      "93fd78d302ad3e0bd0f116e2b982518f948ed4b28710ebeb2fe71112168674f6"
+    ],
+    "hooks/block-md-creation.sh": [
+      "097657bb1a923f2b846ca85c1d5d2dc375c4c577d59d1a444ba555801c94853f"
+    ],
+    "hooks/block-no-verify.sh": [
+      "51999036b4ffe19ca9743ee28338ad44410e0d56da9cdbdf75744a4e8c60f1aa"
+    ],
+    "hooks/enforce-config-protection.sh": [
+      "053ece0c2e41b171000d40ee4f202f80d2436d6b9fcb0d964efa5d6d72764cf0"
+    ],
+    "hooks/enforce-foreground-harness.sh": [
+      "d98001372d65817c0271719da894cd5511a718455f0655da56142d1f472a884c"
+    ],
+    "hooks/enforce-harness-critical.sh": [
+      "6bdcf0e728856cff49b58d9391b72b1e8a4fe445eb971e33aca75cad45cb0f4e"
+    ],
+    "hooks/test/advisory-raw-store-read.bats": [
+      "dbe822d2ce218f708474b35a6acaafd082bff269704d9528529d25dda5610533"
+    ],
+    "hooks/test/block-doc-routing-leak.bats": [
+      "7c2a0483076caa8aaff589a49c62215f9f805ff992b3c4ee01b0d1dbe118c11a"
+    ],
+    "hooks/test/block-no-verify.bats": [
+      "cb8fbd8fa727c37c4216b6872ad630cc5947860285f560ec9e2191689a344334"
+    ],
+    "hooks/test/enforce-config-protection.bats": [
+      "725de72f81b14103745c900d56153473a2d7db4d2369b086e0a651c4459e607d"
+    ],
+    "hooks/test/enforce-foreground-harness-branch.bats": [
+      "e46191445bcecc396f83a55eef88584b2dce01d9fd27d45266a218114bc1e1e2"
+    ],
+    "hooks/test/enforce-foreground-harness.bats": [
+      "1a91cf9b68b85ea0832ea896d2bd8abd945f031a81cd1929e78f5b369ed59fd5"
+    ],
+    "hooks/test/enforce-harness-critical-bash-pathnorm.bats": [
+      "6ff1295d98c318b2a19de52f575938be11900afccb6a4eafadde982a4f04985f"
+    ],
+    "hooks/test/enforce-harness-critical-branch.bats": [
+      "696e5c0d66778687d00e0e67f9120aa48737bf18e594d5e8c782fbc8754f572f"
+    ],
+    "hooks/test/enforce-harness-critical-frontmatter.bats": [
+      "47c9c32e982dc6c09ae7308aa227f5ff690c674bdaa5dd4de4e9e50c18dd8512"
+    ],
+    "hooks/test/enforce-harness-critical-messages.bats": [
+      "2b6cd2244ab9cffb0378e6dc01b1911499aa49cea65431c17f6c0ceacd355002"
+    ],
+    "hooks/test/enforce-harness-critical-multiedit.bats": [
+      "7253686a9307a8b1861da20c9231af28017fdf80471323b0a197a3032c4df18f"
+    ],
+    "hooks/test/enforce-harness-critical-pathnorm.bats": [
+      "5e0fe5b6db3e889e72af1d15ebc2561ba7bb612599752b07ec465bdcd950ac85"
+    ],
+    "hooks/test/enforce-harness-critical.bats": [
+      "a0bcb6e347fa9c2ae44689ad90bc67992c7015a0449e86815278e43d50bdc2bb"
+    ],
+    "hooks/test/inject-scope-rules-lessons.bats": [
+      "539ebab0b5ab517b20b34833c47b03bba0d5a93a1a3c144f43a2bbaab6eb2e75"
+    ],
+    "hooks/test/test_ctm_admission_polarity.py": [
+      "a81223bbfeb2e4f8b8c9f244084950fc127b885343d1050a2686647071d8b4b6"
+    ],
+    "hooks/test/test_ctm_admission_promotion.py": [
+      "4f97cc5c4030c3ac770e934e39c3ab5804e82090994699d0de260cc218f09447"
+    ],
+    "hooks/test/test_lesson_evicted_digest.py": [
+      "a59c9e1d58139b6544409969dedb4e74d9fb5016aa2510221b847c637d7708f6"
+    ],
+    "hooks/test/test_lesson_store_consolidation.py": [
+      "9ea0cefa40fc16a55c3fa7a4cfb565f8aa6be5fc723c347e56701f71cf4594e6"
+    ],
+    "hooks/test/test_lesson_store_integrity.py": [
+      "df09413887df03b5b34b54f5e7a731a204a9416d7848d998225a26b96424c6a6"
+    ],
+    "monitor/public/src/screens/health.jsx": [
+      "f435eacae518bb5a34fdcf57b5e50d8019307d3b4a507eb17ce422d673bfd4e4"
+    ],
+    "monitor/src/server/architecture/arch-invariants.ts": [
+      "46bfa7030c983a326d2d5ceca64988a353b796ad57778b9cc0ce297aa575278e"
+    ],
+    "monitor/src/server/architecture/compute-arch-drift.ts": [
+      "9275d9c5354a7eb5d5dc3594127e0d4eaf9cb3c2af84c955290ea39f2064d25d"
+    ],
+    "monitor/src/server/queue/drift-guard.ts": [
+      "955c51c421061fae9a3332fc37c717c9af56ccdc355768b634e0fd2b702271f5"
+    ],
+    "monitor/src/server/queue/login-limiter.ts": [
+      "bf3aeea17144a45f1be9b6928bc1153337a9adb8ba9436ba27052266ca155e15"
+    ],
+    "monitor/src/server/queue/owner-session.ts": [
+      "86244ed6f8cb058a59483cccc8dfb422c4c98ad113e16778d4fec9b0d01bdbda"
+    ],
+    "monitor/src/server/queue/passphrase.ts": [
+      "3cf33ce8507217a46ee13e00115ceebd530240e23d36015e7cd97da040a6067d"
+    ],
+    "monitor/src/server/queue/receipt-listener.ts": [
+      "a42193bbb8a8a54ee6fd7487bc2bf21e5c53a8c6e7632470196d96882704bfb8"
+    ],
+    "monitor/src/server/queue/socket-channel.ts": [
+      "608bf184700f0d8d298b60c6d1c65fd7e0883b068e72533e700e01bddd0ac47d"
+    ],
+    "rules/GLASS_ATRIUM_GLOBAL_RULES.md": [
+      "38710ee8eaf9b4cd190879c166725cb85db57f8c0cd74fe4c57b04aa7c70f433",
+      "c391267588b5a7573e1d14bf0fede981bc94d63b1f2b07f9c2db39d6e8399232"
+    ],
+    "rules/GLOBAL_RULES.md": [
+      "26329819e534d2f05cbffd1a9e6f8a1b67ecca2675c145d4975fe98e041c755a"
+    ],
+    "rules/core-compliance-matrix.md": [
+      "1860fd2ecac764cee30f18452fd6710fb3623ca7e2ab9666dc8d8aa6a3ec538e",
+      "aa0dcb754f9a764f31188ae5676a27a33cf635eca207dea06713cd698b25bedd"
+    ],
+    "rules/core-git-workflow.md": [
+      "9f15b9971bd7283cbc3f418b3ff990b68f4aff6709f2db312bf57fcc0f689b42",
+      "bbf00b31d7011e9b1ab3f10e5f63dbc56c0e4a96a62c58647cbd39b6cd0d8386"
+    ],
+    "rules/core-learning-log.md": [
+      "3ab599ab417f26d07fabb8c20bbf47a70dba2eab1cd51a4043f2cd8efac1f4c0",
+      "8eee99d6244a41a62df8477d7d89da24f4f687cc9d8c54940ded19ec80f65c25"
+    ],
+    "rules/core-outcome-record.md": [
+      "4f1c34bc7b19ff144af6eb253b30fe2bacc92a98a642188c367c51a7a3855745",
+      "99afbe869143a633573a11e555eef94e720164f500eb6d40e699e781b730b626"
+    ],
+    "rules/core-security.md": [
+      "314c6bf45c7b0822568b126a69027b19371ecc4a286eadaf87c76850ed80af8e",
+      "7916e511d5fb24e7ab10b96b4993fa31a7b5ac34a7f2693043de68da30f92692"
+    ],
+    "rules/core-wiki-reference.md": [
+      "6070a1081576f86d362c3a6354e3069e8a51a206d104f496ae8dbd87c1fa968e",
+      "ac1cac4b4d34172eb56fa20bde12dd3656e2c6fa07d6f22d4f95e1f024b52e19"
+    ],
+    "rules/orchestrator-role.md": [
+      "0674f645ff3bf155ec461c9da2f0f1888570a80996a5d892b8ebc8f747e0f5a3",
+      "6d9b831f4b9344de2e193e58194c4d423089da9663dc5d972d359bea555161d3",
+      "e0047773bf0c4dd998810ef8af454fe4ecdd06e7d0eac2071633d7e143af9374",
+      "efb45ec37082c3c34fb74be473576bbf36b6dd409cee5876bd7cf04bb144a839"
+    ],
+    "rules/scope-orchestrator.md": [
+      "d95e3d8228dd4e287d76911632c69a9642c4d19caf6163c573b4127f3bee803f"
+    ],
+    "rules/shared-self-improve-hygiene.md": [
+      "2b8d4a3a28929659b23c2f1097cae6264f1ff7ad23d15a1efc16b9d825343f06",
+      "bd9c7344bc63fe81780ef4804ce9be9c3ba84c334605b1f5dcd471a9de9b257a"
+    ],
+    "scripts/_pg_push_autoagent_loop_events.py": [
+      "4b752b60de329b3317cce0d4e4f0241d7c3f673d05bbb25042f06bc3c9e4e0fc"
+    ],
+    "scripts/agent_lifecycle/db_utils.py": [
+      "3a46cbe67c3b704f684fb7786a7f34dec8e3ec4e3a19ab369d404290dd965470"
+    ],
+    "scripts/atrium-queue-accept-launch.sh": [
+      "227a970b6c66dd874819df24dae7c90b1f84ccbbfed3b001c505a947712548ec"
+    ],
+    "scripts/atrium-queue-setup.sh": [
+      "b1b9bd9bd5244d6a2a6e544e22cc207ff7838e85d3b37134117cc7e5ce70f261"
+    ],
+    "scripts/autoagent-daemon-bootstrap.sh": [
+      "3c77308619a4bb04e6c676923606b0fd95672ce610fb29e7f044bbeee307feba"
+    ],
+    "scripts/autoagent-daemon-entry-prompt.md": [
+      "21faaa8cdcef69ee01f153b0e6a0e8019e7c5029d51ef1aec741e04c8157ec2c"
+    ],
+    "scripts/autoagent-daemon-healthcheck.sh": [
+      "e44641ad1723dff2148801bd2833539efc42816830f91910b0974014b12cb0dc"
+    ],
+    "scripts/daemon-daily-restart.sh": [
+      "387ce73dfe57de013d1b812f690c75ca88021515bf18b4c0d8ce85b9eca88ac3"
+    ],
+    "scripts/daemon-inject-entry.sh": [
+      "049e60b28d4715889509ec10fd3a13aba693c3383923d1bd7e98639f787dd580"
+    ],
+    "scripts/lib/apply-gate.sh": [
+      "2dafc76d49c2f18e8ce37b0a388e31ab7f45b80b2b019b61e1f7b95a15312b17",
+      "44e8e924b67c8a5b764169f1eb2eb9bd61ea1976b065185ce9369ac6a2607698",
+      "c6efde43da34e736bfb44051ad1229eda504ca4a517baf207a8d782eea52f832",
+      "d1a8230f5fd39d9658e71a127a2ad4df58a67e60412c08d697060c6e3297c2ba"
+    ],
+    "scripts/lib/daemon-bootstrap-common.sh": [
+      "2a92cef488e9ee78ee27ef353bbda9f805901ac1057111928587d362fe3b679b"
+    ],
+    "scripts/lib/daemon-lock.sh": [
+      "190688ff6d9a668920577831d3d602314ef989e2fe534e462fd45b3ad8ae3c70"
+    ],
+    "scripts/lib/sensitive-refusal.sh": [
+      "4a1f1094e403eb9dbe5da37048e69cf02fcf4ce3642eb7b594d49f22035ab877",
+      "907ce90f068a10194f0d857584542cdc0f82bf0e2cc15c0863b0cc8e022d4794",
+      "9fe5617777f12851194fafc2eab0292842c5f4d737b28dc54c14cdc4b40580b1",
+      "ab0495696ce3fdea793665652f4a2209c39bfb9b6f511dbddebc71af4ccf7225",
+      "b4d30bb68471249a47bb20720b66cdd54b045b094b02859f39d37872466a4393"
+    ],
+    "scripts/lib/update-pause-flag.sh": [
+      "2d7b35044398f01dde65c90f21dadd575dde5feef68316d9be9f496d422a5fb1",
+      "3302207d888414f0764c6f336e126cbb80df817c23f7e079a2761f11dc56ba7d",
+      "3a7fd3f488368c73a19634a9992c97304837a9154c0ebb8b94d3e2af67a9d406",
+      "762f88c9930886f150b2a418c22f4a3f096b130794587f699a30d16bcdf41b3f",
+      "77f8b80e81118cef03394e531f14ee54ea95cc60cbd453c48dc0067ea6a5c618",
+      "ce75a28e751a5d75c0a51f2cbdc6cd84e0783a0c4abf753be13932ca78180783"
+    ],
+    "scripts/lib/vendor-digest.sh": [
+      "46e51686dab7d9f3eb361dd0ef1bc79ce3c463a9b1cb8a57ff2d96e6f60bf14d"
+    ],
+    "scripts/test/absorption-benign-idiom.bats": [
+      "682efada0d041319c0b47118755efb6b4d4913c18fb6a2d6717102535b10f129"
+    ],
+    "scripts/test/apply-gate.bats": [
+      "8d46b4f339c98ac6deaf81e4e7339fd70060accb8862132c4eb4002bb7654997",
+      "f718b750850c7d5df82f3f2edaaa20c0c8e0f9d1b81a8225eb44e660ce83ddca"
+    ],
+    "scripts/test/atrium-queue-accept-launch.bats": [
+      "22e3ca9d648867f18ed3cfa1cd2858a21eb9ae13d414d47448fcd13d2fba3001"
+    ],
+    "scripts/test/atrium-queue-setup.bats": [
+      "8a571372976b41fc8be02778c0482d310fc719f5ef6e6950ed4803a4d85b8e1e"
+    ],
+    "scripts/test/daemon-bootstrap-bind-fail.bats": [
+      "0371b263a543e842a99e9fb1aa94732589caba52276214e9c8515bc34b4e39fb"
+    ],
+    "scripts/test/daemon-bootstrap-supervise.bats": [
+      "da5bbf7d2785a20775f63a6932dbebe3e9eb5c7bc526e6beec99892fee2523e1"
+    ],
+    "scripts/test/daemon-daily-restart.bats": [
+      "65a64f3ca3de308702ae5bf7849b5a27d68304d32c5aaa04e2c6ba96059e2e8b"
+    ],
+    "scripts/test/daemon-healthcheck-cron.bats": [
+      "9d52a9ef598941baba1636fbf020d8258940065486da175dd5e0ff5d3d48094b"
+    ],
+    "scripts/test/daemon-inject-entry.bats": [
+      "f26b03bdb35ed93cc85ada6e0072f2ccb109ee2267ce32902c33c9c7ccb2c17d"
+    ],
+    "scripts/test/retired-name-sweep.bats": [
+      "88f08b46f9d30e3316d7357102ee1b226254739f270a1e477d8909975997952e"
+    ],
+    "scripts/test/update-charter-sync-exemption.bats": [
+      "371df92955b62d2f3216e2165f233051d61db3195c3e979ec2fec2e354aa3080",
+      "c9d59fa6fe0d95773868291c7fe5f865530572a01c32b66d229ba3f47fb67611",
+      "f96fb5fa437fc906683b206f33695036509fa0ad840616c25795377f94809cdc"
+    ],
+    "scripts/test/update-pause-flag.bats": [
+      "c2e3e96cfd3660894009452d180d2ffcf1682674c01a71cabf226497c0891326"
+    ],
+    "scripts/test/vendor-region-digest.bats": [
+      "56d72ec1c8c32695a584ca54842da52a1936a13f0f4ba4c117997ee4aacb94d0"
+    ],
+    "scripts/wiki-daemon-bootstrap.sh": [
+      "9c06c74154ad5b3ef398949744e48db83b16edd9ef1d52d08ea376e105f32135"
+    ],
+    "scripts/wiki-daemon-entry-prompt.md": [
+      "fb6856aa8ebb878f692550a8ea16897f26aac0014277493896165a2441450cd2"
+    ],
+    "scripts/wiki-daemon-healthcheck.sh": [
+      "668f33b73c7b1ea7027dc918e601bb8ca38dbdfa1400a2209537e63ea0fcc02d"
+    ],
+    "skills/SKILL-od-extension-pattern.md": [
+      "5992b2ab2969c2addff714661ab6fcee4109fba789458e0fb17f1e646c88519c"
+    ],
+    "skills/glass-atrium-core-iron-laws/SKILL.md": [
+      "6b732e854a58916916b13239338ac558ce734d1e90d8a165a8d4f46b2e9828a6"
+    ],
+    "skills/glass-atrium-ops-model-config/SKILL.md": [
+      "3e1a4a55a2341010a898146160fc287c66c7388ddea0f60795e352da37757175",
+      "ded22804da8b2602f39008f08bbaaa323aa5fbe71764acbda3469262c39b69bd"
+    ],
+    "skills/glass-atrium-ops-model-config/apply-model-config.sh": [
+      "c03673ef7a10413ebb8cd5a11d62bca1673d1142ad93f445da9cfcf91fc9a374"
+    ],
+    "skills/glass-atrium-ops-verify-arch/SKILL.md": [
+      "a5a490ebdff23c3fbecc246c8e608dff4fa6b6835ad5e0694ebff11fd341f5d8"
+    ],
+    "skills/glass-atrium-update/SKILL.md": [
+      "1dd7461417a2070814be4e4719d3c3bbdba591bd20d4aa1a0846c793f65040df"
+    ],
+    "skills/glass-atrium-update/update.sh": [
+      "547c32bf399962da9b937596f85443091c28e123e55bd2a8cb3281eb4304f43f"
+    ],
+    "skills/skill-registry.json": [
+      "dc036e7042c9b498815f19dccf1968a98b4af517fe722df55504c541d0363a45"
+    ],
+    "test/art-nav-static-invariant-harness.sh": [
+      "9043d799de0ef98f2c061f40020c61df368c5717aecdcd8832a4f0881d97cbae"
+    ],
+    "test/ci-paths-filter-docs.bats": [
+      "72e9ad25a1e7d02609d80c45861cc2fdd2b3047f354248b9c122100636ce070e"
+    ],
+    "test/doctor-profile-branch-links.bats": [
+      "2324da7716a1f7e44babc2b286c65ecf5db00be943a9a5bb603e3b50469c7979"
+    ],
+    "test/ga-split-extract.sh": [
+      "91453b8bbb6ff0e64bdffa1c3b4632028356632b3499ecd6e625da7cbe4d5021"
+    ],
+    "test/ga-split-verify.sh": [
+      "a992932e8c2ec767a42cc59ff5e711da917e1b498ed841a978d34ccadea98c18"
+    ],
+    "test/headless-auth-selftest-timeout.bats": [
+      "c62e49121f9f2e4d1d867387499866a62c90ce1e2eb29e7b20af5f5dc2e9de0b"
+    ],
+    "test/hook-bindings-executable.bats": [
+      "8723bf2fcc98b7efe31f62315c90f6d8e5ddce2efba1a6ab44348df0c8333158"
+    ],
+    "test/licenses-audit-gate.bats": [
+      "afaaa08b5d35b45c01f2a5a59342e65d53dfb2f4e193025d6bdede2f61887dc3"
+    ]
+  }
 }
