@@ -158,6 +158,16 @@ _hook_json_escape() {
   printf '%s' "${s}"
 }
 
+# True when $1 is a flat JSON object — {} or "key":value pairs whose values are numbers, true, false,
+# null or strings with every quote and backslash escaped. Pure bash (the jq-absent fallback uses it).
+_hook_ctx_is_flat_object() {
+  local str='"([^"\\[:cntrl:]]|\\.)*"'
+  local val="(${str}|-?[0-9]+(\.[0-9]+)?|true|false|null)"
+  local pair="${str}[[:space:]]*:[[:space:]]*${val}"
+  local re="^\{[[:space:]]*(${pair}([[:space:]]*,[[:space:]]*${pair})*)?[[:space:]]*\}$"
+  [[ "${1}" =~ ${re} ]]
+}
+
 # Emit a structured JSON error object to stderr.
 # Args: $1=error_code $2=severity $3=message
 #       $4=suggestion (optional) $5=context_json (optional, default "{}")
@@ -165,7 +175,8 @@ _hook_json_escape() {
 # produced MALFORMED JSON. Build via jq (full JSON-correct escaping + validates ctx as a JSON
 # fragment); on jq absent (or a jq parse failure) fall back to the pure-bash escaper so the object
 # stays valid. ctx is a caller-supplied JSON fragment → --argjson (parsed, not re-quoted); an
-# unparseable ctx degrades to {} rather than dropping the whole error.
+# unparseable ctx degrades to {} rather than dropping the whole error. Without jq a non-empty ctx is
+# carried as an escaped string under context.raw (see the fallback below).
 # Returns 0 whatever the write did: the caller's exit code comes from its path (_hook_emit_line).
 hook_emit_error() {
   local hook_name code="${1}" severity="${2}" message="${3}"
@@ -196,8 +207,18 @@ hook_emit_error() {
   e_sev="$(_hook_json_escape "${severity}")"
   e_msg="$(_hook_json_escape "${message}")"
   e_sug="$(_hook_json_escape "${suggestion}")"
+  # Without jq, ctx cannot be fully parsed, so it is spliced in only when it is a flat object whose
+  # string values are properly escaped (_hook_ctx_is_flat_object). Anything else, e.g. a ctx built
+  # from a value with a bare quote in it, would close the object early and add or override top-level
+  # keys (a later duplicate "severity" wins in most readers); it is kept as an escaped string under
+  # context.raw instead, so the line is always valid JSON with one set of top-level keys.
+  local e_ctx="${ctx}"
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the wrap branch
+  if ! _hook_ctx_is_flat_object "${ctx}"; then
+    e_ctx="{\"raw\":\"$(_hook_json_escape "${ctx}")\"}"
+  fi
   printf -v line '{"hook":"%s","error_code":"%s","severity":"%s","message":"%s","suggestion":"%s","context":%s}' \
-    "${e_hook}" "${e_code}" "${e_sev}" "${e_msg}" "${e_sug}" "${ctx}"
+    "${e_hook}" "${e_code}" "${e_sev}" "${e_msg}" "${e_sug}" "${e_ctx}"
   _hook_emit_line "${line}"
 }
 

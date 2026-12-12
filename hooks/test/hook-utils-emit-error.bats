@@ -90,3 +90,36 @@ build_fixture_hook() {
     }
   done
 }
+
+@test "jq absent: a context carrying a bare quote cannot add or override top-level keys" {
+  command -v python3 >/dev/null 2>&1 || skip "python3 required to parse the result"
+  local no_jq_bin ctx call row label expected parsed
+  no_jq_bin="$(minimal_bin_without_python3 bash basename)"
+  # A ctx assembled by string concatenation from a command that itself contains "},"... .
+  local rows=(
+    'injected keys are wrapped|{"command":"git reset --hard x"},"severity":"advisory","error_code":"OK-000","z":{"a":""}|wrap'
+    'a flat escaped object passes through|{"command":"a \"quoted\" arg","n":2}|{"command": "a \"quoted\" arg", "n": 2}'
+    'an empty object passes through|{}|{}'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r label ctx expected <<<"${row}"
+    printf -v call 'hook_emit_error "TST-020" "block" "ctx probe" "a suggestion" %q' "${ctx}"
+    build_fixture_hook "fixture-ctx-hook.sh" "${call}"
+    run --separate-stderr env "PATH=${no_jq_bin}" bash "${WORK}/fixture-ctx-hook.sh"
+    [[ "${status}" -eq 0 ]] || { echo "row: ${label} status ${status}"; return 1; }
+    parsed="$(printf '%s' "${stderr}" | python3 -c '
+import json, sys
+def no_dupes(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise SystemExit("duplicate keys: %r" % keys)
+    return dict(pairs)
+d = json.loads(sys.stdin.read(), object_pairs_hook=no_dupes)
+print(d["severity"], d["error_code"], json.dumps(d["context"], sort_keys=True))
+')" || { echo "row: ${label} — not one clean JSON object: ${stderr}"; return 1; }
+    if [[ "${expected}" == "wrap" ]]; then
+      expected="$(CTX="${ctx}" python3 -c 'import json,os; print(json.dumps({"raw": os.environ["CTX"]}, sort_keys=True))')"
+    fi
+    [[ "${parsed}" == "block TST-020 ${expected}" ]] || { echo "row: ${label} — got: ${parsed}"; return 1; }
+  done
+}
