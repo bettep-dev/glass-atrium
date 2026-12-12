@@ -266,8 +266,15 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         None,
         "ps or its AUTOAGENT_PS_BIN override, not a repo file",
     ),
+    DeclaredEdge(
+        "hooks/inject-scope-rules.sh",
+        '"${module}"',
+        "autoagent/lib/daemon_signing.py",
+        "the canary seal check: the hook's install root joined with CANARY_VERIFY_MODULE_REL",
+    ),
 )
-# env hand-offs the row cannot evaluate; each passes data, never a code path
+# env hand-offs the row cannot evaluate; each passes data, never a code path. A row is
+# (raw, reason) or (raw, reason, sites) where the walk meets it at more than one site.
 _DATA_HANDOFFS = {
     "hooks/track-outcome.sh": (
         ('T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}"', "the transcript the T9 program reads"),
@@ -281,6 +288,9 @@ _DATA_HANDOFFS = {
     ),
     "hooks/agent-tracker.sh": (
         ('TIMESTAMP="${TIMESTAMP}"', "the event timestamp"),
+    ),
+    "hooks/inject-scope-rules.sh": (
+        ('GA_DATA_ROOT="${HOOK_DATA_DIR%/data}"', "the data root the seal key lives under"),
     ),
     "hooks/advisory-subagent-budget.sh": tuple(
         (f'{name}="${{{value}}}"', "a field of the overage row")
@@ -305,14 +315,16 @@ _DATA_HANDOFFS = {
             'CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_AUTH_TOKEN_HELD}"',
             "the held headless auth token, set for the one LLM-calling command",
         ),
-        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date"),
-        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time"),
+        # two sites: the report push and the run-row-only push
+        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date", 2),
+        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time", 2),
+        ('RUN_ROW_STAGE="${STAGE_MODE}"', "the dispatch stage, apply or aggregate"),
     ),
 }
 _DECLARED_EDGES += tuple(
-    DeclaredEdge(source, raw, None, reason)
+    DeclaredEdge(source, raw, None, reason, *sites)
     for source, rows in _DATA_HANDOFFS.items()
-    for raw, reason in rows
+    for raw, reason, *sites in rows
 )
 _USED_BINDINGS: set[Binding] = set()
 

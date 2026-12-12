@@ -5544,7 +5544,7 @@ class TrialTrustTest(_TrialCanaryFixture):
 
         self.assertIsNone(self._get_canary())
         self.assertEqual(self._get_starts(), [])
-        self.assertIn(f"--approve-trial {key}", stderr_text)
+        self.assertIn(f"glass-atrium approve-trial {key}", stderr_text)
         self.assertIn("no canary written", stderr_text)
 
     def test_an_approved_sealed_trial_gets_its_sealed_canary(self) -> None:
