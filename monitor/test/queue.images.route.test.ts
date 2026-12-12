@@ -25,6 +25,7 @@ import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -55,7 +56,7 @@ before(async () => {
   app = Fastify({ logger: false });
   // the app's own guard order (app.ts → buildApp): text/plain gone before any route → the upload sees production parsers
   registerRequestGuards(app);
-  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
 
@@ -500,7 +501,7 @@ describe("session upload audit", () => {
   before(async () => {
     auditedApp = Fastify({ logger: false });
     registerRequestGuards(auditedApp);
-    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
     registerAuditLogHook(auditedApp);
     await auditedApp.ready();
   });
