@@ -293,12 +293,17 @@ hook_normalize_path() {
   local -a out=()
   local lead=""
   [[ "${path}" == /* ]] && lead="/"
-  local saved_ifs="${IFS}"
+  local saved_ifs="${IFS}" glob_was_off=0
+  [[ $- == *f* ]] && glob_was_off=1
+  # Word-split on "/" intentionally to walk each segment, with globbing OFF: a segment such as
+  # "*" or "[mz]*" must stay literal, never expand against the hook's working directory (which
+  # could forge a "memory" segment or drop a ".."). `local -` is bash 4.4+, so restore by hand.
+  set -f
   IFS='/'
-  # Word-split on "/" intentionally to walk each segment.
   # shellcheck disable=SC2206
   local -a parts=(${path})
   IFS="${saved_ifs}"
+  [[ "${glob_was_off}" -eq 1 ]] || set +f
   # ${arr[@]+"${arr[@]}"} guards empty-array expansion under set -u on bash 3.2.
   for seg in ${parts[@]+"${parts[@]}"}; do
     case "${seg}" in
