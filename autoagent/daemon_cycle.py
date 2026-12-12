@@ -48,7 +48,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta, timezone
 from enum import IntEnum
 from fractions import Fraction
@@ -279,6 +279,7 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     KNOB_ERRORS,
     CYCLE_MAX_BUDGET_USD,
     CYCLE_BUDGET_ERROR,
+    CONFIG_FILE_ERROR,
     VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
@@ -513,7 +514,8 @@ class ExitCode(IntEnum):
     BACKFILL_PG = 7
     # parked-pattern guard failed (read, input or write) — empty stdout, nothing applies
     PARKED_GUARD_FAILURE = 8
-    # rejected daemon-config.json tier knob — the CLI would silently run its default
+    # rejected daemon-config.json tier knob or budget, or an unusable file — the cycle
+    # would otherwise run on defaults the operator did not choose
     DAEMON_CONFIG_INVALID = 9
     # unadjudicated backfill deferred: sandbox DB, unreadable ps listing, live cycle, label absent
     BACKFILL_DEFERRED = 10
@@ -2701,6 +2703,45 @@ def _write_knob_fatal_lines(knob_errors: dict[str, str]) -> None:
         sys.stderr.write(
             f"[daemon-cycle] FATAL: daemon-config.json {key}={flatten_log_field(reason)} "
             f"— fix it on the monitor Model Config screen (path={DAEMON_CONFIG_PATH})\n"
+        )
+
+
+def _get_budget_config_errors() -> list[str]:
+    """daemon-config.json faults that would drop or break the cycle budget, one entry each.
+
+    The loader already fell back for each (defaults, or a "0.00" ceiling); _main still
+    exits DAEMON_CONFIG_INVALID, so a mistyped file never runs a cycle without the
+    ceiling the operator meant to set, and a per-call cap the ledger cannot add up is
+    named instead of raising mid-cycle.
+    """
+    errors: list[str] = []
+    if CONFIG_FILE_ERROR:
+        errors.append(
+            f"could not be used ({CONFIG_FILE_ERROR}) — every saved value, "
+            "cycle_max_budget_usd included, would fall back to its default"
+        )
+    if CYCLE_BUDGET_ERROR:
+        errors.append(f"cycle_max_budget_usd={CYCLE_BUDGET_ERROR}")
+    for key, value in (
+        ("worker_max_budget_usd", WORKER_MAX_BUDGET_USD),
+        ("pre_verify_max_budget_usd", PRE_VERIFY_MAX_BUDGET_USD),
+    ):
+        try:
+            amount: Decimal | None = Decimal(value)
+        except (InvalidOperation, TypeError, ValueError):
+            amount = None
+        if amount is None or not amount.is_finite() or amount < 0:
+            errors.append(f"{key}={value!r} is not a USD amount such as '10.00'")
+    return errors
+
+
+def _write_budget_fatal_lines(errors: list[str]) -> None:
+    """One FATAL stderr line per _get_budget_config_errors entry."""
+    for error in errors:
+        sys.stderr.write(
+            f"[daemon-cycle] FATAL: daemon-config.json {flatten_log_field(error)} "
+            f"— fix the file or re-save it from the monitor Model Config screen "
+            f"(path={DAEMON_CONFIG_PATH})\n"
         )
 
 
@@ -15955,7 +15996,17 @@ def _run_generation_loop(
                 preregistration=preregistration,
             )
         )
-    if deferred:
+    if deferred and _CYCLE_LEDGER.ceiling is not None and _CYCLE_LEDGER.ceiling < agent_reserve:
+        reserve_parts = f"worker cap {WORKER_MAX_BUDGET_USD}" + (
+            "" if run.skip_pre_verify else f" + pre-verify cap {PRE_VERIFY_MAX_BUDGET_USD}"
+        )
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: cycle budget {_CYCLE_LEDGER.ceiling} USD is below one "
+            f"agent's reserve of {agent_reserve} USD ({reserve_parts}) — no agent can start "
+            f"until cycle_max_budget_usd is raised or the per-call caps lowered; "
+            f"{len(deferred)} agent(s) deferred: {', '.join(deferred[:10])}\n"
+        )
+    elif deferred:
         sys.stderr.write(
             f"[daemon-cycle] WARN: cycle budget {_CYCLE_LEDGER.ceiling} USD reached "
             f"({_CYCLE_LEDGER.calls} calls charged {_CYCLE_LEDGER.charged} USD at their "
@@ -16865,10 +16916,13 @@ def _main(argv: list[str]) -> int:
             + "\n"
         )
 
-    # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob too
+    # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob,
+    # budget or unusable file too
+    budget_errors = _get_budget_config_errors()
+    _write_budget_fatal_lines(budget_errors)
     knob_errors = _get_knob_errors("worker", "pre_verify")
-    if knob_errors:
-        _write_knob_fatal_lines(knob_errors)
+    _write_knob_fatal_lines(knob_errors)
+    if budget_errors or knob_errors:
         return ExitCode.DAEMON_CONFIG_INVALID
 
     skip_loop_emit = args.skip_loop_emit or args.dry_run

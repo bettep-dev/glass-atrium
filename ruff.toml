@@ -1,0 +1,13 @@
+# Ruff lint gate for the Python sources (autoagent/, hooks/, scripts/, tests).
+#
+# Starts with the rules that find real breakage and pass on the tree today:
+#   E9   syntax and IO errors
+#   F63  invalid comparisons (`is` against a literal, etc.)
+#   F7   statements outside their block (`return` outside a function, ...)
+#   F82  undefined names
+# Widen `select` one rule family at a time, each with the fixes it needs in the same PR.
+# CI runs the version pinned in the gate-lint job of .github/workflows/ci.yml.
+target-version = "py311"
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]

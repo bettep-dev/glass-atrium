@@ -3,6 +3,7 @@
 
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../generated/prisma/client.js";
+import { logger } from "./logger.js";
 import { assertTestDatabaseSelected } from "./test-db-guard.js";
 
 let prismaSingleton: PrismaClient | null = null;
@@ -41,6 +42,15 @@ const POOL_WARM_CONFIG = {
   max: POOL_MAX_CONNECTIONS,
 } as const;
 
+/**
+ * Logs an error raised by an idle pooled connection, for example when the server ends it.
+ * pg-pool already drops that connection and opens a new one on next use; without this the
+ * error was only visible with DEBUG set.
+ */
+export function logPoolError(err: Error): void {
+  logger.error({ err }, "monitor DB pool: idle connection error; it is dropped and replaced on next use");
+}
+
 /** Returns the lazily-initialized Prisma client (one per process). */
 export function getPrisma(): PrismaClient {
   if (prismaSingleton !== null) {
@@ -54,11 +64,15 @@ export function getPrisma(): PrismaClient {
     );
   }
   // 단일 PoolConfig object → adapter-pg 가 그대로 new pg.Pool() 전달: options(UTC drift fix) + warm-pool 필드 공존
-  const adapter = new PrismaPg({
-    connectionString,
-    options: POOL_STARTUP_OPTIONS,
-    ...POOL_WARM_CONFIG,
-  });
+  // onPoolError is attached as a listener for the pool's "error" event.
+  const adapter = new PrismaPg(
+    {
+      connectionString,
+      options: POOL_STARTUP_OPTIONS,
+      ...POOL_WARM_CONFIG,
+    },
+    { onPoolError: logPoolError },
+  );
   prismaSingleton = new PrismaClient({ adapter });
   return prismaSingleton;
 }
