@@ -22,10 +22,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const MONITOR_ROOT = resolve(HERE, "..");
 const DECLARATION_PATH = resolve(MONITOR_ROOT, "src/server/clauded-docs/diagram-types.json");
 
-// mermaid 의 폴백 경고는 logLevel 4 이상에서 log.warn 이 no-op 이라 아예 나오지 않음.
+// mermaid's fallback warning never appears at logLevel 4 or above, since log.warn is a no-op there.
 const WARN_LOG_LEVEL = 3;
 
-// 채택 타입 선언(diagram-types.json) → 설정 키. mermaid 는 타입별로 useMaxWidth 를 따로 읽음.
+// Adopted type declaration (diagram-types.json) → config key. mermaid reads useMaxWidth separately per type.
 const TYPE_CONFIG_KEY = new Map<string, string>([
 	["flowchart", "flowchart"],
 	["sequenceDiagram", "sequence"],

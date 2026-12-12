@@ -1,7 +1,7 @@
-// /api/agents/review-flag-timeseries gap-day 회귀 (DF-11) — 제로-활동 일자의
-// LEFT JOIN gap-fill phantom(all-NULL o) 행에서 metric_pass IS NULL 이 TRUE 라
-// empty_metric_count 가 1 로 부풀던 결함. o.id IS NOT NULL 가드로 gap 일자는 0.
-// DB: real Postgres — seed 는 suite 고유 agent/cid, cleanup 은 cid LIKE.
+// /api/agents/review-flag-timeseries gap-day regression — a defect where, on the LEFT JOIN gap-fill phantom
+// (all-NULL o) rows of zero-activity days, metric_pass IS NULL was TRUE and
+// empty_metric_count inflated to 1. With the o.id IS NOT NULL guard, gap days are 0.
+// DB: real Postgres — seeds use suite-unique agent/cid, cleanup by cid LIKE.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/agents.review-flag-gap-day.route.test.ts
 
 import test, { after, before } from "node:test";
@@ -22,8 +22,8 @@ import type { AgentReviewFlagTimeseriesResponse } from "../src/server/types/agen
 
 const SUITE_MARKER = `rf-gap-test-${randomUUID().slice(0, 8)}`;
 
-// 단일 seed agent 만 registry 멤버로 두어 membership gate 가 이 agent 로 한정 →
-// 다른 agent 활동이 gap 일자를 오염시키지 못하게 한다(hermeticity).
+// Only the single seed agent is a registry member, so the membership gate is scoped to this agent →
+// other agents' activity can't contaminate the gap days (hermeticity).
 const REGISTRY_FIXTURE = {
   $schema: "agent-registry",
   version: "1.1",
@@ -46,7 +46,7 @@ before(async () => {
   await registerAgentsRoutes(app);
   await app.ready();
 
-  // 오늘 하루에만 1행 적재(metric_pass NULL = 실제 empty-metric) → 나머지 6일은 gap.
+  // Loads 1 row only for today (metric_pass NULL = a real empty metric) → the other 6 days are gaps.
   const prisma = getPrisma();
   await prisma.$executeRaw`
     INSERT INTO core.outcomes
@@ -76,7 +76,7 @@ after(async () => {
   await rm(tmpRoot, { recursive: true, force: true });
 });
 
-test("review-flag-timeseries: gap 일자 empty_metric_count/ratio == 0 (phantom 배제)", async () => {
+test("review-flag-timeseries: gap day empty_metric_count/ratio == 0 (phantom excluded)", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/agents/review-flag-timeseries?days=7",
@@ -85,14 +85,14 @@ test("review-flag-timeseries: gap 일자 empty_metric_count/ratio == 0 (phantom 
   const body = res.json() as AgentReviewFlagTimeseriesResponse;
 
   const gapDays = body.rows.filter((r) => r.total_count === 0);
-  assert.ok(gapDays.length > 0, "days=7, 활동 1일 → gap 일자 최소 1개 존재");
+  assert.ok(gapDays.length > 0, "days=7, 1 active day → at least 1 gap day exists");
   for (const day of gapDays) {
     assert.strictEqual(day.empty_metric_count, 0, `gap ${day.event_date} empty_metric_count 0`);
     assert.strictEqual(day.empty_metric_ratio, 0, `gap ${day.event_date} empty_metric_ratio 0`);
   }
 });
 
-test("review-flag-timeseries: 실제 empty-metric 일자는 여전히 카운트 (가드 과잉배제 아님)", async () => {
+test("review-flag-timeseries: real empty-metric days are still counted (the guard doesn't over-exclude)", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/agents/review-flag-timeseries?days=7",
@@ -101,6 +101,6 @@ test("review-flag-timeseries: 실제 empty-metric 일자는 여전히 카운트 
   const body = res.json() as AgentReviewFlagTimeseriesResponse;
 
   const activeDay = body.rows.find((r) => r.total_count === 1);
-  assert.ok(activeDay !== undefined, "활동 1일 행 존재");
-  assert.strictEqual(activeDay.empty_metric_count, 1, "metric_pass NULL 실행 1건 카운트 유지");
+  assert.ok(activeDay !== undefined, "the 1 active day row exists");
+  assert.strictEqual(activeDay.empty_metric_count, 1, "the 1 metric_pass NULL run stays counted");
 });

@@ -1062,14 +1062,21 @@ class SotSelfRefreshTest(_LoaderCase):
         with open(path, "rb") as fh:
             return fh.read()
 
+    @staticmethod
+    def _refreshed_path(sot_path):
+        """Where the self-refresh writes its copy (next to the SoT, never the
+        SoT file itself)."""
+        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+
     def _assert_no_orphan_tmp(self, path):
         leftovers = [
             name for name in os.listdir(os.path.dirname(path)) if ".tmp." in name
         ]
         self.assertEqual(leftovers, [], "orphaned sibling temp file left behind")
 
-    def test_newer_valid_copy_replaces_file_and_re_lookup_hits(self):
+    def test_newer_valid_copy_writes_refreshed_copy_and_re_lookup_hits(self):
         path = self._local_path(age_days=30)
+        before = self._read_bytes(path)
         fetched = self._fetched_doc()
         err = io.StringIO()
         with mock.patch.object(
@@ -1087,13 +1094,20 @@ class SotSelfRefreshTest(_LoaderCase):
         self.assertEqual(record["source"], "own-repo")
         self.assertTrue(record["refreshed"])
         self.assertEqual(record["rate"], self._NEW_ROW)
-        # Whole-file replace: the on-disk doc IS the fetched copy (no merge).
-        with open(path, "r", encoding="utf-8") as fh:
+        # The tracked file is never rewritten; the refreshed copy IS the
+        # fetched doc (whole-file, no merge).
+        self.assertEqual(self._read_bytes(path), before)
+        copy_path = self._refreshed_path(path)
+        with open(copy_path, "r", encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), fetched)
-        self._assert_no_orphan_tmp(path)
-        # Loud advisory names BOTH last_verified values.
+        self._assert_no_orphan_tmp(copy_path)
+        # Loud advisory names BOTH last_verified values, where the copy went,
+        # that the tracked file is unchanged, and how to go back.
         advisory = err.getvalue()
         self.assertIn("refreshed", advisory)
+        self.assertIn(copy_path, advisory)
+        self.assertIn(f"{path} is unchanged", advisory)
+        self.assertIn("delete the refreshed copy", advisory)
         self.assertIn(
             (self._today() - datetime.timedelta(days=30)).isoformat(), advisory
         )
@@ -1257,8 +1271,10 @@ class SotSelfRefreshTest(_LoaderCase):
         fetched = self._fetched_doc()
         real_replace = os.replace
 
+        copy_path = self._refreshed_path(path)
+
         def flaky_replace(src, dst):
-            if dst == path:
+            if dst == copy_path:
                 raise OSError(28, "No space left on device")
             return real_replace(src, dst)
 
@@ -1276,7 +1292,8 @@ class SotSelfRefreshTest(_LoaderCase):
             record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
         self.assertIn("refresh write failed", err.getvalue())
         self.assertEqual(self._read_bytes(path), before)
-        self._assert_no_orphan_tmp(path)
+        self.assertFalse(os.path.exists(copy_path))
+        self._assert_no_orphan_tmp(copy_path)
         self.assertEqual(record["resolution"], "remote")
         self.assertEqual(record["source"], "own-repo")
         self.assertFalse(record["refreshed"])
@@ -1307,8 +1324,8 @@ class SotSelfRefreshTest(_LoaderCase):
             [mock.call(_OWN_REPO_REMOTE_URL, 3), mock.call(_LITELLM_REMOTE_URL, 3)],
         )
         self.assertIn("refreshed", err.getvalue())
-        with open(path, "r", encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), fetched, "replace still happened")
+        with open(self._refreshed_path(path), "r", encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), fetched, "refresh still happened")
         self.assertEqual(record["resolution"], "remote")
         self.assertEqual(record["source"], "litellm")
         self.assertTrue(record["refreshed"], "record flags the refresh in the trail")
@@ -1329,6 +1346,64 @@ class SotSelfRefreshTest(_LoaderCase):
         )
         self.assertEqual(second["source"], "litellm")
         self.assertFalse(second["refreshed"])
+
+    def test_refreshed_copy_serves_a_later_process_until_deleted(self):
+        path = self._local_path(age_days=30)
+        with mock.patch.object(
+            pricing_loader,
+            "_fetch_remote_doc",
+            side_effect=_fetch_dispatch(own_repo=self._fetched_doc()),
+        ), redirect_stderr(io.StringIO()):
+            pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+        # A fresh process (memo cleared) picks the copy up with zero network.
+        pricing_loader._reset_for_tests()
+        with mock.patch.object(pricing_loader, "_fetch_remote_doc") as fetch:
+            record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+        self.assertEqual(fetch.call_count, 0)
+        self.assertEqual(record["resolution"], "sot")
+        # Deleting the copy returns to the tracked file.
+        os.unlink(self._refreshed_path(path))
+        pricing_loader._reset_for_tests()
+        self.assertNotIn("claude-foobar-9-9", pricing_loader.load_pricing(path)["models"])
+
+    def test_refreshed_copy_not_newer_than_tracked_is_ignored_quietly(self):
+        # A tracked update that caught up with (or passed) the copy wins.
+        path = self._local_path(age_days=0)
+        copy_path = self._refreshed_path(path)
+        os.makedirs(os.path.dirname(copy_path))
+        stale = self._fetched_doc(
+            last_verified=(self._today() - datetime.timedelta(days=5)).isoformat()
+        )
+        with open(copy_path, "w", encoding="utf-8") as fh:
+            json.dump(stale, fh)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            doc = pricing_loader.load_pricing(path)
+        self.assertNotIn("claude-foobar-9-9", doc["models"])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_invalid_or_insane_refreshed_copy_is_ignored_with_a_note(self):
+        path = self._local_path(age_days=30)
+        copy_path = self._refreshed_path(path)
+        os.makedirs(os.path.dirname(copy_path))
+        poisoned = self._fetched_doc()
+        poisoned["models"]["claude-foobar-9-9"]["input"] = 5000.0
+        cases = {
+            "corrupt": "{not json",
+            "invalid": json.dumps({"schema_version": 1}),
+            "insane": json.dumps(poisoned),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                pricing_loader._reset_for_tests()
+                with open(copy_path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    doc = pricing_loader.load_pricing(path)
+                self.assertNotIn("claude-foobar-9-9", doc["models"])
+                self.assertIn("refreshed pricing copy ignored", err.getvalue())
+                self.assertIn(path, err.getvalue())
 
     def test_post_refresh_chain_rebinds_family_latest(self):
         # Step 4 must consult the REFRESHED doc: claude-opus-4-10 exists only

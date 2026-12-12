@@ -49,12 +49,12 @@ interface UiHelpers {
 const sandbox = await buildScreenSandbox<{ window: { UI: UiHelpers } }>(UI_SRC);
 const ui = sandbox.window.UI;
 
-// (a) 임계 관계 — 경계 포함, 분모 부재는 위험 아님.
+// (a) Threshold relation — boundary inclusive, an absent denominator is not at risk.
 
 test("outcomeShareTone carries the tone exactly when the share is reached", () => {
   const share = 0.1;
   const cases: readonly { count: number; population: number; toned: boolean }[] = [
-    { count: 10, population: 100, toned: true },   // 경계값 자체는 포함
+    { count: 10, population: 100, toned: true },   // the boundary value itself is included
     { count: 11, population: 100, toned: true },
     { count: 9, population: 100, toned: false },
     { count: 0, population: 100, toned: false },
@@ -87,7 +87,7 @@ test("the outcome share thresholds stay the breakage/caveat pair the screens rea
   assert.strictEqual(ui.outcomeShareTone(9, 100, ui.OUTCOME_OPEN_CAVEAT_WARN_SHARE, "warn"), null);
 });
 
-// (b) 모집단 헬퍼.
+// (b) Population helper.
 
 test("the writer population is the total minus the harness-reconstructed rows", () => {
   assert.strictEqual(ui.getWriterTotal({ total: 100, reconstructed_total: 40 }), 60);

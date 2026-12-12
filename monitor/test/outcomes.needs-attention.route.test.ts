@@ -11,7 +11,7 @@
 //   (c) by_agent_top_10 carries writer_open_count = writer-emitted unclosed caveat
 //       rows for that agent, bounded by the writer-emitted population.
 //
-// DB: real Postgres — seed summary carries SUITE_MARKER → ?q 한정 조회, cleanup 은 cid LIKE.
+// DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -36,8 +36,8 @@ import type {
 const SUITE_MARKER = `needs-attention-test-${randomUUID()}`;
 let app: FastifyInstance;
 
-// Seed 설계 — 주목 모집단의 세 팔(플래그 · 파손 · 미종결 우려)과 각 팔의 반례를 모두 싣는다.
-// 반례가 있어야 필터가 "전부 통과"로 퇴화했을 때 테스트가 붉어진다.
+// Seed design — carries all three arms of the attention population (flag · breakage · unresolved concern) and a counterexample for each.
+// The counterexamples make the test turn red if the filter degenerates into "pass everything".
 interface SeedRow {
   agent: string;
   result: OutcomeResultLiteral;
@@ -131,7 +131,7 @@ async function seedRows(): Promise<void> {
   for (let i = 0; i < SEED_ROWS.length; i++) {
     const row = SEED_ROWS[i];
     if (row === undefined) continue;
-    const minutesAgo = i + 1; // window 무관(days=all 조회).
+    const minutesAgo = i + 1; // window-independent (queried with days=all).
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary,
@@ -150,7 +150,7 @@ async function seedRows(): Promise<void> {
   }
 }
 
-// include_all=1 — 레지스트리 미등록 seed agent 를 forensic 뷰에서 조회(주목 필터와 직교).
+// include_all=1 — queries unregistered seed agents in the forensic view (orthogonal to the attention filter).
 async function fetchSearch(extraQuery: string): Promise<OutcomeSearchResponse> {
   const res = await app.inject({
     method: "GET",
@@ -164,7 +164,7 @@ function cidSet(body: OutcomeSearchResponse): Set<string> {
   return new Set(body.rows.map((row) => row.cid).filter((cid): cid is string => cid !== null));
 }
 
-// (a) 멤버십 — 세 팔의 합집합, 종결된 우려행은 제외.
+// (a) Membership — the union of the three arms, excluding closed concern rows.
 
 test("/search needs_attention returns exactly the rows asking for an action", async () => {
   const body = await fetchSearch("&needs_attention=true");
@@ -189,7 +189,7 @@ test("/search needs_attention keeps a closed caveat row out of the attention pop
   );
 });
 
-// (b) 가산성 — 필터 부재와 false 는 같은 질의.
+// (b) Additivity — absent filter and false are the same query.
 
 test("/search needs_attention=false is the same query as an absent param", async () => {
   const [filtered, unfiltered] = await Promise.all([
@@ -229,7 +229,7 @@ test("/search rejects a non-boolean needs_attention", async () => {
   assert.strictEqual((res.json() as { param?: string }).param, "needs_attention");
 });
 
-// (c) 교차분석 — 에이전트별 미종결 우려 건수.
+// (c) Cross-analysis — unresolved concern counts per agent.
 
 test("/cross-analysis by_agent_top_10 carries the per-agent open-caveat count", async () => {
   const res = await app.inject({

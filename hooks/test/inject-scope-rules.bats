@@ -543,7 +543,7 @@ run_hook_emit_meter_only() {
     return 1
   }
   # shellcheck disable=SC2088 # the tilde is the literal path text the meter must carry
-  for needle in 'Write/Edit' '~/.claude-personal/projects/<home-encoded>/memory/' 'Bash-only' 'needs_context'; do
+  for needle in 'Write/Edit' '~/.claude/projects/<home-encoded>/memory/' 'Bash-only' 'needs_context'; do
     [[ "${line}" == *"${needle}"* ]] || {
       echo "expected the on-approach line to contain [${needle}], got: [${line}]" >&2
       return 1

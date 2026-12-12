@@ -17,8 +17,8 @@ const SCREEN_SRC = readFileSync(
   "utf8",
 );
 
-// 걷어낸 대화형 범례(접이식 · 포커스 · 히트)가 남길 수 있는 흔적 — 스타일 선택자 · 상태 클래스 · 컴포넌트 · 상태 훅.
-// 캡션의 정적 스와치 범례(.arch-legend · .arch-legend-item · .arch-legend-swatch)는 현행이라 대상 밖.
+// Traces the removed interactive legend (collapsible · focus · hit) could leave — style selectors · state classes · components · state hooks.
+// The caption's static swatch legend (.arch-legend · .arch-legend-item · .arch-legend-swatch) is current and out of scope.
 const LEGEND_TOKENS = [
   ".arch-legend-details",
   ".arch-legend-grid",
@@ -33,9 +33,9 @@ const LEGEND_TOKENS = [
   "LegendBlock",
 ];
 
-// 서버가 이미 내는 판정을 화면이 다시 재면 같은 입력에 답이 둘이 됨.
-// 비교식을 정규식으로 쫓는 대신 재료의 부재를 잼 — staleness 를 화면이 어디서도 읽지 않으면
-// cadence 와 견주는 식은 성립할 수 없고, 이 단언은 서식 변경에 흔들리지 않음.
+// If the screen re-judged a verdict the server already emits, the same input would have two answers.
+// Instead of chasing the comparison expression with a regex, measure the absence of its ingredients — if the screen reads staleness nowhere,
+// an expression comparing it to cadence can't exist, and this assertion doesn't wobble with formatting changes.
 const CLIENT_THRESHOLD_TOKENS = [
   "staleness_minutes",
   "daemonEffectiveTone",
@@ -63,10 +63,10 @@ test("no rule or wiring of the retired interactive legend survives in the screen
   );
 });
 
-// 이 규칙은 범례 규칙과 **같은 인라인 <style> 블록**에 있어 범례 절제가 함께 가져가기 쉬움.
-// JS 쪽 두 번째 방어선(svgEl.style.maxWidth)은 `if (!window.svgPanZoom) return;` 뒤에 있어
-// CDN 실패 시 증발하므로, 이 CSS 가 mermaid 인라인 max-width 스탬프의 유일한 상시 방어선임.
-// 초록에서 초록으로 남는 회귀 잠금이지 AC 가 아님.
+// This rule lives in the **same inline <style> block** as the legend rules, so removing the legend could easily take it along.
+// The JS-side second safeguard (svgEl.style.maxWidth) sits after `if (!window.svgPanZoom) return;`
+// and evaporates on CDN failure, so this CSS is the only always-on safeguard against mermaid's inline max-width stamp.
+// A green-to-green regression lock, not an AC.
 test("the canvas svg width override survives legend excision", () => {
   // scoped to the diagram host's svg → the zoom controls' icons keep their own size
   const rule = SCREEN_SRC.match(/"\.arch-mermaid-canvas \.arch-mermaid-host > svg \{[^"]*"/);
@@ -97,7 +97,7 @@ test("no status badge drops its glyph, which would leave its status without a to
   assert.deepEqual(offenders, []);
 });
 
-// 경보 자리를 이름으로 셈 — 개수로 재면 한 자리를 지우고 다른 자리를 들여도 통과함.
+// Counts alert slots by name — counting by number would pass even if one slot were removed and another added.
 test("alert role is declared by the alarm row only — region and page failures use the shared atoms", () => {
   const declarers = SCREEN_SRC.split(/^function /m)
     .slice(1)

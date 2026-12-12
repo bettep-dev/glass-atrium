@@ -1,9 +1,9 @@
-// route-params 공유 파서 + 라우트 레벨 oversized-id 가드 테스트 (M1/M3 회귀 고정).
+// route-params shared parser + route-level oversized-id guard tests (pins regressions).
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/route-params.unit.test.ts
 //
-// Pinned invariant: 2^53..2^63 digit string 은 parseInt float-round 로 다른 정수가
-// 되므로(wrong-row) safe-int cap 으로 400 거부 · >2^63 은 pg bigint overflow(22003)
-// 로 false 503 을 만들던 입력 — 둘 다 파서 단계에서 400.
+// Pinned invariant: digit strings in 2^53..2^63 become a different integer through parseInt float-rounding
+// (wrong row), so they are rejected with 400 by the safe-int cap · >2^63 were inputs that produced a false 503 via pg bigint overflow (22003)
+// — both are 400 at the parser stage.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 
 const BIGINT_OVERFLOW = "9223372036854775808"; // 2^63 (bigint max + 1)
 const FLOAT_ROUNDED = "9007199254740993"; // 2^53 + 1 — parseInt → ...992 (wrong row)
-const MAX_SAFE = "9007199254740991"; // Number.MAX_SAFE_INTEGER — 경계값은 통과해야 함
+const MAX_SAFE = "9007199254740991"; // Number.MAX_SAFE_INTEGER — the boundary value must pass
 
 let app: FastifyInstance;
 
@@ -39,7 +39,7 @@ after(async () => {
   await disconnectPrisma();
 });
 
-test("parseIdParam: 유효 양의 정수만 통과", () => {
+test("parseIdParam: only valid positive integers pass", () => {
   assert.strictEqual(parseIdParam("12"), 12);
   assert.strictEqual(parseIdParam(MAX_SAFE), Number.MAX_SAFE_INTEGER);
   assert.strictEqual(parseIdParam("0"), null);
@@ -50,13 +50,13 @@ test("parseIdParam: 유효 양의 정수만 통과", () => {
   assert.strictEqual(parseIdParam("1.5"), null);
 });
 
-test("parseIdParam: unsafe-integer 거부 (M1 overflow + M3 float-round)", () => {
+test("parseIdParam: rejects unsafe integers (overflow + float-round)", () => {
   assert.strictEqual(parseIdParam(BIGINT_OVERFLOW), null);
   assert.strictEqual(parseIdParam(FLOAT_ROUNDED), null);
   assert.strictEqual(parseIdParam("99999999999999999999999999"), null);
 });
 
-test("parseOffsetParam: 기본값/유효값/unsafe 거부", () => {
+test("parseOffsetParam: default/valid values/unsafe rejected", () => {
   assert.strictEqual(parseOffsetParam(undefined), 0);
   assert.strictEqual(parseOffsetParam(""), 0);
   assert.strictEqual(parseOffsetParam("0"), 0);
@@ -66,7 +66,7 @@ test("parseOffsetParam: 기본값/유효값/unsafe 거부", () => {
   assert.strictEqual(parseOffsetParam(FLOAT_ROUNDED), null);
 });
 
-test("GET /api/outcomes/:id — oversized id 는 503 아닌 400", async () => {
+test("GET /api/outcomes/:id — an oversized id is 400, not 503", async () => {
   for (const raw of [BIGINT_OVERFLOW, FLOAT_ROUNDED]) {
     const res = await app.inject({ method: "GET", url: `/api/outcomes/${raw}` });
     assert.strictEqual(res.statusCode, 400, `id=${raw} → 400`);
@@ -74,12 +74,12 @@ test("GET /api/outcomes/:id — oversized id 는 503 아닌 400", async () => {
   }
 });
 
-test("GET /api/outcomes/:id — MAX_SAFE_INTEGER 경계값은 DB 까지 도달 (404 not_found)", async () => {
+test("GET /api/outcomes/:id — the MAX_SAFE_INTEGER boundary value reaches the DB (404 not_found)", async () => {
   const res = await app.inject({ method: "GET", url: `/api/outcomes/${MAX_SAFE}` });
-  assert.strictEqual(res.statusCode, 404, "경계값 id 는 거부되지 않고 정상 조회 → 404");
+  assert.strictEqual(res.statusCode, 404, "a boundary id is not rejected and is looked up normally → 404");
 });
 
-test("GET /api/outcomes/search — oversized offset 은 503 아닌 400", async () => {
+test("GET /api/outcomes/search — an oversized offset is 400, not 503", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/outcomes/search?offset=${BIGINT_OVERFLOW}`,
@@ -88,8 +88,8 @@ test("GET /api/outcomes/search — oversized offset 은 503 아닌 400", async (
   assert.deepStrictEqual(res.json(), { error: "invalid_param", param: "offset" });
 });
 
-test("POST /api/improvement/:id/approve|reject — oversized id 는 400 invalid_param", async () => {
-  // 파서 단계 거부 — 유효 id 였다면 실행됐을 daemon-apply 스크립트는 절대 미실행.
+test("POST /api/improvement/:id/approve|reject — an oversized id is 400 invalid_param", async () => {
+  // Rejected at the parser stage — the daemon-apply script that a valid id would have run never runs.
   for (const action of ["approve", "reject"]) {
     const res = await app.inject({
       method: "POST",

@@ -1,6 +1,6 @@
-// Outcomes API — Outcome explorer 상세 화면용 조회 엔드포인트 + 종결 표시 mutation 둘(PATCH /:id/close 단건 · PATCH /close-by-cid 집합) (Prisma 7 driver-adapter, raw SQL 은 $queryRaw template-tag 만 · 단일 테이블, join 없음).
-// WHERE 는 활성 필터별 Prisma.Sql fragment 수집 → Prisma.join — 문자열 연결 없이 모든 사용자값이 파라미터 바인딩 경계 통과 (SQL injection 차단).
-// 성능 주의: agent/task_type/review_flag 없는 `q` 키워드 /search 는 seq scan (summary/lesson full-text 인덱스 없음) — 4K행 규모 허용, >50K 시 pg_trgm/GIN 권장.
+// Outcomes API — query endpoints for the Outcome explorer detail screen + two close mutations (PATCH /:id/close single · PATCH /close-by-cid set) (Prisma 7 driver-adapter, raw SQL only via the $queryRaw template tag · single table, no joins).
+// WHERE collects a Prisma.Sql fragment per active filter → Prisma.join — no string concatenation, every user value crosses the parameter-binding boundary (blocks SQL injection).
+// Performance note: a `q` keyword /search without agent/task_type/review_flag is a seq scan (no full-text index on summary/lesson) — fine at ~4K rows, pg_trgm/GIN recommended past 50K.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
@@ -63,13 +63,13 @@ import type {
 
 // allowlists
 
-// 고정 allowlist — 쿼리 파라미터로의 임의 INTERVAL 주입 차단 · 'all' 은 sentinel (day-window 절이 Prisma.empty 로 무필터).
+// fixed allowlist — blocks arbitrary INTERVAL injection through the query parameter · 'all' is a sentinel (the day-window clause becomes Prisma.empty, no filter).
 const ALLOWED_DAYS_NUMERIC: ReadonlySet<number> = new Set<number>([7, 30, 90]);
 
-// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · rules/core-outcome-record.md 미러). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
+// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
 const ALLOWED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>(TASK_TYPES);
 
-// 종결 표시가 정의된 유일한 result — 열린 항목(open items)을 뜻하는 버킷이기 때문.
+// the only result with a close marker defined — because it is the bucket that means open items.
 const CLOSABLE_RESULT: OutcomeResultLiteral = "done_with_concerns";
 
 // Results that ask for an operator action on sight — the breakage half of the
@@ -307,7 +307,7 @@ interface OutcomeSearchDbRow {
   attribution_source: string | null;
   // Raw qa_score text (shape cov=N,ins=N,instr=N,clar=N); NULL for non-QA rows.
   qa_score: string | null;
-  // NULL = 열린 행 (legacy 포함).
+  // NULL = open row (legacy included).
   closed_at: Date | null;
 }
 
@@ -338,18 +338,18 @@ interface OutcomeDetailDbRow {
   // Raw qa_score text (shape cov=N,ins=N,instr=N,clar=N); NULL for non-QA rows.
   qa_score: string | null;
   body_md: string | null;
-  // NULL = 열린 행 (legacy 포함).
+  // NULL = open row (legacy included).
   closed_at: Date | null;
   inserted_at: Date;
 }
 
-// RETURNING 행 — 방금 stamp 한 값이므로 closed_at 은 non-null.
+// RETURNING row — closed_at is non-null since it was just stamped.
 interface OutcomeClosedDbRow {
   id: bigint;
   closed_at: Date;
 }
 
-// UPDATE 가 0행일 때 세 원인(미존재 / 비-DWC / 이미 종결)을 가르는 분류 read.
+// classification read that tells apart the three causes of a 0-row UPDATE (missing / non-DWC / already closed).
 interface OutcomeCloseProbeDbRow {
   id: bigint;
   result: string;
@@ -805,7 +805,7 @@ async function handleDetail(
 }
 
 // PATCH /api/outcomes/:id/close
-// 본문 없는 mutation — 경로 id 외 사용자 입력이 없어 추가 allowlist 대상이 없다.
+// bodyless mutation — no user input besides the path id, so nothing more needs an allowlist.
 async function handleClose(
   request: FastifyRequest<{ Params: { id: string } }>,
   reply: FastifyReply,
@@ -819,8 +819,8 @@ async function handleClose(
 
   const prisma = getPrisma();
   try {
-    // RETURNING 사용 이유: bare UPDATE 의 affected-count 0 은 미존재/비-DWC/이미-종결을
-    // 구분하지 못한다. 1행이면 최초 종결 확정, 0행이면 아래 분류 read 로 원인 판별.
+    // Why RETURNING: an affected-count of 0 from a bare UPDATE cannot tell missing / non-DWC / already-closed
+    // apart. 1 row confirms the first close; 0 rows go to the classification read below to find the cause.
     const closedRows = await prisma.$queryRaw<OutcomeClosedDbRow[]>`
       UPDATE core.outcomes
       SET closed_at = now()
@@ -855,7 +855,7 @@ async function handleClose(
       return { error: "not_found", id: idNumeric };
     }
     if (probe.result !== CLOSABLE_RESULT) {
-      // 등록 표면 밖의 enum text 는 방어적으로 예외 (조회 핸들러와 동일 규약).
+      // enum text outside the registered surface is defensively an exception (same convention as the query handlers).
       if (!ALLOWED_RESULTS.has(probe.result as OutcomeResultLiteral)) {
         throw new Error(`outcome ${idNumeric} has unrecognized result value`);
       }
@@ -863,11 +863,11 @@ async function handleClose(
       return { error: "invalid_result", id: idNumeric, result: probe.result as OutcomeResultLiteral };
     }
     if (probe.closed_at === null) {
-      // DWC + 미종결인데 UPDATE 가 못 잡았다 = 동시 세션이 방금 종결시킨 뒤 다시 지운 경우뿐.
+      // DWC + not closed yet the UPDATE missed it = only when a concurrent session just closed it and cleared it again.
       throw new Error(`outcome ${idNumeric} close did not converge`);
     }
 
-    // 재호출 — 저장된 timestamp 를 그대로 반향, 재-stamp 없음 (멱등).
+    // repeat call — echoes the stored timestamp as is, no re-stamp (idempotent).
     request.log.info(
       { route: CLOSE_ROUTE, id: idNumeric, repeat: true, durationMs: Date.now() - start },
       "outcome already closed",
@@ -883,9 +883,9 @@ async function handleClose(
 }
 
 // PATCH /api/outcomes/close-by-cid?cid=<cid>
-// :id/close 의 집합 연산 형제 — 같은 cid 의 열린 DWC 행 전체를 UPDATE 한 번으로 종결한다
-// (소비자 쪽 search + per-id 루프 제거). 멱등: 재호출은 아무 행도 잡지 못해 빈 목록을 돌려준다.
-// 미존재 cid 도 404 가 아니라 빈 목록 — 집합 연산에 "대상 없음"은 정상 결과다.
+// set-operation sibling of :id/close — closes every open DWC row of the same cid in one UPDATE
+// (removes the consumer-side search + per-id loop). Idempotent: a repeat call matches no rows and returns an empty list.
+// an unknown cid is an empty list too, not a 404 — "no targets" is a normal result for a set operation.
 async function handleCloseByCid(
   request: FastifyRequest<{ Querystring: { cid?: string } }>,
   reply: FastifyReply,
@@ -898,8 +898,8 @@ async function handleCloseByCid(
 
   const prisma = getPrisma();
   try {
-    // RETURNING 으로 이번 호출이 실제 stamp 한 id 만 회수 — 이미 종결된 행은 WHERE 에서 탈락하므로
-    // 목록이 곧 "이번에 닫힌 것"의 정확한 집합이다.
+    // RETURNING collects only the ids this call actually stamped — rows already closed drop out in WHERE, so
+    // the list is exactly the set of rows closed this time.
     const closedRows = await prisma.$queryRaw<{ id: bigint }[]>`
       UPDATE core.outcomes
       SET closed_at = now()
