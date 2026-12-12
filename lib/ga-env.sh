@@ -220,6 +220,9 @@ ga_init_env() {
   # ZERO registrations on the recorded host, so a row carrying it registers a token that guards nothing, and
   # test/hook-matcher-shape-invariant.bats fails on any matcher alternative the recorded host does not emit.
   # If a design doc or an older sibling row shows MultiEdit, prefer the invariant's evidence and leave it out.
+  # NotebookEdit also writes files (tool_input.notebook_path + new_source), so the two security gates that judge a
+  # write (enforce-delegation.sh, validate-secret-scan.sh) carry a separate NotebookEdit row each; a separate row
+  # keeps their Write|Edit rows unchanged for the stale-matcher reconcile.
   EXPECTED_HOOK_BINDINGS=(
     "PreToolUse	advisory-context-budget.sh	Agent"
     "PreToolUse	advisory-egress-secret.sh	Bash"
@@ -230,6 +233,7 @@ ga_init_env() {
     "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit"
     "PreToolUse	block-dangerous-commands.sh	Bash"
     "PreToolUse	enforce-commit-guard.sh	Bash"
+    "PreToolUse	enforce-delegation.sh	NotebookEdit"
     "PreToolUse	enforce-delegation.sh	Write|Edit"
     "PreToolUse	enforce-verification-gate.sh	Agent"
     "PreToolUse	enforce-workflow-verify-stage.sh	Workflow"
@@ -240,6 +244,7 @@ ga_init_env() {
     "PreToolUse	validate-prompt.sh	Write|Edit"
     "PreToolUse	validate-scope-drift.sh	Write|Edit"
     "PreToolUse	validate-secret-scan.sh	Bash"
+    "PreToolUse	validate-secret-scan.sh	NotebookEdit"
     "PreToolUse	validate-secret-scan.sh	Write|Edit"
     "PostToolUse	detect-secret-file-write.sh	Bash"
     "PostToolUse	enforce-verification-gate.sh	Agent"

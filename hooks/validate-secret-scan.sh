@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit|Bash) — block on secret-pattern detection.
-#   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh.
+#   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh, plus a
+#   NotebookEdit's new_source and a MultiEdit-shaped edits[].new_string, each on a line of its own.
 #   Bash channel: scan tool_input.command for a HIGH-SIGNAL credential value
 #     redirected/heredoc'd into a dotenv/secrets file (a secret can otherwise be
 #     written via `echo KEY=... > .env`, fully bypassing the Write|Edit channel).
@@ -61,7 +62,16 @@ def get_written_text(text):
     return re.sub("[\ud800-\udfff]", "�", text)
 def get_scanned_field(d):
     ti = d.get("tool_input", {})
-    return get_written_text(ti.get("content", "") + ti.get("new_string", ""))'
+    text = ti.get("content", "") + ti.get("new_string", "")
+    extras = [ti.get("new_source", "")]
+    edits = ti.get("edits", [])
+    if not isinstance(edits, list):
+        raise TypeError("edits")
+    extras += [edit.get("new_string", "") for edit in edits]
+    for extra in extras:
+        if extra:
+            text += "\n" + extra
+    return get_written_text(text)'
 # payload on stdin, tool_name · command · scanned as the argument → that value's UTF-8 bytes; exit 1 for a payload it
 # cannot read (not JSON, not an object, the value not text)
 readonly PAYLOAD_TEXT_PY='import json, sys
@@ -81,7 +91,7 @@ d = json.load(sys.stdin)
 session = d.get("session_id")
 if not isinstance(session, str) or not session:
     sys.exit(65)
-path = d.get("tool_input", {}).get("file_path")
+path = d.get("tool_input", {}).get("file_path") or d.get("tool_input", {}).get("notebook_path")
 if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isdir(os.path.dirname(path)):
     sys.exit(66)
 path = os.path.realpath(path)

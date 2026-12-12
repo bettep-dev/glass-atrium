@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
+# PreToolUse(Write|Edit|NotebookEdit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
 # allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md, judged on its physical target too) or
 # a */memory/* session-state path passes. Any other orchestrator write passes unless its target is a sensitive file:
 #   DEL-004 sensitive file — .env-class, secrets/credentials, private keys, or an .ssh/.aws/.gnupg dir,
@@ -47,6 +47,14 @@ FILE_PATH=""
   IFS= read -r -d '' STATE || true
   IFS= read -r -d '' FILE_PATH || true
 } < <(hook_probe_tool_input "${INPUT}" "file_path")
+# NotebookEdit names its target notebook_path, not file_path: judge that path the same way.
+if [[ "${STATE}" == "empty" ]]; then
+  # shellcheck disable=SC2312
+  {
+    IFS= read -r -d '' STATE || true
+    IFS= read -r -d '' FILE_PATH || true
+  } < <(hook_probe_tool_input "${INPUT}" "notebook_path")
+fi
 
 case "${STATE}" in
   present) : ;; # real file_path in FILE_PATH — fall through to the path/basename/subagent checks

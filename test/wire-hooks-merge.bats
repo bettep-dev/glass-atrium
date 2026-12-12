@@ -196,8 +196,9 @@ JSON
   # exactly one Write|Edit and one Bash group for validate-secret-scan (no dup)
   [[ "$(count_bound_matcher validate-secret-scan.sh 'Write|Edit')" -eq 1 ]]
   [[ "$(count_bound_matcher validate-secret-scan.sh 'Bash')" -eq 1 ]]
-  # total across matchers = 2 (one per matcher), not 1 and not 3
-  [[ "$(count_bound validate-secret-scan.sh)" -eq 2 ]]
+  [[ "$(count_bound_matcher validate-secret-scan.sh 'NotebookEdit')" -eq 1 ]]
+  # total across matchers = 3 (one per matcher: Write|Edit, Bash, NotebookEdit), no duplicate
+  [[ "$(count_bound validate-secret-scan.sh)" -eq 3 ]]
   [[ "${output}" == *"wired: PreToolUse -> validate-secret-scan.sh (matcher=Bash)"* ]]
   [[ "${output}" == *"skip (already wired): PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit)"* ]]
 }

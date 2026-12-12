@@ -446,3 +446,15 @@ write_as_subagent_capturing() {
     [[ "${status}" -eq 0 ]] || { echo "${path}: exit ${status}: ${output}"; return 1; }
   done
 }
+
+@test "NotebookEdit: the notebook_path is judged like file_path" {
+  setup_work
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"NotebookEdit\",\"tool_input\":{\"notebook_path\":\"$1\",\"new_source\":\"x\"}}" | bash "$2" 2>&1
+  ' _ "${WORK}/home/.ssh/keys.ipynb" "${HOOK_SH}"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${output}"; return 1; }
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"NotebookEdit\",\"tool_input\":{\"notebook_path\":\"$1\",\"new_source\":\"x\"}}" | bash "$2" 2>&1
+  ' _ "${WORK}/analysis.ipynb" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}

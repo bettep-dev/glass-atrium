@@ -30,8 +30,9 @@ source "${GA}/scripts/lib/path-guard.sh"
 # Tool names established as live-registered on the recorded host among the tokens
 # this repo's matchers reference. Deliberately NOT a full host inventory — its
 # scope is exactly those tokens. MultiEdit stays out: it has zero registrations on
-# the recorded host, so a matcher naming it guards nothing.
-RECORDED_HOST_TOOLS=(Agent Bash Edit WebFetch WebSearch Workflow Write)
+# the recorded host, so a matcher naming it guards nothing. NotebookEdit is a live file-writing
+# tool (notebook_path + new_source), bound to the write gates on rows of its own.
+RECORDED_HOST_TOOLS=(Agent Bash Edit NotebookEdit WebFetch WebSearch Workflow Write)
 
 # Regex-shaped alternatives are admitted only for the MCP tool family, whose member
 # names are not knowable at wiring time. The prefix is the whole admission rule.
@@ -167,13 +168,13 @@ seed_binding_matcher() {
 
 @test "S2: a matcher alternative in neither literal fails the invariant" {
   local seeded="${FIXTURE}/seeded-new-dead-token.sh"
-  seed_binding_matcher "${GA_ENV}" "${seeded}" 'Write|NotebookEdit'
+  seed_binding_matcher "${GA_ENV}" "${seeded}" 'Write|MultiEdit'
   run validate_matcher_alternatives "${seeded}"
   if [[ "${status}" -eq 0 ]]; then
-    echo "seeded NotebookEdit alternative was accepted — the row has lost its discriminating power"
+    echo "seeded MultiEdit alternative was accepted — the row has lost its discriminating power"
     return 1
   fi
-  echo "${output}" | grep -q 'NotebookEdit' || {
+  echo "${output}" | grep -q 'MultiEdit' || {
     echo "offender not named in the failure output: ${output}"
     return 1
   }
@@ -191,5 +192,13 @@ seed_binding_matcher() {
       echo "alternative ${tok} was accepted — membership is not exact, or the regex family is unbounded"
       return 1
     fi
+  done
+}
+
+@test "the file-writing security gates are bound to NotebookEdit as well as Write|Edit" {
+  local hook
+  for hook in enforce-delegation.sh validate-secret-scan.sh; do
+    grep -qF "\"PreToolUse	${hook}	NotebookEdit\"" "${GA_ENV}" || { echo "${hook}: no NotebookEdit row"; return 1; }
+    grep -qF "\"PreToolUse	${hook}	Write|Edit\"" "${GA_ENV}" || { echo "${hook}: no Write|Edit row"; return 1; }
   done
 }

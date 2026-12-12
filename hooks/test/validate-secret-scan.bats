@@ -714,3 +714,18 @@ exit ${SCAN_MATCH}")"
   run grep -rl -- "${sentinel}" "${ps_log}" "${HOME}" "${TMPDIR}" "${GA_ROOT}"
   [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
 }
+
+@test "NotebookEdit channel: an AWS key in new_source blocks (SEC-001)" {
+  run_hook "$(jq -cn --arg c "x = '${AWS_FIXTURE}'" '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:$c}}')"
+  [[ "${status}" -eq 2 && "${output}" == *'"SEC-001"'* ]] || { echo "${output}"; return 1; }
+}
+
+@test "MultiEdit-shaped edits[]: a token in any edit's new_string blocks (SEC-002)" {
+  run_hook "$(jq -cn --arg c "t = ${GHP_FIXTURE}" '{tool_name:"MultiEdit",tool_input:{file_path:"/tmp/x.ts",edits:[{old_string:"a",new_string:"b"},{old_string:"c",new_string:$c}]}}')"
+  [[ "${status}" -eq 2 && "${output}" == *'"SEC-002"'* ]] || { echo "${output}"; return 1; }
+}
+
+@test "NotebookEdit with clean new_source passes" {
+  run_hook "$(jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:"print(1)"}}')"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
