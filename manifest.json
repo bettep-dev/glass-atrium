@@ -2012,7 +2012,7 @@
     "scripts/test/roster-claim-shape.bats": "9e707e26603b4eee69fdf70ec78a9205420c299ffe829c3db1c70c950e8e4856",
     "scripts/test/run-bats-parallel.bats": "bc434c6758f06a526b8c9bc54cd0134892f5f81175508b6feedfac579f77e55d",
     "scripts/test/setup_suite.bash": "1b60bce1b36e8e413b63bf07a427ba6a6e1270e70d0164ee19cbb50b60762366",
-    "scripts/test/shipped-suite-references.bats": "155fae18b2e6d06bb00b9b581a378dded356d60c0a35216158c3704b4bcd803e",
+    "scripts/test/shipped-suite-references.bats": "97383526be55117467c37d237184c32e99df7c1d47d61d7d2f800194a304cee9",
     "scripts/test/skill-registry-retired.bats": "a2fdc9fbdfdf5f5fc705d438242e1f9bcf4da28f8ee8668877fe4f2dedc1aa84",
     "scripts/test/snapshot-live-repos.bats": "6bcb7abb7c5eed8a6374b467dd3f276613d47657390a48e20dc4d4fcb676f9b6",
     "scripts/test/startup-budget.bats": "7c2c8793dcb420c49bf5e87dbe25eb569ebf256da2d406bfc597b404b30eb7ad",
