@@ -40,7 +40,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-<!-- Tailwind Play 런타임 (JIT) — viewer R6 path (clauded-docs.jsx L20) 가 React 가 렌더한 className 을 런타임 스캔 후 utility CSS 생성. PostCSS build 로 대체 시 R6 의 runtime utility class silent regression 위험 → 보존. 바이트는 저장소 고정본 — 출처·해시는 provenance 사이드카. -->
+<!-- Tailwind Play runtime (JIT) — the viewer R6 path (clauded-docs.jsx L20) scans the classNames React renders at runtime and generates utility CSS. Replacing it with a PostCSS build risks a silent regression of R6's runtime utility classes → kept. The bytes are a repo-pinned copy — source and hash live in the provenance sidecar. -->
 <script src="assets/vendor/tailwindcss-play-cdn-3.4.17.min.js"></script>
 <script>
   // one role-gap map for gap, margin and space → the --gap-* family of tokens.css, page excluded (padding only)
@@ -95,15 +95,15 @@
 </script>
 <link rel="stylesheet" href="styles/tokens.css?v=18" />
 <link rel="stylesheet" href="styles/base.css?v=77" />
-<!-- 스크립트 이전 첫 페인트 = 다크 기본 표면 (벤더링된 Tailwind 런타임의 bg-surface 는 런타임 생성이라 늦다) -->
+<!-- First paint before scripts = dark default surface (the vendored Tailwind runtime's bg-surface is generated at runtime, so it arrives late) -->
 <style>html, body { background: rgb(var(--surface)); }</style>
-<!-- Mermaid 11.15.0 — native flowchart rendering, dagre layout 내장. 옵시디언 system-diagrams.md 의 mermaid 블록을 백엔드(/api/architecture/diagrams.mermaid_source)가 그대로 전달, 프론트는 mermaid.render() 로 SVG 변환. 버전은 package.json 의존성과 정확히 같은 값으로 고정 — 뜬 태그(`mermaid@11`)는 CDN 이 패치를 낼 때마다 뷰어 엔진을 말없이 바꿔, 내보내기가 주입하는 번들과 같은 소스를 다른 폭으로 눕힌다(대조: test/mermaid-config.parity.test.ts). -->
+<!-- Mermaid 11.15.0 — native flowchart rendering with built-in dagre layout. The backend (/api/architecture/diagrams.mermaid_source) passes the mermaid blocks of Obsidian's system-diagrams.md through as-is; the frontend turns them into SVG with mermaid.render(). The version is pinned to exactly the package.json dependency value — a floating tag (`mermaid@11`) silently swaps the viewer engine every time the CDN ships a patch, laying out the same source at a different width than the bundle the export injects (cross-check: test/mermaid-config.parity.test.ts). -->
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.min.js" integrity="sha384-yQ4mmBBT+vhTAwjFH0toJXNYJ6O4usWnt6EPIdWwrRvx2V/n5lXuDZQwQFeSFydF" crossorigin="anonymous"></script>
-<!-- ELK 레이아웃 준비 함수 — 벤더 IIFE(0.2.3)를 첫 다이어그램 직전에 한 번만 들여온다. 플러그인은 ESM 전용이고 라이브 갱신은 npm install 을 돌리지 않으므로 저장소 파일을 그대로 배포(출처·해시는 provenance 사이드카). 5 MB 를 모든 라우트에서 동기로 받던 <script src> 를 대체 — 벤더 경로와 registerLayoutLoaders 호출은 이제 mermaid-elk-loader.js 안에 있고, 렌더 경로가 window.ensureElkLayout() 을 await 한다. -->
+<!-- ELK layout preparation function — pulls in the vendor IIFE (0.2.3) once, right before the first diagram. The plugin is ESM-only and a live update does not run npm install, so the repo file ships as-is (source and hash in the provenance sidecar). Replaces the <script src> that fetched 5 MB synchronously on every route — the vendor path and the registerLayoutLoaders call now live in mermaid-elk-loader.js, and the render path awaits window.ensureElkLayout(). -->
 <script src="mermaid-elk-loader.js"></script>
-<!-- Mermaid 런타임 설정 — 뷰어와 HTML 내보내기가 함께 읽는 단일 소스. 값은 mermaid-config.js 에만 둔다. -->
+<!-- Mermaid runtime config — the single source read by both the viewer and the HTML export. Values live only in mermaid-config.js. -->
 <script src="mermaid-config.js"></script>
-<!-- svg-pan-zoom 3.6.2 — Mermaid 가 생성한 SVG 에 휠 zoom + 드래그 pan + 더블클릭 zoom-in + 컨트롤 아이콘 부여. window.svgPanZoom 으로 노출. -->
+<!-- svg-pan-zoom 3.6.2 — adds wheel zoom + drag pan + double-click zoom-in + control icons to the SVG Mermaid generates. Exposed as window.svgPanZoom. -->
 <script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js" integrity="sha384-GGX4llYprEPGp9w5caepn95YWAEflHnsA5ewt+Y+cBEb95og5cXKllnWKSELlzbx" crossorigin="anonymous"></script>
 <script>
   // 설정 전역이 없으면 initialize 는 인자 없이 호출된 것처럼 라이브러리 기본값(dagre · light)으로 조용히 성공한다 —
@@ -118,43 +118,43 @@
 <div id="root"></div>
 <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
 <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
-<!-- Babel standalone (in-browser JSX 변환) 폐기 — esbuild precompile 경로 (npm run build:jsx) 로 전환. public/dist/*.js 가 빌드 산출물. -->
+<!-- Babel standalone (in-browser JSX transform) retired — switched to the esbuild precompile path (npm run build:jsx). public/dist/*.js is the build output. -->
 <!-- prop-types is a peer dep of recharts UMD; without it window.Recharts fails to register. -->
 <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js" integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk" crossorigin="anonymous"></script>
-<!-- recharts 2.15.4 — 2.13.0 release migrated XAxis/YAxis off React.defaultProps to JS default params (function-component deprecation 해소, issue #3615). 2.15.4 = 마지막 2.x patch (3.0 이전), API 무변경 (LineChart/AreaChart/BarChart/ComposedChart/* 동일). React 18.3.1 호환 — react-is override 불필요 (R19 한정 요구). -->
+<!-- recharts 2.15.4 — the 2.13.0 release migrated XAxis/YAxis off React.defaultProps to JS default params (resolves the function-component deprecation, issue #3615). 2.15.4 = last 2.x patch (before 3.0), no API change (LineChart/AreaChart/BarChart/ComposedChart/* identical). React 18.3.1 compatible — no react-is override needed (required only for R19). -->
 <script src="https://unpkg.com/recharts@2.15.4/umd/Recharts.js" integrity="sha384-8WLbYxXTeAFm5KD1lWOhUghb4T1QP+Y15d4aEGIFc6zzN2BMObhTK1u7mXiLbp8p" crossorigin="anonymous"></script>
-<!-- highlight.js 11 — agent-only YAML/JSON 본문 syntax highlighting (Wave 48 4-format viewer · screen 11 clauded-docs). -->
-<!-- TXT 는 highlight 불요 (plain monospace). MD primary 는 marked 가 처리. github-dark 테마 — Wave 44 dark base 정합. -->
-<!-- cdnjs 의 UMD 빌드 사용 — jsDelivr 의 lib/*.min.js 는 순수 CommonJS (`module.exports`) 라 브라우저에서 ReferenceError 발생. -->
-<!--   · highlight.min.js — UMD guard (`typeof exports/module`) 후 window.hljs 등록 -->
-<!--   · languages/*.min.js — IIFE 로 hljs.registerLanguage 직접 호출 (module reference 없음) -->
+<!-- highlight.js 11 — syntax highlighting for agent-only YAML/JSON bodies (Wave 48 4-format viewer · screen 11 clauded-docs). -->
+<!-- TXT needs no highlighting (plain monospace). MD primary is handled by marked. github-dark theme — matches the Wave 44 dark base. -->
+<!-- Uses the cdnjs UMD build — jsDelivr's lib/*.min.js is pure CommonJS (`module.exports`) and throws ReferenceError in the browser. -->
+<!--   · highlight.min.js — registers window.hljs after the UMD guard (`typeof exports/module`) -->
+<!--   · languages/*.min.js — IIFE that calls hljs.registerLanguage directly (no module reference) -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/yaml.min.js" integrity="sha384-7YspHobypEnqY8ZOz2b0dwjM3LBhK18ogJfebE+C5BoXfIOO46DczczxY9GHUK0k" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js" integrity="sha384-RbRhXcXx5VHUdUaC5R0oV+XBXA5GhkaVCUzK8xN19K3FmtWSHyGVgulK92XnhBsI" crossorigin="anonymous"></script>
-<!-- Markdown rendering deps for Outcome 탐색기 (screen 04). marked = parser; DOMPurify = sanitizer (both required, missing one falls back to plain pre). -->
+<!-- Markdown rendering deps for the Outcome explorer (screen 04). marked = parser; DOMPurify = sanitizer (both required, missing one falls back to plain pre). -->
 <script src="https://cdn.jsdelivr.net/npm/marked@13.0.0/marked.min.js" integrity="sha384-XSZM29+lHDRNr0vsG1lQoIsoTlDPZPAAFz59IbvvNOwcOeMcCmxCr21rn8WfRYZT" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous"></script>
-<!-- Lucide 0.469.0 (ISC) — 전체 아이콘 카탈로그를 이름으로 소비 (손수 복사하던 inline SVG path 제거). window.lucide 로 노출, icons[PascalName] = [tag, attrs, children] IconNode. window.UI.Icon(dist/ui.js)이 소비하므로 반드시 dist/ui.js 보다 먼저 로드. -->
+<!-- Lucide 0.469.0 (ISC) — consumes the whole icon catalogue by name (removes the hand-copied inline SVG paths). Exposed as window.lucide, icons[PascalName] = [tag, attrs, children] IconNode. window.UI.Icon (dist/ui.js) consumes it, so it must load before dist/ui.js. -->
 <script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" integrity="sha384-hJnF5AwidE18GSWTAGHv3ByzzvfNZ1Tcx5y1UUV3WkauuMCEzBJBMSwSt/PUPXnM" crossorigin="anonymous"></script>
 <!-- Tweaks panel module — exposes window.useTweaks/TweaksPanel/Section/Radio/Color before app.jsx consumes them. MUST load before ui.jsx so app.jsx (loaded last) sees the globals. -->
-<!-- esbuild precompile 산출물 (public/dist/*.js) — npm run build:jsx 로 생성. 로드 순서 (tweaks-panel → ui → screens → app) 는 window-globals 의존성 유지. -->
+<!-- esbuild precompile output (public/dist/*.js) — generated by npm run build:jsx. The load order (tweaks-panel → ui → screens → app) preserves the window-globals dependencies. -->
 <script src="dist/tweaks-panel.js"></script>
 <script src="dist/ui.js"></script>
 <!-- Static token unit-price catalog (TOKEN_RATES) — plan §B ADR-4 G5. MUST load before cost.jsx; exposes window.TOKEN_RATES / TOKEN_CATEGORY_RATES. Plain JS, no Babel. -->
 <script src="src/data/pricing.js"></script>
-<!-- 헬스 카드 판정 순수 모델 (window.HealthModel) — architecture 화면의 부품 표와 노드 링이 같은 명부·판정을 읽는 자리 (유일한 화면 소비자: dashboard.jsx 는 참조 0건). 화면과 무관하게 로드됨(T13b 가 health 화면을 지운 뒤에도 맵이 소비). ui.js 이후·screens 이전 로드. Plain JS, no Babel. -->
+<!-- Pure health-card verdict model (window.HealthModel) — where the architecture screen's parts table and node rings read the same roster and verdict (only screen consumer: dashboard.jsx references it 0 times). Loaded regardless of screen (the map still consumes it after T13b removed the health screen). Loads after ui.js, before screens. Plain JS, no Babel. -->
 <script src="src/data/health-model.js"></script>
 <script src="dist/screens/dashboard.js"></script>
 <script src="dist/screens/cost.js"></script>
 <script src="dist/screens/agents.js"></script>
 <script src="dist/screens/outcomes.js"></script>
-<!-- Wave 42 — legacy learning/autoagent 제거 (Wave 32 ADR-11 R1 채택 후 Wave 35 안정). #improvement single source of truth. -->
+<!-- Wave 42 — legacy learning/autoagent removed (stable since Wave 35 after Wave 32 ADR-11 R1 was adopted). #improvement is the single source of truth. -->
 <script src="dist/screens/improvement.js"></script>
-<!-- 계기판 뷰 — improvement 화면 안에서 전환되는 두 번째 뷰(별도 nav 아님). -->
+<!-- Instrument view — the second view toggled inside the improvement screen (not a separate nav). -->
 <script src="dist/screens/improvement-instrumentation.js"></script>
 <script src="dist/screens/wiki.js"></script>
-<!-- 2026-05-19 alert subsystem 제거 — screens/alerts.jsx 폐기. -->
+<!-- 2026-05-19 alert subsystem removed — screens/alerts.jsx retired. -->
 <script src="dist/screens/architecture.js"></script>
 <script src="dist/screens/clauded-docs.js"></script>
 <script src="dist/screens/model-config.js"></script>

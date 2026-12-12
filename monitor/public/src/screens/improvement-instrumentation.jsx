@@ -1,13 +1,13 @@
-// Learning 화면의 계기판(instrumentation) 뷰 — 루프 자체가 아니라 루프의 측정 장치를 읽는
-// 두 번째 독자용 패널 묶음. 운영 독자가 쓰는 표면(알람 레인 · 상태 밴드 · 제안 보드 · 패턴
-// 원장)은 improvement.jsx 에 남고, 이 파일은 그 화면 안에서 전환되는 뷰이지 별도 nav 항목이
-// 아니다. 데이터는 화면이 이미 받은 fetch-state 를 props 로 받는다 — 같은 payload 를 두 번
-// 받으면 두 뷰가 서로 다른 시점을 보여준다.
+// The instrumentation view of the Learning screen — a panel group for the second reader, who reads the loop's
+// measuring devices rather than the loop itself. The surfaces the operating reader uses (alarm lane · status band · proposal board · pattern
+// ledger) stay in improvement.jsx; this file is a view toggled inside that screen, not a separate nav
+// item. Data arrives as props from the fetch-state the screen already received — fetching the same payload twice
+// would make the two views show different points in time.
 
 const formatIntI = window.UI.formatInt;
 
-// improvement.jsx 가 window.ImprovementShared 로 공개하는 화면 공용 원자. 렌더 시점에 풀어야
-// 번들 로드 순서에 묶이지 않는다 — 배지/기호 판정은 원본 한 곳에만 둔다.
+// Screen-shared atoms that improvement.jsx exposes as window.ImprovementShared. Resolving them at render time
+// avoids binding to the bundle load order — badge/symbol verdicts live in one original place only.
 function SymI(props) {
 	return React.createElement(window.ImprovementShared.SymI, props);
 }
@@ -62,8 +62,8 @@ function PayloadErrorCardI({ head, source, state, onRetry, failures, focusTarget
 	);
 }
 
-// 플래그된 결과 — 운영 밴드가 아니라 계기판에 산다. 이 수는 루프가 무엇을 내놓았는지가
-// 아니라 판정기가 무엇을 걸렀는지를 말하고, 걸린 행 자체는 Task results 가 소유한다.
+// Flagged results — live in the instrumentation view, not the operating band. This number says what the grader
+// filtered, not what the loop produced, and the flagged rows themselves are owned by Task results.
 function FlaggedResultsCardI({ state, reviewReasons }) {
 	const { Card, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = getCardHeadPropsI(CARD_HEAD_I.flaggedResults);
@@ -121,7 +121,7 @@ function getRankedReasonsI(segments) {
 	return [...segments.items].sort((a, b) => b.count - a.count);
 }
 
-// 계기판 뷰 — 패널 순서는 relocate 이전 화면 순서를 그대로 보존한다.
+// Instrumentation view — the panel order preserves the screen order from before the relocation.
 function ImprovementInstrumentationViewI({
 	statsState,
 	listState,
@@ -252,9 +252,9 @@ function EmptyCardI({ title, sub, info, message }) {
 //   - Pre-3Tier baseline (baseline_pre_3tier=TRUE)
 //   - Total cohort = sum
 //
-// 데이터 부재 분기:
-//   - 모든 카운트 0 → 빈 카드 한 줄 (migration 미적용 OR 30d 빈 cohort)
-//   - error 상태 → 뷰가 카드 대신 목록 payload 오류 배너 1개를 렌더
+// No-data branches:
+//   - all counts 0 → one empty-card line (migration not applied OR an empty 30d cohort)
+//   - error state → the view renders one list-payload error banner instead of the card
 
 const TIER_BREAKDOWN_SUB_I = "30 days · self-reported";
 const TIER_BREAKDOWN_INFO_I =
@@ -277,7 +277,7 @@ function TierBreakdownCardI({ state, tierBreakdown }) {
 	}
 	const { passCnt, failCnt, baselineCnt, totalCnt } = getTierCountsI(tierBreakdown);
 
-	// Pass-rate denominator는 baseline 제외 (code-based 만 의미 있는 비율).
+	// The pass-rate denominator excludes baseline (only code-based gives a meaningful ratio).
 	const codeBasedTotal = passCnt + failCnt;
 	const passRatePct =
 		codeBasedTotal === 0 ? null : (passCnt / codeBasedTotal) * 100;
@@ -340,7 +340,7 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 		);
 	}
 
-	// window 내 proposal 0건 → 카드 숨김 대신 빈 카드 한 줄 (proposal 발생 시 자동 데이터 표시)
+	// 0 proposals in the window → one empty-card line instead of hiding the card (data shows automatically once a proposal occurs)
 	if (isConfidenceDistEmptyI(confidenceDist)) {
 		return <EmptyCardI title={title} sub={sub} message="No suggestions in this window" />;
 	}
@@ -348,8 +348,8 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 	const buckets = getConfidenceBucketsI(confidenceDist);
 	const overallAvg = confidenceDist.overall_confidence_observed_avg;
 	const totalProposals = getProposalCountI(buckets);
-	// 측정분 분모 — overall avg 는 confidence_observed_avg 가 non-null 인 lane 만 가중
-	// (NULL-avg lane 제외). 측정분 = 해당 lane proposal_count 합 → 라벨에 측정분/전체 병기.
+	// Measured denominator — the overall avg weights only lanes whose confidence_observed_avg is non-null
+	// (NULL-avg lanes excluded). Measured = the sum of those lanes' proposal_count → the label shows measured/total together.
 	const measuredProposals = buckets.reduce(
 		(sum, b) =>
 			sum +
@@ -361,8 +361,8 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 	);
 
 	const overallBadge = confidenceBadgeMetaI(overallAvg);
-	// C5: confidence_observed 평균(0-1, 생산자 없음 → 항상 null)을 척도상 위치(BulletBar)로 표시 — 숫자는 유지.
-	// zone 밴드 = confidenceBadgeMetaI 의 0.4/0.7 cut-point 와 동일(low/medium/high).
+	// C5: shows the confidence_observed mean (0-1, no producer → always null) as a position on the scale (BulletBar) — the number stays.
+	// zone bands = the same 0.4/0.7 cut-points as confidenceBadgeMetaI (low/medium/high).
 	const hasOverall =
 		overallAvg !== null &&
 		overallAvg !== undefined &&
@@ -423,14 +423,14 @@ function TableBodyI({ lead, children }) {
 	);
 }
 
-// raw COALESCE fallback 'unassigned'(promotion_tier NULL) → 사용자친화 라벨.
-// 원시문자열 노출 차단 · 그 외 tier 는 원형 유지.
+// raw COALESCE fallback 'unassigned' (promotion_tier NULL) → user-friendly label.
+// Blocks exposing the raw string · other tiers keep their original form.
 function laneLabelI(promotionTier) {
 	if (promotionTier === "unassigned") return "Unassigned";
 	return promotionTier;
 }
 
-// per-lane 분포 표 — 행=lane (가변) / 열=3 (lane · proposal_count · confidence_avg).
+// Per-lane distribution table — rows = lane (variable) / columns = 3 (lane · proposal_count · confidence_avg).
 const LANE_COLUMNS_I = Object.freeze([
 	{ key: "group", label: "Group" },
 	{ key: "suggestions", label: "Suggestions", isNumeric: true },
@@ -469,8 +469,8 @@ function ConfidenceLaneTableI({ buckets }) {
 const PROSE_ONLY_ADD_CARD_SIZE_I = "S";
 const ADD_ONLY_TITLE_I = "Add-only patches";
 
-// prose-only-add per-agent rolling count. 카드가 항상 존재해야 하는 이유: 0 건은
-// "추가만 하는 패치가 없었다"는 판독이고, 카드 부재는 "측정하지 않는다"이다 — 다른 뜻이다.
+// prose-only-add per-agent rolling count. Why the card must always exist: 0 reads as
+// "there were no add-only patches", while a missing card reads as "not measured" — different meanings.
 const ADD_ONLY_COLUMNS_I = Object.freeze([
 	{ key: "agent", label: "Agent" },
 	{ key: "count", label: "Add-only", isNumeric: true },
@@ -544,9 +544,9 @@ function isProseOnlyAddEmptyI(summary) {
 	return summary != null && !(Array.isArray(summary.agents) && summary.agents.length > 0);
 }
 
-// OPTIONAL 단계 — 모든 row NULL 가능:
-//   - overall emission rate NULL 시 빈 카드 한 줄 → NaN%/0/0 렌더 차단
-//   - per-agent rate null 시 None 표시 (denominator = 0)
+// OPTIONAL stage — every row may be NULL:
+//   - overall emission rate NULL → one empty-card line → blocks a NaN%/0/0 render
+//   - per-agent rate null → shows None (denominator = 0)
 //
 // graduation gate: overall_emission_rate ≥ 0.50 AND
 //   overall_uncorroborated_rate < 0.10 — the uncorroborated share of the rows the
@@ -558,13 +558,13 @@ function isProseOnlyAddEmptyI(summary) {
 // ----- StyleRef telemetry card ----------------
 //
 // Surfaces Project Convention Probe telemetry:
-//   - per-agent emission rate (sibling Read 의무 준수율, 7d rolling)
+//   - per-agent emission rate (compliance with the sibling Read obligation, 7d rolling)
 //   - per-agent verified rate (Gaming-the-Judge cross-verify pass rate)
-//   - 전체 rollup → MANDATORY 격상 조건 충족 indicator
+//   - overall rollup → indicator that the MANDATORY graduation condition is met
 //
-// 헤드라인은 "Loop parked" 가 아니라 메커니즘 이름이다. cap 은 억제 다섯 경로 중 하나이고
-// 측정상 가장 드물다(비율은 routes/improvement.ts 헤더). 그 하나를 "루프가 멈췄다"로 쓰면
-// 나머지 넷이 조용히 억제되는 동안 배너는 이미 경고 상태라 아무도 다시 보지 않는다. 전체
+// The headline is the mechanism's name, not "Loop parked". The cap is one of five suppression paths and
+// the rarest by measurement (ratios in the routes/improvement.ts header). Writing that one as "the loop stopped"
+// leaves the banner already in a warning state while the other four suppress silently, so nobody looks again at the whole.
 
 const STYLE_REF_INFO_I =
 	"Uncorroborated share = uncorroborated ÷ (corroborated + uncorroborated) — adjudicated rows only, unverifiable excluded (graduation gate under 10%).";
@@ -586,10 +586,10 @@ function StyleRefCardI({ state, styleRef }) {
 	const overallUncorroborated = styleRef.overall_uncorroborated_rate;
 	const agentRows = Array.isArray(styleRef.agents) ? styleRef.agents : [];
 
-	// C3: 격상 임계치 대비 rate 를 BulletBar(척도상 위치 + target 마커)로 — % 텍스트는 유지.
-	//   - emission: target=0.5 (격상 게이트 ≥50%) · ≥0.5 구간을 ok 밴드로.
-	//   - uncorroborated: target=0.1 (격상 게이트 < 10%) · <0.1 이 ok 밴드, 이상은 warn.
-	//     verified 로 뒤집지 않는다 — 뒤집은 값은 adjudicated 분모를 숨겨 unverifiable 을 함께 읽게 만든다.
+	// C3: rate against the graduation threshold as a BulletBar (position on the scale + target marker) — the % text stays.
+	//   - emission: target=0.5 (graduation gate ≥50%) · the ≥0.5 range is the ok band.
+	//   - uncorroborated: target=0.1 (graduation gate < 10%) · <0.1 is the ok band, above it warn.
+	//     Not flipped to verified — a flipped value hides the adjudicated denominator and makes unverifiable read along with it.
 	const hasEmission =
 		overallEmission !== null &&
 		overallEmission !== undefined &&
@@ -678,8 +678,8 @@ const STYLE_REF_COLUMNS_I = Object.freeze([
 const STYLE_REF_COL_WIDTHS_I = ["auto", ...Array(STYLE_REF_COLUMNS_I.length - 1).fill("calc(4 * var(--space-8) + var(--space-3))")];
 
 function StyleRefAgentTableI({ rows }) {
-	// 행=agent (가변) / 열=6 (agent · reported · rate · corroborated · uncorroborated · unverifiable)
-	// per-agent rate 열은 없다 — 세 bucket 을 하나의 비율로 접으면 adjudicated 여부가 사라진다.
+	// rows = agent (variable) / columns = 6 (agent · reported · rate · corroborated · uncorroborated · unverifiable)
+	// No per-agent rate column — folding the three buckets into one ratio loses whether a row was adjudicated.
 	const { AbsentValue, AgentName, Table, TableRow, TableCell } = window.UI;
 	return (
 		<Table caption="Style-check rate by agent" columns={STYLE_REF_COLUMNS_I} widths={STYLE_REF_COL_WIDTHS_I} className="table-fixed">
@@ -769,10 +769,10 @@ function styleRefGradeBadgeI(emissionRate, uncorroboratedRate) {
 			hint: `emission ${formatRateI(emissionRate)} < 50%`,
 		};
 	}
-	// emission ≥ 50% — uncorroborated share 평가.
+	// emission ≥ 50% — evaluate the uncorroborated share.
 	if (uncorroboratedRate === null) {
-		// adjudicated = 0 · 모든 emission 이 STYLE_REF_GREENFIELD (cross-layer SoT — routes/improvement.ts)
-		// 이거나 전부 unverifiable → 판정 근거 없음 · 격상 보류.
+		// adjudicated = 0 · every emission is STYLE_REF_GREENFIELD (cross-layer SoT — routes/improvement.ts)
+		// or all unverifiable → no basis for a verdict · graduation withheld.
 		return {
 			symbol: "ℹ",
 			tone: "text-info",
@@ -801,9 +801,9 @@ function formatRateI(rate) {
 	return `${(Number(rate) * 100).toFixed(1)}%`;
 }
 
-// correction_signals AGGREGATE 카드 — stage1(regex) vs stage2(agent-emit) 검출 일치율
-// + revision_count delta. orphan 테이블(미배포/빈 데이터)은 정직한 빈 상태로 노출 —
-// 가짜 0 금지. error(503/테이블 부재) → 뷰가 카드 대신 재시도 가능한 오류 배너를 렌더.
+// correction_signals AGGREGATE card — stage1 (regex) vs stage2 (agent-emit) detection agreement rate
+// + revision_count delta. An orphan table (not deployed / empty data) is shown as an honest empty state —
+// no fake 0. error (503 / table missing) → the view renders a retryable error banner instead of the card.
 function CorrectionSignalsCardI({ state }) {
 	const { Card, Cluster, formatKstDay, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = CARD_HEAD_I.correctionSignals;
@@ -818,14 +818,14 @@ function CorrectionSignalsCardI({ state }) {
 	}
 
 	const d = state.data;
-	// 빈 테이블 → 정직한 빈 카드 한 줄 (채워지는 조건 동반). 가짜 0% 미표기.
+	// Empty table → one honest empty-card line (with the condition that fills it). No fake 0%.
 	if (isCorrectionSignalsEmptyI(d)) {
 		return <EmptyCardI {...head} message="No correction signals yet — each detection logs one" />;
 	}
 
 	const agr = d.agreement;
 	const total = agr.total || 0;
-	// stage1·stage2 가 concur 한 비율(both OR neither) — 검출기 합의도.
+	// The share where stage1 and stage2 concur (both OR neither) — detector agreement.
 	const agreePct = total > 0 ? ((agr.agreement_count / total) * 100).toFixed(1) : "0.0";
 	const latest = d.latest_event_ts ? formatKstDay(d.latest_event_ts) : null;
 
@@ -840,7 +840,7 @@ function CorrectionSignalsCardI({ state }) {
 						context: `${formatIntI(total)} signals${latest ? ` · latest ${latest}` : ""}`,
 					}]}
 				/>
-				{/* 4-way disjoint 분해 — both / stage1-only / stage2-only / neither. */}
+				{/* 4-way disjoint breakdown — both / stage1-only / stage2-only / neither. */}
 				<Cluster gap="control-group" className="fs-meta text-faint tnum">
 					<span>
 						<SymI s="✓" className="text-ok" size={11} /> <span className="text-dim">both</span>{" "}
@@ -872,8 +872,8 @@ function isCorrectionSignalsEmptyI(data) {
 	return data != null && !data.total_signals;
 }
 
-// 코퍼스 성장 카드 — core.autoagent_corpus_audits 시리즈(cycle_date 당 1행).
-// null 은 "판독 불가", 0 은 "측정된 0" 으로 서로 다른 판독 → null 을 0 으로 접지 않는다.
+// Corpus growth card — core.autoagent_corpus_audits series (one row per cycle_date).
+// null is "unreadable" and 0 is "a measured 0" — different readings → null is never folded into 0.
 function CorpusGrowthCardI({ state }) {
 	const { Card, Cluster, formatKstDay, Sparkline, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = CARD_HEAD_I.corpusGrowth;
@@ -893,7 +893,7 @@ function CorpusGrowthCardI({ state }) {
 	const rows = state.data.audits;
 	const latest = rows[0];
 
-	// 응답은 cycle_date DESC → 스파크는 시간순으로 뒤집는다.
+	// The response is cycle_date DESC → the spark is flipped into time order.
 	const wordSeries = rows.map((r) => Number(r.word_count ?? 0)).reverse();
 	const delta = latest.trend_delta;
 	const hasDelta = typeof delta === "number";
@@ -925,7 +925,7 @@ function CorpusGrowthCardI({ state }) {
 			<Stack gap="label">
 				<Cluster gap="control-group" className="items-end justify-between">
 					<StatRow stats={stats} />
-					{/* 스파크는 텍스트 수치의 중복 표현 → 스크린리더에서 제외. */}
+					{/* The spark duplicates the text figures → hidden from screen readers. */}
 					{wordSeries.length > 1 && (
 						<span aria-hidden="true">
 							<Sparkline

@@ -1,8 +1,8 @@
 // Screen 02 — Cost / Token (live data via /api/dashboard/* + /api/cost/*).
 // Decision tier: Spend stat card (its alarm rows first) → cost trend → model ledger → session list.
 // Instrumentation tier: three closed disclosures — token volume, turn statistics, log integrity.
-// Single global period 토글이 모든 fetch 의 days 매개변수를 구동 (AbortController 1개/wave).
-// Hooks C-suffix aliased — window-scope 충돌 방지.
+// A single global period toggle drives the days parameter of every fetch (one AbortController per wave).
+// Hooks C-suffix aliased — prevents window-scope collisions.
 const {
   useState: useStateC,
   useEffect: useEffectC,
@@ -11,22 +11,22 @@ const {
   useMemo: useMemoC,
 } = React;
 
-// 숫자 포맷 — ui.jsx 공용 SoT 소비 (ui.js 가 cost.js 보다 먼저 로드 → window.UI 가용).
-// C-suffix 로컬 별칭 유지 — 차트 tickFormatter 등 다수 call site 식별자 보존.
+// Number formatting — consumes the shared ui.jsx SoT (ui.js loads before cost.js → window.UI available).
+// Keeps the C-suffix local aliases — preserves the identifiers at many call sites such as chart tickFormatter.
 const formatUsdC = window.UI.formatUsdCompact;
 const formatTokenCompactC = window.UI.formatTokenCompact;
 const formatIntC = window.UI.formatInt;
 
-// 서버 allowlist (routes/cost.ts + dashboard.ts) 와 동기화 필수.
+// Must stay in sync with the server allowlist (routes/cost.ts + dashboard.ts).
 const COST_PERIODS = [
   { value: 7,  label: '7d'  },
   { value: 30, label: '30d' },
   { value: 90, label: '90d' },
 ];
 
-// Token categories (legend order; the chart stacks by window total) — --cat-1~4 단일 토큰셋.
-// ModelCostCard 의 cost_cache_creation→--cat-1 … cost_output→--cat-4 매핑과 1:1 정렬
-// → 원장 카테고리 행 · Token volume 스택 · 모델 sub-bar 간 legend 색상 일관성.
+// Token categories (legend order; the chart stacks by window total) — a single --cat-1~4 token set.
+// Aligned 1:1 with ModelCostCard's cost_cache_creation→--cat-1 … cost_output→--cat-4 mapping
+// → consistent legend colours across ledger category rows · Token volume stack · model sub-bars.
 const TOKEN_CATEGORIES = [
   { key: 'cache_creation_tokens', label: 'Cache write', colorVar: '--cat-1' },
   { key: 'cache_read_tokens',     label: 'Cache read', colorVar: '--cat-2' },
@@ -34,7 +34,7 @@ const TOKEN_CATEGORIES = [
   { key: 'output_tokens',         label: 'Output',      colorVar: '--cat-4' },
 ];
 
-// 세션 비용 분포 히스토그램 bins. 마지막 bin = open-ended outlier ($100+, --warn).
+// Session cost distribution histogram bins. Last bin = open-ended outlier ($100+, --warn).
 const SESSION_COST_BINS = [
   { label: '$0–0.01',   min: 0,    max: 0.01,        isOutlier: false },
   { label: '$0.01–0.05',min: 0.01, max: 0.05,        isOutlier: false },
@@ -48,10 +48,10 @@ const SESSION_COST_BINS = [
   { label: '$100+',     min: 100,  max: Infinity,    isOutlier: true  },
 ];
 
-// parse_error_ratio 임계 — 초과일 막대 --crit 강조.
+// parse_error_ratio threshold — bars on days above it get --crit emphasis.
 const PARSE_ERROR_CRIT_THRESHOLD = 0.05;
 
-// 7d window = 1주 사용 패턴 흡수 · ±2σ = 정규분포 95% CI → band 밖 = anomaly (RED 방법론).
+// 7d window = absorbs a week's usage pattern · ±2σ = 95% CI of a normal distribution → outside the band = anomaly (RED method).
 const ROLLING_WINDOW = 7;
 const ANOMALY_SIGMA = 2;
 
@@ -66,16 +66,16 @@ function ScreenCost() {
   // "As of" = client receive time of the LATEST successful fetch → one stamp per screen, kept across waves.
   const [asOfAt, setAsOfAt] = useStateC(null);
 
-  // 패널별 fetch state 분리 — 한 fetch 실패가 화면 전체를 blank 시키지 않도록.
-  const [kpiState,      setKpiState]      = useStateC(INITIAL_REGION_STATE); // KPI band (고정 윈도우 — days 무관)
+  // Separate fetch state per panel — so one failed fetch does not blank the whole screen.
+  const [kpiState,      setKpiState]      = useStateC(INITIAL_REGION_STATE); // KPI band (fixed window — independent of days)
   const [tokenState,    setTokenState]    = useStateC(INITIAL_REGION_STATE);
   const [modelState,    setModelState]    = useStateC(INITIAL_REGION_STATE);
   const [cacheState,    setCacheState]    = useStateC(INITIAL_REGION_STATE);
   const [sessionState,  setSessionState]  = useStateC(INITIAL_REGION_STATE);
   const [errorState,    setErrorState]    = useStateC(INITIAL_REGION_STATE);
-  const [turnState,     setTurnState]     = useStateC(INITIAL_REGION_STATE); // 턴 통계 (stop_reason 분포 + turns 집계)
+  const [turnState,     setTurnState]     = useStateC(INITIAL_REGION_STATE); // Turn statistics (stop_reason distribution + turns aggregate)
 
-  // wave 당 단일 AbortController — period 변경 / refresh 시 in-flight 요청 취소.
+  // A single AbortController per wave — cancels in-flight requests on period change / refresh.
   const abortRef = useRefC(null);
 
   const triggerRefresh = useCallbackC(() => setRefreshTick((t) => t + 1), []);
@@ -108,7 +108,7 @@ function ScreenCost() {
     return () => ctrl.abort();
   }, [days, refreshTick]);
 
-  // 패널 로딩 중 period 토글 비활성화 — 빠른 연타 시 abort 스톰 차단.
+  // Disable the period toggle while panels load — blocks an abort storm from rapid clicks.
   // Every payload counts: a gate reading a subset lets the toggle fire while a panel is still in flight.
   const panelStates = [kpiState, tokenState, modelState, cacheState, sessionState, errorState, turnState];
   const freshnessInput = getFreshnessInputC(asOfAt, panelStates);
@@ -120,7 +120,7 @@ function ScreenCost() {
 
   return (
     <div className="cost-screen flex flex-col">
-      {/* 공유 타입스케일(--fs 토큰 + fs 클래스) 마운트 — SPA 단일 screen 모델: cost 활성 시 토큰·클래스 가용화 (ui.jsx 정의 소비, 미정의 시 클래스 no-op 회귀 차단). */}
+      {/* Mounts the shared type scale (--fs tokens + fs classes) — single-screen SPA model: makes tokens and classes available while cost is active (consumes the ui.jsx definitions; blocks the classes regressing to no-ops when undefined). */}
       <TypeScaleStyle/>
       <div className="flex-shrink-0">
         <PageHeader
@@ -346,7 +346,7 @@ function getLatestOutsideBandC(trendState) {
   return latest?.isAnomaly ? latest : null;
 }
 
-// cost-timeseries 응답은 `points` (구버전 `rows` 폴백 보존) · 미로드 state → 빈 배열.
+// The cost-timeseries response is `points` (keeps the old `rows` fallback) · state not loaded → empty array.
 function getTrendPoints(trendState) {
   if (trendState.status !== 'ready') return [];
   return trendState.data?.points ?? trendState.data?.rows ?? [];
@@ -1019,7 +1019,7 @@ function getTokenTotal(row) {
   return TOKEN_CATEGORIES.reduce((sum, cat) => sum + (Number(row[cat.key]) || 0), 0);
 }
 
-// 토큰 누적 차트용 row builder (Area·Column 공유).
+// Row builder for the cumulative token chart (shared by Area and Column).
 function toTokenChartRows(points) {
   return points.map((p) => {
     const isNoData = isNoDataPointC(p);
@@ -1273,10 +1273,10 @@ function CategoryShareRowC({ rows }) {
   );
 }
 
-// ModelCostCard — 모델별 누적 비용 (4분류 contribution 분해 stacked bar).
+// ModelCostCard — cumulative cost per model (stacked bar breaking down the 4-category contribution).
 
-// 비실모델 버킷 — 'unknown' = COALESCE(model,'unknown') 미귀속 legacy 행 ·
-// '<synthetic>' = subagent-scan sentinel (서버가 zero-token 행은 제외, 잔존 행도 실모델 아님).
+// Non-real-model buckets — 'unknown' = legacy rows not attributed by COALESCE(model,'unknown') ·
+// '<synthetic>' = subagent-scan sentinel (the server excludes zero-token rows; leftover rows are not real models either).
 const UNATTRIBUTED_MODEL_KEYS = new Set(['unknown', '<synthetic>']);
 const UNATTRIBUTED_MODEL_LABEL = 'Unattributed';
 
@@ -1289,11 +1289,11 @@ function ModelCostCard({ state, days, failures, onRetry }) {
   const [isShowingAll, setShowingAll] = useStateC(false);
 
   const rows = state.status === 'ready' ? (state.data?.rows ?? []) : [];
-  // pill 카운트 분리 — 실모델 N개 + 미귀속 legacy 1개를 합산 표기하지 않음.
+  // Separate pill counts — N real models + 1 unattributed legacy bucket are not summed into one figure.
   const unattributedCount = rows.reduce((s, r) => s + (isUnattributedModel(r.model) ? 1 : 0), 0);
   const realModelCount = rows.length - unattributedCount;
-  // 단가 카탈로그 미등록 실모델 — COUNT 폴백 분배 중임을 카드 레벨에서 가시화 (F28).
-  // getTokenRate = exact + family-prefix → date-suffixed id 는 family 단가로 해소되므로 실제 miss 만 카운트.
+  // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level (F28).
+  // getTokenRate = exact + family-prefix → date-suffixed ids resolve to the family price, so only real misses count.
   const fallbackCount = rows.reduce(
     (s, r) => s + (!isUnattributedModel(r.model) && !window.getTokenRate(r.model) ? 1 : 0), 0);
   const modelRows = buildModelCostRows(rows);
@@ -1343,8 +1343,8 @@ function getListBudgetC(size) {
   return window.UI.CARD_SLOTS[size].rowCount;
 }
 
-// Top-N 실모델 + 나머지 'Other' 롤업 (T-CST-3 — NOT pie). 미귀속/단가미상 행은 정상 실모델과
-// 동일 정렬 풀에서 비용 desc → 상위 N 외 전부 단일 Other 버킷으로 합산 — N = 카드 행 예산, 초과 없음.
+// Top-N real models + the rest rolled up as 'Other' (T-CST-3 — NOT pie). Unattributed/unknown-price rows sort by cost desc
+// in the same pool as normal real models → everything outside the top N is summed into one Other bucket — N = card row budget, never exceeded.
 function rollupModelRows(modelRows, topN) {
   const sorted = modelRows.slice().sort((a, b) => b.cost_usd - a.cost_usd);
   if (sorted.length <= topN) {
@@ -1488,9 +1488,9 @@ function getModelTokenDetail(r) {
     + ` · cache read ${formatTokenCompactC(r.cache_read_tokens)} · cache write ${formatTokenCompactC(r.cache_creation_tokens)}`;
 }
 
-// 모델별 카테고리 USD 기여도 (sub-bar · computeCategoryCostRows 입력) — 단가 가중(tokens × rate/1M) 분배.
-// 토큰 COUNT 비율은 카테고리간 단가차(output vs cache_read ~50배) 무시 → output 과소표시 → 단가 가중으로 교정.
-// 단가 미상 모델(카탈로그 키 부재) → rate=1 = COUNT 비율 폴백 + rateFallback 마킹 (silent degrade 차단, F28).
+// Per-model category USD contribution (sub-bar · computeCategoryCostRows input) — distributed weighted by price (tokens × rate/1M).
+// A token COUNT ratio ignores the price gap between categories (output vs cache_read ~50x) → understates output → corrected by price weighting.
+// Model with unknown price (no catalogue key) → rate=1 = COUNT ratio fallback + rateFallback marking (blocks a silent degrade, F28).
 function buildModelCostRows(rows) {
   return mergeUnattributedRowsC(rows.map((r) => {
     const inputN  = Number(r.input_tokens) || 0;
@@ -1499,7 +1499,7 @@ function buildModelCostRows(rows) {
     const cacheC  = Number(r.cache_creation_tokens) || 0;
     const cost    = Number(r.cost_usd) || 0;
     const unattributed = isUnattributedModel(r.model);
-    // getTokenRate = exact + family-prefix — date-suffixed id 도 family 단가로 해소.
+    // getTokenRate = exact + family-prefix — date-suffixed ids also resolve to the family price.
     const rates = window.getTokenRate(r.model);
     const rateFallback = !rates;
     const rateOf = (key) => (rates ? (Number(rates[key]) || 0) : 1);
@@ -1512,7 +1512,7 @@ function buildModelCostRows(rows) {
     const weightSum = weights.input + weights.output + weights.cache_read + weights.cache_creation;
     const split = (w) => (weightSum > 0 ? (cost * w) / weightSum : 0);
     return {
-      // 미귀속 legacy 행은 축약 정규식 비매치 → 명시 라벨로 치환.
+      // Unattributed legacy rows do not match the abbreviation regex → replaced with an explicit label.
       model: getModelLabelC(r.model),
       fullModel: r.model,
       unattributed,
@@ -1553,8 +1553,8 @@ function mergeUnattributedRowsC(modelRows) {
   return [...modelRows.filter((r) => !r.unattributed), merged];
 }
 
-// C2 결정(차트→테이블 전환 KEEP)으로 ModelCostChart / ModelCostTooltipC 제거 — 모델별 비용은
-// ModelCostBody 테이블이 담당(share 막대 스캔 가능). Recharts 는 다른 차트에서 계속 사용.
+// Decision C2 (chart → table switch KEEP) removed ModelCostChart / ModelCostTooltipC — per-model cost is
+// handled by the ModelCostBody table (share bars are scannable). Recharts is still used by other charts.
 
 function CacheHitBody({ state, days, failures, onRetry }) {
   const { getRegionView, LoadingPlaceholder, RegionFailure, Stack } = window.UI;
@@ -1572,9 +1572,9 @@ function CacheHitBody({ state, days, failures, onRetry }) {
     return <EmptyStateC message={`No cache-hit events in the last ${days} days.`}/>;
   }
 
-  // 헤더 summary = 합산(pooled) 적중률 — Σcache_read / Σ(input+cache_read).
-  // 일별 비율 평균(mean-of-daily-rates)은 저트래픽 일을 고트래픽 일과 동일 가중해 왜곡 →
-  // 표본 가중 합산으로 교정 (A5). 서버 per-day 분모(input+cache_read)와 동일 기준.
+  // Header summary = pooled hit rate — Σcache_read / Σ(input+cache_read).
+  // A mean of daily rates weights low-traffic days the same as high-traffic days and distorts →
+  // corrected with a sample-weighted pool (A5). Same basis as the server's per-day denominator (input+cache_read).
   const totalCacheRead = rows.reduce((s, r) => s + (Number(r.total_cache_read) || 0), 0);
   const totalInputAll  = rows.reduce((s, r) => s + (Number(r.total_input) || 0), 0);
   const pooledDenominator = totalInputAll + totalCacheRead;
@@ -1590,7 +1590,7 @@ function CacheHitBody({ state, days, failures, onRetry }) {
     total_input: Number(r.total_input) || 0,
   }));
 
-  // 실측 범위로 Y 도메인 auto-zoom — 고정 [0,100] 은 99%대 변동을 평탄화함.
+  // Y-domain auto-zoom to the measured range — a fixed [0,100] flattens variation in the 99% range.
   const yDomain = computeCacheYDomain(chartRows);
   // line gaps (connectNulls off) stay silent on their own → the strip names them
   const gapLabel = getNoDataLabelC(chartRows.map((r) => r.rate_pct));
@@ -1618,8 +1618,8 @@ function CacheHitBody({ state, days, failures, onRetry }) {
   );
 }
 
-// 적중률 라인 Y 도메인 — 실측 min/max 에 패딩(±1%p) 후 [0,100] 클램프.
-// 유효값 0개 / 단일값이면 고정 [0,100] 폴백 (auto-zoom 무의미).
+// Hit-rate line Y domain — measured min/max padded (±1%p), then clamped to [0,100].
+// 0 valid values / a single value → fixed [0,100] fallback (auto-zoom is meaningless).
 function computeCacheYDomain(chartRows) {
   const vals = chartRows
     .map((r) => r.rate_pct)
@@ -1663,7 +1663,7 @@ function getRoundStepC(raw) {
 function CacheHitChart({ rows, yDomain = [0, 100] }) {
   const { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } = window.Recharts;
 
-  // 실측 도메인 폭이 좁으면(<5%p) 소수 1자리 눈금, 넓으면 정수 눈금 — 한 축 한 정밀도 (design.md §12.2 Axis precision).
+  // Narrow measured domain (<5%p) → one-decimal ticks, wide → integer ticks — one precision per axis (design.md §12.2 Axis precision).
   const narrow = yDomain[1] - yDomain[0] < 5;
 
   return (
@@ -2048,7 +2048,7 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
   const totalErrors = rows.reduce((s, r) => s + (Number(r.error_count) || 0), 0);
   const totalEvents = rows.reduce((s, r) => s + (Number(r.total_count) || 0), 0);
 
-  // 마지막 발생일 — rows 는 event_date ASC 정렬 (server) · findLast 대신 수동 역순.
+  // Last occurrence date — rows are sorted event_date ASC (server) · manual reverse scan instead of findLast.
   let lastErrorDate = null;
   for (let i = rows.length - 1; i >= 0; i--) {
     if ((Number(rows[i].error_count) || 0) > 0) {
@@ -2202,8 +2202,8 @@ function ParseErrorTooltipC({ active, payload }) {
   );
 }
 
-// 7일 rolling window mean + std → ±N σ band. window 미만 / 빈 slice 행 → rollingMean=null (chart skip).
-// points 정렬은 ASC (cost-timeseries API).
+// 7-day rolling window mean + std → ±N σ band. Rows short of the window / empty slice → rollingMean=null (chart skip).
+// points are sorted ASC (cost-timeseries API).
 function computeAnomalyRows(points, window, sigma) {
   return points.map((p, i) => {
     const base = {
@@ -2214,7 +2214,7 @@ function computeAnomalyRows(points, window, sigma) {
       isAnomaly: false,
     };
     if (i < window - 1) return base;
-    // 직전 window 행 (현재 포함) → population std (N divisor).
+    // Preceding window rows (current included) → population std (N divisor).
     const slice = [];
     for (let j = i - window + 1; j <= i; j++) {
       if (isNoDataPointC(points[j])) continue;
@@ -2227,7 +2227,7 @@ function computeAnomalyRows(points, window, sigma) {
     const variance = slice.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
     const std = Math.sqrt(variance);
     const upperBand = mean + sigma * std;
-    // 비용 음수 불가 → lower 클램프. std≈0 시 모두 정상 (isAnomaly=false).
+    // Cost cannot be negative → clamp lower. std≈0 → all normal (isAnomaly=false).
     const lowerBand = Math.max(0, mean - sigma * std);
     const isAnomaly = std > 0 && (base.actual > upperBand || base.actual < lowerBand);
     return { ...base, rollingMean: mean, upperBand, lowerBand, isAnomaly };
@@ -2264,7 +2264,7 @@ function getDayAxisPropsC(rows) {
   return window.UI.getChartXAxisProps(rows.map((row) => row.date));
 }
 
-// cost-timeseries point → daily cost (USD). cost_usd 우선 · split 합산 폴백 보존.
+// cost-timeseries point → daily cost (USD). cost_usd first · keeps the split-sum fallback.
 function pointCostC(p) {
   if (!p) return 0;
   const direct = Number(p.cost_usd ?? p.total_cost_usd);
@@ -2273,14 +2273,14 @@ function pointCostC(p) {
   return Number.isFinite(split) ? split : 0;
 }
 
-// Axis style hoist — JSX inline-object 할당 회피.
+// Axis style hoist — avoids JSX inline-object allocation.
 // CSS style, not the font-size attribute — an SVG presentation attribute cannot resolve the --fs-meta token
 const axisTickStyle = { style: { fontSize: 'var(--fs-meta)', fontVariantNumeric: 'tabular-nums' }, fill: 'rgb(var(--faint))' };
 const anomalyAxisLineStyle = { stroke: 'rgb(var(--line))' };
 
-// Turn statistics body — /api/cost/turn-stats: stop_reason 분포 + turns 집계.
-// no_assistant_in_turn = tool-only(LLM 미응답) 턴 · end_turn = 실 LLM 턴.
-// 분포는 인라인 가로 막대(테이블 기반, sandbox-safe) — Recharts 미사용.
+// Turn statistics body — /api/cost/turn-stats: stop_reason distribution + turns aggregate.
+// no_assistant_in_turn = tool-only turn (no LLM reply) · end_turn = real LLM turn.
+// The distribution uses inline horizontal bars (table-based, sandbox-safe) — no Recharts.
 
 // stop_reason → label + one-line description; an undefined reason falls back to its raw id
 const STOP_REASON_META = {
@@ -2343,8 +2343,8 @@ function getSessionTurnStat(turns, sessionPopulation) {
   return { label, value, context };
 }
 
-// 주 지표 = 세션당 턴 (SUM per session → AVG, 서버 집계) — maxTurns 예산 산정용 (F29).
-// 이벤트당 평균은 skew-sensitive 보조 지표로 격하.
+// Primary metric = turns per session (SUM per session → AVG, server aggregate) — for sizing the maxTurns budget (F29).
+// The per-event average is demoted to a skew-sensitive secondary metric.
 function TurnAggregateRow({ turns, sessionPopulation }) {
   const stats = [
     getSessionTurnStat(turns, sessionPopulation),
@@ -2357,7 +2357,7 @@ function TurnAggregateRow({ turns, sessionPopulation }) {
   return <window.UI.StatRow stats={stats} className="px-card-pad"/>;
 }
 
-// stop_reason 분포 — 4컬럼 테이블 (분류 · 이벤트수+인라인바 · 세션수 · 비중). ≤5컬럼.
+// stop_reason distribution — 4-column table (category · event count + inline bar · session count · share). ≤5 columns.
 function getStopReasonSessionShare(sessionCount, population) {
   return population > 0 ? sessionCount / population : null;
 }
@@ -2405,13 +2405,13 @@ const STOP_REASON_COLUMNS = Object.freeze([
   { key: 'share', label: 'Event share', isNumeric: true },
 ]);
 
-// 공통 chrome
+// Shared chrome
 function EmptyStateC({ message, hint }) {
   const { EmptyState } = window.UI;
   return <EmptyState message={message} hint={hint} />;
 }
 
-// 순수 helper
+// Pure helpers
 // tooltip = HTML DOM div → fs-meta supporting-content tier · padding = card-pad, as on the base.css overlay surfaces (.popover-panel / .menu)
 const tooltip = {
   className: 'p-card-pad border border-line fs-meta tabular-nums',
@@ -2443,7 +2443,7 @@ function runFetchC(url, request, setter, onReceived) {
 }
 
 function computeSessionBins(sessions) {
-  // bin 별 count 배열 → 각 세션을 total_cost_usd 로 분류.
+  // Per-bin count array → classify each session by total_cost_usd.
   const counts = SESSION_COST_BINS.map(() => 0);
   for (const s of sessions) {
     const cost = Number(s?.total_cost_usd) || 0;
@@ -2464,14 +2464,14 @@ function computeSessionBins(sessions) {
   }));
 }
 
-// series 첫→끝 변화율 (%) — computePriorDelta 의 이전 창 대비 delta.
-// 길이 < 2 또는 baseline=0 이면 null.
+// First→last change rate of the series (%) — delta vs the previous window, as in computePriorDelta.
+// null when length < 2 or baseline = 0.
 function computeSparkDeltaC(series) {
   if (!Array.isArray(series) || series.length < 2) return null;
   const first = Number(series[0]) || 0;
   const last  = Number(series[series.length - 1]) || 0;
   if (first === 0) {
-    // 0→양수 +100% · 0→0 0% · 0→음수 -100% (음수 비용 방어).
+    // 0→positive +100% · 0→0 0% · 0→negative -100% (guards against negative cost).
     if (last > 0) return 100;
     if (last < 0) return -100;
     return 0;

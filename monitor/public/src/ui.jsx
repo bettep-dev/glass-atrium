@@ -1,14 +1,14 @@
-// 공용 UI atoms — window.UI 로 export, screens/*.jsx 가 destructure 임포트
+// Shared UI atoms — exported as window.UI, destructure-imported by screens/*.jsx
 const { useEffect, useLayoutEffect, useRef, useState } = React;
 
-// 포커스 가능 요소 셀렉터 SoT — focus-trap 진입/순환 공용 (DetailSurface) · :disabled → disabled fieldset 하위 컨트롤까지 제외.
+// Focusable-element selector SoT — shared by focus-trap entry/cycling (DetailSurface) · :disabled → also excludes controls under a disabled fieldset.
 const FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), summary, iframe, [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
-// 짧은 별칭(레거시 call-site 이름) → Lucide UMD PascalCase 키. 손수 관리하던 36개 글리프의 모든
-//   호출 이름을 Lucide 정식 이름으로 매핑 → 기존 <Icon name>/SymI/TONE_ICON 호출 전부 무회귀 +
-//   전체 카탈로그를 이름만으로 개방. warn→TriangleAlert · crit→CircleAlert 은 Lucide 의
-//   alert-triangle→triangle-alert / alert-circle→circle-alert 리네임 반영.
-//   arrow-right 는 kebab call-site(getLucideKey 구분자-대문자화)로 해석 → 별도 별칭 불필요.
+// Short aliases (legacy call-site names) → Lucide UMD PascalCase keys. Maps every call name of the
+//   36 hand-maintained glyphs to its official Lucide name → no regression for existing <Icon name>/SymI/TONE_ICON calls +
+//   opens the whole catalogue by name alone. warn→TriangleAlert · crit→CircleAlert reflect Lucide's
+//   alert-triangle→triangle-alert / alert-circle→circle-alert renames.
+//   arrow-right resolves as a kebab call site (getLucideKey separator capitalisation) → no separate alias needed.
 const LUCIDE_ALIAS = {
   dashboard: 'LayoutDashboard', coin: 'CircleDollarSign', bot: 'Bot', target: 'Target', brain: 'Brain',
   spark: 'Sparkles', terminal: 'Terminal', bell: 'Bell', pulse: 'Activity', chevR: 'ChevronRight',
@@ -19,25 +19,25 @@ const LUCIDE_ALIAS = {
   ban: 'Ban', pause: 'Pause', plus: 'Plus', circle: 'Circle',
 };
 
-// 임의 표기(별칭/kebab/snake/camel/Pascal)를 Lucide PascalCase 키로 정규화.
-//   별칭 우선 → 없으면 맨앞/구분자(-,_) 뒤 소문자를 대문자화 (arrow-up·arrow_up·arrowUp → ArrowUp).
+// Normalises any notation (alias/kebab/snake/camel/Pascal) to a Lucide PascalCase key.
+//   Alias first → otherwise capitalises the lowercase letter at the start/after a separator (-,_) (arrow-up·arrow_up·arrowUp → ArrowUp).
 function getLucideKey(name) {
   if (LUCIDE_ALIAS[name]) return LUCIDE_ALIAS[name];
   return String(name).replace(/(^|[-_])([a-z])/g, (_, __, c) => c.toUpperCase());
 }
 
-// Lucide IconNode 자식 attrs → React attrs (kebab → camel). 현재 핀 버전 자식 데이터엔 kebab attr 이
-//   없지만(kebab 은 부모 default attrs 에만 존재하고 여기선 자체 svg attrs 로 대체) 향후 버전 안전차원.
+// Lucide IconNode child attrs → React attrs (kebab → camel). The currently pinned version's child data has no kebab attrs
+//   (kebab exists only in the parent default attrs, replaced here by our own svg attrs), but this keeps future versions safe.
 function getReactAttrs(attrs) {
   const out = {};
   for (const k in attrs) out[k.includes('-') ? k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : k] = attrs[k];
   return out;
 }
 
-// 해결된 Lucide 키 → 사전 변환된 자식 React-element 배열 캐시. name 은 사실상 컴파일타임 상수라
-//   정규화+카탈로그 조회+자식 attr 변환을 매 렌더 반복하던 것을 최초 1회로 축소(폴링 재렌더 누적 비용 제거).
-//   성공 해석만 저장 — 미로드(Lucide CDN async) 케이스는 캐시 금지해 이후 로드가 정상 채워지게(무회귀).
-//   자식 element 만 캐시(부모 svg props=size/stroke/className/aria 는 매번 새로 조립) → 거동 불변.
+// Cache of resolved Lucide key → pre-converted child React-element array. name is effectively a compile-time constant, so
+//   the normalise + catalogue lookup + child attr conversion repeated on every render shrinks to once (removes the accumulated cost of polling re-renders).
+//   Stores successful resolutions only — the not-loaded case (Lucide CDN async) is never cached so a later load fills it normally (no regression).
+//   Caches child elements only (parent svg props = size/stroke/className/aria are assembled fresh each time) → behaviour unchanged.
 const ICON_CHILDREN_CACHE = new Map();
 
 function getIconChildren(key, node) {
@@ -52,29 +52,29 @@ function getIconChildren(key, node) {
 // a Tailwind display utility the caller set on purpose (hidden, block, sm:inline …) → Icon leaves display to it
 const ICON_DISPLAY_CLASS = /(^|[\s:])(hidden|block|inline|inline-block|flex|inline-flex|grid|contents)(\s|$)/;
 
-// ariaHidden 기본 true — 아이콘은 장식(decorative)이고 의미는 인접 텍스트 라벨이 운반한다(색+기호+텍스트 3중 인코딩 유지).
-// stroke='currentColor' 보존 → 자체(className=text-{tone}) 또는 상위 tone 컬러 클래스가 세팅한 color 를 그대로 상속(색 인코딩 무퇴행).
-// 내부 구현: Lucide UMD 전역(window.lucide) 단일 소스에서 이름으로 IconNode 를 조회해 자식만 렌더 —
-//   미해결/미로드 시 null-safe 빈 svg (손수 복사 path fallback 없음). 공개 API(name/size/className/stroke/ariaHidden)·수직정렬·currentColor 보존.
+// ariaHidden defaults to true — icons are decorative and the adjacent text label carries the meaning (keeps the colour+symbol+text triple encoding).
+// Keeps stroke='currentColor' → inherits the colour set by its own (className=text-{tone}) or an ancestor tone colour class (no colour-encoding regression).
+// Implementation: looks up the IconNode by name from the single Lucide UMD global (window.lucide) and renders only the children —
+//   unresolved/not loaded → a null-safe empty svg (no hand-copied path fallback). Keeps the public API (name/size/className/stroke/ariaHidden), vertical alignment and currentColor.
 function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
-  // 인라인(비-flex) 텍스트 옆 svg 를 텍스트와 수직 중앙 정렬하는 전역 additive 기본값.
-  //   · className 에 명시 정렬(align-*/vertical-align)이 있으면 양보 — inline style 가 class 를 이기므로 조건부로만 적용(SymI 의 align-middle 무회귀).
-  //   · inline-flex 컨테이너(.pill 등)에선 vertical-align 이 무시되므로 보드 배지에 무해.
+  // Global additive default that vertically centres an svg next to inline (non-flex) text.
+  //   · Yields when className has an explicit alignment (align-*/vertical-align) — inline style beats class, so applied only conditionally (no regression for SymI's align-middle).
+  //   · vertical-align is ignored inside inline-flex containers (.pill etc.), so harmless for board badges.
   // inline-block unless className sets a display: Tailwind preflight blocks every svg, which drops an inline icon onto its own line
   const alignStyle = /align-|vertical-align/.test(className) ? undefined : { verticalAlign: '-0.125em' };
   const displayStyle = ICON_DISPLAY_CLASS.test(className) ? undefined : { display: 'inline-block' };
   const style = alignStyle || displayStyle ? { ...displayStyle, ...alignStyle } : undefined;
   const props = { width:size, height:size, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:stroke, strokeLinecap:'round', strokeLinejoin:'round', className, style, 'aria-hidden': ariaHidden || undefined };
-  // falsy name(예: HOOK_ERROR_KIND_MODEL 의 icon:null) → 빈 svg (기존 paths[null] 동작 보존, throw 금지).
+  // falsy name (e.g. HOOK_ERROR_KIND_MODEL's icon:null) → empty svg (keeps the old paths[null] behaviour, no throw).
   if (!name) return <svg {...props} />;
-  // 1차: Lucide UMD 전역에서 조회 (전체 카탈로그). icons[key] 우선, top-level 키 폴백. IconNode = [tag, attrs, children].
+  // First: look up in the Lucide UMD global (whole catalogue). icons[key] first, top-level key fallback. IconNode = [tag, attrs, children].
   const lucide = typeof window !== 'undefined' ? window.lucide : undefined;
   const key = getLucideKey(name);
   const node = lucide && ((lucide.icons && lucide.icons[key]) || lucide[key]);
   if (Array.isArray(node) && Array.isArray(node[2])) {
     return <svg {...props}>{getIconChildren(key, node)}</svg>;
   }
-  // Lucide 미해결/미로드 → null-safe 빈 svg (throw 금지). 손수 복사한 path fallback 제거 — Lucide UMD 가 유일 소스.
+  // Lucide unresolved/not loaded → null-safe empty svg (no throw). Hand-copied path fallback removed — the Lucide UMD is the only source.
   return <svg {...props} />;
 }
 
@@ -95,14 +95,14 @@ function Badge({ children, role='metadata', tone='neutral', fill='quiet', absent
   if (fill !== 'quiet') return <FilledBadge role={role} fill={fill} title={title} className={className}>{children}</FilledBadge>;
   const isStatus = role === 'status';
   const hasTone = isStatus && tone !== 'neutral';
-  const toneTextClass = hasTone ? `text-${tone}` : '';   // tone → 내부 심볼/텍스트 color (shell 아님)
+  const toneTextClass = hasTone ? `text-${tone}` : '';   // tone → inner symbol/text colour (not the shell)
   const sizeClass = role === 'metadata' ? 'pill--meta' : role === 'count' ? 'pill--count' : '';
   const showLead = isStatus && glyph;
-  // 선행 심볼이 tone 을 운반 — icon=true → <Icon>(TONE_ICON), 아니면 TONE_GLYPH 문자열. 둘 다 text-{tone} 으로 자기 color 명시
-  //   (shell 이 --dim 이라 상속으론 tone 이 안 옴). aria-hidden 장식, 의미는 인접 label.
+  // The leading symbol carries the tone — icon=true → <Icon> (TONE_ICON), otherwise the TONE_GLYPH string. Both set their own colour via text-{tone}
+  //   (the shell is --dim, so tone does not arrive by inheritance). aria-hidden decoration; the adjacent label carries the meaning.
   const leadIcon = showLead && icon ? <Icon name={TONE_ICON[tone]} size={12} className={toneTextClass} /> : null;
   const leadGlyph = showLead && !icon ? <span className={toneTextClass}>{TONE_GLYPH[tone]} </span> : null;
-  // className passthrough — 호출부가 .pill 변형(.pill--ctl-h 등)을 이 인스턴스에만 덧붙이게.
+  // className passthrough — lets the caller add a .pill variant (.pill--ctl-h etc.) to this instance only.
   const cls = ['pill', sizeClass, absent ? 'pill--absent' : '', interactive ? 'pill--interactive' : '', className].filter(Boolean).join(' ');
   const a11y = title ? { title } : {};
   const content = <>{leadIcon}{leadGlyph}{children}</>;
@@ -125,11 +125,11 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
-// 공용 빈-상태 atom (canonical) — 화면별 EmptyState* 복제 + 보드 dashed-col idiom 의 단일 SoT.
-//   .placeholder(base.css) 무테두리·무배경 폼 재사용 → repo 전역 단일 빈-상태 표기.
-//   message = 핵심 원인 한 줄 · hint = 다음 단계/부연(선택) · action = 슬롯(재시도 버튼 등, 선택).
-//   타입은 atom 소유 — message 14 ink(.placeholder) · hint 13 dim(.placeholder-hint), 유틸 클래스로 덮지 않음.
-//   kind 'no-results' → 고정 문장 한 줄 + 조용한 reset(onReset 있을 때만) · 'first-use' → 호출자 message.
+// Shared empty-state atom (canonical) — the single SoT for per-screen EmptyState* copies + the board dashed-col idiom.
+//   Reuses the borderless, backgroundless .placeholder (base.css) form → one empty-state notation across the repo.
+//   message = one line of core cause · hint = next step/elaboration (optional) · action = slot (retry button etc., optional).
+//   The atom owns the type — message 14 ink (.placeholder) · hint 13 dim (.placeholder-hint), not overridden by utility classes.
+//   kind 'no-results' → one fixed sentence + a quiet reset (only when onReset is given) · 'first-use' → caller's message.
 const NO_RESULTS_MESSAGE = 'No records match these filters.';
 
 function EmptyState({ kind = 'first-use', message, hint, action, onReset, role, className='' }) {
@@ -145,10 +145,10 @@ function EmptyState({ kind = 'first-use', message, hint, action, onReset, role, 
   );
 }
 
-// Content-level 타입 스케일 소비 layer — 단계 값은 tokens.css 단일 SoT, 여기는 .fs-* 클래스만
-// .hero-stat = 패널당 단 하나의 지배 수치용 30px (display 24 보다 한 단 위) — 20px name 과 묶이지 않게 결정적 우위.
-//   tabular-nums = 자릿수 고정 폭(드로어 hero 수치 정렬). negative tracking = 56px 미만 대형 수치 가독.
-// SPA 단일 screen 마운트 — screen 별 <style> 무조건 렌더 → 가드 시 재진입에서 클래스 소실 회귀
+// Content-level type scale consumption layer — step values live in the single tokens.css SoT; only the .fs-* classes are here
+// .hero-stat = 30px for the single dominant figure per panel (one step above display 24) — decisively above the 20px name so they do not pair.
+//   tabular-nums = fixed digit width (aligns drawer hero figures). negative tracking = legibility of large figures under 56px.
+// SPA single-screen mount — each screen's <style> renders unconditionally → guarding it caused classes to vanish on re-entry (regression)
 function TypeScaleStyle() {
   return <style>{`
     .fs-display { font-size: var(--fs-display); }
@@ -467,26 +467,26 @@ function TrendChart({ label, points, kind = 'line', h = 64, formatValue = String
   </figure>;
 }
 
-// tone KEY → 색상 토큰 var 명. neutral 은 비측정/중립 막대용 muted line(--faint).
-// rgb(var(--token) / opacity) 소비 — 하우스 비례막대 관용구(cost.jsx TurnStopReasonTable) 그대로.
+// tone KEY → colour token var name. neutral is a muted line (--faint) for unmeasured/neutral bars.
+// Consumed as rgb(var(--token) / opacity) — the house proportional-bar idiom (cost.jsx TurnStopReasonTable) as-is.
 // data = the chart data colour (design.md §4.3), not a tone — a quantity bar that carries no severity
 const BAR_TONE_VAR = { ok:'--ok', warn:'--warn', crit:'--crit', info:'--info', neutral:'--faint', data:'--data' };
 
-// tone KEY → 인라인 CSS 색 문자열 `rgb(var(--tone))` — SVG fill/stroke 등 하드코딩 rgb 리터럴 대체.
-//   토큰 값 변경 시 자동 리페인트 (색 SoT = tokens.css). 미정의 tone → neutral(--faint).
+// tone KEY → inline CSS colour string `rgb(var(--tone))` — replaces hardcoded rgb literals in SVG fill/stroke etc.
+//   Repaints automatically when token values change (colour SoT = tokens.css). Undefined tone → neutral (--faint).
 function toneVarColor(tone) {
   return `rgb(var(${BAR_TONE_VAR[tone] || BAR_TONE_VAR.neutral}))`;
 }
 
-// CSS width:% 가로 막대. tone 은 CSS class 가 아닌 KEY 를 받아 내부에서 토큰으로 매핑.
-// 색은 단독 인코딩 금지 — 길이가 크기를, aria-label 이 수치를 전달(dual-encoding a11y). 막대는 위치만 — 눈에 보이는 수치는 stat 자신의 값.
+// CSS width:% horizontal bar. tone takes a KEY, not a CSS class, and maps it to a token internally.
+// Colour is never the sole encoding — length carries magnitude and aria-label the figure (dual-encoding a11y). The bar shows position only — the visible figure is the stat's own value.
 function Bar({ value, tone='neutral', max=1, ariaLabel }) {
   const ratio = Math.min(Math.max((value ?? 0) / (max || 1), 0), 1);
   const pct = ratio * 100;
   const toneVar = BAR_TONE_VAR[tone] || BAR_TONE_VAR.neutral;
   const label = ariaLabel || `${pct.toFixed(0)}%`;
-  // 최소-가시 폭: 0 초과인데 % 로는 sub-px 라 안 보이는 행(haiku 0.2% 등)도 sliver 로 렌더.
-  // 0 값은 그대로 미렌더(빈 트랙) — "측정값 있음 vs 없음" 구분 보존.
+  // Minimum visible width: rows above 0 whose % is sub-px and invisible (haiku 0.2% etc.) still render as a sliver.
+  // A 0 value stays unrendered (empty track) — keeps the "measured vs not" distinction.
   const fillStyle = ratio > 0
     ? { minWidth: '3px', width: `${pct}%`, background: `rgb(var(${toneVar}) / 0.7)` }
     : { width: '0%' };
@@ -499,9 +499,9 @@ function Bar({ value, tone='neutral', max=1, ariaLabel }) {
   );
 }
 
-// Bar 합성 — 측정값 fill + 선택적 zone 밴드(배경) + 선택적 target 마커.
-// zones 는 CONFIGURABLE — 동일 atom 이 0-1 건강지수와 rate-vs-target 둘 다 담당.
-// fill tone = value 가 속한 zone(else tone prop). zone 밴드는 prev.upTo→upTo 구간을 저opacity 로.
+// Bar composite — measured fill + optional zone bands (background) + optional target marker.
+// zones are CONFIGURABLE — the same atom handles both a 0-1 health index and rate-vs-target.
+// fill tone = the zone the value falls in (else the tone prop). Zone bands cover prev.upTo→upTo at low opacity.
 function BulletBar({ value, target, zones, tone='neutral', ariaLabel }) {
   const v = Math.min(Math.max(value ?? 0, 0), 1);
   let prev = 0;
@@ -677,13 +677,13 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
   </div>;
 }
 
-// 공용 오버레이 surface — variant 로 배치만 전환, 상호작용 계약은 단일 (presentation-only).
-//   drawer     = 우측 슬라이드인 레코드 상세 (기본)
-//   fullscreen = 불투명 장문 리딩 면 (페이드)
-//   confirm    = 중앙 소형 다이얼로그 (Modal 별칭 위임 대상)
-// 계약: 3 닫기(X·Esc·backdrop) · focus-trap(진입 포커스 + Tab 순환 + 트리거 복원) ·
-//   body scroll-lock · nav 제공 시 footer Prev/Next + Arrow 바인딩.
-// 토큰 재사용 — z-index/모션/면 색상은 tokens.css · base.css 단일 SoT (ad-hoc 금지).
+// Shared overlay surface — the variant switches placement only; the interaction contract is single (presentation-only).
+//   drawer     = right slide-in record detail (default)
+//   fullscreen = opaque long-form reading surface (fade)
+//   confirm    = centred small dialog (target of the Modal alias delegation)
+// Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
+//   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
+// Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
 // id sequence for element-title aria-labelledby targets — works without useId (render-harness React stub).
 let detailTitleSeq = 0;
 // open surfaces in mount order — the last one owns the keyboard (a confirm over a drawer); a modal one locks body scroll.
@@ -704,9 +704,9 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const titleIdRef = useRef(null);
   if (titleIdRef.current === null) titleIdRef.current = `detail-title-${++detailTitleSeq}`;
 
-  // 마운트 전용 — 포커스 캡처/복원 + scroll-lock 은 surface 생애주기(열림→닫힘)에만 묶임.
-  // onClose/nav 의존 금지 — 부모 re-render(인라인 onClose 신규 생성)에 캡처/복원이 재실행돼
-  // triggerRef 가 상호작용 중 덮어쓰이고 포커스가 트리거로 튀는 회귀 차단.
+  // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
+  // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
+  // overwriting triggerRef mid-interaction and making focus jump to the trigger (regression blocked).
   useEffect(() => {
     setSurfaceOpen(panelRef, true, true);
 
@@ -725,8 +725,8 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   // declared after the mount effect → its refocus runs once the background is live again (an inert trigger rejects focus).
   useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
 
-  // keydown 핸들러 — Tab 순환 · Arrow nav. onClose/nav 최신 클로저 필요 →
-  // 재바인딩 무해 (리스너 add/remove 만 반복, 포커스/scroll 상태 무영향).
+  // keydown handler — Tab cycling · Arrow nav. Needs the latest onClose/nav closure →
+  // rebinding is harmless (only listener add/remove repeats; focus/scroll state unaffected).
   useEffect(() => {
     const onKey = (e) => {
       if (getTopSurface() !== panelRef) return;
@@ -741,7 +741,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
         }
         return;
       }
-      // 레코드 nav — ArrowUp=이전 · ArrowDown=다음 (제공 시에만 바인딩).
+      // Record nav — ArrowUp = previous · ArrowDown = next (bound only when given).
       if (nav && e.key === 'ArrowUp' && nav.hasPrev) { e.preventDefault(); nav.onPrev(); }
       else if (nav && e.key === 'ArrowDown' && nav.hasNext) { e.preventDefault(); nav.onNext(); }
     };
@@ -750,7 +750,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose, nav]);
 
-  // confirm 만 click-outside 차단 옵션 — destructive 다이얼로그 오작동 방지.
+  // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
@@ -767,7 +767,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
     {closeBtn}
   </div>;
 
-  // nav 제공 시 footer 에 Prev/Next 승격 — 명시 footer 와 병존.
+  // When nav is given, Prev/Next are promoted to the footer — coexists with an explicit footer.
   const navFoot = nav ? <div className="detail-nav">
     <button className="btn ghost sm" onClick={nav.onPrev} disabled={!nav.hasPrev} aria-label="Previous record">
       <Icon name="arrowU" size={14}/> Previous
@@ -778,8 +778,8 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   </div> : null;
   const foot = (footer || navFoot) ? <div className="detail-foot">{navFoot}{footer}</div> : null;
 
-  // bare — head/body-padding chrome 만 생략 (children 이 자체 header/close 소유). 오버레이·계약은 동일.
-  //   body 는 .detail-body--bare 로 padding 만 0 화 → overflow/flex 등 스크롤 거동 유지.
+  // bare — omits only the head/body-padding chrome (children own their header/close). Overlay and contract are the same.
+  //   The body zeroes only its padding via .detail-body--bare → keeps scroll behaviour such as overflow/flex.
   const panelCls = `detail-panel${panelClassName ? ` ${panelClassName}` : ''}`;
   const bodyCls = `detail-body${bare ? ' detail-body--bare' : ''}${bodyClassName ? ` ${bodyClassName}` : ''}`;
 
@@ -956,8 +956,8 @@ function getTopSurface() {
   return openSurfaces.length > 0 ? openSurfaces[openSurfaces.length - 1].entry : null;
 }
 
-// 하위호환 별칭 — 기존 Modal API(title/onClose/children/footer) 유지, confirm variant 위임.
-// cost.jsx SessionBinModal 등 현 호출처는 무수정으로 동작 (open 은 마운트 시 항상 true).
+// Backward-compatible alias — keeps the old Modal API (title/onClose/children/footer), delegating to the confirm variant.
+// Current callers such as cost.jsx SessionBinModal work unmodified (open is always true while mounted).
 function Modal({ title, onClose, children, footer }) {
   return <DetailSurface open={true} onClose={onClose} variant="confirm"
     title={title} footer={footer}>{children}</DetailSurface>;
@@ -2092,10 +2092,10 @@ function PageHeader({ title, back, status, actions, freshness, range, refresh, p
   </div>;
 }
 
-// hover-tooltip title 가드 SoT — 문자열만 title 로 통과, 비문자열은 undefined (object/element 가 title 로 새는 것 방지).
+// hover-tooltip title guard SoT — only strings pass through as title; non-strings become undefined (keeps objects/elements from leaking into title).
 const titleOf = (v) => (typeof v === 'string' ? v : undefined);
 
-// cost.jsx 등 다른 screen 공용 텍스트 유틸
+// Text utilities shared with other screens such as cost.jsx
 function stripHtmlTags(input) {
   if (!input) return '';
   return String(input)
@@ -2107,7 +2107,7 @@ function stripHtmlTags(input) {
     .trim();
 }
 
-// ISO timestamp → "5m ago" / "in 5m" 상대시각 — falsy/파싱불가 입력은 '—' (NaN 라벨 차단)
+// ISO timestamp → "5m ago" / "in 5m" relative time — falsy/unparseable input is '—' (blocks a NaN label)
 function formatRelativeTime(iso, now = Date.now()) {
   if (!iso) return '—';
   const target = new Date(iso).getTime();
@@ -2123,27 +2123,27 @@ function formatRelativeTime(iso, now = Date.now()) {
   return past ? `${label} ago` : `in ${label}`;
 }
 
-// API 는 UTC ISO(Z) 제공 → 표시 tz 는 서버 /api/health timezone(config [meta].timezone) 시드
-// — 브라우저 로컬 tz 비의존. 기본값 Asia/Seoul = 시드 실패/부재 시 stock 동작 유지.
-// formatKst* 명칭의 Kst 는 기본 tz(KST) 관례 유지 — 실제 변환 tz 는 DISPLAY_TIMEZONE.
+// The API provides UTC ISO (Z) → the display tz is seeded from the server /api/health timezone (config [meta].timezone)
+// — independent of the browser's local tz. Default Asia/Seoul = keeps the stock behaviour when seeding fails/is absent.
+// The Kst in formatKst* names keeps the default-tz (KST) convention — the actual conversion tz is DISPLAY_TIMEZONE.
 let DISPLAY_TIMEZONE = 'Asia/Seoul';
 
-// 부트 시 서버 응답 timezone 으로 시드. 유효하지 않은 IANA 명칭 → 기본 유지
-// (Intl 생성자 throw 가 유효성 판정 — 잘못된 tz 로 전 화면 포매터가 깨지는 것 차단).
+// Seeded at boot from the server response timezone. An invalid IANA name → default kept
+// (the Intl constructor throwing is the validity check — keeps a wrong tz from breaking every screen's formatters).
 function setDisplayTimezone(tz) {
   if (!tz) return;
   try {
     new Intl.DateTimeFormat('ko-KR', { timeZone: tz });
     DISPLAY_TIMEZONE = tz;
   } catch (_e) {
-    // 무시 — 기본 tz 유지가 의도된 폴백
+    // ignored — keeping the default tz is the intended fallback
   }
 }
 
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
-// tz 약칭 라벨 — Asia/Seoul 은 관례 'KST' 고정(Intl en-US 는 'GMT+9' 를 반환해 기존
-// 표기 회귀), 그 외 Intl short 명칭(EDT/GMT+N 등). 인자 생략 → 표시 tz.
+// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9', which would regress the old
+// notation); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
 function tzShortLabel(tz) {
   const zone = tz || DISPLAY_TIMEZONE;
   if (zone === 'Asia/Seoul') return 'KST';
@@ -2156,7 +2156,7 @@ function tzShortLabel(tz) {
   }
 }
 
-// formatToParts 채택 — locale 문자열 quirk 무관하게 MM-DD HH:mm 레이아웃 직접 조립
+// Uses formatToParts — assembles the MM-DD HH:mm layout directly, independent of locale string quirks
 function kstParts(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -2166,12 +2166,12 @@ function kstParts(iso) {
     hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
   }).formatToParts(date);
   const pick = (type) => parts.find((p) => p.type === type)?.value ?? '';
-  // hour12:false 가 자정을 '24'로 주는 환경 보정 → '00'
+  // corrects environments where hour12:false gives midnight as '24' → '00'
   const hour = pick('hour') === '24' ? '00' : pick('hour');
   return { year: pick('year'), month: pick('month'), day: pick('day'), hour, minute: pick('minute'), second: pick('second') };
 }
 
-// UTC ISO → "MM-DD HH:mm" (표시 tz)
+// UTC ISO → "MM-DD HH:mm" (display tz)
 function formatKstDateTime(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
@@ -2180,7 +2180,7 @@ function formatKstDateTime(iso) {
 
 const DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-// UTC ISO → "MM-DD" (표시 tz) · a bare YYYY-MM-DD day key is already a display-zone day → no zone shift
+// UTC ISO → "MM-DD" (display tz) · a bare YYYY-MM-DD day key is already a display-zone day → no zone shift
 function formatKstDay(iso) {
   if (DAY_KEY_PATTERN.test(String(iso))) return String(iso).slice(5);
   const p = kstParts(iso);
@@ -2188,21 +2188,21 @@ function formatKstDay(iso) {
   return `${p.month}-${p.day}`;
 }
 
-// UTC ISO → "HH:mm" (표시 tz)
+// UTC ISO → "HH:mm" (display tz)
 function formatKstTime(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
   return `${p.hour}:${p.minute}`;
 }
 
-// UTC ISO → "YYYY-MM-DD" (표시 tz)
+// UTC ISO → "YYYY-MM-DD" (display tz)
 function formatKstDate(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
   return `${p.year}-${p.month}-${p.day}`;
 }
 
-// UTC ISO → "YYYY-MM-DD HH:mm:ss <tz약칭>" — hover/title 상세용
+// UTC ISO → "YYYY-MM-DD HH:mm:ss <tz abbreviation>" — for hover/title detail
 function formatKstFull(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
@@ -3008,10 +3008,10 @@ function SkeletonRows({ rows = 5, columns, rowHeight }) {
   );
 }
 
-// 배지 5-tier canonical taxonomy SoT (T1) — 톤별 pill 토큰 + 기본 라벨 단일 출처.
-//   drift 근절: health 카드 인라인 "WARN"↔"Warning" 케이싱 발산 + 중복 "Healthy" 를 여기서 단일화.
-//   status 톤(ok/warn/crit/info)만 pill 토큰 보유 · neutral = non-status 서술자 → pill 토큰 없음(글리프리스 neutral shell).
-//   Rule 2 — status 라벨은 풀워드 title-case ("Warning" canonical · 약어 "WARN" 폐기).
+// Badge 5-tier canonical taxonomy SoT (T1) — the single source of per-tone pill tokens + default labels.
+//   Ends drift: unifies the health card's inline "WARN"↔"Warning" casing divergence + duplicate "Healthy" here.
+//   Only status tones (ok/warn/crit/info) have pill tokens · neutral = non-status descriptor → no pill token (glyphless neutral shell).
+//   Rule 2 — status labels are full-word title case ("Warning" canonical · abbreviation "WARN" retired).
 const BADGE_TONE_META = {
   ok:      { pill: 'OK',      label: 'Healthy'    },
   warn:    { pill: 'Warning', label: 'Warning'    },
@@ -3020,8 +3020,8 @@ const BADGE_TONE_META = {
   neutral: { pill: null,      label: 'Needs info' },
 };
 
-// 카드별 pill 토큰/라벨 오버라이드 열거 (Rule 1 — health 카드 인라인 리터럴 금지, 여기서만 정의).
-//   각 항목 tone 은 위 5 톤 중 하나 → neutral-shell/글리프/severity 계약 상속.
+// Per-card pill token/label override list (Rule 1 — no inline literals in health cards; defined only here).
+//   Each entry's tone is one of the 5 tones above → inherits the neutral-shell/glyph/severity contract.
 const BADGE_OVERRIDES = {
   pg_open:        { tone: 'ok',   pill: 'OPEN',       label: 'Connected'    },
   pg_closed:      { tone: 'crit', pill: 'CLOSED',     label: 'Disconnected' },
@@ -3030,16 +3030,16 @@ const BADGE_OVERRIDES = {
   hook_failed:    { tone: 'crit', pill: 'FAILED',     label: 'Failed in 24 h (not retried)' },
   hook_unset:     { tone: 'info', pill: 'NOT SET UP', label: 'Not set up'   },
   daemon_no_data: { tone: 'info', pill: 'NO DATA',    label: 'No data'      },
-  // browser(Chromium export) launch enum(ok/failed/unprobed) 중 비-ok 2종. ok 는 톤 기본값
-  // resolveBadge('ok') 재사용('Healthy' 단일 정의) → 여기 미열거. tone 은 facts.tone 과 정합.
+  // The 2 non-ok values of the browser (Chromium export) launch enum (ok/failed/unprobed). ok reuses the tone default
+  // resolveBadge('ok') (single 'Healthy' definition) → not listed here. tone matches facts.tone.
   browser_failed:   { tone: 'crit', pill: 'FAILED',   label: 'Failed to start' },
   browser_unprobed: { tone: 'info', pill: 'UNPROBED', label: 'Unverified'      },
-  // budget_overages(core.budget_overages) — 최근 tool_use 예산 한도 도달 이벤트 존재.
-  // 행 존재 자체가 실제 크로싱(100%+) → warn (P95 지연 옆 near-cap 신호).
+  // budget_overages (core.budget_overages) — recent tool_use budget-limit events exist.
+  // A row existing is itself a real crossing (100%+) → warn (near-cap signal next to P95 latency).
   budget_near_cap:  { tone: 'warn', pill: 'NEAR CAP', label: 'Hit tool-use budget' },
 };
 
-// tone KEY 또는 override KEY → { tone, pill, label } 해석. 미정의 → info 폴백 (가짜 ok 금지).
+// tone KEY or override KEY → resolves to { tone, pill, label }. Undefined → info fallback (no fake ok).
 function resolveBadge(key) {
   const override = BADGE_OVERRIDES[key];
   if (override) return override;
@@ -3049,16 +3049,16 @@ function resolveBadge(key) {
   return { tone: 'info', pill: BADGE_TONE_META.info.pill, label: String(key) };
 }
 
-// 데몬 status enum → tone/라벨 SoT (A2) — dashboard·health·architecture 공용 단일 테이블.
-// 서버 emit 가능 enum 만 보유 (ok/partial/error/quota_exceeded/apply_failed/apply_unavailable + 합성 missing/stale) — 미발행 키 보유 금지.
-// apply_failed = patch 는 생성됐으나 apply stage 중단 → crit 'Apply failed'. 미등록 시 fallback info 로
-// 떨어져 raw enum 토큰을 그대로 노출하므로, enum 추가와 이 항목은 항상 같은 변경에 포함.
-// apply_unavailable = apply script 부재/실행권한 상실로 stage 실행 자체가 불가 → warn 'Apply unavailable'
-// (실패가 아닌 불가용 · script 없이 정상 운영되는 설치가 영구 crit 로 남지 않도록 crit 아닌 warn).
-// quota_exceeded = 외부 한도 도달 → warn 'Usage limit' (health/map/sidebar 전반 일관된 주의 톤 · 이전 neutral 유지 대체).
-// missing = 실행 행 0개 → info (신규 설치 안전 기본값). '설치됐으나 한 번도 안 뜀' 은
-// 서버(resolveDaemonStatuses)가 설치 앵커(min(started_at)) 기준 시스템이 1 cadence 초과로
-// 떠 있으면 stale(crit)로 승격 — 진짜 신규 설치(cadence 미만)만 info 유지.
+// Daemon status enum → tone/label SoT (A2) — the single table shared by dashboard · health · architecture.
+// Holds only enums the server can emit (ok/partial/error/quota_exceeded/apply_failed/apply_unavailable + synthetic missing/stale) — no unemitted keys.
+// apply_failed = the patch was generated but the apply stage aborted → crit 'Apply failed'. Unregistered, it would fall to the info fallback
+// and expose the raw enum token, so adding the enum and this entry always go in the same change.
+// apply_unavailable = the apply script is missing / lost its execute permission, so the stage cannot run at all → warn 'Apply unavailable'
+// (unavailable, not a failure · warn rather than crit so an install that runs fine without the script does not stay crit forever).
+// quota_exceeded = external limit reached → warn 'Usage limit' (consistent attention tone across health/map/sidebar · replaces the former neutral).
+// missing = 0 run rows → info (safe default for a new install). 'Installed but never ran' is
+// promoted to stale (crit) by the server (resolveDaemonStatuses) once the system has been up longer than 1 cadence
+// since the install anchor (min(started_at)) — only a genuinely new install (under one cadence) stays info.
 const DAEMON_STATUS_TONE = {
   ok:                { tone: 'ok',      label: BADGE_TONE_META.ok.label },
   partial:           { tone: 'warn',    label: 'Warning' },
@@ -3078,16 +3078,16 @@ function daemonStatusLabel(status) {
   return (DAEMON_STATUS_TONE[status] || { tone: 'info', label: status || '—' }).label;
 }
 
-// 숫자 포맷 SoT (cost/dashboard 공용) — 비숫자/NaN 입력은 Number(v)||0 으로 0 가드
+// Number format SoT (shared by cost/dashboard) — non-numeric/NaN input is guarded to 0 via Number(v)||0
 
-// 고정 2 소수 · 천 단위 콤마 ($35,064.00)
+// Fixed 2 decimals · thousands commas ($35,064.00)
 function formatUsd(value) {
   const v = Number(value) || 0;
   return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// ≥$100 → 정수 자릿수 · <$100 → 2 소수 · 천 단위 콤마 · Math.abs 부호 무관 임계
-// 차트 YAxis tick · 미니바 hover 캡션 공용
+// ≥$100 → integer digits · <$100 → 2 decimals · thousands commas · sign-independent threshold via Math.abs
+// Shared by chart YAxis ticks · mini-bar hover captions
 function formatUsdCompact(value) {
   const v = Number(value) || 0;
   const decimals = Math.abs(v) >= 100 ? 0 : 2;
@@ -3131,15 +3131,15 @@ function formatDecimal(value, fixedDigits) {
   return n.toLocaleString('en-US', { minimumFractionDigits: fixedDigits ?? 0, maximumFractionDigits: fixedDigits ?? 1 });
 }
 
-// 콤마 정수 (1,234,567) — 비숫자/NaN/음수 → '—' (가짜 0 금지, wiki 가드 승격)
+// Comma integer (1,234,567) — non-numeric/NaN/negative → '—' (no fake 0, promoted wiki guard)
 function formatInt(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return '—';
   return n.toLocaleString('en-US');
 }
 
-// duration → human-readable 단일 버킷 SoT (agents p95 · wiki 소요 공용). unit: 'sec'(기본) | 'ms'.
-// 비숫자/NaN/음수 → '—' · ms<1s = "NNNms" · <60s = "NNs" · ≥60s = "Mm Ss" 인간화 · ≥1h = "Hh Mm".
+// duration → human-readable single-bucket SoT (shared by agents p95 · wiki duration). unit: 'sec' (default) | 'ms'.
+// non-numeric/NaN/negative → '—' · ms<1s = "NNNms" · <60s = "NNs" · ≥60s = "Mm Ss" humanised · ≥1h = "Hh Mm".
 function formatDuration(value, unit = 'sec') {
   const raw = Number(value);
   if (!Number.isFinite(raw) || raw < 0) return '—';
@@ -3155,7 +3155,7 @@ function formatDuration(value, unit = 'sec') {
   return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
 }
 
-// K=1소수 · M/B/T=2소수 압축 · 1e3 미만 = 원값 문자열 · Math.abs 부호 무관 임계
+// K = 1 decimal · M/B/T = 2-decimal compaction · under 1e3 = raw value string · sign-independent threshold via Math.abs
 function formatTokenCompact(value) {
   const n = Number(value) || 0;
   const abs = Math.abs(n);
@@ -3166,10 +3166,10 @@ function formatTokenCompact(value) {
   return String(n);
 }
 
-// outcome result enum → tone/glyph SoT (A2) — 전 화면 동일 매핑 강제 (blocked 는 실패 아님 · info).
-// needs_context 는 성공률 분모 제외 + 별도 카운트 노출 대상 (neutral).
-// glyph = 문자열 SoT(deferred 소비부 유지) · icon = Icon 이름(신규, 중앙화 — 개별 사이트 편집 회피, FIX-D).
-// icon 은 tone 별 severity 표준과 정합: done→check · caveats→warn · fail→x(DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
+// outcome result enum → tone/glyph SoT (A2) — forces the same mapping on every screen (blocked is not a failure · info).
+// needs_context is excluded from the success-rate denominator + shown as a separate count (neutral).
+// glyph = string SoT (deferred consumers kept) · icon = Icon name (new, centralised — avoids editing individual sites, FIX-D).
+// icon matches the per-tone severity standard: done→check · caveats→warn · fail→x (DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
 const RESULT_META = {
   done:               { tone: 'ok',      glyph: '✓', icon: 'check', label: 'Done'              },
   done_with_concerns: { tone: 'warn',    glyph: '⚠', icon: 'warn',  label: 'Done with caveats' },
@@ -3178,21 +3178,21 @@ const RESULT_META = {
   needs_context:      { tone: 'neutral', glyph: 'ℹ', icon: 'info',  label: 'Needs info'        },
 };
 
-// 종결(closed) 표시 메타 — RESULT_META 키는 5-value result enum SoT 이므로 6번째 키를 더하지 않는다.
-// closed 는 result 와 직교하는 별도 차원(closed_at 유무)이라 sibling 상수로 둔다.
-// tone=neutral(탈강조) + 캐논 셋(A7) 글리프 ✓ + 텍스트 라벨 → 색 단독 인코딩 회피.
+// Closed display meta — RESULT_META keys are the 5-value result enum SoT, so no 6th key is added.
+// closed is a separate dimension orthogonal to result (closed_at present or not), so it is a sibling constant.
+// tone=neutral (de-emphasised) + canonical set (A7) glyph ✓ + text label → avoids colour-only encoding.
 const CLOSED_META = { tone: 'neutral', glyph: '✓', icon: 'check', label: 'Closed' };
 
-// result + closed_at → 표시 메타 (RESULT_META 소비부 단일 진입점).
-// amber = '지금 열려 있음' 이므로 done_with_concerns + closed_at 만 종결 표시로 접는다 —
-// 다른 result 는 closed_at 과 무관하게 RESULT_META 그대로 (taxonomy 불변).
+// result + closed_at → display meta (single entry point for RESULT_META consumers).
+// amber = 'open right now', so only done_with_concerns + closed_at folds into the closed display —
+// other results stay as RESULT_META regardless of closed_at (taxonomy unchanged).
 function resolveResultMeta(result, closedAt) {
   const base = RESULT_META[result] || { tone: 'neutral', glyph: 'ℹ', icon: 'info', label: result };
   if (result === 'done_with_concerns' && closedAt) return { ...CLOSED_META, closed: true };
   return { ...base, closed: false };
 }
 
-// 비율 표본 임계 (A5) — n < 30 이면 muted/italic + '(n=N)' 표기 대상.
+// Ratio sample threshold (A5) — n < 30 gets muted/italic + an '(n=N)' note.
 const LOW_N_MIN = 30;
 
 // Outcome quality thresholds — the share a fact must reach before it carries a tone.
@@ -3212,43 +3212,43 @@ function outcomeShareTone(count, population, minShare, tone) {
   return (Number(count) || 0) / den >= minShare ? tone : null;
 }
 
-// by_result / by_agent row → 총 건수. row 부재(응답 누락 키)·비수치 모두 0.
+// by_result / by_agent row → total count. A missing row (key absent from the response) or a non-numeric value is 0.
 function getOutcomeCount(row) {
   return Number(row?.count) || 0;
 }
 
-// by_result row → 미종결 건수. closed_count 부재(구 응답)는 0 종결 · 계약 어긋난 초과 종결도 음수 금지.
+// by_result row → open count. Missing closed_count (old response) is 0 closed · a contract-breaking excess of closed is never negative.
 function getOutcomeOpenCount(row) {
   const closed = Number(row?.closed_count) || 0;
   return Math.max(0, getOutcomeCount(row) - closed);
 }
 
-// 품질 신호 모집단 — 합성행 제외. 합성행의 result 는 recorder 가 고른 값이라 품질 정보가 없다.
-// reconstructed_total 부재(구 응답) → 종전 total 유지(하위호환).
+// Quality-signal population — synthetic rows excluded. A synthetic row's result is a value the recorder picked, so it carries no quality information.
+// Missing reconstructed_total (old response) → keep the former total (backward compatible).
 //
-// 이중 모집단 계약(여기가 그 seam) — 이 값은 임계 hint · severity rollup 전용이고, 분포
-// 막대·범례는 total(전수)을 쓴다. 불일치는 버그가 아니라 계약이므로 어느 한쪽으로 통일하지
-// 말 것: 막대를 writer 기준으로 바꾸면 합성 기록이 화면에서 사라지고, hint 를 전수로
-// 되돌리면 기록 누락이 품질 저하로 읽힌다.
+// Dual-population contract (this is the seam) — this value is only for the threshold hint · severity rollup, while the distribution
+// bars/legend use total (all rows). The mismatch is a contract, not a bug, so do not unify on either side:
+// switching the bars to the writer basis would make synthetic records vanish from the screen, and reverting the hint to all rows
+// would make missing records read as a quality drop.
 function getWriterTotal(data) {
   const total = Number(data?.total) || 0;
   const reconstructed = Number(data?.reconstructed_total) || 0;
   return Math.max(0, total - reconstructed);
 }
 
-// row → writer 발신 미종결 건수(품질 분자). writer_open_count 부재(구 응답) → 종전 미종결 건수.
+// row → writer-sent open count (quality numerator). Missing writer_open_count (old response) → the former open count.
 function getWriterOpenCount(row) {
   const writerOpen = Number(row?.writer_open_count);
   return Number.isFinite(writerOpen) ? Math.max(0, writerOpen) : getOutcomeOpenCount(row);
 }
 
-// row → writer 발신 건수(종결 무관 — 실패/차단 임계는 종결에 반응하지 않는 계약 유지).
+// row → writer-sent count (regardless of closure — keeps the contract that fail/blocked thresholds do not react to closure).
 function getWriterCount(row) {
   const reconstructed = Number(row?.reconstructed_count) || 0;
   return Math.max(0, getOutcomeCount(row) - reconstructed);
 }
 
-// 비율 headline SoT (A5) — 'N.N% (x/y)'. 분모 0/음수 → '—' (fabricated 0% 차단).
+// Ratio headline SoT (A5) — 'N.N% (x/y)'. Denominator 0/negative → '—' (blocks a fabricated 0%).
 function formatPctWithDenominator(numerator, denominator) {
   const den = Number(denominator);
   if (!Number.isFinite(den) || den <= 0) return '—';
@@ -3256,10 +3256,10 @@ function formatPctWithDenominator(numerator, denominator) {
   return `${((num / den) * 100).toFixed(1)}% (${formatInt(num)}/${formatInt(den)})`;
 }
 
-// tone → 표준 glyph (A2 듀얼인코딩 — 색상 단독 인코딩 금지) · 캐논 셋 ✓/⚠/✕/ℹ 한정 (A7).
-// ⚠ 불변 SoT: Badge 기본(icon=false) 경로가 이 문자열을 그대로 소비하므로(예: health.jsx status Badge)
-// 아이콘/객체로 바꾸지 않는다 — 바꾸면 런타임에 "[object Object]" 렌더(transpile-only build:jsx 미검출).
-// (model-config.jsx · clauded-docs.jsx 는 <Icon name={TONE_ICON[tone]}/> 로 이관됨 — 더는 문자열 직접 소비부 아님.)
+// tone → standard glyph (A2 dual encoding — no colour-only encoding) · limited to the canonical set ✓/⚠/✕/ℹ (A7).
+// ⚠ Immutable SoT: the Badge default (icon=false) path consumes this string as-is (e.g. health.jsx status Badge),
+// so never change it to an icon/object — that would render "[object Object]" at runtime (not caught by the transpile-only build:jsx).
+// (model-config.jsx · clauded-docs.jsx moved to <Icon name={TONE_ICON[tone]}/> — no longer direct string consumers.)
 const TONE_GLYPH = { ok: '✓', warn: '⚠', crit: '✕', info: 'ℹ', neutral: 'ℹ' };
 
 /**
@@ -3287,9 +3287,9 @@ function getWorstTone(tones) {
   return worst;
 }
 
-// tone → Icon 이름 lookup (신규) — Badge/보드의 Icon 렌더 경로 전용. TONE_GLYPH(문자열 SoT)와 병존:
-// 문자열 직접 소비부는 TONE_GLYPH 를 그대로 쓰고, Icon 렌더 경로만 여기서 아이콘명을 얻는다(FIX-A 분리).
-// crit 은 DESIGN.md §4.2 severity 표준(✕)에 맞춰 'x' — ⛔(ban)이 아님(ban 은 별도 semantic).
+// tone → Icon name lookup (new) — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
+// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here (FIX-A split).
+// crit is 'x' per the DESIGN.md §4.2 severity standard (✕) — not ⛔ (ban), which is a separate semantic.
 const TONE_ICON = { ok: 'check', warn: 'warn', crit: 'x', info: 'info', neutral: 'info', unknown: 'minus' };
 // a tone with no colour of its own → its ink class
 const TONE_TEXT = { unknown: 'dim' };
@@ -3317,13 +3317,13 @@ function LowSampleMark({ n }) {
   return <span className="low-sample" title={`Low sample: fewer than ${LOW_N_MIN}, read as a hint`}>(n={formatInt(n)})</span>;
 }
 
-// 불투명 sticky thead 스타일 SoT (S1) — 다수 화면(.tbl)이 미러하므로 단일 출처화.
-// 불투명 --elev fill 유지(§7.5 row blur 금지) — 스크롤 시 헤더가 본문 위에 떠도 가려지지 않음.
+// Opaque sticky thead style SoT (S1) — many screens (.tbl) mirror it, so it has a single source.
+// Keeps the opaque --elev fill (§7.5 no row blur) — while scrolling, the header floats above the body without being obscured.
 const STICKY_TH_STYLE = { position: 'sticky', top: 0, background: 'rgb(var(--elev))', zIndex: 1 };
 
-// review_flag 사유 라벨 SoT (F12) — recorder 가 행에 기록한 어휘(hooks/lib/review-flag-reasons.sh
-// REVIEW_FLAG_REASON_TOKENS)의 상위집합. 읽기 시점 재파생은 금지 — 레지스트리 미등록·귀속 채널 등
-// 행 밖 신호는 브라우저가 판단할 수 없어 예외 없이 catch-all 로 뭉개진다.
+// review_flag reason label SoT (F12) — a superset of the vocabulary the recorder writes on rows (hooks/lib/review-flag-reasons.sh
+// REVIEW_FLAG_REASON_TOKENS). No re-derivation at read time — signals outside the row, such as registry absence or attribution channel,
+// cannot be judged by the browser and would collapse into the catch-all without exception.
 const REVIEW_FLAG_REASON_META = {
   'overconfidence': { label: 'Overconfident', title: 'Said sure, but the check failed' },
   'underconfidence': { label: 'Underconfident', title: 'Doubted itself, but the check passed' },
@@ -3341,13 +3341,13 @@ const REVIEW_FLAG_REASON_META = {
   'qa-score-malformed': { label: 'Malformed QA score', title: 'The reported qa_score does not match cov=N,ins=N,instr=N,clar=N, optionally followed by ,d8=N, with each N from 1 to 5' },
 };
 
-// carrier 가 빈 구행(사유 기록 이전) — 사유를 지어내지 않고 명시적 미분류 상태로 렌더.
+// An old row with an empty carrier (from before reasons were recorded) — rendered as an explicit unclassified state instead of inventing a reason.
 const REVIEW_FLAG_REASON_UNCLASSIFIED = { key: 'unclassified', label: 'Unclassified', title: 'Flagged before reasons were recorded — open the row' };
 
-// 세그먼트/배지 표시 순서 = 기록 어휘 순서. 미분류·미상 버킷은 항상 말미.
+// Segment/badge display order = recorded vocabulary order. Unclassified and unknown buckets always last.
 const REVIEW_FLAG_REASON_ORDER = [...Object.keys(REVIEW_FLAG_REASON_META), 'unclassified', 'unknown'];
 
-// 반환 순서 = ORDER 고정 — [0]이 세그먼트 partition 기준이라 recorder append 순서에 흔들리면 안 된다.
+// Return order = fixed ORDER — [0] is the segment partition key, so it must not wobble with the recorder's append order.
 function reviewFlagReasons(row) {
   if (!row || row.review_flag !== true) return [];
 
@@ -3370,11 +3370,11 @@ function reviewFlagReasons(row) {
   return reasons;
 }
 
-// Outcome 품질 판정 — Dashboard 와 Task results 가 공유하는 단일 규칙.
-// 임계 리터럴·분모 helper 는 위 outcomeShareTone 블록이 SoT — 여기서는 조합만.
-// cross-analysis 응답 → 단일 판정. status 는 톤이 아니라 상태다 —
-//   'unavailable' 미수신/전량 합성 · 'empty' 기간 내 0건 · 'low-n' 표본 부족(가짜 경보 차단) ·
-//   'ok' | 'warn' | 'crit'. 색은 tone 으로만 나가고 문구에는 싣지 않는다.
+// Outcome quality verdict — the single rule shared by Dashboard and Task results.
+// The threshold literals and denominator helpers have their SoT in the outcomeShareTone block above — only composition here.
+// cross-analysis response → single verdict. status is a state, not a tone —
+//   'unavailable' not received / all synthetic · 'empty' 0 in the period · 'low-n' too few samples (blocks false alarms) ·
+//   'ok' | 'warn' | 'crit'. Colour goes out only via tone and is never carried in the wording.
 function resolveOutcomeRate(data) {
   const total = Number(data?.total) || 0;
   const rows = new Map((data?.by_result || []).map((r) => [r.result, r]));

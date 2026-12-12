@@ -1,8 +1,8 @@
-// 거버넌스 멤버십 표면 — 컴플라이언스 매트릭스가 이름으로 선언한 scope/rule 문서가 라이브에 실재하는지 확인.
+// Governance membership surface — checks that the scope/rule documents the compliance matrix names actually exist live.
 //
-// 총계가 아니라 "사라진 파일 이름" 을 내보내는 것이 요점이다: 숫자 배지는 무엇이 없어졌는지 말해주지 못한다.
-// 기대 이름 집합은 매트릭스 문서에서 파싱한다 — 디렉터리 나열로 뽑으면 항상 자기 자신과 일치해 아무것도 잡지 못한다.
-// 매트릭스 자체를 못 읽으면 그 사실을 sourceMissing 으로 surface — silent absorb 금지.
+// The point is to emit the "missing file names", not a total: a number badge cannot say what disappeared.
+// The expected name set is parsed from the matrix document — deriving it from a directory listing always matches itself and catches nothing.
+// If the matrix itself cannot be read, surface that as sourceMissing — no silent absorb.
 
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -16,16 +16,16 @@ export interface MembershipLogger {
 }
 
 export interface GovernanceMembership {
-	// 매트릭스가 이름을 댔지만 라이브에 없는 문서의 아트리움 상대 경로 (정렬됨).
+	// Atrium-relative paths of documents the matrix names but that are missing live (sorted).
 	absent: string[];
-	// 기대 이름 집합의 출처 문서를 읽지 못함 — absent 는 이 경우 판정 불가라 비어 있다.
+	// The source document of the expected name set could not be read — absent cannot be judged then, so it stays empty.
 	sourceMissing: boolean;
 }
 
 const ATRIUM_ROOT = join(homedir(), ".glass-atrium");
 const MATRIX_RELATIVE = join("rules", "glass-atrium", "core-compliance-matrix.md");
 
-// 매트릭스가 인라인 코드로 적는 문서 경로 형태 (`scoped/scope-dev.md` 등).
+// The document-path shape the matrix writes as inline code (`scoped/scope-dev.md` etc.).
 const DECLARED_PATH = /`((?:scoped|rules\/glass-atrium|agents)\/[\w.-]+\.md)`/g;
 
 async function exists(path: string): Promise<boolean> {
@@ -69,7 +69,7 @@ export async function getMembershipAt(
 	return { absent, sourceMissing: false };
 }
 
-// 파일 존재 확인은 희소하게만 변하는데 /api/architecture/live 는 고빈도 → 오버레이와 같은 30s TTL 로 캐시.
+// File existence changes rarely while /api/architecture/live is high-frequency → cache with the same 30s TTL as the overlay.
 const membershipCache = createTtlCache(30_000, (log: MembershipLogger) =>
 	getMembershipAt(ATRIUM_ROOT, log),
 );

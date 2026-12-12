@@ -11,22 +11,22 @@ const {
 	useCallback: useCallbackMC,
 } = React;
 
-// 성공 토스트 표시 시간 — S9 계약(2s top-right). clauded-docs TOAST_DURATION 와 동일 의도.
+// Success toast duration — S9 contract (2s top-right). Same intent as clauded-docs TOAST_DURATION.
 const TOAST_DURATION_MS_MC = 2000;
 
-// 검증 상수 — 서버 SoT(routes/model-config.ts consts 모듈) 의 클라이언트 미러. 변경 시 동기화 필수.
-// known-model 목록은 상수 미러가 아니라 GET known_models(서버가 pricing.json SoT 에서 파생)를
-// 그대로 소비 — 하드코딩 미러 + bare alias(opus/sonnet/haiku) 옵션 제거 (P7).
-// free-text escape hatch — 소문자 alnum 선두 + alnum/dot/hyphen/bracket ≤128 (PUT 검증 계약).
+// Validation constants — client mirror of the server SoT (routes/model-config.ts consts module). Must be kept in sync on change.
+// The known-model list is not a constant mirror; it consumes GET known_models (derived by the server from the pricing.json SoT)
+// as-is — the hardcoded mirror + bare alias (opus/sonnet/haiku) options removed (P7).
+// free-text escape hatch — lowercase alnum first + alnum/dot/hyphen/bracket ≤128 (PUT validation contract).
 const FREE_TEXT_MODEL_RE_MC = /^[a-z0-9][a-z0-9.\-[\]]{0,127}$/;
-// per-call 예산 = 정확히 2-decimal 문자열 — daemon_config.py 가 --max-budget-usd 로 verbatim 전달,
-// JSON number 0.5 는 trailing-zero 가 사라져 CLI 캡을 깨뜨림 (서버 BUDGET_VALUE_PATTERN 미러).
+// per-call budget = exactly a 2-decimal string — daemon_config.py passes it verbatim as --max-budget-usd,
+// and the JSON number 0.5 loses its trailing zero and breaks the CLI cap (mirrors the server BUDGET_VALUE_PATTERN).
 const BUDGET_RE_MC = /^\d+\.\d{2}$/;
 const BUDGET_MIN_USD_MC = 0.05;
 const BUDGET_MAX_USD_MC = 50.0;
-// 배포 기본 per-call 상한 미러 — 서버 BUDGET_SEED_DEFAULT_USD (DB seed 행 + daemon_config.py
-// _FALLBACK 과 동일 값). 필드를 한 번도 건드리지 않은 운영자가 실제로 돌리고 있는 값이라
-// 빈 입력의 placeholder 는 이 값을 광고해야 한다.
+// Mirror of the shipped default per-call cap — server BUDGET_SEED_DEFAULT_USD (same value as the DB seed row + daemon_config.py
+// _FALLBACK). It is the value an operator who never touched the field is actually running, so
+// the placeholder of an empty input must advertise it.
 const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
@@ -38,7 +38,7 @@ const OUTPUT_CAP_ENV_MC = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
 
 const CUSTOM_OPTION_MC = "__custom__";
 
-// 모델별 1줄 역량 설명 — radio-card 옵션 보조 라벨 (T-MDL-3). GET 응답에 없는 표시 파생값이라 UI 상수.
+// One-line capability description per model — secondary label of the radio-card option (T-MDL-3). A derived display value absent from the GET response, so a UI constant.
 const MODEL_CAP_MC = {
 	"claude-opus-5-5": "Latest Opus — agentic coding, long-horizon work",
 	"claude-opus-5": "Prior Opus — agentic coding, superseded by 5.5",
@@ -51,8 +51,8 @@ const MODEL_CAP_MC = {
 	"claude-sonnet-4-6": "Balanced — fast turnaround on mid-complexity work",
 	"claude-haiku-4-5": "Fastest / cheapest — simple, repetitive file ops",
 };
-// 도메인 표시 메타 — 라벨/전문 설명
-// (GET 응답에 없는 파생 표시값이라 UI 상수로 유지).
+// Domain display meta — label/full description
+// (a derived display value absent from the GET response, so kept as a UI constant).
 const DOMAIN_META_MC = {
 	"model.daemon_cycle_worker": {
 		label: "Self-improve and wiki compile",
@@ -62,7 +62,7 @@ const DOMAIN_META_MC = {
 	},
 };
 
-// 테이블 행 순서 — 미지의 도메인(서버가 먼저 확장된 경우)은 뒤에 그대로 덧붙임 (silent drop 금지).
+// Table row order — unknown domains (when the server was extended first) are appended as-is (no silent drop).
 const DOMAIN_ORDER_MC = ["model.daemon_cycle_worker"];
 
 // Take-effect timing — GET apply_mode → "Applies <when>" header meta; desc = the caveat the drawer carries.
@@ -98,8 +98,8 @@ const SYNC_META_MC = {
 		tone: "warn",
 		desc: "daemon-config.json was not found — press Save to recreate it",
 	},
-	// 마이그레이션 미적용 DB — 이름이 바뀐 도메인의 값을 구 키 행에서 읽어온 상태.
-	// 파일과 값이 우연히 맞아도 in sync 로 표시하지 않는다 (없는 행 위의 공허한 green 금지).
+	// DB without the migration applied — the renamed domain's value was read from the old-key row.
+	// Even if the file and the value happen to match, do not show in sync (no hollow green over a missing row).
 	"pending-migration": {
 		label: "Pending migration",
 		tone: "warn",
@@ -112,8 +112,8 @@ const SYNC_META_MC = {
 	},
 };
 
-// 예산 도메인 표시 메타 — 라벨/전문 설명. key = GET budgets[].domain (BudgetDomainKey).
-// 미지의 key(서버 먼저 확장)는 fallback 메타로 그대로 렌더 (silent drop 금지).
+// Budget domain display meta — label/full description. key = GET budgets[].domain (BudgetDomainKey).
+// Unknown keys (server extended first) render as-is with fallback meta (no silent drop).
 const BUDGET_META_MC = {
 	"budget.worker_max_usd": {
 		label: "Generation and wiki compile",
@@ -169,7 +169,7 @@ const LEDGER_ROW_HEIGHT_MC = 68;
 // PUT validation answers name the rejected field — kept longer than a GET error body for Details.
 const SAVE_ERROR_BODY_MAX_MC = 300;
 
-// 테이블 행 순서 — 미지의 도메인은 뒤에 그대로 덧붙임.
+// Table row order — unknown domains are appended as-is.
 const BUDGET_ORDER_MC = ["budget.worker_max_usd", "budget.pre_verify_max_usd"];
 
 // Ledger anchors — a failed read's Retry hands focus to the model ledger.
@@ -205,7 +205,7 @@ function ScreenModelConfig() {
 	const [refreshTick, setRefreshTick] = useStateMC(0);
 	const [asOfAt, setAsOfAt] = useStateMC(null);
 	const [toast, setToast] = useStateMC(null); // { tone, message }
-	// discardConfirm = Discard 확인 다이얼로그 게이트 (T-MDL-5, destructive=편집분 소실).
+	// discardConfirm = Discard confirmation dialog gate (T-MDL-5, destructive = edits lost).
 	const [discardConfirm, setDiscardConfirm] = useStateMC(false);
 
 	const abortRef = useRefMC(null);
@@ -254,8 +254,8 @@ function ScreenModelConfig() {
 		[configState],
 	);
 
-	// GET known_models = 드롭다운/검증 옵션 SoT — 서버가 pricing.json 에서 파생 (P7).
-	// SoT unreadable fail-open 시 [] (D3) — 옵션은 custom 만 남고 free-text 로 입력 가능.
+	// GET known_models = dropdown/validation option SoT — derived by the server from pricing.json (P7).
+	// [] when the SoT is unreadable and fails open (D3) — only custom remains and free-text input is possible.
 	const knownModels = useMemoMC(
 		() => configState.data?.known_models ?? [],
 		[configState],
@@ -268,10 +268,10 @@ function ScreenModelConfig() {
 	const payload = baseline && form ? diffFormMC(baseline, form) : null;
 	const hasErrors = Object.keys(errors).length > 0;
 	const changeCount = countChangesMC(payload);
-	// dirty = 저장할 변경분 존재 — save-banner 노출 + beforeunload 경고 게이트.
+	// dirty = there are changes to save — gates the save-banner and the beforeunload warning.
 	const isDirty = payload !== null;
 
-	// 미저장 변경 보호 — dirty 상태에서 탭/창 이탈 시 브라우저 기본 확인 다이얼로그.
+	// Unsaved-change protection — browser default confirm dialog when leaving the tab/window while dirty.
 	useEffectMC(() => {
 		if (!isDirty) return undefined;
 		const warn = (e) => {
@@ -282,7 +282,7 @@ function ScreenModelConfig() {
 		return () => window.removeEventListener("beforeunload", warn);
 	}, [isDirty]);
 
-	// 언마운트 시 토스트 타이머 해제 — leaked timer 방지.
+	// Clear the toast timer on unmount — prevents a leaked timer.
 	useEffectMC(
 		() => () => {
 			if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -311,7 +311,7 @@ function ScreenModelConfig() {
 		// the PUT answer supersedes an in-flight read → that read must not land over it
 		abortRef.current?.abort();
 		try {
-			// PUT 응답 = GET shape + per-surface 결과 → 응답으로 화면/버퍼 재초기화 (재fetch 불요).
+			// PUT response = GET shape + per-surface results → reinitialise screen/buffer from the response (no refetch needed).
 			const data = await putJsonMC("/api/model-config", body);
 			setConfigState((s) => putRegionData(putRegionRequest(s, "save", body), body, data));
 			setForm(buildFormMC(data));
@@ -328,7 +328,7 @@ function ScreenModelConfig() {
 	};
 	const save = () => submit(payload);
 
-	// Discard — 편집 버퍼를 저장된 baseline 로 되돌림 (네트워크 호출 없음). confirm 게이트 통과 후 실행.
+	// Discard — reverts the edit buffer to the saved baseline (no network call). Runs after passing the confirm gate.
 	const discard = () => {
 		if (!isDirty || saving) return;
 		setForm(
@@ -527,8 +527,8 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* Discard 확인 다이얼로그 (T-MDL-5) — destructive(편집분 소실)라 confirm variant +
-          consequence text + red-OUTLINE 확인 버튼(.btn.danger 채움 아님) + secondary 취소. */}
+			{/* Discard confirmation dialog (T-MDL-5) — destructive (edits lost), so the confirm variant +
+          consequence text + red-OUTLINE confirm button (not a filled .btn.danger) + secondary cancel. */}
 			{discardConfirm && (
 				<DiscardConfirmMC
 					onConfirm={discard}
@@ -536,8 +536,8 @@ function ScreenModelConfig() {
 				/>
 			)}
 
-			{/* 성공 토스트 — S9 계약: 2s top-right. shared .doc-toast 는 bottom-right 기본이라
-          transient 오버레이 위치만 inline 으로 top-right override (shared CSS 미수정). */}
+			{/* Success toast — S9 contract: 2s top-right. The shared .doc-toast defaults to bottom-right, so
+          only the transient overlay position is overridden inline to top-right (shared CSS untouched). */}
 			{toast && (
 				<div
 					className={`doc-toast ${toast.tone}`}
@@ -1167,7 +1167,7 @@ const LINK_CLASS_MC = "text-dim underline underline-offset-2";
 // a link beside a card's or a row's controls → the 24 target (§7.15)
 const LINK_TARGET_CLASS_MC = `inline-target ${LINK_CLASS_MC}`;
 
-// 모델 도메인 섹션 — 편집값(Model) vs 실측(Live) + 반영 시점.
+// Model domain section — edited value (Model) vs measured (Live) + when it takes effect.
 function DomainsSectionMC({
 	state,
 	domains,
@@ -1391,7 +1391,7 @@ function DomainRowMC({
 		label: d.domain,
 		editable: d.editable !== false,
 	};
-	// 서버 editable=false 가 우선 — UI 메타와 어긋나면 보수적으로 read-only.
+	// Server editable=false wins — if it disagrees with the UI meta, conservatively read-only.
 	const editable = d.editable !== false && meta.editable !== false;
 	const id = `mc-model-${d.domain}`;
 	const { TableCell, TableRow } = window.UI;
@@ -1440,7 +1440,7 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 	const label = meta ? meta.label : domain;
 
 	const handleSelect = (opt) => {
-		// '__custom__' 진입 = 빈 문자열로 custom 모드 시작 (기존 custom 버튼과 동일 동작).
+		// entering '__custom__' = start custom mode with an empty string (same behaviour as the old custom button).
 		if (opt === CUSTOM_OPTION_MC) {
 			if (!isCustom) onChange("");
 			return;
@@ -1532,7 +1532,7 @@ function GhostResetMC({ overridden, defaultValue, onReset }) {
 	);
 }
 
-// per-call 예산 상한 섹션 — 입력 + 실측 + 반영 시점 (월 청구 캡이 아니라 단일 호출 캡).
+// per-call budget cap section — input + measured + when it takes effect (a single-call cap, not a monthly billing cap).
 function BudgetsSectionMC({
 	state,
 	budgets,
@@ -1607,16 +1607,16 @@ function BudgetsSectionMC({
 	);
 }
 
-// per-call 상한 입력의 placeholder — 미입력 상태에서 실제로 적용 중인 배포 기본값을 광고.
-// top-level `const` 는 vm 샌드박스 테스트에서 도달 불가(모듈 렉시컬 스코프)지만 top-level
-// function 은 도달 가능 — 미러가 서버 SoT 와 어긋나면 client unit test 가 잡는다.
+// Placeholder of the per-call cap input — advertises the shipped default actually in force when nothing is entered.
+// A top-level `const` is unreachable from the vm sandbox test (module lexical scope), but a top-level
+// function is reachable — the client unit test catches the mirror drifting from the server SoT.
 function budgetPlaceholderMC() {
 	return BUDGET_SEED_DEFAULT_MC;
 }
 
 /**
- * 예산 1행 — $ 입력(2-decimal 문자열) + invalid 즉시 field-adjacent role=alert (T-MDL-4)
- * + 실측 + ghost default/reset (T-MDL-6), all three in the line slot under the field.
+ * One budget row — $ input (2-decimal string) + immediate field-adjacent role=alert on invalid (T-MDL-4)
+ * + measured + ghost default/reset (T-MDL-6), all three in the line slot under the field.
  */
 function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, onChange }) {
 	const id = `mc-budget-${b.domain}`;
@@ -1801,7 +1801,7 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 	);
 }
 
-// Save 의 daemon-config.json 결과 공시 — 깨끗이 쓰이지 않은 저장만 (silent skip 금지).
+// Disclosure of the daemon-config.json result on Save — only for saves that did not write cleanly (no silent skip).
 function SurfaceResultCardMC({ result, onDismiss }) {
 	const { Card, Icon } = window.UI;
 
@@ -1846,7 +1846,7 @@ function SurfaceResultRowMC({ result: r }) {
 }
 
 // Config drift banner — one remedy, carried here only: file mismatch or any drifted row raises it.
-// warn-tone: 구조 정합성 신호 (info-tone 은 architecture 화면 전용).
+// warn-tone: structural consistency signal (info-tone is architecture-screen only).
 function DriftBannerMC({ sync, onResync, saving }) {
 	const { AlertCard } = window.UI;
 	// Remedies differ — Save fixes drift/file-missing/file-invalid, db-setup fixes pending-migration.
@@ -1890,8 +1890,8 @@ function getMigrationCopyMC() {
 	};
 }
 
-// Discard 확인 다이얼로그 (T-MDL-5) — DetailSurface confirm variant. consequence 문구 명시 +
-// red-OUTLINE 확인 버튼(filled .btn.danger 아님 — 파괴 강조는 outline 으로) + secondary 취소.
+// Discard confirmation dialog (T-MDL-5) — DetailSurface confirm variant. Explicit consequence text +
+// red-OUTLINE confirm button (not a filled .btn.danger — destructive emphasis via outline) + secondary cancel.
 function DiscardConfirmMC({ onConfirm, onCancel }) {
 	const { DetailSurface } = window.UI;
 
@@ -1938,7 +1938,7 @@ function DiscardConfirmMC({ onConfirm, onCancel }) {
 	);
 }
 
-// 공통 chrome
+// Shared chrome
 function ErrorBannerMC({ title, detail, onRetry }) {
 	const { AlertCard, getErrorCopy } = window.UI;
 	const copy = getErrorCopy(detail, "");
@@ -1981,7 +1981,7 @@ function SectionUnavailableMC({ message = "Not available — the saved config co
 	return <div className="fs-meta text-faint">{message}</div>;
 }
 
-// 순수 helper
+// Pure helpers
 function buildFormMC(data) {
 	const form = {};
 	for (const [group, rowsKey] of Object.entries(FORM_GROUP_ROWS_MC)) {
@@ -1994,7 +1994,7 @@ function buildFormMC(data) {
 	return form;
 }
 
-// 변경분만 PUT (partial 계약) — 변경 없음 = null (Save 비활성 근거).
+// PUT only the changes (partial contract) — no changes = null (basis for disabling Save).
 function diffFormMC(baseline, form) {
 	const payload = {};
 	for (const group of FORM_GROUPS_MC) {
@@ -2007,8 +2007,8 @@ function diffFormMC(baseline, form) {
 	return Object.keys(payload).length > 0 ? payload : null;
 }
 
-// 클라이언트 측 사전 검증 — 서버 400 의 UX 미러일 뿐 권위는 서버 (validate-all-first 계약).
-// bare alias(opus/sonnet/haiku) reject 는 클라 미러 없음 — 서버가 검증 권위 (plan Non-Goals).
+// Client-side pre-validation — only a UX mirror of the server 400; the server is authoritative (validate-all-first contract).
+// No client mirror for the bare alias (opus/sonnet/haiku) reject — the server is the validation authority (plan Non-Goals).
 function validateFormMC(form, knownModels) {
 	const errors = {};
 
@@ -2022,7 +2022,7 @@ function validateFormMC(form, knownModels) {
 		}
 	}
 
-	// per-call 캡은 각각 독립 검증 — daily≤monthly 류의 cross-field 불변식 없음 (단일 호출 캡).
+	// Each per-call cap is validated independently — no cross-field invariant like daily≤monthly (single-call cap).
 	for (const [key, v] of Object.entries(form.budgets)) {
 		if (!BUDGET_RE_MC.test(v)) {
 			errors[key] = `Two decimals, $${BUDGET_MIN_USD_MC.toFixed(2)} to $${BUDGET_MAX_USD_MC.toFixed(2)}`;

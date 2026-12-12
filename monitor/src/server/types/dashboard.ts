@@ -6,7 +6,7 @@ export interface KpiResponse {
   today_cost_usd: number;
   yesterday_cost_usd: number;
   // Yesterday cumulative cut at the current KST wall-clock time — like-for-like delta
-  // basis ('어제 동시각 대비') so a partial today never compares against yesterday's full
+  // basis ('vs. yesterday at the same time') so a partial today never compares against yesterday's full
   // day. Always ⊆ the full-day aggregates.
   yesterday_same_time_cost_usd: number;
   yesterday_same_time_session_count: number;

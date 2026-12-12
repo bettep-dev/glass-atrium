@@ -12,13 +12,13 @@
   --crit:    248 113 113;
   --warn:    251 191  36;
   --ok:       52 211 153;
-  /* --accent와 hue 분리 (Cyan) — 의미 충돌 해소 */
+  /* hue separated from --accent (Cyan) — resolves the meaning clash */
   --info:     34 211 238;
   /* focus ring — a fixed colour, not the tweak-driven --accent → ≥3:1 on surface/elev/sunken whatever accent is picked */
   --focus-ring:       96 165 250;
   --focus-ring-width:  2px;
   --focus-ring-offset: 2px;
-  /* Tier 2 categorical — severity 토큰의 분류용 사용 금지 */
+  /* Tier 2 categorical — do not use severity tokens for classification */
   --cat-1:   167 139 250;
   --cat-2:    45 212 191;
   --cat-3:    96 165 250;
@@ -26,12 +26,12 @@
   /* chart data colour — a series mark that carries a quantity, never a severity; the --faint value held as its own token (≥3:1 on elev/surface/sunken) */
   --data:    160 154 150;
 
-  /* ── Tier 2 — Elevation (신규 · additive, §3.2) ─────────────────── */
-  --elev-2: 36 32 30;             /* kind A primitive: raised-2 fill — elev(28 25 23) 위 한 휘도 step ↑ */
-  --overlay-surface: 28 25 23;    /* kind A primitive: 모달/팝오버 불투명 면 (= elev, 의미 분리) */
+  /* ── Tier 2 — Elevation (new · additive, §3.2) ─────────────────── */
+  --elev-2: 36 32 30;             /* kind A primitive: raised-2 fill — one luminance step ↑ above elev(28 25 23) */
+  --overlay-surface: 28 25 23;    /* kind A primitive: opaque modal/popover surface (= elev, separate meaning) */
 
-  /* ── Tier 2 — Shadow / depth (신규 합성 그림자, kind B box-shadow) ─ */
-  --shadow-raised-2: 0 3px 10px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.25); /* raised-2 보조 (주채널은 휘도 step) */
+  /* ── Tier 2 — Shadow / depth (new composite shadow, kind B box-shadow) ─ */
+  --shadow-raised-2: 0 3px 10px rgba(0,0,0,0.4), 0 1px 3px rgba(0,0,0,0.25); /* raised-2 secondary (primary channel is the luminance step) */
   --shadow-overlay:  0 10px 40px rgba(0,0,0,0.5), 0 2px 8px rgba(0,0,0,0.3);
 
   /* type steps — the only scale source, whole px, 13px meta floor */
@@ -105,7 +105,7 @@
   --pip-empty:     120 113 108;
 
   /* surface elevation semantic aliases */
-  --surface-raised-2: var(--elev-2);          /* 휘도 step 으로 떠오름 (36 > 28) */
+  --surface-raised-2: var(--elev-2);          /* raised by a luminance step (36 > 28) */
   --surface-overlay:  var(--overlay-surface);
   /* resting edge of a toggle with a filled selected state and of the field family — ≥3:1 on surface/elev/sunken/elev-2 (WCAG 1.4.11), one step under the --faint hover edge */
   --control-edge:     var(--pip-empty);
@@ -130,11 +130,11 @@
   --doc-line:    39  39  42;  /* hairline between two near-equal grounds, never the only cue; the resting scrollbar thumb */
   --doc-ink:    228 228 231;  /* code-block text — ≥4.5:1 on --doc-code */
 
-  /* ── Z-index stacking SoT — 3-tier 단일 출처 (각 tier 실제 소비) ──────────
-     overlay(100) = drawer/fullscreen 오버레이 + backdrop (.detail-overlay)
-     confirm(150) = drawer/fullscreen 위로 재차 스택되는 confirm-variant 다이얼로그
-                    (.detail-overlay.detail-confirm) — overlay 위 레이어 확보
-     toast(200)   = 최상위 알림 (.doc-toast) — 모든 오버레이 위 */
+  /* ── Z-index stacking SoT — 3-tier single source (each tier actually consumed) ──────────
+     overlay(100) = drawer/fullscreen overlay + backdrop (.detail-overlay)
+     confirm(150) = confirm-variant dialog stacked again above drawer/fullscreen
+                    (.detail-overlay.detail-confirm) — keeps a layer above overlay
+     toast(200)   = topmost notification (.doc-toast) — above every overlay */
   --z-overlay: 100;
   --z-confirm: 150;
   --z-toast:   200;
