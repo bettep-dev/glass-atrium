@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 
-import { AGENT_OUTSIDE_FOLDER_REASON, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
+import { AGENT_OUTSIDE_FOLDER_CODE, AGENT_OUTSIDE_FOLDER_REASON, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { type AuditChangeCarrier, setAuditTarget } from "../middleware/audit-log.js";
@@ -44,6 +44,7 @@ import {
 import type {
   AgentPinPutBody,
   AgentPinPutResponse,
+  AgentPinRefusalCode,
   AgentPinResult,
   BudgetDomainStatus,
   DaemonConfigSyncState,
@@ -568,7 +569,7 @@ async function putAgentPin(list: AgentFileList, target: AgentPinTarget, desired:
   const unreadable = list.unreadable.find((listed) => listed.file === `${target.name}.md`);
   return unreadable === undefined
     ? { result: { name: target.name, status: "gone" }, old: null }
-    : { result: { name: target.name, status: "refused", reason: unreadable.reason }, old: null };
+    : { result: getRefusedResult(target.name, unreadable.reason, unreadable.code), old: null };
 }
 
 /**
@@ -582,8 +583,9 @@ async function writeFrontmatterModel(linkPath: string, target: AgentPinTarget, d
   if ("result" in source) {
     return source;
   }
-  const done = (status: AgentPinResult["status"], reason?: string): AgentPinWrite => ({
-    result: reason === undefined ? { name: target.name, status } : { name: target.name, status, reason },
+  const done = (status: AgentPinResult["status"]): AgentPinWrite => ({ result: { name: target.name, status }, old: source.pin });
+  const refused = (reason: string, code: AgentPinRefusalCode): AgentPinWrite => ({
+    result: getRefusedResult(target.name, reason, code),
     old: source.pin,
   });
   if (source.pin !== target.expectedPin) {
@@ -595,10 +597,10 @@ async function writeFrontmatterModel(linkPath: string, target: AgentPinTarget, d
   }
   const readBackRefusal = getReadBackRefusal(source.read, newText, desired);
   if (readBackRefusal !== null) {
-    return done("refused", readBackRefusal);
+    return refused(readBackRefusal, "read_back");
   }
   const status = await putAgentText(source, newText);
-  return status === "refused" ? done(status, "The file could not be written") : done(status);
+  return status === "refused" ? refused("The file could not be written", "write_failed") : done(status);
 }
 
 async function putAgentText(source: AgentPinSource, newText: string): Promise<"applied" | "changed_since_load" | "refused"> {
@@ -608,6 +610,10 @@ async function putAgentText(source: AgentPinSource, newText: string): Promise<"a
   } catch (error) {
     return error instanceof FileChangedError ? "changed_since_load" : "refused";
   }
+}
+
+function getRefusedResult(name: string, reason: string, code: AgentPinRefusalCode | undefined): AgentPinResult {
+  return code === undefined ? { name, status: "refused", reason } : { name, status: "refused", reason, code };
 }
 
 interface AgentPinSource {
@@ -637,13 +643,13 @@ function getFieldsWithoutModel(fields: Record<string, unknown>): Record<string, 
 }
 
 async function readAgentPinSource(linkPath: string, target: AgentPinTarget): Promise<AgentPinSource | AgentPinWrite> {
-  const refused = (reason: string): AgentPinWrite => ({ result: { name: target.name, status: "refused", reason }, old: null });
+  const refused = (reason: string, code?: AgentPinRefusalCode): AgentPinWrite => ({ result: getRefusedResult(target.name, reason, code), old: null });
   const read = await readContainedFile(linkPath, target.realDir);
   if (read === "gone") {
     return { result: { name: target.name, status: "gone" }, old: null };
   }
   if (read === "outside") {
-    return refused(AGENT_OUTSIDE_FOLDER_REASON);
+    return refused(AGENT_OUTSIDE_FOLDER_REASON, AGENT_OUTSIDE_FOLDER_CODE);
   }
   const { resolved, text } = read;
   const fm = locateFrontmatter(text);
