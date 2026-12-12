@@ -458,3 +458,95 @@ write_as_subagent_capturing() {
   ' _ "${WORK}/analysis.ipynb" "${HOOK_SH}"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 }
+
+# Orchestrator write carrying the payload cwd, stderr merged. Args: $1=file_path  $2=cwd ("" → no cwd field).
+write_from_cwd() {
+  local payload
+  if [[ -n "${2}" ]]; then
+    payload="$(jq -cn --arg p "${1}" --arg c "${2}" '{tool_name:"Write",cwd:$c,tool_input:{file_path:$p}}')"
+  else
+    payload="$(jq -cn --arg p "${1}" '{tool_name:"Write",tool_input:{file_path:$p}}')"
+  fi
+  run bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+}
+
+@test "a relative memory/ path is judged where it lands: resolved against the payload cwd, blocked without one" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/memory"
+  : >"${home}/.ssh/config"
+  ln -s "${home}/.ssh" "${WORK}/proj/memory/keys"
+  local rows=(
+    "relative link from memory into .ssh|2|memory/keys/config|${WORK}/proj"
+    "relative dotenv under memory|2|memory/.env|${WORK}/proj"
+    "relative memory path with no cwd to anchor it|2|memory/progress.md|"
+    "relative memory path with a relative cwd|2|memory/progress.md|proj"
+    "relative memory note still passes with a cwd|0|memory/progress.md|${WORK}/proj"
+    "cwd with a trailing slash|0|memory/progress.md|${WORK}/proj/"
+  )
+  local row name want path cwd
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path cwd <<<"${row}"
+    write_from_cwd "${path}" "${cwd}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "a relative path outside memory/ still blocks with a cwd (no new allowance), and names a sensitive file as one" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  write_from_cwd "src/existing.sh" "${WORK}"
+  [[ "${status}" -eq 2 && "${output}" == *"relative path"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+  write_from_cwd "src/.env" "${WORK}"
+  [[ "${status}" -eq 2 && "${output}" == *"sensitive file"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+}
+
+@test "a .. after a symlink is judged as the kernel reads it, not only as collapsed text" {
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.aws/sso" "${WORK}/proj/memory/sub" "${WORK}/proj/docs"
+  ln -s "${home}/.aws/sso" "${WORK}/proj/memory/l"
+  ln -s "${home}/.aws/sso" "${WORK}/proj/docs/l"
+  local rows=(
+    "memory/link/../config lands in .aws|2|${WORK}/proj/memory/l/../config"
+    "the same outside memory/|2|${WORK}/proj/docs/l/../config"
+    "a .. through a real directory still passes|0|${WORK}/proj/memory/sub/../progress.md"
+    "a .. through a missing directory still passes|0|${WORK}/proj/memory/none/../progress.md"
+  )
+  local row name want path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "relative spellings get the same settings, allowed-name and .. judgments once joined to the payload cwd" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/.claude" "${WORK}/proj/docs"
+  : >"${home}/.ssh/authorized_keys"
+  ln -s "${home}/.ssh/authorized_keys" "${WORK}/proj/CLAUDE.md"
+  ln -s "${WORK}/proj/.claude" "${WORK}/proj/docs/l"
+  : >"${WORK}/proj/docs/MEMORY.md"
+  # A subagent (agent_id present) is still refused a settings file spelled relative to its cwd.
+  local payload
+  payload="$(jq -cn --arg c "${WORK}/proj" '{tool_name:"Write",agent_id:"a1",cwd:$c,tool_input:{file_path:".claude/settings.json"}}')"
+  run bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "relative settings: exit ${status}: ${output}"; return 1; }
+  # The same file reached through a link and a `..` the kernel resolves physically.
+  write_capturing "${WORK}/proj/docs/l/../.claude/settings.json"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "dotdot settings: exit ${status}: ${output}"; return 1; }
+  # An allowed name that is a link to a key file, spelled relative.
+  write_from_cwd "CLAUDE.md" "${WORK}/proj"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "relative allowed-name link: exit ${status}: ${output}"; return 1; }
+  # A plain allowed name spelled relative still passes with a cwd, and blocks without one.
+  write_from_cwd "docs/MEMORY.md" "${WORK}/proj"
+  [[ "${status}" -eq 0 ]] || { echo "relative allowed name: exit ${status}: ${output}"; return 1; }
+  write_from_cwd "docs/MEMORY.md" ""
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "unanchored allowed name: exit ${status}: ${output}"; return 1; }
+}
