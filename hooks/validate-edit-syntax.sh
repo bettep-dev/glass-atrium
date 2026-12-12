@@ -166,6 +166,9 @@ first_err=""
 [[ -s "${err_file}" ]] && first_err="$(grep -m1 -v '^[[:space:]]*$' "${err_file}" 2>/dev/null || true)"
 
 # Invalid syntax → a non-blocking advisory.
-printf '[edit-syntax] %s\n' \
-  "SYNTAX advisory: the ${ext} write to ${basename_only} has a syntax error (${checker[*]} failed)${first_err:+ — ${first_err}}. Non-blocking." >&2
+syntax_note="SYNTAX advisory: the ${ext} write to ${basename_only} has a syntax error (${checker[*]} failed)${first_err:+ — ${first_err}}. Non-blocking."
+printf '[edit-syntax] %s\n' "${syntax_note}" >&2
+# stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+hook_add_advisory "[edit-syntax] ${syntax_note}"
+hook_flush_advisory PreToolUse
 exit 0
