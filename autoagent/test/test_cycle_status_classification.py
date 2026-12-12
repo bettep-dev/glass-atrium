@@ -462,5 +462,76 @@ class CycleReportJson(unittest.TestCase):
         self.assertNotIn("solution_history", written)
 
 
+class RunRowOnly(unittest.TestCase):
+    """--run-row-only: one insert-if-absent run row, never the report, a payload or a proposal."""
+
+    def _push(self, stage: str, *, is_committed: bool = True) -> tuple[int, list[dict], str]:
+        sent: list[dict] = []
+
+        def record(envelope: dict) -> bool:
+            sent.append(envelope)
+            return is_committed
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            # a report at OUT_PATH from an earlier run: run-row-only must not read it
+            report = Path(tmp) / "autoagent-2026-10-03.json"
+            report.write_text(
+                json.dumps({"patches": [{"pattern_label": "p", "target_file": "agents/a.md"}]}),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(writer, "OUT_PATH", str(report)),
+                mock.patch.object(writer, "CYCLE_DATE", "2026-10-03"),
+                mock.patch.object(writer, "CYCLE_STARTED_AT", "2026-10-03T02:00:00Z"),
+                mock.patch.object(writer, "_invoke_helper", side_effect=record),
+                mock.patch.dict(os.environ, {"RUN_ROW_STAGE": stage}),
+                contextlib.redirect_stderr(stderr),
+            ):
+                exit_code = writer.main(["--run-row-only"])
+        return exit_code, sent, stderr.getvalue()
+
+    def test_each_stage_sends_one_insert_if_absent_run_row_and_nothing_else(self) -> None:
+        for stage in ("apply", "aggregate"):
+            with self.subTest(stage):
+                exit_code, sent, _ = self._push(stage)
+
+                self.assertEqual(exit_code, 0)
+                (envelope,) = sent
+                self.assertEqual(envelope["op"], "ensure_daemon_run")
+                args = envelope["args"]
+                self.assertEqual(
+                    {key: args[key] for key in ("daemon_name", "run_date", "started_at", "status")},
+                    {
+                        "daemon_name": "autoagent",
+                        "run_date": "2026-10-03",
+                        "started_at": "2026-10-03T02:00:00Z",
+                        "status": "ok",
+                    },
+                )
+                self.assertEqual(
+                    (args["patches_count"], args["patches_apply_count"], args["patches_reject_count"]),
+                    (0, 0, 0),
+                )
+                self.assertIn(f"{stage}-only", args["notes"])
+                self.assertNotIn("payload", args)
+
+    def test_an_unknown_stage_sends_nothing_and_fails(self) -> None:
+        exit_code, sent, stderr_text = self._push("cycle")
+
+        self.assertEqual((exit_code, sent), (1, []))
+        self.assertIn("run-row-only refused", stderr_text)
+
+    def test_a_failed_write_exits_non_zero(self) -> None:
+        exit_code, sent, stderr_text = self._push("apply", is_committed=False)
+
+        self.assertEqual((exit_code, len(sent)), (1, 1))
+        self.assertIn("run-row-only write failed", stderr_text)
+
+    def test_an_unknown_argument_is_a_usage_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(writer.main(["--payload-too"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

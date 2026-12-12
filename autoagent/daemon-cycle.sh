@@ -511,6 +511,36 @@ run_pg_push_stage() {
     return "${pg_rc}"
 }
 
+# PG_RUN_ROW: the run record of a dispatch whose cycle stage writes no report (--apply-only,
+# --aggregate-only). Those modes never push the day's report (its nonce is not this run's), so
+# without this the day could have no core.daemon_runs row at all and the apply-health compose that
+# follows an apply-only run would match nothing. The helper's --run-row-only mode reads no report and
+# sends one ensure_daemon_run op: a row with zero patch counts, status ok and a notes line naming the
+# stage, inserted only when the date has none — a row an earlier writing run left keeps its
+# patch-generation verdict, and the compose folds apply health into that row. Never a payload, a
+# proposal or a pre-registration. Same skip rules as the push (dry run, helper absent) and the same
+# rc contract: a failed write returns non-zero for the caller to fold into PIPELINE_RC.
+run_pg_run_row_stage() {
+    local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" rc=0
+    if [[ "${DRY_RUN}" -eq 1 || ! -f "${pg_push_py}" ]]; then
+        local helper_label="missing"
+        if [[ -f "${pg_push_py}" ]]; then
+            helper_label="present"
+        fi
+        printf '[daemon-cycle] PG_RUN_ROW SKIP dry=%d helper=%s stage=%s\n' \
+            "${DRY_RUN}" "${helper_label}" "${STAGE_MODE}" >&2
+        return 0
+    fi
+    printf '[daemon-cycle] PG_RUN_ROW start stage=%s date=%s started=%s\n' \
+        "${STAGE_MODE}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
+    RUN_ROW_STAGE="${STAGE_MODE}" \
+        CYCLE_DATE="${CYCLE_DATE}" \
+        CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
+        "${PYTHON_BIN}" "${pg_push_py}" --run-row-only || rc=$?
+    printf '[daemon-cycle] PG_RUN_ROW end rc=%d\n' "${rc}" >&2
+    return "${rc}"
+}
+
 # Every enum label the compose op's SQL can cast to (`'<label>'::core."DaemonStatus"`), paired with
 # the migration that adds it. PostgreSQL resolves that cast when it PLANS the statement, so on a DB
 # predating the migration the compose errors on EVERY cycle — a clean apply included — and folds a
@@ -1063,22 +1093,27 @@ set -e
 # Per-patch UPSERT into core.autoagent_proposals + core.daemon_runs +
 # core.daemon_run_payload via run_pg_push_stage (defined above).
 # In `full` mode the push already ran BEFORE apply (produce-before-consume), so
-# this tail call is GUARDED against a second push. Non-`full` dispatch modes
-# (--cycle-only / --apply-only / --aggregate-only / --regression-only) keep the
-# tail-push behavior.
+# this tail call is GUARDED against a second push. --cycle-only / --regression-only
+# keep the tail push; --apply-only / --aggregate-only write no report of their own,
+# so they record their run row alone (run_pg_run_row_stage) — the row the apply-health
+# compose below folds into.
 if [[ "${FULL_MODE_PG_PUSHED}" -eq 0 ]]; then
     # `|| pg_tail_rc=$?` keeps set -e from aborting on a non-zero push (DB down);
     # the rc is folded into PIPELINE_RC so non-full modes also surface degraded.
     pg_tail_rc=0
-    run_pg_push_stage || pg_tail_rc=$?
+    case "${STAGE_MODE}" in
+        apply | aggregate) run_pg_run_row_stage || pg_tail_rc=$? ;;
+        *) run_pg_push_stage || pg_tail_rc=$? ;;
+    esac
     record_stage_rc "${pg_tail_rc}"
 fi
 # PHASE2-AUTOAGENT-DUALWRITE-END
 
 # APPLY-HEALTH-COMPOSE-BEGIN
-# Sequenced AFTER the tail push on purpose: in `apply` mode FULL_MODE_PG_PUSHED
-# stays 0, so the tail push above runs post-apply and would blind-overwrite an
-# earlier composed status with the pre-apply one. Only a dispatch that actually
+# Sequenced AFTER the tail write on purpose: in `apply` mode FULL_MODE_PG_PUSHED
+# stays 0, so the tail run-row write above runs post-apply — it is what gives the
+# compose a row on a day no writing run has pushed yet, and a write placed after the
+# compose could only race it. Only a dispatch that actually
 # ran the apply stage writes here — the cycle/regression/aggregate modes leave
 # apply health untouched rather than asserting a clean apply that never ran.
 if [[ "${APPLY_RAN}" -eq 1 ]]; then

@@ -145,9 +145,15 @@ recorded_provenance() {
 
 # make_push_helper — stub pg-push helper. It writes an envelope line of its own so the ORDER of the
 # two daemon_runs writers is observable (AC3).
+# A --run-row-only call records itself as the ensure_daemon_run op it sends, with the stage it was given.
 make_push_helper() {
   cat >"${FAKE_HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" <<EOF
-open("${ENVELOPE_LOG}", "a").write('{"op":"write_daemon_run","args":{"source":"pg_push"}}\n')
+import json, os, sys
+if sys.argv[1:] == ["--run-row-only"]:
+    row = {"op": "ensure_daemon_run", "args": {"source": "pg_run_row", "stage": os.environ.get("RUN_ROW_STAGE"), "out_path": os.environ.get("OUT_PATH")}}
+else:
+    row = {"op": "write_daemon_run", "args": {"source": "pg_push", "argv": sys.argv[1:]}}
+open("${ENVELOPE_LOG}", "a").write(json.dumps(row) + "\n")
 EOF
 }
 
@@ -707,18 +713,69 @@ EOF
   make_stage_stubs 0
   make_helper 0
   make_push_helper
-  local mode
-  for mode in --apply-only --full-cycle; do
+  local mode stage
+  for mode in --apply-only --aggregate-only --full-cycle; do
     # the dated report holds a report from elsewhere, carrying some other nonce
     printf '%s\n' '{"run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "patches": []}' >"${OUT_JSON}"
     rm -f -- "${ENVELOPE_LOG}"
     run_driver "${mode}"
-    [[ "${output}" == *"PG_PUSH SKIP reason=not_this_run"* ]] || { echo "${mode}: ${output}" >&2; return 1; }
-    if [[ -f "${ENVELOPE_LOG}" ]] && grep -q '"source":"pg_push"' "${ENVELOPE_LOG}"; then
+    case "${mode}" in
+      # no report of their own: the report push never runs, only the run-row write
+      --apply-only | --aggregate-only)
+        stage="${mode#--}"
+        [[ "${output}" == *"PG_RUN_ROW start stage=${stage%-only} "* ]] || { echo "${mode}: ${output}" >&2; return 1; }
+        [[ "${output}" != *"PG_PUSH start"* ]] || { echo "${mode}: ${output}" >&2; return 1; }
+        ;;
+      *) [[ "${output}" == *"PG_PUSH SKIP reason=not_this_run"* ]] || { echo "${mode}: ${output}" >&2; return 1; } ;;
+    esac
+    if [[ -f "${ENVELOPE_LOG}" ]] && grep -q '"source": "pg_push"' "${ENVELOPE_LOG}"; then
       echo "${mode}: a foreign report was pushed" >&2
       return 1
     fi
   done
+}
+
+@test "an apply-only run records its run row, then composes apply health into it" {
+  make_stage_stubs 16
+  make_helper 0
+  make_push_helper
+  run_driver --apply-only
+  local order
+  order="$(python3 - "${ENVELOPE_LOG}" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print(",".join(r["op"] for r in rows))
+[run_row] = [r for r in rows if r["op"] == "ensure_daemon_run"]
+assert run_row["args"]["stage"] == "apply", run_row
+assert run_row["args"]["out_path"] is None, "the run-row write was handed the report path"
+PY
+)" || { echo "${output} — log: $(cat "${ENVELOPE_LOG}" 2>&1)" >&2; return 1; }
+  [[ "${order}" == "ensure_daemon_run,compose_daemon_run_apply_status" ]] || {
+    echo "envelope order: ${order} — log: $(cat "${ENVELOPE_LOG}" 2>&1)" >&2
+    return 1
+  }
+  [[ "$(compose_status)" == "apply_failed" ]] || return 1
+}
+
+@test "an aggregate-only run records its run row and composes no apply health" {
+  make_stage_stubs 0
+  make_helper 0
+  make_push_helper
+  run_driver --aggregate-only
+  grep -q '"stage": "aggregate"' "${ENVELOPE_LOG}" || { echo "${output} — log: $(cat "${ENVELOPE_LOG}" 2>&1)" >&2; return 1; }
+  [[ -z "$(compose_status)" ]] || { echo "log: $(cat "${ENVELOPE_LOG}")" >&2; return 1; }
+}
+
+@test "a dry apply-only run writes no run row" {
+  make_stage_stubs 0
+  make_helper 0
+  make_push_helper
+  run_driver --apply-only --dry-run
+  [[ "${output}" == *"PG_RUN_ROW SKIP dry=1"* ]] || { echo "${output}" >&2; return 1; }
+  if [[ -f "${ENVELOPE_LOG}" ]] && grep -q 'ensure_daemon_run' "${ENVELOPE_LOG}"; then
+    echo "a dry run wrote a run row: $(cat "${ENVELOPE_LOG}")" >&2
+    return 1
+  fi
 }
 
 @test "the report this run's cycle stage wrote is pushed from a private copy" {

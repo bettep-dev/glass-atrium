@@ -14,6 +14,14 @@
 #     live pre-registration in one transaction. Any other non-None value is a
 #     named fault for that patch alone — nothing sent, never the plain write.
 #
+# Run-row-only mode (`--run-row-only`, RUN_ROW_STAGE=apply|aggregate): for a dispatch whose
+# cycle stage wrote no report of its own (--apply-only / --aggregate-only). It reads NO report —
+# OUT_PATH is ignored — and sends exactly one ensure_daemon_run op: the day's core.daemon_runs row
+# is inserted with zero patch counts, status ok and a notes line naming the stage, only when the
+# date has no row yet; a row an earlier writing run left is kept as it is. Never a payload, a
+# proposal or a pre-registration. It exists so the apply-health compose that follows an
+# apply-only run has a row to fold into.
+#
 # All writes go through the sibling _pg_dual_write_daemon.py
 # (subprocess) so retry / hook_failures / fail-loud-and-skip semantics
 # match wiki-sync.sh and daemon-cycle.sh writes.
@@ -30,6 +38,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 OUT_PATH = os.environ.get("OUT_PATH", "")
 CYCLE_DATE = os.environ.get("CYCLE_DATE", "")
@@ -141,7 +150,55 @@ def _invoke_helper(envelope):
     return result.returncode == 0 and bool((result.stdout or "").strip())
 
 
-def main():
+RUN_ROW_ONLY_FLAG = "--run-row-only"
+# The dispatch modes that write no report of their own → the stages a run-row-only record names.
+RUN_ROW_STAGES = ("apply", "aggregate")
+
+
+def push_run_row_only(stage):
+    """Insert this dispatch's daemon_runs row when the date has none (ensure_daemon_run); 0 on a
+    committed write, 1 on a failed one or an unknown stage. Reads no report."""
+    if not CYCLE_DATE:
+        sys.stderr.write("[autoagent-cycle-pg] run-row-only: missing CYCLE_DATE; skipping\n")
+        return 0
+    if stage not in RUN_ROW_STAGES:
+        sys.stderr.write(
+            "[autoagent-cycle-pg] run-row-only refused: RUN_ROW_STAGE=%r (accepted: %s)\n"
+            % (stage, " ".join(RUN_ROW_STAGES))
+        )
+        return 1
+    ended_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    envelope = {
+        "op": "ensure_daemon_run",
+        "args": {
+            "daemon_name": "autoagent",
+            "run_date": CYCLE_DATE,
+            "started_at": CYCLE_STARTED_AT or ended_at,
+            "ended_at": ended_at,
+            "status": "ok",
+            "cost_guard_state": "ok",
+            "patches_count": 0,
+            "patches_apply_count": 0,
+            "patches_reject_count": 0,
+            "notes": "run row only: %s-only dispatch, no patch generation" % stage,
+        },
+    }
+    if _invoke_helper(envelope):
+        return 0
+    sys.stderr.write(
+        "[autoagent-cycle-pg] run-row-only write failed — exiting non-zero for the log aggregator\n"
+    )
+    return 1
+
+
+def main(argv=()):
+    """argv: the CLI arguments (the __main__ entry passes sys.argv[1:]); none → the report push."""
+    argv = list(argv)
+    if argv == [RUN_ROW_ONLY_FLAG]:
+        return push_run_row_only(os.environ.get("RUN_ROW_STAGE", ""))
+    if argv:
+        sys.stderr.write("[autoagent-cycle-pg] usage: %s [%s]\n" % (sys.argv[0], RUN_ROW_ONLY_FLAG))
+        return 2
     if not OUT_PATH or not CYCLE_DATE:
         sys.stderr.write("[autoagent-cycle-pg] missing OUT_PATH or CYCLE_DATE; skipping\n")
         return 0
@@ -291,4 +348,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
