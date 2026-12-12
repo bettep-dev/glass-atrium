@@ -20,13 +20,14 @@ import time
 # The detector for that is W9(b), which spawns one agent per scope and asserts the
 # transcript carries the member chunks in full.
 #
-# W9 OPERATOR NOTE — START WITH glass-atrium-meta-prompt-engineer. Across the 140 parts of the 23
-# agents (measured 2026-09-13 on this corpus) it is the ONLY agent whose largest part exceeds 10,000
-# BYTES: 10,009 bytes at 9,917 units, against at most 9,945 bytes for every other agent. So it is
-# the single agent for which the cap's unit-ness is load-bearing — every other agent would still fit
-# if the cap turned out to count bytes. Since the cap rests on ONE host build's probe, that agent is
-# where a byte-counting cap would first show up as a truncated part, and it is the first the live
-# check must cover.
+# W9 OPERATOR NOTE — START WITH THE dev-* AGENTS WHOSE scope-dev.md SET IS LARGEST. Across the 161
+# parts of the 24 agents (measured 2026-12-12 on this corpus, after the part envelope was shortened)
+# six agents have a largest part over 10,000 BYTES: dev-animator 10,015, dev-angular and dev-android
+# 10,014, dev-front and dev-react 10,012, dev-gsap 10,011, each at 9,917 to 9,921 units; every other
+# agent stays at or under 9,985 bytes. Those six are the agents for which the cap's unit-ness is
+# load-bearing — every other agent would still fit if the cap turned out to count bytes. Since the
+# cap rests on ONE host build's probe, they are where a byte-counting cap would first show up as a
+# truncated part, and they are the first the live check must cover.
 #
 # WHY THIS CHANNEL COUNTS UNITS, AND WHAT THAT DID NOT FIX (read before hunting a bug):
 # counting units here is a CAPACITY decision, not an overflow repair. For the UTF-8 source /
@@ -238,29 +239,28 @@ def build_header(agent, part, total, width):
     """Part header. Fixed-width indices keep its size independent of the packing it feeds."""
     return (
         "**Scope rules — part %s of %s · auto-injected at spawn for %s**\n"
-        "- Parts arrive in ANY order and each is complete on its own: apply what THIS part "
-        "carries, never wait for another part.\n"
-        "- Sources are named per band below. Read a source in full only when you need a "
-        "section this part does not carry."
+        "- Parts arrive in ANY order and each stands alone: apply THIS part now. Read a band's "
+        "named source in full only for a section no part carries."
         % (str(part).zfill(width), str(total).zfill(width), agent)
     )
 
 
 def build_band(cfg, member):
     """Band lead naming the absolute source path, so an unreceived sibling section is Read-able."""
-    return "**From `%s` — sections below are verbatim.**" % os.path.join(cfg.root, member)
+    return "**From `%s` (verbatim):**" % os.path.join(cfg.root, member)
 
 
 def build_conditional_stanza(cfg, conditionals):
     if not conditionals:
         return ""
-    lines = ["**Conditional rules (not delivered — Read them when the condition holds)**"]
-    for path, when in conditionals:
-        lines.append(
-            "- `%s` — applies when: %s. Read it in full BEFORE your first action under "
-            "that condition."
-            % (os.path.join(cfg.root, path), when)
+    lines = [
+        (
+            "**Conditional rules (not delivered) — once a condition holds, Read its file in full "
+            "BEFORE your first action under that condition:**"
         )
+    ]
+    for path, when in conditionals:
+        lines.append("- `%s` — applies when: %s." % (os.path.join(cfg.root, path), when))
     return "\n".join(lines)
 
 

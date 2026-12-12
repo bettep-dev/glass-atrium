@@ -313,6 +313,17 @@ ga_init_env() {
   )
   readonly EXPECTED_HOOK_BINDING_OPTIONS
 
+  # per-event hook dispatchers: "<event>\t<dispatcher basename>". With config.toml [hooks] dispatch = true,
+  # wire_hooks binds each dispatcher once (no matcher) in place of that event's EXPECTED_HOOK_BINDINGS rows,
+  # and the dispatcher runs those rows itself from one host process (hooks/lib/hook-dispatch.sh). Off (the
+  # default, or the key absent) → the rows are wired one by one and no dispatcher is bound.
+  # Read through get_hook_dispatcher (lib/ga-config-hooks.sh), never directly.
+  HOOK_DISPATCHERS=(
+    "PreToolUse	dispatch-pretooluse.sh"
+    "PostToolUse	dispatch-posttooluse.sh"
+  )
+  readonly HOOK_DISPATCHERS
+
   # prune named exit codes (loud-fail, distinct from die's generic 1): 2 = no
   # target dir, 3 = manifest absent/unparseable, 4 = an orphan survived its unlink.
   # Inside the sentinel-guarded block (not file-scope) so a re-source never re-runs

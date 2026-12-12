@@ -4,28 +4,13 @@
 <meta charset="utf-8" />
 <!-- Phones and tablets lay the page out at 1280, zoomed out, except Queue on a screen under 640, which takes the device width (app.jsx → setViewport rewrites this tag); desktop browsers ignore it -->
 <meta name="viewport" content="width=1280" />
-<!-- Shell CSP — any script in this origin can call owner routes with the session cookie → only these exact files and the two inline scripts by hash; editing an inline script means updating its hash (test/app-shell.supply-chain.static.test.ts) -->
-<!-- Every other fetch kind → default-src 'none'; style-src keeps 'unsafe-inline' because the Tailwind runtime, mermaid's SVG and document bodies write <style> elements at run time -->
+<!-- Shell CSP — any script in this origin can call owner routes with the session cookie → scripts come only from this origin, plus the one inline script by hash; editing it means updating its hash (test/app-shell.supply-chain.static.test.ts) -->
+<!-- Every library, stylesheet and font is a repository copy under this origin (assets/vendor/npm/, pinned by vendor-assets.json) → the page loads nothing from the network but its own server -->
+<!-- Every other fetch kind → default-src 'none'; style-src keeps 'unsafe-inline' because the document viewer's Tailwind runtime, mermaid's SVG and document bodies write <style> elements at run time -->
 <meta http-equiv="Content-Security-Policy" content="script-src 'self'
-  'sha256-8+zF2yQhjTnixnHWSIaGRlssQc+4ls2XupM6Y2Mhg/g='
-  'sha256-Vp26zPrkN0ylL9phKMPonsJppUPta8GPsCE54VR1Lko='
-  https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.min.js
-  https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js
-  https://unpkg.com/react@18.3.1/umd/react.development.js
-  https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js
-  https://unpkg.com/prop-types@15.8.1/prop-types.min.js
-  https://unpkg.com/recharts@2.15.4/umd/Recharts.js
-  https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js
-  https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/yaml.min.js
-  https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js
-  https://cdn.jsdelivr.net/npm/marked@13.0.0/marked.min.js
-  https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js
-  https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js;
-  style-src 'self' 'unsafe-inline'
-  https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css
-  https://fonts.googleapis.com/css2
-  https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css;
-  font-src https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/packages/pretendard/dist/web/static/ https://fonts.gstatic.com/s/jetbrainsmono/ https://fonts.gstatic.com/l/font;
+  'sha256-Vp26zPrkN0ylL9phKMPonsJppUPta8GPsCE54VR1Lko=';
+  style-src 'self' 'unsafe-inline';
+  font-src 'self';
   img-src 'self' data: blob:;
   default-src 'none'; object-src 'none'; base-uri 'self'; connect-src 'self'; form-action 'self'" />
 <title>Atrium Monitor</title>
@@ -35,76 +20,24 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="48x48" href="/assets/favicon/favicon-48x48.png" />
 <link rel="apple-touch-icon" href="/assets/favicon/apple-touch-icon.png" />
-<link rel="preconnect" href="https://cdn.jsdelivr.net" />
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-<!-- Tailwind Play 런타임 (JIT) — viewer R6 path (clauded-docs.jsx L20) 가 React 가 렌더한 className 을 런타임 스캔 후 utility CSS 생성. PostCSS build 로 대체 시 R6 의 runtime utility class silent regression 위험 → 보존. 바이트는 저장소 고정본 — 출처·해시는 provenance 사이드카. -->
-<script src="assets/vendor/tailwindcss-play-cdn-3.4.17.min.js"></script>
-<script>
-  // one role-gap map for gap, margin and space → the --gap-* family of tokens.css, page excluded (padding only)
-  const roleGaps = {
-    "header":        "var(--gap-header)",
-    "section":       "var(--gap-section)",
-    "block":         "var(--gap-block)",
-    "group-above":   "var(--gap-group-above)",
-    "group-below":   "var(--gap-group-below)",
-    "label":         "var(--gap-label)",
-    "label-inline":  "var(--gap-label-inline)",
-    "stack":         "var(--gap-stack)",
-    "list":          "var(--gap-list)",
-    "control":       "var(--gap-control)",
-    "control-group": "var(--gap-control-group)",
-    "chart-cell":    "var(--gap-chart-cell)",
-  };
-  tailwind.config = {
-    theme: {
-      extend: {
-        fontFamily: {
-          sans: ["Pretendard Variable", "Pretendard", "ui-sans-serif", "system-ui"],
-          mono: ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "monospace"],
-        },
-        colors: {
-          surface: { DEFAULT: "rgb(var(--surface) / <alpha-value>)" },
-          elev:    { DEFAULT: "rgb(var(--elev) / <alpha-value>)" },
-          sunken:  { DEFAULT: "rgb(var(--sunken) / <alpha-value>)" },
-          line:    { DEFAULT: "rgb(var(--line) / <alpha-value>)" },
-          ink:     { DEFAULT: "rgb(var(--ink) / <alpha-value>)" },
-          dim:     { DEFAULT: "rgb(var(--dim) / <alpha-value>)" },
-          faint:   { DEFAULT: "rgb(var(--faint) / <alpha-value>)" },
-          accent:  { DEFAULT: "rgb(var(--accent) / <alpha-value>)" },
-          crit:    { DEFAULT: "rgb(var(--crit) / <alpha-value>)" },
-          warn:    { DEFAULT: "rgb(var(--warn) / <alpha-value>)" },
-          ok:      { DEFAULT: "rgb(var(--ok) / <alpha-value>)" },
-          info:    { DEFAULT: "rgb(var(--info) / <alpha-value>)" },
-          data:    { DEFAULT: "rgb(var(--data) / <alpha-value>)" },
-        },
-        // role keys → tokens.css role tokens; padding holds the two insets, every other kind is atom-owned
-        // no key named "card" → it would collide with base.css .gap-card
-        padding: {
-          "page":     "var(--gap-page)",
-          "card-pad": "var(--card-pad)",
-        },
-        gap:    roleGaps,
-        margin: roleGaps,
-        space:  roleGaps,
-      },
-    },
-  };
-</script>
+<!-- Pretendard + JetBrains Mono @font-face rules over the vendored woff2 files -->
+<link rel="stylesheet" href="styles/fonts.css" />
 <link rel="stylesheet" href="styles/tokens.css?v=18" />
 <link rel="stylesheet" href="styles/base.css?v=77" />
-<!-- 스크립트 이전 첫 페인트 = 다크 기본 표면 (벤더링된 Tailwind 런타임의 bg-surface 는 런타임 생성이라 늦다) -->
+<!-- Tailwind utilities, precompiled from public/src by `npm run build:css` (theme: tailwind-config.js) — after base.css, where the runtime's <style> used to land, so the cascade is unchanged -->
+<link rel="stylesheet" href="styles/tailwind.css" />
+<!-- Tailwind runtime on demand — the document viewer starts it only for a stored body that carries its own utility classes (window.ensureDocTailwind) -->
+<script src="tailwind-runtime-loader.js"></script>
+<!-- 스크립트 이전 첫 페인트 = 다크 기본 표면 (html 의 배경 — body 의 bg-surface 는 정적 tailwind.css 가 칠한다) -->
 <style>html, body { background: rgb(var(--surface)); }</style>
-<!-- Mermaid 11.15.0 — native flowchart rendering, dagre layout 내장. 옵시디언 system-diagrams.md 의 mermaid 블록을 백엔드(/api/architecture/diagrams.mermaid_source)가 그대로 전달, 프론트는 mermaid.render() 로 SVG 변환. 버전은 package.json 의존성과 정확히 같은 값으로 고정 — 뜬 태그(`mermaid@11`)는 CDN 이 패치를 낼 때마다 뷰어 엔진을 말없이 바꿔, 내보내기가 주입하는 번들과 같은 소스를 다른 폭으로 눕힌다(대조: test/mermaid-config.parity.test.ts). -->
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.min.js" integrity="sha384-yQ4mmBBT+vhTAwjFH0toJXNYJ6O4usWnt6EPIdWwrRvx2V/n5lXuDZQwQFeSFydF" crossorigin="anonymous"></script>
+<!-- Mermaid 11.15.0 — native flowchart rendering, dagre layout 내장. 옵시디언 system-diagrams.md 의 mermaid 블록을 백엔드(/api/architecture/diagrams.mermaid_source)가 그대로 전달, 프론트는 mermaid.render() 로 SVG 변환. 파일은 package.json 의존성(node_modules/mermaid/dist/mermaid.min.js)과 바이트 단위로 같은 저장소 사본 — 내보내기가 주입하는 번들과 뷰어 엔진이 하나라 같은 소스를 같은 폭으로 눕힌다(대조: test/mermaid-config.parity.test.ts). -->
+<script src="assets/vendor/npm/mermaid@11.15.0/mermaid.min.js" integrity="sha384-yQ4mmBBT+vhTAwjFH0toJXNYJ6O4usWnt6EPIdWwrRvx2V/n5lXuDZQwQFeSFydF"></script>
 <!-- ELK 레이아웃 준비 함수 — 벤더 IIFE(0.2.3)를 첫 다이어그램 직전에 한 번만 들여온다. 플러그인은 ESM 전용이고 라이브 갱신은 npm install 을 돌리지 않으므로 저장소 파일을 그대로 배포(출처·해시는 provenance 사이드카). 5 MB 를 모든 라우트에서 동기로 받던 <script src> 를 대체 — 벤더 경로와 registerLayoutLoaders 호출은 이제 mermaid-elk-loader.js 안에 있고, 렌더 경로가 window.ensureElkLayout() 을 await 한다. -->
 <script src="mermaid-elk-loader.js"></script>
 <!-- Mermaid 런타임 설정 — 뷰어와 HTML 내보내기가 함께 읽는 단일 소스. 값은 mermaid-config.js 에만 둔다. -->
 <script src="mermaid-config.js"></script>
 <!-- svg-pan-zoom 3.6.2 — Mermaid 가 생성한 SVG 에 휠 zoom + 드래그 pan + 더블클릭 zoom-in + 컨트롤 아이콘 부여. window.svgPanZoom 으로 노출. -->
-<script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js" integrity="sha384-GGX4llYprEPGp9w5caepn95YWAEflHnsA5ewt+Y+cBEb95og5cXKllnWKSELlzbx" crossorigin="anonymous"></script>
+<script src="assets/vendor/npm/svg-pan-zoom@3.6.2/svg-pan-zoom.min.js" integrity="sha384-GGX4llYprEPGp9w5caepn95YWAEflHnsA5ewt+Y+cBEb95og5cXKllnWKSELlzbx"></script>
 <script>
   // 설정 전역이 없으면 initialize 는 인자 없이 호출된 것처럼 라이브러리 기본값(dagre · light)으로 조용히 성공한다 —
   // 404 난 설정 파일이 "화면은 뜨는데 배치와 색만 다른" 모양으로 남지 않도록 여기서 크게 끊는다.
@@ -116,27 +49,28 @@
 </head>
 <body class="bg-surface text-ink antialiased">
 <div id="root"></div>
-<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
-<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<!-- React 18.3.1 production builds — the development builds are ~11x larger and run extra checks on every render; integrity = sha384 of the umd/*.production.min.js bytes in the npm tarballs -->
+<script src="assets/vendor/npm/react@18.3.1/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
+<script src="assets/vendor/npm/react-dom@18.3.1/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
 <!-- Babel standalone (in-browser JSX 변환) 폐기 — esbuild precompile 경로 (npm run build:jsx) 로 전환. public/dist/*.js 가 빌드 산출물. -->
 <!-- prop-types is a peer dep of recharts UMD; without it window.Recharts fails to register. -->
-<script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js" integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk" crossorigin="anonymous"></script>
+<script src="assets/vendor/npm/prop-types@15.8.1/prop-types.min.js" integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk"></script>
 <!-- recharts 2.15.4 — 2.13.0 release migrated XAxis/YAxis off React.defaultProps to JS default params (function-component deprecation 해소, issue #3615). 2.15.4 = 마지막 2.x patch (3.0 이전), API 무변경 (LineChart/AreaChart/BarChart/ComposedChart/* 동일). React 18.3.1 호환 — react-is override 불필요 (R19 한정 요구). -->
-<script src="https://unpkg.com/recharts@2.15.4/umd/Recharts.js" integrity="sha384-8WLbYxXTeAFm5KD1lWOhUghb4T1QP+Y15d4aEGIFc6zzN2BMObhTK1u7mXiLbp8p" crossorigin="anonymous"></script>
+<script src="assets/vendor/npm/recharts@2.15.4/Recharts.js" integrity="sha384-8WLbYxXTeAFm5KD1lWOhUghb4T1QP+Y15d4aEGIFc6zzN2BMObhTK1u7mXiLbp8p"></script>
 <!-- highlight.js 11 — agent-only YAML/JSON 본문 syntax highlighting (Wave 48 4-format viewer · screen 11 clauded-docs). -->
 <!-- TXT 는 highlight 불요 (plain monospace). MD primary 는 marked 가 처리. github-dark 테마 — Wave 44 dark base 정합. -->
-<!-- cdnjs 의 UMD 빌드 사용 — jsDelivr 의 lib/*.min.js 는 순수 CommonJS (`module.exports`) 라 브라우저에서 ReferenceError 발생. -->
+<!-- @highlightjs/cdn-assets 의 브라우저 빌드 사용 (cdnjs 가 내던 것과 같은 바이트) — highlight.js 패키지의 lib/*.min.js 는 순수 CommonJS (`module.exports`) 라 브라우저에서 ReferenceError 발생. -->
 <!--   · highlight.min.js — UMD guard (`typeof exports/module`) 후 window.hljs 등록 -->
 <!--   · languages/*.min.js — IIFE 로 hljs.registerLanguage 직접 호출 (module reference 없음) -->
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" />
-<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/yaml.min.js" integrity="sha384-7YspHobypEnqY8ZOz2b0dwjM3LBhK18ogJfebE+C5BoXfIOO46DczczxY9GHUK0k" crossorigin="anonymous"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/json.min.js" integrity="sha384-RbRhXcXx5VHUdUaC5R0oV+XBXA5GhkaVCUzK8xN19K3FmtWSHyGVgulK92XnhBsI" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/github-dark.min.css" />
+<script src="assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp"></script>
+<script src="assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/yaml.min.js" integrity="sha384-7YspHobypEnqY8ZOz2b0dwjM3LBhK18ogJfebE+C5BoXfIOO46DczczxY9GHUK0k"></script>
+<script src="assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/json.min.js" integrity="sha384-RbRhXcXx5VHUdUaC5R0oV+XBXA5GhkaVCUzK8xN19K3FmtWSHyGVgulK92XnhBsI"></script>
 <!-- Markdown rendering deps for Outcome 탐색기 (screen 04). marked = parser; DOMPurify = sanitizer (both required, missing one falls back to plain pre). -->
-<script src="https://cdn.jsdelivr.net/npm/marked@13.0.0/marked.min.js" integrity="sha384-XSZM29+lHDRNr0vsG1lQoIsoTlDPZPAAFz59IbvvNOwcOeMcCmxCr21rn8WfRYZT" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous"></script>
+<script src="assets/vendor/npm/marked@13.0.0/marked.min.js" integrity="sha384-XSZM29+lHDRNr0vsG1lQoIsoTlDPZPAAFz59IbvvNOwcOeMcCmxCr21rn8WfRYZT"></script>
+<script src="assets/vendor/npm/dompurify@3.1.6/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a"></script>
 <!-- Lucide 0.469.0 (ISC) — 전체 아이콘 카탈로그를 이름으로 소비 (손수 복사하던 inline SVG path 제거). window.lucide 로 노출, icons[PascalName] = [tag, attrs, children] IconNode. window.UI.Icon(dist/ui.js)이 소비하므로 반드시 dist/ui.js 보다 먼저 로드. -->
-<script src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" integrity="sha384-hJnF5AwidE18GSWTAGHv3ByzzvfNZ1Tcx5y1UUV3WkauuMCEzBJBMSwSt/PUPXnM" crossorigin="anonymous"></script>
+<script src="assets/vendor/npm/lucide@0.469.0/lucide.min.js" integrity="sha384-hJnF5AwidE18GSWTAGHv3ByzzvfNZ1Tcx5y1UUV3WkauuMCEzBJBMSwSt/PUPXnM"></script>
 <!-- Tweaks panel module — exposes window.useTweaks/TweaksPanel/Section/Radio/Color before app.jsx consumes them. MUST load before ui.jsx so app.jsx (loaded last) sees the globals. -->
 <!-- esbuild precompile 산출물 (public/dist/*.js) — npm run build:jsx 로 생성. 로드 순서 (tweaks-panel → ui → screens → app) 는 window-globals 의존성 유지. -->
 <script src="dist/tweaks-panel.js"></script>

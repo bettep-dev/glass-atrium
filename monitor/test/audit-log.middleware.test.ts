@@ -1,5 +1,5 @@
-// audit-log 미들웨어 통합 테스트 (monitor.audit_log re-wiring).
-// 변이 라우트 → audit row · GET/미커버 라우트 → row 없음 · INSERT 실패 격리 · coverage-drift guard (A09 회귀 방지).
+// audit-log middleware integration test (monitor.audit_log re-wiring).
+// mutating route → audit row · GET/uncovered routes → no row · INSERT failure isolation · coverage-drift guard (prevents regression).
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -362,8 +362,8 @@ test("an awaited-intent route whose row cannot be written answers 503 and its ha
   }
 });
 
-// Coverage-drift guard — ROUTE_RESOURCE 가 등록된 모든 변이 라우트의 superset 유지.
-// A09 orphan-class 회귀 방지 — map 등록을 빠뜨린 새 변이 라우트는 silently un-audited 가 됨.
+// Coverage-drift guard — ROUTE_RESOURCE stays a superset of every registered mutating route.
+// Prevents an orphan-class regression — a new mutating route missing its map entry would silently go un-audited.
 
 // Mutating routes that are deliberately NOT audited. Each entry MUST carry a reason so the
 // exclusion is intentional and visible — these are read/export operations using POST for a
@@ -378,20 +378,18 @@ test("an awaited-intent route whose row cannot be written answers 503 and its ha
 //   '/api/telemetry/activation'            — append-only skill/agent activation ingest, one row per
 //                                            spawn; same volume argument, and the telemetry table is
 //                                            its own immutable record.
-//   '/api/queue/sessions/register'         — owner-queue session-side routes: high-volume machine calls
-//   '/api/queue/sessions/deregister'         (SessionStart / SessionEnd hooks, the queue CLI), already
-//   '/api/queue/items'                       recorded in the queue session, item and delivery rows; the
-//   '/api/queue/pending'                     fixed monitor-web actor would mislabel a session as the
-//   '/api/queue/items/:id/ack'               owner. `pending` claims items, so it stays a POST and
-//   '/api/queue/items/:id/withdraw'          keeps the request gate's mutation check.
+//   '/api/queue/items'                     — owner-queue session-side item and delivery routes: high-volume
+//   '/api/queue/pending'                     machine calls (the queue CLI, the harness listener), already
+//   '/api/queue/items/:id/ack'               recorded in the queue item and delivery rows. `pending` claims
+//   '/api/queue/items/:id/withdraw'          items, so it stays a POST and keeps the request gate's mutation
+//                                            check. The session lifecycle routes (register / deregister) are
+//                                            audited, with the session as the row's actor.
 const NON_AUDITED_MUTATIONS: ReadonlySet<string> = new Set([
   "/api/clauded-docs/html-export",
   "/api/clauded-docs/search",
   "/api/outcomes/:id/close",
   "/api/outcomes/close-by-cid",
   "/api/telemetry/activation",
-  "/api/queue/sessions/register",
-  "/api/queue/sessions/deregister",
   "/api/queue/items",
   "/api/queue/pending",
   "/api/queue/items/:id/ack",

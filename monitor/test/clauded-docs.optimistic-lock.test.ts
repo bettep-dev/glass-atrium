@@ -2,7 +2,7 @@
 // fs-error path-leak sanitizer (red-team #21) in routes/clauded-docs.ts.
 // Runner: node:test (built-in) via tsx — npx tsx --test test/clauded-docs.optimistic-lock.test.ts
 //
-// Scope (DB-무접속 단위 테스트, mirrors clauded-docs.search-sql.test.ts): the CAS
+// Scope (DB-free unit tests, mirrors clauded-docs.search-sql.test.ts): the CAS
 // producer (updateClaudedDocRow) and the conflict resolver (replyUpdateCasConflict)
 // both take prisma via DI, so a mock $queryRaw drives them with NO real DB. FS
 // restore is exercised against a real tempdir. Route-level integration (prefix

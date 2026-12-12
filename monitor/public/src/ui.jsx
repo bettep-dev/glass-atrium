@@ -3059,6 +3059,8 @@ function resolveBadge(key) {
 // missing = 실행 행 0개 → info (신규 설치 안전 기본값). '설치됐으나 한 번도 안 뜀' 은
 // 서버(resolveDaemonStatuses)가 설치 앵커(min(started_at)) 기준 시스템이 1 cadence 초과로
 // 떠 있으면 stale(crit)로 승격 — 진짜 신규 설치(cadence 미만)만 info 유지.
+// disabled = the user switched the daemon off (`glass-atrium daemons off`); the server emits it ahead of
+// every clock rule, so a switched-off daemon reads neutral 'Off', never crit 'Overdue'.
 const DAEMON_STATUS_TONE = {
   ok:                { tone: 'ok',      label: BADGE_TONE_META.ok.label },
   partial:           { tone: 'warn',    label: 'Warning' },
@@ -3068,6 +3070,7 @@ const DAEMON_STATUS_TONE = {
   quota_exceeded:    { tone: 'warn',    label: 'Usage limit' },
   apply_failed:      { tone: 'crit',    label: 'Apply failed' },
   apply_unavailable: { tone: 'warn',    label: 'Apply unavailable' },
+  disabled:          { tone: 'neutral', label: 'Off' },
 };
 
 function daemonStatusTone(status) {

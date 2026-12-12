@@ -24,7 +24,7 @@ Applies to all agents.
   - The list gives examples of the class, not the class itself; if unsure, treat a command as index mutation.
 - **Delegation-side half (binds the agent, not only the composer)**: every delegation into a worktree must state one of these contracts in the prompt:
   - `worktree <path> — INDEX OWNER: commit your own work`
-  - `worktree <path> — SHARED: do NOT mutate the index (see the class above); checkpoint to ~/.claude-personal/projects/<home-encoded>/memory/progress-*.md instead`
+  - `worktree <path> — SHARED: do NOT mutate the index (see the class above); checkpoint to ~/.claude/projects/<home-encoded>/memory/progress-*.md instead`
   - Placed in a worktree alongside other concurrent tracks by a delegation that states no contract → treat it as SHARED (the contract above) and ask rather than committing.
   - The token is INDEX OWNER, not SOLE OWNER: it grants sole index mutation, not sole presence.
   - An agent-body obligation to commit incrementally is conditional on holding INDEX OWNER.

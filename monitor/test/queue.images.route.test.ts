@@ -529,7 +529,7 @@ describe("session upload audit", () => {
     assert.equal(response.statusCode, 201, response.body);
     assert.deepEqual(await findAuditRows(201), [
       {
-        actor: "monitor-web",
+        actor: `session:${sessionId}`,
         actionKind: "queue-image.attachments",
         targetTable: "queue-image",
         resultCode: "success",
@@ -538,11 +538,20 @@ describe("session upload audit", () => {
     ]);
   });
 
-  test("a refused upload writes one blocked row naming no session and no image", async () => {
-    const response = await uploadAudited(await seedSession(), Buffer.from("The meadow path ran past the quartz quarry to the harbor.\n"));
+  test("a refused upload writes one blocked row by the uploading session naming no image", async () => {
+    const sessionId = await seedSession();
+    const response = await uploadAudited(sessionId, Buffer.from("The meadow path ran past the quartz quarry to the harbor.\n"));
     assert.equal(response.statusCode, 415, response.body);
     assert.deepEqual(await findAuditRows(415), [
-      { actor: "monitor-web", actionKind: "queue-image.attachments", targetTable: "queue-image", resultCode: "blocked", payload: { method: "POST", route: ROUTE, status_code: 415 } },
+      { actor: `session:${sessionId}`, actionKind: "queue-image.attachments", targetTable: "queue-image", resultCode: "blocked", payload: { method: "POST", route: ROUTE, status_code: 415 } },
+    ]);
+  });
+
+  test("an upload naming no session writes one blocked row by the unknown session, never the page", async () => {
+    const response = await auditedApp.inject({ method: "POST", url: `${ROUTE}?name=shot.png`, headers: { host: HOST, "content-type": "application/octet-stream" }, payload: IMAGE.png });
+    assert.equal(response.statusCode, 400, response.body);
+    assert.deepEqual(await findAuditRows(400), [
+      { actor: "session:-", actionKind: "queue-image.attachments", targetTable: "queue-image", resultCode: "blocked", payload: { method: "POST", route: ROUTE, status_code: 400 } },
     ]);
   });
 });

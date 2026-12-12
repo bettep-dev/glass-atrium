@@ -138,11 +138,16 @@ export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
  */
 export const OUTPUT_CAP_PATTERN = /^[1-9][0-9]{0,5}$/;
 
+// Per-cycle spend ceiling (autoagent self-improvement loop) — the same 2-decimal string form as the per-call caps.
+// Unset ('inherit' → key removed) = no ceiling. Wider band than a single call: it covers every call of one cycle.
+export const CYCLE_BUDGET_MAX_INTEGER_DIGITS = 4;
+export const CYCLE_BUDGET_MIN_USD = 0.05;
+
 export interface TierDomainDef {
   key: TierDomainKey;
   // daemon-config.json key hooks/daemon_config.py reads for this knob.
   daemonConfigKey: string;
-  kind: "effort" | "output-cap";
+  kind: "effort" | "output-cap" | "cycle-budget";
   applyMode: ApplyMode;
 }
 
@@ -173,6 +178,13 @@ export const TIER_DOMAINS: ReadonlyArray<TierDomainDef> = [
     key: "tier.pre_verify_max_output_tokens",
     daemonConfigKey: "pre_verify_max_output_tokens",
     kind: "output-cap",
+    applyMode: "next-cycle",
+  },
+  // hooks/daemon_config.py CYCLE_MAX_BUDGET_USD — once the cycle's charged caps reach it, the rest of the agents wait for the next cycle
+  {
+    key: "tier.cycle_max_budget_usd",
+    daemonConfigKey: "cycle_max_budget_usd",
+    kind: "cycle-budget",
     applyMode: "next-cycle",
   },
 ];
@@ -462,9 +474,27 @@ export function validateTierValue(def: TierDomainDef, value: unknown): string | 
       ? null
       : `must be '${INHERIT_VALUE}' or one of: ${EFFORT_LEVELS.join(", ")}`;
   }
+  if (def.kind === "cycle-budget") {
+    return validateCycleBudgetValue(value);
+  }
   return OUTPUT_CAP_PATTERN.test(value)
     ? null
     : `must be '${INHERIT_VALUE}' or a whole number of tokens from 1 to 999999, no leading zero`;
+}
+
+/** Validation reason for a per-cycle ceiling, or null when valid; 'inherit' (no ceiling) is handled by the caller. */
+function validateCycleBudgetValue(value: string): string | null {
+  if (!BUDGET_VALUE_PATTERN.test(value)) {
+    return `must be '${INHERIT_VALUE}' or have exactly 2 decimal places (e.g. '25.00')`;
+  }
+  const integerDigits = value.split(".", 1)[0].replace(/^0+(?=\d)/, "");
+  if (integerDigits.length > CYCLE_BUDGET_MAX_INTEGER_DIGITS) {
+    return `must not exceed ${CYCLE_BUDGET_MAX_INTEGER_DIGITS} integer digits`;
+  }
+  if (Number.parseFloat(value) < CYCLE_BUDGET_MIN_USD) {
+    return `must be at least '${CYCLE_BUDGET_MIN_USD.toFixed(2)}'`;
+  }
+  return null;
 }
 
 /** One tier knob's daemon-config.json value as the daemon loader resolves it. */
@@ -477,7 +507,16 @@ export type TierFileValue =
 const TIER_FILE_REJECT_TAIL: Readonly<Record<TierDomainDef["kind"], string>> = {
   effort: `tier (allowed: ${EFFORT_LEVELS.join(", ")})`,
   "output-cap": "output cap (allowed: an integer string, 1-999999)",
+  "cycle-budget": 'cycle budget (allowed: a 2-decimal string such as "40.00", or "" for no ceiling)',
 };
+
+/**
+ * The loader's own acceptance rule for a file value.
+ * The cycle ceiling's loader checks only the 2-decimal shape (a malformed value fails closed to '0.00'), so the write-side floor is not applied on read-back.
+ */
+function isTierFileValueAccepted(def: TierDomainDef, raw: string): boolean {
+  return def.kind === "cycle-budget" ? BUDGET_VALUE_PATTERN.test(raw) : validateTierValue(def, raw) === null;
+}
 
 /**
  * Read-back twin of hooks/daemon_config.py → _get_knob_error.
@@ -485,13 +524,13 @@ const TIER_FILE_REJECT_TAIL: Readonly<Record<TierDomainDef["kind"], string>> = {
  * A value the PUT accepts, 'inherit' aside → in effect.
  * Anything else → rejected.
  * 'inherit' → rejected too: the PUT removes the key for it → never a valid file value.
- * A rejected knob stops every daemon cycle (autoagent/daemon_cycle.py → ExitCode.DAEMON_CONFIG_INVALID).
+ * A rejected knob stops every daemon cycle (autoagent/daemon_cycle.py → ExitCode.DAEMON_CONFIG_INVALID); a rejected cycle ceiling instead fails closed to 0.00, so every agent waits.
  */
 export function getTierFileValue(def: TierDomainDef, raw: unknown): TierFileValue {
   if (raw === undefined || raw === null || raw === "") {
     return { state: "unset" };
   }
-  if (typeof raw === "string" && raw !== INHERIT_VALUE && validateTierValue(def, raw) === null) {
+  if (typeof raw === "string" && raw !== INHERIT_VALUE && isTierFileValueAccepted(def, raw)) {
     return { state: "accepted", value: raw };
   }
   return { state: "rejected", reason: `${JSON.stringify(raw)} is not a valid ${TIER_FILE_REJECT_TAIL[def.kind]}` };

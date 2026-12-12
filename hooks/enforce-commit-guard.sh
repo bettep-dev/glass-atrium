@@ -129,6 +129,9 @@ if [[ -d "${LIVE_CHILD_DIR}" ]] \
       "Committing from the main session while ${live_count} delegated child agent(s) appear to be still live — the orchestrator does not commit another agent's work, and a commit taken before an agent's completion is established can capture a half-written tree." \
       "Establish completion from each child's terminal record first, and let the agent that authored the work commit it. ADVISORY ONLY: this note cannot tell worktrees apart (the marker carries no worktree), so a correctly worktree-isolated concurrent agent raises it too — it observes, it does not enforce." \
       "{\"live_children\":${live_count}}"
+    # stderr at exit 0 never reaches the model; a short factual note also goes back as additionalContext.
+    hook_add_advisory "[enforce-commit-guard] GIT-ADV-001: this commit runs from the main session while ${live_count} delegated child agent(s) appear to be still live. Establish each child's completion first and let the agent that wrote the work commit it. The live-child marker carries no worktree, so a correctly isolated concurrent agent also raises this note. Advisory only; the commit proceeds."
+    hook_flush_advisory PreToolUse
   fi
 fi
 
