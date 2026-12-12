@@ -365,6 +365,9 @@ jobs:
               # scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
+              # scripts/test/check-migration-contract.bats reads every migration (the pairing
+              # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'monitor/prisma/migrations/**'
             python:
               - 'autoagent/**'
               - '**/*.py'

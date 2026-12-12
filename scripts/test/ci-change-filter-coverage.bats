@@ -30,6 +30,8 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
 # install and Postgres setup composites, whose step bodies the bash-leg
 # ci-playwright-install-retry.bats and ci-postgres-install-retry.bats also run).
+# The migration bash row stands for every migration, which check-migration-contract.bats reads
+# as its tree check's input.
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -41,6 +43,7 @@ bash glass-atrium
 bash .github/workflows/ci.yml
 bash .github/actions/install-playwright-chromium/action.yml
 bash .github/actions/setup-postgres-peer-auth/action.yml
+bash monitor/prisma/migrations/20261203000000_add_queue_image_uploader/migration.sql
 bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
