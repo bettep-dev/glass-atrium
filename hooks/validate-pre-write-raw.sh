@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit) raw-ingestion gate for wiki/raw/*.md (1 URL = 1 immutable file), no bypass.
-# Blocks (exit 2): V1 frontmatter fields · V2 single URL · V5 50KB · V6 body envelope · V7 any Edit · V8 symlinked destination.
+# Blocks (exit 2): V1 frontmatter fields · V2 single URL · V5 50KB · V6 body envelope · V7 any Edit · V8 symlinked destination
+# · SCOPE-012 a failure of the gate itself (unreadable envelope, or any unexpected error once the path is in the raw store).
 # V6 is self-suppression-proof: path-keyed and agent-id-independent, it runs outside the process that fetched the content.
 #
 # Honest limits:
@@ -41,7 +42,41 @@ case "${TOOL_NAME}" in
   *) exit 0 ;;
 esac
 
-FILE_PATH=$(printf "%s" "${INPUT}" | jq -r '.tool_input.file_path // ""' 2>/dev/null)
+# One tool_input string on stdout, read without jq: the trigger decision and the content checks must
+# not hang on a tool whose failure (a broken ~/.jq, jq off PATH) would end this script with jq's own
+# status — any exit other than 2 reads as allow. Bytes are written directly, so the locale's stdout
+# encoding cannot fail the read either. rc≠0 = the envelope could not be read.
+# shellcheck disable=SC2016  # Python source, not shell expansion
+readonly RAW_FIELD_PY='
+import json, sys
+d = json.load(sys.stdin)
+ti = d.get("tool_input") if isinstance(d, dict) else None
+v = ti.get(sys.argv[1]) if isinstance(ti, dict) else None
+if v is None or v is False:
+    v = ""
+elif not isinstance(v, str):
+    v = json.dumps(v)
+sys.stdout.buffer.write(v.encode("utf-8", "replace"))
+'
+
+# Args: $1=tool_input field name.
+get_raw_field() {
+  printf '%s' "${INPUT}" | python3 -I -S -c "${RAW_FIELD_PY}" "${1}" 2>/dev/null
+}
+
+# Block on a failure of the gate itself. Args: $1=what failed.
+block_internal() {
+  emit_error "SCOPE-012" "block" \
+    "Raw-store gate internal error — blocking (fail closed): ${1}" \
+    "Retry the write; if it repeats, check that python3 runs and report the hook failure" \
+    "{}"
+  exit 2
+}
+
+# The tool name parsed a moment ago, so a failed path read is the gate's own fault, not an absent
+# field (that reads as empty): without the path the raw store cannot be ruled out → block.
+# shellcheck disable=SC2310  # the reader's status is the verdict
+FILE_PATH=$(get_raw_field "file_path") || block_internal "the write's file_path could not be read"
 [[ -z "${FILE_PATH}" ]] && exit 0
 
 # Physical path of ${1}, which need not exist yet: canonicalize the deepest EXISTING ancestor, re-append the missing tail.
@@ -85,6 +120,11 @@ case "${FILE_PATH}" in
     ;;
 esac
 
+# The destination is in the raw store: from here an unexpected failure blocks, since any exit other
+# than 2 would let the write land unvalidated. The trap acts in the hook's own shell only — set -E
+# carries it into every $( ) subshell, where the caller answers the failure.
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_internal "unexpected failure at line ${LINENO}"; fi' ERR
+
 # V7: no sanctioned Edit flow exists (Edit-based envelope backfill included) → any Edit blocks; correction = full-content Write over the file.
 if [[ "${TOOL_NAME}" = "Edit" ]]; then
   emit_error "SCOPE-007" "block" \
@@ -104,7 +144,8 @@ if [[ -L "${FILE_PATH}" ]] || [[ -L "${PARENT_DIR}" ]]; then
   exit 2
 fi
 
-CONTENT=$(printf "%s" "${INPUT}" | jq -r '.tool_input.content // ""' 2>/dev/null)
+# shellcheck disable=SC2310  # the reader's status is the verdict
+CONTENT=$(get_raw_field "content") || block_internal "the write's content could not be read"
 
 VIOLATIONS=()
 
