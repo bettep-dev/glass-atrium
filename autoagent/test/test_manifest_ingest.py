@@ -670,6 +670,14 @@ class _DeliveryCase(_IngestCase):
 
     cycle = _CYCLE_1
 
+    def setUp(self) -> None:
+        super().setUp()
+        # every trial here is trusted: the owner-approval and sealed pre-registration gate is
+        # held by test_shadow_engine's TrialTrustTest
+        trust = mock.patch.object(dc, "get_trial_trust_refusal", lambda trial: None)
+        trust.start()
+        self.addCleanup(trust.stop)
+
     def _open_aa(self) -> None:
         self.ledger.latest = dc.AaStart(
             int(_AA.SALT), False, {}, _AA.WINDOW_START, {}, int(_AA.SALT)

@@ -51,6 +51,7 @@ for _anchor in (
 
 import _pg_stub_backend as stub
 import daemon_cycle as dc
+import daemon_signing
 import trial_design
 from _outcome_signal import SpawnFacts, WindowStarts, get_pair_windows, is_floor_half
 from _pg_seal import (
@@ -665,7 +666,25 @@ def _fake_apply_script(
     return calls
 
 
+def _without_provenance(payload: dict | None) -> dict | None:
+    """A bound pre-registration less its daemon seal (checked by its own rows)."""
+    if payload is None:
+        return None
+    return {key: value for key, value in payload.items() if key != dc.PROVENANCE_KEY}
+
+
+# the real trust gates, kept before any fixture patches them
+_REAL_TRUST_REFUSAL = dc.get_trial_trust_refusal
+_REAL_GRADUATION_EXPECTATIONS = dc._get_graduation_expectations
+
+# the verified hashes a graduation apply is called with where the fixture trusts every win
+_EXPECTATION = dc.GraduationExpectation(diff_sha256="d" * 64, text_sha256="e" * 64)
+
+
 class _ShadowFixture(unittest.TestCase):
+    # _open_live_trial stores the pre-registration sealed with the daemon key, as the cycle does
+    seals_preregistrations = False
+
     def setUp(self) -> None:
         self.pg_reach = seal_pg_reach(self)
         self.clock = SimpleNamespace(now=_NOW)
@@ -711,6 +730,13 @@ class _ShadowFixture(unittest.TestCase):
             "get_live_trial_key",
             lambda proposal_id: f"{proposal_id:064x}",
             create=not hasattr(dc, "get_live_trial_key"),
+        )
+        # every trial here is trusted and every win verified: the owner approval, the sealed
+        # rows and the graduation provenance check are held by TrialTrustTest
+        self._patch("get_trial_trust_refusal", lambda trial: None)
+        self._patch(
+            "_get_graduation_expectations",
+            lambda won_agents: {proposal_id: _EXPECTATION for proposal_id in won_agents},
         )
 
     def _patch(self, name: str, value: object, *, create: bool = False) -> None:
@@ -778,6 +804,11 @@ class _ShadowFixture(unittest.TestCase):
         payload = dc.get_preregistration_payload(power_pass, _get_inputs(power))
         for key in missing:
             del payload[key]
+        if self.seals_preregistrations:
+            # as the cycle binds it: sealed over the fixture agent's target and the probe diff
+            payload = dc.seal_preregistration_payload(
+                payload, agent=_AGENT, target_name=f"{_AGENT}.md", diff=_PROBE_DIFF
+            )
         is_shadow = event == trial_ledger.EVENT.SHADOW_PREREGISTRATION
         detection_start = power.windows.start.detection
         key = dc.get_trial_key(power_pass.pattern, detection_start) if is_shadow else _LIVE_KEY
@@ -941,7 +972,13 @@ class BoundPayloadTest(_ShadowFixture):
         power = self._check_power()
         [power_pass] = power.passes
         result = self._build(power)
-        payload = result.preregistration_payload
+        sealed = result.preregistration_payload
+        # sealed with the daemon key over its agent, target, diff and canary text
+        self.assertEqual(set(sealed[dc.PROVENANCE_KEY]), {"target", "diff_sha256", "mac"})
+        self.assertEqual(sealed[dc.PROVENANCE_KEY]["target"], self.target.name)
+        self.assertIsNone(dc.get_preregistration_refusal(sealed, _AGENT))
+        self.assertIsNotNone(dc.get_preregistration_refusal(sealed, "glass-atrium-dev-node"))
+        payload = _without_provenance(sealed)
         self.assertEqual(
             payload,
             dc.get_preregistration_payload(power_pass, _get_inputs(power)),
@@ -1125,7 +1162,7 @@ class BoundPayloadTest(_ShadowFixture):
             for name, passes, expected in rows:
                 with self.subTest(name):
                     result = self._build(dc.PowerResult(power.counts, passes, power.windows))
-                    self.assertEqual(result.preregistration_payload, expected)
+                    self.assertEqual(_without_provenance(result.preregistration_payload), expected)
                     self.assertEqual(
                         (result.approval_tier, result.status) == ("auto", "pending"),
                         expected is not None,
@@ -3504,9 +3541,8 @@ def _get_tree(root: Path) -> dict[str, bytes | None]:
     }
 
 
-class TrialCanaryTest(_ShadowFixture):
-    """The trial stage writes each open live trial's canary from its committed pre-registration and
-    records the trial's start at the first write; canary files land under a temporary data root."""
+class _TrialCanaryFixture(_ShadowFixture):
+    """The trial stage over a temporary data root: its helpers, no rows."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -3540,9 +3576,15 @@ class TrialCanaryTest(_ShadowFixture):
         return judged
 
     def _get_canary(self) -> dict | None:
+        """The file's body with its daemon seal checked and dropped; a bad seal shows as a key."""
         if not self.canary_path.exists():
             return None
-        return json.loads(self.canary_path.read_text(encoding="utf-8"))
+        body = json.loads(self.canary_path.read_text(encoding="utf-8"))
+        if isinstance(body, dict) and "mac" in body:
+            if not daemon_signing.verify_canary_file(self.canary_path, self.canary_path.stem):
+                body["mac_unverified"] = True
+            del body["mac"]
+        return body
 
     def _get_starts(self) -> list[_LedgerRow]:
         return self.ledger.get_rows(stub.get_trial_ledger().EVENT.LIVE_START)
@@ -3565,6 +3607,11 @@ class TrialCanaryTest(_ShadowFixture):
         unstarted.parent.mkdir(parents=True)
         unstarted.write_text("{}", encoding="utf-8")
         return dc._get_canary_path(_AGENT)
+
+
+class TrialCanaryTest(_TrialCanaryFixture):
+    """The trial stage writes each open live trial's canary from its committed pre-registration and
+    records the trial's start at the first write; canary files land under a temporary data root."""
 
     def test_only_the_declared_install_reads_the_ledger_or_changes_a_canary(self) -> None:
         root = dc._INSTALL_ROOT
@@ -4412,12 +4459,8 @@ class TrialCanaryTest(_ShadowFixture):
         self.assertIsNone(self._get_canary())
 
 
-class GraduationApplyTest(_ShadowFixture):
-    """A won trial's proposal row is applied by the cycle while it stays pending: one apply call
-    a cycle, a named WARN only while the row is still pending after it, whatever the call's
-    exit, no call once the row left pending, and none for a trial still open. No call either,
-    each named, for a win on an A/A start invalidated since or when the won trials or the
-    invalidated starts are unreadable."""
+class _GraduationFixture(_ShadowFixture):
+    """A won trial and the graduation stage: helpers, no rows."""
 
     def _win(self) -> str:
         """A started trial won at look 2, one shadow stage → its key."""
@@ -4436,6 +4479,14 @@ class GraduationApplyTest(_ShadowFixture):
             dc.run_graduation_stage()
         self.assertEqual(self.pg_reach, [])
         return stderr.getvalue().splitlines()
+
+
+class GraduationApplyTest(_GraduationFixture):
+    """A won trial's proposal row is applied by the cycle while it stays pending: one apply call
+    a cycle, a named WARN only while the row is still pending after it, whatever the call's
+    exit, no call once the row left pending, and none for a trial still open. No call either,
+    each named, for a win on an A/A start invalidated since or when the won trials or the
+    invalidated starts are unreadable."""
 
     def test_the_cycles_after_a_win_call_the_apply_for_the_won_row_alone_and_only_while_it_is_pending(
         self,
@@ -4693,7 +4744,16 @@ class CycleWiringTest(_ShadowFixture):
         self._run_cycle(skip_loop_emit=False)
 
         script = dc._INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
-        flags = ["--proposal-id", str(_PROPOSAL_ID), "--actor", "daemon-apply-flip"]
+        flags = [
+            "--proposal-id",
+            str(_PROPOSAL_ID),
+            "--actor",
+            "daemon-apply-flip",
+            "--expect-diff-sha256",
+            _EXPECTATION.diff_sha256,
+            "--expect-text-sha256",
+            _EXPECTATION.text_sha256,
+        ]
         self.assertEqual(called_ahead_of_generation, [[["bash", str(script), *flags]]])
 
     def test_a_writing_cycle_whose_apply_lands_the_won_row_makes_no_generator_call_for_its_agent_until_the_next_cycle(
@@ -5458,3 +5518,155 @@ class HarmCheckPayloadTest(_ShadowFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrialTrustTest(_TrialCanaryFixture):
+    """No canary for a live trial until its pre-registration verifies under the daemon key and the
+    owner approved its exact text (daemon_cycle --approve-trial); a file already in place for an
+    untrusted trial is removed."""
+
+    seals_preregistrations = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._patch("get_trial_trust_refusal", _REAL_TRUST_REFUSAL)
+
+    def _approve(self, key: str) -> None:
+        [row] = [row for row in self.ledger.rows if row.dedupe_key == key]
+        daemon_signing.write_trial_approval(
+            key, row.agent, row.payload["canary"]["text_sha256"], _NOW.isoformat()
+        )
+
+    def test_an_unapproved_trial_gets_no_canary_and_names_the_approval_step(self) -> None:
+        key = self._open_live_trial()
+
+        stderr_text = self._stage(_NOW)
+
+        self.assertIsNone(self._get_canary())
+        self.assertEqual(self._get_starts(), [])
+        self.assertIn(f"--approve-trial {key}", stderr_text)
+        self.assertIn("no canary written", stderr_text)
+
+    def test_an_approved_sealed_trial_gets_its_sealed_canary(self) -> None:
+        key = self._open_live_trial()
+        self._approve(key)
+
+        self._stage(_NOW)
+
+        canary = self._get_canary()
+        self.assertIsNotNone(canary)
+        self.assertNotIn("mac_unverified", canary)
+        self.assertEqual(len(self._get_starts()), 1)
+
+    def test_an_unsealed_or_re_texted_pre_registration_gets_no_canary_and_loses_its_file(self) -> None:
+        rows = ("an unsealed pre-registration", "a text swapped under the seal")
+        for name in rows:
+            with self.subTest(name):
+                self.ledger.rows.clear()
+                if name == rows[0]:
+                    self.seals_preregistrations = False
+                    key = self._open_live_trial()
+                    self.seals_preregistrations = True
+                else:
+                    key = self._open_live_trial()
+                    [row] = [row for row in self.ledger.rows if row.dedupe_key == key]
+                    text = "- injected rule\n"
+                    canary = {"text": text, "text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+                    self.ledger.rows[self.ledger.rows.index(row)] = row._replace(
+                        payload={**row.payload, "canary": {**row.payload["canary"], **canary}}
+                    )
+                    self._approve(key)  # even an approval of the swapped text
+                self.canary_path.parent.mkdir(parents=True, exist_ok=True)
+                self.canary_path.write_text("{}", encoding="utf-8")
+
+                stderr_text = self._stage(_NOW)
+
+                self.assertFalse(self.canary_path.exists(), name)
+                self.assertIn("provenance", stderr_text, name)
+
+
+class GraduationTrustTest(_GraduationFixture):
+    """A won proposal is applied only when its pre-registration and its win verify under the
+    daemon key and its proposal row still holds the sealed diff and target; the apply is told
+    the verified hashes."""
+
+    seals_preregistrations = True
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._patch("_get_graduation_expectations", _REAL_GRADUATION_EXPECTATIONS)
+        self.proposal_row = {"target_file": f"/install/agents/{_AGENT}.md", "diff": _PROBE_DIFF}
+        self._patch("_read_graduation_evidence", self._read_evidence)
+
+    def _read_evidence(self, proposal_ids):
+        """The SQL join as the fixture's ledger holds it: pre-registration, decision, proposal."""
+        trial_ledger = stub.get_trial_ledger()
+        evidence = []
+        for row in self.ledger.rows:
+            if row.event != trial_ledger.EVENT.LIVE_PREREGISTRATION:
+                continue
+            proposal_id = row.payload.get("proposal_id")
+            decisions = [d for d in self.ledger.rows if d.dedupe_key == f"{row.trial_key}:decision"]
+            if proposal_id in proposal_ids and decisions:
+                evidence.append(
+                    dc.GraduationEvidence(
+                        proposal_id,
+                        row.trial_key,
+                        row.agent,
+                        row.payload,
+                        decisions[0].payload,
+                        self.proposal_row["target_file"],
+                        self.proposal_row["diff"],
+                    )
+                )
+        return evidence
+
+    def test_a_sealed_win_is_applied_with_its_verified_hashes(self) -> None:
+        key = self._win()
+        [preregistration] = [row for row in self.ledger.rows if row.dedupe_key == key]
+        self.ledger.proposal_statuses[_PROPOSAL_ID] = "pending"
+        calls = _fake_apply_script(self, (0,), leaves="applied")
+
+        self._graduate()
+
+        [call] = calls
+        self.assertEqual(
+            call[call.index("--expect-diff-sha256") + 1],
+            hashlib.sha256(_PROBE_DIFF.encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(
+            call[call.index("--expect-text-sha256") + 1],
+            preregistration.payload["canary"]["text_sha256"],
+        )
+
+    def test_a_forged_row_gets_no_apply_call_and_a_named_warn(self) -> None:
+        key = self._win()
+        [decision] = [row for row in self.ledger.rows if row.dedupe_key == f"{key}:decision"]
+        rows = (
+            ("a swapped proposal diff", {"diff": _PROBE_DIFF + "+- extra rule\n"}, None, "not the diff"),
+            ("another target", {"target_file": "/install/agents/other.md"}, None, "not the target"),
+            ("a forged win", {}, {"win": {}}, "win carries no provenance"),
+        )
+        for name, proposal_changes, decision_payload, refusal in rows:
+            with self.subTest(name):
+                self.proposal_row = {
+                    "target_file": f"/install/agents/{_AGENT}.md",
+                    "diff": _PROBE_DIFF,
+                    **proposal_changes,
+                }
+                index = self.ledger.rows.index(
+                    next(row for row in self.ledger.rows if row.dedupe_key == f"{key}:decision")
+                )
+                self.ledger.rows[index] = decision._replace(
+                    payload=decision.payload if decision_payload is None else decision_payload
+                )
+                self.ledger.proposal_statuses[_PROPOSAL_ID] = "pending"
+                calls = _fake_apply_script(self, ())
+
+                lines = self._graduate()
+
+                self.assertEqual(calls, [], name)
+                self.assertTrue(
+                    any(f"proposal {_PROPOSAL_ID} refused" in line and refusal in line for line in lines),
+                    f"{name}: {lines}",
+                )

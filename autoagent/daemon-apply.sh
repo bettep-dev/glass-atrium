@@ -270,6 +270,12 @@
 #          pre-registered, so 27 and 28 never compete on a real row) and ahead of the parked guard,
 #          so a refused leg makes no psycopg connect. Nothing applied, row left as it was.
 #          Does NOT collide with 0/2-27.
+#
+# Graduation-expectation exit code (--expect-diff-sha256 / --expect-text-sha256, which the cycle's
+# graduation passes after verifying the trial's sealed rows):
+#     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
+#          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
+#          names it now. Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -413,9 +419,23 @@ REVIEW_ACTOR="${REVIEW_ACTOR_FLIP}"
 # daemon_cycle.py path for the regen call (env-overridable for test isolation).
 # Default is facade-safe: SCRIPT_DIR is the realpathed self dir (real tree).
 DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
+# Graduation's verified expectations (daemon_cycle._get_graduation_expectations): the sha256 of
+# the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
+# Set → the single proposal is applied only when the row read here still holds that diff and its
+# trial that hash (exit 29 otherwise), so a row rewritten after the cycle verified it never lands.
+EXPECT_DIFF_SHA256=""
+EXPECT_TEXT_SHA256=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --expect-diff-sha256)
+            EXPECT_DIFF_SHA256="${2:?--expect-diff-sha256 requires a value}"
+            shift 2
+            ;;
+        --expect-text-sha256)
+            EXPECT_TEXT_SHA256="${2:?--expect-text-sha256 requires a value}"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -491,6 +511,15 @@ if [[ -n "${PROPOSAL_ID}" ]] && ! [[ "${PROPOSAL_ID}" =~ ^[1-9][0-9]*$ ]]; then
     printf '[daemon-apply] FATAL: --proposal-id must be a positive integer (got %s)\n' \
         "${PROPOSAL_ID}" >&2
     exit 2
+fi
+
+# The expectations are graduation's: both or neither, each 64 lowercase hex, single mode only.
+if [[ -n "${EXPECT_DIFF_SHA256}${EXPECT_TEXT_SHA256}" ]]; then
+    if ! [[ "${EXPECT_DIFF_SHA256}" =~ ^[0-9a-f]{64}$ && "${EXPECT_TEXT_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
+        || [[ -z "${PROPOSAL_ID}" ]]; then
+        printf '[daemon-apply] FATAL: --expect-diff-sha256 and --expect-text-sha256 go together, each 64 lowercase hex digits, with --proposal-id\n' >&2
+        exit 2
+    fi
 fi
 
 # --auto-regen is single-mode ONLY (the batch backlog NEVER auto-regens, by
@@ -1316,6 +1345,7 @@ select_single_proposal() {
         assert_apply_record_table
     fi
     assert_trial_decision_state
+    assert_expected_diff "${diff_b64}"
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
@@ -1339,10 +1369,19 @@ assert_trial_decision_state() {
         exit 27
     fi
     case "${answer%%|*}" in
-        '') return 0 ;;
+        '')
+            # graduation verified a trial: a proposal no trial names now is not the one it verified
+            if [[ -n "${EXPECT_TEXT_SHA256}" ]]; then
+                refuse_unexpected_row 'no live trial names it now'
+            fi
+            return 0
+            ;;
         won)
             if [[ "${REVIEW_ACTOR}" == "${REVIEW_ACTOR_FLIP}" ]]; then
                 TRIAL_TEXT_SHA256="${answer#*|}"
+                if [[ -n "${EXPECT_TEXT_SHA256}" && "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
+                    refuse_unexpected_row "its trial's canary text hash is not the verified ${EXPECT_TEXT_SHA256}"
+                fi
                 return 0
             fi
             leg="won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
@@ -1353,6 +1392,26 @@ assert_trial_decision_state() {
     (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — its live trial is %s; nothing applied, row left as it was\n' \
         "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "${leg}") >&2 || true # GA-ABSORB[handled@exit 27]: the exit is the verdict
     exit 27
+}
+
+# refuse_unexpected_row REASON — exit 29: the row read here is not the one graduation verified.
+refuse_unexpected_row() {
+    (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
+        "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "$1") >&2 || true # GA-ABSORB[handled@exit 29]: the exit is the verdict
+    exit 29
+}
+
+# assert_expected_diff DIFF_B64 — exit 29 unless the stored diff (base64 of its UTF-8 bytes, as the
+# lookup encodes it) hashes to EXPECT_DIFF_SHA256; no expectation → nothing checked.
+assert_expected_diff() {
+    local actual
+    [[ -n "${EXPECT_DIFF_SHA256}" ]] || return 0
+    if ! actual="$(python3 -I -S -c 'import base64, hashlib, sys; print(hashlib.sha256(base64.b64decode(sys.argv[1], validate=True)).hexdigest())' "$1" 2>/dev/null)"; then
+        actual=''
+    fi
+    if [[ "${actual}" != "${EXPECT_DIFF_SHA256}" ]]; then
+        refuse_unexpected_row "its stored diff is not the verified diff (sha256 ${EXPECT_DIFF_SHA256})"
+    fi
 }
 
 # get_trial_decision_state — print `state|text_sha256` for the live pre-registration naming

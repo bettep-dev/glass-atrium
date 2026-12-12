@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -376,6 +377,8 @@ class ProposalStatusSent(unittest.TestCase):
                     "_pg_read_spawn_facts",
                     lambda names, _windows: (None, {name: [] for name in names}),
                 ),
+                # the bound payload is sealed with the daemon key → a key under this data root only
+                mock.patch.dict(os.environ, {"GA_DATA_ROOT": tmp}),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
                 return dc.build_patch_result(
