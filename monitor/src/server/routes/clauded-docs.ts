@@ -49,6 +49,7 @@ import {
   computePlainPath,
   getHtmlBodyRoot,
   getHtmlRoot,
+  isTargetExistsError,
   pathExists,
   type PlainExtensionToken,
   readFileUtf8,
@@ -637,15 +638,11 @@ async function handleCreateHtmlBody(
   const dupCheck = await checkDuplicateContent(request, reply, prisma, conversion.contentHash);
   if (dupCheck !== "ok") return dupCheck;
 
-  const slugResult = await pickAvailableSlug(request, reply, parsed.title, createdAt, "html");
+  const slugResult = await writeNewBodyFile(
+    request, reply, parsed.title, createdAt, "html", sanitized, "/api/clauded-docs (POST)",
+  );
   if (slugResult === null) return reply as never;
   const { bodyPath } = slugResult;
-
-  try {
-    await writeFileAtomic(bodyPath, sanitized, { overwrite: false });
-  } catch (error) {
-    return failWithFs(request, reply, "/api/clauded-docs (POST)", error);
-  }
 
   let inserted: ClaudedDocDbRow;
   try {
@@ -716,15 +713,11 @@ async function handleCreatePlainBody(
   const dupCheck = await checkDuplicateContent(request, reply, prisma, conversion.contentHash);
   if (dupCheck !== "ok") return dupCheck;
 
-  const slugResult = await pickAvailableSlug(request, reply, parsed.title, createdAt, format);
+  const slugResult = await writeNewBodyFile(
+    request, reply, parsed.title, createdAt, format, body, `/api/clauded-docs (POST ${format})`,
+  );
   if (slugResult === null) return reply as never;
   const { bodyPath } = slugResult;
-
-  try {
-    await writeFileAtomic(bodyPath, body, { overwrite: false });
-  } catch (error) {
-    return failWithFs(request, reply, `/api/clauded-docs (POST ${format})`, error);
-  }
 
   let inserted: ClaudedDocDbRow;
   try {
@@ -1833,9 +1826,11 @@ async function handleUpdateHtmlBody(
   let oldPathToRemove: string | null = null;
   if (needsPathSwap) {
     // Existing `.md` row → issue a new `.html` path.
+    // The new path is reserved and written in one create-only step (a fresh
+    // file has no previous content to snapshot).
     const createdAt = existing.created_at;
-    const slugResult = await pickAvailableSlug(
-      request, reply, existing.title, createdAt, "html",
+    const slugResult = await writeNewBodyFile(
+      request, reply, existing.title, createdAt, "html", sanitized, "/api/clauded-docs/:id (PUT)",
     );
     if (slugResult === null) return reply as never;
     bodyPath = slugResult.bodyPath;
@@ -1850,12 +1845,14 @@ async function handleUpdateHtmlBody(
   }
 
   // Snapshot previous content for rollback BEFORE the new write.
-  const prevContent = await readFileUtf8(bodyPath).catch(() => null);
+  const prevContent = needsPathSwap ? null : await readFileUtf8(bodyPath).catch(() => null);
 
-  try {
-    await writeFileAtomic(bodyPath, sanitized, { overwrite: !needsPathSwap });
-  } catch (error) {
-    return failWithFs(request, reply, "/api/clauded-docs/:id (PUT)", error);
+  if (!needsPathSwap) {
+    try {
+      await writeFileAtomic(bodyPath, sanitized, { overwrite: true });
+    } catch (error) {
+      return failWithFs(request, reply, "/api/clauded-docs/:id (PUT)", error);
+    }
   }
 
   const restoreArgs: HtmlRestoreArgs = {
@@ -1963,8 +1960,9 @@ async function handleUpdatePlainBody(
   let bodyPath = existing.html_path;
   let oldPathToRemove: string | null = null;
   if (needsPathSwap) {
-    const slugResult = await pickAvailableSlug(
-      request, reply, existing.title, existing.created_at, format,
+    const slugResult = await writeNewBodyFile(
+      request, reply, existing.title, existing.created_at, format, body,
+      `/api/clauded-docs/:id (PUT ${format})`,
     );
     if (slugResult === null) return reply as never;
     bodyPath = slugResult.bodyPath;
@@ -1978,12 +1976,14 @@ async function handleUpdatePlainBody(
     }
   }
 
-  const prevContent = await readFileUtf8(bodyPath).catch(() => null);
+  const prevContent = needsPathSwap ? null : await readFileUtf8(bodyPath).catch(() => null);
 
-  try {
-    await writeFileAtomic(bodyPath, body, { overwrite: !needsPathSwap });
-  } catch (error) {
-    return failWithFs(request, reply, `/api/clauded-docs/:id (PUT ${format})`, error);
+  if (!needsPathSwap) {
+    try {
+      await writeFileAtomic(bodyPath, body, { overwrite: true });
+    } catch (error) {
+      return failWithFs(request, reply, `/api/clauded-docs/:id (PUT ${format})`, error);
+    }
   }
 
   const restoreArgs: HtmlRestoreArgs = {
@@ -2512,6 +2512,45 @@ async function pickAvailableSlug(
     "slug collision retries exhausted",
   );
   reply.code(500).send({ error: "internal" });
+  return null;
+}
+
+// A create-only write that loses a race for its slug picks again: the winner's
+// file now exists, so the next pick moves past it. Bounded so a pathological
+// loop can never spin.
+const SLUG_WRITE_RACE_MAX_TRIES = 8;
+
+/**
+ * Picks a free slug and writes `body` there in ONE create-only step
+ * (writeFileAtomic overwrite:false fails with EEXIST instead of replacing).
+ * pickAvailableSlug's existence probe alone is a check-then-act: two
+ * concurrent requests with the same title both saw the path free and the
+ * second rename silently replaced the first file, leaving two rows on one
+ * body. Returns null with the reply populated on failure.
+ */
+async function writeNewBodyFile(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  title: string,
+  createdAt: Date,
+  kind: DocFormatToken,
+  body: string,
+  route: string,
+): Promise<PickedSlugPaths | null> {
+  for (let attempt = 0; attempt < SLUG_WRITE_RACE_MAX_TRIES; attempt += 1) {
+    const picked = await pickAvailableSlug(request, reply, title, createdAt, kind);
+    if (picked === null) return null;
+    try {
+      await writeFileAtomic(picked.bodyPath, body, { overwrite: false });
+      return picked;
+    } catch (error) {
+      if (isTargetExistsError(error)) continue;
+      failWithFs(request, reply, route, error);
+      return null;
+    }
+  }
+  request.log.error({ route, attempts: SLUG_WRITE_RACE_MAX_TRIES }, "slug write race retries exhausted");
+  reply.code(503).send({ error: "filesystem_unavailable", reason: "fs error (EEXIST)" });
   return null;
 }
 

@@ -5,7 +5,7 @@
 // POSIX rename(2)) so a reader never sees a partial file.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -166,8 +166,15 @@ export function assertPathInsideRoot(candidate: string, root: string): void {
  *   3. POSIX rename(2) — atomic on same filesystem
  * On any failure, the temp file is cleaned up.
  *
- * `overwrite: false` + existing target → throws (idempotency: route layer
- * uses this for create-only flows; update flows pass true).
+ * `overwrite: false` + existing target → throws a `TargetExistsError` (code
+ * EEXIST). The check and the write are ONE atomic step: the temp file is
+ * hard-linked to the target (link(2) fails when the target exists) instead of
+ * renamed over it, so two concurrent create-only writes to the same path can
+ * never both succeed (rename would silently replace the first). On a
+ * filesystem without hard links the target is first reserved with an
+ * exclusive create ('wx') and then replaced by rename. The route layer uses
+ * create-only for new paths and retries the next slug on EEXIST; update flows
+ * pass true.
  */
 export interface AtomicWriteOptions {
   overwrite: boolean;
@@ -178,12 +185,6 @@ export async function writeFileAtomic(
   body: string,
   options: AtomicWriteOptions,
 ): Promise<void> {
-  if (!options.overwrite) {
-    const exists = await pathExists(targetPath);
-    if (exists) {
-      throw new Error(`target exists, overwrite=false: ${targetPath}`);
-    }
-  }
   await mkdir(dirname(targetPath), { recursive: true });
   // Per-process unique temp path. UUID v4 (8-hex slice) eliminates module-level
   // mutable counter — survives hot reload / module re-evaluation. pid retained
@@ -191,14 +192,75 @@ export async function writeFileAtomic(
   const tempPath = `${targetPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
   try {
     await writeFile(tempPath, body, { encoding: "utf8" });
-    // POSIX rename — overwrites destination atomically (no partial-write window).
-    await rename(tempPath, targetPath);
+    if (options.overwrite) {
+      // POSIX rename — overwrites destination atomically (no partial-write window).
+      await rename(tempPath, targetPath);
+    } else {
+      await publishCreateOnly(tempPath, targetPath);
+    }
   } catch (error) {
     // Best-effort cleanup; ignore secondary failure (no file to remove if write
     // failed before creation).
     await rm(tempPath, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+/** Thrown by a create-only write whose target already exists (code EEXIST). */
+export class TargetExistsError extends Error {
+  readonly code = "EEXIST";
+  constructor(targetPath: string) {
+    super(`target exists, overwrite=false: ${targetPath}`);
+    this.name = "TargetExistsError";
+  }
+}
+
+/** True for a create-only write that lost to an existing target. */
+export function isTargetExistsError(error: unknown): boolean {
+  return error instanceof TargetExistsError;
+}
+
+// errno values meaning "this filesystem has no hard links" (e.g. exFAT, some
+// network mounts) — only these fall back to the reserve-then-rename path.
+const NO_HARDLINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK"]);
+
+/**
+ * Publishes a fully written temp file at `targetPath` only if nothing is there
+ * yet. The temp file is removed on success; on failure the caller's catch
+ * removes it.
+ */
+async function publishCreateOnly(tempPath: string, targetPath: string): Promise<void> {
+  try {
+    await link(tempPath, targetPath);
+  } catch (error) {
+    if (errnoCode(error) === "EEXIST") throw new TargetExistsError(targetPath);
+    if (!NO_HARDLINK_CODES.has(errnoCode(error) ?? "")) throw error;
+    let reservation;
+    try {
+      reservation = await open(targetPath, "wx");
+    } catch (openError) {
+      if (errnoCode(openError) === "EEXIST") throw new TargetExistsError(targetPath);
+      throw openError;
+    }
+    await reservation.close();
+    try {
+      await rename(tempPath, targetPath);
+    } catch (renameError) {
+      // Release the empty reservation so the slug is not burned by a failure.
+      await rm(targetPath, { force: true }).catch(() => {});
+      throw renameError;
+    }
+    return;
+  }
+  await rm(tempPath, { force: true });
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (error !== null && typeof error === "object" && "code" in error) {
+    const { code } = error as { code: unknown };
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
 }
 
 /** Reads a UTF-8 file. Throws on missing/permission/encoding failure. */
