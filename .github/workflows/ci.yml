@@ -1067,6 +1067,19 @@ jobs:
           # the peer-auth role always matches the runner's actual OS user.
           echo "MONITOR_TEST_DATABASE_URL=$TEST_DB_URL" >>"$GITHUB_ENV"
 
+      # The schema-absent database the reject-buckets and loop-suppression route suites read through
+      # MONITOR_TEST_LABEL_ABSENT_DATABASE_URL; unset, their two rows skip. The script applies every
+      # migration but the ones it lists, as raw SQL, and fails when a later one cannot apply there.
+      # Built on every leg: the shard split, not this step, decides which leg runs those files.
+      - name: Create the schema-absent test database
+        working-directory: monitor
+        env:
+          LABEL_ABSENT_DB: glass_atrium_test_label_absent
+        run: |
+          set -Eeuo pipefail
+          PGHOST=/tmp bash scripts/create-label-absent-db.sh "$LABEL_ABSENT_DB"
+          echo "MONITOR_TEST_LABEL_ABSENT_DATABASE_URL=postgresql://$(id -un)@localhost/${LABEL_ABSENT_DB}?host=/tmp" >>"$GITHUB_ENV"
+
       # MONITOR_TEST_DATABASE_URL (published into GITHUB_ENV by the create step) is the
       # only sanctioned way to point the suite at a database; test/lib/select-test-db.ts
       # fails the run loudly when it is absent rather than falling through to .env.

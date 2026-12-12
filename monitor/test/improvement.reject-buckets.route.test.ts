@@ -17,15 +17,12 @@
 //
 // DB: real Postgres. Skips gracefully when unreachable. The label-absent case reads a
 // second database on the same server from MONITOR_TEST_LABEL_ABSENT_DATABASE_URL and
-// skips when it is unset. That database is shared with the loop-suppression suite: every
-// migration except 20261003000000 ('unadjudicated') and 20261005000000 (metric_key,
-// 'dormant'), and except 20261009000000, which alters the spawn_manifest table
-// 20261005000000 creates. A later migration on a 20261005000000 table joins that list.
+// skips when it is unset. That database is shared with the loop-suppression suite. It holds
+// every migration except the ones scripts/create-label-absent-db.sh lists (and says why).
+// CI builds it on every monitor leg with that script.
 //
 // Building it, from monitor/ (raw SQL, so prisma never migrates it forward):
-//   createdb -h /tmp glass_atrium_test_label_absent
-//   for m in prisma/migrations/2*/; do case "$m" in *20261003000000_*|*20261005000000_*|*20261009000000_*) continue;; esac
-//     psql -h /tmp -d glass_atrium_test_label_absent -v ON_ERROR_STOP=1 -q -f "${m}migration.sql" || break; done
+//   PGHOST=/tmp bash scripts/create-label-absent-db.sh glass_atrium_test_label_absent
 //
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/improvement.reject-buckets.route.test.ts
 //   label-absent case: add MONITOR_TEST_LABEL_ABSENT_DATABASE_URL="postgresql://$(id -un)@localhost/glass_atrium_test_label_absent?host=/tmp"
