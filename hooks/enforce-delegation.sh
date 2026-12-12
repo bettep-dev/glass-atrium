@@ -78,6 +78,9 @@ esac
 #    directly under a protected dir name (agents/, rules/, hooks/, skills/, autoagent/, monitor/,
 #    scripts/) gets no exemption here: it falls through to the checks below like any other path.
 #    It passes unless a later check blocks it.
+#    The exemption is only recorded here; it is honoured after the sensitive-file predicate is
+#    defined (step 5a), so a sensitive name or a symlink into a sensitive dir under memory/
+#    (memory/.env, memory/id_rsa, memory/link -> ~/.ssh) is never exempted.
 #
 #    DUPLICATED LIST — READ BEFORE ADDING AN EIGHTH ARM. hooks/advisory-worktree-writer-lock.sh
 #    mirrors these seven arms VERBATIM to keep its lock exemption from contradicting this gate, and
@@ -90,7 +93,7 @@ NORM_PATH=$(hook_normalize_path "${FILE_PATH}")
 case "/${NORM_PATH}/" in
   */agents/memory/* | */rules/memory/* | */hooks/memory/* | */skills/memory/* | \
     */autoagent/memory/* | */monitor/memory/* | */scripts/memory/*) : ;;
-  */memory/*) exit 0 ;;
+  */memory/*) MEMORY_SESSION_STATE=1 ;;
   *) : ;;
 esac
 
@@ -161,6 +164,21 @@ block_write() {
   emit_error "${1}" "block" "${2}" "${3}" "${context}"
   exit 2
 }
+
+# 5a. Session-state memory/ path (recorded in step 3): pass unless the target is sensitive by its
+#     normalized path or, for an absolute path, by its physical path. A relative memory/ path keeps
+#     the exemption when its name is not sensitive (it cannot be resolved here, as before).
+if [[ "${MEMORY_SESSION_STATE:-0}" -eq 1 ]]; then
+  # shellcheck disable=SC2310  # predicate calls
+  if ! is_sensitive_path "${NORM_PATH}"; then
+    if [[ "${NORM_PATH}" != /* ]]; then
+      exit 0
+    fi
+    if MEMORY_PHYSICAL="$(get_physical_path "${NORM_PATH}")" && ! is_sensitive_path "${MEMORY_PHYSICAL}"; then
+      exit 0
+    fi
+  fi
+fi
 
 # The sensitive-file judgment needs an absolute path and its physical path; without either it fails closed.
 [[ "${NORM_PATH}" == /* ]] || block_write "DEL-004" \

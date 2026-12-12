@@ -283,7 +283,7 @@ write_capturing() {
 @test "a memory/ nested under a protected dir name gets no session-state exemption, so the sensitive-file check decides it" {
   setup_work
   local rows=(
-    "plain memory/ keeps the exemption|0|${WORK}/proj/memory/.env"
+    "plain memory/ gets no exemption for a sensitive name|2|${WORK}/proj/memory/.env"
     "agents/memory|2|${WORK}/proj/agents/memory/.env"
     "rules/memory|2|${WORK}/proj/rules/memory/.env"
     "hooks/memory|2|${WORK}/proj/hooks/memory/.env"
@@ -305,4 +305,26 @@ write_capturing() {
   setup_work
   write_capturing "${WORK}/proj/memory/../hooks/.env"
   [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+}
+
+@test "a session-state memory/ path never exempts a sensitive target, by name or by symlink" {
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/memory"
+  : >"${home}/.ssh/config"
+  ln -s "${home}/.ssh" "${WORK}/proj/memory/sshlink"
+  local rows=(
+    "dotenv under memory|2|${WORK}/proj/memory/.env"
+    "key under memory|2|${WORK}/proj/memory/id_rsa"
+    "memory under .ssh|2|${home}/.ssh/memory/id_ed25519"
+    "symlink from memory into .ssh|2|${WORK}/proj/memory/sshlink/config"
+    "ordinary memory note still passes|0|${WORK}/proj/memory/progress.md"
+  )
+  local row name want path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
 }
