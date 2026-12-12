@@ -44,9 +44,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `bash -c` commands.
 - `progress-tracker.sh` writes progress files under `$CLAUDE_CONFIG_DIR` (else
   `~/.claude`) instead of a fixed `~/.claude-personal` directory.
-
-### Fixed
-
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output
   notes, now reach the agent as hook context instead of only the debug log.
 - The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
