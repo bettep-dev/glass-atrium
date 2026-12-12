@@ -130,7 +130,7 @@ monitor/
 
 ### Prerequisites
 
-1. Node.js 24 (`nvm use` picks up `.nvmrc` automatically)
+1. Node.js 24 or newer (`nvm use` picks up `.nvmrc`, which pins the CI default 24)
 2. A running PostgreSQL **14+** instance with Unix-socket peer auth (current OS
    user = DB superuser) — the `glass_atrium` DB is created by the fresh-install step
    below
