@@ -179,7 +179,9 @@ def load_daemon_config(
     Never raises — a missing file, JSON parse error, non-dict payload, missing
     key, or non-string value each degrades to the corresponding fallback literal
     (per-key, so a partially-valid file still contributes its good keys). The
-    leading "_comment" documentation key is ignored.
+    leading "_comment" documentation key is ignored. A file that exists but cannot
+    be used (unreadable, invalid JSON, non-dict payload) is also named in
+    ``CONFIG_FILE_ERROR``; a missing file is not an error.
 
     Per-key resolution order: current key → pre-retirement legacy key
     (_LEGACY_KEY_ALIASES) → in-code literal. A tier knob instead resolves to its
@@ -203,10 +205,11 @@ def load_daemon_config(
     Returns:
         dict with exactly the _FALLBACK keys — all str values.
     """
-    global KNOB_ERRORS, VALUE_ERRORS, CYCLE_BUDGET_ERROR
+    global KNOB_ERRORS, VALUE_ERRORS, CYCLE_BUDGET_ERROR, CONFIG_FILE_ERROR
     KNOB_ERRORS = {}
     VALUE_ERRORS = {}
     CYCLE_BUDGET_ERROR = ""
+    CONFIG_FILE_ERROR = ""
     config_path = path if path is not None else CONFIG_PATH
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
@@ -215,14 +218,18 @@ def load_daemon_config(
     except (OSError, ValueError) as exc:  # ValueError covers JSONDecodeError
         # Corrupt/unreadable config is a misconfiguration signal — surface it on
         # stderr (loud, per self-improve-hygiene Precondition Loud-Fail) but do
-        # NOT raise: import-time safety for the ~7 test modules wins.
+        # NOT raise: import-time safety for the ~7 test modules wins. The reason is
+        # kept in CONFIG_FILE_ERROR so the daemon fails the cycle instead of running
+        # without the operator's saved values (a cycle budget would vanish).
+        CONFIG_FILE_ERROR = f"{type(exc).__name__}: {exc}"
         sys.stderr.write(
             f"[daemon-config] WARN: falling back to literals — "
-            f"{type(exc).__name__}: {exc} (path={config_path})\n"
+            f"{CONFIG_FILE_ERROR} (path={config_path})\n"
         )
         return dict(_FALLBACK)
 
     if not isinstance(raw, dict):
+        CONFIG_FILE_ERROR = "the file is not a JSON object"
         sys.stderr.write(
             f"[daemon-config] WARN: config not a JSON object → fallback "
             f"(path={config_path})\n"
@@ -315,6 +322,10 @@ LEGACY_KEYS_IN_USE: tuple[str, ...] = ()
 
 # Why the latest load's cycle_max_budget_usd was rejected; "" when unset or accepted.
 CYCLE_BUDGET_ERROR: str = ""
+
+# Why the latest load could not use the file at all (unreadable, invalid JSON, not an
+# object); "" when it was read or is absent. Every value then fell back to its literal.
+CONFIG_FILE_ERROR: str = ""
 
 # Rejected tier knobs of the latest load, key → reason — import silent; daemon_cycle fails loud
 KNOB_ERRORS: dict[str, str] = {}
