@@ -356,3 +356,21 @@ write_capturing() {
   write_capturing "${WORK}/repo/pkg/CLAUDE.md"
   [[ "${status}" -eq 0 ]] || { echo "link to CLAUDE.md: ${output}"; return 1; }
 }
+
+@test "sensitive names and dirs are matched case-insensitively (macOS volumes are case-insensitive)" {
+  setup_work
+  local rows=(
+    "uppercase dotenv|${WORK}/.ENV"
+    "mixed-case dotenv variant|${WORK}/.Env.Local"
+    "uppercase ssh dir|${WORK}/home/.SSH/authorized_keys"
+    "mixed-case aws dir|${WORK}/home/.Aws/config"
+    "capitalised credentials|${WORK}/Credentials.json"
+    "uppercase key file|${WORK}/server.PEM"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+  done
+}

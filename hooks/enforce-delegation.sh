@@ -97,7 +97,8 @@ if is_allowed_basename "${FILE_PATH}"; then ALLOWED_BASENAME=1; fi
 #    drift impossible; it is DEFERRED, not overlooked, because it rewrites the predicate of a
 #    security-relevant gate and that deserves its own change with its own test. Until then: edit both.
 NORM_PATH=$(hook_normalize_path "${FILE_PATH}")
-case "/${NORM_PATH}/" in
+# Matched lowercased: on a case-insensitive volume AGENTS/memory/ is agents/memory/.
+case "/$(printf '%s' "${NORM_PATH}" | tr '[:upper:]' '[:lower:]')/" in
   */agents/memory/* | */rules/memory/* | */hooks/memory/* | */skills/memory/* | \
     */autoagent/memory/* | */monitor/memory/* | */scripts/memory/*) : ;;
   */memory/*) MEMORY_SESSION_STATE=1 ;;
@@ -155,12 +156,18 @@ get_physical_path() {
   done
 }
 
+# Case-insensitive on purpose: macOS volumes (APFS, HFS+) are case-insensitive by default, so
+# .ENV, .SSH/authorized_keys and Credentials.json name the same files as their lowercase forms.
+lowercase() { printf '%s' "${1}" | tr '[:upper:]' '[:lower:]'; }
+
 is_sensitive_path() {
-  case "${1}/" in
+  local lc
+  lc="$(lowercase "${1}")"
+  case "${lc}/" in
     */.ssh/* | */.aws/* | */.gnupg/*) return 0 ;;
     *) : ;;
   esac
-  [[ "$(basename -- "${1}")" =~ ${SENSITIVE_NAME_RE} ]]
+  [[ "$(basename -- "${lc}")" =~ ${SENSITIVE_NAME_RE} ]]
 }
 
 # Block with one of this hook's codes. Args: $1=code  $2=message  $3=suggestion.
