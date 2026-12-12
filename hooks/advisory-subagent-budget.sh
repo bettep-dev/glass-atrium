@@ -63,6 +63,10 @@ overage_writer="${SUBAGENT_OVERAGE_WRITER:-${DEFAULT_OVERAGE_WRITER}}"
 # shellcheck source-path=SCRIPTDIR source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 
+# Advisory lines below also go to the model as additionalContext (stderr at exit 0 never reaches it).
+# The trap prints the collected notes once, on an exit-0 path only; the exit-2 brake keeps stderr alone.
+trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
+
 # recover_agent_type — resolve agent_type from the agent-<agent_id>.meta.json sidecar. Echoes
 # agentType on success, empty on ANY failure (null fallback, accepted).
 # Args: $1=transcript_path $2=session_id $3=agent_key.
@@ -219,7 +223,7 @@ readonly STALL_IDLE_MIN=20
 # Once per stall: a `.stall` stamp beside the counter, re-armed by the agent's next tool call.
 # Args: $1=transcript_path of the main session.
 list_stalled_agents() {
-  local subagents_dir="${1%.jsonl}/subagents" idle marker key activity stall
+  local subagents_dir="${1%.jsonl}/subagents" idle marker key activity stall stall_note
   [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
   # shellcheck disable=SC2312  # get_idle_files cannot fail: its find ends in || true
   idle="$(get_idle_files "${LIVE_CHILD_DIR}")"$'\n'"$(get_idle_files "${budget_dir}")"
@@ -234,8 +238,9 @@ list_stalled_agents() {
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
     : >"${stall}" 2>/dev/null || true
-    printf '[subagent-stall-advisory] %s\n' \
-      "agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking." >&2
+    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking."
+    printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
+    hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
   done
 }
 
@@ -387,8 +392,9 @@ if [[ -n "${signature}" ]]; then
       "{\"consecutive_identical_calls\":${repeat},\"limit\":${noprogress_block_limit}}"
     exit 2
   elif ((repeat == noprogress_limit)); then
-    printf '[subagent-tool-budget-advisory] %s\n' \
-      "NO-PROGRESS advisory: ${repeat} consecutive identical tool calls (same tool + input) — a stuck loop with zero forward delta. Vary the approach or emit a terminal [COMPLETION] (result: needs_context). Non-blocking (advisory only; the separate SUBAGENT_NOPROGRESS_BLOCK_LIMIT gates exit 2)." >&2
+    advisory_note="NO-PROGRESS advisory: ${repeat} consecutive identical tool calls (same tool + input) — a stuck loop with zero forward delta. Vary the approach or emit a terminal [COMPLETION] (result: needs_context). Non-blocking (advisory only; the separate SUBAGENT_NOPROGRESS_BLOCK_LIMIT gates exit 2)."
+    printf '[subagent-tool-budget-advisory] %s\n' "${advisory_note}" >&2
+    hook_add_advisory "[subagent-tool-budget-advisory] ${advisory_note}"
   fi
 fi
 
@@ -398,13 +404,16 @@ release_counter_lock
 #    threshold to at-or-above it. A crossing test (not bare equality) still fires once if the count
 #    ever steps over a threshold, e.g. after a reset from a corrupt counter file.
 crossed() { ((10#${prior_count} < $1 && new_count >= $1)); }
+advisory_note=""
 # shellcheck disable=SC2310  # crossed is a predicate; its status 1 is the no-crossing branch
 if crossed "${crit_threshold}"; then
-  printf '[subagent-tool-budget-advisory] %s\n' \
-    "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 80% of the ${tool_budget}-tool_use budget (anchored to the observed 40-52 tool_use truncation band, skills/glass-atrium-ops-orchestrator-role.md → Delegation-size discipline). NOTE: this is a TOOL_USE count, NOT a maxTurns/% — distinct units. Consider checkpointing to memory/progress-{task}.md and emitting a terminal [COMPLETION] (result: needs_context) with a resume point before truncation. Non-blocking — the tool call proceeds." >&2
+  advisory_note="TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 80% of the ${tool_budget}-tool_use budget (anchored to the observed 40-52 tool_use truncation band, skills/glass-atrium-ops-orchestrator-role.md → Delegation-size discipline). NOTE: this is a TOOL_USE count, NOT a maxTurns/% — distinct units. Consider checkpointing to memory/progress-{task}.md and emitting a terminal [COMPLETION] (result: needs_context) with a resume point before truncation. Non-blocking — the tool call proceeds."
 elif crossed "${warn_threshold}"; then
-  printf '[subagent-tool-budget-advisory] %s\n' \
-    "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 70% of the ${tool_budget}-tool_use budget. NOTE: TOOL_USE count, NOT maxTurns/%. Plan to wrap up: finish the current work-unit, checkpoint remaining work to memory/progress-{task}.md. Non-blocking — the tool call proceeds." >&2
+  advisory_note="TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 70% of the ${tool_budget}-tool_use budget. NOTE: TOOL_USE count, NOT maxTurns/%. Plan to wrap up: finish the current work-unit, checkpoint remaining work to memory/progress-{task}.md. Non-blocking — the tool call proceeds."
+fi
+if [[ -n "${advisory_note}" ]]; then
+  printf '[subagent-tool-budget-advisory] %s\n' "${advisory_note}" >&2
+  hook_add_advisory "[subagent-tool-budget-advisory] ${advisory_note}"
 fi
 
 # 7. Overage recording (durable signal). Fires ONLY on a crossing, so sidecar recovery + PG write cost

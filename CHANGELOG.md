@@ -25,6 +25,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
 
+### Fixed
+
+- Subagent budget, stall and no-progress warnings, and the untrusted tool-output
+  notes, now reach the agent as hook context instead of only the debug log.
+
 ## [1.0.5] - 2026-11-27
 
 ### Changed

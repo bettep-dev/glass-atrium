@@ -420,6 +420,51 @@ emit_error() {
   hook_emit_error "${code}" "${severity}" "${message}" "${suggestion}" "${ctx}"
 }
 
+# Model-facing advisory channel. Claude never sees stderr from a hook that exits 0, so an advisory that
+# should reach the model is also returned as stdout hookSpecificOutput.additionalContext, which the host
+# delivers next to the tool result on PreToolUse and PostToolUse (code.claude.com/docs/en/hooks → "Add
+# context for Claude"). The stderr line stays for the user's debug log. Notes collect per process and
+# hook_flush_advisory prints ONE object, because stdout must hold nothing but that object.
+HOOK_ADVISORY_CONTEXT=""
+
+# Args: $1=note text (factual wording; the host caps one hook's context at 10,000 characters).
+hook_add_advisory() {
+  if [[ -n "${HOOK_ADVISORY_CONTEXT}" ]]; then
+    HOOK_ADVISORY_CONTEXT+=$'\n'
+  fi
+  HOOK_ADVISORY_CONTEXT+="${1}"
+}
+
+# Args: $1=hookEventName. Prints nothing when no note was added, and clears the notes once printed.
+# Exit-0 paths only: at exit 2 the stderr reason is the model-visible text, and a stdout object would
+# change which text the host shows.
+hook_flush_advisory() {
+  local event="${1}" json=""
+  [[ -n "${HOOK_ADVISORY_CONTEXT}" ]] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    json="$(jq -cn --arg e "${event}" --arg c "${HOOK_ADVISORY_CONTEXT}" \
+      '{hookSpecificOutput:{hookEventName:$e,additionalContext:$c}}' 2>/dev/null || true)"
+  fi
+  if [[ -z "${json}" ]]; then
+    printf -v json '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}' \
+      "$(_hook_json_escape "${event}")" "$(_hook_json_escape "${HOOK_ADVISORY_CONTEXT}")"
+  fi
+  HOOK_ADVISORY_CONTEXT=""
+  (printf '%s\n' "${json}") || true
+}
+
+# EXIT-trap form for hooks with many exit points: `trap '_hook_flush_advisory_on_exit PreToolUse' EXIT`.
+# Flushes only when the hook is exiting 0. The shell keeps the status passed to `exit` after an EXIT
+# trap that does not itself call exit, so this returns 0: a non-zero return would trip a caller's
+# inherited ERR trap (set -E), and a fail-open ERR trap would turn an exit-2 block into exit 0.
+_hook_flush_advisory_on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    hook_flush_advisory "${1}" || true
+  fi
+  return 0
+}
+
 # Short-TTL single-integer read cache for best-effort advisory hooks. Optimization ONLY — lets a hook
 # skip an expensive live source (a fresh DB connect) when the same value was read within the TTL.
 # Read side. On a valid, fresh hit sets the global HOOK_CACHE_VALUE (the cached integer) and returns
