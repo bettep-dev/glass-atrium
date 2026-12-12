@@ -309,7 +309,18 @@ release_counter_lock() {
     lock_held=0
   fi
 }
-trap release_counter_lock EXIT
+# This EXIT trap replaces the one set above, so it also flushes the advisory notes, using the exit
+# status captured before the lock is released (exit 0 only; the exit-2 brake keeps stderr alone).
+# shellcheck disable=SC2329  # invoked by the EXIT trap below
+release_lock_and_flush_on_exit() {
+  local rc=$?
+  release_counter_lock
+  if ((rc == 0)); then
+    hook_flush_advisory PreToolUse || true
+  fi
+  return 0
+}
+trap release_lock_and_flush_on_exit EXIT
 acquire_counter_lock() {
   local tries=0
   while ((tries < LOCK_WAIT_TRIES)); do
