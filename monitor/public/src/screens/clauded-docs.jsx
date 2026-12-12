@@ -939,6 +939,8 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* 정당화된 단일 !important — 문서가 authored 한 max-w-4xl utility(56rem 고정)를 override → 넓어진 inner(min 90%/1280px) 를 본문이 채우도록. third-party 클래스 override = 문서화된 예외. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
+        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* 행간·자간 승리값 — > + 더블클래스 specificity(0,2,1) 로 문서 rescoped body 룰(0,1,0) 제압 → !important 불필요.
            line-height 1.75 · letter-spacing 0.012em(light-on-dark halation 보정) · 상속 base → 코드블록/헤딩 등 per-element 로컬 override 유지. */
         .doc-fs-body-inner > .doc-body-isolation { line-height: 1.75; letter-spacing: 0.012em; }
@@ -3488,9 +3490,9 @@ function htmlToReactCD(htmlString, scopeClass) {
 		let liftedClassName = "";
 		let liftedStyle = null;
 		if (bodyEl) {
-			liftedClassName = bodyEl.getAttribute("class") || "";
+			liftedClassName = dropBoxClassesCD(bodyEl.getAttribute("class") || "");
 			const inlineStyle = bodyEl.getAttribute("style");
-			if (inlineStyle) liftedStyle = parseInlineStyleCD(inlineStyle);
+			if (inlineStyle) liftedStyle = dropBoxStyleCD(parseInlineStyleCD(inlineStyle));
 		}
 
 		// <head> + <body> 자식을 flatten — html/head/body wrapper 자체는 buffer 로만 사용.
@@ -3682,6 +3684,49 @@ function convertNodeCD(node, scopeClass, keyPath) {
 //   - kebab-case property → camelCase (vendor prefix -webkit- → WebkitTransform 등은 React 가 처리)
 //   - '!important' 토큰 제거 (React style 객체는 important 무인식)
 //   - CSS 변수 (--foo) 는 그대로 유지 (React 18+ 지원)
+// The lifted <body> lands on the viewer's own container → it may colour and type it, never move it or lift its containment
+// (contain: layout is what keeps the document's fixed and absolute elements inside the body cell, off the viewer's chrome).
+const BOX_STYLE_KEYS_CD = new Set([
+	"position", "contain", "zIndex", "inset", "insetBlock", "insetInline", "top", "right", "bottom", "left",
+	"transform", "translate", "scale", "rotate", "containerType", "contentVisibility",
+]);
+// utility classes that would do the same through the class attribute, after any variant prefix (md:, dark:, hover:)
+const BOX_CLASS_RE_CD = /^-?(?:static|fixed|absolute|relative|sticky|isolate|inset(?:-[xy])?-.+|top-.+|right-.+|bottom-.+|left-.+|start-.+|end-.+|z-.+|contain-.+|transform.*|translate-.+|scale-.+|rotate-.+)$/;
+
+function dropBoxStyleCD(style) {
+	if (!style) return null;
+	const out = {};
+	for (const key of Object.keys(style)) {
+		if (!BOX_STYLE_KEYS_CD.has(key)) out[key] = style[key];
+	}
+	return Object.keys(out).length > 0 ? out : null;
+}
+
+// the class after its variant prefixes; a colon inside [...] belongs to an arbitrary value, not a variant
+function getBaseClassCD(name) {
+	let depth = 0;
+	let cut = 0;
+	for (let i = 0; i < name.length; i++) {
+		const ch = name[i];
+		if (ch === "[") depth++;
+		else if (ch === "]") depth = Math.max(0, depth - 1);
+		else if (ch === ":" && depth === 0) cut = i + 1;
+	}
+	return name.slice(cut).replace(/^!/, "");
+}
+
+// an arbitrary property class ([contain:none]) can set anything → dropped with the positioning utilities
+function dropBoxClassesCD(className) {
+	return className
+		.split(/\s+/)
+		.filter((name) => {
+			if (!name) return false;
+			const base = getBaseClassCD(name);
+			return !base.startsWith("[") && !BOX_CLASS_RE_CD.test(base);
+		})
+		.join(" ");
+}
+
 function parseInlineStyleCD(cssText) {
 	if (!cssText || typeof cssText !== "string") return null;
 	const out = {};
