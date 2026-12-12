@@ -27,7 +27,7 @@ brew install bats-core jq shellcheck
 
 The monitor additionally needs:
 
-- **Node 24** (pinned in `monitor/.nvmrc`)
+- **Node 24 or newer** (CI default pinned in `monitor/.nvmrc`)
 - **A local PostgreSQL (14+)** with peer authentication, listening on the
   `/tmp` Unix socket (the `host=/tmp` contract baked into
   `monitor/.env.example`). No passwords — peer auth only.

@@ -7,7 +7,7 @@
 # entry point's ERR trap never fires on 'absent' + no set +e bracketing is needed. Tokens:
 #   present          — installed + usable as-is (SKIP it)
 #   absent           — not installed (install candidate)
-#   wrong-version    — installed but fails the version gate (e.g. node major != 24)
+#   wrong-version    — installed but fails the version gate (e.g. node major < 24)
 #   present-but-down — installed but a required runtime is not live (e.g. pg server)
 # FAIL-SAFE-SKIP: uncertain detection → 'present' (never auto-install over a likely-present dep);
 # non-present verdicts fire only on a POSITIVE absence/mismatch signal.
@@ -26,7 +26,7 @@
 
 # ga_major_version — echo the major component of the first integer in a version string
 # on stdin (e.g. "v24.3.1" -> 24, "psql (PostgreSQL) 14.11" -> 14), empty when none.
-# Feeds the version-gated detects (node major == 24, postgres major >= 14 floor).
+# Feeds the version-gated detects (node major >= 24 floor, postgres major >= 14 floor).
 ga_major_version() {
   local raw major
   raw="$(cat)"
@@ -299,11 +299,12 @@ SQL
   printf 'present\n'
 }
 
-# ga_detect_node — node@24 verdict (MAJOR == 24 gate; engines >=24 <25):
+# ga_detect_node — node verdict (MAJOR >= 24 floor; engines >=24):
 #   absent        — no node binary
-#   wrong-version — node present but major != 24 (node 25 FAILS the gate, never silently
-#                   accepted — the entry point offers node@24)
-#   present       — node major == 24
+#   wrong-version — node present but major < 24 (the entry point offers node@24)
+#   present       — node major >= 24 (24 is the CI-pinned default in monitor/.nvmrc; newer
+#                   majors such as the current LTS are accepted rather than forcing a second,
+#                   older node install alongside the user's own)
 ga_detect_node() {
   if ! command -v node >/dev/null 2>&1; then
     printf 'absent\n'
@@ -316,7 +317,7 @@ ga_detect_node() {
     printf 'present\n'
     return 0
   fi
-  if [[ "${major}" != "24" ]]; then
+  if ((major < 24)); then
     printf 'wrong-version\n'
     return 0
   fi
@@ -398,7 +399,7 @@ ga_brew_missing_set() {
     missing="${missing}postgresql@18"$'\n'
   fi
 
-  # node@24 — add on absent OR wrong-version (a present node 25 fails the major gate).
+  # node@24 — add on absent OR wrong-version (a present node older than 24 fails the floor).
   verdict="$(ga_detect_node)"
   if [[ "${verdict}" == "absent" || "${verdict}" == "wrong-version" ]]; then
     missing="${missing}node@24"$'\n'
