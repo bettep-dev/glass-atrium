@@ -233,7 +233,7 @@
   - A worktree is deleted only when all four checks pass: its branch is contained in main (or the `--deployed` commit) · there are no uncommitted changes or untracked files · there is no write lock · no process is running inside the folder
     - A process with no owner is cleaned up with a termination signal (TERM); if a process belongs to another session, that worktree is left as it is.
   - It never uses a forced delete and never deletes a branch. If git refuses, that is the answer.
-- **Zero secret material in the repository** — peer-auth-only PostgreSQL (no passwords), secret-scan hooks, and a release-gate PII scan.
+- **Zero secret material in the repository** — PostgreSQL over its Unix socket with peer auth only (no passwords, TCP off, owner-only socket; `glass-atrium doctor` warns otherwise), secret-scan hooks, and a release-gate PII scan.
   - When the secret-scan hook blocks a write, it stays blocked.
     - There is one exception. A write caught only by the generic credential-assignment rule (`SEC-013`) can be approved once by the owner on the Queue screen, for exactly those lines.
       - The hook registers the blocked lines with the monitor as a request, and the session posts only the request number, without the line contents, as an approval decision.

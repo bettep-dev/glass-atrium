@@ -3807,6 +3807,37 @@ update_get_integrity_report() (
   get_integrity_drift 2>&1
 )
 
+# I2-1 migration for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
+# when it holds only GA databases (anything else gets the manual steps), keeping the old pg_hba.conf beside
+# the new one. GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 skips it. Never fails the update: a refusal or a failed
+# restart is logged with its remedy ('glass-atrium pg-harden', 'glass-atrium doctor').
+update_pg_harden() {
+  local root out rc=0
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" || "${GA_PG_HARDEN:-1}" == "0" ]]; then
+    update_log "postgres access: not checked (GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 set) — 'glass-atrium doctor' reports it"
+    return 0
+  fi
+  root="$(update_ga_root)"
+  [[ -f "${root}/lib/ga-deps.sh" ]] || return 0
+  out="$(update_run_pg_harden "${root}" 2>&1)" || rc=$?
+  [[ -z "${out}" ]] || update_log "postgres access: ${out//$'\n'/ · }"
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "postgres access: WARN — the restriction did not complete (rc=${rc}); run '${root}/glass-atrium pg-harden', then '${root}/glass-atrium doctor'"
+  fi
+  return 0
+}
+
+# ga_pg_harden from install root $1 in an isolated subshell (ga-env.sh's readonly globals stay out).
+update_run_pg_harden() (
+  trap - ERR
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
+  ga_init_env "${1}" >/dev/null 2>&1 || exit 1
+  ga_pg_harden
+)
+
 # Re-deploy + reload EVERY resident (already-loaded) com.glass-atrium.* launchd job whose
 # deployed plist has DRIFTED from the freshly-rendered SoT, so a renderer / PATH /
 # EnvironmentVariables fix from render-parity actually reaches the loaded definition.
@@ -4937,6 +4968,10 @@ update_run() {
   # never runs over an older schema). Loud-fails with the named code 15 and leaves
   # the applied files in place — see update_migrate_deploy_post_apply.
   update_migrate_deploy_post_apply
+
+  # Step 9.2 — I2-1: restrict an existing install's PostgreSQL cluster to this user (peer socket only,
+  # TCP off, socket 0700). Report-only on failure: the files are applied and the database works as before.
+  update_pg_harden
 
   # Step 9.5 — record the restored state, so the session-start line stops showing the preflight count.
   update_report_integrity after
