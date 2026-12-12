@@ -688,14 +688,14 @@ run_generate() {
   retired_json="$(build_retired_json "${files}")"
   retired_count="$(jq -r 'length' <<<"${retired_json}")"
   tmp="${MANIFEST}.ga-gen.$$"
-  jq -n \
-    --arg ver "${ATRIUM_VERSION}" \
-    --argjson files "${files_json}" \
-    --argjson hashes "${hashes_json}" \
-    --argjson modes "${modes_json}" \
-    --argjson retired "${retired_json}" \
-    '{version: $ver, files: $files, hashes: $hashes, modes: $modes, retired: $retired}' \
-    >"${tmp}"
+  # the four maps go in on stdin, not as --argjson: Linux caps one argv string at 128 KiB
+  # (MAX_ARG_STRLEN), and the hashes map alone outgrows that as the tracked set grows
+  printf '%s\n' "${files_json}" "${hashes_json}" "${modes_json}" "${retired_json}" \
+    | jq -n \
+      --arg ver "${ATRIUM_VERSION}" \
+      'input as $files | input as $hashes | input as $modes | input as $retired
+        | {version: $ver, files: $files, hashes: $hashes, modes: $modes, retired: $retired}' \
+      >"${tmp}"
 
   # re-validate before the swap — a malformed temp must never replace the live
   # manifest (the wire_hooks atomic-write contract: temp + validate + mv).

@@ -192,11 +192,14 @@ oor_diff_b64() {
 
 # run_single — invoke daemon-apply in single mode with the stub PATH + STUB_*
 # row fixture. Extra args ($2..) are forwarded (e.g. --dry-run, --auto-regen).
-# $1 = haiku_status the stub reports for the row.
+# $1 = haiku_status the stub reports for the row. AUTOAGENT_PREFLIGHT_ACTIVE=1: this
+# suite exercises the stale-drain guard, not the green-suite gate, and the default
+# machine actor would otherwise shell the full suite from inside it.
 run_single() {
   local haiku="$1"
   shift
   run env PATH="${STUB}" \
+    AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     STUB_PSQL_LOG="${PSQL_LOG}" \
     STUB_ROW_ID="7301" \

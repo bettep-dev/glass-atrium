@@ -109,14 +109,16 @@ parse_logs() {
   fi
 
   awk '
-    function epoch(ts,   y,mo,d,h,mi,s,cmd,out) {
-      # ts = YYYY-MM-DDThh:mm:ssZ → epoch via date -j (BSD date).
-      y=substr(ts,1,4); mo=substr(ts,6,2); d=substr(ts,9,2)
-      h=substr(ts,12,2); mi=substr(ts,15,2); s=substr(ts,18,2)
-      cmd="date -j -u -f %Y-%m-%dT%H:%M:%SZ " ts " +%s 2>/dev/null"
-      cmd | getline out
-      close(cmd)
-      return out+0
+    function epoch(ts,   y,mo,d,h,mi,s,era,yoe,mp,doy,doe) {
+      # ts = YYYY-MM-DDThh:mm:ssZ → UTC epoch in pure awk (days-from-civil), so BSD and GNU hosts agree.
+      y=substr(ts,1,4)+0; mo=substr(ts,6,2)+0; d=substr(ts,9,2)+0
+      h=substr(ts,12,2)+0; mi=substr(ts,15,2)+0; s=substr(ts,18,2)+0
+      if (mo<=2) y--
+      era=int(y/400); yoe=y-era*400
+      mp=(mo+9)%12
+      doy=int((153*mp+2)/5)+d-1
+      doe=yoe*365+int(yoe/4)-int(yoe/100)+doy
+      return (era*146097+doe-719468)*86400 + h*3600 + mi*60 + s
     }
     /^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\] compiling:/ {
       ts=substr($1,2,20)

@@ -27,7 +27,6 @@ dataclasses, typing). Python 3.12+ idioms.
 from __future__ import annotations
 
 import contextlib
-import difflib
 import errno
 import fcntl
 import hashlib
@@ -38,7 +37,6 @@ import os
 import random
 import re
 import signal
-import socket
 import stat
 import statistics
 import subprocess
@@ -121,6 +119,92 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     is_metric_event,
     is_pending,
     is_task_overrun,
+)
+
+# Areas split out of this file (autoagent/daemon_cycle_parts/). Each name is re-bound here, so
+# `daemon_cycle.X` reads and patches keep working for the code that stays in this module.
+from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned above
+    DiffLineKind as DiffLineKind,
+    _get_diff_lines,
+    _get_diff_line_kinds,
+    _is_diff_header_line as _is_diff_header_line,
+    _GIT_QUOTE_ESCAPES as _GIT_QUOTE_ESCAPES,
+    _GIT_OCTAL_ESCAPE_RE as _GIT_OCTAL_ESCAPE_RE,
+    _get_diff_header_paths,
+    _get_diff_header_pairs,
+    _get_header_path as _get_header_path,
+    _get_unquoted_git_path as _get_unquoted_git_path,
+    _FENCE_OPEN_RE as _FENCE_OPEN_RE,
+    _FENCE_CLOSE_RE as _FENCE_CLOSE_RE,
+    _UNIFIED_HEADER_RE as _UNIFIED_HEADER_RE,
+    _UNIFIED_HUNK_RE as _UNIFIED_HUNK_RE,
+    _UNIFIED_HUNK_CAPTURE_RE as _UNIFIED_HUNK_CAPTURE_RE,
+    _strip_markdown_fences,
+    _has_unified_diff_headers,
+    _recount_hunk_header,
+    _stamp_implied_lengths as _stamp_implied_lengths,
+    _unified_diff_counts_valid,
+    _split_fragment_lines,
+    _diff_is_replace_shape,
+    _find_anchor_line,
+    _build_synthetic_diff_at_anchor,
+    _editable_spans,
+    _anchor_in_editable_region,
+    _is_gfm_table_delimiter as _is_gfm_table_delimiter,
+    _gfm_table_line_set,
+    _splits_gfm_table,
+    _safe_reanchor_candidate,
+    _find_last_editable_end as _find_last_editable_end,
+    _build_difflib_append_diff,
+    _diff_header_target_basename as _diff_header_target_basename,
+    _get_foreign_header_basename,
+    _diff_deletes_file,
+    _count_kind_lines as _count_kind_lines,
+    _count_added_lines,
+    _count_removed_lines,
+)
+from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned above
+    HAIKU_PROBE_HOST as HAIKU_PROBE_HOST,
+    HAIKU_PROBE_PORT as HAIKU_PROBE_PORT,
+    HAIKU_PROBE_TIMEOUT_SEC as HAIKU_PROBE_TIMEOUT_SEC,
+    _PROMPT_TEMPLATE,
+    _CONSOLIDATED_PROMPT_TEMPLATE,
+    _IANA_TZ_REGIONS,
+    _BUDGET_TOO_LOW_PATTERN as _BUDGET_TOO_LOW_PATTERN,
+    _detect_budget_too_low,
+    _HAIKU_AUTH_PATTERNS as _HAIKU_AUTH_PATTERNS,
+    _detect_auth_failure,
+    _SECRET_PATTERNS as _SECRET_PATTERNS,
+    _SECRET_PLACEHOLDER as _SECRET_PLACEHOLDER,
+    redact_secrets,
+    flatten_log_field,
+    _TRANSIENT_OVERLOAD_PATTERNS as _TRANSIENT_OVERLOAD_PATTERNS,
+    _detect_transient_overload,
+    MAX_TRANSIENT_RETRIES,
+    _TRANSIENT_BACKOFF_BASE_SEC,
+    _TRANSIENT_BACKOFF_JITTER_SEC,
+    _TRANSIENT_TIMEOUT_BACKOFF_SEC,
+    _HAIKU_STRICT_RETRY_SUFFIX,
+    _probe_anthropic_reachable,
+    HaikuFailureEvidence,
+    _HAIKU_RATIONALE_RE,
+    _HAIKU_TOUCHES_RE,
+    _HAIKU_DIFF_RE,
+    _HAIKU_RATIONALE_FUZZY_RE,
+    _HAIKU_DIFF_FUZZY_HEADER_RE,
+    _HAIKU_DIFF_FUZZY_ANCHOR_RE,
+)
+from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pinned above
+    DWC_SHARE_ALARM_EVAL_RESULT,
+    DWC_SHARE_WRITER_CHANNELS as DWC_SHARE_WRITER_CHANNELS,
+    DWC_SHARE_TRAILING_WEEKS,
+    DWC_SHARE_RELATIVE_MULTIPLE,
+    DWC_SHARE_ABSOLUTE_FLOOR,
+    DWC_SHARE_MIN_WEEK_OBSERVATIONS as DWC_SHARE_MIN_WEEK_OBSERVATIONS,
+    DWC_SHARE_RELATIVE_MIN_BASELINE as DWC_SHARE_RELATIVE_MIN_BASELINE,
+    DwcShareAlarm as DwcShareAlarm,
+    _week_start as _week_start,
+    find_dwc_share_alarms,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
@@ -460,12 +544,6 @@ OVERSIZE_DIFF_REFUSAL_REASON_PREFIX = "oversize-diff refusal"
 # attempt) so the NEXT 04:30 failure carries the full untruncated streams that
 # the raw_response[:400] collapse currently destroys.
 HAIKU_FAILURE_LOG_DIR = ga_paths.get_log_root() / "autoagent-haiku-failures"
-# Bounded FAIL-OPEN reachability probe budget (LLM10 / Loud-Fail): a probe error
-# must never fail or block the cycle.
-HAIKU_PROBE_HOST = "api.anthropic.com"
-HAIKU_PROBE_PORT = 443
-HAIKU_PROBE_TIMEOUT_SEC = 2.0
-
 # Cycle-level all-reject alert ----------------------------------------------
 #
 # N CONSECUTIVE cycles in which EVERY proposal was rejected means the generation
@@ -886,60 +964,6 @@ def match_sensitive_path(path: str) -> str | None:
     return None
 
 
-DiffLineKind = Literal["header", "hunk", "added", "removed", "other"]
-
-
-def _get_diff_lines(diff: str, *, keepends: bool = False) -> list[str]:
-    """Split a diff, or a body compared with one, at ``\\n`` alone, as ``git apply`` reads both.
-
-    ``str.splitlines`` also breaks at FF, U+0085, U+2028 and a lone CR, which hides
-    the rest of an added line from every reader. A ``\\r`` ending a line is dropped
-    with the newline unless ``keepends``.
-    """
-    lines = [f"{line}\n" for line in (diff or "").split("\n")]
-    lines[-1] = lines[-1][:-1]
-    if not lines[-1]:
-        lines.pop()
-    if keepends:
-        return lines
-    return [line.removesuffix("\n").removesuffix("\r") for line in lines]
-
-
-def _get_diff_line_kinds(diff: str) -> list[tuple[DiffLineKind, str]]:
-    """Classify each diff line — the one body reading of the safety/count sites.
-
-    A strict superset of ``git apply --recount`` in daemon-apply.sh: after the first
-    ``@@`` every ``+``/``-`` line is body, ``+++ ``/``--- `` included, and hunk counts
-    are ignored.
-    A header is only a ``--- `` line directly followed by ``+++ `` before any hunk.
-    """
-    lines = _get_diff_lines(diff)
-    kinds: list[tuple[DiffLineKind, str]] = []
-    in_hunk = False
-    for idx, line in enumerate(lines):
-        kind: DiffLineKind = "other"
-        if line.startswith("@@"):
-            in_hunk = True
-            kind = "hunk"
-        elif not in_hunk and _is_diff_header_line(lines, idx):
-            kind = "header"
-        elif line.startswith("+"):
-            kind = "added"
-        elif line.startswith("-"):
-            kind = "removed"
-        kinds.append((kind, line))
-    return kinds
-
-
-def _is_diff_header_line(lines: list[str], idx: int) -> bool:
-    line = lines[idx]
-    if line.startswith("--- "):
-        return idx + 1 < len(lines) and lines[idx + 1].startswith("+++ ")
-    if line.startswith("+++ "):
-        return idx > 0 and lines[idx - 1].startswith("--- ")
-    return False
-
-
 def match_sensitive_diff(diff: str) -> str | None:
     """Return the source of the first sensitive-diff pattern matching an ADDED
     line of ``diff``, else ``None``. Added lines are read by
@@ -1273,82 +1297,6 @@ _TURN_BUDGET_SITE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(^|/)shared-turn-budget\.md$"),
     re.compile(r"(^|/)inject-scope-rules\.sh$"),
 )
-_GIT_QUOTE_ESCAPES: dict[str, int] = {
-    "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92,
-}
-_GIT_OCTAL_ESCAPE_RE = re.compile(r"[0-3][0-7]{2}")
-
-
-def _get_diff_header_paths(diff: str) -> list[str]:
-    """Return the file paths a diff's header pairs name — path extraction only, never a body reading."""
-    paths: list[str] = []
-    for _idx, old_text, new_text in _get_diff_header_pairs(diff):
-        for text, prefix in ((old_text, "a/"), (new_text, "b/")):
-            path = _get_header_path(text, prefix)
-            if path:
-                paths.append(path)
-    return paths
-
-
-def _get_diff_header_pairs(diff: str) -> list[tuple[int, str, str]]:
-    """Return ``(--- line index, old path text, new path text)`` per header pair.
-
-    Before any hunk (or after ``diff --git``) a ``--- `` line directly followed by
-    ``+++ `` is a header pair; inside a hunk the pair must also be followed by ``@@``,
-    because ``git apply --recount`` applies any other ``--- ``/``+++ `` line as body.
-    """
-    lines = _get_diff_lines(diff)
-    pairs: list[tuple[int, str, str]] = []
-    in_hunk = False
-    for idx, line in enumerate(lines):
-        if line.startswith(("@@", "diff --git ")):
-            in_hunk = line.startswith("@@")
-            continue
-        if not (line.startswith("--- ") and _is_diff_header_line(lines, idx)):
-            continue
-        if in_hunk and not (idx + 2 < len(lines) and lines[idx + 2].startswith("@@")):
-            continue
-        pairs.append((idx, line[4:], lines[idx + 1][4:]))
-    return pairs
-
-
-def _get_header_path(text: str, prefix: str) -> str | None:
-    """One header's path: cut at the first tab, git-unquoted, ``prefix`` stripped once."""
-    path = text.split("\t", 1)[0]
-    if len(path) > 1 and path.startswith('"') and path.endswith('"'):
-        unquoted = _get_unquoted_git_path(path[1:-1])
-        path = path if unquoted is None else unquoted
-    if path == "/dev/null":
-        return None
-    return path.removeprefix(prefix) or None
-
-
-def _get_unquoted_git_path(body: str) -> str | None:
-    """Undo git's C-style path quoting, or None where git's ``unquote_c_style`` fails.
-
-    Mirrors git: an octal escape takes a first digit 0-3 (so every byte fits), and an
-    out-of-range, truncated, unknown or trailing escape fails the whole unquote, after
-    which ``git apply`` reads the header text raw, quotes included.
-    """
-    out = bytearray()
-    idx = 0
-    while idx < len(body):
-        if body[idx] != "\\":
-            out += body[idx].encode()
-            idx += 1
-            continue
-        escape = body[idx + 1 : idx + 4]
-        if _GIT_OCTAL_ESCAPE_RE.fullmatch(escape):
-            out.append(int(escape, 8))
-            idx += 4
-        elif (named := _GIT_QUOTE_ESCAPES.get(escape[:1])) is not None:
-            out.append(named)
-            idx += 2
-        else:
-            return None
-    return out.decode("utf-8", errors="replace")
-
-
 def _get_turn_budget_src() -> Path:
     """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
 
@@ -1735,8 +1683,6 @@ def resolve_floor_terminalization(
 
 
 # -- Data models ------------------------------------------------------------
-
-
 
 
 @dataclass(frozen=True)
@@ -2178,127 +2124,6 @@ def _resolve_agent_limit(limit: int | None) -> int:
 # -- generation step 2: ask Haiku for a patch proposal ----------------------
 
 
-_PROMPT_TEMPLATE = """You are an instruction-tuning assistant for AutoAgent.
-
-A learning pattern has been observed and queued for user review:
-
-PATTERN:
-- date: {pattern_date}
-- agent: {pattern_agent}
-- label: {pattern_label}
-- frequency: {pattern_freq}
-{pattern_evidence}
-
-CURRENT AGENT INSTRUCTION FILE (target for patch):
-path: {agent_path}
----
-{agent_excerpt}
----
-
-YOUR TASK:
-Propose a SMALL, targeted patch (≤ 5 added lines) to the BODY (after the YAML
-frontmatter, i.e. after the second '---') that addresses the observed failure
-pattern. The patch should add a concrete guardrail, work-rule, or pre-execution
-check that prevents recurrence. DO NOT touch the frontmatter (name/description/
-tools/skills/scope). The diff MUST be a pure ADD: it adds lines and removes or
-rewrites none, even where the file ALREADY carries a rule addressing this
-signal — a diff that removes or rewrites an existing line is refused.
-
-Output STRICT format. The DIFF section MUST be raw unified-diff text with the
-following exact headers (no ```diff fences, no ``` of any kind, no surrounding
-prose). Use ONLY the bare filename as in this example:
-
-RATIONALE: <one or two sentences explaining why this patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer count of new lines>
-DIFF:
---- a/{agent_basename}
-+++ b/{agent_basename}
-@@ -<line>,<count> +<line>,<count> @@
- <one or two context lines copied EXACTLY from the file above>
-+<your new line(s) — '+' prefix on each>
- <one or two context lines copied EXACTLY from the file above>
-
-Rules for the DIFF block (it is applied with `git apply`, which reads these lines verbatim):
-- NO markdown fences (no ```, no ```diff). Raw lines only.
-- Context lines MUST start with a single space and match the file byte-for-byte.
-- New lines MUST start with '+' and NOT be wrapped in quotes.
-- Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
-  section when one exists for the topic — never edit outside editable regions.
-"""
-
-
-# Consolidated per-AGENT prompt — takes all of an agent's pair-passing
-# signals and authors one multi-hunk unified diff. All hunks share a single
-# current-file snapshot, so one `git apply` applies them atomically (no intra-run
-# cascade). Output format identical to the single-pattern _PROMPT_TEMPLATE.
-_CONSOLIDATED_PROMPT_TEMPLATE = """You are an instruction-tuning assistant for AutoAgent.
-
-Multiple learning signals for ONE agent have each passed a detection window and
-the confirmation window that follows it, and are queued for review. Author ONE
-consolidated patch.
-
-TARGET AGENT: {pattern_agent}
-
-OBSERVED LEARNING SIGNALS (patterns flagged for this agent):
-{signals_block}
-{avoid_patterns_block}{prior_attempts_block}{landed_history_block}
-CURRENT AGENT INSTRUCTION FILE (target for patch):
-path: {agent_path}
----
-{agent_excerpt}
----
-
-YOUR TASK:
-Propose ONE coherent patch to the BODY (after the YAML frontmatter, i.e. after
-the second '---') that addresses the observed failure signals. The patch MAY
-contain MULTIPLE hunks (one per distinct location/signal) — author them ALL in a
-SINGLE unified diff computed against the file shown above, so every hunk applies
-atomically via one `git apply`. Each hunk adds a concrete guardrail, work-rule,
-or pre-execution check that prevents recurrence. DO NOT touch the frontmatter
-(name/description/tools/skills/scope). Every hunk MUST be a pure ADD: it adds
-lines and removes or rewrites none, even where the file ALREADY carries a rule
-addressing a signal — a diff that removes or rewrites an existing line is
-refused.
-Keep the TOTAL added lines small (≤ 5 across all hunks).
-
-Output STRICT format. The DIFF section MUST be raw unified-diff text with the
-following exact headers (no ```diff fences, no ``` of any kind, no surrounding
-prose). Use ONLY the bare filename as in this example:
-
-RATIONALE: <one or two sentences explaining why this consolidated patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer count of new lines across ALL hunks>
-DIFF:
---- a/{agent_basename}
-+++ b/{agent_basename}
-@@ -<line>,<count> +<line>,<count> @@
- <one or two context lines copied EXACTLY from the file above>
-+<your new line(s) — '+' prefix on each>
-@@ -<line>,<count> +<line>,<count> @@
- <context line for the SECOND location, copied EXACTLY>
-+<your new line(s) for the second hunk>
-
-Rules for the DIFF block (it is applied with `git apply`, which reads these lines verbatim):
-- NO markdown fences (no ```, no ```diff). Raw lines only.
-- Context lines MUST start with a single space and match the file byte-for-byte.
-- New lines MUST start with '+' and NOT be wrapped in quotes.
-- Multiple hunks are encouraged when signals point to different sections — each
-  hunk needs its own `@@ -L,N +L,N @@` header with context from THAT location.
-- Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
-  section when one exists for the topic — never edit outside editable regions.
-"""
-
-# IANA tz first components (+ legacy slash-bearing links like US/Pacific) — an
-# allowlist keeps the tz-stamped reset notice detectable for ANY user timezone
-# ([meta].timezone is free-form IANA), while generic "(word/word)" error text
-# stays unmatched: a quota false-positive once masked a real failure, so
-# precision is load-bearing here.
-_IANA_TZ_REGIONS = (
-    r"Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe"
-    r"|Indian|Pacific|Etc|US|Canada|Mexico|Brazil|Chile"
-)
-
 # Quota-limit detection patterns. When the claude CLI exits non-zero, inspect
 # (stderr + stdout) for budget / rate / usage ceiling signals. Match →
 # parse_mode='quota-limit' (distinct from generic 'skipped') so run_cycle can
@@ -2335,246 +2160,6 @@ def _detect_quota_limit(stderr: str, stdout: str) -> bool:
     """
     combined = (stderr or "") + "\n" + (stdout or "")
     return any(pat.search(combined) for pat in _HAIKU_QUOTA_PATTERNS)
-
-
-# Local --max-budget-usd ceiling signal — a self-inflicted config failure,
-# distinct from external quota. Split out of the quota set (the false-positive was
-# the root cause of disguising it as external quota).
-_BUDGET_TOO_LOW_PATTERN: re.Pattern[str] = re.compile(
-    r"Exceeded\s+USD\s+budget", re.IGNORECASE
-)
-
-
-def _detect_budget_too_low(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI tripped the LOCAL --max-budget-usd ceiling.
-
-    Distinct from ``_detect_quota_limit`` — this is a self-inflicted local
-    budget-config failure, NOT an external Anthropic quota/rate cap.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return bool(_BUDGET_TOO_LOW_PATTERN.search(combined))
-
-
-# Auth-failure detection patterns. The launchd 04:30 `claude -p` Haiku call runs
-# in a non-interactive session that cannot refresh an expired Keychain OAuth
-# token → returncode 1 + "API Error: 401 Invalid authentication credentials".
-# This is INFRA (credential), NOT a quality reject and NOT a usage/quota cap —
-# misclassifying it as quota mislabels the cost-guard chip as a "Spending guard"
-# warning. The auth check runs BEFORE quota/budget so a 401 routes to
-# parse_mode='auth-failure' → haiku_status='skipped:auth'.
-#
-# PRECISION-CONSTRAINED (auth runs before quota → an over-broad pattern would
-# STEAL a genuine quota signal):
-#   - NO bare "unauthorized" token — it matches the quota string
-#     "unauthorized region blocked by rate-limit" (which must still → quota).
-#   - 403 ONLY anchored as "API Error: 403" / "HTTP 403" — a bare \b403\b would
-#     match path tokens like /v1/403-foo.
-# The "401 The socket connection was closed unexpectedly" variant is caught ONLY
-# when the CLI prefixes it with "API Error: 401" (the realistic shape). A BARE
-# "401 The socket..." string (no prefix) falls through to the generic non-zero
-# branch — acceptable: no misclassification, no quota theft. A bare \b401\b is
-# deliberately NOT added (it would match path/version tokens).
-_HAIKU_AUTH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Invalid\s+authentication\s+credentials", re.IGNORECASE),
-    re.compile(r"Failed\s+to\s+authenticate", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*401", re.IGNORECASE),
-    re.compile(r"HTTP\s*401", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*403", re.IGNORECASE),
-    re.compile(r"HTTP\s*403", re.IGNORECASE),
-)
-
-
-def _detect_auth_failure(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits an AUTH/credential signature.
-
-    Searches concatenated (stderr + stdout) for 401/403 credential-failure
-    signals (expired non-interactive OAuth token). Distinct from
-    ``_detect_quota_limit`` (external usage cap) and ``_detect_budget_too_low``
-    (local config). PRECISION-CONSTRAINED so the quota string "unauthorized
-    region blocked by rate-limit" never matches here (it must still → quota).
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _HAIKU_AUTH_PATTERNS)
-
-
-# Credential/token-shaped substrings that MUST be scrubbed before a failure
-# stream head is persisted into the cycle report row. A 401 error stream can echo
-# the rejected token; the serialized row is a stored, broadly-read artifact (PG +
-# monitor dashboard), so it MUST NOT carry a live-looking credential.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),         # Anthropic API key
-    re.compile(r"sk-[A-Za-z0-9]{20,}"),                # generic sk- key
-    re.compile(r"Bearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE),  # bearer token
-    re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),  # JWT
-)
-_SECRET_PLACEHOLDER = "[REDACTED]"
-
-
-def redact_secrets(text: str) -> str:
-    """Scrub credential/token-shaped substrings from a failure stream head.
-
-    Security (LLM02 / core-security Secret Management): the failure_raw_head field
-    is persisted into the cycle report JSON + PG, which the monitor dashboard
-    reads. A 401 stream may echo the rejected token, so credential-shaped
-    substrings are replaced with a placeholder before storage. Bounded, pure, no
-    side effects.
-    """
-    if not text:
-        return ""
-    scrubbed = text
-    for pat in _SECRET_PATTERNS:
-        scrubbed = pat.sub(_SECRET_PLACEHOLDER, scrubbed)
-    return scrubbed
-
-
-def flatten_log_field(value: object, *, default: str = "") -> str:
-    """Collapse one interpolated value into a single line of a log record.
-
-    Security (LLM05 Improper Output Handling): the pre-verify status, axis keys
-    and rationale are LLM-authored — the rationale is parsed with ``re.DOTALL``
-    and is routinely multi-line — yet they are interpolated into one-line stderr
-    records an operator reads as update-log entries. An embedded line terminator
-    ends the record early and starts a fresh one that reads as a genuine entry,
-    so a rejection can forge an acceptance. Treat every interpolated field as
-    untrusted DATA, not as text being formatted.
-
-    ``str.split()`` with no argument splits on every ``str.isspace()`` character,
-    so one definition covers \\n, \\r, \\t, U+0085 NEL, U+2028 LINE SEPARATOR and
-    U+2029 — the set a log file, a terminal, an editor and a JS-based viewer may
-    each break on. Content is preserved in full (whitespace runs collapse to a
-    single space); nothing is truncated or dropped, so a multi-line rationale
-    arrives as ONE legible record instead of several forgeable ones.
-
-    Bounded, pure, no side effects. Scope limit, stated so it is not assumed
-    wider: this guarantees one record per event. It does NOT address field
-    confusion WITHIN a record — a rationale may still contain the text
-    ``status=`` — which is tolerable while these records are read by humans and
-    parsed by nothing.
-    """
-    # `value or ""` would fold a falsy non-None value (0, False) into the default,
-    # dropping content the docstring above promises to preserve.
-    text = " ".join(("" if value is None else str(value)).split())
-    return text or default
-
-
-# Transient-infra detection patterns. A non-zero CLI exit (or a timeout) whose
-# output exhibits a TRANSIENT signature — Overloaded / HTTP 529 / connection reset
-# / temporary unavailability — is an ephemeral infra blip (the fixed 04:30 KST run
-# coincides with a backend overload window). Unlike quota / budget-too-low (which
-# are FUTILE to retry — the cap is real), a transient failure is recoverable by a
-# short bounded backoff retry → parse_mode='transient-overload' on exhaustion →
-# haiku_status='skipped:transient'. The transient check MUST run BEFORE
-# budget-too-low / quota so those keep their no-retry short-circuit (re-calling a
-# real cap is wasted spend, LLM10). Compiled module-level → no per-call recompile.
-_TRANSIENT_OVERLOAD_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"overloaded_error", re.IGNORECASE),
-    re.compile(r"Overloaded", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*529", re.IGNORECASE),
-    re.compile(r"(?<!\d)529(?!\d)"),
-    re.compile(r"(?<!\d)503(?!\d)"),
-    re.compile(r"service\s+unavailable", re.IGNORECASE),
-    re.compile(r"temporarily\s+unavailable", re.IGNORECASE),
-    re.compile(r"fetch\s+failed", re.IGNORECASE),
-    re.compile(r"request\s+(?:timed\s+out|timeout)", re.IGNORECASE),
-    re.compile(r"ECONNRESET", re.IGNORECASE),
-    re.compile(r"connection\s+reset", re.IGNORECASE),
-    re.compile(r"network\s+error", re.IGNORECASE),
-)
-
-
-def _detect_transient_overload(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits a TRANSIENT infra signature.
-
-    Searches concatenated (stderr + stdout) for ephemeral backend-overload /
-    network-blip signals (Overloaded, HTTP 529/503, connection reset, fetch
-    failed, request timeout). Distinct from ``_detect_quota_limit`` /
-    ``_detect_budget_too_low`` — those are real caps (no retry), this class is
-    recoverable by a short bounded backoff retry.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _TRANSIENT_OVERLOAD_PATTERNS)
-
-
-# Bounded transient-overload retry budget (LLM10 unbounded-consumption guard).
-# MAX = 2 retries → 3 attempts total. Each retry re-invokes _invoke_haiku_cli,
-# which re-passes --max-budget-usd so per-call USD spend stays CLI-bounded; the
-# retry count itself is bounded here. Exponential backoff base (seconds) + jitter
-# ceiling spread the retries off the synchronized 04:30 overload window.
-MAX_TRANSIENT_RETRIES = 2
-_TRANSIENT_BACKOFF_BASE_SEC = 2.0
-_TRANSIENT_BACKOFF_JITTER_SEC = 1.0
-# Timeout-class backoff — FLAT (constant + jitter), not the exponential ladder.
-# A timeout already burned HAIKU_TIMEOUT_SEC → a 2s wait retries into the stall.
-# Flat over exponential: doubling the 2nd wait buys no extra stall clearance.
-# Band 30-60s; env-overridable (a chronically slower backend wants the top).
-# Orthogonal to the escalated retry bound — the wait clears the stall, the bound
-# sizes the call.
-_TRANSIENT_TIMEOUT_BACKOFF_SEC = float(
-    os.environ.get("AUTOAGENT_TRANSIENT_TIMEOUT_BACKOFF_SEC", "45.0") or "45.0"
-)
-
-
-# Parse-failure retry suffix, appended to the unchanged base prompt
-# Header tokens = the `_parse_haiku_response` strict-regex contract
-_HAIKU_STRICT_RETRY_SUFFIX = """
-
-CRITICAL — STRICT FORMAT REQUIRED (retry attempt):
-Your previous response did not include the required `RATIONALE:` and `DIFF:`
-header markers. Output MUST start with these exact tokens on their own lines,
-no preamble, no markdown, no commentary:
-
-RATIONALE: <one paragraph — single line — explaining why this patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer>
-DIFF:
-<unified-diff text — raw lines, no fences>
-
-Failure to emit these EXACT headers will cause the patch to be auto-rejected.
-"""
-
-
-def _probe_anthropic_reachable() -> str:
-    """Bounded FAIL-OPEN DNS/TCP reachability probe to the Anthropic API host.
-
-    LLM10 / Loud-Fail: this is diagnostic instrumentation only — it MUST NEVER
-    raise, fail, or block the cycle. A probe error is itself a captured datum
-    ('probe-error'), not a fault. Bounded to HAIKU_PROBE_TIMEOUT_SEC (~2s) so a
-    network stall cannot stretch the failure boundary.
-
-    Returns one of: 'reachable' | 'unreachable' | 'probe-error'. DNS/TCP only —
-    no TLS handshake, no HTTP request (the goal is "could we reach the host",
-    distinguishing a network outage from an API-side failure).
-    """
-    try:
-        with socket.create_connection(
-            (HAIKU_PROBE_HOST, HAIKU_PROBE_PORT), timeout=HAIKU_PROBE_TIMEOUT_SEC
-        ):
-            return "reachable"
-    except (OSError, socket.timeout):
-        # Network unreachable / DNS failure / connection refused / timeout — a
-        # genuine "host not reachable" verdict (still fail-open, never raises).
-        return "unreachable"
-    except Exception:  # noqa: BLE001 — fail-open: a probe must never break the cycle
-        return "probe-error"
-
-
-@dataclass(frozen=True)
-class HaikuFailureEvidence:
-    """Structured per-call Haiku-failure evidence (Loud-Fail instrumentation).
-
-    The six failure_* fields are spread explicitly onto the PatchProposal in
-    _build_failure_proposal so the discriminator + per-call evidence survive
-    in-process and into the cycle report JSON. failure_class is supplied
-    separately by the caller (the classify_failure_rationale taxonomy — the
-    single SoT).
-    """
-
-    failure_returncode: int | None
-    failure_signal: str
-    failure_duration_ms: int | None
-    failure_attempt: int | None
-    failure_probe_result: str
-    failure_log_path: str
 
 
 def _capture_haiku_failure(
@@ -3435,29 +3020,6 @@ def _render_machine_facts(spawn: TriggeringSpawn) -> str:
     )
 
 
-_HAIKU_RATIONALE_RE = re.compile(r"^RATIONALE:\s*(.+)$", re.MULTILINE)
-_HAIKU_TOUCHES_RE = re.compile(r"^TOUCHES_FRONTMATTER:\s*(\S+)", re.MULTILINE)
-_HAIKU_DIFF_RE = re.compile(r"^DIFF:\s*\n(.+)\Z", re.MULTILINE | re.DOTALL)
-
-# Fuzzy fallback regex — case-insensitive + tolerant of partial markers.
-# Triggered ONLY when strict regex misses; result tagged parse_mode='fuzzy'
-# (explicit status — NO silent coerce).
-#   - Rationale fuzzy: first paragraph after `rationale[:\s]+` until \n\n or DIFF/end
-#   - DIFF fuzzy: prefer `diff:\s*\n` anchor; fall back to first --- a/ ... +++ b/
-#     block (raw unified-diff hunk emitted without DIFF: header)
-_HAIKU_RATIONALE_FUZZY_RE = re.compile(
-    r"rationale[:\s]+(.+?)(?=\n\s*\n|\n\s*diff[:\s]|\Z)",
-    re.IGNORECASE | re.DOTALL,
-)
-_HAIKU_DIFF_FUZZY_HEADER_RE = re.compile(
-    r"diff[:\s]*\n(.+?)\Z",
-    re.IGNORECASE | re.DOTALL,
-)
-_HAIKU_DIFF_FUZZY_ANCHOR_RE = re.compile(
-    r"(^---\s+a/.+?\Z)",
-    re.MULTILINE | re.DOTALL,
-)
-
 # -- Diff normalization -----------------------------------------------------
 #
 # Background:
@@ -3483,206 +3045,6 @@ _HAIKU_DIFF_FUZZY_ANCHOR_RE = re.compile(
 #      reject), log a WARN to stderr and return the original raw text so the
 #      pending-resolver still records target_drift instead of vacuous-zero.
 
-_FENCE_OPEN_RE = re.compile(r"^\s*```(?:diff|patch|unified|udiff)?\s*$", re.MULTILINE)
-_FENCE_CLOSE_RE = re.compile(r"^\s*```\s*$", re.MULTILINE)
-_UNIFIED_HEADER_RE = re.compile(r"^---\s+[ab]/.+$", re.MULTILINE)
-_UNIFIED_HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@", re.MULTILINE)
-# Capturing variant — group(start_old, len_old, start_new, len_new, trailer).
-# Trailer = optional `@@ section heading` suffix git emits after the second @@.
-_UNIFIED_HUNK_CAPTURE_RE = re.compile(
-    r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$"
-)
-
-
-def _strip_markdown_fences(raw: str) -> str:
-    """Drop any ```diff / ``` opening + closing fences from LLM output.
-
-    Tolerates: lone opening fence, lone closing fence, paired fences, fences
-    indented by whitespace, fences with optional language tag (diff/patch/
-    unified/udiff). Removes the fence LINES entirely (not just the backticks)
-    so subsequent parsing sees clean diff content.
-    """
-    if "```" not in raw:
-        return raw
-    text = _FENCE_OPEN_RE.sub("", raw)
-    text = _FENCE_CLOSE_RE.sub("", text)
-    # Collapse the extra blank lines the substitution left behind.
-    return re.sub(r"\n{3,}", "\n\n", text).strip("\n") + "\n"
-
-
-def _has_unified_diff_headers(text: str) -> bool:
-    """True iff `text` has both --- a/+++ b/ headers AND at least one @@ hunk."""
-    if not text:
-        return False
-    has_minus = bool(_UNIFIED_HEADER_RE.search(text))
-    # +++ shares the same line pattern shape — check separately to avoid false +
-    has_plus = bool(re.search(r"^\+\+\+\s+[ab]/.+$", text, re.MULTILINE))
-    has_hunk = bool(_UNIFIED_HUNK_RE.search(text))
-    return has_minus and has_plus and has_hunk
-
-
-def _recount_hunk_header(diff_text: str) -> str:
-    """Recompute every `@@ -a,b +c,d @@` length from the actual hunk body.
-
-    LLM-authored diffs systematically miscount the hunk lengths (b/d), yielding
-    `git apply` rc=128 parser-reject. This helper walks each hunk and rewrites
-    b = (context + removed) line count, d = (context + added) line count —
-    leaving start offsets (a, c) and the body bytes untouched. The start offsets
-    are NOT re-derived here (they depend on file position, not body shape);
-    count-only repair is the in-place fix for the dominant corruption mode.
-    Start-offset drift is handled by the full difflib re-derivation against the
-    current file.
-
-    Line classification per hunk body — the ``_get_diff_line_kinds`` body reading,
-    so the counts agree with what ``git apply --recount`` applies:
-      - '-' prefix  → removed  → counts toward old (b) only, ``--- `` included
-      - '+' prefix  → added    → counts toward new (d) only, ``+++ `` included
-      - any other line → context → counts toward BOTH old (b) and new (d)
-      - the next ``@@ `` or ``diff --git `` line ends the current hunk body; any other
-        ``@@``-prefixed line is a prefix-less body line, as git's ``recount_diff`` ends a
-        body at ``@@ `` and at no other ``@@``-prefixed line
-      - '\\ No newline at end of file' markers are ignored (not a content line)
-
-    FU-3 reuses this helper to re-stamp difflib output defensively.
-
-    Returns the diff with corrected headers; idempotent on already-correct input.
-    Non-hunk text (preamble, file headers) is preserved verbatim.
-    """
-    if not diff_text:
-        return diff_text
-
-    lines = _get_diff_lines(diff_text, keepends=True)
-    kinds = _get_diff_line_kinds(diff_text)
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        line = lines[i]
-        m = _UNIFIED_HUNK_CAPTURE_RE.match(line.rstrip("\n"))
-        if m is None:
-            out.append(line)
-            i += 1
-            continue
-
-        start_old, _, start_new, _, trailer = m.groups()
-        j = i + 1
-        while j < n and not lines[j].startswith(("@@ ", "diff --git ")):
-            j += 1
-        body = lines[i + 1 : j]
-
-        old_count = 0
-        new_count = 0
-        for kind, bl in kinds[i + 1 : j]:
-            if bl.startswith("\\"):
-                # "\ No newline at end of file" — not a content line.
-                continue
-            if kind == "added":
-                new_count += 1
-            elif kind == "removed":
-                old_count += 1
-            else:
-                # ' ' context OR a prefix-less line difflib never emits but the
-                # LLM sometimes does — count as context (both sides).
-                old_count += 1
-                new_count += 1
-
-        eol = "\n" if line.endswith("\n") else ""
-        out.append(
-            f"@@ -{start_old},{old_count} +{start_new},{new_count} @@{trailer}{eol}"
-        )
-        out.extend(body)
-        i = j
-
-    return "".join(out)
-
-
-def _stamp_implied_lengths(diff_text: str) -> str:
-    """Expand `@@ -a +c @@` shorthand to `@@ -a,1 +c,1 @@` without touching body.
-
-    Used only by `_unified_diff_counts_valid` to compare apples-to-apples: git's
-    single-line shorthand is semantically len=1, so the validity check must not
-    flag it as a mismatch against a recomputed explicit form.
-    """
-    if not diff_text:
-        return diff_text
-    out: list[str] = []
-    for line in _get_diff_lines(diff_text, keepends=True):
-        m = _UNIFIED_HUNK_CAPTURE_RE.match(line.rstrip("\n"))
-        if m is None:
-            out.append(line)
-            continue
-        start_old, len_old, start_new, len_new, trailer = m.groups()
-        len_old = len_old if len_old is not None else "1"
-        len_new = len_new if len_new is not None else "1"
-        eol = "\n" if line.endswith("\n") else ""
-        out.append(
-            f"@@ -{start_old},{len_old} +{start_new},{len_new} @@{trailer}{eol}"
-        )
-    return "".join(out)
-
-
-def _unified_diff_counts_valid(diff_text: str) -> bool:
-    """True iff every `@@ -a,b +c,d @@` count matches its hunk body.
-
-    F2 gate companion to `_recount_hunk_header`: a pure predicate that reports
-    whether the stored counts already agree with the body, so the caller can
-    distinguish "already correct" from "repaired". Single-line hunks that omit
-    the `,len` form (git's `@@ -1 +1 @@` shorthand) imply len=1 — expanded on
-    both sides before comparison so shorthand never reads as a mismatch.
-    """
-    if not diff_text:
-        return True
-    # Expand shorthand on the original, then compare against the body-recomputed
-    # form (also shorthand-expanded since _recount_hunk_header emits explicit
-    # `,len`). Equality ⟺ stored counts already agree with the body.
-    original_expanded = _stamp_implied_lengths(diff_text)
-    recomputed = _recount_hunk_header(original_expanded)
-    return original_expanded == recomputed
-
-
-def _split_fragment_lines(body: str) -> tuple[list[str], list[str], list[str]]:
-    """Partition a diff fragment body into (context, added, removed) lines.
-
-    - Added / removed lines: the '+' / '-' body lines of `_get_diff_line_kinds`.
-    - Context lines: start with single space OR are plain text lines (no prefix).
-    - File header pairs and '@@' lines are dropped.
-
-    Returns raw line content WITH prefix preserved — caller decides how to use.
-    """
-    context: list[str] = []
-    added: list[str] = []
-    removed: list[str] = []
-    for kind, raw_line in _get_diff_line_kinds(body):
-        if kind in ("header", "hunk"):
-            continue
-        if kind == "added":
-            added.append(raw_line)
-        elif kind == "removed":
-            removed.append(raw_line)
-        elif raw_line.startswith(" "):
-            context.append(raw_line)
-        elif raw_line.strip() == "":
-            # Blank line = legitimate context (file blank line).
-            context.append(" ")
-        else:
-            # Plain text without prefix — treat as context (LLM forgot space).
-            context.append(" " + raw_line)
-    return context, added, removed
-
-
-def _diff_is_replace_shape(diff_text: str) -> bool:
-    """True iff the fragment carries BOTH added and removed lines.
-
-    The REPLACE shape is the one the add-only rebuilders convert into a silent
-    append: the removals bind to a throwaway and the rebuild uses the added lines
-    alone, so the subtraction lands as an absence nobody reads. A pure-add rebuild
-    is lossless and a pure-removal diff already rejects visibly at generation, so
-    neither is refused — this predicate is the single SoT for that boundary.
-    """
-    _context, added, removed = _split_fragment_lines(diff_text)
-    return bool(added) and bool(removed)
-
-
 def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -> None:
     """Loud-fail line for a refused add-only rebuild — countable, not inferable.
 
@@ -3694,30 +3056,6 @@ def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -
         f"{target_file.name} from added lines only, discarding {removed_count} "
         f"removed line(s) — refusing (stored empty)\n"
     )
-
-
-def _find_anchor_line(target_lines: list[str], context_lines: list[str]) -> int | None:
-    """Locate the 1-indexed line number in target_lines where context anchors.
-
-    Uses the FIRST non-empty context line as the anchor needle. Returns None
-    if the needle isn't found (or matches >1 location, which is ambiguous).
-    """
-    needle: str | None = None
-    for ctx in context_lines:
-        stripped = ctx[1:] if ctx.startswith(" ") else ctx
-        if stripped.strip():
-            needle = stripped.rstrip("\n")
-            break
-    if needle is None:
-        return None
-    matches: list[int] = []
-    for idx, line in enumerate(target_lines, start=1):
-        if line.rstrip("\n") == needle:
-            matches.append(idx)
-    # Unique match required — multiple anchors = ambiguous → fall back.
-    if len(matches) == 1:
-        return matches[0]
-    return None
 
 
 def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
@@ -3811,85 +3149,6 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
         target_lines=target_lines,
         added_lines=added_lines,
     )
-
-
-def _build_synthetic_diff_at_anchor(
-    *,
-    rel_name: str,
-    target_lines: list[str],
-    anchor_idx: int,  # 1-indexed
-    context_lines: list[str],
-    added_lines: list[str],
-) -> str:
-    """Build a unified-diff with proper @@ headers using the located anchor.
-
-    Layout:
-        --- a/<rel_name>
-        +++ b/<rel_name>
-        @@ -<anchor>,<ctx_count> +<anchor>,<ctx_count+added_count> @@
-         <context lines verbatim from target>
-        +<added line 1>
-        +<added line 2>
-
-    Context lines after the anchor are pulled FROM THE FILE (not from the LLM),
-    so byte-for-byte match against `git apply --check` is guaranteed. We use a
-    single anchor line of context before AND after to keep the hunk minimal.
-    """
-    ctx_before_count = 1  # the anchor line itself
-    ctx_after_count = 1 if anchor_idx < len(target_lines) else 0
-    old_count = ctx_before_count + ctx_after_count
-    new_count = old_count + len(added_lines)
-
-    body: list[str] = []
-    # Anchor line (1-indexed → 0-indexed slice).
-    body.append(" " + target_lines[anchor_idx - 1].rstrip("\n"))
-    # Insert added lines (strip the '+' if doubled; ensure single '+').
-    for line in added_lines:
-        # `line` already starts with '+'; preserve as-is.
-        body.append(line.rstrip("\n"))
-    # Trailing context line (if available).
-    if ctx_after_count:
-        body.append(" " + target_lines[anchor_idx].rstrip("\n"))
-
-    header = (
-        f"--- a/{rel_name}\n"
-        f"+++ b/{rel_name}\n"
-        f"@@ -{anchor_idx},{old_count} +{anchor_idx},{new_count} @@\n"
-    )
-    return header + "\n".join(body) + "\n"
-
-
-def _editable_spans(target_lines: list[str]) -> list[tuple[int, int]]:
-    """Return [(begin_idx, end_idx)] 1-indexed marker line numbers per region.
-
-    Each tuple pairs an `<!-- EDITABLE:BEGIN -->` marker line with the NEXT
-    `<!-- EDITABLE:END -->` marker (document order). The CONTENT of a region is
-    the lines strictly between them (begin_idx+1 .. end_idx-1) — the marker
-    lines themselves are NOT in-region, matching the apply-side landing-zone
-    guard (`daemon-apply.sh` `_editable_regions`, which slices the text BETWEEN
-    the markers). An unpaired trailing BEGIN is ignored (no region), and a
-    second BEGIN before its END is folded into the open region (guard parity).
-    """
-    begin_tag = "<!-- EDITABLE:BEGIN -->"
-    end_tag = "<!-- EDITABLE:END -->"
-    spans: list[tuple[int, int]] = []
-    begin: int | None = None
-    for idx, line in enumerate(target_lines, start=1):
-        if begin is None and begin_tag in line:
-            begin = idx
-        elif begin is not None and end_tag in line:
-            spans.append((begin, idx))
-            begin = None
-    return spans
-
-
-def _anchor_in_editable_region(anchor_idx: int, spans: list[tuple[int, int]]) -> bool:
-    """Whether a 1-indexed line sits strictly inside any editable region.
-
-    A line ON a marker line (begin_idx or end_idx) is NOT in-region — only the
-    content lines between the markers count, mirroring the apply-side guard.
-    """
-    return any(begin < anchor_idx < end for begin, end in spans)
 
 
 _MD_HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -4086,85 +3345,6 @@ def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
     return 0
 
 
-def _is_gfm_table_delimiter(line: str) -> bool:
-    """Whether a line is a GFM table delimiter row (`| --- | :-: |`, `|---|`).
-
-    Requires a pipe so a thematic break (`---`) or setext underline is NOT
-    misread as a table; requires a dash so a plain pipe-bearing data row is not.
-    """
-    stripped = line.strip()
-    if "-" not in stripped or "|" not in stripped:
-        return False
-    return all(ch in "|-: \t" for ch in stripped)
-
-
-def _gfm_table_line_set(target_lines: list[str]) -> set[int]:
-    """1-indexed line numbers that form a GFM table block (header+delimiter+rows).
-
-    A regenerated diff must never insert a non-pipe line BETWEEN two of these
-    rows — that splits the table (the qa-code-reviewer.md RC1 corruption: a
-    re-anchor landed on the Error Recovery table interior). A block is anchored
-    on a delimiter row whose immediately-preceding line is a pipe-bearing header,
-    and extends through the contiguous run of pipe-bearing data rows below it.
-    """
-    table_lines: set[int] = set()
-    n = len(target_lines)
-    for i in range(1, n):  # a delimiter cannot be the first line (needs a header)
-        if not _is_gfm_table_delimiter(target_lines[i].rstrip("\n")):
-            continue
-        header = target_lines[i - 1].rstrip("\n")
-        if "|" not in header or not header.strip():
-            continue  # a delimiter with no pipe-bearing header above is not a table
-        table_lines.add(i)      # 1-indexed header   = (i-1)+1
-        table_lines.add(i + 1)  # 1-indexed delimiter = i+1
-        for j in range(i + 1, n):  # 0-indexed data rows below the delimiter
-            row = target_lines[j].rstrip("\n")
-            if not row.strip() or "|" not in row:
-                break  # a blank / non-pipe line terminates the table block
-            table_lines.add(j + 1)
-    return table_lines
-
-
-def _splits_gfm_table(anchor: int, table_lines: set[int]) -> bool:
-    """Whether a post-`anchor` insertion point splits a GFM table block.
-
-    True when both the 1-indexed `anchor` line and its successor are table rows —
-    landing a synthetic-diff insertion there breaks the table (qa-code-reviewer.md
-    RC1). Shared by `_safe_reanchor_candidate` and `_resolve_in_region_anchor`.
-    """
-    return anchor in table_lines and (anchor + 1) in table_lines
-
-
-def _safe_reanchor_candidate(
-    anchor: int,
-    target_lines: list[str],
-    spans: list[tuple[int, int]],
-    table_lines: set[int],
-) -> bool:
-    """Whether a 1-indexed line is a SAFE synthetic-diff anchor.
-
-    Safe = a non-blank content line whose post-anchor insertion point neither
-    SPLITS a GFM table block (both `anchor` and its successor are table rows) nor
-    drags an out-of-region trailing-context line into the hunk. A blank trailing
-    context (guard-skipped) or EOF (no trailing context emitted) is also safe.
-    """
-    n = len(target_lines)
-    if anchor < 1 or anchor > n:
-        return False
-    if not target_lines[anchor - 1].strip():
-        return False  # need a non-blank needle for git apply to land
-    # NEVER land inside a GFM table — an insertion whose split point sits between
-    # two table rows breaks the table (qa-code-reviewer.md RC1).
-    if _splits_gfm_table(anchor, table_lines):
-        return False
-    if anchor >= n:
-        return True  # last file line → no trailing context emitted
-    trailing = target_lines[anchor]  # 0-indexed anchor = (anchor+1)th line
-    if not trailing.strip():
-        return True  # blank trailing context is skipped by the guard
-    return _anchor_in_editable_region(anchor + 1, spans)
-
-
 def _enclosing_heading_index(target_lines: list[str], anchor_idx: int) -> int | None:
     """1-indexed line of the nearest markdown heading at or before `anchor_idx`."""
     start = min(anchor_idx, len(target_lines))
@@ -4291,75 +3471,6 @@ def _resolve_in_region_anchor(
     )
 
 
-def _find_last_editable_end(target_lines: list[str]) -> int | None:
-    """Return the 1-indexed line number of the LAST <!-- EDITABLE:END --> tag.
-
-    Used as the safest deterministic insertion point — agents define these
-    regions explicitly to mark mutation-safe zones.
-    """
-    last: int | None = None
-    needle = "<!-- EDITABLE:END -->"
-    for idx, line in enumerate(target_lines, start=1):
-        if needle in line:
-            last = idx
-    return last
-
-
-def _build_difflib_append_diff(
-    *,
-    rel_name: str,
-    target_lines: list[str],
-    added_lines: list[str],
-) -> str:
-    """Construct a syntactically-valid unified diff via difflib.
-
-    Inserts `added_lines` either:
-      - Just BEFORE the last <!-- EDITABLE:END --> tag (preserves agent's
-        editable-region convention), OR
-      - At end of file if no such tag exists.
-
-    difflib.unified_diff guarantees correct @@ line numbers and context, so
-    the result is always parseable by `git apply --check` (rc=0 or rc=1, but
-    never rc=128 parser-reject).
-
-    If `added_lines` is empty, returns "" (caller already filtered, but be safe).
-    """
-    if not added_lines:
-        return ""
-
-    # Strip the '+' prefix; we're constructing the AFTER state, not a diff.
-    addition_text_lines = [line[1:] if line.startswith("+") else line for line in added_lines]
-    # Ensure each addition ends with a newline (matches splitlines(keepends=True) shape).
-    addition_text_lines = [
-        (line if line.endswith("\n") else line + "\n") for line in addition_text_lines
-    ]
-
-    insertion_point = _find_last_editable_end(target_lines)
-    if insertion_point is None:
-        # Append to EOF.
-        before = target_lines
-        after = target_lines + addition_text_lines
-    else:
-        # Insert BEFORE the EDITABLE:END line (so the new content stays inside
-        # the editable region).
-        before = target_lines
-        after = (
-            target_lines[: insertion_point - 1]
-            + addition_text_lines
-            + target_lines[insertion_point - 1 :]
-        )
-
-    diff_iter = difflib.unified_diff(
-        before,
-        after,
-        fromfile=f"a/{rel_name}",
-        tofile=f"b/{rel_name}",
-        n=3,
-        lineterm="\n",
-    )
-    return "".join(diff_iter)
-
-
 # git apply --check rc=1 stderr fragments that mean "header path did not
 # resolve to a real file" (the GA-monorepo prefix-mismatch class), as opposed
 # to a genuine "patch content conflicts with the on-disk file" rejection.
@@ -4473,51 +3584,6 @@ def _validate_unified_diff(
             os.unlink(tmp_path)
         except OSError:
             pass
-
-
-def _diff_header_target_basename(diff: str) -> str | None:
-    """Return the basename declared by the diff's first ``+++`` line, or None.
-
-    None is returned when the diff carries no ``+++`` line (a header-less
-    append-only fragment asserts no target file — valid by construction). A line
-    that is the new side of a header pair is read by ``_get_header_path``. Any
-    other ``+++`` line takes the raw reading (prefix-stripped, cut at a tab), so a
-    header-less fragment carrying one still fails the gate's basename match.
-    """
-    new_header_texts = {
-        idx + 1: new_text for idx, _old_text, new_text in _get_diff_header_pairs(diff)
-    }
-    for idx, line in enumerate(_get_diff_lines(diff)):
-        if not line.startswith("+++"):
-            continue
-        if idx in new_header_texts:
-            path = _get_header_path(new_header_texts[idx], "b/")
-        else:
-            path = line[3:].strip().split("\t", 1)[0].strip()
-            path = path[2:] if path.startswith(("a/", "b/")) else path
-        return path.rsplit("/", 1)[-1] if path else None
-    return None
-
-
-def _get_foreign_header_basename(diff: str, name: str) -> str | None:
-    """A declared target other than ``name`` — the first ``+++`` line's, else a later header pair's."""
-    first = _diff_header_target_basename(diff)
-    if first is not None and first != name:
-        return first
-    for _idx, _old_text, new_text in _get_diff_header_pairs(diff):
-        path = _get_header_path(new_text, "b/")
-        basename = path.rsplit("/", 1)[-1] if path else None
-        if basename is not None and basename != name:
-            return basename
-    return None
-
-
-def _diff_deletes_file(diff: str) -> bool:
-    """True iff any header pair's new path is ``/dev/null`` — a whole-file delete."""
-    return any(
-        new_text.split("\t", 1)[0] == "/dev/null"
-        for _idx, _old_text, new_text in _get_diff_header_pairs(diff)
-    )
 
 
 def _gate_validated_diff(
@@ -4850,19 +3916,6 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
         raw_response=raw[:4000],
         parse_mode=parse_mode,
     )
-
-
-def _count_kind_lines(diff: str, kind: DiffLineKind) -> int:
-    """Count body lines of `kind` under the single diff body reading."""
-    return sum(1 for line_kind, _line in _get_diff_line_kinds(diff) if line_kind == kind)
-
-
-def _count_added_lines(diff: str) -> int:
-    return _count_kind_lines(diff, "added")
-
-
-def _count_removed_lines(diff: str) -> int:
-    return _count_kind_lines(diff, "removed")
 
 
 def _diff_touches_frontmatter(diff: str) -> bool:
@@ -14666,122 +13719,6 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
 # DETECTION-ONLY, and deliberately on its OWN eval_result token: the post-apply
 # token is consumed by the regression gate, so reusing it would silently turn a
 # channel observation into a proposal-application block.
-
-DWC_SHARE_ALARM_EVAL_RESULT = "dwc-share-regression"  # VARCHAR(32) verdict
-# Writer-emitted provenance only — synthesized channels are DWC by construction.
-DWC_SHARE_WRITER_CHANNELS = ("structuredoutput-completion", "hook-input")
-DWC_SHARE_TRAILING_WEEKS = 4
-DWC_SHARE_RELATIVE_MULTIPLE = 2.0
-DWC_SHARE_ABSOLUTE_FLOOR = 0.25
-# Per-week denominator floor, playing the role
-# POST_APPLY_REGRESSION_MIN_POST_OBSERVATIONS plays in the sibling watch: a
-# 1-row channel-week is a rate artifact, not a regression.
-DWC_SHARE_MIN_WEEK_OBSERVATIONS = 5
-# Trailing mean below which the doubling term is meaningless — 2x a near-zero
-# baseline fires on noise, so only the absolute term applies down there.
-DWC_SHARE_RELATIVE_MIN_BASELINE = 0.03
-
-
-class DwcShareAlarm(NamedTuple):
-    """One writer channel's weekly done_with_concerns share crossing a trigger."""
-
-    channel: str
-    week_start: datetime  # ISO-Monday bucket — the dedup key
-    share: float
-    baseline: float  # trailing-window mean, 0.0 when no week met the floor
-    total: int
-    dwc: int
-    trigger: str  # "relative", "absolute", or "relative+absolute"
-
-
-def _week_start(moment: datetime) -> datetime:
-    """ISO-Monday midnight bucket, matching the tracking query's date_trunc('week')."""
-    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight - timedelta(days=midnight.weekday())
-
-
-def find_dwc_share_alarms(
-    rows: list[dict] | None,
-    *,
-    now: datetime | None = None,
-) -> tuple[DwcShareAlarm, ...]:
-    """Writer channels whose current-week DWC share broke out of its own trend.
-
-    Args:
-        rows: outcome row dicts (attribution_source, record_ts, result), the
-            shape _pg_read_outcomes_since returns.
-        now: instant inside the week under test (injected by tests).
-
-    Trigger: current-week share >= DWC_SHARE_RELATIVE_MULTIPLE x the trailing
-    4-week mean, OR >= DWC_SHARE_ABSOLUTE_FLOOR. Both terms are denominator-
-    guarded — a week below DWC_SHARE_MIN_WEEK_OBSERVATIONS is excluded from the
-    current test and from the baseline, and the relative term needs a baseline
-    of at least DWC_SHARE_RELATIVE_MIN_BASELINE. A naive record_ts borrows the
-    reference tzinfo; a row without one cannot be bucketed and is skipped.
-    """
-    if not rows:
-        return ()
-
-    reference = now or datetime.now(timezone.utc)
-    current_week = _week_start(reference)
-    totals: dict[tuple[str, datetime], int] = {}
-    concerned: dict[tuple[str, datetime], int] = {}
-    for row in rows:
-        channel = (row.get("attribution_source") or "").strip()
-        if channel not in DWC_SHARE_WRITER_CHANNELS:
-            continue
-        record_ts = row.get("record_ts")
-        if not isinstance(record_ts, datetime):
-            continue
-        if record_ts.tzinfo is None and reference.tzinfo is not None:
-            record_ts = record_ts.replace(tzinfo=reference.tzinfo)
-        key = (channel, _week_start(record_ts))
-        totals[key] = totals.get(key, 0) + 1
-        if (row.get("result") or "") == "done_with_concerns":
-            concerned[key] = concerned.get(key, 0) + 1
-
-    found: list[DwcShareAlarm] = []
-    for channel in DWC_SHARE_WRITER_CHANNELS:
-        total = totals.get((channel, current_week), 0)
-        if total < DWC_SHARE_MIN_WEEK_OBSERVATIONS:
-            continue
-        dwc = concerned.get((channel, current_week), 0)
-        share = dwc / total
-        trailing: list[float] = []
-        for weeks_back in range(1, DWC_SHARE_TRAILING_WEEKS + 1):
-            past = (channel, current_week - timedelta(weeks=weeks_back))
-            past_total = totals.get(past, 0)
-            if past_total < DWC_SHARE_MIN_WEEK_OBSERVATIONS:
-                continue
-            trailing.append(concerned.get(past, 0) / past_total)
-        baseline = sum(trailing) / len(trailing) if trailing else 0.0
-        fired = [
-            name
-            for name, hit in (
-                (
-                    "relative",
-                    baseline >= DWC_SHARE_RELATIVE_MIN_BASELINE
-                    and share >= baseline * DWC_SHARE_RELATIVE_MULTIPLE,
-                ),
-                ("absolute", share >= DWC_SHARE_ABSOLUTE_FLOOR),
-            )
-            if hit
-        ]
-        if not fired:
-            continue
-        found.append(
-            DwcShareAlarm(
-                channel,
-                current_week,
-                share,
-                baseline,
-                total,
-                dwc,
-                "+".join(fired),
-            )
-        )
-    return tuple(found)
-
 
 def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
     """Emit one loop event per writer channel whose weekly DWC share broke out.

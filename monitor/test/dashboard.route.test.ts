@@ -74,7 +74,7 @@ test("GET /api/dashboard/kpi: happy path — 200 + full shape incl. 24h split fi
     assert.ok(!Number.isNaN(Date.parse(body.last_etl_at)), "last_etl_at parses as a date");
   }
   assert.strictEqual(body.timezone, "UTC");
-  // 응답 echo = timezone.ts 가 해석한 설정값 (ATRIUM_TIMEZONE 미설정 → Asia/Seoul).
+  // response echo = the setting resolved by timezone.ts (ATRIUM_TIMEZONE unset → Asia/Seoul).
   assert.strictEqual(body.day_bucket_timezone, DAY_BUCKET_TIMEZONE);
 });
 
@@ -156,7 +156,7 @@ test("GET /api/dashboard/kpi: last_1h_fail_count counts fail-only, excluding blo
 });
 
 // F10: yesterday cumulative cut at the current bucket-tz wall-clock time — the
-// '어제 동시각 대비' delta basis must be a subset of the full-day aggregates.
+// The 'vs same time yesterday' delta basis must be a subset of the full-day aggregates.
 test("GET /api/dashboard/kpi: same-time-of-day fields — shape + cumulative ⊆ full-day invariant", async () => {
   const res = await app.inject({ method: "GET", url: "/api/dashboard/kpi" });
   assert.strictEqual(res.statusCode, 200);

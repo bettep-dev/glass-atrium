@@ -30,19 +30,25 @@ F3 own-repo self-refresh (inside step 3, format=sot sources only): when the
 fetched document (a) passes full _validate_sot, (b) carries a last_verified
 STRICTLY newer than the local SoT's AND within today + 1 day (far-future
 lock-in defense [LLM04]), and (c) passes a rate-sanity sweep over EVERY
-model base+tier row (_RATE_MAX_PER_MTOK ceiling), the local pricing.json is
-atomically REPLACED whole-file (no merge; sibling temp + os.replace), the
-load_pricing memo invalidated, and the lookup re-attempted in the refreshed
-SoT with the caller's effective_date (windowed tiers honored). Manual local
-edits MUST bump last_verified — a newer repo copy overwrites uncommitted
-local edits by design. Recovery from a bad local stamp (e.g. a far-future
-date that starves refresh): the strictly-newer gate compares against the
-LOCAL stamp, so lower/restore the local last_verified (or restore the file
-from the repo). A schema-invalid or rate-poisoned fetched doc is untrusted
+model base+tier row (_RATE_MAX_PER_MTOK ceiling), the fetched copy is written
+whole-file (no merge; sibling temp + os.replace) to a separate refreshed copy,
+data/pricing-refreshed.json next to the SoT (gitignored, outside the release
+manifest) — the tracked pricing.json itself is never rewritten. Every refresh
+is announced on stderr with both last_verified values, where the copy was
+written, and how to go back. The load_pricing memo is invalidated and the
+lookup re-attempted in the refreshed doc with the caller's effective_date
+(windowed tiers honored).
+
+load_pricing prefers the refreshed copy over the tracked file only while the
+copy passes the same gates (valid, last_verified strictly newer than the
+tracked file's and within today + 1 day, every row rate-sane); a copy that
+fails a gate is ignored with a stderr note, and one that a later tracked
+update has caught up with is ignored quietly. Deleting the copy returns to
+the tracked file. A schema-invalid or rate-poisoned fetched doc is untrusted
 ENTIRELY (loud reject, no write, no per-model use, chain continues); a
 not-newer / future-bound / write-failed refresh degrades to per-model use +
 overlay persist exactly as before. PRICING_REMOTE_DISABLE disables the
-refresh along with all remote I/O; the happy path never rewrites anything.
+refresh along with all remote I/O; the happy path never writes anything.
 Resolution records carry a `refreshed` bool (extra key, backward-safe) —
 current callers (hook advisory / backfill) may surface or ignore it.
 
@@ -125,6 +131,10 @@ _DEFAULT_SOT_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json"
 )
 
+# The refreshed copy written by the own-repo self-refresh, relative to the SoT
+# file's own directory (hooks/data/ is gitignored and outside the manifest).
+_REFRESHED_COPY_REL = os.path.join("data", "pricing-refreshed.json")
+
 # Model-id shape for family parsing: claude-<family>-<version[-version...]>.
 _MODEL_KEY_RE = re.compile(r"^claude-([a-z]+)-(\d+(?:-\d+)*)$")
 
@@ -166,7 +176,9 @@ def load_pricing(sot_path=None):
 
     Path resolution: explicit sot_path arg -> PRICING_SOT_PATH env -> the
     default sibling hooks/pricing.json. Raises PricingSotError on a missing,
-    unparseable, or schema-invalid file (loud-fail, never a partial load)."""
+    unparseable, or schema-invalid file (loud-fail, never a partial load).
+    A refreshed copy (data/pricing-refreshed.json next to the SoT) is served
+    instead while it passes _load_refreshed_copy's gates."""
     path = _resolve_sot_path(sot_path)
     cached = _SOT_CACHE.get(path)
     if cached is not None:
@@ -183,6 +195,9 @@ def load_pricing(sot_path=None):
             "pricing SoT is not valid JSON: %s (%s)" % (path, exc)
         ) from exc
     _validate_sot(doc, path)
+    refreshed = _load_refreshed_copy(path, doc)
+    if refreshed is not None:
+        doc = refreshed
     _SOT_CACHE[path] = doc
     return doc
 
@@ -819,11 +834,11 @@ def _is_rate_sane(rate):
     return True
 
 
-# _try_sot_refresh outcomes. REPLACED -> local file swapped + memo
+# _try_sot_refresh outcomes. REPLACED -> refreshed copy written + memo
 # invalidated (caller reloads + re-looks-up); SKIPPED -> no write, per-model
 # use proceeds (not-newer / future-bound); REJECTED -> whole doc UNTRUSTED,
 # no write AND no per-model use (schema-invalid / rate-poisoned) [LLM04];
-# WRITE_FAILED -> replace I/O failed, memo intact, per-model use proceeds.
+# WRITE_FAILED -> the copy's write failed, memo intact, per-model use proceeds.
 _REFRESH_REPLACED = "replaced"
 _REFRESH_SKIPPED = "skipped"
 _REFRESH_REJECTED = "rejected"
@@ -850,6 +865,79 @@ def _find_insane_model_row(doc):
     return None
 
 
+def _refreshed_copy_path(sot_path):
+    """Where the self-refresh writes, resolved against the SoT's directory."""
+    return os.path.join(os.path.dirname(sot_path), _REFRESHED_COPY_REL)
+
+
+# _refresh_gate outcomes (the kind half of its (kind, message) result).
+_GATE_OK = "ok"
+_GATE_NOT_NEWER = "not_newer"
+_GATE_FUTURE = "future"
+_GATE_INSANE = "insane"
+
+
+def _refresh_gate(doc, base_verified):
+    """(kind, message) deciding whether a validated newer copy may be used
+    over a doc stamped base_verified. Shared by the refresh write and the
+    refreshed-copy load. kind: _GATE_OK, _GATE_NOT_NEWER (quiet steady
+    state), _GATE_FUTURE (beyond today + skew) or _GATE_INSANE (a row fails
+    rate sanity); message explains the last two."""
+    fetched_verified = datetime.date.fromisoformat(doc["last_verified"])
+    if fetched_verified <= base_verified:
+        return _GATE_NOT_NEWER, ""
+    bound = datetime.date.today() + datetime.timedelta(
+        days=_LAST_VERIFIED_MAX_FUTURE_DAYS
+    )
+    if fetched_verified > bound:
+        message = (
+            f"last_verified {doc['last_verified']} is beyond "
+            f"today+{_LAST_VERIFIED_MAX_FUTURE_DAYS}d ({bound})"
+        )
+        return _GATE_FUTURE, message
+    insane_row = _find_insane_model_row(doc)
+    if insane_row is not None:
+        message = (
+            f"{insane_row} fails rate sanity (must be positive and "
+            f"< {_RATE_MAX_PER_MTOK}/MTok)"
+        )
+        return _GATE_INSANE, message
+    return _GATE_OK, ""
+
+
+def _load_refreshed_copy(sot_path, tracked_doc):
+    """The refreshed copy next to sot_path when it may replace tracked_doc for
+    lookups, else None. Absent -> None (quiet). Unreadable / invalid / future-
+    bound / rate-insane -> None with one stderr note (memoized with the load,
+    so once per process). Not newer than the tracked file -> None (quiet: a
+    tracked update has caught up with it)."""
+    copy_path = _refreshed_copy_path(sot_path)
+    if not os.path.exists(copy_path):
+        return None
+    try:
+        with open(copy_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        _validate_sot(doc, copy_path)
+    except (OSError, ValueError, PricingSotError) as exc:
+        sys.stderr.write(
+            f"[pricing-loader] refreshed pricing copy ignored ({copy_path}): "
+            f"{exc} — using {sot_path}\n"
+        )
+        return None
+    kind, reason = _refresh_gate(
+        doc, datetime.date.fromisoformat(tracked_doc["last_verified"])
+    )
+    if kind == _GATE_NOT_NEWER:
+        return None
+    if kind != _GATE_OK:
+        sys.stderr.write(
+            f"[pricing-loader] refreshed pricing copy ignored ({copy_path}): "
+            f"{reason} — using {sot_path}\n"
+        )
+        return None
+    return doc
+
+
 def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
     """F3 whole-file self-refresh attempt from a fetched format=sot doc.
 
@@ -864,16 +952,18 @@ def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
       4. rate-sanity sweep over EVERY model base+tier row — a poisoned row
          -> REJECTED (never written) [LLM04].
 
-    The replace is whole-file (no merge), atomic via _write_json_atomic (the
-    write helper shared with _persist_overlay_rate), followed by a loud
-    advisory naming BOTH last_verified values + memo invalidation for
-    sot_path. A write OSError -> WRITE_FAILED (loud, memo NOT invalidated;
-    the helper unlinks the orphaned temp).
+    The write is whole-file (no merge), atomic via _write_json_atomic (the
+    write helper shared with _persist_overlay_rate), to the refreshed copy
+    (_refreshed_copy_path) — never to sot_path itself — followed by a loud
+    advisory naming BOTH last_verified values, the copy's path and how to go
+    back, plus memo invalidation for sot_path. A write OSError ->
+    WRITE_FAILED (loud, memo NOT invalidated; the helper unlinks the orphaned
+    temp).
 
-    local_sot arrives pre-validated via load_pricing — an unreadable/invalid
-    LOCAL SoT loud-fails in rate_for long before this point and is never
-    "recovered" by a refresh (safety: no replace over an unknown local
-    state)."""
+    local_sot arrives pre-validated via load_pricing (the tracked file, or a
+    refreshed copy already in use) — an unreadable/invalid tracked SoT
+    loud-fails in rate_for long before this point and is never "recovered"
+    by a refresh (no write over an unknown local state)."""
     label = "remote:%s (%s)" % (source_name, url)
     try:
         _validate_sot(fetched_doc, label)
@@ -884,49 +974,40 @@ def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
             "continues (%s)\n" % exc
         )
         return _REFRESH_REJECTED
-    local_verified = datetime.date.fromisoformat(local_sot["last_verified"])
-    fetched_verified = datetime.date.fromisoformat(fetched_doc["last_verified"])
-    if fetched_verified <= local_verified:
+    kind, reason = _refresh_gate(
+        fetched_doc, datetime.date.fromisoformat(local_sot["last_verified"])
+    )
+    if kind == _GATE_NOT_NEWER:
         # Steady state (repo copy not newer) — quiet skip, per-model use only.
         return _REFRESH_SKIPPED
-    bound = datetime.date.today() + datetime.timedelta(
-        days=_LAST_VERIFIED_MAX_FUTURE_DAYS
-    )
-    if fetched_verified > bound:
+    if kind == _GATE_INSANE:
         sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh refused: fetched "
-            "last_verified %s is beyond today+%dd (%s) — not written; "
-            "per-model use only [LLM04 lock-in defense]\n"
-            % (fetched_doc["last_verified"], _LAST_VERIFIED_MAX_FUTURE_DAYS, bound)
-        )
-        return _REFRESH_SKIPPED
-    insane_row = _find_insane_model_row(fetched_doc)
-    if insane_row is not None:
-        sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh rejected: %s fails rate "
-            "sanity (must be positive and < %s/MTok) — not written, no "
-            "per-model use, chain continues\n" % (insane_row, _RATE_MAX_PER_MTOK)
+            f"[pricing-loader] own-repo SoT refresh rejected: {reason} — not "
+            "written, no per-model use, chain continues\n"
         )
         return _REFRESH_REJECTED
+    if kind == _GATE_FUTURE:
+        sys.stderr.write(
+            f"[pricing-loader] own-repo SoT refresh refused: fetched {reason} — "
+            "not written; per-model use only [LLM04 lock-in defense]\n"
+        )
+        return _REFRESH_SKIPPED
+    copy_path = _refreshed_copy_path(sot_path)
     try:
-        _write_json_atomic(sot_path, fetched_doc)
+        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+        _write_json_atomic(copy_path, fetched_doc)
     except OSError as exc:
         sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh write failed (%s): %s — "
-            "local file untouched, continuing with per-model use\n"
-            % (sot_path, exc)
+            f"[pricing-loader] own-repo SoT refresh write failed ({copy_path}): "
+            f"{exc} — nothing written, continuing with per-model use\n"
         )
         return _REFRESH_WRITE_FAILED
     _SOT_CACHE.pop(_resolve_sot_path(sot_path), None)
     sys.stderr.write(
-        "[pricing-loader] local pricing SoT refreshed from %s: last_verified "
-        "%s -> %s (%s)\n"
-        % (
-            source_name,
-            local_sot["last_verified"],
-            fetched_doc["last_verified"],
-            sot_path,
-        )
+        f"[pricing-loader] pricing refreshed from {source_name}: last_verified "
+        f"{local_sot['last_verified']} -> {fetched_doc['last_verified']}, "
+        f"written to {copy_path}; {sot_path} is unchanged (delete the "
+        "refreshed copy to go back to it)\n"
     )
     return _REFRESH_REPLACED
 

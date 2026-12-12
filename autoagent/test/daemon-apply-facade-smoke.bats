@@ -49,6 +49,7 @@ setup() {
   cp -p "${GA}/autoagent/daemon-apply.sh" "${REAL}/autoagent/daemon-apply.sh"
   cp -p "${GA}/autoagent/daemon-cycle.sh" "${REAL}/autoagent/daemon-cycle.sh"
   cp -p "${GA}/autoagent/daemon_cycle.py" "${REAL}/autoagent/daemon_cycle.py"
+  cp -Rp "${GA}/autoagent/daemon_cycle_parts" "${REAL}/autoagent/daemon_cycle_parts"
   cp -p "${GA}/autoagent/lib/git-txn.sh" "${REAL}/autoagent/lib/git-txn.sh"
   cp -p "${GA}/scripts/lib/apply-lock.sh" "${REAL}/scripts/lib/apply-lock.sh"
   cp -p "${GA}/scripts/lib/path-guard.sh" "${REAL}/scripts/lib/path-guard.sh"

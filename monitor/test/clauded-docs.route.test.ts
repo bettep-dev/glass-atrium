@@ -1,6 +1,6 @@
-// /api/clauded-docs/* 라우트 핸들러 통합 테스트.
+// Integration tests for the /api/clauded-docs/* route handlers.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/clauded-docs.route.test.ts
-// SUITE_MARKER 태그 title 로 격리 → per-test try/finally + after() DB-scrub/FS-removal safety net.
+// Isolated by SUITE_MARKER-tagged titles → per-test try/finally + after() DB-scrub/FS-removal safety net.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -20,11 +20,11 @@ import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js"
 import { BIGM_PROBE_SQL } from "../src/server/clauded-docs/search-sql.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 
-// 본 suite 생성 행 공통 marker — cleanup 은 이 marker title 을 LIKE 삭제 ·
-// try/finally 중단 시에도 after() hook 이 scrub.
+// Common marker for rows this suite creates — cleanup LIKE-deletes by this marker title ·
+// after() hook scrubs even when try/finally is interrupted.
 const SUITE_MARKER = `route-test-${randomUUID()}`;
 
-// per-suite tempdir → CLAUDED_DOCS_HTML_ROOT (writeFileAtomic 가 on-demand mkdir → 선행 생성 불요).
+// per-suite tempdir → CLAUDED_DOCS_HTML_ROOT (writeFileAtomic mkdirs on demand → no need to create it first).
 let htmlSuiteRoot: string;
 let app: FastifyInstance;
 
@@ -32,12 +32,12 @@ function sha256(s: string): string {
   return createHash("sha256").update(s, "utf8").digest("hex");
 }
 
-// title 생성 — SUITE_MARKER prefix (cleanup) + per-test 판별자 (concurrent 충돌 회피).
+// Title generation — SUITE_MARKER prefix (cleanup) + per-test discriminator (avoids concurrent collisions).
 function makeTitle(label: string): string {
   return `${SUITE_MARKER}-${label}-${randomUUID()}`;
 }
 
-// 최소 유효 HTML body — 호출별 content_hash 변동 · structure validator 필수요소 포함
+// Minimal valid HTML body — content_hash varies per call · includes the structure validator's required elements
 // (doctype, charset meta, head/title, body, <main>, <h1>).
 function makeHtmlBody(salt: string): string {
   return (
@@ -49,8 +49,8 @@ function makeHtmlBody(salt: string): string {
   );
 }
 
-// 다이어그램 블록을 실은 최소 유효 HTML body — 검증기가 스캔하는 노드 형태(pre.mermaid)와
-// 동일하게 실음. sanitize 는 class 를 보존하므로 라우트 경로에서도 같은 노드가 남음.
+// Minimal valid HTML body carrying a diagram block — shipped in the same node form the validator scans (pre.mermaid).
+// sanitize keeps class, so the same node remains on the route path too.
 function makeHtmlBodyWithDiagram(salt: string, source: string): string {
   return (
     "<!doctype html>" +
@@ -61,11 +61,11 @@ function makeHtmlBodyWithDiagram(salt: string, source: string): string {
   );
 }
 
-// 제외 타입(diagram-types.json) 픽스처와 채택 타입 대조군.
+// Excluded-type (diagram-types.json) fixtures and an adopted-type control.
 const GANTT_SOURCE = "gantt\n  title Delivery\n  section Wave\n  T21 :a1, 2026-01-01, 3d";
 const FLOWCHART_SOURCE = "flowchart LR\n  A[Start] --> B[End]";
 
-// storage-root 불변식: HTML primary 는 monitor-internal root 하위 · md_copy_path 는 항상 null.
+// storage-root invariant: HTML primary lives under the monitor-internal root · md_copy_path is always null.
 function assertStorageRoots(response: { html_path: string; md_copy_path: string | null }): void {
   assert.ok(
     response.html_path.startsWith(htmlSuiteRoot),
@@ -74,7 +74,7 @@ function assertStorageRoots(response: { html_path: string; md_copy_path: string 
   assert.strictEqual(response.md_copy_path, null, "md_copy_path is null");
 }
 
-// POST helper — {status, body} 반환 (body 는 파싱된 JSON).
+// POST helper — returns {status, body} (body is parsed JSON).
 async function postCreate(
   appInst: FastifyInstance,
   payload: Record<string, unknown>,
@@ -87,7 +87,7 @@ async function postCreate(
   return { status: res.statusCode, body: res.json() };
 }
 
-// id 단건 삭제 — best-effort · cleanup 은 try/finally 안에서 throw 금지 위해 non-200 swallow.
+// Single delete by id — best-effort · cleanup swallows non-200 so it never throws inside try/finally.
 async function deleteDoc(appInst: FastifyInstance, id: number): Promise<void> {
   try {
     await appInst.inject({ method: "DELETE", url: `/api/clauded-docs/${id}` });
@@ -97,7 +97,7 @@ async function deleteDoc(appInst: FastifyInstance, id: number): Promise<void> {
 }
 
 before(async () => {
-  // tempdir 은 route 등록 이전 설정 필수 — storage 모듈이 첫 getHtmlBodyRoot 에서 새 root 해석.
+  // The tempdir must be set before route registration — the storage module resolves the new root on its first getHtmlBodyRoot.
   htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-route-html-"));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
@@ -108,20 +108,20 @@ before(async () => {
 });
 
 after(async () => {
-  // cleanup 순서: app first (in-flight handler 취소) → DB scrub → disconnect → FS removal.
+  // Cleanup order: app first (cancels in-flight handlers) → DB scrub → disconnect → FS removal.
   try {
     await app.close();
   } catch {
-    // best-effort — 앞선 테스트 실패로 이미 닫혔을 수 있음.
+    // best-effort — may already be closed because an earlier test failed.
   }
-  // DB scrub — SUITE_MARKER LIKE 로 본 suite 행만 삭제 (타 suite/prod 행 미접촉).
+  // DB scrub — delete only this suite's rows via SUITE_MARKER LIKE (other suites/prod rows untouched).
   try {
     const prisma = getPrisma();
     await prisma.$executeRaw`
       DELETE FROM monitor.documents WHERE title LIKE ${`%${SUITE_MARKER}%`}
     `;
   } catch (error) {
-    // surface 하되 throw 금지 — FS cleanup 은 계속 실행.
+    // Surface it but don't throw — FS cleanup keeps running.
     console.error("[route-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
@@ -142,7 +142,7 @@ test("POST /api/clauded-docs: happy path — 201 + content_hash + HTML file + sh
   });
 
   assert.strictEqual(status, 201);
-  // body 는 unknown — 검사된 field shape assertion 으로 narrow.
+  // body is unknown — narrowed with checked field-shape assertions.
   assert.ok(body !== null && typeof body === "object", "body is object");
   const detail = body as {
     id: number;
@@ -154,11 +154,11 @@ test("POST /api/clauded-docs: happy path — 201 + content_hash + HTML file + sh
   try {
     assert.strictEqual(detail.title, title);
 
-    // content_hash 는 sanitized HTML 의 sha256 — DOMPurify 정규화로 sha256(input) 과는
-    // 어긋날 수 있으나, disk 재독 bytes 의 sha256 과는 일치 필수 (서버는 해시한 바이트 그대로 저장).
+    // content_hash is the sha256 of the sanitized HTML — DOMPurify normalization may make it differ from sha256(input),
+    // but it must match the sha256 of the bytes re-read from disk (the server stores exactly the bytes it hashed).
     assert.match(detail.content_hash, /^[a-f0-9]{64}$/);
     assert.ok(detail.html_path.length > 0, "html_path is set");
-    // 신규 POST 응답의 md_copy_path 는 항상 null (HTML-only).
+    // md_copy_path in a new POST response is always null (HTML-only).
     assert.strictEqual(
       detail.md_copy_path,
       null,
@@ -166,7 +166,7 @@ test("POST /api/clauded-docs: happy path — 201 + content_hash + HTML file + sh
     );
     assertStorageRoots({ html_path: detail.html_path, md_copy_path: detail.md_copy_path });
 
-    // HTML file 존재 + stored bytes 의 sha256 == content_hash 필수.
+    // The HTML file must exist + sha256 of the stored bytes == content_hash.
     const htmlOnDisk = await readFile(detail.html_path, "utf8");
     assert.strictEqual(
       sha256(htmlOnDisk),
@@ -197,7 +197,7 @@ test("POST /api/clauded-docs: duplicate_content — second identical body return
       (second.body as { error: string }).error,
       "duplicate_content",
     );
-    // existing_id 는 첫 행 id 를 가리켜야 함.
+    // existing_id must point to the first row's id.
     const secondBody = second.body as { error: string; existing_id: number };
     assert.strictEqual(secondBody.existing_id, firstBody.id);
   } finally {
@@ -240,10 +240,10 @@ test("PUT /api/clauded-docs/:id: hash_conflict — stale expected_hash returns 4
   };
 
   try {
-    // pre-PUT 상태 스냅샷 — disk bytes + DB content_hash.
+    // Pre-PUT state snapshot — disk bytes + DB content_hash.
     const preBytes = await readFile(detail.html_path, "utf8");
 
-    // 의도적 stale hash (현재값 ≠ 무엇이든) 로 PUT.
+    // PUT with an intentionally stale hash (anything ≠ the current value).
     const staleHash = "0".repeat(64);
     const res = await app.inject({
       method: "PUT",
@@ -366,14 +366,14 @@ test("PUT /api/clauded-docs/:id: plain-format mismatch (md row ← yaml_body) �
   }
 });
 
-// POST doc_status 계약 — 실린 값은 그대로 저장되고, 'doc_review' 는 미지정일 때만 적용되는 기본값.
-// html/plain 두 primary kind 가 각자 insert 를 호출하므로 양쪽 모두 확인 — 한쪽만 보면 다른 경로가
-// 지정값을 무시해도 통과한다.
-test("POST /api/clauded-docs: doc_status 는 지정값 그대로 저장 · doc_review 는 미지정일 때만 기본값 (html·md 양쪽)", async () => {
+// POST doc_status contract — a supplied value is stored as is, and 'doc_review' is a default applied only when unspecified.
+// The html/plain primary kinds each call insert, so both are checked — checking only one would pass even if the other path
+// ignored the specified value.
+test("POST /api/clauded-docs: doc_status is stored as specified · doc_review is the default only when unspecified (both html and md)", async () => {
   const createdIds: number[] = [];
 
-  // doc_status 유무만 바꿔 POST → 응답 doc_status 반환. 응답은 INSERT ... RETURNING 행에서
-  // 만들어지므로 요청 값의 메아리가 아니라 저장된 값이다.
+  // POST varying only whether doc_status is present → response returns doc_status. The response is built from the
+  // INSERT ... RETURNING row, so it is the stored value, not an echo of the request.
   async function postDocStatus(
     label: string,
     bodyKind: "html_body" | "md_body",
@@ -394,22 +394,22 @@ test("POST /api/clauded-docs: doc_status 는 지정값 그대로 저장 · doc_r
     assert.strictEqual(
       await postDocStatus("post-status-html-done", "html_body", "done"),
       "done",
-      "html primary: 지정한 doc_status=done 이 저장돼야 함 — 기본값이 지정값을 덮으면 클라이언트가 done 으로 만든 문서가 doc_review 로 생성된다",
+      "html primary: the specified doc_status=done must be stored — if the default overrode it, a document the client made done would be created as doc_review",
     );
     assert.strictEqual(
       await postDocStatus("post-status-md-done", "md_body", "done"),
       "done",
-      "plain primary: 지정한 doc_status=done 이 저장돼야 함 — html 경로와 별도 insert 호출이라 따로 깨질 수 있다",
+      "plain primary: the specified doc_status=done must be stored — a separate insert call from the html path, so it can break independently",
     );
     assert.strictEqual(
       await postDocStatus("post-status-html-default", "html_body", undefined),
       "doc_review",
-      "html primary: doc_review 는 doc_status 미지정일 때만 쓰이는 기본값",
+      "html primary: doc_review is the default used only when doc_status is unspecified",
     );
     assert.strictEqual(
       await postDocStatus("post-status-md-default", "md_body", undefined),
       "doc_review",
-      "plain primary: doc_review 는 doc_status 미지정일 때만 쓰이는 기본값",
+      "plain primary: doc_review is the default used only when doc_status is unspecified",
     );
   } finally {
     for (const id of createdIds) await deleteDoc(app, id);
@@ -417,13 +417,13 @@ test("POST /api/clauded-docs: doc_status 는 지정값 그대로 저장 · doc_r
 });
 
 // PUT doc_status toggle.
-// standalone 행(folder_id IS NULL)도 cascade-only path 진입 → cascadeUpdateDocStatus CTE 가 self-only 집합으로 degradation (단일 행 갱신). 4 시나리오:
-//   (1) standalone doc_review→done 토글 → 200 + done 영속화
-//   (2) standalone done→doc_review 역토글 — 양방향 정합
-//   (3) grouped(folder_id 존재) cascade 보존 — 회귀 가드
-//   (4) standalone PUT 시 cascade_only 로그 emit + cascade_count=1 + folder_id=null
+// Standalone rows (folder_id IS NULL) also enter the cascade-only path → the cascadeUpdateDocStatus CTE degrades to a self-only set (single-row update). 4 scenarios:
+//   (1) standalone doc_review→done toggle → 200 + done persisted
+//   (2) standalone done→doc_review reverse toggle — consistent in both directions
+//   (3) grouped (folder_id present) cascade preserved — regression guard
+//   (4) standalone PUT emits the cascade_only log + cascade_count=1 + folder_id=null
 
-test("PUT /api/clauded-docs/:id: standalone (folder_id=NULL) doc_status doc_review→done — 200 + 영속화", async () => {
+test("PUT /api/clauded-docs/:id: standalone (folder_id=NULL) doc_status doc_review→done — 200 + persisted", async () => {
   const title = makeTitle("put-status-standalone-done");
   const html = makeHtmlBody(title);
   const created = await postCreate(app, {
@@ -438,12 +438,12 @@ test("PUT /api/clauded-docs/:id: standalone (folder_id=NULL) doc_status doc_revi
     folder_id: number | null;
     doc_status: string;
   };
-  assert.strictEqual(detail.folder_id, null, "신규 standalone row 의 folder_id 는 null");
-  assert.strictEqual(detail.doc_status, "doc_review", "POST default doc_status 는 doc_review");
+  assert.strictEqual(detail.folder_id, null, "a new standalone row's folder_id is null");
+  assert.strictEqual(detail.doc_status, "doc_review", "the POST default doc_status is doc_review");
 
   try {
-    // PUT — body 동일 (no-op short-circuit 경로) + doc_status=done →
-    // replyCascadeOnlyUpdate 가 응답 doc_status="done" (cascade self-only).
+    // PUT — same body (no-op short-circuit path) + doc_status=done →
+    // replyCascadeOnlyUpdate responds with doc_status="done" (cascade self-only).
     const res = await app.inject({
       method: "PUT",
       url: `/api/clauded-docs/${detail.id}`,
@@ -459,27 +459,27 @@ test("PUT /api/clauded-docs/:id: standalone (folder_id=NULL) doc_status doc_revi
     assert.strictEqual(
       updated.doc_status,
       "done",
-      "응답 doc_status 가 done (cascade self-only 경로)",
+      "response doc_status is done (cascade self-only path)",
     );
-    assert.strictEqual(updated.folder_id, null, "standalone row 의 folder_id 는 변동 없음");
+    assert.strictEqual(updated.folder_id, null, "a standalone row's folder_id doesn't change");
 
-    // GET 으로 영속화 확인 — DB row 의 doc_status 가 실제로 done 인지 검증.
+    // Confirm persistence via GET — verify the DB row's doc_status is really done.
     const getRes = await app.inject({ method: "GET", url: `/api/clauded-docs/${detail.id}` });
     assert.strictEqual(getRes.statusCode, 200);
     const getBody = getRes.json() as { doc_status: string };
     assert.strictEqual(
       getBody.doc_status,
       "done",
-      "GET 후속 호출도 done 으로 영속",
+      "a follow-up GET also shows done persisted",
     );
   } finally {
     await deleteDoc(app, detail.id);
   }
 });
 
-test("PUT /api/clauded-docs/:id: grouped (folder_id 존재) cascade 회귀 — sibling 도 일괄 갱신", async () => {
-  // 회귀 가드 — predicate 변경이 grouped 행 cascade 의미를 깨뜨리지 않는지 확인.
-  // anchor A (folder_id=NULL) + sibling B/C (folder_id=A.id) 구성 → B 토글 → C 도 done.
+test("PUT /api/clauded-docs/:id: grouped (folder_id present) cascade regression — siblings updated together", async () => {
+  // Regression guard — confirms a predicate change doesn't break the cascade meaning for grouped rows.
+  // anchor A (folder_id=NULL) + siblings B/C (folder_id=A.id) → toggle B → C also done.
   const aTitle = makeTitle("put-status-grouped-A");
   const bTitle = makeTitle("put-status-grouped-B");
   const cTitle = makeTitle("put-status-grouped-C");
@@ -500,7 +500,7 @@ test("PUT /api/clauded-docs/:id: grouped (folder_id 존재) cascade 회귀 — s
   });
   assert.strictEqual(bRes.status, 201);
   const bDetail = bRes.body as { id: number; content_hash: string; folder_id: number | null };
-  assert.strictEqual(bDetail.folder_id, aDetail.id, "B 의 folder_id 가 A.id 와 일치");
+  assert.strictEqual(bDetail.folder_id, aDetail.id, "B's folder_id matches A.id");
 
   const cRes = await postCreate(app, {
     title: cTitle,
@@ -510,7 +510,7 @@ test("PUT /api/clauded-docs/:id: grouped (folder_id 존재) cascade 회귀 — s
   const cDetail = cRes.body as { id: number };
 
   try {
-    // PUT B — body 동일 (no-op 경로) + doc_status=done → cascade self+siblings.
+    // PUT B — same body (no-op path) + doc_status=done → cascade self+siblings.
     const putRes = await app.inject({
       method: "PUT",
       url: `/api/clauded-docs/${bDetail.id}`,
@@ -523,26 +523,26 @@ test("PUT /api/clauded-docs/:id: grouped (folder_id 존재) cascade 회귀 — s
     assert.strictEqual(putRes.statusCode, 200);
     const putBody = putRes.json() as { doc_status: string; folder_id: number | null };
     assert.strictEqual(putBody.doc_status, "done");
-    assert.strictEqual(putBody.folder_id, aDetail.id, "B 의 folder_id 보존");
+    assert.strictEqual(putBody.folder_id, aDetail.id, "B's folder_id preserved");
 
-    // GET C — sibling 도 cascade 로 done 으로 전환되었는지 검증 (회귀 가드).
+    // GET C — verify the sibling was switched to done by the cascade too (regression guard).
     const getCRes = await app.inject({ method: "GET", url: `/api/clauded-docs/${cDetail.id}` });
     assert.strictEqual(getCRes.statusCode, 200);
     const cBody2 = getCRes.json() as { doc_status: string };
     assert.strictEqual(
       cBody2.doc_status,
       "done",
-      "sibling C 가 cascade 로 done 전환 (grouped 의미 보존)",
+      "sibling C switched to done by the cascade (grouped meaning preserved)",
     );
 
-    // anchor A — folder_id=NULL 이므로 cascade 범위 외 → doc_review 유지.
+    // anchor A — folder_id=NULL, so outside the cascade scope → stays doc_review.
     const getARes = await app.inject({ method: "GET", url: `/api/clauded-docs/${aDetail.id}` });
     assert.strictEqual(getARes.statusCode, 200);
     const aBody2 = getARes.json() as { doc_status: string };
     assert.strictEqual(
       aBody2.doc_status,
       "doc_review",
-      "anchor A (folder_id=NULL) 는 B/C 그룹의 cascade 범위 외 → doc_review 유지",
+      "anchor A (folder_id=NULL) is outside the B/C group's cascade scope → stays doc_review",
     );
   } finally {
     await deleteDoc(app, cDetail.id);
@@ -766,8 +766,8 @@ test("GET /api/clauded-docs/search: Korean keyword finds matching document", asy
 });
 
 test("GET /api/clauded-docs/search: bigm_enabled reflects pg_bigm extension presence", async () => {
-  // 응답 플래그 = startup 1회 detection 결과 → 같은 DB 의 live probe (동일 BIGM_PROBE_SQL) 와 일치 invariant.
-  // 0-hit 검색어로 충분 — 플래그는 결과 유무와 무관하게 항상 emit (FE 저하 notice 계약).
+  // Response flag = result of the one-time startup detection → invariant: matches a live probe on the same DB (same BIGM_PROBE_SQL).
+  // A 0-hit query is enough — the flag is always emitted regardless of results (FE degradation notice contract).
   const prisma = getPrisma();
   const probeRows = await prisma.$queryRaw<Array<{ present: number }>>(BIGM_PROBE_SQL);
   const expected = probeRows.length > 0;
@@ -782,8 +782,8 @@ test("GET /api/clauded-docs/search: bigm_enabled reflects pg_bigm extension pres
   assert.strictEqual(body.bigm_enabled, expected, "flag matches live extension probe");
 });
 
-// GET /api/clauded-docs/legacy/raw + GET /api/clauded-docs/legacy 는 미등록 →
-// 자동 404. DELETE 의 legacy md_copy_path 자동 unlink 호환 분기는 별도 테스트로 보존.
+// GET /api/clauded-docs/legacy/raw + GET /api/clauded-docs/legacy are unregistered →
+// automatic 404. The DELETE compat branch that auto-unlinks legacy md_copy_path is kept as a separate test.
 
 // path traversal defense.
 
@@ -876,9 +876,9 @@ test("POST /api/clauded-docs: 7-column comparison table returns 400 d8_p2_violat
   assert.strictEqual(envelope.error?.details?.maxAllowed, 5);
 });
 
-// T21 보고 전용 소견의 응답 채널 (라우트 통합).
-// 소견은 4xx 가 아니므로 저자가 볼 수 있는 자리는 쓰기 응답 봉투의 notices 배열과
-// 구조화 로그뿐임 — 봉투가 소견을 버리면 보고 전용 검사는 아무에게도 닿지 않음.
+// Response channel for T21 report-only findings (route integration).
+// Findings aren't 4xx, so the only places an author can see them are the write response envelope's notices array and
+// the structured log — if the envelope drops findings, report-only checks reach nobody.
 
 test("POST /api/clauded-docs: excluded diagram type → 201 + notices names the type", async () => {
   const title = makeTitle("diagram-notice-post");
@@ -910,7 +910,7 @@ test("POST /api/clauded-docs: adopted diagram type → 201 + notices is an empty
   assert.strictEqual(status, 201);
   const detail = body as { id: number; notices?: unknown };
   try {
-    // 빈 배열과 필드 부재는 다름 — 소비자가 길이만 보고 판단할 수 있어야 함.
+    // An empty array and an absent field differ — consumers must be able to decide by length alone.
     assert.deepStrictEqual(detail.notices, []);
   } finally {
     await deleteDoc(app, detail.id);
@@ -945,12 +945,12 @@ test("PUT /api/clauded-docs/:id: excluded diagram type → 200 + notices names t
   }
 });
 
-// MD body 흐름 — md_body 제공 시 format=md primary + exposure(audience) bit 분기.
-// format 은 body-kind 로 결정 (md_body→md) · exposure 는 2-값 bit (exposed/hidden), 최상위 JSON `audience` 필드로만 지정 (frontmatter 미파싱).
-// md_body 기본값 = hidden (plain primary = agent-only 노출 정책).
+// MD body flow — when md_body is supplied, format=md primary + exposure (audience) bit branch.
+// format is decided by body kind (md_body→md) · exposure is a 2-value bit (exposed/hidden), set only via the top-level JSON `audience` field (frontmatter not parsed).
+// md_body default = hidden (plain primary = agent-only exposure policy).
 
-// MD body 생성 helper — frontmatter label 텍스트(옵션) + 압축 MD body.
-// `fmLabel` 은 frontmatter 텍스트로만 들어가며 응답 audience 에 영향 없음 (audience 는 최상위 필드로만 결정).
+// MD body helper — frontmatter label text (optional) + compressed MD body.
+// `fmLabel` goes only into the frontmatter text and doesn't affect the response audience (audience is decided only by the top-level field).
 function makeMdBody(title: string, fmLabel: "ops" | "agent-only" | "public" | null): string {
   const fm = fmLabel === null
     ? ""
@@ -958,7 +958,7 @@ function makeMdBody(title: string, fmLabel: "ops" | "agent-only" | "public" | nu
   return `${fm}# ${title}\n\n- key1: value1\n- key2: value2\n\n결론: 1줄 (Pyramid).\n`;
 }
 
-test("POST /api/clauded-docs (MD body): md_body 흐름 — 201 + format=md + .md path + hidden default", async () => {
+test("POST /api/clauded-docs (MD body): md_body flow — 201 + format=md + .md path + hidden default", async () => {
   const title = makeTitle("md-default");
   const { status, body } = await postCreate(app, {
     title,
@@ -975,12 +975,12 @@ test("POST /api/clauded-docs (MD body): md_body 흐름 — 201 + format=md + .md
     content_hash: string;
   };
   try {
-    // md_body 기본 exposure bit = hidden (plain primary = agent-only 노출 정책).
-    // frontmatter 의 `audience: public` 라벨은 응답에 영향 없음 (frontmatter 미파싱).
-    assert.strictEqual(detail.audience, "hidden", "md_body 기본 exposure bit = hidden");
+    // md_body default exposure bit = hidden (plain primary = agent-only exposure policy).
+    // The frontmatter `audience: public` label doesn't affect the response (frontmatter not parsed).
+    assert.strictEqual(detail.audience, "hidden", "md_body default exposure bit = hidden");
     assert.strictEqual(detail.format, "md", "format=md for md_body response");
     assert.ok(detail.html_path.endsWith(".md"), `bodyPath ends with .md, got: ${detail.html_path}`);
-    // monitor-internal root 정합 — vault 외부.
+    // Consistent with the monitor-internal root — outside the vault.
     assert.ok(detail.html_path.startsWith(htmlSuiteRoot), "bodyPath under html (monitor-internal) root");
     assert.strictEqual(detail.md_copy_path, null, "md_copy_path null for new POST");
     assert.match(detail.content_hash, /^[a-f0-9]{64}$/);
@@ -989,7 +989,7 @@ test("POST /api/clauded-docs (MD body): md_body 흐름 — 201 + format=md + .md
   }
 });
 
-test("POST /api/clauded-docs (MD body): audience=exposed 명시 — 201 + exposed", async () => {
+test("POST /api/clauded-docs (MD body): explicit audience=exposed — 201 + exposed", async () => {
   const title = makeTitle("md-exposed");
   const { status, body } = await postCreate(app, {
     title,
@@ -1006,9 +1006,9 @@ test("POST /api/clauded-docs (MD body): audience=exposed 명시 — 201 + expose
   }
 });
 
-test("POST /api/clauded-docs (MD body): invalid audience → 400 invalid_body (silent fallback 금지)", async () => {
-  // exposure bit 은 최상위 `audience` 필드로만 결정 (frontmatter 미파싱).
-  // 허용 외 값 (developer) → 400. exposed/hidden 외는 거부.
+test("POST /api/clauded-docs (MD body): invalid audience → 400 invalid_body (no silent fallback)", async () => {
+  // The exposure bit is decided only by the top-level `audience` field (frontmatter not parsed).
+  // A disallowed value (developer) → 400. Anything other than exposed/hidden is rejected.
   const title = makeTitle("md-invalid-audience");
   const { status, body } = await postCreate(app, {
     title,
@@ -1022,7 +1022,7 @@ test("POST /api/clauded-docs (MD body): invalid audience → 400 invalid_body (s
   assert.match(env.reason, /audience/);
 });
 
-test("POST /api/clauded-docs (MD body): md_body + html_body 동시 제공 → 400 mutually exclusive", async () => {
+test("POST /api/clauded-docs (MD body): md_body + html_body supplied together → 400 mutually exclusive", async () => {
   const title = makeTitle("md-mutually-exclusive");
   const { status, body } = await postCreate(app, {
     title,
@@ -1036,8 +1036,8 @@ test("POST /api/clauded-docs (MD body): md_body + html_body 동시 제공 → 40
   assert.match(env.reason, /mutually exclusive/);
 });
 
-test("POST /api/clauded-docs (HTML body): html_body 흐름 — 기본 audience='exposed' · 명시 'hidden' 이 기본값보다 우선", async () => {
-  // html_body 제공 → format=html primary → exposure bit 기본 'exposed' (UI 노출).
+test("POST /api/clauded-docs (HTML body): html_body flow — default audience='exposed' · an explicit 'hidden' wins over the default", async () => {
+  // html_body supplied → format=html primary → exposure bit default 'exposed' (shown in the UI).
   const title = makeTitle("html-default-exposed");
   const { status, body } = await postCreate(app, {
     title,
@@ -1053,8 +1053,8 @@ test("POST /api/clauded-docs (HTML body): html_body 흐름 — 기본 audience='
     await deleteDoc(app, detail.id);
   }
 
-  // html 경로만 형식 기본값('exposed')과 명시 'hidden' 이 갈림.
-  // md 경로는 기본값이 이미 hidden 이라 명시값 무시 회귀가 가려짐 — 이 자리에서만 드러남.
+  // Only the html path separates the format default ('exposed') from an explicit 'hidden'.
+  // The md path's default is already hidden, which masks an ignored-explicit-value regression — it shows up only here.
   const hiddenTitle = makeTitle("html-explicit-hidden");
   const explicit = await postCreate(app, {
     title: hiddenTitle,
@@ -1065,26 +1065,26 @@ test("POST /api/clauded-docs (HTML body): html_body 흐름 — 기본 audience='
   assert.strictEqual(
     explicit.status,
     201,
-    "명시 audience='hidden' 은 허용 집합의 값이므로 html_body POST 가 201 로 수용해야 함 — 400 이면 허용 audience 집합 검사가 'exposed' 한 값으로 좁혀진 것",
+    "an explicit audience='hidden' is in the allowed set, so an html_body POST must accept it with 201 — a 400 means the allowed audience check narrowed to the single value 'exposed'",
   );
   const hiddenDetail = explicit.body as { id: number; audience: string | null; format: string };
   try {
     assert.strictEqual(
       hiddenDetail.audience,
       "hidden",
-      "명시 audience 가 형식 기본값(html→'exposed')보다 우선 — 'exposed' 가 오면 요청의 명시값을 버리고 기본값으로 떨어진 회귀이며, 노출 의도와 반대로 문서가 UI 에 공개됨",
+      "an explicit audience wins over the format default (html→'exposed') — getting 'exposed' is a regression that dropped the request's explicit value for the default, publishing the document in the UI against the exposure intent",
     );
     assert.strictEqual(
       hiddenDetail.format,
       "html",
-      "format 은 body-kind(html_body)로만 결정 — 명시 audience 가 format 판정을 흔들면 안 됨",
+      "format is decided only by body kind (html_body) — an explicit audience must not sway the format verdict",
     );
   } finally {
     await deleteDoc(app, hiddenDetail.id);
   }
 });
 
-test("GET /api/clauded-docs/:id (MD body): audience field 응답에 포함", async () => {
+test("GET /api/clauded-docs/:id (MD body): audience field included in the response", async () => {
   const title = makeTitle("md-get-audience");
   const created = await postCreate(app, {
     title,
@@ -1098,7 +1098,7 @@ test("GET /api/clauded-docs/:id (MD body): audience field 응답에 포함", asy
     const res = await app.inject({ method: "GET", url: `/api/clauded-docs/${id}?format=md` });
     assert.strictEqual(res.statusCode, 200);
     const detail = res.json() as { audience: string; format: string; body: string };
-    assert.strictEqual(detail.audience, "hidden", "md_body 기본 exposure bit = hidden");
+    assert.strictEqual(detail.audience, "hidden", "md_body default exposure bit = hidden");
     assert.strictEqual(detail.format, "md");
     assert.match(detail.body, /audience: ops/, "MD body returned with original frontmatter text");
   } finally {
@@ -1106,7 +1106,7 @@ test("GET /api/clauded-docs/:id (MD body): audience field 응답에 포함", asy
   }
 });
 
-test("GET /api/clauded-docs (list): audience field 포함 (MD row 응답 검증)", async () => {
+test("GET /api/clauded-docs (list): audience field included (MD row response check)", async () => {
   const title = makeTitle("md-list-audience");
   const created = await postCreate(app, {
     title,
@@ -1128,11 +1128,11 @@ test("GET /api/clauded-docs (list): audience field 포함 (MD row 응답 검증)
   }
 });
 
-// Read-side exposure(audience) bit 정합 — computeResponseAudience.
-// 응답 audience 는 format-driven (NOT prefix) · DB 컬럼 NULL 이면 exposureForFormat(format) 으로 채움 (html→exposed · plain→hidden), 명시된 exposed/hidden 은 보존.
-//   - GET detail / GET list 모두 동일 derivation
+// Read-side exposure (audience) bit consistency — computeResponseAudience.
+// Response audience is format-driven (NOT prefix) · a NULL DB column is filled with exposureForFormat(format) (html→exposed · plain→hidden); explicit exposed/hidden is preserved.
+//   - same derivation for GET detail / GET list
 //   - HTML primary (DB audience=NULL) → 'exposed' surface
-//   - plain primary (md, audience 명시) → 명시값 그대로 보존
+//   - plain primary (md, audience explicit) → explicit value preserved as is
 
 test("audience: GET /api/clauded-docs/:id (HTML body, DB NULL) → audience='exposed' surface", async () => {
   const title = makeTitle("aud-html-detail");
@@ -1169,10 +1169,10 @@ test("audience: GET /api/clauded-docs (list, HTML body) — row.audience='expose
   assert.strictEqual(found?.audience, "exposed", "list mapper applies same format-driven derivation");
 });
 
-// PUT RETURNING audience 보존 regression.
-// RETURNING 절이 audience 를 누락하면 rowToDetailResponse 가 undefined 를 format-driven default 로 회귀시켜 DB 의 명시 audience 가 응답에서 소실.
-// HTML row 를 raw SQL 로 비-기본값 'hidden' patch → PUT(audience 미지정) → 'hidden' 보존이면 RETURNING 포함 증명, 'exposed' 회귀면 누락 재현.
-test("PUT /api/clauded-docs/:id: RETURNING audience 보존 (DB row 값 그대로 반영)", async () => {
+// PUT RETURNING audience preservation regression.
+// If the RETURNING clause omits audience, rowToDetailResponse reverts undefined to the format-driven default and the DB's explicit audience is lost from the response.
+// Raw-SQL patch an HTML row to the non-default 'hidden' → PUT (audience unspecified) → 'hidden' preserved proves RETURNING includes it; an 'exposed' regression reproduces the omission.
+test("PUT /api/clauded-docs/:id: RETURNING preserves audience (reflects the DB row value as is)", async () => {
   const title = makeTitle("put-returning-audience");
   const htmlA = makeHtmlBody(`${title}-A`);
   const created = await postCreate(app, {
@@ -1182,13 +1182,13 @@ test("PUT /api/clauded-docs/:id: RETURNING audience 보존 (DB row 값 그대로
   });
   assert.strictEqual(created.status, 201);
   const detail = created.body as { id: number; content_hash: string; audience: string | null };
-  // HTML body POST → exposure bit 기본 'exposed' (format-driven). 아래 raw UPDATE 로
-  // DB 컬럼을 비-기본값 'hidden' 으로 patch 해 RETURNING 보존을 구분 가능하게 함.
-  assert.strictEqual(detail.audience, "exposed", "POST HTML primary → 'exposed' 기본 상태 (format-driven)");
+  // HTML body POST → exposure bit default 'exposed' (format-driven). The raw UPDATE below
+  // patches the DB column to the non-default 'hidden' so RETURNING preservation can be told apart.
+  assert.strictEqual(detail.audience, "exposed", "POST HTML primary → default 'exposed' state (format-driven)");
 
-  // DB 직접 patch — HTML row 의 audience 컬럼을 format-driven 기본값과 다른 'hidden'
-  // 으로 설정. RETURNING 절이 audience 를 누락하면 응답이 format-driven 'exposed' 로
-  // 회귀하므로 'hidden' 보존 여부가 RETURNING 포함을 결정적으로 증명.
+  // Direct DB patch — set the HTML row's audience column to 'hidden', different from the format-driven default.
+  // If the RETURNING clause omitted audience, the response would revert to the format-driven 'exposed',
+  // so whether 'hidden' is preserved deterministically proves RETURNING includes it.
   const prisma = getPrisma();
   await prisma.$executeRaw`
     UPDATE monitor.documents
@@ -1196,7 +1196,7 @@ test("PUT /api/clauded-docs/:id: RETURNING audience 보존 (DB row 값 그대로
     WHERE id = ${BigInt(detail.id)}
   `;
 
-  // PUT 으로 title 변경 — body 는 새로운 HTML 이므로 content_hash 갱신.
+  // Change the title via PUT — the body is new HTML, so content_hash updates.
   const htmlB = makeHtmlBody(`${title}-B-${randomUUID()}`);
   const res = await app.inject({
     method: "PUT",
@@ -1210,20 +1210,20 @@ test("PUT /api/clauded-docs/:id: RETURNING audience 보존 (DB row 값 그대로
   assert.strictEqual(res.statusCode, 200);
   const updated = res.json() as { id: number; audience: string | null; content_hash: string };
 
-  // Core assertion — PUT 응답 audience 가 DB row 값 ('hidden') 그대로 (format-driven 회귀 X).
+  // Core assertion — the PUT response audience is the DB row value ('hidden') as is (no format-driven regression).
   assert.strictEqual(
     updated.audience,
     "hidden",
-    "PUT response audience 가 DB 값 보존 — RETURNING 절에 audience 컬럼 포함 검증",
+    "PUT response audience preserves the DB value — verifies the RETURNING clause includes the audience column",
   );
   assert.notStrictEqual(updated.content_hash, detail.content_hash, "content_hash advanced");
 });
 
 // PATCH /api/clauded-docs/group/:rootId/reorder — group display ordering.
-// id-ownership 검증 (extra/missing → 400) + 0-based 재할당 영속화 + within-group GET 순서 반영 (?folder_id=rootId).
+// id-ownership check (extra/missing → 400) + 0-based reassignment persisted + within-group GET order reflected (?folder_id=rootId).
 
-// 실제 /group endpoint 로 N 개 doc 을 1 그룹으로 결성 → root = MAX(created_at) id,
-// 모든 멤버 folder_id = root id. 반환: { rootId, memberIds(생성 순서) }.
+// Form N docs into 1 group via the real /group endpoint → root = MAX(created_at) id,
+// every member's folder_id = root id. Returns: { rootId, memberIds (creation order) }.
 async function makeGroup(
   appInst: FastifyInstance,
   count: number,
@@ -1248,7 +1248,7 @@ async function makeGroup(
   return { rootId, memberIds: ids };
 }
 
-// within-group 멤버 id 를 표시 순서대로 반환 (?folder_id=rootId 경로 — handleList).
+// Return within-group member ids in display order (?folder_id=rootId path — handleList).
 async function fetchGroupOrder(appInst: FastifyInstance, rootId: number): Promise<number[]> {
   const res = await appInst.inject({
     method: "GET",
@@ -1259,10 +1259,10 @@ async function fetchGroupOrder(appInst: FastifyInstance, rootId: number): Promis
   return rows.map((r) => r.id);
 }
 
-test("PATCH .../group/:rootId/reorder: 0-based 재할당 + within-group GET 순서 반영", async () => {
+test("PATCH .../group/:rootId/reorder: 0-based reassignment + within-group GET order reflected", async () => {
   const { rootId, memberIds } = await makeGroup(app, 4, "reorder-happy");
   try {
-    // 셔플 — 역순으로 재정렬 요청.
+    // Shuffle — request a reorder in reverse.
     const shuffled = [...memberIds].reverse();
     const res = await app.inject({
       method: "PATCH",
@@ -1275,56 +1275,56 @@ test("PATCH .../group/:rootId/reorder: 0-based 재할당 + within-group GET 순�
       member_count: number;
       ordering: Array<{ id: number; display_order: number }>;
     };
-    assert.strictEqual(body.folder_id, rootId, "응답 folder_id == rootId");
+    assert.strictEqual(body.folder_id, rootId, "response folder_id == rootId");
     assert.strictEqual(body.member_count, 4, "member_count == 4");
-    // ordering 은 request 순서대로 0-based.
+    // ordering is 0-based in request order.
     assert.deepStrictEqual(
       body.ordering,
       shuffled.map((id, idx) => ({ id, display_order: idx })),
-      "ordering — request 순서대로 0-based display_order 할당",
+      "ordering — 0-based display_order assigned in request order",
     );
 
-    // within-group GET — display_order ASC 정렬이 요청한 셔플 순서를 반영.
+    // within-group GET — display_order ASC sorting reflects the requested shuffle.
     const persisted = await fetchGroupOrder(app, rootId);
-    assert.deepStrictEqual(persisted, shuffled, "GET ?folder_id 가 새 순서 영속 반영");
+    assert.deepStrictEqual(persisted, shuffled, "GET ?folder_id reflects the new order persisted");
   } finally {
     for (const id of memberIds) await deleteDoc(app, id);
   }
 });
 
-test("PATCH .../group/:rootId/reorder: ordered_ids 에 외부 id 포함 → 400 invalid_body", async () => {
+test("PATCH .../group/:rootId/reorder: ordered_ids containing an outside id → 400 invalid_body", async () => {
   const { rootId, memberIds } = await makeGroup(app, 2, "reorder-extra");
   try {
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
-      // 그룹에 없는 id (999999999) 를 섞음 — set equality 위배.
+      // Mix in an id not in the group (999999999) — violates set equality.
       payload: { ordered_ids: [...memberIds, 999999999] },
     });
-    assert.strictEqual(res.statusCode, 400, "외부 id → 400");
+    assert.strictEqual(res.statusCode, 400, "outside id → 400");
     assert.strictEqual((res.json() as { error: string }).error, "invalid_body");
   } finally {
     for (const id of memberIds) await deleteDoc(app, id);
   }
 });
 
-test("PATCH .../group/:rootId/reorder: 멤버 일부 누락 → 400 invalid_body (전체 나열 의무)", async () => {
+test("PATCH .../group/:rootId/reorder: some members missing → 400 invalid_body (must list all)", async () => {
   const { rootId, memberIds } = await makeGroup(app, 3, "reorder-missing");
   try {
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
-      // 3 멤버 중 2 개만 나열 — 부분 정렬 차단.
+      // List only 2 of the 3 members — partial ordering blocked.
       payload: { ordered_ids: [memberIds[0], memberIds[1]] },
     });
-    assert.strictEqual(res.statusCode, 400, "누락 멤버 → 400");
+    assert.strictEqual(res.statusCode, 400, "missing member → 400");
     assert.strictEqual((res.json() as { error: string }).error, "invalid_body");
   } finally {
     for (const id of memberIds) await deleteDoc(app, id);
   }
 });
 
-test("PATCH .../group/:rootId/reorder: 중복 id → 400 invalid_body", async () => {
+test("PATCH .../group/:rootId/reorder: duplicate id → 400 invalid_body", async () => {
   const { rootId, memberIds } = await makeGroup(app, 2, "reorder-dupe");
   try {
     const res = await app.inject({
@@ -1332,31 +1332,31 @@ test("PATCH .../group/:rootId/reorder: 중복 id → 400 invalid_body", async ()
       url: `/api/clauded-docs/group/${rootId}/reorder`,
       payload: { ordered_ids: [memberIds[0], memberIds[0]] },
     });
-    assert.strictEqual(res.statusCode, 400, "중복 id → 400");
+    assert.strictEqual(res.statusCode, 400, "duplicate id → 400");
     assert.strictEqual((res.json() as { error: string }).error, "invalid_body");
   } finally {
     for (const id of memberIds) await deleteDoc(app, id);
   }
 });
 
-test("PATCH .../group/:rootId/reorder: 미존재/빈 그룹 rootId → 404 not_found", async () => {
+test("PATCH .../group/:rootId/reorder: nonexistent/empty group rootId → 404 not_found", async () => {
   const res = await app.inject({
     method: "PATCH",
     url: `/api/clauded-docs/group/999999999/reorder`,
     payload: { ordered_ids: [1] },
   });
-  assert.strictEqual(res.statusCode, 404, "빈 그룹 → 404");
+  assert.strictEqual(res.statusCode, 404, "empty group → 404");
   assert.strictEqual((res.json() as { error: string }).error, "not_found");
 });
 
-// ── 숫자 파라미터 hardening (M1/M3) — unsafe-integer 는 파서 단계 400 ─────────────
-// 2^53..2^63 은 parseInt float-round 로 다른 행 조회(wrong-row), >2^63 은 pg bigint
-// overflow(22003 → 과거 false 503) — 모두 파서가 차단.
+// ── Numeric parameter hardening (M1/M3) — unsafe integers are 400 at the parser stage ─────────────
+// 2^53..2^63 would read a different row via parseInt float rounding (wrong-row), >2^63 would hit pg bigint
+// overflow (22003 → formerly a false 503) — all blocked by the parser.
 
 const BIGINT_OVERFLOW_ID = "9223372036854775808"; // 2^63 (bigint max + 1)
 const FLOAT_ROUNDED_ID = "9007199254740993"; // 2^53 + 1 — parseInt → ...992
 
-test("GET /api/clauded-docs/:id — unsafe-integer id 는 503 아닌 400", async () => {
+test("GET /api/clauded-docs/:id — an unsafe-integer id is 400, not 503", async () => {
   for (const raw of [BIGINT_OVERFLOW_ID, FLOAT_ROUNDED_ID, "99999999999999999999999999"]) {
     const res = await app.inject({ method: "GET", url: `/api/clauded-docs/${raw}` });
     assert.strictEqual(res.statusCode, 400, `id=${raw} → 400`);
@@ -1364,15 +1364,15 @@ test("GET /api/clauded-docs/:id — unsafe-integer id 는 503 아닌 400", async
   }
 });
 
-test("GET /api/clauded-docs/:id — MAX_SAFE_INTEGER 경계값은 DB 도달 (404 not_found)", async () => {
+test("GET /api/clauded-docs/:id — the MAX_SAFE_INTEGER boundary value reaches the DB (404 not_found)", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/clauded-docs/${Number.MAX_SAFE_INTEGER}`,
   });
-  assert.strictEqual(res.statusCode, 404, "경계값 id 는 거부되지 않고 정상 조회 → 404");
+  assert.strictEqual(res.statusCode, 404, "the boundary id isn't rejected and is looked up normally → 404");
 });
 
-test("GET /api/clauded-docs?folder_id=<overflow> — 503 아닌 400", async () => {
+test("GET /api/clauded-docs?folder_id=<overflow> — 400, not 503", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/clauded-docs?folder_id=${BIGINT_OVERFLOW_ID}`,
@@ -1381,7 +1381,7 @@ test("GET /api/clauded-docs?folder_id=<overflow> — 503 아닌 400", async () =
   assert.deepStrictEqual(res.json(), { error: "invalid_param", param: "folder_id" });
 });
 
-test("GET /api/clauded-docs/search?offset=<overflow> — 503 아닌 400", async () => {
+test("GET /api/clauded-docs/search?offset=<overflow> — 400, not 503", async () => {
   const res = await app.inject({
     method: "GET",
     url: `/api/clauded-docs/search?q=x&offset=${BIGINT_OVERFLOW_ID}`,
@@ -1390,9 +1390,9 @@ test("GET /api/clauded-docs/search?offset=<overflow> — 503 아닌 400", async 
   assert.deepStrictEqual(res.json(), { error: "invalid_param", param: "offset" });
 });
 
-// ── DB-failure taxonomy (M2) — FK 위반(23503)은 입력 오류 → 400 invalid_input ─────
-test("POST /api/clauded-docs — 존재하지 않는 folder_id (FK 23503) 는 503 아닌 400 invalid_input", async () => {
-  // safe-int 범위 내 미존재 id — 타입 검증은 통과, INSERT FK 제약에서 거부.
+// ── DB-failure taxonomy (M2) — an FK violation (23503) is an input error → 400 invalid_input ─────
+test("POST /api/clauded-docs — a nonexistent folder_id (FK 23503) is 400 invalid_input, not 503", async () => {
+  // A nonexistent id within the safe-int range — passes type validation, rejected by the INSERT FK constraint.
   const prisma = getPrisma();
   const maxRows = await prisma.$queryRaw<Array<{ next_free: bigint }>>`
     SELECT COALESCE(MAX(id), 0) + 100000 AS next_free FROM monitor.documents
@@ -1405,12 +1405,12 @@ test("POST /api/clauded-docs — 존재하지 않는 folder_id (FK 23503) 는 50
     html_body: makeHtmlBody("fk-taxonomy"),
     folder_id: missingFolderId,
   });
-  assert.strictEqual(status, 400, "FK violation → 400 (과거 false 503)");
+  assert.strictEqual(status, 400, "FK violation → 400 (formerly a false 503)");
   const errorBody = body as { error: string; reason?: string };
   assert.strictEqual(errorBody.error, "invalid_input");
   assert.ok(
     typeof errorBody.reason === "string" && errorBody.reason.length > 0,
-    "reason 에 pg 메시지 전달",
+    "the pg message is passed in reason",
   );
 });
 

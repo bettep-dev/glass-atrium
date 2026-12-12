@@ -22,6 +22,25 @@
 # sourced standalone (keeps it independently sourceable + linter-clean).
 : "${PG_SOCKET:=/tmp}"
 
+# External installer sources — one place, so the consent summary, the step notes and the
+# installers below always name the same thing. Homebrew's installer has no versioned
+# releases to pin (its documented entry point is the HEAD script), so it is named and
+# fetched as-is. The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
+# bump the default deliberately); both the native installer and the npm fallback install
+# that exact version. The plugin marketplace is a GitHub repository added by `claude plugin`.
+GA_HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+GA_CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
+: "${GA_CLAUDE_CLI_VERSION:=2.1.332}"
+GA_PLUGIN_MARKETPLACE_REPO="anthropics/claude-plugins-official"
+GA_FAKECHAT_PLUGIN="fakechat@claude-plugins-official"
+
+# ga_fetch_note <what> <source> — one stderr line naming what is about to be fetched and from
+# where, printed by each installer below before it runs anything it downloads.
+ga_fetch_note() {
+  printf 'Fetching %s from %s\n' "$1" "$2" >&2
+}
+
 # [1] generic binary / version primitives
 
 # ga_major_version — echo the major component of the first integer in a version string
@@ -125,11 +144,33 @@ ga_detect_homebrew() {
 # it in a real fn is the only word-split-safe form (same pattern as ga_claude_install / ga_pg_ensure_role).
 # NONINTERACTIVE=1 (consented preflight) drops the installer's RETURN pause; its LIVE sudo prompt is
 # kept OFF the framed install-capture path so it stays visible.
-# SECURITY: curl|bash from the official Homebrew install URL is the vendor-documented
-# install path (HTTPS, -f fails on 4xx/5xx; no secrets read or echoed).
+# Source: the Homebrew project's documented installer (GA_HOMEBREW_INSTALL_URL, the HEAD script —
+# Homebrew publishes no versioned installer to pin). The script is downloaded first and only run
+# when the download succeeded and is non-empty, so a failed fetch fails the step instead of
+# running `bash -c ""` (which exits 0).
 ga_homebrew_install() {
+  local script
+  ga_fetch_note "the Homebrew installer script" "${GA_HOMEBREW_INSTALL_URL}"
   # real execution: the $(curl ...) is expanded in THIS shell, not emitted as text.
-  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  script="$(curl -fsSL "${GA_HOMEBREW_INSTALL_URL}")" || {
+    printf 'Homebrew installer download failed: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
+    return 1
+  }
+  [[ -n "${script}" ]] || {
+    printf 'Homebrew installer download was empty: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
+    return 1
+  }
+  /bin/bash -c "${script}"
+}
+
+# ga_label_homebrew_install / ga_label_claude_cli_install — the human-readable consent-summary
+# lines for the two in-process installers, naming what is fetched and from where.
+ga_label_homebrew_install() {
+  printf 'Homebrew (installer script from %s, not version-pinned)\n' "${GA_HOMEBREW_INSTALL_URL}"
+}
+ga_label_claude_cli_install() {
+  printf 'claude CLI %s (native installer from %s; npm fallback %s@%s)\n' \
+    "${GA_CLAUDE_CLI_VERSION}" "${GA_CLAUDE_INSTALL_URL}" "${GA_CLAUDE_NPM_PACKAGE}" "${GA_CLAUDE_CLI_VERSION}"
 }
 
 # ga_cmd_homebrew_install — emit the one-word function token ga_homebrew_install for in-process
@@ -684,19 +725,21 @@ ga_detect_claude_cli() {
 # (curl | sh → ~/.local/bin/claude), FALLBACK the global npm package on failure. IN-PROCESS: a
 # `curl | sh` pipe CANNOT survive the word-split argv runner, so it lives here as a real pipeline
 # (same token pattern as ga_pg_ensure_role). Native = the official method
-# (https://claude.ai/install.sh); `npm i -g` is the documented fallback. Under run_step (set +e) so
-# a failed PRIMARY is captured, not a set -e abort.
-# SECURITY: curl|sh from the official Anthropic install URL is the
-# vendor-documented install path (no secrets read/echoed; HTTPS, -f fails on 4xx/5xx).
+# (GA_CLAUDE_INSTALL_URL); `npm i -g` is the documented fallback. Both install the pinned
+# GA_CLAUDE_CLI_VERSION (the native installer takes the version as its first argument). Under
+# run_step (set +e) so a failed PRIMARY is captured, not a set -e abort.
 ga_claude_install() {
+  local version="${GA_CLAUDE_CLI_VERSION}"
   # PRIMARY — official native installer. A real pipeline (not a word-split argv), so it
   # MUST run inside this function, never as an emitted command string. pipefail makes a
   # curl failure (empty stdin to sh) surface as a non-zero pipe status → fallback fires.
-  if curl -fsSL https://claude.ai/install.sh | sh; then
+  ga_fetch_note "the claude CLI ${version} installer" "${GA_CLAUDE_INSTALL_URL}"
+  if curl -fsSL "${GA_CLAUDE_INSTALL_URL}" | sh -s -- "${version}"; then
     return 0
   fi
   # FALLBACK — global npm package (node@24's npm is on PATH by this point in preflight).
-  npm i -g @anthropic-ai/claude-code
+  ga_fetch_note "${GA_CLAUDE_NPM_PACKAGE}@${version}" "the npm registry (npm i -g)"
+  npm i -g "${GA_CLAUDE_NPM_PACKAGE}@${version}"
 }
 
 # ga_cmd_claude_cli_install — emit the one-word function token ga_claude_install for in-process
@@ -844,7 +887,8 @@ ga_detect_fakechat() {
 ga_marketplace_add() {
   local pid started ceiling
   ceiling="${GA_PLUGIN_INSTALL_TIMEOUT_SECS:-120}"
-  claude plugin marketplace add anthropics/claude-plugins-official >/dev/null 2>&1 &
+  ga_fetch_note "the plugin marketplace ${GA_PLUGIN_MARKETPLACE_REPO}" "GitHub (claude plugin marketplace add)"
+  claude plugin marketplace add "${GA_PLUGIN_MARKETPLACE_REPO}" >/dev/null 2>&1 &
   pid=$!
   started="${SECONDS}"
   while [[ "$((SECONDS - started))" -lt "${ceiling}" ]]; do
@@ -879,7 +923,8 @@ ga_cmd_marketplace_add() {
 ga_fakechat_install() {
   local pid started ceiling
   ceiling="${GA_PLUGIN_INSTALL_TIMEOUT_SECS:-120}"
-  claude plugin install fakechat@claude-plugins-official >/dev/null 2>&1 &
+  ga_fetch_note "the plugin ${GA_FAKECHAT_PLUGIN}" "the ${GA_PLUGIN_MARKETPLACE_REPO} marketplace (claude plugin install)"
+  claude plugin install "${GA_FAKECHAT_PLUGIN}" >/dev/null 2>&1 &
   pid=$!
   started="${SECONDS}"
   while [[ "$((SECONDS - started))" -lt "${ceiling}" ]]; do

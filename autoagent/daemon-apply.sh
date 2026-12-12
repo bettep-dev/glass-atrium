@@ -183,8 +183,10 @@
 #          under --dry-run, and skipped when AUTOAGENT_PREFLIGHT_ACTIVE=1 (the
 #          re-entry sentinel the green-suite run exports so nested daemon-apply
 #          calls do not recurse). Root presence (a) runs on BOTH the batch and
-#          single-proposal paths; the heavy green-suite run (b/c/d) is batch/cron
-#          ONLY — the single-proposal (--proposal-id) approve path is exempt.
+#          single-proposal paths; the heavy green-suite run (b/c/d) runs on every
+#          path a machine actor drives — the batch/cron drain AND the unattended
+#          single-proposal graduation (--proposal-id under the default actor).
+#          Only the operator approve (--proposal-id --actor monitor-user) is exempt.
 #          Does NOT collide with 0/2-15.
 #
 # Parked-pattern guard exit codes (set_parked_verdict — daemon_cycle.py
@@ -807,18 +809,21 @@ verify_test_harness() {
         fi
     done
 
-    # T22 — green-suite gate: a full-suite run is HEAVY, so it fires on the
-    # batch/cron (daemon-cycle) path ONLY. The single-proposal (--proposal-id)
-    # approve is human-gated + recoverable → exempt (root presence above already
+    # T22 — green-suite gate: a full-suite run is HEAVY, but every apply no human
+    # watches needs it — the batch/cron drain and the single-proposal graduation
+    # the cycle drives under the machine actor alike. The operator approve
+    # (--proposal-id as monitor-user) is the one exemption: the click is the
+    # human-in-the-loop decision, the row stays recoverable, and the route's
+    # bounded wait has no room for a full-suite run (root presence above already
     # ran on it).
-    if [[ -n "${PROPOSAL_ID}" ]]; then
+    if [[ -n "${PROPOSAL_ID}" ]] && [[ "${REVIEW_ACTOR}" == monitor-user ]]; then
         return 0
     fi
     verify_green_suite
 }
 
-# The batch-path green-suite run: toolchain presence, the full suite with one flaky
-# retry, then a fatal clause picked by the runner's exit VALUE.
+# The green-suite run: toolchain presence, the full suite with one flaky retry,
+# then a fatal clause picked by the runner's exit VALUE.
 verify_green_suite() {
     # bats and GNU parallel are probed HERE rather than read off the runner's rc, so
     # their ABSENCE aborts on its own stderr line. The runner separately probes what

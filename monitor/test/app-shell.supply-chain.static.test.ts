@@ -1,4 +1,4 @@
-// App-shell supply chain — every script the shell runs is pinned by bytes, and the CSP allows exactly that set.
+// App-shell supply chain — the shell loads only same-origin files, each pinned by bytes, and the CSP allows exactly that set.
 // Runner: npx tsx --test test/app-shell.supply-chain.static.test.ts
 //
 // Browserless and offline: markup + sidecar + bytes on disk. Whether the pinned bytes still load,
@@ -7,8 +7,8 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parse as parseHtml, type HTMLElement } from "node-html-parser";
@@ -18,30 +18,24 @@ const VENDOR_ROOT = resolve(PUBLIC_ROOT, "assets", "vendor");
 const PATH = {
   INDEX: resolve(PUBLIC_ROOT, "index.html"),
   TAILWIND_PROVENANCE: resolve(VENDOR_ROOT, "tailwindcss-play-cdn.provenance.json"),
+  TAILWIND_LOADER: resolve(PUBLIC_ROOT, "tailwind-runtime-loader.js"),
   QR_PROVENANCE: resolve(VENDOR_ROOT, "qrcode-generator.provenance.json"),
+  NPM_SIDECAR: resolve(VENDOR_ROOT, "npm", "vendor-assets.json"),
+  NOTICES: resolve(VENDOR_ROOT, "THIRD-PARTY-NOTICES.md"),
   LOCKFILE: resolve(PUBLIC_ROOT, "..", "package-lock.json"),
   QR_INSTALLED: resolve(PUBLIC_ROOT, "..", "node_modules", "qrcode-generator", "dist", "qrcode.js"),
-  FONT_CAPTURES: resolve(PUBLIC_ROOT, "..", "test", "fixtures", "font-stylesheets"),
 };
 
-interface FontStylesheetCapture {
-  name: string;
-  href: string;
-  file: string;
+// served prefix of the npm copies → a shell asset under it must be a file the sidecar lists
+const NPM_PREFIX = "assets/vendor/npm/";
+
+interface NpmSidecarEntry {
+  package: string;
+  version: string;
+  license: string;
+  tarball_integrity: string;
+  files: Record<string, string>;
 }
-
-const JETBRAINS_MONO_HREF = "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap";
-
-// one read of each external font stylesheet the shell links; Google Fonts answers per user agent → recorded as desktop Chrome (woff2)
-// Google also answers the same link with /l/font?kit= faces → that form beside it, built by hand from the recording
-const FONT_STYLESHEET_CAPTURES: FontStylesheetCapture[] = [
-  { name: "Pretendard", href: "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css", file: "pretendard.min.css" },
-  { name: "JetBrains Mono", href: JETBRAINS_MONO_HREF, file: "jetbrains-mono.css" },
-  { name: "JetBrains Mono (kit URL form)", href: JETBRAINS_MONO_HREF, file: "jetbrains-mono.kit.css" },
-];
-
-// below this the "every external script" loop could pass on a page that lost its CDN tags
-const EXTERNAL_SCRIPT_FLOOR = 10;
 
 interface TailwindProvenance {
   version: string;
@@ -55,8 +49,16 @@ interface TailwindProvenance {
 const html = readFileSync(PATH.INDEX, "utf8");
 const root = parseHtml(html);
 const scripts = root.querySelectorAll("script");
-const externalScripts = scripts.filter((node) => /^https?:/.test(node.getAttribute("src") ?? ""));
+const scriptSrcs = scripts.map((node) => node.getAttribute("src") ?? "").filter((src) => src !== "");
 const inlineScripts = scripts.filter((node) => !node.hasAttribute("src"));
+const npmSidecar = JSON.parse(readFileSync(PATH.NPM_SIDECAR, "utf8")) as { packages: NpmSidecarEntry[] };
+
+/** Served path (under NPM_PREFIX) → sha256 the sidecar pins, for every listed file. */
+const npmFiles = new Map(
+  npmSidecar.packages.flatMap((entry) =>
+    Object.entries(entry.files).map(([file, sha]): [string, string] => [`${entry.package}@${entry.version}/${basename(file)}`, sha]),
+  ),
+);
 
 function getCspMeta(): HTMLElement {
   const metas = root.querySelectorAll("meta").filter((node) => node.getAttribute("http-equiv")?.toLowerCase() === "content-security-policy");
@@ -79,37 +81,80 @@ function getStylesheetHrefs(): string[] {
   return root.querySelectorAll('link[rel="stylesheet"]').map((node) => node.getAttribute("href") ?? "");
 }
 
-/** Each @font-face url() of a captured stylesheet, resolved against the URL the shell links it from. */
-function getFaceUrls(capture: FontStylesheetCapture): URL[] {
-  const css = readFileSync(resolve(PATH.FONT_CAPTURES, capture.file), "utf8");
-  const blocks = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
-  return blocks.flatMap((block) => [...block.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)/g)].map((match) => new URL(match[2], capture.href)));
+/** The page-relative path a same-origin href or src names, query dropped. */
+function getServedPath(ref: string): string {
+  return ref.replace(/^\//, "").split("?")[0];
 }
 
-// CSP source path match: a path ending in "/" admits every path under it, any other path only itself
-function isFontSourceMatch(source: string, face: URL): boolean {
-  if (!/^https:\/\//.test(source)) return false;
-  const allowed = new URL(source);
-  if (allowed.origin !== face.origin) return false;
-  return allowed.pathname.endsWith("/") ? face.pathname.startsWith(allowed.pathname) : face.pathname === allowed.pathname;
+/** Each @font-face url() of a same-origin stylesheet the shell links, as a path under public/. */
+function getFaceFiles(href: string): string[] {
+  const sheet = resolve(PUBLIC_ROOT, getServedPath(href));
+  const css = readFileSync(sheet, "utf8");
+  const blocks = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+  return blocks.flatMap((block) => [...block.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)/g)].map((match) => relative(PUBLIC_ROOT, resolve(dirname(sheet), match[2]))));
+}
+
+function sha(algorithm: "sha256" | "sha384", bytes: Buffer, encoding: "hex" | "base64"): string {
+  return createHash(algorithm).update(bytes).digest(encoding);
 }
 
 function getInlineHashSource(node: HTMLElement): string {
   return `'sha256-${createHash("sha256").update(node.rawText, "utf8").digest("base64")}'`;
 }
 
-describe("every external script is pinned by integrity", () => {
-  test("the shell still loads its CDN scripts", () => {
-    assert.ok(externalScripts.length >= EXTERNAL_SCRIPT_FLOOR, `only ${externalScripts.length} external scripts found`);
+describe("the shell loads nothing from another origin", () => {
+  test("every script and stylesheet is a same-origin path", () => {
+    const refs = [...scriptSrcs, ...getStylesheetHrefs(), ...root.querySelectorAll("link").map((node) => node.getAttribute("href") ?? "")];
+    assert.deepEqual(refs.filter((ref) => /^(https?:)?\/\//.test(ref)), []);
   });
 
-  for (const node of externalScripts) {
-    const src = node.getAttribute("src");
-    test(`${src} carries a sha384 integrity and anonymous crossorigin`, () => {
-      assert.match(node.getAttribute("integrity") ?? "", /^sha384-[A-Za-z0-9+/]{64}$/);
-      assert.equal(node.getAttribute("crossorigin"), "anonymous");
-    });
-  }
+  // public/dist is the esbuild output, written by `npm run build:client` → absent from a fresh checkout by design
+  test("every script and stylesheet the shell names is a file under public/", () => {
+    const refs = [...scriptSrcs, ...getStylesheetHrefs()].map(getServedPath).filter((path) => !path.startsWith("dist/"));
+    assert.deepEqual(refs.filter((path) => !existsSync(resolve(PUBLIC_ROOT, path))), []);
+  });
+
+  test("a script carrying an integrity attribute names the sha384 of the bytes on disk", () => {
+    const pinned = scripts.filter((node) => node.hasAttribute("integrity"));
+    assert.ok(pinned.length >= 10, `only ${pinned.length} scripts carry an integrity attribute`);
+    const drifted = pinned
+      .map((node) => ({ src: node.getAttribute("src") ?? "", integrity: node.getAttribute("integrity") }))
+      .filter(({ src, integrity }) => integrity !== `sha384-${sha("sha384", readFileSync(resolve(PUBLIC_ROOT, getServedPath(src))), "base64")}`);
+    assert.deepEqual(drifted, []);
+  });
+});
+
+describe("the npm copies are the files their sidecar pins", () => {
+  test("each listed file's bytes match its sha256", () => {
+    const drifted = [...npmFiles].filter(([path, pinned]) => sha("sha256", readFileSync(resolve(VENDOR_ROOT, "npm", path)), "hex") !== pinned);
+    assert.deepEqual(drifted.map(([path]) => path), []);
+  });
+
+  test("every entry records the integrity of the tarball it was copied from", () => {
+    assert.deepEqual(npmSidecar.packages.filter((entry) => !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.tarball_integrity)).map((entry) => entry.package), []);
+  });
+
+  test("no file sits under assets/vendor/npm/ that the sidecar does not list", () => {
+    const onDisk = (readdirSync(resolve(VENDOR_ROOT, "npm"), { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[])
+      .filter((dirent) => dirent.isFile())
+      .map((dirent) => relative(resolve(VENDOR_ROOT, "npm"), resolve(dirent.parentPath, dirent.name)))
+      .filter((path) => path !== "vendor-assets.json");
+    assert.deepEqual(onDisk.filter((path) => !npmFiles.has(path)), []);
+  });
+
+  test("every npm copy the shell loads is a listed file", () => {
+    const shellPaths = [...scriptSrcs, ...getStylesheetHrefs()].map(getServedPath).filter((path) => path.startsWith(NPM_PREFIX));
+    assert.ok(shellPaths.length >= 10, `the shell loads only ${shellPaths.length} npm copies`);
+    assert.deepEqual(shellPaths.filter((path) => !npmFiles.has(path.slice(NPM_PREFIX.length))), []);
+  });
+
+  test("the notices name each package with its version and license", () => {
+    const rows = readFileSync(PATH.NOTICES, "utf8").split("\n").filter((line) => line.startsWith("|"));
+    const missing = npmSidecar.packages.filter(
+      (entry) => !rows.some((row) => row.includes(`\`${entry.package}\``) && row.includes(entry.version) && row.includes(entry.license)),
+    );
+    assert.deepEqual(missing.map((entry) => entry.package), []);
+  });
 });
 
 describe("the shell CSP allows exactly the scripts the shell runs", () => {
@@ -118,8 +163,8 @@ describe("the shell CSP allows exactly the scripts the shell runs", () => {
     assert.ok(html.indexOf('http-equiv="Content-Security-Policy"') < html.indexOf("<script"), "CSP meta sits after a <script>");
   });
 
-  test("script-src is self, each external src by full URL, and each inline script by its current hash", () => {
-    const expected = ["'self'", ...externalScripts.map((node) => node.getAttribute("src")), ...inlineScripts.map(getInlineHashSource)];
+  test("script-src is self and each inline script by its current hash", () => {
+    const expected = ["'self'", ...inlineScripts.map(getInlineHashSource)];
     assert.ok(inlineScripts.length > 0, "no inline script found — the hash arm would be vacuous");
     assert.deepEqual([...(getDirectives().get("script-src") ?? [])].sort(), [...expected].sort());
   });
@@ -142,36 +187,24 @@ describe("the shell CSP refuses every fetch kind it does not name", () => {
     assert.deepEqual(getDirectives().get("default-src"), ["'none'"]);
   });
 
-  // the Tailwind runtime, mermaid's SVG and document bodies write <style> elements at run time → no hash can name them
-  // a source names origin + path only → the Google Fonts query (it holds ";") stays out of the policy
-  test("style-src is self, each external stylesheet by origin and path, and inline for the style elements written at run time", () => {
-    const external = getStylesheetHrefs().filter((href) => /^https?:/.test(href)).map((href) => {
-      const url = new URL(href);
-      return `${url.origin}${url.pathname}`;
-    });
-    assert.ok(external.length > 0, "no external stylesheet found — the URL arm would be vacuous");
-    const expected = ["'self'", "'unsafe-inline'", ...external];
-    assert.deepEqual([...(getDirectives().get("style-src") ?? [])].sort(), [...expected].sort());
+  // the viewer's Tailwind runtime, mermaid's SVG and document bodies write <style> elements at run time → no hash can name them
+  test("style-src is self, and inline for the style elements written at run time", () => {
+    assert.deepEqual([...(getDirectives().get("style-src") ?? [])].sort(), ["'self'", "'unsafe-inline'"]);
   });
 
   test("images come only from this origin and from the data: and blob: URLs the page builds itself", () => {
     assert.deepEqual([...(getDirectives().get("img-src") ?? [])].sort(), ["'self'", "blob:", "data:"]);
   });
 
-  for (const capture of FONT_STYLESHEET_CAPTURES) {
-    test(`every face the linked ${capture.name} stylesheet names loads under font-src`, () => {
-      assert.ok(getStylesheetHrefs().includes(capture.href), `index.html no longer links ${capture.href} — re-record its capture`);
-      const faces = getFaceUrls(capture);
-      assert.ok(faces.length > 0, `the ${capture.name} capture names no @font-face url — the check would be vacuous`);
-      const sources = getDirectives().get("font-src") ?? [];
-      assert.deepEqual(faces.filter((face) => !sources.some((source) => isFontSourceMatch(source, face))).map(String), []);
-    });
-  }
+  test("fonts come only from this origin", () => {
+    assert.deepEqual(getDirectives().get("font-src"), ["'self'"]);
+  });
 
-  test("font-src names no source the captured font stylesheets load nothing from", () => {
-    const faces = FONT_STYLESHEET_CAPTURES.flatMap(getFaceUrls);
-    const sources = getDirectives().get("font-src") ?? [];
-    assert.deepEqual(sources.filter((source) => !faces.some((face) => isFontSourceMatch(source, face))), []);
+  test("every face a linked stylesheet names is a pinned npm copy", () => {
+    const faces = getStylesheetHrefs().flatMap(getFaceFiles);
+    assert.ok(faces.length > 0, "the linked stylesheets name no @font-face url — the check would be vacuous");
+    const prefix = `public/${NPM_PREFIX}`;
+    assert.deepEqual(faces.filter((face) => !(`public/${face}`.startsWith(prefix) && npmFiles.has(face.slice(NPM_PREFIX.length)))), []);
   });
 });
 
@@ -184,16 +217,18 @@ describe("the Tailwind runtime is the vendored file its sidecar pins", () => {
     assert.equal(createHash("sha256").update(bytes).digest("hex"), provenance.bundle_sha256, "sha256 vs sidecar");
   });
 
-  test("the shell loads that file and no Tailwind runtime from the network", () => {
-    const srcs = scripts.map((node) => node.getAttribute("src") ?? "");
-    assert.ok(srcs.includes(`assets/vendor/${provenance.bundle_file}`), `index.html does not load assets/vendor/${provenance.bundle_file}`);
-    assert.deepEqual(srcs.filter((src) => src.includes("tailwindcss.com")), []);
+  // the shell styles itself from the static tailwind.css; the runtime starts only when the document viewer asks the loader
+  test("the shell links the static CSS, loads the loader instead of the runtime, and the loader names that file", () => {
+    assert.ok(getStylesheetHrefs().includes("styles/tailwind.css"), "index.html does not link styles/tailwind.css");
+    assert.ok(scriptSrcs.includes("tailwind-runtime-loader.js"), "index.html does not load tailwind-runtime-loader.js");
+    assert.deepEqual(scriptSrcs.filter((src) => src.includes("tailwindcss")), []);
+    assert.match(readFileSync(PATH.TAILWIND_LOADER, "utf8"), new RegExp(`"assets/vendor/${provenance.bundle_file.replace(/\./g, "\\.")}"`));
   });
 
   test("the sidecar's file name, source URL and notice agree on one version", () => {
     assert.ok(provenance.bundle_file.includes(provenance.version), "bundle_file names another version");
     assert.ok(provenance.source_url.endsWith(`/${provenance.version}`), "source_url names another version");
-    const notice = readFileSync(resolve(VENDOR_ROOT, "THIRD-PARTY-NOTICES.md"), "utf8")
+    const notice = readFileSync(PATH.NOTICES, "utf8")
       .split("\n")
       .find((line) => line.includes("`tailwindcss`") && line.includes("|"));
     assert.ok(notice?.includes(provenance.version) && notice.includes(provenance.license), "THIRD-PARTY-NOTICES.md has no matching tailwindcss row");
@@ -218,10 +253,9 @@ describe("the QR encoder is the unmodified package file its sidecar pins", () =>
   });
 
   test("the shell loads that file before the screens, from its own origin", () => {
-    const srcs = scripts.map((node) => node.getAttribute("src") ?? "");
-    const at = srcs.indexOf(`assets/vendor/${provenance.bundle_file}`);
+    const at = scriptSrcs.indexOf(`assets/vendor/${provenance.bundle_file}`);
     assert.ok(at !== -1, `index.html does not load assets/vendor/${provenance.bundle_file}`);
-    assert.ok(at < srcs.indexOf("dist/screens/remote-access.js"), "the encoder loads after the screen that draws with it");
+    assert.ok(at < scriptSrcs.indexOf("dist/screens/remote-access.js"), "the encoder loads after the screen that draws with it");
   });
 
   test("the notice names the same version and license", () => {
@@ -229,5 +263,17 @@ describe("the QR encoder is the unmodified package file its sidecar pins", () =>
       .split("\n")
       .find((line) => line.includes("`qrcode-generator`") && line.includes("|"));
     assert.ok(notice?.includes(provenance.version) && notice.includes(provenance.license), "THIRD-PARTY-NOTICES.md has no matching qrcode-generator row");
+  });
+});
+
+// the development builds run extra checks on every render and are ~11x the bytes → the shell ships the production builds
+describe("the shell loads React's production builds", () => {
+  test("react and react-dom come from their umd production.min files", () => {
+    assert.ok(scriptSrcs.includes(`${NPM_PREFIX}react@18.3.1/react.production.min.js`), "react production build not loaded");
+    assert.ok(scriptSrcs.includes(`${NPM_PREFIX}react-dom@18.3.1/react-dom.production.min.js`), "react-dom production build not loaded");
+  });
+
+  test("no development build of any library is loaded", () => {
+    assert.deepEqual(scriptSrcs.filter((src) => /\.development\.js$/.test(src)), []);
   });
 });
