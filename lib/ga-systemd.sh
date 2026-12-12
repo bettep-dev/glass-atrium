@@ -121,7 +121,7 @@ load_systemd_jobs() {
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found — required for --load-launchd on Linux"
   mkdir -p -- "${SYSTEMD_USER_DIR}"
 
-  local unit src activation skipped=0 started=()
+  local unit src activation old_timer skipped=0 started=()
   for job in "${LAUNCHD_JOBS[@]}"; do
     unit="${SYSTEMD_UNIT_PREFIX}-${job}"
     # shellcheck disable=SC2310  # the switch verdict is branched on
@@ -147,7 +147,9 @@ load_systemd_jobs() {
       # the job became resident since the last load: retire its old timer before the service takes over
       # shellcheck disable=SC2310  # a timer systemd does not know is the already-off state
       systemctl_user disable --now "${unit}.timer" || true
-      if ga_guard_path "${SYSTEMD_USER_DIR}/${unit}.timer"; then rm -f -- "${SYSTEMD_USER_DIR:?}/${unit}.timer"; fi
+      old_timer="${SYSTEMD_USER_DIR}/${unit}.timer"
+      # shellcheck disable=SC2310  # a refused path leaves the timer in place
+      if ga_guard_path "${old_timer}"; then rm -f -- "${old_timer:?}"; fi
       activation="${unit}.service"
     else
       activation="${unit}.service"

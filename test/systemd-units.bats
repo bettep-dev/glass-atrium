@@ -164,7 +164,7 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   [[ "${output}" == *"enable/restart failed"* ]] || { echo "${output}"; return 1; }
 
   render_plists() { :; }
-  rm -rf -- "${GA_SYSTEMD_OUT:?}"
+  if ga_guard_path "${GA_SYSTEMD_OUT}"; then rm -rf -- "${GA_SYSTEMD_OUT:?}"; fi
   LOAD_LAUNCHD=true
   run load_launchd_jobs
   [[ "${status}" -eq 22 ]] || { echo "${status} ${output}"; return 1; }

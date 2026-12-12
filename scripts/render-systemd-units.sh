@@ -223,8 +223,10 @@ render_job() {
   # a job that became keepalive must not keep a stale timer from an earlier render
   local timer="${OUT_DIR}/${unit}.timer"
   if [[ -z "${when}" ]]; then
-    # shellcheck disable=SC2310  # an absent timer is the expected state
-    if [[ -e "${timer}" ]] && ga_guard_path "${timer}"; then rm -f -- "${timer:?}"; fi
+    if [[ -e "${timer}" ]]; then
+      # shellcheck disable=SC2310  # a refused path leaves the timer in place
+      if ga_guard_path "${timer}"; then rm -f -- "${timer:?}"; fi
+    fi
     return 0
   fi
   write_atomic "${timer}" "$(fill "$(<"${TIMER_TEMPLATE}")" JOB "${job}" TIME "${when}" UNIT "${unit}")"
