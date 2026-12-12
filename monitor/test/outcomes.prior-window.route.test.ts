@@ -12,6 +12,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
+import { computeBucketTzToday, DAY_BUCKET_TIMEZONE, shiftIsoDay } from "../src/server/timezone.js";
 import type {
   OutcomeCrossAnalysisByResult,
   OutcomeCrossAnalysisResponse,
@@ -30,7 +31,7 @@ const ATTENTION_RESULTS: ReadonlySet<string> = new Set(["fail", "blocked"]);
 interface SeedRow {
   name: string;
   result: "done" | "fail" | "blocked";
-  // record_ts = CURRENT_DATE - daysAgo days + secondsOffset seconds (DB session tz)
+  // record_ts = midnight of (bucket-tz today - daysAgo) in the bucket timezone + secondsOffset seconds
   daysAgo: number;
   secondsOffset: number;
   isPoisoned: boolean;
@@ -41,10 +42,10 @@ interface SeedRow {
 
 const SEED_ROWS: readonly SeedRow[] = [
   { name: "today", result: "fail", daysAgo: 0, secondsOffset: 0, isPoisoned: false, isReconstructed: false, window: "current" },
-  { name: "current lower bound", result: "done", daysAgo: 7, secondsOffset: 0, isPoisoned: false, isReconstructed: false, window: "current" },
-  { name: "one second before the current lower bound", result: "fail", daysAgo: 7, secondsOffset: -1, isPoisoned: false, isReconstructed: false, window: "prior" },
-  { name: "prior lower bound", result: "blocked", daysAgo: 14, secondsOffset: 0, isPoisoned: false, isReconstructed: false, window: "prior" },
-  { name: "one second before the prior lower bound", result: "done", daysAgo: 14, secondsOffset: -1, isPoisoned: false, isReconstructed: false, window: "none" },
+  { name: "current lower bound", result: "done", daysAgo: 6, secondsOffset: 0, isPoisoned: false, isReconstructed: false, window: "current" },
+  { name: "one second before the current lower bound", result: "fail", daysAgo: 6, secondsOffset: -1, isPoisoned: false, isReconstructed: false, window: "prior" },
+  { name: "prior lower bound", result: "blocked", daysAgo: 13, secondsOffset: 0, isPoisoned: false, isReconstructed: false, window: "prior" },
+  { name: "one second before the prior lower bound", result: "done", daysAgo: 13, secondsOffset: -1, isPoisoned: false, isReconstructed: false, window: "none" },
   { name: "poisoned inside the prior window", result: "fail", daysAgo: 10, secondsOffset: 0, isPoisoned: true, isReconstructed: false, window: "prior" },
   { name: "poisoned inside the current window", result: "done", daysAgo: 3, secondsOffset: 0, isPoisoned: true, isReconstructed: false, window: "current" },
   { name: "reconstructed inside the prior window", result: "done", daysAgo: 10, secondsOffset: 0, isPoisoned: false, isReconstructed: true, window: "prior" },
@@ -77,14 +78,15 @@ after(async () => {
 
 async function seedRows(): Promise<void> {
   const prisma = getPrisma();
+  const today = computeBucketTzToday(new Date());
   for (const [i, row] of SEED_ROWS.entries()) {
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary,
          attribution_source, downgrade_origin, poisoned_window, cid)
       VALUES
-        (CURRENT_DATE - (${row.daysAgo}::int * INTERVAL '1 day')
-                      + (${row.secondsOffset}::int * INTERVAL '1 second'),
+        ((${shiftIsoDay(today, -row.daysAgo)}::date)::timestamp AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text
+           + (${row.secondsOffset}::int * INTERVAL '1 second'),
          ${`prior-window-agent-${i}`},
          'feature'::core."TaskType",
          ${row.result}::core."OutcomeResult",
@@ -157,14 +159,16 @@ test("prior window totals keep reconstructed rows out of the writer-emitted coun
   );
 });
 
-test("prior window bounds come from the server's CURRENT_DATE and end where the current window starts", async () => {
+// The prior window's bucket-tz bounds: start inclusive, end exclusive (= the current window's first day).
+function getExpectedPriorPeriod(): { start: string; end: string } {
+  const today = computeBucketTzToday(new Date());
+  return { start: shiftIsoDay(today, -(WINDOW_DAYS * 2 - 1)), end: shiftIsoDay(today, -(WINDOW_DAYS - 1)) };
+}
+
+test("prior window bounds are bucket-tz days and end where the current window starts", async () => {
   const { body } = await fetchCrossAnalysis(`days=${WINDOW_DAYS}&prior_window=1`);
   assert.ok(body.prior_window);
-  const [anchor] = await getPrisma().$queryRaw<Array<{ start: string; end: string }>>`
-    SELECT to_char(CURRENT_DATE - ${WINDOW_DAYS * 2}::int, 'YYYY-MM-DD') AS start,
-           to_char(CURRENT_DATE - ${WINDOW_DAYS}::int, 'YYYY-MM-DD') AS end
-  `;
-  assert.ok(anchor);
+  const anchor = getExpectedPriorPeriod();
   assert.strictEqual(body.prior_window.period_start, anchor.start);
   assert.strictEqual(body.prior_window.period_end, anchor.end);
 });
@@ -211,11 +215,7 @@ test("search adds the prior window only on opt-in, counting its rows under the s
   assert.strictEqual(body.total, countAttention("current"), "current attention count");
   assert.strictEqual(body.prior_window.total, countAttention("prior"), "prior attention count");
 
-  const [anchor] = await getPrisma().$queryRaw<Array<{ start: string; end: string }>>`
-    SELECT to_char(CURRENT_DATE - ${WINDOW_DAYS * 2}::int, 'YYYY-MM-DD') AS start,
-           to_char(CURRENT_DATE - ${WINDOW_DAYS}::int, 'YYYY-MM-DD') AS end
-  `;
-  assert.ok(anchor);
+  const anchor = getExpectedPriorPeriod();
   assert.deepStrictEqual(
     [body.prior_window.period_start, body.prior_window.period_end],
     [anchor.start, anchor.end],

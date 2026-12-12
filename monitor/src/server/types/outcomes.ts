@@ -324,12 +324,12 @@ export interface OutcomeCrossAnalysisResponse {
 
 /**
  * The `days` window immediately before the current one, under the same filters, poisoned exclusion and agent scope.
- * Bounds are the DB's own CURRENT_DATE anchor → a client labels the span without date arithmetic of its own.
+ * Bounds are the server's bucket-tz days → a client labels the span without date arithmetic of its own.
  */
 export interface OutcomeCrossAnalysisPriorWindow {
-  // YYYY-MM-DD, inclusive — CURRENT_DATE - 2 × days.
+  // YYYY-MM-DD bucket-tz day, inclusive — today - (2 × days - 1).
   period_start: string;
-  // YYYY-MM-DD, exclusive — CURRENT_DATE - days, the current window's inclusive start.
+  // YYYY-MM-DD bucket-tz day, exclusive — today - (days - 1), the current window's inclusive start.
   period_end: string;
   total: number;
   reconstructed_total: number;
@@ -352,20 +352,20 @@ export interface OutcomeHeatmapMeta {
   result: OutcomeHeatmapResultFilter;
   // Sum of every cell — the FE asserts equality vs. the row/col totals.
   total_count: number;
-  // ISO date strings (YYYY-MM-DD, UTC midnight floor).
+  // The window's first and last day in `timezone` (YYYY-MM-DD, both inclusive) — equal to bucket_dates.first / .last.
   period_start: string;
   period_end: string;
   // EXTRACT(DOW/HOUR) runs against record_ts AT TIME ZONE <this value> (config.toml
   // [meta].timezone → ATRIUM_TIMEZONE), so the grid is tz-bucketed server-side — callers
   // render Sun~Sat / hours 0-23 directly, no client-side shift.
   timezone: string;
-  // Dates in `timezone` the window touches — differs from the UTC period_start/period_end when the dates disagree
+  // Dates in `timezone` the window covers
   bucket_dates: OutcomeHeatmapBucketDates;
 }
 
 /**
  * YYYY-MM-DD in the bucket timezone; first/last inclusive, count = dates from first to last.
- * first = the UTC-midnight window anchor seen in that tz; last = that tz's today.
+ * last = that tz's today; first = `days - 1` dates before it, so count = the window's days.
  */
 export interface OutcomeHeatmapBucketDates {
   first: string;

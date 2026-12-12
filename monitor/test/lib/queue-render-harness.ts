@@ -124,7 +124,7 @@ const DESK_STATES: QueueState[] = [
   { nn: "27e", name: "stress-long-order", getFixture: getEdgeFixture, setUp: (page) => showThreadText(page, "Show all 31 lines") },
   // the 100-character session ticked: its name cut inside the send button beside a box that keeps its 220
   { nn: "27f", name: "stress-long-send", viewports: [VIEWPORTS[1]], getFixture: getEdgeFixture, setUp: (page) => tickOrdersTo(page, [EDGE_LONG_SESSION_NAME]) },
-  // an ended session among two ticked (portfolio sits in the folded Ended band): the resume tail has no room beside the 220 box,
+  // an ended session among two ticked (pebble sits in the folded Ended band): the resume tail has no room beside the 220 box,
   // so it drops whole and the button hugs `Send to 2 sessions`, the box taking the rest
   { nn: "27g", name: "stress-ended-send", viewports: [VIEWPORTS[1]], getFixture: getEdgeFixture, setUp: (page) => tickEndedOrdersTo(page) },
   // the same two ticked on the wider pane: the button's room holds the resume tail, shown whole
@@ -903,10 +903,10 @@ export async function tickOrdersTo(page: Page, names: string[]): Promise<void> {
   await waitForImages(page);
 }
 
-// harbor and the edge fixture's ended portfolio, ticked once the Ended band is open
+// harbor and the edge fixture's ended pebble, ticked once the Ended band is open
 async function tickEndedOrdersTo(page: Page): Promise<void> {
   await openEndedBand(page);
-  await tickOrdersTo(page, ["harbor", "portfolio"]);
+  await tickOrdersTo(page, ["harbor", "pebble"]);
 }
 
 // the Ended band opened → its rows on the rail

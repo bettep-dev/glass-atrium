@@ -25,6 +25,7 @@ import { registerRequestGuards } from "../src/server/request-guards.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -55,7 +56,7 @@ before(async () => {
   app = Fastify({ logger: false });
   // the app's own guard order (app.ts → buildApp): text/plain gone before any route → the upload sees production parsers
   registerRequestGuards(app);
-  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
 
@@ -500,7 +501,7 @@ describe("session upload audit", () => {
   before(async () => {
     auditedApp = Fastify({ logger: false });
     registerRequestGuards(auditedApp);
-    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+    await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
     registerAuditLogHook(auditedApp);
     await auditedApp.ready();
   });
@@ -628,6 +629,19 @@ describe("images on a session post", () => {
     assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
   });
 
+  test("two posts racing for one upload: one takes it, the other is refused with image_unavailable, and the upload is linked once", async () => {
+    const sessionId = await seedSession();
+    const id = await createSessionImageId(sessionId);
+    const responses = await Promise.all([1, 2].map((n) => postAsSession({ kind: "report", sessionId, title: `Shots ${n}`, body: "See them.", attachmentIds: [id] })));
+    const outcomes = responses.map((response) => [response.statusCode, response.statusCode === 201 ? "created" : response.json().error]).sort();
+    assert.deepEqual(outcomes, [
+      [201, "created"],
+      [409, "image_unavailable"],
+    ]);
+    assert.equal(await getPrisma().queueItemImage.count({ where: { imageId: id } }), 1);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
   test("the queue CLI and MCP adapter refuse attachments at the monitor's own count and file size caps", () => {
     const library = readFileSync(QUEUE_OPS_SOURCE, "utf8");
     const getLibraryCap = (name: string) => Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(library)?.[1]);
@@ -677,6 +691,23 @@ describe("owner's unclaimed upload cap", () => {
     const response = await upload(IMAGE.png, "one-byte-over.png", "image/png");
     assert.equal(response.statusCode, 429, response.body);
     assert.equal(response.json().error, "unclaimed_images_full");
+    await deleteUnclaimed();
+  });
+
+  test("session uploads, unclaimed or linked, take nothing from the owner's byte cap", async (t) => {
+    await deleteUnclaimed();
+    const uploader = await seedSession();
+    await seedUploads(1, UNCLAIMED_IMAGES_MAX.owner.bytes, { uploaderSessionId: uploader });
+    await seedUploads(1, UNCLAIMED_IMAGES_MAX.owner.bytes, { uploaderSessionId: uploader, usedAt: new Date() });
+    const linkedId = trackedImageIds.at(-1);
+    t.after(() => getPrisma().queueImage.deleteMany({ where: { id: linkedId } }));
+    const free = UNCLAIMED_IMAGES_MAX.owner.bytes - (await getUnclaimedUsage()).bytes;
+    await seedUploads(1, free - IMAGE.png.length);
+    await uploadPngId("exact-fit-beside-sessions.png");
+    await getPrisma().queueImage.deleteMany({ where: { id: trackedImageIds.at(-1) } });
+    await getPrisma().queueImage.updateMany({ where: { id: trackedImageIds.at(-2) }, data: { bytes: free - IMAGE.png.length + 1 } });
+    const response = await upload(IMAGE.png, "one-byte-over-beside-sessions.png", "image/png");
+    assert.deepEqual([response.statusCode, response.json().error], [429, "unclaimed_images_full"], response.body);
     await deleteUnclaimed();
   });
 });
@@ -808,6 +839,19 @@ describe("image serve", () => {
       const disposition = String((await getDownload(id)).headers["content-disposition"]);
       const [, fallback, encoded] = DISPOSITION_SHAPE.exec(disposition) ?? [];
       assert.deepEqual([fallback, decodeURIComponent(encoded ?? "")], [`${id}.png`, row.saved ?? `${id}.png`], `${row.name}: ${disposition}`);
+    }
+  });
+
+  test("a download's filename* is the saved name percent-encoded byte by byte, with the sub-delims encodeURIComponent leaves raw escaped too", async () => {
+    const rows = [
+      { name: "a non-ASCII label with a space", label: "스크린샷 1.png", encoded: "%EC%8A%A4%ED%81%AC%EB%A6%B0%EC%83%B7%201.png" },
+      { name: "parentheses, bang and star", label: "report (final)!*.png", encoded: "report%20%28final%29%21%2A.png" },
+      { name: "an accent, a semicolon and a percent sign", label: "café;100%.png", encoded: "caf%C3%A9%3B100%25.png" },
+    ];
+    for (const row of rows) {
+      const id = await seedStoredImage(row.label);
+      const disposition = (await getDownload(id)).headers["content-disposition"];
+      assert.equal(disposition, `attachment; filename="${id}.png"; filename*=UTF-8''${row.encoded}`, row.name);
     }
   });
 

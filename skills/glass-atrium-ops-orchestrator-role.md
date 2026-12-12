@@ -745,7 +745,7 @@ Binds the body of a `report` or `decision` post, which the owner reads on the Qu
 - **Notation**: only the forms `### Notation the page draws` lists; any other shows as literal characters.
 - **Images**: an image the owner should see travels in `attachments`, never as notation.
   - A session's images are not scanned for secrets: a screenshot can show a secret and nothing on the server can find it; never attach an image that shows a credential, token, key or personal data.
-  - Nothing on the server scans a post's title and body for secrets either: never write a credential, token, key or personal data into them.
+  - The monitor runs a post's title, body and option text through the install's secret patterns and refuses a match (`secret_match`, naming only the pattern code) or a scan that cannot run (`scan_unavailable`); the patterns miss most personal data, so never write a credential, token, key or personal data into them.
   - A refused upload fails the post: repost without it, its refusal code in the body; never retry it re-encoded or renamed.
 - **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose.
 - **Language**: the body is written in the owner's language; identifiers, paths, commands and code keep their own form.

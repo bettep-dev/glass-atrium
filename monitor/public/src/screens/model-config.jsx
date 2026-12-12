@@ -667,13 +667,12 @@ const TICKED_ROW_STYLE_MC = { background: "rgb(var(--sunken))" };
 const TWIN_CELL_STYLE_MC = { gridArea: "1 / 1" };
 const TWIN_HIDDEN_STYLE_MC = { ...TWIN_CELL_STYLE_MC, visibility: "hidden" };
 const AGENT_DONE_STATUSES_MC = ["applied", "unchanged"];
+// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the model line, or would not read back as written
 const AGENT_REASON_WORDS_MC = {
-	"File is outside the agents folder": "the file is outside the agents folder",
-	"The file could not be written": "the file could not be written",
+	outside_folder: "the file is outside the agents folder",
+	write_failed: "the file could not be written",
+	read_back: "only the model line may change, and more would have",
 };
-const AGENT_LINE_ONLY_WORDS_MC = "only the model line may change, and more would have";
-// the read-back refusals: the write would change more than the model line, or would not read back as written
-const AGENT_READ_BACK_RE_MC = /^The writ(?:e|ten) /;
 
 /**
  * Agent models card — one model line per agent file, set for every ticked agent at once.
@@ -1133,10 +1132,10 @@ function getAgentCountTextMC(count) {
 	return `${count} ${count === 1 ? "agent" : "agents"}`;
 }
 
-// A failed file's row line; a refusal the screen has no words for keeps the server's reason.
-function getAgentReasonMC({ status, reason }) {
+// A failed file's row line; a refusal with no code the screen words keeps the server's reason.
+function getAgentReasonMC({ status, reason, code }) {
 	if (status === "changed_since_load") return "Not changed — the file changed after this page loaded";
-	const text = AGENT_REASON_WORDS_MC[reason] ?? (AGENT_READ_BACK_RE_MC.test(reason ?? "") ? AGENT_LINE_ONLY_WORDS_MC : null);
+	const text = Object.hasOwn(AGENT_REASON_WORDS_MC, code ?? "") ? AGENT_REASON_WORDS_MC[code] : null;
 	if (text) return `Not changed — ${text}`;
 	return reason ? `Not changed — ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : "Not changed";
 }
