@@ -72,11 +72,13 @@ count_session_spawns() {
 # 1. Read input + Agent tool gate.
 input="$(hook_read_input)"
 
-tool_name="$(hook_get_field "${input}" "tool_name")"
+# One parse for both fields this hook reads.
+tool_name='' session_id=''
+{ IFS= read -r -d '' tool_name; IFS= read -r -d '' session_id; } \
+  < <(hook_get_fields "${input}" tool_name session_id || true)
 [[ "${tool_name}" != "Agent" ]] && exit 0
 
 # 2. Resolve session_id (stdin → CLAUDE_SESSION_ID fallback); absent → fail-open.
-session_id="$(hook_get_field "${input}" "session_id")"
 if [[ -z "${session_id}" ]]; then
   session_id="${CLAUDE_SESSION_ID:-}"
 fi
@@ -98,8 +100,11 @@ if ((spawn_count <= threshold)); then
   exit 0
 fi
 
-# 6. STDERR advisory fire (no stdout JSON · not a block · exit 0).
+# 6. STDERR advisory fire + stdout additionalContext for the model (not a block · exit 0).
 reason="Spawn-budget advisory: this session has cumulative ${spawn_count} agent spawns, past the ${threshold} runaway-fan-out threshold (a lifetime-cumulative safety net; concurrency itself is bounded by the Workflow engine's runtime self-cap, not a fixed number — skills/glass-atrium-ops-orchestrator-role.md Spawn Budget). Consider sequential waves over parallel overflow, and one-budget-sized delegations over many tiny spawns (each spawn re-tokenizes system prompt + tool schemas). Non-blocking — the spawn proceeds. NOTE: this is CUMULATIVE lifetime spawns, NOT concurrent children or chain depth (the PreToolUse envelope cannot provide those)."
 printf '[agent-spawn-budget-advisory] %s\n' "${reason}" >&2
+# stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+hook_add_advisory "[agent-spawn-budget-advisory] ${reason}"
+hook_flush_advisory PreToolUse
 
 exit 0
