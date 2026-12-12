@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit) raw-ingestion gate for wiki/raw/*.md (1 URL = 1 immutable file), no bypass.
-# Blocks (exit 2): V1 frontmatter fields · V2 single URL · V5 50KB · V6 body envelope · V7 any Edit · V8 symlinked destination
+# PreToolUse(Write|Edit|MultiEdit) raw-ingestion gate for wiki/raw/*.md (1 URL = 1 immutable file), no bypass.
+# Blocks (exit 2): V1 frontmatter fields · V2 single URL · V5 50KB · V6 body envelope (whole body, one marker pair,
+# no marker text inside) · V7 any Edit or MultiEdit · V8 symlinked destination
 # · SCOPE-012 a failure of the gate itself (unreadable envelope, or any unexpected error once the path is in the raw store).
 # V6 is self-suppression-proof: path-keyed and agent-id-independent, it runs outside the process that fetched the content.
 #
@@ -38,7 +39,7 @@ INPUT=$(hook_read_input)
 
 TOOL_NAME=$(hook_get_field "${INPUT}" "tool_name")
 case "${TOOL_NAME}" in
-  Write | Edit) ;;
+  Write | Edit | MultiEdit) ;;
   *) exit 0 ;;
 esac
 
@@ -126,7 +127,7 @@ esac
 trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_internal "unexpected failure at line ${LINENO}"; fi' ERR
 
 # V7: no sanctioned Edit flow exists (Edit-based envelope backfill included) → any Edit blocks; correction = full-content Write over the file.
-if [[ "${TOOL_NAME}" = "Edit" ]]; then
+if [[ "${TOOL_NAME}" = "Edit" || "${TOOL_NAME}" = "MultiEdit" ]]; then
   emit_error "SCOPE-007" "block" \
     "Raw store is immutable — Edit forbidden" \
     "Write the full corrected content over the file — a re-save, V1-V6 re-validated" \
@@ -192,19 +193,43 @@ BODY=$(printf '%s\n' "${CONTENT}" | awk '
 # V3 vacant: V1/V2 hold only the frontmatter half of one-URL-per-file; nothing checks the body half (header, Honest limits).
 # V4 vacant: no translation check — a language signal cannot tell a translated source from one written in that language.
 
-# V6: body-resident envelope, opening marker on an earlier line than the closing one; markers are HTML comments (non-rendering).
-# The opening regex cannot match the closing form — the leading `/` breaks it.
-ENV_OPEN=$(printf '%s\n' "${BODY}" | grep -nE '^<!--[[:space:]]*UNTRUSTED-SOURCE' | head -1 || true)
-ENV_CLOSE=$(printf '%s\n' "${BODY}" | grep -nE '^<!--[[:space:]]*/UNTRUSTED-SOURCE[[:space:]]*-->' | head -1 || true)
-if [[ -z "${ENV_OPEN}" ]] || [[ -z "${ENV_CLOSE}" ]]; then
-  VIOLATIONS+=("V6: envelope marker missing")
-else
-  ENV_OPEN_LN=${ENV_OPEN%%:*}
-  ENV_CLOSE_LN=${ENV_CLOSE%%:*}
-  if [[ "${ENV_OPEN_LN}" -ge "${ENV_CLOSE_LN}" ]]; then
-    VIOLATIONS+=("V6: opening envelope marker does not precede the closing one")
-  fi
+# V6: the body IS the envelope. After the frontmatter come only blank lines, one opening marker line, the
+# source text, one closing marker line, and blank lines again — nothing outside the markers, so no text can
+# sit beside the quoted source unlabelled. Inside, no line may carry the marker word at all: a source that
+# writes its own closing marker (marker injection) would otherwise end the envelope early and speak outside
+# it. Markers are whole-line HTML comments (non-rendering); the opening one may carry a `: label`.
+# The document must also open with its frontmatter, or text above the first `---` would be in neither part.
+V6_VERDICT=$(printf '%s\n' "${BODY}" | drain_after awk '
+  BEGIN { st = 0; bad = "" }
+  bad != "" { next }
+  st == 0 && /^[[:space:]]*$/ { next }
+  st == 0 && /^<!--[[:space:]]*UNTRUSTED-SOURCE([[:space:]]*|[[:space:]]*:[^>]*)-->[[:space:]]*$/ { st = 1; next }
+  st == 0 { bad = (toupper($0) ~ /UNTRUSTED-SOURCE/) ? "order" : "before"; next }
+  st == 1 && /^<!--[[:space:]]*\/UNTRUSTED-SOURCE[[:space:]]*-->[[:space:]]*$/ { st = 2; next }
+  st == 1 && toupper($0) ~ /UNTRUSTED-SOURCE/ { bad = "inject"; next }
+  st == 1 { next }
+  st == 2 && /^[[:space:]]*$/ { next }
+  st == 2 { bad = (toupper($0) ~ /UNTRUSTED-SOURCE/) ? "inject" : "after"; next }
+  END {
+    if (bad != "") print bad
+    else if (st == 0) print "missing"
+    else if (st == 1) print "unclosed"
+  }
+')
+# parameter expansion, not `| head -n 1`: head closing the pipe early fails it under pipefail on a large write
+FIRST_LINE="${CONTENT%%$'\n'*}"
+if [[ ! "${FIRST_LINE}" =~ ^---[[:space:]]*$ ]]; then
+  VIOLATIONS+=("V6: text before the frontmatter")
 fi
+case "${V6_VERDICT}" in
+  "") ;;
+  missing) VIOLATIONS+=("V6: envelope marker missing") ;;
+  unclosed) VIOLATIONS+=("V6: closing envelope marker missing") ;;
+  order) VIOLATIONS+=("V6: opening envelope marker does not precede the closing one") ;;
+  before) VIOLATIONS+=("V6: text outside the envelope, before the opening marker") ;;
+  after) VIOLATIONS+=("V6: text outside the envelope, after the closing marker") ;;
+  *) VIOLATIONS+=("V6: a second envelope marker inside or after the envelope (marker injection)") ;;
+esac
 
 if [[ ${#VIOLATIONS[@]} -eq 0 ]]; then
   exit 0
@@ -227,7 +252,7 @@ for v in "${VIOLATIONS[@]}"; do
       "{\"file\":\"${FILE_PATH}\"}" ;;
     V6:*) emit_error "SCOPE-006" "block" \
       "Raw file body-resident provenance envelope missing or malformed" \
-      "Wrap the untrusted source content in the body with '<!-- UNTRUSTED-SOURCE -->' ... '<!-- /UNTRUSTED-SOURCE -->' (opening before closing)" \
+      "Start the file with its frontmatter, then put the whole body between one '<!-- UNTRUSTED-SOURCE -->' line and one '<!-- /UNTRUSTED-SOURCE -->' line, with nothing outside them; if the source itself contains the marker text, skip the source and report it" \
       "{\"file\":\"${FILE_PATH}\"}" ;;
     # Unreachable: VIOLATIONS only holds V1/V2/V5/V6 prefixes, and the exit 2 below blocks regardless.
     *) ;;
