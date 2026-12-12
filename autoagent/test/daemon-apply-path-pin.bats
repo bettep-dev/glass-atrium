@@ -1,0 +1,158 @@
+#!/usr/bin/env bats
+# daemon-apply-path-pin.bats — apply_diff lands bytes ONLY on the row's own target.
+#
+# THE DEFECT: the transaction (lib/git-txn.sh) decided "which file does this diff
+# touch" from header lines it selected by its own rules — an adjacent '--- ' ->
+# '+++ ' pair for the count, the FIRST '+++ ' line for the basename. git reads the
+# headers by its rules. A lone '+++ b/<target>' line ahead of a real pair naming a
+# sibling satisfied both guards; `git apply` then wrote the SIBLING, outside the
+# before-image and outside verify_patched (both bound to the row's target), and
+# the row was recorded as applied.
+#
+# PINNED HERE (apply_diff in isolation — the layer that asks git itself):
+#   * `git apply --numstat --summary` must print exactly one line naming the
+#     target; a sibling path, a second file, or a rename / mode-change summary
+#     line is refused with rc 1 (the caller's patch_apply_failed path) and NO
+#     bytes are written to either file;
+#   * the real apply carries --include for the target;
+#   * an ordinary single-file diff still applies (rc 0, APPLY_STRATEGY=recount);
+#   * a located diff that no longer applies still returns rc 3 (needs_regen).
+#
+# The orphan-header guard in lib/git-txn.sh is pinned in git-txn-gitfree.bats,
+# the pre-apply landing-zone verdict (foreign_target) in
+# daemon-apply-landing-zone.bats.
+#
+# EXTRACTION NOTE: daemon-apply.sh runs top-level code and is NOT sourceable, so
+# apply_diff is extracted (header → first column-0 close brace) and sourced with
+# stand-ins for the globals and helpers it reads.
+#
+# Run via: bats autoagent/test/daemon-apply-path-pin.bats
+
+bats_require_minimum_version 1.5.0
+
+GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
+DAEMON_APPLY="${GA}/autoagent/daemon-apply.sh"
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${GA}/scripts/lib/path-guard.sh"
+
+setup() {
+  [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
+  command -v git >/dev/null 2>&1 || skip "git not on PATH"
+  WORK="$(cd -- "$(mktemp -d -t daemon-apply-path-pin.XXXXXX)" && pwd -P)"
+
+  SNIPPET="${WORK}/apply_diff.sh"
+  awk '/^apply_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
+    "${DAEMON_APPLY}" >"${SNIPPET}"
+  [[ -s "${SNIPPET}" ]] || skip "could not extract apply_diff from daemon-apply.sh"
+
+  # The agents tree: the row's target and a sibling the diff must never reach.
+  mkdir -p -- "${WORK}/agents"
+  TARGET="${WORK}/agents/probe.md"
+  SIBLING="${WORK}/agents/victim.md"
+  printf '%s\n' '# Probe Agent' 'keep' 'tail' >"${TARGET}"
+  printf '%s\n' '# Victim Agent' 'keep' 'tail' >"${SIBLING}"
+  cp -p -- "${TARGET}" "${WORK}/probe.pristine"
+  cp -p -- "${SIBLING}" "${WORK}/victim.pristine"
+
+  # Driver: the module globals + helpers apply_diff reads, then the function.
+  DRIVER="${WORK}/driver.sh"
+  cat >"${DRIVER}" <<EOF
+set -uo pipefail
+GIT_ROOT='${WORK}'
+GIT_PATHSPEC='agents/'
+_APPLY_DIR_ARGS=("--directory=agents")
+APPLY_STRATEGY=""
+delete_scratch_files() { command rm -f -- "\$@"; }
+emit_log() { printf 'LOG %s\n' "\$1" >&2; }
+ts_now_json() { printf '"t"'; }
+json_escape() { printf '"%s"' "\$(cat)"; }
+source '${SNIPPET}'
+rc=0
+apply_diff '${TARGET}' "\$(cat "\$1")" 'lbl' '${TARGET}' || rc=\$?
+printf 'STRATEGY=%s\n' "\${APPLY_STRATEGY}"
+exit "\${rc}"
+EOF
+}
+
+teardown() {
+  if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
+}
+
+_write_diff() {
+  printf '%s\n' "$@" >"${WORK}/proposal.diff"
+}
+
+_both_pristine() {
+  cmp -s "${WORK}/probe.pristine" "${TARGET}" && cmp -s "${WORK}/victim.pristine" "${SIBLING}"
+}
+
+@test "a decoy '+++' line naming the target ahead of a pair naming a sibling is refused (foreign_target); neither file changes" {
+  _write_diff \
+    '+++ b/probe.md' \
+    '--- a/victim.md' '+++ b/victim.md' '@@ -1,3 +1,4 @@' ' # Victim Agent' ' keep' '+injected' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"foreign_target"* ]]
+  [[ "${stderr}" == *"agents/victim.md"* ]]
+  _both_pristine
+}
+
+@test "a diff git reads as two files is refused (foreign_target); neither file changes" {
+  _write_diff \
+    'diff --git a/probe.md b/probe.md' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+one' ' tail' \
+    'diff --git a/victim.md b/victim.md' \
+    '--- a/victim.md' '+++ b/victim.md' '@@ -1,3 +1,4 @@' ' # Victim Agent' ' keep' '+two' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"foreign_target"* ]]
+  _both_pristine
+}
+
+@test "a mode change riding on the target's own diff is refused (foreign_target); the target keeps its bytes and mode" {
+  local mode_before
+  mode_before="$(ls -l "${TARGET}" | cut -c1-10)"
+  _write_diff \
+    'diff --git a/probe.md b/probe.md' 'old mode 100644' 'new mode 100755' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+one' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"foreign_target"* ]]
+  _both_pristine
+  [ "$(ls -l "${TARGET}" | cut -c1-10)" = "${mode_before}" ]
+}
+
+@test "an ordinary single-file diff still applies (rc 0, recount) and the sibling is untouched" {
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"STRATEGY=recount"* ]]
+  [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'a new body line' 'tail')" ]
+  cmp -s "${WORK}/victim.pristine" "${SIBLING}"
+}
+
+@test "a located diff that no longer applies still returns rc 3 (needs_regen), not the foreign_target refusal" {
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' a line long gone' '+a new body line' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 3 ]
+  [[ "${stderr}" == *"located_diff_rejected"* ]]
+  [[ "${stderr}" != *"foreign_target"* ]]
+  _both_pristine
+}
+
+@test "static: the real apply in apply_diff carries --include for the pinned path" {
+  grep -q -- '--include=\${expected_path}' "${SNIPPET}"
+  grep -q -- 'apply --recount --numstat --summary' "${SNIPPET}"
+}

@@ -1662,8 +1662,10 @@ diff_shape_violation() {
 #       wrong-location patch recorded as success is a silent mis-application.
 #       No bytes written; caller leaves the row pending
 #       (no applied count, no PG flip) so regen can reprocess it.
-#   1 — header-less fragment with NO extractable '+' content → malformed input
-#       (caller's patch_apply_failed path).
+#   1 — malformed input (caller's patch_apply_failed path), no bytes written:
+#       a header-less fragment with NO extractable '+' content, OR a located
+#       diff git reads as anything but a content edit of this one target
+#       (foreign_target — see the path pin in Strategy A).
 #
 # label/diff_target args (3rd/4th, optional) attribute the skip log to the patch.
 # On rc 0 it sets APPLY_STRATEGY (recount | eof-append) — the landed record's strategy field.
@@ -1739,8 +1741,40 @@ apply_diff() {
         # location (<GIT_ROOT>/agents/<file>.md). Path resolution ONLY — hunk
         # placement (mid-file insert vs EOF) is unaffected, so the rc-3
         # no-EOF-append safety invariant for located diffs is preserved.
+        #
+        # Path pin. The transaction's header guards (lib/git-txn.sh) read the
+        # diff's header lines by their own rules; git reads them by ITS rules, and
+        # only git's reading decides which file the bytes land on. So ask git:
+        # --numstat --summary (same --recount/--directory, nothing written) must
+        # print exactly ONE line, naming the row's own target. Anything else — a
+        # sibling, two files, a quoted path, or a --summary line (create, delete,
+        # rename, copy, mode change: none is a content edit of the target) — is
+        # malformed input (rc 1, no bytes written).
+        # A patch git cannot even parse is left to the real apply below, which
+        # fails the same way and reports it on the existing needs_regen route.
+        local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
+        local numstat_out touched_paths
+        if numstat_out="$(git -C "${GIT_ROOT}" apply --recount --numstat --summary \
+            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then
+            touched_paths="$(printf '%s\n' "${numstat_out}" | cut -f3-)"
+            if [[ "${touched_paths}" != "${expected_path}" ]]; then
+                printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — git reads the patch as [%s], not as a content edit of %s alone; NOT applied\n' \
+                    "${target}" "${label}" "${touched_paths//$'\n'/, }" "${expected_path}" >&2
+                return 1
+            fi
+        fi
+        # --include narrows the real apply to that one path as well. git matches
+        # it as a glob, and a pattern that fails to match makes the apply a silent
+        # no-op (rc 0): a basename carrying a glob metacharacter gets no --include
+        # and rests on the numstat equality above alone.
+        local include_args=()
+        case "${target##*/}" in
+            *[\*\?\[\\]*) ;;
+            *) include_args=("--include=${expected_path}") ;;
+        esac
         if git -C "${GIT_ROOT}" apply --recount --whitespace=nowarn \
-            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>"${apply_err}"; then
+            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} \
+            ${include_args[@]+"${include_args[@]}"} "${tmp}" 2>"${apply_err}"; then
             APPLY_STRATEGY="recount"
             return 0
         fi
