@@ -1254,6 +1254,32 @@ describe("owner message send", () => {
       assert.equal((await getMessages([harbor, meadow])).length, 1);
     });
 
+    test("a repeat with the same key matches the stored order inside the replay window and is refused after it", async () => {
+      const rows = [
+        { name: "sent 23 hours before the repeat", hoursAgo: 23, expected: { statusCode: 201, error: undefined, copies: 1 } },
+        { name: "sent 25 hours before the repeat", hoursAgo: 25, expected: { statusCode: 409, error: "send_key_expired", copies: 1 } },
+      ];
+      for (const row of rows) {
+        const target = await seedSession();
+        const body = { sessionIds: [target], text: `Rebase onto main ${randomUUID()}.`, sendKey: randomUUID() };
+        const first = await sendOrder(body);
+        assert.equal(first.statusCode, 201, first.body);
+        await getPrisma().$executeRaw`
+          UPDATE monitor.queue_items SET asked_at = asked_at - make_interval(hours => ${row.hoursAgo}) WHERE send_key = ${body.sendKey}::uuid
+        `;
+
+        const repeat = await sendOrder(body);
+
+        assert.deepEqual(
+          { statusCode: repeat.statusCode, error: repeat.json().error, copies: (await getMessages([target])).length },
+          row.expected,
+          row.name,
+        );
+        assert.equal(repeat.body.includes(body.text), false, `${row.name}: the stored text is never echoed`);
+        if (row.expected.statusCode === 201) assert.equal(repeat.json().sendId, first.json().sendId, row.name);
+      }
+    });
+
     test("a keyed repeat whose insert breaks another unique index answers that failure, never the stored order", async () => {
       const target = await seedSession();
       const body = { sessionIds: [target], text: "Rebase onto main.", sendKey: randomUUID() };

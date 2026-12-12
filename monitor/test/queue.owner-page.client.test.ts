@@ -3375,6 +3375,18 @@ describe("an order's send key", () => {
     assert.equal(keys[1], keys[0]);
     assert.notEqual(keys[2], keys[1]);
   });
+
+  const expired = answer(409, { error: "send_key_expired", reason: "this send key names an order sent more than 24 hours ago" });
+  test("a key whose order is past the replay window shows the server's refusal in the composer", async () => {
+    const { line } = await runSends([cut, expired], [{ body: order }, { body: order }]);
+    assert.equal(line, "Refused: this send key names an order sent more than 24 hours ago.");
+  });
+
+  test("the send after a key past the replay window carries a new key", async () => {
+    const { keys } = await runSends([cut, expired, taken], [{ body: order }, { body: order }, { body: order }]);
+    assert.equal(keys[1], keys[0]);
+    assert.notEqual(keys[2], keys[1]);
+  });
 });
 
 describe("Orders", () => {

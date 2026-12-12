@@ -153,7 +153,7 @@ const RESIGNED_CLAUSES = [
     route: "POST /api/queue/owner/messages/send",
     replaced: "up to 8 image ids of unused uploads from the last day, bound writes only",
     signed:
-      "up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index with no expiry, where a repeat with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, and any other content under that key is refused with 409 send_key_reused carrying none of the stored order, bound writes only",
+      "up to 8 image ids of unused uploads from the last day, an optional send key that must be a UUID and is held by one row under a table-wide unique index, where a repeat within 24 hours of the stored order with the same key, text, recipient set and image list answers with the stored order's send id and item ids and creates nothing, a repeat after those 24 hours is refused with 409 send_key_expired, and any other content under that key is refused with 409 send_key_reused, neither carrying any of the stored order, bound writes only",
   },
   {
     route: "POST /api/queue/owner/items/:id/answer",
