@@ -1524,6 +1524,14 @@ try:
 except Exception as _landing_zone_guard_import_exc:  # noqa: BLE001 — lib missing → trials refused, loudly
     _LANDING_ZONE_GUARD_IMPORT_EXC = _landing_zone_guard_import_exc
 
+# Captured, not written: with no signing module nothing is sealed or verified, so no trial binds,
+# no canary is written and no graduation is called — each refusal names the fault.
+_DAEMON_SIGNING_IMPORT_EXC: Exception | None = None
+try:
+    import daemon_signing
+except Exception as _daemon_signing_import_exc:  # noqa: BLE001 — lib missing → refused, loudly
+    _DAEMON_SIGNING_IMPORT_EXC = _daemon_signing_import_exc
+
 # Cooperative update pause-flag honor (T10) — the python twin of
 # scripts/lib/update-pause-flag.sh. While a Glass Atrium update swaps files it
 # holds a flag; the daemon cooperatively SUSPENDS its decision-to-run so a cycle
@@ -11454,8 +11462,10 @@ AA = SimpleNamespace(
 
 # The per-agent canary files hooks/inject-scope-rules.sh reads at SubagentStart (set_canary_block).
 CANARY = SimpleNamespace(
-    # 3 daily intervals, one under the hook's 96 h CANARY_MAX_LEASE_MINUTES file-age bound
-    LEASE=timedelta(hours=72),
+    # 2 daily intervals and a 4-hour start-time slack: one missed daily cycle keeps delivery; a file
+    # left behind by a stopped daemon, or replayed from an earlier day, stops delivering within
+    # 52 hours (under the hook's CANARY_MAX_LEASE_MINUTES bound)
+    LEASE=timedelta(hours=52),
     # the A/A's pre-registered text: an empty canary, delivered as zero bytes
     AA_TEXT="",
     # = the hook's CANARY_FILE_MAX_BYTES: a larger file is refused, so never delivered
@@ -11994,6 +12004,9 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
         "text_sha256": _get_text_sha256(text),
         "expires_at": int((now + CANARY.LEASE).timestamp()),
     }
+    # sealed under its own name with the daemon key → a file another process wrote never verifies
+    # (daemon_signing.verify_canary_file, the hook's check before delivery)
+    body["mac"] = seal_canary_body(Path(name).stem, body)
     temp = f".{Path(name).stem}.{os.urandom(6).hex()}.tmp"
     with _open_canary_dir(should_create=True) as dir_fd:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -12006,6 +12019,20 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp, dir_fd=dir_fd)
             raise
+
+
+def seal_canary_body(agent_key: str, body: Mapping[str, object]) -> str:
+    """The canary body's mac. Raises SigningKeyUnavailable (an OSError) when no key can be held,
+    so no unsealed file is ever written."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        raise daemon_signing_unavailable()
+    return daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(agent_key, body)
+    )
+
+
+def daemon_signing_unavailable() -> OSError:
+    return OSError(f"signing module unavailable: {_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)}")
 
 
 def _get_canary_dir() -> Path:

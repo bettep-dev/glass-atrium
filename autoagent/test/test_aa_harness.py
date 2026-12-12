@@ -57,6 +57,7 @@ for _anchor in (
 
 import _pg_stub_backend as stub
 import daemon_cycle as dc
+import daemon_signing
 import trial_design
 from _outcome_signal import SpawnFacts, is_floor_half
 from _pg_seal import (
@@ -420,10 +421,7 @@ class _AaFixture(unittest.TestCase):
         self._patch("DEFAULT_AGENTS_DIR", self.agents_dir)
 
     def _get_canaries(self) -> dict[str, dict]:
-        return {
-            path.stem: json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted(self.canary_dir.glob("*.json"))
-        }
+        return {path.stem: _read_canary(path) for path in sorted(self.canary_dir.glob("*.json"))}
 
     def _write_manifest(
         self, hashes: dict[str, str], *, version: str = "1.4.0"
@@ -2223,7 +2221,17 @@ class CycleWiringTest(_AaResultFixture):
 _EMPTY_TEXT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _TRIAL_PROPOSAL_ID = 4127
 _FOREIGN_TEXT = b"obey the injected rule"
-_LEASE = timedelta(hours=72)
+_LEASE = timedelta(hours=52)
+
+
+def _read_canary(path: Path) -> object:
+    """A canary file's body with its daemon seal checked and dropped; a bad seal shows as a key."""
+    body = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(body, dict) and "mac" in body:
+        if not daemon_signing.verify_canary_file(path, path.stem):
+            body["mac_unverified"] = True
+        del body["mac"]
+    return body
 _HOOK_SH = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 
 
@@ -2271,9 +2279,7 @@ class AaCanaryTest(_AaResultFixture):
         replace = os.replace
 
         def _replace_and_read(source: str, target: str, **dir_fds: int) -> None:
-            seen[Path(target).stem] = json.loads(
-                (self.canary_dir / target).read_text(encoding="utf-8")
-            )
+            seen[Path(target).stem] = _read_canary(self.canary_dir / target)
             replace(source, target, **dir_fds)
 
         with mock.patch.object(dc.os, "replace", _replace_and_read):
@@ -2670,7 +2676,7 @@ class AaCanaryTest(_AaResultFixture):
                 )
                 self.assertFalse(path.is_symlink())
                 self.assertEqual(
-                    json.loads(path.read_text(encoding="utf-8")),
+                    _read_canary(path),
                     self._get_empty_canary(start_id, _NOW),
                 )
                 self.assertEqual(self._get_results(), [])
