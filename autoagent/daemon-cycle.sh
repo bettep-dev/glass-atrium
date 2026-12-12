@@ -120,6 +120,21 @@ else
     printf '[daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
         "${CLAUDE_AUTH_ENV_LIB}" >&2
 fi
+# The token is held in an unexported variable and handed to the two daemon_cycle.py stages that make
+# `claude -p` calls (run_with_claude_auth), never exported to every child: psql, curl, the apply
+# script, the aggregator and the doctor run without it. daemon_cycle.py in turn takes it out of its
+# own environment and adds it to the claude call alone.
+CLAUDE_AUTH_TOKEN_HELD="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+unset CLAUDE_CODE_OAUTH_TOKEN
+
+# run_with_claude_auth CMD... — run CMD with the held token in its environment (none held → as is).
+run_with_claude_auth() {
+    if [[ -n "${CLAUDE_AUTH_TOKEN_HELD}" ]]; then
+        CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_AUTH_TOKEN_HELD}" "$@"
+    else
+        "$@"
+    fi
+}
 
 # -- Glass Atrium (GA) single-monorepo git target --------------------------
 # ~/.claude/{agents,rules,...} are facade dirs whose files symlink → ~/.glass-atrium.
@@ -303,7 +318,7 @@ run_cycle_stage() {
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi
-    "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
+    run_with_claude_auth "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
@@ -360,7 +375,7 @@ run_regenerate_stale_stage() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         args+=("--dry-run")
     fi
-    "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
+    run_with_claude_auth "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[daemon-cycle] stage=regenerate-stale rc=0\n' >&2
     else

@@ -245,6 +245,19 @@ except Exception as _pg_loop_import_exc:  # noqa: BLE001 — psycopg or helper i
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
 
+# The headless OAuth token reaches the `claude -p` calls alone (_get_tier_call), never the
+# daemon's other children (git, psql helpers, daemon-apply.sh, the ps listing): it is taken out of
+# os.environ at import, so a child started with the inherited environment does not carry it.
+CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _hold_claude_oauth_token() -> str | None:
+    """Remove the token from this process's environment → its value, or None when unset."""
+    return os.environ.pop(CLAUDE_OAUTH_TOKEN_ENV, None) or None
+
+
+_CLAUDE_OAUTH_TOKEN = _hold_claude_oauth_token()
+
 # Cost guard (per cycle) — per-AGENT cap. One cycle processes up to N agents;
 # 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
 # default = ALL agents (every agent with 1+ prior-day failure signal).
@@ -2680,6 +2693,9 @@ def _get_tier_call(role: Literal["worker", "pre_verify"]) -> tuple[list[str], di
     # Allowlisted env (claude_call_sandbox): the CLI's auth/config/proxy vars
     # only, so a prompt-injected call has none of the daemon's other secrets.
     env = {**build_child_env(), "OTEL_METRICS_EXPORTER": "none"}
+    # the held token (_hold_claude_oauth_token): added here and nowhere else
+    if _CLAUDE_OAUTH_TOKEN and CLAUDE_OAUTH_TOKEN_ENV not in env:
+        env[CLAUDE_OAUTH_TOKEN_ENV] = _CLAUDE_OAUTH_TOKEN
     tier_argv: list[str] = []
     if knobs.effort:
         tier_argv = ["--effort", knobs.effort]
