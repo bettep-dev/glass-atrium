@@ -4,11 +4,30 @@ The one copy of the guard: daemon-apply.sh runs this file (diff on stdin, target
 argv[1], verdict on stdout) and daemon_cycle imports get_verdict, so the trial gate and the
 apply never diverge. Verdict contract: daemon-apply.sh → assert_diff_in_editable_region.
 Stdlib only, on the install's python3 3.9 floor.
+
+Two layers, both must pass:
+  1. the anchor scan — each hunk's context/removed text is found inside some region. It reads
+     TEXT, so on its own it is satisfiable by a coincidence: `---` is a substring of every table
+     delimiter row (`|---|---|`), so a hunk anchored on the frontmatter fence reads in-region.
+  2. the positional check — the diff is applied to a scratch copy with the apply's own
+     `git apply` flags, and every byte OUTSIDE the editable spans (frontmatter, marker lines,
+     protected sections) must come out identical. This is the layer that decides; the scan
+     stays because its verdict tokens are what the apply logs and the suites pin.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
+
+_BEGIN = "<!-- EDITABLE:BEGIN -->"
+_END = "<!-- EDITABLE:END -->"
+# The scratch tree mirrors the apply's `--directory=<agents>` resolution of a bare-basename header.
+_SCRATCH_SUBDIR = "agents"
+_GIT_TIMEOUT_SECS = 15
 
 
 def get_verdict(diff_text: str, target_path: str) -> str:
@@ -96,13 +115,117 @@ def get_verdict(diff_text: str, target_path: str) -> str:
     if _breaks_table(hunks):
         return "table_break"
 
+    # Positional layer: where the bytes actually land decides, not what the hunk text resembles.
+    return _get_positional_verdict(diff_text, target_path)
+
+
+def _get_positional_verdict(diff_text, target_path):
+    """Apply the diff to a scratch copy and compare the bytes outside the editable spans.
+
+    - foreign_target: the patch, as git reads it, touches a path other than the target —
+      on the real tree it would land on a sibling the before-image does not cover.
+    - dry_run_error: git could not run, or the scratch copy vanished (a deleting patch) —
+      fail-closed, the positional layer is never skipped silently.
+    - a diff git will not apply lands no bytes on the scratch copy and none on the real
+      target either: it stays `ok` here so the apply reports it as needs_regen, its
+      existing route; verify_patched re-checks the same invariant after the real write.
+    """
+    status, before, after = _get_dry_run(diff_text, target_path)
+    if status in ("foreign_target", "dry_run_error"):
+        return status
+    if status == "unappliable":
+        return "ok"
+    return get_outside_region_verdict(before, after)
+
+
+def _get_dry_run(diff_text, target_path):
+    """(status, before, after): the target's bytes around a scratch `git apply` of the diff."""
+    name = os.path.basename(target_path)
+    try:
+        workdir = tempfile.mkdtemp(prefix="landing-zone-guard-")
+    except OSError:
+        return ("dry_run_error", b"", b"")
+    try:
+        copy = os.path.join(workdir, _SCRATCH_SUBDIR, name)
+        os.mkdir(os.path.dirname(copy))
+        shutil.copyfile(target_path, copy)
+        with open(copy, "rb") as fh:
+            before = fh.read()
+        # Same normalisation as apply_diff: every trailing newline stripped, exactly one added.
+        patch = os.path.join(workdir, "proposal.diff")
+        with open(patch, "w", encoding="utf-8", newline="") as fh:
+            fh.write(diff_text.rstrip("\n") + "\n")
+        git_apply = ["-C", workdir, "apply", "--recount", f"--directory={_SCRATCH_SUBDIR}"]
+        numstat = _run_git([*git_apply, "--numstat", patch])
+        if numstat.returncode == 0:
+            paths = [line.split("\t", 2)[-1] for line in numstat.stdout.split("\n") if line]
+            if paths != [f"{_SCRATCH_SUBDIR}/{name}"]:
+                return ("foreign_target", before, b"")
+        if _run_git([*git_apply, "--whitespace=nowarn", patch]).returncode != 0:
+            return ("unappliable", before, b"")
+        with open(copy, "rb") as fh:
+            return ("applied", before, fh.read())
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return ("dry_run_error", b"", b"")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _run_git(args):
+    return subprocess.run(  # nosec — list form, no shell
+        ["git", *args], capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT_SECS
+    )
+
+
+def get_outside_region_verdict(before: bytes, after: bytes) -> str:
+    """ok when `after` differs from `before` only INSIDE before's editable regions.
+
+    - no_marker: before holds no region, so no byte of it is editable.
+    - marker_changed: a marker was added or dropped — the boundary every later check reasons
+      against moved, even where the bytes around it still line up.
+    - outside_region_changed: a byte of the frontmatter, a marker line or a protected section
+      differs.
+    CRLF is folded to LF on both sides first: git's write can convert line endings of lines the
+    diff never names, and a line-ending conversion is not a protected-zone edit.
+    """
+    before_count, before_outside, before_markers = _get_outside_spans(before)
+    if before_count == 0:
+        return "no_marker"
+    _after_count, after_outside, after_markers = _get_outside_spans(after)
+    if after_markers != before_markers:
+        return "marker_changed"
+    if after_outside != before_outside:
+        return "outside_region_changed"
     return "ok"
+
+
+def _get_outside_spans(data: bytes):
+    """(region count, the byte spans outside every region in order, (BEGIN count, END count)).
+
+    Same pairing as _editable_regions: a BEGIN with no END after it opens no region. Each
+    marker belongs to the outside span beside it, so a marker edit is an outside edit.
+    """
+    begin, end = _BEGIN.encode("ascii"), _END.encode("ascii")
+    data = data.replace(b"\r\n", b"\n")
+    spans = []
+    pos = 0
+    while True:
+        b = data.find(begin, pos)
+        if b == -1:
+            break
+        e = data.find(end, b + len(begin))
+        if e == -1:
+            break
+        spans.append(data[pos : b + len(begin)])
+        pos = e
+    spans.append(data[pos:])
+    return (len(spans) - 1, spans, (data.count(begin), data.count(end)))
 
 
 def _editable_regions(text):
     """Body substrings between each EDITABLE BEGIN/END marker pair (doc order)."""
-    begin = "<!-- EDITABLE:BEGIN -->"
-    end = "<!-- EDITABLE:END -->"
+    begin = _BEGIN
+    end = _END
     regions = []
     pos = 0
     while True:
@@ -181,4 +304,6 @@ def _has_bounded_insert(new_side):
 
 
 if __name__ == "__main__":
-    sys.stdout.write(get_verdict(sys.stdin.read(), sys.argv[1]))
+    # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff writes
+    # (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still fails loudly.
+    sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))

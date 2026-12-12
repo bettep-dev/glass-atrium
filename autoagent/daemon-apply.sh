@@ -1433,6 +1433,14 @@ verify_target_in_agents() {
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
 #                   between two GFM table rows (splits a table) → fail-closed (RC1
 #                   apply-side catch: an in-region insert that corrupts a table).
+#   outside_region_changed — the diff, applied to a scratch copy with the apply's own
+#                   flags, changes a byte outside the editable regions (frontmatter,
+#                   a marker line, a protected section). The anchor scan reads text
+#                   and is satisfiable by coincidence (`---` is a substring of every
+#                   table delimiter row); this positional check is what decides.
+#   marker_changed — the scratch apply adds or drops an EDITABLE marker.
+#   foreign_target — the patch, as git reads it, touches a path other than the target.
+#   dry_run_error — the scratch apply could not run → fail-closed (loud).
 #   header_less   — the diff has no '--- '/'+++ ' headers → a Strategy-B EOF-append
 #                   fragment, which by construction lands at EOF OUTSIDE any region.
 #   read_error    — the target file could not be read → fail-closed (loud).
@@ -1809,7 +1817,8 @@ sys.stdout.write("\n".join(out))
 # presence: a target that never had frontmatter is not penalized for its continued
 # absence (the rules files and the global-rules file never carried frontmatter).
 # Checks: non-empty · one heading · present-before frontmatter kept · editable-
-# region marker COUNTS not reduced · the multiset of lines absent after the apply
+# region marker COUNTS not reduced · every byte OUTSIDE the before-image's editable
+# regions unchanged · the multiset of lines absent after the apply
 # equal to the declared removal set (gate-armed patches only) · a won trial's
 # landed lines equal to its pre-registered text (is_trialled_text_landed) · not
 # shrunk below half the before-image line count.
@@ -1820,6 +1829,15 @@ sys.stdout.write("\n".join(out))
 # a boundary widens the editable surface every later landing-zone check reasons
 # against, so it is protected here, in the one deterministic slot before the bytes
 # reach the live harness.
+#
+# Why the outside-region bytes are compared: the pre-apply landing-zone guard
+# decides on a scratch copy, and this is the same question asked of the bytes the
+# apply really wrote. The frontmatter is where an agent's tools, model and
+# permission mode live, and it sits outside every region — so a patch that lands a
+# line there (anchored on the closing `---` fence, say) keeps the first-line
+# check, the marker counts and the size, and is caught only by position. A
+# before-image with no region at all is left to the checks above (present-before
+# semantics, as for the markers); the pre-apply guard already refuses to patch one.
 #
 # DEFECT CLASSES IT CANNOT DETECT: markdown has no compiler and a heading-bearing
 # file IS structurally valid, so a SEMANTIC regression that keeps the frontmatter,
@@ -1870,6 +1888,43 @@ verify_patched() {
             return 1
         fi
     done
+
+    # Outside-region bytes: a before-image that carried editable regions may differ
+    # from the result ONLY inside them (rationale in the header). Inline and
+    # stdlib-only so the predicate stays self-contained; the pairing mirrors
+    # lib/landing_zone_guard.py get_outside_region_verdict, which asks the same
+    # question of a scratch copy before the apply.
+    local _py_outside_region='
+import sys
+
+BEGIN, END = b"<!-- EDITABLE:BEGIN -->", b"<!-- EDITABLE:END -->"
+
+
+def get_outside_spans(path):
+    with open(path, "rb") as fh:
+        data = fh.read().replace(b"\r\n", b"\n")
+    spans, pos = [], 0
+    while True:
+        b = data.find(BEGIN, pos)
+        if b == -1:
+            break
+        e = data.find(END, b + len(BEGIN))
+        if e == -1:
+            break
+        spans.append(data[pos : b + len(BEGIN)])
+        pos = e
+    spans.append(data[pos:])
+    return spans, (data.count(BEGIN), data.count(END))
+
+
+before, after = get_outside_spans(sys.argv[1]), get_outside_spans(sys.argv[2])
+sys.exit(0 if len(before[0]) == 1 or before == after else 1)
+'
+    if ! python3 -c "${_py_outside_region}" "${before}" "${target}"; then
+        printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
+            "${target}" >&2
+        return 1
+    fi
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch
