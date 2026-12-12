@@ -31,6 +31,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output
   notes, now reach the agent as hook context instead of only the debug log.
+- The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
+  worktree-lock, large-diff and output warnings now reach the agent as hook
+  context too.
 
 ## [1.0.5] - 2026-11-27
 
