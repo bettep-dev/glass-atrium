@@ -151,6 +151,23 @@ open("${ENVELOPE_LOG}", "a").write('{"op":"write_daemon_run","args":{"source":"p
 EOF
 }
 
+# make_nonce_cycle_stub — the cycle stage as the real module behaves: it writes its --out report
+# carrying the run nonce the driver handed it (AUTOAGENT_RUN_NONCE), so the push takes it; it also
+# records the auth token it was handed.
+make_nonce_cycle_stub() {
+  cat >"${WORK}/real/autoagent/daemon_cycle.py" <<EOF
+import json, os, sys
+open("${CALL_LOG}", "a").write("cycle-py %s\n" % " ".join(sys.argv[1:]))
+if "--out" in sys.argv:
+    out = sys.argv[sys.argv.index("--out") + 1]
+    report = {"patches": []}
+    if os.environ.get("AUTOAGENT_RUN_NONCE"):
+        report["run_nonce"] = os.environ["AUTOAGENT_RUN_NONCE"]
+    open(out, "w").write(json.dumps(report))
+    open("${WORK}/cycle-env.txt", "w").write(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "<unset>"))
+EOF
+}
+
 # make_psql_stub — the enum-presence probe's seam, keyed on the LABEL SET the probe asks about. $1:
 # present (every composable label) · legacy (only the older apply_failed label — a DB migrated for
 # one label and not the other) · absent (neither) · fail (catalog query errored, e.g. an unreachable
@@ -264,7 +281,8 @@ PY
   make_stage_stubs 16
   make_helper 0
   make_push_helper
-  run_driver --apply-only
+  make_nonce_cycle_stub
+  run_driver --full-cycle
   local order
   order="$(python3 - "${ENVELOPE_LOG}" <<'PY'
 import json, sys
@@ -272,9 +290,10 @@ ops = [json.loads(l)["op"] for l in open(sys.argv[1]) if l.strip()]
 print(",".join(ops))
 PY
 )"
-  # The apply-only tail push runs AFTER the apply stage; a compose placed before it would be
+  # The push of this run's report runs ahead of the compose; a compose placed before it would be
   # blind-overwritten by that pre-apply status. Both writers must appear, in this order — asserting
-  # only "compose is last" would also pass if the push had never run at all.
+  # only "compose is last" would also pass if the push had never run at all. (An --apply-only run
+  # writes no report of its own, so it pushes none: see the run-nonce rows below.)
   [[ "${order}" == "write_daemon_run,compose_daemon_run_apply_status" ]] || {
     echo "envelope order: ${order} — log: $(cat "${ENVELOPE_LOG}" 2>&1)" >&2
     return 1
@@ -582,7 +601,8 @@ PY
   make_stage_stubs 0
   make_helper 0 "declined:error"
   make_push_helper
-  run_driver --apply-only
+  make_nonce_cycle_stub
+  run_driver --full-cycle
   local order
   order="$(python3 - "${ENVELOPE_LOG}" <<'PY'
 import json, sys
@@ -679,4 +699,63 @@ EOF
     echo "driver output: ${output}"
     return 1
   }
+}
+
+# ── run nonce — only the report this run's cycle stage wrote is pushed ────────────────────────
+
+@test "a report this run's cycle stage did not write is never pushed, whatever the mode" {
+  make_stage_stubs 0
+  make_helper 0
+  make_push_helper
+  local mode
+  for mode in --apply-only --full-cycle; do
+    # the dated report holds a report from elsewhere, carrying some other nonce
+    printf '%s\n' '{"run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "patches": []}' >"${OUT_JSON}"
+    rm -f -- "${ENVELOPE_LOG}"
+    run_driver "${mode}"
+    [[ "${output}" == *"PG_PUSH SKIP reason=not_this_run"* ]] || { echo "${mode}: ${output}" >&2; return 1; }
+    if [[ -f "${ENVELOPE_LOG}" ]] && grep -q '"source":"pg_push"' "${ENVELOPE_LOG}"; then
+      echo "${mode}: a foreign report was pushed" >&2
+      return 1
+    fi
+  done
+}
+
+@test "the report this run's cycle stage wrote is pushed from a private copy" {
+  make_stage_stubs 0
+  make_helper 0
+  make_nonce_cycle_stub
+  cat >"${FAKE_HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" <<EOF
+import json, os
+report = json.load(open(os.environ["OUT_PATH"]))
+open("${ENVELOPE_LOG}", "a").write(json.dumps({"op": "write_daemon_run", "args": {"source": "pg_push", "out": os.environ["OUT_PATH"], "nonce": report.get("run_nonce")}}) + "\n")
+EOF
+  run_driver --full-cycle
+  python3 - "${ENVELOPE_LOG}" "${OUT_JSON}" <<'PY' || { echo "${output}" >&2; return 1; }
+import json, re, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+[push] = [r for r in rows if r["args"].get("source") == "pg_push"]
+assert re.fullmatch(r"[0-9a-f]{64}", push["args"]["nonce"]), push
+assert push["args"]["out"] != sys.argv[2], "the push read the dated path, not the copy"
+assert push["args"]["out"].endswith("/cycle.json"), push
+PY
+}
+
+@test "the held auth token reaches the cycle stage alone, never the push or the apply" {
+  make_helper 0
+  make_nonce_cycle_stub
+  cat >"${WORK}/real/autoagent/daemon-apply.sh" <<EOF
+printf 'apply %s\n' "\${CLAUDE_CODE_OAUTH_TOKEN-<unset>}" >>"${CALL_LOG}"
+EOF
+  chmod +x "${WORK}/real/autoagent/daemon-apply.sh"
+  cat >"${FAKE_HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" <<EOF
+import os
+open("${CALL_LOG}", "a").write("push %s\n" % os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "<unset>"))
+EOF
+  run env -u AUTOAGENT_CLAUDE_BIN CLAUDE_CODE_OAUTH_TOKEN=oauth-fixture \
+    HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${BACKFILL_REPORTS}" AUTOAGENT_PYTHON_BIN=python3 \
+    PATH="${WORK}/bin:${PATH}" bash "${DRIVER}" --out "${OUT_JSON}" --full-cycle
+  [[ "$(cat "${WORK}/cycle-env.txt")" == "oauth-fixture" ]] || { echo "${output}" >&2; return 1; }
+  grep -qx 'push <unset>' "${CALL_LOG}" || { cat "${CALL_LOG}" >&2; return 1; }
+  if grep -q 'oauth-fixture' "${CALL_LOG}"; then cat "${CALL_LOG}" >&2; return 1; fi
 }

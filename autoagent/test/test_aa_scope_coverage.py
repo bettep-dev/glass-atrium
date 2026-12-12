@@ -299,7 +299,8 @@ _DATA_HANDOFFS = {
         ),
         ('AUTOAGENT_GIT_ROOT="${AUTOAGENT_GIT_ROOT:-${HOME}/.glass-atrium}"', "the git root dir"),
         ('AUTOAGENT_GIT_PATHSPEC="${AUTOAGENT_GIT_PATHSPEC:-agents/}"', "a git pathspec"),
-        ('OUT_PATH="${OUT_PATH}"', "the cycle report's output file"),
+        ('OUT_PATH="${snapshot}"', "a private copy of this run's cycle report"),
+        ('AUTOAGENT_RUN_NONCE="${RUN_NONCE}"', "this run's report nonce, 64 hex characters"),
         (
             'CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_AUTH_TOKEN_HELD}"',
             "the held headless auth token, set for the one LLM-calling command",

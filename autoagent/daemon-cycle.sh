@@ -288,6 +288,15 @@ fi
 
 CYCLE_DATE="$(date -u +%Y-%m-%d)"
 CYCLE_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# This run's nonce: the cycle stage writes it into its report and the PG push ingests a report only
+# when it carries it — a report this run did not write (an earlier run's, or one another process put
+# at the dated path) never reaches the database. 32 random bytes as hex; od is POSIX. None drawn →
+# empty, named: the cycle still runs and this run pushes nothing (run_pg_push_stage).
+RUN_NONCE="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' 2>/dev/null)" || RUN_NONCE=""
+if ! [[ "${RUN_NONCE}" =~ ^[0-9a-f]{64}$ ]]; then
+    RUN_NONCE=""
+    printf '[daemon-cycle] WARN: no run nonce could be drawn from /dev/urandom — this run pushes no report\n' >&2
+fi
 REPORTS_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports"
 DEFAULT_REPORT_PATH="${REPORTS_DIR}/autoagent-${CYCLE_DATE}.json"
 
@@ -318,7 +327,8 @@ run_cycle_stage() {
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi
-    run_with_claude_auth "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
+    AUTOAGENT_RUN_NONCE="${RUN_NONCE}" \
+        run_with_claude_auth "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
@@ -412,21 +422,69 @@ run_regression_stage() {
 # cycle → pg-push → apply → aggregate; other modes call it at the tail.
 # runs/payload writes read OUT_PATH's already-final stats (apply never mutates
 # OUT_PATH), so moving the helper earlier is behavior-preserving for them.
-# Skip on dry-run + when the report file is absent or 0-byte (cycle failed).
+# Skip on dry-run + when the report file is absent or 0-byte (cycle failed), and when the report does
+# not carry this run's nonce (RUN_NONCE): a dispatch whose cycle stage wrote nothing — --apply-only,
+# --aggregate-only, a cycle that failed before its write — never ingests the day's report, which an
+# earlier run or another process left at the dated path. The push reads a private copy of the report
+# taken when its nonce is checked.
 # The helper attempts every write (never blocks the daemon) but now EXITS
 # NON-ZERO when a write fails (DB down); that rc is returned here so the caller
 # folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded (DF-16). A
 # skip (dry-run / absent report) returns 0 — nothing was pushed, nothing failed.
+# snapshot_run_report DEST — copy OUT_PATH to DEST when it is a regular file holding one JSON object
+# whose run_nonce is this run's; non-zero otherwise. The copy is what the push reads, so the file at
+# the dated path cannot change between this check and the ingest.
+snapshot_run_report() {
+    "${PYTHON_BIN}" -I -S - "${OUT_PATH}" "$1" "${RUN_NONCE}" <<'PY'
+import json, os, stat, sys
+src, dest, nonce = sys.argv[1:4]
+fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as handle:
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        raise SystemExit("not a regular file")
+    raw = handle.read()
+report = json.loads(raw.decode("utf-8"))
+if not isinstance(report, dict) or report.get("run_nonce") != nonce:
+    raise SystemExit("run_nonce is not this run's")
+out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(out, "wb") as handle:
+    handle.write(raw)
+# the push records the report's mtime as its source mtime → the copy keeps it
+os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns))
+PY
+}
+
 run_pg_push_stage() {
     local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py"
-    local pg_rc=0
+    local pg_rc=0 snapshot_dir="" snapshot=""
     if [[ "${DRY_RUN}" -eq 0 && -s "${OUT_PATH}" && -f "${pg_push_py}" ]]; then
+        if [[ -z "${RUN_NONCE}" ]]; then
+            printf '[daemon-cycle] PG_PUSH SKIP reason=no_run_nonce out=%s\n' "${OUT_PATH}" >&2
+            return 0
+        fi
+        if ! snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/autoagent-push.XXXXXX")"; then
+            printf '[daemon-cycle] PG_PUSH SKIP reason=no_snapshot_dir out=%s\n' "${OUT_PATH}" >&2
+            return 1
+        fi
+        # the copy keeps the report's own name: the push records its basename as the source file
+        snapshot="${snapshot_dir}/${OUT_PATH##*/}"
+        if ! snapshot_run_report "${snapshot}" 2>/dev/null; then
+            # not this run's report (or unreadable): nothing pushed, nothing failed
+            printf '[daemon-cycle] PG_PUSH SKIP reason=not_this_run out=%s — the report does not carry this run'"'"'s nonce; it is never ingested\n' \
+                "${OUT_PATH}" >&2
+            rm -f -- "${snapshot}"
+            rmdir -- "${snapshot_dir}" 2>/dev/null || true
+            return 0
+        fi
         printf '[daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
             "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
-        OUT_PATH="${OUT_PATH}" \
+        OUT_PATH="${snapshot}" \
             CYCLE_DATE="${CYCLE_DATE}" \
             CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
             "${PYTHON_BIN}" "${pg_push_py}" || pg_rc=$?
+        rm -f -- "${snapshot}"
+        rmdir -- "${snapshot_dir}" 2>/dev/null || true
         printf '[daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
     else
         # skip reason — 5 fields: DRY_RUN flag / OUT_PATH presence / file size / helper presence / OUT_PATH

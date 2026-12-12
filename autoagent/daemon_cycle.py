@@ -6041,8 +6041,21 @@ def emit_report(report: CycleReport, out_path: Path) -> None:
         raise
 
 
+RUN_NONCE_ENV = "AUTOAGENT_RUN_NONCE"
+_RUN_NONCE_RE = re.compile(r"^[0-9a-f]{32,128}$")
+
+
+def get_run_nonce() -> str | None:
+    """This run's nonce from daemon-cycle.sh; None when unset or malformed (no field written)."""
+    nonce = os.environ.get(RUN_NONCE_ENV, "")
+    return nonce if _RUN_NONCE_RE.fullmatch(nonce) else None
+
+
 def _report_to_dict(report: CycleReport) -> dict:
+    # the driver pushes a report only when it carries the nonce it handed this run
+    nonce = get_run_nonce()
     return {
+        **({"run_nonce": nonce} if nonce is not None else {}),
         "cycle_date": report.cycle_date,
         "generated_at": report.generated_at,
         "patterns_processed": report.patterns_processed,
