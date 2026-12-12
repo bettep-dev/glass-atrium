@@ -122,6 +122,31 @@ run_render() {
   [[ "$(grep -c '^ATRIUM_MONITOR_PORT=' "${SANDBOX}/monitor/.env")" -eq 1 ]]
 }
 
+@test "an in-place rewrite lands by rename and leaves no temp copy of .env behind" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local tmpdir="${SANDBOX}/tmpdir"
+  mkdir -p "${tmpdir}"
+  run env -u ATRIUM_CONFIG_TOML GA_ROOT="${SANDBOX}" TMPDIR="${tmpdir}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ -z "$(ls -A "${tmpdir}")" ]] || { ls -la "${tmpdir}"; return 1; }
+  [[ "$(find "${SANDBOX}/monitor" -maxdepth 1 -name '.env.*' | wc -l)" -eq 0 ]]
+  [[ "$(grep -c '^ATRIUM_MONITOR_PORT=17842$' "${SANDBOX}/monitor/.env")" -eq 1 ]]
+}
+
+@test "a failed rewrite keeps the old .env whole, removes its temp file and exits 19" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  cp "${SANDBOX}/monitor/.env" "${SANDBOX}/env.before"
+  mkdir -p "${STUB_BIN}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${STUB_BIN}/mv"
+  chmod +x "${STUB_BIN}/mv"
+  run_render
+  [[ "${status}" -eq 19 ]] || { echo "status=${status} ${output}"; return 1; }
+  cmp -s "${SANDBOX}/env.before" "${SANDBOX}/monitor/.env"
+  [[ "$(find "${SANDBOX}/monitor" -maxdepth 1 -name '.env.*' | wc -l)" -eq 0 ]]
+}
+
 # ---------------------------------------------------------------------------
 # ATRIUM_TIMEZONE resolution (atrium_resolve_timezone wiring)
 # ---------------------------------------------------------------------------
