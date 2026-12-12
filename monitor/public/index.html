@@ -11,8 +11,8 @@
   'sha256-Vp26zPrkN0ylL9phKMPonsJppUPta8GPsCE54VR1Lko='
   https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.min.js
   https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js
-  https://unpkg.com/react@18.3.1/umd/react.development.js
-  https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js
+  https://unpkg.com/react@18.3.1/umd/react.production.min.js
+  https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js
   https://unpkg.com/prop-types@15.8.1/prop-types.min.js
   https://unpkg.com/recharts@2.15.4/umd/Recharts.js
   https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js
@@ -116,8 +116,9 @@
 </head>
 <body class="bg-surface text-ink antialiased">
 <div id="root"></div>
-<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
-<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<!-- React 18.3.1 production builds — the development builds are ~11x larger and run extra checks on every render; integrity = sha384 of the umd/*.production.min.js bytes in the npm tarballs, which unpkg serves unchanged -->
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1" crossorigin="anonymous"></script>
 <!-- Babel standalone (in-browser JSX 변환) 폐기 — esbuild precompile 경로 (npm run build:jsx) 로 전환. public/dist/*.js 가 빌드 산출물. -->
 <!-- prop-types is a peer dep of recharts UMD; without it window.Recharts fails to register. -->
 <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js" integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk" crossorigin="anonymous"></script>
