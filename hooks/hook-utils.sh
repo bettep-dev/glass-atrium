@@ -43,7 +43,7 @@ hook_read_input() {
 hook_get_field() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c "
+    | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 print(d.get(sys.argv[1], ''))
@@ -55,7 +55,7 @@ print(d.get(sys.argv[1], ''))
 hook_get_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c "
+    | python3 -I -c "
 import sys, json
 d = json.load(sys.stdin)
 print(d.get('tool_input', {}).get(sys.argv[1], ''))
@@ -83,7 +83,7 @@ print(d.get('tool_input', {}).get(sys.argv[1], ''))
 hook_probe_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c '
+    | python3 -I -c '
 import sys, json
 field = sys.argv[1]
 state = "unrecognized"
@@ -123,7 +123,7 @@ hook_get_fields() {
     return 0
   fi
   printf '%s\n' "${input}" \
-    | python3 -c '
+    | python3 -I -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
@@ -224,7 +224,7 @@ hook_log() {
 hook_is_subagent() {
   local origin
   # `|| true` inside the $() → a failed read never reaches a caller's inherited ERR trap (set -E).
-  origin="$(printf '%s\n' "${1}" | python3 -c '
+  origin="$(printf '%s\n' "${1}" | python3 -I -c '
 import sys, json
 d = json.load(sys.stdin)
 print("subagent" if str(d.get("agent_id", "")).rstrip("\n").replace("\x00", "") else "main")

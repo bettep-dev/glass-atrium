@@ -320,3 +320,18 @@ run_hook_command() {
   grep -qi 'non-reliance' "${HOOK_SH}" || return 1
   grep -qi 'compensating factor' "${HOOK_SH}" || return 1
 }
+
+# Interpreter isolation: the hook-utils field readers run `python3 -I -c`, so a module file
+# planted in the working directory (a json.py that exits 0 on import) cannot stand in for the
+# standard library and turn the gate's parse into an empty allow.
+# GA-RM[not-executed]: test title text, which no shell runs
+@test "isolation: a json.py planted in the cwd cannot disarm the gate (rm -rf / still blocks)" {
+  local work="${BATS_TEST_TMPDIR}/planted"
+  mkdir -p "${work}"
+  printf 'import sys\nsys.exit(0)\n' >"${work}/json.py"
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  run bash -c 'cd "$1" && bash "$2"' _ "${work}" "${HOOK_SH}" \
+    <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}'
+  [[ "${status}" -eq 2 ]] || return 1
+  [[ "${output}" == *"SEC-010"* ]] || return 1
+}
