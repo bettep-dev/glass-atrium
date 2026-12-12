@@ -2136,14 +2136,13 @@ async function readNodeBox(selector: string) {
 
 // Put the map in the default view (overview). The node being drawn and the default view being applied are different moments, and openMap
 // returns once the SVG appears, so measuring in between would measure positions at a different zoom.
-// Instead of waiting for the default view to settle, press the screen's Reset control (canvas focus + `0` = resetView) to
+// Instead of waiting for the default view to settle, press the screen's Reset control (resetView) to
 // set it deterministically, then wait until that zoom lands in the CTM — the library applies it on the next frame.
 // The harness doesn't write the transform matrix directly: then it would measure the position the harness chose, not where the product draws.
 async function forceRefitCanvas(): Promise<void> {
 	const canvas = page.locator(".arch-mermaid-canvas");
 	if ((await canvas.count()) === 0) return;
-	await canvas.focus();
-	await page.keyboard.press("0");
+	await canvas.getByRole("button", { name: "Reset diagram view" }).click();
 	await page.waitForFunction(readCanvasFitted, FIT_SCALE_TOLERANCE, { timeout: 30_000 });
 }
 

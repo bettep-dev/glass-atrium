@@ -40,7 +40,7 @@ export const VIEWPORTS = [
   { width: 1728, height: 1117 },
   { width: 1920, height: 1080 },
 ] as const;
-/** @property isMobile - a phone with touch: the Queue route lays out at the device width under 640, every other width and route at 1280, scaled */
+/** @property isMobile - a phone with touch: every route lays out at the device width under 640, every other width at 1280, scaled */
 export interface Viewport {
   width: number;
   height: number;
@@ -269,7 +269,7 @@ const LOOK_STATES: QueueState[] = [
     nn: "25b", name: "focus-row",
     setUp: async (page) => {
       await focusByKeyboard(page, page.locator(".queue-row").first());
-      await page.keyboard.press("j");
+      await page.keyboard.press("ArrowDown");
       await page.locator(".queue-row:focus-visible").waitFor();
     },
   },
@@ -280,8 +280,6 @@ const LOOK_STATES: QueueState[] = [
       await page.keyboard.press("Enter");
     },
   },
-  { nn: "25d", name: "focus-quiet", setUp: (page) => page.getByRole("button", { name: /^Automatic resumes/ }).focus() },
-  { nn: "25f", name: "key-list", setUp: (page) => page.getByRole("button", { name: /Keyboard shortcuts/ }).click() },
 ];
 
 // spec §12.5 close-ups: on an open decision the head holds icon buttons (back, Previous disabled, Next); the foot the primary and the quiet later

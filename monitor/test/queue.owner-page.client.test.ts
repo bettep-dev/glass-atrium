@@ -15,7 +15,7 @@ import { getImageFacts } from "../src/server/queue/image-format.js";
 import { IMAGE_BYTES_MAX } from "../src/server/queue/images.js";
 import { getLineDisplay, getLineHash } from "../src/server/queue/scan-approvals.js";
 import { getSessionIdPrefix } from "../src/server/queue/owner-views.js";
-import { collectText, createEffectReact, createFakeDocument, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 import { FIXTURE_NOW, FIXTURE_SESSION_IDS, SCAN_ITEM_BODY, getRelayThreadFixture, withKey, withSenderKey } from "./lib/queue-render-fixtures.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -65,7 +65,6 @@ const getNoteText = (parts: Array<string | { machine: string }>) => parts.map((p
 
 const SESSION_ID = "6f1c2a9e-4b7d-4e21-9a3f-0c5d8e7b1a42";
 const CLI_PATH = "/Volumes/tools/atrium/scripts/atrium-queue.sh";
-const READY_RESUMES = { status: "ready", data: [], error: null, busy: false };
 
 function buildSession(overrides: Record<string, unknown> = {}) {
   const session = {
@@ -122,8 +121,6 @@ function buildQueue(overrides: Record<string, unknown> = {}) {
     calls,
     queue: {
       busy: { id: null, error: null },
-      resumes: READY_RESUMES,
-      readResumes: record("readResumes"),
       drafts: {},
       setDraft: record("setDraft"),
       later: record("later"),
@@ -563,48 +560,8 @@ describe("automatic resume record", () => {
 
 });
 
-describe("recent automatic resumes", () => {
-  const row = (itemId: number, title: string, attempt: number, result: string) => ({
-    attempt,
-    sentAt: "2026-11-10T06:40:00.870Z",
-    result,
-    abortReason: null,
-    bgId: null,
-    item: { id: itemId, title },
-    session: { profileLabel: ".claude-work", cwdTail: "atrium/hooks" },
-  });
-
-  test("the record lists the server's resume rows in its order, each with account, worktree and item title", () => {
-    const resumes = [row(9, "Pick the lock order", 2, "acked"), row(4, "Pick the index", 1, "sent")];
-    const text = collectText(render("RecentResumesQ", { region: { ...READY_RESUMES, data: resumes }, onRead: () => undefined }));
-    const lines = text.split("Automatic resume ").slice(1);
-    assert.equal(lines.length, 2, text);
-    assert.match(lines[0] ?? "", /\.claude-work · atrium\/hooks · attempt 2 · spawned · acknowledged\s+— Pick the lock order/);
-    assert.match(lines[1] ?? "", /attempt 1 · spawned\s+— Pick the index/);
-  });
-
-  const views = [
-    { name: "a failed read shows the shared region failure with Retry", region: { status: "error", data: null, error: "HTTP 503 database_unavailable", busy: false }, atom: "RegionUnavailable", isShown: true },
-    { name: "an empty record shows nothing", region: READY_RESUMES, atom: "DetailSurface", isShown: false },
-    { name: "a first read in flight shows nothing", region: { status: "loading", data: null, error: null, busy: true }, atom: "DetailSurface", isShown: false },
-  ];
-  for (const view of views) {
-    test(view.name, () => {
-      const tree = render("RecentResumesQ", { region: view.region, onRead: () => undefined });
-      assert.equal(findNodes(tree, (node) => node.props?.atom === view.atom).length > 0, view.isShown);
-    });
-  }
-
-  test("opening the drawer re-reads the record", () => {
-    let reads = 0;
-    const tree = render("RecentResumesQ", { region: { ...READY_RESUMES, data: [row(9, "Pick the lock order", 1, "acked")] }, onRead: () => { reads += 1; } });
-    const [button] = buttonLabelled(tree, "Automatic resumes 1");
-    (button?.props.onClick as () => void)();
-    assert.equal(reads, 1);
-  });
-
-  // spec §4.4: the foot button's count and ⚠ follow the page's own tick, as the list does
-  test("the page's tick reads the resume record beside the list, the sessions, the count, the thread and both Done reads", async () => {
+describe("the page's tick", () => {
+  test("reads the list, the sessions, the count, the thread and both Done reads, and no record of past automatic resumes", async () => {
     const reads: string[] = [];
     const read = (name: string, answer: unknown = undefined) => async () => { reads.push(name); return answer; };
     const isGood = await (screen.getPageReadQ as (deps: unknown) => Promise<boolean>)({
@@ -617,23 +574,12 @@ describe("recent automatic resumes", () => {
       onReadQueueCount: read("count"),
       setStatus: () => undefined,
     });
-    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "resumes", "sessions", "thread"]]);
+    assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread"]]);
   });
 
-  test("the record is read from the resume route, whatever the owner list holds", async () => {
-    const urls: string[] = [];
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      window: { UI: realUi },
-      fetch: async (url: string) => {
-        urls.push(url);
-        return { status: 200, json: async () => ({ resumes: [row(9, "Pick the lock order", 1, "acked")] }) };
-      },
-    })) as ScreenModule;
-    let region: unknown = realUi.INITIAL_REGION_STATE;
-    const setResumes = (next: (prev: unknown) => unknown) => { region = next(region); };
-    await (module.getResumesQ as (deps: unknown) => Promise<void>)({ setResumes });
-    assert.deepEqual(urls, ["/api/queue/owner/resumes"]);
-    assert.deepEqual((getPlain(region) as { data: Array<{ item: { id: number } }> }).data.map((resume) => resume.item.id), [9]);
+  // the foot's record list read as a wake-all control and woke nothing → gone with its read
+  test("the page holds no foot control or read for the record of past automatic resumes", () => {
+    for (const name of ["RecentResumesQ", "RecentResumeListQ", "useRecentResumesQ", "getResumesQ"]) assert.equal(name in screen, false, name);
   });
 });
 
@@ -1368,11 +1314,11 @@ describe("done items in the one list", () => {
     assert.deepEqual([(sheet as { kind: string }).kind, shown?.props.hasLeft, shown?.props.isDone], ["left", true, false]);
   });
 
-  // spec §4.2 → Column rule: a band draws the tag and fact columns only while one of its loaded rows fills them, and then on every row
+  // spec §4.2 → Column rule: a band draws the tag and fact columns only while one of its loaded rows fills them; the fact cell sits on every row, the tag cell only on a row with a tag (an untagged row's title takes its width)
   const bandColumns = [
     { name: "open reports fill neither, so their band draws neither", items: [open(1, { kind: "report" }), open(2, { kind: "report" })], done: [], cols: "" },
     { name: "decisions with no Approval fill the fact alone", items: [open(1), open(2)], done: [], cols: "fact" },
-    { name: "one Approval draws the tag column on every decision of its band", items: [open(1, { isApprovalClass: true }), open(2)], done: [], cols: "tag fact" },
+    { name: "one Approval opens the tag column, drawn on the tagged row alone", items: [open(1, { isApprovalClass: true }), open(2)], done: [], cols: "tag fact", tagged: 1 },
     { name: "a Done band's rows fill both", items: [], done: [doneReport(), doneDecision()], cols: "tag fact" },
   ];
   for (const row of bandColumns) {
@@ -1384,7 +1330,7 @@ describe("done items in the one list", () => {
       const drawn = (name: string) => (row.cols.split(" ").includes(name) ? group!.rows.length : 0);
       assert.deepEqual(
         [band?.props["data-cols"], byClass(tree, "queue-row-tag").length, byClass(tree, "queue-row-fact").length],
-        [row.cols, drawn("tag"), drawn("fact")],
+        [row.cols, row.tagged ?? drawn("tag"), drawn("fact")],
       );
     });
   }
@@ -1434,9 +1380,9 @@ describe("done items in the one list", () => {
     test(`the one list: ${row.name}`, () => assert.deepEqual(getBody(bodyOf(listQueue(row.items, row.thread, {}, row.relays).queue)), row.expected));
   }
 
-  test("the empty queue's hint names every kind the list holds, relays included, and the page's check interval", () => {
+  test("the empty queue says so in one line, with no hint under it", () => {
     const [empty] = findNodes(bodyOf(listQueue([], {}).queue), (node) => node.props?.atom === "EmptyState");
-    assert.equal(empty?.props.hint, "Reports, decisions and relays from sessions show here. The page checks every 15 seconds.");
+    assert.deepEqual([empty?.props.message, empty?.props.hint], ["Nothing is waiting for you", undefined]);
   });
 
   test("the head counts the open items alone: 0 waiting while only done rows show", () => {
@@ -1771,10 +1717,6 @@ describe("relays in the Done part", () => {
     assert.equal(text, "From 25a65a54 To → 1 recipient that matched no session");
   });
 
-  test("O on a refused row ticks the rail's sessions its recipient ids name, never its sender", () => {
-    const rails = [{ id: FIXTURE_SESSION_IDS.meadow, sessionIdPrefix: FIXTURE_SESSION_IDS.meadow.slice(0, 8) }, { id: FIXTURE_SESSION_IDS.harbor, sessionIdPrefix: FIXTURE_SESSION_IDS.harbor.slice(0, 8) }];
-    assert.deepEqual(call("getOrderKeyIdsQ", refusedQueue().row, rails), [FIXTURE_SESSION_IDS.meadow]);
-  });
 });
 
 // spec §4.2, §9.9: a relay on its way — a row under In delivery on the list's own columns, and the list's sheet read-only
@@ -1806,7 +1748,7 @@ describe("a relay on its way", () => {
       who: cellText(tree, "queue-row-name"),
       mark: cellText(tree, "queue-row-mark"),
       title: cellText(tree, "queue-row-title"),
-      tags: findNodes(byClass(tree, "queue-row-tag")[0] as RenderedNode, (node) => node.props?.atom === "Badge").map((badge) => badge.props.title),
+      tags: byClass(tree, "queue-row-tag").flatMap((cell) => findNodes(cell, (node) => node.props?.atom === "Badge").map((badge) => badge.props.title)),
       fact: cellText(tree, "queue-row-fact"),
       label: String(row?.props["aria-label"]).split(", sent ")[0],
     };
@@ -2065,15 +2007,14 @@ describe("a relay on its way", () => {
     assert.deepEqual(["meadow", "atrium", "harbor"].map((name) => body.includes(`${name} · 5e55a0`)), [true, true, true]);
   });
 
-  // a relay gone from the list has no place to step from → its arrows dim, and neither a press nor J / K steps
-  test("a relay whose row left draws its step arrows aria-disabled and steps nowhere, by press or by key", () => {
+  // a relay gone from the list has no place to step from → its arrows dim and a press steps nowhere
+  test("a relay whose row left draws its step arrows aria-disabled and a press steps nowhere", () => {
     const copies = toThree();
     const { calls, queue } = buildQueue({ steps: { index: -1, count: 3, prevId: 5, nextId: 7 } });
     const left = { ...withList(queue, [buildItem({ id: 3 })]), sheet: { kind: "left", id: 412, item: copies[0], copies } };
     const [head] = byClass(render("QueueSheetQ", { queue: left }), "card-head");
     const arrows = findNodes(head as RenderedNode, (node) => node.type === "button" && / item$/.test(String(node.props["aria-label"])));
     for (const arrow of arrows) (arrow.props.onClick as (() => void) | undefined)?.();
-    for (const key of ["ArrowDown", "ArrowUp"]) call("putSteppedRowQ", { queue: left }, key);
     assert.deepEqual(
       [arrows.map((arrow) => [arrow.props["aria-label"], arrow.props["aria-disabled"], Boolean(arrow.props.disabled)]), getPlain(calls)],
       [[["Previous item", true, false], ["Next item", true, false]], []],
@@ -2662,14 +2603,14 @@ describe("one outage reads one way across the page", () => {
   const getRegionText = async (answer: Answer) => {
     const module = (await loadScreenModule(QUEUE_SRC, { window: { UI: realUi }, fetch: fetchFor(answer) })) as ScreenModule;
     let region = realUi.INITIAL_REGION_STATE as { error: unknown };
-    const setResumes = (next: (prev: unknown) => typeof region) => { region = next(region); };
-    await (module.getResumesQ as (deps: unknown) => Promise<void>)({ setResumes });
-    const element = realUiReact.createElement(realUi.RegionUnavailable, { source: "recent automatic resumes", error: region.error });
+    const setRegion = (next: (prev: unknown) => typeof region) => { region = next(region); };
+    await (module.getSessionsQ as (deps: unknown) => Promise<void>)({ profile: null, setRegion, getIds: () => [], setSelectedIds: () => undefined, onDropped: () => undefined });
+    const element = realUiReact.createElement(realUi.RegionUnavailable, { source: "the session list", error: region.error });
     return collectText(renderScreen(element) as RenderedNode);
   };
 
   for (const row of [...outages, ...others]) {
-    test(`the list card gives the resume region's next step, the raw answer behind Details: ${row.name}`, async () => {
+    test(`the list card gives the session region's next step, the raw answer behind Details: ${row.name}`, async () => {
       const { failure, card } = getCard(row.answer);
       const regionText = await getRegionText(row.answer);
       assert.ok(regionText.includes(String(card?.props.body)), `card "${card?.props.body}" | region "${regionText}"`);
@@ -2705,7 +2646,6 @@ describe("one outage reads one way across the page", () => {
 describe("page header freshness", () => {
   const readAt = () => new Date().toISOString();
   const list = (overrides: Record<string, unknown> = {}) => ({ status: "ready", data: { items: [] }, error: null, readAt: readAt(), ...overrides });
-  const resumes = (overrides: Record<string, unknown> = {}) => ({ ...READY_RESUMES, ...overrides });
   const getHeader = (queue: Record<string, unknown>) => {
     const [header] = findNodes(render("QueueHeaderQ", { queue: { reload: () => undefined, sessions: buildSessions(), ...queue } }), (node) => node.props?.atom === "PageHeader");
     const freshness = header?.props.freshness as { props: Record<string, unknown> };
@@ -2717,10 +2657,9 @@ describe("page header freshness", () => {
 
   // the freshness slot holds the page's own cadence; only a failed list read with rows on screen replaces it
   const rows = [
-    { name: "a failed resume re-read leaves the header on the page's cadence", queue: { list: list(), resumes: resumes({ data: [], error: "HTTP 503 database_unavailable" }) }, stamp: /^Checks every 15s$/ },
-    { name: "a failed list read with rows loaded says the page is not updated, when it last read and when it tries again", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), resumes: resumes(), failedChecks: 1 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
-    { name: "three failed checks in a row say the slower step", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), resumes: resumes(), failedChecks: 3 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 60s$/ },
-    { name: "both reads landed shows the page's cadence", queue: { list: list(), resumes: resumes() }, stamp: /^Checks every 15s$/ },
+    { name: "a failed list read with rows loaded says the page is not updated, when it last read and when it tries again", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 1 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 15s$/ },
+    { name: "three failed checks in a row say the slower step", queue: { list: list({ data: { items: [] }, readAt: "2026-11-13T12:29:00.000Z", error: { detail: "HTTP 500" } }), failedChecks: 3 }, stamp: /^⚠ Not updated · last read 21:29 · trying again every 60s$/ },
+    { name: "a landed read shows the page's cadence", queue: { list: list() }, stamp: /^Checks every 15s$/ },
   ];
   for (const row of rows) {
     test(row.name, () => {
@@ -2730,7 +2669,7 @@ describe("page header freshness", () => {
 
   // spec §3.1: the page checks by itself on its own cadence (POLL_Q) and after each owner act → a manual read has nothing to add
   test("the header holds the status line and no Refresh, a read in flight included", () => {
-    const { header } = getHeader({ list: list({ status: "loading" }), resumes: resumes({ busy: true }) });
+    const { header } = getHeader({ list: list({ status: "loading" }) });
     assert.deepEqual([header?.props.freshness === undefined, header?.props.refresh, header?.props.actions, header?.props.primary], [false, undefined, undefined, undefined]);
   });
 
@@ -2741,7 +2680,7 @@ describe("page header freshness", () => {
   ];
   for (const row of lines) {
     test(`${row.name} is a status region whose title names the last read`, () => {
-      const { stamp, regions } = getHeader({ list: row.list, resumes: resumes(), failedChecks: 1 });
+      const { stamp, regions } = getHeader({ list: row.list, failedChecks: 1 });
       assert.deepEqual(regions, [[stamp, `Last read ${(realUi.formatKstFull as (iso: string) => string)("2026-11-13T12:30:15.000Z")}`]]);
     });
   }
@@ -3103,50 +3042,43 @@ describe("the ticks as the one selection", () => {
   });
 });
 
-// a count the rail has not read is no claim → no `0 live · 0 ended` over its placeholder or its outage
+// the rows are the live sessions and the Ended band counts the rest → the head repeats no count, read or not
 describe("the rail head", () => {
   const headSub = (region: unknown) => {
     const { queue } = buildQueue({ sessions: buildSessions({ region }) });
     const tree = render("SessionsRegionQ", { queue: withList(queue, []) });
     return findNodes(tree, (node) => node.props?.atom === "Card")[0]?.props.sub;
   };
-  const live = SESSION_ROWS.filter((row) => row.state !== "exited").length;
   const rows = [
-    { name: "a first read in flight states no count", region: { status: "loading", data: null, error: null, busy: true }, expected: undefined },
-    { name: "a failed first read states no count", region: { status: "error", data: null, error: { message: "down" }, busy: false }, expected: undefined },
-    { name: "a read rail states its live and ended counts", region: { status: "ready", data: { sessions: SESSION_ROWS, hasMore: false }, error: null, busy: false }, expected: `${live} live · ${SESSION_ROWS.length - live} ended` },
+    { name: "a first read in flight", region: { status: "loading", data: null, error: null, busy: true } },
+    { name: "a failed first read", region: { status: "error", data: null, error: { message: "down" }, busy: false } },
+    { name: "a read rail", region: { status: "ready", data: { sessions: SESSION_ROWS, hasMore: false }, error: null, busy: false } },
   ];
-  for (const row of rows) test(row.name, () => assert.equal(headSub(row.region), row.expected));
+  for (const row of rows) test(`the head states no count: ${row.name}`, () => assert.equal(headSub(row.region), undefined));
+
+  test("the Ended band still counts the ended rows", () => {
+    const { queue } = buildQueue({ sessions: buildSessions({ region: { status: "ready", data: { sessions: SESSION_ROWS, hasMore: false }, error: null, busy: false } }) });
+    const tree = renderCard("SessionsRegionQ", { queue: withList(queue, []) });
+    const ended = SESSION_ROWS.filter((row) => row.state === "exited").length;
+    assert.equal(findNodes(tree, (node) => node.props?.atom === "DisclosureButton" && node.props.label === `${ended} ended`).length, 1);
+  });
 });
 
 describe("the rail foot", () => {
-  const resumes = (results: string[]) => ({ status: "ready", busy: false, error: null, data: results.map((result, index) => ({ item: { id: index + 1, title: "Rebase" }, session: { profileLabel: "work-dev", cwdTail: "wt/a" }, attempt: 1, sentAt: "2026-11-12T12:20:11.204Z", result, abortReason: null, bgId: null })) });
-  const footButton = (region: unknown) => {
-    const { queue } = buildQueue({ resumes: region });
-    const tree = renderCard("SessionsRegionQ", { queue: withList(queue, []) });
-    return findNodes(tree, (node) => node.type === "button" && collectText(node).includes("Automatic resumes")).map((node) => collectText(node));
+  const foot = (hasMore: boolean) => {
+    const { queue } = buildQueue({ sessions: buildSessions({ region: { status: "ready", data: { sessions: SESSION_ROWS, hasMore }, error: null, busy: false } }) });
+    return renderCard("SessionsRegionQ", { queue: withList(queue, []) });
   };
-  const rows = [
-    { name: "two resumes open from one quiet button with their count", region: resumes(["sent", "acked"]), expected: ["Automatic resumes 2"] },
-    { name: "a failed resume puts the warning glyph before the label", region: resumes(["failed"]), expected: ["⚠ Automatic resumes 1"] },
-    { name: "no resume renders no button", region: resumes([]), expected: [] },
-  ];
-  for (const row of rows) test(row.name, () => assert.deepEqual(footButton(row.region), row.expected));
 
-  test("the foot at rest, its drawer closed, keeps the page scrollable on the Queue and after leaving it", async () => {
-    const effects = createEffectReact();
-    const doc = createFakeDocument();
-    const live = (await loadScreenModule(UI_SRC, { React: effects.react, document: doc })) as { UI: Record<string, unknown> };
-    const page = (await loadScreenModule(QUEUE_SRC, { React: effects.react, URLSearchParams, window: { UI: live.UI, location: { hash: "#queue" } } })) as ScreenModule;
-    const { queue } = buildQueue({ resumes: resumes(["acked"]) });
-    doc.reset();
-
-    const foot = effects.mount(() => (page.RailFootQ as Component)({ queue }), () => ({}));
-    const onQueue = doc.body.style.overflow;
-    foot.unmount();
-
-    assert.deepEqual({ onQueue, afterLeaving: doc.body.style.overflow }, { onQueue: "auto", afterLeaving: "auto" });
+  test("holds no button: past automatic resumes have no control of their own", () => {
+    assert.deepEqual(findNodes(foot(true), (node) => node.type === "button" && /Automatic resume/.test(collectText(node))), []);
   });
+
+  const rows = [
+    { name: "a cut read says how many rows it holds", hasMore: true, expected: true },
+    { name: "a whole read says nothing", hasMore: false, expected: false },
+  ];
+  for (const row of rows) test(`the foot: ${row.name}`, () => assert.equal(collectText(foot(row.hasMore)).includes(`Showing the ${SESSION_ROWS.length} most recent`), row.expected));
 });
 
 describe("order composer", () => {
@@ -3190,30 +3122,29 @@ describe("order composer", () => {
     assert.deepEqual(getPlain(calls.filter((one) => ["settle", "orderSend"].includes(String(one[0])))).map((one) => (one as unknown[]).slice(0, 2)), [["orderSend", { sessionIds: [SESSION_ID], text: "typed order" }]]);
   });
 
-  // spec §10 → Rail "no session takes a message": the note says so, not "tick one"; before the rail loads nothing is known
+  // spec §10 → Rail "no session takes a message": the note says so; no hint to tick one, and no line repeating the send button's recipients
   const notes = [
-    { name: "none ticked", count: 0, rows: [buildSessionRow()], note: "Tick a session in Sessions to address this order." },
-    { name: "none ticked before the rail loads", count: 0, rows: null, note: "Tick a session in Sessions to address this order." },
+    { name: "none ticked", count: 0, rows: [buildSessionRow()], note: null },
+    { name: "none ticked before the rail loads", count: 0, rows: null, note: null },
     { name: "no session takes a message", count: 0, rows: [buildSessionRow({ isSelectable: false }), buildSessionRow({ id: REPLACED_ID, state: "exited", exitReason: "replaced", isSelectable: false })], note: "No session can take an order right now." },
-    { name: "one ticked", count: 1, rows: [buildSessionRow()], note: "Goes to s0." },
-    { name: "several ticked", count: 2, rows: [buildSessionRow()], note: "Each ticked session gets its own copy." },
+    { name: "one ticked", count: 1, rows: [buildSessionRow()], note: null },
+    { name: "several ticked", count: 2, rows: [buildSessionRow()], note: null },
   ];
   for (const row of notes) test(`the note at rest: ${row.name}`, () => assert.equal(call("getOrderNoteQ", targetsOf(row.count), row.rows), row.note));
 
-  // the rail is titled Sessions on the desk and the phone alike → one wording at every width
-  test("the Orders view with nothing ticked names Sessions in its empty state", () => {
+  test("the Orders view with nothing ticked says there are no orders, with no hint line", () => {
     const [empty] = findNodes(render("ThreadEmptyQ", { names: [] }), (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual([empty?.props.message, empty?.props.hint], ["No orders yet", "Tick a session in Sessions and write the first one below."]);
+    assert.deepEqual([empty?.props.message, empty?.props.hint], ["No orders yet", undefined]);
   });
 
   // spec §9.2 → Note at rest: where the owner decides whether to send, the note says what follows for a ticked session that does not listen
   const deaf = (id: string, name: string) => buildSessionRow({ id, name, isWaiting: false });
   const deafNotes = [
     { name: "one ticked, next turn", rows: [deaf(SESSION_ID, "meadow")], ids: [SESSION_ID], note: "meadow gets this at its next turn. Restart it to deliver now." },
-    { name: "several ticked, one next turn", rows: [deaf(SESSION_ID, "meadow"), buildSessionRow({ id: OTHER_RAIL_ID, name: "harbor" })], ids: [SESSION_ID, OTHER_RAIL_ID], note: "Each ticked session gets its own copy. meadow waits for its next turn. Restart it to deliver now." },
-    { name: "several ticked, two next turn", rows: [deaf(SESSION_ID, "meadow"), deaf(OTHER_RAIL_ID, "harbor")], ids: [SESSION_ID, OTHER_RAIL_ID], note: "Each ticked session gets its own copy. meadow and harbor wait for their next turn. Restart them to deliver now." },
-    { name: "an unticked session that does not listen is not named", rows: [buildSessionRow({ name: "meadow" }), deaf(OTHER_RAIL_ID, "harbor")], ids: [SESSION_ID], note: "Goes to meadow." },
-    { name: "an ended session is resumed, so it is not named", rows: [buildSessionRow({ name: "meadow", state: "exited", exitReason: "ended", isWaiting: false })], ids: [SESSION_ID], note: "Goes to meadow." },
+    { name: "several ticked, one next turn", rows: [deaf(SESSION_ID, "meadow"), buildSessionRow({ id: OTHER_RAIL_ID, name: "harbor" })], ids: [SESSION_ID, OTHER_RAIL_ID], note: "meadow waits for its next turn. Restart it to deliver now." },
+    { name: "several ticked, two next turn", rows: [deaf(SESSION_ID, "meadow"), deaf(OTHER_RAIL_ID, "harbor")], ids: [SESSION_ID, OTHER_RAIL_ID], note: "meadow and harbor wait for their next turn. Restart them to deliver now." },
+    { name: "an unticked session that does not listen is not named", rows: [buildSessionRow({ name: "meadow" }), deaf(OTHER_RAIL_ID, "harbor")], ids: [SESSION_ID], note: null },
+    { name: "an ended session is resumed, so it is not named", rows: [buildSessionRow({ name: "meadow", state: "exited", exitReason: "ended", isWaiting: false })], ids: [SESSION_ID], note: null },
   ];
   for (const row of deafNotes) {
     test(`the note at rest: ${row.name}`, () => {
@@ -3659,49 +3590,42 @@ const keyRoot = {
 };
 
 describe("desk keys", () => {
-  const OTHER_TICK_ID = "8c41e7d2-5b9a-4f06-b3e1-7d2a6c9f0e58";
   const desk = buildKeyTarget();
   const sheet = buildKeyTarget({ inside: [".queue-sheet"] });
+  // click or touch, a line break and send are the page's ways in → no single letter or digit is a key anywhere on the desk
+  const singles = ["j", "k", "J", "r", "e", "l", "n", "o", "1", "3", "9", "0"];
+  const places = [
+    { name: "on the list", target: desk },
+    { name: "in the sheet", target: sheet },
+    { name: "on a radio in the sheet", target: buildKeyTarget({ tag: "INPUT", type: "radio", inside: [".queue-sheet"] }) },
+    { name: "in Orders", target: buildKeyTarget({ inside: [".queue-orders"] }) },
+  ];
+  for (const place of places) {
+    test(`a desk key: no single letter or digit is a key ${place.name}`, () => {
+      const taken = singles.filter((key) => call("getDeskKeyQ", { key, metaKey: false, ctrlKey: false, altKey: false, defaultPrevented: false, target: place.target }) !== null);
+      assert.deepEqual(taken, []);
+    });
+  }
+
   const rows = [
-    { name: "J selects the next row", key: "j", expected: { name: "next" } },
-    { name: "K selects the previous row", key: "k", expected: { name: "prev" } },
-    { name: "a capital letter is its key", key: "J", expected: { name: "next" } },
-    { name: "a digit picks the option at its position", key: "3", expected: { name: "pick", index: 2 } },
-    { name: "zero picks nothing", key: "0", expected: null },
-    { name: "R goes to the sheet's field", key: "r", expected: { name: "field" } },
-    { name: "E marks as read", key: "e", expected: { name: "read" } },
-    { name: "L puts it later", key: "l", expected: { name: "later" } },
-    { name: "N starts a new order", key: "n", expected: { name: "new" } },
-    { name: "O orders the selected item's session", key: "o", expected: { name: "order" } },
-    { name: "a letter with Cmd is the browser's", key: "j", metaKey: true, expected: null },
-    { name: "a letter with Alt is the browser's", key: "n", altKey: true, expected: null },
-    { name: "a letter typed in a text field is text", key: "j", target: buildKeyTarget({ tag: "TEXTAREA", inside: [".queue-sheet"] }), expected: null },
-    { name: "a letter typed in a text input is text", key: "e", target: buildKeyTarget({ tag: "INPUT", type: "text" }), expected: null },
-    { name: "a letter on a radio is a key", key: "2", target: buildKeyTarget({ tag: "INPUT", type: "radio", inside: [".queue-sheet"] }), expected: { name: "pick", index: 1 } },
-    { name: "the switch off leaves letters alone", key: "j", isKeysOn: false, expected: null },
-    { name: "the switch off leaves digits alone", key: "1", isKeysOn: false, expected: null },
-    { name: "the switch off keeps Esc", key: "Escape", target: sheet, isKeysOn: false, expected: { name: "back" } },
     { name: "Esc in the sheet goes back to the selected row", key: "Escape", target: sheet, expected: { name: "back" } },
     { name: "Esc in the sheet's field goes back too", key: "Escape", target: buildKeyTarget({ tag: "TEXTAREA", inside: [".queue-sheet"] }), expected: { name: "back" } },
     { name: "Esc on the list does nothing", key: "Escape", expected: null },
     { name: "Esc in Orders gives the focus back to the middle pane", key: "Escape", target: buildKeyTarget({ inside: [".queue-orders"] }), expected: { name: "leave" } },
     { name: "Esc in the Orders box gives it back too", key: "Escape", target: buildKeyTarget({ tag: "TEXTAREA", inside: [".queue-orders"] }), expected: { name: "leave" } },
     { name: "an open dialog takes the Esc first", key: "Escape", target: buildKeyTarget({ inside: ['[role="dialog"]', ".queue-orders"] }), expected: null },
-    { name: "an open dialog takes the letters too", key: "j", target: buildKeyTarget({ inside: ['[role="dialog"]'] }), expected: null },
     { name: "a key another handler took is left alone", key: "Escape", target: sheet, defaultPrevented: true, expected: null },
     { name: "Enter on a row goes into the sheet", key: "Enter", target: buildKeyTarget({ inside: ['[role="option"]'] }), expected: { name: "enter" } },
     { name: "Enter elsewhere is the control's own", key: "Enter", target: sheet, expected: null },
+    { name: "Alt+Enter on a row is the browser's", key: "Enter", altKey: true, target: buildKeyTarget({ inside: ['[role="option"]'] }), expected: null },
     { name: "Cmd+Enter in the sheet presses its send", key: "Enter", metaKey: true, target: sheet, expected: { name: "send" } },
     { name: "Ctrl+Enter in Orders presses its send", key: "Enter", ctrlKey: true, target: buildKeyTarget({ inside: [".queue-orders"] }), expected: { name: "send" } },
     { name: "Cmd+Enter on the list does nothing", key: "Enter", metaKey: true, target: buildKeyTarget({ inside: ['[role="option"]'] }), expected: null },
-    { name: "Orders keeps N", key: "n", target: buildKeyTarget({ inside: [".queue-orders"] }), expected: { name: "new" } },
-    { name: "Orders leaves the list's letters", key: "j", target: buildKeyTarget({ inside: [".queue-orders"] }), expected: null },
-    { name: "Orders leaves the option digits", key: "1", target: buildKeyTarget({ inside: [".queue-orders"] }), expected: null },
   ];
   for (const row of rows) {
     test(`a desk key: ${row.name}`, () => {
       const event = { key: row.key, metaKey: row.metaKey ?? false, ctrlKey: row.ctrlKey ?? false, altKey: row.altKey ?? false, defaultPrevented: row.defaultPrevented ?? false, target: row.target ?? desk };
-      assert.deepEqual(call("getDeskKeyQ", event, { isKeysOn: row.isKeysOn ?? true }), row.expected);
+      assert.deepEqual(call("getDeskKeyQ", event), row.expected);
     });
   }
 
@@ -3719,56 +3643,19 @@ describe("desk keys", () => {
   const press = (name: string, selected: number, extra: Record<string, unknown> = {}) => {
     keyActs.length = 0;
     const { calls, queue } = deskWith(selected, extra.sessions as Record<string, unknown>);
-    (screen.putDeskKeyQ as (a: unknown, c: unknown) => void)({ name, index: extra.index }, { queue, target: extra.target ?? desk, root: keyRoot });
+    (screen.putDeskKeyQ as (a: unknown, c: unknown) => void)({ name }, { queue, target: extra.target ?? desk, root: keyRoot });
     return { calls: getPlain(calls), acts: [...keyActs] };
   };
 
-  const sheetSteps = [
-    { name: "J on a decision's sheet opens the report after it", action: "next", selected: 3, expected: [["selectRow", 5]] },
-    { name: "K on the report's sheet opens the decision before it", action: "prev", selected: 5, expected: [["selectRow", 3]] },
-    { name: "J on the last sheet passes over the order's row and opens nothing", action: "next", selected: 5, expected: [] },
-  ];
-  for (const row of sheetSteps) test(`a key's act: ${row.name}`, () => assert.deepEqual(press(row.action, row.selected).calls, row.expected));
-
   const rowTarget = (id: number) => ({ ...buildKeyTarget({ inside: ['[role="option"]'] }), closest: (selector: string) => (selector === '[role="option"]' ? { id: `queue-row-${id}` } : null) });
-  const listSteps = [
-    { name: "J on the list focuses the row after the focused one and opens nothing", action: "next", target: rowTarget(3), expected: "focus row 5" },
-    { name: "K on the list focuses the row before the focused one", action: "prev", target: rowTarget(9), expected: "focus row 5" },
-    { name: "J with no row focused focuses the first row", action: "next", target: undefined, expected: "focus row 3" },
-  ];
-  for (const row of listSteps) {
-    test(`a key's act: ${row.name}`, () => {
-      keyRoot.elements = { "#queue-row-3": keyElement("row 3"), "#queue-row-5": keyElement("row 5"), "#queue-row-9": keyElement("row 9") };
-      const pressed = press(row.action, 0, { target: row.target });
-      assert.deepEqual([pressed.acts, pressed.calls], [[row.expected], []]);
-    });
-  }
 
   test("Enter on a row opens its sheet", () => assert.deepEqual(press("enter", 0, { target: rowTarget(5) }).calls, [["selectRow", 5]]));
 
   test("Enter on an order's row shows its entry in Orders and opens no sheet", () => assert.deepEqual(press("enter", 0, { target: rowTarget(9) }).calls, [["openOrderRow", 9]]));
 
-  const picks = [
-    { name: "a digit on an open decision picks that option", selected: 3, index: 1, expected: [["setDraft", 3, { code: "R2", error: null }]] },
-    { name: "a digit past the last option picks nothing", selected: 3, index: 4, expected: [] },
-    { name: "a digit on a report picks nothing", selected: 5, index: 0, expected: [] },
-  ];
-  for (const row of picks) test(`a key's act: ${row.name}`, () => assert.deepEqual(press("pick", row.selected, { index: row.index }).calls, row.expected));
-
-  const presses = [
-    { name: "E presses the sheet's Mark as read", action: "read", selector: '.queue-sheet [data-key="e"]' },
-    { name: "L presses the sheet's later button", action: "later", selector: '.queue-sheet [data-key="l"]' },
-  ];
-  for (const row of presses) {
-    test(`a key's act: ${row.name}`, () => {
-      keyRoot.elements = { [row.selector]: keyElement(row.action) };
-      assert.deepEqual(press(row.action, 5).acts, [`click ${row.action}`]);
-    });
-  }
-
-  test("R puts the caret in the sheet's field", () => {
-    keyRoot.elements = { ".queue-sheet .queue-compose-text": keyElement("field") };
-    assert.deepEqual(press("field", 5).acts, ["focus field"]);
+  test("the acts of the single keys are gone: a name the desk no longer has does nothing", () => {
+    keyRoot.elements = { ".queue-sheet .queue-compose-text": keyElement("field"), '.queue-sheet [data-key="e"]': keyElement("read") };
+    for (const name of ["next", "prev", "pick", "field", "read", "later", "new", "order"]) assert.deepEqual(press(name, 5), { calls: [], acts: [] }, name);
   });
 
   test("Esc from the sheet goes back to the list", () => assert.deepEqual(press("back", 5).calls, [["back"]]));
@@ -3819,7 +3706,7 @@ describe("desk keys", () => {
         const [field] = findNodes(tree, (one) => one.type === "textarea");
         (field?.props.onKeyDown as (e: unknown) => void)(event);
       }
-      const action = (module.getDeskKeyQ as (e: unknown, o: unknown) => { name: string } | null)(event, { isKeysOn: true });
+      const action = (module.getDeskKeyQ as (e: unknown) => { name: string } | null)(event);
       if (action) (module.putDeskKeyQ as (a: unknown, c: unknown) => void)(action, { queue, target, root: pane });
     };
     return { focused, sent, composer, draw, pressSend, inOrders };
@@ -3845,105 +3732,28 @@ describe("desk keys", () => {
   });
 
   const named = [
-    { name: "a report's Mark as read answers E and its Read later L", item: report, keys: { "Mark as read": "e", "Read later": "l" } },
-    { name: "a decision's Answer later answers L", item: decision, keys: { "Answer later": "l" } },
+    { name: "a report's Mark as read and Read later", item: report, labels: ["Mark as read", "Read later"] },
+    { name: "a decision's Answer later", item: decision, labels: ["Answer later"] },
   ];
   for (const row of named) {
-    test(`the sheet's buttons: ${row.name}`, () => {
+    test(`the sheet's buttons carry no letter key: ${row.name}`, () => {
       const tree = renderSheet({ item: row.item, queue: buildQueue().queue });
-      for (const [label, key] of Object.entries(row.keys)) assert.equal(buttonLabelled(tree, label)[0]?.props["data-key"], key, label);
+      for (const label of row.labels) {
+        const [button] = buttonLabelled(tree, label);
+        assert.equal(button?.props["data-key"], undefined, label);
+        assert.doesNotMatch(String(button?.props.title ?? ""), /\(\w\)$/, label);
+      }
     });
   }
 
-  // spec §9.2 → Reaching it: N and O put the caret in the Orders box from the list and from a sheet; there is no mode
-  const carets = [
-    { name: "N from the list keeps the ticks", selected: 0 },
-    { name: "N from a sheet keeps the ticks", selected: 3 },
-  ];
-  for (const row of carets) test(`a key's act: ${row.name}`, () => assert.deepEqual(press("new", row.selected).calls, [["focusOrders"]]));
-
-  const ticks = [
-    { name: "O on a decision adds its session to the ticks, then the caret to Orders", selected: 3, target: desk, ticked: [OTHER_TICK_ID], expected: [OTHER_TICK_ID, SESSION_ID] },
-    { name: "O on an open report adds its session, with no Re: line", selected: 5, target: desk, ticked: [OTHER_TICK_ID], expected: [OTHER_TICK_ID, SESSION_ID] },
-    { name: "O on a rail row adds that row's session", selected: 3, target: buildKeyTarget({ session: ENDED_ID }), ticked: [], expected: [ENDED_ID] },
-    { name: "O on a focused list row adds that row's session", selected: 0, target: rowTarget(5), ticked: [OTHER_TICK_ID], expected: [OTHER_TICK_ID, SESSION_ID] },
-    { name: "O on a session already ticked keeps the ticks as they are", selected: 3, target: desk, ticked: [SESSION_ID], expected: [SESSION_ID] },
-    { name: "O on a session that takes no message ticks nothing", selected: 3, target: buildKeyTarget({ session: REPLACED_ID }), ticked: [], expected: [] },
-  ];
-  for (const row of ticks) {
-    test(`a key's act: ${row.name}`, () => {
-      let ticked = row.ticked;
-      const setSelectedIds = (update: (ids: string[]) => string[]) => { ticked = update(ticked); };
-      const { calls } = press("order", row.selected, { target: row.target, sessions: { selectedIds: row.ticked, setSelectedIds } });
-      assert.deepEqual([getPlain(ticked), calls], [row.expected, [["focusOrders"]]]);
-    });
-  }
-
-  // spec §9.9 Part 2: O on a relay ticks each recipient that takes orders and never its sender; none taking orders → said in the Orders note
-  const RELAY_SENDER_ID = "9d2f4c10-6a1e-4b2d-8c3f-1e7a5b9d0c22";
-  const relayRails = [...SESSION_ROWS, buildSessionRow({ id: OTHER_TICK_ID, name: "lumen" }), buildSessionRow({ id: RELAY_SENDER_ID, name: "harbor" })];
-  const relayTo = (firstId: number, sessionIds: string[], sendId: string) => sessionIds.map((sessionId, index) => buildItem({
-    id: firstId + index, kind: "relay", status: "answered", options: [], sendId, session: buildSession({ id: sessionId }),
-    relay: { hop: 0, parent: null, sender: withSenderKey({ sessionIdPrefix: RELAY_SENDER_ID.slice(0, 8), profileLabel: "work", selfDeclaredName: "harbor", cwdTail: "git/harbor" }), fetchedAt: null, redaction: null, lapsedAt: null },
-  }));
-  const pressOnRelay = (selected: number, ticked: string[], target: unknown = desk) => {
-    let ticks = ticked;
-    const notes: unknown[] = [];
-    const built = buildQueue({
-      sessions: buildSessions({ region: { status: "ready", data: { sessions: relayRails, hasMore: false }, error: null, busy: false }, selectedIds: ticked, setSelectedIds: (update: (ids: string[]) => string[]) => { ticks = update(ticks); } }),
-      orders: buildOrders({ focus: () => built.calls.push(["focusOrders"]), setNote: (note: unknown) => notes.push(note) }),
-    });
-    const listed = withList(built.queue, [...relayTo(412, [SESSION_ID, OTHER_TICK_ID], "send-a"), ...relayTo(420, [REPLACED_ID], "send-b")]);
-    (screen.putDeskKeyQ as (a: unknown, c: unknown) => void)({ name: "order" }, { queue: { ...listed, sheet: getSheet(listed.groups, selected ? String(selected) : "") }, target, root: keyRoot });
-    return { ticks: getPlain(ticks), notes: getPlain(notes), calls: getPlain(built.calls) };
-  };
-  const relayOrders = [
-    { name: "O on a relay's sheet ticks each recipient that takes orders, never the sender", selected: 412, ticked: [], expected: { ticks: [SESSION_ID, OTHER_TICK_ID], notes: [] } },
-    { name: "O on a relay's focused row ticks each recipient that takes orders", selected: 0, target: rowTarget(412), ticked: [], expected: { ticks: [SESSION_ID, OTHER_TICK_ID], notes: [] } },
-    { name: "O on a relay leaves a recipient already ticked as it is", selected: 412, ticked: [OTHER_TICK_ID], expected: { ticks: [OTHER_TICK_ID, SESSION_ID], notes: [] } },
-    { name: "O on a relay no recipient of which takes orders changes no tick and says so", selected: 420, ticked: [], expected: { ticks: [], notes: ["No recipient of this relay takes orders now."] } },
-  ];
-  for (const row of relayOrders) {
-    test(`a key's act: ${row.name}`, () => {
-      const { ticks, notes, calls } = pressOnRelay(row.selected, row.ticked, row.target);
-      assert.deepEqual({ ticks, notes, calls }, { ...row.expected, calls: [["focusOrders"]] });
-    });
-  }
-
-  test("the Orders note says no recipient of the relay takes orders, until the box or the ticks next change", async () => {
-    const stateful = createStatefulReact();
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      React: stateful.react, URLSearchParams, window: { UI: uiStub(), location: { hash: "#queue" }, history: { replaceState: () => undefined } },
-      fetch: async () => ({ status: 200, json: async () => ({ items: [], nextCursor: null }) }),
-    })) as ScreenModule;
-    const useOrders = module.useOrdersQ as (deps: unknown) => { note: string | null; setNote: (note: string) => void; setText: (text: string) => void };
-    const run = (selectedIds: string[]) => {
-      stateful.resetCursor();
-      const orders = useOrders({ selectedIds, sendAction: () => undefined, setStatus: () => undefined, reload: () => undefined });
-      stateful.flushEffects();
-      return orders;
-    };
-    run([SESSION_ID]).setNote("No recipient of this relay takes orders now.");
-    const kept = run([SESSION_ID]).note;
-    run([SESSION_ID, OTHER_TICK_ID]);
-    const afterTicks = run([SESSION_ID, OTHER_TICK_ID]);
-    afterTicks.setNote("No recipient of this relay takes orders now.");
-    run([SESSION_ID, OTHER_TICK_ID]).setText("rebase");
-    assert.deepEqual([kept, afterTicks.note, run([SESSION_ID, OTHER_TICK_ID]).note], ["No recipient of this relay takes orders now.", null, null]);
-  });
-
-  test("the Orders note slot shows the relay's no-recipient line after the info glyph", () => {
-    const tree = renderOrders({ note: "No recipient of this relay takes orders now." });
-    const [line] = findNodes(tree, (node) => node.type === "p" && collectText(node).includes("No recipient"));
-    assert.equal(collectText(line as RenderedNode).replace(/\s+/g, " ").trim(), "ℹ No recipient of this relay takes orders now.");
-  });
-
-  test("a key pressed on the desk reaches the queue: N puts the caret in Orders", () => {
+  test("a key pressed on the desk reaches the queue: Esc in the sheet goes back, a letter does nothing", () => {
     const { calls, queue } = deskWith(3);
-    const tree = render("QueueDeskQ", { queue: { ...queue, orders: buildOrders({ focus: () => calls.push(["focusOrders"]) }), keys: { isOn: true } } });
+    const tree = render("QueueDeskQ", { queue });
     const [root] = findNodes(tree, (node) => typeof node.props?.className === "string" && node.props.className.startsWith("queue-desk"));
-    (root?.props.onKeyDown as (e: unknown) => void)({ key: "n", metaKey: false, ctrlKey: false, altKey: false, defaultPrevented: false, target: desk, preventDefault: () => undefined });
-    assert.deepEqual(getPlain(calls), [["focusOrders"]]);
+    const press = (key: string) => (root?.props.onKeyDown as (e: unknown) => void)({ key, metaKey: false, ctrlKey: false, altKey: false, defaultPrevented: false, target: sheet, preventDefault: () => undefined });
+    press("n");
+    press("Escape");
+    assert.deepEqual(getPlain(calls), [["back"]]);
   });
 
   // spec §9.2 → Esc in the pane gives the focus back to the middle pane: the sheet's body, or the list's current row
@@ -3962,51 +3772,12 @@ describe("desk keys", () => {
     });
   }
 
-  // the list card's ⓘ holds the key list and the switch
-  const renderKeyList = (isOn: boolean, toggle: () => unknown = () => undefined) => {
-    const { queue } = buildQueue({ keys: { isOn, toggle } });
-    const tree = render("QueueListQ", { queue: withList(queue, [decision]) });
+  test("the list head holds no key list and the page no single-key switch", () => {
+    const tree = render("QueueListQ", { queue: withList(buildQueue().queue, [decision]) });
     const [card] = findNodes(tree, (node) => node.props?.atom === "Card");
-    return { card, info: renderScreen(card?.props.info) as RenderedNode };
-  };
-
-  test("the list head's ⓘ is named for the keys and lists every desk letter", () => {
-    const { card, info } = renderKeyList(true);
-    const listed = findNodes(info, (node) => node.type === "dt").map((node) => collectText(node).trim());
-    const letters = Object.keys(getPlain(vm.runInContext("DESK_LETTERS_Q", screen as unknown as vm.Context) as Record<string, string>));
-    assert.deepEqual([card?.props.infoLabel, card?.props.infoTitle], ["Keyboard shortcuts", "Keyboard shortcuts"]);
-    for (const letter of letters) assert.ok(listed.some((label) => label.split(/[ /]+/).includes(letter.toUpperCase())), `key ${letter.toUpperCase()} is listed`);
-    for (const chord of ["Enter", "Esc", "1 – 9", "Cmd / Ctrl + Enter", "↓ / ↑", "Home / End"]) assert.ok(listed.includes(chord), `${chord} is listed`);
+    assert.deepEqual([card?.props.info, card?.props.infoLabel, card?.props.infoTitle], [undefined, undefined, undefined]);
+    for (const name of ["DeskKeysQ", "useKeysSwitchQ", "getKeysOnQ", "DESK_KEY_LIST_Q", "DESK_LETTERS_Q"]) assert.equal(name in screen, false, name);
   });
-
-  const states = [
-    { name: "on shows the switch ticked", isOn: true },
-    { name: "off shows it unticked", isOn: false },
-  ];
-  for (const row of states) {
-    test(`the single-key switch in the key list: ${row.name}, and a press flips it`, () => {
-      const flips: string[] = [];
-      const { info } = renderKeyList(row.isOn, () => flips.push("toggle"));
-      const [box] = findNodes(info, (node) => node.type === "input" && node.props.type === "checkbox");
-      assert.equal(box?.props.checked, row.isOn);
-      assert.match(collectText(info), /Single-key shortcuts/);
-      (box?.props.onChange as () => void)();
-      assert.deepEqual(flips, ["toggle"]);
-    });
-  }
-
-  const switches = [
-    { name: "nothing stored → on", stored: null, expected: true },
-    { name: "stored off → off", stored: "false", expected: false },
-    { name: "stored on → on", stored: "true", expected: true },
-    { name: "an unreadable store → on", stored: "{", expected: true },
-  ];
-  for (const row of switches) {
-    test(`the single-key switch: ${row.name}`, () => {
-      const storage = { getItem: (key: string) => (key === "queue.keys" ? row.stored : null) };
-      assert.equal(call("getKeysOnQ", storage), row.expected);
-    });
-  }
 });
 
 describe("sessions region", () => {
@@ -4048,16 +3819,16 @@ describe("sessions region", () => {
     });
   }
 
-  test("the desk reads Sessions, then the middle pane, then Orders, and the recent resumes open from the Sessions foot", () => {
+  test("the desk reads Sessions, then the middle pane, then Orders, with no resume record between them", () => {
     const tree = render("QueueDeskQ", { queue: withList(buildQueue().queue, [buildItem({ id: 1 })]) });
     const order = findNodes(tree, (node) => ["SessionsRegionQ", "RecentResumesQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"].includes(node.type)).map((node) => node.type);
     assert.deepEqual(order, ["SessionsRegionQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"]);
   });
 
-  test("an empty rail says a session joins it at its first prompt", () => {
+  test("an empty rail says no session is connected, with no hint under it", () => {
     const { tree } = renderRail({ region: { status: "ready", data: { sessions: [], hasMore: false }, error: null, busy: false } });
     const [empty] = findNodes(tree, (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No connected sessions", hint: "A session appears here once it has received its first prompt." });
+    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No connected sessions", hint: undefined });
   });
 
   test("the Sessions head holds no New order", () => assert.equal(buttonLabelled(renderRail().tree, "New order").length, 0));
@@ -4539,17 +4310,17 @@ describe("In delivery rows", () => {
     assert.deepEqual(call("getRowCellsQ", { item: copies[0], copies }, false), { tags: [], fact: "0 of 2", extras: [] });
   });
 
-  // spec §4.2: one line on fixed columns — every cell drawn in its place, an empty one too, so no text ends where a tag starts
-  test("a row lays its cells in column order, its queue number, name, title, tag, fact, age, chevron, an empty tag and fact cell included", () => {
+  // spec §4.2: one line on fixed columns — an empty fact cell keeps its place; an untagged row draws no tag cell, its title spans that column
+  test("a row lays its cells in column order, its queue number, name, title, fact, age, chevron, no tag cell on an untagged row and an empty fact cell kept", () => {
     const view = { isNameShown: true, isAccountShown: false, tabStopId: 41 };
     const tree = render("QueueRowQ", { row: call("getSingleRowQ", buildItem({ kind: "report", session: buildSession({ name: "harbor" }) })), isSelected: false, cols: ["tag", "fact"], view, onSelect: () => undefined, onOrder: () => undefined });
     const [option] = findNodes(tree, (node) => node.props?.role === "option");
     const slots = (option?.children ?? []).flatMap((child) => (typeof child === "object" && child !== null ? [String((child as RenderedNode).props?.className ?? "")] : []));
-    const empty = ["queue-row-tag", "queue-row-fact"].map((name) => collectText(byClass(tree, name)[0] as RenderedNode));
+    const empty = ["queue-row-fact"].map((name) => collectText(byClass(tree, name)[0] as RenderedNode));
     const [number] = byClass(tree, "queue-row-id");
     assert.deepEqual(
       [slots, collectText(number as RenderedNode), findNodes(number as RenderedNode, (node) => node.props?.atom === "MachineString").length, collectText(byClass(tree, "queue-row-who")[0] as RenderedNode), empty],
-      [["queue-row-id", "queue-row-who", "queue-row-title", "queue-row-tag", "queue-row-fact", "queue-row-age", "queue-row-chevron block"], "#41", 1, "harbor self", ["", ""]],
+      [["queue-row-id", "queue-row-who", "queue-row-title", "queue-row-fact", "queue-row-age", "queue-row-chevron block"], "#41", 1, "harbor self", [""]],
     );
   });
 
@@ -4852,10 +4623,10 @@ describe("loading and empty states", () => {
     assert.deepEqual([placeholder?.props.label, card?.props.sub ?? null], ["the queue", null]);
   });
 
-  test("an empty thread names the ticked sessions and asks for the first order", () => {
+  test("an empty thread names the ticked sessions, with no hint under it", () => {
     const tree = render("ThreadEmptyQ", { names: ["quartz"] });
     const [empty] = findNodes(tree, (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No orders to quartz yet", hint: "Write the first one below." });
+    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No orders to quartz yet", hint: undefined });
   });
 
   test("a refusal reason that ends its own sentence gets no second period", () => {
@@ -4913,8 +4684,6 @@ describe("twelve words a sentence", () => {
   const noteOf = (item: unknown) => call<Array<Array<string | { machine: string }>>>("getCardNotesQ", item).map(getNoteText);
   const strings = () => [
     vm.runInContext("RAIL_HINT_Q.TEXT", screen) as string,
-    vm.runInContext('DESK_KEY_LIST_Q.find((row) => row.keys === "Esc").does', screen) as string,
-    ...findNodes(render("DeskKeysQ", { keys: { isOn: true, toggle: () => undefined } }), (node) => node.type === "p").map((node) => collectText(node)),
     ...noteOf(buildItem({ session: marked("bg-7f3a") })),
     ...noteOf(buildItem({ session: marked(null) })),
     ...noteOf(buildItem({ status: "resume_pending", skipReason: { kind: "shared_worktree", markedOccupants: [occupant], hasUnmarkedOccupant: false } })),
@@ -5176,14 +4945,6 @@ describe("the secret-approval card", () => {
       assert.deepEqual([reasons({ status: "loading", data: null }), reasons(READY([getLine("hello")]))], [["Needs the captured lines on screen."], []]);
     });
 
-    test("key 1 picks nothing while Approve is closed, and picks it once open", () => {
-      const pick = (isDisabled: boolean) => {
-        const { calls, queue } = buildQueue({ sheet: { kind: "item", id: 77, item: scanItem() } });
-        call("putPickedOptionQ", { queue, index: 0, root: { getElementById: (id: string) => (id === "queue-option-77-R1" ? { disabled: isDisabled } : null) } });
-        return calls.filter(([name]) => name === "setDraft").length;
-      };
-      assert.deepEqual([pick(true), pick(false)], [0, 1]);
-    });
   });
 
   describe("each state says its words in the lines' place", () => {

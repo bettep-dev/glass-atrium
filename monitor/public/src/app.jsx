@@ -114,6 +114,20 @@ function Sidebar({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
+// the phone layout's top line (base.css → .shell-phone-bar, drawn under 640 alone): the menu that stands in for the sidebar, then the page's name;
+// the Queue page draws its own menu in its header and hides this line
+function PhoneBar({ label, onOpenMenu }) {
+	const { Icon } = window.UI;
+	return (
+		<header className="shell-phone-bar">
+			<button type="button" className="btn ghost icon" aria-label="Open the menu" title="Open the menu" onClick={onOpenMenu}>
+				<Icon name="menu" size={16} />
+			</button>
+			<span className="shell-phone-title">{label}</span>
+		</header>
+	);
+}
+
 // the shell's one nav list, badges included → hosted by the sidebar and by the phone layout's menu drawer
 function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 	const { Icon, Badge, getBadgeCount } = window.UI;
@@ -275,14 +289,14 @@ function agentsToNavBadges(agentsState) {
 window.UI?.installRemoteFetch(window);
 const IS_REMOTE_PAGE = window.UI?.isRemotePage(window.location) === true;
 const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : NAV;
-// index.html's declaration (1280) → every route but the Queue page on a phone, which lays out at the device width
+// index.html's declaration (1280) → tablets and phones in landscape; a phone screen under 640 lays every route out at the device width
 const VIEWPORT_TAG = document.querySelector('meta[name="viewport"]');
 const DESKTOP_VIEWPORT = VIEWPORT_TAG?.getAttribute("content");
 
-// rewritten in place on boot, route change and rotation (screens/queue.jsx → getPhoneViewport)
-function setViewport(screenId) {
+// rewritten in place on boot and rotation (screens/queue.jsx → getPhoneViewport, the one phone declaration)
+function setViewport() {
 	if (!VIEWPORT_TAG) return;
-	const content = (screenId === "queue" && window.QueueNav?.getPhoneViewport(window.screen)) || DESKTOP_VIEWPORT;
+	const content = window.QueueNav?.getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
 // red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
@@ -337,9 +351,7 @@ function RemoteBanner() {
 	return (
 		<aside aria-label="Remote access" className={barClass} style={META_TEXT_STYLE}>
 			<Icon name="smartphone" size={14} className="text-dim" />
-			<span className="text-dim remote-banner-device" title={label || undefined}>
-				<span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>{label}
-			</span>
+			<RemoteDeviceLabel label={label} />
 			{act.failed !== null && (
 				<span role="alert" className="text-dim">
 					<span className="text-crit" aria-hidden="true">{TONE_GLYPH.crit}</span> {REMOTE_ACT_COPY[act.failed].failed}
@@ -353,6 +365,33 @@ function RemoteBanner() {
 				</button>
 			))}
 		</aside>
+	);
+}
+
+/**
+ * The banner's device label. Cut short by a narrow banner (base.css → .remote-banner-device on a phone), it becomes a button: a tap shows
+ * the whole label on lines of its own, a second tap folds it back. Whole on one line → plain text, no control.
+ */
+function RemoteDeviceLabel({ label }) {
+	const ref = useR(null);
+	const [isCut, setCut] = useS(false);
+	const [isOpen, setOpen] = useS(false);
+	// measured while folded only: an open label wraps, so it is never cut
+	useLE(() => {
+		const measure = () => {
+			const node = ref.current;
+			if (node && !isOpen) setCut(node.scrollWidth > node.clientWidth);
+		};
+		measure();
+		window.addEventListener("resize", measure);
+		return () => window.removeEventListener("resize", measure);
+	}, [label, isOpen]);
+	const kind = <span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>;
+	if (!label || (!isCut && !isOpen)) return <span ref={ref} className="text-dim remote-banner-device" title={label || undefined}>{kind}{label}</span>;
+	return (
+		<button ref={ref} type="button" className="text-dim remote-banner-device" aria-expanded={isOpen} title={label} onClick={() => setOpen((open) => !open)}>
+			{kind}{label}
+		</button>
 	);
 }
 
@@ -473,13 +512,12 @@ function App() {
 
 	useE(trackInputKind, []);
 
-	// layout phase → a route paints at its own width; a rotation across the breakpoint re-decides it
+	// layout phase → a rotation across the breakpoint re-decides the layout width before the next paint
 	useLE(() => {
-		setViewport(active);
-		const onResize = () => setViewport(active);
-		window.addEventListener("resize", onResize);
-		return () => window.removeEventListener("resize", onResize);
-	}, [active]);
+		setViewport();
+		window.addEventListener("resize", setViewport);
+		return () => window.removeEventListener("resize", setViewport);
+	}, []);
 
 	// route change → page heading focus (drill + sidebar + back/forward); first mount excluded
 	const focusedRoute = useR(active);
@@ -533,6 +571,7 @@ function App() {
 			</a>
 			<Sidebar active={active} onNav={onNavClick} harness={harness} agentsState={agentsState} queueBadges={queueBadges} />
 			<div className="flex-1 min-w-0 flex flex-col">
+				<PhoneBar label={activeNav?.label ?? APP_TITLE} onOpenMenu={() => setMenuOpen(true)} />
 				{IS_REMOTE_PAGE && <RemoteBanner />}
 				<main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 min-w-0 p-page flex flex-col min-h-0">
 					{/* keyed by route → a route change starts the boundary fresh */}
@@ -613,5 +652,5 @@ function hexToRgbTriplet(hex) {
 }
 
 // 첫 페인트는 API 를 기다리지 않는다 — 표시 tz 는 App 이 셸 health 폴에서 시드 (useDisplayTimezone)
-setViewport(parseHashScreen());
+setViewport();
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);

@@ -131,23 +131,6 @@ const RAIL_HINT_Q = {
 const EMPTY_COMPOSER_Q = Object.freeze({ text: "", isBusy: false, error: null });
 // per tab: each item's draft by id, and the order view's draft under its own key
 const DRAFT_STORE_Q = { ITEMS: "queue.drafts", ORDER: "queue.orderDraft" };
-const KEYS_Q = { STORE: "queue.keys" };
-// the single letters of the desk (spec §11); 1 – 9 pick an option
-const DESK_LETTERS_Q = { j: "next", k: "prev", r: "field", e: "read", l: "later", n: "new", o: "order" };
-const DESK_KEY_LIST_Q = [
-	{ keys: "J / K", does: "Next / previous row; the sheet follows" },
-	{ keys: "↓ / ↑", does: "Next / previous row, in the list" },
-	{ keys: "Home / End", does: "First / last row, in the list" },
-	{ keys: "Enter", does: "From a row into the sheet; on an order, into the thread" },
-	{ keys: "Esc", does: "Back to the row, or from Orders to the middle pane" },
-	{ keys: "1 – 9", does: "Pick the option at that position" },
-	{ keys: "R", does: "The sheet's field" },
-	{ keys: "E", does: "Mark as read" },
-	{ keys: "L", does: "Answer later / Read later" },
-	{ keys: "N", does: "The Orders box" },
-	{ keys: "O", does: "Tick the item's session, then the Orders box" },
-	{ keys: "Cmd / Ctrl + Enter", does: "Send from the pane in focus" },
-];
 // PAGE, MAX = schemas.ts → ORDER_PAGE_LIMIT DEFAULT, MAX · a page test fails when the two part
 const ORDERS_Q = { PAGE: 30, MAX: 100, CLAMP_LINES: 12, ROLL_UP_FROM: 5, DAY_MS: 24 * 60 * 60 * 1000, BOX_ID: "queue-order-text" };
 // the middle pane's parts: the list body whose scroll the sheet keeps (a hidden box does not keep its own), the sheet body, the list's tab stop
@@ -160,7 +143,6 @@ const EXIT_REASON_LABEL_Q = { ended: "Ended", dead: "Ended · process gone", rep
 
 // a relay copy whose session never took it: its Done row's tag, its fact and its outcome on the sheet
 const RELAY_LAPSED_Q = "Lapsed";
-const ORDER_NOTE_Q = { NO_RELAY_RECIPIENT: "No recipient of this relay takes orders now." };
 // a secret-approval card's page words: the cue and class names for the server's codes, the fixed warning, the closed-Approve reason, the gone answer,
 // the monitor's withdrawal (its Done words and the answer it beat)
 const SCAN_Q = {
@@ -206,7 +188,7 @@ function getQueueNavBadge(countState) {
 }
 
 /**
- * The Queue route's viewport declaration on this screen; null keeps the shell's own (index.html).
+ * The phone viewport declaration on this screen, for every route (app.jsx → setViewport); null keeps the shell's own (index.html).
  * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
  */
 function getPhoneViewport(screen) {
@@ -618,7 +600,7 @@ function ScreenQueue({ onRetryHarness, onReadQueueCount, onOpenMenu }) {
 function QueueDeskQ({ queue }) {
 	usePageDropGuardQ();
 	const onKeyDown = (event) => {
-		const action = getDeskKeyQ(event, { isKeysOn: queue.keys?.isOn ?? true });
+		const action = getDeskKeyQ(event);
 		if (action === null) return;
 		event.preventDefault();
 		putDeskKeyQ(action, { queue, target: event.target, root: window.document });
@@ -633,20 +615,17 @@ function QueueDeskQ({ queue }) {
 }
 
 /**
- * The desk's key (spec §11) as `{ name, index? }`, null when the key is not the desk's.
- * An open dialog (the key list, the viewer, the drawer) takes every key first; Enter, Esc and Cmd / Ctrl + Enter work in a field and with the switch off,
- * the single letters and digits (WCAG 2.1.4) only outside a text field and with it on.
+ * The desk's key (spec §11) as `{ name }`, null when the key is not the desk's: Esc, Enter on a row and Cmd / Ctrl + Enter alone —
+ * no single letter or digit is a key, the arrows belong to the list (QueueListboxQ). An open dialog (the viewer, the drawer) takes every key first.
  */
-function getDeskKeyQ(event, { isKeysOn }) {
+function getDeskKeyQ(event) {
 	const { key, target } = event;
 	if (event.defaultPrevented || target?.closest?.('[role="dialog"]')) return null;
 	const isInOrders = Boolean(target?.closest?.(".queue-orders"));
 	if (key === "Escape") return getEscKeyQ(target, isInOrders);
 	if (key === "Enter" && (event.metaKey || event.ctrlKey)) return target?.closest?.(".queue-sheet, .queue-orders") ? { name: "send" } : null;
-	if (event.metaKey || event.ctrlKey || event.altKey) return null;
-	if (key === "Enter") return target?.closest?.('[role="option"]') ? { name: "enter" } : null;
-	if (!isKeysOn || isTextFieldQ(target)) return null;
-	return getSingleKeyQ(key.toLowerCase(), isInOrders);
+	if (key !== "Enter" || event.metaKey || event.ctrlKey || event.altKey) return null;
+	return target?.closest?.('[role="option"]') ? { name: "enter" } : null;
 }
 
 /**
@@ -673,59 +652,26 @@ function getEscKeyQ(target, isInOrders) {
 	return target?.closest?.(".queue-sheet") ? { name: "back" } : null;
 }
 
-// the letters and digits belong to the list and the sheet → only N of the single keys is live in Orders (spec §11)
-function getSingleKeyQ(letter, isInOrders) {
-	if (isInOrders) return letter === "n" ? { name: "new" } : null;
-	if (/^[1-9]$/.test(letter)) return { name: "pick", index: Number(letter) - 1 };
-	const name = DESK_LETTERS_Q[letter];
-	return name ? { name } : null;
-}
-
-// a checkbox, a radio or a button takes a letter as a key; a field the owner types in takes it as text
-function isTextFieldQ(target) {
-	if (!target) return false;
-	if (target.isContentEditable || target.tagName === "TEXTAREA" || target.tagName === "SELECT") return true;
-	return target.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "file"].includes(target.type);
-}
-
 /**
  * Carries out a desk key's action (getDeskKeyQ).
  * @param target - the focused element the key was pressed on
  * @param root - the document the sheet's controls are looked up in
  */
 function putDeskKeyQ(action, { queue, target, root }) {
-	DESK_KEY_ACTS_Q[action.name]?.({ queue, target, root, index: action.index });
+	DESK_KEY_ACTS_Q[action.name]?.({ queue, target, root });
 }
 
 // each act presses or focuses what the owner would, so a busy or refusing control answers the key as it answers a press
 const DESK_KEY_ACTS_Q = {
 	leave: putLeftOrdersQ,
-	new: ({ queue }) => queue.orders.focus(),
-	next: (context) => putSteppedRowQ(context, "ArrowDown"),
-	prev: (context) => putSteppedRowQ(context, "ArrowUp"),
 	back: ({ queue }) => queue.back(),
 	enter: putSheetEntryQ,
-	pick: putPickedOptionQ,
-	field: ({ root }) => root?.querySelector(".queue-sheet .queue-compose-text")?.focus(),
-	read: ({ root }) => root?.querySelector('.queue-sheet [data-key="e"]')?.click(),
-	later: ({ root }) => root?.querySelector('.queue-sheet [data-key="l"]')?.click(),
 	send: putSendKeyQ,
-	order: putOrderKeyQ,
 };
 
 // Cmd / Ctrl + Enter: the pane's send button, inked or not, so a send with something missing says what as a press does · else its ink button
 function putSendKeyQ({ target }) {
 	target?.closest?.(".queue-sheet, .queue-orders")?.querySelector('.queue-composer [data-key="send"], .queue-composer .btn.primary')?.click();
-}
-
-// on a sheet → the neighbouring item's sheet; on the list → the focus to the row beside the focused one, opening nothing (spec §11)
-function putSteppedRowQ({ queue, target, root }, key) {
-	if (queue.sheet.kind !== "none") {
-		const id = key === "ArrowDown" ? queue.steps.nextId : queue.steps.prevId;
-		return void (id !== null && !isRelayLeftQ(queue.sheet) && queue.selectRow(id));
-	}
-	const id = getKeyedRowIdQ(getRowsQ(queue.groups), getRowIdQ(target), key);
-	if (id !== null) root?.getElementById(`${ROW_ID_PREFIX_Q}${id}`)?.focus();
 }
 
 // the list row holding the element, null off the list
@@ -744,50 +690,9 @@ function putSheetEntryQ({ queue, target }) {
 	queue.selectRow(row.id);
 }
 
-// a closed option (a secret approval's Approve before its lines are on screen) answers the key as its disabled radio answers a press
-function putPickedOptionQ({ queue, index, root }) {
-	const item = getSheetOpenItemQ(queue.sheet);
-	const option = item?.kind === "decision" ? (item.options ?? [])[index] : undefined;
-	if (!option || root?.getElementById(`queue-option-${item.id}-${option.code}`)?.disabled) return;
-	queue.setDraft(item.id, { code: option.code, error: null });
-}
-
-function getSheetOpenItemQ(sheet) {
-	return sheet.kind === "item" && sheet.item?.status === "open" ? sheet.item : null;
-}
-
-/**
- * A rail row's own session, else the focused list row's, else the sheet's → each that takes orders added to the ticks there are,
- * then the caret in the Orders box (spec §9.2) · a relay's every recipient, never its sender, a refused one's resolved recipients; none taking orders → said in the Orders note (spec §9.9 Part 2).
- */
-function putOrderKeyQ({ queue, target }) {
-	const railId = target?.closest?.("[data-session]")?.getAttribute("data-session");
-	const row = railId ? null : getRowQ(queue.groups, getRowIdQ(target)) ?? getSheetRowQ(queue);
-	const rails = queue.sessions.region.data?.sessions ?? [];
-	const ids = railId ? [railId] : getOrderKeyIdsQ(row, rails);
-	const taking = ids.filter((id) => rails.some((rail) => rail.id === id && rail.isSelectable));
-	if (taking.length > 0) queue.sessions.setSelectedIds((ticks) => [...ticks, ...taking.filter((id) => !ticks.includes(id))]);
-	else if (row?.refusal || row?.item.kind === "relay") queue.orders.setNote(ORDER_NOTE_Q.NO_RELAY_RECIPIENT);
-	queue.orders.focus();
-}
-
-// the sheet's row as the list folds it; a relay that left keeps the copies it last had
-function getSheetRowQ(queue) {
-	const { sheet } = queue;
-	if (sheet.kind === "item") return getRowQ(queue.groups, sheet.id) ?? null;
-	return isRelayLeftQ(sheet) ? sheet : null;
-}
-
 // a relay whose row left the list: its sheet keeps the copies it last had, with no place to step from
 function isRelayLeftQ(sheet) {
 	return sheet.kind === "left" && sheet.item.kind === "relay";
-}
-
-// a refusal holds id prefixes alone → the rail's sessions they name
-function getOrderKeyIdsQ(row, rails) {
-	if (!row) return [];
-	if (row.refusal) return rails.filter((rail) => row.refusal.recipientIdPrefixes.includes(rail.sessionIdPrefix)).map((rail) => rail.id);
-	return row.item.kind === "relay" ? row.copies.map((copy) => copy.session.id) : [row.item.session.id];
 }
 
 function putLeftOrdersQ({ queue, root }) {
@@ -799,7 +704,7 @@ function getPaneFocusQ(root, currentId) {
 	return root?.querySelector(PANE_Q.SHEET_BODY) ?? root?.getElementById(`${ROW_ID_PREFIX_Q}${currentId}`) ?? root?.querySelector(PANE_Q.TAB_STOP);
 }
 
-// one status line and no button: the page checks on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed resume or session read shows in its own region
+// one status line and no button: the page checks on its own cadence (POLL_Q) and after each owner act (spec §3.1) · a failed session read shows in its own region
 // the menu button shows on the phone layout alone (base.css → .queue-menu)
 function QueueHeaderQ({ queue, onOpenMenu }) {
 	const { PageHeader, Icon } = window.UI;
@@ -831,7 +736,6 @@ function QueueFreshnessQ({ list, failedChecks = 0 }) {
 /** Page state: the loaded list, its bands and selection, per-item drafts kept across re-reads, and the owner actions. */
 function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [list, setList] = useStateQ(EMPTY_LIST_Q);
-	const [resumes, readResumes] = useRecentResumesQ();
 	const [drafts, setDrafts] = useStoredStateQ(DRAFT_STORE_Q.ITEMS, {}, getKeptDraftsQ);
 	const [filter, setFilter] = useFilterQ();
 	const [status, setStatus] = useStateQ("");
@@ -840,15 +744,13 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const relays = useThreadQ({ selectedIds: sessions.selectedIds, kind: "relay" });
 	const groups = getListGroupsQ(list.data?.items ?? [], { done: done.thread, relays: relays.thread }, filter, sessions.selectedIds);
 	const { sheet, steps, currentId, setCurrentId, openItem, closeSheet } = useSheetQ(groups, sessions.selectedIds);
-	const keys = useKeysSwitchQ();
 	const readList = useListReadQ(list, setList);
 	// sessions.read changes with the Account filter → a filter change re-reads the page; an owner act's read runs after any read in flight
 	const reload = useCallbackQ(() => {
 		readList({ isFresh: true });
-		readResumes();
 		sessions.read();
 		onReadQueueCount?.();
-	}, [readList, readResumes, sessions.read, onReadQueueCount]);
+	}, [readList, sessions.read, onReadQueueCount]);
 	const loadMore = useCallbackQ(() => getMoreQ({ list, setList }), [list]);
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
@@ -857,7 +759,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const rereadLists = useCallbackQ(() => getListsRereadQ(readList, done.reread, relays.reread), [readList, done.reread, relays.reread]);
 	const actions = useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload: reloadWithDone, onRetryHarness });
 	const orders = useOrdersQ({ selectedIds: sessions.selectedIds, sendAction: actions.send, setStatus, reload });
-	const ticks = usePageTickQ({ readList, readResumes, sessions, orders, done, relays, setStatus, onReadQueueCount });
+	const ticks = usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount });
 	const setDraft = useCallbackQ((id, patch) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } })), []);
 	const setImages = useCallbackQ((id, update) => setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], images: update(prev[id]?.images ?? []) } })), []);
 	// opening a row, focusing it or its row showing in the list is the owner seeing it → the arrival ends (spec §4.4)
@@ -866,8 +768,8 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [view, setView] = useDeskViewQ();
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
-		list, done, relays, resumes, readResumes, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, loadMore, groups, sheet, steps,
-		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, keys, ...actions, ...ticks,
+		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, loadMore, groups, sheet, steps,
+		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
 
@@ -926,18 +828,6 @@ function getWebStoreQ(name = "sessionStorage") {
 	}
 }
 
-/** The single-key switch (spec §11, WCAG 2.1.4): on unless the owner turned it off, kept in the browser's local store across tabs. */
-function useKeysSwitchQ() {
-	const [isOn, setOn] = useStateQ(() => getKeysOnQ(getWebStoreQ("localStorage")));
-	useEffectQ(() => { setStoredQ(getWebStoreQ("localStorage"), KEYS_Q.STORE, isOn); }, [isOn]);
-	const toggle = useCallbackQ(() => setOn((prev) => !prev), []);
-	return { isOn, toggle };
-}
-
-function getKeysOnQ(storage) {
-	return getStoredQ(storage, KEYS_Q.STORE, true) !== false;
-}
-
 // absent, blocked or unreadable → the fallback: a draft is a convenience, never a reason for the page to fail
 function getStoredQ(storage, key, fallback) {
 	try {
@@ -968,11 +858,11 @@ function useListReadQ(list, setList) {
 }
 
 /** The page's own tick (getPageReadQ) on its cadence, and the checks failed in a row the header line words its interval from. */
-function usePageTickQ({ readList, readResumes, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+function usePageTickQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
 	const [failedChecks, setFailedChecks] = useStateQ(0);
 	const tick = useCallbackQ(
-		() => getPageReadQ({ readList, readResumes, sessions, orders, done, relays, setStatus, onReadQueueCount }),
-		[readList, readResumes, sessions, orders, done, relays, setStatus, onReadQueueCount],
+		() => getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }),
+		[readList, sessions, orders, done, relays, setStatus, onReadQueueCount],
 	);
 	useAutoReadQ(tick, setFailedChecks);
 	return { failedChecks };
@@ -983,8 +873,8 @@ function usePageTickQ({ readList, readResumes, sessions, orders, done, relays, s
  * record, whose foot button has no other read to keep it current. An arrival is said on the open list's status line.
  * @returns true when the list read landed
  */
-async function getPageReadQ({ readList, readResumes, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
-	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread(), readResumes()]);
+async function getPageReadQ({ readList, sessions, orders, done, relays, setStatus, onReadQueueCount }) {
+	const [read] = await Promise.all([readList(), sessions.read(), onReadQueueCount?.(), orders.reread(), done.reread(), relays.reread()]);
 	setReadStatusQ(read, setStatus);
 	return read.isGood;
 }
@@ -1274,13 +1164,15 @@ function getOrderInvalidQ(targets, text) {
 	return null;
 }
 
-/** The composer's note at rest · `rows` null → the rail not read yet, so no claim that nobody takes an order (spec §10). */
-function getOrderNoteQ({ ids, names }, rows = null) {
-	if (ids.length === 0) return rows?.some((row) => row.isSelectable) === false ? "No session can take an order right now." : "Tick a session in Sessions to address this order.";
+/**
+ * The composer's note at rest, null when it has nothing to add to the send button, which already names the recipients:
+ * no session takes an order, or a ticked one gets it at its next turn · `rows` null → the rail not read yet, so no claim that nobody takes an order (spec §10).
+ */
+function getOrderNoteQ({ ids }, rows = null) {
+	if (ids.length === 0) return rows?.some((row) => row.isSelectable) === false ? "No session can take an order right now." : null;
 	const notListening = (rows ?? []).filter((row) => ids.includes(row.id) && isNotListeningQ(row)).map((row) => row.name);
-	if (ids.length === 1) return notListening.length > 0 ? getNextTurnSentenceQ(notListening, "this") : `Goes to ${names[0]}.`;
-	const each = "Each ticked session gets its own copy.";
-	return notListening.length === 0 ? each : `${each} ${getNextTurnSentenceQ(notListening)}`;
+	if (notListening.length === 0) return null;
+	return ids.length === 1 ? getNextTurnSentenceQ(notListening, "this") : getNextTurnSentenceQ(notListening);
 }
 
 function getOrderSentStatusQ(names) {
@@ -1356,10 +1248,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	const [aim, setAim] = useStateQ(null);
 	const [composer, setComposer] = useStoredStateQ(DRAFT_STORE_Q.ORDER, EMPTY_COMPOSER_Q, getKeptDraftQ);
 	const { thread, read, showEarlier, reread } = useThreadQ({ selectedIds });
-	// a key's info line in the note slot (putOrderKeyQ) → gone once the box or the ticks next change
-	const [note, setNote] = useStateQ(null);
-	useEffectQ(() => { setNote(null); }, [selectedIds.join(",")]);
-	const setText = useCallbackQ((text) => { setNote(null); setComposer((prev) => ({ ...prev, text, error: null })); }, []);
+	const setText = useCallbackQ((text) => setComposer((prev) => ({ ...prev, text, error: null })), []);
 	const putError = useCallbackQ((error) => setComposer((prev) => ({ ...prev, error })), []);
 	const setImages = useCallbackQ((update) => setComposer((prev) => ({ ...prev, images: update(prev.images ?? []) })), []);
 	const onSent = useCallbackQ(() => { reload(); read(); }, [reload, read]);
@@ -1372,7 +1261,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	// a fresh object per press → the same order shown twice is aimed at twice
 	const aimAt = useCallbackQ((id) => setAim({ id }), []);
 	const clearAim = useCallbackQ(() => setAim(null), []);
-	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, note, setNote };
+	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend };
 }
 
 // one after another → one busy state and one refusal line at a time; the thread re-reads once
@@ -1479,18 +1368,6 @@ function putEarlierPageQ(items, page) {
 // the read comes newest order first, each order's copies together → folded as the list folds them, then read oldest first
 function getThreadEntriesQ(items) {
 	return getFoldedRowsQ(items).reverse();
-}
-
-// page-level resume record in its own region → a failed read leaves the list in place
-function useRecentResumesQ() {
-	const [resumes, setResumes] = useStateQ(window.UI.INITIAL_REGION_STATE);
-	const readResumes = useCallbackQ(() => getResumesQ({ setResumes }), []);
-	return [resumes, readResumes];
-}
-
-// newest resume Delivery rows from the server, terminal items included → a delivered item's resume stays listed
-function getResumesQ({ setResumes }) {
-	return getRegionReadQ(setResumes, "/resumes", (data) => (Array.isArray(data?.resumes) ? data.resumes : null));
 }
 
 /**
@@ -1660,7 +1537,6 @@ function QueueListQ({ queue }) {
 	return (
 		<Card className="queue-pane queue-list" title={<ScopeTitleQ scope={scope} onOpen={() => queue.setView("sessions")} />}
 			sub={queue.list.data === null ? null : `${visible.filter((item) => item.status === "open").length} waiting`}
-			info={<DeskKeysQ keys={queue.keys} />} infoLabel="Keyboard shortcuts" infoTitle="Keyboard shortcuts"
 			right={<ListHeadEndQ queue={queue} items={loaded} />}
 			bar={<><NamesNoteQ />{isAccountAxisShownQ(loaded, queue.filter) && <QueueFilterBarQ items={loaded} filter={queue.filter} onFilter={queue.setFilter} />}</>}
 			foot={<ListFootQ queue={queue} offView={offView} onShowNew={putNewRowInViewQ} />} isFlush>
@@ -1782,20 +1658,6 @@ function ViewBackQ({ queue }) {
 	);
 }
 
-/** The key list behind the list head's ⓘ (spec §11) and the switch that turns the single keys off (WCAG 2.1.4). */
-function DeskKeysQ({ keys }) {
-	return (
-		<div className="flex flex-col gap-2">
-			<label className="inline-flex items-center gap-2 font-medium">
-				<window.UI.Checkbox isInLabel isChecked={keys.isOn} onChange={keys.toggle} ariaLabel="Single-key shortcuts" />
-				Single-key shortcuts
-			</label>
-			<p className="fs-meta text-dim">Letters and digits work outside text fields. Enter, Esc and Cmd / Ctrl + Enter work anywhere.</p>
-			<dl className="queue-keys">{DESK_KEY_LIST_Q.map((row) => <React.Fragment key={row.keys}><dt>{row.keys}</dt><dd>{row.does}</dd></React.Fragment>)}</dl>
-		</div>
-	);
-}
-
 // the scope the ticks set: All sessions with none, else every ticked name; a tick the rail has not listed yet → its id prefix
 function getScopeTitleQ(rows, ids) {
 	if (ids.length === 0) return "All sessions";
@@ -1829,7 +1691,7 @@ function isThreadSettledQ(thread) {
 // nothing in either part (spec §10): the empty queue, the account filter's no-match, or the ticked sessions' nothing
 function ListEmptyQ({ queue, items }) {
 	const { EmptyState } = window.UI;
-	if (items.length === 0) return <EmptyState message="Nothing is waiting for you" hint={`Reports, decisions and relays from sessions show here. The page checks every ${POLL_Q.MS / 1000} seconds.`} />;
+	if (items.length === 0) return <EmptyState message="Nothing is waiting for you" />;
 	if (queue.filter.profile) return <EmptyState kind="no-results" message="No items match these filters." onReset={() => queue.setFilter(DEFAULT_FILTER_Q)} />;
 	return <EmptyState message={getTickedEmptyQ(queue.sessions)} action={<button type="button" className="btn ghost sm" onClick={queue.sessions.clear}>Show all sessions</button>} />;
 }
@@ -2000,7 +1862,7 @@ function BandCountQ({ count, hasMore }) {
 }
 
 // an order's row shows its entry in Orders, the list staying (spec §9.2); every other row opens its sheet in the list's place
-// who, then what (spec §4.2): one line on its band's columns (`cols`), an empty cell of a drawn column keeping its width; an arrival paints no mark (§4.4)
+// who, then what (spec §4.2): one line on its band's columns (`cols`), an empty fact cell keeping its width, a row with no tag giving that column to its title; an arrival paints no mark (§4.4)
 // a refused relay's row (layout §1) the same, `names` resolving its id prefixes
 function QueueRowQ({ row, names = null, isSelected, isNew = false, cols, view, onSelect, onOrder, onSeen }) {
 	const { Icon, MachineString, formatKstDateTime } = window.UI;
@@ -2016,7 +1878,8 @@ function QueueRowQ({ row, names = null, isSelected, isNew = false, cols, view, o
 			<span className="queue-row-id">{item && <MachineString>{getItemNumberQ(item)}</MachineString>}</span>
 			{view.isNameShown && <span className="queue-row-who"><RowWhoQ row={row} names={names} /></span>}
 			{getRowTitleQ(row, view.isNameShown, names)}
-			{cols.includes("tag") && <span className="queue-row-tag"><RowTagsQ tags={cells.tags} /></span>}
+			{/* no tag on this row → no cell: its title takes the band's tag column too (base.css) */}
+			{cols.includes("tag") && cells.tags.length > 0 && <span className="queue-row-tag"><RowTagsQ tags={cells.tags} /></span>}
 			{cols.includes("fact") && <span className="queue-row-fact">{cells.fact}</span>}
 			<span className="queue-row-age" title={formatKstDateTime(at)}>{getRowAgeQ(at)}</span>
 			{/* a display class → Icon sets no inline display, so the phone's rule can leave the chevron out */}
@@ -3160,7 +3023,7 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error }) {
 			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
 			buttons={[...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
 			note={<ComposerNoteQ error={error ?? draft.error} rest={rest} />}
-			later={{ label: "Answer later", keyName: "l", onPress: () => queue.later(item.id) }} isInSheet />
+			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
 }
 
@@ -3212,9 +3075,9 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 	return (
 		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}<window.UI.NoWrap>{item.session.name}</window.UI.NoWrap>{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
 			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
-			buttons={[{ label: "Mark as read", isInk: !hasContent, keyName: "e", onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
+			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}
-			later={{ label: "Read later", keyName: "l", onPress: () => queue.later(item.id) }} isInSheet />
+			later={{ label: "Read later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
 }
 
@@ -3244,9 +3107,9 @@ function putInvalidQ(queue, id, message, targetId) {
  * One composer for every field the owner writes in: label, the box and its buttons on one row, the reserved note line.
  * Buttons are always enabled; while sending they read `Sending…` and carry aria-disabled. Cmd / Ctrl + Enter presses the ink button.
  * @param field - `{ id, label }` of the box; null → buttons alone
- * @param buttons - `{ label, isInk, keyName, onPress, parts, describedBy }` in order, the ink one last; `keyName` = the desk key that presses it (getDeskKeyQ): a letter, or `send` for Cmd / Ctrl + Enter;
+ * @param buttons - `{ label, isInk, keyName, onPress, parts, describedBy }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
  *   `parts` (getSendPartsQ) → the label may be cut to its row, the whole label in the button's title
- * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, keyName, onPress }`
+ * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, onPress }`
  * @param head - a line above the label (a decision's approval line); `trayNote` - the image lines' own line under the field row (a decision's tray line)
  */
 function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
@@ -3312,10 +3175,10 @@ function ComposeButtonsQ({ buttons, isBusy, later }) {
 
 // the note line's end in words; first in a phone sheet's button row as the clock glyph, named and titled by its words → the commits keep one row at 360
 function LaterButtonQ({ later, isBusy, isInRow = false }) {
-	if (!isInRow) return <button type="button" className="btn ghost sm queue-later" data-key={later.keyName} disabled={isBusy} onClick={later.onPress}>{later.label}</button>;
+	if (!isInRow) return <button type="button" className="btn ghost sm queue-later" disabled={isBusy} onClick={later.onPress}>{later.label}</button>;
 	const { Icon } = window.UI;
 	return (
-		<button type="button" className="btn ghost icon queue-later" aria-label={later.label} title={`${later.label} (L)`} data-key={later.keyName} disabled={isBusy} onClick={later.onPress}>
+		<button type="button" className="btn ghost icon queue-later" aria-label={later.label} title={later.label} disabled={isBusy} onClick={later.onPress}>
 			<Icon name="clock" size={16} />
 		</button>
 	);
@@ -3491,18 +3354,16 @@ function ResumeLineQ({ resume, profileLabel }) {
 
 /**
  * The Sessions rail (spec §9.1): the All sessions band, the live and unreachable rows, the Ended band and its rows when open.
- * A row button scopes the list (the Session filter); its box ticks a recipient. Foot: the recent automatic resumes.
+ * A row button scopes the list (the Session filter); its box ticks a recipient. Foot: how many rows the read holds when it holds only the most recent.
  */
 function SessionsRegionQ({ queue }) {
 	const { Card, RegionUnavailable, LoadingPlaceholder, getRegionView } = window.UI;
 	const { sessions } = queue;
 	const view = getRegionView(sessions.region);
 	const rows = view === "ready" ? sessions.region.data.sessions : [];
-	const endedCount = rows.filter((row) => row.state === "exited").length;
-	// a rail not read yet states no count (as getOrderNoteQ with no rows)
-	const sub = view === "ready" ? `${rows.length - endedCount} live · ${endedCount} ended` : undefined;
+	// no count in the head: the rows are the live sessions and the Ended band counts the rest
 	return (
-		<Card className="queue-pane queue-sessions" title={<><ViewBackQ queue={queue} />Sessions</>} sub={sub} bar={<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.FULL}</p>}
+		<Card className="queue-pane queue-sessions" title={<><ViewBackQ queue={queue} />Sessions</>} bar={<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.FULL}</p>}
 			foot={<RailFootQ queue={queue} />} isFlush>
 			{view === "loading" && <div className="queue-loading"><LoadingPlaceholder label="sessions" /></div>}
 			{view === "error" && <RegionUnavailable source={SESSIONS_Q.SOURCE} error={sessions.region.error} isBusy={sessions.region.busy} onRetry={sessions.read} />}
@@ -3521,7 +3382,7 @@ function SessionsBodyQ({ queue, rows }) {
 		<>
 			<p id={RAIL_HINT_Q.ID} hidden>{RAIL_HINT_Q.TEXT}</p>
 			<AllSessionsBandQ rows={rows} sessions={sessions} notReceived={[...view.notReceived.values()].reduce((sum, count) => sum + count, 0)} />
-			{live.length === 0 && <EmptyState message="No connected sessions" hint="A session appears here once it has received its first prompt." />}
+			{live.length === 0 && <EmptyState message="No connected sessions" />}
 			{live.map((row) => <SessionRailRowQ key={row.id} row={row} view={view} sessions={sessions} />)}
 			{ended.length > 0 && <EndedBandQ rows={ended} isOpen={sessions.isEndedShown} onToggle={() => sessions.setEndedShown(!sessions.isEndedShown)} />}
 			{sessions.isEndedShown && ended.map((row) => <SessionRailRowQ key={row.id} row={row} view={view} sessions={sessions} />)}
@@ -3719,8 +3580,7 @@ function ThreadQ({ orders, names, pageNames, busy }) {
 // spec §10 → Order view, no entry in scope
 function ThreadEmptyQ({ names }) {
 	const { EmptyState } = window.UI;
-	if (names.length === 0) return <EmptyState message="No orders yet" hint="Tick a session in Sessions and write the first one below." />;
-	return <EmptyState message={`No orders to ${getNameListQ(names)} yet`} hint="Write the first one below." />;
+	return <EmptyState message={names.length === 0 ? "No orders yet" : `No orders to ${getNameListQ(names)} yet`} />;
 }
 
 // opens at its end · stays there as orders are added only if it was there · an earlier page keeps the entries on screen where they are
@@ -4012,7 +3872,7 @@ function OrderComposerQ({ queue, targets, rows = [], box, tray, isReady = true }
 		<ComposerQ field={{ id: ORDERS_Q.BOX_ID, label: <OrderLabelQ rows={rows.filter((row) => targets.ids.includes(row.id))} /> }} tray={tray}
 			text={box.text} onText={onText} isBusy={box.isBusy}
 			buttons={[{ label: getSendLabelQ(parts), parts, isInk: box.text.trim() !== "" && targets.ids.length > 0, keyName: "send", onPress: onSend }]}
-			note={<ComposerNoteQ error={box.error} info={changed ?? orders.note} tray={tray} fieldId={ORDERS_Q.BOX_ID} rest={getOrderNoteQ(targets, isReady ? rows : null)} />} />
+			note={<ComposerNoteQ error={box.error} info={changed} tray={tray} fieldId={ORDERS_Q.BOX_ID} rest={getOrderNoteQ(targets, isReady ? rows : null)} />} />
 	);
 }
 
@@ -4292,49 +4152,7 @@ function usePageDropGuardQ() {
 function RailFootQ({ queue }) {
 	const { sessions } = queue;
 	const hasMore = sessions.region.data?.hasMore === true;
-	return (
-		<>
-			<RecentResumesQ region={queue.resumes} onRead={queue.readResumes} />
-			{hasMore && <span className="fs-meta text-dim">{`Showing the ${sessions.region.data.sessions.length} most recent`}</span>}
-		</>
-	);
-}
-
-/**
- * Recent automatic resumes newest first, in a drawer from the rail foot → quota spent without a click stays one press away.
- * @param onRead - reads the record again: Retry, and each opening of the drawer (spec §4.4)
- */
-function RecentResumesQ({ region, onRead }) {
-	const { RegionUnavailable, DetailSurface, TONE_GLYPH, getRegionView } = window.UI;
-	const [isOpen, setOpen] = useStateQ(false);
-	const view = getRegionView(region);
-	if (view === "error") return <RegionUnavailable source="recent automatic resumes" error={region.error} isBusy={region.busy} onRetry={onRead} />;
-	if (view === "loading" || region.data.length === 0) return null;
-	const hasFailed = region.data.some((resume) => RESUME_RESULT_LABEL_Q[resume.result] === "failed");
-	return (
-		<>
-			<button type="button" className="btn ghost sm" onClick={() => { setOpen(true); onRead(); }}>
-				{hasFailed && <span className="text-warn">{TONE_GLYPH.warn}</span>}
-				{`Automatic resumes ${region.data.length}`}
-			</button>
-			<DetailSurface open={isOpen} onClose={() => setOpen(false)} title="Recent automatic resumes">
-				<RecentResumeListQ resumes={region.data} />
-			</DetailSurface>
-		</>
-	);
-}
-
-function RecentResumeListQ({ resumes }) {
-	return (
-		<ul className="fs-body">
-			{resumes.map((resume) => (
-				<li key={`${resume.item.id}-${resume.attempt}-${resume.sentAt}`}>
-					<ResumeLineQ resume={resume} profileLabel={getSessionPlaceQ(resume.session)} />
-					<span className="fs-meta text-dim">{` — ${resume.item.title}`}</span>
-				</li>
-			))}
-		</ul>
-	);
+	return hasMore ? <span className="fs-meta text-dim">{`Showing the ${sessions.region.data.sessions.length} most recent`}</span> : null;
 }
 
 const RELAY_REDACTED_Q = "Text redacted";

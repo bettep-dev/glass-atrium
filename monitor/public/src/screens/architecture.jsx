@@ -1331,22 +1331,11 @@ function MermaidCanvas({
 		[onSelectNode],
 	);
 
-	// 키보드 탐색 — +/- 줌, 화살표 팬, 0 기본 보기 복귀. 캔버스 포커스 시 동작 (touch/mouse 동등 a11y).
+	// the arrows pan the focused canvas (keyboard reach of a drag); zoom and reset are the cluster's buttons, never a single key
 	const handleKeyDown = useCallbackAR(
 		(e) => {
 			const PAN_STEP = 40;
 			switch (e.key) {
-				case "+":
-				case "=":
-					zoomBy(1.25);
-					break;
-				case "-":
-				case "_":
-					zoomBy(0.8);
-					break;
-				case "0":
-					resetView();
-					break;
 				case "ArrowUp":
 					panBy(0, PAN_STEP);
 					break;
@@ -1364,7 +1353,7 @@ function MermaidCanvas({
 			}
 			e.preventDefault();
 		},
-		[zoomBy, resetView, panBy],
+		[panBy],
 	);
 
 	if (renderState.status === "rendering" || renderState.status === "idle") {
@@ -1408,7 +1397,7 @@ function MermaidCanvas({
 						className="btn icon"
 						onClick={() => zoomBy(1.25)}
 						aria-label="Zoom in"
-						title="Zoom in (+)"
+						title="Zoom in"
 					>
 						<ArchIconAR name="plus" />
 					</button>
@@ -1417,7 +1406,7 @@ function MermaidCanvas({
 						className="btn icon"
 						onClick={() => zoomBy(0.8)}
 						aria-label="Zoom out"
-						title="Zoom out (−)"
+						title="Zoom out"
 					>
 						<ArchIconAR name="minus" />
 					</button>
@@ -1426,7 +1415,7 @@ function MermaidCanvas({
 						className="btn sm"
 						onClick={resetView}
 						aria-label="Reset diagram view"
-						title="Reset view (0)"
+						title="Reset view"
 					>
 						<ArchIconAR name="maximize" />
 						Reset
@@ -3103,8 +3092,8 @@ function PartHealthRowAR({ row, isFolded = false, freshness, nodeIndex, onSelect
 				)}
 			</span>
 			{box ? (
-				<button type="button" className="btn ghost sm" onClick={() => onSelectNode(box.nodeId)} aria-label={`Open ${box.label} for ${row.name}`}>
-					Open box
+				<button type="button" className="btn ghost icon" onClick={() => onSelectNode(box.nodeId)} aria-label={`Open ${box.label} for ${row.name}`} title={`Open ${box.label}`}>
+					<ArchIconAR name="arrow-up-right" />
 				</button>
 			) : (
 				<span />

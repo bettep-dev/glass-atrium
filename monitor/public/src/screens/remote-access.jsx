@@ -973,7 +973,7 @@ function DevicesCardRA({ devices, limit, foot, onChanged, onRemoveAll }) {
 		<Card title="Registered devices" sub={`${devices.length} of ${limit}`} right={removeAll} foot={foot} isFlush>
 			{hasTable
 				? <DeviceTableRA devices={devices} pendingId={act.pendingId} onRemove={onRemove} />
-				: <EmptyState message="No device registered" hint="A device appears here once it registers." />}
+				: <EmptyState message="No device registered" />}
 			{act.error && <div className="p-card-pad"><ActErrorRA error={act.error} /></div>}
 		</Card>
 	);
