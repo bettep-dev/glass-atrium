@@ -65,6 +65,7 @@ make_sandbox() {
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
+  cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
 
   PG_RECORD="${SANDBOX}/pg-report.jsonl"
   export PG_RECORD
@@ -310,14 +311,20 @@ argv_value_after() {
   awk -v flag="${1}" '$0 == flag { getline; print; exit }' "${STUB_ARGV_DUMP}"
 }
 
-@test "AC1 the model invocation carries a Write-less tool set" {
+@test "AC1 the model invocation carries no tools and no bypass mode" {
   make_sandbox
   seed_raw alpha.md
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
 
-  [ "$(argv_value_after '--tools')" = "Read,Glob,Grep" ]
+  # An EMPTY built-in tool list: the shell inlines every raw, so the model needs no Read — and a
+  # Read under a bypass mode could reach any file this cron's user can read.
+  grep -qx -- '--tools' "${STUB_ARGV_DUMP}"
+  [ "$(argv_value_after '--tools')" = "" ]
+  [ "$(argv_value_after '--permission-mode')" = "dontAsk" ]
+  run grep -c -- 'bypassPermissions' "${STUB_ARGV_DUMP}"
+  [ "$output" -eq 0 ]
   # Nowhere in the argv, not merely absent from the allowlist: a Write grant reaching the model by
   # any other flag is the same failure.
   run grep -c -- 'Write' "${STUB_ARGV_DUMP}"
@@ -709,4 +716,34 @@ load_ancestor_walk() {
   [[ "$output" == *"envelope oversize (oversize-note)"* ]] || return 1
   log_body | grep -q '\[wiki-envelope-oversize\]'
   grep -q '"status":"error"' "${PG_RECORD}"
+}
+
+
+@test "the raw content reaches the prompt inside this run's nonce fences" {
+  make_sandbox
+  seed_raw alpha.md
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  grep -qE -- '^-----GA-WIKI-RAW-BEGIN nonce=[0-9a-f]{32} idx=1-----$' "${STUB_ARGV_DUMP}"
+  grep -qx -- 'raw body of alpha.md' "${STUB_ARGV_DUMP}"
+  grep -qE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=1-----$' "${STUB_ARGV_DUMP}"
+}
+
+@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
+  make_sandbox
+  seed_raw alpha.md
+  write_template \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    '---' 'title: alpha' '---' 'leaked AKIAABCDEFGHIJKLMNOP here' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [ "$(notes_file_count)" -eq 0 ]
+  log_body | grep -q 'withheld: secret pattern SEC-001'
+  grep -q 'alpha.md' "${WIKI_ROOT}/index/compile-skips.tsv"
 }
