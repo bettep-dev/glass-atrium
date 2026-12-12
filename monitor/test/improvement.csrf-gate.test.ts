@@ -3,8 +3,10 @@
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/improvement.csrf-gate.test.ts
 //
 // Coverage:
-//   - gate leg · sec-fetch-site decision rows (same-origin / none / cross-site / same-site)
-//   - gate leg · origin fallback rows (absent / loopback / foreign / opaque / unparseable)
+//   - gate leg · sec-fetch-site decision rows (same-origin passes; none / cross-site / same-site refused)
+//   - gate leg · origin fallback rows (absent / the page's own origin / loopback on another port /
+//     foreign / opaque / unparseable)
+//   - read gate · an Origin-only read (no fetch metadata) passes only from the page's own origin
 //   - gate leg · header-absence pass-through (curl + agent paths)
 //   - read gate · API GET/HEAD from another site, or as an image/script/frame load, refused; page fetch, typed address, curl pass
 //   - form leg · a form content type (urlencoded, multipart, text/plain), empty or filled → 415 before any handler,
@@ -31,11 +33,14 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { buildApp } from "../src/server/app.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { REVIEWED_ROUTES } from "../src/server/remote/route-classes.js";
-import { BODY_LIMIT_BYTES, registerRequestGuards } from "../src/server/request-guards.js";
+import { BODY_LIMIT_BYTES, getLoopbackPageOrigins, registerRequestGuards } from "../src/server/request-guards.js";
 
 
 const EVIL_ORIGIN = "https://evil.example";
-const LOOPBACK_ORIGIN = "http://127.0.0.1:16145";
+const MONITOR_PORT = 16145;
+const LOOPBACK_ORIGIN = `http://127.0.0.1:${MONITOR_PORT}`;
+// another local server's page: loopback, but not the monitor's port
+const OTHER_PORT_ORIGIN = "http://127.0.0.1:3000";
 const MUTATION_URL = "/api/test/mutate";
 const READ_URL = "/api/test/read";
 
@@ -43,7 +48,7 @@ let app: FastifyInstance;
 
 before(async () => {
   app = Fastify({ logger: false });
-  registerRequestGuards(app);
+  registerRequestGuards(app, getLoopbackPageOrigins(MONITOR_PORT));
   app.post(MUTATION_URL, async () => ({ ok: true }));
   app.get(READ_URL, async () => ({ ok: true }));
   await app.ready();
@@ -90,8 +95,7 @@ test("gate: cross-origin JSON with sec-fetch-site cross-site → 403", async () 
   assert.strictEqual(status, 403);
 });
 
-// same-site (same host, different port) never reaches the port-agnostic loopback rule — the
-// intended asymmetry between rule 2 and rule 4.
+// same-site (same host, different port) is refused by the fetch-metadata rule before any Origin rule.
 test("gate: sec-fetch-site same-site → 403 even from a loopback origin", async () => {
   const status = await postMutation(
     { "content-type": "application/json", origin: LOOPBACK_ORIGIN, "sec-fetch-site": "same-site" },
@@ -175,20 +179,28 @@ test("gate: same-origin UI click → passes", async () => {
   assert.strictEqual(status, 200);
 });
 
-test("gate: address bar / bookmark (sec-fetch-site none) → passes", async () => {
+// A typed address or bookmark never sends a mutation: a request claiming `none` is not the page.
+test("gate: sec-fetch-site none on a mutation → 403", async () => {
   const status = await postMutation(
     { "content-type": "application/json", "sec-fetch-site": "none" },
     "{}",
   );
-  assert.strictEqual(status, 200);
+  assert.strictEqual(status, 403);
 });
 
-test("gate: older browser on loopback origin (no sec-fetch) → passes", async () => {
-  const status = await postMutation(
-    { "content-type": "application/json", origin: LOOPBACK_ORIGIN },
-    "{}",
-  );
-  assert.strictEqual(status, 200);
+test("gate: older browser on the page's own origin (no sec-fetch) → passes, on every loopback name", async () => {
+  for (const origin of [LOOPBACK_ORIGIN, `http://localhost:${MONITOR_PORT}`, `http://[::1]:${MONITOR_PORT}`]) {
+    const status = await postMutation({ "content-type": "application/json", origin }, "{}");
+    assert.strictEqual(status, 200, origin);
+  }
+});
+
+// Another local server's page (a dev server, a tool's UI) is loopback too, but not the monitor.
+test("gate: older browser on a loopback origin at another port, or https, (no sec-fetch) → 403", async () => {
+  for (const origin of [OTHER_PORT_ORIGIN, "http://localhost:8080", `https://127.0.0.1:${MONITOR_PORT}`]) {
+    const status = await postMutation({ "content-type": "application/json", origin }, "{}");
+    assert.strictEqual(status, 403, origin);
+  }
 });
 
 test("gate: older browser on a foreign origin (no sec-fetch) → 403", async () => {
@@ -244,6 +256,15 @@ describe("read gate on API GET and HEAD", () => {
     for (const dest of ["image", "script", "style", "iframe", "object"]) {
       const res = await read({ "sec-fetch-site": "same-origin", "sec-fetch-dest": dest });
       assert.strictEqual(res.statusCode, 403, dest);
+    }
+  });
+
+  test("an Origin-only read (no fetch metadata) passes only from the page's own origin", async () => {
+    assert.strictEqual((await read({ origin: LOOPBACK_ORIGIN })).statusCode, 200);
+    for (const origin of [OTHER_PORT_ORIGIN, EVIL_ORIGIN, "null"]) {
+      const res = await read({ origin });
+      assert.strictEqual(res.statusCode, 403, origin);
+      assert.deepEqual(res.json(), { error: "cross_origin_read_blocked" });
     }
   });
 

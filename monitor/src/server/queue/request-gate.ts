@@ -2,7 +2,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from "fastify";
 
-import { MUTATION_METHODS, type PageOriginSignal, getPageOriginSignal, isPageRead } from "../request-guards.js";
+import { MUTATION_METHODS, type PageOriginSignal, getLoopbackPageOrigins, getPageOriginSignal, isPageRead } from "../request-guards.js";
 
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
 
@@ -62,7 +62,7 @@ export function buildPageOriginHook(pageOrigins: ReadonlySet<string>): onRequest
 
 /** Origins the monitor page is served from: every allowlisted loopback name at the monitor port, plain http. */
 export function getPageOrigins(port: number): ReadonlySet<string> {
-  return new Set(LOOPBACK_HOSTNAMES.map((hostname) => `http://${hostname}:${port}`));
+  return getLoopbackPageOrigins(port);
 }
 
 // no context → the loopback instance, today's sets unchanged
