@@ -1,9 +1,9 @@
 # Glass Atrium — Python dependency DECLARATION set.
 #
 # The end-user install never reads this file: its EXECUTED set is the GA_PYTHON_IMPORTS
-# array in lib/ga-deps.sh, which the dependency-bootstrap preflight installs unpinned.
-# test/python-deps-parity.bats binds the two by package name, so adding a package means
-# editing BOTH — the suite stays red until it does.
+# array in lib/ga-deps.sh, which the dependency-bootstrap preflight installs with these same
+# exact pins. test/python-deps-parity.bats binds the two by package name AND pin, so adding or
+# bumping a package means editing BOTH — the suite stays red until it does.
 # The test-python CI job installs this file as written, so the exact pins below are the
 # versions CI tests against (scripts/test/ci-python-deps-source.bats).
 #
