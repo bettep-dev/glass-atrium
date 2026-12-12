@@ -14,6 +14,12 @@
 
 [English](README.md) · [한국어](README.ko.md) · **中文** · [日本語](README.ja.md)
 
+> [!NOTE]
+> **一览：安装会改动什么，以及如何撤销**
+> - **会安装：** 缺少的依赖（通过 Homebrew，逐项征得同意）、`~/.glass-atrium` 中的框架文件、`~/.claude` 中的逐文件链接和钩子配置（`settings.json` 会先备份）、位于 `http://127.0.0.1:16145` 的本地监控及其 PostgreSQL 数据库，以及 shell rc 中的一行 PATH。
+> - **会自动运行：** 五个 launchd 任务。监控、日志轮转和数据库备份始终运行；autoagent-cycle 和 wiki-compile 会按计划调用 Claude，可用 `glass-atrium daemons off <名称>` 关闭。
+> - **如何撤销：** `glass-atrium uninstall`（或菜单中的 **Uninstall**）会停止这些任务，删除链接、钩子配置和 PATH 行，并在备份后删除数据库。`~/.glass-atrium` 和你自己的文件会保留。详见[卸载](#卸载)。
+
 - 由单个编排器（orchestrator）统一监督和掌控一支专业智能体队伍。
   - 绝不允许智能体之间相互移交任务、最终陷入失控的结构。
 - 编排器接到一次请求后，将其分解并委派给一支专业智能体团队，再汇总各方结果。
