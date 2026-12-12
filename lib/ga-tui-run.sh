@@ -441,7 +441,7 @@ build_monitor() {
   # EVERY failure path (npm-absent + build-failure) — one uniform build code so the FAIL
   # panel reads identically regardless of which precondition failed.
   if ! command -v npm >/dev/null 2>&1; then
-    printf 'FATAL: npm not found — monitor build needs Node.js (install Node 24, then re-run bootstrap)\n' >&2
+    printf 'FATAL: npm not found — monitor build needs Node.js (install Node 24 or newer, then re-run bootstrap)\n' >&2
     return "${BOOTSTRAP_EXIT_BUILD}"
   fi
   # npm-ci self-heal of a partial install (DB present + node_modules absent perpetuates a tree
