@@ -1,4 +1,4 @@
-// Owner routes of the queue (/api/queue/owner/*): no sign-in; every state change (message send included) must come from the monitor's own page.
+// Owner routes of the queue (/api/queue/owner/*): no sign-in; every request, read or state change (message send included), must come from the monitor's own page.
 // A child of the queue plugin → the Host allowlist runs before the page-origin hook, which a DNS-rebound page would pass.
 
 import type { FastifyInstance, FastifyRequest } from "fastify";

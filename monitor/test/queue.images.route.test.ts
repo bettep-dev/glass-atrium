@@ -757,7 +757,7 @@ describe("image serve", () => {
   }
 
   function getDownload(id: string, query = "?download=1"): Promise<LightMyRequestResponse> {
-    return send("GET", `/api/queue/owner/images/${id}${query}`, undefined, {});
+    return send("GET", `/api/queue/owner/images/${id}${query}`);
   }
 
   test("both dispositions serve the stored bytes with the sniffed type, nosniff, the same-origin resource policy and exactly the sandbox policy", async () => {
@@ -811,8 +811,8 @@ describe("image serve", () => {
   });
 
   test("an unknown id answers 404 and a malformed id 400", async () => {
-    assert.equal((await send("GET", `/api/queue/owner/images/${randomUUID()}`, undefined, {})).statusCode, 404);
-    assert.equal((await send("GET", "/api/queue/owner/images/..%2F..%2Fetc%2Fpasswd", undefined, {})).statusCode, 400);
+    assert.equal((await send("GET", `/api/queue/owner/images/${randomUUID()}`)).statusCode, 404);
+    assert.equal((await send("GET", "/api/queue/owner/images/..%2F..%2Fetc%2Fpasswd")).statusCode, 400);
   });
 });
 
@@ -823,10 +823,10 @@ describe("images on a send", () => {
     const sent = await send("POST", "/api/queue/owner/messages/send", { sessionIds: targets, text: "Fix the header.", attachmentIds: ids });
     assert.equal(sent.statusCode, 201, sent.body);
     for (const created of sent.json().items) {
-      const view = (await send("GET", `/api/queue/owner/items/${created.id}`, undefined, {})).json();
+      const view = (await send("GET", `/api/queue/owner/items/${created.id}`)).json();
       assert.deepEqual(view.attachments.map((image: { id: string; name: string }) => [image.id, image.name]), [[ids[0], "first.png"], [ids[1], "second.png"]]);
     }
-    const history = (await send("GET", `/api/queue/owner/orders?sessionIds=${targets[0]}`, undefined, {})).json();
+    const history = (await send("GET", `/api/queue/owner/orders?sessionIds=${targets[0]}`)).json();
     assert.deepEqual(history.items[0].attachments.map((image: { id: string }) => image.id), ids);
   });
 
@@ -874,7 +874,7 @@ describe("images on a report reply", () => {
     const id = await uploadPngId("marked.png");
     const response = await send("POST", `/api/queue/owner/items/${reportId}/reply`, { text: "See the red box.", attachmentIds: [id] });
     assert.equal(response.statusCode, 200, response.body);
-    const view = (await send("GET", `/api/queue/owner/items/${reportId}`, undefined, {})).json();
+    const view = (await send("GET", `/api/queue/owner/items/${reportId}`)).json();
     assert.deepEqual(view.attachments.map((image: { id: string }) => image.id), [id]);
   });
 
@@ -898,8 +898,8 @@ describe("images on a decision answer", () => {
       const id = await uploadPngId("marked.png");
       const response = await send("POST", `/api/queue/owner/items/${decisionId}/answer`, { code: "R1", text: "See the red box.", attachmentIds: [id] });
       assert.equal(response.statusCode, 200, `approval ${isApprovalClass}: ${response.body}`);
-      const ownerView = (await send("GET", `/api/queue/owner/items/${decisionId}`, undefined, {})).json();
-      const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`, undefined, {})).json();
+      const ownerView = (await send("GET", `/api/queue/owner/items/${decisionId}`)).json();
+      const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`)).json();
       const session = (await send("GET", `/api/queue/items/${decisionId}?sessionId=${sessionId}`, undefined, {})).json();
       assert.deepEqual(
         [getAttachedIds(ownerView), getAttachedIds(done.items[0]), session.attachments.map((image: { path: string }) => image.path)],
@@ -1009,8 +1009,8 @@ describe("images on the session-side read", () => {
     assert.equal(answered.statusCode, 200, answered.body);
 
     const session = (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`, undefined, {})).json();
-    const ownerView = (await send("GET", `/api/queue/owner/items/${itemId}`, undefined, {})).json();
-    const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`, undefined, {})).json();
+    const ownerView = (await send("GET", `/api/queue/owner/items/${itemId}`)).json();
+    const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`)).json();
     const getMarks = (view: { attachments: Array<{ id: string; uploader: string }> }) => view.attachments.map((image) => [image.id, image.uploader]);
     assert.deepEqual(session.uploads, [{ id: uploadId, name: "failing-test.png" }]);
     assert.deepEqual(session.attachments.map((image: { id: string; path: string }) => [image.id, image.path]), [[ownerId, path.join(imageDir, `${ownerId}.png`)]]);

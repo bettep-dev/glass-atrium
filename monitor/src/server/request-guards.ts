@@ -189,6 +189,28 @@ export function getPageOriginSignal(headers: IncomingHttpHeaders, allowedOrigins
   return parsed !== null && allowedOrigins.has(parsed) ? "origin" : null;
 }
 
+// same-origin = the page's own fetch, <img> or link · none = a typed address or bookmark, which no other page and no script can produce
+const PAGE_READ_SITES: ReadonlySet<string> = new Set(["same-origin", "none"]);
+
+/**
+ * Read-side twin of getPageOriginSignal for owner reads: the request must come from the monitor's own page.
+ * Sec-Fetch-Site decides when present; otherwise an Origin, or with none a Referer, must name one of `allowedOrigins`
+ * (a same-origin GET carries no Origin). None of the three → false, so a header-less caller reads nothing.
+ * @param allowedOrigins - serialized origins (`http://127.0.0.1:<port>`) the monitor page is served from
+ */
+export function isPageRead(headers: IncomingHttpHeaders, allowedOrigins: ReadonlySet<string>): boolean {
+  const site = getHeader(headers, "sec-fetch-site");
+  if (site !== undefined) {
+    return PAGE_READ_SITES.has(site.trim().toLowerCase());
+  }
+  const source = getHeader(headers, "origin") ?? getHeader(headers, "referer");
+  if (source === undefined) {
+    return false;
+  }
+  const parsed = getSerializedOrigin(source);
+  return parsed !== null && allowedOrigins.has(parsed);
+}
+
 /** A duplicated header arrives as an array — the first value decides, so a second copy cannot slip the check. */
 function getHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
   const value = headers[name];

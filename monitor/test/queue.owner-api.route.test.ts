@@ -173,8 +173,27 @@ describe("page origin", () => {
     }
   });
 
-  test("owner reads need no sign-in and no page-origin header", async () => {
-    assert.equal((await send("GET", "/api/queue/owner/items?limit=1", undefined, { headers: {} })).statusCode, 200);
+  test("an owner read needs no sign-in, and is answered only to the monitor's own page", async () => {
+    const itemId = await seedDecision(await seedSession());
+    const rows: Array<{ name: string; headers: Record<string, string>; status: number }> = [
+      { name: "fetch metadata same-origin", headers: { "sec-fetch-site": "same-origin" }, status: 200 },
+      { name: "fetch metadata none (address bar)", headers: { "sec-fetch-site": "none" }, status: 200 },
+      { name: "Referer only, the page at the monitor port", headers: { referer: `http://127.0.0.1:${PORT}/` }, status: 200 },
+      { name: "Origin only, localhost at the monitor port", headers: { origin: `http://localhost:${PORT}` }, status: 200 },
+      { name: "no page signal at all", headers: {}, status: 403 },
+      { name: "fetch metadata cross-site", headers: { "sec-fetch-site": "cross-site" }, status: 403 },
+      { name: "fetch metadata same-site", headers: { "sec-fetch-site": "same-site" }, status: 403 },
+      { name: "a Referer on another port", headers: { referer: `http://127.0.0.1:${PORT + 1}/` }, status: 403 },
+      { name: "a foreign Origin beside the page's Referer", headers: { origin: "https://evil.example", referer: `http://127.0.0.1:${PORT}/` }, status: 403 },
+    ];
+    const urls = ["/api/queue/owner/items?limit=1", `/api/queue/owner/items/${itemId}`, `/api/queue/owner/items/${itemId}/scan-approval`, "/api/queue/owner/sessions", "/api/queue/owner/resumes", "/api/queue/owner/orders?kind=item"];
+    for (const row of rows) {
+      for (const url of urls) {
+        const response = await send("GET", url, undefined, { headers: row.headers });
+        // an admitted read may still answer 4xx of its own (an item with no scan request); only the gate answers not_page_origin
+        assert.equal(response.statusCode === 403 && response.json().error === "not_page_origin", row.status === 403, `${row.name} ${url}: ${response.statusCode} ${response.body}`);
+      }
+    }
   });
 
   test("a foreign Host is refused on owner and session routes even with same-origin fetch metadata", async () => {
