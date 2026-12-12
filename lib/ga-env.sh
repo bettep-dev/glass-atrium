@@ -216,10 +216,10 @@ ga_init_env() {
   # manifest-membership rows, and adds one to test/install-acceptance.sh's derived EXPECTED_BINDING_COUNT, which
   # then exceeds the bindings actually wired. test/hook-matcher-shape-invariant.bats::binding_matchers is the
   # one parser that skips comments. Any note about a row belongs in THIS block, above the array.
-  # MATCHER CONVENTION — a Write/Edit-family row is "Write|Edit", NEVER "Write|Edit|MultiEdit". MultiEdit has
-  # ZERO registrations on the recorded host, so a row carrying it registers a token that guards nothing, and
-  # test/hook-matcher-shape-invariant.bats fails on any matcher alternative the recorded host does not emit.
-  # If a design doc or an older sibling row shows MultiEdit, prefer the invariant's evidence and leave it out.
+  # MATCHER CONVENTION — a Write/Edit-family row is "Write|Edit|MultiEdit" (PostToolUse: "Edit|Write|MultiEdit").
+  # The recorded host registers no MultiEdit, but Claude Code releases that do ship it write files with it, and a
+  # write gate whose matcher leaves it out is skipped whole for that tool. The token costs nothing where the tool
+  # is absent, so every write-judging row carries it. The gates read its file_path and edits[] (the syntax advisory skips it).
   # NotebookEdit also writes files (tool_input.notebook_path + new_source), so the two security gates that judge a
   # write (enforce-delegation.sh, validate-secret-scan.sh) carry a separate NotebookEdit row each; a separate row
   # keeps their Write|Edit rows unchanged for the stale-matcher reconcile.
@@ -230,29 +230,29 @@ ga_init_env() {
     "PreToolUse	advisory-spawn-budget.sh	Agent"
     "PreToolUse	advisory-spawn-cost.sh	Agent"
     "PreToolUse	advisory-subagent-budget.sh	"
-    "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit"
+    "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit|MultiEdit"
     "PreToolUse	block-dangerous-commands.sh	Bash"
     "PreToolUse	block-owner-impersonation.sh	Bash"
     "PreToolUse	enforce-commit-guard.sh	Bash"
     "PreToolUse	enforce-delegation.sh	NotebookEdit"
-    "PreToolUse	enforce-delegation.sh	Write|Edit"
+    "PreToolUse	enforce-delegation.sh	Write|Edit|MultiEdit"
     "PreToolUse	enforce-verification-gate.sh	Agent"
     "PreToolUse	enforce-workflow-verify-stage.sh	Workflow"
     "PreToolUse	lint-workflow-template-literal.sh	Workflow"
     "PreToolUse	telemetry-activation.sh	Agent"
-    "PreToolUse	validate-edit-syntax.sh	Write|Edit"
-    "PreToolUse	validate-pre-write-raw.sh	Write|Edit"
-    "PreToolUse	validate-prompt.sh	Write|Edit"
-    "PreToolUse	validate-scope-drift.sh	Write|Edit"
+    "PreToolUse	validate-edit-syntax.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-pre-write-raw.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-prompt.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-scope-drift.sh	Write|Edit|MultiEdit"
     "PreToolUse	validate-secret-scan.sh	Bash"
     "PreToolUse	validate-secret-scan.sh	NotebookEdit"
-    "PreToolUse	validate-secret-scan.sh	Write|Edit"
+    "PreToolUse	validate-secret-scan.sh	Write|Edit|MultiEdit"
     "PostToolUse	detect-secret-file-write.sh	Bash"
     "PostToolUse	enforce-verification-gate.sh	Agent"
-    "PostToolUse	post-edit-format.sh	Edit|Write"
+    "PostToolUse	post-edit-format.sh	Edit|Write|MultiEdit"
     "PostToolUse	post-edit-outcome-sync.sh	Write"
-    "PostToolUse	post-edit-typecheck.sh	Edit|Write"
-    "PostToolUse	validate-large-diff.sh	Edit|Write"
+    "PostToolUse	post-edit-typecheck.sh	Edit|Write|MultiEdit"
+    "PostToolUse	validate-large-diff.sh	Edit|Write|MultiEdit"
     "PostToolUse	validate-output.sh	"
     "PostToolUse	validate-tool-response.sh	WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*"
     "SessionStart	inject-session-context.sh	"

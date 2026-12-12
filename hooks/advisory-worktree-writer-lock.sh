@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# advisory-worktree-writer-lock.sh — PreToolUse(Write|Edit) per-worktree writer-lock acquire arm.
+# advisory-worktree-writer-lock.sh — PreToolUse(Write|Edit|MultiEdit) per-worktree writer-lock acquire arm.
 #
 # Claims a per-worktree lock for the writing agent on its first write into that worktree, and warns
 # on STDERR when a DIFFERENT agent already holds it. The release arm lives in agent-tracker.sh's
@@ -43,16 +43,15 @@
 #     every id-less lock unreleasable and warn every later writer for 6 h, and a measurement advisory
 #     is only worth reading at zero FALSE POSITIVES. Closing it properly needs a Stop-wired release arm.
 #
-# WIRED as of this commit: `PreToolUse<TAB>advisory-worktree-writer-lock.sh<TAB>Write|Edit` in
+# WIRED as of this commit: `PreToolUse<TAB>advisory-worktree-writer-lock.sh<TAB>Write|Edit|MultiEdit` in
 # EXPECTED_HOOK_BINDINGS (lib/ga-env.sh), so wire_hooks registers the acquire arm. The release arm
 # was already live (agent-tracker.sh). Two caveats on when firing actually STARTS: settings.json is
 # written by wire_hooks (an install/update run), and Claude Code snapshots the hook config at SESSION
 # START — so the first data point comes from a fresh session after the next release lands, not from
 # this commit.
-# MultiEdit is deliberately NOT in the matcher: it has zero registrations on the recorded host
-# (test/hook-matcher-shape-invariant.bats), so binding it would add a dead token — that file's
-# one-token legacy allowlist exists precisely to stop the set widening. Re-check before relying on
-# any of this: `grep advisory-worktree-writer-lock lib/ga-env.sh`.
+# MultiEdit is in the matcher with every other write row (lib/ga-env.sh -> MATCHER CONVENTION): it
+# names its target in file_path like Edit. Re-check before relying on any of this:
+# `grep advisory-worktree-writer-lock lib/ga-env.sh`.
 #
 # Fail-open on EVERYTHING else: absent python3, unwritable lock store, unparseable envelope, missing
 # apply-lock primitive → exit 0 silently. Worst case is a missing or spurious advisory line.

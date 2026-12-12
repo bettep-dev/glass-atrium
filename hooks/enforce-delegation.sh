@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit|NotebookEdit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
+# PreToolUse(Write|Edit|MultiEdit|NotebookEdit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
 # allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md, judged on its physical target too) or
 # a */memory/* session-state path passes. Any other orchestrator write passes unless its target is a sensitive file:
 #   DEL-004 sensitive file — .env-class, secrets/credentials, private keys, or an .ssh/.aws/.gnupg dir,
