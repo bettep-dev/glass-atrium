@@ -27,8 +27,15 @@ done
 [ "${#TOOLS[@]}" -eq 0 ] && TOOLS=(Edit Write Bash Agent)
 case "${RUNS}" in ''|*[!0-9]*|0) echo "--runs must be a positive integer" >&2; exit 2 ;; esac
 
+# shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
+source "${ROOT}/scripts/lib/path-guard.sh"
+
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/bench-hook-parses.XXXXXX")"
-trap 'rm -rf -- "${TMP:?}"' EXIT
+cleanup() {
+  # shellcheck disable=SC2310  # a refused path is a skipped delete, never an error
+  if ga_guard_path "${TMP}"; then rm -rf -- "${TMP:?}"; fi
+}
+trap cleanup EXIT
 mkdir -p "${TMP}/bin" "${TMP}/home" "${TMP}/data" "${TMP}/proj"
 COUNT_LOG="${TMP}/starts.log"
 

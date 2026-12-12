@@ -1911,7 +1911,7 @@
     "scripts/audit-rm.sh": "dcd84ffe12085c9a9c5a46ffdd417e89d0e0b60f42cbafd209c3e781611ec037",
     "scripts/audit-test-smells.sh": "6650e42cfd1b45f3054dcd5fc072c6d8e3dddc3db3f22f5f24822cc706e0416d",
     "scripts/autoagent-status-backfill.py": "2678c0e08bad7ec92303370bf8c5455c9d780e0833ba92cfbcf4354c4559c64e",
-    "scripts/bench-hook-parses.sh": "2d24e367c0211416be978e21d379603ad84871183df74b5b0c17813539660b60",
+    "scripts/bench-hook-parses.sh": "5408cf2b24d407f32ec03666d906ff15acfffc3d273d243e1439239a253475c9",
     "scripts/check-pricing-roster.sh": "14d284ebfeb5e06817d94403111619c51bbe79e3d59be41260b4610a7d313263",
     "scripts/daemon-README.md": "85eb116db907092eedfb6f7ff5a4b8f68660d48bc9110b458929384ad5351f91",
     "scripts/derive-retired-seed.sh": "020b96ff0b635ef100daa9f3f6513aa550003850108eaa8a94f83f2f55f666c8",
