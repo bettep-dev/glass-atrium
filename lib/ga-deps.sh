@@ -911,11 +911,15 @@ ga_cmd_fakechat_install() {
 # package name, so the pair is explicit. psycopg2-binary is paired with the
 # `import psycopg2` probe (hooks/_pg-write.py uses psycopg2); psycopg (v3) is paired
 # with `import psycopg` (the daemons use v3); PyYAML installs the `yaml` module.
+# The pip side carries the exact pin from requirements.txt, so a fresh install gets the versions CI
+# tests against rather than whatever is newest on the index that day; test/python-deps-parity.bats
+# keeps the names and the pins equal to requirements.txt. A module that already imports is never
+# reinstalled (ga_python_missing_set), so an existing install keeps its own versions.
 # bash 3.2: plain indexed array (NO associative array).
 GA_PYTHON_IMPORTS=(
-  "psycopg:psycopg"
-  "psycopg2:psycopg2-binary"
-  "yaml:PyYAML"
+  "psycopg:psycopg==3.3.4"
+  "psycopg2:psycopg2-binary==2.9.12"
+  "yaml:PyYAML==6.0.3"
 )
 
 # ga_python_import_present — 'yes' when `python3 -c "import <mod>"` succeeds, else
