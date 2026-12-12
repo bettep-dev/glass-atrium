@@ -32,6 +32,13 @@ const FETCH_METADATA_PREFIX = "sec-fetch-";
 /** Fastify 5 default, restated so the ceiling is a stated decision rather than an inherited one. */
 export const BODY_LIMIT_BYTES = 1024 * 1024;
 
+// API reads: a page on another site (or another port of this host) never reads or triggers one; the monitor page's own
+// fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
+const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+const API_PREFIX = "/api/";
+const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
+const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
+
 // the only types a document's form can send → a same-origin form, field-less included, never reaches a handler
 const FORM_MEDIA_TYPES: ReadonlySet<string> = new Set(["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]);
 
@@ -57,6 +64,23 @@ export function registerRequestGuards(app: FastifyInstance): void {
       "cross-origin mutation blocked by the request gate",
     );
     await reply.code(HTTP_FORBIDDEN).send({ error: "cross_origin_blocked" });
+  });
+
+  // API reads: a cross-site page's <img> or fetch, or a stored document's image tag pointed at an expensive read, is refused
+  app.addHook("onRequest", async (request, reply) => {
+    if (isAllowedRead(request.method, request.url, request.headers)) {
+      return;
+    }
+    request.log.warn(
+      {
+        route: request.routeOptions?.url ?? request.url,
+        method: request.method,
+        secFetchSite: getHeader(request.headers, "sec-fetch-site"),
+        secFetchDest: getHeader(request.headers, "sec-fetch-dest"),
+      },
+      "API read refused by the request gate: not from the monitor page",
+    );
+    await reply.code(HTTP_FORBIDDEN).send({ error: "cross_origin_read_blocked" });
   });
 
   // after the gate → a cross-site form keeps its 403; runs before routing, so no handler and no parser sees the body
@@ -106,6 +130,25 @@ export function isAllowedRequest(method: string, headers: IncomingHttpHeaders): 
     return true;
   }
   return isLoopbackOrigin(origin);
+}
+
+/**
+ * Decision table for API reads (GET/HEAD under /api/). Header absence is allowed, as for mutations: curl, hooks and agents
+ * send no fetch metadata. A browser always does → its site must be same-origin or none, and its destination one the page uses.
+ */
+export function isAllowedRead(method: string, url: string, headers: IncomingHttpHeaders): boolean {
+  if (!READ_METHODS.has(method.toUpperCase()) || !url.startsWith(API_PREFIX)) {
+    return true;
+  }
+  const site = getHeader(headers, "sec-fetch-site");
+  if (site !== undefined && !ALLOWED_FETCH_SITES.has(site.trim().toLowerCase())) {
+    return false;
+  }
+  const dest = getHeader(headers, "sec-fetch-dest")?.trim().toLowerCase();
+  if (dest === undefined || ALLOWED_READ_DESTS.has(dest)) {
+    return true;
+  }
+  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
 /** Media type only: parameters and case never let a form type through. */
