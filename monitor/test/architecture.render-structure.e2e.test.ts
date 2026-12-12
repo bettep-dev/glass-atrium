@@ -84,6 +84,7 @@ function getLiveFixture(
 			{
 				daemon_name: BOUND_DAEMON,
 				effective_status: verdict,
+				switched_off: false,
 				last_run_at: null,
 				staleness_minutes: stalenessMinutes,
 				node_ids: nodeIds,
@@ -114,6 +115,7 @@ function getDaemonHealthFixture(verdict: string): HealthDaemonsResponse {
 				last_run_at: null,
 				last_status: null,
 				effective_status: verdict,
+				switched_off: false,
 				expected_next_at: null,
 				cost_guard_state: null,
 				staleness_minutes: null,

@@ -145,6 +145,7 @@ function getLiveFixture(): ArchitectureLiveResponse {
 			{
 				daemon_name: BOUND_DAEMON,
 				effective_status: "ok",
+				switched_off: false,
 				last_run_at: null,
 				staleness_minutes: 0,
 				node_ids: nodeIds,
