@@ -1,9 +1,9 @@
-// Screen — 학습/자가개선 통합 SPA.
-// API: `/api/improvement` + `/stats` 단일 endpoint (2-tier auto · safety).
-// safety 정의: high-impact actions 재사용.
-// 시각 정합: dual-encoding · WCAG AA · Skim-Scan-Read · prefers-reduced-motion.
-// public/ 는 tsconfig include 밖 → TS const import 불가.
-// greenfield 비교 식별자는 STYLE_REF_GREENFIELD symbolic reference 로만.
+// Screen — unified learning/self-improvement SPA.
+// API: single `/api/improvement` + `/stats` endpoint (2-tier auto · safety).
+// safety definition: reuses high-impact actions.
+// Visual alignment: dual-encoding · WCAG AA · Skim-Scan-Read · prefers-reduced-motion.
+// public/ is outside the tsconfig include → TS const imports are impossible.
+// The greenfield comparison identifier is used only via the STYLE_REF_GREENFIELD symbolic reference.
 const {
 	useState: useSI,
 	useEffect: useEI,
@@ -16,44 +16,44 @@ const {
 const BOARD_RECENT_LIMIT = 50;
 const IMPROVEMENT_LIST_URL = `/api/improvement?limit=${BOARD_RECENT_LIMIT}`;
 const IMPROVEMENT_STATS_URL = "/api/improvement/stats";
-// orphan 학습 endpoint surface (canonical learning-aggregator) — 집계 학습 신호만.
-//   learning-log: learning-aggregator 패턴 원천 (화면 CTM/EPM 재유도의 실제 source)
-// per-event raw 운영 로그(loop-events)는 Task results 화면 소유 (집계 신호 아님 → operational data) → outcomes.jsx.
+// orphan learning endpoint surface (canonical learning-aggregator) — aggregate learning signals only.
+//   learning-log: source of the learning-aggregator patterns (the real source of the screen's CTM/EPM re-derivation)
+// The per-event raw operational log (loop-events) is owned by the Task results screen (not an aggregate signal → operational data) → outcomes.jsx.
 const LEARNING_LOG_URL = "/api/improvement/learning-log?limit=50";
-// loop-events 는 per-event raw 운영 로그가 outcomes 소유 (line 13 경계). 본 화면은 AGGREGATE
-// 만 소비 — 사이클 변경량 합계(self-improvement 적용 효과) + verified/reject 날짜 추세.
-// raw event 행은 렌더하지 않음 → 집계 학습 신호만 유지 (경계 위반 아님).
+// loop-events as a per-event raw operational log is owned by outcomes (the line 13 boundary). This screen consumes only the AGGREGATE
+// — cycle change totals (self-improvement applied effect) + verified/reject date trend.
+// Raw event rows are not rendered → only aggregate learning signals remain (not a boundary violation).
 const LOOP_EVENTS_LIMIT = 200;
 const LOOP_EVENTS_URL = `/api/improvement/loop-events?limit=${LOOP_EVENTS_LIMIT}`;
-// correction_signals AGGREGATE — stage1-vs-stage2 검출 일치 + revision_count delta.
-// 집계 필드만 소비(list 는 미렌더) → 최소 limit.
+// correction_signals AGGREGATE — stage1-vs-stage2 detection agreement + revision_count delta.
+// Consumes aggregate fields only (the list is not rendered) → minimal limit.
 const CORRECTION_SIGNALS_URL = "/api/improvement/correction-signals?limit=1";
-// corpus-audits — cycle_date UPSERT 라 사이클당 1행. 최신 판독 + 스파크만 소비 → 60사이클 창.
+// corpus-audits — cycle_date UPSERT, so one row per cycle. Consumes only the latest reading + spark → a 60-cycle window.
 const CORPUS_AUDITS_URL = "/api/improvement/corpus-audits?limit=60";
-// verified = 적용/검증 성공(CTM 인접) · reject 계열 = 반려/실패(EPM 인접) → 추세 2-시리즈 분류.
+// verified = applied/verified success (next to CTM) · the reject family = rejected/failed (next to EPM) → classified into the 2-series trend.
 const TREND_REJECT_RESULTS = new Set([
 	"reject",
 	"fail",
 	"all-reject-alert",
 	"reject-streak-snooze",
 ]);
-// 검토 필요 KPI 사유 세그먼트 (F12) — outcomes /search 직접 소비, 분류 SoT =
-// window.UI.reviewFlagReasons (outcomes 행 배지와 동일 버킷 강제).
-// KPI(review_flag_last_7d) 와 동일 모집단: days=7 + review_flag=true · 오염 행은
-// 클라이언트 제외 (search 는 오염 행을 배지와 함께 노출하는 설계 — 서버 필터 없음).
+// Needs-review KPI reason segments (F12) — consumes outcomes /search directly; the classification SoT =
+// window.UI.reviewFlagReasons (forces the same buckets as the outcomes row badges).
+// Same population as the KPI (review_flag_last_7d): days=7 + review_flag=true · poisoned rows are
+// excluded client-side (search is designed to expose poisoned rows with a badge — no server filter).
 const REVIEW_REASON_ROWS_URL =
 	"/api/outcomes/search?days=7&review_flag=true&limit=200";
 const TOAST_DURATION_MS = 3200;
 
-// 칸반 3-column — 신규(New suggestions) 폐지.
-//   auto-tier 는 생성 시점에 종결 (resolve_floor_terminalization) → auto+pending limbo
-//   소멸 → "New suggestions" 컬럼은 empty-by-construction → 제거. 인간 승인 대상인
-//   safety-tier pending/snoozed 만 actionable.
+// Kanban 3 columns — New suggestions retired.
+//   The auto tier is terminalised at creation (resolve_floor_terminalization) → the auto+pending limbo
+//   disappears → the "New suggestions" column is empty by construction → removed. Only safety-tier
+//   pending/snoozed, which need human approval, are actionable.
 //   Awaiting approval (safety pending/snoozed) · Applied (terminal) · Rejected (terminal).
-// snoozed 는 non-terminal + actionable → safety actionable 컬럼에 라우팅
-// (terminal 컬럼 오염 방지) · 카드에 snoozed 마커.
-// variant — 레인별 카드 밀도 (T1). full = AppliedHistoryRowI 이력 행 · compact =
-// CompactProposalCardI 단일행. applied/safety=full, rejected=compact.
+// snoozed is non-terminal + actionable → routed to the safety actionable column
+// (prevents polluting the terminal columns) · a snoozed marker on the card.
+// variant — card density per lane (T1). full = AppliedHistoryRowI history row · compact =
+// CompactProposalCardI single row. applied/safety = full, rejected = compact.
 // rejected.tone='crit' colours the ✕ glyph and the reject spark only, never the count.
 const KANBAN_COLUMNS = [
 	{
@@ -79,23 +79,23 @@ const KANBAN_COLUMNS = [
 	},
 ];
 
-// AWAITING(safety) 행은 보드 머리의 AwaitingListI 가 소비 → 종결 그리드는 applied·rejected 2트랙만 순회.
+// AWAITING (safety) rows are consumed by the AwaitingListI at the head of the board → the terminal grid iterates only the applied·rejected tracks.
 const TERMINAL_COLUMNS = KANBAN_COLUMNS.filter((col) => col.key !== "safety");
 
-// 카드 액션 가능 status (mutation 엔드포인트 actionable set 미러 — routes/improvement.ts
-// ACTIONABLE_PROPOSAL_STATUSES). pending/snoozed 만 허용/거절 버튼 노출.
+// Card-actionable statuses (mirrors the mutation endpoint's actionable set — routes/improvement.ts
+// ACTIONABLE_PROPOSAL_STATUSES). Only pending/snoozed show the approve/reject buttons.
 const ACTIONABLE_STATUSES_FE = new Set(["pending", "snoozed"]);
 
 const APPROVE_URL = (id) => `/api/improvement/${id}/approve`;
 const REJECT_URL = (id) => `/api/improvement/${id}/reject`;
 
-// 'text-ok' → 'ok' — 배지 헬퍼(confidenceBadgeMetaI/preVerifyBadgeI)의 tone 문자열을 canonical
-// Badge 의 tone prop(prefix 없는 키)로 변환. 매핑 미스 → 'neutral'(shell neutral 유지).
+// 'text-ok' → 'ok' — converts the tone string of the badge helpers (confidenceBadgeMetaI/preVerifyBadgeI) to the canonical
+// Badge tone prop (unprefixed key). Mapping miss → 'neutral' (keeps the shell neutral).
 const toneKeyI = (t) => String(t || "").replace(/^text-/, "") || "neutral";
 
-// 렌더-컨텍스트 심볼 문자 → Icon 이름 (FIX-D/E 중앙화) — 상태 글리프 SoT.
-// 대상 아님(의도적 제외): 주석 화살표(→) · outcomes 페이지네이션 dash · diff-line(+/−) vocabulary
-//   · DetailBodyI 가 String() 강제하는 drawer 텍스트 필드(Icon 삽입 시 "[object Object]" 회귀, FIX-A).
+// Render-context symbol character → Icon name (FIX-D/E centralisation) — status glyph SoT.
+// Not covered (deliberately excluded): comment arrows (→) · outcomes pagination dash · diff-line (+/−) vocabulary
+//   · drawer text fields that DetailBodyI forces through String() (inserting an Icon regresses to "[object Object]", FIX-A).
 const SYMBOL_ICON_I = {
 	"✓": "check",
 	"⚠": "warn",
@@ -109,9 +109,9 @@ const SYMBOL_ICON_I = {
 	"−": "minus",
 };
 
-// 심볼 → Icon 렌더 (색+기호+텍스트 3중 인코딩 유지 · aria-hidden 장식은 Icon 기본값).
-// tone 색은 className(currentColor)로 상속 · align-middle 로 텍스트흐름/flex 양쪽 수직정렬.
-// 맵 미스 → 원문 글리프 span 폴백(회귀 안전 — 미등록 기호도 깨지지 않음).
+// Symbol → Icon render (keeps the colour+symbol+text triple encoding · aria-hidden decoration is the Icon default).
+// The tone colour is inherited via className (currentColor) · align-middle aligns vertically in both text flow and flex.
+// Map miss → falls back to a span with the original glyph (regression-safe — unregistered symbols do not break either).
 function SymI({ s, size = 13, className = "" }) {
 	const { Icon } = window.UI;
 	const name = SYMBOL_ICON_I[s];
@@ -143,15 +143,15 @@ function ScreenImprovement({ onNav }) {
 	const [corpusAuditState, setCorpusAuditState] = useSI(window.UI.INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
-	// 허용/거절 in-flight 카드 id (scalar — 카드 액션은 직렬 1건 · Set 불필요).
-	// null = 진행 중 액션 없음 · row.id 일치 시 해당 카드 버튼 비활성 + 스피너.
+	// id of the approve/reject in-flight card (scalar — card actions are serial, one at a time · no Set needed).
+	// null = no action in progress · when it matches row.id, that card's buttons are disabled + spinner.
 	const [pendingActionId, setPendingActionId] = useSI(null);
 	const [refreshTick, setRefreshTick] = useSI(0);
-	// 운영 뷰 ↔ 계기판 뷰 — nav 항목이 아니라 화면 안의 전환이다. 두 뷰가 같은 fetch-state 를
-	// 공유하므로 전환 자체는 재fetch 를 일으키지 않는다.
+	// Operating view ↔ instrumentation view — a toggle inside the screen, not a nav item. Both views share the same fetch-state,
+	// so toggling itself triggers no refetch.
 	const [view, setView] = useSI("operator");
-	// 데이터 as-of — payload 가 착지한 순간에만 움직인다. 새로고침을 누른 순간으로 찍으면
-	// 실패한 새로고침이 최신 데이터처럼 보인다.
+	// Data as-of — moves only when a payload lands. Stamping it at the moment refresh is pressed
+	// would make a failed refresh look like fresh data.
 	const [asOf, setAsOf] = useSI(null);
 
 	const toastTimerRef = useRI(null);
@@ -164,12 +164,12 @@ function ScreenImprovement({ onNav }) {
 		toastTimerRef.current = setTimeout(() => setToast(null), TOAST_DURATION_MS);
 	}, []);
 
-	// 허용(approve)/거절(reject) 카드 액션.
-	// 성공 → toast + triggerRefresh (재fetch 로 카드가 applied/rejected 컬럼으로 이동).
-	// 실패 → status 코드별 명시 toast (silent fallback 금지). approve 는 high-impact
-	// (daemon-apply 가 agents .md mutation) 이므로 응답까지 카드 비활성 (중복 클릭 차단).
-	// in-flight → pendingActionId 로 해당 카드 버튼 disable + 스피너.
-	// finally 로 해제 — try 내 성공 return (res.ok) 이 inline clear 를 건너뛰므로 finally 필수.
+	// Approve/reject card actions.
+	// Success → toast + triggerRefresh (the refetch moves the card to the applied/rejected column).
+	// Failure → an explicit toast per status code (no silent fallback). approve is high-impact
+	// (daemon-apply mutates agents .md), so the card stays disabled until the response (blocks duplicate clicks).
+	// in-flight → pendingActionId disables that card's buttons + spinner.
+	// Released in finally — the success return inside try (res.ok) skips an inline clear, so finally is required.
 	const runAction = useCI(
 		async (action, row) => {
 			const id = row?.id;
@@ -188,7 +188,7 @@ function ScreenImprovement({ onNav }) {
 					triggerRefresh();
 					return;
 				}
-				// 비-2xx — body.reason 우선, 없으면 HTTP status.
+				// non-2xx — body.reason first, otherwise the HTTP status.
 				const reason =
 					body && body.reason ? String(body.reason) : `HTTP ${res.status}`;
 				const tone = res.status === 409 ? "warn" : "crit";
@@ -196,7 +196,7 @@ function ScreenImprovement({ onNav }) {
 					tone,
 					`Couldn't ${action} suggestion #${id}: ${reason.slice(0, 80)}`,
 				);
-				// 409 (already terminal / noop) → 서버 상태가 이미 변했을 수 있으니 refresh.
+				// 409 (already terminal / noop) → the server state may already have changed, so refresh.
 				if (res.status === 409) triggerRefresh();
 			} catch (err) {
 				const detail = err?.message || String(err);
@@ -253,10 +253,10 @@ function ScreenImprovement({ onNav }) {
 	const columnRows = useMI(() => {
 		if (listState.status !== "ready" || !listState.data)
 			return { safety: [], applied: [], rejected: [] };
-		// 액션 컬럼(Awaiting approval)은 actionable fetch 소비 (status pending/snoozed · recency 무제한)
-		// · terminal 컬럼(Applied/Rejected)은 recency-bounded proposals 유지.
-		// proposals 만 group 하면 최신 50행이 전부 terminal → 액션 컬럼 영구 공백.
-		// actionable_proposals 부재 → || [] 가드로 빈 컬럼.
+		// The action column (Awaiting approval) consumes the actionable fetch (status pending/snoozed · unlimited recency)
+		// · the terminal columns (Applied/Rejected) keep the recency-bounded proposals.
+		// Grouping proposals alone would make the latest 50 rows all terminal → the action column permanently empty.
+		// actionable_proposals absent → empty column via the || [] guard.
 		const actionable = groupByColumnI(
 			listState.data.actionable_proposals || [],
 		);
@@ -268,7 +268,7 @@ function ScreenImprovement({ onNav }) {
 		};
 	}, [listState]);
 
-	// 학습 chain (CTM/EPM) + outcome_summary + join_meta 추출.
+	// Extract the learning chain (CTM/EPM) + outcome_summary + join_meta.
 	const buckets = useMI(() => {
 		if (listState.status !== "ready" || !listState.data) return null;
 		return {
@@ -279,49 +279,49 @@ function ScreenImprovement({ onNav }) {
 		};
 	}, [listState]);
 
-	// 정지(parked) 루프 상태 — capped_patterns>0 일 때만 배너. K=0 은 배너 자체가 없어야 하므로
-	// 상수 문자열이 아니라 payload 의 rearm_hint 로 렌더한다.
+	// Parked loop state — banner only when capped_patterns>0. With K=0 the banner must not exist at all, so
+	// it renders from the payload's rearm_hint rather than a constant string.
 	const applyCapState = useMI(() => {
 		if (learningLogState.status !== "ready" || !learningLogState.data)
 			return null;
 		return learningLogState.data.apply_cap_state || null;
 	}, [learningLogState]);
 
-	// 루프 억제 분해 — 배너와 같은 payload 에서 뽑되 별도 상태다. 배너는 cap 하나를 경고하고,
-	// 이 값은 다섯 경로 전체를 분해한다.
+	// Loop suppression breakdown — taken from the same payload as the banner but a separate state. The banner warns about one cap;
+	// this value breaks down all five paths.
 	const loopSuppression = useMI(() => {
 		if (learningLogState.status !== "ready" || !learningLogState.data)
 			return null;
 		return learningLogState.data.loop_suppression_state || null;
 	}, [learningLogState]);
 
-	// prose-only-add per-agent rolling count — null-safe (verdict 없는 구간에선 빈 배열).
+	// prose-only-add per-agent rolling count — null-safe (empty array in periods with no verdict).
 	const proseOnlyAdd = useMI(() => {
 		if (listState.status !== "ready" || !listState.data) return null;
 		return listState.data.prose_only_add_summary || null;
 	}, [listState]);
 
-	// style_ref telemetry 추출 — null-safe (OPTIONAL 단계에서는 모든 row 가 NULL 일 수 있음).
+	// Extract the style_ref telemetry — null-safe (every row may be NULL in the OPTIONAL stage).
 	const styleRef = useMI(() => {
 		if (listState.status !== "ready" || !listState.data) return null;
 		return listState.data.style_ref_summary || null;
 	}, [listState]);
 
-	// 3-Tier baseline cohort split 추출 — fixed 30d window.
-	// Pre-migration-apply 상태 (column 부재) → API 503 → listState.error 분기에서 카드 자동 숨김.
+	// Extract the 3-Tier baseline cohort split — fixed 30d window.
+	// Before the migration is applied (column absent) → API 503 → the card hides automatically in the listState.error branch.
 	const tierBreakdown = useMI(() => {
 		if (listState.status !== "ready" || !listState.data) return null;
 		return listState.data.tier_breakdown_30d || null;
 	}, [listState]);
 
-	// confidence_observed × promotion_tier 분포 추출 — null-safe (모든 row NULL 가능).
+	// Extract the confidence_observed × promotion_tier distribution — null-safe (every row may be NULL).
 	const confidenceDist = useMI(() => {
 		if (listState.status !== "ready" || !listState.data) return null;
 		return listState.data.confidence_distribution || null;
 	}, [listState]);
 
-	// 사유 partition — 행별 reviewFlagReasons[0](우선순위 1순위) 기준 1행 1세그먼트
-	// (복수 사유 행의 이중 집계 방지). 오염 행 제외 → KPI 모집단(오염 구간 제외) 정합.
+	// Reason partition — one segment per row keyed on its reviewFlagReasons[0] (top priority)
+	// (prevents double-counting rows with several reasons). Poisoned rows excluded → matches the KPI population (poisoned periods excluded).
 	const reviewReasonSegments = useMI(() => {
 		if (reviewReasonState.status !== "ready" || !reviewReasonState.data)
 			return null;
@@ -338,14 +338,14 @@ function ScreenImprovement({ onNav }) {
 		const items = window.UI.REVIEW_FLAG_REASON_ORDER.map((key) =>
 			byKey.get(key),
 		).filter(Boolean);
-		// limit=200 캡 절단 시 부분 표본 → 세그먼트에 표본 기준 고지.
+		// When truncated at the limit=200 cap the sample is partial → the segment notes it is sample-based.
 		const isTruncated =
 			Number(reviewReasonState.data.total ?? 0) > fetchedRows.length;
 		return { items, classifiedTotal: rows.length, isTruncated };
 	}, [reviewReasonState]);
 
-	// loop-events 집계 유도 — 변경량 합계(T-IMP-1) + 날짜 추세 2-시리즈(T-IMP-4)
-	// + 윈도우 전/후반 reject 비율(T-IMP-6). 모두 실데이터 (가짜 채움 없음).
+	// Derive the loop-events aggregate — change totals (T-IMP-1) + 2-series date trend (T-IMP-4)
+	// + reject ratio in the first/second half of the window (T-IMP-6). All real data (no fake fill).
 	const loopAggregate = useMI(() => {
 		if (loopEventsState.status !== "ready" || !loopEventsState.data)
 			return null;
@@ -354,7 +354,7 @@ function ScreenImprovement({ onNav }) {
 
 	return (
 		<div className="h-full flex flex-col min-h-0">
-			{/* 타입 스케일 토큰 (ui.jsx SoT) — 멱등 마운트. .fs-* 유틸 + --fs-* CSS var 공급. */}
+			{/* Type scale tokens (ui.jsx SoT) — idempotent mount. Supplies .fs-* utilities + --fs-* CSS vars. */}
 			<TypeScaleStyle />
 			<style>{`
         @keyframes spinI { from{transform:rotate(0)} to{transform:rotate(360deg)} }
@@ -366,17 +366,17 @@ function ScreenImprovement({ onNav }) {
         @media (prefers-reduced-motion: reduce) { .i-tile-hover { transition:none; } }
         /* board row — one line on the 32 control tier in every state; clipped text keeps its ellipsis, the full text rides in title and the drawer */
         .i-board-row { min-height:var(--ctl-min-h); }
-        /* 카드 메타 배지 — 전부 canonical window.UI.Badge(.pill family)로 이관 (screen-local 배지 CSS 폐지).
-           tone 은 status Badge 의 내부 Icon(text-{tone})이 운반 · shell 은 항상 neutral(loud fill 금지 · dual-encode 보존). */
-        /* 시그니처 셀 — 2줄 클램프 + 셀 최소폭(crush 방지) + 행 최소높이(1↔2줄 점프 차단). */
-        /* line-clamp-2 = webkit box · word-break 으로 긴 단일 토큰도 줄바꿈 → 가로 overflow 방지. */
-        /* 스피너 — 텍스트 글리프(↻)에서 인라인 <svg>(Icon 'refresh')로 교체됨. svg 루트는
-           transform-origin/transform-box 기본값이 브라우저별로 갈려 off-center wobble 위험 →
-           fill-box + center 로 아이콘 자기 중심 회전 고정(제자리 스핀 보장). reduced-motion 시 정지. */
+        /* Card meta badges — all moved to the canonical window.UI.Badge (.pill family) (screen-local badge CSS retired).
+           Tone is carried by the status Badge's inner Icon (text-{tone}) · the shell is always neutral (no loud fill · keeps dual encoding). */
+        /* Signature cell — 2-line clamp + minimum cell width (prevents crushing) + minimum row height (blocks the 1↔2 line jump). */
+        /* line-clamp-2 = webkit box · word-break wraps even long single tokens → prevents horizontal overflow. */
+        /* Spinner — replaced the text glyph (↻) with an inline <svg> (Icon 'refresh'). On an svg root the
+           transform-origin/transform-box defaults differ by browser, risking an off-center wobble →
+           fill-box + center pins the rotation to the icon's own centre (guarantees spinning in place). Stops under reduced-motion. */
         .i-act-spin { display:inline-block; transform-box:fill-box; transform-origin:center; animation:spinI 0.7s linear infinite; }
-        /* T3 — 종결 그리드 비대칭(applied 2fr : rejected 1fr). 인라인 gridTemplateColumns 금지
-           (미디어쿼리가 인라인 스타일을 못 이김) → 클래스 선언 + <640px 단일 컬럼 붕괴를 같은
-           블록에서 직접 출하(base.css L607 은 drawer 전용 → 보드 붕괴 미담당 · 검증 완료). */
+        /* T3 — asymmetric terminal grid (applied 2fr : rejected 1fr). No inline gridTemplateColumns
+           (media queries cannot beat inline styles) → the class declaration + the <640px single-column collapse ship directly
+           in the same block (base.css L607 is drawer-only → does not handle the board collapse · verified). */
         /* loop output — column template only (SplitRow owns gap + shared tracks, no three-column preset) · the third card spans the row until three fit */
         .i-loop-grid { --i-loop-metric-h:56px; }
         @media (min-width:768px) { .i-loop-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } .i-loop-grid > :nth-child(3) { grid-column:1 / -1; } }
@@ -388,8 +388,8 @@ function ScreenImprovement({ onNav }) {
         .i-plain-rows > li { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; align-items:center; }
         .board-terminal-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); }
         @media (max-width:640px) { .board-terminal-grid { grid-template-columns:1fr; } }
-        /* T6 — APPLIED/REJECTED 종결-컬럼 헤더 공용 밴드. 두 헤더 동일 min-height + 세로중앙 정렬 →
-           헤더 아래 리스트 시작 Y 일치(컬럼 간 top/height 동기화). */
+        /* T6 — shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
+           the list below each header starts at the same Y (top/height synced across columns). */
         .i-col-header { min-height:26px; display:flex; align-items:center; }
       `}</style>
 
@@ -410,10 +410,10 @@ function ScreenImprovement({ onNav }) {
 				<ViewTabsI view={view} onChange={setView} />
 			</div>
 
-			{/* 다섯 표면의 순서 — 알람 레인 → 상태 밴드 → 제안 보드 → 패턴 원장 → 루프 산출.
-          지목된 주체가 있는 알람이 밴드보다 위 · 유일한 쓰기 표면인 보드가 읽기 전용
-          원장보다 위 · 루프 산출은 그 셋을 읽은 뒤에야 의미가 생기므로 마지막.
-          레인은 뷰 분기 밖 — 계측 뷰에서도 알람은 가려지면 안 된다. */}
+			{/* Order of the five surfaces — alarm lane → status band → proposal board → pattern ledger → loop output.
+          Alarms with a named subject sit above the band · the board, the only write surface, sits above the read-only
+          ledger · loop output only means something after reading those three, so it comes last.
+          The lane is outside the view branch — alarms must not be hidden in the instrumentation view either. */}
 			<div className="space-y-section flex-1 min-h-0">
 				<AlarmLaneI applyCap={applyCapState} />
 				{pageFailure ? (
@@ -674,7 +674,7 @@ function InstrumentationStripI({ chips, onOpen }) {
 	);
 }
 
-// payload 상태 → stat 상태. ready 인데 값 자체가 없으면 0 이 아니라 "측정되지 않음"이다.
+// payload state → stat state. When ready but the value itself is missing, it is "not measured", not 0.
 function getStatStatusI(state, value) {
 	if (state.status === "loading") return "loading";
 	if (state.status === "error") return "error";
@@ -682,13 +682,13 @@ function getStatStatusI(state, value) {
 	return "ready";
 }
 
-// 밴드 stat 은 실패를 알리지 않는다 — 배너는 payload 를 소유한 그룹에 하나만.
+// Band stats do not announce failures — one banner only, in the group that owns the payload.
 function getBandStatStatusI(state, value) {
 	const status = getStatStatusI(state, value);
 	return status === "error" ? "announced" : status;
 }
 
-// 마지막 사이클 시각 (MM-DD HH:mm, 표시 tz) — 값이 없으면 공용 None. 0 이나 오래된 스탬프로 대체하지 않는다.
+// Last cycle time (MM-DD HH:mm, display tz) — no value gives the shared None. Never replaced by 0 or a stale stamp.
 function formatCycleStampI(iso) {
 	if (!iso || Number.isNaN(new Date(iso).getTime())) return <window.UI.AbsentValue kind="none" title="No cycle recorded" />;
 	return window.UI.formatKstDateTime(iso);
@@ -711,11 +711,11 @@ function ViewTabsI({ view, onChange }) {
 
 // ----- Rolling trend card (T-IMP-4) ------------------------------------------
 //
-// loop-events 날짜별 verified vs reject — 시리즈당 TrendChart 하나(포커스 · 읽기값 · 날짜 눈금).
+// loop-events verified vs reject by date — one TrendChart per series (focus · read value · date ticks).
 
-// 루프 산출 묶음 — 세 카드가 한 질문("루프가 무엇을 내놓았나")에 답하므로 기준을 묶음
-// 헤더에 한 번만 적는다. 기준이 다른 카드는 자기 것을 스스로 말한다(CTM/EPM = 전체 기간).
-// reporting health 는 카드가 아니라 링크다 — 이 화면은 그 수치를 호스팅하지 않는다.
+// Loop output group — the three cards answer one question ("what did the loop produce"), so the basis is written once in the group
+// header. A card with a different basis states its own (CTM/EPM = whole period).
+// reporting health is a link, not a card — this screen does not host that figure.
 function TrendCardI({ state, aggregate, failures, onRetry }) {
 	const { CardHead, TrendChart, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
@@ -847,8 +847,8 @@ function LoopOutputGroupI({
 			{(statsState.status === "ready" && statsState.data) || isStatsCovered ? (
 				<CycleDecompositionRowI stats={statsState.data} />
 			) : null}
-			{/* 세 카드는 한 질문의 세 답이므로 한 행에 나란히 — 쌓으면 묶음 헤더의 기준이
-          첫 카드에만 걸린 것으로 읽힌다(와이어프레임 Tier 4 = 3-col). */}
+			{/* The three cards are three answers to one question, so side by side in one row — stacking them would make the group header's basis
+          read as attached to the first card only (wireframe Tier 4 = 3-col). */}
 			<window.UI.SplitRow layout="aligned" className="i-loop-grid">
 				<ChangeSummaryCardI
 					state={loopEventsState}
@@ -863,8 +863,8 @@ function LoopOutputGroupI({
 	);
 }
 
-// 사이클 3-분해 chip stat row — 생성+적용 / 생성-미적용 / 무생성 (≤3 카테고리 → 차트 대신 칩).
-// 세 카운트는 cycle_total_7d 를 정확히 분할 (서버 partition 보장).
+// Cycle 3-way chip stat row — generated+applied / generated-not-applied / not generated (≤3 categories → chips instead of a chart).
+// The three counts partition cycle_total_7d exactly (server partition guarantee).
 // stats null → the read failed: the row keeps its label and reads Not loaded in place of the chips
 function CycleDecompositionRowI({ stats }) {
 	const { AbsentValue, Badge } = window.UI;
@@ -891,7 +891,7 @@ function CycleDecompositionRowI({ stats }) {
 	);
 }
 
-// ----- Kanban (Scan) — 클릭 시 drawer 열림. -----------------------
+// ----- Kanban (Scan) — click opens the drawer. -----------------------
 
 function KanbanCardI({
 	state,
@@ -995,8 +995,8 @@ function AwaitingListI({ rows, onRowClick, onAction, pendingActionId }) {
 	);
 }
 
-// 종결 레인 — variant 라우팅: full → AppliedHistoryRowI · compact → CompactProposalCardI(폴백 full).
-// 두 레인 헤더는 같은 한 줄 모양 · Rejected 만 원인 분할 + reject 스파크를 더한다.
+// Terminal lanes — variant routing: full → AppliedHistoryRowI · compact → CompactProposalCardI (full fallback).
+// Both lane headers share the same one-line shape · only Rejected adds the cause split + reject spark.
 function KanbanColumnI({
 	column,
 	rows,
@@ -1010,7 +1010,7 @@ function KanbanColumnI({
 	// both lanes cap at the M slot → their show-all feet line up across the grid
 	const { rows: cappedRows, hiddenCount } = getSlotRows(rows, "M");
 	const shown = isExpanded ? rows : cappedRows;
-	// 빈-컬럼 안내 — 원인 한 줄 + 다음-단계 힌트 (bare "Empty" 대체, 공용 EmptyState atom SoT).
+	// Empty-column notice — one line of cause + next-step hint (replaces a bare "Empty", shared EmptyState atom SoT).
 	const emptyMessage =
 		column.key === "applied" ? "Nothing applied yet" : "Nothing rejected";
 	const emptyHint =
@@ -1153,14 +1153,14 @@ function RejectedHeaderI({ rowCount, summary, label, symbol }) {
 	);
 }
 
-// T7 — REJECTED 3분할(quality/infra/lifecycle) · 서버 집계(provenance 필터 포함)를 그대로 표시.
-// 클라 재집계/재필터 금지 — 행 모집단이 서버 윈도우와 달라 수치가 어긋난다.
-// summary 부재(구 payload) → null = 오늘과 동일 렌더 · chrome 중립(--crit 은 헤더 전용, T7 색상 예약).
+// T7 — REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
+// No client re-aggregation/re-filtering — the row population differs from the server window, so the figures would disagree.
+// summary absent (old payload) → null = renders as today · chrome neutral (--crit is header-only, T7 colour reservation).
 function RejectBucketSplitI({ summary, trend }) {
 	// no summary (older payload) or nothing rejected in the window → no split to show
 	if (!summary || !(Number(summary.total) > 0)) return null;
 
-	// quality 만 실질 반려 — infra/lifecycle 은 품질 판정에 도달조차 못한 건.
+	// Only quality is a substantive rejection — infra/lifecycle never even reached a quality verdict.
 	const cells = [
 		[
 			"Quality",
@@ -1205,8 +1205,8 @@ function RejectBucketSplitI({ summary, trend }) {
 	);
 }
 
-// reject 단일-시리즈 소형 인라인 SVG 스파크 · 출처 = loopAggregate.trend 의 reject 계열 · 2포인트 미만 → 생략(카운트는 유지)
-// stroke = --data — reject 건수는 수량 시리즈, 임계 초과 표식 아님 → severity 색 금지 (design.md §4.3)
+// Small inline SVG spark of the single reject series · source = the reject series of loopAggregate.trend · fewer than 2 points → omitted (count stays)
+// stroke = --data — the reject count is a quantity series, not a threshold-crossing marker → no severity colour (design.md §4.3)
 function RejectSparkI({ trend }) {
 	const reject = Array.isArray(trend)
 		? trend.map((d) => Number(d.reject) || 0)
@@ -1295,14 +1295,14 @@ function groupByLabelI(rows) {
 	return [...groups].map(([label, groupRows]) => ({ label, rows: groupRows }));
 }
 
-// T5/T7 — REJECTED 컴팩트 카드. 단일행 · rationale 숨김 · 배지 최소화. 중립 chrome(그레이).
-// --crit 는 ✕ 심볼에만 (배경/테두리는 --line/--elev 중립 — 레인 wash 금지).
+// T5/T7 — REJECTED compact card. Single row · rationale hidden · minimal badges. Neutral chrome (grey).
+// --crit only on the ✕ symbol (background/border are neutral --line/--elev — no lane wash).
 function CompactProposalCardI({ row, onClick }) {
 	// group head carries the pattern label → the row leads with its own reason
 	const primary = row.rationale || "No rationale recorded";
 	// closed by the loop with no gate verdict → shares the column, never reads as a reject
 	const isJudged = row.status !== "unadjudicated";
-	// 행별 ✕ 없음 — 열 헤더 ✕/--crit 가 rejected 상태를 이미 인코딩
+	// No per-row ✕ — the column header ✕/--crit already encodes the rejected state
 	return (
 		<BoardRowI
 			onClick={onClick}
@@ -1345,9 +1345,9 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 		row.pre_verify_passed,
 	);
 	const status = row.status || "pending";
-	// pending/snoozed 카드만 actionable (terminal 카드 버튼 숨김).
+	// Only pending/snoozed cards are actionable (terminal card buttons hidden).
 	const isActionable = ACTIONABLE_STATUSES_FE.has(status);
-	// 이 카드의 액션이 in-flight 여부 (파생 boolean · raw pendingActionId 미전파).
+	// Whether this card's action is in flight (derived boolean · raw pendingActionId not propagated).
 	const isPending = pendingActionId === row.id;
 	const isSnoozed = status === "snoozed";
 
@@ -1359,10 +1359,10 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 				className="i-row-card i-tile-hover text-left w-full block"
 				aria-label={`View suggestion ${row.id} details`}
 			>
-				{/* 반복 메타를 단일 배지 행으로 통합(USER) — 전부 canonical window.UI.Badge(.pill family)로 렌더.
-            순서 [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. tone 은 status Badge 의
-            내부 Icon(text-{tone})이 운반 · shell 은 항상 neutral(loud green fill 금지 · dual-encode 보존).
-            중립 서술 배지(agent·#id·date·snoozed)=metadata role, tone 배지(pre-check·confidence)=status role. */}
+				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical window.UI.Badge (.pill family).
+            Order [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. Tone is carried by the status Badge's
+            inner Icon (text-{tone}) · the shell is always neutral (no loud green fill · keeps dual encoding).
+            Neutral descriptive badges (agent·#id·date·snoozed) = metadata role, tone badges (pre-check·confidence) = status role. */}
 				<div className="flex items-center gap-label-inline whitespace-nowrap overflow-hidden">
 					{row.target_agent && (
 						<Badge
@@ -1382,7 +1382,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 					>
 						Pre-check
 					</Badge>
-					{/* confidence_observed(NN%) — not measured → no chip · 밴드 색은 status Badge 내부 Icon tone 에만. */}
+					{/* confidence_observed (NN%) — not measured → no chip · the band colour only on the status Badge's inner Icon tone. */}
 					<ConfidenceBadgeI value={row.confidence_observed} />
 					{isSnoozed && (
 						<Badge
@@ -1394,8 +1394,8 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 							snoozed
 						</Badge>
 					)}
-					{/* project_key(프로젝트 파티션 해시, 예: 6af0700947f5)는 카드면 detail 로 판단 → 제거(USER).
-              드로어에도 미표기 상태 유지. #id 우측 정렬(ml-auto 가 spacer) → 그 뒤 date. */}
+					{/* project_key (project partition hash, e.g. 6af0700947f5) judged a detail on the card face → removed (USER).
+              Still not shown in the drawer either. #id right-aligned (ml-auto is the spacer) → date after it. */}
 					<Badge role="metadata" className="shrink-0 ml-auto">
 						#{row.id}
 					</Badge>
@@ -1405,7 +1405,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						</Badge>
 					)}
 				</div>
-				{/* rationale = 1차 콘텐츠로 승격(USER) — fs-body · text-ink · medium weight · 2~3줄 clamp. 카드면에서 가장 강한 텍스트. 부재 시 graceful 미렌더. */}
+				{/* rationale = promoted to primary content (USER) — fs-body · text-ink · medium weight · 2~3-line clamp. The strongest text on the card face. Gracefully not rendered when absent. */}
 				{row.rationale && (
 					<div
 						className="fs-body text-ink font-medium mt-label line-clamp-3"
@@ -1414,7 +1414,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						{row.rationale}
 					</div>
 				)}
-				{/* pattern_label = 반복성 높은 2차 카테고리 라벨 → rationale 아래 tiny/faint 태그로 후퇴(USER: de-emphasized, 경쟁 금지). */}
+				{/* pattern_label = highly repetitive secondary category label → demoted to a tiny/faint tag under the rationale (USER: de-emphasized, no competition). */}
 				<div
 					className="fs-meta text-faint mt-stack line-clamp-1"
 					title={String(title)}
@@ -1422,7 +1422,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 					{title}
 				</div>
 			</button>
-			{/* 허용/거절 액션 (pending/snoozed only). */}
+			{/* Approve/reject actions (pending/snoozed only). */}
 			{isActionable && onAction && (
 				<ProposalActionsI
 					row={row}
@@ -1475,9 +1475,9 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 	);
 }
 
-// confidence_observed(NN%) 배지 — 0.0-1.0 값, 생산자 없음(항상 NULL).
-// canonical status Badge(.pill)로 렌더 — 밴드 tone 은 선행 Icon(TONE_ICON[tone])이 운반, shell 은 neutral.
-// not measured → no chip (spec 44084 §2.2 has no n/a word) · label "Confidence " 접두 제거(percent 만).
+// confidence_observed (NN%) badge — 0.0-1.0 value, no producer (always NULL).
+// Rendered as the canonical status Badge (.pill) — the band tone is carried by the leading Icon (TONE_ICON[tone]), the shell is neutral.
+// not measured → no chip (spec 44084 §2.2 has no n/a word) · the "Confidence " label prefix removed (percent only).
 function ConfidenceBadgeI({ value }) {
 	const { Badge } = window.UI;
 	if (!isConfidenceMeasuredI(value)) return null;
@@ -1497,10 +1497,10 @@ function ConfidenceBadgeI({ value }) {
 }
 
 // confidence_observed → canonical 4-badge dual-encoded mapping.
-// NULL/undefined → ℹ "n/a" — instrumentation view 의 평균 미산정분 (proposal 카드는 chip 자체를 생략). `tone` = text class.
+// NULL/undefined → ℹ "n/a" — the instrumentation view's uncomputed average (the proposal card omits the chip entirely). `tone` = text class.
 function confidenceBadgeMetaI(value) {
 	const { TONE_GLYPH, TONE_ICON } = window.UI;
-	// tone → symbol/icon 은 registry(TONE_GLYPH/TONE_ICON) 단일 출처 — 로컬 tone/symbol 맵 제거.
+	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local tone/symbol map removed.
 	const build = (tone, label, titleHint) => ({
 		tone: `text-${tone}`,
 		symbol: TONE_GLYPH[tone],
@@ -1522,12 +1522,12 @@ function isConfidenceMeasuredI(value) {
 
 // pre_verify_status → canonical 4-badge dual-encoded mapping.
 // Inputs: status (string|null) · passed (boolean|null) — fail-safe to ℹ pending.
-// `kind` = 안정 식별자 (로직 분기용 — 표시 문자열 변경이 로직을 깨뜨리지 않도록)
-//   · `label` = 사용자 노출 라벨 · `titleHint` = 원본 status (진단값 verbatim) — label 이 이미 말하는 단어면 null.
+// `kind` = stable identifier (for logic branching — so changing the display string never breaks logic)
+//   · `label` = user-facing label · `titleHint` = the original status (diagnostic value verbatim) — null when the label already says that word.
 function preVerifyBadgeI(status, passed) {
 	const { TONE_GLYPH, TONE_ICON } = window.UI;
-	// tone → symbol/icon 은 registry(TONE_GLYPH/TONE_ICON) 단일 출처 — 로컬 symbol 맵 + 하드코딩 Tailwind fill 제거
-	// (confidenceBadgeMetaI/learningStatusBadgeI 형제와 동일 fold). kind/label/titleHint 만 로컬 매핑.
+	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local symbol map + hardcoded Tailwind fill removed
+	// (same fold as the sibling confidenceBadgeMetaI/learningStatusBadgeI). Only kind/label/titleHint are mapped locally.
 	const build = (kind, tone, label, status) => ({
 		kind,
 		tone: `text-${tone}`,
@@ -1548,7 +1548,7 @@ function preVerifyBadgeI(status, passed) {
 	return build("pending", "info", "Pending", status);
 }
 
-// ----- Bucket row (Read-bridge) — CTM/EPM + outcome_summary + join_meta 시각화. ---
+// ----- Bucket row (Read-bridge) — visualises CTM/EPM + outcome_summary + join_meta. ---
 
 function BucketRowI({ state, buckets, failures, onRetry }) {
 	const { CardHead, getRegionView } = window.UI;
@@ -1582,7 +1582,7 @@ function BucketRowI({ state, buckets, failures, onRetry }) {
 	const { ctm, epm } = buckets;
 	// tallies with no stated line → no tone glyph
 	const cards = [
-		// CTM 실제 유도식 = confidence high + metric_pass + done — 학습 패턴 카드(learning_log)와 산출 기준이 다름.
+		// The real CTM derivation = confidence high + metric_pass + done — a different basis than the learning pattern card (learning_log).
 		["Confirmed wins", ctm, "Confidence high · check passed · done"],
 		["Mistake patterns", epm, "Cases that failed or needed repeated rework"],
 	];
@@ -1614,10 +1614,10 @@ function BucketRowI({ state, buckets, failures, onRetry }) {
 	);
 }
 
-// 알람 레인 — 알람이 하나도 없으면 레인 자체를 렌더하지 않는다. 비어 있는 레인은
-// "여기엔 볼 것이 없다"를 매일 학습시켜 실제 알람이 떴을 때도 건너뛰게 만든다.
-// 소속 판정은 admission test 4조건(상태 변화 · 지목된 주체 · 오늘 가능한 행동 ·
-// 멈추는 방법) 전부 — 지금 통과하는 사실은 repeat-apply cap 하나다.
+// Alarm lane — with no alarms at all, the lane itself is not rendered. An empty lane teaches
+// "nothing to see here" every day, so people skip it even when a real alarm appears.
+// Membership requires all 4 admission-test conditions (state change · named subject · action possible today ·
+// a way to stop it) — the only fact passing today is the repeat-apply cap.
 function AlarmLaneI({ applyCap }) {
 	if (Number(applyCap?.capped_patterns ?? 0) <= 0) return null;
 	return (
@@ -1627,14 +1627,14 @@ function AlarmLaneI({ applyCap }) {
 	);
 }
 
-// 원인별 분해는 패턴 원장(PatternLedgerCardI)이 담당.
+// The per-cause breakdown is handled by the pattern ledger (PatternLedgerCardI).
 //
-// 정지(parked) 루프 배너 — repeat-apply cap 은 자가 re-arm 이 없고, learning_log status 를
-// 되돌리는 방식으로도 풀리지 않는다(다음 사이클에 재정지 + park 이력 유실). apply evidence 를
-// 정리하는 실제 re-arm 이 들어오기 전까지 루프는 멈춘 채로 남는다. K=0 이면 렌더 자체를 하지
-// 않는다(운영 상태가 아닐 때 경고를 띄우면 배너가 무시된다). 문구는 payload 의 rearm_hint —
-// 복구 안내가 아니라 그 복구가 듣지 않는다는 경고다. 화면 상수로 두면 K=0 에서도 존재하게
-// 되므로 payload 에서 받는다.
+// Parked loop banner — the repeat-apply cap has no self re-arm, and reverting the learning_log status
+// does not release it either (re-parked on the next cycle + park history lost). Until a real re-arm that cleans up the
+// apply evidence lands, the loop stays stopped. With K=0 it does not render at all
+// (a warning shown outside an operating state gets the banner ignored). The wording is the payload's rearm_hint —
+// not recovery guidance but a warning that the recovery does not work. As a screen constant it would exist even at K=0,
+// so it comes from the payload.
 function ParkedLoopBannerI({ applyCap }) {
 	if (!applyCap) return null;
 	const capped = Number(applyCap.capped_patterns ?? 0);
@@ -1651,11 +1651,11 @@ function ParkedLoopBannerI({ applyCap }) {
 	);
 }
 
-// 억제 사실은 원장 바깥에 따로 살지 않는다 — 억제된 행과 그 행을 세는 숫자가 다른 카드에
-// 있으면 둘 중 하나만 읽힌다. 두 population(parked / per-cycle) 은 분리해 렌더하고 절대
-// 더하지 않는다: 종결 row 와 재발 횟수라 합계는 둘 중 어느 것도 아니다.
+// Suppression facts do not live apart from the ledger — if suppressed rows and the number counting them sit on different cards,
+// only one of them gets read. The two populations (parked / per-cycle) render separately and are never
+// summed: they are terminal rows and recurrence counts, so a sum is neither.
 
-// 보류 원인의 두 그룹 — 사람이 오늘 풀 수 있는 원인 / 그렇게 두기로 한 설계 결정.
+// Two groups of hold causes — causes a person can resolve today / design decisions to leave as they are.
 const HELD_DESIGN_DECISION_CAUSES = new Set(["non-promptable", "other"]);
 
 // held-cause groups in reading order — the first group's sum is the status band's held figure
@@ -1678,9 +1678,9 @@ function isHumanCauseI(bucket) {
 	return !HELD_DESIGN_DECISION_CAUSES.has(bucket.cause);
 }
 
-// 보류(held) 구역 — 윈도우가 없다. 몇 주 전에 정지된 행이 오늘도 정지 상태이므로,
-// 발견 윈도우를 걸면 숫자는 0 이 아닌데 구역만 비는 판독 불가 상태가 된다.
-// 반려 행은 서버가 원인별로 이미 나눠 보낸다 — 7일 목록에서 따로 모으면 같은 행이 두 번 선다.
+// Held section — no window. A row parked weeks ago is still parked today,
+// so applying a discovery window would leave an unreadable state where the number is non-zero but the section is empty.
+// The server already sends rejected rows split by cause — collecting them separately from the 7-day list would show the same row twice.
 function LedgerHeldSectionI({ suppression }) {
 	const buckets = getSuppressionListI(suppression, "parked");
 	if (buckets.length === 0) return null;
@@ -1768,8 +1768,8 @@ function HeldCauseRowsI({ view, bucket, rows, isHumanCause }) {
 	);
 }
 
-// 원장 안의 비활성 행 목록 — 클릭 대상이 아니다(활성 후보만 드로어를 연다).
-// 카운트가 read limit 을 넘어 행이 비면 0 이 아니라 절단이라고 말한다.
+// List of inert rows inside the ledger — not click targets (only live candidates open the drawer).
+// When the count exceeds the read limit and rows are empty, it says truncated rather than 0.
 function LedgerPlainRowsI({ rows }) {
 	if (rows.length === 0) {
 		return (
@@ -1796,7 +1796,7 @@ function LedgerPlainRowsI({ rows }) {
 	);
 }
 
-// 원장 구역 헤더 — <Name> · <window> (<count>), 어떤 수도 자기 모집단(기간) 없이 서지 않는다.
+// Ledger section header — <Name> · <window> (<count>); no number stands without its own population (period).
 function LedgerSectionHeadI({ label, basis, count, title }) {
 	return (
 		<div className="fs-meta text-dim mb-stack" title={title}>
@@ -1811,8 +1811,8 @@ function LedgerHeadLineI({ children }) {
 	return <p className="fs-meta text-dim mb-stack">{children}</p>;
 }
 
-// 비활성(inert) 구역 — status 는 pending 인데 intake 가 라벨로 매번 건너뛴다. 활성 목록에
-// 섞여 있으면 건강한 backlog 로 읽히는 지점이 정확히 여기다 → 접힌 채, 라벨당 한 줄.
+// Inert section — status is pending but intake skips it every time by label. Mixed into the live list,
+// this is exactly where it would read as a healthy backlog → collapsed, one line per label.
 function LedgerInertSectionI({ rows }) {
 	if (rows.length === 0) return null;
 	return (
@@ -1874,7 +1874,7 @@ function LedgerRecurrenceSectionI({ suppression }) {
 	);
 }
 
-// 재발 행 — 영향 에이전트 + 사이클 커버리지가 앞, 이벤트 수는 뒤(항목 볼륨은 선두 금지).
+// Recurrence row — affected agents + cycle coverage first, event count after (item volume never leads).
 const RECURRENCE_COLUMNS_I = [
 	{ key: "cause", label: "Cause" },
 	{ key: "agents", label: "Agents affected", isNumeric: true },
@@ -1897,7 +1897,7 @@ function RecurrenceRowsI({ buckets, windowCycles }) {
 	return <Table caption="Recurrence rates" isNested columns={RECURRENCE_COLUMNS_I} bodies={[{ key: "causes", className: "tbl-compact", rows }]} />;
 }
 
-// 원장 푸터 — 전체 기간 패턴 수, 각 구역의 윈도우는 그 구역 헤더가 말한다.
+// Ledger footer — whole-period pattern count; each section's header states its own window.
 function LedgerFooterI({ total }) {
 	return <div className="card-foot">{`${formatIntI(total)} patterns, all time`}</div>;
 }
@@ -1939,11 +1939,11 @@ function LedgerNotesI({ suppression, declined }) {
 	);
 }
 
-// learning-aggregator status → dual-encoded 배지 (canonical 4-badge palette).
-//   applied/proposed=진행 · identified=초기 · rejected=반려 · 그 외 fallback ℹ.
+// learning-aggregator status → dual-encoded badge (canonical 4-badge palette).
+//   applied/proposed = in progress · identified = early · rejected = rejected · anything else fallback ℹ.
 function learningStatusBadgeI(status) {
 	const { TONE_GLYPH } = window.UI;
-	// symbol 은 registry(TONE_GLYPH) 단일 출처 — 로컬 tone→symbol 맵 제거. status → tone/label 만 로컬 매핑.
+	// symbol has a single source in the registry (TONE_GLYPH) — local tone→symbol map removed. Only status → tone/label is mapped locally.
 	const map = {
 		applied: { tone: "ok", label: "Applied" },
 		proposed: { tone: "warn", label: "Proposed" },
@@ -1954,14 +1954,14 @@ function learningStatusBadgeI(status) {
 	return { tone: `text-${meta.tone}`, severity: meta.tone, symbol: TONE_GLYPH[meta.tone], label: meta.label };
 }
 
-// ----- Detail drawer (Read) — 공용 DetailSurface(variant=drawer) 위임. -------
-// presentation-only 인 shared surface 에 open/onClose/children 만 넘김 — 선택
-// 상태(row)·내용(DetailBodyI)은 본 화면 소유. 공용 위임으로 focus-trap +
-// scroll-lock 오버레이 계약을 단일 SoT 에서 상속 (화면별 재구현 금지).
+// ----- Detail drawer (Read) — delegated to the shared DetailSurface (variant=drawer). -------
+// Passes only open/onClose/children to the presentation-only shared surface — the selection
+// state (row) and content (DetailBodyI) are owned by this screen. The shared delegation inherits the focus-trap +
+// scroll-lock overlay contract from a single SoT (no per-screen reimplementation).
 function DetailDrawerI({ row, onClose }) {
 	const { DetailSurface } = window.UI;
 
-	// defensive guard — sister 모달 (architecture/outcomes DetailModal) 정합.
+	// defensive guard — aligned with the sister modals (architecture/outcomes DetailModal).
 	if (!row) return null;
 
 	const isPattern = row?.kind === "pattern";
@@ -1974,7 +1974,7 @@ function DetailDrawerI({ row, onClose }) {
 	);
 }
 
-// Detail body — fields grid + 0..N text sections + pre-verify keyed block (pattern / proposal 공용).
+// Detail body — fields grid + 0..N text sections + pre-verify keyed block (shared by pattern / proposal).
 function DetailBodyI({ fields, sections, preVerify }) {
 	const labelCls = "fs-meta text-dim font-medium";
 	return (
@@ -2003,8 +2003,8 @@ function DetailBodyI({ fields, sections, preVerify }) {
 	);
 }
 
-// Pre-verify drawer 블록 — badge 헤더 + rationale + keyed axis 행 (P10 · 원시 JSON 대체).
-// axis value boolean → Passed/Failed 상태 (glyph + 단어) · 그 외 → 문자열.
+// Pre-verify drawer block — badge header + rationale + keyed axis rows (P10 · replaces raw JSON).
+// axis value boolean → Passed/Failed state (glyph + word) · anything else → string.
 function PreVerifyDetailI({ badge, rationale, axes, labelCls }) {
 	const { HeadStatus, Stack } = window.UI;
 	return (
@@ -2049,10 +2049,10 @@ function PreVerifyDetailI({ badge, rationale, axes, labelCls }) {
 }
 
 function buildDetailPropsI(row) {
-	// defensive guard — sister 모달 (architecture/outcomes DetailModal) 정합.
+	// defensive guard — aligned with the sister modals (architecture/outcomes DetailModal).
 	if (row?.kind === "pattern") {
-		// learning-log 패턴 (RankedCandidate) — pattern_signature/agent/status/discovered_date 노출.
-		// 일부 필드(bucket/score/summary/example)는 learning-log 스키마에 없음 → 빈 값은 DetailBodyI 가 숨김.
+		// learning-log pattern (RankedCandidate) — exposes pattern_signature/agent/status/discovered_date.
+		// Some fields (bucket/score/summary/example) are not in the learning-log schema → DetailBodyI hides empty values.
 		const statusBadge = learningStatusBadgeI(row?.status);
 		return {
 			fields: [
@@ -2085,12 +2085,12 @@ function buildDetailPropsI(row) {
 		};
 	}
 	// Proposal schema — server emits 16 fields (routes/improvement.ts rowToProposalSummary).
-	// provenance 5 cols (rationale + pre_verify_*) 포함.
+	// includes the 5 provenance cols (rationale + pre_verify_*).
 	const preVerify = preVerifyBadgeI(
 		row?.pre_verify_status,
 		row?.pre_verify_passed,
 	);
-	// pre-verify block: status badge + rationale + keyed axis 행 (원시 JSON 제거 · P10).
+	// pre-verify block: status badge + rationale + keyed axis rows (raw JSON removed · P10).
 	const preVerifyDetail = composePreVerifyI(
 		preVerify,
 		row?.pre_verify_rationale,
@@ -2164,7 +2164,7 @@ function getModelCheckWordsI(status) {
 	return detail ? `${head} — ${detail}` : head;
 }
 
-// pre_verify_axes 4-axis compliance dict {C1..C4} → 사람이 읽는 라벨 (daemon_cycle 4-axis 게이트 원천).
+// pre_verify_axes 4-axis compliance dict {C1..C4} → human-readable labels (source: the daemon_cycle 4-axis gate).
 const PRE_VERIFY_AXIS_LABELS = {
 	C1: "Rule-loading policy",
 	C2: "Global absolute rules",
@@ -2172,14 +2172,14 @@ const PRE_VERIFY_AXIS_LABELS = {
 	C4: "Agent's own rules",
 };
 
-// snake/kebab key → Title Case 폴백 (미지의 axis 키 대비).
+// snake/kebab key → Title Case fallback (for unknown axis keys).
 function humanizeAxisKeyI(key) {
 	return String(key)
 		.replace(/[_-]+/g, " ")
 		.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-// axes JSON → [{key,label,value}] 행 배열. 객체 아님 → [] (원시 JSON 텍스트 렌더 차단).
+// axes JSON → array of [{key,label,value}] rows. Not an object → [] (blocks rendering raw JSON text).
 function toAxisEntriesI(axes) {
 	if (!axes || typeof axes !== "object" || Array.isArray(axes)) return [];
 	return Object.keys(axes).map((k) => ({
@@ -2189,8 +2189,8 @@ function toAxisEntriesI(axes) {
 	}));
 }
 
-// pre-verify drawer block 구조화 — badge + rationale + keyed axis 행 (원시 JSON blob 제거).
-// 빈 status + 빈 rationale + 빈 axes → null (미렌더).
+// Structures the pre-verify drawer block — badge + rationale + keyed axis rows (raw JSON blob removed).
+// empty status + empty rationale + empty axes → null (not rendered).
 function composePreVerifyI(badge, rationale, axes) {
 	const entries = toAxisEntriesI(axes);
 	const hasContent =
@@ -2205,11 +2205,11 @@ function composePreVerifyI(badge, rationale, axes) {
 
 // ----- Change summary card (T-IMP-1 · T-IMP-6) -------------------------------
 //
-// Path A frontend-only summary — proposal 행에는 before/after 명령문도 라인-diff 본문도
-// 없으므로(server/types ImprovementProposalRow), 적용 효과는 loop-events AGGREGATE 의
-// 사이클 변경량 합계로만 정직하게 표현한다. .diff-line glyph+색 어휘를 add/remove COUNT
-// 배지에만 재사용 (두-컬럼 라인-diff 아님). before/after fail_rate(T-IMP-6)는 윈도우
-// 전/후반 reject 비율을 formatPctWithDenominator 로 — 분모 0 → '—' (가짜 0% 차단).
+// Path A frontend-only summary — proposal rows have neither before/after statements nor a line-diff body
+// (server/types ImprovementProposalRow), so the applied effect is expressed honestly only through the loop-events AGGREGATE
+// cycle change totals. Reuses the .diff-line glyph+colour vocabulary only for the add/remove COUNT
+// badges (not a two-column line diff). before/after fail_rate (T-IMP-6) is the reject ratio of the window's
+// first/second half via formatPctWithDenominator — denominator 0 → '—' (blocks a fake 0%).
 
 function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
 	const { CardHead, getRegionView } = window.UI;
@@ -2242,7 +2242,7 @@ function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
 
 	const { added, removed, changedCount, eventCount } = aggregate;
 
-	// 데이터 부재 — 윈도우 내 사이클 이벤트 0건 → 안내 indicator (가짜 0 채움 금지).
+	// No data — 0 cycle events in the window → notice indicator (no fake zero fill).
 	if (eventCount === 0) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.changeSummary}>
@@ -2344,11 +2344,11 @@ function getTrendHintI(before, after) {
 
 // ----- Pattern ledger -------------------------------------------------------
 //
-// learning-aggregator 패턴 → frequency 내림차순 후보 표 · 행 클릭 → DetailSurface drawer (DetailDrawerI 의 pattern kind 재사용).
+// learning-aggregator patterns → candidate table by frequency desc · row click → DetailSurface drawer (reuses DetailDrawerI's pattern kind).
 
-// 패턴 원장 — 한 표면에 한 사실. 활성 후보와 억제된 행이 다른 카드에 살면 둘 중 하나만
-// 읽히고, 억제된 행은 늘 읽히지 않는 쪽이 된다. 행 단위로 합쳐 live / inert / held 세
-// 구역으로 나누고, 각 구역은 자기 게이트를 푸터에 남긴다.
+// Pattern ledger — one fact on one surface. If live candidates and suppressed rows lived on different cards, only one of them
+// would get read, and the suppressed rows would always be the unread ones. Merged per row into three
+// sections live / inert / held, each leaving its own gate in the footer.
 function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures }) {
 	const { CardHead, LoadingPlaceholder, SplitRow, SplitColumn, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
@@ -2383,14 +2383,14 @@ function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures 
 	const dist = Array.isArray(state.data.status_distribution)
 		? state.data.status_distribution
 		: [];
-	// 반려 수는 status_distribution(전체 기간) 에서 온다 — 아래 백로그 목록은 7일 윈도우라
-	// 길이를 그대로 쓰면 드로어의 게이트와 목록의 게이트가 어긋난다.
+	// The rejected count comes from status_distribution (whole period) — the backlog list below is a 7-day window,
+	// so using its length as-is would put the drawer's gate and the list's gate out of step.
 	const declinedAllTime = sumCountsI(
 		dist.filter((d) => d.status === "rejected"),
 	);
 	const total = Number(state.data.total_patterns ?? patterns.length);
 
-	// frequency 내림차순 (동률 → discovered_date 최신 우선).
+	// frequency desc (ties → latest discovered_date first).
 	const sorted = [...patterns].sort(
 		(a, b) =>
 			Number(b.frequency ?? 0) - Number(a.frequency ?? 0) ||
@@ -2401,7 +2401,7 @@ function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures 
 	const open = sorted.filter((p) => p.status !== "rejected");
 	const live = open.filter((p) => p.intake_skipped !== true);
 	const inert = open.filter((p) => p.intake_skipped === true);
-	// 막대 척도 = 원장 최대 빈도
+	// Bar scale = the ledger's maximum frequency
 	const maxFreq = Math.max(1, ...sorted.map((p) => Number(p.frequency ?? 0)));
 
 	const candidates = [
@@ -2563,17 +2563,17 @@ function ErrorBannerI({ source, region, error, onRetry, isBusy, failures, focusT
 
 // ----- Pure helpers ---------------------------------------------------------
 
-// loop-events 응답 → 집계 유도 (T-IMP-1/4/6). raw event 행은 버림 (집계만).
-//   added/removed  = 윈도우 내 changes_added/removed 합계 (적용 효과).
-//   verifiedTotal/rejectTotal = eval_result 분류 합.
-//   trend          = 날짜 오름차순 [{ date, verified, reject }] 2-시리즈.
-//   failBefore/After = 날짜순 전/후반 split 의 reject ÷ (verified+reject) 분자/분모.
+// loop-events response → aggregate derivation (T-IMP-1/4/6). Raw event rows are discarded (aggregate only).
+//   added/removed  = sum of changes_added/removed in the window (applied effect).
+//   verifiedTotal/rejectTotal = sums by eval_result category.
+//   trend          = date-ascending [{ date, verified, reject }] 2-series.
+//   failBefore/After = reject ÷ (verified+reject) numerator/denominator of the chronological first/second-half split.
 function deriveLoopAggregateI(data) {
 	const events = Array.isArray(data.events) ? data.events : [];
 	let added = 0,
 		removed = 0,
 		changedCount = 0;
-	// 날짜별 verified/reject 버킷.
+	// verified/reject buckets per date.
 	const byDate = new Map();
 	for (const e of events) {
 		const lines = {
@@ -2596,7 +2596,7 @@ function deriveLoopAggregateI(data) {
 	const verifiedTotal = trend.reduce((s, d) => s + d.verified, 0);
 	const rejectTotal = trend.reduce((s, d) => s + d.reject, 0);
 
-	// 전/후반 split — 날짜 시리즈 중앙 기준 (홀수 → 후반에 중앙 포함). scored = verified+reject.
+	// First/second-half split — around the middle of the date series (odd → the middle goes to the second half). scored = verified+reject.
 	const mid = Math.floor(trend.length / 2);
 	const sum = (slice) =>
 		slice.reduce(
@@ -2689,12 +2689,12 @@ function getPageFailuresI(regions, view) {
 	]);
 }
 
-// APPLIED / REJECTED 분리 + snoozed 명시 라우팅.
-//   applied / rejected → terminal 전용 컬럼 (혼합 폐지).
-//   unadjudicated → rejected 컬럼 · 판정 없는 종결 → 카드에 non-verdict 표시 (보드 이탈 금지).
-//   non-terminal (pending / snoozed / approved) → safety actionable 컬럼.
-//     actionable feed 는 safety-tier only (auto 는 생성 시점 종결) → tier 분기 불필요.
-//     snoozed 는 terminal 컬럼 오염 방지차 actionable 컬럼 유지 · 카드 버튼으로 종결 가능.
+// APPLIED / REJECTED split + explicit snoozed routing.
+//   applied / rejected → terminal-only columns (mixing retired).
+//   unadjudicated → rejected column · a termination with no verdict → non-verdict marker on the card (never leaves the board).
+//   non-terminal (pending / snoozed / approved) → safety actionable column.
+//     The actionable feed is safety-tier only (auto terminalises at creation) → no tier branch needed.
+//     snoozed stays in the actionable column to avoid polluting the terminal columns · can be terminated with the card buttons.
 function groupByColumnI(proposals) {
 	const out = { safety: [], applied: [], rejected: [] };
 	for (const p of proposals) {
@@ -2707,24 +2707,24 @@ function groupByColumnI(proposals) {
 			out.rejected.push(p);
 			continue;
 		}
-		// pending / snoozed / approved (non-terminal) → safety actionable 컬럼.
+		// pending / snoozed / approved (non-terminal) → safety actionable column.
 		out.safety.push(p);
 	}
 	return out;
 }
 
-// 공용 formatInt 위임 (ui.jsx SoT) — 로컬 재구현 폐기. 음수/NaN → '—' 가드 승격 상속.
+// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
 const formatIntI = window.UI.formatInt;
-// date-only "YYYY-MM-DD" 문자열 전용 (cycle_date · discovered_date · window_start/end ·
-// latest_window_end — 서버 formatDateOnly 직렬화). day key 만 formatKstDay 로 → zone shift 없는 MM-DD
-// (UTC 자정 문자열을 브라우저 로컬로 해석하면 음수 오프셋에서 전날로 밀림).
+// Only for date-only "YYYY-MM-DD" strings (cycle_date · discovered_date · window_start/end ·
+// latest_window_end — serialised by the server's formatDateOnly). Only the day key goes to formatKstDay → MM-DD with no zone shift
+// (interpreting a UTC-midnight string in the browser's local zone shifts it to the previous day at negative offsets).
 function formatDateI(iso) {
 	const s = String(iso ?? "");
 	const m = s.match(/^\d{4}-\d{2}-\d{2}/);
 	return m ? window.UI.formatKstDay(m[0]) : s;
 }
-// formatDateI 와 동일한 tz-safe 문자열 추출 — 연도까지 포함 (YYYY-MM-DD, formatKstDate 형).
-// 연도 식별이 필요한 곳 전용 (First seen 컬럼 · drawer Cycle date).
+// Same tz-safe string extraction as formatDateI — including the year (YYYY-MM-DD, formatKstDate form).
+// Only where the year must be identifiable (First seen column · drawer Cycle date).
 function formatDateFullI(iso) {
 	const s = String(iso ?? "");
 	const m = s.match(/^\d{4}-\d{2}-\d{2}/);
@@ -2755,8 +2755,8 @@ function truncateI(s, n) {
 	return str.length > n ? str.slice(0, n - 1) + "…" : str;
 }
 
-// 계기판 뷰 브리지 — 뷰는 별도 번들(improvement-instrumentation.js)에 있고 window 로 만난다.
-// 번들이 없으면 화면 전체가 죽는 대신 이 묶음만 빠진다(운영 표면은 이 파일이 전부 소유).
+// Instrumentation view bridge — the view lives in a separate bundle (improvement-instrumentation.js) and meets via window.
+// Without the bundle only this group drops out instead of the whole screen dying (this file owns all operating surfaces).
 function InstrumentationViewI(props) {
 	const View = window.ImprovementInstrumentationView;
 	return <div id={ANCHOR_ID_I.instrumentation}>{View ? <View {...props} /> : null}</div>;

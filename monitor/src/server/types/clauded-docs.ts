@@ -3,9 +3,9 @@
 // 2-value exposure bit; lifecycle is the doc_status axis with supersede chains on the
 // supersedes_id FK. bigint ids coerce to JSON-safe number via bigintToNumber.
 
-// Work stage — stored token, then the Korean label the screen renders:
-//   doc_review 문서 검증 · implementing 구현중 · impl_review 구현 검증 ·
-//   impl_done 구현 완료 · done 종료
+// Work stage — stored token, then the label the screen renders:
+//   doc_review Doc review · implementing Implementing · impl_review Impl review ·
+//   impl_done Impl done · done Done
 // The three implementation stages are optional — doc_review → done is the only edge every
 // document traverses, and the server accepts any stage from any stage (order is a screen
 // affordance). Supersede auto-transitions the predecessor to 'done'.
@@ -210,7 +210,7 @@ export interface ClaudedDocGroup {
 
 export interface ListClaudedDocsGroupsResponse {
   total: number;
-  /** filter-matched document count (doc-level; `total` is group-level) — '그룹 N · 문서 M' pill source. */
+  /** filter-matched document count (doc-level; `total` is group-level) — source of the group-count · document-count pill. */
   doc_total: number;
   /** filter-matched docs with effective audience 'hidden' — server total, page-independent. */
   hidden_doc_total: number;

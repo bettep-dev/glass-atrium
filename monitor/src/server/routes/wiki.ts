@@ -1,4 +1,4 @@
-// Wiki monitoring API — read-only endpoints for the dedicated "위키" page.
+// Wiki monitoring API — read-only endpoints for the dedicated Wiki page.
 // PG-only by design (zero filesystem coupling = relocation-immune) → every source is a PG table (wiki.notes / wiki.dirty_flag / core.daemon_runs / core.daemon_run_payload).
 // Duration is derived (ended_at - started_at), not compile_ms — compile_ms is 100% NULL for wiki rows.
 

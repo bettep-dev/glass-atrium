@@ -66,7 +66,7 @@ interface WriterDescriptor {
 	marker: string;
 }
 
-// 설치 사용자 홈 디렉터리 런타임 파생 → 개발자 식별자 비포함.
+// Derived at runtime from the installing user's home directory → carries no developer identifier.
 const HOME = homedir();
 
 const WRITERS: ReadonlyArray<WriterDescriptor> = [

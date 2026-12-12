@@ -1,11 +1,11 @@
-// 콘텐츠 예산 단일 SoT — mermaid 문자열 하나를 인자로 받아 계수하고(계수 규칙 1벌) 등급 상한과 대조함.
-// 예산 테스트(architecture.budget)와 health 표면이 같은 함수를 호출 → 계수 규칙과 상한 표가 두 곳에 존재하지 않음.
+// Single SoT for the content budget — takes one mermaid string, counts it (one set of counting rules) and compares it with the tier caps.
+// The budget test (architecture.budget) and the health surface call the same function → the counting rules and cap table don't exist in two places.
 
 export type DetailGrade = "faithful" | "balanced" | "simplified";
 
 export interface MermaidNode {
 	id: string;
-	// 마크업(따옴표·HTML 태그·shape 구분자) 제거 후의 라벨 문자열.
+	// Label string after removing markup (quotes · HTML tags · shape delimiters).
 	label: string;
 }
 
@@ -17,11 +17,11 @@ export interface MermaidCensus {
 }
 
 const OPENERS: Readonly<Record<string, string>> = { "[": "]", "(": ")", "{": "}" };
-// 라벨 안의 인용 구간을 지운 뒤 남는 화살표 토큰 — 토큰 1개 = 엣지 1개(`A --> B --> C` 체인 줄은 2엣지).
+// Arrow tokens left after erasing quoted spans inside labels — 1 token = 1 edge (a chained line `A --> B --> C` is 2 edges).
 const ARROW = /-->|\.->|--[->]|===?>|---/g;
 const NODE_DEF = /(^|[\s;])([A-Za-z0-9_-]+)([[({])/g;
 
-/** opener 위치에서 대응 closer 까지 읽어 라벨 원문과 종료 위치를 돌려줌. */
+/** Read from the opener position to the matching closer and return the raw label and end position. */
 function getBracketSpan(line: string, openIdx: number): { text: string; end: number } {
 	const open = line[openIdx] as string;
 	const close = OPENERS[open] as string;
@@ -36,10 +36,10 @@ function getBracketSpan(line: string, openIdx: number): { text: string; end: num
 	return { text: line.slice(openIdx + 1), end: line.length };
 }
 
-// 대칭 구분자 — 여닫이가 같은 문자라 OPENERS 표로는 짝을 찾을 수 없음.
+// Symmetric delimiters — the opening and closing characters are the same, so the OPENERS table can't pair them.
 const SYMMETRIC_DELIMITERS = new Set(["/", "\\"]);
 
-/** 남은 shape 구분자가 라벨 전체를 감싸는 쌍인가 — 라벨 안의 괄호를 구분자로 오인하지 않게 함. */
+/** Is the remaining shape delimiter a pair that wraps the whole label — avoids mistaking parentheses inside the label for delimiters. */
 function isWrappingShapePair(text: string): boolean {
 	const first = text[0] as string;
 	const last = text[text.length - 1] as string;
@@ -47,45 +47,45 @@ function isWrappingShapePair(text: string): boolean {
 
 	const close = OPENERS[first];
 	if (close === undefined || last !== close) return false;
-	// 여는 문자의 짝이 마지막 문자여야 감싸는 쌍임 — `(a) and (b)` 는 여기서 걸러짐.
+	// It is a wrapping pair only if the opener's partner is the last character — `(a) and (b)` is filtered out here.
 	return getBracketSpan(text, 0).end === text.length - 1;
 }
 
-/** 마크업 제거 — shape 구분자, 감싸는 따옴표, HTML 태그. 공백은 라벨 문자로 셈. */
+/** Remove markup — shape delimiters, wrapping quotes, HTML tags. Whitespace counts as label characters. */
 function getLabelText(raw: string): string {
 	let text = raw.trim();
 
-	// 바깥 괄호 한 겹을 떼고도 구분자가 남는 형태가 있음 — 원통 `[( … )]` · 원 `(( … ))` ·
-	// 육각 `{{ … }}` · 평행사변형 `[/ … /]`. 먼저 벗기지 않으면 그 구분자가 라벨 글자로 세어지고,
-	// 따옴표는 첫 글자가 아니게 되어 벗겨지지도 않음.
+	// Some forms still have a delimiter after removing one outer bracket layer — cylinder `[( … )]` · circle `(( … ))` ·
+	// hexagon `{{ … }}` · parallelogram `[/ … /]`. Unless stripped first, that delimiter is counted as label characters,
+	// and the quotes are no longer the first character, so they aren't stripped either.
 	while (text.length >= 2 && isWrappingShapePair(text)) text = text.slice(1, -1).trim();
 
 	if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) text = text.slice(1, -1);
 	return text.replace(/<[^>]*>/g, "").trim();
 }
 
-// 계수 규칙이 성립하는 유일한 문법 — 노드 = shape opener 선언, 엣지 = 화살표 토큰.
-// 헤더가 첫 줄이라는 보장은 없음: 한 줄 %%{init}%% 지시자나 frontmatter 펜스가 앞설 수 있어 줄 단위로 찾음.
+// The only syntax where the counting rules hold — node = shape opener declaration, edge = arrow token.
+// There is no guarantee the header is the first line: a one-line %%{init}%% directive or a frontmatter fence can precede it, so it is searched line by line.
 const DIAGRAM_HEADER = /^\s*(?:flowchart|graph)\s+\S+/i;
 
-/** 헤더 줄의 인덱스 — 없으면 -1. 형태 판정과 방향 재작성이 같은 정의 하나를 씀. */
+/** Index of the header line — -1 if absent. Shape detection and direction rewriting share this one definition. */
 export function getDiagramHeaderIndex(mermaid: string): number {
 	return mermaid.split("\n").findIndex((line) => DIAGRAM_HEADER.test(line));
 }
 
 /**
- * 계수기가 읽을 수 있는 형태인가 — `sequenceDiagram` 처럼 헤더가 없는 형태를 거름.
- * 소비자는 예산 리포트와 파서 진입 둘뿐이다. getMermaidCensus 는 의도적으로 이 게이트를 타지 않음:
- * 계수 자체를 막으면 헤더 앞에 무엇이 오는 픽스처든 계수 불가가 되어 계수기의 관측 가능성이 사라짐.
+ * Is this a form the counter can read — filters out header-less forms like `sequenceDiagram`.
+ * The only consumers are the budget report and parser entry. getMermaidCensus intentionally doesn't go through this gate:
+ * blocking the count itself would make any fixture with something before the header uncountable, losing the counter's observability.
  */
 export function isSupportedDiagramForm(mermaid: string): boolean {
 	return getDiagramHeaderIndex(mermaid) !== -1;
 }
 
 /**
- * 계수 규칙(단일 경로) — 어떤 mermaid 문자열에도 동일하게 적용됨.
- * 노드 = shape opener 를 동반한 선언 1건(`subgraph` 존 선언과 엣지 전용 참조는 제외 · 중복 id 는 1회).
- * 엣지 = 인용 구간 제거 후 남은 화살표 토큰 수(줄 수가 아님 — 추출기가 지원하는 체인 줄이 상한을 우회 못 함).
+ * Counting rules (single path) — applied identically to any mermaid string.
+ * node = 1 declaration accompanied by a shape opener (excludes `subgraph` zone declarations and edge-only references · duplicate ids count once).
+ * edge = number of arrow tokens left after removing quoted spans (not line count — chained lines supported by the extractor can't get around the cap).
  */
 export function getMermaidCensus(mermaid: string): MermaidCensus {
 	const byId = new Map<string, MermaidNode>();
@@ -138,24 +138,24 @@ export interface BudgetCaps {
 	subgraphDepth: number;
 }
 
-// 등급별 상한 — T2 census(7편 노드 중앙값 14 · 엣지 18 · 최장 라벨 50)에서 파생함.
-// 오늘 소비되는 행은 canonical 맵이 배정받은 faithful 한 줄뿐이며 나머지 두 행은 선언만 되어 있음(집행 없음).
-// faithful 재배정 근거 (ADR-15) — 확정 흐름이 balanced(9/6) 아래에서 엣지 7/6 으로 fail 이라 배정을 옮겼음.
-// 행의 값은 무변경임: 코퍼스에서 유도된 상한을 그림에 맞춰 넓히는 것과 이미 선언된 행으로 배정을 옮기는 것은 다른 행위임.
-// balanced 파생 근거 — canonical source 계수(노드 12 · 엣지 9 · 라벨 69)보다 작고(a) 코퍼스 중앙값 이하(b)를 동시에 만족함.
+// Per-tier caps — derived from the T2 census (median over 7 pieces: nodes 14 · edges 18 · longest label 50).
+// The only row consumed today is the faithful one assigned to the canonical map; the other two rows are only declared (not enforced).
+// Reason for the faithful reassignment (ADR-15) — the settled flow failed under balanced (9/6) with edges 7/6, so the assignment was moved.
+// The row values are unchanged: widening a corpus-derived cap to fit the picture and moving the assignment to an already declared row are different acts.
+// Basis for balanced — satisfies both (a) smaller than the canonical source count (nodes 12 · edges 9 · label 69) and (b) at or below the corpus median.
 export const BUDGET_CAPS: Readonly<Record<DetailGrade, BudgetCaps>> = {
 	faithful: { nodes: 14, edges: 18, labelChars: 50, subgraphDepth: 1 },
 	balanced: { nodes: 9, edges: 6, labelChars: 45, subgraphDepth: 1 },
 	simplified: { nodes: 6, edges: 5, labelChars: 35, subgraphDepth: 1 },
 };
 
-// 라벨 상한 예외를 허용받는 노드 id 리터럴 목록 — 비어 있으면 예외 없음.
+// Literal list of node ids allowed an exception to the label cap — empty means no exceptions.
 export const LABEL_CAP_EXEMPT_NODE_IDS: readonly string[] = [];
 
 export type BudgetState = "pass" | "warn" | "fail";
 
 export interface BudgetMeasure {
-	// 위반 명명 단위 = (지표명, 실측치, 상한) 3튜플.
+	// Violation naming unit = a (metric name, measured value, cap) 3-tuple.
 	metric: string;
 	measured: number;
 	cap: number;
@@ -167,7 +167,7 @@ export interface BudgetReport {
 	grade: DetailGrade;
 	measures: BudgetMeasure[];
 	violations: BudgetMeasure[];
-	// 예산이 대리 지표라는 사실 — 출력 표면에 함께 실려야 커버 범위 이상으로 신뢰되지 않음.
+	// That the budget is a proxy metric — must ride along on the output surface so it isn't trusted beyond its coverage.
 	note: string;
 }
 
@@ -179,7 +179,7 @@ const PROXY_NOTE =
 	"cap alone, so depth equal to the cap stays pass) and diagram_format (a form the counter cannot read " +
 	"fails outright, because every other measure on such a string is meaningless rather than green).";
 
-/** 비율 밴드 — ratio > 1.0 fail · 0.9 ≤ ratio ≤ 1.0 warn · ratio < 0.9 pass. */
+/** Ratio band — ratio > 1.0 fail · 0.9 ≤ ratio ≤ 1.0 warn · ratio < 0.9 pass. */
 function getRatioState(ratio: number): BudgetState {
 	if (ratio > 1) return "fail";
 	if (ratio >= 0.9) return "warn";
@@ -190,21 +190,21 @@ function getMeasure(metric: string, measured: number, cap: number): BudgetMeasur
 	return { metric, measured, cap, state: getRatioState(measured / cap) };
 }
 
-// subgraph 깊이는 볼륨이 아니라 회귀 잠금 불변식 — 비율 밴드에 넣으면 상한과 같은 정상값이 영구 warn 이 됨.
+// subgraph depth is a regression-lock invariant, not volume — putting it in the ratio band would make a normal value equal to the cap a permanent warn.
 function getDepthMeasure(measured: number, cap: number): BudgetMeasure {
 	return { metric: "subgraph_depth", measured, cap, state: measured > cap ? "fail" : "pass" };
 }
 
-// 형태는 볼륨이 아니라 계수의 전제 — 비율 밴드에 넣으면 두 판정이 모두 뒤집힘:
-// 지원 형태는 measured/cap = 1/1 = 1.0 이라 영구 warn 이 되고, 미지원 형태는 0/1 = 0 이라 pass 로 떨어짐.
-// 후자가 이 지표를 만든 이유다 — 계수기가 한 글자도 못 읽은 그림이 초록으로 나가는 결함.
+// The form is a precondition of counting, not volume — putting it in the ratio band flips both verdicts:
+// supported forms have measured/cap = 1/1 = 1.0 and become a permanent warn, while unsupported forms are 0/1 = 0 and fall to pass.
+// The latter is why this metric exists — the defect of a picture the counter couldn't read a single character of going out green.
 function getFormatMeasure(supported: boolean): BudgetMeasure {
 	return { metric: "diagram_format", measured: supported ? 1 : 0, cap: 1, state: supported ? "pass" : "fail" };
 }
 
 const STATE_RANK: Readonly<Record<BudgetState, number>> = { pass: 0, warn: 1, fail: 2 };
 
-/** 그려지는 문자열 하나를 자기 등급의 상한 행으로 판정함. */
+/** Judge one drawn string against its tier's cap row. */
 export function getBudgetReport(mermaid: string, grade: DetailGrade): BudgetReport {
 	const caps = BUDGET_CAPS[grade];
 	const census = getMermaidCensus(mermaid);

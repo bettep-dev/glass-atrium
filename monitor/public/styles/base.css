@@ -213,9 +213,9 @@ label.ctl-checkbox-hit {
 .card-head--compact .card-title {
 	font-size: var(--fs-control);
 }
-/* 카드 캡션/설명 공용 — 읽기용 산문이라 --dim(AA-clean) + Pretendard sans.
-   --faint + mono 는 timestamp/id 같은 진짜 메타데이터 전용 (이 클래스 대상 아님).
-   기본 1행 클램프(nowrap+ellipsis) → 전체 내용은 native title 툴팁으로 hover 노출. */
+/* Shared card caption/description — reading prose, so --dim (AA-clean) + Pretendard sans.
+   --faint + mono is reserved for real metadata such as timestamps/ids (not this class).
+   Default one-line clamp (nowrap+ellipsis) → the full content shows on hover via the native title tooltip. */
 .card-sub {
 	font-size: var(--fs-meta);
 	color: rgb(var(--dim));
@@ -225,8 +225,8 @@ label.ctl-checkbox-hit {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* 구조적/인터랙티브 card-sub(요약 토글·자식요소 블록 등)는 클램프 opt-out.
-   .card-sub 보다 specificity 가 높아 source order 무관. */
+/* Structural/interactive card-sub (summary toggle, child-element blocks, etc.) opts out of the clamp.
+   Higher specificity than .card-sub, so source order does not matter. */
 .card-sub.is-wrap {
 	white-space: normal;
 	overflow: visible;
@@ -328,7 +328,7 @@ label.ctl-checkbox-hit {
 	padding: var(--space-1_5) var(--space-2);
 	font-size: var(--fs-meta);
 }
-/* 라벨 없는 아이콘 전용 버튼 — 정사각 --ctl-min-h 로 WCAG 2.2 §2.5.8 최소 타깃 확보 (.sm 뒤 = 패딩 override 순서 의존). */
+/* Icon-only button with no label — square --ctl-min-h secures the WCAG 2.2 §2.5.8 minimum target (after .sm = depends on padding override order). */
 .btn.icon {
 	padding: 0;
 	width: var(--ctl-min-h);
@@ -347,11 +347,11 @@ label.ctl-checkbox-hit {
 	cursor: not-allowed;
 }
 
-/* ── Badge shell — 단일 canonical FORM (전 role/변형 공용) ────────────────────
-   window.UI.Badge(ui.jsx) 의 styling layer. 모든 role 이 이 neutral shell FORM 을 공유한다:
-   neutral(--sunken/--dim, 테두리 없음) · height 20 + padding-block 0 / inline 8 · gap 4 (border-box) · --radius-inline · --fs-meta · weight 500.
-   20 → 정보 표기, 32px 컨트롤 높이에 맞추지 않음 (spec §3 Badge).
-   tone 은 shell 에 칠하지 않는다 — 내부 심볼(Icon/glyph)에 text-{tone} 로만 (dead .pill.crit/.warn/.info/.ok 제거). */
+/* ── Badge shell — single canonical FORM (shared by every role/variant) ────────────────────
+   The styling layer of window.UI.Badge (ui.jsx). Every role shares this neutral shell FORM:
+   neutral (--sunken/--dim, no border) · height 20 + padding-block 0 / inline 8 · gap 4 (border-box) · --radius-inline · --fs-meta · weight 500.
+   20 → informational label, not matched to the 32px control height (spec §3 Badge).
+   Tone is never painted on the shell — only on the inner symbol (Icon/glyph) via text-{tone} (dead .pill.crit/.warn/.info/.ok removed). */
 .pill {
 	display: inline-flex;
 	align-items: center;
@@ -368,13 +368,13 @@ label.ctl-checkbox-hit {
 	font-family: "Pretendard Variable", Pretendard, ui-sans-serif, system-ui, sans-serif;
 	white-space: nowrap;
 }
-/* absent-data variant — 부재/미기록 값을 present 값보다 조용하게 (무배경 + faint). canonical FORM 상속. */
+/* absent-data variant — absent/unrecorded values quieter than present ones (no background + faint). Inherits the canonical FORM. */
 .pill--absent {
 	background: transparent;
 	color: rgb(var(--faint));
 }
-/* metadata / count role — neutral(톤 없음), canonical FORM 상속(radius/height/font/weight 공유).
-   divergent radius/font-size/weight 제거 · 유일한 role 구분만 남긴다: meta=소문자 서술 속성 · count=sans tabular-nums 수량. */
+/* metadata / count role — neutral (no tone), inherits the canonical FORM (shares radius/height/font/weight).
+   Divergent radius/font-size/weight removed · only the role distinction remains: meta = lowercase descriptive attribute · count = sans tabular-nums quantity. */
 .pill--meta {
 	text-transform: lowercase;
 }
@@ -409,16 +409,16 @@ label.ctl-checkbox-hit {
 	justify-content: center;
 	font-variant-numeric: tabular-nums;
 }
-/* height-match variant — model-config 메타/상태 배지를 같은 행 폼컨트롤(<select> · $ 입력, 둘 다 .field) 과 동일 HEIGHT 로 세로 정렬.
-   canonical FORM(너비/폰트/radius) 유지 · HEIGHT 만 --ctl-h 로 .field 와 lockstep — min-height 가 base 24px 를 지배.
-   box-sizing 은 base .pill 의 border-box 상속. */
+/* height-match variant — vertically aligns model-config meta/status badges to the same HEIGHT as the form controls in the same row (<select> · $ input, both .field).
+   Keeps the canonical FORM (width/font/radius) · only HEIGHT moves in lockstep with .field via --ctl-h — min-height dominates the base 24px.
+   box-sizing inherits border-box from the base .pill. */
 /* TODO(mon-ui/43942): deprecated — a badge never height-matches a control; delete once no caller remains */
 .pill--ctl-h {
 	height: auto;
 	min-height: var(--ctl-h);
 }
-/* interactive variant — Badge interactive=true 시 <button> 렌더. min-height --ctl-min-h 로 .btn 패밀리와 정합(height rhythm)
-   · min-width 24px 는 WCAG 2.2 §2.5.8 최소 타깃 유지 + UA button reset(appearance/margin) · focus ring = global :focus-visible. canonical FORM 유지. */
+/* interactive variant — renders a <button> when Badge interactive=true. min-height --ctl-min-h matches the .btn family (height rhythm)
+   · min-width 24px keeps the WCAG 2.2 §2.5.8 minimum target + UA button reset (appearance/margin) · focus ring = global :focus-visible. Keeps the canonical FORM. */
 .pill--interactive {
 	height: auto;
 	min-height: var(--ctl-min-h);
@@ -2375,23 +2375,23 @@ button.ra-step:hover {
 	}
 }
 
-/* ── Sub-card primitive (W1-T3) — 중첩 섹션/메트릭 타일 공용 면 ─────────────────
-   발산하던 idiom(드로어 hairline · DetailMetric ring 타일 · i-card-shadow)을 단일 수렴점으로.
-   ring 은 box-shadow 로 표현(box model 무영향) — .card 와 달리 1px line 만, 그림자 없음(z-depth 하위). */
+/* ── Sub-card primitive (W1-T3) — shared surface for nested sections/metric tiles ─────────────────
+   Converges the divergent idioms (drawer hairline · DetailMetric ring tile · i-card-shadow) into one.
+   The ring is drawn with box-shadow (no box-model effect) — unlike .card, a 1px line only, no shadow (lower z-depth). */
 .sub-card {
 	border-radius: var(--radius-tile);
 	padding: var(--card-pad);
 	box-shadow: 0 0 0 1px rgb(var(--line));
 }
-/* 섹션 라벨 — 문장형 대소문자 --dim, multi-section 뷰의 구획 헤더. */
+/* Section label — sentence case --dim, the divider header of multi-section views. */
 .section-label {
 	font-size: var(--fs-meta);
 	font-weight: 600;
 	color: rgb(var(--dim));
 }
 
-/* ── Spacing standard (W1-T3) — 카드·섹션 채널 모두 --gap-section ────────
-   카드 그리드/스택·독립 섹션 사이 모두 --gap-section. Tailwind gap/space-y 와 병용 가능. */
+/* ── Spacing standard (W1-T3) — --gap-section for both card and section channels ────────
+   --gap-section between card grids/stacks and standalone sections alike. Can be combined with Tailwind gap/space-y. */
 /* TODO(mon-ui/43942): deprecated for the Stack role keys — delete once no caller remains */
 .gap-card { gap: var(--gap-section); }
 .space-cards > * + * { margin-top: var(--gap-section); }
@@ -3519,20 +3519,20 @@ a.prose-link:hover {
 	background: rgb(var(--ink));
 }
 
-/* ── DetailSurface — 공용 오버레이 (variant: drawer/fullscreen/confirm) ──────
-   overlay 는 fixed 전면 스크림 + variant 별 배치/모션. 면 색상·그림자·라인은 tokens.css 재참조. */
+/* ── DetailSurface — shared overlay (variant: drawer/fullscreen/confirm) ──────
+   overlay = fixed full-screen scrim + per-variant placement/motion. Surface colour, shadow and lines re-reference tokens.css. */
 .detail-overlay {
 	position: fixed;
 	inset: 0;
-	background: rgba(0, 0, 0, 0.42); /* 솔리드 scrim (§9.3 fallback-first) */
+	background: rgba(0, 0, 0, 0.42); /* solid scrim (§9.3 fallback-first) */
 	z-index: var(--z-overlay);
 	display: flex;
 }
-/* drawer = 우측 정렬 슬라이드인 · fullscreen = 중앙 충만 · confirm = 중앙 소형 */
+/* drawer = right-aligned slide-in · fullscreen = centred fill · confirm = centred small */
 .detail-drawer { justify-content: flex-end; }
 .detail-fullscreen { align-items: stretch; justify-content: center; }
 .detail-confirm { align-items: center; justify-content: center; }
-/* confirm 은 열린 drawer/fullscreen 위로 재차 스택 — 더 높은 z 로 위 레이어 확보. */
+/* confirm stacks again above an open drawer/fullscreen — a higher z secures the top layer. */
 .detail-overlay.detail-confirm { z-index: var(--z-confirm); }
 
 /* Low-sample marker (LowSampleMark) — muted n beside a small-sample rate */
@@ -3574,7 +3574,7 @@ a.prose-link:hover {
 }
 
 .detail-panel {
-	background: rgb(var(--overlay-surface)); /* 불투명 오버레이 면 (텍스트 대비 보장) */
+	background: rgb(var(--overlay-surface)); /* opaque overlay surface (guarantees text contrast) */
 	box-shadow: var(--shadow-overlay);
 	border: 1px solid rgb(var(--line));
 	display: flex;
@@ -3634,7 +3634,7 @@ a.prose-link:hover {
 }
 .detail-sub { margin-top: var(--space-0_5); font-size: var(--fs-meta); color: rgb(var(--faint)); }
 .detail-body { padding: var(--space-4) var(--space-6); overflow-y: auto; flex: 1 1 auto; }
-/* bare — children 이 자체 header/close 소유 시 padding 만 제거 (overflow/flex 스크롤 거동 유지) */
+/* bare — removes only the padding when children own their header/close (keeps overflow/flex scroll behaviour) */
 .detail-body--bare { padding: 0; }
 .detail-foot {
 	padding: var(--space-3) var(--space-6);
@@ -3647,18 +3647,18 @@ a.prose-link:hover {
 }
 .detail-nav { display: flex; gap: 8px; margin-right: auto; }
 
-/* drawer slide keyframes — improvement.jsx drawerSlideI 를 공용 규칙으로 승격. */
+/* drawer slide keyframes — promotes improvement.jsx drawerSlideI to a shared rule. */
 @keyframes detailDrawerSlide { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @keyframes detailFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes detailPop { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
 
-/* 모바일 ~640px — drawer 가 전면 시트로 전환 (width 100vw). close 타깃 ≥24×24. */
+/* Mobile ~640px — the drawer switches to a full-screen sheet (width 100vw). Close target ≥24×24. */
 @media (max-width: 640px) {
 	.detail-drawer .detail-panel { width: 100vw; max-width: 100vw; }
 	.detail-head .btn { min-width: 24px; min-height: 24px; }
 }
 
-/* reduced-motion 가드 — 모든 variant 진입 모션 정지. */
+/* reduced-motion guard — stops entry motion for every variant. */
 @media (prefers-reduced-motion: reduce) {
 	.detail-drawer .detail-panel,
 	.detail-fullscreen .detail-panel,
@@ -3692,8 +3692,8 @@ a.prose-link:hover {
 	color: rgb(var(--dim));
 }
 
-/* prefers-reduced-motion 계약 (§8.4) — 모든 신규/기존 모션 게이트.
-   브라우저/OS 가 자동 반영. transform 기반 enter/reorder 는 transition 제거로 즉시 적용. */
+/* prefers-reduced-motion contract (§8.4) — gates every new/existing motion.
+   Browser/OS apply it automatically. transform-based enter/reorder applies instantly with the transition removed. */
 @media (prefers-reduced-motion: reduce) {
 	.alert-card {
 		animation: none;
@@ -3704,14 +3704,14 @@ a.prose-link:hover {
 }
 
 /* ── Shared form controls (R1 subtle polish) ─────────────────────────────────
-   Chrome 정합: .btn(radius 6px·elev fill·0.12s transition·disabled opacity 0.5) + .seg(elev resting fill) 미러 ·
-   테두리 = 1px --control-edge(토글 resting edge — plain .btn 의 --line 아님) · focus = accent border + 전역 :focus-visible ring.
-   신규 토큰 없음 — 전부 tokens.css 재참조.
-   높이 = padding 6px+6px + --lh-ctl line box + 1px×2 border = --ctl-min-h(32px) 정확히. */
+   Chrome alignment: mirrors .btn (radius 6px · elev fill · 0.12s transition · disabled opacity 0.5) + .seg (elev resting fill) ·
+   border = 1px --control-edge (toggle resting edge — not plain .btn's --line) · focus = accent border + global :focus-visible ring.
+   No new tokens — everything re-references tokens.css.
+   height = padding 6px+6px + --lh-ctl line box + 1px×2 border = exactly --ctl-min-h (32px). */
 
-/* 폼컨트롤 박스 치수 SoT — .field(<select>)와 .pill--ctl-h(height-match 배지)가 공유.
-   한 곳만 바꾸면 SAVED TARGET <select> 와 MODEL ASSIGNMENT 메타 배지가 같은 높이로 움직임(lockstep).
-   --ctl-h = .field 외곽 박스 최소 높이(border-box) = --ctl-min-h(32px). */
+/* Form-control box dimension SoT — shared by .field (<select>) and .pill--ctl-h (height-match badge).
+   Changing one place moves the SAVED TARGET <select> and the MODEL ASSIGNMENT meta badge to the same height (lockstep).
+   --ctl-h = minimum height of the .field outer box (border-box) = --ctl-min-h (32px). */
 :root {
 	--ctl-pad-y: var(--space-1_5);
 	--ctl-pad-x: var(--space-2);
@@ -3726,25 +3726,25 @@ a.prose-link:hover {
 	box-sizing: border-box;
 	min-height: var(--ctl-h);
 	padding: var(--ctl-pad-y) var(--ctl-pad-x);
-	font-size: var(--ctl-font);        /* .btn 본문과 동일 — fs-body 계열 */
+	font-size: var(--ctl-font);        /* same as .btn body — fs-body family */
 	line-height: var(--ctl-line);
 	color: rgb(var(--ink));
-	background: rgb(var(--elev));       /* .btn/.seg resting fill 정합 */
+	background: rgb(var(--elev));       /* matches .btn/.seg resting fill */
 	border: 1px solid rgb(var(--control-edge)); /* the control edge → the box reads at rest on every surface, one step under the --faint hover */
-	border-radius: var(--ctl-radius);  /* .btn radius 정합 */
+	border-radius: var(--ctl-radius);  /* matches .btn radius */
 	transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
 	-webkit-appearance: none;
 	appearance: none;
 }
 .field::placeholder { color: rgb(var(--faint)); }
 
-/* mono variant — model id / 예산 숫자 입력 (기존 font-mono w-full / w-24 text-right 대체용) */
+/* mono variant — model id / budget number input (replaces the old font-mono w-full / w-24 text-right) */
 .field--mono {
 	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 	font-feature-settings: "tnum" 1;
 }
 
-/* hover — control-edge→faint 한 단계 · 오류 필드는 --crit 유지 (error 가 hover 보다 우선) */
+/* hover — one step control-edge→faint · an error field keeps --crit (error wins over hover) */
 .field:hover:not(:disabled):not(:focus-visible):not(.is-error) {
 	border-color: rgb(var(--faint));
 }
@@ -3754,14 +3754,14 @@ a.prose-link:hover {
 	border-color: rgb(var(--accent));
 }
 
-/* disabled — .btn:disabled 정합 */
+/* disabled — matches .btn:disabled */
 .field:disabled {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
 
-/* error — ring/​border hue 만 --crit 으로 교체 (모양·높이 불변, dual-encoding 은
-   기존 fs-meta text-crit 메시지가 담당). focus 시에도 crit 유지. */
+/* error — swaps only the ring/border hue to --crit (shape and height unchanged; the dual encoding is
+   carried by the existing fs-meta text-crit message). Stays crit on focus too. */
 .field.is-error {
 	border-color: rgb(var(--crit));
 }
@@ -3769,10 +3769,10 @@ a.prose-link:hover {
 	border-color: rgb(var(--crit));
 }
 
-/* ── select — native <select> 유지 + 토큰 색 chevron ─────────────────────────
-   appearance:none 으로 OS 기본 화살표 제거 후, currentColor 대신 --faint 고정색
-   인라인 SVG data-uri (--faint 160 154 150 톤) 를 우측에 배치. 우측 padding 으로
-   chevron 자리 확보. background 는 fill(elev) + chevron 2겹 합성. */
+/* ── select — keeps native <select> + token-coloured chevron ─────────────────────────
+   appearance:none removes the OS default arrow, then an inline SVG data-uri in the fixed --faint colour
+   (--faint 160 154 150 tone) instead of currentColor sits on the right. Right padding reserves
+   the chevron's spot. background composites two layers: fill (elev) + chevron. */
 .field-select {
 	--select-chevron: 12px;  /* the chevron's size (a size, outside the ladder) */
 	/* the chevron gutter = inset + chevron + the same gap before the value text (28 today) */
@@ -3784,13 +3784,13 @@ a.prose-link:hover {
 	cursor: pointer;
 }
 .field-select:focus-visible {
-	background-position: right var(--space-2) center; /* focus 시 ring 추가돼도 chevron 고정 */
+	background-position: right var(--space-2) center; /* chevron stays put even when the focus ring is added */
 }
-/* 옵션 목록은 OS 네이티브 렌더 — tokens.css 의 color-scheme: dark 가 다크로 그림 */
+/* The option list is OS-native rendering — tokens.css color-scheme: dark draws it dark */
 
-/* ── inline-affix wrapper — 예산 "$" 등 ($ 가 input 높이 안에서 정렬, 높이 불변) ──
-   wrapper 가 border/radius/fill/focus-ring 을 소유, 내부 input 은 borderless 투명.
-   기존 "<span>$</span> + <input w-24 text-right>" 패턴 대체 — 높이/baseline 일관. */
+/* ── inline-affix wrapper — budget "$" etc. ($ aligns within the input height, height unchanged) ──
+   The wrapper owns border/radius/fill/focus-ring; the inner input is borderless and transparent.
+   Replaces the old "<span>$</span> + <input w-24 text-right>" pattern — consistent height/baseline. */
 .field-affix {
 	display: inline-flex;
 	align-items: center;
@@ -3800,7 +3800,7 @@ a.prose-link:hover {
 	border-radius: var(--radius-control);
 	transition: border-color 0.12s, box-shadow 0.12s;
 	min-height: var(--ctl-h);          /* the wrapper owns the border → it, not the inner field, holds the 32px control height */
-	padding-left: var(--ctl-pad-x);    /* affix 좌측 gutter = a field's own inline padding — input 자체 좌패딩은 제거 */
+	padding-left: var(--ctl-pad-x);    /* affix left gutter = a field's own inline padding — the input's own left padding is removed */
 	width: 100%;                       /* the wrapper is the field's box → it fills its column as a bare .field does */
 }
 .field-affix:hover:not(:focus-within):not(.is-error) { border-color: rgb(var(--faint)); }
@@ -3813,30 +3813,30 @@ a.prose-link:hover {
 }
 .field-affix__sym {
 	font-size: var(--fs-control);
-	color: rgb(var(--dim));            /* 기존 "$" span 의 text-dim 정합 */
+	color: rgb(var(--dim));            /* matches the old "$" span's text-dim */
 	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 	user-select: none;
 	flex-shrink: 0;
 }
-/* wrapper 안의 input — 테두리/배경 제거, focus ring 은 wrapper 가 소유 */
+/* input inside the wrapper — border/background removed, the wrapper owns the focus ring */
 .field-affix .field {
 	border: none;
 	background: transparent;
 	box-shadow: none;
-	padding-left: 4px;                 /* sym 과 값 사이 간격 */
+	padding-left: 4px;                 /* gap between sym and value */
 	min-height: 0;                     /* borderless inside the wrapper → 6 + line + 6, the wrapper borders make it 32 */
 	flex: 1 1 auto;                    /* the rest of the wrapper after the affix */
 	min-width: 0;                      /* an input's intrinsic width never pushes past the wrapper */
 }
 .field-affix .field:focus-visible,
 .field-affix .field:focus { box-shadow: none; border: none; outline: none; }
-/* affix error — wrapper hue 교체 (input 은 그대로 borderless) */
+/* affix error — swaps the wrapper hue (the input stays borderless) */
 .field-affix.is-error { border-color: rgb(var(--crit)); }
 .field-affix.is-error:focus-within {
 	border-color: rgb(var(--crit));
 }
 
-/* reduced-motion — transition 제거 (base.css §8.4 계약 정합). 색 변화는 즉시 적용. */
+/* reduced-motion — transition removed (matches the base.css §8.4 contract). Colour changes apply instantly. */
 @media (prefers-reduced-motion: reduce) {
 	.field, .field-affix { transition: none; }
 }
@@ -3940,9 +3940,9 @@ a.prose-link:hover {
 	justify-self: end;
 }
 
-/* ── Save banner (model-config S9) — sticky 하단 dirty-state 바.
-   상시(permanent) 표면이라 불투명 --elev fill (reduced-transparency safe, blur 없음).
-   상단 1px --line 경계 + 위로 향한 --shadow-overlay 로 콘텐츠 위에 떠 있음을 표현. */
+/* ── Save banner (model-config S9) — sticky bottom dirty-state bar.
+   A permanent surface, so an opaque --elev fill (reduced-transparency safe, no blur).
+   A 1px --line top border + upward --shadow-overlay express that it floats above the content. */
 .save-banner {
 	position: sticky;
 	bottom: 0;

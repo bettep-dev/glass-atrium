@@ -1,5 +1,5 @@
-// Prisma 7 config — datasource block 의 deprecated `url` 필드를 CLI 용으로 대체.
-// v7 은 `.env` auto-load 안 함 → `dotenv/config` 가 로드하고 CLI 는 env() helper 로 연결문자열 읽음.
+// Prisma 7 config — replaces the deprecated `url` field of the datasource block for the CLI.
+// v7 does not auto-load `.env` → `dotenv/config` loads it and the CLI reads the connection string via the env() helper.
 import "dotenv/config";
 import { defineConfig, env } from "prisma/config";
 
@@ -10,10 +10,10 @@ export default defineConfig({
   },
   datasource: {
     // Unix-socket-only auth. DATABASE_URL = postgresql://$USER@localhost/glass_atrium?host=/tmp
-    // `host=/tmp` query param 이 libpq 를 Unix socket 디렉터리로 라우팅 → `localhost` host segment 무시
+    // the `host=/tmp` query param routes libpq to the Unix socket directory → the `localhost` host segment is ignored
     url: env("DATABASE_URL"),
-    // Shadow DB — raw-SQL tsvector GENERATED 컬럼(wiki.notes/monitor.documents)이 매 migrate dev 마다 drift 로 오인되는 문제 차단
-    // 별도 DB(`glass_atrium_shadow`)에 migrations/ replay 후 schema.prisma 비교 → 양쪽 모두 raw-SQL 결과 포함 → false drift 0
+    // Shadow DB — stops the raw-SQL tsvector GENERATED columns (wiki.notes/monitor.documents) from being mistaken for drift on every migrate dev
+    // replays migrations/ into a separate DB (`glass_atrium_shadow`) and then compares schema.prisma → both sides include the raw-SQL result → zero false drift
     shadowDatabaseUrl: env("SHADOW_DATABASE_URL"),
   },
 });

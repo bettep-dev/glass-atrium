@@ -1,6 +1,6 @@
-// Mermaid flowchart → SystemFlowGraph edge extractor (parser.ts 가 v2 mermaid 블록을 flows[]/nodes[] 로 변환).
-// 별도 모듈 분리 — regex 테이블(edge syntax, label heuristics)이 파서의 최대 튜닝 표면이라 parser.ts 의 doc-level 관심사와 격리 + heuristic 테이블 greppability.
-// 의도적 서브셋(full parser 아님): 처리 = node defs(hyphen id 포함) · edge(solid/dashed/thick · compact/split-label/chained) · subgraph. 미처리(unmappedLabels surface + warn) = linkStyle/classDef · click · exotic edge op(--o, --x, ===).
+// Mermaid flowchart → SystemFlowGraph edge extractor (parser.ts turns v2 mermaid blocks into flows[]/nodes[]).
+// Split into its own module — the regex tables (edge syntax, label heuristics) are the parser's largest tuning surface, so they are isolated from parser.ts's doc-level concerns + heuristic tables stay greppable.
+// Intentional subset (not a full parser): handled = node defs (incl. hyphen ids) · edges (solid/dashed/thick · compact/split-label/chained) · subgraph. Not handled (surfaced via unmappedLabels + warn) = linkStyle/classDef · click · exotic edge ops (--o, --x, ===).
 
 import type {
   EdgeStyle,
@@ -34,9 +34,9 @@ export interface ExtractedFlow {
   unmappedLabels: string[];
 }
 
-// Per-section caller-supplied context — extractor 는 순수 syntactic, mermaid id 키 raw nodes+edges 만 반환 · caller(parser.ts)가 최종 SystemFlowGraph 의 layer/node id 로 매핑.
+// Per-section caller-supplied context — the extractor is purely syntactic and returns only raw nodes+edges keyed by mermaid id · the caller (parser.ts) maps them to the final SystemFlowGraph layer/node ids.
 export interface ExtractFlowsOptions {
-  // FlowEdge.from/to 빌드 시 mermaid id 앞에 붙는 prefix — section 별 id 스코핑(예: "v2-overview.EXT")으로 단일 flows[] 충돌 방지.
+  // Prefix put in front of the mermaid id when building FlowEdge.from/to — per-section id scoping (e.g. "v2-overview.EXT") prevents collisions in the single flows[].
   idPrefix: string;
   // synthesized FlowEdge.id prefix ("v2-hooks.e0", ...).
   edgeIdPrefix: string;
@@ -58,7 +58,7 @@ export function extractFlows(
   const edges: FlowEdge[] = [];
   const unmappedLabels: string[] = [];
 
-  // Subgraph stack — 1-level nesting 만 사용(deeper nest 도 parse 되나 innermost 가 membership owner).
+  // Subgraph stack — only 1-level nesting is used (deeper nests parse too, but the innermost is the membership owner).
   const subgraphStack: ExtractedSubgraph[] = [];
   let edgeOrdinal = 0;
 
@@ -100,7 +100,7 @@ export function extractFlows(
       continue;
     }
 
-    // edge line 우선 — 모든 edge line 이 자신이 touch 하는 노드를 암묵 정의하므로.
+    // Edge lines first — every edge line implicitly defines the nodes it touches.
     const containsEdge = EDGE_LINE_DETECT_RE.test(line);
     if (containsEdge) {
       const parsedEdges = parseEdgeLine(line, {
@@ -126,7 +126,7 @@ export function extractFlows(
       continue;
     }
 
-    // Unknown construct — unmappedLabels 로 surface(SoT 의 새 mermaid 문법이 log 가 아닌 UI unmapped modal 에서 보이게) + continue, no throw.
+    // Unknown construct — surfaced via unmappedLabels (so new mermaid syntax in the SoT shows in the UI unmapped modal, not a log) + continue, no throw.
     unmappedLabels.push(`line-not-recognized: ${line}`);
     logger.warn({ line, lineIdx }, "mermaid line not recognized; skipped");
   }
@@ -145,10 +145,10 @@ export function extractFlows(
     }
   }
 
-  // Subgraph-container endpoint label backfill — cross-subgraph edge(예: `daemon --> orch`)는
-  // subgraph id 를 직접 endpoint 로 참조하므로 bare-fallback node(label === id)로 등록된다.
-  // 사람 라벨은 subgraph 헤더(sg.label)에만 있으므로 여기서 노드 라벨로 끌어와, downstream
-  // connection row 가 bare "daemon" 대신 "Scheduled background jobs (daemons)"를 표시하게 한다.
+  // Subgraph-container endpoint label backfill — cross-subgraph edges (e.g. `daemon --> orch`)
+  // reference the subgraph id directly as an endpoint, so they are registered as bare-fallback nodes (label === id).
+  // The human label lives only in the subgraph header (sg.label), so it is pulled into the node label here, so the downstream
+  // connection row shows "Scheduled background jobs (daemons)" instead of a bare "daemon".
   const subgraphLabelById = new Map(subgraphs.map((sg) => [sg.id, sg.label]));
   for (const node of nodes.values()) {
     if (node.label !== node.id) {
@@ -160,10 +160,10 @@ export function extractFlows(
     }
   }
 
-  // Containment-edge guard — 실노드와 그 자신을 감싼 subgraph 컨테이너 사이의 edge 제거
-  // (예: `autoagent_d --> daemon`, autoagent_d ∈ subgraph daemon). subgraph 박스와 중복 표현.
-  // 관계 자체는 subgraph membership(사람 라벨 sg.label 보유)이 이미 표현 → 제거해도 정보 손실 없음.
-  // 양방향(컨테이너가 source/target 어느 쪽이든) 처리.
+  // Containment-edge guard — removes edges between a real node and the subgraph container that wraps it
+  // (e.g. `autoagent_d --> daemon`, autoagent_d ∈ subgraph daemon). Duplicates the subgraph box.
+  // The relationship itself is already expressed by subgraph membership (which holds the human label sg.label) → no information lost by removing it.
+  // Handles both directions (whether the container is source or target).
   const subgraphIds = new Set(subgraphs.map((sg) => sg.id));
   const keptEdges = edges.filter(
     (edge) => !isContainmentEdge(edge, idPrefix, subgraphIds, nodes),
@@ -177,15 +177,15 @@ export function extractFlows(
   };
 }
 
-// prefixed edge endpoint(`${idPrefix}.${mermaidId}`) → raw mermaid id. node id 는 dot 미포함이라
-// 알려진 prefix 만 벗겨내면 안전.
+// prefixed edge endpoint (`${idPrefix}.${mermaidId}`) → raw mermaid id. Node ids contain no dot, so
+// stripping only the known prefix is safe.
 function stripIdPrefix(prefixedId: string, idPrefix: string): string {
   const head = `${idPrefix}.`;
   return prefixedId.startsWith(head) ? prefixedId.slice(head.length) : prefixedId;
 }
 
-// containment edge = 실노드 ↔ 그 노드를 직접 감싼 subgraph 컨테이너. subgraph 간(daemon-->orch)
-// 이나 top-level 노드 → 다른 subgraph(from_improvement-->agents) 는 의도된 flow 라 보존.
+// containment edge = real node ↔ the subgraph container that directly wraps it. Edges between subgraphs (daemon-->orch)
+// or from a top-level node → another subgraph (from_improvement-->agents) are intended flows and kept.
 function isContainmentEdge(
   edge: FlowEdge,
   idPrefix: string,
@@ -205,12 +205,12 @@ function isContainmentEdge(
 
 // node parsing
 
-// Mermaid node id 문자 클래스 단일 SoT — 내부 hyphen 허용(`glass-atrium-design-designer`), 단 trailing/연속 hyphen 불허:
-// 무공백 `A-->B` 류에서 bare-id 가 edge op 의 `--` 를 침식하지 않게 hyphen 은 alnum 사이에서만 매칭.
+// Single SoT for the Mermaid node id character class — internal hyphens allowed (`glass-atrium-design-designer`), but no trailing/consecutive hyphens:
+// in spaceless forms like `A-->B`, hyphens only match between alnums so the bare id doesn't eat the edge op's `--`.
 const NODE_ID_PATTERN = "[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*";
 
 const NODE_DEF_RE_LIST: ReadonlyArray<{ re: RegExp; shape: ExtractedNode["shape"] }> = [
-  // 순서 의존 — 더 구체적인 shape 먼저(예: `[("...")]` 가 plain `[...]` 로 오매칭되지 않게).
+  // Order-dependent — more specific shapes first (e.g. so `[("...")]` doesn't mismatch as a plain `[...]`).
   { re: new RegExp(`^(${NODE_ID_PATTERN})\\(\\("([^"]*)"\\)\\)`), shape: "round" },     // ID(("label"))
   { re: new RegExp(`^(${NODE_ID_PATTERN})\\(\\(([^)]*)\\)\\)`), shape: "round" },       // ID((label))
   { re: new RegExp(`^(${NODE_ID_PATTERN})\\[\\("([^"]*)"\\)\\]`), shape: "cylinder" },  // ID[("label")]
@@ -253,8 +253,8 @@ interface NodeRefMatch {
 }
 
 /**
- * `text` START 에서 node ref peel — { node, consumed chars } 또는 node prefix 부재 시 null.
- * Bare-id fallback(`ABCD` 무괄호) → label === id, shape "default".
+ * Peel a node ref at the START of `text` — { node, consumed chars }, or null when there is no node prefix.
+ * Bare-id fallback (`ABCD` without brackets) → label === id, shape "default".
  */
 function matchNodeRef(text: string): NodeRefMatch | null {
   for (const { re, shape } of NODE_DEF_RE_LIST) {
@@ -288,17 +288,17 @@ function matchNodeRef(text: string): NodeRefMatch | null {
 }
 
 function sanitizeLabel(rawLabel: string): string {
-  // Mermaid label 의 <br> soft-wrap → 공백 하나로 접음(downstream UI/LLM 은 single-line label) ·
-  // fragment trim 으로 `"foo  bar"` artifact 차단.
+  // Fold the <br> soft-wraps in Mermaid labels into a single space (downstream UI/LLM use single-line labels) ·
+  // fragment trim prevents `"foo  bar"` artifacts.
   //
-  // 구분자가 아니라 공백인 이유: `<br/>` 은 그리는 폭을 줄이려고 낱말 사이에 넣은 soft-wrap 이지
-  // 뜻을 가르는 표식이 아님. 종전에는 " · " 로 이었는데, drawn 에 줄바꿈이 들어간 뒤로 그것이
-  // 상세 패널의 이름과 Layer 칸에 그대로 나와(`Self-improvement · daemon`) 한 낱말을 둘로 갈랐음.
-  // 같은 노드를 부르는 세 문자열이 그때 갈라졌음 — 그린 라벨 · SVG textContent 에서 뜬 aria-label ·
-  // 패널의 이름. 공백으로 접으면 셋이 다시 같아지고, source 일곱 편이 canonical 로 못 박은 형태
-  // (`Orchestrator (main session)` 등, architecture.flow-extractor.test)와도 일치함.
-  // 라벨에 원래부터 들어 있는 리터럴 " · "(예: `design-designer · HTML Co-Emission`)는 건드리지
-  // 않음 — 그쪽은 저자가 쓴 구분자이고 여기서 만드는 것이 아님.
+  // Why a space and not a separator: `<br/>` is a soft-wrap placed between words to narrow the drawn width,
+  // not a mark that splits meaning. It used to be joined with " · ", but once line breaks entered drawn, that
+  // showed up verbatim in the detail panel's name and Layer fields (`Self-improvement · daemon`), splitting one word in two.
+  // Three strings naming the same node diverged then — the drawn label · the aria-label taken from SVG textContent ·
+  // the panel's name. Folding to a space makes the three equal again, and also matches the form that seven source pieces pin
+  // as canonical (`Orchestrator (main session)` etc., architecture.flow-extractor.test).
+  // A literal " · " that is genuinely part of a label (e.g. `design-designer · HTML Co-Emission`) is left
+  // untouched — that one is a separator the author wrote, not one produced here.
   return rawLabel
     .split(/<br\s*\/?>/i)
     .map((fragment) => fragment.trim())
@@ -308,12 +308,12 @@ function sanitizeLabel(rawLabel: string): string {
 
 // edge parsing
 
-// Compact edge operator — cursor 위치 anchored. longest-first 로 `-->` 가 `-.->` 를 가리지 않게.
+// Compact edge operator — anchored at the cursor position. Longest-first so `-->` doesn't shadow `-.->`.
 const COMPACT_EDGE_OP_RE = /^(==>|-\.->|-->|~~~|--o|--x)/;
 
-// Split-label edge — `A -- "label" --> B` 계열(solid/dotted/thick). canonical compact op 로 정규화해
-// downstream style/edge_type 파생을 compact 경로와 공유. quoted 변형 우선 — label 내 hyphen("2-tier")이
-// unquoted lazy-stop 을 오염시키지 않게.
+// Split-label edge — the `A -- "label" --> B` family (solid/dotted/thick). Normalized to the canonical compact op so
+// downstream style/edge_type derivation is shared with the compact path. Quoted variant first — so hyphens inside a label ("2-tier")
+// don't corrupt the unquoted lazy stop.
 const SPLIT_EDGE_RE_LIST: ReadonlyArray<{ re: RegExp; op: string }> = [
   { re: /^--\s*"([^"]*)"\s*-->/, op: "-->" },
   { re: /^-\.\s*"([^"]*)"\s*\.->/, op: "-.->" },
@@ -323,8 +323,8 @@ const SPLIT_EDGE_RE_LIST: ReadonlyArray<{ re: RegExp; op: string }> = [
   { re: /^==\s+([^|]+?)\s+==>/, op: "==>" },
 ];
 
-// containsEdge 게이트 — compact op + split-label closing token. `\.->` 는 dotted split 의 closing
-// (compact `-.->` 와 별개 토큰), solid/thick split 의 closing 은 `-->`/`==>` alternation 이 커버.
+// containsEdge gate — compact op + split-label closing token. `\.->` is the closing of the dotted split
+// (a separate token from the compact `-.->`); the closing of solid/thick splits is covered by the `-->`/`==>` alternation.
 const EDGE_LINE_DETECT_RE = /(==>|-\.->|-->|~~~|--o|--x|\.->)/;
 
 // Captures the optional |"label"| (or |label|) between op and target.
@@ -372,7 +372,7 @@ function parseEdgeLine(line: string, ctx: EdgeParseContext): ParsedEdge[] {
     if (cursor >= line.length) {
       break;
     }
-    // Match operator — compact 우선, 실패 시 split-label 형.
+    // Match operator — compact first, split-label form on failure.
     const opMatch = matchEdgeOpAt(line.slice(cursor));
     if (opMatch === null) {
       // Trailing junk after a node — log + bail.
@@ -399,11 +399,11 @@ function parseEdgeLine(line: string, ctx: EdgeParseContext): ParsedEdge[] {
       continue;
     }
 
-    // Label — split 형은 op 매치에 내장, compact 형은 후행 |label| 시도.
-    // 노드(matchNodeRef)와 subgraph(parseSubgraph) 라벨처럼 엣지 라벨도 sanitize 함 — 여기만
-    // 빠져 있어서 `"assigns <br/>work"` 가 API 응답과 unmapped_labels 에 원문 마크업 그대로 나갔음.
-    // FlowList 가 `f.label` 을 글자로 그리므로 화면까지 닿는 경로이고, deriveEdgeType 보다 앞에서
-    // 접어야 키워드 대조와 unmapped 기록이 같은 문자열을 봄.
+    // Label — the split form has it embedded in the op match; the compact form tries a trailing |label|.
+    // Edge labels are sanitized too, like node (matchNodeRef) and subgraph (parseSubgraph) labels — this was the only place
+    // missing it, so `"assigns <br/>work"` went out with raw markup in the API response and unmapped_labels.
+    // FlowList draws `f.label` as text, so the path reaches the screen, and it must be folded before deriveEdgeType
+    // so keyword matching and the unmapped record see the same string.
     let label: string | null = opMatch.label === null ? null : sanitizeLabel(opMatch.label);
     if (label === null) {
       const labelMatch = EDGE_LABEL_RE.exec(line.slice(cursor));
@@ -443,7 +443,7 @@ function parseEdgeLine(line: string, ctx: EdgeParseContext): ParsedEdge[] {
       edge.style = style;
     }
     if (style === "dashed" && label !== null && label !== "") {
-      // dashed + label = source doc 의 condition 관용 → downstream UI tooltip 용 condition 으로 surface.
+      // dashed + label = the source doc's condition idiom → surfaced as a condition for the downstream UI tooltip.
       edge.condition = label;
     }
 
@@ -459,11 +459,11 @@ function parseEdgeLine(line: string, ctx: EdgeParseContext): ParsedEdge[] {
 
 interface EdgeOpMatch {
   op: string;                       // canonical compact op ("-->", "-.->", "==>", skip ops)
-  label: string | null;             // split-label 형 내장 label — compact 는 null(|label| 별도 parse)
+  label: string | null;             // label embedded in the split-label form — null for compact (|label| parsed separately)
   consumed: number;
 }
 
-/** `text` START 에서 edge operator 매치 — compact 우선, split-label 형 fallback. */
+/** Match an edge operator at the START of `text` — compact first, split-label form as fallback. */
 function matchEdgeOpAt(text: string): EdgeOpMatch | null {
   const compact = COMPACT_EDGE_OP_RE.exec(text);
   if (compact !== null) {
@@ -479,9 +479,9 @@ function matchEdgeOpAt(text: string): EdgeOpMatch | null {
 }
 
 // edge_type heuristic mapping
-// Mermaid 은 semantic edge_type 가 없음 → (1) operator style + (2) label keyword 로 파생.
-// operator 기본값: `==>` thick → data_flow · `-->` solid / `-.->` dashed → control_flow(dashed label 은 condition) · `~~~`/`--o`/`--x` → skip.
-// label keyword override 는 LABEL_RULES 가 SoT.
+// Mermaid has no semantic edge_type → derived from (1) operator style + (2) label keywords.
+// operator defaults: `==>` thick → data_flow · `-->` solid / `-.->` dashed → control_flow (dashed label means condition) · `~~~`/`--o`/`--x` → skip.
+// LABEL_RULES is the SoT for label keyword overrides.
 
 interface LabelRule {
   // Korean + English keywords. Substring match (case-insensitive).
@@ -493,7 +493,7 @@ const LABEL_RULES: ReadonlyArray<LabelRule> = [
   // Order matters — earlier rules win on ambiguous labels. "writes" beats "data"
   // because "writes" implies a directional store action while "data" is generic.
   {
-    // "instruction update" — 좁은 구문 키워드: 단독 "update" 는 "doc_status UPDATE" 류 operator-default 라벨을 재분류함.
+    // "instruction update" — narrow phrase keyword: a bare "update" would reclassify operator-default labels like "doc_status UPDATE".
     keywords: ["writes", "write_to", "writes_to", "instruction update", "적재", "저장", "기록", "갱신", "반영"],
     edgeType: "writes_to",
   },
@@ -506,7 +506,7 @@ const LABEL_RULES: ReadonlyArray<LabelRule> = [
     edgeType: "fires_event",
   },
   {
-    // "failure" (not bare "fail") — "fail-CLOSED"/"blocked/fail" 류 state 라벨은 operator-default 유지.
+    // "failure" (not bare "fail") — state labels like "fail-CLOSED"/"blocked/fail" keep the operator default.
     keywords: ["escalates", "escalate", "failure", "에스컬레이션", "실패"],
     edgeType: "escalates_to",
   },
@@ -519,7 +519,7 @@ const LABEL_RULES: ReadonlyArray<LabelRule> = [
     edgeType: "triggers",
   },
   {
-    // "plan document" — 좁은 구문 키워드: 단독 "plan" 은 "complex plan" 류 operator-default 라벨을 재분류함.
+    // "plan document" — narrow phrase keyword: a bare "plan" would reclassify operator-default labels like "complex plan".
     keywords: ["data", "code", "results", "content", "plan document", "데이터", "결과", "콘텐츠", "보고", "조사 결과", "코드", "계획서"],
     edgeType: "data_flow",
   },
@@ -606,7 +606,7 @@ function registerNode(
 }
 
 // node-type inference
-// parser.ts 가 ExtractedNode → FlowNodeType 매핑에 사용. heuristic 테이블을 edge 테이블 옆에 colocate.
+// Used by parser.ts for the ExtractedNode → FlowNodeType mapping. Heuristic table colocated next to the edge table.
 
 interface NodeTypeRule {
   keywords: string[];
@@ -636,13 +636,13 @@ const NODE_TYPE_RULES: ReadonlyArray<NodeTypeRule> = [
   { keywords: ["hook", "훅", "scanner", "guard", "validator"], type: "hook" },
   { keywords: [".sh", "script", "스크립트", "cycle.sh", "apply.sh"], type: "script" },
   // Store keywords — "git pr" matches "Git PR" while "vault" catches Obsidian.
-  // "repository" (not bare "repo") — "repo" 는 "glass-atrium-intel-reporter" 의 substring.
+  // "repository" (not bare "repo") — "repo" is a substring of "glass-atrium-intel-reporter".
   { keywords: ["store", "vault", "obsidian", "DB", "저장소", "repository", "git pr", "queue"], type: "store" },
-  // 헤드리스 브라우저는 playwright 가 띄우는 별도 프로세스임 — 규칙이 없으면 shape 폴백으로 `agent` 가 되어
-  // payload 의 FlowNode.type 이 거짓 분류를 실음(ADR-17).
+  // The headless browser is a separate process launched by playwright — without a rule the shape fallback makes it `agent`,
+  // and the payload's FlowNode.type would carry a false classification (ADR-17).
   { keywords: ["chromium", "headless", "browser"], type: "external" },
   { keywords: ["external", "외부", "프로젝트"], type: "external" },
-  // "blocked" (not bare "block") — "COMPLETION block output" 류 라벨이 gateway 로 재분류되지 않게.
+  // "blocked" (not bare "block") — so labels like "COMPLETION block output" aren't reclassified as gateway.
   { keywords: ["gate", "게이트", "차단", "blocked"], type: "gateway" },
 ];
 
