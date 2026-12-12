@@ -950,6 +950,9 @@ glass-atrium — the sole entry point for the Glass Atrium harness.
   glass-atrium remote <sub>    monitor access from registered devices on a trusted Wi-Fi:
                                on · off · list · revoke <id> · revoke-all · trust · reissue
   glass-atrium reload-launchd  re-render the launchd jobs and reload them (refused while an update runs)
+  glass-atrium daemons [list | on <name> | off <name>]
+                               show the launchd jobs, or switch off/on one of the two that call Claude
+                               (autoagent-cycle, wiki-compile); saves config.toml, then reloads
   glass-atrium repair-config-binaries
                                re-resolve config.toml's node_bin / claude_bin; nothing else in it changes
 
@@ -990,6 +993,14 @@ main() {
     local remote_rc=0
     ga_remote_main "$@" || remote_rc=$?
     exit "${remote_rc}"
+  fi
+
+  # `daemons [list|on|off] <name>` takes its own argv too; `exit` the rc for the same reason as `remote`
+  if [[ $# -gt 0 && "$1" == "daemons" ]]; then
+    shift
+    local daemons_rc=0
+    ga_daemons_main "$@" || daemons_rc=$?
+    exit "${daemons_rc}"
   fi
 
   # Any remaining argument => the internal/undocumented passthrough (engine call).

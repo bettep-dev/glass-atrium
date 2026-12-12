@@ -24,6 +24,7 @@
 > [!WARNING]
 > - 一经安装，后台守护进程便会**自动运行**。
 >   - 其中一部分每天都会自动调用 Claude，因此即便你不去管它，也会消耗 token（产生费用）。
+>   - 五个之中调用 Claude 的只有 autoagent-cycle 和 wiki-compile 两个，可用 `glass-atrium daemons off <名称>` 关闭（用 `glass-atrium daemons list` 查看状态）；监控、日志轮转和数据库备份始终运行。
 > - 这套 harness 是一个**高 token 消耗的系统**。
 >   - 编排器会把一次请求拆分给一支专业智能体团队，于是一次请求便会扩散成多次子智能体调用，token 消耗可能达到单个智能体的数倍。
 > - 不过，这些 token 并不是通过直连 Anthropic API、按用量计费的方式使用的。

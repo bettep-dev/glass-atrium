@@ -463,7 +463,8 @@ build_monitor() {
 # --load-launchd flag sets, then runs the engine load_launchd_jobs — last in the plan, after
 # bootstrap_health_gate, so a loaded job always tracks a verified build.
 # COST/CONSENT: registers the active LAUNCHD_JOBS roster; 2 of them call Claude daily (autoagent-cycle,
-# wiki-compile). Opt out with GA_NO_LOAD_LAUNCHD=1 or --no-load-launchd → render-only (log + no-op).
+# wiki-compile). Opt out with GA_NO_LOAD_LAUNCHD=1 or --no-load-launchd → render-only (log + no-op);
+# switch one of those two off for good with `glass-atrium daemons off <name>` ([daemon.<name>] enabled = false).
 menu_load_launchd_jobs() {
   if [[ "${GA_NO_LOAD_LAUNCHD:-}" == "1" || "${NO_LOAD_LAUNCHD:-false}" == "true" ]]; then
     log "== install: launchd auto-load opted out (GA_NO_LOAD_LAUNCHD / --no-load-launchd) — load manually later: re-run with --load-launchd =="
@@ -475,6 +476,7 @@ menu_load_launchd_jobs() {
   log "== install: registering the ${#LAUNCHD_JOBS[@]} com.glass-atrium.* launchd jobs (2 call Claude daily: autoagent-cycle, wiki-compile) =="
   LOAD_LAUNCHD=true
   load_launchd_jobs
+  log "  cost: autoagent-cycle and wiki-compile each run Claude once a day and use your plan's tokens; switch either off with 'glass-atrium daemons off <name>' (back on: 'glass-atrium daemons on <name>')"
 }
 
 build_step_plan() {

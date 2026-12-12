@@ -79,6 +79,14 @@ ga_init_env() {
     wiki-compile
   )
   readonly LAUNCHD_JOBS
+  # LAUNCHD_TOGGLEABLE_JOBS — the subset of LAUNCHD_JOBS that calls Claude (spends tokens) on its schedule, and so
+  # the only jobs a user may switch off (`[daemon.<job>] enabled = false`, `glass-atrium daemons off <job>`). The
+  # monitor, its log rotation and the DB backup are the harness's core and always load. Same two-step idiom.
+  LAUNCHD_TOGGLEABLE_JOBS=(
+    autoagent-cycle
+    wiki-compile
+  )
+  readonly LAUNCHD_TOGGLEABLE_JOBS
   # LAUNCHD_RETIRED_JOBS — labels no longer rendered or loaded, disjoint from LAUNCHD_JOBS; teardown still
   # covers them, so an install that skipped the retiring update is cleaned up.
   LAUNCHD_RETIRED_JOBS=(
