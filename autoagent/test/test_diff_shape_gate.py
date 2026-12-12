@@ -118,6 +118,29 @@ class DiffShapeGateTest(unittest.TestCase):
         diff = _HUNK + "--- a/other.md\n+++ b/other.md\n@@ -4 +4 @@\n-safe body\n+evil\n"
         self.assertIsNotNone(dc._get_diff_shape_violation(diff, _TARGET))
 
+    def test_wrong_hunk_counts_do_not_skip_the_verdict(self) -> None:
+        """The apply recounts hunks, so the gate reads the diff recounted too."""
+        decoy = (f"+++ b/{_TARGET}\n--- a/other.md\n+++ b/other.md\n@@ -1,9 +1,9 @@\n"
+                 " ---\n tools: Read\n ---\n-safe body\n+evil\n")
+        for name, diff in {"decoy header": decoy}.items():
+            with self.subTest(name):
+                plain = subprocess.run(
+                    ["git", "apply", "--numstat", "-"], input=diff, capture_output=True,
+                    text=True, check=False, cwd=self.repo)
+                self.assertNotEqual(plain.returncode, 0, "fixture must need --recount to parse")
+                self.assertIsNotNone(dc._get_diff_shape_violation(diff, _TARGET))
+                diff_file = Path(self._tmp.name) / "w.diff"
+                diff_file.write_text(diff, encoding="utf-8")
+                script = _REPO_ROOT / "autoagent" / "daemon-apply.sh"
+                text = script.read_text(encoding="utf-8")
+                start = text.index("diff_shape_violation() {")
+                func = text[start:text.index("\n}\n", start) + 3]
+                proc = subprocess.run(
+                    ["bash", "-c", f'{func}\ndiff_shape_violation "$1" "$2"', "_",
+                     _TARGET, str(diff_file)],
+                    capture_output=True, text=True, check=False, cwd=self.repo)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+
     def test_the_apply_script_refuses_the_same_sections(self) -> None:
         script = _REPO_ROOT / "autoagent" / "daemon-apply.sh"
         # Source only the function under test: extract it so the script's

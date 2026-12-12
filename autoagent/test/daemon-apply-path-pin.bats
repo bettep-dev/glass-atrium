@@ -41,8 +41,12 @@ setup() {
   WORK="$(cd -- "$(mktemp -d -t daemon-apply-path-pin.XXXXXX)" && pwd -P)"
 
   SNIPPET="${WORK}/apply_diff.sh"
-  awk '/^apply_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
+  # apply_diff calls the shape gate first, so both functions are lifted.
+  awk '/^diff_shape_violation\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${DAEMON_APPLY}" >"${SNIPPET}"
+  awk '/^apply_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
+    "${DAEMON_APPLY}" >>"${SNIPPET}"
+  grep -q '^apply_diff()' "${SNIPPET}" || skip "could not extract apply_diff from daemon-apply.sh"
   [[ -s "${SNIPPET}" ]] || skip "could not extract apply_diff from daemon-apply.sh"
 
   # The agents tree: the row's target and a sibling the diff must never reach.
@@ -82,6 +86,12 @@ _write_diff() {
   printf '%s\n' "$@" >"${WORK}/proposal.diff"
 }
 
+# The shape gate reads the diff as written and answers first when git can parse it;
+# the path pin reads it the way the real apply does (--recount) and answers the rest.
+_refused_as_foreign() {
+  [[ "${stderr}" == *"diff_shape_reject"* || "${stderr}" == *"foreign_target"* ]]
+}
+
 _both_pristine() {
   cmp -s "${WORK}/probe.pristine" "${TARGET}" && cmp -s "${WORK}/victim.pristine" "${SIBLING}"
 }
@@ -94,8 +104,24 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 1 ]
-  [[ "${stderr}" == *"foreign_target"* ]]
-  [[ "${stderr}" == *"agents/victim.md"* ]]
+  _refused_as_foreign
+  [[ "${stderr}" == *"victim.md"* ]]
+  _both_pristine
+}
+
+# A hunk header with wrong counts is a parse failure for a plain read; the real apply recounts
+# and would land the bytes on the sibling. Both the shape gate and the path pin read the diff
+# with the apply's own --recount, so either refuses it.
+@test "the same decoy with hunk counts only --recount can repair is still refused; neither file changes" {
+  _write_diff \
+    '+++ b/probe.md' \
+    '--- a/victim.md' '+++ b/victim.md' '@@ -1,9 +1,9 @@' ' # Victim Agent' ' keep' '+injected' ' tail'
+
+  run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 1 ]
+  _refused_as_foreign
+  [[ "${stderr}" == *"victim.md"* ]]
   _both_pristine
 }
 
@@ -109,7 +135,7 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 1 ]
-  [[ "${stderr}" == *"foreign_target"* ]]
+  _refused_as_foreign
   _both_pristine
 }
 
@@ -123,7 +149,7 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 1 ]
-  [[ "${stderr}" == *"foreign_target"* ]]
+  _refused_as_foreign
   _both_pristine
   [ "$(ls -l "${TARGET}" | cut -c1-10)" = "${mode_before}" ]
 }

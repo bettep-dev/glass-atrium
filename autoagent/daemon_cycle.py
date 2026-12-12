@@ -4491,25 +4491,35 @@ def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
        header from a hunk line that merely starts with dashes.
     2. Git's own reading: ``git apply --numstat --summary`` must list exactly one
        path, with numeric (non-binary) counts, basename ``target_name``, and no
-       structural summary line. A parse failure is not a violation here — the
-       applicability gate owns parseability and its repair ladder.
+       structural summary line. The diff is read as written and, when that
+       fails to parse, with ``--recount`` as the apply step reads it. A diff
+       neither reading can parse is not a violation here — the applicability
+       gate owns parseability and its repair ladder.
     """
     for line in diff.splitlines():
         if line.startswith(_FORBIDDEN_DIFF_HEADER_PREFIXES):
             return f"extended git header {line[:40]!r}"
     payload = diff if diff.endswith("\n") else diff + "\n"
-    try:
-        result = subprocess.run(  # nosec — list form, no shell=True
-            ["git", "apply", "--numstat", "--summary", "-"],
-            input=payload,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"git apply --numstat failed to run: {type(exc).__name__}"
-    if result.returncode != 0:
+    # Read the diff as written first, then the way the apply reads it: the apply
+    # step runs `git apply --recount`, which repairs hunk counts a plain parse
+    # rejects. Without the second reading a diff with wrong counts gets no shape
+    # verdict here and is then applied, to whatever path git finds in it.
+    result = None
+    for extra in ((), ("--recount",)):
+        try:
+            result = subprocess.run(  # nosec — list form, no shell=True
+                ["git", "apply", *extra, "--numstat", "--summary", "-"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"git apply --numstat failed to run: {type(exc).__name__}"
+        if result.returncode == 0:
+            break
+    if result is None or result.returncode != 0:
         return None
     paths: list[str] = []
     for line in result.stdout.splitlines():

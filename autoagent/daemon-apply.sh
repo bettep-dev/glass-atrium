@@ -1620,8 +1620,13 @@ diff_shape_violation() {
         esac
     done <"${diff_file}"
     local report
-    # A parse failure is not a shape verdict: the apply step owns parseability.
-    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
+    # Read as written first, then as the apply reads it: the real apply runs with
+    # --recount, which repairs hunk counts a plain parse rejects, so a diff with
+    # wrong counts must not slip through here without a verdict.
+    # A diff neither reading can parse is not a shape verdict: the apply step owns parseability.
+    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" \
+        || report="$(git apply --recount --numstat --summary "${diff_file}" 2>/dev/null)" \
+        || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
     local count=0 added removed rest
     while IFS= read -r line; do
         [[ -n "${line// /}" ]] || continue
