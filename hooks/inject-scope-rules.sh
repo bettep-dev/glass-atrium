@@ -200,20 +200,27 @@ readonly INJECT_MANIFEST_DIGEST_CMD="${INJECT_SCOPE_RULES_DIGEST_CMD:-}"
 
 # Per-agent canary file — daemon-written (temp file + rename), one per agent type, read under the file
 # contract at set_canary_block only when the directory lists its exact name. No env override: the read follows the data-root seam alone, so no
-# session env can aim it elsewhere. No write guard covers the directory: a foreign text is caught after
-# delivery, when autoagent/daemon_cycle.py → _void_foreign_rows finds a logged delivered_hash that is not
-# the trial's pre-registered hash and voids the trial (foreign-canary-hash).
+# session env can aim it elsewhere. No write guard covers the directory, so a file is delivered only
+# when the daemon's HMAC seal verifies (is_canary_sealed); a foreign text that still reached a child is
+# caught after delivery, when autoagent/daemon_cycle.py → _void_foreign_rows finds a logged delivered_hash
+# that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
 readonly CANARY_DIR="${HOOK_DATA_DIR}/learning/canary"
 # Rendered-block cap — over it the block is refused whole, never truncated.
 readonly CANARY_MAX_BYTES=1200
 # Bounded spawn-path read: the capped text at worst-case JSON escaping (\u00XX, 6 B per text byte →
 # 7200 B) plus the other fields.
 readonly CANARY_FILE_MAX_BYTES=16384
-# Maximum lease, minutes (96 h) — bounds both the file age and the embedded expiry's distance from now,
+# Maximum lease, minutes (60 h) — bounds both the file age and the embedded expiry's distance from now,
 # so no writer-set expiry or mtime extends delivery past it. The daemon renews each daily cycle with a
-# 72 h lease (3 intervals, so two skipped cycles keep delivery); the extra interval keeps the age check
-# from binding before a daemon-written expiry, so it bites only on a file no renewal rewrote.
-readonly CANARY_MAX_LEASE_MINUTES=5760
+# 52 h lease (autoagent/daemon_cycle.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
+# skipped cycle keeps delivery); the extra 8 h keeps the age check from binding before a daemon-written
+# expiry, so it bites only on a file no renewal rewrote.
+readonly CANARY_MAX_LEASE_MINUTES=3600
+# The daemon's signing module (autoagent/lib/daemon_signing.py, stdlib only), resolved from this hook's
+# own real location — never from the environment, so no session env can aim the check at another
+# script. Its `verify-canary - <agent key>` checks the HMAC the daemon seals each canary file with,
+# under the key in ${GA_DATA_ROOT}/secrets, over the exact bytes this hook read and delivers from.
+readonly CANARY_VERIFY_MODULE_REL="autoagent/lib/daemon_signing.py"
 # Tolerance for a canary mtime ahead of now: a small backward clock step after the write. A file further
 # ahead is refused, so a future mtime stretches the age bound by at most this.
 readonly CANARY_MTIME_SKEW_SECONDS=300
@@ -702,14 +709,46 @@ set_canary_block() {
   set_canary_delivery "${raw}" "${now}"
 }
 
+# Install root of this hook: its own real directory's parent, each file-level symlink followed (bash
+# 3.2 has no readlink -f), so a hook reached through a link still finds the tree it ships in. stdout:
+# the root, or empty when unresolvable.
+get_hook_install_root() {
+  local src="${BASH_SOURCE[0]}" dir="" target=""
+  while [[ -L "${src}" ]]; do
+    dir="$(cd -P -- "${src%/*}" 2>/dev/null && pwd -P)" || return 0
+    target="$(readlink -- "${src}" 2>/dev/null)" || return 0
+    case "${target}" in
+      /*) src="${target}" ;;
+      *) src="${dir}/${target}" ;;
+    esac
+  done
+  [[ "${src}" == */* ]] || src="./${src}"
+  (cd -P -- "${src%/*}/.." 2>/dev/null && pwd -P) || true
+}
+
+# 0 when canary JSON $1 for agent key $2 carries the daemon's seal: the signing module's verify-canary
+# on these exact bytes (stdin — no second open a writer could race) exits 0. It reads the key under the
+# same data root this hook reads the canary directory from (HOOK_DATA_DIR = ${GA_DATA_ROOT}/data), the
+# root the daemon wrote both under. No python3, no module, no key, an unsealed or foreign file → 1.
+is_canary_sealed() {
+  local root="" module=""
+  command -v python3 >/dev/null 2>&1 || return 1
+  root="$(get_hook_install_root)"
+  [[ -n "${root}" ]] || return 1
+  module="${root}/${CANARY_VERIFY_MODULE_REL}"
+  [[ -f "${module}" && ! -L "${module}" ]] || return 1
+  printf '%s' "${1}" | GA_DATA_ROOT="${HOOK_DATA_DIR%/data}" python3 -I -S "${module}" verify-canary - "${2}" >/dev/null 2>&1
+}
+
 # Treatment-arm delivery of canary JSON $1 at now $2: IS_CANARY_DELIVERABLE=1 only when the file is
 # current, well-formed and in lease, sha256 of its exact text bytes (a trailing newline counts, as in
-# the daemon's Python hashlib) equals the stored hash, and the text fits CANARY_MAX_BYTES. No digest
-# tool → no match. Otherwise no block.
+# the daemon's Python hashlib) equals the stored hash, the text fits CANARY_MAX_BYTES, and the daemon's
+# seal verifies over the same bytes (is_canary_sealed — a file any other process wrote never does). No
+# digest tool → no match. Otherwise no block.
 # The text is the rendered block, delivered verbatim: no hook-side wrapper, so an empty text adds zero
 # bytes and pre-registration sizes exactly what is delivered.
 set_canary_delivery() {
-  local raw="${1}" now="${2}" stored="" computed="" text="" text_bytes=""
+  local raw="${1}" now="${2}" stored="" computed="" text="" text_bytes="" key=""
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   is_canary_file_current "${CANARY_FILE}" "${now}" || return 0
   stored="$(get_canary_stored_hash "${raw}" "${now}")"
@@ -723,6 +762,11 @@ set_canary_delivery() {
   [[ "${computed}" == "${stored}" ]] || return 0
   text_bytes="$(byte_len "${text}")"
   [[ "${text_bytes}" -le "${CANARY_MAX_BYTES}" ]] || return 0
+  # Last, as the one check that starts an interpreter: only a file every cheaper check passed gets here.
+  # The key is the file's own name, which the daemon seals each file under.
+  key="${CANARY_FILE##*/}"
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  is_canary_sealed "${raw}" "${key%.json}" || return 0
   CANARY_BLOCK="${text}"
   CANARY_HASH="${stored}"
   IS_CANARY_DELIVERABLE=1

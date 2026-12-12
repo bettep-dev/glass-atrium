@@ -2733,8 +2733,9 @@ class AaCanaryTest(_AaResultFixture):
         # the void digest is the parsed text's; null where this interpreter parses no text
         lone_surrogate_sha256 = hashlib.sha256(b"\xed\xb0\x80").hexdigest()
         has_int_digit_limit = hasattr(sys, "get_int_max_str_digits")
-        # (name, file bytes, outcome, sha256 of the text the hook delivers first or None,
-        #  the void row's text_sha256)
+        # (name, file bytes, outcome, sha256 of the text an unsealed hook read would deliver, or None,
+        #  the void row's text_sha256) — the hook now withholds each such file (no daemon seal), and
+        #  the daemon still voids it from the file itself
         rows = (
             ("the A/A's empty text", None, "kept", None, None),
             (
@@ -2783,10 +2784,10 @@ class AaCanaryTest(_AaResultFixture):
                     self.assertLessEqual(len(raw), dc.CANARY.FILE_MAX_BYTES)
                     path.write_bytes(raw)
                 if delivered_sha256 is not None:
+                    # the text checks alone would pass it: only the missing seal withholds it
                     manifest_line = self._spawn_hook()
                     self.assertIn(" arm=1 ", manifest_line)
-                    self.assertIn(" delivered=1 ", manifest_line)
-                    self.assertIn(f" delivered_hash={delivered_sha256}", manifest_line)
+                    self.assertIn(" delivered=0 delivered_hash=none ", manifest_line)
 
                 stderr_text = self._evaluate_bounded()
 
