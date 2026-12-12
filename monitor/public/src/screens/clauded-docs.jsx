@@ -1,7 +1,7 @@
 // 클로드 문서 관리 화면 — window.ScreenClaudedDocs 로 app.jsx Screens lookup 에 등록.
 //
 // 뷰어 본문 보안 — 2-layer sanitize (server DOMPurify→SHA256, client 재-sanitize→DOMParser→React 트리).
-//   · iframe sandbox 미사용 사유 — 본문이 Tailwind CDN JIT 의존 → sandbox 가 script 차단 시 utility class no-op.
+//   · iframe sandbox 미사용 사유 — 본문 자체 utility class 는 호스트의 Tailwind 런타임(tailwind-runtime-loader.js)이 생성 → sandbox 가 script 차단 시 no-op.
 //   · <style> 글로벌 셀렉터는 .doc-body-isolation 컨테이너로 prefix scoping.
 //
 // 데이터 모델:
@@ -1120,7 +1120,7 @@ function DocToastCD({ toast }) {
 	);
 }
 
-// literal classes so the Tailwind runtime scan sees each tone
+// literal classes so the static Tailwind build (npm run build:css) sees each tone
 const TONE_TEXT_CLASS_CD = { crit: "text-crit", warn: "text-warn" };
 
 // severity glyph before neutral words — a tone never paints the words themselves
@@ -2307,6 +2307,9 @@ const DOC_BODY_LANG_CD = "ko";
 // 코드 블록으로 보임 — 조용한 실패라 어느 층에서도 붉어지지 않음.
 const MERMAID_NODE_SELECTOR_CD = "pre.mermaid, .mermaid";
 
+// an HTML class attribute anywhere in a stored body (HTML primary, or raw HTML inside markdown) → the viewer starts the Tailwind runtime
+const DOC_BODY_CLASS_ATTR_CD = /<[a-z][^>]*\sclass\s*=/i;
+
 // SYNC: src/server/clauded-docs/mermaid-normalize.ts 가 normalizeMermaidSource 의
 // source of truth. 이 inline 사본은 client viewer 전용 (server .ts import 불가 —
 // esbuild IIFE transpile, no module bundling) — 양쪽 (헬퍼 이름은 다르되) 로직 동일하게 유지.
@@ -2565,6 +2568,14 @@ function ViewerBodyCD({ state, onRetry }) {
 		state.data?.content_hash,
 		state.data?.format,
 	]);
+
+	// a body carrying its own class attributes → its utilities are in no source the static tailwind.css was built from
+	// → start the vendored runtime (public/tailwind-runtime-loader.js), which styles them from the live DOM; once per page
+	useEffectCD(() => {
+		if (state.status !== "ready" || isCodeFormatDocCD(state.data)) return;
+		if (!DOC_BODY_CLASS_ATTR_CD.test(String(state.data?.body ?? ""))) return;
+		window.ensureDocTailwind?.();
+	}, [state.status, state.data?.id, state.data?.content_hash]);
 
 	if (state.status === "idle") {
 		return <window.UI.EmptyState message="Select a document from the list" />;
@@ -3236,7 +3247,7 @@ function moveRowFocusCD(e) {
 
 // R6 본문 렌더 helpers — DOMPurify + DOMParser + React 트리.
 //   · iframe srcdoc + sandbox 경로 폐기 사유 — Tailwind CDN JIT 차단 시 utility class 묵시 no-op.
-//   · 본문 HTML → React 트리 변환 → host 컨텍스트 Tailwind JIT 가 className 스캔 → CSS 정상 생성.
+//   · 본문 HTML → React 트리 변환 → 본문 class 가 있으면 host 컨텍스트 Tailwind 런타임(ensureDocTailwind)이 className 스캔 → CSS 생성.
 //   · 보안 layer 2 (server sanitize 후 client 재-sanitize) — defense-in-depth.
 
 // MD primary 판별 — format/html_path 기반 (format 단일 신호).
@@ -3310,7 +3321,7 @@ function dropTitleHeadingCD(md, title) {
 
 // MD → HTML 변환 후 dark base default 정합 Tailwind utility class 주입.
 //   · marked.parse 결과는 plain HTML (h1/h2/p/ul/ol/li/code/pre/table/blockquote/hr/a/strong/em) — class 없음
-//   · 호스트 Tailwind CDN JIT 가 className 을 스캔 → utility CSS 동적 생성 (HTML primary 와 동일 메커니즘)
+//   · 주입 class 는 이 파일의 리터럴 → 정적 public/styles/tailwind.css 가 이미 포함 (런타임 불요)
 //   · 시각 일관성 — HTML primary doc 본문과 동일한 zinc dark hue / 위계 (h1 >> h2 > h3 > body)
 //   · 정규식 단순 치환 — marked output 은 well-formed (closing tag predictable), 후속 DOMPurify pass 가 안전망
 function injectMdTypographyClassesCD(html) {

@@ -187,7 +187,9 @@ a conflicted region requires. The pair below is the repair that works:
   jobs that read it and reports a stale committed copy as a warning, not a
   failure. See [The release manifest](#the-release-manifest) for what is still
   checked on every PR.
-- `scripts/pii-scan.sh --worktree-only` — must pass.
+- `scripts/pii-scan.sh --worktree-only` — must pass. It also flags credential
+  shapes (private key headers, GitHub / `sk-` / AWS / Slack tokens); a deliberate
+  fake token in a test fixture carries `# pii-scan: allow` on its own line.
 - `shellcheck` any shell files you touched.
 - Run the bats suites covering the directories you changed.
 

@@ -15,13 +15,13 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MONITOR_ROOT = resolve(HERE, "..", "..");
 
-/** 뷰어와 내보내기가 함께 읽는 파일. html-export.ts 의 MERMAID_CONFIG_PATH 와 같은 파일을 가리킨다. */
+/** The file viewer and export read together. Points to the same file as html-export.ts's MERMAID_CONFIG_PATH. */
 const MERMAID_CONFIG_SOURCE_PATH = resolve(MONITOR_ROOT, "public/mermaid-config.js");
 
-/** 그 파일의 원문 — 한 번만 읽는다. 사본을 두 곳에서 읽으면 그 둘이 어긋날 자리가 생긴다. */
+/** That file's raw text — read only once. Reading copies in two places creates room for the two to diverge. */
 export const MERMAID_CONFIG_SOURCE = readFileSync(MERMAID_CONFIG_SOURCE_PATH, "utf8");
 
-/** 설정 파일이 할당하는 전역의 모양. 채택 타입별 블록은 인덱스 시그니처로 받는다. */
+/** Shape of the global the config file assigns. Per-adopted-type blocks are taken via an index signature. */
 export interface MermaidConfig {
 	startOnLoad: boolean;
 	logLevel: number;
@@ -34,8 +34,8 @@ export interface MermaidConfig {
 }
 
 /**
- * 설정 스크립트를 페이지가 하듯 그대로 평가해 전역을 걷어옴 — 값을 테스트에 적어두면 그 사본이 드리프트한다.
- * 인자를 주면 그 원문을(내보내기가 주입하는 텍스트 등), 주지 않으면 디스크의 파일을 평가한다.
+ * Evaluates the config script exactly as the page does and gathers the global — writing values into the test makes that copy drift.
+ * With an argument it evaluates that raw text (e.g. the text export injects); without one it evaluates the file on disk.
  */
 export function evaluateMermaidConfig(source: string = MERMAID_CONFIG_SOURCE): MermaidConfig {
 	// SECURITY: the single `new Function` (same-realm, unsandboxed) site under monitor/test — the
@@ -62,7 +62,7 @@ export function evaluateMermaidConfig(source: string = MERMAID_CONFIG_SOURCE): M
 }
 
 /**
- * themeVariables 의 문자열 값 하나. 색을 테스트에 적어두면 그 사본이 드리프트하므로 SoT 에서 직접 읽는다.
+ * One string value of themeVariables. Writing colors into the test makes that copy drift, so it is read directly from the SoT.
  */
 export function getMermaidThemeValue(key: string): string {
 	const value = evaluateMermaidConfig().themeVariables[key];

@@ -235,7 +235,7 @@ test("foldConfidenceDistribution: empty rows → empty buckets + null overall", 
 
   assert.strictEqual(out.window_days, 30, "window_days echoes the passed param");
   assert.deepStrictEqual(out.buckets, [], "empty buckets array");
-  assert.strictEqual(out.overall_confidence_observed_avg, null, "null overall → FE 데이터 부재");
+  assert.strictEqual(out.overall_confidence_observed_avg, null, "null overall → no FE data");
 });
 
 test("foldConfidenceDistribution: all-NULL avg lanes → buckets present, null avgs (forward-looking)", () => {

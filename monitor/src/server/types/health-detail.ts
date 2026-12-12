@@ -29,8 +29,10 @@ export interface DaemonStatusCard {
   last_run_at: string | null;
   last_status: DaemonStatusValue | null;
   // Cross-route daemon verdict — /api/architecture/live carries the same field name.
-  // Overdue ⇒ 'stale' · otherwise the last reported status · never reported ⇒ 'missing'.
+  // Switched off ⇒ 'disabled' · overdue ⇒ 'stale' · otherwise the last reported status · never reported ⇒ 'missing'.
   effective_status: string;
+  // The user turned this daemon off (`glass-atrium daemons off`) → no next fire, never overdue.
+  switched_off: boolean;
   expected_next_at: string | null;
   cost_guard_state: CostGuardStateValue | null;
   staleness_minutes: number | null;

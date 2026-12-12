@@ -206,6 +206,13 @@ jobs:
           fi
           echo "ok: ${GITHUB_REF_NAME} == ${expected}"
 
+      # The bundle is built from the tracked tree, so scan that tree before building.
+      # --no-machine-ids: the runner's own HOME/USER/hostname are not the publisher's,
+      # so here the fixed credential shapes are the check; the machine-derived scan is
+      # the publisher's local step (CONTRIBUTING.md, "Before you push").
+      - name: Scan the tracked tree for PII and credential shapes
+        run: ./scripts/pii-scan.sh --worktree-only --no-machine-ids
+
       # Stage manifest.json + the hashed bundle into a runner temp dir.
       - name: Build release assets
         run: ./scripts/publish-release.sh build --out "${RUNNER_TEMP}/release"

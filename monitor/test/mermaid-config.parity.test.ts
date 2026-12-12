@@ -130,7 +130,7 @@ test("P1-2 the export injects the config file itself, with nothing appended", as
   );
 });
 
-// ── 후속-5 document language parity ──────────────────────────────────────────
+// ── follow-up 5 document language parity ─────────────────────────────────────
 // The two surfaces render the same stored bodies, and the document language is an input
 // to that render: mermaid's C4 renderer measures its row-wrap limit from text metrics the
 // document language feeds, so a viewer body declaring one language and the export another lay
@@ -193,25 +193,25 @@ test("the viewer's document body container declares the export shell's document 
 
 // ── P1a mermaid build parity ─────────────────────────────────────────────────
 // The config above is one file both surfaces read, but the ENGINE that reads it is not:
-// the viewer pulls mermaid from a CDN tag while the export injects the installed
-// dependency's own bundle. A floating tag (`mermaid@11`) makes the viewer's engine
-// whatever the CDN published last, so the two surfaces lay the same source out
-// differently for a reason no file states. The version is therefore asserted across all
-// three declarations — the CDN tag, the lockfile's resolved version, and the package on
-// disk the export actually injects — so drift in any of them goes red.
+// the viewer loads a repository copy of mermaid (assets/vendor/npm/mermaid@<version>/) while
+// the export injects the installed dependency's own bundle. A copy of another version makes
+// the two surfaces lay the same source out differently for a reason no file states. The
+// version is therefore asserted across all three declarations — the copy's path, the
+// lockfile's resolved version, and the package on disk the export actually injects — and
+// the copy's bytes against the installed bundle, so drift in any of them goes red.
 
 const LOCK_PATH = resolve(MONITOR_ROOT, "package-lock.json");
 
-// Matches the version segment of a CDN package path (`…/npm/mermaid@11.15.0/dist/…`).
+// Matches the version segment of a package path (`assets/vendor/npm/mermaid@11.15.0/mermaid.min.js`).
 // Anchored on the slashes so a neighbouring `@mermaid-js/*` tag cannot answer for it.
-const MERMAID_CDN_TAG = /\/mermaid@([^/]+)\//;
+const MERMAID_VERSION_SEGMENT = /\/mermaid@([^/]+)\//;
 
-/** Remote (cross-origin) scripts index.html loads — the same-origin ones are asserted above. */
-function getViewerRemoteScriptSrcs(): string[] {
+/** Every script src index.html names. */
+function getViewerScriptSrcs(): string[] {
   return parseHtml(readFileSync(INDEX_PATH, "utf8"))
     .querySelectorAll("script")
     .map((node) => node.getAttribute("src") ?? "")
-    .filter((src) => src.startsWith("http"));
+    .filter((src) => src !== "");
 }
 
 /**
@@ -236,24 +236,30 @@ function getLockedMermaidVersion(): string {
   return version;
 }
 
-const remoteMermaidSrcs = getViewerRemoteScriptSrcs().filter((src) => MERMAID_CDN_TAG.test(src));
+const viewerMermaidSrcs = getViewerScriptSrcs().filter((src) => MERMAID_VERSION_SEGMENT.test(src));
 
 test("P1a the viewer's mermaid tag names the exact version the export injects", () => {
   assert.equal(
-    remoteMermaidSrcs.length,
+    viewerMermaidSrcs.length,
     1,
-    `index.html loads ${remoteMermaidSrcs.length} remote mermaid runtimes (${remoteMermaidSrcs.join(", ")}) — ` +
+    `index.html loads ${viewerMermaidSrcs.length} mermaid runtimes (${viewerMermaidSrcs.join(", ")}) — ` +
       "with more than one, the version below is asserted against a tag that may not be the one that wins",
   );
-  const tagged = MERMAID_CDN_TAG.exec(remoteMermaidSrcs[0] ?? "")?.[1];
+  const tagged = MERMAID_VERSION_SEGMENT.exec(viewerMermaidSrcs[0] ?? "")?.[1];
   const installed = getInstalledMermaidVersion();
-  assert.ok(tagged, `no mermaid@<version> segment in ${remoteMermaidSrcs[0] ?? "(no remote mermaid script)"}`);
+  assert.ok(tagged, `no mermaid@<version> segment in ${viewerMermaidSrcs[0] ?? "(no mermaid script)"}`);
   assert.equal(
     tagged,
     installed,
     `index.html loads mermaid@${tagged} while the export injects ${installed} from node_modules — ` +
-      "a floating or stale tag hands the viewer's layout to whatever the CDN published last",
+      "a stale copy hands the viewer a layout engine the export does not run",
   );
+});
+
+test("P1a the viewer's mermaid copy is the installed bundle the export injects, byte for byte", () => {
+  const installed = readFileSync(resolve(MONITOR_ROOT, "node_modules", "mermaid", "dist", "mermaid.min.js"));
+  const copy = readFileSync(resolve(PUBLIC_ROOT, viewerMermaidSrcs[0] ?? ""));
+  assert.ok(copy.equals(installed), `${viewerMermaidSrcs[0]} differs from node_modules/mermaid/dist/mermaid.min.js — rerun npm run vendor:assets after a mermaid bump`);
 });
 
 test("P1a the installed mermaid driver is the version the lockfile resolves", () => {

@@ -560,7 +560,6 @@ ID_TITLE test AC-1 the exported flowchart edges carry no cubic command
 ID_TITLE test AC-1 the loader injects the bundle before it registers, once per page
 ID_TITLE test AC-1 the loader names exactly the vendored file the sidecar names
 ID_TITLE test AC-1 the sidecar's tarball hash is the one npm resolved
-ID_TITLE test AC-10 계수는 레이아웃 방향에 비의존 — 같은 canonical 콘텐츠가 LR/TD 에서 같은 census·report 를 냄
 ID_TITLE test AC-11 full description lives on the rendered aria-describedby target
 ID_TITLE test AC-18 exactly one rendered diagram SVG
 ID_TITLE test AC-18 no tab controls in the DOM
@@ -574,19 +573,15 @@ ID_TITLE test AC-3 drawn node count <= its grade cap, and the faithful/balanced 
 ID_TITLE test AC-3 the same source under dagre yields different node coordinates
 ID_TITLE test AC-3 the viewer draws the same graph from the same config
 ID_TITLE test AC-3: per-call budget format → 400 atomic (no cross-field invariant)
-ID_TITLE test AC-4 (adversarial) 체인 줄은 화살표 토큰마다 1엣지 — 체이닝으로 엣지 상한을 우회할 수 없음
 ID_TITLE test AC-4 a layout the page never registered fails the export instead of falling back
 ID_TITLE test AC-4 a missing page asset fails the export instead of skipping the injection
 ID_TITLE test AC-4 drawn edge count <= its grade cap
-ID_TITLE test AC-4.8: 기록된 모든 사유 토큰이 고유 라벨 + 실질 title 로 렌더 — catch-all 0건
-ID_TITLE test AC-4.9: 빈 carrier(구행)와 미상 토큰은 서로 구별되는 상태로 렌더
 ID_TITLE test AC-4: daemon-key change rewrites daemon-config.json — unknown keys + budget string survive
 ID_TITLE test AC-5 drawn node label chars <= its grade cap outside the literal exemption list
 ID_TITLE test AC-5 export and viewer draw the C4 fixture at the same width under one declared screen
 ID_TITLE test AC-5 export and viewer draw the erDiagram fixture at the same width
 ID_TITLE test AC-6 an unresolvable mermaid package fails the export, not the module import
 ID_TITLE test AC-8 omitted_node_ids ledger is honest while drawn is smaller than source, and only canonical carries its own non-empty title/description in place of the source's
-ID_TITLE test AC-9 (route) 예산 health 표면이 등록되어 있고 slug/omitted_node_ids 를 리포트 위에 합성함
 ID_TITLE test AC-9 three states come from the ratio band and violations name (metric, measured, cap)
 ID_TITLE test AC-9: successful PUT → exactly 1 audit row (middleware-written) with old→new payload
 ID_TITLE test AC-B0-2(1): the LIVE store holds no row from this run
@@ -594,12 +589,6 @@ ID_TITLE test AC-B0-2(1): the suite's resolved database holds this run's nonce r
 ID_TITLE test AC-B0-2(2): allows ${label} — genuinely separate databases
 ID_TITLE test AC-B0-2(2): an unparseable DSN falls back to the raw string comparison
 ID_TITLE test AC-B0-2(2): refuses ${label} — same database, different spelling
-ID_TITLE test AC-B2-0 형태 게이트는 census 를 막지 않음 — 계수기는 그대로 열려 있음
-ID_TITLE test AC-B2-0a 계수기가 못 읽는 형태는 fail — 측정을 멈춘 채 초록으로 지나가지 않음
-ID_TITLE test AC-B2-0b 파서는 미지원 형태를 경고와 함께 건너뜀 — 유령 노드로 가드를 통과하지 못함
-ID_TITLE test AC-B2-0c 게이트는 모든 것을 거부해서 만족되지 않음 — 출하되는 여덟 문자열 전부 통과
-ID_TITLE test AC-B2-0d 형태 지표는 비율 밴드 밖 — 자기 생성자를 가짐
-ID_TITLE test AC-B2-1f `doc_export` 는 external 로 분류되고 그 규칙이 다른 노드를 재분류하지 않음
 ID_TITLE test AC-B2-2a every bound part node id is drawn
 ID_TITLE test AC-B2-2b the binding table covers the health part roster, every part non-empty
 ID_TITLE test AC-B2-2c the live overlay carries the server table as part_bindings
@@ -634,18 +623,6 @@ ID_TITLE test AC-T18(b) an inactive writer raises exactly one alert naming it
 ID_TITLE test AC-T18(b) no writer alert exists while dual-write is active
 ID_TITLE test AC-T18(c) the governance banner survives beside the writer alert
 ID_TITLE test AC-T19 no interaction attaches the node-dim classes
-ID_TITLE test AC-T2 cadence 를 넘긴 staleness 가 있어도 화면은 판정을 올리지 않음
-ID_TITLE test AC-T2 초과 판정은 서버 필드에서 tone 으로 그대로 나옴
-ID_TITLE test AC-T2 판정 필드가 없으면 상태를 지어내지 않고 미상으로 남김
-ID_TITLE test AC-T22(a) 내보내기[${format}]: 산출 HTML 을 열면 가로 스크롤이 생기고 잘리지 않음
-ID_TITLE test AC-T22(a) 뷰어[${format}]: 넓은 다이어그램이 가로 스크롤을 얻고 잘리지 않음
-ID_TITLE test AC-T22(b) 내보내기[${format}]: 산출 HTML 의 <svg> 전부에 인라인 max-width 가 없음
-ID_TITLE test AC-T22(b) 뷰어[${format}]: 채택 타입 전부의 산출 <svg> 에 인라인 max-width 가 없음
-ID_TITLE test AC-T23 내보내기: 세 프리셋의 렌더 폭이 서로 구분됨
-ID_TITLE test AC-T23 뷰어 전체화면: 세 프리셋의 렌더 폭이 서로 구분됨
-ID_TITLE test AC-T23 뷰어 전체화면: 프리셋이 스크롤 원점 왼쪽으로 새지 않음
-ID_TITLE test AC-T23 뷰어: 세 프리셋의 렌더 폭이 서로 구분됨
-ID_TITLE test AC-T23: 같은 프리셋이 내보내기 산출물에서 같은 폭으로 재현됨
 ID_TITLE test AC-T3 count: a row the server calls fresh is never counted stale, however old it looks
 ID_TITLE test AC-T3 verdict: effective_status decides, whatever staleness_minutes says
 ID_TITLE test AC-T4 fixture is the server's own rule: at the shipped threshold it rebuilds the payload
@@ -675,8 +652,6 @@ ID_TITLE test ADR-20 every node can carry a state ring, whatever classDef or sha
 ID_TITLE test ADR-20 every node shows its focus position, whatever classDef or shape it has
 ID_TITLE test ADR-20 no drawn label reaches the payload carrying raw markup
 ID_TITLE test ADR-20 the drawn map's node labels read exactly as the source declares them
-ID_TITLE test B2-1 drawn id 집합 ⊆ source id 집합 — 그 차집합이 정확히 omitted_node_ids 원장
-ID_TITLE test B2-1 라벨 계수는 shape 구분자를 글자로 세지 않음 — 원통 노드가 제 글자 수로 읽힘
 ID_TITLE test B2-4 guard the residual bindings come from the served part_bindings, not a map-local copy
 ID_TITLE test B2-5 guard the last-run reading tracks the served instant and empties only the parts without one
 ID_TITLE test C1 a daemons store that has not answered leaves no verdict ring from the live daemon statuses
@@ -698,14 +673,12 @@ ID_TITLE test GET /api/cost/by-model: '<synthetic>' zero-token sentinel rows exc
 ID_TITLE test GET /api/cost/kpi: KPI band shape + invariants (R09)
 ID_TITLE test GET /api/cost/session-distribution: no_llm_session_count split + rows carry real tokens (F24)
 ID_TITLE test GET /api/cost/turn-stats: avg_turns_per_session true per-session aggregate (F29)
-ID_TITLE test H6 전환 dual-match: bare alias 충돌 시 정확히 1회 + 비접두 키 passthrough
 ID_TITLE test M1 a 'No data' part keeps its tone on the node, and it outranks an ok daemon there
 ID_TITLE test M1 a live-overlay failure is named in the lane and names its own reason
 ID_TITLE test M1 cutting a store can only add unverified nodes, never remove one
 ID_TITLE test M1 the lane stands the worse fact first whatever order it was assembled in
 ID_TITLE test M3 a health model that never loaded leaves every bound node unverified
 ID_TITLE test P0-2 every canvas edge is axis-aligned while the dagre control is not
-ID_TITLE test P0-2 focal 강조는 희소하고 실재하는 노드에만 붙음 — 배정은 drawn 이 선언한 id 로만 가고 개수는 1~2
 ID_TITLE test P0-2 no YAML frontmatter fence survives in the drawn source
 ID_TITLE test P0-2 the canvas logs no layout fallback, and this harness would catch one
 ID_TITLE test P0-2 the embedded second mermaid runtime owns no global and renders nothing
@@ -763,17 +736,10 @@ ID_TITLE test V4 dashed strokes on the map mean unverified and nothing else
 ID_TITLE test a budget crossing rides the P95 fill-bar instead of a pill that contradicts the fast-tier glyph
 ID_TITLE test a parked pattern the registry gate hides is reported, not dropped (F5)
 ID_TITLE test buildSearchUrlO: include_all present only when the toggle is on (T7 contract)
-ID_TITLE test classifyDbFailure: P2010 자체는 SQLSTATE 로 오인하지 않음
-ID_TITLE test daily-at America/New_York: EDT(여름, UTC-4) offset 적용 — EST 와 다름
-ID_TITLE test daily-at America/New_York: EST(겨울, UTC-5) offset 적용
 ID_TITLE test each stage group opens with a level-2 heading under the page H1, and the ledger holds no other heading
 ID_TITLE test hook failures: unretried 24h failure → crit; retried-only → warn (F08)
-ID_TITLE test parseIdParam: unsafe-integer 거부 (M1 overflow + M3 float-round)
-ID_TITLE test rowToSummaryItem: invocations ↔ invocations_30d alias 동치 (F25 deprecated alias)
-ID_TITLE test rowToSummaryItem: matrix 분모 — needs_context 제외 + 별도 카운트 노출 (F21)
 ID_TITLE test stripIllegalControlChars: removes DEL (\\x7f) and C1 controls (\\x80–\\x9f)
 ID_TITLE test stripIllegalControlChars: removes the full C0 control range except \\t \\n \\r
-ID_TITLE test success-rate: days=7 윈도우 day-set 경계 — 오늘 포함 정확히 7일 (F26)
 ID_TITLE test the removal ledger, its exclusions and the survivors hold in one tracked-tree scan (AC-B2-5d · AC-B2-6d · AC-B2-6b · ADR-20 · AC-12 · 39739-R1 · 39731-S1 · 39731-S4)
 INCIDENT_HEADER #      loses BOTH keys); the S-1 cases pin metachar-safe in-place rewrites.
 INCIDENT_HEADER #     AC1  a registered agent absent from the Scope Legend is NAMED and exits 2.
@@ -870,7 +836,6 @@ INCIDENT_HEADER # track-outcome-workflow-root-synthesis.bats — Thread D (T12) 
 INCIDENT_HEADER # validate-secret-scan.sh — envelope-driven smoke (plan clauded-docs/284 T5).
 INCIDENT_HEADER # wiki-daily-compile.sh end-to-end flow suite — pins the F1 hardening that took the Write tool
 INCIDENT_HEADER # ~/.claude) and PASSES after the flip — the DATA-101/DATA-102 emit polarity flips with
-INCIDENT_HEADER //   (AC1) /search rows carry closed_at; a never-closed row (legacy 포함) reads NULL,
 INCIDENT_HEADER //   (S1) Every OPEN done_with_concerns row sharing the cid closes in ONE call; the
 INCIDENT_HEADER //   (e) R2 honest attribution_loss: an UNBACKED subagent-stop-missing row
 INCIDENT_HEADER //   - Dark-theme R3: serialized output carries the host dark palette token.
@@ -879,16 +844,13 @@ INCIDENT_HEADER //   - GET /api/agents/latency          (T2 — p50/p95/p99 "Res
 INCIDENT_HEADER //   - T6  GET /api/outcomes/cross-analysis  → by_agent_top_10 (AgentStackedBar +
 INCIDENT_HEADER //   - normalizeEpochToMs seconds-vs-ms boundary (F31 — daemon writes epoch
 INCIDENT_HEADER //   - the registry gate silently eating a parked row (F5): one fixture agent is
-INCIDENT_HEADER //   - 사용자 입력 (q · limit · offset) 이 모두 parameter binding (placeholder) 으로 직렬화 — LLM05 (SQL injection 방어) 검증
 INCIDENT_HEADER // (window.UI.CLOSED_META + resolveResultMeta) — T4 of the DWC closure UX cycle.
-INCIDENT_HEADER // /api/agents/review-flag-timeseries gap-day 회귀 (DF-11) — 제로-활동 일자의
 INCIDENT_HEADER // AC-4.10 — the review-flag reason carrier is projected by BOTH outcomes row shapes
 INCIDENT_HEADER // AC-B0-2 clause 1 — proves the suite's RESOLVED connection target is not the live store.
 INCIDENT_HEADER // AD-11 composite utility (SICA precedent) — pins the advisory composite that folds
 INCIDENT_HEADER // ATRIUM_TIMEZONE resolution — T20 config externalization, T11 host-resolution).
 INCIDENT_HEADER // Both bind exactly the registry keys (LLM05 — parameter binding, never inlined)
 INCIDENT_HEADER // Content-budget tests (AC-1~AC-5, AC-8, AC-9) — the counting gate for the ONE drawn diagram.
-INCIDENT_HEADER // DELETE /api/agents/:name 이름 검증 회귀 — 선행 하이픈 CLI-플래그 주입 차단 (DF-14).
 INCIDENT_HEADER // DF-7 regression: GET /api/dashboard/cost-timeseries bounded its generate_series on
 INCIDENT_HEADER // E2E chromium harness — document diagrams under the shared ELK config (plan D5-2 P1-3).
 INCIDENT_HEADER // Entry-name capture strategy (R2 append-spy — no unzip dep):
@@ -906,9 +868,7 @@ INCIDENT_HEADER // P1-1 — the shared mermaid runtime config (public/mermaid-co
 INCIDENT_HEADER // P1-2 — the HTML export initializes from the SAME mermaid config file the viewer loads.
 INCIDENT_HEADER // P1-2 — what the HTML export actually draws, measured on its own output.
 INCIDENT_HEADER // P3-T5 — POST /api/improvement/:id/restore: the git-free recovery net wired to
-INCIDENT_HEADER // PART_NODE_BINDINGS 단위 테스트 (B2-2) — 헬스 부품 명부와 그려지는 지도를 맞대는 지배 계기.
 INCIDENT_HEADER // Regression test for FIX-RB1 — the confidence=null filter on /cross-analysis.
-INCIDENT_HEADER // Shared ELK-proof probes for the mermaid layout work (plan D5-2 §7 공용 판정 도구).
 INCIDENT_HEADER // Shared focus + colour-free state pins (plan 39859 S2): one focus token, no per-component rings, glyph+word dots.
 INCIDENT_HEADER // Shared heading + landmark pins (plan 39859 S1): page h1 = nav label, card titles = h2, named shell regions.
 INCIDENT_HEADER // T10 registry-membership gating for the two orphan-table read surfaces:
@@ -927,20 +887,11 @@ INCIDENT_HEADER // Unit tests for the T1 5-tier badge taxonomy registry in publi
 INCIDENT_HEADER // Unit tests for the T13/T14 client-side pure helpers extracted into the browser
 INCIDENT_HEADER // Unit tests for the hook-failures errorKind breakdown seam (P12).
 INCIDENT_HEADER // Unit tests for the needs_auth firing proxy + fs seam (Track A / A-D2).
-INCIDENT_HEADER // agent-registry 캐시 무효화 회귀 (DF-12) — DELETE 커밋이 registry 파일을 out-of-process
 INCIDENT_HEADER // aggregations (finding #34). No DB — the mappers + the shared discriminator
 INCIDENT_HEADER // alone selects the right database but leaves two of the three AC-B0-2 clauses unmet.
-INCIDENT_HEADER // browser_reason 경로 노출 회귀 — red-team #21 형제 사이트. chromium launch 실패
 INCIDENT_HEADER // carries no declaration file, so importing it lands on TS7016.
-INCIDENT_HEADER // db-failure 분류기 + responder 테스트 (M2 taxonomy split 회귀 고정).
 INCIDENT_HEADER // host-loopback-bind.unit.test.ts — the loopback-only bind invariant (red-team finding #22).
-INCIDENT_HEADER // html-root-audit 부팅 감사 테스트 (M7 회귀 고정).
 INCIDENT_HEADER // lifecycle in public/src/screens/outcomes.jsx (AC2 / AC3 / AC7).
 INCIDENT_HEADER // public/src/screens/architecture.jsx (F39): two daemons can bind ONE node id —
 INCIDENT_HEADER // registry-membership gap left after T6/T7 (outcomes.registry-gate.route.test.ts)
-INCIDENT_HEADER // route-params 공유 파서 + 라우트 레벨 oversized-id 가드 테스트 (M1/M3 회귀 고정).
 INCIDENT_HEADER // so the T10 membership gate collapses the feed to the seeded rows and a concurrent
-INCIDENT_HEADER // 문서 본문 다이어그램의 폭 기제 시험 (AC-T22 (a)(b)).
-INCIDENT_HEADER // 변이 라우트 → audit row · GET/미커버 라우트 → row 없음 · INSERT 실패 격리 · coverage-drift guard (A09 회귀 방지).
-INCIDENT_HEADER // 저장 본문 무결성 감사 테스트 (DSH-C11 회귀 고정).
-INCIDENT_HEADER // 제거 원장 — 이 작업이 지운 이름들이 정말 어디에도 남지 않았음을 잼 (ADR-10).

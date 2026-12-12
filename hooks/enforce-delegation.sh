@@ -61,6 +61,9 @@ case "${STATE}" in
       "Delegation gate disarmed: tool_input envelope unrecognized (host schema drift?)" \
       "Verify the PreToolUse tool_input schema — the gate is failing OPEN until it is fixed" \
       "{}"
+    # stderr at exit 0 never reaches the model; a short factual note also goes back as additionalContext.
+    hook_add_advisory "[enforce-delegation] DEL-003: PreToolUse envelope shape unrecognized; the delegation check was skipped for this call. Non-blocking."
+    hook_flush_advisory PreToolUse
     exit 0
     ;;
   *) exit 0 ;; # empty (legit-empty field OR python3-absent fail-open) — today's silent allow
