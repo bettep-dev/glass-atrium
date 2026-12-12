@@ -2,19 +2,19 @@
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/outcomes.close-route.route.test.ts
 //
 // Pinned invariants:
-//   (AC1) /search rows carry closed_at; a never-closed row (legacy 포함) reads NULL,
+//   read: /search rows carry closed_at; a never-closed row (legacy rows too) reads NULL,
 //         so every pre-existing row folds into the open bucket.
-//   (AC4) First close stamps the timestamp; a repeat returns success with the SAME
+//   close: First close stamps the timestamp; a repeat returns success with the SAME
 //         stored timestamp (idempotent, never re-stamped).
-//   (AC5) Non-done_with_concerns target → 400 invalid_result, unknown id → 404, and
+//   reject: Non-done_with_concerns target → 400 invalid_result, unknown id → 404, and
 //         neither writes anything.
-//   (AC6) Closing a row moves ONLY the closure-aware counts that cover it — by_result
+//   aggregates: Closing a row moves ONLY the closure-aware counts that cover it — by_result
 //         closed_count +1 and writer_open_count -1 for the closed row's result, and
 //         by_agent_top_10 writer_open_count -1 for its agent. Every count, every
 //         reconstructed_count and every other aggregate stay closure-blind.
 //
-// DB: real Postgres — seed summary carries SUITE_MARKER → ?q 한정 조회, cleanup 은 cid LIKE.
-// 라이브 1000+ done_with_concerns 행은 절대 건드리지 않는다 (seed 행만 종결/삭제).
+// DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
+// The 1000+ live done_with_concerns rows are never touched (only seed rows are closed/deleted).
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -39,7 +39,7 @@ import type {
 const SUITE_MARKER = `close-route-test-${randomUUID()}`;
 let app: FastifyInstance;
 
-// seed 설계 — 종결 대상 DWC 3행(최초/멱등 반복/미종결 대조) + 비-DWC 거부 대조 1행.
+// Seed design — 3 DWC rows to close (first / idempotent repeat / unclosed control) + 1 non-DWC rejection control row.
 const SEED_RESULTS = [
   "done_with_concerns",
   "done_with_concerns",
@@ -139,7 +139,7 @@ function seedId(index: number): number {
   return id;
 }
 
-// include_all=1 — 비-레지스트리 seed agent 를 forensic 뷰에서 조회 (이 스위트 관심사와 직교).
+// include_all=1 — queries non-registry seed agents in the forensic view (orthogonal to this suite's concern).
 async function fetchSeedRows(): Promise<OutcomeSearchResponse> {
   const res = await app.inject({
     method: "GET",
@@ -162,7 +162,7 @@ async function close(id: number | string): Promise<Awaited<ReturnType<FastifyIns
   return app.inject({ method: "PATCH", url: `/api/outcomes/${id}/close` });
 }
 
-// (AC1) read 노출 — 모든 행에 closed_at 이 있고, 종결 전에는 NULL.
+// read: exposure — every row has closed_at, NULL before closing.
 
 test("/search rows expose closed_at, NULL on every never-closed row", async () => {
   const body = await fetchSeedRows();
@@ -173,7 +173,7 @@ test("/search rows expose closed_at, NULL on every never-closed row", async () =
   }
 });
 
-// (AC4) 최초 종결 + 멱등 반복.
+// close: first close + idempotent repeat.
 
 test("close stamps closed_at once and repeats idempotently with the stored timestamp", async () => {
   const id = seedId(SEED_IDEMPOTENT_TARGET);
@@ -214,7 +214,7 @@ test("closed row surfaces its closed_at on /search while sibling rows stay open"
   assert.strictEqual(openRow.closed_at, null, "an untouched DWC row stays open");
 });
 
-// (AC5) 거부 경로 — 비-DWC / 미존재 id, 그리고 무기록.
+// reject: rejection paths — non-DWC / nonexistent id, and nothing recorded.
 
 test("close rejects a non-done_with_concerns row with 400 invalid_result and writes nothing", async () => {
   const id = seedId(SEED_NON_DWC);
@@ -250,7 +250,7 @@ test("close rejects an unknown id with 404 and a malformed id with 400", async (
   assert.deepStrictEqual(malformed.json(), { error: "invalid_param", param: "id" });
 });
 
-// (AC6) 집계 불변 — 종결이 움직이는 필드는 종결 행을 덮는 closure-aware 카운트뿐.
+// aggregates: unchanged — the only fields closing moves are the closure-aware counts covering closed rows.
 
 test("a close moves only the closure-aware counts covering the closed row; every other aggregate value is identical", async () => {
   const before = await fetchSeedCrossAnalysis();

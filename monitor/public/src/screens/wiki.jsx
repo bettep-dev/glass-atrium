@@ -208,8 +208,10 @@ function WikiRegionFailureW({ feeders, source, error, isBusy, shared, focusTarge
 // Daily cycle plus a grace window — past this the cycle counts as missed.
 const CYCLE_OVERDUE_HOURS = 36;
 
-function isCycleOverdueW(hours) {
-	return typeof hours === "number" && hours > CYCLE_OVERDUE_HOURS;
+// A switched-off wiki-compile is not expected to run, so its silence is never a missed cycle.
+function isCycleOverdueW(summary) {
+	const hours = summary?.hours_since_last_cycle;
+	return summary?.switched_off !== true && typeof hours === "number" && hours > CYCLE_OVERDUE_HOURS;
 }
 
 // Runs an unchanged proposal count must survive before the pair reads as parked.
@@ -308,8 +310,7 @@ function buildAlarmLaneModel(
 	}
 
 	const summary = summaryState.status === "ready" ? summaryState.data : null;
-	const hours = summary?.hours_since_last_cycle;
-	if (isCycleOverdueW(hours)) {
+	if (isCycleOverdueW(summary)) {
 		alarms.push({
 			key: "cycle-overdue",
 			tone: "crit",
@@ -570,9 +571,7 @@ function buildLastRunTileW(state, at) {
 		return tilePlaceholderW("last-run", label, "empty");
 	}
 
-	const hours = d.hours_since_last_cycle;
-	const overdue = isCycleOverdueW(hours);
-	const outcome = getLastRunOutcomeW(state, at, overdue);
+	const outcome = getLastRunOutcomeW(state, at, isCycleOverdueW(d));
 	const tone = outcome.tone === "ok" ? "neutral" : outcome.tone;
 
 	return {
@@ -589,9 +588,9 @@ function buildLastRunTileW(state, at) {
 // A held summary under a failed or aged read takes the shared verdict: Last known, ok → neutral, warn/crit kept.
 function getLastRunOutcomeW(state, at, overdue) {
 	const status = state.data?.last_status;
-	const outcome = overdue
-		? { tone: "crit", label: "Overdue" }
-		: { tone: wikiStatusToneW(status), label: wikiStatusLabelW(status) };
+	let outcome = { tone: wikiStatusToneW(status), label: wikiStatusLabelW(status) };
+	if (state.data?.switched_off === true) outcome = { tone: window.UI.daemonStatusTone("disabled"), label: window.UI.daemonStatusLabel("disabled") };
+	else if (overdue) outcome = { tone: "crit", label: "Overdue" };
 	if (!at) return outcome;
 
 	return window.UI.getFreshnessVerdict({ ...outcome, at, regions: [state] });

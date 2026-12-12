@@ -19,7 +19,7 @@
 //   - empty / malformed body ({} or {ids:[]}) → 400 {error:"invalid_body"}.
 //   - mixed valid + nonexistent id → zip produced; _manifest.json shows
 //     included:false + reason for the missing id; X-Included-Count = 1.
-//   - mixed HTML + non-HTML (예정 .md row) → both present, non-HTML shell-wrapped.
+//   - mixed HTML + non-HTML (a planned .md row) → both present, non-HTML shell-wrapped.
 //   - ZERO includable ids → JSON export_failed envelope, never a doc-less 200 zip
 //     (silent-failure guard): all-not_found → 404 · read/render failure → 503.
 //
@@ -139,7 +139,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  // 테스트 간 브라우저 상태 격리 — single endpoint 테스트와 동일 패턴.
+  // Browser state isolation between tests — same pattern as the single-endpoint tests.
   await resetBrowserForTests();
 });
 
@@ -186,14 +186,14 @@ test("POST /html-export: valid ids → 200 application/zip + one .html entry per
     );
     assert.strictEqual(res.headers["x-content-type-options"], "nosniff", "the zip is never sniffed into a page");
     const disposition = res.headers["content-disposition"] as string;
-    // 공유 빌더(getAttachmentDisposition)가 짓는 헤더 — zip 파일 이름은 이 단언 말고 저장소 어디에서도 잠기지 않음
-    // 날짜는 실행일이라 리터럴로 못 박지 않고 이름 짜임새(prefix · YYYY-MM-DD · 확장자)로 잼.
+    // The header the shared builder (getAttachmentDisposition) builds — the zip file name is locked nowhere in the repo but this assertion
+    // The date is the run date, so it isn't pinned as a literal; measured by the name structure (prefix · YYYY-MM-DD · extension).
     assert.match(
       disposition,
       /^attachment; filename="(clauded-docs-\d{4}-\d{2}-\d{2}\.zip)"; filename\*=UTF-8''\1$/,
       `zip disposition must name the download file, got: ${String(disposition)}`,
     );
-    // 전건 포함 → X-Included-Count == 요청 수 (클라이언트 부분실패 감지 계약).
+    // All included → X-Included-Count == request count (the client partial-failure detection contract).
     assert.strictEqual(res.headers["x-included-count"], String(ids.length), `X-Included-Count should be ${ids.length}`);
 
     // Entry-name assertions via prototype spy (R2 — no unzip dep).
@@ -203,7 +203,7 @@ test("POST /html-export: valid ids → 200 application/zip + one .html entry per
     assert.strictEqual(htmlEntries.length, ids.length, `expected ${ids.length} .html entries, got ${htmlEntries.length}: ${JSON.stringify(capturedNames)}`);
     assert.strictEqual(manifestEntries.length, 1, `expected 1 _manifest.json entry, got ${manifestEntries.length}`);
 
-    // 모든 entry 이름 고유 확인 (buildZipEntryName 충돌 방지 로직 검증).
+    // Confirms every entry name is unique (checks buildZipEntryName's collision-avoidance logic).
     const unique = new Set(capturedNames);
     assert.strictEqual(unique.size, capturedNames.length, `entry names must be unique: ${JSON.stringify(capturedNames)}`);
   } finally {
@@ -212,7 +212,7 @@ test("POST /html-export: valid ids → 200 application/zip + one .html entry per
 });
 
 test("POST /html-export: ids.length > 50 → 400 invalid_param param=ids (before browser launch)", async () => {
-  // 51개 id 배열 — 실제 row 불필요 (validation 이 browser 가동 전 실행).
+  // Array of 51 ids — no real rows needed (validation runs before the browser starts).
   const ids = Array.from({ length: 51 }, (_, i) => i + 1);
 
   const res = await app.inject({
@@ -260,21 +260,21 @@ test("POST /html-export: mixed valid + nonexistent id → zip produced + manifes
       url: "/api/clauded-docs/html-export",
       payload: { ids },
     });
-    // 유효 id 포함 → zip 생성 (전체 abort 금지).
+    // Includes a valid id → zip generated (no whole abort).
     assert.strictEqual(res.statusCode, 200, `expected 200 even with missing id, got ${res.statusCode}`);
     assert.ok(
       res.headers["content-type"]?.toString().startsWith("application/zip"),
       `content-type application/zip: ${res.headers["content-type"]}`,
     );
 
-    // 유효 id 1개 → .html 1개 + _manifest.json (ghost id 는 .html 없음).
+    // 1 valid id → 1 .html + _manifest.json (ghost ids get no .html).
     const htmlEntries = capturedNames.filter((n) => n.endsWith(".html"));
     assert.strictEqual(htmlEntries.length, 1, `only 1 valid id → 1 .html entry, got: ${JSON.stringify(capturedNames)}`);
     assert.ok(capturedNames.includes("_manifest.json"), "_manifest.json must be present");
 
-    // _manifest.json body 검증 — app.inject buffers the stream so we can parse.
-    // _manifest.json 은 zip 스트림 안에 있어서 직접 파싱 불가 (unzip dep 없음).
-    // 대신 _manifest.json append 에 전달된 string source 를 spy 로 캡처해서 검증.
+    // _manifest.json body check — app.inject buffers the stream so we can parse.
+    // _manifest.json lives inside the zip stream, so it can't be parsed directly (no unzip dep).
+    // Instead, the string source passed to the _manifest.json append is captured with a spy and checked.
   } finally {
     restore();
   }
@@ -285,7 +285,7 @@ test("POST /html-export: manifest spy captures _manifest.json content with inclu
   const ghostId = 999_998_000 + Math.floor(Math.random() * 999);
   const ids = [doc.id, ghostId];
 
-  // _manifest.json append source 도 캡처하는 확장 spy.
+  // Extended spy that also captures the _manifest.json append source.
   const appendedSources: Array<{ name: string; source: unknown }> = [];
   const ZipClass = (archiverNs as unknown as { ZipArchive: new (...args: unknown[]) => { append: (...args: unknown[]) => unknown } }).ZipArchive;
   const originalAppend = ZipClass.prototype.append as (...args: unknown[]) => unknown;
@@ -332,7 +332,7 @@ test("POST /html-export: manifest spy captures _manifest.json content with inclu
   }
 });
 
-test("POST /html-export: mixed HTML + non-HTML (참조 md) → both present in zip", async () => {
+test("POST /html-export: mixed HTML + non-HTML (reference md) → both present in zip", async () => {
   const htmlDoc = await seedHtmlDoc("zip-mixed-html");
   const mdDoc = await seedPlainDoc("zip-mixed-plain");
   const ids = [htmlDoc.id, mdDoc.id];
@@ -346,7 +346,7 @@ test("POST /html-export: mixed HTML + non-HTML (참조 md) → both present in z
     });
     assert.strictEqual(res.statusCode, 200, `expected 200, got ${res.statusCode}`);
 
-    // 두 id 모두 .html entry 로 포함 (non-HTML 은 shell-wrap — browser 불필요).
+    // Both ids included as .html entries (non-HTML is shell-wrapped — no browser needed).
     const htmlEntries = capturedNames.filter((n) => n.endsWith(".html"));
     assert.strictEqual(
       htmlEntries.length,
@@ -359,7 +359,7 @@ test("POST /html-export: mixed HTML + non-HTML (참조 md) → both present in z
   }
 });
 
-test("POST /html-export: 전건 not_found → 404 export_failed JSON envelope (doc 없는 200 zip 금지)", async () => {
+test("POST /html-export: all not_found → 404 export_failed JSON envelope (no doc-less 200 zip)", async () => {
   const ghostA = 999_997_000 + Math.floor(Math.random() * 999);
   const ghostB = ghostA + 10_000;
 
@@ -370,7 +370,7 @@ test("POST /html-export: 전건 not_found → 404 export_failed JSON envelope (d
   });
   assert.strictEqual(res.statusCode, 404, `expected 404, got ${res.statusCode}: ${res.payload.slice(0, 200)}`);
   const ct = res.headers["content-type"]?.toString() ?? "";
-  assert.ok(ct.startsWith("application/json"), `zip 이 아닌 JSON envelope 이어야 함: ${ct}`);
+  assert.ok(ct.startsWith("application/json"), `must be a JSON envelope, not a zip: ${ct}`);
   const body = res.json() as {
     error: string;
     reason: string;
@@ -382,14 +382,14 @@ test("POST /html-export: 전건 not_found → 404 export_failed JSON envelope (d
   assert.strictEqual(body.manifest.length, 2);
   assert.ok(
     body.manifest.every((e) => e.included === false && e.reason === "not_found"),
-    `전 entry included:false + reason not_found: ${JSON.stringify(body.manifest)}`,
+    `every entry included:false + reason not_found: ${JSON.stringify(body.manifest)}`,
   );
 });
 
-test("POST /html-export: 전건 read 실패 → 503 export_failed (launch 실패와 동일한 zero-includable 분기)", async () => {
+test("POST /html-export: all reads fail → 503 export_failed (the same zero-includable branch as a launch failure)", async () => {
   const doc = await seedHtmlDoc("zip-zero-read-fail");
-  // 저장 파일 제거 → read 단계 전건 실패 재현. browser launch 실패(바이너리 드리프트)와
-  // 같은 zero-includable 503 분기를 browser 모킹 없이 커버.
+  // Removing the stored files reproduces an all-fail read stage. Covers the same zero-includable 503 branch as a
+  // browser launch failure (binary drift) without mocking the browser.
   const prisma = getPrisma();
   const rows = await prisma.$queryRaw<Array<{ html_path: string }>>`
     SELECT html_path FROM monitor.documents WHERE id = ${BigInt(doc.id)}
@@ -413,6 +413,6 @@ test("POST /html-export: 전건 read 실패 → 503 export_failed (launch 실패
   assert.strictEqual(body.manifest[0]?.included, false);
   assert.ok(
     typeof body.manifest[0]?.reason === "string" && body.manifest[0].reason.startsWith("read:"),
-    `read-stage reason 이어야 함: ${String(body.manifest[0]?.reason)}`,
+    `must be a read-stage reason: ${String(body.manifest[0]?.reason)}`,
   );
 });

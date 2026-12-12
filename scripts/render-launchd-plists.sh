@@ -168,6 +168,10 @@ xml_escape() {
   printf '%s\n' "${s}"
 }
 
+# Shell-quote one word for a `bash -c` command string (bash's own %q), so a path
+# with spaces or shell metacharacters stays one word. A plain path is unchanged.
+sh_quote() { printf '%q' "$1"; }
+
 E_HOME="$(xml_escape "${RENDER_HOME}")"
 E_PATH="$(xml_escape "${PATH_VALUE}")"
 E_ROOT="$(xml_escape "${ROOT_PATH}")"
@@ -261,7 +265,8 @@ render_job() {
       err_log="/tmp/monitor-log-rotate.err.log"
       ;;
     pg-backup)
-      args_xml="$(arg_xml /bin/bash -c "${E_ROOT}/scripts/pg-backup.sh")"
+      cmd="$(xml_escape "$(sh_quote "${ROOT_PATH}/scripts/pg-backup.sh")")"
+      args_xml="$(arg_xml /bin/bash -c "${cmd}")"
       env_xml="$(
         env_kv HOME "${E_HOME}"
         env_kv PATH "${E_PATH}"
@@ -273,7 +278,7 @@ render_job() {
     autoagent-cycle)
       # daemon-cycle.sh is consumed in place from the store (GA root) — the
       # ~/.claude/autoagent farm is gone, same store-path form as wiki-compile.
-      cmd="$(xml_escape "bash ${ROOT_PATH}/autoagent/daemon-cycle.sh")"
+      cmd="$(xml_escape "bash $(sh_quote "${ROOT_PATH}/autoagent/daemon-cycle.sh")")"
       args_xml="$(arg_xml /bin/bash -l -c "${cmd}")"
       env_xml="$(
         env_kv HOME "${E_HOME}"
@@ -285,7 +290,7 @@ render_job() {
       err_log="/tmp/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
-      cmd="$(xml_escape "${ROOT_PATH}/scripts/wiki-daily-compile.sh; ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> /tmp/wiki-daemon-loop.log 2>&1")"
+      cmd="$(xml_escape "$(sh_quote "${ROOT_PATH}/scripts/wiki-daily-compile.sh"); $(sh_quote "${ROOT_PATH}/scripts/wiki-daemon-cycle.sh") >> /tmp/wiki-daemon-loop.log 2>&1")"
       args_xml="$(arg_xml /bin/bash -lc "${cmd}")"
       env_xml="$(
         env_kv HOME "${E_HOME}"

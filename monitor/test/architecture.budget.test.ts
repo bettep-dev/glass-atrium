@@ -26,8 +26,8 @@ import {
 import { extractFlows } from "../src/server/architecture/flow-extractor.js";
 
 // T3 grade assignment for the canonical map — every cap below is read from this row.
-// ADR-15 재배정: `balanced`(9/6) 아래에서 확정 흐름은 엣지 7/6 으로 fail 이므로 이미 선언된 `faithful` 행으로 옮겼음.
-// 등급 이동이 값을 넓히는 것으로 번지지 않게 하는 보증은 AC-3 의 상한 두 행 리터럴 대조임.
+// ADR-15 reassignment: under `balanced` (9/6) the canonical flow fails with edges 7/6, so it moved to the already declared `faithful` row.
+// The guarantee that a grade move doesn't spread into widening values is the literal comparison of the two cap rows in AC-3.
 const ASSIGNED_GRADE = "faithful";
 
 const canonicalSource = DIAGRAMS.find((d) => d.slug === CANONICAL_MAP.slug);
@@ -50,8 +50,8 @@ const NESTED_FIXTURE = `flowchart LR
 
 test("AC-1 one counting path — census and report read the same fixture through one counter", () => {
   const census = getMermaidCensus(FIXTURE);
-  // 같은 픽스처가 두 소비자(census 직접 · report 의 measures)를 거쳐도 같은 수치여야 함 —
-  // 두 번째 계수 경로가 생기면 여기서 붉어짐.
+  // The same fixture must yield the same numbers via both consumers (census directly · report's measures) —
+  // if a second counting path appears, this turns red.
   const measured = Object.fromEntries(
     getBudgetReport(FIXTURE, ASSIGNED_GRADE).measures.map((m) => [m.metric, m.measured]),
   );
@@ -70,8 +70,8 @@ test("AC-2 drawn subgraph nesting depth <= cap", () => {
 });
 
 test("AC-3 drawn node count <= its grade cap, and the faithful/balanced cap rows stay pinned to their four literals", () => {
-  // 상한 행을 배정 등급으로 동적으로 읽으므로, 값 자체를 손으로 옮겨 적은 리터럴에 걸어 두지 않으면
-  // 상한을 넓히는 변경이 이 비교와 전 스위트를 초록으로 지나감. 배정이 떠나온 `balanced` 행도 함께 잠금.
+  // The cap row is read dynamically by the assigned grade, so unless the values themselves are pinned to hand-copied literals,
+  // a change widening the cap passes this comparison and the whole suite green. The `balanced` row the assignment left is locked too.
   assert.deepEqual(BUDGET_CAPS.faithful, { nodes: 14, edges: 18, labelChars: 50, subgraphDepth: 1 });
   assert.deepEqual(BUDGET_CAPS.balanced, { nodes: 9, edges: 6, labelChars: 45, subgraphDepth: 1 });
 
@@ -98,16 +98,16 @@ test("AC-5 drawn node label chars <= its grade cap outside the literal exemption
   assert.equal(getBudgetReport(over, ASSIGNED_GRADE).state, "fail");
 });
 
-// P0-2 — 설정을 소스에 싣는 두 방법 중 frontmatter 는 ARROW 정규식이 `---` 를 엣지로 센다.
-// 아래 픽스처가 그 사실의 반증 가능한 형태(ADR-2). 계기는 상한 위반이 아니라 엣지 증분임 —
-// `faithful` 아래에서는 펜스를 실어도 9/18 로 여전히 pass 라, 상한을 계기로 쓰면 영구 초록이 된다.
+// Of the two ways to carry config in the source, frontmatter has its `---` counted as an edge by the ARROW regex.
+// The fixture below is the falsifiable form of that fact (ADR-2). The gauge is the edge delta, not a cap violation —
+// under `faithful` it still passes at 9/18 even with the fence, so using the cap as the gauge would be permanently green.
 const FRONTMATTER_FIXTURE = `---
 config:
   layout: elk
 ---
 ${drawn}`;
 
-/** `class a,b role` 배정에서 role 을 받은 노드 id — classDef 선언이 아니라 실제 배정만 셈. */
+/** Node ids that received role in a `class a,b role` assignment — counts only real assignments, not classDef declarations. */
 function getClassMembers(mermaid: string, className: string): string[] {
   return mermaid.split("\n").flatMap((raw) => {
     const match = raw.trim().match(/^class\s+([A-Za-z0-9_,-]+)\s+(\S+)$/);
@@ -125,19 +125,19 @@ test("P1-1 the drawn source carries no %%{init}%% directive — layout and theme
     [],
     `%%{init}%% directive at line(s) ${directives.map(([i]) => i).join(", ")} — a per-source copy of the shared config`,
   );
-  // opt-out 지시자를 앞세운 형태도 계수는 같아야 함 — 한 줄·인용 키 규칙이 깨지면 오프너/화살표 오검출이 되살아난다.
+  // The form led by the opt-out directive must count the same too — if the one-line/quoted-key rule broke, opener/arrow misdetection would return.
   assert.deepEqual(getMermaidCensus(`%%{init: {"layout": "dagre"}}%%\n${drawn}`), getMermaidCensus(drawn));
 
-  // 설정을 소스 밖으로 옮겨도 콘텐츠 계수는 그대로여야 함 — 상한 대비 여유가 아니라 실측값을 고정한다.
-  // 노드가 줄어드는 변경(9 → 8)은 `pass` 를 유지하므로 상한 대비 관계식만 재는 AC-3/4/5 로는 잡히지 않음.
+  // Moving config out of the source must leave content counts unchanged — pin the measured values, not headroom against the cap.
+  // A change that drops a node (9 → 8) stays `pass`, so AC-3/4/5, which measure only relations to the cap, would not catch it.
   const census = getMermaidCensus(drawn);
   assert.equal(census.nodeCount, 9, "the drawn map counts 9 nodes");
   assert.equal(census.edgeCount, 7, "the drawn map counts 7 edges");
 });
 
-test("P0-2 focal 강조는 희소하고 실재하는 노드에만 붙음 — 배정은 drawn 이 선언한 id 로만 가고 개수는 1~2", () => {
-  // 배정은 콘텐츠지 설정이 아님(위 mermaid_drawn 주석) — 계수 스위트가 노드/엣지만 재므로
-  // 강조가 없는 id 로 미끄러져도, 여럿으로 번져도 예산 판정은 그대로 pass 다.
+test("focal highlight is sparse and lands only on real nodes — assignments go only to ids drawn declares and number 1~2", () => {
+  // Assignment is content, not config (see the mermaid_drawn comment above) — the counting suite measures only nodes/edges,
+  // so whether the highlight slides to a missing id or spreads to many, the budget verdict stays pass.
   const focal = getClassMembers(drawn, "focal");
   const drawnIds = new Set(getMermaidCensus(drawn).nodes.map((n) => n.id));
   assert.ok(focal.length >= 1, "no node carries the focal class — the accent budget is measured on nothing");
@@ -168,27 +168,27 @@ test("P0-2 no YAML frontmatter fence survives in the drawn source", () => {
     [],
     `frontmatter fence at line(s) ${fences.map(([i]) => i).join(", ")} — ARROW counts each as an edge`,
   );
-  // AC-B2-1h adversarial: 같은 콘텐츠를 frontmatter 로 실으면 펜스 두 줄이 엣지로 세어짐 — 위 규칙이 지키는 대상.
-  // 계기는 상한 위반이 아니라 증분임: 상한을 쓰면 `faithful` 아래에서 9/18 로 pass 가 되어 영구 초록이 된다.
-  // 증분은 콘텐츠 비의존임 — 펜스 헤더는 drawn 이 무엇을 그리든 `---` 토큰 둘을 더하고 노드는 하나도 안 더함.
-  // 계수기를 직접 통과해 잼 — 예산 판정을 경유하면 B2-0 의 형태 술어가 픽스처를 먼저 분류한다.
+  // AC-B2-1h adversarial: carrying the same content as frontmatter makes the two fence lines count as edges — what the rule above guards.
+  // The gauge is the delta, not a cap violation: with the cap, it would pass at 9/18 under `faithful` and be permanently green.
+  // The delta is content-independent — the fence header adds two `---` tokens whatever drawn draws, and adds no node.
+  // Measured by passing through the counter directly — going through the budget verdict, B2-0's shape predicate would classify the fixture first.
   const plain = getMermaidCensus(drawn);
   const fenced = getMermaidCensus(FRONTMATTER_FIXTURE);
   assert.equal(fenced.edgeCount - plain.edgeCount, 2, "the two fence lines must each count as an edge");
   assert.equal(fenced.nodeCount - plain.nodeCount, 0, "the fence header declares no node");
 });
 
-// 계수기는 라벨을 재기 전에 shape 구분자를 벗겨야 함 — 원통 `[( … )]` 처럼 바깥 괄호를 떼고도
-// 구분자가 남는 형태에서, 벗기지 않으면 그 구분자 넉 자가 라벨 글자로 세어지고 따옴표마저
-// 첫 글자가 아니게 되어 함께 세어짐. 최댓값(`main_session` 31)이 그 위에 있어 오늘은
-// label_chars 가 가려 주지만, 상한 근처의 원통 라벨은 그 넷 때문에 없는 초과로 붉어짐.
-test("B2-1 라벨 계수는 shape 구분자를 글자로 세지 않음 — 원통 노드가 제 글자 수로 읽힘", () => {
+// The counter must strip shape delimiters before measuring labels — in shapes where delimiters remain after removing outer brackets,
+// like the cylinder `[( … )]`, not stripping them counts those four delimiter characters as label characters, and the quote is
+// no longer the first character so it gets counted too. The maximum (`main_session` 31) sits above it, so today
+// label_chars hides it, but a cylinder label near the cap would turn red on a nonexistent overflow because of those four.
+test("label counting does not count shape delimiters as characters — a cylinder node reads as its own character count", () => {
   const byId = new Map(getMermaidCensus(drawn).nodes.map((n) => [n.id, n.label]));
 
   assert.equal(byId.get("pg_db"), "PostgreSQL");
   assert.equal(byId.get("pg_db")?.length, 10, "the cylinder label counts its own 10 chars, not its delimiters");
 
-  // 픽스처로 형태별 확인 — drawn 이 오늘 원통 하나만 그리므로 그 하나가 사라지면 위 절이 빈 사실이 됨.
+  // Per-shape check with fixtures — drawn draws only one cylinder today, so if it vanished the clause above would become an empty fact.
   const shapes = `flowchart LR
     cyl[("Cylinder label")]
     circ(("Circle label"))
@@ -216,17 +216,17 @@ test("AC-8 omitted_node_ids ledger is honest while drawn is smaller than source,
     assert.ok(!drawnIds.has(id), `omitted id '${id}' is still drawn`);
   }
 
-  // 원장이 세는 누락 때문에 canonical 은 제목·서술도 source 와 갈라짐 (ADR-9 · ADR-16) — 같은 갈림의 세 자리라
-  // 원장만 재고 두 문자열을 놓으면 갈림의 3분의 1만 잠김. 갈림은 payload 필드로만 관측되므로 파서를 거쳐 잼 —
-  // e2e 형제들은 payload 를 자기 자신의 서술과 비교하므로 source 문자열이 실려 나가도 초록이고,
-  // `?? src.title` 낙하(선언 삭제)도 그 비교를 그대로 지나감.
+  // Because of the omissions the ledger counts, canonical's title and description also diverge from source (ADR-9 · ADR-16) — three places of the same divergence, so
+  // measuring only the ledger and leaving the two strings would lock only a third of it. The divergence is observable only as payload fields, so it is measured via the parser —
+  // the e2e siblings compare the payload with their own description, so they stay green even if the source string ships,
+  // and a `?? src.title` fallthrough (declaration deleted) passes that comparison too.
   resetArchitectureCache();
   const { doc } = await getArchitecture({ warn() {}, info() {} });
   const built = doc.diagrams.diagrams.find((d) => d.id === CANONICAL_MAP.slug);
   assert.ok(built !== undefined, "canonical diagram missing from the payload");
-  // 빈 문자열은 아래 등식·비등식을 둘 다 통과함 — 정경 제목이 "" 이면 등식은 두 빈 문자열끼리 성립하고
-  // 비등식은 source 제목과 여전히 다름. 두 문자열은 a11y 표면(aria-label · 내장 <title>)과 상세 패널이
-  // 싣는 값이므로 존재와 비어있지 않음을 값 자체에 대고 잼 — source 값을 읽지 않으므로 자기참조가 아님.
+  // An empty string passes both the equality and inequality below — if the canonical title were "", the equality holds between two empty strings
+  // and the inequality still differs from the source title. The two strings are values the a11y surface (aria-label · embedded <title>) and the detail panel
+  // carry, so existence and non-emptiness are measured against the values themselves — the source value isn't read, so it isn't self-referential.
   assert.ok(
     built.title.length > 0,
     "the canonical diagram carries an empty title — the SVG aria-label and embedded <title> would announce nothing to a screen reader, and the equality below still holds between two empty strings",
@@ -237,11 +237,11 @@ test("AC-8 omitted_node_ids ledger is honest while drawn is smaller than source,
   );
   assert.equal(built.title, CANONICAL_MAP.title, "the payload does not carry canonical's own title");
   assert.equal(built.description, CANONICAL_MAP.description, "the payload does not carry canonical's own description");
-  // 비어 있지 않은 비교라는 근거 — 두 문자열이 source 와 같으면 위 두 줄은 자기 자신과의 대조가 됨.
+  // Grounds that the comparison isn't empty — if the two strings equaled source, the two lines above would compare against themselves.
   assert.notEqual(built.title, canonicalSource.title, "CANONICAL_MAP.title equals the source title — the equality above is vacuous");
   assert.notEqual(built.description, canonicalSource.description, "CANONICAL_MAP.description equals the source description — the equality above is vacuous");
 
-  // 3항 연산이 전편에 새지 않음 — 비-canonical 은 자기 source 제목·서술을 그대로 유지함.
+  // The ternary doesn't leak to the whole set — non-canonical ones keep their own source title and description.
   const other = doc.diagrams.diagrams.find((d) => d.id === "v2-overview-data");
   const otherSource = DIAGRAMS.find((d) => d.slug === "v2-overview-data");
   assert.ok(other !== undefined && otherSource !== undefined);
@@ -249,10 +249,10 @@ test("AC-8 omitted_node_ids ledger is honest while drawn is smaller than source,
   assert.equal(other.description, otherSource.description);
 });
 
-test("B2-1 drawn id 집합 ⊆ source id 집합 — 그 차집합이 정확히 omitted_node_ids 원장", () => {
-  // 편집 규칙(source 를 먼저 고치고 drawn 을 그로부터 감축)의 기계적 대응물.
-  // 위 AC-8 은 원장이 이미 이름한 id 만 훑고 AC-9(route) 는 원장을 자기 자신과 대조하므로,
-  // source 를 건너뛴 drawn 전용 노드도 · 원장에서 빠진 누락도 둘 다 그 둘을 그대로 지나감.
+test("drawn id set ⊆ source id set — the difference is exactly the omitted_node_ids ledger", () => {
+  // The mechanical counterpart of the editing rule (fix source first, then reduce drawn from it).
+  // AC-8 above only scans ids the ledger already names and the route check compares the ledger with itself, so
+  // both a drawn-only node that skipped source and an omission missing from the ledger pass both of them.
   assert.ok(canonicalSource !== undefined);
   const sourceIds = new Set(getMermaidCensus(canonicalSource.mermaid_source).nodes.map((n) => n.id));
   const drawnIds = getMermaidCensus(drawn).nodes.map((n) => n.id);
@@ -287,15 +287,15 @@ test("AC-9 three states come from the ratio band and violations name (metric, me
   assert.match(failing.note, /Proxy metric/);
 });
 
-test("AC-4 (adversarial) 체인 줄은 화살표 토큰마다 1엣지 — 체이닝으로 엣지 상한을 우회할 수 없음", () => {
+test("adversarial: a chain line is 1 edge per arrow token — chaining cannot get around the edge cap", () => {
   assert.equal(getMermaidCensus('flowchart LR\n    a["A"] --> b["B"] --> c["C"]').edgeCount, 2);
-  // 인용 라벨 안의 화살표 문자열은 엣지가 아님(따옴표 제거 후 계수).
+  // An arrow string inside a quoted label is not an edge (counted after stripping quotes).
   assert.equal(getMermaidCensus('flowchart LR\n    a["-->"] --> b["B"]').edgeCount, 1);
 });
 
-test("AC-9 (route) 예산 health 표면이 등록되어 있고 slug/omitted_node_ids 를 리포트 위에 합성함", async () => {
-  // 라우트 소스 정규식이 아니라 실제 등록된 핸들러의 응답 본문을 봄 —
-  // 런타임에 던지는 라우트는 붉어지고, 포맷/핸들러 이름 변경으로는 붉어지지 않음.
+test("route: the budget health surface is registered and composes slug/omitted_node_ids on top of the report", async () => {
+  // Looks at the response body of the actually registered handler, not a regex over the route source —
+  // a route that throws at runtime turns red, and format/handler renames don't.
   const app = Fastify({ logger: false });
   await registerHealthDetailRoutes(app);
   const res = await app.inject({ method: "GET", url: "/api/health/architecture-budget" });
@@ -305,14 +305,14 @@ test("AC-9 (route) 예산 health 표면이 등록되어 있고 slug/omitted_node
   const body = res.json();
   assert.equal(body.slug, CANONICAL_MAP.slug);
   assert.deepEqual(body.omitted_node_ids, CANONICAL_MAP.omitted_node_ids);
-  // 합성의 나머지 절반 — 스프레드되는 리포트가 state/grade/note 를 실제로 싣는지.
+  // The other half of the composition — whether the spread report actually carries state/grade/note.
   assert.equal(body.state, getBudgetReport(drawn, CANONICAL_MAP.detail).state);
   assert.equal(body.grade, ASSIGNED_GRADE);
   assert.ok(body.note.length > 0);
 });
 
-// 방향 토큰 재작성기 — 헤더 줄의 방향만 바꾸고 본문은 손대지 않음.
-// 헤더 탐색은 production 의 getDiagramHeaderIndex 하나를 씀 — 같은 정규식이 테스트에만 살아 있던 상태를 끝냄.
+// Direction token rewriter — changes only the header line's direction and leaves the body alone.
+// Header lookup uses production's single getDiagramHeaderIndex — ends the state where the same regex lived only in the test.
 function getHeaderIndex(mermaid: string): number {
   const at = getDiagramHeaderIndex(mermaid);
   assert.notEqual(at, -1, "canonical must carry a flowchart header");
@@ -326,35 +326,35 @@ function withDirection(mermaid: string, direction: string): string {
   return lines.join("\n");
 }
 
-/** 헤더를 뺀 나머지 줄 — "헤더 한 줄만 건드렸다" 를 헤더 위치와 무관하게 재는 비교 대상. */
+/** Lines except the header — the comparison target for "only the one header line was touched", regardless of header position. */
 function withoutHeader(mermaid: string): string[] {
   const lines = mermaid.split("\n");
   lines.splice(getHeaderIndex(mermaid), 1);
   return lines;
 }
 
-test("AC-10 계수는 레이아웃 방향에 비의존 — 같은 canonical 콘텐츠가 LR/TD 에서 같은 census·report 를 냄", () => {
+test("counting is layout-direction independent — the same canonical content yields the same census/report under LR/TD", () => {
   const lr = withDirection(drawn, "LR");
   const td = withDirection(drawn, "TD");
-  // 두 문자열이 실제로 달라야 비교가 성립함 — 같으면 자기 자신과 비교하는 공허한 통과가 됨.
+  // The two strings must actually differ for the comparison to hold — if equal, it is a vacuous pass comparing against itself.
   assert.notEqual(lr, td, "direction rewrite must produce two distinct strings");
-  // 재작성이 헤더 한 줄만 건드렸다는 확인 — 본문이 달라지면 아래 동일성은 방향 비의존의 증거가 못 됨.
+  // Confirms the rewrite touched only the one header line — if the body differed, the identity below would be no evidence of direction independence.
   assert.deepEqual(withoutHeader(td), withoutHeader(lr), "rewrite must touch only the header line");
 
   const censusLr = getMermaidCensus(lr);
   assert.ok(censusLr.nodeCount > 0 && censusLr.edgeCount > 0, "fixture must carry countable content");
-  // 노드/엣지/라벨/깊이 전부 — 계수기가 방향 토큰을 읽기 시작하면 여기서 붉어짐.
+  // All of nodes/edges/labels/depth — if the counter started reading the direction token, this turns red.
   assert.deepEqual(getMermaidCensus(td), censusLr);
   assert.deepEqual(getBudgetReport(td, ASSIGNED_GRADE), getBudgetReport(lr, ASSIGNED_GRADE));
-  // 체크인된 방향의 실물도 같은 수치 — 방향을 바꿔도 예산 리포트 숫자는 고정임.
+  // The checked-in direction's real output has the same numbers — changing direction leaves the budget report numbers fixed.
   assert.deepEqual(getMermaidCensus(drawn), censusLr);
   assert.deepEqual(getBudgetReport(drawn, ASSIGNED_GRADE), getBudgetReport(lr, ASSIGNED_GRADE));
 });
 
-// ----- B2-0 형태 게이트 -------------------------------------------------------
-// 두 결함을 함께 닫음: ① 계수기가 못 읽는 형태에서 리포트가 `pass` 를 냄(측정을 멈추고 초록을 반환).
-// ② 파서의 빈-추출 가드를 헤더 줄에서 나온 유령 노드가 통과시켜 열화된 그림이 그대로 나감.
-// 이 계획이 노드 예산을 지침으로 강등하기 때문에 더 중요함 — 강등된 예산은 무력화된 예산과 구별되어야 함.
+// ----- B2-0 shape gate --------------------------------------------------------
+// Closes two defects together: ① the report emits `pass` on shapes the counter cannot read (stops measuring and returns green).
+// ② ghost nodes from the header line let degraded pictures pass the parser's empty-extraction guard and ship as is.
+// This matters more because this plan demotes the node budget to guidance — a demoted budget must be distinguishable from a disabled one.
 
 const SEQUENCE_FIXTURE = `sequenceDiagram
     participant U as User
@@ -362,12 +362,12 @@ const SEQUENCE_FIXTURE = `sequenceDiagram
     U->>S: request
     S-->>U: response`;
 
-/** 형태 지표만 뽑음 — 없으면 undefined 로 어서션이 붉어짐. */
+/** Picks only the shape measure — if missing, undefined makes the assertion red. */
 function getFormat(mermaid: string, grade: DetailGrade = ASSIGNED_GRADE) {
   return getBudgetReport(mermaid, grade).measures.find((m) => m.metric === "diagram_format");
 }
 
-test("AC-B2-0a 계수기가 못 읽는 형태는 fail — 측정을 멈춘 채 초록으로 지나가지 않음", () => {
+test("a shape the counter cannot read fails — doesn't pass green with measurement stopped", () => {
   const report = getBudgetReport(SEQUENCE_FIXTURE, ASSIGNED_GRADE);
   assert.equal(report.state, "fail");
   assert.equal(getFormat(SEQUENCE_FIXTURE)?.state, "fail");
@@ -376,17 +376,17 @@ test("AC-B2-0a 계수기가 못 읽는 형태는 fail — 측정을 멈춘 채 �
     "the violation must be nameable, not just a state",
   );
 
-  // 이 게이트가 공허하지 않다는 근거를 값으로 남김 — 나머지 네 지표는 전부 pass 다.
-  // 즉 형태 지표가 없으면 이 리포트는 `pass` 였다(변경 전 실측 그대로).
+  // Record as a value the grounds that this gate isn't vacuous — the other four measures all pass.
+  // I.e. without the shape measure this report would be `pass` (as measured before the change).
   assert.deepEqual(
     report.measures.filter((m) => m.metric !== "diagram_format").map((m) => m.state),
     ["pass", "pass", "pass", "pass"],
   );
 });
 
-test("AC-B2-0b 파서는 미지원 형태를 경고와 함께 건너뜀 — 유령 노드로 가드를 통과하지 못함", () => {
-  // 결함의 실체: 헤더 줄이 노드 하나로 잡혀 빈-추출 가드(nodes 0 && edges 0)가 거짓이 됨.
-  // 형태를 먼저 거르지 않으면 이 소스는 SystemDiagram 으로 그려져 나감.
+test("the parser skips unsupported shapes with a warning — cannot pass the guard via ghost nodes", () => {
+  // The substance of the defect: the header line is caught as one node, so the empty-extraction guard (nodes 0 && edges 0) becomes false.
+  // Without filtering the shape first, this source would be drawn and shipped as a SystemDiagram.
   const probe = extractFlows(SEQUENCE_FIXTURE, {
     idPrefix: "probe",
     edgeIdPrefix: "probe",
@@ -413,51 +413,51 @@ test("AC-B2-0b 파서는 미지원 형태를 경고와 함께 건너뜀 — 유�
   );
 });
 
-test("AC-B2-0c 게이트는 모든 것을 거부해서 만족되지 않음 — 출하되는 여덟 문자열 전부 통과", () => {
+test("the gate isn't satisfied by rejecting everything — all eight shipped strings pass", () => {
   assert.equal(DIAGRAMS.length, 7, "the shipped corpus is seven sources");
   for (const d of DIAGRAMS) {
     assert.ok(isSupportedDiagramForm(d.mermaid_source), `shipped source '${d.slug}' is rejected by the form gate`);
     assert.equal(getFormat(d.mermaid_source)?.state, "pass", `shipped source '${d.slug}' reports a format violation`);
   }
-  // 여덟 번째 — 실제로 그려지는 문자열. 헤더 방향이 source 와 다름(TD vs LR)이라 따로 셈.
+  // The eighth — the string actually drawn. Its header direction differs from source (TD vs LR), so it is counted separately.
   assert.ok(isSupportedDiagramForm(drawn), "the canonical drawn string is rejected by the form gate");
   assert.equal(getBudgetReport(drawn, ASSIGNED_GRADE).state, "pass", "the canonical report must stay pass");
 });
 
-test("AC-B2-0d 형태 지표는 비율 밴드 밖 — 자기 생성자를 가짐", () => {
+test("the shape measure is outside the ratio band — it has its own constructor", () => {
   const getNodeLines = (n: number) => Array.from({ length: n }, (_, i) => `    n${i}["x"]`).join("\n");
 
-  // 대조군: 밴드를 타는 지표는 measured/cap = 1.0 에서 warn 이다.
+  // Control: a measure on the band is warn at measured/cap = 1.0.
   const atCap = getBudgetReport(`flowchart LR\n${getNodeLines(caps.nodes)}`, ASSIGNED_GRADE);
   assert.equal(atCap.measures.find((m) => m.metric === "nodes")?.state, "warn");
 
-  // 실험군 ①: 형태 지표도 지원 형태에서 비율이 정확히 1.0 인데 pass 다 → 밴드를 타지 않음.
-  // getMeasure 로 접으면 정상 다이어그램이 전부 영구 warn 이 되어 여기가 붉어짐.
+  // Experiment ①: the shape measure also has a ratio of exactly 1.0 on supported shapes, yet passes → it doesn't ride the band.
+  // Folding it into getMeasure would make every normal diagram permanently warn, and this would turn red.
   const ok = atCap.measures.find((m) => m.metric === "diagram_format");
   assert.ok(ok !== undefined, "the report must carry a diagram_format measure");
   assert.equal(ok.measured / ok.cap, 1);
   assert.equal(ok.state, "pass");
 
-  // 실험군 ②: 미지원 형태의 비율은 0.0 — 밴드가 판정했다면 `pass` 로 떨어졌을 값인데 fail 이다.
-  // 이 두 줄이 이 지표가 존재하는 이유이자, 접었을 때 붉어지는 다른 한쪽.
+  // Experiment ②: the ratio of an unsupported shape is 0.0 — a value the band would have dropped to `pass`, yet it fails.
+  // These two lines are why this measure exists, and the other side that turns red if it were folded.
   const bad = getFormat(SEQUENCE_FIXTURE);
   assert.ok(bad !== undefined, "the report must carry a diagram_format measure");
   assert.ok(bad.measured / bad.cap < 0.9, "the unsupported ratio sits inside the band's pass region");
   assert.equal(bad.state, "fail");
 
-  // 밴드 밖이라는 사실이 출력 표면에도 실려야 함 — note 가 두 예외를 다 이름.
+  // Being outside the band must reach the output surface too — the note names both exceptions.
   assert.match(getBudgetReport(drawn, ASSIGNED_GRADE).note, /subgraph_depth/);
   assert.match(getBudgetReport(drawn, ASSIGNED_GRADE).note, /diagram_format/);
 });
 
-test("AC-B2-0 형태 게이트는 census 를 막지 않음 — 계수기는 그대로 열려 있음", () => {
-  // 명시적 제외: census 를 게이트하면 헤더 앞에 무엇이 오는 픽스처든 계수 불가가 되어
-  // frontmatter 펜스를 재는 P0-2 계열 AC 가 만족 불가능해짐.
+test("the shape gate doesn't block census — the counter stays open", () => {
+  // Explicit exclusion: gating census would make any fixture with something before the header uncountable,
+  // and the P0-2-family ACs that measure the frontmatter fence would become unsatisfiable.
   const census = getMermaidCensus(SEQUENCE_FIXTURE);
   assert.equal(census.nodeCount, 0);
   assert.equal(census.edgeCount, 1, "the ARROW rule still counts the `-->>` token — the counter is unchanged");
 
-  // 펜스가 앞서도 형태 판정은 본문 헤더를 찾아 통과시키고, 계수도 정상 동작함.
+  // Even with the fence first, the shape verdict finds the body header and passes, and counting works normally.
   assert.equal(isSupportedDiagramForm(FRONTMATTER_FIXTURE), true);
   assert.ok(getMermaidCensus(FRONTMATTER_FIXTURE).nodeCount > 0);
   assert.ok(getDiagramHeaderIndex(FRONTMATTER_FIXTURE) > 0, "the header is not the first line here");
