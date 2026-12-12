@@ -33,7 +33,7 @@ routing key, `label` the displayed (English UI) name.
 
 ### Backend
 
-- **Runtime**: Node.js 24 LTS (`.nvmrc` = `24`, `engines.node` = `>=24.0.0 <25.0.0`)
+- **Runtime**: Node.js 24 or newer (`.nvmrc` = `24` is the CI default, `engines.node` = `>=24.0.0`)
 - **Web framework**: Fastify `^5.8.5` (`@fastify/static` `^9.1.3` for SPA static serving)
 - **ORM**: Prisma `^7.8.0` (driver-adapter mode — `@prisma/adapter-pg` `^7.8.0` + `pg` `^8.20.0`)
 - **Logger**: Fastify built-in Pino (transport configured in `logger.ts`)

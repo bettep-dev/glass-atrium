@@ -87,6 +87,10 @@ repo = "<owner>/<repo>"
 # `time = "HH:MM"`  → StartCalendarInterval (fires once daily at that wall time)
 # `mode = "keepalive"` → resident job (RunAtLoad + KeepAlive, no fixed wall time)
 # All wall times resolve against [meta].timezone.
+# `enabled = false` → the job is not loaded (only autoagent-cycle and wiki-compile, the
+#   two jobs that call Claude and spend tokens; the others are the harness core). Absent
+#   or `true` → on; any other value warns and stays on. Change it with
+#   `glass-atrium daemons off|on <name>`, which also reloads the jobs.
 
 [daemon.monitor]
 mode = "keepalive"
@@ -99,9 +103,13 @@ time = "02:30"
 
 [daemon.autoagent-cycle]
 time = "04:30"
+# ga:optional
+enabled = true
 
 [daemon.wiki-compile]
 time = "04:50"
+# ga:optional
+enabled = true
 
 [remote_access]
 # Monitor access from other devices on a trusted Wi-Fi: HTTPS, registered devices only, opt-in.

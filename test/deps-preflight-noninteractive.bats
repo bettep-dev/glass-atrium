@@ -130,6 +130,39 @@ teardown() {
   [[ "$(cat "${SANDBOX}/brew-noask")" == "1" ]]
 }
 
+# === G9 — node is FLOOR-gated (major >= 24), not pinned to a single major ===============
+
+# _node_stub — put a `node` on a stub PATH dir that reports the given version string.
+_node_stub() {
+  local stub="${SANDBOX}/bin"
+  mkdir -p "${stub}"
+  printf '#!/bin/bash\nprintf "%%s\\n" "%s"\n' "$1" >"${stub}/node"
+  chmod +x "${stub}/node"
+}
+
+@test "G9: ga_detect_node is 'present' for node 24 (the CI-pinned default)" {
+  _node_stub "v24.3.1"
+  [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
+}
+
+@test "G9: ga_detect_node is 'present' for a NEWER major (25, 26) — no second node forced" {
+  _node_stub "v26.1.0"
+  [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
+  _node_stub "v25.0.0"
+  [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
+}
+
+@test "G9: ga_detect_node is 'wrong-version' for an OLDER major (22)" {
+  _node_stub "v22.12.0"
+  [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "wrong-version" ]]
+}
+
+@test "G9: ga_detect_node is 'absent' when no node is on PATH" {
+  local empty="${SANDBOX}/emptybin"
+  mkdir -p "${empty}"
+  [[ "$(PATH="${empty}" ga_detect_node)" == "absent" ]]
+}
+
 # === G8 — sqlite is FTS5-CAPABILITY-gated (not bare presence) =========================
 
 @test "G8: ga_detect_sqlite_fts5 is 'present' when system sqlite3 supports FTS5" {

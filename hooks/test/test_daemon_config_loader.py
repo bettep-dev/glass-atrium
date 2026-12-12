@@ -71,6 +71,7 @@ _CONTRACT_KEYS = {
         "pre_verify_effort",
         "worker_max_output_tokens",
         "pre_verify_max_output_tokens",
+        "cycle_max_budget_usd",
     ),
     "non_empty": ("worker_max_budget_usd", "pre_verify_max_budget_usd", "worker_model"),
 }
@@ -356,6 +357,68 @@ class BudgetFloorTest(unittest.TestCase):
             )
 
 
+class ValueRangeTest(unittest.TestCase):
+    """Budget and model values read from disk follow the monitor's own write-side rules."""
+
+    def _load(self, payload: dict[str, str]) -> tuple[dict[str, str], str]:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            out = dc.load_daemon_config(path=_write_config(payload))
+        return out, buf.getvalue()
+
+    def test_in_range_values_are_kept(self) -> None:
+        out, err = self._load(
+            {
+                "worker_max_budget_usd": "0.05",
+                "pre_verify_max_budget_usd": "50.00",
+                "worker_model": "claude-sonnet-5[1m]",
+            }
+        )
+        self.assertEqual(out["worker_max_budget_usd"], "0.05")
+        self.assertEqual(out["pre_verify_max_budget_usd"], "50.00")
+        self.assertEqual(out["worker_model"], "claude-sonnet-5[1m]")
+        self.assertEqual(dc.VALUE_ERRORS, {})
+        self.assertEqual(err, "")
+
+    def test_out_of_range_or_malformed_budget_falls_back(self) -> None:
+        for bad in ("99999.00", "50.01", "0.04", "10", "1.5", "-1.00", "1e3", " 1.00"):
+            with self.subTest(value=bad):
+                out, err = self._load({"worker_max_budget_usd": bad})
+                self.assertEqual(
+                    out["worker_max_budget_usd"], dc._FALLBACK["worker_max_budget_usd"]
+                )
+                self.assertIn("worker_max_budget_usd", dc.VALUE_ERRORS)
+                self.assertIn("WARN: worker_max_budget_usd=", err)
+
+    def test_bad_model_falls_back(self) -> None:
+        for bad in ("sonnet", "Claude-Sonnet", "-x", "a b", "x" * 129, "m;rm"):
+            with self.subTest(value=bad):
+                out, _ = self._load({"worker_model": bad})
+                self.assertEqual(out["worker_model"], dc._FALLBACK["worker_model"])
+                self.assertIn("worker_model", dc.VALUE_ERRORS)
+
+    def test_legacy_key_value_is_checked_too(self) -> None:
+        out, _ = self._load({"haiku_max_budget_usd": "500.00"})
+        self.assertEqual(out["worker_max_budget_usd"], dc._FALLBACK["worker_max_budget_usd"])
+        self.assertIn("worker_max_budget_usd", dc.VALUE_ERRORS)
+
+    def test_silent_load_records_without_writing(self) -> None:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            out = dc.load_daemon_config(
+                path=_write_config({"pre_verify_max_budget_usd": "75.00"}), warn=False
+            )
+        self.assertEqual(out["pre_verify_max_budget_usd"], dc._FALLBACK["pre_verify_max_budget_usd"])
+        self.assertIn("pre_verify_max_budget_usd", dc.VALUE_ERRORS)
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_next_load_clears_previous_errors(self) -> None:
+        self._load({"worker_max_budget_usd": "99.99"})
+        self.assertTrue(dc.VALUE_ERRORS)
+        self._load({"worker_max_budget_usd": "1.00"})
+        self.assertEqual(dc.VALUE_ERRORS, {})
+
+
 class LegacyKeyCompatTest(unittest.TestCase):
     """Read-side compatibility for a daemon-config.json written before the rename.
 
@@ -616,6 +679,33 @@ class CostTierRuleTextTest(unittest.TestCase):
             section,
             "must state the pinned worker-model-id fallback",
         )
+
+
+class CycleBudgetTest(unittest.TestCase):
+    """cycle_max_budget_usd: unset → "" (no ceiling); 2-decimal → kept; anything else → "0.00" + named."""
+
+    def test_unset_means_no_ceiling(self) -> None:
+        for payload in ({}, {"cycle_max_budget_usd": ""}):
+            out = dc.load_daemon_config(_write_config(payload))
+            self.assertEqual(out["cycle_max_budget_usd"], "")
+            self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_two_decimal_string_is_kept_verbatim(self) -> None:
+        out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "40.00"}))
+        self.assertEqual(out["cycle_max_budget_usd"], "40.00")
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_malformed_value_fails_closed_and_is_named(self) -> None:
+        for bad in ("40", "forty", 40, 40.0, "-1.00"):
+            with self.subTest(bad=bad):
+                out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": bad}))
+                self.assertEqual(out["cycle_max_budget_usd"], "0.00")
+                self.assertIn("is not a valid cycle budget", dc.CYCLE_BUDGET_ERROR)
+
+    def test_the_error_clears_on_the_next_load(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "x"}))
+        dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
 
 
 if __name__ == "__main__":
