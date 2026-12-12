@@ -268,7 +268,7 @@ queue_get_attachment_file() {
 }
 
 # <resolved path> → "<code> <reason>" for a file the session's read guard rules out, nothing for one it admits; an
-# accident guard only → the monitor's byte sniff is what refuses a non-image
+# accident guard only → the monitor's byte sniff and its extension allowlist are what refuse any other file
 queue_get_attachment_refusal() {
   local name size
   if [[ -z "$1" || ! -f "$1" || ! -r "$1" ]]; then

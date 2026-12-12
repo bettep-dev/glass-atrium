@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- A queue session can attach a text file (`.txt`, `.md`, `.json`, `.csv`, `.log`
+  or source code) or a PDF to a report or decision. The page shows a text file's
+  start as plain text and offers a PDF as a download only; file text passes the
+  same secret patterns as a post.
 - Queue sessions can attach images to a report or decision, shown in the viewer
   with a download control.
 - Session names are compared by a confusable-safe name key; look-alike and
