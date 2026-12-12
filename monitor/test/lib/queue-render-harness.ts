@@ -40,7 +40,7 @@ export const VIEWPORTS = [
   { width: 1728, height: 1117 },
   { width: 1920, height: 1080 },
 ] as const;
-/** @property isMobile - a phone with touch: the Queue route lays out at the device width under 640, every other width and route at 1280, scaled */
+/** @property isMobile - a phone with touch: every route lays out at the device width under 640, every other width at 1280, scaled */
 export interface Viewport {
   width: number;
   height: number;

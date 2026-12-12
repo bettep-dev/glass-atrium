@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<!-- Phones and tablets lay the page out at 1280, zoomed out, except Queue on a screen under 640, which takes the device width (app.jsx → setViewport rewrites this tag); desktop browsers ignore it -->
+<!-- Tablets and phones in landscape lay the page out at 1280, zoomed out; a screen under 640 takes the device width on every route (app.jsx → setViewport rewrites this tag); desktop browsers ignore it -->
 <meta name="viewport" content="width=1280" />
 <!-- Shell CSP — any script in this origin can call owner routes with the session cookie → scripts come only from this origin, plus the one inline script by hash; editing it means updating its hash (test/app-shell.supply-chain.static.test.ts) -->
 <!-- Every library, stylesheet and font is a repository copy under this origin (assets/vendor/npm/, pinned by vendor-assets.json) → the page loads nothing from the network but its own server -->
@@ -23,7 +23,7 @@
 <!-- Pretendard + JetBrains Mono @font-face rules over the vendored woff2 files -->
 <link rel="stylesheet" href="styles/fonts.css" />
 <link rel="stylesheet" href="styles/tokens.css?v=18" />
-<link rel="stylesheet" href="styles/base.css?v=77" />
+<link rel="stylesheet" href="styles/base.css?v=78" />
 <!-- Tailwind utilities, precompiled from public/src by `npm run build:css` (theme: tailwind-config.js) — after base.css, where the runtime's <style> used to land, so the cascade is unchanged -->
 <link rel="stylesheet" href="styles/tailwind.css" />
 <!-- Tailwind runtime on demand — the document viewer starts it only for a stored body that carries its own utility classes (window.ensureDocTailwind) -->

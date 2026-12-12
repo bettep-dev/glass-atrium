@@ -23,6 +23,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The monitor fits a phone screen on every page, not only Queue: under 640px
+  wide each page lays out at the device width, the sidebar becomes a menu in
+  a top line, and wide tables scroll sideways. Desktop and tablet layouts are
+  unchanged.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
