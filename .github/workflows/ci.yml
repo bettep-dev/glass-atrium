@@ -134,6 +134,28 @@ jobs:
           "${LINT_BIN_DIR}/actionlint" -version
           "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
 
+      # Ruff from one wheel pinned by sha256 (pip --require-hashes) → a new ruff release reaches
+      # this gate only through a bump here. The rule set lives in ruff.toml at the repo root.
+      - name: Install pinned ruff
+        id: ruff-install
+        run: |
+          set -Eeuo pipefail
+          readonly ruff_version=0.16.9
+          readonly ruff_sha256=a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728
+          venv="${RUNNER_TEMP:?}/ruff-venv"
+          python3 -m venv "${venv}"
+          printf 'ruff==%s --hash=sha256:%s\n' "${ruff_version}" "${ruff_sha256}" >"${RUNNER_TEMP}/ruff-requirements.txt"
+          "${venv}/bin/python" -m pip install --disable-pip-version-check --no-deps \
+            --only-binary=:all: --require-hashes -r "${RUNNER_TEMP}/ruff-requirements.txt"
+          echo "RUFF_BIN=${venv}/bin/ruff" >>"${GITHUB_ENV}"
+
+      - name: Run ruff
+        id: ruff
+        run: |
+          set -Eeuo pipefail
+          "${RUFF_BIN:?}" --version
+          "${RUFF_BIN}" check --no-cache --output-format github .
+
       # actionlint reads workflow files only → every tracked composite action's run: bodies are
       # shellchecked here, each in its step's shell; a body is named <action>/<line>.<shell>.
       - name: Shellcheck composite action run bodies
