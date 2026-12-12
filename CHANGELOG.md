@@ -25,6 +25,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
 
+### Fixed
+
+- Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
+  `date`.
+
 ## [1.0.5] - 2026-11-27
 
 ### Changed
