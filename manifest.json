@@ -2048,7 +2048,7 @@
     "scripts/test/wiki-daily-compile-envelope.bats": "c64c1bf35cfae4d2a6fc3774931b39a8617c0780e972985c41656f96b43be3ac",
     "scripts/test/wiki-daily-compile-hook-load.bats": "42efa94644ca35bb16876be9bfb07c6ea260b6b91fef3505cef6972fa83e5879",
     "scripts/test/wiki-lock.bats": "99bc38bb130dd442074b4cfc02b689bc9e57a5b7f335d22ad062a16180402547",
-    "scripts/test/wiki-metrics-epoch.bats": "48575840bb8dcef4ef0465ddf640d3fda66b6e905f4e7a3aaff100d09628331d",
+    "scripts/test/wiki-metrics-epoch.bats": "b34b574b33566810158d47ac28314c0fd26fff1f8ad8a64867d335707563592f",
     "scripts/test/wiki-source-raw.bats": "6aa22a1fb0a5f91366c2be302d11a8f4040d95d431bd8998dbff85f201c39ed9",
     "scripts/test/wiki-staleness.bats": "237d45ec13d05f1ef21a4933807f3f8f329a1e1e56eb72494ab835e18d92a787",
     "scripts/update.sh": "528de618ef9ce2ba4f47594e701dab2d0bd42814f44f5bb9139f87e7e58f7a88",

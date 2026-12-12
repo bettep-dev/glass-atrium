@@ -10,6 +10,7 @@ SCRIPT="${GA}/scripts/wiki-metrics.sh"
 
 setup() {
   export HOME="${BATS_TEST_TMPDIR}/home"
+  export GA_DATA_ROOT="${HOME}/.glass-atrium"
   export WIKI_ROOT="${BATS_TEST_TMPDIR}/wiki"
   local proj_dir="-${HOME#/}"
   proj_dir="${proj_dir//\//-}"
