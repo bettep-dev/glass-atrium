@@ -531,7 +531,7 @@ echo "==========================================================================
 set +e
 trap - ERR
 apply_scenario S2 # fresh bare-Mac all-absent (postgresql@18 in the missing-set)
-SC_PG_INIT="no"   # data dir uninitialized ("@18 install 중단") => initdb must fire
+SC_PG_INIT="no"   # data dir uninitialized ("@18 install aborted") => initdb must fire
 SC_PG_UTC="down"  # no live server yet => guard is a no-op
 run_scenario_path _run_dependency_preflight_boxed
 rc=$?

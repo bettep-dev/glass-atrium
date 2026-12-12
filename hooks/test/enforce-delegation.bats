@@ -7,8 +7,8 @@
 #   exemption, so the later checks decide it.
 #
 # Decision channel = exit code only (PreToolUse): exit 0 PASS / exit 2 BLOCK.
-# 격리: agent_id 부재 → 메인 세션(오케스트레이터)로 평가. stdin 으로 합성 JSON 주입.
-#   라이브 hook input 미의존.
+# Isolation: no agent_id → evaluated as the main session (orchestrator). Synthetic JSON is fed on stdin;
+#   no dependency on live hook input.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/enforce-delegation.sh"
