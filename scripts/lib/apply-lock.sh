@@ -82,7 +82,7 @@ apply_lock_age_secs() {
   [[ -e "${p}" ]] || return 1
   # `python3 - "${p}"` → sys.argv = ['-', "${p}"]; the path travels through argv
   # (never interpolated into the program text) so an exotic path is injection-safe.
-  python3 - "${p}" <<'PY' || return 1
+  python3 -I - "${p}" <<'PY' || return 1
 import os, sys, time
 try:
     age = time.time() - os.stat(sys.argv[1]).st_mtime

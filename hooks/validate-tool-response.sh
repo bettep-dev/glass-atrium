@@ -49,7 +49,7 @@ TOOL_RESPONSE=""
 {
   IFS= read -r -d '' TOOL_NAME
   IFS= read -r -d '' TOOL_RESPONSE
-} < <(python3 -c '
+} < <(python3 -I -c '
 import sys, json
 try:
     d = json.load(sys.stdin)

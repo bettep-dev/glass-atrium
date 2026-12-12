@@ -70,7 +70,7 @@ record_marker() {
   command -v python3 >/dev/null 2>&1 || return 0
 
   printf '%s' "${project_root}" | TYPECHECK_MARKER_PATH="${marker_path}" \
-    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -c '
+    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -I -c '
 import json, os, sys
 
 root = sys.stdin.read().strip()
@@ -141,7 +141,7 @@ run_pending_typechecks() {
 
   # Extract the PROJECT_ROOT list (newline-separated).
   local roots
-  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -c '
+  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -I -c '
 import json, os, sys
 
 mp = os.environ["TYPECHECK_MARKER_PATH"]

@@ -89,7 +89,7 @@ INPUT="$(hook_read_input)"
   IFS= read -r -d '' FILE_PATH
   IFS= read -r -d '' AGENT_ID
   IFS= read -r -d '' CWD
-} < <(python3 -c '
+} < <(python3 -I -c '
 import sys, json
 state, file_path, agent_id, cwd = "unrecognized", "", "", ""
 try:

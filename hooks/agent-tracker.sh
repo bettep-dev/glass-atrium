@@ -23,7 +23,7 @@ TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S%z)
 # exits nonzero; the `|| exit 0` keeps the hook non-blocking without swallowing the
 # signal. Values cross via os.environ, never shell expansion (SC2016 pattern).
 # shellcheck disable=SC2016
-PARSED=$(TIMESTAMP="${TIMESTAMP}" python3 -c '
+PARSED=$(TIMESTAMP="${TIMESTAMP}" python3 -I -c '
 import json, os, sys
 
 try:

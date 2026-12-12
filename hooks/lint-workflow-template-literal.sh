@@ -199,7 +199,7 @@ except Exception:
 PY
 )"
 
-helper_out="$(printf '%s' "${script_src}" | python3 -c "${scanner_py}" 2>/dev/null)" || helper_out="PASS"
+helper_out="$(printf '%s' "${script_src}" | python3 -I -c "${scanner_py}" 2>/dev/null)" || helper_out="PASS"
 
 # Verdict = FIRST line only. Pure parameter expansion — cannot trip the ERR trap.
 verdict="${helper_out%%$'\n'*}"

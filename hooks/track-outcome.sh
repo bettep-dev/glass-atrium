@@ -104,7 +104,7 @@ readonly CONCERNS_MAX=800
 # directive_hint (raw user text must never reach it). See the correction-capture block.
 
 # stop_hook_active check (infinite-loop prevention)
-STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
+STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
 [ "$STOP_ACTIVE" = "True" ] && exit 0
 
 # Field extraction + [COMPLETION] parsing + body-signal extraction (single python3 call)
@@ -2037,7 +2037,7 @@ T9_CORRECTION_DETECTION="${T9_CORRECTION_DETECTION:-true}"
 T9_DETECTOR_VERDICT=""
 
 if [ "${T9_CORRECTION_DETECTION}" = "true" ]; then
-  T9_TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('transcript_path',''))" 2>/dev/null || true)
+  T9_TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(d.get('transcript_path',''))" 2>/dev/null || true)
 
   if [ -n "${T9_TRANSCRIPT_PATH}" ] && [ -r "${T9_TRANSCRIPT_PATH}" ]; then
     # Run transcript parse + regex + prior-outcome lookup in one python3 call; results via @@key@@value
@@ -2738,7 +2738,7 @@ SUMMARY=$(printf '%s' "$SUMMARY" | cut -c1-${BODY_SUMMARY_MAX})
 # BSD date has no sub-second %N, so stamp via python3 (already a hook dependency); the guarded
 # fall back to the second-precision form only fires if python3 is unavailable (a NOT NULL
 # record_ts is never emitted empty).
-TIMESTAMP=$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")' 2>/dev/null || true)
+TIMESTAMP=$(python3 -I -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")' 2>/dev/null || true)
 if [[ -z "${TIMESTAMP}" ]]; then
   TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 fi

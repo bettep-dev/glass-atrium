@@ -52,8 +52,11 @@ read_latest_context_tokens() {
     printf '0\n'
     return 0
   }
-  SESSION_ID="${sid}" python3 -c '
-import os, sys
+  SESSION_ID="${sid}" python3 -I -c '
+import os, site, sys
+# -I drops the user site-packages, where the installer puts psycopg (pip --user): add it back
+# explicitly. The cwd stays off sys.path, which is the point of -I.
+site.addsitedir(site.getusersitepackages())
 try:
     import psycopg
 except Exception:
