@@ -330,8 +330,8 @@ run_hook_command() {
   mkdir -p "${work}"
   printf 'import sys\nsys.exit(0)\n' >"${work}/json.py"
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
-  run bash -c 'cd "$1" && bash "$2"' _ "${work}" "${HOOK_SH}" \
-    <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}'
+  local payload='{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}'
+  run bash -c 'cd "$1" && bash "$2"' _ "${work}" "${HOOK_SH}" <<<"${payload}"
   [[ "${status}" -eq 2 ]] || return 1
   [[ "${output}" == *"SEC-010"* ]] || return 1
 }
