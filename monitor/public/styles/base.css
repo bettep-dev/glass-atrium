@@ -530,8 +530,8 @@ label.ctl-checkbox-hit {
 .remote-banner {
 	padding: var(--space-2) var(--space-6);
 }
-/* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar, the desk drops its
-   desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset. Other routes keep 1280 → never match */
+/* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar (hidden for every route under
+   .shell-phone-bar), the desk drops its desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset */
 .queue-menu,
 .queue-scope-trigger,
 .queue-orders-open,
@@ -553,9 +553,6 @@ label.ctl-checkbox-hit {
 	.card-bar:has(> .queue-names-note:only-child) {
 		display: block;
 		text-wrap: pretty;
-	}
-	[data-route="queue"] > .shell-sidebar {
-		display: none;
 	}
 	.queue-menu.btn.icon {
 		display: inline-flex;
@@ -3346,6 +3343,64 @@ a.prose-link:hover {
 	}
 	.shell-sidebar .nav-count {
 		margin-left: 0;
+	}
+}
+
+/* the phone layout (app.jsx → setViewport lays every route out at the device width under 640): the sidebar gives way to one 45 line at the
+   top — the menu that opens the same nav list in a drawer, then the page's name. Queue's own header carries that menu → no line there.
+   Desktop and tablets lay out at 640 or wider → nothing here applies to them */
+.shell-phone-bar {
+	display: none;
+}
+@media (max-width: 640px) {
+	.shell-sidebar {
+		display: none;
+	}
+	.shell-phone-bar {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5) + 1px);
+		padding-inline: calc(var(--gap-page) - var(--space-3)) var(--gap-page);
+		border-bottom: 1px solid rgb(var(--line));
+		background: rgb(var(--elev));
+	}
+	[data-route="queue"] .shell-phone-bar {
+		display: none;
+	}
+	/* a 44 target, its glyph on the same column as the Queue header's menu */
+	.shell-phone-bar > .btn.icon {
+		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	.shell-phone-title {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-size: var(--fs-title);
+		font-weight: 600;
+	}
+	/* the menu's rows are 44 targets on every route, as on Queue */
+	[data-route] > .detail-drawer .nav-item {
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	/* a table wider than the screen scrolls sideways in its wrapper instead of being cut at the card's edge; a stacked table fits already,
+	   and a row menu still lifts the clip (.tbl-wrap:has(.menu)) */
+	.tbl-wrap:not([data-table-mode="stacked"]):not(:has(.menu)) {
+		overflow-x: auto;
+	}
+	/* a segmented control wider than the screen scrolls inside its own rounded box */
+	.seg {
+		max-width: 100%;
+		overflow-x: auto;
+	}
+	/* code, pictures and canvases never widen the page */
+	#main-content :is(pre, img, video, canvas) {
+		max-width: 100%;
+	}
+	#main-content pre {
+		overflow-x: auto;
 	}
 }
 
