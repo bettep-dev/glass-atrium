@@ -1696,7 +1696,7 @@
     "monitor/src/server/clauded-docs/storage.ts": "6784f82b0181522ed6e9b76c8e3db46ee65c5d831785f15a262b739a86063111",
     "monitor/src/server/config-alarm.ts": "25b60002d2d60196eab1412ceaeaeabc4980961f5883456a0c14bdded42c6b88",
     "monitor/src/server/db-failure.ts": "d5517332addea52d68b9a1d0d6a3e47509875e8f3c90aa66fff7689dcec6386c",
-    "monitor/src/server/db.ts": "6a3db7605b7ff4c8791f0c252407f02987ec3fe43fcf175228f437c10386dac3",
+    "monitor/src/server/db.ts": "b77befc844c921b0f33fa87c50332d1fa3134b40cc52727cf95392b47aace3b1",
     "monitor/src/server/errno.ts": "ab9c34c7c3bdc11027521405159e6452b551cc70be08a77a91816a39b6fd1ca2",
     "monitor/src/server/host-guard.ts": "cb82f10d4d7453b91e760266ea58a5578c967a1f24b3ffba6cd6a5052196c51d",
     "monitor/src/server/logger.ts": "517e5df7f085d880a05d9b384a698b5fc25f8beb3cc60b687da7a37ff6f711be",
