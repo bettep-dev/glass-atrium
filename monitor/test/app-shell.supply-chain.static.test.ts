@@ -231,3 +231,17 @@ describe("the QR encoder is the unmodified package file its sidecar pins", () =>
     assert.ok(notice?.includes(provenance.version) && notice.includes(provenance.license), "THIRD-PARTY-NOTICES.md has no matching qrcode-generator row");
   });
 });
+
+// the development builds run extra checks on every render and are ~11x the bytes → the shell ships the production builds
+describe("the shell loads React's production builds", () => {
+  const srcs = externalScripts.map((node) => node.getAttribute("src") ?? "");
+
+  test("react and react-dom come from their umd production.min files", () => {
+    assert.ok(srcs.includes("https://unpkg.com/react@18.3.1/umd/react.production.min.js"), "react production build not loaded");
+    assert.ok(srcs.includes("https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"), "react-dom production build not loaded");
+  });
+
+  test("no development build of any library is loaded", () => {
+    assert.deepEqual(srcs.filter((src) => /\.development\.js$/.test(src)), []);
+  });
+});
