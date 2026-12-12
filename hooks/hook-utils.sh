@@ -143,6 +143,58 @@ for f in sys.argv[1:]:
   }
 }
 
+# Single-pass extractor for top-level AND tool_input fields — one python3 start for what would
+# otherwise be a mix of hook_get_field and hook_get_tool_input calls. A name of the form
+# `tool_input.<key>` reads <key> from the tool_input object; any other name reads a top-level key.
+# Per-field output is byte-identical to the separate call it replaces:
+#   top-level  → hook_get_field:       str(value), missing → empty
+#   tool_input → hook_get_tool_input:  str(value), missing key or tool_input absent → empty,
+#                                      tool_input present but not an object → empty
+# Trailing newlines and NUL bytes are stripped (mirrors the $() capture), then each value is
+# NUL-terminated in argument order. Each field is written under its own try, so one value that
+# cannot be encoded yields an empty value for THAT field only — exactly what its separate call
+# would have printed — and the remaining fields keep their values and alignment. Fail-open:
+# python3 absent / malformed JSON / non-object root → every field empty.
+# Args: $1=json_input; $2..=field names.
+# Consume with one `IFS= read -r -d '' var` per field, e.g.:
+#   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } < <(hook_get_input_fields "${in}" tool_name tool_input.command)
+hook_get_input_fields() {
+  local input="${1}" _f
+  shift
+  if [[ "$#" -eq 0 ]]; then
+    return 0
+  fi
+  printf '%s\n' "${input}" \
+    | python3 -I -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+out = sys.stdout
+for f in sys.argv[1:]:
+    try:
+        if f.startswith("tool_input."):
+            ti = d.get("tool_input", {})
+            v = ti.get(f[len("tool_input."):], "") if isinstance(ti, dict) else ""
+        else:
+            v = d.get(f, "")
+        s = str(v).rstrip("\n").replace("\x00", "")
+        s.encode(out.encoding or "utf-8", out.errors or "strict")
+    except Exception:
+        s = ""
+    out.write(s)
+    out.write("\0")
+' "$@" 2>/dev/null || {
+    # python3 absent / hard failure → N empty NUL-terminated values.
+    for _f in "$@"; do
+      printf '\0'
+    done
+  }
+}
+
 # Escape a raw string for safe embedding as a JSON string value — pure-bash (Bash 3.2 ${//}),
 # no jq/python dependency, so it is safe even in the python3-absent path (hook_require_python3
 # emits an error PRECISELY when python3 is missing). Order matters: backslash FIRST, then the
@@ -418,6 +470,51 @@ emit_error() {
   local code="${1}" severity="${2}" message="${3}"
   local suggestion="${4:-}" ctx="${5:-"{}"}"
   hook_emit_error "${code}" "${severity}" "${message}" "${suggestion}" "${ctx}"
+}
+
+# Model-facing advisory channel. Claude never sees stderr from a hook that exits 0, so an advisory that
+# should reach the model is also returned as stdout hookSpecificOutput.additionalContext, which the host
+# delivers next to the tool result on PreToolUse and PostToolUse (code.claude.com/docs/en/hooks → "Add
+# context for Claude"). The stderr line stays for the user's debug log. Notes collect per process and
+# hook_flush_advisory prints ONE object, because stdout must hold nothing but that object.
+HOOK_ADVISORY_CONTEXT=""
+
+# Args: $1=note text (factual wording; the host caps one hook's context at 10,000 characters).
+hook_add_advisory() {
+  if [[ -n "${HOOK_ADVISORY_CONTEXT}" ]]; then
+    HOOK_ADVISORY_CONTEXT+=$'\n'
+  fi
+  HOOK_ADVISORY_CONTEXT+="${1}"
+}
+
+# Args: $1=hookEventName. Prints nothing when no note was added, and clears the notes once printed.
+# Exit-0 paths only: at exit 2 the stderr reason is the model-visible text, and a stdout object would
+# change which text the host shows.
+hook_flush_advisory() {
+  local event="${1}" json=""
+  [[ -n "${HOOK_ADVISORY_CONTEXT}" ]] || return 0
+  if command -v jq >/dev/null 2>&1; then
+    json="$(jq -cn --arg e "${event}" --arg c "${HOOK_ADVISORY_CONTEXT}" \
+      '{hookSpecificOutput:{hookEventName:$e,additionalContext:$c}}' 2>/dev/null || true)"
+  fi
+  if [[ -z "${json}" ]]; then
+    printf -v json '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}' \
+      "$(_hook_json_escape "${event}")" "$(_hook_json_escape "${HOOK_ADVISORY_CONTEXT}")"
+  fi
+  HOOK_ADVISORY_CONTEXT=""
+  (printf '%s\n' "${json}") || true
+}
+
+# EXIT-trap form for hooks with many exit points: `trap '_hook_flush_advisory_on_exit PreToolUse' EXIT`.
+# Flushes only when the hook is exiting 0. The shell keeps the status passed to `exit` after an EXIT
+# trap that does not itself call exit, so this returns 0: a non-zero return would trip a caller's
+# inherited ERR trap (set -E), and a fail-open ERR trap would turn an exit-2 block into exit 0.
+_hook_flush_advisory_on_exit() {
+  local rc=$?
+  if ((rc == 0)); then
+    hook_flush_advisory "${1}" || true
+  fi
+  return 0
 }
 
 # Short-TTL single-integer read cache for best-effort advisory hooks. Optimization ONLY — lets a hook
