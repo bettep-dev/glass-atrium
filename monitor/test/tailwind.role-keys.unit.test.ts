@@ -1,4 +1,4 @@
-// Tailwind role keys in public/index.html: each names a tokens.css custom property, each config section
+// Tailwind role keys in public/tailwind-config.js: each names a tokens.css custom property, each config section
 // holds its role set, and the shared shim emits exactly the utilities each section allows.
 
 import test, { describe } from "node:test";

@@ -1088,7 +1088,7 @@ describe("the list sets only the document id in the machine-string face", () => 
   }
 });
 
-// spacing reads the role-key ladder (index.html tailwind config) → a number or a px value in a list node or its rule is drift
+// spacing reads the role-key ladder (public/tailwind-config.js) → a number or a px value in a list node or its rule is drift
 const NUMERIC_SPACING_CLASS = /(^|\s)-?(p|m|gap|space)(x|y|t|r|b|l|s|e)?-(\d|\[)/;
 
 describe("the bulk bar and the whole-word note space on role keys only", () => {
