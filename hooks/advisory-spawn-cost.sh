@@ -96,9 +96,12 @@ if ((total_tokens < CUMULATIVE_TOKEN_THRESHOLD)); then
   exit 0
 fi
 
-# 5. STDERR advisory fire (no stdout JSON · not a block · exit 0).
+# 5. STDERR advisory fire + stdout additionalContext for the model (not a block · exit 0).
 tokens_k=$((total_tokens / 1000))
 reason="Session-cost advisory: cumulative session tokens ~${tokens_k}k exceed the ${CUMULATIVE_TOKEN_THRESHOLD} threshold (this session is already heavy). Split remaining work into smaller one-budget-sized delegations (avoid bundling implement+test+full-suite+report in one spawn), prefer fewer spawns over over-fragmentation, and consider direct verification or a fresh session. Non-blocking — the spawn proceeds. NOTE: PG total lags the current turn by ~1 turn."
 printf '[agent-spawn-cost-advisory] %s\n' "${reason}" >&2
+# stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+hook_add_advisory "[agent-spawn-cost-advisory] ${reason}"
+hook_flush_advisory PreToolUse
 
 exit 0

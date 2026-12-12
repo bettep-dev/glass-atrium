@@ -25,6 +25,8 @@ invariants:
     instead of silently running at the default tier;
 (7) the monitor (model-config-consts.ts) accepts exactly the effort levels and
     output-cap shape this loader accepts — the monitor writes the file read here.
+(8) a file that exists but cannot be used (invalid JSON, not an object) is named
+    in CONFIG_FILE_ERROR so the daemon can fail the cycle; a missing file is not.
 
 No database needed. Each error-branch case writes a throwaway config into a
 TemporaryDirectory and passes it via the ``path`` injection arg.
@@ -706,6 +708,34 @@ class CycleBudgetTest(unittest.TestCase):
         dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "x"}))
         dc.load_daemon_config(_write_config({}))
         self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+
+class ConfigFileErrorTest(unittest.TestCase):
+    """A file that exists but cannot be used is named in CONFIG_FILE_ERROR; a missing one is not."""
+
+    def _load(self, path: Path) -> dict[str, str]:
+        with redirect_stderr(io.StringIO()):
+            return dc.load_daemon_config(path, warn=False)
+
+    def test_a_json_syntax_error_is_named_and_drops_the_ceiling(self) -> None:
+        out = self._load(_write_raw('{"cycle_max_budget_usd": "40.00" "worker_model": "x"}'))
+        self.assertEqual(out, dict(dc._FALLBACK))
+        self.assertEqual(out["cycle_max_budget_usd"], "")
+        self.assertTrue(dc.CONFIG_FILE_ERROR.startswith("JSONDecodeError: "), dc.CONFIG_FILE_ERROR)
+
+    def test_a_non_object_payload_is_named(self) -> None:
+        self._load(_write_config(["cycle_max_budget_usd", "40.00"]))
+        self.assertEqual(dc.CONFIG_FILE_ERROR, "the file is not a JSON object")
+
+    def test_a_missing_or_valid_file_is_not_an_error(self) -> None:
+        for name, path in (
+            ("missing", _create_scratch_dir() / "does-not-exist.json"),
+            ("valid", _write_config({"cycle_max_budget_usd": "40.00"})),
+        ):
+            with self.subTest(name):
+                self._load(_write_raw("{ not json"))
+                self._load(path)
+                self.assertEqual(dc.CONFIG_FILE_ERROR, "")
 
 
 if __name__ == "__main__":

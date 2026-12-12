@@ -114,6 +114,8 @@ if [[ "${TI_STATE}" == "unrecognized" ]]; then
     "PreToolUse envelope shape unrecognized — the worktree writer lock was skipped for this call" \
     "Check whether tool_input/file_path was renamed upstream; hooks/advisory-worktree-writer-lock.sh reads both" \
     '{}'
+  hook_add_advisory "[worktree-writer-lock] PreToolUse envelope shape unrecognized; the worktree writer lock was skipped for this call. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 [[ -z "${FILE_PATH}" ]] && exit 0
@@ -201,5 +203,9 @@ printf '%s\n' \
   "      releases its own lock (it fires Stop, not SubagentStop), yet ANY other actor's id-less" \
   "      SubagentStop releases it early — after which a real second writer draws no warning." \
   >&2
+
+# stderr at exit 0 never reaches the model; a short factual note also goes back as additionalContext.
+hook_add_advisory "[worktree-writer-lock] A second writer is entering worktree ${WORKTREE_ROOT}, which ${OTHER} already holds (this writer: ${HOLDER}). Serialize the two tracks, or give this one its own worktree. Advisory only; the write proceeds."
+hook_flush_advisory PreToolUse
 
 exit 0

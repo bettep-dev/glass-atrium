@@ -165,5 +165,8 @@ emit_record "${cred_class}" "${outbound_kind}" "${session_id}"
 
 reason="credential-shaped material (${cred_class}) appears alongside an outbound destination (${outbound_kind}) in one Bash command. Advisory only — this does NOT block and is NOT a barrier against outbound secret movement. Five vectors stay open (netcat, python-socket, ssh-transported, dns-encoded, multi-step); see the coverage table in this hook's header. Verify this command is not sending a secret off-box."
 printf '[egress-secret-advisory] %s\n' "${reason}" >&2
+# stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
+hook_add_advisory "[egress-secret-advisory] ${reason}"
+hook_flush_advisory PreToolUse
 
 exit 0

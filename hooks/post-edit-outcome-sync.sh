@@ -25,10 +25,11 @@ source "${_HOOK_DIR}/../scripts/progress-tracker.sh"
 INPUT="$(hook_read_input)"
 [[ "${INPUT}" == "{}" ]] && exit 0
 
-TOOL_NAME="$(hook_get_field "${INPUT}" "tool_name")"
+# One parse for both fields this hook reads.
+TOOL_NAME='' FILE_PATH=''
+{ IFS= read -r -d '' TOOL_NAME; IFS= read -r -d '' FILE_PATH; } \
+  < <(hook_get_input_fields "${INPUT}" tool_name tool_input.file_path || true)
 [[ "${TOOL_NAME}" == "Write" ]] || exit 0
-
-FILE_PATH="$(hook_get_tool_input "${INPUT}" "file_path")"
 [[ -n "${FILE_PATH}" ]] || exit 0
 
 # Path filter — outcome records only (canonical /.glass-atrium/data/outcomes/*.md · deprecated

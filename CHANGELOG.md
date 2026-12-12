@@ -18,6 +18,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Session names are compared by a confusable-safe name key; look-alike and
   reserved names are refused, and the queue page marks session-name statements
   as unverified.
+- Release assets carry a signed GitHub build-provenance attestation; check one
+  with `gh attestation verify` (see SECURITY.md).
 
 ### Changed
 
@@ -27,6 +29,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Subagent budget, stall and no-progress warnings, and the untrusted tool-output
+  notes, now reach the agent as hook context instead of only the debug log.
+- The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
+  worktree-lock, large-diff and output warnings now reach the agent as hook
+  context too.
+- The monitor logs an error when the database ends an idle pooled connection;
+  before, it showed up only in debug output.
+- The self-improvement cycle exits 9 with a named error when `daemon-config.json`
+  is not valid JSON, its `cycle_max_budget_usd` is rejected, or a per-call budget
+  is not an amount, instead of running without the cycle budget or stopping
+  mid-cycle.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
   with no next run, instead of Overdue.
 - `glass-atrium daemons list` shows whether launchd has each job loaded beside
