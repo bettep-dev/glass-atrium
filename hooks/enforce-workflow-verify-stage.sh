@@ -240,6 +240,22 @@
 #   (hook-utils.sh → hook_get_size_est_units · hook_get_multi_unit_advice), loaded lazily.
 #   Silent → key absent (optional), units=1, a simple-task entry, no DEV spawn, or the library unreadable.
 #
+# TWELFTH ADVISORY PASS (spawn model, advisory — NEVER exit 2): flags an agent() spawn of a judging or
+# planning agent type that carries a `model` option other than that agent's frontmatter pin — the
+# Light-stage rule gives such a stage no `model` option, and on the workflow path the option outranks
+# the pin. Runs on DEV and non-DEV scripts alike, and is the one advisory this hook also returns to the
+# model as hookSpecificOutput.additionalContext (hook-utils.sh → hook_add_advisory), besides stderr.
+#   Judging or planning → agent-registry.json phase `review` or `planning`, read at run time (no second
+#     roster). Type → the first argument when it is a quoted glass-atrium-* name, else a quoted
+#     agentType value in the call. Pin → the `model:` key of the live agents/<type>.md frontmatter.
+#   Silent → no `model` key in the call, a value that is an object or array (a schema property, not the
+#     option), an option equal to the pin (case-insensitive), a non-judging type, or the registry or
+#     python3 unreadable. A non-literal value never equals a pin, so it fires.
+#   Not modelled (text scan, no JS parse) → an options object built elsewhere and passed by name, and a
+#     type chosen at run time; the manual Agent tool call's `model` input, which the rule does not bind.
+#   Honest limit: a pin written as a full id never equals an option written as a family alias, so that
+#     pair fires; dropping the option is the remedy either way.
+#
 # MULTIPLEXED ADVISORY LINE (the helper's TENTH output line, COMPLETION_FLAG): the completion-channel
 # decisions share ONE flag line carrying a value suffix (COMPLETION_ADVISE:<value>), so the output-arity
 # seam is paid ONCE and each further decision adds a value plus a message case arm, never a line — the
@@ -426,6 +442,12 @@ WORKFLOW_GATE_CHAIN_MAX_HOPS="${WORKFLOW_GATE_CHAIN_MAX_HOPS:-8}"
 
 # The one author whose doc_review document the `implementing` nudge may name.
 readonly PLANNER_AUTHOR='glass-atrium-intel-planner'
+
+# Spawn-model advisory inputs (header → TWELFTH ADVISORY PASS). hooks/ sits beside agents/ and
+# agent-registry.json in the store, so the live pins and phases are read in place; the overrides exist
+# so a suite never reads live-install state.
+WORKFLOW_GATE_AGENTS_DIR="${WORKFLOW_GATE_AGENTS_DIR:-${BASH_SOURCE%/*}/../agents}"
+WORKFLOW_GATE_REGISTRY_FILE="${WORKFLOW_GATE_REGISTRY_FILE:-${BASH_SOURCE%/*}/../agent-registry.json}"
 
 # get_monitor_doc's per-invocation read memo: parallel arrays keyed by the id STRING — an arithmetic
 # subscript would read a leading-zero id as octal. A failed read is stored as an empty body.
@@ -649,6 +671,133 @@ print_review_fallback_advisory() {
   cat <<'EOF' >&2 || true
 [enforce-workflow-verify-stage] ADVISORY (review fallback, non-blocking): a glass-atrium-qa-code-reviewer or glass-atrium-sec-guard read falls back to an empty value through a conditional (x ? ... : [], x || [], x ?? []) and a DEV spawn follows with no stop on the empty read, so a review that returned nothing lets the build run unreviewed. ONE-EDIT FIX — stop on the missing read before the DEV stage: if (!x) return { status: 'blocked', reason: '<the read that returned nothing>' }. TEXT PATTERN ONLY: a declaration bound to a call whose arguments quote the reviewer or sec-guard name, or whose helper is named for the review (review, secGuard); a destructured or reassigned read, a ternary spanning lines and a stop inside a nested function are not modelled. ADVISORY ONLY, this check NEVER blocks.
 EOF
+  return 0
+}
+
+# get_spawn_model_findings — one TAB-separated line per flagged spawn (agent type · option text · pin or
+# empty), nothing when none fires or anything fails (header → TWELFTH ADVISORY PASS). The python reads
+# the script on stdin; -I keeps the script directory and the environment out of its import path.
+get_spawn_model_findings() {
+  local scan_py=""
+  command -v python3 >/dev/null 2>&1 || return 0
+  [[ -r "${WORKFLOW_GATE_REGISTRY_FILE}" ]] || return 0
+  IFS= read -r -d '' scan_py <<'PY' || true # EOF before a NUL is the normal end of a heredoc
+import json, os, re, sys
+
+def blank(src):
+    # Two same-length copies: comments blanked (values stay readable), and comments plus string
+    # interiors blanked (keys and calls are found only in code).
+    code, keys, i, n = list(src), list(src), 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i) or src.startswith("/*", i):
+            end = src.find("\n" if src[i + 1] == "/" else "*/", i + 2)
+            end = n if end < 0 else (end if src[i + 1] == "/" else end + 2)
+            for k in range(i, end):
+                if src[k] != "\n":
+                    code[k] = keys[k] = " "
+            i = end
+        elif c in "\"'`":
+            k = i + 1
+            while k < n and src[k] != c:
+                k += 2 if src[k] == "\\" else 1
+            for m in range(i + 1, min(k, n)):
+                if src[m] != "\n":
+                    keys[m] = " "
+            i = k + 1
+        else:
+            i += 1
+    return "".join(code), "".join(keys)
+
+def call_end(keys, start):
+    depth = 0
+    for k in range(start, len(keys)):
+        if keys[k] == "(":
+            depth += 1
+        elif keys[k] == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+    return len(keys)
+
+def pin_of(agents_dir, agent):
+    try:
+        with open(os.path.join(agents_dir, agent + ".md"), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        return ""
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        m = re.match(r"model\s*:\s*(.*?)\s*$", line)
+        if m:
+            return m.group(1).strip("\"'")
+    return ""
+
+try:
+    registry_path, agents_dir = sys.argv[1], sys.argv[2]
+    with open(registry_path, encoding="utf-8") as fh:
+        agents = json.load(fh).get("agents", {})
+    judging = {name for name, row in agents.items() if isinstance(row, dict) and row.get("phase") in ("review", "planning")}
+    code, keys = blank(sys.stdin.read())
+    seen = []
+    for call in re.finditer(r"(?<![\w$.])agent\s*\(", keys):
+        span_start = call.end() - 1
+        span_end = call_end(keys, span_start)
+        span_code, span_keys = code[span_start:span_end], keys[span_start:span_end]
+        first = re.match(r"\(\s*(['\"`])(glass-atrium-[a-z0-9-]+)\1", span_code)
+        typed = None
+        for m in re.finditer(r"(?<![\w$.])agentType\s*:", span_keys):
+            typed = re.match(r"\s*(['\"`])(glass-atrium-[a-z0-9-]+)\1", span_code[m.end():])
+            if typed:
+                break
+        agent = first.group(2) if first else (typed.group(2) if typed else "")
+        if agent not in judging:
+            continue
+        for m in re.finditer(r"(?<![\w$.])model\s*:", span_keys):
+            rest = span_code[m.end():].lstrip()
+            if not rest or rest[0] in "{[":
+                continue
+            lit = re.match(r"(['\"`])([^'\"`\n]*)\1", rest)
+            value = lit.group(2) if lit else ""
+            pin = pin_of(agents_dir, agent)
+            if lit and pin and value.lower() == pin.lower():
+                continue
+            shown = value if lit and re.fullmatch(r"[A-Za-z0-9._:-]{1,40}", value) else ""
+            row = (agent, "'" + shown + "'" if shown else "(an expression)", pin if re.fullmatch(r"[A-Za-z0-9._:-]{1,60}", pin) else "")
+            if row not in seen:
+                seen.append(row)
+    for row in seen:
+        print("\t".join(row))
+except Exception:
+    pass
+PY
+  printf '%s' "${script_src}" | python3 -I -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
+}
+
+# print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
+# code). Outside --lint the same note is queued for the model's additionalContext, flushed once by
+# run_verdict_and_dispatch on its exit-0 path.
+print_spawn_model_advisory() {
+  local findings="${1}" agent option pin spawns="" note
+  while IFS=$'\t' read -r agent option pin; do
+    [[ -n "${agent}" ]] || continue
+    if [[ -n "${pin}" ]]; then
+      spawns="${spawns:+${spawns}; }${agent} with model ${option}, while its frontmatter pins '${pin}'"
+    else
+      spawns="${spawns:+${spawns}; }${agent} with model ${option}, while it has no frontmatter pin and so runs on the session's model"
+    fi
+  done <<<"${findings}"
+  [[ -n "${spawns}" ]] || return 0
+  note="[enforce-workflow-verify-stage] ADVISORY (spawn model, non-blocking): a judging or planning agent type (agent-registry.json phase review or planning) is spawned with a \`model\` option that differs from the model it would otherwise run on: ${spawns}. On the workflow path the option outranks the frontmatter pin, so that stage runs on the option's model. The Light-stage rule (skills/glass-atrium-ops-orchestrator-role.md → Cost-Tier Selection) gives a stage that judges, plans or changes code no \`model\` option: drop it from that spawn. TEXT SCAN: an options object passed by name and a type chosen at run time are not read. ADVISORY ONLY, this check NEVER blocks."
+  (printf '%s\n' "${note}") >&2 || true
+  [[ "${LINT_MODE:-0}" == "1" ]] && return 0
+  # shellcheck source=hook-utils.sh
+  if [[ -r "${BASH_SOURCE%/*}/hook-utils.sh" ]] && source "${BASH_SOURCE%/*}/hook-utils.sh"; then
+    hook_add_advisory "${note}"
+  fi
   return 0
 }
 
@@ -2743,6 +2892,11 @@ EOF
   # shellcheck disable=SC2310  # deliberate: each advisory step guards its own failure
   print_trailing_advisories || true
   emit_trace "${trace_tag:-pass}" "${script_len}"
+  # The queued model-facing notes (only the spawn-model advisory queues one today) print as the one
+  # stdout object, on hook mode's exit-0 path; --lint keeps stdout empty.
+  if [[ "${LINT_MODE}" == "0" ]] && declare -F hook_flush_advisory >/dev/null; then
+    hook_flush_advisory PreToolUse || true
+  fi
   # --lint has no tool call to let through: a cause warning is a finding → exit 1.
   if [[ "${LINT_MODE}" == "1" && -n "${trace_tag}" ]]; then
     exit 1
@@ -2781,6 +2935,15 @@ print_trailing_advisories() {
   if [[ "${review_fallback_flag}" == "REVIEW_FALLBACK_ADVISE" ]]; then
     print_review_fallback_advisory
     add_advisory "review-fallback"
+  fi
+  # SPAWN-MODEL ADVISORY — DEV and non-DEV alike; no `model` text → no scan (header -> TWELFTH ADVISORY PASS).
+  if [[ "${script_src}" == *model* ]]; then
+    local model_findings
+    model_findings="$(get_spawn_model_findings)"
+    if [[ -n "${model_findings}" ]]; then
+      print_spawn_model_advisory "${model_findings}"
+      add_advisory "spawn-model"
+    fi
   fi
   # FIRST-LINK ADVISORY — the two monitor walks are the only network reads here; the cheap conjuncts
   # are ordered ahead of the walk, so a compliant or plan-ref-less workflow issues zero chain GETs.
