@@ -1,9 +1,9 @@
 // E2E Playwright test — Load More pagination + stage chip + folder grouping + cascade + column width floor on screens/clauded-docs.jsx.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/clauded-docs.load-more.e2e.test.ts
 //
-// DB: real Postgres — every seeded row tagged `load-more-test-${uuid}` 마커, after() 가 LIKE 일괄 cleanup.
-// App: stripped Fastify (fastify-static + clauded-docs routes) on ephemeral port (production 16145 미간섭) · Browser: Playwright chromium headless, NO mocking.
-// Chromium 미설치 시 loud-fail — `npx playwright install chromium` 선행 필요 (in-test guard 없음).
+// DB: real Postgres — every seeded row tagged with the `load-more-test-${uuid}` marker; after() cleans up in bulk via LIKE.
+// App: stripped Fastify (fastify-static + clauded-docs routes) on ephemeral port (no interference with production 16145) · Browser: Playwright chromium headless, NO mocking.
+// Loud-fail when Chromium isn't installed — run `npx playwright install chromium` first (no in-test guard).
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +31,7 @@ import { openPage } from "./lib/page-open.js";
 
 const SUITE_MARKER = `load-more-test-${randomUUID()}`;
 
-// HERE = test 디렉터리 — public/ 은 상위 (repo root) 의 형제 폴더.
+// HERE = test directory — public/ is a sibling folder under the parent (repo root).
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 
@@ -41,7 +41,7 @@ let serverUrl: string;
 let browser: Browser;
 
 function makeTitle(label: string, idx: number): string {
-  // idx → zero-pad 3-자리 (정렬 시 created_at desc 와 무관하게 식별 가능)
+  // idx → zero-padded to 3 digits (identifiable regardless of created_at desc when sorted)
   const padded = String(idx).padStart(3, "0");
   return `${SUITE_MARKER}-${label}-${padded}-${randomUUID().slice(0, 8)}`;
 }
@@ -90,11 +90,11 @@ before(async () => {
   });
   await registerClaudedDocsRoutes(app);
   await app.ready();
-  // listen on ephemeral port — production 16145 미간섭.
+  // listen on ephemeral port — no interference with production 16145.
   const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  // address 는 "http://127.0.0.1:PORT" 형식 — 그대로 사용 가능.
+  // address is in the "http://127.0.0.1:PORT" form — usable as is.
   serverUrl = address;
-  // address 가 ip:port 만 반환하는 fastify 버전 호환 — server.address() fallback.
+  // Compat with fastify versions whose address returns only ip:port — server.address() fallback.
   if (!/^https?:/.test(serverUrl)) {
     const sockAddr = app.server.address() as AddressInfo;
     serverUrl = `http://127.0.0.1:${sockAddr.port}`;
@@ -144,11 +144,11 @@ async function seedManyDocs(count: number, label: string): Promise<number[]> {
   return ids;
 }
 
-// helper — React 상태 변경이 트리거하는 /api/clauded-docs 응답 1건 대기 + 후행 동작 실행.
-//   · screens/clauded-docs.jsx 의 fetch effect 는 React 다음 tick 에 실행되므로 networkidle 만으로는
-//     동기화가 race-prone 함 (Playwright 가 click 직후 idle 윈도우를 잡아 fetch 시작 전 반환).
-//   · waitForResponse 를 action 직전에 등록 → Promise.all 로 click + 응답 동시 대기 → 결정적 동기화.
-//   · matcher predicate 는 production base path (`/api/clauded-docs`) 매칭 + 호출자 predicate 로 부수 경로 제외.
+// helper — wait for one /api/clauded-docs response triggered by a React state change + run the follow-up action.
+//   · The fetch effect in screens/clauded-docs.jsx runs on React's next tick, so networkidle alone makes
+//     synchronization race-prone (Playwright catches an idle window right after the click and returns before the fetch starts).
+//   · Register waitForResponse right before the action → wait for click + response together via Promise.all → deterministic sync.
+//   · The matcher predicate matches the production base path (`/api/clauded-docs`) + the caller predicate excludes side paths.
 async function clickAndWaitForListResponse(
   page: Page,
   action: () => Promise<void>,
@@ -157,7 +157,7 @@ async function clickAndWaitForListResponse(
   const respPromise = page.waitForResponse(
     (res) => {
       const url = res.url();
-      // managed list/search endpoint 만 매칭 — /:id, /search, /legacy 제외 또는 별도 매칭.
+      // Match only the managed list/search endpoints — /:id, /search, /legacy excluded or matched separately.
       if (!url.includes("/api/clauded-docs")) return false;
       return predicate(url);
     },
@@ -167,15 +167,15 @@ async function clickAndWaitForListResponse(
 }
 
 // Show filter pick helper.
-//   · Show trigger → menu → menuitemradio ('Open' / 'Done' / 'All') → /api/clauded-docs/groups 호출 + ?doc_status= 송신.
-//   · 변경 → currentOffset=0 리셋 → offset 파라미터 미포함 응답이 reset 완료 시그널.
-//   · 응답 path: managedData.groups[] 정규화 후 setLoadedRows.
+//   · Show trigger → menu → menuitemradio ('Open' / 'Done' / 'All') → calls /api/clauded-docs/groups + sends ?doc_status=.
+//   · A change → currentOffset=0 reset → a response without the offset parameter is the reset-complete signal.
+//   · Response path: managedData.groups[] normalized, then setLoadedRows.
 async function pickDocStatus(page: Page, label: string): Promise<void> {
   await clickAndWaitForListResponse(
     page,
     async () => {
       await filterTrigger(page, "Show").click();
-      // 항목 접근명은 라벨 + 그룹 단위 건수 → 라벨로 시작하는 이름으로 잡는다 (exact 는 건수 때문에 미스).
+      // The item's accessible name is the label + per-group count → match a name starting with the label (exact misses because of the count).
       await page.getByRole("menu", { name: "Show" }).getByRole("menuitemradio", { name: new RegExp(`^✓?${label}\\b`) }).click();
     },
     (url) => !url.includes("offset="),
@@ -187,8 +187,8 @@ function filterTrigger(page: Page, axis: "Show" | "Audience") {
   return page.getByRole("group", { name: "Document filters" }).locator(".filter-trigger", { hasText: axis });
 }
 
-// helper — Load More 버튼 locator. aria-label `Show ${N} more` (N = formatIntCD 콤마 포함) —
-// 로딩 중 라벨 'Loading more' 와 구분 위해 ^Show 정규식 매칭.
+// helper — Load More button locator. aria-label `Show ${N} more` (N = formatIntCD with commas) —
+// matched with a ^Show regex to distinguish it from the loading label 'Loading more'.
 function loadMoreButton(page: Page) {
   return page.getByRole("button", { name: /^Show [\d,]+ more$/ });
 }
@@ -210,14 +210,14 @@ async function revealRowByTitle(page: Page, title: string, rowSelector = "tr.doc
   return row;
 }
 
-// helper — 'doc-row' 가시 행 수 카운트.
+// helper — count visible 'doc-row' rows.
 async function countVisibleRows(page: Page): Promise<number> {
   return await page.locator("tr.doc-row").count();
 }
 
-// helper — DOM 의 doc-row 수가 minCount 에 도달할 때까지 대기 (React re-render flush).
-//   · waitForResponse 후에도 React batching → setLoadedRows 반영까지 한 tick 더 소요.
-//   · waitForFunction 으로 polling — 결정적 + timeout 명시 (race-free).
+// helper — wait until the DOM's doc-row count reaches minCount (React re-render flush).
+//   · Even after waitForResponse, React batching takes one more tick until setLoadedRows lands.
+//   · Polling via waitForFunction — deterministic + explicit timeout (race-free).
 async function waitForRowCountAtLeast(page: Page, minCount: number): Promise<void> {
   await page.waitForFunction(
     (n) => document.querySelectorAll("tr.doc-row").length >= n,
@@ -226,8 +226,8 @@ async function waitForRowCountAtLeast(page: Page, minCount: number): Promise<voi
   );
 }
 
-// helper — DOM 의 doc-row 수가 maxCount 이하로 떨어질 때까지 대기 (filter reset → page 축소 검증).
-//   · '전체' 칩 클릭 후 누적 행이 정리되어 ≤ maxCount 가 되는 순간 잡기 위해 사용.
+// helper — wait until the DOM's doc-row count drops to maxCount or below (verifies page shrink on filter reset).
+//   · Used to catch the moment the accumulated rows are cleared to ≤ maxCount after clicking the 'All' chip.
 async function waitForRowCountAtMost(page: Page, maxCount: number): Promise<void> {
   await page.waitForFunction(
     (n) => document.querySelectorAll("tr.doc-row").length <= n,
@@ -254,27 +254,27 @@ test("load-more: 60 seeds → initial 50 visible + Load More button → click �
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
-      // 화면 진입 — hash router screen id 'clauded-docs' (app.jsx NAV 항목 id 와 동일 · '#clauded-docs' 패턴).
-      // app.jsx parseHashScreen 가 raw hash 를 그대로 NAV.id 와 비교 — '#screen-clauded-docs' 같은 prefix 사용 시 fallback=dashboard.
+      // Enter the screen — hash router screen id 'clauded-docs' (same as the app.jsx NAV item id · '#clauded-docs' pattern).
+      // app.jsx parseHashScreen compares the raw hash with NAV.id as is — a prefix like '#screen-clauded-docs' falls back to dashboard.
       // default 'Open' filter — 60 open seeds guarantee a full page 1 plus a Load More, whoever owns its rows.
       await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
 
-      // 최초 fetch — limit=50 → 50 행 가시 (총 group ≥ 60 → first page 50).
+      // First fetch — limit=50 → 50 rows visible (total groups ≥ 60 → first page 50).
       await waitForRowCountAtLeast(page, 50);
       const initialRowCount = await countVisibleRows(page);
       assert.strictEqual(initialRowCount, 50, `initial render shows 50 rows (got ${initialRowCount})`);
 
-      // Load More 버튼 노출 확인 — aria-label `Show ${N} more`.
+      // Check the Load More button shows — aria-label `Show ${N} more`.
       const loadMoreBtn = loadMoreButton(page);
       await loadMoreBtn.waitFor({ state: "visible" });
 
-      // 클릭 → offset=50 fetch → 추가 row append. Promise.all 로 click + 응답 동시 대기.
+      // Click → offset=50 fetch → extra rows appended. Wait for click + response together via Promise.all.
       await clickAndWaitForListResponse(
         page,
         async () => { await loadMoreBtn.click(); },
         (url) => url.includes("offset=50"),
       );
-      // React batching → setLoadedRows 반영까지 polling.
+      // Poll until React batching lands setLoadedRows.
       await waitForRowCountAtLeast(page, 60);
     } finally {
       await context.close();
@@ -284,9 +284,9 @@ test("load-more: 60 seeds → initial 50 visible + Load More button → click �
   }
 });
 
-// filter-reset: Load More 후 doc_status filter 변경 → offset=0 리셋.
+// filter-reset: changing the doc_status filter after Load More → offset=0 reset.
 
-test("filter-reset: Load More 누적 후 doc_status chip 변경 → 페이지 reset (offset=0) + 첫 page 만 표시", async () => {
+test("filter-reset: changing the doc_status chip after Load More accumulates → page reset (offset=0) + only the first page shown", async () => {
   const ids = await seedManyDocs(60, "ac3reset");
   try {
     const context: BrowserContext = await browser.newContext();
@@ -297,7 +297,7 @@ test("filter-reset: Load More 누적 후 doc_status chip 변경 → 페이지 re
       // default 'Open' filter — 60 open seeds guarantee a full page 1 plus a Load More, whoever owns its rows.
       await waitForRowCountAtLeast(page, 50);
 
-      // Load More click → 누적 ≥60. Promise.all 로 click + offset=50 응답 동기화.
+      // Load More click → accumulated ≥60. Sync click + offset=50 response via Promise.all.
       const loadMoreBtn = loadMoreButton(page);
       await loadMoreBtn.waitFor({ state: "visible" });
       await clickAndWaitForListResponse(
@@ -307,9 +307,9 @@ test("filter-reset: Load More 누적 후 doc_status chip 변경 → 페이지 re
       );
       await waitForRowCountAtLeast(page, 60);
 
-      // 'All' chip 으로 filter 변경 → offset 리셋 + 새 첫 50 fetch.
-      // 누적된 60+ 행이 사라지고 최대 50 행만 표시되어야 (리셋 증거).
-      // pickDocStatus 는 offset 미포함 응답 대기 → reset 완료 시그널.
+      // Change the filter with the 'All' chip → offset reset + new first-50 fetch.
+      // The accumulated 60+ rows must disappear and at most 50 rows show (evidence of the reset).
+      // pickDocStatus waits for a response without offset → reset-complete signal.
       // a reset that lands one render late still fires a stale offset=50 request first, which the row count alone cannot see
       const offsetRequests: string[] = [];
       page.on("request", (req) => {
@@ -374,13 +374,13 @@ test("load-more: a doc created between page 1 and Load More still renders every 
   }
 });
 
-// superseded-drawer: predecessor 가진 doc 선택 → version-history 섹션 표시.
-// T-DOC-3 — predecessor 패널을 collapsed-by-default <details> "Version history" 로 전환(progressive disclosure).
-//   collapsed 상태: <details> 는 DOM 에 존재하나 children 은 미가시 → expand 후 predecessor 노출 확인.
+// superseded-drawer: selecting a doc with a predecessor → version-history section shown.
+// T-DOC-3 — the predecessor panel switched to a collapsed-by-default <details> "Version history" (progressive disclosure).
+//   Collapsed: <details> exists in the DOM but its children aren't visible → check the predecessor shows after expanding.
 
-test("superseded-drawer: supersedes_id 가진 doc 선택 → meta sidebar 'Version history' 섹션 (collapsed-default) expand 시 이전 revision 노출", async () => {
+test("superseded-drawer: selecting a doc with supersedes_id → expanding the collapsed-by-default 'Version history' section in the meta sidebar shows the previous revision", async () => {
   // chain: predecessor (final) + successor (draft + supersedes_id=pred.id) — CTE
-  // 가 predecessor 를 superseded 로 transition.
+  // transitions the predecessor to superseded.
   const predTitle = makeTitle("ac3-pred", 0);
   const succTitle = makeTitle("ac3-succ", 0);
   const predRes = await postCreate({
@@ -402,28 +402,28 @@ test("superseded-drawer: supersedes_id 가진 doc 선택 → meta sidebar 'Versi
       await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
-      // successor 행 클릭 → fullscreen viewer 진입 → meta sidebar 노출.
+      // Click the successor row → enter the fullscreen viewer → meta sidebar shown.
       const succRow = await revealRowByTitle(page, succTitle);
       await succRow.click();
 
-      // (a) viewer meta sidebar — DocMetaPanelCD → PredecessorPanelCD 의 'Version history' <details> 섹션 PRESENT.
+      // (a) viewer meta sidebar — the 'Version history' <details> section of DocMetaPanelCD → PredecessorPanelCD is PRESENT.
       const versionHistory = page.locator("details.doc-version-history");
       await versionHistory.waitFor({ state: "attached" });
       await versionHistory.getByText("Version history", { exact: false }).waitFor({ state: "visible" });
 
-      // (b) collapsed-by-default 확인 (T-DOC-3 progressive disclosure) — open 속성 미존재 → predecessor 미가시.
+      // (b) check collapsed-by-default (T-DOC-3 progressive disclosure) — no open attribute → predecessor not visible.
       assert.strictEqual(
         await versionHistory.evaluate((el) => (el as HTMLDetailsElement).open),
         false,
-        "Version history <details> 는 default collapsed (open=false)",
+        "Version history <details> is collapsed by default (open=false)",
       );
       await assert.rejects(
         page.getByText(predTitle, { exact: false }).waitFor({ state: "visible", timeout: 1000 }),
-        "collapsed 상태에서는 predecessor title 미가시",
+        "the predecessor title is not visible while collapsed",
       );
 
-      // (c) expand (summary 클릭) → predecessor revision 내용 노출 — fetch + 표시 검증(커버리지 유지).
-      //   'Previous' 라벨은 .doc-revision-predecessor span — exact 매칭으로 'View previous →' 버튼과 분리.
+      // (c) expand (click summary) → predecessor revision content shown — verifies fetch + display (keeps coverage).
+      //   The 'Previous' label is the .doc-revision-predecessor span — exact match separates it from the 'View previous →' button.
       await versionHistory.locator("summary").click();
       await versionHistory.getByText("Previous", { exact: true }).waitFor({ state: "visible" });
       await page.getByText(predTitle, { exact: false }).waitFor({ state: "visible" });
@@ -436,39 +436,39 @@ test("superseded-drawer: supersedes_id 가진 doc 선택 → meta sidebar 'Versi
   }
 });
 
-// cascade-doc-status: PUT doc_status → folder cascade → list reload 후 sibling docs 일괄 'done'.
+// cascade-doc-status: PUT doc_status → folder cascade → after list reload, sibling docs all 'done'.
 
-test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → server cascade → sibling C 도 done 으로 일괄 갱신", async () => {
-  // server PUT 은 expected_hash + body 필드 필수 (parseUpdateBody @ routes/clauded-docs.ts).
-  // 따라서 cascade trigger 는 실제 edit (body 재전송 + hash 검증) 흐름으로 수행.
-  // 절차:
-  //   1) root anchor A (folder_id=NULL) 생성 — A.id 가 folder_id 의 root 값.
-  //   2) sibling B/C 생성 — folder_id=A.id (POST body folder_id 지원 · server INSERT 시 FK 검증).
-  //   3) GET B → B 의 expected_hash + body 확보.
-  //   4) PUT B { html_body=원본, expected_hash, doc_status=done } → server cascade SQL:
+test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → server cascade → sibling C also updated to done", async () => {
+  // A server PUT requires expected_hash + body fields (parseUpdateBody @ routes/clauded-docs.ts).
+  // So the cascade trigger is performed through a real edit flow (body resend + hash check).
+  // Steps:
+  //   1) create root anchor A (folder_id=NULL) — A.id is the folder_id root value.
+  //   2) create siblings B/C — folder_id=A.id (POST body folder_id supported · FK checked on server INSERT).
+  //   3) GET B → obtain B's expected_hash + body.
+  //   4) PUT B { html_body=original, expected_hash, doc_status=done } → server cascade SQL:
   //      WHERE id=B OR folder_id=(SELECT folder_id FROM target WHERE folder_id IS NOT NULL)
-  //      → 같은 folder_id=A.id 의 B + C 일괄 갱신 (A 는 folder_id=NULL 이라 cascade 미포함).
-  //   5) UI refresh + stage chip='종료' → B + C 가시, A 는 미가시 (doc_review 유지) 확인.
-  // PUT folder_id mutation 자체는 본 cycle scope 외 — server parseUpdateBody 가 folder_id 무시 (silent ignore).
+  //      → B + C with the same folder_id=A.id updated together (A has folder_id=NULL, so not in the cascade).
+  //   5) UI refresh + stage chip='Done' → check B + C visible, A not visible (stays doc_review).
+  // Mutating folder_id via PUT is out of this cycle's scope — server parseUpdateBody ignores folder_id (silent ignore).
 
   const aTitle = makeTitle("acc-anchor-A", 0);
   const bTitle = makeTitle("acc-sibling-B", 0);
   const cTitle = makeTitle("acc-sibling-C", 0);
 
-  // raw body 캐시 — server 가 storage 시 doctype + charset 을 strip (DOMPurify whitelist 누락).
-  // GET response 의 body 는 sanitize 후 형태 → PUT 시 재전송하면 html_structure_invalid 400 발생.
-  // 따라서 POST 시점 raw 본문을 그대로 보관 + PUT 시 재사용 (baseline 보존).
+  // raw body cache — the server strips doctype + charset on storage (missing from the DOMPurify whitelist).
+  // The GET response body is the sanitized form → resending it on PUT yields 400 html_structure_invalid.
+  // So keep the raw body from POST time as is + reuse it on PUT (baseline preserved).
   const bRawBody = makeHtmlBody(bTitle);
-  // PUT 시 body 일부 변경 의무 — server handleUpdateHtmlBody no-op short-circuit
-  // (hash 동일 + audience 동일 시 cascadeAfterRowUpdate skip) 회피. 의미 동일 + hash 만 다르도록 trailing <p> 추가.
+  // The PUT body must change a little — avoids the server handleUpdateHtmlBody no-op short-circuit
+  // (cascadeAfterRowUpdate is skipped when hash and audience are unchanged). A trailing <p> keeps the meaning and changes only the hash.
   const bRawBodyForPut = bRawBody.replace("</main>", "<p data-rev=\"2\">cascade trigger</p></main>");
 
-  // 1) anchor A — folder_id 미명시 → NULL · A.id 가 sibling group 의 root value 역할.
+  // 1) anchor A — folder_id unspecified → NULL · A.id acts as the root value of the sibling group.
   const aRes = await postCreate({
     title: aTitle,    author: "cascade-tester", html_body: makeHtmlBody(aTitle),
   });
 
-  // 2) sibling B/C — folder_id=aRes.id (POST body folder_id 지원).
+  // 2) siblings B/C — folder_id=aRes.id (POST body folder_id supported).
   const bRes = await postCreate({
     title: bTitle,    author: "cascade-tester", html_body: bRawBody,
     folder_id: aRes.id,
@@ -479,13 +479,13 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
   });
 
   try {
-    // 3) GET B → content_hash 확보 (PUT expected_hash 검증용 — body 자체는 sanitized 라 재사용 불가).
+    // 3) GET B → obtain content_hash (for the PUT expected_hash check — the body itself is sanitized and can't be reused).
     const getBRes = await app.inject({ method: "GET", url: `/api/clauded-docs/${bRes.id}` });
     assert.strictEqual(getBRes.statusCode, 200, `GET B succeeded (got ${getBRes.statusCode})`);
     const bDoc = getBRes.json() as { content_hash: string; folder_id: number | null };
-    assert.strictEqual(bDoc.folder_id, aRes.id, "B 의 folder_id 가 A.id 와 매칭");
+    assert.strictEqual(bDoc.folder_id, aRes.id, "B's folder_id matches A.id");
 
-    // 4) PUT B doc_status=done — POST 변형 body (baseline 보존 + hash 차이 → no-op skip 회피) + doc_status → cascade 트리거.
+    // 4) PUT B doc_status=done — modified POST body (baseline preserved + hash differs → avoids the no-op skip) + doc_status → triggers the cascade.
     const cascadeRes = await app.inject({
       method: "PUT",
       url: `/api/clauded-docs/${bRes.id}`,
@@ -498,14 +498,14 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
     assert.strictEqual(cascadeRes.statusCode, 200,
       `PUT cascade succeeded (got ${cascadeRes.statusCode}: ${cascadeRes.payload})`);
 
-    // 5) 서버 측 cascade 적용 확인 — GET C 의 doc_status 가 done 인지 직접 검증 (UI 진입 전 server contract 보장).
+    // 5) Confirm the server-side cascade — directly check that GET C's doc_status is done (server contract guaranteed before entering the UI).
     const getCRes = await app.inject({ method: "GET", url: `/api/clauded-docs/${cRes.id}` });
     assert.strictEqual(getCRes.statusCode, 200, `GET C succeeded`);
     const cDoc = getCRes.json() as { doc_status: string };
     assert.strictEqual(cDoc.doc_status, "done",
-      "C (sibling) cascade 적용 — server SQL 이 folder_id=A.id 의 sibling 도 일괄 갱신");
+      "C (sibling) cascaded — the server SQL also updates siblings with folder_id=A.id");
 
-    // 6) UI 측 가시화 검증 — '종료' chip 필터 적용 후 B + C 노출, A 는 doc_review 유지로 미가시.
+    // 6) Verify UI visibility — with the 'Done' chip filter, B + C shown; A stays doc_review and is not visible.
     const context: BrowserContext = await browser.newContext();
     const page: Page = await context.newPage();
     try {
@@ -514,28 +514,28 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
       // default 'Open' filter — wait for the initial list before switching chips.
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
-      // '종료' chip → /groups?doc_status=done 호출 → done 상태 그룹만 가시화.
+      // 'Done' chip → calls /groups?doc_status=done → only groups in the done state are visible.
       await pickDocStatus(page, "Done");
 
-      // B + C 가 done 필터에서 가시 — server cascade 의 UI 가시화 확인.
-      // 단, B/C 는 folder_id 가 동일하므로 group 1개 (representative_id=B 또는 C — created_at DESC 기준) → 1 row 가시.
-      // 따라서 '둘 중 하나' 의 row 만 보여도 group representative 정합.
+      // B + C visible under the done filter — confirms the server cascade shows in the UI.
+      // But B/C share the same folder_id, so it is 1 group (representative_id=B or C — by created_at DESC) → 1 row visible.
+      // So seeing the row of just 'one of the two' is consistent with the group representative.
       const bRow = page.locator("tr.doc-row", { hasText: bTitle });
       const cRow = page.locator("tr.doc-row", { hasText: cTitle });
-      // 둘 중 하나는 group representative 로 노출 (DISTINCT ON folder_id · created_at DESC) — C 가 더 최근 생성 → C 가 representative.
+      // One of the two is shown as the group representative (DISTINCT ON folder_id · created_at DESC) — C was created more recently → C is the representative.
       await revealRowByTitle(page, cTitle);
       const bVisible = await bRow.count();
       const cVisible = await cRow.count();
       assert.ok(cVisible > 0,
-        `C (cascade target sibling) row 가시 — group representative (created_at DESC) — got cVisible=${cVisible}`);
+        `C (cascade target sibling) row visible — group representative (created_at DESC) — got cVisible=${cVisible}`);
       assert.strictEqual(bVisible, 0,
-        `B 는 group representative 가 아님 — 같은 folder 의 sibling 1개 representative 만 surface (DISTINCT ON folder_id)`);
+        `B is not the group representative — only 1 sibling representative of the same folder surfaces (DISTINCT ON folder_id)`);
 
-      // A 는 folder_id=NULL · cascade 미적용 → doc_review 유지 → done 필터에서 미가시.
+      // A has folder_id=NULL · not cascaded → stays doc_review → not visible under the done filter.
       const aRow = page.locator("tr.doc-row", { hasText: aTitle });
       const aVisibleCount = await aRow.count();
       assert.strictEqual(aVisibleCount, 0,
-        `A (folder_id=NULL · cascade 미포함) 는 done 필터에서 미가시 — doc_review 유지`);
+        `A (folder_id=NULL · not in the cascade) is not visible under the done filter — stays doc_review`);
     } finally {
       await context.close();
     }
@@ -546,28 +546,28 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
   }
 });
 
-// Group lifecycle e2e — POST /group · POST /ungroup · PATCH /:id/move-group + auto-ungroup trigger + UI cascade/toast 회귀.
-// 격리 seed + try/finally cleanup — production mutation 0 · SUITE_MARKER UUID 가 after() scrub LIKE 매칭 spine.
+// Group lifecycle e2e — POST /group · POST /ungroup · PATCH /:id/move-group + auto-ungroup trigger + UI cascade/toast regressions.
+// Isolated seed + try/finally cleanup — 0 production mutations · the SUITE_MARKER UUID is the spine of the after() scrub LIKE match.
 
-// helper — row checkbox 토글 (multi-select 추가). row title 매칭.
-//   · GroupActionBarCD 의 selectionSize ≥ 2 → "Group" 활성 트리거.
-//   · checkbox click 은 stopPropagation 으로 row select 와 분리됨.
+// helper — toggle a row checkbox (adds to multi-select). Matched by row title.
+//   · GroupActionBarCD's selectionSize ≥ 2 → triggers "Group" enabled.
+//   · The checkbox click is separated from row select via stopPropagation.
 async function checkRowByTitle(page: Page, title: string): Promise<void> {
-  // group 펼침 시 representative 는 root + member 행 양쪽에 렌더 → .first() (DOM 순서 = root) 로
-  // strict-mode 단일화 — selection 은 doc id 기준이라 어느 행의 checkbox 든 동일.
+  // When a group is expanded the representative renders in both the root and member rows → narrowed to one for strict mode
+  // with .first() (DOM order = root) — selection is by doc id, so either row's checkbox is the same.
   const row = await revealRowByTitle(page, title);
-  // row 내 checkbox — aria-label=`Select ${title}`.
+  // Checkbox inside the row — aria-label=`Select ${title}`.
   await row.getByRole("checkbox", { name: `Select ${title}`, exact: true }).check();
 }
 
-// helper — group action bar 의 "Group" 버튼 클릭 + POST /group 응답 대기.
+// helper — click the group action bar's "Group" button + wait for the POST /group response.
 //   · GroupActionBarCD — 'role="toolbar" aria-label="Bulk group actions"' scope.
-//   · 응답 후 triggerRefresh → /groups GET → list reload 까지 대기.
+//   · After the response, wait through triggerRefresh → /groups GET → list reload.
 async function clickGroupCreateButton(page: Page): Promise<void> {
   const toolbar = page.getByRole("toolbar", { name: "Bulk group actions" });
   const btn = toolbar.getByRole("button", { name: "Group", exact: true });
   await btn.waitFor({ state: "visible" });
-  // POST /group 응답 대기 + 후행 list refresh 응답 대기 — Promise.all chain.
+  // Wait for the POST /group response + the following list refresh response — Promise.all chain.
   await Promise.all([
     page.waitForResponse(
       (res) => res.url().includes("/api/clauded-docs/group") &&
@@ -579,7 +579,7 @@ async function clickGroupCreateButton(page: Page): Promise<void> {
   ]);
 }
 
-// helper — group action bar 의 "Ungroup" 버튼 클릭 + POST /ungroup 응답 대기.
+// helper — click the group action bar's "Ungroup" button + wait for the POST /ungroup response.
 async function clickUngroupButton(page: Page): Promise<void> {
   const toolbar = page.getByRole("toolbar", { name: "Bulk group actions" });
   const btn = toolbar.getByRole("button", { name: "Ungroup", exact: true });
@@ -594,8 +594,8 @@ async function clickUngroupButton(page: Page): Promise<void> {
   ]);
 }
 
-// helper — group root row 의 toggle 클릭 (member rows expand) + member list fetch 대기.
-//   · expand 시 GroupMembersRowsCD 가 /api/clauded-docs?folder_id=X 호출.
+// helper — click the group root row's toggle (expand member rows) + wait for the member list fetch.
+//   · On expand, GroupMembersRowsCD calls /api/clauded-docs?folder_id=X.
 async function expandGroup(page: Page, rootTitle: string): Promise<void> {
   const rootRow = await revealRowByTitle(page, rootTitle, "tr.doc-row.is-group-root");
   const toggleBtn = rootRow.locator("button.doc-group-toggle").first();
@@ -611,8 +611,8 @@ async function expandGroup(page: Page, rootTitle: string): Promise<void> {
   ]);
 }
 
-// helper — direct POST /api/clauded-docs/group (서버 contract 우회용 pre-seed).
-//   · UI 진입 전 격리 group 구성 시 사용 — 별도 시나리오 의 setup cost 회피.
+// helper — direct POST /api/clauded-docs/group (pre-seed skipping the server contract).
+//   · Used to set up an isolated group before entering the UI — avoids the setup cost of a separate scenario.
 async function postGroup(memberIds: number[]): Promise<{ folder_id: number; member_count: number }> {
   const res = await app.inject({
     method: "POST",
@@ -625,7 +625,7 @@ async function postGroup(memberIds: number[]): Promise<{ folder_id: number; memb
   return res.json() as { folder_id: number; member_count: number };
 }
 
-// helper — GET 단건 → folder_id 확인 (auto-ungroup 검증용).
+// helper — single GET → check folder_id (for auto-ungroup verification).
 async function getDocFolderId(id: number): Promise<number | null> {
   const res = await app.inject({ method: "GET", url: `/api/clauded-docs/${id}` });
   if (res.statusCode !== 200) {
@@ -637,7 +637,7 @@ async function getDocFolderId(id: number): Promise<number | null> {
 
 // group-create: 3 docs multi-select → POST /group → root + member_count badge.
 
-test("group-create: 격리 3 doc multi-select → 'Group' 클릭 → POST /group → folder_id 결성 + member_count badge 가시", async () => {
+test("group-create: multi-select 3 isolated docs → click 'Group' → POST /group → folder_id formed + member_count badge visible", async () => {
   // 3 isolated seeds — SUITE_MARKER title for the after() scrub; checkRowByTitle pages to each.
   const titles = [
     makeTitle("acg-grp-A", 0),
@@ -658,18 +658,18 @@ test("group-create: 격리 3 doc multi-select → 'Group' 클릭 → POST /group
       await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
-      // 3 doc multi-select — checkbox 토글 (selection_count = 3 → canGroup 활성).
+      // Multi-select 3 docs — toggle checkboxes (selection_count = 3 → canGroup enabled).
       for (const t of titles) await checkRowByTitle(page, t);
 
-      // selection_count 표시 확인 — "3 selected".
+      // Check the selection_count display — "3 selected".
       const toolbar = page.getByRole("toolbar", { name: "Bulk group actions" });
       await toolbar.getByText("3 selected", { exact: true }).waitFor({ state: "visible" });
 
-      // list reload 는 POST 응답의 뒤를 이어 브라우저가 스스로 냄(performGroupCreate → triggerRefresh).
-      // 그래서 이 대기를 누르기 '뒤' 에 걸면 이미 도착한 응답을 놓침 — Playwright 는 리스너가 붙기
-      // 전에 지나간 이벤트를 되돌려주지 않으므로, 그 창을 지면 제품이 멀쩡한데도 10초를 기다리다
-      // 붉어짐. 되풀이로는 못 고침: POST /group 은 상태를 바꾸는 호출이라 다시 누르면 두 번 묶음.
-      // 먼저 걸고 · 누르고 · 그 뒤에 기다림 — architecture 쪽 refreshMap 이 쓰는 순서와 같음.
+      // The browser issues the list reload by itself right after the POST response (performGroupCreate → triggerRefresh).
+      // So hanging this wait 'after' the press misses an already arrived response — Playwright doesn't replay events
+      // that passed before the listener attached, so losing that window turns red after waiting 10 seconds even though the product
+      // is fine. Retrying can't fix it: POST /group changes state, so pressing again groups twice.
+      // Attach first · press · wait afterwards — the same order refreshMap uses on the architecture side.
       const listReloaded = page.waitForResponse(
         (res) => res.url().includes("/api/clauded-docs/groups") &&
                 res.request().method() === "GET" &&
@@ -677,34 +677,34 @@ test("group-create: 격리 3 doc multi-select → 'Group' 클릭 → POST /group
         { timeout: 10_000 },
       );
 
-      // POST /group 트리거.
+      // Trigger POST /group.
       await clickGroupCreateButton(page);
 
-      // 응답 후 list refresh — /groups endpoint 재호출 + group representative row 갱신.
-      // member_count_badge 가시 — root row (server: created_at DESC 기준 최신 = C) 에 "+2" 표시 (3-1=2 members 추가).
+      // After the response, list refresh — /groups endpoint called again + group representative row updated.
+      // member_count_badge visible — the root row (server: latest by created_at DESC = C) shows "+2" (3-1=2 additional members).
       await listReloaded;
 
-      // C (created_at DESC 기준 최신) 가 group representative — member_count_badge 노출 확인.
+      // C (latest by created_at DESC) is the group representative — check the member_count_badge shows.
       const cRow = await revealRowByTitle(page, titles[2], "tr.doc-row.is-group-root");
-      // 멤버수 배지 = shared Badge(role="count") → [data-doc-member-count] wrapper 안 .pill--count.
-      //   group-root row 로 scope → 페이지 내 다른 count pill 과 미충돌.
+      // member count badge = shared Badge(role="count") → .pill--count inside the [data-doc-member-count] wrapper.
+      //   Scoped to the group-root row → no collision with other count pills on the page.
       const badge = cRow.locator("[data-doc-member-count] .pill--count");
       await badge.waitFor({ state: "visible" });
       const badgeText = await badge.textContent();
       assert.strictEqual(badgeText, "+2",
-        `member_count badge "+2" 표시 — 3 doc group 의 root + 2 추가 멤버 (got "${badgeText}")`);
+        `member_count badge "+2" shown — root + 2 additional members of the 3-doc group (got "${badgeText}")`);
 
-      // 토스트 "Grouped 3" surface — TOAST_DURATION_MS_CD=3200 ms 윈도우 안에서 검증.
+      // Toast "Grouped 3" surfaces — verified within the TOAST_DURATION_MS_CD=3200 ms window.
       const toast = page.locator(".doc-toast.ok", { hasText: "Grouped 3" });
       await toast.waitFor({ state: "visible", timeout: 3000 });
 
-      // server-side 검증 — 3 doc 모두 folder_id 동일 (최신 = C.id 가 root).
+      // Server-side check — all 3 docs share the same folder_id (latest = C.id is the root).
       const folderC = await getDocFolderId(ids[2]);
-      assert.strictEqual(folderC, ids[2], `C 가 root (folder_id == 자신 id)`);
+      assert.strictEqual(folderC, ids[2], `C is the root (folder_id == its own id)`);
       const folderA = await getDocFolderId(ids[0]);
       const folderB = await getDocFolderId(ids[1]);
-      assert.strictEqual(folderA, ids[2], `A 의 folder_id = C.id`);
-      assert.strictEqual(folderB, ids[2], `B 의 folder_id = C.id`);
+      assert.strictEqual(folderA, ids[2], `A's folder_id = C.id`);
+      assert.strictEqual(folderB, ids[2], `B's folder_id = C.id`);
     } finally {
       await context.close();
     }
@@ -715,7 +715,7 @@ test("group-create: 격리 3 doc multi-select → 'Group' 클릭 → POST /group
 
 // ungroup: pre-seed 2-doc group → multi-select → POST /ungroup → folder_id NULL.
 
-test("ungroup: 2-doc grouped pre-seed → multi-select → 'Ungroup' 클릭 → POST /ungroup → folder_id NULL 검증", async () => {
+test("ungroup: 2-doc grouped pre-seed → multi-select → click 'Ungroup' → POST /ungroup → folder_id NULL verified", async () => {
   const aTitle = makeTitle("acg-ungrp-A", 0);
   const bTitle = makeTitle("acg-ungrp-B", 0);
   const aRes = await postCreate({
@@ -724,10 +724,10 @@ test("ungroup: 2-doc grouped pre-seed → multi-select → 'Ungroup' 클릭 → 
   const bRes = await postCreate({
     title: bTitle,    author: "ungroup-tester", html_body: makeHtmlBody(bTitle),
   });
-  // pre-seed group — UI 진입 전 server contract 직접 호출 (setup cost 회피).
+  // Pre-seed the group — call the server contract directly before entering the UI (avoids setup cost).
   await postGroup([aRes.id, bRes.id]);
   try {
-    // sanity — group 결성 직후 양쪽 folder_id 동일.
+    // sanity — right after the group forms, both folder_ids match.
     const beforeA = await getDocFolderId(aRes.id);
     const beforeB = await getDocFolderId(bRes.id);
     assert.ok(beforeA !== null && beforeA === beforeB,
@@ -739,34 +739,34 @@ test("ungroup: 2-doc grouped pre-seed → multi-select → 'Ungroup' 클릭 → 
       await openPage(page, `${serverUrl}/#clauded-docs`, { waitUntil: "networkidle" });
       await page.locator("tr.doc-row").first().waitFor({ state: "visible" });
 
-      // group root row (B = 최신) expand → A member 가시화 (multi-select 가능 상태).
-      // 단, root row 의 checkbox 만 토글해도 server 가 row 단위 ungroup 처리.
-      // → 양쪽 모두 ungroup 시키려면 expand → A 도 select 필요.
-      // 간소화 — root row 만 selection 해도 server 가 그 row 의 folder_id 만 NULL 처리 →
-      // 잔여 1 member 인 A 가 auto-ungroup trigger 발화 → A 도 자동 NULL.
-      // 본 시나리오는 명시적 multi-select ungroup 검증이 목적이므로 expand 후 양쪽 모두 check.
+      // Expand the group root row (B = latest) → A member visible (multi-select possible).
+      // Toggling only the root row's checkbox also makes the server ungroup per row.
+      // → to ungroup both, expand → A must be selected too.
+      // Simplification — selecting only the root row makes the server NULL just that row's folder_id →
+      // A, the remaining 1 member, fires the auto-ungroup trigger → A also becomes NULL automatically.
+      // This scenario aims to verify an explicit multi-select ungroup, so expand and check both.
       await expandGroup(page, bTitle);
 
-      // 양쪽 모두 multi-select.
+      // Multi-select both.
       await checkRowByTitle(page, bTitle);
       await checkRowByTitle(page, aTitle);
 
-      // "2 selected" 확인.
+      // Check "2 selected".
       const toolbar = page.getByRole("toolbar", { name: "Bulk group actions" });
       await toolbar.getByText("2 selected", { exact: true }).waitFor({ state: "visible" });
 
-      // POST /ungroup 트리거.
+      // Trigger POST /ungroup.
       await clickUngroupButton(page);
 
-      // 토스트 "Ungrouped 2" — auto_ungrouped_ids 가 0 건이라 추가 note 없음.
+      // Toast "Ungrouped 2" — auto_ungrouped_ids is empty, so no extra note.
       const toast = page.locator(".doc-toast.ok", { hasText: "Ungrouped 2" });
       await toast.waitFor({ state: "visible", timeout: 3000 });
 
-      // server-side 검증 — 양쪽 folder_id 모두 NULL.
+      // Server-side check — both folder_ids NULL.
       const afterA = await getDocFolderId(aRes.id);
       const afterB = await getDocFolderId(bRes.id);
-      assert.strictEqual(afterA, null, `A.folder_id NULL 처리됨`);
-      assert.strictEqual(afterB, null, `B.folder_id NULL 처리됨`);
+      assert.strictEqual(afterA, null, `A.folder_id set to NULL`);
+      assert.strictEqual(afterB, null, `B.folder_id set to NULL`);
     } finally {
       await context.close();
     }
@@ -776,11 +776,11 @@ test("ungroup: 2-doc grouped pre-seed → multi-select → 'Ungroup' 클릭 → 
   }
 });
 
-// move-group: 2 group → PATCH /:id/move-group → folder_id 이동 + auto-ungroup.
-//   · server-only surface (화면 진입점 없음) → app.inject 직접 검증 — auto-ungroup 시나리오와 동일 방식.
+// move-group: 2 groups → PATCH /:id/move-group → folder_id moved + auto-ungroup.
+//   · Server-only surface (no screen entry point) → verified directly via app.inject — same approach as the auto-ungroup scenario.
 
-test("move-group: 2 group (각 2 doc) → PATCH /move-group → 멤버 이동 + auto-ungroup source trigger + self-move 400", async () => {
-  // group A: a1 + a2 (a2 가 최신 = root) · group B: b1 + b2 (b2 가 최신 = root).
+test("move-group: 2 groups (2 docs each) → PATCH /move-group → member moved + auto-ungroup source trigger + self-move 400", async () => {
+  // group A: a1 + a2 (a2 is latest = root) · group B: b1 + b2 (b2 is latest = root).
   const a1Title = makeTitle("acg-mv-A1", 0);
   const a2Title = makeTitle("acg-mv-A2", 0);
   const b1Title = makeTitle("acg-mv-B1", 0);
@@ -800,9 +800,9 @@ test("move-group: 2 group (각 2 doc) → PATCH /move-group → 멤버 이동 + 
   await postGroup([a1Res.id, a2Res.id]);
   await postGroup([b1Res.id, b2Res.id]);
   try {
-    // sanity — A 의 root = a2.id, B 의 root = b2.id (가장 최근 created_at).
+    // sanity — A's root = a2.id, B's root = b2.id (most recent created_at).
     const a1Folder = await getDocFolderId(a1Res.id);
-    assert.strictEqual(a1Folder, a2Res.id, `a1.folder_id = a2.id (a2 가 root)`);
+    assert.strictEqual(a1Folder, a2Res.id, `a1.folder_id = a2.id (a2 is the root)`);
 
     // PATCH a1 → group B (target root = b2.id).
     const moveRes = await app.inject({
@@ -811,7 +811,7 @@ test("move-group: 2 group (각 2 doc) → PATCH /move-group → 멤버 이동 + 
       payload: { target_group_root_id: b2Res.id },
     });
     assert.strictEqual(moveRes.statusCode, 200,
-      `PATCH /move-group 성공 (got ${moveRes.statusCode}: ${moveRes.payload})`);
+      `PATCH /move-group succeeded (got ${moveRes.statusCode}: ${moveRes.payload})`);
     const moveBody = moveRes.json() as {
       moved_id: number;
       from_folder_id: number | null;
@@ -819,25 +819,25 @@ test("move-group: 2 group (각 2 doc) → PATCH /move-group → 멤버 이동 + 
       auto_ungrouped_id: number | null;
     };
     assert.strictEqual(moveBody.moved_id, a1Res.id, `moved_id = a1`);
-    assert.strictEqual(moveBody.from_folder_id, a2Res.id, `from_folder_id = 소스 root (a2)`);
-    assert.strictEqual(moveBody.to_folder_id, b2Res.id, `to_folder_id = 대상 root (b2)`);
-    // 소스 group A 잔여 1 member (a2) — 1-member auto-ungroup trigger 발화.
+    assert.strictEqual(moveBody.from_folder_id, a2Res.id, `from_folder_id = source root (a2)`);
+    assert.strictEqual(moveBody.to_folder_id, b2Res.id, `to_folder_id = target root (b2)`);
+    // Source group A has 1 remaining member (a2) — the 1-member auto-ungroup trigger fires.
     assert.strictEqual(moveBody.auto_ungrouped_id, a2Res.id,
-      `auto_ungrouped_id = 소스 잔여 1 member (a2)`);
+      `auto_ungrouped_id = the source's remaining 1 member (a2)`);
 
-    // server-side 검증 — a1.folder_id = b2.id (이동됨), a2.folder_id = NULL (auto-ungroup).
+    // Server-side check — a1.folder_id = b2.id (moved), a2.folder_id = NULL (auto-ungroup).
     const a1After = await getDocFolderId(a1Res.id);
     const a2After = await getDocFolderId(a2Res.id);
-    assert.strictEqual(a1After, b2Res.id, `a1 의 folder_id 이동됨 = b2.id`);
-    assert.strictEqual(a2After, null, `a2 (소스 잔여 1건) auto-ungroup → NULL`);
+    assert.strictEqual(a1After, b2Res.id, `a1's folder_id moved = b2.id`);
+    assert.strictEqual(a2After, null, `a2 (the source's 1 remaining) auto-ungrouped → NULL`);
 
-    // group B 유지 + a1 합류 — b1, b2 의 folder_id 변화 없음.
+    // Group B kept + a1 joins — b1, b2 folder_ids unchanged.
     const b1After = await getDocFolderId(b1Res.id);
     const b2After = await getDocFolderId(b2Res.id);
-    assert.strictEqual(b1After, b2Res.id, `b1 의 folder_id 변화 없음 = b2.id`);
-    assert.strictEqual(b2After, b2Res.id, `b2 가 여전히 root (자기 자신)`);
+    assert.strictEqual(b1After, b2Res.id, `b1's folder_id unchanged = b2.id`);
+    assert.strictEqual(b2After, b2Res.id, `b2 is still the root (itself)`);
 
-    // self-move 거부 — target_group_root_id == :id → 400 invalid_body.
+    // self-move rejected — target_group_root_id == :id → 400 invalid_body.
     const selfRes = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/${b2Res.id}/move-group`,
@@ -853,11 +853,11 @@ test("move-group: 2 group (각 2 doc) → PATCH /move-group → 멤버 이동 + 
   }
 });
 
-// auto-ungroup: 3-doc group → ungroup 2 → 남은 1 doc 자동 folder_id NULL.
+// auto-ungroup: 3-doc group → ungroup 2 → the remaining 1 doc automatically gets folder_id NULL.
 
-test("auto-ungroup: 3-doc group → 2 member POST /ungroup → 잔여 1 member 자동 folder_id NULL trigger", async () => {
-  // server contract 직접 검증 — UI 진입 없이 trigger 발화만 확인.
-  // UI 시나리오 (ACG-ungroup) 와 분리 — auto-ungroup 은 순수 server-side 동작.
+test("auto-ungroup: 3-doc group → POST /ungroup on 2 members → remaining 1 member automatically gets folder_id NULL (trigger)", async () => {
+  // Verify the server contract directly — only checks the trigger fires, without entering the UI.
+  // Separate from the UI scenario (ACG-ungroup) — auto-ungroup is pure server-side behaviour.
   const titles = [
     makeTitle("acg-auto-A", 0),
     makeTitle("acg-auto-B", 0),
@@ -872,7 +872,7 @@ test("auto-ungroup: 3-doc group → 2 member POST /ungroup → 잔여 1 member �
   }
   const grpRes = await postGroup(ids);
   try {
-    // sanity — 3 doc 모두 folder_id = grpRes.folder_id (= 최신 = C.id).
+    // sanity — all 3 docs have folder_id = grpRes.folder_id (= latest = C.id).
     assert.strictEqual(grpRes.folder_id, ids[2], `group root = C (latest)`);
     const aFolder = await getDocFolderId(ids[0]);
     const bFolder = await getDocFolderId(ids[1]);
@@ -881,42 +881,42 @@ test("auto-ungroup: 3-doc group → 2 member POST /ungroup → 잔여 1 member �
     assert.strictEqual(bFolder, ids[2], `B.folder_id = C.id`);
     assert.strictEqual(cFolder, ids[2], `C.folder_id = C.id (self-root)`);
 
-    // ungroup 2 members (A + B) → 잔여 1 member (C) 가 1-member auto-ungroup trigger 발화 조건.
+    // Ungroup 2 members (A + B) → the remaining 1 member (C) meets the 1-member auto-ungroup trigger condition.
     const ungrpRes = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/ungroup",
       payload: { member_ids: [ids[0], ids[1]] },
     });
     assert.strictEqual(ungrpRes.statusCode, 200,
-      `POST /ungroup 성공 (got ${ungrpRes.statusCode}: ${ungrpRes.payload})`);
+      `POST /ungroup succeeded (got ${ungrpRes.statusCode}: ${ungrpRes.payload})`);
     const ungrpBody = ungrpRes.json() as {
       ungrouped_count: number;
       auto_ungrouped_ids: number[];
     };
 
     assert.strictEqual(ungrpBody.ungrouped_count, 2,
-      `명시적 ungroup 2건 surface`);
-    // auto_ungrouped_ids 가 잔여 C 의 id 포함 — 1-member trigger 검증의 핵심.
+      `2 explicit ungroups surfaced`);
+    // auto_ungrouped_ids includes the remaining C's id — the core of the 1-member trigger check.
     assert.deepStrictEqual(ungrpBody.auto_ungrouped_ids, [ids[2]],
-      `1-member auto-ungroup trigger 발화 — 잔여 1 member (C) 자동 해제됨`);
+      `1-member auto-ungroup trigger fired — remaining 1 member (C) released automatically`);
 
-    // 최종 server 상태 — 3 doc 모두 folder_id NULL.
+    // Final server state — all 3 docs folder_id NULL.
     const finalA = await getDocFolderId(ids[0]);
     const finalB = await getDocFolderId(ids[1]);
     const finalC = await getDocFolderId(ids[2]);
-    assert.strictEqual(finalA, null, `A.folder_id NULL 처리됨 (명시적)`);
-    assert.strictEqual(finalB, null, `B.folder_id NULL 처리됨 (명시적)`);
+    assert.strictEqual(finalA, null, `A.folder_id set to NULL (explicit)`);
+    assert.strictEqual(finalB, null, `B.folder_id set to NULL (explicit)`);
     assert.strictEqual(finalC, null,
-      `C.folder_id NULL 처리됨 (auto-ungroup trigger — 잔여 1건 자동 해제)`);
+      `C.folder_id set to NULL (auto-ungroup trigger — the remaining 1 released automatically)`);
   } finally {
     for (const id of ids) await deleteDoc(id);
   }
 });
 
-// cascade-toast: group 생성 → toast notification dismissible (3초).
+// cascade-toast: group creation → toast notification dismissible (3 seconds).
 
-test("cascade-toast: 3-doc group 생성 → 'Grouped 3' toast 가시 + TOAST_DURATION_MS_CD (3.2초) 후 자동 dismiss", async () => {
-  // 격리 seed 3 doc.
+test("cascade-toast: 3-doc group created → 'Grouped 3' toast visible + auto-dismissed after TOAST_DURATION_MS_CD (3.2s)", async () => {
+  // Isolated seed of 3 docs.
   const titles = [
     makeTitle("acg-tst-A", 0),
     makeTitle("acg-tst-B", 0),
@@ -943,16 +943,16 @@ test("cascade-toast: 3-doc group 생성 → 'Grouped 3' toast 가시 + TOAST_DUR
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       await clickGroupCreateButton(page);
 
-      // 토스트 가시 — '.doc-toast.ok' 매칭 + 'role="status" aria-live="polite"'.
-      // ARIA live region 검증으로 a11y screen reader announce 정합 확인.
+      // Toast visible — matches '.doc-toast.ok' + 'role="status" aria-live="polite"'.
+      // Verifying the ARIA live region confirms a11y screen reader announcements.
       const toast = page.locator(".doc-toast.ok", { hasText: "Grouped 3" });
       await toast.waitFor({ state: "visible", timeout: 3000 });
 
-      // role + aria-live 속성 검증 — accessibility 회귀 방지.
+      // Verify role + aria-live attributes — prevents accessibility regressions.
       const role = await toast.getAttribute("role");
       const ariaLive = await toast.getAttribute("aria-live");
-      assert.strictEqual(role, "status", `토스트 role=status (WCAG 4.1.3 status messages)`);
-      assert.strictEqual(ariaLive, "polite", `토스트 aria-live=polite (assertive 아님)`);
+      assert.strictEqual(role, "status", `toast role=status (WCAG 4.1.3 status messages)`);
+      assert.strictEqual(ariaLive, "polite", `toast aria-live=polite (not assertive)`);
 
       // toast stays until TOAST_DURATION_MS_CD elapses, then detaches (`toast && (...)`).
       const toastDurationMs = 3200;
@@ -968,9 +968,9 @@ test("cascade-toast: 3-doc group 생성 → 'Grouped 3' toast 가시 + TOAST_DUR
   }
 });
 
-// helper — 지정 제목 행의 제목 본문 상자 폭(px) · 카드 본문 client 폭.
-//   ponytail: 폭 하한만 잰다 — clamp(-webkit-line-clamp:1) 가 높이를 1줄로 고정해 높이로는 접힘을 못 잡는다.
-//   실효화 경로 — scrollHeight 를 lineHeight 와 비교.
+// helper — title body box width (px) of the row with the given title · card body client width.
+//   ponytail: measures only the width floor — clamp (-webkit-line-clamp:1) fixes the height to 1 line, so height can't catch wrapping.
+//   Effective path — compare scrollHeight with lineHeight.
 async function measureTitleBox(
   page: Page,
   titleFragment: string,
@@ -992,11 +992,11 @@ async function measureTitleBox(
   }, titleFragment);
 }
 
-// column-width: 카드 폭 바닥에서 제목 본문 상자의 하한 고정.
-//   · 목록 모드 컬럼 합이 카드 본문 폭 1010px 를 여유 0 으로 채운다.
+// column-width: pins the lower bound of the title body box at the card width floor.
+//   · In list mode the column sum fills the card body width of 1010px with zero slack.
 
-test("column-width: 1010px 카드 바닥에서 제목 본문 상자가 목록·검색 모드 모두 ≥340px", async () => {
-  // 'widthpin' = 이 테스트 전용 검색 토큰 — 앞뒤 공백으로 끊겨 tsvector 단어 하나로 잡힌다.
+test("column-width: at the 1010px card floor the title body box is ≥340px in both list and search modes", async () => {
+  // 'widthpin' = a search token for this test only — delimited by spaces, it is caught as a single tsvector word.
   const wideTitle = `${SUITE_MARKER} widthpin ${"W".repeat(78)}`;
   const wide = await postCreate({
     title: wideTitle,
@@ -1004,7 +1004,7 @@ test("column-width: 1010px 카드 바닥에서 제목 본문 상자가 목록·�
     html_body: makeHtmlBody(wideTitle),
   });
   try {
-    // 1280px 이하 뷰포트에서 카드가 셸 min-width 바닥에 닿는다 — 그 바닥이 측정 기준점.
+    // At viewports of 1280px or less the card hits the shell min-width floor — that floor is the measurement reference.
     const context: BrowserContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page: Page = await context.newPage();
     try {
@@ -1015,12 +1015,12 @@ test("column-width: 1010px 카드 바닥에서 제목 본문 상자가 목록·�
       assert.strictEqual(
         listBox.cardClient,
         1010,
-        `카드 본문 폭 바닥 1010px — 기준점이 바뀌면 아래 하한도 다시 실측해야 한다 (got ${listBox.cardClient})`,
+        `card body width floor 1010px — if the reference changes, the lower bounds below must be re-measured (got ${listBox.cardClient})`,
       );
-      assert.ok(listBox.width >= 340, `목록 모드 제목 본문 상자 ≥340px (got ${listBox.width})`);
+      assert.ok(listBox.width >= 340, `list mode title body box ≥340px (got ${listBox.width})`);
 
-      // 검색 모드 — relevance 컬럼이 빠진 뒤로 컬럼 구성은 목록 모드와 같으나, 제목 하한은 따로 잰다.
-      // stage 섹션 머리 소멸 = 모드 전환 완료 신호 (섹션은 목록 모드 열림/전체 필터 전용).
+      // Search mode — since the relevance column was dropped the columns match list mode, but the title floor is measured separately.
+      // The stage section heads disappearing = the mode switch-complete signal (sections are only for the list mode open/all filters).
       await page.locator("input.bar-search-field").fill("widthpin");
       await page.waitForFunction(
         () => document.querySelectorAll("tr.doc-stage-section").length === 0,
@@ -1030,7 +1030,7 @@ test("column-width: 1010px 카드 바닥에서 제목 본문 상자가 목록·�
       await page.locator("tr.doc-row", { hasText: "widthpin" }).first().waitFor({ state: "visible" });
 
       const searchBox = await measureTitleBox(page, "widthpin");
-      assert.ok(searchBox.width >= 340, `검색 모드 제목 본문 상자 ≥340px (got ${searchBox.width})`);
+      assert.ok(searchBox.width >= 340, `search mode title body box ≥340px (got ${searchBox.width})`);
     } finally {
       await context.close();
     }

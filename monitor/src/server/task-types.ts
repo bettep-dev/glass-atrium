@@ -1,5 +1,5 @@
-// task_type 9종 canonical allowlist 단일 SoT (rules/core-outcome-record.md 미러) — agents.ts/outcomes.ts/improvement.ts 공유.
-// route 별 사본은 enum drift 원인; 비코드 4종(review/diagnosis/doc/cleanup) 누락 시 각 route 의 방어적 allowlist guard 가 해당 행을 조용히 누락시킨다.
+// Single SoT for the 9-type task_type canonical allowlist (mirrors rules/core-outcome-record.md) — shared by agents.ts/outcomes.ts/improvement.ts.
+// Per-route copies cause enum drift; if the 4 non-code types (review/diagnosis/doc/cleanup) are missing, each route's defensive allowlist guard silently drops those rows.
 
 export const TASK_TYPES = [
   "bug-fix",

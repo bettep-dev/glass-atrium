@@ -41,8 +41,8 @@ const NOTICES_PATH = resolve(VENDOR_ROOT, "THIRD-PARTY-NOTICES.md");
 const LOADER_PATH = resolve(PUBLIC_ROOT, "mermaid-elk-loader.js");
 const LOCK_PATH = resolve(MONITOR_ROOT, "package-lock.json");
 
-// 뷰어의 두 렌더 경로. 세 번째 소비자인 내보내기는 브라우저 밖 드라이버라 산출물로 재는 쪽이
-// 정확하다 — test/html-export-elk-parity.test.ts 가 그 판정을 갖는다.
+// The viewer's two render paths. The third consumer, export, is an out-of-browser driver, so measuring it by its output
+// is more accurate — test/html-export-elk-parity.test.ts owns that verdict.
 const VIEWER_RENDER_PATHS = [
 	"public/src/screens/architecture.jsx",
 	"public/src/screens/clauded-docs.jsx",
@@ -83,16 +83,16 @@ async function getProvenance(): Promise<VendorProvenance> {
 	return JSON.parse(await readFile(PROVENANCE_PATH, "utf8")) as VendorProvenance;
 }
 
-/** 사이드카가 이름을 적은 파일의, index.html 기준 상대 경로. 기대값을 테스트에 적어두면 그 사본이 드리프트한다. */
+/** Path, relative to index.html, of the file the sidecar names. Writing the expected value into the test makes that copy drift. */
 async function getVendorSrc(): Promise<string> {
 	return `assets/vendor/${(await getProvenance()).bundle_file}`;
 }
 
-// ── 로더 실행 하네스 (browserless) ───────────────────────────────────────────
-// 로더는 import/export 없는 고전 스크립트 IIFE 라 vm 컨텍스트에서 그대로 돈다. 문서 위치가
-// 아니라 실제로 일어난 일의 순서를 재려는 것이므로, 스텁은 값이 아니라 사건을 기록한다.
+// ── Loader execution harness (browserless) ───────────────────────────────────
+// The loader is a classic-script IIFE without import/export, so it runs as is in a vm context. The point is to measure the order
+// of what actually happened, not document positions, so the stubs record events rather than values.
 
-/** 로더가 만드는 <script> 가 건드리는 만큼만 — src / async / addEventListener. */
+/** Only as much as the <script> the loader creates touches — src / async / addEventListener. */
 interface StubScript {
 	src: string;
 	async: boolean;
@@ -100,7 +100,7 @@ interface StubScript {
 	addEventListener(type: string, handler: () => void): void;
 }
 
-/** 한 번의 실행에서 관측한 것 — 사건의 순서, 등록에 실린 값, 실제로 요청한 경로. */
+/** What one run observed — the order of events, the values carried in registration, the paths actually requested. */
 interface LoaderRun {
 	events: string[];
 	registered: unknown[];
@@ -108,8 +108,8 @@ interface LoaderRun {
 	ensure(): Promise<void>;
 }
 
-// 벤더 IIFE 가 남기는 전역을 대신하는 표식. 등록 인자가 이 객체와 같은지로 "도착한 번들을
-// 등록했는가" 와 "빈 목록으로 등록해 조용히 dagre 로 눕는가" 가 갈린다.
+// Marker standing in for the global the vendor IIFE leaves. Whether the registration argument equals this object separates "did it
+// register the arriving bundle" from "did it register an empty list and quietly lay out with dagre".
 const ELK_LOADERS = [{ name: "elk-loader-stub" }];
 
 async function runLoader(
@@ -146,7 +146,7 @@ async function runLoader(
 			appendChild(el: StubScript): void {
 				vendorSrcs.push(el.src);
 				events.push(`inject:${el.src}`);
-				// 브라우저가 하는 순서 그대로 — 받아온 번들이 전역을 남긴 다음에 load 가 뜬다.
+				// Same order as the browser — load fires after the fetched bundle leaves its global.
 				queueMicrotask(() => {
 					if (options.loadFails === true) {
 						events.push("error");
@@ -161,9 +161,9 @@ async function runLoader(
 		},
 	};
 
-	// SECURITY: node:vm 샌드박스에서 저장소 소유 정적 자산 하나만 평가한다 — 외부 입력을 실행하지
-	// 않으며 모양은 test/client-sandbox.ts 와 같다. new Function 을 쓰지 않는 이유는
-	// test/lib/mermaid-config-source.ts 의 단일-사이트 지시 — 그 shape 를 두 곳에 두지 않는다.
+	// SECURITY: evaluates a single repo-owned static asset in a node:vm sandbox — runs no external input,
+	// and the shape matches test/client-sandbox.ts. new Function isn't used because of the single-site directive
+	// in test/lib/mermaid-config-source.ts — that shape is not kept in two places.
 	const ctx: Record<string, unknown> = {
 		window: windowStub,
 		document: documentStub,
@@ -202,9 +202,9 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 		const vendorSrc = await getVendorSrc();
 		const source = await readFile(LOADER_PATH, "utf8");
 
-		// 모듈 안의 벤더 경로 문자열. 여기와 사이드카가 갈라지면 뷰어는 404 를 먹고 dagre 로 눕는다.
-		// 통째 주석 줄은 걷어내고 본다 — 머리말이 대체한 태그를 산문으로 인용하고 있어서,
-		// 인용까지 세면 "코드가 이 디렉터리에서 무엇을 가리키는가" 가 아니라 문장을 재게 된다.
+		// The vendor path string inside the module. If this and the sidecar diverge, the viewer gets a 404 and lays out with dagre.
+		// Whole comment lines are stripped before looking — the header quotes the replaced tag in prose,
+		// so counting quotes would measure sentences, not "what the code points to in this directory".
 		const code = source.replace(/^[ \t]*\/\/.*$/gm, "");
 		assert.deepStrictEqual(
 			[...code.matchAll(/"(assets\/vendor\/[^"]+)"/g)].map((m) => m[1]),
@@ -212,7 +212,7 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 			"the loader must name the sidecar-named vendor bundle and nothing else from that directory",
 		);
 
-		// 문자열이 있다는 것과 그것을 요청한다는 것은 다른 주장 — 실행해서 요청 경로로 확인한다.
+		// That the string exists and that it is requested are different claims — confirmed by running it and checking the request path.
 		const run = await runLoader();
 		await run.ensure();
 		assert.deepStrictEqual(
@@ -238,8 +238,8 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 			"registration did not receive the arrived bundle's loaders — an empty list registers nothing and falls back silently",
 		);
 
-		// 같은 페이지의 둘째·셋째 다이어그램은 기억된 약속을 그대로 받아야 한다 —
-		// 기억이 깨지면 5 MB 를 다이어그램마다 다시 받고 등록도 다시 돈다.
+		// The second and third diagrams on the same page must receive the remembered promise as is —
+		// if memoization broke, 5 MB would be fetched again per diagram and registration would run again.
 		await run.ensure();
 		await run.ensure();
 		assert.deepStrictEqual(
@@ -280,8 +280,8 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 		for (const relative of VIEWER_RENDER_PATHS) {
 			const source = await readFile(resolve(MONITOR_ROOT, relative), "utf8");
 
-			// 렌더 호출은 경로당 하나. 둘째가 생기면 그 자리는 아래 사슬 밖일 수 있으므로 조용히
-			// 통과시키지 않고 여기서 붉어져 다시 읽히게 한다.
+			// One render call per path. If a second appeared, it might sit outside the chain below, so instead of quietly
+			// letting it pass, it turns red here to force a re-read.
 			assert.equal(
 				[...source.matchAll(/window\.mermaid\.render\(/g)].length,
 				1,
@@ -313,7 +313,7 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 			provenance.tarball_sha512,
 			"sidecar tarball_sha512 disagrees with the integrity npm recorded — the vendored bundle was built from a tarball the lock does not describe",
 		);
-		// 출처 URL 은 origin 으로 비교 — 문자열 prefix 비교는 registry.npmjs.org.evil.com 류를 통과시킨다.
+		// Source URLs are compared by origin — a string prefix comparison would let lookalike hosts such as registry.npmjs.org.evil.com through.
 		assert.ok(entry.resolved, "package-lock entry carries no resolved URL");
 		assert.equal(
 			new URL(entry.resolved).origin,
@@ -328,12 +328,12 @@ describe("vendored ELK bundle pin (no browser, no network)", () => {
 		const notices = await readFile(NOTICES_PATH, "utf8");
 		const lines = notices.split("\n");
 
-		// 빈 목록이면 아래 루프가 공허하게 통과함 — 사이드카가 embedded 를 잃는 쪽도 실패여야 한다.
+		// With an empty list the loop below would pass vacuously — the sidecar losing embedded must fail too.
 		assert.ok(
 			provenance.embedded.length >= 3,
 			`sidecar lists ${provenance.embedded.length} embedded packages — too few to be the bundle's real dependency set`,
 		);
-		// 빌드가 법적 주석을 벗겨낸다는 사실 자체가 이 파일의 존재 이유 — 빌드 커맨드가 바뀌면 재확인 대상.
+		// That the build strips legal comments is this file's very reason to exist — re-check if the build command changes.
 		assert.ok(
 			provenance.build_command.includes("--legal-comments=none"),
 			"build no longer strips legal comments — re-check whether this notices file is still the only carrier",

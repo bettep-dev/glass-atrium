@@ -1,9 +1,9 @@
-// 저장 본문 무결성 감사 테스트 (DSH-C11 회귀 고정).
+// Stored body integrity audit test (pins a regression).
 // Runner: npx tsx --test test/document-body-integrity.test.ts
 //
-// DB 불요 — 순수 seam(auditBodyRows)에 행을 주입하고 실제 임시 파일을 읽는다.
-// 고정 불변식: 저장 바이트를 그대로 해싱 · sanitizer 재적용 없음 · 변조/부재/읽기불가를
-// 서로 다른 condition 으로 분류하며 어떤 경우에도 throw 하지 않는다.
+// No DB needed — injects rows into the pure seam (auditBodyRows) and reads real temp files.
+// Pinned invariants: hashes the stored bytes as is · no sanitizer re-application · classifies tampered/missing/unreadable
+// as distinct conditions and never throws in any case.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -47,7 +47,7 @@ function seedIntactRows(startId: number, count: number): DocumentBodyRow[] {
   );
 }
 
-test("무결한 store 는 0건 보고", async () => {
+test("an intact store reports 0", async () => {
   const rows = seedIntactRows(100, 5);
 
   const result = await auditBodyRows(rows);
@@ -58,7 +58,7 @@ test("무결한 store 는 0건 보고", async () => {
   assert.strictEqual(result.truncated, false);
 });
 
-test("외부 변조 1건만 정확히 보고 (false positive 0)", async () => {
+test("reports exactly the one external modification (0 false positives)", async () => {
   const rows = seedIntactRows(200, 5);
   const tampered = rows[2];
   assert.ok(tampered !== undefined);
@@ -75,9 +75,9 @@ test("외부 변조 1건만 정확히 보고 (false positive 0)", async () => {
   assert.strictEqual(result.intact, 4);
 });
 
-test("본문 파일 부재는 missing 으로 분류", async () => {
+test("a missing body file is classified as missing", async () => {
   const rows = seedIntactRows(300, 2);
-  // 루트 이동 후 남은 행과 같은 형태 — 경로는 살아 있으나 파일이 없다.
+  // Same shape as rows left after a root move — the path is alive but the file isn't there.
   const absent: DocumentBodyRow = {
     id: 399,
     path: join(suiteRoot, "gone", "doc-399.html"),
@@ -94,7 +94,7 @@ test("본문 파일 부재는 missing 으로 분류", async () => {
   ]);
 });
 
-test("읽을 수 없는 경로는 unreadable 로 분류", async () => {
+test("an unreadable path is classified as unreadable", async () => {
   const dirPath = join(suiteRoot, "doc-400.html");
   mkdirSync(dirPath, { recursive: true });
   const row: DocumentBodyRow = { id: 400, path: dirPath, contentHash: sha256Hex("x") };
@@ -107,9 +107,9 @@ test("읽을 수 없는 경로는 unreadable 로 분류", async () => {
   assert.strictEqual(result.issues[0]?.condition, "unreadable");
 });
 
-test("재-sanitize 시 달라지는 본문도 저장 바이트 기준으로 intact", async () => {
+test("a body that would change under re-sanitize is still intact by stored bytes", async () => {
   const body = '<main><p onclick="steal()">재적용하면 달라지는 본문</p></main>';
-  // 픽스처가 실제 판별력을 갖는지 먼저 고정 — 재-sanitize 는 이 본문을 바꾼다.
+  // First pin that the fixture really discriminates — re-sanitize changes this body.
   assert.notStrictEqual(sanitizeHtmlBody(body), body);
   const row = seedRow(500, body);
 
@@ -120,7 +120,7 @@ test("재-sanitize 시 달라지는 본문도 저장 바이트 기준으로 inta
   assert.deepStrictEqual(result.issues, []);
 });
 
-test("동시 읽기 상한을 넘는 코퍼스도 전량 정확히 집계", async () => {
+test("a corpus exceeding the concurrent read cap is still tallied completely and exactly", async () => {
   const rows = seedIntactRows(600, 40);
   const tampered = rows[37];
   assert.ok(tampered !== undefined);
@@ -133,7 +133,7 @@ test("동시 읽기 상한을 넘는 코퍼스도 전량 정확히 집계", asyn
   assert.deepStrictEqual(result.issues.map((issue) => issue.id), [tampered.id]);
 });
 
-test("issue 표본은 상한에서 잘리고 카운트는 전량 유지 · 최신 id 우선", async () => {
+test("issue samples are cut at the cap while counts stay complete · newest ids first", async () => {
   const rows: DocumentBodyRow[] = Array.from({ length: 60 }, (_, offset) => ({
     id: 1000 + offset,
     path: join(suiteRoot, "gone", `doc-${1000 + offset}.html`),
@@ -148,7 +148,7 @@ test("issue 표본은 상한에서 잘리고 카운트는 전량 유지 · 최�
   assert.strictEqual(result.issues[0]?.id, 1059);
 });
 
-test("route: 범위 밖 limit 은 DB 접근 전에 400 invalid_param", async () => {
+test("route: an out-of-range limit is 400 invalid_param before any DB access", async () => {
   const app = Fastify({ logger: false });
   await registerHealthDetailRoutes(app);
   await app.ready();
@@ -160,17 +160,17 @@ test("route: 범위 밖 limit 은 DB 접근 전에 400 invalid_param", async () 
   await app.close();
 });
 
-// limit 기본값 반전 고정 — 무제한 전량 스윕이 다시 기본이 되는 회귀를 막는다.
-test("route: limit 미지정/빈 값은 newest-N 로 제한 (전량 스윕 아님)", () => {
+// Pins the inverted limit default — prevents a regression where the unlimited full sweep becomes the default again.
+test("route: unspecified/empty limit is capped to newest-N (not a full sweep)", () => {
   assert.strictEqual(resolveDocIntegrityLimit(undefined), MAX_DOC_INTEGRITY_LIMIT);
   assert.strictEqual(resolveDocIntegrityLimit(""), MAX_DOC_INTEGRITY_LIMIT);
 });
 
-test("route: 전량 스윕(null)은 limit=all 로만 옵트인", () => {
+test("route: the full sweep (null) is opt-in only via limit=all", () => {
   assert.strictEqual(resolveDocIntegrityLimit("all"), null);
 });
 
-test("route: 명시 숫자 limit 은 기존 클램프 동작 그대로", () => {
+test("route: an explicit numeric limit keeps the existing clamp behaviour", () => {
   assert.strictEqual(resolveDocIntegrityLimit("25"), 25);
   assert.strictEqual(resolveDocIntegrityLimit(String(MAX_DOC_INTEGRITY_LIMIT)), MAX_DOC_INTEGRITY_LIMIT);
   assert.strictEqual(resolveDocIntegrityLimit(String(MAX_DOC_INTEGRITY_LIMIT + 1)), "invalid");

@@ -1,0 +1,395 @@
+# shellcheck shell=bash
+# hook-dispatch.sh — one Claude Code hook process per event instead of one per registered hook.
+# Sourced by hooks/dispatch-pretooluse.sh and hooks/dispatch-posttooluse.sh; not executable on its own.
+# Opt-in: wire_hooks registers the dispatchers in place of the per-hook PreToolUse/PostToolUse rows
+# only when config.toml sets [hooks] dispatch = true (lib/ga-config-hooks.sh → sync_hook_dispatchers).
+#
+# What it does, per call:
+#   1. reads the payload from stdin once, into a private temp dir;
+#   2. reads tool_name and picks the event's rows from EXPECTED_HOOK_BINDINGS (lib/ga-env.sh) whose
+#      matcher matches it, with the host's matcher rules (hook_dispatch_matches);
+#   3. starts every picked hook as its own child, in parallel as the host does, each reading the same
+#      payload file on stdin, with its own stdout/stderr files and exit status;
+#   4. folds the results into ONE hook result the host reads exactly as it would have read the set.
+#
+# Why children and not functions: a hook run in-process (sourced in a subshell) sees the dispatcher's
+# $0 (hook_emit_error names the hook from it, and that name is in the exit-2 text the model reads),
+# its $$ (enforce-commit-guard keys files on it), BASH_SUBSHELL > 0 (enforce-delegation's fail-closed
+# ERR trap tests for 0) and the dispatcher's shell options. None of the bound hooks is free of all four,
+# so every hook runs as the same executable the host would have started, and the saving is the host's
+# per-hook launch, not the hook's own work.
+#
+# Folding (code.claude.com/docs/en/hooks → Exit code output, Decision control):
+#   * no hook printed anything and none exited non-zero → silent exit 0 (stderr kept for the debug log);
+#   * exactly one hook printed or exited non-zero → its stdout, exit status and stderr pass through
+#     byte for byte (the stderr of hooks that exited 0 is added only when that hook also exited 0, so a
+#     block reason never carries another hook's debug lines);
+#   * every such hook exited 2 with empty stdout → exit 2 with their stderr joined in binding order;
+#   * anything else → one JSON object, exit 0: PreToolUse decisions by host precedence
+#     deny > defer > ask > allow (an exit 2 counts as deny with its stderr as the reason), PostToolUse
+#     blocks as decision "block"; additionalContext, systemMessage, reasons and stopReason joined with a
+#     newline in binding order; continue=false when any hook said so; a hook that failed (any other exit
+#     status with no JSON, or unparseable JSON) is reported as "<hook> hook failed: <stderr>" in
+#     systemMessage, the notice the host would have shown, and changes no decision; a rewrite
+#     (updatedInput, updatedToolOutput) is taken from the first hook that returns one — no bound hook
+#     returns one today, and the host documents no rule for two.
+# Known difference: the host caps each additionalContext string at 10,000 characters per hook; joined
+# notes are measured as one string, so notes that each fit could together spill to a file preview.
+#
+# Bash 3.2 compatible (no associative arrays, no wait -n, no mapfile).
+
+# Host matcher rules: "" or "*" match all; a matcher made only of letters, digits, _, -, space, comma
+# and | is an exact name or a list of exact names split on | or , (surrounding spaces trimmed);
+# anything else is an unanchored regular expression. Bash ERE stands in for the host's JavaScript
+# RegExp; the bound matchers use only the shared subset (test/hook-dispatch.bats pins that).
+# Args: $1=matcher $2=tool name. Returns 0 on a match.
+hook_dispatch_matches() {
+  local matcher="$1" tool="$2" part rest
+  if [[ -z "${matcher}" || "${matcher}" == "*" ]]; then
+    return 0
+  fi
+  if [[ "${matcher}" =~ ^[A-Za-z0-9_\ ,\|-]+$ ]]; then
+    rest="${matcher}"
+    while [[ -n "${rest}" ]]; do
+      part="${rest%%[|,]*}"
+      if [[ "${part}" == "${rest}" ]]; then
+        rest=""
+      else
+        rest="${rest#*[|,]}"
+      fi
+      # trim surrounding spaces
+      part="${part#"${part%%[! ]*}"}"
+      part="${part%"${part##*[! ]}"}"
+      if [[ -n "${part}" && "${part}" == "${tool}" ]]; then
+        return 0
+      fi
+    done
+    return 1
+  fi
+  [[ "${tool}" =~ ${matcher} ]]
+}
+
+# Prints the basenames bound to event $1 whose matcher matches tool $2, one per line, in binding order,
+# each once. $3 = the file that holds EXPECTED_HOOK_BINDINGS. Pure bash: the rows are read the way
+# test/hook-bindings-complete.bats::array_rows reads them (every line between the opening line and the
+# closing paren, indent and surrounding quotes stripped, fields split on a literal TAB).
+# Returns 1 when the file is unreadable or holds no rows at all.
+hook_dispatch_select() {
+  local event="$1" tool="$2" sot="$3" line in_rows=0 rows=0 ev base matcher seen=$'\n'
+  [[ -r "${sot}" ]] || return 1
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if ((in_rows == 0)); then
+      # cheap glob first: only the one opening line pays for the anchored test
+      [[ "${line}" == *"EXPECTED_HOOK_BINDINGS=("* && "${line}" =~ ^[[:space:]]*EXPECTED_HOOK_BINDINGS=\($ ]] && in_rows=1
+      continue
+    fi
+    [[ "${line}" =~ ^[[:space:]]*\)[[:space:]]*$ ]] && break
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line#\"}"
+    line="${line%\"}"
+    [[ "${line}" == *$'\t'* ]] || continue
+    rows=$((rows + 1))
+    ev="${line%%$'\t'*}"
+    line="${line#*$'\t'}"
+    base="${line%%$'\t'*}"
+    if [[ "${line}" == *$'\t'* ]]; then
+      matcher="${line#*$'\t'}"
+    else
+      matcher=""
+    fi
+    [[ "${ev}" == "${event}" ]] || continue
+    [[ "${seen}" == *$'\n'"${base}"$'\n'* ]] && continue
+    hook_dispatch_matches "${matcher}" "${tool}" || continue
+    seen+="${base}"$'\n'
+    printf '%s\n' "${base}"
+  done <"${sot}"
+  ((rows > 0))
+}
+
+# tool_name of payload file $1 (empty when absent). jq first, python3 second; returns 1 when neither
+# can read the file.
+hook_dispatch_tool_name() {
+  local payload="$1" name
+  if command -v jq >/dev/null 2>&1; then
+    if name="$(jq -r 'if type == "object" then (.tool_name // "") | tostring else "" end' <"${payload}" 2>/dev/null)"; then
+      printf '%s' "${name}"
+      return 0
+    fi
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if name="$(python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+v = d.get("tool_name", "") if isinstance(d, dict) else ""
+sys.stdout.write("" if v is None else str(v))
+' <"${payload}" 2>/dev/null)"; then
+      printf '%s' "${name}"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# The dispatcher cannot tell which hooks to run. PreToolUse blocks (the gates it would have run include
+# blocking ones), PostToolUse reports a failed hook. Args: $1=event $2=message.
+_hook_dispatch_fail() {
+  (printf '[hook-dispatch] %s\n' "$2") >&2 || true
+  if [[ "$1" == "PreToolUse" ]]; then
+    exit 2
+  fi
+  exit 1
+}
+
+# Folds N results into one JSON object (see the header). Args: $1=event $2=work dir; then one
+# basename per hook in binding order; results are <work>/<i>.out, <i>.err, <i>.rc for i = 0..N-1.
+# Prints "<exit status>\n<stdout>" framing on stdout: line 1 is the status, the rest the body.
+# The JSON output itself is what the host reads; stderr of the fold goes to the debug log.
+_hook_dispatch_fold() {
+  python3 -I -c '
+import json, sys
+
+event, work = sys.argv[1], sys.argv[2]
+names = sys.argv[3:]
+rank = {"allow": 1, "ask": 2, "defer": 3, "deny": 4}
+
+contexts, messages, stops, debug = [], [], [], []
+decisions = []          # (decision, reason) in binding order
+stop = False
+extra_top, extra_hso = {}, {}
+first = {}              # first value of a rewrite field (updatedInput, updatedToolOutput, ...)
+known_top = {"continue", "stopReason", "suppressOutput", "systemMessage", "decision", "reason", "hookSpecificOutput"}
+known_hso = {"hookEventName", "permissionDecision", "permissionDecisionReason", "additionalContext"}
+rewrite = {"updatedInput", "updatedToolOutput", "updatedMCPToolOutput"}
+
+def read(path):
+    with open(path, "rb") as fh:
+        return fh.read().decode("utf-8", "replace")
+
+for i, name in enumerate(names):
+    out = read("%s/%d.out" % (work, i))
+    err = read("%s/%d.err" % (work, i))
+    try:
+        rc = int(read("%s/%d.rc" % (work, i)).strip() or "1")
+    except ValueError:
+        rc = 1
+    text = out.strip()
+    obj, bad = None, None
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if not isinstance(obj, dict):
+                obj, bad = None, "hook JSON output is not an object"
+        except ValueError as exc:
+            bad = "hook JSON output could not be parsed: %s" % exc
+    hso = obj.get("hookSpecificOutput") if obj is not None else None
+    if hso is not None and (not isinstance(hso, dict) or hso.get("hookEventName") != event):
+        obj, hso, bad = None, None, "hookSpecificOutput.hookEventName does not match %s" % event
+    if rc == 2:
+        decisions.append(("deny" if event == "PreToolUse" else "block", err.rstrip("\n")))
+    elif obj is None:
+        if bad is not None or rc != 0:
+            detail = err.strip() or bad or ("exit status %d" % rc)
+            messages.append("%s hook failed: %s" % (name, detail))
+        elif text:
+            debug.append(out.rstrip("\n"))
+    if err.strip() and rc != 2:
+        debug.append(err.rstrip("\n"))
+    if obj is None:
+        continue
+    if obj.get("continue") is False:
+        stop = True
+        if obj.get("stopReason"):
+            stops.append(str(obj["stopReason"]))
+    if obj.get("systemMessage"):
+        messages.append(str(obj["systemMessage"]))
+    for key, val in obj.items():
+        if key not in known_top:
+            extra_top.setdefault(key, val)
+    hso = hso or {}
+    if hso.get("additionalContext"):
+        contexts.append(str(hso["additionalContext"]))
+    for key, val in hso.items():
+        if key in rewrite:
+            first.setdefault(key, val)
+        elif key not in known_hso:
+            extra_hso.setdefault(key, val)
+    if rc == 2:
+        continue
+    if event == "PreToolUse":
+        dec, why = hso.get("permissionDecision"), hso.get("permissionDecisionReason")
+        if dec is None and obj.get("decision") in ("approve", "block"):
+            dec = {"approve": "allow", "block": "deny"}[obj["decision"]]
+            why = obj.get("reason")
+        if dec in rank:
+            decisions.append((dec, "" if why is None else str(why)))
+    elif obj.get("decision") == "block":
+        decisions.append(("block", "" if obj.get("reason") is None else str(obj["reason"])))
+
+result = dict(extra_top)
+spec = {"hookEventName": event}
+spec.update(extra_hso)
+if event == "PreToolUse":
+    if decisions:
+        win = max((d for d, _ in decisions), key=lambda d: rank[d])
+        reasons = [r for d, r in decisions if d == win and r]
+        spec["permissionDecision"] = win
+        if reasons:
+            spec["permissionDecisionReason"] = "\n".join(reasons)
+elif decisions:
+    result["decision"] = "block"
+    reasons = [r for _, r in decisions if r]
+    if reasons:
+        result["reason"] = "\n".join(reasons)
+spec.update(first)
+if contexts:
+    spec["additionalContext"] = "\n".join(contexts)
+if len(spec) > 1:
+    result["hookSpecificOutput"] = spec
+if messages:
+    result["systemMessage"] = "\n".join(messages)
+if stop:
+    result["continue"] = False
+    if stops:
+        result["stopReason"] = "\n".join(stops)
+if debug:
+    sys.stderr.write("\n".join(debug) + "\n")
+sys.stdout.write("0\n")
+if result:
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
+' "$@"
+}
+
+# Entry point. Args: $1=event (PreToolUse | PostToolUse) $2=hooks dir (the dispatcher script's own dir).
+# GA_HOOK_DISPATCH_BINDINGS overrides the file read for EXPECTED_HOOK_BINDINGS (tests).
+hook_dispatch_main() {
+  local event="$1" hooks_dir="$2" sot work tool i n rc sig=0 only=-1 all_block=1 base
+  local -a names pids
+  sot="${GA_HOOK_DISPATCH_BINDINGS:-${hooks_dir}/../lib/ga-env.sh}"
+
+  work="$(mktemp -d "${TMPDIR:-/tmp}/ga-hook-dispatch.XXXXXX" 2>/dev/null)" \
+    || _hook_dispatch_fail "${event}" "could not create a temp dir; no ${event} hook ran"
+  HOOK_DISPATCH_WORK="${work}"
+  HOOK_DISPATCH_PIDS=""
+  trap '_hook_dispatch_cleanup' EXIT
+  trap '_hook_dispatch_stop 143' TERM
+  trap '_hook_dispatch_stop 130' INT
+  trap '_hook_dispatch_stop 129' HUP
+
+  # cat, not read: bash reads a pipe one byte per call, and a Write payload can be megabytes
+  cat >"${work}/payload" 2>/dev/null || true
+  tool="$(hook_dispatch_tool_name "${work}/payload")" \
+    || _hook_dispatch_fail "${event}" "could not read tool_name (jq and python3 both unavailable or the payload is not JSON); no ${event} hook ran"
+
+  names=()
+  while IFS= read -r base; do
+    [[ -n "${base}" ]] && names+=("${base}")
+  done < <(hook_dispatch_select "${event}" "${tool}" "${sot}" || printf '%s\n' "__ga_dispatch_no_rows__")
+  if [[ "${names[*]-}" == *"__ga_dispatch_no_rows__"* ]]; then
+    _hook_dispatch_fail "${event}" "no hook bindings could be read from ${sot}; no ${event} hook ran"
+  fi
+  n=${#names[@]}
+  ((n > 0)) || exit 0
+
+  pids=()
+  for ((i = 0; i < n; i++)); do
+    "${hooks_dir}/${names[i]}" <"${work}/payload" >"${work}/${i}.out" 2>"${work}/${i}.err" &
+    pids+=("$!")
+    HOOK_DISPATCH_PIDS+=" $!"
+  done
+  for ((i = 0; i < n; i++)); do
+    rc=0
+    wait "${pids[i]}" || rc=$?
+    printf '%s\n' "${rc}" >"${work}/${i}.rc"
+    if ((rc != 0)) || [[ -s "${work}/${i}.out" ]]; then
+      sig=$((sig + 1))
+      only=${i}
+      if ((rc != 2)) || [[ -s "${work}/${i}.out" ]]; then
+        all_block=0
+      fi
+    fi
+  done
+  HOOK_DISPATCH_PIDS=""
+
+  if ((sig == 0)); then
+    _hook_dispatch_cat_stderr "${work}" "${n}"
+    exit 0
+  fi
+  if ((sig == 1)); then
+    rc="$(<"${work}/${only}.rc")"
+    cat -- "${work}/${only}.out" 2>/dev/null || true
+    if ((rc == 0)); then
+      _hook_dispatch_cat_stderr "${work}" "${n}"
+    else
+      cat -- "${work}/${only}.err" >&2 2>/dev/null || true
+    fi
+    exit "${rc}"
+  fi
+  if ((all_block == 1)); then
+    local joined="" part
+    for ((i = 0; i < n; i++)); do
+      [[ "$(<"${work}/${i}.rc")" == "2" ]] || continue
+      part="$(<"${work}/${i}.err")"
+      joined+="${joined:+$'\n'}${part}"
+    done
+    (printf '%s\n' "${joined}") >&2 || true
+    exit 2
+  fi
+
+  local folded status body
+  if folded="$(_hook_dispatch_fold "${event}" "${work}" "${names[@]}")"; then
+    status="${folded%%$'\n'*}"
+    body="${folded#*$'\n'}"
+    [[ "${folded}" == *$'\n'* ]] || body=""
+    [[ -n "${body}" ]] && printf '%s\n' "${body}"
+    exit "${status}"
+  fi
+  # No python3 to fold with: keep every block (exit 2 + the blockers' stderr) and otherwise report
+  # each failed or printing hook's stderr; their structured output cannot be merged without a parser.
+  local joined2="" blocked=0 part2
+  for ((i = 0; i < n; i++)); do
+    if [[ "$(<"${work}/${i}.rc")" == "2" ]]; then
+      blocked=1
+      part2="$(<"${work}/${i}.err")"
+      joined2+="${joined2:+$'\n'}${part2}"
+    fi
+  done
+  if ((blocked == 1)); then
+    (printf '%s\n' "${joined2}") >&2 || true
+    exit 2
+  fi
+  (printf '[hook-dispatch] python3 unavailable: %d hook results could not be merged; their stdout is dropped\n' "${sig}") >&2 || true
+  _hook_dispatch_cat_stderr "${work}" "${n}"
+  exit 1
+}
+
+# Every hook's stderr, in binding order, to the dispatcher's stderr (the host's debug log at exit 0).
+# Empty files are skipped, so a silent call forks no cat. Args: $1=work dir $2=hook count.
+_hook_dispatch_cat_stderr() {
+  local i
+  for ((i = 0; i < $2; i++)); do
+    if [[ -s "$1/${i}.err" ]]; then
+      cat -- "$1/${i}.err" >&2 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+
+# ga_guard_path comes from hook-utils.sh (sourced by the entry script); without it the temp dir is
+# left behind rather than deleted unguarded.
+_hook_dispatch_cleanup() {
+  local w="${HOOK_DISPATCH_WORK:-}"
+  declare -F ga_guard_path >/dev/null 2>&1 || return 0
+  if ga_guard_path "${w}"; then
+    rm -rf -- "${w:?}"
+  fi
+  return 0
+}
+
+# Host timeout or interrupt: stop the children too, so no hook outlives the call it was started for.
+_hook_dispatch_stop() {
+  local pid
+  for pid in ${HOOK_DISPATCH_PIDS:-}; do
+    kill -TERM "${pid}" 2>/dev/null || true
+  done
+  exit "$1"
+}

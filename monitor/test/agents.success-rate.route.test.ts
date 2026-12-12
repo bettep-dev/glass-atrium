@@ -1,10 +1,10 @@
-// /api/agents/success-rate 매트릭스 9-type allowlist 회귀 테스트.
+// /api/agents/success-rate matrix 9-type allowlist regression test.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/agents.success-rate.route.test.ts
 //
-// Pinned invariant: 비코드 4종 (review/diagnosis/doc/cleanup)이 defensive guard 에
-// 탈락하지 않고 매트릭스 행으로 노출 — 5종 allowlist 시절 124행 무공시 누락의 재현 probe.
+// Pinned invariant: the 4 non-code types (review/diagnosis/doc/cleanup) are not dropped by the defensive guard
+// and are exposed as matrix rows — a reproduction probe of the 124 rows silently missing in the 5-type allowlist era.
 //
-// DB: real Postgres — seed agent 명이 suite 고유 → 응답을 agent 로 한정, cleanup 은 cid LIKE.
+// DB: real Postgres — seed agent names are suite-unique → responses scoped by agent, cleanup by cid LIKE.
 
 import test, { after, before, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -29,14 +29,14 @@ import { TASK_TYPES } from "../src/server/task-types.js";
 import { computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../src/server/timezone.js";
 import type { AgentSuccessRateResponse } from "../src/server/types/agents.js";
 
-// SUITE_MARKER — agent(응답 필터 키) + cid(cleanup 키) 양쪽에 삽입.
+// SUITE_MARKER — inserted into both agent (response filter key) + cid (cleanup key).
 const SUITE_MARKER = `sr-matrix-test-${randomUUID().slice(0, 8)}`;
-// window-edge probe seeds a second agent — 얘도 registry gate 를 통과해야 함.
+// window-edge probe seeds a second agent — it must pass the registry gate too.
 const BOUNDARY_AGENT = `${SUITE_MARKER}-win`;
 
-// Registry fixture — 두 seed agent 를 멤버로 넣어, 정규 membership gate
-// (loadAgentRegistry → buildAgentMembershipFilter)가 실제 ~/.claude 레지스트리
-// 대신 이 fixture 를 기준으로 seed 행을 보존하게 만든다(hermeticity).
+// Registry fixture — puts both seed agents in as members so the regular membership gate
+// (loadAgentRegistry → buildAgentMembershipFilter) keeps seed rows based on this fixture instead of
+// the real ~/.claude registry (hermeticity).
 const REGISTRY_FIXTURE = {
   $schema: "agent-registry",
   version: "1.1",
@@ -50,8 +50,8 @@ let app: FastifyInstance;
 let tmpRoot: string;
 
 before(async () => {
-  // Hermetic registry — gate 를 fixture 로 향하게 하고, loadAgentRegistry 가
-  // ambient ~/.claude 레지스트리가 아닌 fixture 를 캐시하도록 route 등록 이전에 설정.
+  // Hermetic registry — points the gate at the fixture, set before route registration so loadAgentRegistry
+  // caches the fixture rather than the ambient ~/.claude registry.
   tmpRoot = await mkdtemp(join(tmpdir(), "sr-matrix-registry-"));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
@@ -70,7 +70,7 @@ after(async () => {
   } catch {
     // best-effort
   }
-  // DB scrub — seed 행만 제거(cid 에 SUITE_MARKER). 동시 세션 행 보존.
+  // DB scrub — removes only seed rows (SUITE_MARKER in cid). Keeps concurrent session rows.
   try {
     const prisma = getPrisma();
     await prisma.$executeRaw`
@@ -85,8 +85,8 @@ after(async () => {
   await rm(tmpRoot, { recursive: true, force: true });
 });
 
-// 9 행 적재 — 단일 seed agent × 9 task_type 각 1행(done) → 매트릭스 한 행에 9 셀.
-// record_ts 분 단위 offset — dedup(record_ts, agent, task_type) 무충돌 + 90d window 내.
+// Loads 9 rows — single seed agent × 1 row (done) per each of the 9 task_types → 9 cells in one matrix row.
+// record_ts minute offsets — no dedup (record_ts, agent, task_type) collision + inside the 90d window.
 async function seedNineTaskTypes(): Promise<void> {
   const prisma = getPrisma();
   for (let i = 0; i < TASK_TYPES.length; i++) {
@@ -106,7 +106,7 @@ async function seedNineTaskTypes(): Promise<void> {
   }
 }
 
-test("success-rate: canonical 9 task_type 전부 응답에 노출 (비코드 4종 silent drop 회귀 차단)", async () => {
+test("success-rate: all 9 canonical task_types exposed in the response (blocks the silent-drop regression of the 4 non-code types)", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/agents/success-rate?days=90",
@@ -118,16 +118,16 @@ test("success-rate: canonical 9 task_type 전부 응답에 노출 (비코드 4�
   assert.strictEqual(
     seedRows.length,
     TASK_TYPES.length,
-    `seed agent 행 수 ${TASK_TYPES.length} (silent drop 없음)`,
+    `seed agent row count ${TASK_TYPES.length} (no silent drop)`,
   );
 
   const returnedTypes = new Set(seedRows.map((r) => r.task_type));
   for (const tt of TASK_TYPES) {
-    assert.ok(returnedTypes.has(tt), `task_type '${tt}' 매트릭스 노출`);
+    assert.ok(returnedTypes.has(tt), `task_type '${tt}' exposed in the matrix`);
   }
 });
 
-test("success-rate: seed 행 집계값 (success/total=1 · success_rate=1)", async () => {
+test("success-rate: seed row aggregates (success/total=1 · success_rate=1)", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/agents/success-rate?days=90",
@@ -143,8 +143,8 @@ test("success-rate: seed 행 집계값 (success/total=1 · success_rate=1)", asy
   }
 });
 
-test("success-rate: truncated 플래그 — boolean 상시 emit + live 그룹 수 oracle 일치", async () => {
-  // FE 매트릭스 disclosure 계약 — 플래그는 행 수와 무관하게 항상 boolean emit.
+test("success-rate: truncated flag — boolean always emitted + matches the live group count oracle", async () => {
+  // FE matrix disclosure contract — the flag is always emitted as a boolean regardless of row count.
   const res = await app.inject({
     method: "GET",
     url: "/api/agents/success-rate?days=90",
@@ -154,11 +154,11 @@ test("success-rate: truncated 플래그 — boolean 상시 emit + live 그룹 �
   assert.strictEqual(
     typeof body.truncated,
     "boolean",
-    "truncated 필드 boolean 상시 존재",
+    "truncated field always present as a boolean",
   );
 
-  // oracle — 동일 윈도우(days=90 → bucket-tz today-89d..today)의 (agent, task_type, bucket-tz 일자) 그룹 수.
-  // truncated = LIMIT 포화(rows.length >= cap) ⇔ 그룹 수 >= cap.
+  // oracle — group count of (agent, task_type, bucket-tz day) in the same window (days=90 → bucket-tz today-89d..today).
+  // truncated = LIMIT saturation (rows.length >= cap) ⇔ group count >= cap.
   const prisma = getPrisma();
   const today = computeBucketTzToday(new Date());
   const groupRows = await prisma.$queryRaw<Array<{ total: bigint }>>`
@@ -173,7 +173,7 @@ test("success-rate: truncated 플래그 — boolean 상시 emit + live 그룹 �
   assert.strictEqual(
     body.truncated,
     groupCount >= SUCCESS_RATE_LIMIT,
-    `truncated = (그룹 수 ${groupCount} >= cap ${SUCCESS_RATE_LIMIT})`,
+    `truncated = (group count ${groupCount} >= cap ${SUCCESS_RATE_LIMIT})`,
   );
 });
 

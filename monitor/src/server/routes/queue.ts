@@ -92,7 +92,11 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       route: "/api/queue/sessions/register",
       schema: registerRouteBodySchema,
       input: request.body,
-      work: (body): Promise<object> => ("cwd" in body ? registerSession(body, homeDir) : putSessionName(body).then(() => ({ ok: true }))),
+      work: (body): Promise<object> => {
+        const isRegister = "cwd" in body;
+        setAuditTarget(request, { sessionId: body.sessionId, kind: isRegister ? "register" : "name" });
+        return isRegister ? registerSession(body, homeDir) : putSessionName(body).then(() => ({ ok: true }));
+      },
     }),
   );
   app.post("/api/queue/sessions/deregister", POST_ROUTE_OPTIONS, async (request, reply) =>
@@ -100,7 +104,10 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       route: "/api/queue/sessions/deregister",
       schema: deregisterBodySchema,
       input: request.body,
-      work: (body) => deregisterSession(body).then((result) => ({ ok: true, ...result })),
+      work: (body) => {
+        setAuditTarget(request, { sessionId: body.sessionId });
+        return deregisterSession(body).then((result) => ({ ok: true, ...result }));
+      },
     }),
   );
 }

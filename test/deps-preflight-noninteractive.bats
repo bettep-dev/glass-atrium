@@ -83,11 +83,86 @@ teardown() {
 @test "D2: ga_homebrew_install body runs the official curl|bash Homebrew installer" {
   local body
   body="$(declare -f ga_homebrew_install)"
-  # real in-process execution: /bin/bash -c "$(curl … install.sh)" (expanded HERE).
-  # SECURITY: the installer URL is a SUPPLY-CHAIN pin and this is its sole assertion repo-wide —
-  # swapping the host in ga-deps.sh must red here (core-security.md Dependency Auditing, OWASP A03).
-  [[ "${body}" == *'/bin/bash -c'* ]] \
-    && [[ "${body}" == *'curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'* ]]
+  # real in-process execution: the script is fetched in THIS shell, then run with /bin/bash -c.
+  # The installer URL is pinned here as the one assertion repo-wide — swapping the host in
+  # ga-deps.sh must red here.
+  [[ "${GA_HOMEBREW_INSTALL_URL}" == 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh' ]] || return 1
+  [[ "${body}" == *'/bin/bash -c'* ]] || return 1
+  [[ "${body}" == *'curl -fsSL "${GA_HOMEBREW_INSTALL_URL}"'* ]] || return 1
+}
+
+# A PATH-stub directory with a recording curl/sh/npm; each appends its argv to CALLS.
+# STUB_SH_RC / STUB_NPM_RC set the exit status; curl prints a tiny script unless
+# STUB_CURL_EMPTY is set, and exits STUB_CURL_RC.
+installer_stubs() {
+  local bin="${SANDBOX}/bin"
+  mkdir -p "${bin}"
+  CALLS="${SANDBOX}/calls.log"
+  : >"${CALLS}"
+  cat >"${bin}/sh" <<STUB
+#!/bin/bash
+printf 'sh %s\\n' "\$*" >>"${CALLS}"
+exit "\${STUB_SH_RC:-0}"
+STUB
+  cat >"${bin}/npm" <<STUB
+#!/bin/bash
+printf 'npm %s\\n' "\$*" >>"${CALLS}"
+exit "\${STUB_NPM_RC:-0}"
+STUB
+  cat >"${bin}/curl" <<STUB
+#!/bin/bash
+printf 'curl %s\\n' "\$*" >>"${CALLS}"
+[[ -n "\${STUB_CURL_EMPTY:-}" ]] || printf 'echo ran-installer\\n'
+exit "\${STUB_CURL_RC:-0}"
+STUB
+  chmod +x "${bin}/sh" "${bin}/npm" "${bin}/curl"
+  PATH="${bin}:${PATH}"
+}
+
+@test "D2: ga_homebrew_install names its source first and fails when the download fails" {
+  installer_stubs
+  local rc=0
+  STUB_CURL_RC=22 ga_homebrew_install 2>"${SANDBOX}/err" || rc=$?
+  [[ "${rc}" -eq 1 ]] || return 1
+  grep -qF "Fetching the Homebrew installer script from ${GA_HOMEBREW_INSTALL_URL}" "${SANDBOX}/err" || return 1
+  grep -qF 'download failed' "${SANDBOX}/err" || return 1
+}
+
+@test "D2: ga_homebrew_install fails on an empty download instead of running an empty script" {
+  installer_stubs
+  local rc=0
+  STUB_CURL_EMPTY=1 ga_homebrew_install 2>"${SANDBOX}/err" || rc=$?
+  [[ "${rc}" -eq 1 ]] || return 1
+  grep -qF 'download was empty' "${SANDBOX}/err" || return 1
+}
+
+@test "claude CLI: the native installer and the npm fallback both install the pinned version" {
+  installer_stubs
+  local rc=0
+  GA_CLAUDE_CLI_VERSION=9.8.7 STUB_SH_RC=1 ga_claude_install 2>"${SANDBOX}/err" || rc=$?
+  [[ "${rc}" -eq 0 ]] || return 1
+  grep -qxF "curl -fsSL ${GA_CLAUDE_INSTALL_URL}" "${CALLS}" || return 1
+  grep -qxF 'sh -s -- 9.8.7' "${CALLS}" || return 1
+  grep -qxF 'npm i -g @anthropic-ai/claude-code@9.8.7' "${CALLS}" || return 1
+  grep -qF "Fetching the claude CLI 9.8.7 installer from ${GA_CLAUDE_INSTALL_URL}" "${SANDBOX}/err" || return 1
+  grep -qF 'Fetching @anthropic-ai/claude-code@9.8.7 from the npm registry' "${SANDBOX}/err" || return 1
+}
+
+@test "claude CLI: a successful native install skips the npm fallback" {
+  installer_stubs
+  ga_claude_install 2>/dev/null
+  grep -qxF "sh -s -- ${GA_CLAUDE_CLI_VERSION}" "${CALLS}" || return 1
+  ! grep -q '^npm ' "${CALLS}" || return 1
+}
+
+@test "consent summary labels name each installer's source and the pinned claude CLI version" {
+  run ga_label_homebrew_install
+  [[ "${output}" == *"${GA_HOMEBREW_INSTALL_URL}"* ]] || return 1
+  [[ "${output}" == *'not version-pinned'* ]] || return 1
+  GA_CLAUDE_CLI_VERSION=9.8.7 run ga_label_claude_cli_install
+  [[ "${output}" == *'claude CLI 9.8.7'* ]] || return 1
+  [[ "${output}" == *"${GA_CLAUDE_INSTALL_URL}"* ]] || return 1
+  [[ "${output}" == *'@anthropic-ai/claude-code@9.8.7'* ]] || return 1
 }
 
 # === D1 — ga_cmd_brew_batch stays a clean formula list (no --no-ask threaded in) =====

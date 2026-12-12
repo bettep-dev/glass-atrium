@@ -1,5 +1,5 @@
-// invocations mapper 단위 테스트 — SubagentStart 30d count 를 /api/agents/summary 에 노출.
-// 두 helper 모두 순수 함수 → DB 의존 없음.
+// invocations mapper unit tests — exposes the SubagentStart 30d count on /api/agents/summary.
+// Both helpers are pure functions → no DB dependency.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import {
 } from "../src/server/routes/agents.js";
 import { TASK_TYPES } from "../src/server/task-types.js";
 
-// SummaryOutcomeDbRow shape factory (interface 은 module-private → boundary 에서 cast).
+// SummaryOutcomeDbRow shape factory (the interface is module-private → cast at the boundary).
 function makeOutcomeRow(
   overrides: Record<string, unknown> = {},
 ): Parameters<typeof rowToSummaryItem>[0] {
@@ -27,7 +27,7 @@ function makeOutcomeRow(
   } as Parameters<typeof rowToSummaryItem>[0];
 }
 
-// rowToSummaryItem 이 요구하는 최소 context bag factory.
+// Minimal context bag factory required by rowToSummaryItem.
 function makeCtx(
   overrides: Partial<Parameters<typeof rowToSummaryItem>[1]> = {},
 ): Parameters<typeof rowToSummaryItem>[1] {
@@ -45,7 +45,7 @@ function makeCtx(
   };
 }
 
-test("buildInvocationsMap: bigint COUNT → number Map · 다중 agent 보존", () => {
+test("buildInvocationsMap: bigint COUNT → number Map · multiple agents preserved", () => {
   const rows = [
     { agent_type: "react-dev", invocations: 471n },
     { agent_type: "reporter", invocations: 307n },
@@ -59,22 +59,22 @@ test("buildInvocationsMap: bigint COUNT → number Map · 다중 agent 보존", 
   assert.strictEqual(map.get("planner"), 281);
 });
 
-test("buildInvocationsMap: 빈 rows → 빈 Map (서버 부트 직후 또는 0-record window)", () => {
+test("buildInvocationsMap: empty rows → empty Map (right after server boot or a 0-record window)", () => {
   const map = buildInvocationsMap([]);
   assert.strictEqual(map.size, 0);
 });
 
-test("buildInvocationsMap: 0 카운트 preserved (NULL 아님 — 명시적 0 spawn 시그널)", () => {
-  // 실 SQL 은 GROUP BY 후 0-count row 가 자연스럽게 결과에 포함되지 않지만,
-  // 향후 LEFT JOIN 변경 가능성을 고려해 0 → 0 매핑 invariant 명시.
+test("buildInvocationsMap: 0 count preserved (not NULL — an explicit 0-spawn signal)", () => {
+  // The real SQL naturally doesn't include 0-count rows after GROUP BY, but
+  // the 0 → 0 mapping invariant is stated in view of a possible future LEFT JOIN change.
   const rows = [{ agent_type: "dormant-agent", invocations: 0n }];
   const map = buildInvocationsMap(rows);
   assert.strictEqual(map.get("dormant-agent"), 0);
-  // Map.has 가 true — 0 과 null 의 의미 분리 (저활용 vs outcomes-only).
+  // Map.has is true — separates the meanings of 0 and null (underused vs outcomes-only).
   assert.strictEqual(map.has("dormant-agent"), true);
 });
 
-test("rowToSummaryItem: invocationsByAgent Map hit → invocations_30d 값 그대로", () => {
+test("rowToSummaryItem: invocationsByAgent Map hit → invocations_30d value as is", () => {
   const row = makeOutcomeRow({ agent: "react-dev" });
   const ctx = makeCtx({
     invocationsByAgent: new Map([["react-dev", 471]]),
@@ -83,8 +83,8 @@ test("rowToSummaryItem: invocationsByAgent Map hit → invocations_30d 값 그�
   assert.strictEqual(item.invocations_30d, 471);
 });
 
-test("rowToSummaryItem: Map miss → invocations_30d null (outcomes-only agent 의미)", () => {
-  // orchestrator 같은 outcome 만 발생하고 SubagentStart 대상 아닌 agent.
+test("rowToSummaryItem: Map miss → invocations_30d null (meaning an outcomes-only agent)", () => {
+  // An agent like orchestrator that only produces outcomes and isn't a SubagentStart target.
   const row = makeOutcomeRow({ agent: "orchestrator" });
   const ctx = makeCtx({
     invocationsByAgent: new Map([["react-dev", 471]]),
@@ -94,19 +94,19 @@ test("rowToSummaryItem: Map miss → invocations_30d null (outcomes-only agent �
 });
 
 test("rowToSummaryItem: Map hit with 0 → invocations_30d 0 (NOT coerced to null)", () => {
-  // 명시적 0 spawn = "최근 30일 호출 0회 · 저활용 후보" 의 정보 신호.
-  // null (outcomes-only) 과 0 (호출 가능하지만 0회) 의 의미 분리 invariant.
+  // An explicit 0 spawn = the information signal "0 calls in the last 30 days · underuse candidate".
+  // The invariant separating the meanings of null (outcomes-only) and 0 (callable but 0 calls).
   const row = makeOutcomeRow({ agent: "dormant-agent" });
   const ctx = makeCtx({
     invocationsByAgent: new Map([["dormant-agent", 0]]),
   });
   const item = rowToSummaryItem(row, ctx);
   assert.strictEqual(item.invocations_30d, 0);
-  // 핵심 invariant — falsy 통합 coerce 금지.
+  // Core invariant — no unified falsy coercion.
   assert.notStrictEqual(item.invocations_30d, null);
 });
 
-test("rowToSummaryItem: invocations_30d 추가 무관 · 기존 필드 (runs / success_pct / p95_ms) 보존", () => {
+test("rowToSummaryItem: unaffected by adding invocations_30d · existing fields (runs / success_pct / p95_ms) preserved", () => {
   const row = makeOutcomeRow({
     agent: "react-dev",
     runs: 100n,
@@ -120,7 +120,7 @@ test("rowToSummaryItem: invocations_30d 추가 무관 · 기존 필드 (runs / s
   });
   const item = rowToSummaryItem(row, ctx);
 
-  // 기존 contract 보존.
+  // Existing contract preserved.
   assert.strictEqual(item.agent_id, "react-dev");
   assert.strictEqual(item.agent_name, "react-dev");
   assert.strictEqual(item.runs, 100);
@@ -128,20 +128,20 @@ test("rowToSummaryItem: invocations_30d 추가 무관 · 기존 필드 (runs / s
   assert.strictEqual(item.cost, null);
   assert.strictEqual(item.p95_ms, 1234);
   assert.strictEqual(item.compatibility, "monitor running at 127.0.0.1:16145");
-  // 신규 필드.
+  // New field.
   assert.strictEqual(item.invocations_30d, 471);
 });
 
-test("rowToSummaryItem: success_pct 100 % 반올림 보존", () => {
-  // 0 denominator edge case — 분모 0 시 0 % (NaN 회피 invariant).
+test("rowToSummaryItem: success_pct 100 % rounding preserved", () => {
+  // 0 denominator edge case — 0 % when the denominator is 0 (NaN-avoidance invariant).
   const row = makeOutcomeRow({ runs: 0n, success_count: 0n, denom_count: 0n });
   const ctx = makeCtx();
   const item = rowToSummaryItem(row, ctx);
   assert.strictEqual(item.success_pct, 0);
 });
 
-test("rowToSummaryItem: matrix 분모 — needs_context 제외 + 별도 카운트 노출 (F21)", () => {
-  // 10 runs 중 needs_context 2 → 분모 8 (done+dwc+blocked+fail), success 6 → 75%.
+test("rowToSummaryItem: matrix denominator — needs_context excluded + exposed as a separate count", () => {
+  // 2 needs_context out of 10 runs → denominator 8 (done+dwc+blocked+fail), success 6 → 75%.
   const row = makeOutcomeRow({
     runs: 10n,
     success_count: 6n,
@@ -153,7 +153,7 @@ test("rowToSummaryItem: matrix 분모 — needs_context 제외 + 별도 카운�
   assert.strictEqual(item.needs_context_count, 2);
 });
 
-test("rowToSummaryItem: invocations ↔ invocations_30d alias 동치 (F25 deprecated alias)", () => {
+test("rowToSummaryItem: invocations ↔ invocations_30d alias equivalence (deprecated alias)", () => {
   const row = makeOutcomeRow({ agent: "react-dev" });
   const ctx = makeCtx({ invocationsByAgent: new Map([["react-dev", 42]]) });
   const item = rowToSummaryItem(row, ctx);
@@ -161,14 +161,14 @@ test("rowToSummaryItem: invocations ↔ invocations_30d alias 동치 (F25 deprec
   assert.strictEqual(item.invocations_30d, item.invocations);
 });
 
-test("rowToSummaryItem: status 'fail' last_result → error 분류", () => {
+test("rowToSummaryItem: status 'fail' last_result → error classification", () => {
   const row = makeOutcomeRow({ last_result: "fail" });
   const ctx = makeCtx();
   const item = rowToSummaryItem(row, ctx);
   assert.strictEqual(item.status, "error");
 });
 
-// SuccessRateDbRow shape factory (interface 은 module-private → boundary 에서 cast).
+// SuccessRateDbRow shape factory (the interface is module-private → cast at the boundary).
 function makeSuccessRateRow(
   overrides: Record<string, unknown> = {},
 ): Parameters<typeof mapSuccessRateRows>[0][number] {
@@ -185,29 +185,29 @@ function makeSuccessRateRow(
   } as Parameters<typeof mapSuccessRateRows>[0][number];
 }
 
-test("mapSuccessRateRows: canonical 9 task_type 전부 보존 (비코드 4종 silent drop 회귀 차단)", () => {
-  // red-team 재현: 5종 allowlist 시절 review/diagnosis/doc/cleanup 124행이 무공시 누락.
+test("mapSuccessRateRows: all 9 canonical task_types preserved (blocks the silent-drop regression of the 4 non-code types)", () => {
+  // Reproduction: in the 5-type allowlist era, 124 review/diagnosis/doc/cleanup rows went missing without notice.
   const rows = TASK_TYPES.map((tt) => makeSuccessRateRow({ task_type: tt }));
   const mapped = mapSuccessRateRows(rows);
 
-  assert.strictEqual(mapped.length, TASK_TYPES.length, "9행 모두 생존");
+  assert.strictEqual(mapped.length, TASK_TYPES.length, "all 9 rows survive");
   const survivedTypes = new Set(mapped.map((r) => r.task_type));
   for (const tt of TASK_TYPES) {
-    assert.ok(survivedTypes.has(tt), `task_type '${tt}' 보존`);
+    assert.ok(survivedTypes.has(tt), `task_type '${tt}' preserved`);
   }
 });
 
-test("mapSuccessRateRows: enum 표면 밖 task_type 만 drop (방어 guard 본래 목적 유지)", () => {
+test("mapSuccessRateRows: drops only task_types outside the enum surface (keeps the guard's original purpose)", () => {
   const rows = [
     makeSuccessRateRow({ task_type: "review" }),
-    makeSuccessRateRow({ task_type: "experiment" }), // 미래 migration 가상값
+    makeSuccessRateRow({ task_type: "experiment" }), // hypothetical future migration value
   ];
   const mapped = mapSuccessRateRows(rows);
   assert.strictEqual(mapped.length, 1);
   assert.strictEqual(mapped[0]?.task_type, "review");
 });
 
-test("mapSuccessRateRows: bigint → number 강제 + event_date YYYY-MM-DD + null success_rate pass-through", () => {
+test("mapSuccessRateRows: bigint → number coercion + event_date YYYY-MM-DD + null success_rate pass-through", () => {
   const mapped = mapSuccessRateRows([makeSuccessRateRow({ task_type: "doc" })]);
   const row = mapped[0];
   assert.ok(row);
