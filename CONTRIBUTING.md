@@ -184,7 +184,9 @@ a conflicted region requires. The pair below is the repair that works:
   any bundled file (agents/, autoagent/, rules/, scripts/, skills/, hooks/,
   scoped/, monitor/ …). The manifest is CI-gated: a stale one fails the
   `glass-atrium doctor` integrity check.
-- `scripts/pii-scan.sh --worktree-only` — must pass.
+- `scripts/pii-scan.sh --worktree-only` — must pass. It also flags credential
+  shapes (private key headers, GitHub / `sk-` / AWS / Slack tokens); a deliberate
+  fake token in a test fixture carries `# pii-scan: allow` on its own line.
 - `shellcheck` any shell files you touched.
 - Run the bats suites covering the directories you changed.
 

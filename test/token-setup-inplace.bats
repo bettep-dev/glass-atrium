@@ -36,7 +36,7 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 source "${GA}/scripts/lib/path-guard.sh"
 
 # Fake token (clearly non-real; the `sk-ant-` hyphens keep it off every secret-scan pattern).
-FULL_VAL="sk-ant-oat01batsfakevalue0000aaaa1111bbbb"
+FULL_VAL="sk-ant-oat01batsfakevalue0000aaaa1111bbbb" # pii-scan: allow (fake token)
 
 setup() {
   [[ -f "${GA}/lib/ga-env.sh" ]] || skip "lib not found: ${GA}/lib/ga-env.sh"
@@ -216,7 +216,7 @@ close_tty() { exec 9<&- 2>/dev/null || true; }
 @test "wrapped-paste: a value split across two lines renders byte-correct + never on argv (return 0)" {
   load_fns || return 1
   GA_AUTH_FORCE_TTY=1 # auto-run gate true; the paste-back models the copied WRAPPED display
-  local wrap_a="sk-ant-oat01batsfakevalue0000" wrap_b="aaaa1111bbbb"
+  local wrap_a="sk-ant-oat01batsfakevalue0000" wrap_b="aaaa1111bbbb" # pii-scan: allow (fake token)
   # the copied wrapped display arrives as TWO lines split at the wrap column (wrap_a+wrap_b == FULL_VAL).
   printf '%s\n%s\n' "${wrap_a}" "${wrap_b}" >"${SANDBOX}/tin"
   open_tty "${SANDBOX}/tin"

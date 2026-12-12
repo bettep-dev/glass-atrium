@@ -17,7 +17,8 @@ export type TierDomainKey =
   | "tier.worker_effort"
   | "tier.pre_verify_effort"
   | "tier.worker_max_output_tokens"
-  | "tier.pre_verify_max_output_tokens";
+  | "tier.pre_verify_max_output_tokens"
+  | "tier.cycle_max_budget_usd";
 
 // DB desired-state vs rendered daemon-config.json consumer view (D2 write-through).
 // 'pending-migration': a renamed domain's value was read from its PRE-rename row because the

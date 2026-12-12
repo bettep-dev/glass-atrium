@@ -6,7 +6,7 @@
 - **Admin-console system**: §12 (movement "Quiet Instrument") supersedes the clauses §12.11 lists; a class still on a retired look is marked deprecated in `base.css` and leaves with its last caller.
 - **스택**:
   - React 18 + JSX → esbuild precompile(`npm run build:jsx` → `public/dist/` · screen 은 `public/dist/screens/`). 로드 순서 tweaks-panel → ui → screens → app (window-global 의존).
-  - Tailwind CDN(JIT) + 런타임 `tailwind.config` 객체 · `rgb(var(--ink) / <alpha>)` 규약.
+  - Tailwind 3.4 정적 빌드 (`npm run build:css` → 커밋된 `public/styles/tailwind.css`) · 테마는 `public/tailwind-config.js` 의 `window.TAILWIND_CONFIG` 객체 · `rgb(var(--ink) / <alpha>)` 규약.
   - 아이콘: Lucide 0.469 를 `Icon` atom 으로만 (기본 size 16 · stroke 1.6). 손수 복사한 SVG path 금지.
   - 한 테마, dark — 값은 `tokens.css` `:root` 한 세트 (§3).
   - System map: mermaid 11 + svg-pan-zoom.
@@ -167,7 +167,7 @@
 
 - 새 **색/표면** 토큰은 kind A 로만 추가. kind B 는 length · scalar · shadow · z 에 한정.
 - line-height: control and table rows take `--lh-ctl` · `--lh-row`; text classes keep literals (§5.2).
-- **Tailwind role keys** (`index.html` → `tailwind.config`): padding `page` and `card-pad`; gap, margin and space take every other `--gap-*` role by name — no `page`, no `card`. Tests read the config as a syntax tree through `test/lib/role-keys.ts`.
+- **Tailwind role keys** (`public/tailwind-config.js` → `window.TAILWIND_CONFIG`): padding `page` and `card-pad`; gap, margin and space take every other `--gap-*` role by name — no `page`, no `card`. Tests read the config as a syntax tree through `test/lib/role-keys.ts`.
 
 ### 3.3 Tier 3 — COMPONENT (`window.UI` atom + `base.css` class)
 
@@ -212,7 +212,7 @@
 ### 3.4 소비 경로 · shadow 규칙
 
 - **Tailwind 유틸**: 매핑된 12색만 (`bg-elev` · `text-dim` · `border-line` …). 그 외 토큰은 class 안 `var()` 또는 inline style.
-- **CDN 런타임 class-scan 유지** (`index.html` → "Tailwind CDN (JIT) — viewer R6 path" 주석): PostCSS 빌드로 바꾸면 런타임 유틸이 조용히 빠진다.
+- **정적 빌드 + 문서 본문만 런타임**: 화면 유틸은 `public/src` 스캔으로 정적 CSS 에 들어간다 — class 를 더하면 `npm run build:css` (낡으면 `test/tailwind.static-css.unit.test.ts` 가 붉어짐). 변수로만 조립되는 class (`text-${tone}`) 는 스캔이 못 보므로 `tailwind.config.cjs` safelist 에 둔다. 저장된 HTML 문서 본문의 자체 class 는 어떤 소스에도 없어서, 뷰어가 그 문서에서만 벤더링된 런타임을 띄운다 (`tailwind-runtime-loader.js`).
 - **Shadow 는 `--shadow-*` 만**:
   - 떠 있는 면 (Recharts tooltip `tooltipStyle` · `.doc-stage-menu` · `.doc-toast`) = `--overlay-surface` + 1px `--line` + `--shadow-overlay`.
   - 하드코딩 그림자 finder (comma · space 문법 둘 다, 토큰 경유 `rgb(var(--…))` ring 제외): `grep -rnE "(boxShadow|box-shadow)[^;]*rgba?\([0-9]" public/src public/styles` → 허용 hit 은 `tweaks-panel.jsx` ×5 (§3.5) 뿐.
@@ -923,7 +923,7 @@
 
 - Figma Make · MCP-fed coding agent 가 이 문서를 소비할 때의 규칙. 자동 생성 레이아웃은 §1 철학과 §10 체크리스트로 검토한 뒤 머지한다.
 - **스택 사실 (코드 생성 전 필수)**:
-  - Tailwind CDN-JIT + 런타임 `tailwind.config` 객체. Tailwind v4 `@theme` / Oxide / OKLCH 가 **아니다** → `@theme` 자동 토큰 · `text-[var(…)]` 색 파싱 가정 불가.
+  - Tailwind 3.4 정적 빌드 + `public/tailwind-config.js` 테마 객체. Tailwind v4 `@theme` / Oxide / OKLCH 가 **아니다** → `@theme` 자동 토큰 · `text-[var(…)]` 색 파싱 가정 불가.
   - JSX 는 esbuild 로 precompile — `public/src` 의 `.jsx` 를 고치면 `npm run build:jsx` (`public/src/data/*.js` 는 빌드 없이 로드).
     - 새 `.jsx` 파일은 `package.json` → `build:jsx` 진입점 목록과 `index.html` 의 `dist/` script 태그에 함께 추가 — 목록 밖 파일은 빌드 · 로드되지 않는다.
   - UI 는 `window.UI` atom 으로 생성 (`Card` · `CardHead` · `SplitRow` · `DetailSurface` · `Badge` · `Table` · `StatRow` · `EmptyState` · `AgentName`).
@@ -983,7 +983,7 @@
 | `--gap-control` / `--gap-control-group` | 8 / 16 | toolbars, header line, card-head right slot: inside a group / between groups |
 | `--gap-chart-cell` | 2 | between cells of a heat grid or a swatch strip; nothing else |
 
-- Role keys (`index.html` → `tailwind.config`): padding `page`, `card-pad`; gap, margin and space every other role by name (`gap-control`, `space-y-section`, `mb-label`); no key is named `card`.
+- Role keys (`public/tailwind-config.js`): padding `page`, `card-pad`; gap, margin and space every other role by name (`gap-control`, `space-y-section`, `mb-label`); no key is named `card`.
 - Atom-owned padding, no inset role:
   - table cells → the cell atom; indented detail lines → the span cell's detail kind;
   - toolbars and captions → the `Table` caption slot and the `Card` bar slot; tiles and boxes → `Card` body blocks, rows or the stat row;

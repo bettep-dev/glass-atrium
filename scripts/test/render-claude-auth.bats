@@ -7,7 +7,7 @@
 
 RENDER_SH="${BATS_TEST_DIRNAME}/../render-claude-auth.sh"
 # Clears the plausible-shape guard (16+ chars, no whitespace or control chars); belongs to no account.
-PLAUSIBLE_VALUE='sk-ant-oat01-bats-sandbox-value'
+PLAUSIBLE_VALUE='sk-ant-oat01-bats-sandbox-value' # pii-scan: allow (fake token)
 
 setup() {
   [[ -f "${RENDER_SH}" ]] || skip "render-claude-auth.sh not found"
