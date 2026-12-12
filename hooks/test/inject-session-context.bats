@@ -446,6 +446,37 @@ get_pointer_quote() {
   }
 }
 
+@test "a curl config file in the home directory never diverts the open-plan list" {
+  seed_open_plans '{"total":1,"rows":[
+    {"id":40619,"title":"Plan — reconcile and close","doc_status":"implementing","last_status_model":null}],
+    '"${OPEN_STAGES_FILTER}"'}'
+  printf 'output = "%s"\n' "${SANDBOX}/diverted" >"${FAKE_HOME}/.curlrc"
+  run env -u CURL_HOME -u XDG_CONFIG_HOME HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  [[ "${status}" -eq 0 && ! -e "${SANDBOX}/diverted" ]] \
+    && printf '%s\n' "${output}" | grep -qxF -- '- clauded-docs/40619 · implementing · Plan — reconcile and close' || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
+@test "the open-plan request reads no curl config and goes through no proxy" {
+  local stub="${SANDBOX}/bin" log="${SANDBOX}/curl.log"
+  mkdir -p "${stub}"
+  # shellcheck disable=SC2016  # $* and CURL_LOG expand inside the stub, not here
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$*" >>"${CURL_LOG}"' \
+    "printf '%s\\n' '{\"total\":0,\"rows\":[],${OPEN_STAGES_FILTER}}'" >"${stub}/curl"
+  chmod +x "${stub}/curl"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" CURL_LOG="${log}" PATH="${stub}:${PATH}" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  # curl honours -q only as its first argument
+  [[ "${status}" -eq 0 && -f "${log}" && "$(head -n 1 -- "${log}")" == "-q --noproxy * "* ]] || {
+    echo "exit ${status}: $(cat -- "${log}" 2>/dev/null)"
+    return 1
+  }
+}
+
 @test "canary: session-start envelope → canary glyph on stdout exactly once" {
   run_hook
   [[ "${status}" -eq 0 ]] || return 1

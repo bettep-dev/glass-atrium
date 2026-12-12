@@ -88,7 +88,8 @@ get_open_plans() {
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310  # an unresolvable URL is the leg's fail-open answer
   url="$(get_monitor_docs_url)" || return 1
-  body="$(curl -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
+  # -q first and --noproxy '*': the list is read from this machine only, with no curlrc and no proxy in between
+  body="$(curl -q --noproxy '*' -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
   jq -r --argjson max "${OPEN_PLANS_MAX_ROWS}" --arg query "${OPEN_PLANS_QUERY}" "${OPEN_PLANS_JQ}" <<<"${body}"
 }
 
