@@ -45,6 +45,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   is not valid JSON, its `cycle_max_budget_usd` is rejected, or a per-call budget
   is not an amount, instead of running without the cycle budget or stopping
   mid-cycle.
+- Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
+  `date`.
 
 ## [1.0.5] - 2026-11-27
 
