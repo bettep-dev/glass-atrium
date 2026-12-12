@@ -45,6 +45,8 @@ export interface WikiSummary {
   last_cycle_started_at: string | null;
   // Whole hours elapsed since last_cycle_started_at (floor). null when no rows.
   hours_since_last_cycle: number | null;
+  // wiki-compile was switched off (`glass-atrium daemons off wiki-compile`) → its silence is not a missed cycle.
+  switched_off: boolean;
   timezone: "UTC";
 }
 

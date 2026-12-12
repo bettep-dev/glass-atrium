@@ -1,4 +1,4 @@
-// Regression tests for GET /api/outcomes/attribution-daily (Outcome 분석 ·
+// Regression tests for GET /api/outcomes/attribution-daily (Outcome analysis ·
 // AttributionHealthBlock backing endpoint).
 //
 // Runner: node:test (built-in) via tsx — MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/outcomes.attribution-daily.route.test.ts
@@ -24,12 +24,12 @@
 //       'synthesized' (phantom noise), while a BACKED one (real non-sentinel
 //       SubagentStop agent_event within ±5min) counts as genuine 'attribution_loss'.
 //
-// 테스트 인프라:
-//   - DB: real Postgres (DATABASE_URL from .env) — SUITE_MARKER 기반 cleanup
-//   - App: stripped Fastify (outcomes route 만 등록) + app.inject() — port binding 없음
-//   - 격리: seed 행을 cid 컬럼 SUITE_MARKER 로 표식 → delta 측정 + cleanup. backing
-//     agent_events 행은 agent_id 에 SUITE_MARKER 를 박아 동일하게 scrub.
-//   - 결정성: window summary 의 pre/post-seed DELTA 로 검증 → 동시 세션 행이 상수항으로 상쇄
+// Test infrastructure:
+//   - DB: real Postgres (DATABASE_URL from .env) — SUITE_MARKER-based cleanup
+//   - App: stripped Fastify (only the outcomes route registered) + app.inject() — no port binding
+//   - Isolation: seed rows are marked with SUITE_MARKER in the cid column → delta measurement + cleanup. Backing
+//     agent_events rows carry SUITE_MARKER in agent_id and are scrubbed the same way.
+//   - Determinism: verified via pre/post-seed DELTA of the window summary → concurrent session rows cancel out as constants
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -56,21 +56,21 @@ import type {
   OutcomesErrorBody,
 } from "../src/server/types/outcomes.js";
 
-// SUITE_MARKER — 각 seed 행 cid 컬럼에 박아 cleanup + delta 측정 기준으로 사용.
+// SUITE_MARKER — stamped into each seed row's cid column and used as the basis for cleanup + delta measurement.
 const SUITE_MARKER = `attr-daily-test-${randomUUID()}`;
 let app: FastifyInstance;
 
-// CHECK-canonical attribution_source → expected category (route 의 진실 매핑 거울,
-// route categorizeAttributionSource() 와 1:1 일치). budget-truncation 만 제외 —
-// pure-fn 레벨 검증 (아래 (f)/(g) 테스트, live CHECK 미admit 사유 그쪽 주석 참조).
-// subagent-stop-missing expected category 는 backing agent_events 유무 의존:
-// 이 표는 backing 없는 기본 seed 기준 → 'synthesized'(phantom 노이즈)
-// genuine attribution_loss 경로는 별도 backing-event seed 로 검증 — 아래 (e) 테스트
+// CHECK-canonical attribution_source → expected category (mirror of the route's truth mapping,
+// 1:1 with the route's categorizeAttributionSource()). Only budget-truncation is excluded —
+// verified at the pure-fn level ((f)/(g) tests below; see the comment there for why the live CHECK doesn't admit it).
+// The expected category of subagent-stop-missing depends on whether backing agent_events exist:
+// this table is based on the default seed without backing → 'synthesized' (phantom noise)
+// The genuine attribution_loss path is verified with a separate backing-event seed — test (e) below
 type Category = "healthy" | "attribution_loss" | "literal_omission" | "synthesized";
 
 const CANONICAL_SOURCE_CATEGORY: ReadonlyArray<readonly [string, Category]> = [
   ["hook-input", "healthy"],
-  // unbacked → 'synthesized' (phantom). genuine-loss 경로는 (e) 에서 backing 으로 검증.
+  // unbacked → 'synthesized' (phantom). The genuine-loss path is verified with backing in (e).
   ["subagent-stop-missing", "synthesized"],
   ["truncated_completion", "literal_omission"],
   ["completion-missing", "literal_omission"],
@@ -160,8 +160,8 @@ after(async () => {
   } catch {
     // best-effort
   }
-  // DB scrub — seed 행만 제거 · 동시 세션 행 보존. outcomes 는 cid 로, backing
-  // agent_events 는 agent_id 로 SUITE_MARKER 표식 → 양쪽 모두 정리.
+  // DB scrub — removes only seed rows · keeps concurrent session rows. outcomes are marked via cid, backing
+  // agent_events via agent_id with SUITE_MARKER → both cleaned up.
   try {
     const prisma = getPrisma();
     await prisma.$executeRaw`
@@ -171,7 +171,7 @@ after(async () => {
       DELETE FROM core.agent_events WHERE agent_id LIKE ${`%${SUITE_MARKER}%`}
     `;
   } catch (error) {
-    // surface, never throw — disconnect 도 시도해야 함.
+    // surface, never throw — must also attempt disconnect.
     console.error("[attr-daily-test cleanup] DB scrub failed:", error);
   }
   await unlockTableWrites("outcomes");
@@ -181,7 +181,7 @@ after(async () => {
   await rm(tmpRoot, { recursive: true, force: true });
 });
 
-// Window summary fetch helper — endpoint 의 7일 window summary 를 읽어 delta 측정.
+// Window summary fetch helper — reads the endpoint's 7-day window summary for delta measurement.
 async function fetchWindowSummary(): Promise<AttributionDailyResponse> {
   const res = await app.inject({
     method: "GET",
@@ -191,19 +191,19 @@ async function fetchWindowSummary(): Promise<AttributionDailyResponse> {
   return res.json() as AttributionDailyResponse;
 }
 
-// 첫 seed 배치 적재. record_ts 는 7일 window 안 + 미래 아님(NOW 직전) + 행별 distinct
-// (outcomes_dedup UNIQUE(record_ts, agent, task_type) 충돌 회피 — agent 도 행별로 다름).
-// 10 canonical(category 검증용) + 1 NULL(제외 검증용). cid = SUITE_MARKER 표식.
+// Loads the first seed batch. record_ts is inside the 7-day window + not in the future (just before NOW) + distinct per row
+// (avoids outcomes_dedup UNIQUE(record_ts, agent, task_type) collisions — agent differs per row too).
+// 10 canonical (for category checks) + 1 NULL (for exclusion checks). cid = SUITE_MARKER mark.
 async function seedFirstBatch(): Promise<void> {
   const prisma = getPrisma();
-  // canonical 10 행 — record_ts 를 1분 간격으로 어긋나게(NOW - (idx+2) hours) 두어
-  // window(7일) 내부에 안정적으로 배치 + dedup 충돌 회피.
+  // 10 canonical rows — record_ts staggered (NOW - (idx+2) hours) to place them
+  // stably inside the window (7 days) + avoid dedup collisions.
   for (let i = 0; i < CANONICAL_SOURCE_CATEGORY.length; i++) {
     const entry = CANONICAL_SOURCE_CATEGORY[i];
     if (entry === undefined) continue;
     const [source] = entry;
     const cid = `${SUITE_MARKER}-canon-${i}`;
-    const hoursAgo = i + 2; // 2..9 시간 전 — 모두 7일 window 내부.
+    const hoursAgo = i + 2; // 2..9 hours ago — all inside the 7-day window.
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary, attribution_source, cid)
@@ -217,7 +217,7 @@ async function seedFirstBatch(): Promise<void> {
          ${cid})
     `;
   }
-  // NULL attribution_source 행 — total 에서 제외되어야 함(delta 에 미반영).
+  // NULL attribution_source row — must be excluded from total (not reflected in the delta).
   await prisma.$executeRaw`
     INSERT INTO core.outcomes
       (record_ts, agent, task_type, result, summary, attribution_source, cid)
@@ -270,7 +270,7 @@ test("days out-of-set (45/abc/-7/7.5/91/0) → 400 invalid_param param='days'", 
 
 // (a) per-row sum invariant — universal property across ALL returned day points
 test("every day point satisfies healthy+attribution_loss+literal_omission+synthesized === total", async () => {
-  // seed 후 측정해 활동일이 반드시 존재하도록 보장(빈 series vacuous-pass 방지).
+  // Measured after seeding so an active day is guaranteed to exist (prevents an empty-series vacuous pass).
   await seedFirstBatch();
   const body = await fetchWindowSummary();
   assert.ok(body.days_series.length > 0, "seed guarantees at least one active day");
@@ -286,12 +286,12 @@ test("every day point satisfies healthy+attribution_loss+literal_omission+synthe
 
 // (d) categorize/pivot mapping + (b) NULL exclusion — via pre/post-seed delta
 test("seed delta: each canonical source → correct category · NULL excluded · total delta = 10", async () => {
-  // pre-seed snapshot. 동시 세션 행은 pre/post 양쪽에 동일하게 존재 → delta 에서 상쇄.
-  // (seedFirstBatch 는 이전 테스트에서 이미 호출됨 — 멱등 측정 위해 cleanup 후 재측정 대신
-  //  추가 11행 적재 후 증분 측정 · record_ts/agent/cid 가 distinct 라 dedup 무충돌)
+  // pre-seed snapshot. Concurrent session rows exist identically in pre/post → cancel out in the delta.
+  // (seedFirstBatch was already called by an earlier test — for idempotent measurement, instead of cleanup and re-measure,
+  //  load 11 more rows and measure the increment · record_ts/agent/cid are distinct, so no dedup collision)
   const before = sumCategories(await fetchWindowSummary());
 
-  // 두 번째 seed 배치(다른 cid suffix 라운드) — 기존 SUITE_MARKER 유지하되 distinct 행.
+  // Second seed batch (another cid suffix round) — keeps the existing SUITE_MARKER but distinct rows.
   await seedSecondBatch();
 
   const after = sumCategories(await fetchWindowSummary());
@@ -324,11 +324,11 @@ test("seed delta: each canonical source → correct category · NULL excluded ·
     EXPECTED_SEED_DELTA.synthesized,
     "synthesized delta (completion-synthesized + conversation-only + cron-derived + agent-id-missing + structuredoutput-derived)",
   );
-  // NULL 행은 total_attributed 에 미반영 → 11행 적재했지만 delta 는 10.
+  // NULL rows aren't reflected in total_attributed → 11 rows loaded but the delta is 10.
   assert.strictEqual(totalDelta, EXPECTED_SEED_DELTA.total, "total_attributed delta = 10 (NULL excluded)");
 });
 
-// window summary 4-category + total 추출 헬퍼.
+// Helper extracting the window summary's 4 categories + total.
 function sumCategories(body: AttributionDailyResponse): {
   healthy: number;
   attribution_loss: number;
@@ -336,7 +336,7 @@ function sumCategories(body: AttributionDailyResponse): {
   synthesized: number;
   total_attributed: number;
 } {
-  // window_summary 는 rate(분수)만 노출 → category 카운트는 days_series 합으로 재구성.
+  // window_summary exposes only rates (fractions) → category counts are reconstructed from the days_series sum.
   let healthy = 0;
   let attribution_loss = 0;
   let literal_omission = 0;
@@ -356,15 +356,15 @@ function sumCategories(body: AttributionDailyResponse): {
   };
 }
 
-// phantom 기대 seed 용 빈 band 탐색 — subagent-stop-missing 의 record_ts ±5분 안에
-// 실 SubagentStop 이 있으면 route 가 genuine loss 로 승격시켜 phantom 기대가 깨진다
-// (고정 offset 은 과거 실 활동과 충돌 가능 — 환경 결합 flake). agent_events 는
-// NOW 시점에만 append → seed 시점에 빈 과거 band 는 이후에도 빈다. ±6분 probe
-// (qualification ±5분 + inter-query 시계 드리프트 여유) · 전체 Stop 카운트(센티넬
-// 포함)는 비-센티넬 한정 qualification 의 보수적 상위집합.
+// Empty-band search for phantom-expected seeds — if a real SubagentStop exists within ±5 min of a subagent-stop-missing
+// record_ts, the route promotes it to a genuine loss and the phantom expectation breaks
+// (a fixed offset can collide with real past activity — an environment-coupled flake). agent_events is
+// appended only at NOW → a past band empty at seed time stays empty afterwards. ±6 min probe
+// (qualification ±5 min + headroom for inter-query clock drift) · the total Stop count (including
+// sentinels) is a conservative superset of the non-sentinel-only qualification.
 async function findUnbackedMinutesOffset(fromMinutes: number): Promise<number> {
   const prisma = getPrisma();
-  // step 17 — 인접 probe band(±6분) 비중첩 + 7일 fetch window 내부 유지.
+  // step 17 — adjacent probe bands (±6 min) don't overlap + stay inside the 7-day fetch window.
   for (let offset = fromMinutes; offset + 6 < 7 * 24 * 60; offset += 17) {
     const lowerMinutes = offset + 6;
     const upperMinutes = offset - 6;
@@ -382,8 +382,8 @@ async function findUnbackedMinutesOffset(fromMinutes: number): Promise<number> {
   throw new Error("no SubagentStop-free band inside the 7-day window");
 }
 
-// 두 번째 seed 배치 — 첫 배치와 동일 구성(10 canonical + 1 NULL)이되 record_ts/agent/cid
-// 모두 distinct 하여 dedup 무충돌. delta 측정 대상.
+// Second seed batch — same composition as the first (10 canonical + 1 NULL) but record_ts/agent/cid
+// all distinct, so no dedup collision. The delta measurement target.
 async function seedSecondBatch(): Promise<void> {
   const prisma = getPrisma();
   for (let i = 0; i < CANONICAL_SOURCE_CATEGORY.length; i++) {
@@ -391,8 +391,8 @@ async function seedSecondBatch(): Promise<void> {
     if (entry === undefined) continue;
     const [source] = entry;
     const cid = `${SUITE_MARKER}-b2-canon-${i}`;
-    // subagent-stop-missing 은 phantom(=synthesized) 기대 → 빈 band 필수. 나머지
-    // source 는 backing 무관 분류 → 고정 offset(첫 배치 시간 단위와 비중첩) 유지.
+    // subagent-stop-missing is expected phantom (=synthesized) → an empty band is required. The other
+    // sources are classified regardless of backing → keep a fixed offset (not overlapping the first batch's hour units).
     const minutesAgo =
       source === "subagent-stop-missing" ? await findUnbackedMinutesOffset(620) : i + 600;
     await prisma.$executeRaw`
@@ -430,19 +430,19 @@ test("subagent-stop-missing: unbacked → synthesized, backed by real SubagentSt
 
   const after = sumCategories(await fetchWindowSummary());
 
-  // 한 행만 backing agent_event(genuine) → attribution_loss +1.
+  // Only one row has a backing agent_event (genuine) → attribution_loss +1.
   assert.strictEqual(
     after.attribution_loss - before.attribution_loss,
     1,
     "only the BACKED subagent-stop-missing row counts as genuine attribution_loss",
   );
-  // unbacked subagent-stop-missing + sentinel-backed 행은 phantom → synthesized +2.
+  // The unbacked subagent-stop-missing + sentinel-backed rows are phantom → synthesized +2.
   assert.strictEqual(
     after.synthesized - before.synthesized,
     2,
     "unbacked + sentinel-agent-backed subagent-stop-missing rows fold to synthesized",
   );
-  // 3 outcomes 모두 비-NULL → total_attributed +3.
+  // All 3 outcomes are non-NULL → total_attributed +3.
   assert.strictEqual(
     after.total_attributed - before.total_attributed,
     3,
@@ -450,16 +450,16 @@ test("subagent-stop-missing: unbacked → synthesized, backed by real SubagentSt
   );
 });
 
-// genuine/phantom 검증용 3 outcome + 1 backing agent_event seed:
-//   (1) backed: subagent-stop-missing + 같은 시각(±5min) 실 SubagentStop(non-sentinel
+// 3 outcomes + 1 backing agent_event seed for genuine/phantom checks:
+//   (1) backed: subagent-stop-missing + a real SubagentStop at the same time (±5min) (non-sentinel
 //       agent_type) → genuine attribution_loss.
-//   (2) unbacked: subagent-stop-missing, 매칭 agent_event 없음 → phantom → synthesized.
+//   (2) unbacked: subagent-stop-missing, no matching agent_event → phantom → synthesized.
 //   (3) sentinel-backed: subagent-stop-missing + SubagentStop(agent_type=
-//       'subagent_stop_missing' 센티넬) → 실 서브에이전트 아님 → phantom → synthesized.
+//       'subagent_stop_missing' sentinel) → not a real subagent → phantom → synthesized.
 async function seedGenuineAndPhantomLoss(): Promise<void> {
   const prisma = getPrisma();
 
-  // (1) genuine — outcome + 1분 전 backing SubagentStop(non-sentinel agent_type).
+  // (1) genuine — outcome + a backing SubagentStop 1 minute earlier (non-sentinel agent_type).
   const genuineCid = `${SUITE_MARKER}-genuine`;
   await prisma.$executeRaw`
     INSERT INTO core.outcomes
@@ -473,8 +473,8 @@ async function seedGenuineAndPhantomLoss(): Promise<void> {
        'subagent-stop-missing',
        ${genuineCid})
   `;
-  // ±5min window 내부(outcome record_ts 119분 전) · non-sentinel agent_type · agent_id
-  // 에 SUITE_MARKER → cleanup 표식. event_name='SubagentStop'.
+  // Inside the ±5min window (119 minutes before the outcome record_ts) · non-sentinel agent_type · SUITE_MARKER in
+  // agent_id → cleanup mark. event_name='SubagentStop'.
   await prisma.$executeRaw`
     INSERT INTO core.agent_events (event_ts, event_name, agent_id, agent_type)
     VALUES
@@ -484,7 +484,7 @@ async function seedGenuineAndPhantomLoss(): Promise<void> {
        'dev-nestjs')
   `;
 
-  // (2) unbacked — outcome 만(매칭 agent_event 없음). phantom 기대 → 빈 band 필수.
+  // (2) unbacked — outcome only (no matching agent_event). Expected phantom → an empty band is required.
   const phantomMinutes = await findUnbackedMinutesOffset(200);
   await prisma.$executeRaw`
     INSERT INTO core.outcomes
@@ -499,9 +499,9 @@ async function seedGenuineAndPhantomLoss(): Promise<void> {
        ${`${SUITE_MARKER}-phantom`})
   `;
 
-  // (3) sentinel-backed — outcome + SubagentStop 이지만 agent_type 이 센티넬 → genuine
-  // 아님. phantom 기대 → 빈 band 필수 ((2) band 와 +17 비중첩 — 자체 센티넬 event 가
-  // (2) 의 qualification band 에 진입하지 않음).
+  // (3) sentinel-backed — outcome + SubagentStop but agent_type is the sentinel → not genuine.
+  // Expected phantom → an empty band is required (+17 non-overlapping with the (2) band — its own sentinel event
+  // doesn't enter (2)'s qualification band).
   const sentinelMinutes = await findUnbackedMinutesOffset(phantomMinutes + 17);
   await prisma.$executeRaw`
     INSERT INTO core.outcomes

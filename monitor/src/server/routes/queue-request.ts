@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptio
 import type { z } from "zod";
 
 import { respondDbFailure } from "../db-failure.js";
-import { setAuditTarget } from "../middleware/audit-log.js";
+import { setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueEnvironmentError, QueueRequestError } from "../queue/errors.js";
 import { IMAGE_BYTES_MAX, type ImageView, UPLOAD_CONTENT_TYPES } from "../queue/images.js";
 import { parseIdParam } from "../route-params.js";
@@ -74,7 +74,14 @@ export async function handleParsed<S extends z.ZodType, R>(
     const issues = parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: getIssueMessage(issue) }));
     return reply.code(400).send({ error: "invalid_input", issues });
   }
+  setParsedSession(request, parsed.data);
   return handleQueueRequest(request, reply, { route: spec.route, work: () => spec.work(parsed.data) });
+}
+
+// The session a validated input names (a session-side body or query) → the audit row's actor on a session route
+function setParsedSession(request: FastifyRequest, data: unknown): void {
+  const sessionId: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "sessionId") : undefined;
+  if (typeof sessionId === "string") setAuditSession(request, sessionId);
 }
 
 // Zod names an unknown key in its message, and a key name may be caller text (a captured line) → never repeated

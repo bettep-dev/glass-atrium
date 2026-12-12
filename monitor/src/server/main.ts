@@ -83,8 +83,8 @@ async function main(): Promise<void> {
     process.exit(1);
   });
 
-  // pg session timezone UTC 검증을 app.listen 이전 실행 = DB gate: DB unavailable 이면 :16145 bind 전 fatal exit(1) → launchd respawn.
-  // db.ts connectionTimeoutMillis:5000 이 pre-listen connect 를 5s bound → bootstrap early-liveness probe 통과; UTC 아니어도 fatal exit → drift 무음 지속 차단.
+  // Verify the pg session timezone is UTC before app.listen = DB gate: if the DB is unavailable, fatal exit(1) before binding :16145 → launchd respawn.
+  // db.ts connectionTimeoutMillis:5000 bounds the pre-listen connect to 5s → passes the bootstrap early-liveness probe; a non-UTC session also exits fatally → drift never persists silently.
   try {
     await assertSessionTimezoneIsUtc();
     app.log.info("pg session timezone verification passed (UTC)");
@@ -93,8 +93,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // boot-stage pool pre-warm — cold-start latency 제거 (app.listen 이전, DB gate 직후).
-  // db.ts idleTimeoutMillis:0 + min:1 은 reactive only → 여기서 첫 커넥션 생성; Prisma 7 per-query-shape JS compile 을 미리 지불해 실제 첫 요청은 무비용.
+  // boot-stage pool pre-warm — removes cold-start latency (before app.listen, right after the DB gate).
+  // db.ts idleTimeoutMillis:0 + min:1 is reactive only → the first connection is created here; the Prisma 7 per-query-shape JS compile is paid up front so the real first request costs nothing.
   await prewarmPool(app);
 
   // before listen → no queue route serves a session name the name rule refuses; fatal like the DB gate, never served unchecked
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // DB gate + pre-warm 통과 후에만 포트 bind — DB unavailable 은 여기 도달 전 exit
+  // bind the port only after the DB gate + pre-warm pass — an unavailable DB exits before reaching here
   await app.listen({ host: HOST, port: PORT });
   app.log.info(`listening on http://${HOST}:${PORT}`);
 
@@ -120,10 +120,10 @@ async function main(): Promise<void> {
     app.log.error({ err: error }, "remote access start failed — remote listener stays closed");
   }
 
-  // boot-stage chromium launch probe — playwright 업그레이드 후 브라우저 바이너리 드리프트를 부팅 시점에 loud 표면화 (/api/health browser 필드 + health 카드).
+  // boot-stage chromium launch probe — surfaces browser binary drift after a playwright upgrade loudly at boot (/api/health browser field + health card).
   await probeStartupBrowser(app);
 
-  // boot-stage html_path ↔ document-root 정합 감사 — root 이동 후 잔존 행을 기동 시점에 loud 표면화 (비치명)
+  // boot-stage html_path ↔ document-root consistency audit — surfaces rows left behind after a root move loudly at startup (non-fatal)
   await auditHtmlRootAtBoot(app);
 }
 
@@ -151,9 +151,9 @@ async function probeStartupBrowser(app: FastifyInstance): Promise<void> {
  */
 async function prewarmPool(app: FastifyInstance): Promise<void> {
   try {
-    // 1) 커넥션 생성 + SELECT 1 shape compile (min:1 floor 가 유지할 첫 커넥션 확보)
+    // 1) create the connection + compile the SELECT 1 shape (secures the first connection the min:1 floor will keep)
     await getPrisma().$queryRaw`SELECT 1`;
-    // 2) hot-route self-call — app.inject = 외부 TCP/port 노출 없이 in-process handler 실행 · 한 route 실패가 다른 warmup 미차단
+    // 2) hot-route self-call — app.inject = runs the handler in-process with no external TCP/port exposure · one route failing does not block the other warmups
     const unwarmed = await warmHotRoutes(app, PORT);
     if (unwarmed.length > 0) {
       app.log.warn({ unwarmed }, "pool pre-warm incomplete — these hot routes did not answer 2xx");
@@ -161,7 +161,7 @@ async function prewarmPool(app: FastifyInstance): Promise<void> {
     }
     app.log.info("pool pre-warm complete");
   } catch (error) {
-    // log+continue: pre-warm 은 성능 최적화일 뿐 정합성 요건 아님 → 실패해도 boot 진행
+    // log+continue: pre-warm is only a performance optimization, not a correctness requirement → boot proceeds even if it fails
     app.log.warn({ err: error }, "pool pre-warm failed — cold-start optimization not applied (normal operation preserved)");
   }
 }

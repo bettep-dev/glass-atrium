@@ -47,6 +47,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
   tracked set outgrows a single 128 KiB command-line argument.
+- `install.sh` checks the bundle's `apply-spine.sh` and `path-guard.sh` against
+  the manifest before loading them, and refuses to install a release older than
+  the installed one unless `--allow-downgrade` (or `GA_ALLOW_DOWNGRADE=1`) is
+  given.
+- The dependency preflight prints where each external installer is fetched from
+  before running it, installs a pinned claude CLI version
+  (`GA_CLAUDE_CLI_VERSION`), and fails the Homebrew step when its installer
+  download fails or is empty.
+- The pricing self-refresh writes a newer repo copy to
+  `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
+  tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.
+
+### Fixed
+
+- Rendered launchd plists keep a root path with spaces as one word in their
+  `bash -c` commands.
+- `progress-tracker.sh` writes progress files under `$CLAUDE_CONFIG_DIR` (else
+  `~/.claude`) instead of a fixed `~/.claude-personal` directory.
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output
   notes, now reach the agent as hook context instead of only the debug log.
 - The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
@@ -63,6 +81,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
+- The daemon runs the green test-suite gate before a trial graduation applies a
+  single proposal, not only on the batch path; the operator approve stays exempt.
+- Monitor audit rows of session-side queue routes name the calling session as
+  the actor, and session register/deregister calls now write audit rows.
+- The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
+  with no next run, instead of Overdue.
+- `glass-atrium daemons list` shows whether launchd has each job loaded beside
+  its switch, and reports a switch value that is neither true nor false.
+- The `daemons` usage message stays on one line, and the `--load-launchd`
+  dry-run summary counts only the jobs it would load.
 
 ## [1.0.5] - 2026-11-27
 

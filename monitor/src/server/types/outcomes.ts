@@ -98,7 +98,7 @@ export interface OutcomeSearchRow {
   attribution_source: string | null;
   // QA-review score string (shape cov=N,ins=N,instr=N,clar=N). NULL for non-QA rows — FE renders no dots.
   qa_score: string | null;
-  // NULL = 열린 행 (legacy 행 포함) → done_with_concerns amber 유지. 비-NULL = 종결 시각.
+  // NULL = open row (legacy rows included) → done_with_concerns stays amber. Non-NULL = close time.
   closed_at: string | null;
 }
 
@@ -150,7 +150,7 @@ export interface OutcomeDetailResponse {
   qa_score: string | null;
   // Full markdown body (no truncation) — null when DB column is NULL.
   body_md: string | null;
-  // NULL = 열린 행 (legacy 행 포함) → done_with_concerns amber 유지. 비-NULL = 종결 시각.
+  // NULL = open row (legacy rows included) → done_with_concerns stays amber. Non-NULL = close time.
   closed_at: string | null;
   inserted_at: string;
 }

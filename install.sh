@@ -10,20 +10,29 @@
 # its own on-disk location.
 #
 # No git: integrity is a PER-FILE SHA-256 check of every extracted file against the
-# release manifest.hashes (reusing scripts/lib/apply-spine.sh, sourced post-extract).
+# release manifest.hashes (reusing scripts/lib/apply-spine.sh, sourced post-extract
+# only after its own hash — and that of the path guard it sources — matches the
+# manifest, so no bundle code runs before it is checked).
 # The extracted tree IS the runtime — the symlink farm points ~/.claude/<rel> INTO it
 # and the harness updates in place, so moving/deleting the tree breaks the links.
 #
 # Additive by design: extract writes ONLY verified bundle members, NEVER
 # `rm -rf ~/.glass-atrium`, so a re-install preserves runtime data (agents-bak/, wiki/,
 # secrets/, data/, config.toml, .update-state) byte-intact. Idempotent on the persisted
-# install manifest {version}: unchanged → no-op, changed → extract in place.
+# install manifest {version}: unchanged → no-op, newer → extract in place, OLDER →
+# refused (exit 21) unless --allow-downgrade or GA_ALLOW_DOWNGRADE=1 is given.
 #
-# SECURITY: handles NO tokens/secrets, reads no .env, echoes no credentials, and
-# runs no third-party `curl | sh`. It downloads the GitHub Release assets via
-# unauthenticated `curl` against the fixed release-asset URLs (no gh, no GitHub
-# API, no auth surface), verifies every file against the SHA-256 manifest — the
-# sole trust anchor — extracts, and launches; nothing else.
+# Scope: handles NO tokens/secrets, reads no .env and echoes no credentials. This
+# script itself downloads only the GitHub Release assets, via unauthenticated
+# `curl` against the fixed release-asset URLs (no gh, no GitHub API), verifies
+# every file against the SHA-256 manifest, extracts, and hands off to the
+# launcher. The launcher's Install step can then — after its consent prompt —
+# run third-party installers (the Homebrew installer, the Claude CLI installer
+# with an npm fallback) and add a Claude Code plugin; it prints each source
+# before fetching it (lib/ga-deps.sh).
+#
+# Arguments (pass through curl|bash as: curl -fsSL <url> | bash -s -- <args>):
+#   --allow-downgrade  install a release older than the installed one
 #
 # Environment overrides (all optional):
 #   GA_RELEASE_REPO   GitHub release repo slug <owner>/<repo> to install from
@@ -33,6 +42,7 @@
 #   GA_DIR            extract target (default: ~/.glass-atrium — see the symlink
 #                     farm constraint above; only override for a sandbox/test)
 #   GA_NO_RUN         when non-empty, install only + print the run hint (CI/testing)
+#   GA_ALLOW_DOWNGRADE  when 1, same as --allow-downgrade
 #   GA_INSTALL_SRC_BUNDLE + GA_INSTALL_SRC_MANIFEST
 #                     TEST SEAM — when BOTH are set, install from a local bundle +
 #                     manifest verbatim (skip the network). This is how the PHASE-2
@@ -55,6 +65,9 @@
 #   19  post-extract mode enforcement failed (manifest.modes apply/verify mismatch)
 #   20  a manifest files[] entry or modes key is empty, absolute or carries a `..`
 #       segment, or the keys are unreadable (checked before verify_bundle; nothing written)
+#   21  the release is older than the installed version and --allow-downgrade was
+#       not given (checked before verify_bundle; nothing written)
+#   22  unknown command-line argument
 #
 # HARD CONSTRAINT: stock macOS bash 3.2 + BSD coreutils only (no mapfile, no
 # associative arrays, no GNU-only flags).
@@ -73,6 +86,8 @@ readonly EXIT_EXTRACT_FAILED=17
 readonly EXIT_FARM_FAILED=18
 readonly EXIT_MODE_FAILED=19
 readonly EXIT_MANIFEST_KEY_ESCAPES=20
+readonly EXIT_DOWNGRADE_REFUSED=21
+readonly EXIT_USAGE=22
 
 # parameters (env-overridable)
 # The release repo slug is a REAL wired default (the one-liner installs with zero env
@@ -82,6 +97,7 @@ GA_RELEASE_REPO="${GA_RELEASE_REPO:-${ATRIUM_RELEASE_REPO:-${GA_RELEASE_REPO_DEF
 GA_RELEASE_TAG="${GA_RELEASE_TAG:-}"
 GA_DIR="${GA_DIR:-${HOME}/.glass-atrium}"
 GA_NO_RUN="${GA_NO_RUN:-}"
+GA_ALLOW_DOWNGRADE="${GA_ALLOW_DOWNGRADE:-}"
 
 # run state (global for the EXIT-trap cleanup)
 # The download/verify/merge scratch tree. Declared here so the trap sees a defined
@@ -190,15 +206,17 @@ require_manifest_parser() {
 #   files              ≡ jq -r '.files[]'
 #   modes              ≡ jq -r '(.modes // {}) | to_entries[] | "\(.key)\t\(.value)"'
 #                        (empty output on a pre-modes manifest — fail-open key)
+#   hash <rel>         ≡ jq -r --arg k <rel> '.hashes[$k] // empty' (string values only)
 # Backend chosen by require_manifest_parser (jq preferred; python3 on a bare Mac).
 manifest_get() {
-  local mode="$1" manifest="$2"
+  local mode="$1" manifest="$2" key="${3:-}"
   if [[ "${_ga_manifest_parser}" == "jq" ]]; then
     case "${mode}" in
       version-or-empty) jq -r '.version // empty' -- "${manifest}" ;;
       version-or-unknown) jq -r '.version // "unknown"' -- "${manifest}" ;;
       files) jq -r '.files[]' -- "${manifest}" ;;
       modes) jq -r '(.modes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${manifest}" ;;
+      hash) jq -r --arg k "${key}" '(.hashes // {})[$k] | strings' -- "${manifest}" ;;
       *) return 2 ;;
     esac
     return
@@ -211,6 +229,7 @@ manifest_get() {
 import json, sys
 
 mode, path = sys.argv[1], sys.argv[2]
+key = sys.argv[3] if len(sys.argv) > 3 else ""
 with open(path) as fh:
     data = json.load(fh)
 if mode == "version-or-empty":
@@ -229,11 +248,15 @@ elif mode == "files":
 elif mode == "modes":
     for k, v in (data.get("modes") or {}).items():
         print(k + "\t" + str(v))
+elif mode == "hash":
+    v = (data.get("hashes") or {}).get(key)
+    if isinstance(v, str):
+        print(v)
 else:
     sys.exit(2)
 PY
   )"
-  python3 -c "${py_src}" "${mode}" "${manifest}"
+  python3 -c "${py_src}" "${mode}" "${manifest}" "${key}"
 }
 
 # preflight (loud-fail)
@@ -384,13 +407,99 @@ require_contained_release_keys() {
   fi
 }
 
+# downgrade guard (before verify_bundle; nothing written)
+# version_is_older <a> <b> — rc 0 when a's dotted-numeric core is lower than b's,
+# rc 1 when it is not, rc 2 when either is not dotted-numeric (a suffix after `-` or
+# `+`, e.g. 1.0.0-test, is ignored for ordering). Builtins only, bash 3.2.
+version_is_older() {
+  local a="${1%%[-+]*}" b="${2%%[-+]*}" i n x y
+  local -a pa pb
+  [[ "${a}" =~ ^[0-9]+(\.[0-9]+)*$ && "${b}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || return 2
+  IFS=. read -r -a pa <<<"${a}"
+  IFS=. read -r -a pb <<<"${b}"
+  n="${#pa[@]}"
+  ((${#pb[@]} > n)) && n="${#pb[@]}"
+  for ((i = 0; i < n; i++)); do
+    x=$((10#${pa[i]:-0}))
+    y=$((10#${pb[i]:-0}))
+    ((x < y)) && return 0
+    ((x > y)) && return 1
+  done
+  return 1
+}
+
+# Refuse to replace an installed version with an older release unless the caller asked
+# for it (--allow-downgrade / GA_ALLOW_DOWNGRADE=1). A version that cannot be ordered
+# (unknown, non-numeric) is let through with a note — the idempotency check in
+# install_tree still applies. Args: $1 = downloaded manifest.json.
+refuse_downgrade() {
+  local dl_manifest="$1" release_version installed_version rc=0
+  [[ -f "${GA_DIR}/manifest.json" ]] || return 0
+  # shellcheck disable=SC2310,SC2312  # an unreadable install manifest reads as unknown, by contract
+  installed_version="$(manifest_get version-or-unknown "${GA_DIR}/manifest.json" 2>/dev/null || printf 'unknown\n')"
+  # shellcheck disable=SC2311
+  release_version="$(manifest_get version-or-unknown "${dl_manifest}")"
+  # shellcheck disable=SC2310  # the comparison's rc is the verdict
+  version_is_older "${release_version}" "${installed_version}" || rc=$?
+  case "${rc}" in
+    0)
+      if [[ "${GA_ALLOW_DOWNGRADE}" == "1" ]]; then
+        log "Downgrading ${GA_DIR}: ${installed_version} -> ${release_version} (--allow-downgrade)."
+        return 0
+      fi
+      die "${EXIT_DOWNGRADE_REFUSED}" \
+        "the release (${release_version}) is older than the installed version (${installed_version}) — nothing changed. To install it anyway, re-run with --allow-downgrade (curl ... | bash -s -- --allow-downgrade) or GA_ALLOW_DOWNGRADE=1."
+      ;;
+    2)
+      log "Cannot order versions '${installed_version}' and '${release_version}' — downgrade check skipped."
+      ;;
+    *) ;;
+  esac
+}
+
 # per-file integrity verify (reused spine lib)
 # Verify every extracted file's SHA-256 against manifest.hashes[path]. BOOTSTRAP: the
 # verify REUSES the shared spine lib rather than inlining the hash loop, but the lib is
 # itself a bundle member existing only AFTER extract — so it is sourced post-extract
-# from the scratch tree. This per-file SHA-256 manifest check IS the sole trust
-# anchor of the unauthenticated download (integrity gate against a corrupt /
-# tampered / partial asset).
+# from the scratch tree. Before it is sourced, the spine and the path guard it sources
+# are hashed here with the inline helper below and compared with manifest.hashes, so no
+# bundle code runs unchecked. This per-file SHA-256 manifest check IS the sole trust
+# anchor of the unauthenticated download (integrity gate against a corrupt / tampered /
+# partial asset).
+readonly -a BOOTSTRAP_LIBS=(scripts/lib/apply-spine.sh scripts/lib/path-guard.sh)
+
+# Lowercase 64-hex SHA-256 of file $1 — shasum (macOS) preferred, sha256sum fallback,
+# the same precedence as the spine (require_sha256 guarantees one of them).
+sha256_of_file() {
+  local out
+  if command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256 -- "$1")" || return 1
+  else
+    out="$(sha256sum -- "$1")" || return 1
+  fi
+  printf '%s\n' "${out%% *}"
+}
+
+# Hash-check each BOOTSTRAP_LIBS member present in the extracted tree against the
+# manifest before anything sources it. An absent member is left to the load step below
+# (a missing spine is refused there by name; a missing guard makes the spine fail to
+# load). Args: $1 = new-release tree · $2 = manifest.json.
+verify_bootstrap_libs() {
+  local new_tree="$1" manifest="$2" rel want got
+  for rel in "${BOOTSTRAP_LIBS[@]}"; do
+    [[ -f "${new_tree}/${rel}" ]] || continue
+    # shellcheck disable=SC2310,SC2312  # an unreadable manifest is the verdict — branched on below
+    want="$(manifest_get hash "${manifest}" "${rel}" || true)"
+    [[ "${want}" =~ ^[0-9a-f]{64}$ ]] \
+      || die "${EXIT_VERIFY_FAILED}" "manifest carries no SHA-256 for ${rel} — refusing to load it."
+    got="$(sha256_of_file "${new_tree}/${rel}")" \
+      || die "${EXIT_VERIFY_FAILED}" "cannot hash the bundle's ${rel} — refusing to load it."
+    [[ "${got}" == "${want}" ]] \
+      || die "${EXIT_VERIFY_FAILED}" \
+        "hash mismatch for the bundle's ${rel} (want=${want} got=${got}) — refusing to load it."
+  done
+}
+
 # Args: $1 = new-release tree · $2 = manifest.json · $3 = staging.
 verify_bundle() {
   local new_tree="$1" manifest="$2" staging="$3" spine_lib
@@ -398,6 +507,7 @@ verify_bundle() {
   [[ -f "${spine_lib}" ]] \
     || die "${EXIT_VERIFY_FAILED}" \
       "bundle is missing scripts/lib/apply-spine.sh — refusing to trust it."
+  verify_bootstrap_libs "${new_tree}" "${manifest}"
   # shellcheck source=/dev/null
   source "${spine_lib}" \
     || die "${EXIT_VERIFY_FAILED}" \
@@ -647,8 +757,20 @@ handoff() {
   log "  ${launcher}"
 }
 
+# Command-line arguments (curl|bash: `bash -s -- <args>`). Unknown → exit 22.
+parse_args() {
+  while (($# > 0)); do
+    case "$1" in
+      --allow-downgrade) GA_ALLOW_DOWNGRADE=1 ;;
+      *) die "${EXIT_USAGE}" "unknown argument: $1 (accepted: --allow-downgrade)" ;;
+    esac
+    shift
+  done
+}
+
 main() {
   local dl_dir new_tree staging manifest
+  parse_args "$@"
   log "Glass Atrium installer"
   preflight
   assert_installable_target
@@ -664,6 +786,7 @@ main() {
   fetch_release "${dl_dir}" "${new_tree}"
   manifest="${dl_dir}/manifest.json"
   require_contained_release_keys "${manifest}" "${dl_dir}"
+  refuse_downgrade "${manifest}"
   verify_bundle "${new_tree}" "${manifest}" "${staging}"
   # Install from the VERIFIED staging tree, NOT the raw ${new_tree}: installed ==
   # verified == manifest.files, so an unlisted tarball member is never deployed.
