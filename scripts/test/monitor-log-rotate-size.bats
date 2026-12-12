@@ -116,3 +116,22 @@ line3"
   [ "$(cat "${MR_TMP}/victim.txt")" = "victim" ] || return 1
   ! ls "${MR_TMP}/.glass-atrium/logs"/wiki-daemon-loop.log.legacy-tmp.*.gz >/dev/null 2>&1 || return 1
 }
+
+@test "an oversized launchd sink log in the data-root dir rotates in place" {
+  local data="${MR_TMP}/.glass-atrium/logs"
+  mkdir -p "${data}"
+  head -c $((51 * 1024 * 1024)) /dev/zero >"${data}/pg-backup.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ -f "${data}/pg-backup.log" ] && [ ! -s "${data}/pg-backup.log" ] || { echo "not truncated in place"; return 1; }
+  ls "${data}"/pg-backup.log.*.gz >/dev/null 2>&1 || { echo "no archive"; return 1; }
+}
+
+@test "a symlinked /tmp launchd sink member is never truncated through" {
+  local sink="${MR_TMP}/tmpsink"
+  head -c $((51 * 1024 * 1024)) /dev/zero >"${MR_TMP}/victim.bin"
+  ln -s "${MR_TMP}/victim.bin" "${sink}/pg-backup.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ "$(wc -c <"${MR_TMP}/victim.bin" | tr -d ' ')" -eq $((51 * 1024 * 1024)) ] || { echo "symlink target truncated"; return 1; }
+}

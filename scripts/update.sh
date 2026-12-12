@@ -3513,6 +3513,18 @@ update_xml_escape() {
   printf '%s' "${s}"
 }
 
+# Owner-only log dir the launchd plists write StandardOutPath/StandardErrorPath into (never /tmp, which every
+# local account shares). launchd creates no parent dir, so it must exist before a job loads: 0700, this
+# user's, never a symlink. Non-zero (and nothing made) when the dir cannot be trusted. Echoes the dir.
+update_launchd_log_dir() {
+  local dir="${ATRIUM_UPDATE_LAUNCHD_LOG_DIR:-${HOME}/.glass-atrium/logs}"
+  [[ ! -L "${dir}" ]] || return 1
+  (umask 077 && mkdir -p -- "${dir}") || return 1
+  [[ -O "${dir}" ]] || return 1
+  chmod 700 -- "${dir}" || return 1
+  printf '%s\n' "${dir}"
+}
+
 # Render the decoupled one-shot plist to update_oneshot_plist_path(). Env (HOME + a
 # PATH leading with the node + claude bins) is config-derived so `claude` resolves
 # for the merge stage; NO secret is embedded (the OAuth token is loaded at runtime
@@ -3520,8 +3532,13 @@ update_xml_escape() {
 # = a one-shot that runs on bootstrap then exits. Echoes the rendered path.
 update_render_oneshot_plist() {
   local out root node_bin node_dir claude_bin claude_dir path_value tmp
-  local e_home e_root e_script e_path
+  local e_home e_root e_script e_path log_dir e_log
   out="$(update_oneshot_plist_path)"
+  log_dir="$(update_launchd_log_dir)" || {
+    update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — one-shot plist not rendered"
+    return 1
+  }
+  e_log="$(update_xml_escape "${log_dir}/glass-atrium-update-oneshot.log")"
   root="$(update_ga_root)"
   node_bin=""
   if declare -F atrium_config_get >/dev/null 2>&1; then
@@ -3556,9 +3573,9 @@ update_render_oneshot_plist() {
 	<key>WorkingDirectory</key>
 	<string>${e_root}</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>StandardErrorPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key>
@@ -3611,6 +3628,8 @@ update_render_parity() {
   # skip here is exactly how the monitor boots without ATRIUM_* env → dev-fallback schedules + UTC
   # day-bucket under the launchd TZ=UTC shadow (Next-due 9h late). The WARN persists via update_log
   # (stderr → the one-shot job's StandardErrorPath log), so the skip is diagnosable, never invisible.
+  # the rendered plists log into the owner-only data-root dir, which launchd needs to exist
+  update_launchd_log_dir >/dev/null || update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — the daemons' logs will not open"
   if [[ -x "${render_launchd}" ]]; then
     "${render_launchd}" >/dev/null 2>&1 || update_log "WARN: render-launchd-plists failed — launchd parity skipped"
   else

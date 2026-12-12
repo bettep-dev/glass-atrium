@@ -33,10 +33,13 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly LOG_ROOT="${HOME}/.claude/logs"
-# Second sink: the installed launch agents write their StandardOutPath/StandardErrorPath
-# into /tmp (render-launchd-plists.sh), including this rotator's own two logs. The sink
-# is shared with unrelated files, so the members are named rather than globbed and the
-# archive prune is keyed to each member's own name. Overridable for test seeding only.
+# Second sink (legacy): launch agents rendered before the log move wrote their
+# StandardOutPath/StandardErrorPath into /tmp, this rotator's own two logs included. A job keeps
+# that fd until it is reloaded, so these copies are still rotated, never removed. The sink is
+# shared with every local account, so a member is touched only when it is a regular file this
+# user owns (a planted symlink or a foreign file is left alone), the members are named rather
+# than globbed, and the archive prune is keyed to each member's own name. Overridable for test
+# seeding only.
 readonly TMP_LOG_ROOT="${GA_TMP_LOG_ROOT:-/tmp}"
 readonly TMP_LOG_NAMES="autoagent-daemon-loop.log
 wiki-compile.log
@@ -51,6 +54,9 @@ glass-atrium-update-oneshot.log"
 readonly DATA_LOG_ROOT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
 readonly DATA_LOG_NAMES="wiki-daemon-loop.log
 autoagent-status-backfill.log"
+# The launchd sinks' current home (render-launchd-plists.sh -> DATA_LOG_DIR, update.sh's one-shot):
+# the same names as the legacy /tmp members, rotated in the data-root dir.
+readonly DATA_SINK_NAMES="${TMP_LOG_NAMES}"
 # 50 MiB threshold — keeps the active log under a single grep buffer, batching
 # rotations to ~weekly cadence at observed write rates.
 readonly MAX_SIZE_BYTES=$((50 * 1024 * 1024))
@@ -125,8 +131,19 @@ main() {
   # Intentional split of the newline-separated member list (IFS=$'\n\t').
   # shellcheck disable=SC2086
   for name in ${TMP_LOG_NAMES}; do
-    rotate_one "${TMP_LOG_ROOT}/${name}"
+    # shared dir → only a regular file this user owns, never a symlink or someone else's file
+    if [[ -f "${TMP_LOG_ROOT}/${name}" && ! -L "${TMP_LOG_ROOT}/${name}" && -O "${TMP_LOG_ROOT}/${name}" ]]; then
+      rotate_one "${TMP_LOG_ROOT}/${name}"
+    fi
     prune_archives "${TMP_LOG_ROOT}" "${name}.*.gz"
+  done
+
+  # shellcheck disable=SC2086
+  for name in ${DATA_SINK_NAMES}; do
+    rotate_one "${DATA_LOG_ROOT}/${name}"
+    if [[ -d "${DATA_LOG_ROOT}" ]]; then
+      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+    fi
   done
 
   # shellcheck disable=SC2086

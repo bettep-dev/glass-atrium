@@ -1401,9 +1401,9 @@ run_doctor() {
   #
   #     The resolver declines a configured [paths].backup_dir it cannot safely adopt and says so
   #     ONCE, on stderr, in whichever process resolved it. The nightly launchd job is that process,
-  #     and its stderr goes to /tmp/pg-backup.log (scripts/render-launchd-plists.sh sets both
-  #     StandardOutPath and StandardErrorPath there) — a file nobody opens unless something has
-  #     already gone wrong, and one /tmp clears on reboot. So the WARN is written but unread, and
+  #     and its stderr goes to ~/.glass-atrium/logs/pg-backup.log (scripts/render-launchd-plists.sh
+  #     sets both StandardOutPath and StandardErrorPath there) — a file nobody opens unless something
+  #     has already gone wrong. So the WARN is written but unread, and
   #     between runs of the reconciler a declined value is effectively invisible. These rows are
   #     the standing surface for that.
   #

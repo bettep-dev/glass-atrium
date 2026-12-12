@@ -141,6 +141,22 @@ run_render() {
   [[ "${status}" -eq 1 ]]
 }
 
+@test "every StandardOutPath and StandardErrorPath sits in the owner-only data-root log dir, none in /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist path n=0
+  for plist in "${OUT}"/com.glass-atrium.*.plist; do
+    [[ "${plist}" == *com.glass-atrium.monitor.plist ]] && continue # the monitor logs to [paths].log_root
+    while IFS= read -r path; do
+      n=$((n + 1))
+      [[ "${path}" == "${FAKE_HOME}/.glass-atrium/logs/"* ]] || { echo "${plist##*/}: ${path}"; return 1; }
+    done < <(awk '/<key>Standard(Out|Error)Path<\/key>/ { getline; gsub(/^[[:space:]]*<string>|<\/string>[[:space:]]*$/, ""); print }' "${plist}")
+  done
+  [[ "${n}" -ge 8 ]] || { echo "read ${n} log paths"; return 1; }
+  run grep -l '<string>/tmp/' "${OUT}"/com.glass-atrium.*.plist
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+}
+
 @test "missing config -> named exit 3" {
   GA_CONFIG_TOML="${SANDBOX}/no-such-config.toml" GA_PLIST_OUT="${OUT}" run "${REAL_RENDERER}"
   [[ "${status}" -eq 3 ]]
