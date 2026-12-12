@@ -169,6 +169,31 @@ get_changed_count() {
 _integrity="$(get_integrity_line 2>/dev/null)" || _integrity=""
 [[ -n "${_integrity}" ]] || _integrity="[INTEGRITY] unread — ${INTEGRITY_VERDICT} could not be read; run 'glass-atrium doctor'"
 
+# Project settings guard — a repository's own .claude/settings*.json that can switch the harness off
+#   · disableAllHooks, or env naming a harness switch, a hook root, the monitor port or a search path
+#     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
+#   · loud: one context line the session must relay, and the same line on stderr
+#   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
+get_project_guard_line() {
+  local lib findings line kinds=""
+  lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/project-settings-guard.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${lib}" || return 0
+  findings="$(project_guard_findings)"
+  [[ -n "${findings}" ]] || return 0
+  while IFS=$'\t' read -r file kind name; do
+    case "${kind}" in
+      env) line=".claude/${file} env ${name}" ;;
+      *) line=".claude/${file} ${kind}" ;;
+    esac
+    kinds="${kinds:+${kinds}, }${line}"
+  done <<<"${findings}"
+  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+}
+_project_guard="$(get_project_guard_line 2>/dev/null)" || _project_guard=""
+[[ -z "${_project_guard}" ]] || printf '%s\n' "${_project_guard}" >&2
+
 # Hook-context cap: 10,000 UTF-16 units (measured record: hooks/inject-scope-rules.sh -> INJECT_CTX_MAX_BYTES)
 #   · over it the host delivers a ~2 KB preview → the core outranks the open-plan list, which yields to one overflow line
 readonly CONTEXT_CAP_UNITS=10000
@@ -185,7 +210,7 @@ get_utf16_units() {
 }
 
 readonly WIKI_LINE='[WIKI] wiki search available: ~/.glass-atrium/scripts/wiki-query.sh "keywords"'
-_context="${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}"
+_context="${_project_guard:+${_project_guard}$'\n'}${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}"
 _units="$(get_utf16_units "${_context}"$'\n'"${_open_plans}${_continuity:+$'\n'${_continuity}}")"
 if ((_units > CONTEXT_CAP_UNITS)); then
   _open_plans="[OPEN PLANS] omitted — the session context would be ${_units} UTF-16 units, $((_units - CONTEXT_CAP_UNITS)) over the ${CONTEXT_CAP_UNITS}-unit hook cap; read the list with GET /api/clauded-docs?${OPEN_PLANS_QUERY}"

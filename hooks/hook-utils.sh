@@ -27,6 +27,15 @@ _hook_utils_source_path_guard() {
 }
 _hook_utils_source_path_guard
 
+# A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
+# and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).
+# Runs before any root below is derived. A missing lib leaves the environment as it is.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
+  hook_drop_project_env_overrides
+fi
+
 # Read hook JSON from stdin; empty read → empty JSON object.
 hook_read_input() {
   local input
