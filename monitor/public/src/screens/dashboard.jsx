@@ -1225,7 +1225,7 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /**
  * The server's Sun-first 7×24 grid, rotated so the bucket timezone's today is the last row.
- * meta.bucket_dates names the window's dates in that timezone (9 while it runs ahead of the UTC anchor) — never the browser clock.
+ * meta.bucket_dates names the window's dates in that timezone — never the browser clock.
  * The server buckets by weekday only → every weekday holding two of those dates sums both; its row carries `fold`.
  */
 function buildHourGrid(data) {
