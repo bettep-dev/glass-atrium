@@ -25,6 +25,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
 
+### Fixed
+
+- The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
+  with no next run, instead of Overdue.
+- `glass-atrium daemons list` shows whether launchd has each job loaded beside
+  its switch, and reports a switch value that is neither true nor false.
+- The `daemons` usage message stays on one line, and the `--load-launchd`
+  dry-run summary counts only the jobs it would load.
+
 ## [1.0.5] - 2026-11-27
 
 ### Changed
