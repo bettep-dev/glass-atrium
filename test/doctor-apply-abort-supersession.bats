@@ -101,6 +101,7 @@ emit_abort_row() {
   cp -p -- "${APPLY_SH}" "${sandbox}/autoagent/daemon-apply.sh"
   cp -p -- "${GA}/autoagent/lib/git-txn.sh" "${sandbox}/autoagent/lib/git-txn.sh"
   cp -p -- "${GA}/autoagent/daemon_cycle.py" "${sandbox}/autoagent/daemon_cycle.py"
+  cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${sandbox}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${sandbox}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${sandbox}/scripts/lib/path-guard.sh"
   printf '%s\n' '{"patches": []}' >"${WORK}/report.json"

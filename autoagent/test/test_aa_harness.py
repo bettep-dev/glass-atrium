@@ -1072,11 +1072,12 @@ def _put_code_tree(root: Path) -> Path:
             target = root / source.relative_to(_REPO_ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-    shutil.copytree(
-        _REPO_ROOT / "autoagent" / "lib",
-        root / "autoagent" / "lib",
-        ignore=shutil.ignore_patterns("test", "__pycache__"),
-    )
+    for package in ("lib", "daemon_cycle_parts"):
+        shutil.copytree(
+            _REPO_ROOT / "autoagent" / package,
+            root / "autoagent" / package,
+            ignore=shutil.ignore_patterns("test", "__pycache__"),
+        )
     probe = root / _PROBE.relative_to(_REPO_ROOT)
     probe.parent.mkdir()
     shutil.copy2(_PROBE, probe)
