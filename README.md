@@ -14,6 +14,12 @@
 
 **English** · [한국어](README.ko.md) · [中文](README.zh.md) · [日本語](README.ja.md)
 
+> [!NOTE]
+> **At a glance: what the install changes and how to undo it**
+> - **Installs:** missing dependencies through Homebrew (each with your consent), the harness files in `~/.glass-atrium`, per-file links and hook wiring in `~/.claude` (`settings.json` is backed up first), a local monitor at `http://127.0.0.1:16145` with its PostgreSQL database, and a PATH line in your shell rc.
+> - **Runs on its own:** five launchd jobs. The monitor, log rotation and DB backup always run; autoagent-cycle and wiki-compile call Claude on a schedule and can be switched off with `glass-atrium daemons off <name>`.
+> - **Undo:** `glass-atrium uninstall` (or **Uninstall** in the menu) stops the jobs, removes the links, hook wiring and PATH line, and drops the database after backing it up. `~/.glass-atrium` and your own files stay. Details in [Uninstall](#uninstall).
+
 - A single orchestrator watches over and reins in a fleet of specialist agents.
   - It never allows a setup where agents pass work back and forth among themselves until it spirals out of control.
 - The orchestrator takes a single request, breaks it into pieces for a team of specialist agents, and pulls the results back together.
