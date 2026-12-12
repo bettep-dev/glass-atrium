@@ -201,6 +201,22 @@ class MainKnobGateTest(unittest.TestCase):
                 self.assertIn(key, fatal[0])
                 self.assertIn('"ultra"', fatal[0])
 
+    def test_cycle_mode_warns_once_per_rejected_budget_or_model_value(self) -> None:
+        # A rejected budget/model value already fell back to its default, so the cycle is not
+        # stopped; the WARN is printed before the knob gate, which stops here (KNOB_ERRORS set)
+        # so run_cycle is never reached.
+        value_errors = {
+            "worker_max_budget_usd": "'99999.00' is outside 0.05-50.00; using '10.00'",
+            "worker_model": "'sonnet' is a bare alias; use a concrete model id; using 'x'",
+        }
+        with mock.patch.object(dc, "VALUE_ERRORS", value_errors):
+            rc, _stdout, stderr = self._run_main(["--dry-run"], {"worker_effort": _REJECTED_TIER})
+        self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
+        warn = [line for line in stderr.splitlines() if "[daemon-config] WARN:" in line]
+        self.assertEqual(len(warn), 2, stderr)
+        self.assertIn("worker_max_budget_usd='99999.00'", warn[0])
+        self.assertIn("worker_model=", warn[1])
+
     def test_single_regen_keeps_its_one_object_stdout_contract_when_gated(self) -> None:
         rc, stdout, stderr = self._run_main(
             ["--regenerate-stale", "--proposal-id", "4242"],
