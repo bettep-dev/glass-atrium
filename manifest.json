@@ -2085,7 +2085,7 @@
     "scripts/test/check-pricing-roster.bats": "a6feaa5b27b826819c678a8679f475fdd9556bf3193a1f1acba32d2f8bdb5717",
     "scripts/test/ci-change-filter-coverage.bats": "c51ca0a686c7ff09f1991e9abafb5473fbf436cf3e1c03706db56f47b5698f32",
     "scripts/test/ci-lint-tool-pin.bats": "16c8c7d7b610495d135e81a8bb016e5446df2b4897211fc79d3724cb5129bbad",
-    "scripts/test/ci-manifest-release.bats": "788b9f4ffcdd5bfe65c2e544b4ec832c5ec38bc0d732ac354292119ebad38ef3",
+    "scripts/test/ci-manifest-release.bats": "875743893359b6f5597af29d3dc122fd44ee38fb14c3653bf055b69f7b1f6eff",
     "scripts/test/ci-pass-gate.bats": "edc2542968d2a53b5b53bc7e79d4f0b2ee7cf4aa6ea9064e36ec013a4182c451",
     "scripts/test/ci-playwright-install-retry.bats": "89402ab7477288f711ca082e4dbd604a8036f14e97a3a5612441394fa6027dc0",
     "scripts/test/ci-python-deps-source.bats": "096eafdd9a89a1eea157b2790a715fbeb7de082edb76f6aeea44450d4fe8c3ad",

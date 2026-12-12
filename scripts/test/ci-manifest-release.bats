@@ -140,7 +140,8 @@ make_release_history() {
 }
 
 @test "gate-doctor drift step: a check that cannot answer fails the step instead of warning" {
-  rm -rf -- "${REPO:?}/.git"
+  if ga_guard_path "${REPO:-}"; then rm -rf -- "${REPO:?}/.git"; fi
+  [[ ! -e "${REPO}/.git" ]] || return 1
   run_step "${CI_YML}" manifest-drift
   [[ "${status}" -eq 3 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"::error title=manifest check unavailable::"* ]] || return 1
