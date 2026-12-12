@@ -24,6 +24,7 @@
 > [!WARNING]
 > - Once installed, background daemons start running **automatically**.
 >   - Some of them call Claude on a daily schedule, so tokens (and cost) are spent even if you never touch it.
+>   - Two of the five call Claude: autoagent-cycle and wiki-compile. Switch either off with `glass-atrium daemons off <name>` (`glass-atrium daemons list` shows the switches); the monitor, log rotation and DB backup always run.
 > - This harness is a **high-token-usage system**.
 >   - Because the orchestrator splits a single request across a team of specialist agents, one request fans out into many subagent calls, and token consumption can run to several times that of a single agent.
 > - That said, these tokens are not billed per use through a direct Anthropic API connection.
