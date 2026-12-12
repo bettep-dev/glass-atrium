@@ -67,7 +67,7 @@ import {
 	type RenderProbe,
 } from "./lib/mermaid-elk-probe.js";
 import { compositeOver, contrastRatio, parseColor, type Rgba } from "./lib/wcag-contrast.js";
-import { openPage } from "./lib/page-open.js";
+import { openPage, pollUntil } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -755,12 +755,13 @@ async function getCanvasSvgId(): Promise<string> {
 
 // 해당 경로의 누적 요청 수가 목표에 닿을 때까지 대기 — 폴링 한 틱이 실제로 나갔는지의 근거.
 async function waitForHealthPoll(path: string, target: number): Promise<boolean> {
-	const deadline = Date.now() + HEALTH.POLL_WAIT_MS;
-	while (Date.now() < deadline) {
-		if ((getHealthCounts()[path] || 0) >= target) return true;
-		await new Promise((resolve) => setTimeout(resolve, 250));
-	}
-	return false;
+	const count = await pollUntil(
+		`waitForHealthPoll ${path}`,
+		() => getHealthCounts()[path] || 0,
+		(seen) => seen >= target,
+		{ timeoutMs: HEALTH.POLL_WAIT_MS, intervalMs: 250 },
+	);
+	return count >= target;
 }
 
 function getDaemon(name: string, effectiveStatus: string): DaemonLiveStatus {
@@ -946,14 +947,12 @@ function assertNodeUnringed(probe: RingProbe, partId: string, zoneId: string): v
 
 // 존 링이 기대 클래스를 들 때까지 대기 — 응답 도착과 DOM 반영 사이의 틈만 흡수함 (부품 링 대기의 존 판).
 async function waitForZoneRing(zoneId: string, expected: string): Promise<ZoneRingProbe> {
-	const deadline = Date.now() + 10_000;
-	let probe = await getZoneRingProbe();
-	while (Date.now() < deadline) {
-		if ((probe.zoneClasses[zoneId] || []).includes(expected)) return probe;
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		probe = await getZoneRingProbe();
-	}
-	return probe;
+	return await pollUntil(
+		`waitForZoneRing ${zoneId} ${expected}`,
+		getZoneRingProbe,
+		(probe) => (probe.zoneClasses[zoneId] || []).includes(expected),
+		{ timeoutMs: 10_000, intervalMs: 200 },
+	);
 }
 
 // 부품 하나의 그려진 노드 전원이 정확히 이 클래스 하나만 들었는지 — 전제(그려짐)까지 함께 잼.
@@ -975,16 +974,15 @@ function assertPartRing(probe: RingProbe, partId: string, expected: string): voi
 
 // part counterpart of waitForZoneRing — on timeout returns the last probe and leaves the verdict to the caller
 async function waitForPartRing(partId: string, expected: string): Promise<RingProbe> {
-	const deadline = Date.now() + 10_000;
-	let probe = await getRingProbe();
-	while (Date.now() < deadline) {
-		const nodes = getRenderedPart(probe.rendered, partId);
-		if (nodes.length > 0 && nodes.every((id) => (probe.classByNode[id] || []).includes(expected)))
-			return probe;
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		probe = await getRingProbe();
-	}
-	return probe;
+	return await pollUntil(
+		`waitForPartRing ${partId} ${expected}`,
+		getRingProbe,
+		(probe) => {
+			const nodes = getRenderedPart(probe.rendered, partId);
+			return nodes.length > 0 && nodes.every((id) => (probe.classByNode[id] || []).includes(expected));
+		},
+		{ timeoutMs: 10_000, intervalMs: 200 },
+	);
 }
 
 test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", async () => {
@@ -1691,10 +1689,12 @@ test("the map requests every health response it absorbed", async () => {
 	await waitForPartVerdict("pg");
 	// 앵커는 판정 넷으로 서므로 페이로드 왕복이 아직 안 끝났을 수 있음 — 기한을 두고 기다림.
 	// 기한 초과는 흡수 누락으로 붉어짐(조용한 통과 없음).
-	const deadline = Date.now() + 10_000;
-	while (healthHits.size < ABSORBED_HEALTH_PATHS.length && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
+	await pollUntil(
+		"absorbed health requests",
+		() => healthHits.size,
+		(size) => size >= ABSORBED_HEALTH_PATHS.length,
+		{ timeoutMs: 10_000, intervalMs: 50 },
+	);
 
 	assert.deepEqual(
 		ABSORBED_HEALTH_PATHS.filter((path) => !healthHits.has(path)),
@@ -1765,10 +1765,12 @@ test("AC-B2-6c the map requests neither self-improvement store", async () => {
 	// 계기가 살아 있는지 — 세지 않는 계수기 위의 0 은 아무것도 증명하지 않음.
 	await page.evaluate(() => fetch("/api/improvement").then(() => undefined));
 
-	const deadline = Date.now() + 10_000;
-	while (!queueCounts.has("/api/improvement") && Date.now() < deadline) {
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
+	await pollUntil(
+		"counted /api/improvement request",
+		() => queueCounts.has("/api/improvement"),
+		(counted) => counted,
+		{ timeoutMs: 10_000, intervalMs: 50 },
+	);
 
 	assert.deepEqual(
 		getQueueCounts(),
@@ -1866,18 +1868,18 @@ async function getHookRowText(): Promise<string> {
 async function openHookHealth(needle: string): Promise<string> {
 	await openPartHealth(HOOK_ROW_ID);
 
-	const deadline = Date.now() + 15_000;
-	let text = "";
-	while (Date.now() < deadline) {
-		// each hook event starts collapsed — open them so the whole served configuration is on screen
-		await page.evaluate(() => {
-			for (const details of document.querySelectorAll<HTMLDetailsElement>(".arch-hook-chain details")) details.open = true;
-		});
-		text = await getHookRowText();
-		if (text.includes(needle)) return text;
-		await new Promise((r) => setTimeout(r, 50));
-	}
-	return text;
+	return await pollUntil(
+		`openHookHealth ${needle}`,
+		async () => {
+			// each hook event starts collapsed — open them so the whole served configuration is on screen
+			await page.evaluate(() => {
+				for (const details of document.querySelectorAll<HTMLDetailsElement>(".arch-hook-chain details")) details.open = true;
+			});
+			return await getHookRowText();
+		},
+		(text) => text.includes(needle),
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 // 접힘/펼침을 재던 절은 접을 것과 함께 사라졌음 — 패널은 노드 하나로 이미 좁혀져 있어 접어 둘
@@ -2377,23 +2379,19 @@ async function getPartFacts(partId: string): Promise<PartFacts> {
 
 // 상세 영역은 페이로드 왕복이 끝나야 채워짐 — 기한을 두고 기다리되 초과는 붉어짐.
 async function waitForRegionText(daemon: string, needle: string): Promise<string> {
-	const deadline = Date.now() + 15_000;
-	let text = "";
-	while (Date.now() < deadline) {
-		text = (await getPanelDetailProbe(daemon)).regionText;
-		if (text.includes(needle)) return text;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return text;
+	return await pollUntil(
+		`waitForRegionText ${daemon} ${needle}`,
+		async () => (await getPanelDetailProbe(daemon)).regionText,
+		(text) => text.includes(needle),
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 async function waitForHealthHit(path: string): Promise<boolean> {
-	const deadline = Date.now() + 15_000;
-	while (Date.now() < deadline) {
-		if (healthHits.has(path)) return true;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return false;
+	return await pollUntil(`waitForHealthHit ${path}`, () => healthHits.has(path), (hit) => hit, {
+		timeoutMs: 15_000,
+		intervalMs: 50,
+	});
 }
 
 test("AC-T8 a daemon part's detail stands open in the panel, named by the part it belongs to", async () => {
@@ -3037,14 +3035,12 @@ async function refreshMap(): Promise<void> {
 // 기한을 두고 행 수가 기대값에 닿기를 기다림 — 초과하면 마지막으로 읽은 수를 그대로 돌려
 // 단언 메시지가 무엇을 봤는지 남기게 함.
 async function waitForRowCount(expected: number): Promise<number> {
-	const deadline = Date.now() + 15_000;
-	let count = -1;
-	while (Date.now() < deadline) {
-		count = (await getPartRowIds()).length;
-		if (count === expected) return count;
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-	return count;
+	return await pollUntil(
+		`waitForRowCount ${expected}`,
+		async () => (await getPartRowIds()).length,
+		(count) => count === expected,
+		{ timeoutMs: 15_000, intervalMs: 50 },
+	);
 }
 
 // 데몬 행 — 확장 컨트롤을 갖는 셋 중 hook 행을 뺀 둘. 이 둘만 데몬 응답을 원천으로 삼음.
