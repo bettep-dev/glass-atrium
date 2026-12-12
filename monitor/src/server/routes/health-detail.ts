@@ -1020,7 +1020,7 @@ function invalidParam(name: string): HealthDetailErrorBody {
   return { error: "invalid_param", param: name };
 }
 
-// 그려지는 canonical 맵의 콘텐츠 예산 표면 — 계수 규칙과 상한 표는 content-budget 단일 SoT 에서만 옴.
+// Content-budget surface of the canonical map being drawn — the counting rules and the cap table come only from the content-budget single SoT.
 const ARCHITECTURE_BUDGET: HealthArchitectureBudgetResponse = {
   slug: CANONICAL_MAP.slug,
   omitted_node_ids: CANONICAL_MAP.omitted_node_ids,

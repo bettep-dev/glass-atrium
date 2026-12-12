@@ -46,10 +46,10 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
     await registerRemoteCliRoutes(app, options.admin);
   }
 
-  // audit-trail hook — mutating write 를 monitor.audit_log 에 fire-and-forget 기록(mutation 미차단)
+  // audit-trail hook — records mutating writes to monitor.audit_log fire-and-forget (never blocks the mutation)
   registerAuditLogHook(app);
 
-  // onClose 에서 chromium 종료 → SIGTERM 시 zombie chromium 미잔류
+  // close chromium in onClose → no zombie chromium left behind on SIGTERM
   registerBrowserShutdownHook(app);
 
   return app;

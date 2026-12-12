@@ -1,5 +1,5 @@
 // GET /api/health — liveness + DB probe + chromium launch-path health.
-// Always 200 (launchd/curl smoke checks pass) → `db` field is the actionable signal · PG 실패 시 status='degraded' + db='closed'.
+// Always 200 (launchd/curl smoke checks pass) → `db` field is the actionable signal · on PG failure status='degraded' + db='closed'.
 // `browser` = last chromium launch outcome (boot probe + real launches) — binary
 // drift after a playwright upgrade surfaces here instead of a silent export skip.
 // `status` stays DB-driven on purpose: health-screen PG card keys on it.

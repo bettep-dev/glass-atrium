@@ -73,8 +73,8 @@ upsert_env() {
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
   else
-    # 마지막 줄이 개행 없이 끝나면 append 가 그 줄에 이어붙어 기존 키와 새 키가
-    # 한 줄로 합쳐진다 (dotenv 양쪽 모두 유실) → 줄 경계 보장 후 추가.
+    # If the last line ends without a newline, append glues onto that line and the existing key and the
+    # new key merge into one line (both dotenv entries lost) → guarantee a line boundary before appending.
     local last_byte
     last_byte="$(tail -c 1 "${ENV_FILE}")"
     if [[ -n "${last_byte}" ]]; then

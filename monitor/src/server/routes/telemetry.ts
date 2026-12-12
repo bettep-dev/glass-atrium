@@ -1,6 +1,6 @@
-// Telemetry API — 에이전트 activation 분포 (orchestrator selected vs unselected, SoT = core.skill_activations).
-// selected=false 행이 false-positive activation baseline.
-// POST 바디는 라우트 레이어 allowlist/length/type 검증 (Zod 미사용) · trigger_phrase 500자 cap (PII bound).
+// Telemetry API — agent activation distribution (orchestrator selected vs unselected, SoT = core.skill_activations).
+// selected=false rows are the false-positive activation baseline.
+// POST body is validated in the route layer for allowlist/length/type (no Zod) · trigger_phrase capped at 500 chars (PII bound).
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
@@ -84,7 +84,7 @@ interface InsertedRow {
 
 // helpers
 
-/** BigInt id → JSON-safe number · 100+ rows/hour ingest 기준 MAX_SAFE_INTEGER 초과 운영상 도달 불가. */
+/** BigInt id → JSON-safe number · at 100+ rows/hour ingest, exceeding MAX_SAFE_INTEGER is unreachable in practice. */
 function bigintToNumber(value: bigint): number {
   return Number(value);
 }
@@ -97,7 +97,7 @@ function decimalToNumber(value: Prisma.Decimal | null): number | null {
   return Number(value.toString());
 }
 
-/** JSONB(unknown) → Record<string, unknown> | null · null/undefined/object 외엔 방어적으로 null. */
+/** JSONB(unknown) → Record<string, unknown> | null · anything other than null/undefined/object defensively becomes null. */
 function normalizeMetadata(value: unknown): Record<string, unknown> | null {
   if (value === null || value === undefined) {
     return null;
@@ -123,7 +123,7 @@ function toActivationRow(row: ActivationDbRow): ActivationRow {
   };
 }
 
-/** 입력 문자열 trim + length guard · 빈 문자열 → null (optional-field 의미) · `'error' in result` 로 narrow. */
+/** trims the input string + length guard · empty string → null (optional-field meaning) · narrow with `'error' in result`. */
 type NormalizeStringResult =
   | { value: string | null }
   | { error: "too_long" | "wrong_type" };
@@ -156,11 +156,11 @@ interface ParsedBody {
 }
 
 /**
- * POST 바디 파싱 + 검증 · 실패 시 첫 위반 필드명 반환.
+ * Parses + validates the POST body · on failure returns the first violating field name.
  * - source: 4-token allowlist
- * - agent_name: 필수 (빈 문자열 거부)
+ * - agent_name: required (empty string rejected)
  * - match_score: 0.0 ~ 1.0 (Decimal(4,3))
- * - selected: 명시적 boolean — false 도 유효 (false-positive 측정)
+ * - selected: explicit boolean — false is valid too (false-positive measurement)
  */
 function parseBody(body: unknown): ParsedBody | { error: string; field: string } {
   if (body === null || typeof body !== "object") {
@@ -240,7 +240,7 @@ interface ParsedListQuery {
   offset: number;
 }
 
-/** 정수 범위 검증 헬퍼 · undefined → default, 범위 밖 → error. */
+/** integer range validation helper · undefined → default, out of range → error. */
 type IntRangeResult = { value: number } | { error: "invalid_param"; field: string };
 
 function parseIntInRange(
