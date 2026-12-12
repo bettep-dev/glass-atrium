@@ -558,10 +558,29 @@ jobs:
       # One leg, before the bats step → same ordering reason as the absorption audit.
       # Change-conditional → skipped when detect-changes reports no bash change.
       # Selected files ↔ bash filter globs: all match; only the launcher is pinned (ci-change-filter-coverage.bats).
-      - name: ShellCheck SC2115 over tracked shell files (blocking)
+      # Pinned → the same release archive and sha256 as gate-lint's (scripts/test/ci-lint-tool-pin.bats keeps the
+      # two equal), so a runner image bump cannot move what the SC2115 step finds.
+      - name: Install pinned shellcheck for the SC2115 step
+        id: sc2115-shellcheck
         if: matrix.root == 'scripts/test'
         run: |
-          shellcheck --version
+          set -Eeuo pipefail
+          readonly shellcheck_version=v0.12.0
+          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          bin_dir="${RUNNER_TEMP}/sc2115-bin"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "${shellcheck_sha256}" shellcheck.tar.xz | sha256sum -c -
+          mkdir -p "${bin_dir}"
+          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          echo "SC2115_SHELLCHECK=${bin_dir}/shellcheck" >>"${GITHUB_ENV}"
+
+      - name: ShellCheck SC2115 over tracked shell files (blocking)
+        id: sc2115
+        if: matrix.root == 'scripts/test'
+        run: |
+          "${SC2115_SHELLCHECK:?}" --version
           shebang_re='^#!.*[/[:space:]](ba|da|k)?sh([[:space:]]|$)'
           tracked="$(mktemp)"
           selected="$(mktemp)"
@@ -578,7 +597,7 @@ jobs:
             echo "::error::SC2115 step selected no tracked shell file"
             exit 1
           fi
-          xargs -0 shellcheck --include=SC2115 <"${selected}"
+          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}"
 
       # Delete-target audit (scripts/audit-rm.sh) → BLOCKING: an unconverted site or a grammar reject exits 1.
       # Scope + every tracked shell file it does not read → the scripts/audit-rm.sh header.
