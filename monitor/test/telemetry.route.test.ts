@@ -1,6 +1,6 @@
 // Integration tests for /api/telemetry/* route handlers.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/telemetry.route.test.ts
-// DB: real Postgres — cid 컬럼 SUITE_MARKER 표식 → after() 가 LIKE 매칭 cleanup.
+// DB: real Postgres — rows marked with SUITE_MARKER in the cid column → after() cleans up by LIKE match.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerTelemetryRoutes } from "../src/server/routes/telemetry.js";
 
-// SUITE_MARKER — 각 행 cid 컬럼에 박아 cleanup 기준으로 사용.
+// SUITE_MARKER — stamped into each row's cid column and used as the cleanup basis.
 const SUITE_MARKER = `telemetry-test-${randomUUID()}`;
 // Agent-name base — suite-unique (fits VarChar(64)) so canonical/noise names never
 // collide with concurrent sessions and the registry gate is the sole discriminator.
@@ -43,7 +43,7 @@ const REGISTRY_FIXTURE = {
 let app: FastifyInstance;
 let tmpRoot: string;
 
-// 라벨에 SUITE_MARKER 포함 (cleanup 안전성).
+// The label includes SUITE_MARKER (cleanup safety).
 function makeCid(label: string): string {
   return `${SUITE_MARKER}-${label}-${randomUUID().slice(0, 8)}`;
 }
@@ -73,7 +73,7 @@ after(async () => {
       DELETE FROM core.skill_activations WHERE cid LIKE ${`%${SUITE_MARKER}%`}
     `;
   } catch (error) {
-    // surface, never throw — disconnect 도 시도해야 함.
+    // surface, never throw — must also attempt disconnect.
     console.error("[telemetry-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
@@ -120,7 +120,7 @@ test("POST /api/telemetry/activation: invalid source → 400 invalid_body field=
   assert.strictEqual(body.field, "source");
 });
 
-test("POST /api/telemetry/activation: agent_name 누락 → 400 field=agent_name", async () => {
+test("POST /api/telemetry/activation: missing agent_name → 400 field=agent_name", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/telemetry/activation",
@@ -134,7 +134,7 @@ test("POST /api/telemetry/activation: agent_name 누락 → 400 field=agent_name
   assert.strictEqual(body.field, "agent_name");
 });
 
-test("POST /api/telemetry/activation: match_score 범위 외 (1.5) → 400 field=match_score", async () => {
+test("POST /api/telemetry/activation: match_score out of range (1.5) → 400 field=match_score", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/telemetry/activation",
@@ -150,7 +150,7 @@ test("POST /api/telemetry/activation: match_score 범위 외 (1.5) → 400 field
   assert.strictEqual(body.field, "match_score");
 });
 
-test("POST /api/telemetry/activation: selected boolean 누락 → 400 field=selected", async () => {
+test("POST /api/telemetry/activation: missing selected boolean → 400 field=selected", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/telemetry/activation",
@@ -164,8 +164,8 @@ test("POST /api/telemetry/activation: selected boolean 누락 → 400 field=sele
   assert.strictEqual(body.field, "selected");
 });
 
-test("GET /api/telemetry/activations: 빈 결과 (필터 외) → total=0 + 빈 rows", async () => {
-  // 절대 존재하지 않는 agent 이름으로 필터.
+test("GET /api/telemetry/activations: empty result (outside the filter) → total=0 + empty rows", async () => {
+  // Filters by an agent name that never exists.
   const res = await app.inject({
     method: "GET",
     url: `/api/telemetry/activations?days=1&agent=does-not-exist-${randomUUID()}`,
@@ -181,8 +181,8 @@ test("GET /api/telemetry/activations: 빈 결과 (필터 외) → total=0 + 빈 
   assert.strictEqual(body.summary.total_activations, 0);
 });
 
-test("GET /api/telemetry/activations: POST 후 조회 + summary 통계 검증", async () => {
-  // 동일 cid prefix 로 3건 INSERT — selected true 2건 / false 1건.
+test("GET /api/telemetry/activations: query after POST + summary stats check", async () => {
+  // INSERTs 3 rows with the same cid prefix — 2 selected true / 1 false.
   // Registered canonical agent — survives the rendered-list + FP-distribution gate.
   const cidBase = makeCid("get-summary");
   const agentName = CANON_A;
@@ -211,7 +211,7 @@ test("GET /api/telemetry/activations: POST 후 조회 + summary 통계 검증", 
   });
   assert.strictEqual(resFalse.statusCode, 201);
 
-  // agent 필터로 조회 — 3건 전체 + summary 통계.
+  // Query with the agent filter — all 3 rows + summary stats.
   const list = await app.inject({
     method: "GET",
     url: `/api/telemetry/activations?days=1&agent=${encodeURIComponent(agentName)}`,
@@ -234,7 +234,7 @@ test("GET /api/telemetry/activations: POST 후 조회 + summary 통계 검증", 
       }[];
     };
   };
-  assert.strictEqual(body.total, 3, "3건 모두 매칭");
+  assert.strictEqual(body.total, 3, "all 3 rows match");
   // Registered canonical agent passes the rendered-list gate → all 3 rows present.
   assert.strictEqual(body.rows.length, 3, "canonical rows survive the list gate");
   assert.ok(
@@ -249,7 +249,7 @@ test("GET /api/telemetry/activations: POST 후 조회 + summary 통계 검증", 
     Math.abs(body.summary.overall_false_positive_rate - 1 / 3) < 0.001,
     `overall_false_positive_rate ≈ 1/3 (got ${body.summary.overall_false_positive_rate})`,
   );
-  // 분포에 해당 agent 1행 존재.
+  // One row for that agent exists in the distribution.
   const matched = body.summary.false_positive_by_dimension.find(
     (r) => r.dimension === "agent" && r.name === agentName,
   );
@@ -258,11 +258,11 @@ test("GET /api/telemetry/activations: POST 후 조회 + summary 통계 검증", 
   assert.strictEqual(matched.unselected, 1);
 });
 
-test("GET /api/telemetry/activations: selected=false 필터 → 미선택 행만", async () => {
+test("GET /api/telemetry/activations: selected=false filter → only unselected rows", async () => {
   const cid = makeCid("filter-selected-false");
   // Registered canonical agent (distinct from the summary test) — survives the list gate.
   const agentName = CANON_B;
-  // selected=true 1건 + selected=false 1건 적재.
+  // Loads 1 selected=true row + 1 selected=false row.
   const resTrue = await app.inject({
     method: "POST",
     url: "/api/telemetry/activation",
@@ -277,7 +277,7 @@ test("GET /api/telemetry/activations: selected=false 필터 → 미선택 행만
   });
   assert.strictEqual(resFalse.statusCode, 201);
 
-  // selected=false 만 가져오기.
+  // Fetch only selected=false.
   const res = await app.inject({
     method: "GET",
     url: `/api/telemetry/activations?days=1&agent=${encodeURIComponent(agentName)}&selected=false`,
@@ -356,7 +356,7 @@ test("T11: rendered list excludes non-registry agent_name; summary total still c
   }
 });
 
-test("GET /api/telemetry/activations: days 범위 외 (0) → 400 invalid_param field=days", async () => {
+test("GET /api/telemetry/activations: days out of range (0) → 400 invalid_param field=days", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/telemetry/activations?days=0",
@@ -367,7 +367,7 @@ test("GET /api/telemetry/activations: days 범위 외 (0) → 400 invalid_param 
   assert.strictEqual(body.field, "days");
 });
 
-test("GET /api/telemetry/activations: selected 잘못된 값 ('maybe') → 400 field=selected", async () => {
+test("GET /api/telemetry/activations: invalid selected value ('maybe') → 400 field=selected", async () => {
   const res = await app.inject({
     method: "GET",
     url: "/api/telemetry/activations?days=7&selected=maybe",
@@ -377,7 +377,7 @@ test("GET /api/telemetry/activations: selected 잘못된 값 ('maybe') → 400 f
   assert.strictEqual(body.field, "selected");
 });
 
-// parseIntInRange 헬퍼 회귀 가드 (limit/offset 범위 외 단일 케이스).
+// parseIntInRange helper regression guard (single out-of-range limit/offset case).
 test("GET /api/telemetry/activations: limit=0 → 400 invalid_param field=limit", async () => {
   const res = await app.inject({
     method: "GET",

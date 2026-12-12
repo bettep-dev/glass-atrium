@@ -4,8 +4,9 @@
 # mutating a harness it cannot verify: the four test roots must be present, and
 # on the batch/cron path the suite prerequisites must be installed and the suite
 # must exit 0. Escape hatches (AUTOAGENT_ALLOW_UNVERIFIED / --dry-run / the
-# AUTOAGENT_PREFLIGHT_ACTIVE re-entry sentinel) and the single-proposal green-
-# suite exemption are pinned too, plus the ONE flaky retry (a first suite
+# AUTOAGENT_PREFLIGHT_ACTIVE re-entry sentinel) are pinned too, as is the split on
+# the single-proposal path: the unattended graduation (machine actor) runs the
+# green suite, the operator approve (monitor-user) is exempt. Plus the ONE flaky retry (a first suite
 # failure re-runs the FULL suite once behind a loud green_gate_flaky_retry WARN;
 # a second failure hits the unchanged preflight_fatal). A runner that REFUSES on an
 # unusable toolchain is classified apart from that red suite by the exit code the
@@ -115,6 +116,7 @@ make_sandbox() {
   cp -p -- "${REAL_SCRIPT}" "${REAL}/autoagent/daemon-apply.sh"
   cp -p -- "${GA}/autoagent/lib/git-txn.sh" "${REAL}/autoagent/lib/git-txn.sh"
   cp -p -- "${GA}/autoagent/daemon_cycle.py" "${REAL}/autoagent/daemon_cycle.py"
+  cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${REAL}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${REAL}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${REAL}/scripts/lib/path-guard.sh"
   SANDBOX_SCRIPT="${REAL}/autoagent/daemon-apply.sh"
@@ -192,6 +194,14 @@ run_single() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     "$@" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --agents-dir "${AGENTS}"
+}
+
+# run_single_operator — the single-proposal path as the monitor approve route drives it.
+run_single_operator() {
+  run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
+    HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
+    "$@" \
+    bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor monitor-user --agents-dir "${AGENTS}"
 }
 
 # ---------------------------------------------------------------------------
@@ -356,21 +366,70 @@ run_single() {
 }
 
 # ---------------------------------------------------------------------------
-# 12. batch FIRES the green-suite; the single-proposal path EXEMPTS it
+# 12. the green-suite fires on batch AND on the unattended single-proposal
+#     graduation (machine actor); only the operator approve is exempt
 # ---------------------------------------------------------------------------
 
-@test "green-suite fires on batch but is exempt on the single-proposal path" {
+@test "green-suite fires on batch and the machine-actor single path, exempt for the operator approve" {
   make_sandbox roots
   make_runner "${WORK}/runner.sh" 0
 
-  # Batch path: the gate fires → marker written (fails at HEAD: no preflight).
+  # Batch path: the gate fires → marker written.
   run_batch PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
   [[ -f "${MARKER}" ]] || return 1
 
-  # Single-proposal path: the heavy gate is exempt → marker NOT written.
+  # Single-proposal path under the default machine actor (the cycle's graduation):
+  # the gate fires too → marker written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
   [[ "${status}" -ne 16 ]] || return 1
+  [[ -f "${MARKER}" ]] || return 1
+
+  # The same path under the explicit machine token behaves the same.
+  if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
+  run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
+    HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
+    PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
+    bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor daemon-apply-flip --agents-dir "${AGENTS}"
+  [[ "${status}" -ne 16 ]] || return 1
+  [[ -f "${MARKER}" ]] || return 1
+
+  # Operator approve (monitor-user): the heavy gate is exempt → marker NOT written.
+  if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
+  run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
+  [[ "${status}" -ne 16 ]] || return 1
+  [[ ! -f "${MARKER}" ]] || return 1
+}
+
+@test "single: a red suite aborts the machine-actor single path exit 16 before the lock" {
+  make_sandbox roots
+  printf '%s\n' '# Probe Agent' 'protected line' >"${AGENTS}/probe.md"
+  local before after
+  before="$(shasum "${AGENTS}/probe.md")"
+  make_runner "${WORK}/runner-red.sh" 1
+  run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
+  [[ "${status}" -eq 16 ]] || return 1
+  [[ "${output}" == *"test suite FAILED"* ]] || return 1
+  [[ -f "${MARKER}" ]] || return 1
+  [[ ! -d "${REPORTS}/.apply-lock" ]] || return 1
+  after="$(shasum "${AGENTS}/probe.md")"
+  [[ "${before}" == "${after}" ]] || return 1
+  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+}
+
+@test "single: an absent suite prerequisite aborts the machine-actor single path exit 16" {
+  make_sandbox roots
+  run_single PATH="${NOPREREQ}"
+  [[ "${status}" -eq 16 ]] || return 1
+  [[ "${output}" == *"prerequisite absent"* ]] || return 1
+}
+
+@test "single: the operator approve proceeds past a red suite (runner never shelled)" {
+  make_sandbox roots
+  make_runner "${WORK}/runner-red.sh" 1
+  run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
+  [[ "${status}" -ne 16 ]] || return 1
+  [[ "${output}" != *"test suite FAILED"* ]] || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 

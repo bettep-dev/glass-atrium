@@ -996,7 +996,7 @@ describe("sheet composer buttons", () => {
   }
 });
 
-// spacing reads the role-key ladder (index.html tailwind config) → a number or a px value in a queue node is drift
+// spacing reads the role-key ladder (public/tailwind-config.js) → a number or a px value in a queue node is drift
 const NUMERIC_SPACING_CLASS = /(^|\s)-?(p|m|gap|space)(x|y|t|r|b|l|s|e)?-(\d|\[)/;
 
 describe("the queue page spaces on role keys only", () => {

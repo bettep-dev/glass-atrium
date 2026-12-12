@@ -104,3 +104,32 @@ line and the MIT license reference; the row below records it with the others.
 | Package | Version | License | Upstream |
 |---------|---------|---------|----------|
 | `qrcode-generator` | 2.0.4 | MIT | https://github.com/kazuhikoarase/qrcode-generator |
+
+## Browser libraries and fonts — `npm/`
+
+The shell loads these from its own origin instead of public CDNs, so it works with no
+internet. Each file under `npm/<package>@<version>/` is a file of that package's npm
+tarball byte for byte, pinned by `npm/vendor-assets.json` (tarball integrity and a sha256
+per file); `scripts/vendor-assets.mjs` refetches them. No file was modified. Each
+package's own license file is copied beside its files (`LICENSE`, `LICENSE.md`,
+`LICENSE.txt`, and `Recharts.js.LICENSE.txt` for the libraries inlined in the Recharts
+build), and the minified scripts keep their upstream license headers.
+
+| Package | Version | License | Upstream |
+|---------|---------|---------|----------|
+| `react` | 18.3.1 | MIT | https://github.com/facebook/react |
+| `react-dom` | 18.3.1 | MIT | https://github.com/facebook/react |
+| `prop-types` | 15.8.1 | MIT | https://github.com/facebook/prop-types |
+| `recharts` | 2.15.4 | MIT | https://github.com/recharts/recharts |
+| `@highlightjs/cdn-assets` | 11.9.0 | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
+| `marked` | 13.0.0 | MIT | https://github.com/markedjs/marked |
+| `dompurify` | 3.1.6 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
+| `lucide` | 0.469.0 | ISC | https://github.com/lucide-icons/lucide |
+| `svg-pan-zoom` | 3.6.2 | BSD-2-Clause | https://github.com/bumbu/svg-pan-zoom |
+| `mermaid` | 11.15.0 | MIT | https://github.com/mermaid-js/mermaid |
+| `pretendard` | 1.3.9 | OFL-1.1 | https://github.com/orioncactus/pretendard |
+| `@fontsource-variable/jetbrains-mono` | 5.3.1 | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono |
+
+The two fonts are licensed under the SIL Open Font License 1.1, whose full text is the
+`LICENSE.txt` / `LICENSE` file beside each font. `public/styles/fonts.css` declares them
+under the family names the styles use; the font files themselves are unmodified.

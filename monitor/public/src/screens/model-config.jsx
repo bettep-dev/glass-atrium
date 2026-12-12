@@ -31,6 +31,10 @@ const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
+// Per-cycle ceiling mirror of the server SoT (model-config-consts CYCLE_BUDGET_*) — 2 decimals, at most 4 integer digits.
+const CYCLE_BUDGET_RE_MC = /^\d{1,4}\.\d{2}$/;
+const CYCLE_BUDGET_MIN_USD_MC = 0.05;
+const NO_CEILING_LABEL_MC = "No ceiling";
 // What an unset knob ('inherit' → key removed) runs at: no --effort flag / no output-cap env.
 const CLI_DEFAULT_LABEL_MC = "CLI default";
 const EFFORT_FLAG_MC = "--effort";
@@ -160,6 +164,15 @@ const TIER_META_MC = {
 		machine: OUTPUT_CAP_ENV_MC,
 		note: `Blank = ${CLI_DEFAULT_LABEL_MC}`,
 		kind: "output-cap",
+		source: "daemon-config.json",
+	},
+	"tier.cycle_max_budget_usd": {
+		label: "Self-improve budget per cycle",
+		desc: "Counts each call at its per-call cap; agents past the ceiling wait for the next cycle",
+		machine: "cycle_max_budget_usd",
+		note: `Blank = ${NO_CEILING_LABEL_MC}`,
+		kind: "cycle-budget",
+		unsetLabel: NO_CEILING_LABEL_MC,
 		source: "daemon-config.json",
 	},
 };
@@ -1695,7 +1708,7 @@ function TiersSectionMC({
 				<SectionUnavailableMC />
 			) : (
 				<Table
-					caption="Effort level and output-token cap per background call"
+					caption="Effort level and output-token cap per background call, and the self-improve budget per cycle"
 					widths={LEDGER_COL_WIDTHS_MC}
 					className={LEDGER_TABLE_CLASS_MC}
 					bodies={[{ key: "tiers", isBusy: state === "loading", rows: (
@@ -1745,9 +1758,10 @@ const EFFORT_OPTIONS_MC = ["inherit", ...EFFORT_LEVELS_MC].map((level) =>
 function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFileRead, onChange }) {
 	const meta = TIER_META_MC[t.domain] || { label: t.domain, kind: "", source: "daemon-config.json" };
 	const showError = Boolean(error);
+	const unsetLabel = meta.unsetLabel ?? CLI_DEFAULT_LABEL_MC;
 	// absent key = the unset state, not an unread one — unless the file itself was not read
-	const live = t.actual ?? (isFileRead ? CLI_DEFAULT_LABEL_MC : null);
-	const labelOf = (v) => (v === "inherit" ? CLI_DEFAULT_LABEL_MC : v);
+	const live = t.actual ?? (isFileRead ? unsetLabel : null);
+	const labelOf = (v) => (v === "inherit" ? unsetLabel : v);
 	const { Select, TableCell, TableRow } = window.UI;
 	const id = `mc-tier-${t.domain}`;
 
@@ -1773,10 +1787,10 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 				) : (
 					<input
 						type="text"
-						inputMode="numeric"
+						inputMode={meta.kind === "cycle-budget" ? "decimal" : "numeric"}
 						className={`field tabular-nums${showError ? " is-error" : ""}`}
 						value={value === "inherit" ? "" : value}
-						placeholder={CLI_DEFAULT_LABEL_MC}
+						placeholder={unsetLabel}
 						onChange={(e) => onChange(e.target.value === "" ? "inherit" : e.target.value)}
 						aria-label={meta.label}
 						aria-invalid={showError ? "true" : undefined}
@@ -2043,6 +2057,8 @@ function validateFormMC(form, knownModels) {
 			errors[key] = `Pick ${CLI_DEFAULT_LABEL_MC} or one of: ${EFFORT_LEVELS_MC.join(", ")}`;
 		} else if (kind === "output-cap" && !OUTPUT_CAP_RE_MC.test(v)) {
 			errors[key] = "Whole number, 1 to 999999, or blank";
+		} else if (kind === "cycle-budget" && (!CYCLE_BUDGET_RE_MC.test(v) || Number(v) < CYCLE_BUDGET_MIN_USD_MC)) {
+			errors[key] = `Two decimals, at least $${CYCLE_BUDGET_MIN_USD_MC.toFixed(2)}, or blank for ${NO_CEILING_LABEL_MC.toLowerCase()}`;
 		}
 	}
 

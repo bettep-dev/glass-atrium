@@ -1,5 +1,5 @@
-// Tailwind role keys of public/index.html → the utility CSS the CDN would generate for them.
-// Pages rendered in tests never load the CDN, so every e2e whose markup carries role keys adds this CSS.
+// Tailwind role keys of public/tailwind-config.js → the utility CSS the Tailwind build generates for them.
+// Hand-built pages in tests never link styles/tailwind.css, so every e2e whose markup carries role keys adds this CSS.
 // The config literal is read as a syntax tree and never evaluated.
 
 import { readFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const INDEX_HTML = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "public", "index.html");
+const CONFIG_JS = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "public", "tailwind-config.js");
 
 export type RoleSection = "padding" | "gap" | "margin" | "space";
 export type RoleKeys = Record<RoleSection, Record<string, string>>;
@@ -39,8 +39,8 @@ export const ROLE_PREFIXES: Record<RoleSection, Record<string, string[]>> = {
 };
 
 /** The role keys under `theme.extend.{padding,gap,margin,space}`; throws when a section or a string value is missing. */
-export function getRoleKeys(html: string = readFileSync(INDEX_HTML, "utf8")): RoleKeys {
-  const extend = getProperty(getProperty(getConfigLiteral(html), "theme"), "extend");
+export function getRoleKeys(script: string = readFileSync(CONFIG_JS, "utf8")): RoleKeys {
+  const extend = getProperty(getProperty(getConfigLiteral(script), "theme"), "extend");
   const entries = SECTIONS.map((section) => [section, getStringEntries(getProperty(extend, section), section)]);
   return Object.fromEntries(entries) as RoleKeys;
 }
@@ -59,20 +59,17 @@ function buildRule(section: RoleSection, className: string, props: string[], val
   return `${selector} { ${props.map((prop) => `${prop}: ${value};`).join(" ")} }`;
 }
 
-function getConfigLiteral(html: string): ts.ObjectLiteralExpression {
-  // the config holds `<alpha-value>` placeholders → split on tags, never a `[^<]*` body match
-  const script = html.split("<script>").map((chunk) => chunk.split("</script>")[0]).find((body) => /tailwind\.config\s*=/.test(body));
-  if (!script) throw new Error("index.html holds no inline <script> assigning tailwind.config");
+function getConfigLiteral(script: string): ts.ObjectLiteralExpression {
   const source = ts.createSourceFile("tailwind-config.js", script, ts.ScriptTarget.Latest, true);
   let literal: ts.ObjectLiteralExpression | undefined;
   const visit = (node: ts.Node): void => {
-    if (ts.isBinaryExpression(node) && node.left.getText(source) === "tailwind.config" && ts.isObjectLiteralExpression(node.right)) {
+    if (ts.isBinaryExpression(node) && node.left.getText(source) === "window.TAILWIND_CONFIG" && ts.isObjectLiteralExpression(node.right)) {
       literal = node.right;
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (!literal) throw new Error("tailwind.config is not assigned an object literal");
+  if (!literal) throw new Error("tailwind-config.js does not assign window.TAILWIND_CONFIG an object literal");
   return literal;
 }
 
@@ -81,20 +78,22 @@ function getProperty(literal: ts.ObjectLiteralExpression, name: string): ts.Obje
     (prop): prop is ts.PropertyAssignment => ts.isPropertyAssignment(prop) && getKeyText(prop.name) === name,
   );
   const value = found && getObjectLiteral(found.initializer);
-  if (!value) throw new Error(`tailwind.config holds no object at "${name}"`);
+  if (!value) throw new Error(`window.TAILWIND_CONFIG holds no object at "${name}"`);
   return value;
 }
 
-// an object literal, or an identifier naming a same-script `const` bound to one
+// an object literal, or an identifier naming a `const` of the same file bound to one (the file wraps its body in an IIFE)
 function getObjectLiteral(node: ts.Expression): ts.ObjectLiteralExpression | undefined {
   if (ts.isObjectLiteralExpression(node)) return node;
   if (!ts.isIdentifier(node)) return undefined;
-  const declaration = node
-    .getSourceFile()
-    .statements.filter(ts.isVariableStatement)
-    .flatMap((statement) => [...statement.declarationList.declarations])
-    .find((decl) => ts.isIdentifier(decl.name) && decl.name.text === node.text);
-  return declaration?.initializer && ts.isObjectLiteralExpression(declaration.initializer) ? declaration.initializer : undefined;
+  const declarations: ts.VariableDeclaration[] = [];
+  const collect = (child: ts.Node): void => {
+    if (ts.isVariableDeclaration(child) && ts.isIdentifier(child.name) && child.name.text === node.text) declarations.push(child);
+    ts.forEachChild(child, collect);
+  };
+  collect(node.getSourceFile());
+  const initializer = declarations.length === 1 ? declarations[0].initializer : undefined;
+  return initializer && ts.isObjectLiteralExpression(initializer) ? initializer : undefined;
 }
 
 function getStringEntries(literal: ts.ObjectLiteralExpression, section: RoleSection): Record<string, string> {

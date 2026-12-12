@@ -1,9 +1,9 @@
-// E2E chromium — every screen of the shipped shell renders under its own CSP, with every pinned script loaded.
+// E2E chromium — every screen of the shipped shell renders under its own CSP, with every pinned script loaded and no request off its origin.
 // Payloads: test/fixtures/dashboard-payloads.json + app-shell-data-payloads.json (Cost, Documents), `{ rows: [] }` for every other /api read.
 // Screens: read from the rendered primary nav, so a screen added to the nav is covered without editing this file.
 //
 // Runner: npx tsx --test test/app-shell.csp.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:client`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:client`, installed chromium. No network: every asset is a repository copy.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -28,9 +28,10 @@ const PAYLOADS: Record<string, unknown> = {
 const NAV_ITEM = 'nav[aria-label="Primary"] button';
 
 // one global per pinned script — an integrity mismatch or a CSP block leaves its global undefined
+// (the Tailwind runtime is not among them: the shell links the static CSS and the viewer starts the runtime on demand)
 const SCRIPT_GLOBALS = [
-  "tailwind", "mermaid", "svgPanZoom", "React", "ReactDOM", "PropTypes",
-  "Recharts", "hljs", "marked", "DOMPurify", "lucide", "MERMAID_CONFIG", "ensureElkLayout",
+  "mermaid", "svgPanZoom", "React", "ReactDOM", "PropTypes",
+  "Recharts", "hljs", "marked", "DOMPurify", "lucide", "MERMAID_CONFIG", "ensureElkLayout", "ensureDocTailwind",
 ];
 
 // Chromium's console text for a CSP block and for an SRI digest mismatch
@@ -59,6 +60,7 @@ interface Shell {
   page: Page;
   errors: string[];
   pending: Set<Request>;
+  foreign: string[];
 }
 
 let app: FastifyInstance;
@@ -96,12 +98,16 @@ after(async () => {
 /** Opens a fresh page on `hash`, recording console CSP/SRI errors, uncaught page errors and requests in flight. */
 async function openShell(hash: string): Promise<Shell> {
   const page = await context.newPage();
-  const shell: Shell = { page, errors: [], pending: new Set() };
+  const shell: Shell = { page, errors: [], pending: new Set(), foreign: [] };
   page.on("console", (message) => {
     if (message.type() === "error" && BLOCKED_CONSOLE.test(message.text())) shell.errors.push(message.text());
   });
   page.on("pageerror", (error) => shell.errors.push(error.message));
-  page.on("request", (request) => shell.pending.add(request));
+  page.on("request", (request) => {
+    shell.pending.add(request);
+    // data: and blob: URLs are built in the page; anything else must come from the server under test
+    if (/^https?:/.test(request.url()) && new URL(request.url()).origin !== new URL(serverUrl).origin) shell.foreign.push(request.url());
+  });
   page.on("requestfinished", (request) => shell.pending.delete(request));
   page.on("requestfailed", (request) => shell.pending.delete(request));
   await openPage(page, `${serverUrl}/#${hash}`);
@@ -126,9 +132,9 @@ async function waitForSettled({ page, pending }: Shell): Promise<void> {
   }
 }
 
-async function assertNothingBlocked({ page, errors }: Shell): Promise<void> {
+async function assertNothingBlocked({ page, errors, foreign }: Shell): Promise<void> {
   const violations = await page.evaluate(() => (window as unknown as { cspViolations: string[] }).cspViolations);
-  assert.deepEqual({ violations, errors }, { violations: [], errors: [] });
+  assert.deepEqual({ violations, errors, foreign }, { violations: [], errors: [], foreign: [] });
 }
 
 /** The primary nav as rendered — each item clicked once and read back as its route id and screen label. */
@@ -223,6 +229,8 @@ describe("populated payloads run their render paths under the CSP", () => {
       const shell = await openShell("clauded-docs");
       await shell.page.click(`tr.doc-row[aria-label="${group.representative_title}"]`, { timeout: WAIT_TIMEOUT_MS });
       await shell.page.waitForSelector(RENDERED_BODY[format], { timeout: WAIT_TIMEOUT_MS });
+      // a body with its own class attributes starts the vendored Tailwind runtime, under the same policy
+      if (format === "html") await shell.page.waitForFunction(() => typeof (window as unknown as { tailwind?: unknown }).tailwind === "object", undefined, { timeout: WAIT_TIMEOUT_MS });
       await waitForSettled(shell);
       await assertNothingBlocked(shell);
       await shell.page.close();

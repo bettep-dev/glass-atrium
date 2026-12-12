@@ -1,26 +1,26 @@
 // Unit tests for clauded-docs/search-sql SQL builder.
 // Runner: node:test (built-in) via tsx — npx tsx --test test/clauded-docs.*.test.ts
 //
-// Scope (DB 무접속 단위 테스트):
-//   - tsvector 가중치 식 (title=A, author=B, body=D) 가 SQL 텍스트에 출현
-//   - pg_bigm OR-branch 활성/비활성 분기 텍스트 정확성
-//   - 사용자 입력 (q · limit · offset) 이 모두 parameter binding (placeholder) 으로 직렬화 — LLM05 (SQL injection 방어) 검증
-//   - rows/count SQL 의 WHERE 절 일관성 — bigmEnabled 변경 시 양쪽 동기화
-//   - 특수 문자 / 한국어 / 빈 문자열 등 q 값이 SQL 텍스트에 inline 되지 않음 (escape-by-bind 검증)
+// Scope (DB-free unit tests):
+//   - the tsvector weight expression (title=A, author=B, body=D) appears in the SQL text
+//   - textual correctness of the pg_bigm OR-branch enabled/disabled branches
+//   - user input (q · limit · offset) all serialized as parameter bindings (placeholders) — checked
+//   - WHERE clause consistency between rows/count SQL — both kept in sync when bigmEnabled changes
+//   - q values such as special characters / Korean / empty string are not inlined into the SQL text (escape-by-bind check)
 //
-// Note: 실제 DB 실행 검증은 manual smoke probe 로 분리 (라우트 핸들러 통합 테스트
-// 인프라 부재) — 본 파일은 builder pure-function 책임 한정. handleSearch 호출
-// 시점에 prisma.$queryRaw(rowsSql) 으로 직렬화되어 placeholder 가 실제 binding
-// 으로 치환됨.
+// Note: real DB execution checks are split out into a manual smoke probe (no route-handler integration test
+// infrastructure) — this file is limited to the builder pure function's responsibility. When handleSearch is called,
+// it is serialized via prisma.$queryRaw(rowsSql) and the placeholders are replaced with real
+// bindings.
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import { BIGM_PROBE_SQL, buildSearchSql } from "../src/server/clauded-docs/search-sql.js";
 
-// 공통 ctx — 각 테스트가 overrides 로 부분 변경.
-// excludeArchived=false default 유지 — 기존 SQL 정확 매칭 invariant 보존
-// (새 절 출현 금지 위한 explicit false).
+// Shared ctx — each test partially changes it via overrides.
+// Keeps the excludeArchived=false default — preserves the exact-match invariant of the existing SQL
+// (explicit false so the new clause does not appear).
 function baseCtx(overrides: Partial<Parameters<typeof buildSearchSql>[0]> = {}) {
   return {
     q: "검색",
@@ -32,109 +32,109 @@ function baseCtx(overrides: Partial<Parameters<typeof buildSearchSql>[0]> = {}) 
   };
 }
 
-test("buildSearchSql: tsvector 가중치 식 — title=A · author=B · body=D 명시 출현", () => {
+test("buildSearchSql: tsvector weight expression — title=A · author=B · body=D appear explicitly", () => {
   const { rowsSql } = buildSearchSql(baseCtx());
   const sqlText = rowsSql.sql;
-  // 가중치 매핑 검증 — 각 칼럼에 정확한 weight letter 가 붙어야 함.
+  // Weight mapping check — each column must carry the exact weight letter.
   assert.match(sqlText, /setweight\(to_tsvector\('simple', coalesce\(title,\s*''\)\),\s*'A'\)/);
   assert.match(sqlText, /setweight\(to_tsvector\('simple', coalesce\(author,\s*''\)\),\s*'B'\)/);
   assert.match(sqlText, /setweight\(to_tsvector\('simple', coalesce\(indexable_text,''\)\),\s*'D'\)/);
 });
 
-test("buildSearchSql: 정규화 모드 32 명시 — length-normalized rank (high-freq term suppression)", () => {
+test("buildSearchSql: normalization mode 32 explicit — length-normalized rank (high-freq term suppression)", () => {
   const { rowsSql } = buildSearchSql(baseCtx());
-  // ts_rank_cd 3번째 인자가 normalization bitmask — 32 = divide by 1 + log(length)
-  // (단순 0 이면 길이 보정 없음 → 본문 다중 매칭 우위 재발) .
+  // ts_rank_cd's 3rd argument is the normalization bitmask — 32 = divide by 1 + log(length)
+  // (plain 0 means no length correction → body multi-match dominance returns).
   assert.match(rowsSql.sql, /ts_rank_cd\([\s\S]+?websearch_to_tsquery\('simple', \?\),\s*32\s*\)/);
 });
 
-test("buildSearchSql: bigmEnabled=false — bigm_similarity 미사용 · 0::float8 fallback", () => {
+test("buildSearchSql: bigmEnabled=false — no bigm_similarity · 0::float8 fallback", () => {
   const { rowsSql, countSql } = buildSearchSql(baseCtx({ bigmEnabled: false }));
-  // SELECT 절의 bigm_rank fallback 검증.
+  // Checks the bigm_rank fallback in the SELECT clause.
   assert.match(rowsSql.sql, /0::float8 AS bigm_rank/);
-  // bigm_similarity 호출이 SQL 어디에도 출현하지 않아야 함.
+  // The bigm_similarity call must appear nowhere in the SQL.
   assert.ok(!/bigm_similarity/.test(rowsSql.sql), "bigm_similarity must not appear when disabled");
   assert.ok(!/bigm_similarity/.test(countSql.sql), "bigm_similarity must not appear in count when disabled");
-  // OR-branch `=%` 연산자 미사용 검증.
+  // Checks the OR-branch `=%` operator is unused.
   assert.ok(!/=%/.test(rowsSql.sql), "=% operator must not appear when bigm disabled");
   assert.ok(!/=%/.test(countSql.sql), "=% operator must not appear in count when bigm disabled");
 });
 
-test("buildSearchSql: bigmEnabled=true — bigm_similarity 호출 + OR-branch (=%) 활성화", () => {
+test("buildSearchSql: bigmEnabled=true — bigm_similarity call + OR-branch (=%) enabled", () => {
   const { rowsSql, countSql } = buildSearchSql(baseCtx({ bigmEnabled: true }));
-  // bigm_similarity 가 rows / ORDER BY 모두에 등장.
+  // bigm_similarity appears in both rows / ORDER BY.
   assert.match(rowsSql.sql, /monitor\.bigm_similarity\(indexable_text,\s*\?\)::float8/);
-  // OR-branch — 한국어 substring 매칭 경로.
+  // OR-branch — the Korean substring matching path.
   assert.match(rowsSql.sql, /ts @@ websearch_to_tsquery\('simple', \?\) OR indexable_text =% \?/);
-  // count SQL 도 동일 WHERE 절 — rows/count 동기화 (mismatch 시 total 과 rows.length 일치 깨짐).
+  // The count SQL has the same WHERE clause — rows/count in sync (a mismatch breaks total vs rows.length agreement).
   assert.match(countSql.sql, /ts @@ websearch_to_tsquery\('simple', \?\) OR indexable_text =% \?/);
 });
 
-test("buildSearchSql: rows/count WHERE 절 동기화 — bigm 분기 양쪽 동일", () => {
+test("buildSearchSql: rows/count WHERE clause in sync — identical on both bigm branches", () => {
   for (const bigmEnabled of [true, false]) {
     const { rowsSql, countSql } = buildSearchSql(baseCtx({ bigmEnabled }));
-    // 두 SQL 모두 동일한 매칭 표현을 포함해야 — 총 count 와 페이지 rows 의 모집단이 일치.
+    // Both SQLs must contain the same matching expression — the total count and page rows share one population.
     const rowsHasOr = /OR indexable_text =%/.test(rowsSql.sql);
     const countHasOr = /OR indexable_text =%/.test(countSql.sql);
     assert.equal(rowsHasOr, countHasOr, `OR branch mismatch when bigmEnabled=${bigmEnabled}`);
   }
 });
 
-test("buildSearchSql: prefix 절 미생성 — prefix 컬럼은 schema 에 없음 (drift guard)", () => {
-  // monitor.documents 에 prefix 컬럼 부재 — 절이 생성되면 runtime SQL error.
+test("buildSearchSql: no prefix clause generated — the prefix column doesn't exist in the schema (drift guard)", () => {
+  // monitor.documents has no prefix column — generating the clause would be a runtime SQL error.
   const { rowsSql, countSql } = buildSearchSql(baseCtx());
   assert.ok(!/prefix::text =/.test(rowsSql.sql), "no prefix clause in rows SQL");
   assert.ok(!/prefix::text =/.test(countSql.sql), "no prefix clause in count SQL");
 });
 
-test("buildSearchSql: 사용자 입력 q 가 SQL text 에 inline 되지 않음 (parameter binding 검증)", () => {
-  // SQL injection 시도 패턴 — Prisma.sql 태그드 템플릿이 escape 책임.
+test("buildSearchSql: user input q is not inlined into the SQL text (parameter binding check)", () => {
+  // A quote-and-statement input pattern — the Prisma.sql tagged template is responsible for escaping.
   const malicious = `'; DROP TABLE monitor.documents; --`;
   const { rowsSql, countSql } = buildSearchSql(baseCtx({ q: malicious }));
-  // SQL 텍스트에 malicious 문자열이 출현하면 binding 실패 (즉시 fatal — 매우 위험).
+  // If that string appears in the SQL text, binding failed (immediately fatal).
   assert.ok(!rowsSql.sql.includes(malicious), `q must be bound, not inlined — got: ${rowsSql.sql.slice(0, 200)}`);
   assert.ok(!countSql.sql.includes(malicious), `q must be bound, not inlined in count — got: ${countSql.sql.slice(0, 200)}`);
-  // values 배열에 정확히 1번 (rows) / 1번 (count) 이상 등장 — 실제 binding 으로 전달됨을 확인.
+  // Appears at least once (rows) / once (count) in the values array — confirms it is passed as a real binding.
   assert.ok(rowsSql.values.includes(malicious), "q must be present in bound values");
   assert.ok(countSql.values.includes(malicious), "q must be present in count bound values");
 });
 
-test("buildSearchSql: limit / offset — placeholder binding · 정수만 허용", () => {
+test("buildSearchSql: limit / offset — placeholder binding · integers only", () => {
   const { rowsSql } = buildSearchSql(baseCtx({ limit: 50, offset: 100 }));
-  // LIMIT / OFFSET 도 binding — direct interpolation 금지.
+  // LIMIT / OFFSET are bound too — no direct interpolation.
   assert.match(rowsSql.sql, /LIMIT \?/);
   assert.match(rowsSql.sql, /OFFSET \?/);
   assert.ok(rowsSql.values.includes(50), "limit must be in bound values");
   assert.ok(rowsSql.values.includes(100), "offset must be in bound values");
 });
 
-test("buildSearchSql: ORDER BY — lexical_rank + bigm_rank 합산 정렬", () => {
+test("buildSearchSql: ORDER BY — sorted by lexical_rank + bigm_rank sum", () => {
   const { rowsSql } = buildSearchSql(baseCtx({ bigmEnabled: true }));
-  // ORDER BY 절이 ts_rank_cd 와 bigm_similarity 의 합산을 1차 정렬 키로 사용해야 함.
-  // (단순히 lexical_rank 컬럼만 정렬하면 SELECT 표현식이 inline 되어 SQL 표준상 동작하지만, 명시적 식이 더 안전.)
+  // The ORDER BY clause must use the sum of ts_rank_cd and bigm_similarity as the primary sort key.
+  // (Sorting only by the lexical_rank column works per the SQL standard since the SELECT expression is inlined, but the explicit expression is safer.)
   assert.match(
     rowsSql.sql,
     /ORDER BY\s*\(\s*ts_rank_cd\([\s\S]+?\)\s*\+\s*monitor\.bigm_similarity\(indexable_text,\s*\?\)::float8\s*\)\s*DESC/,
   );
-  // created_at DESC, id DESC 보조 정렬 키 유지.
+  // Keeps the created_at DESC, id DESC secondary sort keys.
   assert.match(rowsSql.sql, /created_at DESC,\s*id DESC/);
 });
 
-test("buildSearchSql: ts_headline snippet — title=A 가중치와 별개 · indexable_text 기반 유지", () => {
+test("buildSearchSql: ts_headline snippet — separate from the title=A weight · stays based on indexable_text", () => {
   const { rowsSql } = buildSearchSql(baseCtx());
-  // snippet 은 본문 기반 — 가중치와 무관 (UI 표시용).
+  // The snippet is body-based — unrelated to weights (for UI display).
   assert.match(
     rowsSql.sql,
     /ts_headline\(\s*'simple',\s*indexable_text,\s*websearch_to_tsquery\('simple', \?\)/,
   );
-  // MaxFragments / MaxWords / MinWords 옵션 보존.
+  // Preserves the MaxFragments / MaxWords / MinWords options.
   assert.match(rowsSql.sql, /MaxFragments=2/);
   assert.match(rowsSql.sql, /MaxWords=25/);
   assert.match(rowsSql.sql, /MinWords=8/);
 });
 
-test("BIGM_PROBE_SQL: pg_extension 조회 — extname='pg_bigm' literal 만 포함 · 사용자 입력 없음", () => {
-  // probe SQL 은 startup 전용 — 사용자 입력 binding 없음.
+test("BIGM_PROBE_SQL: pg_extension lookup — contains only the extname='pg_bigm' literal · no user input", () => {
+  // The probe SQL is startup-only — no user input binding.
   assert.equal(BIGM_PROBE_SQL.values.length, 0, "probe SQL must have zero bound values");
   assert.match(BIGM_PROBE_SQL.sql, /pg_extension/);
   assert.match(BIGM_PROBE_SQL.sql, /'pg_bigm'/);

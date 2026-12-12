@@ -49,6 +49,21 @@ teardown() {
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
+# GA_ROOT is anchored to the script location (dirname/..), so an isolated repo
+#   gets its own copy under scripts/ — plus the path guard the scanner sources.
+install_scanner_copy() {
+  mkdir -p "$1/scripts/lib"
+  cp "${SCANNER}" "$1/scripts/pii-scan.sh"
+  cp "${BATS_TEST_DIRNAME}/../lib/path-guard.sh" "$1/scripts/lib/path-guard.sh"
+}
+
+# Credential-shaped fixtures are assembled at runtime from split fragments, so no
+#   contiguous token shape sits in this tracked file (the tracked-mode tests scan it).
+fake_body() { printf "%${1}s" "" | tr ' ' "${2:-a}"; }
+fake_sk_token() { printf '%s-%s' "s""k" "$(fake_body 32 Q)"; }
+fake_github_token() { printf '%s_%s' "gh""p" "$(fake_body 36 Z)"; }
+fake_key_header() { printf -- '-----BEGIN %s %s-----' "OPENSSH" "PRIVATE KEY"; }
+
 # ---------------------------------------------------------------------------
 # dir mode (artifact-tree scan)
 # ---------------------------------------------------------------------------
@@ -92,6 +107,88 @@ teardown() {
 @test "dir mode: missing directory argument -> exit 2 (precondition loud-fail)" {
   run bash "${SCANNER}" "${WORK}/does-not-exist"
   [[ "${status}" -eq 2 ]]
+}
+
+# ---------------------------------------------------------------------------
+# credential shapes
+# ---------------------------------------------------------------------------
+
+@test "credential: private key header -> exit 1, hit names file:line, line content withheld" {
+  printf 'notes\n%s\nAAAAsecretbody\n' "$(fake_key_header)" >"${WORK}/deploy.txt"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 1 && "${output}" == *"private key header"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"deploy.txt:2"* && "${output}" != *"OPENSSH"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "credential: GitHub token and sk- style key in odd-extension files -> both reported" {
+  printf 'token: %s\n' "$(fake_github_token)" >"${WORK}/ci.conf.bak"
+  printf 'export KEY=%s\n' "$(fake_sk_token)" >"${WORK}/env.local"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"GitHub token"* && "${output}" == *"ci.conf.bak:1"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"sk- style API key"* && "${output}" == *"env.local:1"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *"$(fake_body 32 Q)"* ]] || { echo "token body leaked into the log"; return 1; }
+}
+
+@test "credential: the allow marker exempts a fake token on its own line only" {
+  printf 'FAKE=%s # %s (fake token)\n' "$(fake_sk_token)" "pii-scan: allow" >"${WORK}/fixture.bats"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  printf 'REAL=%s\n' "$(fake_sk_token)" >>"${WORK}/fixture.bats"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 1 && "${output}" == *"fixture.bats:2"* && "${output}" != *"fixture.bats:1"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "credential: the sk- prefix inside a longer word is not a hit" {
+  printf 'ri%s\n' "$(fake_sk_token)" >"${WORK}/words.md"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "--no-machine-ids: a HOME literal passes but a credential shape still fails" {
+  printf 'log_root = "%s/logs"\n' "${HOME}" >"${WORK}/cfg.txt"
+  run bash "${SCANNER}" --no-machine-ids "${WORK}"
+  [[ "${status}" -eq 0 && "${output}" == *"machine-derived set skipped"* ]] || { echo "${output}"; return 1; }
+  printf 'k=%s\n' "$(fake_sk_token)" >>"${WORK}/cfg.txt"
+  run bash "${SCANNER}" --no-machine-ids "${WORK}"
+  [[ "${status}" -eq 1 && "${output}" == *"cfg.txt:2"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "unknown option -> exit 2" {
+  run bash "${SCANNER}" --bogus "${WORK}"
+  [[ "${status}" -eq 2 && "${output}" == *"unknown option: --bogus"* ]] || { echo "${output}"; return 1; }
+}
+
+# ---------------------------------------------------------------------------
+# binary skip (content check — a NUL byte, nothing else)
+# ---------------------------------------------------------------------------
+
+@test "binary skip: a file holding a NUL byte is skipped and counted" {
+  printf '%s\000\001\002' "${HOME}" >"${WORK}/blob.png"
+  run bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 0 && "${output}" == *"binary files skipped (hold a NUL byte): 1"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "binary skip: control bytes and an invalid multibyte sequence without a NUL keep a file scanned" {
+  printf '\001\002\377caf\351 %s/logs\n' "${HOME}" >"${WORK}/notes.dat"
+  run env LC_ALL=en_US.UTF-8 bash "${SCANNER}" "${WORK}"
+  [[ "${status}" -eq 1 && "${output}" == *"notes.dat:1"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "binary skip: a .gitattributes binary mark does not hide a tracked text file" {
+  command -v git >/dev/null 2>&1 || skip "git not found"
+  local repo="${WORK}/attr-repo"
+  mkdir -p "${repo}"
+  git -C "${repo}" init -q
+  git -C "${repo}" config user.email "test@example.invalid"
+  git -C "${repo}" config user.name "Test"
+  printf '*.cfgx binary\n' >"${repo}/.gitattributes"
+  printf 'k=%s\n' "$(fake_sk_token)" >"${repo}/app.cfgx"
+  git -C "${repo}" add .gitattributes app.cfgx
+  git -C "${repo}" commit -qm "add marked-binary text file"
+  install_scanner_copy "${repo}"
+  run bash "${repo}/scripts/pii-scan.sh" --worktree-only --no-machine-ids
+  [[ "${status}" -eq 1 && "${output}" == *"app.cfgx:1"* ]] || { echo "${output}"; return 1; }
 }
 
 # ---------------------------------------------------------------------------
@@ -167,8 +264,7 @@ require_ga_repo() {
   # GA_ROOT is anchored to the script location (dirname/..), independent of cwd —
   #   to inject the isolated repo as GA_ROOT, copy the script into
   #   ${repo}/scripts/ and run it from there.
-  mkdir -p "${repo}/scripts"
-  cp "${SCANNER}" "${repo}/scripts/pii-scan.sh"
+  install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
   [[ "${output}" == *"worktree-clean: PASS"* ]]
   [[ "${output}" == *"history-clean: FAIL"* ]]
@@ -205,8 +301,7 @@ require_ga_repo() {
   printf 'contact = "hongdaesik88@gmail.com"\n' >"${repo}/cfg.txt"
   git -C "${repo}" add cfg.txt
   git -C "${repo}" commit -qm "add contact"
-  mkdir -p "${repo}/scripts"
-  cp "${SCANNER}" "${repo}/scripts/pii-scan.sh"
+  install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
   [[ "${output}" == *"approved-disclosure identifier skipped"* ]]
   [[ "${output}" == *"worktree-clean: PASS"* ]]
@@ -226,8 +321,7 @@ require_ga_repo() {
   printf 'contact = "contributor@example.invalid"\n' >"${repo}/cfg.txt"
   git -C "${repo}" add cfg.txt
   git -C "${repo}" commit -qm "add contact"
-  mkdir -p "${repo}/scripts"
-  cp "${SCANNER}" "${repo}/scripts/pii-scan.sh"
+  install_scanner_copy "${repo}"
   run bash "${repo}/scripts/pii-scan.sh"
   [[ "${output}" == *"worktree-clean: FAIL"* ]]
   # Compound final assertion — a bare mid-body `[[ ]]` is inert on bash 3.2.57 (see approved USER seam)

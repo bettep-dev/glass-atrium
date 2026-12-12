@@ -19,6 +19,7 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { buildDayWindow, computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../timezone.js";
 import { nextOccurrenceUtc, DAEMON_CRON_SCHEDULE } from "../schedule-next-fire.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 import {
 	queryDaemonAggRows,
 	resolveDaemonStatuses,
@@ -304,8 +305,11 @@ async function handleDaemonStatus(
   try {
     // Shared latest-row-per-daemon + install-anchor fetch (live-overlay.ts) so this board
     // resolves off the SAME DISTINCT ON query as the architecture overlay. DAEMON_BOARD-aligned.
-    const [rows, installAnchor] = await queryDaemonAggRows(prisma);
-    const items = buildDaemonStatusItems(rows, new Date(), installAnchor);
+    const [[rows, installAnchor], switchedOff] = await Promise.all([
+      queryDaemonAggRows(prisma),
+      readSwitchedOffDaemons(),
+    ]);
+    const items = buildDaemonStatusItems(rows, new Date(), installAnchor, switchedOff);
 
     request.log.info(
       { route: "/api/dashboard/daemon-status", durationMs: Date.now() - start },
@@ -323,25 +327,37 @@ async function handleDaemonStatus(
 // SAME synthesized 'missing'/'stale' semantics as the architecture overlay + health board
 // (a never-run daemon → 'missing', an overdue one → 'stale') instead of the raw last_status
 // this route used to leak — then attaches the dashboard-only next-fire field.
+// A switched-off daemon carries switched_off, its last reported status (never a synthesized 'stale'),
+// and no next fire: launchd will not start it.
 export function buildDaemonStatusItems(
   rows: DaemonAggRow[],
   now: Date,
   installAnchor: Date | null,
+  switchedOff: ReadonlySet<string> = new Set(),
 ): DaemonStatusItem[] {
   const statusByName = new Map(
-    resolveDaemonStatuses(rows, now.getTime(), installAnchor).map(
+    resolveDaemonStatuses(rows, now.getTime(), installAnchor, switchedOff).map(
       (d) => [d.daemon_name, d] as const,
     ),
   );
+  const rowByName = new Map(rows.map((row) => [row.daemon_name, row] as const));
   return DAEMON_BOARD.map((name) => {
     const resolved = statusByName.get(name);
+    const isSwitchedOff = resolved?.switched_off === true;
     return {
       daemon_name: name,
       last_run_at: resolved?.last_run_at ?? null,
       // resolveDaemonStatuses already synthesized missing/stale; narrow the string union
       // (unknown enum values defensively coerce to null rather than leaking raw text).
-      last_status: narrowDaemonStatus(resolved?.effective_status ?? null),
-      expected_next_at: nextOccurrenceUtc(DAEMON_CRON_SCHEDULE[name], DAY_BUCKET_TIMEZONE, now),
+      last_status: narrowDaemonStatus(
+        isSwitchedOff
+          ? (rowByName.get(name)?.last_status ?? null)
+          : (resolved?.effective_status ?? null),
+      ),
+      switched_off: isSwitchedOff,
+      expected_next_at: isSwitchedOff
+        ? null
+        : nextOccurrenceUtc(DAEMON_CRON_SCHEDULE[name], DAY_BUCKET_TIMEZONE, now),
     };
   });
 }
