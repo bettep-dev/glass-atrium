@@ -30,6 +30,8 @@ import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
 import { BODY_LIMIT_BYTES } from "../request-guards.js";
+import { getMonitorPort } from "../monitor-port.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
 import { extractIndexableText } from "../clauded-docs/indexable-text.js";
@@ -402,17 +404,20 @@ export async function registerClaudedDocsRoutes(app: FastifyInstance): Promise<v
   // to tsvector alone; an explicit warn logs the absence (no silent fallback).
   await detectBigmExtensionOnce(app);
 
+  // page-only mutations (no agent call site) → the monitor page's origin signal, like the other owner routes
+  const pageOnly = { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) };
+
   // Literal-first registration order — every literal segment ("search", "groups",
   // "group", "ungroup", "html-export") MUST register before bare `/:id` so Fastify's
   // radix tree routes it to the dedicated handler instead of treating it as a numeric id.
   app.get("/api/clauded-docs/search", handleSearch);
   app.get("/api/clauded-docs/groups", handleListGroups);
-  app.post("/api/clauded-docs/group", handleGroupCreate);
-  app.post("/api/clauded-docs/ungroup", handleUngroup);
+  app.post("/api/clauded-docs/group", pageOnly, handleGroupCreate);
+  app.post("/api/clauded-docs/ungroup", pageOnly, handleUngroup);
   // /group prefix + literal "reorder" suffix distinguishes from /:id radix.
-  app.patch("/api/clauded-docs/group/:rootId/reorder", handleReorderGroup);
+  app.patch<{ Params: { rootId: string }; Body: unknown }>("/api/clauded-docs/group/:rootId/reorder", pageOnly, handleReorderGroup);
   app.patch("/api/clauded-docs/:id/move-group", handleMoveGroup);
-  app.post("/api/clauded-docs/html-export", handleHtmlExportMulti);
+  app.post("/api/clauded-docs/html-export", pageOnly, handleHtmlExportMulti);
   app.get("/api/clauded-docs", handleList);
   app.post("/api/clauded-docs", handleCreate);
   app.get("/api/clauded-docs/:id/html-export", handleHtmlExportSingle);

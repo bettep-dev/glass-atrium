@@ -17,6 +17,8 @@ import {
   loadCanonicalAgentKeys,
 } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
+import { getMonitorPort } from "../monitor-port.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { respondDbFailure } from "../db-failure.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
 import { DAY_BUCKET_TIMEZONE } from "../timezone.js";
@@ -546,7 +548,7 @@ export async function registerOutcomesRoutes(app: FastifyInstance): Promise<void
   app.get("/api/outcomes/channel-liveness", handleChannelLiveness);
   app.patch("/api/outcomes/close-by-cid", handleCloseByCid);
   app.get("/api/outcomes/:id", handleDetail);
-  app.patch("/api/outcomes/:id/close", handleClose);
+  app.patch<{ Params: { id: string } }>("/api/outcomes/:id/close", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleClose);
 }
 
 // GET /api/outcomes/search

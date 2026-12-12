@@ -49,6 +49,8 @@ import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js"
 import { registerBrowserShutdownHook, resetBrowserForTests } from "../src/server/clauded-docs/browser-pool.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 const SUITE_MARKER = `html-export-multi-test-${randomUUID()}`;
 
 let htmlSuiteRoot: string;
@@ -177,6 +179,7 @@ test("POST /html-export: valid ids → 200 application/zip + one .html entry per
     const res = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/html-export",
+      headers: PAGE_HEADERS,
       payload: { ids },
     });
     assert.strictEqual(res.statusCode, 200, `expected 200, got ${res.statusCode}: ${res.payload.slice(0, 200)}`);
@@ -218,6 +221,7 @@ test("POST /html-export: ids.length > 50 → 400 invalid_param param=ids (before
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/html-export",
+    headers: PAGE_HEADERS,
     payload: { ids },
   });
   assert.strictEqual(res.statusCode, 400, `expected 400, got ${res.statusCode}`);
@@ -230,6 +234,7 @@ test("POST /html-export: empty body {} → 400 invalid_body", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/html-export",
+    headers: PAGE_HEADERS,
     payload: {},
   });
   assert.strictEqual(res.statusCode, 400, `expected 400, got ${res.statusCode}`);
@@ -241,6 +246,7 @@ test("POST /html-export: {ids:[]} → 400 invalid_body", async () => {
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/html-export",
+    headers: PAGE_HEADERS,
     payload: { ids: [] },
   });
   assert.strictEqual(res.statusCode, 400, `expected 400, got ${res.statusCode}`);
@@ -258,6 +264,7 @@ test("POST /html-export: mixed valid + nonexistent id → zip produced + manifes
     const res = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/html-export",
+      headers: PAGE_HEADERS,
       payload: { ids },
     });
     // 유효 id 포함 → zip 생성 (전체 abort 금지).
@@ -301,6 +308,7 @@ test("POST /html-export: manifest spy captures _manifest.json content with inclu
     const res = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/html-export",
+      headers: PAGE_HEADERS,
       payload: { ids },
     });
     assert.strictEqual(res.statusCode, 200, `expected 200, got ${res.statusCode}`);
@@ -342,6 +350,7 @@ test("POST /html-export: mixed HTML + non-HTML (참조 md) → both present in z
     const res = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/html-export",
+      headers: PAGE_HEADERS,
       payload: { ids },
     });
     assert.strictEqual(res.statusCode, 200, `expected 200, got ${res.statusCode}`);
@@ -366,6 +375,7 @@ test("POST /html-export: 전건 not_found → 404 export_failed JSON envelope (d
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/html-export",
+    headers: PAGE_HEADERS,
     payload: { ids: [ghostA, ghostB] },
   });
   assert.strictEqual(res.statusCode, 404, `expected 404, got ${res.statusCode}: ${res.payload.slice(0, 200)}`);
@@ -400,6 +410,7 @@ test("POST /html-export: 전건 read 실패 → 503 export_failed (launch 실패
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/html-export",
+    headers: PAGE_HEADERS,
     payload: { ids: [doc.id] },
   });
   assert.strictEqual(res.statusCode, 503, `expected 503, got ${res.statusCode}: ${res.payload.slice(0, 200)}`);

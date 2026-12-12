@@ -1080,7 +1080,7 @@ async function deleteFixture(id: number): Promise<void> {
 test("POST reject: pending → 200 { status: 'rejected' } + reviewed_at stamped", async () => {
   const id = await insertPendingFixture();
   try {
-    const res = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject` });
+    const res = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject`, headers: PAGE_HEADERS });
     assert.strictEqual(res.statusCode, 200);
     const body = res.json() as { id: number; status: string; reviewed_at: string };
     assert.strictEqual(body.id, id);
@@ -1103,11 +1103,11 @@ test("POST reject: pending → 200 { status: 'rejected' } + reviewed_at stamped"
 test("POST reject: re-reject already-terminal → 409 { status: 'already_terminal' }", async () => {
   const id = await insertPendingFixture();
   try {
-    const first = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject` });
+    const first = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject`, headers: PAGE_HEADERS });
     assert.strictEqual(first.statusCode, 200, "first reject transitions pending → rejected");
 
     // Second reject — predicate now matches 0 rows (status='rejected' terminal).
-    const second = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject` });
+    const second = await app.inject({ method: "POST", url: `/api/improvement/${id}/reject`, headers: PAGE_HEADERS });
     assert.strictEqual(second.statusCode, 409);
     const body = second.json() as { status: string; id: number; reason: string };
     assert.strictEqual(body.status, "already_terminal");
@@ -1119,7 +1119,7 @@ test("POST reject: re-reject already-terminal → 409 { status: 'already_termina
 });
 
 test("POST reject: non-integer :id → 400 { status: 'invalid_param' }", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/improvement/xyz/reject" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/xyz/reject", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 400);
   const body = res.json() as { status: string; param: string };
   assert.strictEqual(body.status, "invalid_param");

@@ -159,7 +159,7 @@ async function fetchSeedCrossAnalysis(): Promise<OutcomeCrossAnalysisResponse> {
 }
 
 async function close(id: number | string): Promise<Awaited<ReturnType<FastifyInstance["inject"]>>> {
-  return app.inject({ method: "PATCH", url: `/api/outcomes/${id}/close` });
+  return app.inject({ method: "PATCH", url: `/api/outcomes/${id}/close`, headers: { "sec-fetch-site": "same-origin" } });
 }
 
 // (AC1) read 노출 — 모든 행에 closed_at 이 있고, 종결 전에는 NULL.
