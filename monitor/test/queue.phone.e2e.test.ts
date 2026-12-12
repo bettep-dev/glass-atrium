@@ -495,11 +495,11 @@ describe("the Queue page on a phone", () => {
       const facts = {
         triggerHeight: (await trigger.boundingBox())?.height,
         ordersHeight: (await orders.boundingBox())?.height,
-        isKeysShown: await head.getByRole("button", { name: "Keyboard shortcuts" }).isVisible(),
+        keysButtons: await head.getByRole("button", { name: "Keyboard shortcuts" }).count(),
       };
       await page.close();
 
-      assert.deepEqual(facts, { triggerHeight: 44, ordersHeight: 44, isKeysShown: false });
+      assert.deepEqual(facts, { triggerHeight: 44, ordersHeight: 44, keysButtons: 0 });
     });
 
     // a quiet filter trigger as wide as its words; Orders a glyph button, edgeless as every glyph

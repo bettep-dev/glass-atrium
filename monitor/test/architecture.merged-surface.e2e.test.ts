@@ -2134,14 +2134,13 @@ async function readNodeBox(selector: string) {
 
 // 지도를 기본 보기(개요)에 세움. 노드가 그려진 것과 기본 보기가 걸린 것은 다른 순간이고, openMap 은
 // SVG 가 나타나면 돌아오므로 그 사이에 재면 다른 배율의 자리를 재게 됨.
-// 기본 보기가 앉기를 기다리는 대신 화면의 Reset 컨트롤(캔버스 포커스 + `0` = resetView)을 눌러
+// 기본 보기가 앉기를 기다리는 대신 화면의 Reset 컨트롤(resetView)을 눌러
 // 결정적으로 세우고, 그 배율이 CTM 에 실릴 때까지 기다림 — 라이브러리는 다음 프레임에 반영함.
 // 하네스가 변환행렬을 직접 쓰지는 않음: 그러면 제품이 그리는 자리가 아니라 하네스가 정한 자리를 재게 됨.
 async function forceRefitCanvas(): Promise<void> {
 	const canvas = page.locator(".arch-mermaid-canvas");
 	if ((await canvas.count()) === 0) return;
-	await canvas.focus();
-	await page.keyboard.press("0");
+	await canvas.getByRole("button", { name: "Reset diagram view" }).click();
 	await page.waitForFunction(readCanvasFitted, FIT_SCALE_TOLERANCE, { timeout: 30_000 });
 }
 

@@ -10,7 +10,7 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-import type { Locator, Page } from "playwright";
+import type { Page } from "playwright";
 
 import {
   DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
@@ -135,8 +135,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual({ named, missedReads: harness.missedReads }, { named: 0, missedReads: [] });
   });
 
-  // layout §6 → Gone: the rail foot holds one button, Automatic resumes
-  test("the rail foot holds one button, Automatic resumes, its label on one line inside the foot at every window width, with relays on record", async () => {
+  // layout §6 → Gone: the rail foot holds no button; the record of automatic resumes is not on the page
+  test("the rail foot holds no button at any window width, with relays on record", async () => {
     harness.fixture = getRelayRecordFixture();
     const found = [];
     for (const viewport of [MIN_WINDOW, ...VIEWPORTS]) {
@@ -158,7 +158,7 @@ describe("queue page on the mockup fixtures", () => {
 
     assert.deepEqual(found, [MIN_WINDOW, ...VIEWPORTS].map(({ width }) => ({
       width,
-      buttons: [{ label: "Automatic resumes 2", lines: 1, isInside: true }],
+      buttons: [],
     })));
   });
 
@@ -389,9 +389,9 @@ describe("queue page on the mockup fixtures", () => {
     const firstRow = await page.locator(".queue-row").first().getAttribute("id");
     await selectRow(page, 160);
     const first = await head();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const second = await head();
-    await page.keyboard.press("k");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Previous item" }).click();
     const back = await head();
     await page.close();
 
@@ -684,8 +684,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(cell, { isNameCut: true, mark: { text: "self", isOutsideName: true, isWhole: true }, ends: { text: true, isAfterMark: true }, label: true });
   });
 
-  // spec §11: the desk's keys on the real page, and the inset ring on the rows the cards clip
-  test("J / K move the focus on the list, Enter opens the sheet, J steps it, a digit picks, Esc returns to the row, N puts the caret in Orders and Esc gives the focus back to the middle pane", async () => {
+  // spec §11: the desk's keys on the real page (arrows, Enter, Esc; no single-letter keys), and the inset ring on the rows the cards clip
+  test("arrow keys move the focus on the list, Enter opens the sheet, a letter does nothing, Esc returns to the row and Esc in Orders gives the focus back to the middle pane", async () => {
     harness.fixture = getRestFixture();
     const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
     const active = () => page.evaluate(() => {
@@ -694,15 +694,19 @@ describe("queue page on the mockup fixtures", () => {
     });
     const rowIds = await page.evaluate(() => [...document.querySelectorAll(".queue-row")].map((row) => row.id));
     await page.focus(`#${rowIds[0]}`);
-    await page.keyboard.press("j");
+    await page.keyboard.press("ArrowDown");
     const stepped = { ...(await active()), isSheet: await page.locator(".queue-sheet").count() };
-    await page.keyboard.press("k");
+    await page.keyboard.press("ArrowUp");
     await page.keyboard.press("Enter");
     const entered = { ...(await active()), hash: await page.evaluate(() => window.location.hash) };
-    await page.keyboard.press("2");
-    const picked = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked));
-    await page.keyboard.press("j");
-    const next = await page.evaluate(() => [window.location.hash, (document.activeElement as HTMLElement).className]);
+    for (const key of ["2", "j", "n"]) await page.keyboard.press(key);
+    const ignored = await page.evaluate(() => ({
+      hash: window.location.hash,
+      picked: [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked),
+      focus: (document.activeElement as HTMLElement).id,
+    }));
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
+    const next = await page.evaluate(() => window.location.hash);
     await page.keyboard.press("Escape");
     const back = await active();
     await page.focus(".queue-rail-row .ctl-checkbox");
@@ -710,20 +714,17 @@ describe("queue page on the mockup fixtures", () => {
       const row = (document.activeElement as HTMLElement).closest(".queue-rail-row") as HTMLElement;
       return { offset: getComputedStyle(row).outlineOffset, style: getComputedStyle(row).outlineStyle };
     });
-    await page.keyboard.press("n");
-    const box = await active();
     await page.focus(".queue-order");
     await page.keyboard.press("Escape");
     const returned = await active();
     await page.close();
 
-    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "J focuses the next row and opens nothing");
+    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "ArrowDown focuses the next row and opens nothing");
     assert.deepEqual([entered.inSheet, entered.cls, entered.hash], [true, "card-body", `#queue?item=${rowIds[0]!.slice("queue-row-".length)}`], "Enter opens the row's sheet, the focus on its body");
-    assert.equal(picked, 1, "2 picks the second option");
-    assert.deepEqual(next, [`#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "card-body"], "J on the sheet opens the next item, the focus on its body");
+    assert.deepEqual(ignored, { hash: entered.hash, picked: -1, focus: entered.id }, "a digit or a letter picks, steps and moves nothing");
+    assert.equal(next, `#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "Next item opens the next item");
     assert.deepEqual([back.id, back.offset], [rowIds[1], "-2px"], "Esc gives the focus back to the row just read, its ring inset");
     assert.deepEqual([rail.style, rail.offset], ["solid", "-2px"], "a focused rail box rings its row, inset");
-    assert.equal(box.id, "queue-order-text", "N puts the caret in the order box");
     assert.deepEqual([returned.id, returned.offset], [rowIds[1], "-2px"], "Esc in Orders gives the focus back to the middle pane: the list's current row");
   });
 
@@ -855,7 +856,7 @@ describe("queue page on the mockup fixtures", () => {
     const before = await read();
     await selectRow(page, 103);
     const opened = await read();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const stepped = await read();
     await page.getByRole("button", { name: "Back to the list" }).click();
     const back = await read();
@@ -1327,7 +1328,7 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Keyboard shortcuts", "Next image", "Next item", "Previous image", "Previous item"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Next image", "Next item", "Previous image", "Previous item"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
         ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled ? tokens.faint : tokens.dim, isDrawn: true,
@@ -1370,43 +1371,6 @@ describe("queue page on the mockup fixtures", () => {
       hovered: { fill: tint, glyph: tokens.ink, isEdgeless: true },
       held: { fill: tintFill, glyph: tokens.ink, isEdgeless: true },
       focused: { isVisible: true, outline: `rgb(${ringToken}) solid 2px`, offset: "2px" },
-    });
-  });
-
-  // spec §12.5 Reach: the system drawer opened on the Queue screen keeps its own close button → the system ghost's sunken fill, never the Queue tints
-  test("the Automatic resumes drawer's close button hovered and held takes the system ghost's sunken fill and ink glyph, and the Queue's icon buttons keep their tints", async () => {
-    harness.fixture = getRestFixture();
-    const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
-    const tokens = await page.evaluate(getButtonFacts).then((facts) => facts.tokens);
-    const [tint, tintFill] = await getTintFills(page);
-    const readFill = async (button: Locator) => {
-      const look = await getSettledLook(button);
-      return { fill: look.fill, glyph: look.label };
-    };
-    await page.getByRole("button", { name: /^Automatic resumes/ }).click();
-    const close = page.getByRole("dialog", { name: "Recent automatic resumes" }).getByRole("button", { name: "Close details" });
-    await close.hover();
-    const closeHovered = await readFill(close);
-    await page.mouse.down();
-    const closeHeld = await readFill(close);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Recent automatic resumes" }).waitFor({ state: "detached" });
-    const keys = page.getByRole("button", { name: "Keyboard shortcuts" });
-    await keys.hover();
-    const keysHovered = await readFill(keys);
-    await page.mouse.down();
-    const keysHeld = await readFill(keys);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.close();
-
-    assert.deepEqual({ closeHovered, closeHeld, keysHovered, keysHeld }, {
-      closeHovered: { fill: tokens.sunken, glyph: tokens.ink },
-      closeHeld: { fill: tokens.sunken, glyph: tokens.ink },
-      keysHovered: { fill: tint, glyph: tokens.ink },
-      keysHeld: { fill: tintFill, glyph: tokens.ink },
     });
   });
 
@@ -1881,7 +1845,7 @@ describe("queue page on the mockup fixtures", () => {
       }));
       await page.locator(".queue-sheet .card-foot", { hasText: "Answer R1 ·" }).waitFor();
       const answered = await getSheet();
-      await page.keyboard.press("j");
+      await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
       await page.locator(".queue-sheet .card-foot", { hasText: "Read ·" }).waitFor();
       const read = { ...(await getSheet()), hash: await page.evaluate(() => location.hash) };
       await page.close();

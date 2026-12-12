@@ -281,38 +281,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 		);
 	}, []);
 
-	// 전체화면 f/F 토글 단축키 — Esc 닫기 · Tab focus-trap · 진입 포커스는 DetailSurface 계약으로 위임.
-	//   - selectedId null → fullscreen 자동 해제 (빈 풀스크린 회피).
-	//   - F 토글: 편집 입력 포커스 시 비활성 (INPUT/TEXTAREA/contentEditable 충돌 회피).
-	//   - F 닫기 시 selectedId 도 비움 → 목록-only 로 복귀.
+	// no selection → the full-screen viewer closes (never an empty one); a row press opens it, Esc · backdrop · Close close it (DetailSurface)
 	useEffectCD(() => {
-		if (selectedId == null && isFullscreen) {
-			setIsFullscreen(false);
-			return;
-		}
-		const onKey = (e) => {
-			const t = e.target;
-			const isEditing =
-				t &&
-				(t.tagName === "INPUT" ||
-					t.tagName === "TEXTAREA" ||
-					t.isContentEditable);
-			if (
-				!isEditing &&
-				(e.key === "f" || e.key === "F") &&
-				selectedId != null
-			) {
-				e.preventDefault();
-				if (isFullscreen) {
-					setIsFullscreen(false);
-					setSelectedId(null);
-				} else {
-					setIsFullscreen(true);
-				}
-			}
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		if (selectedId == null && isFullscreen) setIsFullscreen(false);
 	}, [isFullscreen, selectedId]);
 
 	// 검색어 debounce — 250ms 후 적용. AbortController 로 in-flight 취소.
@@ -2939,9 +2910,9 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
 		const hasDocuments = (groupCounts?.total ?? 0) > 0;
 		return hasDocuments ? (
-			<EmptyState role="status" message="No open documents" hint="Pick All in Show to list done documents too." />
+			<EmptyState role="status" message="No open documents" />
 		) : (
-			<EmptyState role="status" message="No documents yet" hint="A report or plan appears here once an agent posts it." />
+			<EmptyState role="status" message="No documents yet" />
 		);
 	}
 	const { keyword, docStatusFilter, audienceFilter } = inlineFilterProps;

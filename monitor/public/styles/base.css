@@ -530,6 +530,23 @@ label.ctl-checkbox-hit {
 .remote-banner {
 	padding: var(--space-2) var(--space-6);
 }
+/* a cut device label is a button (app.jsx → RemoteDeviceLabel) that still reads as the label: no chrome, the banner's type and ink */
+button.remote-banner-device {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+/* tapped open → the whole label on as many lines as it takes, in the room the acts leave it */
+.remote-banner-device[aria-expanded="true"] {
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: normal;
+	overflow: visible;
+	overflow-wrap: anywhere;
+}
 /* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar (hidden for every route under
    .shell-phone-bar), the desk drops its desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset */
 .queue-menu,
@@ -1345,6 +1362,11 @@ label.ctl-checkbox-hit {
 		display: inline-flex;
 	}
 }
+/* a row with no tag in a band that draws the tag column → its title runs over that column instead of leaving it empty (screens/queue.jsx →
+   QueueRowQ draws no tag cell); the cells after it keep the band's columns */
+[data-cols~="tag"] > .queue-row:not(:has(> .queue-row-tag)) > .queue-row-title {
+	grid-column: span 2;
+}
 /* an ended request's word in the tag column → only where its fact cell is left out */
 .queue-row-tag-narrow {
 	display: none;
@@ -1605,24 +1627,6 @@ label.ctl-checkbox-hit {
 	min-height: var(--lh-row);
 	font-size: var(--fs-meta);
 	line-height: var(--lh-row);
-	color: rgb(var(--dim));
-}
-/* the key list: the meanings in one column directly after the keys */
-.queue-keys {
-	display: grid;
-	grid-template-columns: max-content minmax(0, 1fr);
-	gap: var(--space-1) var(--space-4);
-	margin: 0;
-	font-size: var(--fs-meta);
-	line-height: var(--lh-row);
-}
-.queue-keys > dt {
-	font-weight: 600;
-	color: rgb(var(--ink));
-	white-space: nowrap;
-}
-.queue-keys > dd {
-	margin: 0;
 	color: rgb(var(--dim));
 }
 .queue-sheet .card-title {
@@ -3404,6 +3408,17 @@ a.prose-link:hover {
 		overflow-x: auto;
 	}
 }
+/* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and a System map part row's open glyph
+   reach 44 = --ctl-min-h + its two 6 pads, as the Queue's controls and the menu's rows do */
+@media (max-width: 640px) {
+	.seg button {
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	.arch-part-row > .btn.icon {
+		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+}
 
 .nav-item {
 	display: flex;
@@ -3577,9 +3592,13 @@ a.prose-link:hover {
 
 /* ── DetailSurface — 공용 오버레이 (variant: drawer/fullscreen/confirm) ──────
    overlay 는 fixed 전면 스크림 + variant 별 배치/모션. 면 색상·그림자·라인은 tokens.css 재참조. */
+/* the overlay renders where its opener sits → a stack rule of that parent (`.queue-sheet-body > * + *`, a `space-y-*` utility) would give
+   it a top margin and push the scrim down off the viewport's top edge, the page under it showing in a band; important → no such rule
+   wins, whatever its weight or file order */
 .detail-overlay {
 	position: fixed;
 	inset: 0;
+	margin: 0 !important;
 	background: rgba(0, 0, 0, 0.42); /* 솔리드 scrim (§9.3 fallback-first) */
 	z-index: var(--z-overlay);
 	display: flex;

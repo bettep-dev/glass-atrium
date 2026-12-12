@@ -1010,13 +1010,9 @@ function KanbanColumnI({
 	// both lanes cap at the M slot → their show-all feet line up across the grid
 	const { rows: cappedRows, hiddenCount } = getSlotRows(rows, "M");
 	const shown = isExpanded ? rows : cappedRows;
-	// 빈-컬럼 안내 — 원인 한 줄 + 다음-단계 힌트 (bare "Empty" 대체, 공용 EmptyState atom SoT).
+	// an empty lane says so in one line (the shared EmptyState atom), no line on what would fill it
 	const emptyMessage =
 		column.key === "applied" ? "Nothing applied yet" : "Nothing rejected";
-	const emptyHint =
-		column.key === "applied"
-			? "Approved suggestions move here once the loop applies them."
-			: "Suggestions turned down, or closed without a verdict, show up here.";
 	return (
 		<div className="flex flex-col min-w-0 gap-label">
 			<div className="flex flex-col gap-stack">
@@ -1040,7 +1036,7 @@ function KanbanColumnI({
 			</div>
 			<div className="flex flex-col gap-list">
 				{rows.length === 0 ? (
-					<EmptyState message={emptyMessage} hint={emptyHint} />
+					<EmptyState message={emptyMessage} />
 				) : isCompact ? (
 					<RejectedCompactListI rows={shown} onRowClick={onRowClick} />
 				) : (

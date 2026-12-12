@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-import { collectText, createReactStub, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createReactStub, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_SRC = resolve(HERE, "../public/src/app.jsx");
@@ -82,4 +82,55 @@ test("the banner names the device and offers sign out and turn off as buttons", 
   const buttons = findNodes(tree, (node) => node.type === "button").map((node) => collectText(node).trim());
   assert.deepEqual(buttons, ["Sign out", "Turn off remote access"]);
   assert.match(collectText(tree), /Remote device/);
+});
+
+// a long device label cut by the banner's width → the label becomes a button that opens it in full; a label that fits stays plain text
+describe("the banner's device label", () => {
+  const LONG = "Minji's iPhone 15 Pro Max (work, second account)";
+  type Element = { type: unknown; props: Record<string, unknown> };
+  async function mountLabel(label: string, size: { scrollWidth: number; clientWidth: number }) {
+    const stateful = createStatefulReact();
+    const react = { ...stateful.react, useLayoutEffect: stateful.react.useEffect };
+    const listeners: string[] = [];
+    const mod = await loadScreenModule(APP_SRC, {
+      React: react,
+      ReactDOM: { createRoot: () => ({ render: () => undefined }) },
+      UI: ui,
+      location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "", replace: () => undefined },
+      document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } } },
+      addEventListener: (type: string) => listeners.push(type),
+      removeEventListener: () => undefined,
+    });
+    const Label = mod.RemoteDeviceLabel as (props: { label: string }) => Element;
+    // one commit: render, attach the measured box to the ref, run the layout effect
+    const commit = () => {
+      stateful.resetCursor();
+      const element = Label({ label });
+      (element.props.ref as { current: unknown }).current = size;
+      stateful.flushEffects();
+      return element;
+    };
+    commit();
+    return { commit, listeners };
+  }
+
+  test("a label that fits stays plain text with its full words in the title", async () => {
+    const { commit } = await mountLabel("Pixel 8", { scrollWidth: 60, clientWidth: 120 });
+    const element = commit();
+    assert.deepEqual([element.type, element.props.title, collectText(renderScreen(element) as RenderedNode).replace(/\s+/g, " ")], ["span", "Pixel 8", "Remote device · Pixel 8"]);
+  });
+
+  test("a cut label is a button that a press opens in full and a second press folds", async () => {
+    const { commit, listeners } = await mountLabel(LONG, { scrollWidth: 400, clientWidth: 120 });
+    const folded = commit();
+    (folded.props.onClick as () => void)();
+    const opened = commit();
+    (opened.props.onClick as () => void)();
+    const refolded = commit();
+    assert.deepEqual(
+      [folded.type, folded.props["aria-expanded"], opened.props["aria-expanded"], refolded.props["aria-expanded"], folded.props.title],
+      ["button", false, true, false, LONG],
+    );
+    assert.ok(listeners.includes("resize"), "a window resize measures the label again");
+  });
 });

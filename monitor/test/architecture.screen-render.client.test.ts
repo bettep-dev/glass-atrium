@@ -596,7 +596,7 @@ test("the node drawer reads None for every value its payloads leave out and date
   assert.doesNotMatch(text, /2026-11-23/, "a run list inside one window takes the Day form, not the full date");
 });
 
-test("a part's Open box action is the quiet ghost button, so a list of parts carries no column of bordered buttons", async () => {
+test("a part's open action is a quiet ghost icon button named for its box, so a list of parts carries no column of bordered buttons", async () => {
   const mod = await loadArch();
   const nodeIndex = new Map([["canonical.cron", { id: "canonical.cron", label: "Scheduled background jobs" }]]);
   const row = { id: "cron", name: "cron", tone: "crit", statusLabel: "Overdue", nodeIds: ["cron"], lastRunAt: null, nextRunAt: null, cadenceMinutes: null, cause: null };
@@ -606,6 +606,9 @@ test("a part's Open box action is the quiet ghost button, so a list of parts car
   const [action] = findNodes(tree, (n) => n.type === "button");
   assert.match(String(action.props.className), /\bbtn\b/);
   assert.match(String(action.props.className), /\bghost\b/, "the row action takes the quiet tier");
+  assert.match(String(action.props.className), /\bicon\b/, "the row action is the square icon target");
+  assert.deepEqual([action.props["aria-label"], action.props.title], ["Open Scheduled background jobs for cron", "Open Scheduled background jobs"]);
+  assert.equal(collectText(action).trim(), "", "the glyph alone, no visible word");
 });
 
 // A part's verdict word sits at the meta step, where warn/ok/info text falls below 4.5:1 — the tone rides the status atom's glyph.

@@ -351,9 +351,7 @@ function RemoteBanner() {
 	return (
 		<aside aria-label="Remote access" className={barClass} style={META_TEXT_STYLE}>
 			<Icon name="smartphone" size={14} className="text-dim" />
-			<span className="text-dim remote-banner-device" title={label || undefined}>
-				<span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>{label}
-			</span>
+			<RemoteDeviceLabel label={label} />
 			{act.failed !== null && (
 				<span role="alert" className="text-dim">
 					<span className="text-crit" aria-hidden="true">{TONE_GLYPH.crit}</span> {REMOTE_ACT_COPY[act.failed].failed}
@@ -367,6 +365,33 @@ function RemoteBanner() {
 				</button>
 			))}
 		</aside>
+	);
+}
+
+/**
+ * The banner's device label. Cut short by a narrow banner (base.css → .remote-banner-device on a phone), it becomes a button: a tap shows
+ * the whole label on lines of its own, a second tap folds it back. Whole on one line → plain text, no control.
+ */
+function RemoteDeviceLabel({ label }) {
+	const ref = useR(null);
+	const [isCut, setCut] = useS(false);
+	const [isOpen, setOpen] = useS(false);
+	// measured while folded only: an open label wraps, so it is never cut
+	useLE(() => {
+		const measure = () => {
+			const node = ref.current;
+			if (node && !isOpen) setCut(node.scrollWidth > node.clientWidth);
+		};
+		measure();
+		window.addEventListener("resize", measure);
+		return () => window.removeEventListener("resize", measure);
+	}, [label, isOpen]);
+	const kind = <span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>;
+	if (!label || (!isCut && !isOpen)) return <span ref={ref} className="text-dim remote-banner-device" title={label || undefined}>{kind}{label}</span>;
+	return (
+		<button ref={ref} type="button" className="text-dim remote-banner-device" aria-expanded={isOpen} title={label} onClick={() => setOpen((open) => !open)}>
+			{kind}{label}
+		</button>
 	);
 }
 
