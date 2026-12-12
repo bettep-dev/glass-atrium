@@ -24,6 +24,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
+- `install.sh` checks the bundle's `apply-spine.sh` and `path-guard.sh` against
+  the manifest before loading them, and refuses to install a release older than
+  the installed one unless `--allow-downgrade` (or `GA_ALLOW_DOWNGRADE=1`) is
+  given.
+- The dependency preflight prints where each external installer is fetched from
+  before running it, installs a pinned claude CLI version
+  (`GA_CLAUDE_CLI_VERSION`), and fails the Homebrew step when its installer
+  download fails or is empty.
+- The pricing self-refresh writes a newer repo copy to
+  `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
+  tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.
+
+### Fixed
+
+- Rendered launchd plists keep a root path with spaces as one word in their
+  `bash -c` commands.
+- `progress-tracker.sh` writes progress files under `$CLAUDE_CONFIG_DIR` (else
+  `~/.claude`) instead of a fixed `~/.claude-personal` directory.
 
 ## [1.0.5] - 2026-11-27
 
