@@ -61,6 +61,9 @@ CONFIG_PATH = Path(
 # `claude --effort` levels, exact lowercase — no CLI aliases, so monitor/loader/CLI cannot drift
 EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
+# Cycle ceiling shape — the per-call budgets' 2-decimal form (monitor BUDGET_VALUE_PATTERN)
+_CYCLE_BUDGET_PATTERN = re.compile(r"[0-9]+\.[0-9]{2}")
+
 # 6-digit ceiling = fat-finger guard only — the CLI silently caps at the model's own limit
 _OUTPUT_CAP_PATTERN = re.compile(r"[1-9][0-9]{0,5}")
 
@@ -100,6 +103,12 @@ class TierKnobs(NamedTuple):
 _FALLBACK: dict[str, str] = {
     "worker_max_budget_usd": "10.00",
     "pre_verify_max_budget_usd": "10.00",
+    # Per-CYCLE ceiling on the autoagent loop's spend, in the same 2-decimal form.
+    # "" = no ceiling (the behaviour before this key existed). Unlike the two
+    # per-call caps it is not passed to the CLI: daemon_cycle.py charges each
+    # worker / pre-verify call at its per-call cap and starts no further agent once
+    # the next one would not fit. Validated below; a malformed value fails closed.
+    "cycle_max_budget_usd": "",
     # CONCRETE ID, deliberately — this REPLACES the former T13 unpinned-alias
     # policy ('haiku'), retired here rather than carried over. Two reasons the
     # alias form cannot be kept for this key:
@@ -160,8 +169,9 @@ def load_daemon_config(
     Returns:
         dict with exactly the _FALLBACK keys — all str values.
     """
-    global KNOB_ERRORS
+    global KNOB_ERRORS, CYCLE_BUDGET_ERROR
     KNOB_ERRORS = {}
+    CYCLE_BUDGET_ERROR = ""
     config_path = path if path is not None else CONFIG_PATH
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
@@ -207,6 +217,19 @@ def load_daemon_config(
         out[key] = value if isinstance(value, str) and value else fallback_value
     global LEGACY_KEYS_IN_USE
     LEGACY_KEYS_IN_USE = tuple(legacy_used)
+    cycle_raw = raw.get("cycle_max_budget_usd")
+    if cycle_raw not in (None, "") and not (
+        isinstance(cycle_raw, str) and _CYCLE_BUDGET_PATTERN.fullmatch(cycle_raw)
+    ):
+        # Fail closed: a ceiling the operator meant to set but mistyped must not
+        # silently become "no ceiling". "0.00" lets no agent start; the daemon
+        # names the reason (CYCLE_BUDGET_ERROR) on stderr.
+        quoted = json.dumps(cycle_raw, ensure_ascii=False, separators=(",", ":"))
+        CYCLE_BUDGET_ERROR = (
+            f"{quoted} is not a valid cycle budget (allowed: a 2-decimal string such as "
+            '"40.00", or "" for no ceiling)'
+        )
+        out["cycle_max_budget_usd"] = "0.00"
     for key, kind in _KNOB_KINDS.items():
         value = raw.get(key)
         error = _get_knob_error(kind, value)
@@ -245,6 +268,9 @@ def _get_knob_error(kind: Literal["tier", "output cap"], value: object) -> str |
 # still carries the old names and one monitor Save will migrate it.
 LEGACY_KEYS_IN_USE: tuple[str, ...] = ()
 
+# Why the latest load's cycle_max_budget_usd was rejected; "" when unset or accepted.
+CYCLE_BUDGET_ERROR: str = ""
+
 # Rejected tier knobs of the latest load, key → reason — import silent; daemon_cycle fails loud
 KNOB_ERRORS: dict[str, str] = {}
 
@@ -256,6 +282,7 @@ _CONFIG = load_daemon_config(warn=False)
 WORKER_MAX_BUDGET_USD: str = _CONFIG["worker_max_budget_usd"]
 PRE_VERIFY_MAX_BUDGET_USD: str = _CONFIG["pre_verify_max_budget_usd"]
 WORKER_MODEL: str = _CONFIG["worker_model"]
+CYCLE_MAX_BUDGET_USD: str = _CONFIG["cycle_max_budget_usd"]
 TIER_KNOBS: dict[Literal["worker", "pre_verify"], TierKnobs] = {
     "worker": TierKnobs(_CONFIG["worker_effort"], _CONFIG["worker_max_output_tokens"]),
     "pre_verify": TierKnobs(

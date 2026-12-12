@@ -229,8 +229,9 @@ class TestKeylessRowNeverReachesGeneration(unittest.TestCase):
             power_pass = dc.PowerPass(pattern, None, 1.0, 1.0, [], None, None)
             return dc.POWER.VERDICT.PASSING, "probe pass", power_pass
 
-        def run_generation(_report, agent_groups, *_args, **_kwargs) -> None:
+        def run_generation(_report, agent_groups, *_args, **_kwargs) -> list[str]:
             handed.extend(p.row_id for _, group in agent_groups for p in group)
+            return []  # no agent deferred by the cycle budget
 
         # After the seal: each replaces one seam the seal already covers.
         for name, value in (
