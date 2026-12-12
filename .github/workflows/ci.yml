@@ -52,11 +52,12 @@ name: ci
 # attack surface for fork PRs is minimal.
 "on":
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
     # feature/pa-epic = the integration branch stage branches PR into → the same
     # checks gate each stage, not only the final epic→main PR.
-    branches: [main, feature/pa-epic]
+    # develop = the integration branch reviewed work merges into before main.
+    branches: [main, develop, feature/pa-epic]
 
 # Cancel superseded runs on the same ref to save runner minutes.
 concurrency:
