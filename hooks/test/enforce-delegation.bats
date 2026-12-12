@@ -374,3 +374,75 @@ write_capturing() {
     [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
   done
 }
+
+# Drive the hook as a subagent (agent_id present). Args: $1 = file_path.
+write_as_subagent_capturing() {
+  run bash -c '
+    printf "%s" "{\"agent_id\":\"a1\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$1\"}}" | bash "$2" 2>&1
+  ' _ "${1}" "${HOOK_SH}"
+}
+
+@test "Claude Code settings files are blocked for every caller, subagents included (DEL-005)" {
+  setup_work
+  local rows=(
+    "user settings|/Users/x/.claude/settings.json"
+    "user local settings|/Users/x/.claude/settings.local.json"
+    "project settings|${WORK}/repo/.claude/settings.json"
+    "project local settings, odd case|${WORK}/repo/.Claude/Settings.Local.json"
+    "project-tools trust file|${GA_DATA_ROOT}/data/trusted-project-tools"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${name}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent ${name}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "a symlink into the settings file is blocked by its physical path" {
+  setup_work
+  mkdir -p "${WORK}/home/.claude"
+  : >"${WORK}/home/.claude/settings.json"
+  ln -s "${WORK}/home/.claude/settings.json" "${WORK}/notes-link.md"
+  write_as_subagent_capturing "${WORK}/notes-link.md"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "the harness's own hooks, rules and scripts: orchestrator blocked, subagent allowed" {
+  setup_work
+  local rows=(
+    "/Users/x/.glass-atrium/hooks/hook-utils.sh"
+    "/Users/x/.glass-atrium/hooks/block-dangerous-commands.sh"
+    "/Users/x/.glass-atrium/rules/glass-atrium/core.md"
+    "/Users/x/.glass-atrium/scoped/scope-x.md"
+    "/Users/x/.glass-atrium/scripts/daemon-apply.sh"
+    "/Users/x/.claude/hooks/enforce-delegation.sh"
+    "/Users/x/.GLASS-ATRIUM/Hooks/hook-utils.sh"
+  )
+  local path
+  for path in "${rows[@]}"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "GA_ALLOW_HARNESS_WRITES=1 lifts the harness-control blocks" {
+  setup_work
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$1\"}}" | GA_ALLOW_HARNESS_WRITES=1 bash "$2" 2>&1
+  ' _ "/Users/x/.claude/settings.json" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "other files under ~/.claude and ~/.glass-atrium stay writable" {
+  setup_work
+  local path
+  for path in "/Users/x/.claude/CLAUDE.md" "/Users/x/.claude/agents/notes.md" "/Users/x/.glass-atrium/wiki/notes/a.md"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "${path}: exit ${status}: ${output}"; return 1; }
+  done
+}

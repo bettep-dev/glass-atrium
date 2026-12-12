@@ -7,6 +7,9 @@
 #           chain cannot launder it); a relative path, a chain that cannot be resolved or passes 40
 #           hops, or an internal error past the subagent check cannot be judged and blocks under
 #           DEL-004 too
+#   DEL-005 harness control — Claude Code settings files and the project-tools trust file (blocked for
+#           every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
+#           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
 # Block channel = stderr emit_error + exit 2 (non-substitutable with the stdout decision channel — see shared-hook-capability-contract.md)
 #
 # memory/* path-prefix exception: the orchestrator MAY directly Write/Edit session-state files under
@@ -105,20 +108,6 @@ case "/$(printf '%s' "${NORM_PATH}" | tr '[:upper:]' '[:lower:]')/" in
   *) : ;;
 esac
 
-# 4. Extract agent_id — if present, this is a sub-agent, so pass.
-#    Intended predicate call (hook_is_subagent returns 0/1) → SC2310 disabled.
-# shellcheck disable=SC2310
-if hook_is_subagent "${INPUT}"; then
-  exit 0
-fi
-
-# 5. Orchestrator write → block a sensitive target; anything else is direct work.
-#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
-#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
-#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
-#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
-
 # .env-class / secrets / credentials basenames (mirrors validate-secret-scan.sh SECRETS_FILE) + key files.
 readonly SENSITIVE_NAME_RE='^(\.env(\..+)?|\.envrc|secrets?(\..+)?|credentials?(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx))$'
 
@@ -178,6 +167,74 @@ block_write() {
   emit_error "${1}" "block" "${2}" "${3}" "${context}"
   exit 2
 }
+
+# 3b. Harness controls. The settings files decide which hooks run, so a write to one is blocked for
+#     every caller, subagents included: ~/.claude/settings.json, settings.local.json, a project's
+#     .claude/settings*.json, and the project-tools trust file. The harness's own code and rule trees
+#     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
+#     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
+#     Judged on the path as written and its physical path, lowercased. GA_ALLOW_HARNESS_WRITES=1 in
+#     the environment Claude Code was started with lifts both blocks for a session the user means it.
+is_harness_settings() {
+  case "${1}" in
+    */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
+    *) : ;;
+  esac
+  [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]]
+}
+is_harness_code() {
+  local path="${1}" home="${2}"
+  case "${path}" in
+    "${home}"/.claude/hooks/* | "${home}"/.glass-atrium/hooks/* | "${home}"/.glass-atrium/rules/* | \
+      "${home}"/.glass-atrium/scoped/* | "${home}"/.glass-atrium/scripts/* | "${home}"/.glass-atrium/lib/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+HARNESS_PATHS=("$(lowercase "${NORM_PATH}")")
+if [[ "${NORM_PATH}" == /* ]] && HARNESS_PHYSICAL="$(get_physical_path "${NORM_PATH}" 2>/dev/null)"; then
+  HARNESS_PATHS+=("$(lowercase "${HARNESS_PHYSICAL}")")
+fi
+HARNESS_HOMES=("$(lowercase "${HOME%/}")")
+if HARNESS_HOME_PHYSICAL="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P)"; then
+  HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
+fi
+HARNESS_CODE=0
+if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
+  for harness_path in "${HARNESS_PATHS[@]}"; do
+    # shellcheck disable=SC2310  # predicate calls
+    if is_harness_settings "${harness_path}"; then
+      block_write "DEL-005" \
+        "Write blocked: Claude Code settings decide which hooks run, so no agent edits them" \
+        "Ask the user to make this settings change themselves"
+    fi
+    for harness_home in "${HARNESS_HOMES[@]}"; do
+      # shellcheck disable=SC2310
+      if is_harness_code "${harness_path}" "${harness_home}"; then HARNESS_CODE=1; fi
+    done
+  done
+fi
+
+# 4. Extract agent_id — if present, this is a sub-agent, so pass.
+#    Intended predicate call (hook_is_subagent returns 0/1) → SC2310 disabled.
+# shellcheck disable=SC2310
+if hook_is_subagent "${INPUT}"; then
+  exit 0
+fi
+
+# 5. Orchestrator write → block a sensitive target; anything else is direct work.
+#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
+#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
+#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
+
+# 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
+#    may not write them directly.
+if [[ "${HARNESS_CODE}" -eq 1 ]]; then
+  block_write "DEL-005" \
+    "Orchestrator direct write blocked: the harness's own hooks, rules and scripts are never a direct edit" \
+    "Delegate the change to a sub-agent (glass-atrium-dev-shell for hooks and scripts), or ask the user"
+fi
 
 # 5a. Allowed basename (recorded in step 2): pass when the name as written is not sensitive and,
 #     for an absolute path, the physical target also carries an allowed name and is not sensitive.

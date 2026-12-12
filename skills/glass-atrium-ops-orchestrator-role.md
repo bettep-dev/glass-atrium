@@ -22,6 +22,8 @@ The orchestrator is the **strategic control plane**: it selects among agent-prod
       - `hooks/enforce-delegation.sh` blocks this write with exit 2 (`DEL-004`);
       - the path is judged as written and as its physical path with every symlink hop followed, so a link chain ending at a sensitive file blocks;
       - a relative path blocks, as does a chain that cannot be read or passes 40 hops;
+    - the harness's own hooks, rules, scoped rules and scripts (`~/.glass-atrium/{hooks,rules,scoped,scripts,lib}`, `~/.claude/hooks`) — `DEL-005` blocks a direct orchestrator write; a subagent may maintain them;
+    - Claude Code settings files (`~/.claude/settings*.json`, a project's `.claude/settings*.json`) — `DEL-005` blocks every caller, subagents included, because they decide which hooks run; the user makes these changes;
     - a new document file (`md`, `html`, `txt` and the other document extensions) — creating one is report/plan/spec authoring, which `### Authoring delegation is MANDATORY (never the inline path)` keeps delegated;
     - a Target File of any plan at `implementing`, whichever repo it targets — plan work stays delegated;
     - the document and plan-file kinds are honor-system: no hook blocks either.
