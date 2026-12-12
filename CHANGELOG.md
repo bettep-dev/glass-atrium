@@ -23,6 +23,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The monitor checks a queue post's title, body and option text against the
+  install's secret patterns; a match (`secret_match`) or a scan that cannot run
+  (`scan_unavailable`) refuses the post.
+- A repeated owner send key matches its stored order only within 24 hours of
+  that order; a later repeat is refused with `send_key_expired`.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
@@ -32,6 +37,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Outcomes screen's current window, prior window and heatmap now follow the
+  bucket-timezone day, so they agree with Cost and Agents near midnight.
+- The model-config screen picks its agent-file refusal wording from a code the
+  server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
   tracked set outgrows a single 128 KiB command-line argument.
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output
