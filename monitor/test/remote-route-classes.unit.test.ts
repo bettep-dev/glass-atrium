@@ -233,6 +233,13 @@ const RESIGNED_CLAUSES = [
     signed:
       "(accepted residual: same OS-user boundary as the folder on disk). Session images keep their metadata (EXIF and text chunks) in slice 1; they reach the owner's own devices only, and a strip is required before any route sends them further.",
   },
+  // a session's text and PDF files: served as a download only (awaiting the owner's sign-off with this change)
+  {
+    route: "GET /api/queue/owner/images/:id",
+    replaced: "a strip is required before any route sends them further.",
+    signed:
+      "a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension.",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";

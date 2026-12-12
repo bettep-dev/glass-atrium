@@ -1533,6 +1533,9 @@ enum QueueImageType {
   jpeg
   webp
   gif
+  // a session's file, not drawn: width and height stay 0 (queue/file-format.ts)
+  text
+  pdf
 
   @@schema("monitor")
 }

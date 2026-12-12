@@ -6,17 +6,19 @@ import type { z } from "zod";
 import { respondDbFailure } from "../db-failure.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
 import { QueueEnvironmentError, QueueRequestError } from "../queue/errors.js";
-import { IMAGE_BYTES_MAX, UPLOAD_CONTENT_TYPES, createImage } from "../queue/images.js";
+import { IMAGE_BYTES_MAX, type ImageView, UPLOAD_CONTENT_TYPES } from "../queue/images.js";
 import { parseIdParam } from "../route-params.js";
 
 export type IdParams = { id: string };
 
-/** One image upload route: its path, its query schema, its own request guard and the uploader its query names (null = the owner). */
+/** One upload route: its path, its query schema, its own request guard, the uploader its query names (null = the owner) and how it stores. */
 export interface ImageUploadSpec<S extends z.ZodType<{ name: string }>> {
   route: string;
   schema: S;
   onRequest?: RouteShorthandOptions["onRequest"];
   getUploader: (query: z.infer<S>) => string | null;
+  /** images.ts → createImage for the owner, createSessionUpload for a session (its images and files). */
+  store: (bytes: Buffer, query: z.infer<S>) => Promise<ImageView>;
 }
 
 /** One queue route call: route label (logs), the schema its raw input must pass, and the work it then runs. */
@@ -30,10 +32,10 @@ export interface RequestSpec<S extends z.ZodType, W> {
 export type RouteWork<R> = Pick<RequestSpec<z.ZodType, () => Promise<R>>, "route" | "work">;
 
 /**
- * Upload: one image as the raw body, never a path. Call it inside the route's own encapsulated plugin → the image parsers
+ * Upload: one image (or a session's file) as the raw body, never a path. Call it inside the route's own encapsulated plugin → the image parsers
  * reach that route alone, and no CORS-simple type (text/plain, form, multipart) is ever parsed.
  */
-export function registerImageUploadRoute<S extends z.ZodType<{ name: string }>>(app: FastifyInstance, imageDir: string, spec: ImageUploadSpec<S>): void {
+export function registerImageUploadRoute<S extends z.ZodType<{ name: string }>>(app: FastifyInstance, spec: ImageUploadSpec<S>): void {
   app.addContentTypeParser(UPLOAD_CONTENT_TYPES, { parseAs: "buffer" }, (_request, body, done) => done(null, body));
   app.post(spec.route, { bodyLimit: IMAGE_BYTES_MAX, onRequest: spec.onRequest }, async (request, reply) =>
     handleParsed(request, reply, {
@@ -42,7 +44,7 @@ export function registerImageUploadRoute<S extends z.ZodType<{ name: string }>>(
       input: request.query,
       work: async (query) => {
         const uploader = spec.getUploader(query);
-        const created = await createImage(imageDir, Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query.name, uploader);
+        const created = await spec.store(Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0), query);
         setAuditTarget(request, uploader === null ? { imageId: created.id } : { sessionId: uploader, imageId: created.id });
         reply.code(201);
         return created;

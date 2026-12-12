@@ -11,7 +11,7 @@ import { insertAudit, setAuditRecorded, setAuditTarget } from "../middleware/aud
 import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
-import { getQueueImageDir } from "../queue/images.js";
+import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
@@ -131,13 +131,15 @@ function registerItemRoutes(app: FastifyInstance, imageDir: string, scannerPath:
   );
 }
 
-// A session's upload in its own encapsulated plugin; the session id is an accounting and claim partition, not a credential (images.ts → createImage)
+// A session's upload (an image, a text file or a PDF) in its own encapsulated plugin; the session id is an accounting and claim
+// partition, not a credential (images.ts → createSessionUpload)
 async function sessionUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
-  registerImageUploadRoute(app, options.imageDir, {
+  registerImageUploadRoute(app, {
     route: "/api/queue/attachments",
     schema: sessionUploadQuerySchema,
     onRequest: refuseBrowserRequest,
     getUploader: (query) => query.sessionId,
+    store: (bytes, query) => createSessionUpload(options.imageDir, bytes, query.name, query.sessionId, options.scannerPath),
   });
 }
 
