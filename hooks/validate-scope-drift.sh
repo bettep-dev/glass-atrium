@@ -19,6 +19,10 @@ IFS=$'\n\t'
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 # shellcheck source=lib/hook-utils.sh
 source "${BASH_SOURCE%/*}/lib/hook-utils.sh"
+
+# The advisories below also go to the model as additionalContext (stderr at exit 0 never reaches it).
+# The trap prints the collected notes once, on an exit-0 path only.
+trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
   source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"
@@ -61,6 +65,7 @@ emit_scope_drift() {
   local context="${3}"
   if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
   emit_error "SCOPE-070" "advisory" "${1}" "${2}" "${context}"
+  hook_add_advisory "[validate-scope-drift] SCOPE-070: ${1}. ${2}. Non-blocking."
 }
 
 # Shared drift decision — match file_path against the resolved target list; on no-match emit the
@@ -258,7 +263,9 @@ fi
 if [[ -n "${FILE_PATH}" && "${IS_SIMPLE_TASK}" == false ]]; then
   SCOPE_DECL_FILES="$(scope_decl_resolve)"
   if [[ "${SCOPE_DECL_FILES}" == "${SCOPE_DECL_UNREAD_SENTINEL}" ]]; then
-    (printf '[validate-scope-drift] [SCOPE] comparison did not run for this edit: the delegation [SCOPE] declaration could not be read. The plan-doc comparison still runs. Advisory only.\n') >&2 || true
+    scope_unread_note='[validate-scope-drift] [SCOPE] comparison did not run for this edit: the delegation [SCOPE] declaration could not be read. The plan-doc comparison still runs. Advisory only.'
+    (printf '%s\n' "${scope_unread_note}") >&2 || true
+    hook_add_advisory "${scope_unread_note}"
   elif [[ -n "${SCOPE_DECL_FILES}" ]] && [[ "${SCOPE_DECL_FILES}" != "${SCOPE_DECL_NONE_SENTINEL}" ]]; then
     # shellcheck disable=SC2310
     #   Predicate call — the exit status IS the answer (declared vs undeclared path).

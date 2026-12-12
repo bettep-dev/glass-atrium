@@ -34,6 +34,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
   worktree-lock, large-diff and output warnings now reach the agent as hook
   context too.
+- The verification-gate, scope-drift, prompt-scan, secrets-file, commit-guard
+  live-child and delegation envelope warnings now reach the agent as hook
+  context too.
 - The monitor logs an error when the database ends an idle pooled connection;
   before, it showed up only in debug output.
 - The self-improvement cycle exits 9 with a named error when `daemon-config.json`

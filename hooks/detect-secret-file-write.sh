@@ -51,6 +51,9 @@ fi
 
 # fail-open ERR trap — a tripwire internal error must not perturb the session.
 trap 'exit 0' ERR
+# Each alert also goes to the model as additionalContext (stderr at exit 0 never reaches it), path and
+# pattern type only, never the value. The trap prints the collected notes once, on exit 0.
+trap '_hook_flush_advisory_on_exit PostToolUse' EXIT
 
 # Pattern sources — MIRRORED from validate-secret-scan.sh (that hook is the SoT).
 # Keep in sync with its SECRETS_FILE (~L141) + CRED_VALUE (~L143): no shared lib to
@@ -127,6 +130,7 @@ scan_file_content() {
         "Credential content detected in a secrets file (post-write tripwire): ${CRED_NAMES[${i}]} in ${file}" \
         "Rotate the exposed credential immediately and remove it from the file; use env vars or a secret manager. This is a post-write alert — the value already landed on disk." \
         "{\"file\":\"${file}\",\"pattern_type\":\"${CRED_NAMES[${i}]}\"}"
+      hook_add_advisory "[detect-secret-file-write] SEC-017: ${file} now holds credential-shaped content (${CRED_NAMES[${i}]}) after this command. The value is already on disk: rotate the credential and move it to an environment variable or a secret manager. Non-blocking."
       return 0
     fi
   done
