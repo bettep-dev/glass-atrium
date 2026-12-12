@@ -357,3 +357,30 @@ run_hook_command() {
   run_hook '{"tool_name":"Bash","tool_input":{"command":"echo \ud800"}}'
   [[ "${status}" -eq 0 ]]
 }
+
+# GA-RM[not-executed]: test commands are hook payloads on stdin, only pattern-matched and never run
+@test "S6: long options, --recursive, dd of=/dev and mkfs -t spellings are blocked" {
+  local rows=(
+    'rm-wipe@@rm -rf --no-preserve-root /'
+    'rm-wipe@@rm --recursive --force /'
+    'rm-wipe@@rm -r --one-file-system -f ~'
+    'dd-of@@dd of=/dev/sda if=/dev/zero bs=1M'
+    'mkfs@@mkfs -t ext4 /dev/sdb1'
+    'mkfs@@mkfs /dev/sdb'
+  )
+  local row name
+  for row in "${rows[@]}"; do
+    run_hook_command "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "row: ${row#*@@} → status ${status}: ${output}"; return 1; }
+    name="$(get_block_row "${output}")" || { echo "row: ${row#*@@} → ${output}"; return 1; }
+    [[ "${name}" == "${row%%@@*}" ]] || { echo "row: ${row#*@@} → matched ${name}"; return 1; }
+  done
+}
+
+@test "S6: ordinary rm, dd and mkfs mentions still pass" {
+  local cmd
+  for cmd in 'rm --force build/out.log' 'rm -rf --verbose ./build' 'which mkfs' 'man dd'; do
+    run_hook_command "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${output}"; return 1; }
+  done
+}

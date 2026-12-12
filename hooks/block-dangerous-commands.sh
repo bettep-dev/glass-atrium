@@ -56,10 +56,12 @@ CMD=$(hook_get_tool_input "${INPUT}" "command")
 # root · /* · tilde · $HOME / ${HOME} (optionally double-quoted) · cwd dot · dot-dot.
 # shellcheck disable=SC2016  # literal \$ in an ERE — matches the $HOME text, never expands
 readonly RM_TARGETS='(/($|[^a-zA-Z])|/\*|~|"?\$\{?HOME\}?|\.\s*$|\.\.)'
-# Order-robust rm flag-run: any flag order/split, ≥1 r/R flag, optional -- end-of-options marker before
-# the target, RM_TARGETS target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general
-# row alone matches every wipe target above, including the -- form).
-readonly RM_WIPE_PATTERN='rm\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*(--\s+)?'"${RM_TARGETS}"
+# Order-robust rm flag-run: any flag order/split, ≥1 r/R flag (or --recursive), long options such as
+# --no-preserve-root anywhere in the run, optional -- end-of-options marker before the target, RM_TARGETS
+# target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general row alone matches every
+# wipe target above, including the -- form).
+readonly RM_FLAG='(-[a-zA-Z]+\s+|--[a-zA-Z][a-zA-Z-]*\s+)'
+readonly RM_WIPE_PATTERN='rm\s+'"${RM_FLAG}"'*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+'"${RM_FLAG}"'*(--\s+)?'"${RM_TARGETS}"
 
 # One `name=pattern` row per deletion heuristic, folded into a single ERE alternation below;
 # the name is the only command-derived datum the block output carries.
@@ -67,7 +69,8 @@ readonly RM_WIPE_PATTERN='rm\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA
 DANGEROUS_PATTERNS=(
   "rm-wipe=${RM_WIPE_PATTERN}"
   'dd-if=dd\s+if='
-  'mkfs=mkfs\.'
+  'dd-of=dd\s+([^;&|]*\s)?of=/dev/'
+  'mkfs=mkfs\.|mkfs\s+(-|/dev/)'
 )
 
 # Top-level `|` is the lowest ERE precedence, so each row's internal groups stay intact.

@@ -86,12 +86,12 @@ readonly WRITE_TARGET='(>>?[ ]*'"${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[
 # VALUE is NEVER emitted.
 readonly -a CRED_PATTERNS=(
   'AKIA[0-9A-Z]{16}'
-  'ghp_[a-zA-Z0-9]{36}'
-  'sk-[a-zA-Z0-9]{20,}'
+  'gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}'
+  'sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}'
   'AIza[0-9A-Za-z_-]{35}'
   'xox[bpoa]-[0-9a-zA-Z-]+'
   'eyJ[a-zA-Z0-9_-]*\.eyJ'
-  'postgres://[^ ]*@'
+  '(postgres(ql)?|mysql|mariadb|rediss?|amqps?|mssql)://[^ ]*@'
   'mongodb(\+srv)?://[^ ]*@'
   '-----BEGIN [A-Z ]*PRIVATE KEY-----'
   '"type"[ ]*:[ ]*"service_account"'

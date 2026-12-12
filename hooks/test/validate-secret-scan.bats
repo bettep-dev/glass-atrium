@@ -259,7 +259,7 @@ set_list_fixture() {
   local digest
   digest="$(awk '/^readonly -a PATTERNS=\(/ { on = 1 } on { print } on && /^readonly -a NAMES=\(/ { names = 1 }
     names && /^\)$/ { exit }' "${SCANNER}" | shasum -a 256)"
-  [[ "${digest%% *}" == "5100262d7912252cb209a23f2fd4a42f54fcfd96f98dc66fdf744adce429afee" ]] \
+  [[ "${digest%% *}" == "c9bfb9e508e5bd24abda861d8de67bf32106282c72970b4d918ee8e4a1499ae9" ]] \
     || { echo "${digest}"; return 1; }
 }
 
@@ -727,5 +727,45 @@ exit ${SCAN_MATCH}")"
 
 @test "NotebookEdit with clean new_source passes" {
   run_hook "$(jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:"print(1)"}}')"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+# S6: token shapes the table missed. Each value is assembled at run time so no credential-shaped literal sits
+# in the repository.
+@test "S6: newer provider token shapes and DB URLs are caught by the scanner" {
+  local body row
+  body="$(printf 'A%.0s' {1..40})"
+  for row in \
+    "SEC-003@@key sk-ant-api03-${body}" \
+    "SEC-003@@key sk-proj-${body}" \
+    "SEC-003@@key sk_live_${body}" \
+    "SEC-002@@tok github_pat_11${body}" \
+    "SEC-002@@tok gho_${body:0:36}" \
+    "SEC-002@@tok glpat-${body:0:20}" \
+    "SEC-005@@url postgresql://app:pw@db/x" \
+    "SEC-005@@url mysql://root:pw@127.0.0.1/x" \
+    "SEC-005@@url redis://:pw@cache:6379"; do
+    run "${SCANNER}" <<<"${row#*@@}"
+    [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "${row%%@@*} → status ${status}: ${output}"; return 1; }
+    [[ "${output}" == "${row%%@@*}"$'\t'* ]] || { echo "${row%%@@*} → ${output}"; return 1; }
+  done
+}
+
+@test "S6: the Python body-file scanner mirrors the new shapes" {
+  local body
+  body="$(printf 'A%.0s' {1..40})"
+  cd "${BATS_TEST_DIRNAME}/../.." || return 1
+  run python3 -I -c '
+import sys
+sys.path.insert(0, "scripts/agent_lifecycle")
+from secret_scan import SecretDetected, scan_for_secrets
+for text in sys.argv[1:4]:
+    try:
+        scan_for_secrets(text)
+    except SecretDetected:
+        continue
+    sys.exit("missed: " + text[:8])
+scan_for_secrets(sys.argv[4])
+' "sk-ant-api03-${body}" "glpat-${body:0:20}" "mysql://u:p@h/x" "sk-learn and postgresql://localhost/x"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 }
