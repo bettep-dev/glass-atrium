@@ -50,6 +50,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
+- The daemon runs the green test-suite gate before a trial graduation applies a
+  single proposal, not only on the batch path; the operator approve stays exempt.
+- Monitor audit rows of session-side queue routes name the calling session as
+  the actor, and session register/deregister calls now write audit rows.
 
 ## [1.0.5] - 2026-11-27
 
