@@ -279,6 +279,7 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     KNOB_ERRORS,
     CYCLE_MAX_BUDGET_USD,
     CYCLE_BUDGET_ERROR,
+    VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
 
@@ -16856,6 +16857,13 @@ def _main(argv: list[str]) -> int:
         )
         sys.stdout.write(json.dumps(results, ensure_ascii=False, indent=2) + "\n")
         return 0
+
+    # A rejected budget/model value already fell back to its default; say so once per key.
+    for key, reason in VALUE_ERRORS.items():
+        sys.stderr.write(
+            flatten_log_field(f"[daemon-config] WARN: {key}={reason} (path={DAEMON_CONFIG_PATH})")
+            + "\n"
+        )
 
     # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob too
     knob_errors = _get_knob_errors("worker", "pre_verify")
