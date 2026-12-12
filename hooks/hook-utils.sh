@@ -45,18 +45,22 @@ hook_get_field() {
   printf '%s\n' "${input}" \
     | python3 -I -c "
 import sys, json
+sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
 print(d.get(sys.argv[1], ''))
 " "${field}" 2>/dev/null || printf '%s\n' ""
 }
 
 # Extract a field from the tool_input sub-object.
+# Every extractor here writes with errors="backslashreplace": a lone surrogate (JSON "\ud800") would
+# otherwise raise on print and turn the whole value into "", which a pattern gate reads as allow.
 # Args: $1=json_input $2=field_name
 hook_get_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
     | python3 -I -c "
 import sys, json
+sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
 print(d.get('tool_input', {}).get(sys.argv[1], ''))
 " "${field}" 2>/dev/null || printf '%s\n' ""
@@ -85,6 +89,7 @@ hook_probe_tool_input() {
   printf '%s\n' "${input}" \
     | python3 -I -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 field = sys.argv[1]
 state = "unrecognized"
 value = ""
@@ -125,6 +130,7 @@ hook_get_fields() {
   printf '%s\n' "${input}" \
     | python3 -I -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 try:
     d = json.load(sys.stdin)
     if not isinstance(d, dict):
@@ -226,10 +232,25 @@ hook_is_subagent() {
   # `|| true` inside the $() → a failed read never reaches a caller's inherited ERR trap (set -E).
   origin="$(printf '%s\n' "${1}" | python3 -I -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 d = json.load(sys.stdin)
 print("subagent" if str(d.get("agent_id", "")).rstrip("\n").replace("\x00", "") else "main")
 ' 2>/dev/null || true)"
   [[ "${origin}" != "main" ]]
+}
+
+# Readable-envelope predicate for the fail-closed gates: 0 when $1 parses as a JSON object, 1 for
+# malformed JSON, a non-object root or a missing python3. The extractors above turn any parse failure
+# into an empty value, which a pattern gate would read as "no command" and allow.
+# Args: $1=json_input
+hook_input_parses() {
+  printf '%s\n' "${1}" | python3 -I -c '
+import sys, json
+try:
+    sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)
+except Exception:
+    sys.exit(1)
+' 2>/dev/null
 }
 
 # Fail-closed python3 precondition guard — SECURITY hooks ONLY.

@@ -23,6 +23,17 @@ fi
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
 export -n INPUT COMMAND context ctx input rest
 INPUT=$(hook_read_input)
+
+# Fail closed: without python3, or on an envelope that is not a JSON object, the command would read
+# as empty and match no rule (a silent allow). Empty stdin stays "nothing to guard".
+hook_require_python3_unless_empty "${INPUT}" "GIT-000" \
+  "Commit guard unavailable: python3 is required to parse hook input"
+# shellcheck disable=SC2310  # predicate calls
+if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
+  emit_error "GIT-000" "block" "Commit guard: hook input is not a readable JSON object" \
+    "Retry the command; a malformed hook envelope is refused rather than read as an empty command" "{}"
+  exit 2
+fi
 COMMAND=$(hook_get_tool_input "${INPUT}" "command")
 
 # Dangerous command patterns — data-driven loop.

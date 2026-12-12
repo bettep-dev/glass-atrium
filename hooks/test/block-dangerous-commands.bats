@@ -335,3 +335,25 @@ run_hook_command() {
   [[ "${status}" -eq 2 ]] || return 1
   [[ "${output}" == *"SEC-010"* ]] || return 1
 }
+
+# A lone surrogate escape in the command once made the extractor raise on print and return "",
+# which the gate read as "no command" → allow. Malformed envelopes are refused outright.
+@test "a lone surrogate escape in the command does not disarm the gate (SEC-010)" {
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"rm -rf ~ # \ud800"}}'
+  [[ "${status}" -eq 2 ]]
+  run bash -c 'LC_ALL=C bash "$1"' _ "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf / \udfff"}}'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a malformed hook envelope is refused rather than read as an empty command" {
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"ls"'
+  [[ "${status}" -eq 2 ]]
+  run_hook '["not","an","object"]'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a benign command with a surrogate still passes" {
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"echo \ud800"}}'
+  [[ "${status}" -eq 0 ]]
+}

@@ -259,3 +259,24 @@ ${padding}"
   [[ "${status}" -eq 2 ]] || { echo "${GUARD_ERR}"; return 1; }
   [[ "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || { echo "${GUARD_ERR}"; return 1; }
 }
+
+# --- Fail closed on an unreadable envelope (RT-H4) ---
+
+@test "a lone surrogate escape does not disarm the force-push rule" {
+  run bash "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"git push --force origin main # \ud800"}}'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a malformed hook envelope is refused (GIT-000)" {
+  run bash -c 'bash "$1" 2>&1' _ "${HOOK_SH}" <<<'{"tool_input":{"command":"git push -f"'
+  [[ "${status}" -eq 2 ]]
+  [[ "${output}" == *"GIT-000"* ]]
+}
+
+@test "without python3 on PATH a force push is refused, empty stdin still passes" {
+  source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
+  run_hook_with_no_python3 "${HOOK_SH}" '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}'
+  [[ "${status}" -eq 2 ]]
+  run_hook_with_no_python3 "${HOOK_SH}" ''
+  [[ "${status}" -eq 0 ]]
+}

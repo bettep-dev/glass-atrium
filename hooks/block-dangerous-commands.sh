@@ -43,6 +43,13 @@ INPUT=$(hook_read_input)
 hook_require_python3_unless_empty "${INPUT}" "SEC-010" \
   "Dangerous-command gate unavailable: python3 is required to parse hook input"
 
+# An envelope that is not a JSON object would read as an empty command (a silent allow): refuse it.
+# shellcheck disable=SC2310  # predicate calls
+if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
+  emit_error "SEC-010" "block" "Dangerous-command gate: hook input is not a readable JSON object" \
+    "Retry the command; a malformed hook envelope is refused rather than read as an empty command" "{}"
+  exit 2
+fi
 CMD=$(hook_get_tool_input "${INPUT}" "command")
 
 # Wipe-target set consumed by the order-robust rm flag-run row:
