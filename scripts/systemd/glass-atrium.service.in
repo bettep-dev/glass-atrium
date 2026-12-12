@@ -1,0 +1,13 @@
+# Rendered by scripts/render-systemd-units.sh from [daemon.@JOB@] in config.toml; edits here are overwritten.
+[Unit]
+Description=Glass Atrium @JOB@
+Documentation=file://@ROOT@/scripts/daemon-README.md
+
+[Service]
+Type=@TYPE@
+ExecStart=@EXEC_START@
+WorkingDirectory=@WORKDIR@
+@ENVIRONMENT@
+StandardOutput=append:@OUT_LOG@
+StandardError=append:@ERR_LOG@
+@SERVICE_EXTRA@

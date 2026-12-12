@@ -67,6 +67,13 @@ ga_init_env() {
   # from here, copies them into ~/Library/LaunchAgents, then launchctl bootstraps.
   readonly RENDERED_PLIST_DIR="${GA_PLIST_OUT:-${GA_ROOT}/rendered/launchd}"
   readonly LAUNCHD_LABEL_PREFIX="com.glass-atrium"
+  # systemd user units — the Linux form of the same roster (lib/ga-systemd.sh). Render-only output dir is the
+  # renderer's GA_SYSTEMD_OUT default (<GA root>/rendered/systemd); loading copies the units into the user's
+  # systemd unit dir (${XDG_CONFIG_HOME:-~/.config}/systemd/user).
+  readonly SYSTEMD_RENDERER="${GA_ROOT}/scripts/render-systemd-units.sh"
+  readonly RENDERED_SYSTEMD_DIR="${GA_SYSTEMD_OUT:-${GA_ROOT}/rendered/systemd}"
+  readonly SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+  readonly SYSTEMD_UNIT_PREFIX="glass-atrium"
   # LAUNCHD_JOBS = the active roster; render-launchd-plists.sh JOBS mirrors it 1:1 (drift vs the renderer =
   # a load gap). bash 3.2 + set -u: an in-function `readonly -a ARR=(...)` is function-local for nounset, so
   # a cross-function `${ARR[@]}` aborts "unbound" — use the two-step idiom (plain global assign, then

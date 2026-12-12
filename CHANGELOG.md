@@ -13,6 +13,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Linux hosts run the five background jobs as systemd user units and timers.
+  Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
+  automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
 - Queue sessions can attach images to a report or decision, shown in the viewer
   with a download control.
 - Session names are compared by a confusable-safe name key; look-alike and

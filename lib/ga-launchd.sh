@@ -12,6 +12,11 @@ repoint_launchd() {
     log "launchd repoint OFF (default) — pass --repoint-launchd to enable"
     return 0
   fi
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    log "launchd repoint skipped — this host runs the jobs as systemd user units; 'glass-atrium reload-launchd' restarts the monitor"
+    return 0
+  fi
   command -v launchctl >/dev/null 2>&1 || die "launchctl not found"
   local label="com.glass-atrium.monitor"
   local plist="${LAUNCH_AGENTS}/${label}.plist"
@@ -39,6 +44,9 @@ render_plists() {
   # config; GA_PLIST_OUT passes through from the environment.
   GA_CONFIG_TOML="${CONFIG_TOML}" bash "${PLIST_RENDERER}" \
     || die "launchd plist render failed — exit codes: 3=config 4=key 5=lint 6=path-leak"
+  # on a systemd host the units are what gets loaded; the plists stay rendered for the doctor's reference render
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then render_systemd_units; fi
 }
 
 # launchd job load (OPT-IN: --load-launchd, post-health-gate only)
@@ -51,6 +59,12 @@ render_plists() {
 load_launchd_jobs() {
   # default OFF — the no-flag path emits NOTHING and never calls launchctl.
   if ! "${LOAD_LAUNCHD}"; then
+    return 0
+  fi
+  # a Linux host loads the same roster as systemd user units (lib/ga-systemd.sh)
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    load_systemd_jobs
     return 0
   fi
 
@@ -298,6 +312,12 @@ unload_launchd_jobs() {
   # shellcheck disable=SC2310,SC2311,SC2312
   if [[ "$(is_sandbox_target)" == "yes" ]]; then
     log "uninstall: sandbox target — launchd domain untouched (bootout + plist rm skipped)"
+    return 0
+  fi
+  # the systemd user manager is per-UID too, so the sandbox guard above covers it as well
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    unload_systemd_jobs
     return 0
   fi
   if ! command -v launchctl >/dev/null 2>&1; then
