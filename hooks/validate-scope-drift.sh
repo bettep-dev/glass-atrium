@@ -130,9 +130,19 @@ scope_drift_write_cache() {
 # Drain stdin once — capture file_path before any branch (needed for the system-path
 # short-circuit). Non-zero/empty input → fail-open.
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT FILE_PATH SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
+export -n INPUT FILE_PATH PAYLOAD_AGENT_ID PAYLOAD_SESSION_ID SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
 INPUT=$(cat 2>/dev/null) || exit 0
-FILE_PATH=$(echo "${INPUT}" | jq -r '.tool_input.file_path // ""' 2>/dev/null)
+# One jq parse for the three payload fields this hook reads (file_path here, agent_id and
+# session_id in the subagent and cache legs below). Each field keeps the `jq -r '.x // ""'`
+# reading it had as its own call: a field that fails to read is empty on its own, NULs are
+# dropped and trailing newlines trimmed as a $() capture would.
+FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
+{ IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' PAYLOAD_AGENT_ID; IFS= read -r -d '' PAYLOAD_SESSION_ID; } \
+  < <(echo "${INPUT}" | jq -j '
+        def field(f): (try (f // "") catch "")
+          | (if type == "string" then . else tojson end)
+          | gsub("\u0000"; "") | sub("\n+$"; "") | . + "\u0000";
+        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true)
 
 # Branch-root grammar, single-sited in lib/ — the config-dir predicate below covers every
 # `~/.claude-*` profile branch. This hook is fail-OPEN by design (a false SCOPE-070 is forbidden),
@@ -170,8 +180,8 @@ readonly PLAN_REF_ERE='clauded-docs/[0-9]+|[A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.h
 # and on any read failure (fail toward the unchanged comparison).
 is_simple_task_delegation() {
   local agent_id session_id tpath record0
-  agent_id="$(echo "${INPUT}" | jq -r '.agent_id // ""' 2>/dev/null || true)"
-  session_id="$(echo "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)"
+  agent_id="${PAYLOAD_AGENT_ID}"
+  session_id="${PAYLOAD_SESSION_ID}"
   [[ -n "${agent_id}" ]] && [[ -n "${session_id}" ]] || return 1
   tpath="$(get_subagent_transcript "${agent_id}" "${session_id}")"
   [[ -r "${tpath}" ]] || return 1
@@ -198,8 +208,8 @@ SCOPE_DECL_NONE_SENTINEL='./no-scope-declaration'
 SCOPE_DECL_UNREAD_SENTINEL='./scope-declaration-unread'
 scope_decl_resolve() {
   local agent_id session_id safe_key cache_file tpath decl_line files decl_status=0
-  agent_id="$(echo "${INPUT}" | jq -r '.agent_id // ""' 2>/dev/null || true)"
-  session_id="$(echo "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)"
+  agent_id="${PAYLOAD_AGENT_ID}"
+  session_id="${PAYLOAD_SESSION_ID}"
   [[ -n "${agent_id}" ]] && [[ -n "${session_id}" ]] || return 0
 
   safe_key="$(hook_path_safe_key "${agent_id}")"
@@ -284,7 +294,7 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   # Keyed on session_id: a changed PLAN_FILE takes the branch above (cache untouched), and
   # SCOPE_DRIFT_CACHE_BYPASS forces a fresh resolve (explicit refresh signal). Empty session id →
   # caching disabled (no shared key) so distinct sessions never collide.
-  SESSION_ID=$(echo "${INPUT}" | jq -r '.session_id // ""' 2>/dev/null || true)
+  SESSION_ID="${PAYLOAD_SESSION_ID}"
   SAFE_SID="$(hook_path_safe_key "${SESSION_ID}")"
   CACHE_DIR="${SCOPE_DRIFT_CACHE_DIR:-${HOOK_LOG_DIR}/scope-drift-plancache}"
   CACHE_FILE=""
