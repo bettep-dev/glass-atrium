@@ -654,6 +654,9 @@ run_uninstall() {
   # procs. MUST run BEFORE the DB drop so the daemons release their DB connections
   # first. The postgres server + its socket are left untouched (never GA's to stop).
   stop_detached_daemons
+  # STEP1b2 — the headless daemon token is a credential only the daemons stopped above used, so it
+  # is removed with them instead of outliving the install. Never fails the uninstall.
+  remove_headless_token
   # STEP1c — remote access: delete the device rows BEFORE the pre-drop backup copies them, remove the
   # key dir, turn access off, tell the owner to drop each device's CA trust. Never fails the uninstall.
   ga_remote_uninstall
@@ -705,6 +708,35 @@ run_uninstall() {
 #   * base@install baseline (the next update's diff base): RECOVERY state — KEPT by default (mirrors
 #     config.toml's keep-unless-`--purge-config`); moved to the Trash (never rm'd) ONLY under --purge-config.
 # Dry-run reports each action without performing it.
+# remove_headless_token — uninstall teardown: delete the 0600 secrets file holding the headless launchd
+# OAuth token (CLAUDE_CODE_OAUTH_TOKEN, written by Token Setup). Only the launchd daemons read it, and
+# uninstall has just stopped them, so a kept copy would be a live credential with no user. Deleted, not
+# moved to the Trash: a credential in the Trash is still a credential on disk. Removing the file does
+# not revoke the token itself; the log line says so. Graceful — an absent file is a quiet no-op and a
+# failed delete warns without failing the uninstall.
+remove_headless_token() {
+  local secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  if [[ ! -e "${secrets_file}" && ! -L "${secrets_file}" ]]; then
+    log "uninstall: no headless auth token file to remove (${secrets_file})"
+    return 0
+  fi
+  if "${DRY_RUN}"; then
+    log "dry-run: would delete the headless auth token file (${secrets_file})"
+    return 0
+  fi
+  # A guard refusal counts as a failed removal (else false), so it takes the same warn branch.
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal is a skip, never an abort
+  if ga_guard_path "${secrets_file}"; then
+    rm -f -- "${secrets_file:?}"
+  else
+    false
+  fi || {
+    log "uninstall: warn: could not delete the headless auth token file (${secrets_file}) — remove it by hand"
+    return 0
+  }
+  log "uninstall: deleted the headless auth token file (${secrets_file}); deleting the file does not revoke the token itself"
+}
+
 teardown_update_state() {
   # base@install baseline (recovery state; keep unless --purge-config).
   local baseline
