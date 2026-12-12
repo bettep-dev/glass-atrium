@@ -133,6 +133,9 @@ def setUpModule() -> None:
         ("ATRIUM_UPDATE_STATE_DIR", str(state)),
         ("AUTOAGENT_CLAUDE_BIN", str(stub)),
         ("DAEMON_CONFIG", str(root / "daemon-config.json")),
+        # The daemon's `claude -p` child env is allowlisted
+        # (hooks/claude_call_sandbox.py); keep the CLI stub's control vars.
+        ("GA_CLAUDE_CALL_ENV_KEEP", "ARB_STUB_"),
     ):
         _SUITE_ENV_RESTORE[key] = os.environ.get(key)
         os.environ[key] = value

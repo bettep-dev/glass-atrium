@@ -60,6 +60,23 @@ exit 0
 
 _REJECTED_TIER = '"ultra" is not a valid tier (allowed: low, medium, high, xhigh, max)'
 
+# The daemon's `claude -p` child env is allowlisted (hooks/claude_call_sandbox.py);
+# keep this suite's CLI-stub control vars on it.
+_ENV_KEEP_PATCH = None
+
+
+def setUpModule() -> None:  # noqa: N802 — unittest hook name
+    global _ENV_KEEP_PATCH
+    from unittest import mock as _mock
+    _ENV_KEEP_PATCH = _mock.patch.dict(os.environ, {"GA_CLAUDE_CALL_ENV_KEEP": "KNOB_STUB_"})
+    _ENV_KEEP_PATCH.start()
+
+
+def tearDownModule() -> None:  # noqa: N802 — unittest hook name
+    if _ENV_KEEP_PATCH is not None:
+        _ENV_KEEP_PATCH.stop()
+
+
 
 def _write_stub(dirpath: Path) -> str:
     stub = dirpath / "claude-stub"

@@ -89,6 +89,11 @@ for _hooks_dir in (_PG_HOOKS_DIR, _REPO_HOOKS_DIR):
     if str(_hooks_dir) not in sys.path:
         sys.path.insert(0, str(_hooks_dir))
 import ga_paths  # noqa: E402 — hooks dir pinned by the loop above
+from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the loop above
+    SANDBOX_ARGV,
+    build_child_env,
+    sandbox_cwd,
+)
 
 # Pair-window and floor-verdict SoT. UNGUARDED unlike the _pg_learning_dualwrite import
 # below: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
@@ -2672,7 +2677,9 @@ def _get_tier_call(role: Literal["worker", "pre_verify"]) -> tuple[list[str], di
     --effort, so the knob would otherwise lose silently.
     """
     knobs = TIER_KNOBS[role]
-    env = {**os.environ, "OTEL_METRICS_EXPORTER": "none"}
+    # Allowlisted env (claude_call_sandbox): the CLI's auth/config/proxy vars
+    # only, so a prompt-injected call has none of the daemon's other secrets.
+    env = {**build_child_env(), "OTEL_METRICS_EXPORTER": "none"}
     tier_argv: list[str] = []
     if knobs.effort:
         tier_argv = ["--effort", knobs.effort]
@@ -2723,21 +2730,26 @@ def _invoke_haiku_cli(
     tier_argv, env = _get_tier_call("worker")
     started = time.perf_counter()
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Text-only call: no tools, no MCP, no user settings, empty owner-only
+        # cwd (claude_call_sandbox) — the prompt embeds attacker-influenced text.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
         duration_ms = int((time.perf_counter() - started) * 1000)
         return completed, None, duration_ms
     except subprocess.TimeoutExpired as exc:
@@ -5789,21 +5801,26 @@ def run_pre_verify(
     tier_argv, env = _get_tier_call("pre_verify")
 
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
-                "--model", verifier_model,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Same tool-less sandbox as the worker call: the prompt embeds the
+        # proposed diff and the agent body, both attacker-influenced.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
+                    "--model", verifier_model,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired:
         return PreVerifyResult(
             passed=False,
