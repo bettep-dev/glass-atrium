@@ -100,7 +100,7 @@ PARSED=$(DATE="${DATE}" TIME="${TIME}" SESSION_ID="${SESSION_ID}" \
   MTIME_CACHE_FILE="${MTIME_CACHE_FILE}" \
   COST_TRACKER_TODAY="${COST_TRACKER_TODAY:-}" \
   PRICING_LIB_DIR="${PRICING_LIB_DIR}" \
-  python3 -I -c '
+  python3 -I -S -c '
 import datetime
 import json
 import os
@@ -624,7 +624,7 @@ fi
 PG_LINES="${PARSED}" \
   SESSION_ID="${SESSION_ID}" \
   PG_HELPER="${COST_TRACKER_REAL%/*}/_pg_dual_write.py" \
-  python3 -I -c '
+  python3 -I -S -c '
 import json, os, sys, subprocess
 
 lines = os.environ.get("PG_LINES", "")

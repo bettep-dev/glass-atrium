@@ -23,7 +23,7 @@ source "${BASH_SOURCE%/*}/hook-utils.sh"
 
 INPUT=$(cat 2>/dev/null) || exit 0
 FILE_PATH=$(echo "${INPUT}" | jq -r '.tool_input.file_path // ""' 2>/dev/null \
-  || echo "${INPUT}" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('file_path',''))" 2>/dev/null)
+  || echo "${INPUT}" | python3 -I -S -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('file_path',''))" 2>/dev/null)
 [[ -z "${FILE_PATH}" ]] && exit 0
 
 # Target JS/TS files only

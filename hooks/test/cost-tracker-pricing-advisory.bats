@@ -191,7 +191,7 @@ _parser_body() {
   # run asserts on the emitted JSON (an empty body yields no output → fail).
   # shellcheck disable=SC2312
   sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" \
-    | sed -n "/python3 -I -c '/,/^' 2>/p" | sed '1d;$d'
+    | sed -n "/python3 -I -S -c '/,/^' 2>/p" | sed '1d;$d'
 }
 
 # Run the sliced parser body directly (cost-math assertions on its stdout

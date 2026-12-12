@@ -42,7 +42,7 @@ delete_parsed_fields() {
   if ga_guard_path "${PARSED_FIELDS}"; then rm -f -- "${PARSED_FIELDS:?}"; fi
 }
 trap 'delete_parsed_fields || true' EXIT
-python3 -I -c '
+python3 -I -S -c '
 import sys, json
 d = json.load(sys.stdin)
 o = sys.stdout

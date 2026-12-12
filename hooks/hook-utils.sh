@@ -43,7 +43,7 @@ hook_read_input() {
 hook_get_field() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -I -c "
+    | python3 -I -S -c "
 import sys, json
 sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
@@ -58,7 +58,7 @@ print(d.get(sys.argv[1], ''))
 hook_get_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -I -c "
+    | python3 -I -S -c "
 import sys, json
 sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
@@ -87,7 +87,7 @@ print(d.get('tool_input', {}).get(sys.argv[1], ''))
 hook_probe_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -I -c '
+    | python3 -I -S -c '
 import sys, json
 sys.stdout.reconfigure(errors="backslashreplace")
 field = sys.argv[1]
@@ -128,7 +128,7 @@ hook_get_fields() {
     return 0
   fi
   printf '%s\n' "${input}" \
-    | python3 -I -c '
+    | python3 -I -S -c '
 import sys, json
 sys.stdout.reconfigure(errors="backslashreplace")
 try:
@@ -230,7 +230,7 @@ hook_log() {
 hook_is_subagent() {
   local origin
   # `|| true` inside the $() → a failed read never reaches a caller's inherited ERR trap (set -E).
-  origin="$(printf '%s\n' "${1}" | python3 -I -c '
+  origin="$(printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json
 sys.stdout.reconfigure(errors="backslashreplace")
 d = json.load(sys.stdin)
@@ -244,7 +244,7 @@ print("subagent" if str(d.get("agent_id", "")).rstrip("\n").replace("\x00", "") 
 # into an empty value, which a pattern gate would read as "no command" and allow.
 # Args: $1=json_input
 hook_input_parses() {
-  printf '%s\n' "${1}" | python3 -I -c '
+  printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json
 try:
     sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)

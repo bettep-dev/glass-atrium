@@ -83,7 +83,7 @@ done
 # A judge failure of any kind, an unreadable judge file included, is status 1. Args: $1=command text
 is_trash_only_rm() {
   local residual
-  residual="$(python3 -I "${BASH_SOURCE%/*}/lib/trash_rm.py" <<<"${1}")" || return 1
+  residual="$(python3 -I -S "${BASH_SOURCE%/*}/lib/trash_rm.py" <<<"${1}")" || return 1
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if printf '%s' "${residual}" | drain_after grep -qE "${RM_WIPE_PATTERN}"; then
     return 1

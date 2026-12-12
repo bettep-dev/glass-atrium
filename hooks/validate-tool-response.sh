@@ -50,7 +50,7 @@ TOOL_RESPONSE=""
 {
   IFS= read -r -d '' TOOL_NAME
   IFS= read -r -d '' TOOL_RESPONSE
-} < <(python3 -I -c '
+} < <(python3 -I -S -c '
 import sys, json
 sys.stdout.reconfigure(errors="backslashreplace")
 try:

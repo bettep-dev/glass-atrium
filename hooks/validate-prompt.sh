@@ -46,7 +46,7 @@ ZW_FLAG=""
 {
   IFS= read -r -d '' CONTENT
   IFS= read -r -d '' ZW_FLAG
-} < <(python3 -I -c '
+} < <(python3 -I -S -c '
 import sys, json
 try:
     d = json.load(sys.stdin)

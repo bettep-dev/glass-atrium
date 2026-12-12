@@ -309,7 +309,7 @@ get_approval_outcome() {
   fi
   rc=0
   # a raw LF or U+001E is valid nowhere in a JSON payload → the first separator line is this one
-  bodies="$(printf '%s\n\036\n%s\n' "${INPUT}" "${1}" | python3 -I -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
+  bodies="$(printf '%s\n\036\n%s\n' "${INPUT}" "${1}" | python3 -I -S -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
     "${APPROVABLE_RULE}" "${indexes[@]}" 2>/dev/null)" || rc=$?
   case "${rc}" in
     0) ;;
@@ -334,9 +334,9 @@ put_consume_outcome() {
   local code body value
   code="$(queue_get_reply_code "${1}")"
   body="$(queue_get_reply_body "${1}")"
-  value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" decision 2>/dev/null)" || value=""
+  value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" decision 2>/dev/null)" || value=""
   if [[ "${code}" == 200 && "${value}" == pass ]]; then
-    value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)" || value=""
+    value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)" || value=""
     printf 'pass\t%s\t%s\n' "${value}" "${3}"
   elif [[ "${code}" == 409 && "${value}" == refuse ]]; then
     put_register_outcome "${2}"
@@ -357,11 +357,11 @@ put_register_outcome() {
   }
   code="$(queue_get_reply_code "${reply}")"
   body="$(queue_get_reply_body "${reply}")"
-  if [[ "${code}" == 200 ]] && value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)"; then
+  if [[ "${code}" == 200 ]] && value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)"; then
     printf 'request\t%s\n' "${value}"
     return 0
   fi
-  value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" error 2>/dev/null)" || value=""
+  value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" error 2>/dev/null)" || value=""
   [[ "${value}" =~ ${REPLY_CODE_SHAPE} ]] || value="no readable code"
   printf 'cause\tthe monitor did not register the request (HTTP %s, %s)\n' "${code}" "${value}"
 }
@@ -385,7 +385,7 @@ block_payload_unreadable() {
 # One payload value for the scan → its text; status 1 when the payload cannot be read.
 # Args: $1=tool_name · command · scanned
 get_payload_text() {
-  printf '%s\n' "${INPUT}" | python3 -I -c "${SCANNED_FIELD_PY}"$'\n'"${PAYLOAD_TEXT_PY}" "${1}" 2>/dev/null
+  printf '%s\n' "${INPUT}" | python3 -I -S -c "${SCANNED_FIELD_PY}"$'\n'"${PAYLOAD_TEXT_PY}" "${1}" 2>/dev/null
 }
 
 # Bash channel (HIGH SIGNAL ONLY).
