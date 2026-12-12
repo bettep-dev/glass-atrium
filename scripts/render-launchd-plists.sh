@@ -158,6 +158,9 @@ PATH_LEAD="${NODE_DIR}:"
 [[ "${BREW_DIR}" != "${NODE_DIR}" ]] && PATH_LEAD="${NODE_DIR}:${BREW_DIR}:"
 readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
+# Data-root log dir (ga_paths.get_log_root twin): the launchd env sets no GA_DATA_ROOT,
+# so at run time the data root is the target HOME's .glass-atrium.
+readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
 
 # XML escaping
 xml_escape() {
@@ -285,7 +288,9 @@ render_job() {
       err_log="/tmp/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
-      cmd="$(xml_escape "${ROOT_PATH}/scripts/wiki-daily-compile.sh; ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> /tmp/wiki-daemon-loop.log 2>&1")"
+      # The daemon-cycle append goes to the owner-only data-root log dir, never /tmp
+      # (shared with every local account, and a planted symlink would redirect it).
+      cmd="$(xml_escape "${ROOT_PATH}/scripts/wiki-daily-compile.sh; (umask 077 && mkdir -p '${DATA_LOG_DIR}'); ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
       args_xml="$(arg_xml /bin/bash -lc "${cmd}")"
       env_xml="$(
         env_kv HOME "${E_HOME}"

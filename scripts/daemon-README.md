@@ -13,7 +13,7 @@
 | `com.glass-atrium.monitor-log-rotate` | daily 02:30 | `scripts/monitor-log-rotate.sh` | `/tmp/monitor-log-rotate.out.log`, `/tmp/monitor-log-rotate.err.log` |
 | `com.glass-atrium.pg-backup` | daily 02:30 | `scripts/pg-backup.sh` | `/tmp/pg-backup.log` |
 | `com.glass-atrium.autoagent-cycle` | daily 04:30 | `autoagent/daemon-cycle.sh` | `/tmp/autoagent-daemon-loop.log` |
-| `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `/tmp/wiki-compile.log`, `/tmp/wiki-daemon-loop.log` |
+| `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `/tmp/wiki-compile.log`, `~/.glass-atrium/logs/wiki-daemon-loop.log` |
 
 - `<root>`, `<monitor>`, `<log_root>` = `config.toml` → `[paths].root`, `[paths].monitor`, `[paths].log_root`
 
@@ -47,7 +47,7 @@ launchctl kickstart gui/$(id -u)/com.glass-atrium.autoagent-cycle
 
 ```bash
 tail -50 /tmp/autoagent-daemon-loop.log
-tail -50 /tmp/wiki-daemon-loop.log
+tail -50 ~/.glass-atrium/logs/wiki-daemon-loop.log
 ```
 
 ## Loading the launchd Plists

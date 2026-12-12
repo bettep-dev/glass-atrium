@@ -125,10 +125,19 @@ run_render() {
 @test "shell redirection in wiki-compile command is XML-escaped" {
   run_render
   [[ "${status}" -eq 0 ]]
-  grep -qF '&gt;&gt; /tmp/wiki-daemon-loop.log 2&gt;&amp;1' \
+  grep -qF "&gt;&gt; '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log' 2&gt;&amp;1" \
     "${OUT}/com.glass-atrium.wiki-compile.plist"
   # raw unescaped redirect chars must NOT survive inside the <string> value
-  run grep -F '>> /tmp/wiki-daemon-loop.log' "${OUT}/com.glass-atrium.wiki-compile.plist"
+  run grep -F ">> '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log'" "${OUT}/com.glass-atrium.wiki-compile.plist"
+  [[ "${status}" -eq 1 ]]
+}
+
+@test "the wiki daemon-cycle log goes to the owner-only data-root log dir, not /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist="${OUT}/com.glass-atrium.wiki-compile.plist"
+  grep -qF "(umask 077 &amp;&amp; mkdir -p '${FAKE_HOME}/.glass-atrium/logs')" "${plist}"
+  run grep -F '/tmp/wiki-daemon-loop.log' "${plist}"
   [[ "${status}" -eq 1 ]]
 }
 

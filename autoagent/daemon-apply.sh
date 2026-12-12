@@ -3303,8 +3303,18 @@ fi
 # already updated in-loop via update_db_status — this is reconciliation only.
 # Skipped in dry-run (the script itself is read+write to DB).
 BACKFILL_SCRIPT="${HOME}/.glass-atrium/scripts/autoagent-status-backfill.py"
-BACKFILL_LOG="/tmp/autoagent-status-backfill.log"
+# Owner-only log dir under the data root, never /tmp: a /tmp log is readable by every
+# local account and a pre-planted symlink there would redirect these appends.
+BACKFILL_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+BACKFILL_LOG="${BACKFILL_LOG_DIR}/autoagent-status-backfill.log"
 if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
+    (umask 077 && mkdir -p -- "${BACKFILL_LOG_DIR}") || true # GA-ABSORB[benign]: the backfill is non-fatal reconciliation — an unwritable log dir surfaces as the WARN below, never an apply failure
+    chmod 700 -- "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
+    if [[ -L "${BACKFILL_LOG}" ]]; then
+        printf '[daemon-apply] WARN status backfill log %s is a symlink — writing to stderr instead\n' \
+            "${BACKFILL_LOG}" >&2
+        BACKFILL_LOG=/dev/stderr
+    fi
     backfill_ts="$(ts_now)"
     printf '[%s] [autoagent-status-backfill] invoking from daemon-apply (--from-date=%s)\n' \
         "${backfill_ts}" "${CYCLE_DATE}" >>"${BACKFILL_LOG}"

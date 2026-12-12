@@ -91,7 +91,7 @@
 # (default = glass-atrium store; env overrides); re-asserted at the main resolver below.
 WIKI_ROOT="${WIKI_ROOT:-${HOME}/.glass-atrium/wiki}"
 
-echo "[$(date '+%Y-%m-%dT%H:%M:%S%z')] cron fork OK pid=$$ ppid=$PPID HOME=${HOME:-EMPTY} PWD=$PWD USER=${USER:-EMPTY} SHELL=${SHELL:-EMPTY} raw_count=$(ls "${WIKI_ROOT}/raw/"*.md 2>/dev/null | wc -l | tr -d ' ') glob_test=$(printf '%s\n' "${WIKI_ROOT}/raw/"*.md | head -1)" >>/tmp/wiki-compile.log # GA-ABSORB[benign]: ls stderr on a non-matching glob is normal for an unseeded store — the count is the datum
+echo "[$(date '+%Y-%m-%dT%H:%M:%S%z')] cron fork OK pid=$$ ppid=$PPID HOME=${HOME:-EMPTY} PWD=$PWD USER=${USER:-EMPTY} SHELL=${SHELL:-EMPTY} raw_count=$(ls "${WIKI_ROOT}/raw/"*.md 2>/dev/null | wc -l | tr -d ' ') glob_test=$(printf '%s\n' "${WIKI_ROOT}/raw/"*.md | head -1)" >&2 # stderr = the launchd job log; GA-ABSORB[benign]: ls stderr on a non-matching glob is normal for an unseeded store — the count is the datum
 
 set -euo pipefail
 set +f # defensive: ensure pathname expansion is enabled
@@ -252,8 +252,8 @@ for _trap_sig in EXIT INT TERM; do
 done
 
 if [ -x "$LOCK_SCRIPT" ]; then
-  if ! "$LOCK_SCRIPT" acquire wiki-compile 5 2>>/tmp/wiki-compile.log; then
-    echo "[$(date '+%Y-%m-%dT%H:%M:%S%z')] wiki-daily-compile: another run holds wiki-compile lock, skipping pid=$$" >>/tmp/wiki-compile.log
+  if ! "$LOCK_SCRIPT" acquire wiki-compile 5; then
+    echo "[$(date '+%Y-%m-%dT%H:%M:%S%z')] wiki-daily-compile: another run holds wiki-compile lock, skipping pid=$$" >&2
     exit 0
   fi
   WIKI_LOCK_HELD=1
@@ -574,7 +574,7 @@ while IFS= read -r -d '' file; do
   if [ "$(_classify_raw "$file" "$NOTE_URLS" "$COLLISION_URLS" "$NOTE_RAWS" "$SKIPPED_RAWS")" = "unprocessed" ]; then
     UNPROCESSED+=("$file")
   fi
-done < <(find "$RAW_DIR" -maxdepth 1 -type f -name '*.md' -print0 2>>/tmp/wiki-compile.log)
+done < <(find "$RAW_DIR" -maxdepth 1 -type f -name '*.md' -print0)
 
 if [ ${#UNPROCESSED[@]} -eq 0 ]; then
   # 0 unprocessed files → record PG status 'ok' (with monitor-card counts), exit.

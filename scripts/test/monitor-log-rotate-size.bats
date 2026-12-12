@@ -90,3 +90,29 @@ line3"
   done
   [ "$(cat "${sink}/pg-backup.log")" == "small" ] || { echo "below-threshold member mutated"; return 1; }
 }
+
+@test "a pre-move /tmp copy of a data-root log is archived under the data root and removed" {
+  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs"
+  printf 'old wiki loop line\n' >"${sink}/wiki-daemon-loop.log"
+  printf 'old backfill line\n' >"${sink}/autoagent-status-backfill.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ ! -e "${sink}/wiki-daemon-loop.log" ] || return 1
+  [ ! -e "${sink}/autoagent-status-backfill.log" ] || return 1
+  local archived
+  archived="$(ls "${data}"/wiki-daemon-loop.log.legacy-tmp.*.gz)"
+  [ "$(gzip -dc "${archived}")" = "old wiki loop line" ] || return 1
+  perms="$(stat -c '%a' "${data}" 2>/dev/null || stat -f '%Lp' "${data}")"
+  [ "${perms}" = "700" ] || { echo "data log dir mode ${perms}"; return 1; }
+}
+
+@test "a symlinked /tmp copy of a data-root log is left alone and its target untouched" {
+  local sink="${MR_TMP}/tmpsink"
+  printf 'victim\n' >"${MR_TMP}/victim.txt"
+  ln -s "${MR_TMP}/victim.txt" "${sink}/wiki-daemon-loop.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ -L "${sink}/wiki-daemon-loop.log" ] || return 1
+  [ "$(cat "${MR_TMP}/victim.txt")" = "victim" ] || return 1
+  ! ls "${MR_TMP}/.glass-atrium/logs"/wiki-daemon-loop.log.legacy-tmp.*.gz >/dev/null 2>&1 || return 1
+}
