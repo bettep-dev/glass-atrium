@@ -411,3 +411,14 @@ command_objects() {
     return 1
   }
 }
+
+# S7: an unquoted command under a HOME with a space splits in the shell → every hook exits 127 and fails open.
+@test "a HOME with a space refuses to wire rather than write hooks that never run" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  HOME="${spaced}" GA_TARGET_HOME="${TARGET}" run "${REAL_GA}" wire-hooks
+  [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"space or shell metacharacter"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c . "${SETTINGS}")" == '{}' ]] || { cat "${SETTINGS}"; return 1; }
+}
