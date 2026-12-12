@@ -47,7 +47,7 @@ const SESSION_IDS = {
   atrium: "e8923338-5d2f-4a1b-8c3e-7f9a0b1c2d22",
   quartz: "aca91592-6e3a-4b2c-9d4f-8a0b1c2d3e33",
   meadow: "fa32c7cb-7f4b-4c3d-8e5a-9b1c2d3e4f44",
-  portfolio: "5d0e77a1-8a5c-4d4e-9f6b-0c2d3e4f5a55",
+  pebble: "5d0e77a1-8a5c-4d4e-9f6b-0c2d3e4f5a55",
 } as const;
 type SessionKey = keyof typeof SESSION_IDS;
 
@@ -79,8 +79,8 @@ function buildSessionView(key: SessionKey): OwnerSessionView {
     cwd: "/Users/owner",
     cwdTail: "Users/owner",
     configDir: null,
-    state: key === "portfolio" ? "exited" : "live",
-    isWaiting: key !== "portfolio",
+    state: key === "pebble" ? "exited" : "live",
+    isWaiting: key !== "pebble",
     permissionHint: "default",
     marker: null,
   });
@@ -102,7 +102,7 @@ function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minut
     cwd: view.cwd,
     cwdTail: view.cwdTail,
     state: view.state,
-    exitReason: key === "portfolio" ? "ended" : null,
+    exitReason: key === "pebble" ? "ended" : null,
     isWaiting: view.isWaiting,
     lastActivityAt: getAt(minutesAgo),
     count,
@@ -270,7 +270,7 @@ const SESSION_ROWS = [
   buildSessionRow("atrium", { awaiting: 1, inDelivery: 0 }, 10),
   buildSessionRow("quartz", { awaiting: 0, inDelivery: 1 }, 10),
   buildSessionRow("meadow", { awaiting: 1, inDelivery: 1 }, 10),
-  buildSessionRow("portfolio", { awaiting: 0, inDelivery: 0 }, 180),
+  buildSessionRow("pebble", { awaiting: 0, inDelivery: 0 }, 180),
 ];
 
 const RESUMES: RecentResume[] = [
@@ -278,7 +278,7 @@ const RESUMES: RecentResume[] = [
   { sentAt: getAt(75), attempt: 1, result: "acked", abortReason: null, bgId: null, item: { id: 204, title: RECEIVED_ORDERS[3]!.title }, session: { profileLabel: ".claude-work", cwdTail: "Users/owner" } },
 ];
 
-/** Mockup v5's rest state: 5 decisions, 2 reports, 2 in delivery; 4 live sessions and the ended `portfolio`. */
+/** Mockup v5's rest state: 5 decisions, 2 reports, 2 in delivery; 4 live sessions and the ended `pebble`. */
 export function getRestFixture(): QueueFixture {
   return {
     items: [...REPORTS, ...DECISIONS, ANSWERED_DECISION, ...IN_DELIVERY_ORDER],
@@ -303,7 +303,7 @@ const DONE_ITEMS = [
     answer: { code: null, text: "API 후속 수정은 다음 배포에 넣어 주세요." }, answerRecord: { route: "reply", signal: "fetch_metadata" },
     title: "파트너 연동 안내 초안 작성 완료", body: "- 안내 초안을 API 명세 위쪽에 두었습니다.",
   }),
-  buildItem(DONE_IDS.outside, "portfolio", { status: "answered", askedAt: getAt(4 * 24 * 60 + 30), answeredAt: getAt(4 * 24 * 60), closedAt: getAt(4 * 24 * 60), isAnsweredOutside: true, title: "포트폴리오 배포 창: 오늘 밤 vs 내일 아침" }),
+  buildItem(DONE_IDS.outside, "pebble", { status: "answered", askedAt: getAt(4 * 24 * 60 + 30), answeredAt: getAt(4 * 24 * 60), closedAt: getAt(4 * 24 * 60), isAnsweredOutside: true, title: "조약돌정원 배포 창: 오늘 밤 vs 내일 아침" }),
 ];
 
 /** The rest state plus done items over three days: an answer, a read report, a withdraw, a reply and an answer outside the page. */
@@ -504,7 +504,7 @@ const SEVEN_RECIPIENT_ORDER = buildOrderCopies(EDGE_IDS.sevenRecipients, {
   sendId: EDGE_IDS.sevenRecipientsSend, minutesAgo: 16, text: "다음 배포 전에 각 저장소의 변경 기록을 한 줄씩 정리해 주세요.",
   to: [
     ["harbor", { deliveredAt: getAt(15) }], ["atrium", { deliveredAt: getAt(15) }], ["quartz", { deliveredAt: getAt(14) }],
-    ["portfolio", { deliveredAt: getAt(13) }], ["atrium", { session: EDGE_SESSIONS.twin.view, deliveredAt: getAt(14) }],
+    ["pebble", { deliveredAt: getAt(13) }], ["atrium", { session: EDGE_SESSIONS.twin.view, deliveredAt: getAt(14) }],
     ["meadow", { status: "answered", deliveredAt: null }],
     ["atrium", { session: EDGE_SESSIONS.longName.view, status: "unacked", deviation: "unacked", canResend: true }],
   ],
@@ -607,8 +607,8 @@ const NOT_LISTENING_ORDERS = [
   }),
   // an ended session's copy its automatic resume is still to start → `Not yet`
   ...buildOrderCopies(NOT_LISTENING_IDS.resumeOrder, {
-    sendId: NOT_LISTENING_IDS.resumeSend, minutesAgo: 4, text: "포트폴리오 배포 기록을 오늘 날짜로 정리해 주세요.",
-    to: [["portfolio", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }]],
+    sendId: NOT_LISTENING_IDS.resumeSend, minutesAgo: 4, text: "조약돌정원 배포 기록을 오늘 날짜로 정리해 주세요.",
+    to: [["pebble", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }]],
   }),
   // a not-reachable session that does not listen
   ...buildOrderCopies(NOT_LISTENING_IDS.unreachableOrder, {
@@ -640,7 +640,7 @@ const NOT_LISTENING_EDGE_ORDERS = [
     to: [
       ["harbor", { deliveredAt: getAt(1) }], ["atrium", { deliveredAt: getAt(1) }], ["quartz", { deliveredAt: getAt(1) }], ["meadow", { deliveredAt: getAt(1) }],
       ["atrium", { session: NOT_LISTENING_SESSIONS.hermes.view, deliveredAt: getAt(1) }],
-      ["portfolio", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }],
+      ["pebble", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }],
       ["atrium", { session: NOT_LISTENING_SESSIONS.lumen.view, status: "answered", deliveredAt: null }],
     ],
   }),
@@ -651,7 +651,7 @@ const NOT_LISTENING_EDGE_ORDERS = [
       ["harbor", { deliveredAt: getAt(0.5) }], ["atrium", { deliveredAt: getAt(0.5) }], ["quartz", { deliveredAt: getAt(0.5) }], ["meadow", { deliveredAt: getAt(0.5) }],
       ["atrium", { session: NOT_LISTENING_SESSIONS.hermes.view, deliveredAt: getAt(0.5) }],
       ...WIDE_ROLL_UP_NAMES.map((name, index): [SessionKey, Partial<OwnerItemView>] => ["atrium", { session: buildWideRollUpSession(name, index), deliveredAt: getAt(0.5) }]),
-      ["portfolio", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }],
+      ["pebble", { status: "resume_pending", deviation: "resume_pending", deliveredAt: null }],
       ["atrium", { session: NOT_LISTENING_SESSIONS.lumen.view, status: "answered", deliveredAt: null }],
     ],
   }),
@@ -685,7 +685,7 @@ export function getNoneListeningFixture(): QueueFixture {
 export function getNotListeningFixture(): QueueFixture {
   const rest = getRestFixture();
   // the mixed order's listening copy and the ended session's resume copy are in delivery too
-  const added = new Set<string>([SESSION_IDS.harbor, SESSION_IDS.portfolio]);
+  const added = new Set<string>([SESSION_IDS.harbor, SESSION_IDS.pebble]);
   const sessions = rest.sessions.map((row) => (added.has(row.id) ? { ...row, count: { ...row.count, inDelivery: row.count.inDelivery + 1 } } : row));
   return {
     ...rest,
@@ -752,7 +752,7 @@ const RECEIVED_RELAY = buildRelayCopies({
 export const FORWARDED_RELAY = buildRelayCopies({
   firstId: 412, sendId: RELAY_SEND_IDS.forwarded, from: "quartz", minutesAgo: 240,
   text: "파트너 연동 안내의 응답 예시에서 필드 이름이 바뀌었습니다. 초원 쪽 API 문서도 같은 이름으로 맞춰 주세요.\n<b>굵게</b> 표시는 글자 그대로 읽힙니다.\n- 근거: clauded-docs/44099 의 **응답 예시** 절",
-  to: [["meadow", { deliveredAt: getAt(236) }], ["portfolio", { lapsedAt: getAt(60) }]],
+  to: [["meadow", { deliveredAt: getAt(236) }], ["pebble", { lapsedAt: getAt(60) }]],
   facts: { hop: 1, parent: { id: 398, sender: buildRelaySender("atrium"), sentAt: getAt(27 * 60) } },
   linkedDocIds: [44099],
 });

@@ -800,7 +800,7 @@ describe("list and item detail", () => {
 
   test("an item's session carries the same name and registered flag as its session-list row", async () => {
     const profileLabel = `.claude-name-${randomUUID().slice(0, 8)}`;
-    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library" })];
+    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard" })];
     const itemIds = await Promise.all(ids.map((sessionId) => seedItem(sessionId)));
 
     const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`)).json().sessions as Array<Record<string, unknown>>;
@@ -957,7 +957,7 @@ describe("session list", () => {
     const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
     const id = {
       liveOld: await seedSession({ profileLabel, name: "queue-sessions M2", lastSeenAt: minutesAgo(30) }),
-      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library", lastSeenAt: minutesAgo(1) }),
+      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard", lastSeenAt: minutesAgo(1) }),
       stale: await seedSession({ profileLabel, state: "stale", lastSeenAt: minutesAgo(5) }),
       exitedWithItems: await seedSession({ profileLabel, state: "exited", exitReason: "ended", lastSeenAt: minutesAgo(60), resumeAwaitingRegisterAt: minutesAgo(2) }),
       replaced: await seedSession({ profileLabel, state: "exited", exitReason: "replaced", lastSeenAt: minutesAgo(70) }),
@@ -980,7 +980,7 @@ describe("session list", () => {
       "exited without items left out; live first, then newest activity",
     );
     const [liveNew, liveOld, , exitedWithItems, replaced] = sessions;
-    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["library", false], "start-directory fallback");
+    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["orchard", false], "start-directory fallback");
     assert.deepEqual([liveOld.name, liveOld.isNameRegistered], ["queue-sessions M2", true]);
     assert.deepEqual(liveOld.count, { awaiting: 1, inDelivery: 1 });
     assert.deepEqual([liveOld.profileLabel, liveOld.cwdTail, liveOld.sessionIdPrefix], [profileLabel, "glass-atrium/monitor", id.liveOld.slice(0, 8)]);

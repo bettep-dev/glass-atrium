@@ -1537,7 +1537,7 @@ describe("peers", () => {
     const caller = await seedSession();
     const missingTranscript = path.join(fixtureRoot, "projects", `${randomUUID()}.jsonl`);
     const id = {
-      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/library" }),
+      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/orchard" }),
       probe: await seedSession({ isProbe: true }),
       unused: await seedSession({ transcriptPath: missingTranscript }),
       stale: await seedSession({ state: "stale" }),
@@ -1555,7 +1555,7 @@ describe("peers", () => {
       name: "queue relay",
       isNameRegistered: true,
       profileLabel: "default",
-      cwdTail: "git/library",
+      cwdTail: "git/orchard",
       state: "live",
       isWaiting: false,
     });
