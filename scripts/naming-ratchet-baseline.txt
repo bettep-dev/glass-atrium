@@ -774,7 +774,6 @@ ID_TITLE test rowToSummaryItem: invocations ↔ invocations_30d alias 동치 (F2
 ID_TITLE test rowToSummaryItem: matrix 분모 — needs_context 제외 + 별도 카운트 노출 (F21)
 ID_TITLE test stripIllegalControlChars: removes DEL (\\x7f) and C1 controls (\\x80–\\x9f)
 ID_TITLE test stripIllegalControlChars: removes the full C0 control range except \\t \\n \\r
-ID_TITLE test success-rate: days=7 윈도우 day-set 경계 — 오늘 포함 정확히 7일 (F26)
 ID_TITLE test the removal ledger, its exclusions and the survivors hold in one tracked-tree scan (AC-B2-5d · AC-B2-6d · AC-B2-6b · ADR-20 · AC-12 · 39739-R1 · 39731-S1 · 39731-S4)
 INCIDENT_HEADER #      loses BOTH keys); the S-1 cases pin metachar-safe in-place rewrites.
 INCIDENT_HEADER #     AC1  a registered agent absent from the Scope Legend is NAMED and exits 2.

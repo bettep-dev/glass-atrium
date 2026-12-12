@@ -4,7 +4,7 @@
 # Every SubagentStart part carries a header, one band lead per source file it draws from, and part 1
 # carries the conditional-rules stanza. That wrapper is overhead on top of the rule text and is paid
 # again on every spawn (a dev agent receives about ten parts). This suite pins the wrapper's size in
-# UTF-16 units (what the engine's cap counts) so a later edit cannot grow it silently, and pins the
+# 16-bit code units (what the engine's cap counts) so a later edit cannot grow it silently, and pins the
 # wording the rest of the harness relies on:
 #   * the header's first line, which autoagent/reviewer-catch-rate.sh matches;
 #   * the any-order / stands-alone instruction and the pointer to each band's source;
