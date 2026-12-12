@@ -34,9 +34,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
   tracked set outgrows a single 128 KiB command-line argument.
-
-### Fixed
-
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output
   notes, now reach the agent as hook context instead of only the debug log.
 - The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
