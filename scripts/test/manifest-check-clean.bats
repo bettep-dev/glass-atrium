@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
-# Cycle-boundary manifest gate — `generate-manifest.sh --check` must exit 0 on this
-# repo (AC-17): the tracked manifest and the git-tracked file set agree in both
-# directions (ORPHAN · MISSING · HASH · MODES). A hermetic negative control proves the
-# assertion is not vacuous: a deliberately stale manifest copy in a sandbox repo must
-# exit 1.
+# Repo manifest gate. The committed manifest.json no longer has to be current on every
+# change (the release job regenerates it from the tagged tree, and CI regenerates it in
+# each job that reads it), so this suite pins what still holds on every commit: the
+# committed copy passes `generate-manifest.sh --validate`. Hermetic negative controls
+# prove --check still reports a stale copy (exit 1) — the release job and doctor rely
+# on that verdict.
 
 bats_require_minimum_version 1.5.0
 
@@ -65,9 +66,6 @@ make_sandbox() {
   [[ "${output}" == *MISSING* ]] || [[ "${output}" == *agents/beta.md* ]]
 }
 
-@test "AC-17: generate-manifest.sh --check exits 0 on this repo" {
-  # 소비자 설치본에는 .git 이 없어 generate-manifest.sh 가 exit 3 으로 끝남 — repo 전용 검사임.
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
-    skip "not a git work tree (consumer install — repo-only check)"
-  run -0 "${REAL_SCRIPT}" --check
+@test "the committed manifest.json passes structural validation" {
+  run -0 "${REAL_SCRIPT}" --validate "${GA}/manifest.json"
 }

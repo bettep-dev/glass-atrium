@@ -251,6 +251,34 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
+      # manifest.json is regenerated at release time (release.yml), so a PR need not
+      # carry a current copy: content drift (hashes, modes, a new file not yet listed)
+      # is REPORTED here as an annotation and the job stays green. What stays
+      # enforced: the committed copy is structurally valid (--validate: the shape a
+      # regeneration writes, stamped with the current ATRIUM_VERSION, so the
+      # version-bump PR regenerates it), and every path it lists still exists — the
+      # doctor step below FAILs on a listed source the checkout no longer has, because a
+      # source-tree deploy and doctor read that list in place. Exit codes other than
+      # --check's drift verdict (1) mean the generator could not answer: red, not a warning.
+      - name: Report manifest.json drift (warning only)
+        id: manifest-drift
+        run: |
+          ./scripts/generate-manifest.sh --validate manifest.json
+          if out="$(./scripts/generate-manifest.sh --check 2>&1)"; then
+            rc=0
+          else
+            rc=$?
+          fi
+          printf '%s\n' "${out}"
+          case "${rc}" in
+            0) ;;
+            1) echo "::warning title=manifest.json not current::the committed manifest differs from this tree — reported, not enforced; the release job regenerates it (scripts/generate-manifest.sh refreshes it locally)" ;;
+            *)
+              echo "::error title=manifest check unavailable::generate-manifest.sh --check exited ${rc}; drift was NOT evaluated on this run"
+              exit "${rc}"
+              ;;
+          esac
+
       - name: Run doctor against a throwaway target home
         run: |
           GA_TARGET_HOME="$(mktemp -d)" ./glass-atrium doctor
@@ -506,6 +534,14 @@ jobs:
           # agent-frontmatter-identity.bats compares HEAD against the merge-base blob;
           # a shallow checkout keeps the ref without the object, so every row would skip.
           fetch-depth: 0
+
+      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
+      # the committed copy need not be current (it is regenerated at release time), so
+      # this run regenerates it in the workspace first. Nothing is committed back.
+      - name: Regenerate manifest.json for this run
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
 
       # Every download the action makes goes through api.github.com, rate-limited per
       # shared runner IP when unauthenticated (a 403 fails the step) → pinned version
@@ -822,6 +858,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
+      # the committed copy need not be current (it is regenerated at release time), so
+      # this run regenerates it in the workspace first. Nothing is committed back.
+      - name: Regenerate manifest.json for this run
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
+
       # The daemon's floor is an install's CLT python3 3.9 (end of the launchd
       # PATH): a 3.10+ construct evaluated at import breaks the cycle there, and the
       # matrix below cannot see it. Set up before the matrix Python, which then wins
@@ -1098,14 +1142,15 @@ jobs:
   # (rules/, agents/, scoped/), so a docs-only PR still changes the installed
   # surface. Public-repo macOS minutes are unbilled, so always-run is cheap.
   #
-  # MANIFEST-FRESHNESS COUPLING (a deliberate policy choice, not a side effect):
-  # `publish-release.sh build` runs verify_manifest (generate-manifest.sh
-  # --check, a whole-set file/hash/mode comparison), and no other CI check
-  # catches a stale manifest today. Under always-run this job therefore becomes
-  # the FIRST enforcement point for manifest freshness — any PR touching a
-  # manifest-scope path stays red until manifest.json is regenerated. The
-  # rejected alternative was regenerating the manifest inside the job, which
-  # would have kept the install proof but dropped the freshness gate.
+  # MANIFEST: regenerated in the job, not required current in the PR. The
+  # committed manifest.json is refreshed at release time (release.yml regenerates
+  # it from the tagged tree, verifies it and attests the asset), so a PR that
+  # edits a shipped file no longer has to commit a regenerated copy. This job
+  # regenerates it from the PR tree before `publish-release.sh build` (whose
+  # verify_manifest --check then passes), so the install proof still runs the
+  # per-file SHA-256 staging verification against hashes of exactly these bytes.
+  # Drift is reported by gate-doctor as an annotation. Still enforced here: the
+  # regenerated retired map keeps every key of the PR target's tip.
   #
   # NOT a launchd/TCC test and NOT a live-harness test: GA_NO_RUN keeps the
   # launcher unstarted, and "hook placement" here means landing under GA_DIR —
@@ -1179,8 +1224,17 @@ jobs:
             echo "LIVE_CLAUDE_BEFORE=absent" >> "${GITHUB_ENV}"
           fi
 
+      # The bundle and its manifest must describe the same bytes; the committed copy
+      # may lag the PR tree, so regenerate it here (carrying its retired map forward).
+      - name: Regenerate manifest.json from the PR tree
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
+
       # Retired-map carry-forward. Bare --check holds the map to HEAD's, so it misses
       # a key a branch commit dropped; the PR target's tip manifest still carries it.
+      # After the regeneration above, the only divergence --check can still report is
+      # such a dropped key (or a malformed map), never content drift.
       # The merge base would miss keys the target added after it, which is where a
       # lane-side conflict resolution drops them. A push has no target, so the step
       # skips. One ref at depth 1, no history walk; anonymous on this public repo.

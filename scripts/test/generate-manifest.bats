@@ -1022,3 +1022,97 @@ readonly HASHES_KEY_SWAP_JQ='.hashes["manifest.json"] = .hashes["LICENSE"] | del
     }
   done
 }
+
+# --- --carry-forward ---------------------------------------------------------
+# The release job regenerates from the tagged tree and passes the last published
+# manifest, because the committed copy is no longer refreshed on every change and
+# can lag behind what consumers last received. Each fixture writes that "last
+# release" file by hand from the committed manifest.
+
+# Write a last-release manifest derived from the committed one; $1 = a jq filter
+# applied to it. Sets RELEASE to its path.
+write_last_release() {
+  RELEASE="${BATS_TEST_TMPDIR}/last-release.json"
+  jq "$1" "${MANIFEST}" >"${RELEASE}"
+}
+
+@test "--carry-forward: a dropped path is retired at the committed hash and the last release's hash" {
+  local committed released
+  committed="$(ship_lib_a)"
+  released="ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+  write_last_release ".hashes[\"scripts/lib/a.sh\"] = \"${released}\""
+  git -C "${WORK}" rm -q scripts/lib/a.sh
+  git -C "${WORK}" commit -qm drop-a
+
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"RETIRED + scripts/lib/a.sh (${released})"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -r '.retired["scripts/lib/a.sh"] | join(",")' "${MANIFEST}")" \
+    == "$(printf '%s\n' "${committed}" "${released}" | LC_ALL=C sort | paste -sd, -)" ]] || return 1
+}
+
+@test "--carry-forward: a retired key only the last release carries survives the regeneration" {
+  ship_lib_a >/dev/null
+  write_last_release '.retired = {"scripts/lib/gone.sh": ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]}'
+  jq -e '.retired | has("scripts/lib/gone.sh") | not' "${MANIFEST}" >/dev/null || return 1
+
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  jq -e '.retired["scripts/lib/gone.sh"] == ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]' \
+    "${MANIFEST}" >/dev/null || return 1
+  # a later plain regeneration keeps it, carried from the manifest it now sits in
+  run "${SCRIPT}"
+  [[ "${status}" -eq 0 ]] || return 1
+  jq -e '.retired | has("scripts/lib/gone.sh")' "${MANIFEST}" >/dev/null || return 1
+}
+
+@test "--carry-forward: a path the last release shipped that git still tracks is not retired" {
+  ship_lib_a >/dev/null
+  write_last_release '.hashes["agents/alpha.md"] = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56"'
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -r '.retired | length' "${MANIFEST}")" == "0" ]] || return 1
+  [[ "${output}" != *"RETIRED +"* ]] || return 1
+}
+
+@test "--carry-forward: the regenerated manifest passes --check --reference against the same file" {
+  ship_lib_a >/dev/null
+  write_last_release '.retired = {"scripts/lib/gone.sh": ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]}'
+  # the committed copy lags: content changed after the last regeneration
+  printf '# lib a, edited after the last regeneration\n' >"${WORK}/scripts/lib/a.sh"
+  git -C "${WORK}" commit -qam edit-a
+  run "${SCRIPT}" --check --reference "${RELEASE}"
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+
+  "${SCRIPT}" --carry-forward "${RELEASE}" >/dev/null 2>&1
+  run "${SCRIPT}" --check --reference "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "--carry-forward: exit 2 and an unchanged manifest on a file that cannot be read as a manifest" {
+  ship_lib_a >/dev/null
+  local before bad_dir="${BATS_TEST_TMPDIR}"
+  before="$(cat "${MANIFEST}")"
+  printf 'not json\n' >"${bad_dir}/not-json.json"
+  printf '{"retired":[]}\n' >"${bad_dir}/array-retired.json"
+  local -a rows=(
+    "absent file|${bad_dir}/absent.json"
+    "not JSON|${bad_dir}/not-json.json"
+    "retired not an object|${bad_dir}/array-retired.json"
+  )
+  local row
+  for row in "${rows[@]}"; do
+    run "${SCRIPT}" --carry-forward "${row#*|}"
+    [[ "${status}" -eq 2 ]] || { echo "${row%%|*}: status ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"generate-manifest --carry-forward: reference manifest"* ]] || return 1
+    [[ "$(cat "${MANIFEST}")" == "${before}" ]] || { echo "${row%%|*}: manifest rewritten"; return 1; }
+  done
+}
+
+@test "--carry-forward: exit 2 on a missing or extra argument" {
+  "${SCRIPT}" >/dev/null
+  run "${SCRIPT}" --carry-forward
+  [[ "${status}" -eq 2 ]] || return 1
+  run "${SCRIPT}" --carry-forward "${MANIFEST}" extra
+  [[ "${status}" -eq 2 ]] || return 1
+}
