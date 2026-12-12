@@ -5,7 +5,9 @@
 #   - Stop / SubagentStop: marker present → run tsc --noEmit once per recorded root, then remove.
 # Non-blocking: type error → exit 0 + stderr only (by choice — a Stop block would continue the turn,
 # never undo it). Marker key = session_id (Stop payload carries no file_path). emit_error EXEMPT: raw
-# tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else npx tsc.
+# tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else
+# npx --no-install tsc. tsc runs only in a project the user trusts (hook_project_tools_trusted),
+# because the project's own binary and its tsconfig plugins are code the repository ships.
 # Env (testing): TYPECHECK_MARKER_DIR (marker dir) · TYPECHECK_DRY_RUN=1 (print plan, no tsc).
 
 set -Eeuo pipefail
@@ -103,28 +105,33 @@ run_typecheck_for_root() {
   [[ -d "${project_root}" ]] || return 0
   [[ -f "${project_root}/tsconfig.json" ]] || return 0
 
-  # Direct binary preferred, otherwise npx fallback.
-  local tsc_bin
+  hook_project_tools_trusted "${project_root}" || {
+    printf '[post-edit-typecheck] skipped %s: project tools are not trusted (set GA_HOOK_PROJECT_TOOLS=1 or list the root in %s)\n' \
+      "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" >&2
+    return 0
+  }
+
+  # Direct binary preferred, otherwise npx fallback (never a download).
+  local -a tsc_cmd
+  local IFS=" " # the DRY-RUN line joins tsc_cmd with spaces
   if [[ -x "${project_root}/node_modules/.bin/tsc" ]]; then
-    tsc_bin="${project_root}/node_modules/.bin/tsc"
+    tsc_cmd=("${project_root}/node_modules/.bin/tsc")
   else
-    tsc_bin="npx tsc"
+    tsc_cmd=(npx --no-install tsc)
   fi
 
   # Project references → --build, otherwise -p tsconfig.json.
   if grep -q '"references"' "${project_root}/tsconfig.json" 2>/dev/null; then
     if [[ "${TYPECHECK_DRY_RUN:-}" == "1" ]]; then
-      printf '[post-edit-typecheck] DRY-RUN: %s --build --noEmit (root=%s)\n' "${tsc_bin}" "${project_root}"
+      printf '[post-edit-typecheck] DRY-RUN: %s --build --noEmit (root=%s)\n' "${tsc_cmd[*]}" "${project_root}"
     else
-      # shellcheck disable=SC2086  # tsc_bin is intentionally split (npx tsc) — safe even as a single token.
-      (cd -- "${project_root}" && ${tsc_bin} --build --noEmit 2>&1 | head -20) || true
+      (cd -- "${project_root}" && "${tsc_cmd[@]}" --build --noEmit 2>&1 | head -20) || true
     fi
   else
     if [[ "${TYPECHECK_DRY_RUN:-}" == "1" ]]; then
-      printf '[post-edit-typecheck] DRY-RUN: %s --noEmit -p tsconfig.json (root=%s)\n' "${tsc_bin}" "${project_root}"
+      printf '[post-edit-typecheck] DRY-RUN: %s --noEmit -p tsconfig.json (root=%s)\n' "${tsc_cmd[*]}" "${project_root}"
     else
-      # shellcheck disable=SC2086  # tsc_bin is intentionally split (npx tsc) — safe even as a single token.
-      (cd -- "${project_root}" && ${tsc_bin} --noEmit -p "${project_root}/tsconfig.json" 2>&1 | head -20) || true
+      (cd -- "${project_root}" && "${tsc_cmd[@]}" --noEmit -p "${project_root}/tsconfig.json" 2>&1 | head -20) || true
     fi
   fi
 }

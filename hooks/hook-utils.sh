@@ -378,6 +378,24 @@ HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
 
+# Project tool trust for the formatter and typecheck hooks. A repository's node_modules/.bin
+# binary, and a formatter that loads the repository's own config file, both run code the
+# repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
+# every project; otherwise the project's physical root must be listed, one absolute path per
+# line, in HOOK_PROJECT_TOOLS_TRUST. Args: $1=project root · returns 0 when trusted.
+HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
+hook_project_tools_trusted() {
+  local root="${1:-}" phys line
+  [[ -n "${root}" && -d "${root}" ]] || return 1
+  [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
+  phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
+  [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
+  done <"${HOOK_PROJECT_TOOLS_TRUST}"
+  return 1
+}
+
 # Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
 hook_get_live_child_count() {
   local listing line count=0
