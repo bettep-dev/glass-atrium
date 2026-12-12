@@ -5303,3 +5303,49 @@ describe("the secret-approval card", () => {
     assert.deepEqual([paths, answer], [["/api/queue/owner/items/77/scan-approval"], { status: "ready", data: read }]);
   });
 });
+
+describe("a session's text and PDF files on its item", () => {
+  const attachment = (id: string, type: string, name: string, uploader = "session") => ({ id, name, type, bytes: 2048, width: 0, height: 0, uploader });
+  const shot = { ...attachment("11111111-1111-4111-8111-111111111111", "png", "shot.png"), width: 3, height: 2 };
+  const notes = attachment("22222222-2222-4222-8222-222222222222", "text", "notes.md");
+  const plan = attachment("33333333-3333-4333-8333-333333333333", "pdf", "plan.pdf");
+  const item = { id: 9001, kind: "report", attachments: [shot, notes, plan] };
+
+  test("images and files split apart, and the row's title counts each", () => {
+    assert.deepEqual(
+      [call<Array<{ id: string }>>("getUploaderImagesQ", item, "session").map((image) => image.id), call<Array<{ id: string }>>("getSessionFilesQ", item).map((file) => file.id)],
+      [[shot.id], [notes.id, plan.id]],
+    );
+    const rows = [
+      { attachments: [shot], word: "1 image" },
+      { attachments: [notes], word: "1 file" },
+      { attachments: [shot, shot, notes, plan], word: "2 images, 2 files" },
+      { attachments: [], word: false },
+    ];
+    for (const row of rows) assert.equal(call("getImagesWordQ", { attachments: row.attachments }), row.word, String(row.word));
+  });
+
+  test("a text file shows at most its first 20000 characters, never half a surrogate pair", () => {
+    const short = "a".repeat(20000);
+    const long = `${"a".repeat(19999)}😀tail`;
+    assert.deepEqual(call("getShownTextQ", short), { text: short, isCut: false });
+    assert.deepEqual(call("getShownTextQ", long), { text: "a".repeat(19999), isCut: true });
+    assert.equal(call("getFileCutLineQ"), "Showing the first 20,000 characters; download the file for the rest.");
+  });
+
+  test("each file is a row with its name, kind, size and a download link; only a text file reads its text, and nothing is embedded", () => {
+    const tree = render("SessionFilesQ", { item });
+    const links = findNodes(tree, (node) => node.type === "a");
+    assert.deepEqual(
+      links.map((node) => [node.props.href, node.props.download, node.props["aria-label"]]),
+      [
+        [`/api/queue/owner/images/${notes.id}?download=1`, true, "Download notes.md"],
+        [`/api/queue/owner/images/${plan.id}?download=1`, true, "Download plan.pdf"],
+      ],
+    );
+    assert.deepEqual(byClass(tree, "queue-file-size").map((node) => collectText(node).trim()), ["· text · 2 KB", "· PDF · 2 KB"]);
+    assert.equal(findNodes(tree, (node) => ["iframe", "object", "embed", "img"].includes(node.type)).length, 0);
+    assert.deepEqual(findNodes(tree, (node) => node.type === "FileTextQ").map((node) => node.props.id), [notes.id]);
+    assert.equal(findNodes(render("SessionFilesQ", { item: { ...item, attachments: [shot] } }), (node) => node.type === "li").length, 0);
+  });
+});

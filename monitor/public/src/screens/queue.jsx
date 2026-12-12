@@ -191,6 +191,13 @@ const IMAGES_Q = {
 	PASTED: "Pasted image",
 	EXTENSION: { png: "png", jpeg: "jpg", webp: "webp", gif: "gif" },
 };
+// a session's attachments that are not images (queue/file-format.ts): a text file shows its first characters as plain text, a PDF
+// only a download link; neither is ever drawn as markup or embedded
+const FILES_Q = {
+	KINDS: ["text", "pdf"],
+	TEXT_SHOWN_MAX: 20000,
+	TEXT_UNREADABLE: "This file's text could not be loaded; download it instead.",
+};
 const PNG_SIGNATURE_Q = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 // shot key → its upload's promise, so a send waits for the uploads still running
 const UPLOADS_Q = new Map();
@@ -2245,8 +2252,11 @@ function getRelayEndWordQ(copies, isCounted = false) {
 }
 
 function getImagesWordQ(item) {
-	const images = item.attachments?.length ?? 0;
-	return images > 0 && `${images} ${images === 1 ? "image" : "images"}`;
+	const attachments = item.attachments ?? [];
+	const images = attachments.filter(isDrawnQ).length;
+	const files = attachments.length - images;
+	const words = [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, files > 0 && `${files} ${files === 1 ? "file" : "files"}`].filter(Boolean);
+	return words.length > 0 && words.join(", ");
 }
 
 // an answer's route and code; an order or relay to several sessions → received of sent
@@ -2930,6 +2940,7 @@ function ItemTextQ({ item }) {
 		<>
 			<ItemProseQ item={item} />
 			<SessionImagesQ item={item} />
+			<SessionFilesQ item={item} />
 			<DocumentsLineQ item={item} />
 		</>
 	);
@@ -2950,7 +2961,75 @@ function SessionImagesQ({ item }) {
 
 // one uploader's images on an item: "owner" (his answer) or "session" (the item as posted)
 function getUploaderImagesQ(item, uploader) {
-	return (item.attachments ?? []).filter((image) => image.uploader === uploader);
+	return (item.attachments ?? []).filter((image) => image.uploader === uploader && isDrawnQ(image));
+}
+
+// the session's text and PDF files on its item, in the order posted
+function getSessionFilesQ(item) {
+	return (item.attachments ?? []).filter((file) => file.uploader === "session" && !isDrawnQ(file));
+}
+
+function isDrawnQ(attachment) {
+	return !FILES_Q.KINDS.includes(attachment.type);
+}
+
+// a text file's start as plain text: at most TEXT_SHOWN_MAX characters, never splitting a surrogate pair
+function getShownTextQ(text) {
+	if (text.length <= FILES_Q.TEXT_SHOWN_MAX) return { text, isCut: false };
+	const end = /[\uD800-\uDBFF]/.test(text[FILES_Q.TEXT_SHOWN_MAX - 1]) ? FILES_Q.TEXT_SHOWN_MAX - 1 : FILES_Q.TEXT_SHOWN_MAX;
+	return { text: text.slice(0, end), isCut: true };
+}
+
+function getFileCutLineQ() {
+	return `Showing the first ${FILES_Q.TEXT_SHOWN_MAX.toLocaleString("en-US")} characters; download the file for the rest.`;
+}
+
+// one row per file: name · size · Download, and under a text file its start as plain text
+function SessionFilesQ({ item }) {
+	const files = getSessionFilesQ(item);
+	if (files.length === 0) return null;
+	return (
+		<ul className="queue-files" aria-label="Attached files">
+			{files.map((file) => <FileRowQ key={file.id} file={file} />)}
+		</ul>
+	);
+}
+
+function FileRowQ({ file }) {
+	const { Icon } = window.UI;
+	return (
+		<li className="queue-file">
+			<div className="queue-file-head">
+				<span className="queue-file-name">{file.name}</span>
+				<span className="queue-file-size fs-meta text-dim">{` · ${file.type === "pdf" ? "PDF" : "text"} · ${getSizeTextQ(file.bytes)}`}</span>
+				<a className="btn ghost sm icon" href={`${getImageUrlQ(file.id)}?download=1`} download aria-label={`Download ${file.name}`} title={`Download ${file.name}`}><Icon name="download" size={16} /></a>
+			</div>
+			{file.type === "text" && <FileTextQ id={file.id} name={file.name} />}
+		</li>
+	);
+}
+
+// read through the same serve route as the download; React writes it as text, so nothing in the file is ever parsed as markup
+function FileTextQ({ id, name }) {
+	const [shown, setShown] = useStateQ(null);
+	useEffectQ(() => {
+		let isLive = true;
+		fetch(`${getImageUrlQ(id)}?download=1`)
+			.then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
+			.then((text) => isLive && setShown(getShownTextQ(text)))
+			.catch(() => isLive && setShown({ error: FILES_Q.TEXT_UNREADABLE }));
+		return () => {
+			isLive = false;
+		};
+	}, [id]);
+	if (shown === null) return <p className="fs-meta text-dim" aria-live="polite">Loading…</p>;
+	if (shown.error) return <p className="fs-meta text-crit">{shown.error}</p>;
+	return (
+		<>
+			<pre className="queue-file-text" tabIndex={0} aria-label={`Text of ${name}`}>{shown.text}</pre>
+			{shown.isCut && <p className="fs-meta text-dim">{getFileCutLineQ()}</p>}
+		</>
+	);
 }
 
 /**
