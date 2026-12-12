@@ -1,8 +1,8 @@
-// agent-registry 기본 경로 해석 회귀 테스트 — ~/.claude 드롭 이후 불변식.
-// 핵심 invariant — AGENT_REGISTRY_PATH 미설정 시 registry JSON 과 agents/ .md 디렉터리
-// 모두 ~/.glass-atrium 아래에서 해석 · 레거시 ~/.claude 는 어떤 경로로도 참조 금지.
-// 헤르메틱 장치: POSIX os.homedir() 는 $HOME env 를 우선하므로 HOME 을 tmpdir 로
-// 재지정해 실제 홈 디렉터리를 건드리지 않고 기본 경로 분기를 실행한다.
+// agent-registry default path resolution regression test — invariants after the ~/.claude drop.
+// Core invariant — with AGENT_REGISTRY_PATH unset, both the registry JSON and the agents/ .md directory
+// resolve under ~/.glass-atrium · the legacy ~/.claude must not be referenced by any path.
+// Hermetic setup: POSIX os.homedir() prefers the $HOME env, so HOME is redirected to a tmpdir
+// to run the default path branch without touching the real home directory.
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ let tmpHome: string;
 let savedHome: string | undefined;
 let savedRegistryPath: string | undefined;
 
-// 정본 fixture — ~/.glass-atrium 아래 (기본 경로가 반드시 도달해야 하는 위치).
+// Canonical fixture — under ~/.glass-atrium (the location the default path must reach).
 const FIXTURE_ATRIUM_REGISTRY = {
   $schema: "agent-registry",
   version: "1.1",
@@ -38,8 +38,8 @@ const FIXTURE_ATRIUM_REGISTRY = {
   },
 };
 
-// 미끼 fixture — 레거시 ~/.claude 아래. 어떤 agent 명도 정본과 겹치지 않게 하여
-// 이 이름이 로드 결과에 나타나면 곧 레거시 경로 참조(회귀)로 판정 가능.
+// Decoy fixture — under the legacy ~/.claude. No agent name overlaps the canonical one, so
+// if such a name appears in the load result it can be judged a legacy path reference (regression).
 const FIXTURE_LEGACY_DECOY_REGISTRY = {
   $schema: "agent-registry",
   version: "1.1",
@@ -52,10 +52,10 @@ const FIXTURE_LEGACY_DECOY_REGISTRY = {
   },
 };
 
-// H6 dedupe 충돌 fixture — prefixed 키와 그 bare alias("dev-node")가 registry 에
-// 동시 존재 + alias 파생이 없어야 하는 비접두 user-origin 키("custom-helper").
-// Set dedupe 없이 flatMap 만 하면 "dev-node" 가 2회(bare 키 passthrough +
-// prefixed 키 alias 파생) 나오므로, 이 fixture 가 dedupe 삭제 회귀를 실제로 잡는다.
+// H6 dedupe collision fixture — a prefixed key and its bare alias ("dev-node") coexist in the registry
+// + a non-prefixed user-origin key ("custom-helper") that must have no derived alias.
+// With flatMap alone and no Set dedupe, "dev-node" appears twice (bare key passthrough +
+// alias derived from the prefixed key), so this fixture really catches a dedupe-removal regression.
 const FIXTURE_DUAL_MATCH_COLLISION_REGISTRY = {
   $schema: "agent-registry",
   version: "1.1",
@@ -86,7 +86,7 @@ description: Node.js ESM CLI and MCP server specialist. Use when building Node t
 # glass-atrium-dev-node
 `;
 
-// 미끼 .md — 정본과 다른 description 으로, 값이 이쪽이면 agents-dir 가 레거시로 샜다는 뜻.
+// Decoy .md — with a description differing from the canonical one; if the value comes from here, agents-dir leaked to legacy.
 const LEGACY_DEV_NODE_MD = `---
 description: LEGACY DECOY description that must never surface.
 ---
@@ -111,8 +111,8 @@ async function writeAtriumFixtures(home: string): Promise<void> {
 
 async function writeDualMatchCollisionFixtures(home: string): Promise<void> {
   const atriumRoot = join(home, ".glass-atrium");
-  // agents/ .md 없이 registry JSON 만 배치 — description enrich 는 결측 허용
-  // (Promise.allSettled → null)이라 키 계산 검증에는 불필요.
+  // Places only the registry JSON without agents/ .md — description enrichment tolerates absence
+  // (Promise.allSettled → null), so it isn't needed for the key computation check.
   await mkdir(atriumRoot, { recursive: true });
   await writeFile(
     join(atriumRoot, "agent-registry.json"),
@@ -159,7 +159,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  // 각 테스트 hermetic — 새 HOME + 캐시 reset + override env 제거(기본 분기 강제).
+  // Each test hermetic — new HOME + cache reset + override env removed (forces the default branch).
   if (tmpHome !== undefined) {
     await rm(tmpHome, { recursive: true, force: true });
   }
@@ -169,7 +169,7 @@ beforeEach(async () => {
   resetAgentRegistryCache();
 });
 
-test("기본 경로: AGENT_REGISTRY_PATH 미설정 → ~/.glass-atrium/agent-registry.json 해석", async () => {
+test("default path: AGENT_REGISTRY_PATH unset → resolves ~/.glass-atrium/agent-registry.json", async () => {
   await writeAtriumFixtures(tmpHome);
   const entries = await loadAgentRegistry();
   assert.strictEqual(entries.size, 2);
@@ -177,14 +177,14 @@ test("기본 경로: AGENT_REGISTRY_PATH 미설정 → ~/.glass-atrium/agent-reg
   assert.ok(entries.has("glass-atrium-qa-code-reviewer"));
 });
 
-test("레거시 드롭: ~/.claude 레지스트리만 존재 → 빈 Map (레거시 경로 불참조)", async () => {
-  // ~/.glass-atrium 은 비워두고 미끼만 배치 — fallback 이 있었다면 미끼가 로드된다.
+test("legacy drop: only the ~/.claude registry exists → empty Map (legacy path not referenced)", async () => {
+  // ~/.glass-atrium is left empty and only the decoy is placed — had there been a fallback, the decoy would load.
   await writeLegacyDecoyFixtures(tmpHome);
   const entries = await loadAgentRegistry();
   assert.strictEqual(entries.size, 0);
 });
 
-test("레거시 드롭: 양쪽 공존 시 ~/.glass-atrium 만 로드, 미끼 agent 부재", async () => {
+test("legacy drop: when both coexist, only ~/.glass-atrium loads, decoy agent absent", async () => {
   await writeAtriumFixtures(tmpHome);
   await writeLegacyDecoyFixtures(tmpHome);
   const entries = await loadAgentRegistry();
@@ -192,29 +192,29 @@ test("레거시 드롭: 양쪽 공존 시 ~/.glass-atrium 만 로드, 미끼 age
   assert.strictEqual(entries.has("legacy-decoy-agent"), false);
 });
 
-test("agents-dir 기본 경로: description 은 ~/.glass-atrium/agents/<name>.md 에서 enrich", async () => {
+test("agents-dir default path: description enriched from ~/.glass-atrium/agents/<name>.md", async () => {
   await writeAtriumFixtures(tmpHome);
-  // 미끼 .md 동시 배치 — 값이 미끼 쪽이면 agents-dir 해석이 레거시로 새는 회귀.
+  // Decoy .md placed at the same time — a value from the decoy would be a regression where agents-dir resolution leaks to legacy.
   await writeLegacyDecoyFixtures(tmpHome);
   const entries = await loadAgentRegistry();
   const devNode = entries.get("glass-atrium-dev-node");
   assert.ok(devNode !== undefined);
-  // toRoleLine 첫 문장 절삭 규칙 반영.
+  // Reflects toRoleLine's first-sentence truncation rule.
   assert.strictEqual(
     devNode.description,
     "Node.js ESM CLI and MCP server specialist",
   );
 });
 
-test("기본 경로 ENOENT: ~/.glass-atrium 부재 → 빈 Map fallback (기동 차단 금지)", async () => {
+test("default path ENOENT: ~/.glass-atrium absent → empty Map fallback (must not block startup)", async () => {
   const entries = await loadAgentRegistry();
   assert.strictEqual(entries.size, 0);
 });
 
-test("loadCanonicalAgentKeys: 기본 경로 registry 의 키 배열 반환 (membership 게이트 SoT)", async () => {
+test("loadCanonicalAgentKeys: returns the key array of the default-path registry (membership gate SoT)", async () => {
   await writeAtriumFixtures(tmpHome);
   const keys = await loadCanonicalAgentKeys();
-  // H6 전환창 dual-match 반영 — prefixed 정본 키 + bare legacy alias 동시 반환.
+  // Reflects the H6 transition-window dual-match — returns prefixed canonical keys + bare legacy aliases together.
   assert.deepStrictEqual(
     [...keys].sort(),
     [
@@ -226,19 +226,19 @@ test("loadCanonicalAgentKeys: 기본 경로 registry 의 키 배열 반환 (memb
   );
 });
 
-// H6 rename-전환창 dual-match 회귀 테스트 — pre-rename DB 행은 bare agent 명
-// (dev-node 등)을 갖고, prefixed-only IN-list 는 그 히스토리 전체를 숨긴다
-// (배포 회귀: /api/outcomes/search total 0). 거울 구현:
+// H6 rename-transition-window dual-match regression test — pre-rename DB rows carry bare agent names
+// (dev-node etc.), and a prefixed-only IN-list hides that entire history
+// (deployment regression: /api/outcomes/search total 0). Mirror implementation:
 // monitor/src/server/routes/improvement.ts DEV_AGENT_PREFIX dual-match —
-// 전환창 종료 시 registry.ts 쪽과 함께 제거.
-test("H6 전환 dual-match: bare alias 충돌 시 정확히 1회 + 비접두 키 passthrough", async () => {
+// Removed together with the registry.ts side when the transition window ends.
+test("transition dual-match: exactly once on a bare alias collision + non-prefixed key passthrough", async () => {
   await writeDualMatchCollisionFixtures(tmpHome);
   const keys = await loadCanonicalAgentKeys();
-  // 정확-배열 단언이 세 분기를 모두 고정한다:
-  // 1. prefixed 키 + de-prefixed alias 동시 반환 (dual-match 본체)
-  // 2. registry 의 bare "dev-node" 와 alias 파생 "dev-node" 가 1회로 dedupe —
-  //    registry.ts 의 Set dedupe 를 지우면 "dev-node" 가 2회가 되어 실패한다
-  // 3. 비접두 user-origin 키는 alias 파생 없이 그대로 통과 (passthrough 분기)
+  // The exact-array assertion pins all three branches:
+  // 1. prefixed key + de-prefixed alias returned together (the dual-match itself)
+  // 2. the registry's bare "dev-node" and the alias-derived "dev-node" dedupe to one —
+  //    removing registry.ts's Set dedupe makes "dev-node" appear twice and fail
+  // 3. a non-prefixed user-origin key passes through without a derived alias (passthrough branch)
   assert.deepStrictEqual(
     [...keys].sort(),
     ["custom-helper", "dev-node", "glass-atrium-dev-node"],

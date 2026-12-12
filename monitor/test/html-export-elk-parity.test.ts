@@ -49,9 +49,9 @@ const MONITOR_ROOT = resolve(HERE, "..");
 const PUBLIC_ROOT = resolve(MONITOR_ROOT, "public");
 const INDEX_PATH = resolve(PUBLIC_ROOT, "index.html");
 
-// 뷰어가 서는 문서 언어 — 배포하는 index.html 에서 읽는다. 손으로 적으면 index.html 이 다른
-// 언어로 바뀐 뒤에도 이 하네스만 옛 언어에 남아, 두 표면이 갈린 트리 위에서 아래 폭 대조가
-// 조용히 초록으로 남는다(후속-5 가 원천에서 붉히는 바로 그 갈림을 이 파일만 못 보는 상태).
+// The document language the viewer stands on — read from the shipped index.html. Writing it by hand would leave
+// only this harness on the old language after index.html switched to another, and the width comparison below would
+// quietly stay green over a tree where the two surfaces diverged (the very divergence follow-up 5 turns red at the source, unseen by this file alone).
 const VIEWER_DOCUMENT_LANG = ((): string => {
   const lang = parseHtml(readFileSync(INDEX_PATH, "utf8"))
     .querySelector("html")
@@ -63,15 +63,15 @@ const VIEWER_DOCUMENT_LANG = ((): string => {
   return lang;
 })();
 
-// 갈래가 있어야 두 레이아웃의 배치 차이가 좌표에 남는다.
+// Branches are needed so the placement differences between the two layouts remain in the coordinates.
 const FLOWCHART_SRC = "flowchart TD\n  A[Start] --> B{Choice}\n  B -->|yes| C[Done]\n  B -->|no| A";
 
-// 채택 7타입 중 flowchart 가 아닌 하나 — 전역 layout 이 다른 타입을 깨지 않는지가 요점.
+// One of the seven adopted types that is not a flowchart — the point is whether the global layout breaks other types.
 const STATE_SRC = "stateDiagram-v2\n  Queued --> Running\n  Running --> Done";
 
-// C4 만이 폭을 화면에서 읽는다 — mermaid 11 의 C4 렌더러는 행 줄바꿈 한계를
-// `screen.availWidth` 에서 가져오므로(c4Diagram-*.mjs), 화면 기준이 다른 두 경로는
-// 같은 소스를 다른 행수로 눕힌다. 나머지 타입은 이 상수를 읽지 않는다.
+// Only C4 reads width from the screen — mermaid 11's C4 renderer takes its row-wrap limit
+// from `screen.availWidth` (c4Diagram-*.mjs), so two paths with different screen baselines
+// lay the same source out with different row counts. The other types don't read this constant.
 const C4_SRC =
   "C4Context\n" +
   "  title System map document export boundary\n" +
@@ -79,25 +79,25 @@ const C4_SRC =
   '  System(monitor, "Monitor service", "Serves stored documents and diagrams")\n' +
   '  Rel(operator, monitor, "reads exported documents")';
 
-// P1-F1 AC2 의 대조 대상 — 관계 둘짜리 최소 ER. C4 처럼 화면을 읽지는 않지만, 뷰어와 내보내기가
-// 같은 설정·같은 화면 기준 위에서 같은 폭으로 눕는지는 타입마다 따로 재야 확인된다.
+// The comparison target of P1-F1 AC2 — a minimal ER with two relations. It doesn't read the screen like C4, but whether viewer and export
+// lay out at the same width on the same config and screen baseline is confirmed only by measuring each type separately.
 const ER_SRC =
   "erDiagram\n" +
   '  OUTCOME_RECORD ||--o{ CORRECTION_SIGNAL : "produces on revision"\n' +
   '  OUTCOME_RECORD }o--|| AGENT_REGISTRY_ENTRY : "emitted by agent"';
 
-// 렌더러가 엣지에 붙이는 클래스는 타입마다 다르다 — 한 판정기를 두 타입 위에 올리기 위한 합집합.
+// The class the renderer attaches to edges differs per type — a union to run one judge over two types.
 const EDGE_SELECTOR = "path.flowchart-link, path.transition";
 
-/** ADR-2 한 줄 지시자 — 물리적 1줄 · JSON 인용 키. */
+/** ADR-2 one-line directive — physically 1 line · JSON-quoted keys. */
 function getDirectedSource(layout: string, source: string): string {
   return `%%{init: {"layout": "${layout}"}}%%\n${source}`;
 }
 
 /**
- * 저장된 문서 모양 그대로 — `<pre class="mermaid">` 하나, 동작하는 init 스크립트 없음.
- * 내보내기는 이 본문을 그 자체로 세워(setContent) 그리므로, 여기 `lang` 이 곧 내보내기 쪽
- * 문서 언어다. 뷰어 쪽과 같은 값을 심어야 아래 폭 대조에 언어가 변수로 끼지 않는다.
+ * Exactly the stored document shape — one `<pre class="mermaid">`, no working init script.
+ * The export stands this body up as is (setContent) and draws it, so `lang` here is the export side's
+ * document language. It must carry the same value as the viewer side so language doesn't enter the width comparison below as a variable.
  */
 function getStoredBody(salt: string, source: string): string {
   return (
@@ -109,7 +109,7 @@ function getStoredBody(salt: string, source: string): string {
   );
 }
 
-/** 기본 옵션에서 `<pre>` 안쪽은 원문 텍스트로 남아 렌더된 SVG 가 DOM 에 잡히지 않는다. */
+/** With default options the inside of `<pre>` stays raw text and the rendered SVG is not caught in the DOM. */
 function getExportedRoot(html: string): HTMLElement {
   return parseHtml(html, { blockTextElements: { script: true, style: true } });
 }
@@ -126,7 +126,7 @@ interface ViewerHarness {
   page: Page;
 }
 
-/** index.html 을 배포된 그대로 띄운다 — 비교 대상은 뷰어의 실제 배선이어야 한다. */
+/** Serves index.html exactly as shipped — the comparison target must be the viewer's real wiring. */
 async function openViewerHarness(): Promise<ViewerHarness> {
   const app = Fastify({ logger: false });
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
@@ -134,8 +134,8 @@ async function openViewerHarness(): Promise<ViewerHarness> {
   const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
 
   const browser = await chromium.launch({ headless: true });
-  // 화면 기준을 명시 — 아래 AC-5 의 비교 대상은 아니지만, 하네스가 기준을 선언하지 않으면
-  // 그 값은 Playwright 기본값이 되어 어느 문서에도 적히지 않은 수가 배치를 정한다.
+  // Declare the screen baseline — it isn't the comparison target of AC-5 below, but if the harness didn't declare one,
+  // the value would be Playwright's default, and a number written in no document would decide the layout.
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
     screen: { ...EXPORT_SCREEN },
@@ -249,7 +249,7 @@ describe("html export under the shared config", () => {
     assert.equal(elkLinks.length, viewerProbe.links.length, "export and viewer disagree on edge count");
     assertOrthogonalLinks(viewerProbe.links, "flowchart in the viewer");
 
-    // 설정 SoT 에서 직접 읽은 값 — 색을 테스트에 적어두면 그 사본이 드리프트한다.
+    // Value read directly from the config SoT — writing colors into the test makes that copy drift.
     const nodeFill = getMermaidThemeValue("mainBkg");
     const viewerSvg = await viewer.page.evaluate(
       (id: string) => document.querySelector(id)?.innerHTML ?? "",
@@ -260,20 +260,20 @@ describe("html export under the shared config", () => {
   });
 });
 
-// ── AC-6 드라이버 버전을 읽는 시점 ────────────────────────────────────────────
-// 이 모듈은 서버 부팅 경로에서 임포트된다(routes/clauded-docs.ts → registerRoutes → main.ts).
-// 그래서 모듈 최상위에서 디스크를 읽으면 mermaid 패키지 하나가 사라졌을 때 첫 내보내기가 아니라
-// 부팅이 죽고, launchd 는 그것을 재시작 루프로 갚는다 — 내보내기 전제 미충족을 치명적이지 않게
-// 두는 main.ts 의 설계와 반대 방향이다. 그래서 판정은 두 다리를 한 번에 재야 한다: 임포트는 살아남고,
-// 내보내기는 여전히 소리 내어 실패한다.
+// ── When the AC-6 driver version is read ─────────────────────────────────────
+// This module is imported on the server boot path (routes/clauded-docs.ts → registerRoutes → main.ts).
+// So reading the disk at module top level would make a missing mermaid package kill boot rather than the first export,
+// and launchd would repay that with a restart loop — the opposite of main.ts's design, which keeps unmet export
+// prerequisites non-fatal. So the verdict must measure both legs at once: the import survives,
+// and the export still fails loudly.
 //
-// 자식 프로세스인 이유: 해석은 모듈이 실려 있기 전에 깨져 있어야 하고, `import.meta.resolve` 는
-// 등록된 resolve 훅이 답한다(node 24 에서 확인). 같은 프로세스 안에서는 그 순서를 만들 수 없다.
+// Why a child process: resolution must be broken before the module is loaded, and `import.meta.resolve` is
+// answered by registered resolve hooks (confirmed on node 24). That order can't be built within one process.
 const EXPORT_MODULE_URL = pathToFileURL(
   resolve(MONITOR_ROOT, "src/server/clauded-docs/html-export.ts"),
 ).href;
 
-/** 자식이 실행할 스크립트 — 훅을 등록하고, 임포트와 내보내기를 각각 표식으로 남긴다. */
+/** Script the child runs — registers the hook and leaves markers for the import and the export each. */
 const UNRESOLVABLE_MERMAID_PROBE = [
   'import { register } from "node:module";',
   'const hook =',
@@ -300,7 +300,7 @@ const UNRESOLVABLE_MERMAID_PROBE = [
   '}',
 ].join("\n");
 
-/** 표식만 돌려줌 — 자식의 stderr 는 tsx 잡음을 실을 수 있어 판정 대상이 아니다. */
+/** Returns only the markers — the child's stderr can carry tsx noise and is not judged. */
 async function runUnresolvableMermaidProbe(): Promise<string> {
   const { stdout } = await promisify(execFile)(
     process.execPath,
@@ -352,39 +352,39 @@ describe("html export loud-fail", () => {
   });
 });
 
-// ── AC-5 C4 행 기준 ──────────────────────────────────────────────────────────
-// C4 는 행 줄바꿈 한계를 `screen.availWidth` 에서 읽는 유일한 채택 타입이다. 그 값을 아무도
-// 선언하지 않으면 두 경로가 각자 다른 기본값 위에서 같은 소스를 다른 행수로 눕히고, 그 차이는
-// 폭 한 값으로 남는다 — 화면폭 480 이면 2행 551px, 1280 이면 1행 873px(2026-08-28 재측정).
+// ── AC-5 C4 row baseline ─────────────────────────────────────────────────────
+// C4 is the only adopted type that reads its row-wrap limit from `screen.availWidth`. If nobody
+// declares that value, the two paths lay the same source out with different row counts on different defaults, and the difference
+// remains as one width value — at screen width 480 it is 2 rows 551px, at 1280 it is 1 row 873px (re-measured 2026-08-28).
 //
-// 문서 `lang` 은 이제 두 표면을 가르지 않는다: d3b90da 가 index.html 을 `lang="ko"` 로 바꿔
-// 뷰어와 내보내기가 한 언어를 선언한다. 예전 이 자리에 있던 899px 대 873px 는 index.html 이
-// `lang="en"` 이던 때의 값이라 지금 트리를 설명하지 못한다. `lang` 이 폭을 움직인다는 사실
-// 자체는 그대로여서(같은 재측정에서 `en` · 1280 은 여전히 899px), 그 선언이 갈리는지는 폭이
-// 아니라 원천에서 지킨다 — mermaid-config.parity.test.ts 의 후속-5 단언.
+// The document `lang` no longer separates the two surfaces: d3b90da changed index.html to `lang="ko"`, so
+// viewer and export declare one language. The 899px vs 873px that used to be here were values from when index.html
+// was `lang="en"` and don't describe the current tree. That `lang` moves width is itself
+// still true (in the same re-measurement `en` · 1280 is still 899px), so whether that declaration diverges is guarded
+// at the source, not by width — the follow-up 5 assertion in mermaid-config.parity.test.ts.
 //
-// 그 갈림이 닫힌 뒤에도 비교 대상은 index.html 하네스가 아니라 아래 뷰어 렌더 경로다. 그 경로가
-// 맞추는 입력은 넷인데 읽는 자리가 같지 않다 — 고정 드라이버 · 벤더 ELK 로더 · 공유 설정 셋은
-// 내보내기가 주입하는 바로 그 파일에서 읽고(loadDriverAssets), 문서 `lang` 은 그 셋과 달리
-// 내보내기가 주입하는 파일에 없어 배포하는 index.html 의 <html lang> 에서 읽는다
-// (VIEWER_DOCUMENT_LANG). 그 값을 두 껍데기(VIEWER_SHELL · getStoredBody)에 함께 심으므로,
-// 대조에 남는 변수는 선언된 화면 기준 하나뿐이다.
+// Even after that divergence closed, the comparison target is the viewer render path below, not the index.html harness. That path
+// matches four inputs, but they are not read from the same place — the pinned driver · vendored ELK loader · shared config
+// are read from the very files the export injects (loadDriverAssets), while the document `lang`, unlike those three,
+// is not in the files the export injects, so it is read from the shipped index.html's <html lang>
+// (VIEWER_DOCUMENT_LANG). That value is planted in both shells (VIEWER_SHELL · getStoredBody), so
+// the only variable left in the comparison is the declared screen baseline.
 //
-// 손으로 적던 시절에는 그 자리가 `ko` 리터럴 둘이었다. index.html 이 `en` 으로 바뀌면 후속-5 가
-// 원천에서 붉어지는 동안 이 대조만 옛 언어 위에 서서 조용히 초록이었다 — 후속-5 가 닫으려는
-// 갈림을 정작 폭을 재는 이 파일이 못 보는 상태였다.
+// When it was written by hand, that place was two `ko` literals. If index.html switched to `en`, while follow-up 5
+// turned red at the source, only this comparison stood on the old language and stayed quietly green — the file that actually measures width
+// could not see the divergence follow-up 5 aims to close.
 //
-// 범위 밖 하나를 적어 둔다: 두 껍데기에 같은 언어를 심는 것은 화면 기준만 남기기 위한 선택이다.
-// 저장된 HTML 문서가 제 `lang` 을 따로 선언하면 내보내기는 그 문서 안에서, 뷰어는 index.html
-// 안에서 그리므로 실제로는 갈릴 수 있다. 후속-5 는 index.html 과 내보내기 껍데기를 대조하므로
-// 그 경우를 덮지 않고, 여기서도 재지 않는다.
+// One out-of-scope item noted: planting the same language in both shells is a choice made to leave only the screen baseline.
+// If a stored HTML document declares its own `lang`, the export draws inside that document and the viewer inside index.html,
+// so in practice they can diverge. Follow-up 5 compares index.html with the export shell, so
+// it doesn't cover that case, and it isn't measured here either.
 //
-// 아래 두 단언이 지키는 것: 선언한 화면폭이 페이지에 닿았는지(`availWidth === EXPORT_SCREEN.width`
-// — 하네스가 화면 옵션을 잃으면 뷰포트가 그 자리를 대신해 대조가 조용히 다른 기준 위에 선다),
-// 그리고 같은 소스를 두 경로가 같은 행수로 눕혔는지(폭 차 ±1px). 절대 폭도 문서 언어도 여기서
-// 고정하지 않는다.
+// What the two assertions below guard: whether the declared screen width reached the page (`availWidth === EXPORT_SCREEN.width`
+// — if the harness lost the screen option, the viewport would take its place and the comparison would quietly stand on another baseline),
+// and whether both paths laid the same source out with the same row count (width difference ±1px). Neither absolute width nor document language
+// is pinned here.
 
-/** 내보내기가 주입하는 것과 같은 세 자산 — 같은 파일에서 읽어야 대조에 화면 기준만 남는다. */
+/** The same three assets the export injects — reading from the same files leaves only the screen baseline in the comparison. */
 async function loadDriverAssets(): Promise<{ mermaid: string; elk: string; config: string }> {
   const pkgPath = fileURLToPath(import.meta.resolve("mermaid/package.json"));
   return {
@@ -397,26 +397,26 @@ async function loadDriverAssets(): Promise<{ mermaid: string; elk: string; confi
   };
 }
 
-/** 저장 본문과 같은 문서 껍데기 — lang 이 갈리면 서체 대체가 갈려 C4 텍스트 폭이 움직인다. */
+/** The same document shell as the stored body — if lang diverged, font fallback would diverge and C4 text width would move. */
 const VIEWER_SHELL =
   `<!doctype html><html lang="${VIEWER_DOCUMENT_LANG}"><head><meta charset="utf-8"><title>c4</title></head>` +
   "<body><main></main></body></html>";
 
-/** 산출물의 <svg> 폭 속성. useMaxWidth 가 꺼져 있어 이 값이 곧 고유폭이다. */
+/** The output <svg> width attribute. useMaxWidth is off, so this value is the intrinsic width. */
 function getExportedSvgWidth(html: string, context: string): number {
   const svg = getExportedRoot(html).querySelector("svg");
-  assert.ok(svg !== null, `${context}: <svg> 가 없어 폭 대조가 공허함`);
+  assert.ok(svg !== null, `${context}: no <svg>, so the width comparison is vacuous`);
   const raw = svg.getAttribute("width");
   const width = Number(raw);
-  assert.ok(Number.isFinite(width) && width > 0, `${context}: 쓸 수 있는 width 속성이 없음 — ${String(raw)}`);
+  assert.ok(Number.isFinite(width) && width > 0, `${context}: no usable width attribute — ${String(raw)}`);
   return width;
 }
 
 /**
- * 뷰어 렌더 경로에서 같은 소스를 그린 폭. 뷰포트는 일부러 좁게 둔다 — 폭이 뷰포트가 아니라
- * 선언된 화면에서 나온다는 것이 요점이고, 뷰포트 480/1280 이 같은 값을 내는 것은 재서 확인했다.
- * 타입을 인자로 받는 이유: 화면 기준을 읽는 것은 C4 뿐이어도, 두 경로가 같은 폭을 내는지는
- * 타입마다 따로 재야 한다(P1-F1 AC2 의 ER 다리).
+ * Width at which the viewer render path draws the same source. The viewport is deliberately narrow — the point is that width
+ * comes from the declared screen, not the viewport, and it was measured that viewports 480/1280 yield the same value.
+ * Why the type is an argument: even if only C4 reads the screen baseline, whether both paths yield the same width
+ * must be measured per type (the ER leg of P1-F1 AC2).
  */
 async function measureViewerDiagram(
   browser: Browser,
@@ -446,7 +446,7 @@ async function measureViewerDiagram(
         mermaidLayoutElk?: { default?: unknown };
         MERMAID_CONFIG: unknown;
       };
-      // index.html 과 같은 순서 — 등록이 initialize 보다 먼저.
+      // Same order as index.html — registration before initialize.
       w.mermaid.registerLayoutLoaders(w.mermaidLayoutElk?.default ?? []);
       w.mermaid.initialize(w.MERMAID_CONFIG);
       const { svg } = await w.mermaid.render(args.id, args.source);
@@ -461,7 +461,7 @@ async function measureViewerDiagram(
 
     assert.ok(
       Number.isFinite(measured.width) && measured.width > 0,
-      `뷰어 하네스가 ${id} 를 그리지 못함 — width ${String(measured.width)}`,
+      `viewer harness could not draw ${id} — width ${String(measured.width)}`,
     );
     return measured;
   } finally {
@@ -484,33 +484,33 @@ describe("the C4 row basis is declared, not inherited", () => {
 
   test("AC-5 export and viewer draw the C4 fixture at the same width under one declared screen", async () => {
     const exported = await renderSelfContainedHtml(getStoredBody("c4", C4_SRC), "html");
-    const exportWidth = getExportedSvgWidth(exported, "C4 내보내기");
+    const exportWidth = getExportedSvgWidth(exported, "C4 export");
     const viewer = await measureViewerDiagram(browser, "parity-c4", C4_SRC);
 
-    // 하네스가 화면 옵션을 잃으면 뷰포트 폭이 그 자리를 대신해 대조가 조용히 다른 것을 잰다.
+    // If the harness lost the screen option, the viewport width would take its place and the comparison would quietly measure something else.
     assert.equal(
       viewer.availWidth,
       EXPORT_SCREEN.width,
-      "뷰어 하네스에 선언한 화면폭이 페이지에 닿지 않음 — 대조가 다른 기준 위에 서 있음",
+      "the screen width declared in the viewer harness did not reach the page — the comparison stands on another baseline",
     );
     assert.ok(
       Math.abs(exportWidth - viewer.width) <= 1,
-      `C4 폭이 갈림 — 내보내기 ${exportWidth}px · 뷰어 ${viewer.width}px ` +
-        `(선언 화면폭 ${EXPORT_SCREEN.width}). 두 경로가 서로 다른 행수로 눕혔다는 뜻이다.`,
+      `C4 width diverged — export ${exportWidth}px · viewer ${viewer.width}px ` +
+        `(declared screen width ${EXPORT_SCREEN.width}). It means the two paths laid it out with different row counts.`,
     );
   });
 
-  // P1-F1 AC2 — 지금까지 이 폭 일치는 픽스처 주석에 손으로 적힌 수(454.92)로만 남아 있었다.
-  // 주석은 다음 판올림에서 조용히 틀려지지만 단언은 붉어진다.
+  // P1-F1 AC2 — until now this width match survived only as a hand-written number (454.92) in a fixture comment.
+  // A comment quietly goes wrong at the next version bump, but an assertion turns red.
   test("AC-5 export and viewer draw the erDiagram fixture at the same width", async () => {
     const exported = await renderSelfContainedHtml(getStoredBody("er", ER_SRC), "html");
-    const exportWidth = getExportedSvgWidth(exported, "ER 내보내기");
+    const exportWidth = getExportedSvgWidth(exported, "ER export");
     const viewer = await measureViewerDiagram(browser, "parity-er", ER_SRC);
 
     assert.ok(
       Math.abs(exportWidth - viewer.width) <= 1,
-      `ER 폭이 갈림 — 내보내기 ${exportWidth}px · 뷰어 ${viewer.width}px ` +
-        `(선언 화면폭 ${EXPORT_SCREEN.width}). 같은 소스가 두 경로에서 다르게 눕었다는 뜻이다.`,
+      `ER width diverged — export ${exportWidth}px · viewer ${viewer.width}px ` +
+        `(declared screen width ${EXPORT_SCREEN.width}). It means the same source laid out differently on the two paths.`,
     );
   });
 });

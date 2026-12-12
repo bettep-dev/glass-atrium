@@ -960,8 +960,9 @@ Terminal commands:
                                on · off · list · revoke <id> · revoke-all · trust · reissue
   glass-atrium reload-launchd  re-render the launchd jobs and reload them (refused while an update runs)
   glass-atrium daemons [list | on <name> | off <name>]
-                               show the launchd jobs, or switch off/on one of the two that call Claude
-                               (autoagent-cycle, wiki-compile); saves config.toml, then reloads
+                               show each launchd job's switch and loaded state, or switch off/on one of
+                               the two that call Claude (autoagent-cycle, wiki-compile); saves
+                               config.toml, then reloads
   glass-atrium repair-config-binaries
                                re-resolve config.toml's node_bin / claude_bin; nothing else in it changes
 

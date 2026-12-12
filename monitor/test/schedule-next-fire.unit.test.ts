@@ -2,10 +2,10 @@
 // DST-correct daemon next-fire computation consumed by dashboard.ts +
 // health-detail.ts).
 // Runner: npx tsx --test test/schedule-next-fire.unit.test.ts
-// DB 불필요 — 순수 함수(Intl 2-pass offset-at-candidate) + 고정 now 주입으로 결정론적.
+// No DB needed — pure function (Intl 2-pass offset-at-candidate) + fixed now injection makes it deterministic.
 //
-// 모든 golden ISO 값은 실제 구현으로 사전 검증됨(임의 손계산 금지). now 는 항상
-// 명시 주입 → 러너 ambient tz / 시각 비의존(launchd TZ=UTC shadow 영향 없음).
+// Every golden ISO value was pre-verified against the real implementation (no ad-hoc hand computation). now is always
+// injected explicitly → independent of the runner's ambient tz / clock (unaffected by the launchd TZ=UTC shadow).
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -27,135 +27,135 @@ const weekly = (dayOfWeek: number, hour: number, minute: number): CronRule => ({
   minute,
 });
 
-// ── daily-at 기본 정합 (각 zone, DST 활성/비활성 양쪽) ──────────────────────
+// ── daily-at basic consistency (each zone, DST both active and inactive) ─────
 
-test("daily-at UTC: 미경과 후보 → 같은 날 wall time (offset 0)", () => {
-  // 10:00 UTC, now 08:00Z 같은 날 → 당일 10:00Z.
+test("daily-at UTC: candidate not yet passed → same day wall time (offset 0)", () => {
+  // 10:00 UTC, now 08:00Z same day → 10:00Z that day.
   assert.strictEqual(
     nextOccurrenceUtc(daily(10, 0), "UTC", new Date("2025-06-15T08:00:00Z")),
     "2025-06-15T10:00:00.000Z",
   );
 });
 
-test("daily-at UTC: 경과 후보 → 익일로 wall-clock day 롤오버", () => {
-  // 10:00 UTC, now 11:00Z(경과) → 익일 10:00Z.
+test("daily-at UTC: candidate passed → wall-clock day rolls over to the next day", () => {
+  // 10:00 UTC, now 11:00Z (passed) → 10:00Z next day.
   assert.strictEqual(
     nextOccurrenceUtc(daily(10, 0), "UTC", new Date("2025-06-15T11:00:00Z")),
     "2025-06-16T10:00:00.000Z",
   );
 });
 
-test("daily-at America/New_York: EST(겨울, UTC-5) offset 적용", () => {
-  // 09:00 EST = 14:00Z. now 12:00Z(=07:00 EST 당일) → 미경과 → 14:00Z.
+test("daily-at America/New_York: EST (winter, five hours behind UTC) offset applied", () => {
+  // 09:00 EST = 14:00Z. now 12:00Z (=07:00 EST same day) → not passed → 14:00Z.
   assert.strictEqual(
     nextOccurrenceUtc(daily(9, 0), "America/New_York", new Date("2025-01-15T12:00:00Z")),
     "2025-01-15T14:00:00.000Z",
   );
 });
 
-test("daily-at America/New_York: EDT(여름, UTC-4) offset 적용 — EST 와 다름", () => {
-  // 09:00 EDT = 13:00Z (EST 였다면 14:00Z). offset 이 instant 별로 재계산됨을 증명.
+test("daily-at America/New_York: EDT (summer, four hours behind UTC) offset applied — differs from EST", () => {
+  // 09:00 EDT = 13:00Z (14:00Z if it were EST). Proves the offset is recomputed per instant.
   assert.strictEqual(
     nextOccurrenceUtc(daily(9, 0), "America/New_York", new Date("2025-07-15T06:00:00Z")),
     "2025-07-15T13:00:00.000Z",
   );
 });
 
-// ── across-DST-transition-DAY 롤오버 (고정 ms add 가 틀림을 잠금) ──────────
+// ── across-DST-transition-DAY rollover (locks that a fixed ms add is wrong) ───
 
-test("daily-at NY: 롤오버가 spring-forward 경계를 가로지르면 23h 간격(wall-clock day 증가, 고정 86_400_000ms add 아님)", () => {
-  // now = 2025-03-08 12:30 EST(=17:30Z), 정오 후보(17:00Z) 경과 → 익일(03-09)로 롤.
-  // 03-09 는 spring-forward 일: 정오 NY = EDT = 16:00Z.
-  // 고정 +24h 였다면 17:00Z(=13:00 EDT, 오답)이 됐을 것 → 실제 간격은 23h.
-  const prevFire = new Date("2025-03-08T17:00:00Z").getTime(); // 03-08 정오 EST
+test("daily-at NY: a rollover crossing the spring-forward boundary is a 23h gap (wall-clock day increment, not a fixed 86_400_000ms add)", () => {
+  // now = 2025-03-08 12:30 EST (=17:30Z), the noon candidate (17:00Z) passed → rolls to the next day (03-09).
+  // 03-09 is the spring-forward day: noon NY = EDT = 16:00Z.
+  // A fixed +24h would have given 17:00Z (=13:00 EDT, wrong) → the real gap is 23h.
+  const prevFire = new Date("2025-03-08T17:00:00Z").getTime(); // 03-08 noon EST
   const next = nextOccurrenceUtc(
     daily(12, 0),
     "America/New_York",
     new Date("2025-03-08T17:30:00Z"),
   );
   assert.strictEqual(next, "2025-03-09T16:00:00.000Z");
-  // 명시적 간격 검증: 고정 ms add(24h) 회귀를 잡는 핵심 oracle.
+  // Explicit gap check: the key oracle catching a fixed ms add (24h) regression.
   assert.strictEqual(new Date(next).getTime() - prevFire, 23 * 3_600_000);
-  assert.notStrictEqual(next, "2025-03-09T17:00:00.000Z"); // 고정 +24h 오답
+  assert.notStrictEqual(next, "2025-03-09T17:00:00.000Z"); // wrong fixed +24h
 });
 
-// ── 결정론적 spring-forward GAP oracle (존재하지 않는 wall time → shifted instant) ──
-// 핵심: round-trip 이 아니라 yield 된 instant 자체를 pin. 02:30 은 실제 daemon
-// 스케줄에는 없는 합성 입력(실 스케줄 04:30/04:50 은 gap-safe)이지만, 2-pass 가
-// nonexistent wall time 을 결정론적 instant 로 접는다는 사실을 고정한다.
+// ── deterministic spring-forward GAP oracle (nonexistent wall time → shifted instant) ──
+// Key: pin the yielded instant itself, not a round-trip. 02:30 is a synthetic input absent from the real daemon
+// schedules (the real schedules 04:30/04:50 are gap-safe), but it pins the fact that the 2-pass folds
+// a nonexistent wall time into a deterministic instant.
 
-test("spring-forward GAP NY: 02:30(비존재) → 결정론적 06:30Z (= 01:30 EST, 뒤로 접힘)", () => {
-  // 2025-03-09 02:00 EST → 03:00 EDT 점프로 02:30 부재. yield 인스턴트 06:30Z
-  // 의 wall-clock 은 01:30 EST. round-trip 아닌 yield 된 instant 를 직접 단언.
+test("spring-forward GAP NY: 02:30 (nonexistent) → deterministic 06:30Z (= 01:30 EST, folded backward)", () => {
+  // 2025-03-09 02:00 EST → 03:00 EDT jump makes 02:30 absent. The yielded instant 06:30Z
+  // has wall-clock 01:30 EST. Asserts the yielded instant directly, not a round-trip.
   assert.strictEqual(
     nextOccurrenceUtc(daily(2, 30), "America/New_York", new Date("2025-03-09T05:00:00Z")),
     "2025-03-09T06:30:00.000Z",
   );
 });
 
-test("spring-forward GAP Berlin: 02:30(비존재) → 결정론적 01:30Z (= 03:30 CEST, 앞으로 접힘)", () => {
-  // 2025-03-30 02:00 CET → 03:00 CEST 점프로 02:30 부재. yield 인스턴트 01:30Z
-  // 의 wall-clock 은 03:30 CEST. NY 와 접히는 방향이 반대임에 주의(둘 다 결정론적).
+test("spring-forward GAP Berlin: 02:30 (nonexistent) → deterministic 01:30Z (= 03:30 CEST, folded forward)", () => {
+  // 2025-03-30 02:00 CET → 03:00 CEST jump makes 02:30 absent. The yielded instant 01:30Z
+  // has wall-clock 03:30 CEST. Note the folding direction is opposite to NY (both deterministic).
   assert.strictEqual(
     nextOccurrenceUtc(daily(2, 30), "Europe/Berlin", new Date("2025-03-30T00:00:00Z")),
     "2025-03-30T01:30:00.000Z",
   );
 });
 
-// ── weekly-at DST: 목표 weekday 의 offset(now 가 아닌)으로 계산 ──────────────
+// ── weekly-at DST: computed with the target weekday's offset (not now's) ──────
 
-test("weekly-at NY: 목표 일요일이 spring-forward 일이면 그 날의 EDT offset 적용", () => {
-  // rule = 매주 일(0) 12:00. now = 2025-03-05(수, EST). 다음 일요일 03-09 는
-  // spring-forward 일 → 정오 EDT = 16:00Z (직전 일요일 03-02 였다면 EST 17:00Z).
+test("weekly-at NY: if the target Sunday is the spring-forward day, that day's EDT offset applies", () => {
+  // rule = every Sunday (0) 12:00. now = 2025-03-05 (Wed, EST). The next Sunday 03-09 is
+  // the spring-forward day → noon EDT = 16:00Z (EST 17:00Z had it been the previous Sunday 03-02).
   assert.strictEqual(
     nextOccurrenceUtc(weekly(0, 12, 0), "America/New_York", new Date("2025-03-05T12:00:00Z")),
     "2025-03-09T16:00:00.000Z",
   );
 });
 
-test("weekly-at: 같은 weekday 이고 후보 wall time 미경과면 당일 발화", () => {
-  // now = 2025-03-09(일) 05:00Z(=00:00 EST 당일). rule 일(0) 12:00 → 당일 16:00Z.
+test("weekly-at: same weekday with the candidate wall time not yet passed fires that day", () => {
+  // now = 2025-03-09 (Sun) 05:00Z (=00:00 EST same day). rule Sun (0) 12:00 → 16:00Z that day.
   assert.strictEqual(
     nextOccurrenceUtc(weekly(0, 12, 0), "America/New_York", new Date("2025-03-09T05:00:00Z")),
     "2025-03-09T16:00:00.000Z",
   );
 });
 
-// ── Seoul backward-compat GOLDEN-PIN (legacy 고정 9h 거동과 byte-identical) ──
-// Asia/Seoul = UTC+9, DST 없음. 과거 하드코딩 KST(고정 +9h) 거동과 완전히 동일한
-// instant 를 산출해야 함 → 이 두 핀이 회귀 시 즉시 깨진다.
+// ── Seoul backward-compat GOLDEN-PIN (byte-identical to the legacy fixed-9h behaviour) ──
+// Asia/Seoul = UTC+9, no DST. Must yield instants exactly identical to the old hard-coded KST (fixed +9h)
+// behaviour → these two pins break immediately on regression.
 
-test("Seoul GOLDEN-PIN daily-at 04:30 == 전일 19:30:00Z (legacy KST 등가)", () => {
-  // now = 2025-05-31 18:00Z (=06-01 03:00 KST). 04:30 KST 후보 = 05-31 19:30Z, 미경과.
+test("Seoul GOLDEN-PIN daily-at 04:30 == previous day 19:30:00Z (legacy KST equivalent)", () => {
+  // now = 2025-05-31 18:00Z (=06-01 03:00 KST). 04:30 KST candidate = 05-31 19:30Z, not passed.
   assert.strictEqual(
     nextOccurrenceUtc(daily(4, 30), "Asia/Seoul", new Date("2025-05-31T18:00:00Z")),
     "2025-05-31T19:30:00.000Z",
   );
 });
 
-test("Seoul GOLDEN-PIN daily-at 04:50 (wiki 정정값) == 전일 19:50:00Z", () => {
-  // wiki 가 04:30→04:50 으로 정정된 값(이 fix 의 핵심). 04:50 KST = 전일 19:50Z
-  // (= 04:50 − 9h). 같은 now(2025-05-31 18:00Z = 06-01 03:00 KST) 에서 미경과 →
-  // 05-31 19:50Z. autoagent(19:30Z) 핀과 같은 now 공유.
+test("Seoul GOLDEN-PIN daily-at 04:50 (wiki corrected value) == previous day 19:50:00Z", () => {
+  // The value wiki corrected from 04:30→04:50 (the core of this fix). 04:50 KST = previous day 19:50Z
+  // (= 04:50 − 9h). At the same now (2025-05-31 18:00Z = 06-01 03:00 KST) not passed →
+  // 05-31 19:50Z. Shares the same now as the autoagent (19:30Z) pin.
   assert.strictEqual(
     nextOccurrenceUtc(daily(4, 50), "Asia/Seoul", new Date("2025-05-31T18:00:00Z")),
     "2025-05-31T19:50:00.000Z",
   );
 });
 
-// ── buildDaemonCronSchedule: env → 2-row CronRule 맵 (injectable seam) ────────
+// ── buildDaemonCronSchedule: env → 2-row CronRule map (injectable seam) ──────
 // config.toml → ATRIUM_SCHEDULE_* (.env) → buildDaemonCronSchedule. INJECTED raw
-// source 로만 검증 (ambient .env 비의존 — 모듈-로드 DAEMON_CRON_SCHEDULE 과 무관).
-// timezone.ts 의 loud-fail/last-resort 패턴 미러: present-but-malformed → throw
-// (env-var 명 포함), partial → throw, 전부 부재 → dev fallback + 단일 stderr 경고.
+// Verified only through source (independent of the ambient .env — unrelated to the module-load DAEMON_CRON_SCHEDULE).
+// Mirrors timezone.ts's loud-fail/last-resort pattern: present-but-malformed → throw
+// (including the env-var name), partial → throw, all absent → dev fallback + a single stderr warning.
 
 const FULL_SOURCE: RawDaemonSchedule = {
   autoagent: "04:30",
   wiki: "04:50",
 };
 
-// 정정된 wiki 04:50 + autoagent 불변. daily-restart 는 history-only → schedule row 없음.
-// dev fallback({04:30,04:50}) 도 같은 결과를 산출하므로 두 경로가 이 맵을 공유한다.
+// Corrected wiki 04:50 + autoagent unchanged. daily-restart is history-only → no schedule row.
+// The dev fallback ({04:30,04:50}) yields the same result too, so both paths share this map.
 const EXPECTED_SCHEDULE: Record<string, CronRule> = {
   autoagent: { type: "daily-at", hour: 4, minute: 30 },
   wiki: { type: "daily-at", hour: 4, minute: 50 },
@@ -164,8 +164,8 @@ const EXPECTED_SCHEDULE: Record<string, CronRule> = {
 // Retired daily-restart key as an existing install's monitor/.env still renders it (valid or not).
 const RETIRED_DAILY_RESTART_VALUES = ["05:30", "not-a-time", " "];
 
-// process.stderr.write 를 일시 가로채 dev-fallback 경고를 in-process 로 단언한다
-// (러너 ambient .env 비의존, 결정론적). finally 에서 항상 원복.
+// Temporarily intercepts process.stderr.write to assert the dev-fallback warning in-process
+// (independent of the runner's ambient .env, deterministic). Always restored in finally.
 function captureStderr(fn: () => void): string {
   const original = process.stderr.write;
   let captured = "";
@@ -181,7 +181,7 @@ function captureStderr(fn: () => void): string {
   return captured;
 }
 
-test("buildDaemonCronSchedule: 완전 주입 → 2-row 맵(autoagent 04:30, wiki 04:50)", () => {
+test("buildDaemonCronSchedule: full injection → 2-row map (autoagent 04:30, wiki 04:50)", () => {
   assert.deepStrictEqual(buildDaemonCronSchedule(FULL_SOURCE), EXPECTED_SCHEDULE);
 });
 
@@ -219,67 +219,67 @@ test("a retired daily-restart value never changes the build outcome, whatever th
   }
 });
 
-test("buildDaemonCronSchedule: present-but-malformed 값 → throw (env-var 명 포함)", () => {
+test("buildDaemonCronSchedule: present-but-malformed value → throw (including the env-var name)", () => {
   assert.throws(
     () => buildDaemonCronSchedule({ autoagent: "0430", wiki: "04:50" }),
     /ATRIUM_SCHEDULE_AUTOAGENT/,
-    "colon 없는 autoagent 값은 해당 env-var 명을 담아 throw",
+    "an autoagent value without a colon throws with that env-var name",
   );
   assert.throws(
     () => buildDaemonCronSchedule({ autoagent: "04:30", wiki: "25:00" }),
     /ATRIUM_SCHEDULE_WIKI/,
-    "out-of-range wiki 값도 env-var 명을 담아 throw (never mix a rendered value with a fallback)",
+    "an out-of-range wiki value also throws with the env-var name (never mix a rendered value with a fallback)",
   );
 });
 
-test("buildDaemonCronSchedule: partial 주입(일부만 존재) → throw (부재 env-var 명 포함)", () => {
+test("buildDaemonCronSchedule: partial injection (only some present) → throw (including the absent env-var name)", () => {
   assert.throws(
     () => buildDaemonCronSchedule({ autoagent: "04:30" }),
     /ATRIUM_SCHEDULE_WIKI/,
-    "wiki 부재 시 partial loud-fail (부재 키 명 포함)",
+    "partial loud-fail when wiki is absent (including the absent key name)",
   );
 });
 
-test("buildDaemonCronSchedule: 전부 부재({}) → dev fallback {04:30,04:50} + 단일 stderr 경고", () => {
+test("buildDaemonCronSchedule: all absent ({}) → dev fallback {04:30,04:50} + a single stderr warning", () => {
   let schedule: Record<string, CronRule> | undefined;
   const stderr = captureStderr(() => {
     schedule = buildDaemonCronSchedule({});
   });
   assert.deepStrictEqual(schedule, EXPECTED_SCHEDULE);
-  assert.match(stderr, /WARNING/, "totally-absent 경로는 silent 가 아니라 loud warning");
-  assert.match(stderr, /dev-fallback/, "경고에 dev-fallback 식별자 포함");
+  assert.match(stderr, /WARNING/, "the totally-absent path is a loud warning, not silent");
+  assert.match(stderr, /dev-fallback/, "the warning includes the dev-fallback identifier");
 });
 
-// ── production boot guard: NODE_ENV=production + ATRIUM_SCHEDULE_* 전부 부재 ──
-// prod 에서 전부 부재 → render-monitor-env.sh 미실행 misconfiguration → lost stderr line 대신
-// prominent/surfaced alarm 로 escalate(config-truth fallback 은 그대로 렌더돼 대시보드 유지). dev 불변.
+// ── production boot guard: NODE_ENV=production + all ATRIUM_SCHEDULE_* absent ──
+// All absent in prod → misconfiguration where render-monitor-env.sh didn't run → escalate to a prominent/surfaced
+// alarm instead of a lost stderr line (the config-truth fallback still renders, keeping the dashboard). dev unchanged.
 
-// 주입 alarm sink — 발화 메시지를 in-process 로 포착(기본 logger.error 미사용, 결정론적).
+// Injected alarm sink — captures the emitted message in-process (no default logger.error, deterministic).
 function captureAlarm(): { sink: ConfigAlarmSink; calls: string[] } {
   const calls: string[] = [];
   return { sink: (message) => calls.push(message), calls };
 }
 
-test("buildDaemonCronSchedule: prod + 전부 부재 → prominent alarm(stderr 아님) + config-truth fallback", () => {
+test("buildDaemonCronSchedule: prod + all absent → prominent alarm (not stderr) + config-truth fallback", () => {
   const alarm = captureAlarm();
   let schedule: Record<string, CronRule> | undefined;
   const stderr = captureStderr(() => {
     schedule = buildDaemonCronSchedule({}, "production", alarm.sink);
   });
-  assert.deepStrictEqual(schedule, EXPECTED_SCHEDULE, "prod 에서도 config-truth fallback 을 렌더해 대시보드 유지");
-  assert.strictEqual(stderr, "", "prod 경로는 lost stderr line 을 쓰지 않음");
-  assert.strictEqual(alarm.calls.length, 1, "prod 부재는 silent 아니라 prominent alarm 1회");
-  assert.match(alarm.calls[0] ?? "", /NODE_ENV=production/, "alarm 메시지에 prod 컨텍스트 포함");
-  assert.match(alarm.calls[0] ?? "", /render-monitor-env\.sh/, "alarm 메시지에 remediation 포함");
+  assert.deepStrictEqual(schedule, EXPECTED_SCHEDULE, "prod also renders the config-truth fallback, keeping the dashboard");
+  assert.strictEqual(stderr, "", "the prod path writes no lost stderr line");
+  assert.strictEqual(alarm.calls.length, 1, "absence in prod is one prominent alarm, not silent");
+  assert.match(alarm.calls[0] ?? "", /NODE_ENV=production/, "the alarm message includes the prod context");
+  assert.match(alarm.calls[0] ?? "", /render-monitor-env\.sh/, "the alarm message includes the remediation");
 });
 
-test("buildDaemonCronSchedule: dev(NODE_ENV=development) + 전부 부재 → stderr 경고 그대로, alarm 미발화", () => {
+test("buildDaemonCronSchedule: dev (NODE_ENV=development) + all absent → stderr warning as before, no alarm", () => {
   const alarm = captureAlarm();
   let schedule: Record<string, CronRule> | undefined;
   const stderr = captureStderr(() => {
     schedule = buildDaemonCronSchedule({}, "development", alarm.sink);
   });
   assert.deepStrictEqual(schedule, EXPECTED_SCHEDULE);
-  assert.match(stderr, /WARNING/, "dev 경로는 기존 loud stderr 경고 유지(불변)");
-  assert.strictEqual(alarm.calls.length, 0, "dev 경로는 prod alarm 을 발화하지 않음");
+  assert.match(stderr, /WARNING/, "the dev path keeps the existing loud stderr warning (unchanged)");
+  assert.strictEqual(alarm.calls.length, 0, "the dev path does not fire the prod alarm");
 });

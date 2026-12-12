@@ -31,6 +31,7 @@ import {
   STALE_MULTIPLIER,
 } from "../schedule-next-fire.js";
 import { DAY_BUCKET_TIMEZONE } from "../timezone.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 import type {
   CostGuardStateValue,
   DaemonPayloadEntry,
@@ -188,10 +189,13 @@ async function handleDaemons(
 
     // Single existence STAT of the shared claude-auth.env, once per response (never
     // per daemon card) — the absence corroborator for the needs_auth proxy.
-    const secretsAbsent = await isSecretsFileAbsent(request);
+    const [secretsAbsent, switchedOff] = await Promise.all([
+      isSecretsFileAbsent(request),
+      readSwitchedOffDaemons(),
+    ]);
 
     const now = new Date();
-    const daemons = buildDaemonStatusCards(rows, now, installAnchor, secretsAbsent);
+    const daemons = buildDaemonStatusCards(rows, now, installAnchor, secretsAbsent, switchedOff);
 
     request.log.info(
       {
@@ -211,13 +215,15 @@ async function handleDaemons(
 /**
  * Rows → one card per daemon the verdict resolver reports on, pure so the verdict is
  * testable without a DB. Every card is emitted even when its daemon has no row — an absent
- * daemon is a state to report, not a row to omit.
+ * daemon is a state to report, not a row to omit. A daemon the user switched off reads 'disabled', has
+ * no next fire and never asks for a credential repair — it is not meant to be running.
  */
 export function buildDaemonStatusCards(
   rows: DaemonRow[],
   now: Date,
   installAnchor: Date | null,
   secretsAbsent: boolean,
+  switchedOff: ReadonlySet<string> = new Set(),
 ): DaemonStatusCard[] {
   const byName = new Map<string, DaemonRow>();
   for (const row of rows) {
@@ -225,7 +231,7 @@ export function buildDaemonStatusCards(
   }
   // The resolver's output is the board itself — no verdict and no daemon name can drift from live.
   // Its staleness figures are the ones this card reports, not a second run of the same arithmetic.
-  return resolveDaemonStatuses(rows, now.getTime(), installAnchor).map((resolved) => {
+  return resolveDaemonStatuses(rows, now.getTime(), installAnchor, switchedOff).map((resolved) => {
     const name = resolved.daemon_name;
     const row = byName.get(name);
     const lastRunAt = row?.last_run_at ?? null;
@@ -244,21 +250,26 @@ export function buildDaemonStatusCards(
       name === "autoagent" ? narrowCostGuardState(row?.cost_guard_state ?? null) : null;
 
     // needs_auth firing proxy (A-D2) — pure seam, unit-tested without a DB.
-    const needsAuth = deriveNeedsAuth({
-      lastRunAt,
-      isStale,
-      lastStatus,
-      costGuardState,
-      secretsAbsent,
-    });
+    const needsAuth =
+      !resolved.switched_off &&
+      deriveNeedsAuth({
+        lastRunAt,
+        isStale,
+        lastStatus,
+        costGuardState,
+        secretsAbsent,
+      });
 
     return {
       daemon_name: name,
       last_run_at: resolved.last_run_at,
       last_status: lastStatus,
       effective_status: resolved.effective_status,
+      switched_off: resolved.switched_off,
       expected_next_at:
-        rule === undefined ? null : nextOccurrenceUtc(rule, DAY_BUCKET_TIMEZONE, now),
+        rule === undefined || resolved.switched_off
+          ? null
+          : nextOccurrenceUtc(rule, DAY_BUCKET_TIMEZONE, now),
       cost_guard_state: costGuardState,
       staleness_minutes: stalenessMinutes,
       needs_auth: needsAuth,
@@ -1020,7 +1031,7 @@ function invalidParam(name: string): HealthDetailErrorBody {
   return { error: "invalid_param", param: name };
 }
 
-// 그려지는 canonical 맵의 콘텐츠 예산 표면 — 계수 규칙과 상한 표는 content-budget 단일 SoT 에서만 옴.
+// Content-budget surface of the canonical map being drawn — the counting rules and the cap table come only from the content-budget single SoT.
 const ARCHITECTURE_BUDGET: HealthArchitectureBudgetResponse = {
   slug: CANONICAL_MAP.slug,
   omitted_node_ids: CANONICAL_MAP.omitted_node_ids,

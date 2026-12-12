@@ -14,8 +14,8 @@
 //   (S5) Registry-independent — seed agents are outside the canonical registry and close
 //        anyway (the mutation carries no membership gate).
 //
-// DB: real Postgres — seed cids carry SUITE_MARKER → cleanup 은 cid LIKE.
-// 라이브 done_with_concerns 행은 절대 건드리지 않는다 (seed 행만 종결/삭제).
+// DB: real Postgres — seed cids carry SUITE_MARKER → cleanup by cid LIKE.
+// Live done_with_concerns rows are never touched (only seed rows are closed/deleted).
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -33,7 +33,7 @@ import type {
 } from "../src/server/types/outcomes.js";
 
 const SUITE_MARKER = `close-by-cid-test-${randomUUID()}`;
-// 대상 cid 2 DWC + 같은 cid 비-DWC 대조 1 · 형제 cid DWC 1 (범위 이탈 대조).
+// 2 DWC on the target cid + 1 non-DWC control on the same cid · 1 DWC on a sibling cid (out-of-scope control).
 const TARGET_CID = `${SUITE_MARKER}-target`;
 const SIBLING_CID = `${SUITE_MARKER}-sibling`;
 
@@ -113,7 +113,7 @@ async function closeByCid(cid: string): Promise<Awaited<ReturnType<FastifyInstan
   });
 }
 
-// include_all=1 — 비-레지스트리 seed agent 를 forensic 뷰에서 조회 (S5 의 read 측 대응).
+// include_all=1 — queries non-registry seed agents in the forensic view (the read-side counterpart of S5).
 async function fetchSeedRows(): Promise<OutcomeSearchResponse> {
   const res = await app.inject({
     method: "GET",
@@ -130,7 +130,7 @@ async function fetchClosedAt(id: number): Promise<string | null> {
   return row.closed_at;
 }
 
-// (S4) 파라미터 가드 — 쓰기 이전에 거부.
+// (S4) Parameter guard — rejected before any write.
 
 test("close-by-cid rejects a missing or empty cid with 400 invalid_param", async () => {
   const missing = await app.inject({ method: "PATCH", url: "/api/outcomes/close-by-cid" });
@@ -150,7 +150,7 @@ test("close-by-cid returns an empty list for a cid with no open DWC row", async 
   assert.deepStrictEqual(body.closed_ids, []);
 });
 
-// (S1)(S3)(S5) 집합 종결 + 범위.
+// (S1)(S3)(S5) Set close + scope.
 
 test("close-by-cid closes every open DWC row on the cid in one call and lists their ids", async () => {
   const res = await closeByCid(TARGET_CID);
@@ -180,7 +180,7 @@ test("close-by-cid leaves a same-cid non-DWC row and a sibling-cid DWC row untou
   );
 });
 
-// (S2) 멱등.
+// (S2) Idempotency.
 
 test("close-by-cid repeats idempotently — empty list, stored timestamp unchanged", async () => {
   const before = await fetchClosedAt(seedId(SEED_DWC_A));

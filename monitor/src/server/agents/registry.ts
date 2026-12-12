@@ -1,6 +1,6 @@
 // agent-registry.json loader → agent name → AgentRegistryEntry Map (singleton cache).
 // SoT: `~/.glass-atrium/agent-registry.json` (env `AGENT_REGISTRY_PATH` override).
-// singleton 이유: static 파일이라 per-request fs read + JSON.parse 회피 → /api/agents/summary p95 budget 보호.
+// Singleton because the file is static: avoids a per-request fs read + JSON.parse → protects the /api/agents/summary p95 budget.
 
 import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
@@ -88,7 +88,7 @@ let cachedEntries: Map<string, AgentRegistryEntry> | null = null;
 // mismatch means the cached Map is stale and must be re-read (no restart needed).
 let cachedMtimeMs: number | null = null;
 
-// warn once — corrupt registry 가 매 요청마다 stderr 범람하는 것 방지
+// warn once — keeps a corrupt registry from flooding stderr on every request
 let warnedOnce = false;
 
 /**
@@ -455,7 +455,7 @@ function cutAtWord(phrase: string): string {
   return `${kept.replace(ROLE_LINE_DANGLING_TAIL, "")}…`;
 }
 
-// compatibility normalize — non-empty string 만 허용, 그 외 → null (미선언 + 손상값 모두 null 로 일관)
+// compatibility normalize — only a non-empty string is accepted, anything else → null (undeclared and corrupt values both map to null)
 function normalizeCompatibility(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
