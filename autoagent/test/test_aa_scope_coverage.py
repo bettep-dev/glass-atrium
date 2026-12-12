@@ -1205,7 +1205,16 @@ def _get_command_words(words: list[str]) -> list[str]:
     return kept
 
 
+# Options that only set an interpreter's start-up mode and take no argument: they sit between the
+# interpreter and its -c / - / script operand (``python3 -I -S -c ...``) and name no edge themselves.
+_INTERPRETER_MODE_FLAGS = frozenset({"-I", "-S", "-P", "-s", "-E", "-B", "-u"})
+
+
 def _get_interpreter_edges(scope: _ShellScope, words: list[str], inline: set[str]) -> list[Edge]:
+    first = 1
+    while first < len(words) and words[first] in _INTERPRETER_MODE_FLAGS:
+        first += 1
+    words = words[:1] + words[first:]
     if "-c" in words[1:2] and len(words) > 2:
         return _get_inline_code_edges(scope, words[2], inline)
     operands = [word for word in words[1:] if not word.startswith("-")]
