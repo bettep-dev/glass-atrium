@@ -232,7 +232,7 @@ is_sensitive_target() {
 
 # 3b. Harness controls. The settings files decide which hooks run, so a write to one is blocked for
 #     every caller, subagents included: ~/.claude/settings.json, settings.local.json, a project's
-#     .claude/settings*.json, and the project-tools trust file. The harness's own code and rule trees
+#     .claude/settings*.json, the project-tools trust file and the approval-lookup port pin. The harness's own code and rule trees
 #     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
 #     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
 #     Judged on the path as written and on both physical readings (step 3a), lowercased. GA_ALLOW_HARNESS_WRITES=1 in
@@ -242,7 +242,8 @@ is_harness_settings() {
     */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
     *) : ;;
   esac
-  [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]]
+  [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]] && return 0
+  [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
 }
 is_harness_code() {
   local path="${1}" home="${2}"

@@ -390,6 +390,7 @@ write_as_subagent_capturing() {
     "project settings|${WORK}/repo/.claude/settings.json"
     "project local settings, odd case|${WORK}/repo/.Claude/Settings.Local.json"
     "project-tools trust file|${GA_DATA_ROOT}/data/trusted-project-tools"
+    "approval-lookup port pin|${GA_DATA_ROOT}/data/monitor-port.pin"
   )
   local row name path
   for row in "${rows[@]}"; do

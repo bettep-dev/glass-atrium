@@ -404,6 +404,28 @@ HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
 
+# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh). Never the environment,
+# monitor/.env or config.toml, which an agent session can change: only the install-time pin
+# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it), read when it
+# is a regular file this user owns that group and others cannot write, else the shipped default port.
+# Host is fixed too: queue_send only ever dials 127.0.0.1.
+HOOK_MONITOR_PORT_PIN="${HOOK_DATA_DIR}/monitor-port.pin"
+HOOK_DEFAULT_MONITOR_PORT=16145
+hook_approval_port() {
+  local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
+  if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then
+    mode="$(stat -c '%a' -- "${pin}" 2>/dev/null || stat -f '%Lp' -- "${pin}" 2>/dev/null || true)"
+    if [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]; then
+      IFS= read -r val <"${pin}" || true
+    fi
+  fi
+  if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
+    printf '%s\n' "$((10#${val}))"
+  else
+    printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
+  fi
+}
+
 # Project tool trust for the formatter and typecheck hooks. A repository's node_modules/.bin
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts

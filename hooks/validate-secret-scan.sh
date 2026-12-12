@@ -262,6 +262,10 @@ set_approval_libs() {
   source "${hash_lib}" || return 1
   # shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
   source "${queue_lib}" || return 1
+  # The approval answer lets a held secret through, so its port comes from the install-time pin or the
+  # default, never from the environment, monitor/.env or config.toml (hook-utils.sh -> hook_approval_port).
+  QUEUE_PINNED_PORT="$(hook_approval_port)"
+  export -n QUEUE_PINNED_PORT
 }
 
 # The refusal's line for a registered request → its id and the one sanctioned route, never the line.

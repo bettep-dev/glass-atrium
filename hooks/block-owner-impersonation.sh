@@ -17,8 +17,9 @@
 #                   the monitor's page signal, forged
 #   owner-route   — a path that only the monitor page calls
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
+#   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
-# The first three rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
+# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
 # variable, is not read here. The durable fix is an owner secret no agent can read; until the monitor has
@@ -54,6 +55,7 @@ OWNER_ROWS=(
   'owner-route=/api/clauded-docs/(group([^s]|$)|ungroup|html-export([^/]|$))'
   'page-mutation=(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)([^a-z].*)?/api/(model-config|agents)'
   'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
+  'owner-trust=monitor-port\.pin'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
 )
@@ -68,7 +70,7 @@ FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
 SPEAKS_HTTP=0
 if printf '%s\n' "${FLAT}" | grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
-  if [[ "${row%%=*}" != "owner-actor" && "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
+  case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
   if printf '%s\n' "${FLAT}" | grep -qiE -- "${row#*=}"; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \

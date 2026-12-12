@@ -198,3 +198,17 @@ upsert_env "ATRIUM_SCHEDULE_WIKI" "${SCHED_WIKI}"
 upsert_env "ATRIUM_REMOTE_ACCESS" "${REMOTE_ACCESS}"
 upsert_env "ATRIUM_REMOTE_PORT" "${REMOTE_PORT}"
 upsert_env "ATRIUM_REMOTE_TRUSTED_NETWORKS" "${REMOTE_TRUSTED}"
+
+# Pin the monitor port for the secret-scan approval lookup (hooks/hook-utils.sh -> hook_approval_port).
+# That lookup asks the monitor whether the owner approved a held write, so it must not take its port from
+# a file an agent session edits as data (monitor/.env, config.toml) or from the environment: a fake
+# listener on another port would answer "pass". The pin sits in the data dir, the delegation gate refuses
+# every agent write to it, and the hook reads it only when it is a regular file this user owns that no
+# one else can write. Written at render time (install, update, remote-access changes), 0600, atomic.
+PORT_PIN="${GA_DATA_ROOT:-${GA_ROOT}}/data/monitor-port.pin"
+if [[ -L "${PORT_PIN}" ]]; then
+  echo "render-monitor-env: ${PORT_PIN} is a symlink — not pinned; the approval lookup falls back to the default port" >&2
+else
+  (umask 077 && mkdir -p -- "${PORT_PIN%/*}" && printf '%s\n' "${PORT}" >"${PORT_PIN}.tmp.$$" && mv -f -- "${PORT_PIN}.tmp.$$" "${PORT_PIN}") \
+    || echo "render-monitor-env: could not write ${PORT_PIN}; the approval lookup falls back to the default port" >&2
+fi

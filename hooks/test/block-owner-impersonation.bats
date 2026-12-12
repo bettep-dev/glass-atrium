@@ -91,3 +91,7 @@ passed() {
 @test "reading daemon-apply for the actor token passes" {
   passed 'grep -n monitor-user autoagent/daemon-apply.sh'
 }
+
+@test "a shell write to the approval-lookup port pin is refused" {
+  blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
+}

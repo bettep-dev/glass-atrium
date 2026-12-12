@@ -165,7 +165,10 @@ queue_send() {
   local method="$1" route="$2" body="${3:-}" max_time="${4:-${QUEUE_MAX_TIME_S}}" type="${5:-application/json}"
   local port query
   shift "$(($# < 5 ? $# : 5))"
-  port="$(atrium_monitor_port 2>/dev/null)" || return 1
+  # QUEUE_PINNED_PORT: a caller that must not trust agent-editable port sources (the secret-scan approval
+  # lookup) assigns it from the install-time pin; every other caller resolves the live port as before.
+  port="${QUEUE_PINNED_PORT:-}"
+  [[ -n "${port}" ]] || port="$(atrium_monitor_port 2>/dev/null)" || return 1
   local -a args=(--silent --connect-timeout "${QUEUE_CONNECT_TIMEOUT_S}" --max-time "${max_time}"
     --request "${method}" --write-out '\n%{http_code}')
   if [[ -n "${body}" ]]; then

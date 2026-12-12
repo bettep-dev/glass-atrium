@@ -394,6 +394,13 @@ use_monitor_stub() {
   mkdir -p "${BATS_TEST_TMPDIR}/project" "${HOME}"
   TARGET="$(cd -P -- "${BATS_TEST_TMPDIR}/project" && pwd -P)/app.ts"
   start_stub
+  pin_stub_port
+}
+
+# The approval lookup dials only the install-time pin (or the default port), never ATRIUM_MONITOR_PORT → pin the stub's.
+pin_stub_port() {
+  mkdir -p "${GA_DATA_ROOT}/data"
+  (umask 077 && printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${GA_DATA_ROOT}/data/monitor-port.pin")
 }
 
 # A main-session Write envelope carrying $1 as content to TARGET.
@@ -848,4 +855,29 @@ get_edit_envelope() {
     '{sessionId:$s,path:$p,rule:"SEC-013",hashes:[$h]}')"
   [[ "$(get_request_body "${CONSUME_ROUTE}")" == "${expected}" && "$(request_count)" -eq 1 ]] \
     || { cat "${BATS_TEST_TMPDIR}/requests.log"; return 1; }
+}
+
+@test "the approval lookup ignores ATRIUM_MONITOR_PORT and monitor/.env: an unpinned stub answering pass is never asked" {
+  use_monitor_stub
+  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
+  # the stub stays reachable through the env and a rendered .env, but the pin now names a dead port
+  mkdir -p "${GA_ROOT}/monitor"
+  printf 'ATRIUM_MONITOR_PORT=%s\n' "${ATRIUM_MONITOR_PORT}" >"${GA_ROOT}/monitor/.env"
+  printf '1\n' >"${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 ]] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "$(request_count)" -eq 0 ]] || { echo "the fake monitor was asked: $(cat "${BATS_TEST_TMPDIR}/requests.log")"; return 1; }
+}
+
+@test "a group-writable or symlinked port pin is not trusted" {
+  use_monitor_stub
+  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
+  chmod 664 "${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
+  printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
+  rm -f "${GA_DATA_ROOT}/data/monitor-port.pin"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }
 }
