@@ -1010,10 +1010,10 @@ preflight_install_fakechat() {
   local rc=0
   # prerequisite: register the official marketplace when it is not yet present.
   if [[ "$(ga_marketplace_present)" == "no" ]]; then
-    preflight_run_cmd "fakechat: add official marketplace" "$(ga_cmd_marketplace_add)" || rc=$?
+    preflight_run_cmd "fakechat: add marketplace ${GA_PLUGIN_MARKETPLACE_REPO} (GitHub)" "$(ga_cmd_marketplace_add)" || rc=$?
     [[ "${rc}" -eq 0 ]] || return "${rc}"
   fi
-  preflight_run_cmd "fakechat: install plugin" "$(ga_cmd_fakechat_install)" || rc=$?
+  preflight_run_cmd "fakechat: install plugin ${GA_FAKECHAT_PLUGIN}" "$(ga_cmd_fakechat_install)" || rc=$?
   return "${rc}"
 }
 
@@ -1027,11 +1027,11 @@ _preflight_fakechat_boxed() {
   [[ "$(ga_detect_fakechat)" == "present" ]] && return 0
   local rc=0
   if [[ "$(ga_marketplace_present)" == "no" ]]; then
-    preflight_panel_step "fakechat: add official marketplace" \
+    preflight_panel_step "fakechat: add marketplace ${GA_PLUGIN_MARKETPLACE_REPO} (GitHub)" \
       "adding marketplace (git clone, may take a minute)…" "$(ga_cmd_marketplace_add)" || rc=$?
     [[ "${rc}" -eq 0 ]] || return "${rc}"
   fi
-  preflight_panel_step "fakechat: install plugin" "" "$(ga_cmd_fakechat_install)" || rc=$?
+  preflight_panel_step "fakechat: install plugin ${GA_FAKECHAT_PLUGIN}" "" "$(ga_cmd_fakechat_install)" || rc=$?
   return "${rc}"
 }
 
@@ -1105,7 +1105,7 @@ preflight_build_summary() {
   # token the builder now emits (meaningless in the consent / missing-set print), mirroring
   # the claude CLI line below.
   [[ "$(ga_detect_homebrew)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}Homebrew (official curl|bash installer)"$'\n'
+    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_label_homebrew_install)"$'\n'
   # (3) brew batch — only when the missing-set is non-empty.
   cmd="$(ga_cmd_brew_batch)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
@@ -1123,7 +1123,7 @@ preflight_build_summary() {
   # (5) claude CLI — a human-readable label, NOT the bare ga_claude_install function
   # token the builder emits (meaningless in the consent / missing-set print).
   [[ "$(ga_detect_claude_cli)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}claude CLI (native installer, npm fallback)"$'\n'
+    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_label_claude_cli_install)"$'\n'
   # (8) python libs
   cmd="$(ga_cmd_python_libs_user)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
@@ -1328,7 +1328,7 @@ EOF
     # fallback (node@24 from the brew batch above, so npm exists by now). The builder
     # emits the ga_claude_install token; run_step calls it in-process.
     if [[ "$(ga_detect_claude_cli)" == "absent" ]]; then
-      preflight_run_or_bail_framed "claude CLI (native installer, npm fallback)" "$(ga_cmd_claude_cli_install)" || return $?
+      preflight_run_or_bail_framed "claude CLI ${GA_CLAUDE_CLI_VERSION} (native installer, npm fallback)" "$(ga_cmd_claude_cli_install)" || return $?
     fi
 
     # commit the framed sequence's final row. install RENDER_MODE reuses ONE physical
@@ -1580,7 +1580,7 @@ EOF
 
     # (5) claude CLI — native installer FIRST, npm fallback — framed panel step.
     if [[ "$(ga_detect_claude_cli)" == "absent" ]]; then
-      preflight_panel_step_or_bail "claude CLI (native installer, npm fallback)" "" "$(ga_cmd_claude_cli_install)" || return $?
+      preflight_panel_step_or_bail "claude CLI ${GA_CLAUDE_CLI_VERSION} (native installer, npm fallback)" "" "$(ga_cmd_claude_cli_install)" || return $?
     fi
   fi
 

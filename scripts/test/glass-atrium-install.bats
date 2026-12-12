@@ -493,3 +493,129 @@ seed_symlinked_target_dir() {
     [[ "${booted}" == "${shared}" ]] || { echo "diverges on '${input}': install=${booted} shared=${shared}"; return 1; }
   done
 }
+
+# Downgrade guard, pre-source hash checks and argument parsing. These cases stop at
+# or before verify_bundle, so a `uname` stub that answers Darwin lets them run on any
+# runner; the full install they set up first goes through the same stub.
+fake_darwin() {
+  mkdir -p "${WORK}/fakebin"
+  cat >"${WORK}/fakebin/uname" <<'UNAME'
+#!/bin/sh
+if [ "${1:-}" = "-s" ]; then echo Darwin; exit 0; fi
+exec /usr/bin/uname "$@"
+UNAME
+  chmod +x "${WORK}/fakebin/uname"
+  PATH="${WORK}/fakebin:${PATH}"
+}
+
+# run_install plus extra command-line arguments.
+run_install_args() {
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+    GA_DIR="${TARGET}" \
+    GA_NO_RUN=1 \
+    GA_FARM_CALL_LOG="${WORK}/farm-calls.log" \
+    GA_INSTALL_SRC_BUNDLE="${RELEASE}/bundle.tar.gz" \
+    GA_INSTALL_SRC_MANIFEST="${RELEASE}/manifest.json" \
+    bash "${INSTALL_SH}" "$@"
+}
+
+@test "install: a release older than the installed version is refused (exit 21), nothing written" {
+  fake_darwin
+  build_release "1.4.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.3.9"
+  run_install
+  [ "${status}" -eq 21 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'older than the installed version (1.4.0)'* ]] || return 1
+  [[ "${output}" == *'--allow-downgrade'* ]] || return 1
+  [[ "${output}" != *'Verifying per-file SHA-256'* ]] || return 1
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.4.0" ]] || return 1
+}
+
+@test "install: --allow-downgrade and GA_ALLOW_DOWNGRADE=1 both let an older release through" {
+  fake_darwin
+  build_release "2.0.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.10.0"
+  run_install_args --allow-downgrade
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'Downgrading'*'2.0.0 -> 1.10.0'* ]] || return 1
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.10.0" ]] || return 1
+
+  build_release "1.9.0"
+  GA_ALLOW_DOWNGRADE=1 run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.9.0" ]] || return 1
+}
+
+@test "install: a newer release and a non-numeric version are not treated as downgrades" {
+  fake_darwin
+  build_release "1.2.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.10.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" != *'older than the installed version'* ]] || return 1
+  build_release "nightly"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'downgrade check skipped'* ]] || return 1
+}
+
+@test "install: version ordering compares numeric parts and ignores a pre-release suffix" {
+  local fn="${BATS_TEST_TMPDIR}/version-is-older.sh"
+  awk '/^version_is_older\(\) \{/ { f = 1 } f { print } f && /^}/ { exit }' "${INSTALL_SH}" >"${fn}"
+  [[ -s "${fn}" ]] || { echo "install.sh defines no version_is_older"; return 1; }
+  # shellcheck source=/dev/null
+  source "${fn}"
+  version_is_older 1.9.0 1.10.0
+  version_is_older 1.2 1.2.1
+  version_is_older 0.9.9-rc1 1.0.0
+  run version_is_older 1.10.0 1.9.0
+  [ "${status}" -eq 1 ]
+  run version_is_older 1.0.0 1.0.0-test
+  [ "${status}" -eq 1 ]
+  run version_is_older 1.0 1.0.0
+  [ "${status}" -eq 1 ]
+  run version_is_older nightly 1.0.0
+  [ "${status}" -eq 2 ]
+  run version_is_older 1.0.0 unknown
+  [ "${status}" -eq 2 ]
+}
+
+@test "install: a bundle spine whose bytes differ from the manifest is refused before it is sourced" {
+  fake_darwin
+  build_release "1.0.0-test"
+  # Replace the spine in the bundle with a script that would leave a marker if it ran.
+  printf 'touch "%s"\n' "${WORK}/spine-ran" >"${SRC}/scripts/lib/apply-spine.sh"
+  tar -czf "${RELEASE}/bundle.tar.gz" -C "${SRC}" -T "${RELEASE}/filelist.txt"
+  run_install
+  [ "${status}" -eq 15 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'hash mismatch for the bundle'*'scripts/lib/apply-spine.sh'* ]] || return 1
+  [ ! -e "${WORK}/spine-ran" ] || return 1
+  [ ! -e "${TARGET}" ] || return 1
+}
+
+@test "install: a bundle path guard whose bytes differ from the manifest is refused before loading" {
+  fake_darwin
+  build_release "1.0.0-test"
+  printf 'touch "%s"\n' "${WORK}/guard-ran" >"${SRC}/scripts/lib/path-guard.sh"
+  tar -czf "${RELEASE}/bundle.tar.gz" -C "${SRC}" -T "${RELEASE}/filelist.txt"
+  run_install
+  [ "${status}" -eq 15 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'scripts/lib/path-guard.sh'* ]] || return 1
+  [ ! -e "${WORK}/guard-ran" ] || return 1
+  [ ! -e "${TARGET}" ] || return 1
+}
+
+@test "install: an unknown argument exits 22 before anything is fetched" {
+  fake_darwin
+  build_release "1.0.0-test"
+  run_install_args --frobnicate
+  [ "${status}" -eq 22 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'unknown argument: --frobnicate'* ]] || return 1
+  [ ! -e "${TARGET}" ] || return 1
+}

@@ -1,6 +1,6 @@
-// flow-extractor unit tests — split-label edge 문법(`A -- "l" --> B` 계열) + hyphen node-id + parse-drift observability.
+// flow-extractor unit tests — split-label edge syntax (the `A -- "l" --> B` family) + hyphen node-id + parse-drift observability.
 // Runner: npx tsx --test test/architecture.flow-extractor.test.ts
-// No DB dependency — pure parser unit test + SoT(DIAGRAMS) parity 검증.
+// No DB dependency — pure parser unit test + SoT (DIAGRAMS) parity check.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,8 +28,8 @@ function extract(mermaidSource: string): ExtractedFlow {
   });
 }
 
-// 시맨틱 edge 1개당 closing token 정확히 1개: solid(compact `-->` · split `-- l -->`) → `-->`,
-// dotted(compact `-.->` · split `-. l .->`) → `.->`, thick → `==>`. skip op(~~~/--o/--x)는 비포함.
+// Exactly 1 closing token per semantic edge: solid (compact `-->` · split `-- l -->`) → `-->`,
+// dotted (compact `-.->` · split `-. l .->`) → `.->`, thick → `==>`. Skip ops (~~~/--o/--x) are not included.
 function countSourceArrows(mermaidSource: string): number {
   return (
     (mermaidSource.match(/-->/g) ?? []).length +
@@ -38,7 +38,7 @@ function countSourceArrows(mermaidSource: string): number {
   );
 }
 
-test("split-label solid: A -- \"label\" --> B → 1 edge + label 보존", () => {
+test("split-label solid: A -- \"label\" --> B → 1 edge + label preserved", () => {
   const out = extract('flowchart LR\n    A -- "위임 (CID)" --> B');
   assert.equal(out.edges.length, 1);
   const edge = out.edges[0];
@@ -69,7 +69,7 @@ test("split-label thick: A == \"label\" ==> B → data_flow", () => {
   assert.equal(edge.label, "payload");
 });
 
-test("split-label unquoted: A -- handoff --> B → label 보존", () => {
+test("split-label unquoted: A -- handoff --> B → label preserved", () => {
   const out = extract("flowchart LR\n    A -- handoff --> B");
   assert.equal(out.edges.length, 1);
   const edge = out.edges[0];
@@ -77,7 +77,7 @@ test("split-label unquoted: A -- handoff --> B → label 보존", () => {
   assert.equal(edge.label, "handoff");
 });
 
-test("split-label label 내 hyphen: -- \"2-tier 갱신\" --> 파싱", () => {
+test("split-label hyphen inside label: -- \"2-tier update\" --> parses", () => {
   const out = extract('flowchart LR\n    from_improvement -- "2-tier (auto/safety) 지침 갱신" --> agents');
   assert.equal(out.edges.length, 1);
   const edge = out.edges[0];
@@ -93,7 +93,7 @@ test("chained: A -- \"x\" --> B --> C → 2 edges", () => {
   assert.equal(out.edges[1]?.to, "t.C");
 });
 
-test("hyphen node-id: node def + edge 양쪽에서 추출", () => {
+test("hyphen node-id: extracted from both node defs and edges", () => {
   const out = extract(
     "flowchart LR\n" +
       "    design-designer[design-designer · HTML Co-Emission]\n" +
@@ -107,26 +107,26 @@ test("hyphen node-id: node def + edge 양쪽에서 추출", () => {
   assert.equal(out.edges[0]?.to, "t.intel-reporter");
 });
 
-test("compact 회귀: pipe label + 무공백 edge 유지", () => {
+test("compact regression: pipe label + spaceless edge kept", () => {
   const piped = extract("flowchart LR\n    request_branch -->|HTML 명시| exposed_html");
   assert.equal(piped.edges.length, 1);
   assert.equal(piped.edges[0]?.label, "HTML 명시");
 
-  // 무공백 `A-->B` — hyphen id 확장이 bare-id 의 op 침식을 일으키지 않는지.
+  // Spaceless `A-->B` — whether the hyphen-id extension makes the bare id eat the op.
   const compactNoSpace = extract("flowchart LR\n    A-->B");
   assert.equal(compactNoSpace.edges.length, 1);
   assert.equal(compactNoSpace.edges[0]?.from, "t.A");
   assert.equal(compactNoSpace.edges[0]?.to, "t.B");
 });
 
-test("skip op (--o/--x/~~~): 시맨틱 edge 미생성 + unmappedLabels 기록 유지", () => {
+test("skip op (--o/--x/~~~): no semantic edge created + unmappedLabels record kept", () => {
   const out = extract("flowchart LR\n    A --o B\n    C --x D\n    E ~~~ F");
   assert.equal(out.edges.length, 0);
   const skipped = out.unmappedLabels.filter((l) => l.startsWith("edge-op-skipped:"));
   assert.equal(skipped.length, 3);
 });
 
-test("observability: 미인식 line → unmappedLabels 에 line-not-recognized 기록", () => {
+test("observability: unrecognized line → line-not-recognized recorded in unmappedLabels", () => {
   const out = extract("flowchart LR\n    ???");
   assert.ok(
     out.unmappedLabels.some((l) => l === "line-not-recognized: ???"),
@@ -134,7 +134,7 @@ test("observability: 미인식 line → unmappedLabels 에 line-not-recognized �
   );
 });
 
-test("containment guard: child --> 자기 subgraph edge 제외 + cross-boundary edge 보존", () => {
+test("containment guard: child --> own-subgraph edge excluded + cross-boundary edge kept", () => {
   const out = extract(
     "flowchart LR\n" +
       '    subgraph daemon["Scheduled background jobs (daemons)"]\n' +
@@ -143,17 +143,17 @@ test("containment guard: child --> 자기 subgraph edge 제외 + cross-boundary 
       "    daemon --> orch\n" +
       "    autoagent_d --> daemon",
   );
-  // containment edge(autoagent_d --> 자기 컨테이너 daemon) 제외, cross-boundary daemon --> orch 보존.
+  // containment edge (autoagent_d --> its own container daemon) excluded, cross-boundary daemon --> orch kept.
   assert.equal(out.edges.length, 1);
   assert.equal(out.edges[0]?.from, "t.daemon");
   assert.equal(out.edges[0]?.to, "t.orch");
   assert.ok(
     !out.edges.some((e) => e.from === "t.autoagent_d" && e.to === "t.daemon"),
-    "containment edge 가 남아 bare-id 로 누출됨",
+    "containment edge remained and leaked as a bare id",
   );
 });
 
-test("containment guard: subgraph 사람 라벨 + membership 파싱", () => {
+test("containment guard: subgraph human label + membership parsed", () => {
   const out = extract(
     "flowchart LR\n" +
       '    subgraph daemon["Scheduled background jobs (daemons)"]\n' +
@@ -167,21 +167,21 @@ test("containment guard: subgraph 사람 라벨 + membership 파싱", () => {
   assert.ok(daemonSg.members.includes("autoagent_d"));
 });
 
-test("container-endpoint label backfill: 실 DIAGRAMS 의 bare container id endpoint → 사람 라벨", () => {
-  // cross-subgraph edge(예: `daemon --> orch`)의 subgraph-id endpoint 는 bare-fallback node 로
-  // 등록되므로, backfill 후 connection row 가 bare id 대신 subgraph 사람 라벨을 표시해야 한다.
+test("container-endpoint label backfill: bare container id endpoints in the real DIAGRAMS → human labels", () => {
+  // The subgraph-id endpoint of a cross-subgraph edge (e.g. `daemon --> orch`) is registered as a bare-fallback node,
+  // so after backfill the connection row must show the subgraph's human label instead of the bare id.
   const entry = DIAGRAMS.find((d) => d.slug === "v2-overview-entry");
   assert.ok(entry !== undefined);
   const out = extract(entry.mermaid_source);
   const byId = new Map(out.nodes.map((n) => [n.id, n]));
 
-  // orch 는 `repo --> orch` 등에서 endpoint 로 참조되는 subgraph 컨테이너 — bare "orch" 가 아니어야 함.
+  // orch is a subgraph container referenced as an endpoint in `repo --> orch` etc. — must not be a bare "orch".
   assert.equal(byId.get("orch")?.label, "Orchestrator (main session)");
   assert.equal(byId.get("daemon")?.label, "Scheduled background jobs (daemons)");
   assert.equal(byId.get("agents")?.label, "Specialist agents");
   assert.equal(byId.get("hooks")?.label, "Safety checks & tracking");
 
-  // 어떤 노드도 subgraph id 로 폴백된 bare 라벨을 갖지 않는다.
+  // No node has a bare label that fell back to a subgraph id.
   const subgraphIds = new Set(out.subgraphs.map((sg) => sg.id));
   const bareContainerNodes = out.nodes.filter(
     (n) => subgraphIds.has(n.id) && n.label === n.id,
@@ -189,26 +189,26 @@ test("container-endpoint label backfill: 실 DIAGRAMS 의 bare container id endp
   assert.deepEqual(
     bareContainerNodes.map((n) => n.id),
     [],
-    "backfill 후 bare container-id 라벨이 남음",
+    "a bare container-id label remains after backfill",
   );
 });
 
-// ADR-20 — 그려지는 라벨의 문자열 자체를 못 박음. 이 자리가 비어 있어서 감축본에 넣은 `<br/>` 이
-// 상세 패널의 이름과 Layer 칸에 `Self-improvement · daemon` 으로 나가는 동안 어떤 테스트도
-// 붉어지지 않았음: 계수기는 태그를 지운 뒤 글자 수만 세고, 렌더 하네스는 SVG 의 textContent 를
-// 보며, 위의 절들은 source 만 봄 — drawn 의 '파싱된 라벨'을 보는 계기가 하나도 없었음.
+// ADR-20 — pin the drawn label strings themselves. This place was empty, so while the `<br/>` put into the reduced version
+// went out to the detail panel's name and Layer fields as `Self-improvement · daemon`, no test
+// turned red: the counter counts only characters after stripping tags, the render harness looks at the SVG's textContent,
+// and the clauses above look only at the source — there was no gauge looking at drawn's 'parsed labels'.
 //
-// 계기는 리터럴 목록이 아니라 source 와의 동치임: `<br/>` 은 그리는 폭을 줄이려고 낱말 사이에
-// 넣은 soft-wrap 이므로, 접고 나면 감축본은 source 가 선언한 그 문자열이어야 함. 리터럴을 여기
-// 다시 적으면 감축본이 바뀔 때마다 두 사본을 함께 고쳐야 하고, 둘이 함께 틀리면 초록이 됨.
+// The gauge is equivalence with the source, not a literal list: `<br/>` is a soft-wrap inserted between words to narrow
+// the drawn width, so once folded the reduced version must be the very string the source declared. Rewriting literals here
+// would mean fixing both copies every time the reduced version changes, and if both were wrong together it would be green.
 test("ADR-20 the drawn map's node labels read exactly as the source declares them", () => {
   const drawn = extract(CANONICAL_MAP.mermaid_drawn);
   const entry = DIAGRAMS.find((d) => d.slug === CANONICAL_MAP.slug);
   assert.ok(entry, `fixture precondition: source entry for slug '${CANONICAL_MAP.slug}' must exist`);
   const source = extract(entry.mermaid_source);
 
-  // 공허 방지 — 감축본에 soft-wrap 이 실제로 들어 있어야 이 절이 무언가를 잼.
-  // 줄바꿈이 사라진 날 이 단언이 붉어지며 "이제 이 시험은 아무것도 재지 않는다" 를 알림.
+  // Vacuity guard — this clause measures something only if the reduced version really contains soft-wraps.
+  // The day the line breaks disappear, this assertion turns red to announce "this test no longer measures anything".
   assert.match(
     CANONICAL_MAP.mermaid_drawn,
     /<br\s*\/?>/i,
@@ -220,13 +220,13 @@ test("ADR-20 the drawn map's node labels read exactly as the source declares the
   ]);
 
   const divergent: string[] = [];
-  // 존 id 로 참조된 끝점 노드는 존 제목을 이어받음 — 존 제목은 아래 한 낱말 절이 잼
+  // An endpoint node referenced by zone id inherits the zone title — zone titles are measured by the one-word clause below
   const zoneIds = new Set(drawn.subgraphs.map((g) => g.id));
   const drawnNodes = drawn.nodes.filter((n) => !zoneIds.has(n.id));
   for (const drawnLabelled of drawnNodes.map((n) => ({ id: n.id, label: n.label }))) {
     const expected = sourceLabels.get(drawnLabelled.id);
-    // drawn id 집합 ⊆ source id 집합은 architecture.budget.test.ts 의 부분집합 잠금(차집합이 정확히 원장)이 지킴.
-    // 여기서는 짝을 찾은 것만 대조 — 하나도 못 찾으면 아래 개수 절이 붉어짐.
+    // drawn id set ⊆ source id set is guarded by architecture.budget.test.ts's subset lock (the difference is exactly the ledger).
+    // Here only matched pairs are compared — if none are found, the count clause below turns red.
     if (expected === undefined) continue;
     if (expected !== drawnLabelled.label)
       divergent.push(`${drawnLabelled.id}: drawn ${JSON.stringify(drawnLabelled.label)} vs source ${JSON.stringify(expected)}`);
@@ -241,8 +241,8 @@ test("ADR-20 the drawn map's node labels read exactly as the source declares the
   );
 });
 
-// 존 제목은 한 낱말 표시명 — 두 낱말 이상이면 폭에 묶인 지도가 한 줄에 한 낱말씩 쌓음.
-// source 의 전체 문구는 화면이 존의 툴팁·접근명으로 실음 (architecture.map-fit.e2e 가 그 짝을 잼).
+// Zone titles are one-word display names — with two or more words, the width-bound map stacks one word per line.
+// The source's full phrase is carried by the screen as the zone's tooltip/accessible name (architecture.map-fit.e2e measures that pairing).
 test("the drawn map's zone titles are one word each", () => {
   const zones = extract(CANONICAL_MAP.mermaid_drawn).subgraphs;
   assert.ok(zones.length > 0, "fixture precondition: the drawn map must declare zones");
@@ -253,8 +253,8 @@ test("the drawn map's zone titles are one word each", () => {
   );
 });
 
-// 같은 결함의 나머지 반쪽 — 엣지 라벨은 sanitize 를 거치지 않아 원문 마크업이 API 응답과
-// unmapped_labels 까지 그대로 나갔음. FlowList 가 `f.label` 을 글자로 그리므로 화면까지 닿는 길임.
+// The other half of the same defect — edge labels didn't go through sanitize, so raw markup went out as is to the API response
+// and unmapped_labels. FlowList draws `f.label` as text, so the path reaches the screen.
 test("ADR-20 no drawn label reaches the payload carrying raw markup", () => {
   const drawn = extract(CANONICAL_MAP.mermaid_drawn);
 
@@ -265,7 +265,7 @@ test("ADR-20 no drawn label reaches the payload carrying raw markup", () => {
     ...drawn.unmappedLabels.map((u, i) => ({ where: `unmapped[${i}]`, text: u })),
   ];
 
-  // 엣지 라벨이 하나라도 있어야 그 절이 무언가를 잼 — 없으면 공허함.
+  // There must be at least one edge label for that clause to measure anything — otherwise it is vacuous.
   assert.ok(
     drawn.edges.some((e) => (e.label ?? "") !== ""),
     "fixture precondition: the drawn map must carry at least one labelled edge",
@@ -279,7 +279,7 @@ test("ADR-20 no drawn label reaches the payload carrying raw markup", () => {
   );
 });
 
-test("containment guard: 컨테이너-as-source containment 도 제외 (from-side)", () => {
+test("containment guard: container-as-source containment also excluded (from-side)", () => {
   const out = extract(
     "flowchart LR\n" +
       '    subgraph grp["Group"]\n' +
@@ -290,7 +290,7 @@ test("containment guard: 컨테이너-as-source containment 도 제외 (from-sid
   assert.equal(out.edges.length, 0);
 });
 
-test("SoT parity: 다이어그램별 parsed edge 수 == source arrow 수", () => {
+test("SoT parity: parsed edge count per diagram == source arrow count", () => {
   for (const diagram of DIAGRAMS) {
     const out = extract(diagram.mermaid_source);
     const arrows = countSourceArrows(diagram.mermaid_source);
@@ -302,7 +302,7 @@ test("SoT parity: 다이어그램별 parsed edge 수 == source arrow 수", () =>
   }
 });
 
-test("SoT parity: parse drift 없음 (line-not-recognized / edge-line-* 0건)", () => {
+test("SoT parity: no parse drift (0 line-not-recognized / edge-line-*)", () => {
   for (const diagram of DIAGRAMS) {
     const out = extract(diagram.mermaid_source);
     const drift = out.unmappedLabels.filter(
@@ -312,20 +312,20 @@ test("SoT parity: parse drift 없음 (line-not-recognized / edge-line-* 0건)", 
   }
 });
 
-// 분류 parity oracle — 라벨은 LABEL_RULES/NODE_TYPE_RULES/roleForSyntheticSubgraph 키워드와 결합:
-// 라벨 문구 수정이 keyword substring 을 건드리면 edge_type/node type/layer role 이 소리 없이 재분류된다
-// (deriveEdgeType keyword-miss 는 unmappedLabels 로만 흘러 drift 테스트에 안 걸림 → 히스토그램 고정이 회귀망).
-// 라벨/키워드를 의도적으로 바꿀 때는 아래 기대값을 같은 변경에서 갱신할 것.
+// Classification parity oracle — labels are coupled to the LABEL_RULES/NODE_TYPE_RULES/roleForSyntheticSubgraph keywords:
+// if a label wording change touches a keyword substring, edge_type/node type/layer role are silently reclassified
+// (deriveEdgeType keyword misses only flow into unmappedLabels and aren't caught by the drift test → pinning the histogram is the regression net).
+// When intentionally changing labels/keywords, update the expected values below in the same change.
 const CLASSIFICATION_ORACLE: Record<
   string,
   { edges: Record<string, number>; nodes: Record<string, number>; roles: Record<string, number> }
 > = {
-  // canonical 맵은 payload 가 drawn 을 실어 나름 — 이 오라클 한 줄만 drawn 계측이고 나머지 여섯은 source 계측임.
-  // drawn 이 명령의 흐름이 된 뒤의 값(ADR-6): `repo` 가 빠져 store 가 하나 줄고, 데이터 존 + `pg_db` 가 들어와
-  // store 가 둘 늘며(존 id 가 엣지 endpoint 로 참조돼 노드로도 등록됨), `saves results` 가 data_flow 로 분류됨.
-  // B2-1 이 내보내기 마디를 더한 뒤(ADR-14): `doc_export` 가 external 하나를 세우고(ADR-17 의 분류 규칙),
-  // export 존 id 가 엣지 endpoint 로 참조돼 agent 노드가 하나 늘며 execution 레이어도 하나 늘어남.
-  // `renders stored content` 의 `content` 가 기존 data_flow 키워드라 두 번째 data_flow 가 됨.
+  // For the canonical map the payload carries drawn — only this oracle row measures drawn; the other six measure the source.
+  // Values after drawn became the command flow (ADR-6): `repo` dropped, so one fewer store; the data zone + `pg_db` came in,
+  // so two more stores (the zone id is referenced as an edge endpoint, so it is registered as a node too), and `saves results` is classified data_flow.
+  // After B2-1 added the export step (ADR-14): `doc_export` stands up one external (ADR-17's classification rule),
+  // the export zone id is referenced as an edge endpoint, adding one agent node and one execution layer.
+  // `content` in `renders stored content` is an existing data_flow keyword, so it becomes the second data_flow.
   "v2-overview-entry": {
     edges: { control_flow: 5, data_flow: 2 },
     nodes: { agent: 7, daemon: 3, hook: 2, store: 2, external: 1 },
@@ -333,7 +333,7 @@ const CLASSIFICATION_ORACLE: Record<
   },
   "v2-overview-data": {
     edges: { control_flow: 17, data_flow: 1 },
-    // data 컨테이너 endpoint 라벨이 "…glass_atrium DB" 로 backfill → "DB" 키워드로 store 분류(agent 아님).
+    // The data container endpoint label is backfilled to "…glass_atrium DB" → classified store via the "DB" keyword (not agent).
     nodes: { agent: 11, gateway: 2, hook: 1, store: 3 },
     roles: { data: 1, execution: 3, feedback: 2, monitoring: 1 },
   },
@@ -372,7 +372,7 @@ function histogram(values: readonly string[]): Record<string, number> {
   return out;
 }
 
-test("SoT parity: 다이어그램별 edge_type/node type/layer role 히스토그램 == oracle", async () => {
+test("SoT parity: edge_type/node type/layer role histogram per diagram == oracle", async () => {
   resetArchitectureCache();
   const { doc } = await getArchitecture(silentLogger);
   assert.equal(doc.diagrams.diagrams.length, Object.keys(CLASSIFICATION_ORACLE).length);
@@ -397,24 +397,24 @@ test("SoT parity: 다이어그램별 edge_type/node type/layer role 히스토그
   }
 });
 
-// canonical 슬러그의 source 계측 — 위 payload 오라클 행은 drawn 을 재므로
-// mermaid_source 쪽 라벨/키워드 재분류 감시망이 비어 있음. 이 행이 그 구간을 메움.
-// 세 축 모두 실음 — edge 만 재면 canonical 의 mermaid_source node type/layer role 재분류가 무계측으로 남음.
+// Source measurement for the canonical slug — the payload oracle row above measures drawn, so
+// the reclassification watch on mermaid_source labels/keywords was empty. This row fills that gap.
+// Carries all three axes — measuring only edges would leave canonical mermaid_source node type/layer role reclassification unmeasured.
 const CANONICAL_SOURCE_ORACLE: {
   edges: Record<string, number>;
   nodes: Record<string, number>;
   roles: Record<string, number>;
 } = {
-  // ADR-7 흡수 후: `to_data` 경계 노드가 데이터 존 + `pg_db` 로 교체되어 agent 가 하나 줄고 store 가 둘 늘며
-  // 존 라벨의 `DB` 키워드가 store 를, 존 제목의 `Data` 가 data 역할을 각각 부름. 엣지는 목적지만 바뀌어 불변.
-  // B2-1 의 내보내기 마디(ADR-14) 뒤: `doc_export` 가 external 을 세우고 export 존 id 가 endpoint 로
-  // 참조돼 agent 가 하나 늘며 execution 역할도 하나 늚. `renders stored content` 가 둘째 data_flow 임.
+  // After the ADR-7 absorption: the `to_data` boundary node was replaced by the data zone + `pg_db`, so one fewer agent and two more stores;
+  // the zone label's `DB` keyword calls store and the zone title's `Data` calls the data role. Edges only changed destination, so unchanged.
+  // After B2-1's export step (ADR-14): `doc_export` stands up an external and the export zone id is referenced as an endpoint,
+  // adding one agent and one execution role. `renders stored content` is the second data_flow.
   edges: { control_flow: 6, data_flow: 2, writes_to: 1 },
   nodes: { agent: 8, daemon: 3, external: 1, gateway: 1, hook: 2, store: 3 },
   roles: { data: 1, execution: 4, orchestration: 2 },
 };
 
-test("canonical mermaid_source 의 edge_type/node type/layer role 히스토그램 == source oracle", () => {
+test("canonical mermaid_source edge_type/node type/layer role histogram == source oracle", () => {
   const src = DIAGRAMS.find((d) => d.slug === "v2-overview-entry");
   assert.ok(src !== undefined);
   const out = extract(src.mermaid_source);
@@ -426,16 +426,16 @@ test("canonical mermaid_source 의 edge_type/node type/layer role 히스토그�
   );
 });
 
-test("AC-B2-1f `doc_export` 는 external 로 분류되고 그 규칙이 다른 노드를 재분류하지 않음", () => {
-  // 노드 type 은 payload 의 FlowNode.type 으로 나감 — 분류가 틀리면 거짓 type 이 실림.
-  // 규칙이 없으면 `doc_export` 는 어느 키워드에도 안 걸려 shape 폴백으로 `agent` 가 됨 (ADR-17).
+test("`doc_export` is classified external and that rule reclassifies no other node", () => {
+  // The node type goes out as the payload's FlowNode.type — a wrong classification carries a false type.
+  // Without the rule `doc_export` hits no keyword and becomes `agent` via the shape fallback (ADR-17).
   const drawnNodes = extract(CANONICAL_MAP.mermaid_drawn).nodes;
   const exported = drawnNodes.find((n) => n.id.endsWith("doc_export"));
   assert.ok(exported !== undefined, "the drawn flow declares no `doc_export` node");
   assert.equal(inferFlowNodeType(exported), "external");
 
-  // 무영향성을 값으로 남김 — 규칙은 키워드 적중에서만 발화하므로, 적중 집합이 `doc_export` 뿐이면
-  // 나머지 전원에 대해 규칙은 구조적으로 no-op 임. 출하 소스에 `browser` 류 라벨이 새로 들어오면 붉어짐.
+  // Record the no-impact as a value — the rule fires only on keyword hits, so if the hit set is only `doc_export`,
+  // the rule is structurally a no-op for everyone else. If a `browser`-like label newly enters the shipped source, this turns red.
   const KEYWORDS = ["chromium", "headless", "browser"];
   const hits: string[] = [];
   let total = 0;
@@ -453,8 +453,8 @@ test("AC-B2-1f `doc_export` 는 external 로 분류되고 그 규칙이 다른 �
   assert.deepEqual(hits, ["v2-overview-entry:doc_export", "drawn:doc_export"]);
 });
 
-// 방향 토큰 재작성기 — 헤더 줄의 방향만 바꾸고 본문은 손대지 않음.
-// 헤더 탐색은 production 의 getDiagramHeaderIndex 하나를 씀 — 같은 정규식이 테스트에만 살아 있던 상태를 끝냄.
+// Direction token rewriter — changes only the header line's direction and leaves the body alone.
+// Header lookup uses production's single getDiagramHeaderIndex — ends the state where the same regex lived only in the test.
 function getHeaderIndex(mermaid: string): number {
   const at = getDiagramHeaderIndex(mermaid);
   assert.notEqual(at, -1, "canonical must carry a flowchart header");
@@ -468,14 +468,14 @@ function withDirection(mermaid: string, direction: string): string {
   return lines.join("\n");
 }
 
-/** 헤더를 뺀 나머지 줄 — "헤더 한 줄만 건드렸다" 를 헤더 위치와 무관하게 재는 비교 대상. */
+/** Lines except the header — the comparison target for "only the one header line was touched", regardless of header position. */
 function withoutHeader(mermaid: string): string[] {
   const lines = mermaid.split("\n");
   lines.splice(getHeaderIndex(mermaid), 1);
   return lines;
 }
 
-test("방향 비의존: canonical drawn 은 LR/TD 에서 동일한 nodes/edges/subgraphs/unmapped 를 냄", () => {
+test("direction-independent: canonical drawn yields identical nodes/edges/subgraphs/unmapped under LR/TD", () => {
   const drawn = CANONICAL_MAP.mermaid_drawn;
   const lr = withDirection(drawn, "LR");
   const td = withDirection(drawn, "TD");
@@ -484,12 +484,12 @@ test("방향 비의존: canonical drawn 은 LR/TD 에서 동일한 nodes/edges/s
 
   const fromLr = extract(lr);
   const fromTd = extract(td);
-  // 공허한 통과 방지 — 빈 추출끼리 같다는 결론은 방향 비의존의 증거가 아님.
+  // Vacuous-pass guard — concluding that two empty extractions are equal is no evidence of direction independence.
   assert.ok(fromLr.nodes.length > 0 && fromLr.edges.length > 0, "canonical must extract nodes and edges");
   assert.deepEqual(fromTd.nodes, fromLr.nodes);
   assert.deepEqual(fromTd.edges, fromLr.edges);
   assert.deepEqual(fromTd.subgraphs, fromLr.subgraphs);
   assert.deepEqual(fromTd.unmappedLabels, fromLr.unmappedLabels);
-  // 체크인된 방향의 실물도 같은 추출 — 헤더 방향이 무엇이든 그래프 구조가 고정임.
+  // The checked-in direction's real output is the same extraction too — the graph structure is fixed whatever the header direction.
   assert.deepEqual(extract(drawn).edges, fromLr.edges);
 });

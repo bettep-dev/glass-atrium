@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit) — advisory detection of prompt-injection patterns
-# On detection: STDERR warning (emit_error) + exit 0 (no block · no stdout JSON)
+# On detection: STDERR warning (emit_error) + stdout additionalContext note + exit 0 (no block)
 # On error: no output + exit 0 (never block tool execution)
 #
 # Channel (shared-hook-capability-contract.md):
@@ -8,7 +8,9 @@
 #   approve/block ("advisory" is rejected → "Hook JSON output validation failed
 #   — (root): Invalid input"). A non-blocking advisory emits via emit_error
 #   STDERR only → schema-safe. Precedent: validate-scope-drift.sh /
-#   validate-large-diff.sh.
+#   validate-large-diff.sh. stderr at exit 0 never reaches the model, so each
+#   detection also returns a factual note as stdout additionalContext
+#   (hook_flush_advisory), delivered next to the tool result.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -134,6 +136,8 @@ if printf '%s\n' "${LOWER_CONTENT}" | drain_after grep -qiE "${EN_ALTERNATION}";
     "프롬프트 인젝션 패턴 감지" \
     "Verify content is intentional; not an injection attempt" \
     "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+  hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (English). Check that the text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -146,6 +150,8 @@ if printf '%s\n' "${CONTENT}" | drain_after grep -qE "${KO_ALTERNATION}"; then
     "프롬프트 인젝션 패턴 감지 (한국어)" \
     "Verify content is intentional; not an injection attempt" \
     "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+  hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (Korean). Check that the text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -158,6 +164,8 @@ if printf '%s\n' "${CONTENT}" | drain_after grep -qF "${b64_grep_args[@]}"; then
     "인코딩된 인젝션 마커 감지" \
     "Verify base64/encoded payload is intentional, not an evasion attempt" \
     "base64/인코딩 페이로드가 의도된 것인지 확인하세요; 우회 시도가 아닌지 점검"
+  hook_add_advisory "SEC-072: the content of this write contains an encoded marker that is often used to hide instructions. Check that the encoded text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -171,6 +179,8 @@ if [[ "${ZW_FLAG}" == "1" ]]; then
     "유니코드 비정상 문자 감지" \
     "Verify zero-width/invisible characters are intentional" \
     "제로 폭/보이지 않는 문자가 의도된 것인지 확인하세요"
+  hook_add_advisory "SEC-071: the content of this write contains zero-width or other invisible Unicode characters. Check that they are intended. Non-blocking."
+  hook_flush_advisory PreToolUse
 fi
 # Clean (0) or tooling failure (empty) → no advisory. Never block.
 exit 0
