@@ -4848,8 +4848,11 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
         touches = True
     # Also detect frontmatter touches by scanning the diff itself for identity field changes.
     # A '+' line containing 'name:' or 'tools:' etc. at column ≤4 signals frontmatter.
+    # The key-name scan is the secondary signal; where the diff LANDS is the deciding one.
     if not touches and diff:
-        touches = _diff_touches_frontmatter(diff)
+        touches = _diff_touches_frontmatter(diff) or _diff_lands_in_frontmatter(
+            diff, target_file
+        )
 
     # Storage entry -- REFUSE past the bound, never truncate (see
     # STORED_DIFF_CHAR_LIMIT for why a partial diff is the worse outcome). Stored
@@ -4898,6 +4901,24 @@ def _diff_touches_frontmatter(diff: str) -> bool:
         rf"^[+-]\s*({'|'.join(re.escape(k) for k in FRONTMATTER_IDENTITY_FIELDS)})\s*:"
     )
     return any(pattern.match(line) for line in _get_diff_lines(diff))
+
+
+def _diff_lands_in_frontmatter(diff: str, target: Path) -> bool:
+    """Positional frontmatter signal: does the diff change the target's frontmatter span?
+
+    WHY beside the key-name scan: that scan knows seven identity keys at column <= 4, so a
+    key outside the list (permissionMode, hooks) or one written quoted lands in the
+    frontmatter while reading as a body edit — and a body edit is the auto-apply tier.
+    Position has no such list: landing_zone_guard applies the diff to a scratch copy and
+    compares the span from line 1 through the line after the closing fence.
+
+    Fail-closed: with the guard module missing the answer is True, the human-gated tier.
+    """
+    if not diff.strip():
+        return False
+    if _LANDING_ZONE_GUARD_IMPORT_EXC is not None:
+        return True
+    return landing_zone_guard.touches_frontmatter(diff, str(target))
 
 
 # -- T3/T4: corpus-size telemetry + prose-only-add detection ----------------
@@ -5415,7 +5436,9 @@ def classify_patch_area(
 
     # --- frontmatter dry-run ----------------------------------------------
 
-    if patch.touched_frontmatter:
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, target_agent_path
+    ):
         return "frontmatter-dryrun"
 
     # --- body-auto (final gate) -------------------------------------------
@@ -5461,7 +5484,9 @@ def classify_safety_tier(patch: PatchProposal) -> str:
     # Trigger 3: frontmatter identity touched (already implied by
     # touched_frontmatter flag; classify_patch_area defers to dry-run, but
     # we still surface 'safety' for downstream user-approval routing).
-    if patch.touched_frontmatter:
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, Path(patch.target_file or "")
+    ):
         return "safety"
 
     # Trigger 1: sensitive target path. Shared primitive — same matcher the

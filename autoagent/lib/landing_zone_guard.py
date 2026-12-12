@@ -18,6 +18,7 @@ Two layers, both must pass:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -220,6 +221,81 @@ def _get_outside_spans(data: bytes):
         pos = e
     spans.append(data[pos:])
     return (len(spans) - 1, spans, (data.count(begin), data.count(end)))
+
+
+def touches_frontmatter(diff_text: str, target_path: str) -> bool:
+    """True when the diff changes the target's frontmatter span or the line abutting it.
+
+    Decided by POSITION, never by key name: the span is line 1 (`---`) through the closing
+    `---`, plus the one line after it. A key the daemon has no name for (permissionMode,
+    hooks, a quoted or indented identity key) is frontmatter because of where it lands.
+    - the diff applies to a scratch copy: the span before and after is compared, so a hunk
+      git relocates by context is judged where it lands, not where its header claims.
+    - the diff does not apply, or names another path: the hunk headers' own line numbers
+      decide (static reading) — such a diff lands nowhere today, the reading is a hint.
+    - the target is not a regular file: nothing can land, False.
+    - the target cannot be read: True (fail-closed, a human looks).
+    """
+    if not diff_text.strip() or not os.path.isfile(target_path):
+        return False
+    status, before, after = _get_dry_run(diff_text, target_path)
+    if status == "applied":
+        return _get_frontmatter_span(before)[0] != _get_frontmatter_span(after)[0]
+    if status == "dry_run_error":
+        try:
+            with open(target_path, "rb") as fh:
+                before = fh.read()
+        except OSError:
+            return True
+    return _hunks_reach_line(diff_text, _get_frontmatter_span(before)[1])
+
+
+def _get_frontmatter_span(data: bytes):
+    """(span bytes, last protected line number): the frontmatter plus the line abutting it.
+
+    (b"", 0) when line 1 is not a `---` fence. An unclosed fence makes the whole file the span.
+    """
+    lines = data.replace(b"\r\n", b"\n").split(b"\n")
+    if lines[0].rstrip() != b"---":
+        return (b"", 0)
+    for idx in range(1, len(lines)):
+        if lines[idx].rstrip() == b"---":
+            return (b"\n".join(lines[: idx + 2]), idx + 2)
+    return (b"\n".join(lines), len(lines))
+
+
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
+
+
+def _hunks_reach_line(diff_text, last_line):
+    """True when a hunk adds or removes a line at or above old-side line `last_line`.
+
+    Walks each hunk body with the old-side line counter the header starts: context and removed
+    lines advance it, an added line lands before the line it currently points at. Context that
+    merely overlaps the span is not a change.
+    """
+    if last_line <= 0:
+        return False
+    old_line = None
+    for line in diff_text.split("\n"):
+        header = _HUNK_HEADER.match(line)
+        if header:
+            # A zero-count old side names the line the insertion FOLLOWS (`-0,0` = file top).
+            old_line = int(header.group(1)) + (1 if header.group(2) == "0" else 0)
+            old_line = max(old_line, 1)
+            continue
+        if old_line is None or line.startswith("\\"):
+            continue
+        if line.startswith("diff "):
+            old_line = None
+            continue
+        if line.startswith(("+", "-")):
+            if old_line <= last_line:
+                return True
+            if line.startswith("+"):
+                continue
+        old_line += 1
+    return False
 
 
 def _editable_regions(text):
