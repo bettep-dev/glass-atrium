@@ -1299,7 +1299,7 @@
     "hooks/advisory-raw-store-read.sh": "8635d79083d1bca0c13701846c53367a74ffb00afd2a91ce1a710d9bbc1f88ce",
     "hooks/advisory-spawn-budget.sh": "0782501df1f0367323a85d73a8a5db3f4228870b8d36d0bf314d96f318e20c42",
     "hooks/advisory-spawn-cost.sh": "9ce280d6f1b43ecd3842e1240f813c9e2f7d8a735aa04ae45ae9b91df89134a9",
-    "hooks/advisory-subagent-budget.sh": "090ff7487528f171bf4323daf6f0646b8ee29a738d49bda04907b2071a28436b",
+    "hooks/advisory-subagent-budget.sh": "af7c171fa5e6c44d7480751696ebcf2cb0ece6db506dc2443e8ec927a1548ab4",
     "hooks/advisory-worktree-writer-lock.sh": "89a13edd104a4a9dd5c8e35017530fc690d5f473c61beb867a44160b71dee442",
     "hooks/agent-tracker.sh": "d7fea9c63c1c4b56f87a9a6b203b9f4fd558c7c839605a62d37e8336d0d65459",
     "hooks/backfill-cost-events.py": "49c99d41fb85b3554a4433caa1b94e7be4c5fb650664bdf7926f9b3f66dc7f95",
