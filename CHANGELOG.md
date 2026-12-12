@@ -18,6 +18,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Session names are compared by a confusable-safe name key; look-alike and
   reserved names are refused, and the queue page marks session-name statements
   as unverified.
+- Release assets carry a signed GitHub build-provenance attestation; check one
+  with `gh attestation verify` (see SECURITY.md).
 
 ### Changed
 

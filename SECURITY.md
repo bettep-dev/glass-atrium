@@ -117,6 +117,24 @@ appreciated).
     shadows the queue server with no line.
 - **CI least privilege** — deny-all workflow token (`permissions: {}`),
   `pull_request` (never `pull_request_target`), pinned action SHAs.
+- **Signed build provenance** — each release's `manifest.json` and bundle
+  carry a GitHub build-provenance attestation; see
+  [Verifying a release](#verifying-a-release).
+
+## Verifying a release
+
+The per-file SHA-256 manifest proves that installed files match the release.
+The build-provenance attestation proves where the release came from: that the
+asset was built by this repository's `release` workflow from a tagged commit
+on `main`. To check a downloaded asset (GitHub CLI 2.49 or later):
+
+```bash
+gh attestation verify glass-atrium-bundle-<version>.tar.gz --repo bettep-dev/glass-atrium
+gh attestation verify manifest.json --repo bettep-dev/glass-atrium
+```
+
+Releases published before provenance was added have no attestation, so the
+command reports none for them.
 
 ## Remote access (opt-in)
 
