@@ -54,29 +54,62 @@ lock_path() {
   printf '%s/wiki-lock-%s.lock' "${LOCK_ROOT}" "${name}"
 }
 
-# Reap a stale lock whose owning PID is no longer alive.
-# Safe because mkdir-based locking means the directory itself is the token;
-# a dead owner cannot race with us over its own PID.
+# TUNE: a lock dir with no pid file is normally a few microseconds old (acquire writes the pid right
+# after mkdir). One that is still pid-less after this many minutes was left by a holder killed
+# between the two steps, and is reaped like a dead holder's.
+readonly PIDLESS_STALE_MIN=2
+# TUNE: the reap token is held for a few file operations; one older than this was left by a reaper
+# that was killed mid-reap, and is cleared.
+readonly REAP_TOKEN_STALE_MIN=1
+
+# is_older_than_min <path> <minutes> — the path's mtime is more than <minutes> minutes ago.
+# find -mmin with a whole number behaves the same on BSD (macOS) and GNU find.
+is_older_than_min() {
+  [[ -n "$(find "$1" -maxdepth 0 -mmin "+$2" 2>/dev/null || true)" ]]
+}
+
+# Reap a stale lock: its recorded holder is dead, or it has no pid file and is older than
+# PIDLESS_STALE_MIN. The decision and the removal run under a second mkdir token
+# (<lock>.reap), and the holder is re-read inside it. Without that, two waiters that both saw the
+# same dead pid could each reap: the first reaps and acquires, then the second deletes the first
+# one's fresh lock and acquires too, so two holders run at once.
 reap_if_stale() {
   local lock_dir="$1"
   local pid_file="${lock_dir}/pid"
+  local reap_token="${lock_dir}.reap"
 
   [[ -d "${lock_dir}" ]] || return 0
-  [[ -f "${pid_file}" ]] || return 0
 
-  local owner_pid
-  owner_pid="$(cat "${pid_file}" 2>/dev/null || echo '')"
-  [[ -n "${owner_pid}" ]] || return 0
+  if ! mkdir -- "${reap_token}" 2>/dev/null; then
+    # Another waiter is reaping right now. A token left by a killed reaper is cleared so the
+    # next round can reap; this round just waits.
+    # shellcheck disable=SC2310  # a predicate — its status 1 is the keep-waiting branch
+    if is_older_than_min "${reap_token}" "${REAP_TOKEN_STALE_MIN}"; then
+      rmdir -- "${reap_token}" 2>/dev/null || true
+    fi
+    return 0
+  fi
 
-  if ! kill -0 "${owner_pid}" 2>/dev/null; then
-    # Owner is dead. Clean up.
+  local owner_pid="" reason=""
+  if [[ -d "${lock_dir}" ]]; then
+    if [[ -f "${pid_file}" ]]; then
+      owner_pid="$(cat "${pid_file}" 2>/dev/null || echo '')"
+    fi
+    if [[ -n "${owner_pid}" ]]; then
+      kill -0 "${owner_pid}" 2>/dev/null || reason="dead pid=${owner_pid}"
+    elif is_older_than_min "${lock_dir}" "${PIDLESS_STALE_MIN}"; then
+      reason="no pid file for over ${PIDLESS_STALE_MIN} min"
+    fi
+  fi
+
+  if [[ -n "${reason}" ]]; then
     # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
     if ga_guard_path "${lock_dir}"; then
       rm -rf -- "${lock_dir:?}"
     fi || true
-    printf 'wiki-lock: reaped stale lock (dead pid=%s) at %s\n' \
-      "${owner_pid}" "${lock_dir}" >&2
+    printf 'wiki-lock: reaped stale lock (%s) at %s\n' "${reason}" "${lock_dir}" >&2
   fi
+  rmdir -- "${reap_token}" 2>/dev/null || true
 }
 
 # $3 = owner PID to record as the holder. The bare `acquire` subcommand passes
@@ -98,7 +131,9 @@ acquire_lock() {
 
     # Atomic: mkdir fails if directory exists.
     if mkdir -- "${lock_dir}" 2>/dev/null; then
-      printf '%s\n' "${owner_pid}" >"${lock_dir}/pid"
+      # temp + rename: a reader sees either no pid file or the whole pid, never a partial one.
+      printf '%s\n' "${owner_pid}" >"${lock_dir}/pid.tmp"
+      mv -f -- "${lock_dir}/pid.tmp" "${lock_dir}/pid"
       date -u +%Y-%m-%dT%H:%M:%SZ >"${lock_dir}/acquired_at"
       return 0
     fi
@@ -123,11 +158,12 @@ release_lock() {
 
   [[ -d "${lock_dir}" ]] || return 0
 
-  # Only release if we own it (pid match) — prevents cross-process stomping.
+  # Only release if we own it (pid match) — prevents cross-process stomping. A lock with no pid yet
+  # is another process mid-acquire (the `with` trap also fires after a timed-out acquire), so it is
+  # left alone too; an abandoned pid-less lock is reaped by reap_if_stale instead.
   local owner_pid
   owner_pid="$(cat "${lock_dir}/pid" 2>/dev/null || echo '')"
-  if [[ -n "${owner_pid}" && "${owner_pid}" != "${owner_pid_self}" ]]; then
-    # Not ours; leave it alone.
+  if [[ "${owner_pid}" != "${owner_pid_self}" ]]; then
     return 0
   fi
 

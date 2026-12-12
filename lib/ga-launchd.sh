@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154  # references shared globals (GA_ROOT/LAUNCH_AGENTS/LAUNCHD_JOBS/LAUNCHD_RETIRED_JOBS/GA_DAEMON_SESSIONS/LAUNCHD_LABEL_PREFIX/PLIST_RENDERER/RENDERED_PLIST_DIR/CONFIG_TOML/BOOTSTRAP_EXIT_*/DRY_RUN/LOAD_LAUNCHD/REPOINT_LAUNCHD) assigned by ga_init_env in ga-env.sh — present at runtime after lib/ga-core.sh sources every domain, unresolvable when linted standalone
+# shellcheck disable=SC2154  # references shared globals (GA_ROOT/LAUNCH_AGENTS/LAUNCHD_JOBS/LAUNCHD_TOGGLEABLE_JOBS/LAUNCHD_RETIRED_JOBS/GA_DAEMON_SESSIONS/LAUNCHD_LABEL_PREFIX/PLIST_RENDERER/RENDERED_PLIST_DIR/CONFIG_TOML/BOOTSTRAP_EXIT_*/DRY_RUN/LOAD_LAUNCHD/REPOINT_LAUNCHD) assigned by ga_init_env in ga-env.sh — present at runtime after lib/ga-core.sh sources every domain, unresolvable when linted standalone
 # Glass Atrium — launchd plist render + job load/unload lifecycle domain. Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
 
 # launchd repoint (guarded, OFF by default, never in dry-run)
@@ -76,6 +76,11 @@ load_launchd_jobs() {
   if "${DRY_RUN}"; then
     local job
     for job in "${LAUNCHD_JOBS[@]}"; do
+      # shellcheck disable=SC2310  # the switch verdict is branched on
+      if ! ga_daemon_is_enabled "${job}"; then
+        log "  dry-run: would skip ${LAUNCHD_LABEL_PREFIX}.${job} — switched off ([daemon.${job}] enabled = false)"
+        continue
+      fi
       log "  dry-run: would load ${LAUNCHD_LABEL_PREFIX}.${job} (copy → ${LAUNCH_AGENTS}, launchctl bootstrap gui/${UID})"
     done
     log "== bootstrap: dry-run — --load-launchd would load ${#LAUNCHD_JOBS[@]} jobs (no launchctl invoked) =="
@@ -85,11 +90,26 @@ load_launchd_jobs() {
   command -v launchctl >/dev/null 2>&1 || die "launchctl not found — required for --load-launchd"
   mkdir -p -- "${LAUNCH_AGENTS}"
 
-  local job label src dst loaded=0
+  local job label src dst loaded=0 skipped=0
   for job in "${LAUNCHD_JOBS[@]}"; do
     label="${LAUNCHD_LABEL_PREFIX}.${job}"
     src="${RENDERED_PLIST_DIR}/${label}.plist"
     dst="${LAUNCH_AGENTS}/${label}.plist"
+
+    # STEP0 — a job the user switched off (`[daemon.<job>] enabled = false`, only the Claude-calling jobs) leaves the
+    # domain: settled bootout + removal of its deployed copy, so it stops spending tokens, the doctor (which reads only
+    # deployed plists) stays quiet, and the updater (which reloads only loaded jobs) never brings it back.
+    # shellcheck disable=SC2310  # the switch verdict is branched on
+    if ! ga_daemon_is_enabled "${job}"; then
+      # shellcheck disable=SC2310  # a not-loaded label is a no-op bootout
+      bootout_launchd_label "${label}" || true
+      wait_launchd_label_unloaded "${label}"
+      # shellcheck disable=SC2310  # an absent copy is the already-off state
+      delete_launchd_plist "${label}" || true
+      log "  skip: ${label} switched off ([daemon.${job}] enabled = false) — not loaded, deployed plist removed"
+      skipped=$((skipped + 1))
+      continue
+    fi
 
     # per-job render-gap guard — a partial render (some plists missing) loud-fails, never loads a subset.
     if [[ ! -f "${src}" ]]; then
@@ -127,7 +147,106 @@ load_launchd_jobs() {
     loaded=$((loaded + 1))
   done
 
-  log "== bootstrap: --load-launchd done — ${loaded}/${#LAUNCHD_JOBS[@]} launchd jobs loaded =="
+  log "== bootstrap: --load-launchd done — ${loaded}/${#LAUNCHD_JOBS[@]} launchd jobs loaded (${skipped} switched off) =="
+}
+
+# is_toggleable_daemon — 0 when $1 is one of LAUNCHD_TOGGLEABLE_JOBS (the jobs that call Claude on a schedule).
+is_toggleable_daemon() {
+  local job
+  for job in "${LAUNCHD_TOGGLEABLE_JOBS[@]}"; do
+    [[ "${job}" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+# ga_daemon_is_enabled — 0 when launchd job $1 should load. Only a toggleable job reads its switch; every other job
+# is always on. Absent key or `true` → on (the stock default); `false` → off. Any other value is FAIL-SAFE ON with a
+# warning: a typo must never silently stop a daemon the user did not mean to stop (turning one off is opt-in).
+ga_daemon_is_enabled() {
+  local job="$1" raw
+  # shellcheck disable=SC2310  # pure predicate
+  is_toggleable_daemon "${job}" || return 0
+  raw="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "enabled")"
+  case "${raw}" in
+    "" | true) return 0 ;;
+    false) return 1 ;;
+    *)
+      log "  warn : [daemon.${job}] enabled = '${raw}' is neither true nor false — ${job} stays on"
+      return 0
+      ;;
+  esac
+}
+
+# ga_daemons_set_enabled — atomic write of `enabled = <true|false>` into config.toml's existing [daemon.<job>] stanza
+# (same temp-file + mv idiom as ga_remote_set_config). Replaces the key when present, otherwise adds it at the end of
+# the stanza. Returns 1, leaving the file untouched, when config.toml or the stanza is absent.
+ga_daemons_set_enabled() {
+  local job="$1" value="$2" tmp
+  [[ -f "${CONFIG_TOML}" ]] || return 1
+  tmp="$(umask 077 && mktemp "$(dirname -- "${CONFIG_TOML}")/.config.toml.XXXXXX")" || return 1
+  if TABLE="[daemon.${job}]" VALUE="${value}" awk '
+    function put() { if (in_table && !done) { print "enabled = " ENVIRON["VALUE"]; done = 1 } }
+    function flush() { if (blank != "") { printf "%s", blank; blank = "" } }
+    /^[[:space:]]*\[/ { h = $0; gsub(/[[:space:]]/, "", h); put(); flush(); in_table = (h == ENVIRON["TABLE"]); seen = seen || in_table; print; next }
+    in_table && /^[[:space:]]*enabled[[:space:]]*=/ { flush(); put(); next }
+    in_table && /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
+    { flush(); print }
+    END { put(); flush(); exit (seen ? 0 : 3) }
+  ' "${CONFIG_TOML}" >"${tmp}"; then
+    mv -f -- "${tmp}" "${CONFIG_TOML}"
+  else
+    if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+    return 1
+  fi
+}
+
+# ga_daemons_main — the `daemons` subcommand: list the launchd jobs with their switch, or switch one of the
+# Claude-calling jobs on/off and reload. Exit: 0 done · 1 config write or reload failed · 2 usage/refused name.
+ga_daemons_main() {
+  local sub="${1:-list}" job="${2:-}" value state when
+  case "${sub}" in
+    list)
+      for job in "${LAUNCHD_JOBS[@]}"; do
+        when="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "time")"
+        when="${when:+daily at ${when}}"
+        # shellcheck disable=SC2310  # pure predicate
+        if is_toggleable_daemon "${job}"; then
+          state=on
+          # shellcheck disable=SC2310  # the switch verdict is branched on
+          ga_daemon_is_enabled "${job}" 2>/dev/null || state=off
+          printf '%-20s %-10s calls Claude %s\n' "${job}" "${state}" "${when:-on its schedule}"
+        else
+          printf '%-20s %-10s core job, cannot be switched off\n' "${job}" "always-on"
+        fi
+      done
+      return 0
+      ;;
+    on) value=true ;;
+    off) value=false ;;
+    *)
+      printf 'usage: glass-atrium daemons [list | on <name> | off <name>]   (names: %s)\n' "${LAUNCHD_TOGGLEABLE_JOBS[*]}" >&2
+      return 2
+      ;;
+  esac
+  # shellcheck disable=SC2310  # pure predicate
+  if ! is_toggleable_daemon "${job}"; then
+    printf "daemons: '%s' cannot be switched — only the jobs that call Claude can: %s\n" "${job}" "${LAUNCHD_TOGGLEABLE_JOBS[*]}" >&2
+    return 2
+  fi
+  # shellcheck disable=SC2310  # verdict branched on
+  if ! ga_daemons_set_enabled "${job}" "${value}"; then
+    printf 'daemons: could not write [daemon.%s] enabled = %s in %s — nothing changed\n' "${job}" "${value}" "${CONFIG_TOML}" >&2
+    return 1
+  fi
+  printf 'daemons: %s switched %s in %s\n' "${job}" "${sub}" "${CONFIG_TOML}"
+  # a subshell, because reload_launchd_jobs exits (not returns) on a held apply lock or a failed bootstrap
+  local reload_rc=0
+  (reload_launchd_jobs) || reload_rc=$?
+  if [[ "${reload_rc}" -ne 0 ]]; then
+    printf "daemons: the setting is saved, but the launchd reload failed (rc=%s) — run 'glass-atrium reload-launchd' to apply it\n" "${reload_rc}" >&2
+    return 1
+  fi
+  return 0
 }
 
 # reload_launchd_jobs — the `reload-launchd` subcommand: re-render the plists and reload every active job through

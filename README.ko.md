@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
 ![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
-![Node 24](https://img.shields.io/badge/node-24.x-339933?logo=nodedotjs&logoColor=white)
+![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
 
@@ -24,6 +24,7 @@
 > [!WARNING]
 > - 설치하면 백그라운드 데몬이 **자동으로 실행**됩니다.
 >   - 이 중 일부는 매일 자동으로 Claude를 호출하므로, 그대로 두어도 토큰(비용)이 소비됩니다.
+>   - 다섯 개 중 Claude를 호출하는 것은 autoagent-cycle 과 wiki-compile 두 개이며, `glass-atrium daemons off <이름>` 으로 끌 수 있습니다(`glass-atrium daemons list` 로 상태 확인). 모니터, 로그 회전, DB 백업은 항상 실행됩니다.
 > - 이 하니스는 **토큰을 많이 쓰는 시스템**입니다.
 >   - 오케스트레이터가 요청 하나를 전문 에이전트 팀으로 쪼개므로, 요청 하나가 여러 서브에이전트 호출로 번져 토큰 소비가 단일 에이전트의 몇 배에 이를 수 있습니다.
 > - 다만 이 토큰은 Anthropic API에 직접 연결해 사용량만큼 청구되는 방식이 아닙니다.
@@ -59,7 +60,7 @@
 - 여기에 더해, 기본 설치만으로 하나의 일관된 시스템으로 묶이는 다섯 가지를 보탭니다.
   - 범용 프롬프트 하나로 모든 걸 처리하는 대신, **역량을 기준으로 라우팅하는 전문 에이전트 부대** (개발자는 스택별로, 그 밖에 QA·기획·리서치·리포트·디자인·보안·위키·메타)
   - 어느 에이전트가 어떤 규칙을 불러올지 매트릭스로 정의하는 **계층화된 규칙 시스템**
-  - 모든 도구 경계에서 그 규칙(시크릿·위험 명령·예산·결과물)을 *기계적으로* 강제하는 **라이프사이클 훅 파이프라인**
+  - 모든 도구 경계에서 그 규칙(시크릿·위험 명령·예산·결과물)을 검사하는 **라이프사이클 훅 파이프라인**
   - 모든 비용과 결과, 에이전트 이벤트를 한곳에 모아 보여 주는 **실시간 모니터링 대시보드** (Atrium Monitor)
   - 반복되는 실패를 에이전트 지침 패치로 바꾸도록 설계된 **자기개선 루프**
     - 자동 지침 패치는 바뀌지 않은 지침과 겨룬 라이브 시험에서 이긴 뒤에만 적용되고, 위험한 변경은 사용자 승인을 거쳐 적용됩니다.
@@ -87,8 +88,8 @@
   - 사용자의 의도를 하위 작업으로 *분해*하고, 전문 에이전트에게 *위임*하고, 결과를 *종합*합니다.
   - 전체 맥락을 혼자 쥔 채, 모든 위임 경계에서 제어권을 유지합니다.
 - 직접 하는 일은 넘기는 비용이 일보다 큰 아주 작은 수정뿐이며, 먼저 사용자에게 한 줄로 이유를 알립니다.
-  - 훅이 막아 계속 위임되는 대상: 하니스 경로 · `.env`·자격 증명·키 같은 민감 파일 · 새 문서 파일 · 진행 중(`implementing`) 계획의 대상 파일
-  - 계획 목록을 읽지 못하면 수정을 막습니다(fail closed).
+  - 훅이 막아 계속 위임되는 대상: `.env`·자격 증명·키 같은 민감 파일. 적힌 경로와 실제 경로 양쪽으로 판단합니다.
+  - 훅이 대상 경로를 판단하지 못하면 수정을 막습니다(fail closed).
 - 반대편 모델인 **Handoff Pattern(에이전트끼리 제어권을 직접 주고받는 방식)** 은 **의도적으로 지원하지 않습니다** — 바로 그 점이 핵심입니다.
 - **위임과 복구**
   - 각 하위 작업은 키워드·별칭 매칭이 아니라 역량으로 라우팅되어, 누가 무엇을 하는지 정확히 파악됩니다.
@@ -98,7 +99,7 @@
 - **한도**
   - 에이전트별 턴 예산: 하니스가 스폰 시점에 하드 캡으로 적용합니다.
   - 동시성 상한: 워크플로 엔진 런타임이 겁니다.
-  - 스폰 깊이: 정책 숫자가 아니라 구조로 묶여 있습니다 — 어떤 에이전트 프론트매터도 재스폰 도구(Agent/Task/Workflow)를 받지 않고, 그 도구 목록은 스폰 시점에 동결됩니다.
+  - 스폰 깊이: 정책 숫자가 아니라 구조로 묶여 있습니다 — 어떤 에이전트 프론트매터도 재스폰 도구(Agent/Task/Workflow)를 받지 않고, 그 도구 목록은 스폰 시점에 동결됩니다. 셸에서 띄운 `claude` 프로세스는 이 구조 밖이며, 아래 `MAX_DEPTH=2` 정책이 다룹니다.
 - **기계적 층과 규율 층** — 저장소의 규칙 파일들도 스스로 이렇게 나눠 적어 둡니다.
   - 기계적 층(실제 코드): PreToolUse 훅 파이프라인 · 설치본을 릴리스 매니페스트와 대조하는 하니스 무결성 탐지(`glass-atrium doctor` — 차단이 아니라 탐지, 복원은 `glass-atrium update`) · 스폰 시점 도구 동결
   - 규율(honor-system) 층: 위임 재시도·폴백·에스컬레이션 · `MAX_DEPTH=2`라는 정책 숫자와 깊이 카운팅
@@ -144,12 +145,12 @@
 - **전문 에이전트 부대** — 키워드가 아니라 역량 레지스트리(`agent-registry.json`)로 라우팅됩니다(스택별 개발자에 QA, 기획·리서치·리포트, 디자인, 보안, 위키, 메타까지).
 - **계층화된 규칙 시스템** — 전역 헌장(`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), 핵심 횡단 규칙(`rules/`), 범위별 규칙(`scoped/`)을 명시적인 컴플라이언스 매트릭스로 묶습니다.
   - 매 세션 상시 로드되는 규칙에는 매 세션 필요한 문장만 두고, 세부는 필요할 때 읽는 참조 파일에 둡니다.
-    - 상시 로드 세트(전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`, 8개 파일): 156,912 → 69,405 UTF-16 단위
+    - 상시 로드 세트(전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`, 8개 파일): 156,912 → 79,104 UTF-16 단위
       - 가장 큰 몫은 상시 로드 규칙 `rules/glass-atrium/orchestrator-role.md`(66,061 → 775 단위)입니다 — 본문을 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 로 옮기고 스텁만 남겼습니다.
-    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`, 7,504 단위)를 더 받습니다.
-    - 필요할 때 읽는 오케스트레이터 스킬(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 99,449 바이트
+    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`, 7,731 단위)를 더 받습니다.
+    - 필요할 때 읽는 오케스트레이터 스킬(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,557 바이트
   - CI 테스트(`scripts/test/startup-budget.bats`)가 상시 로드 세트를 145,000 UTF-16 단위 아래로 지킵니다.
-- **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 기계적으로 강제하는 훅 스크립트 모음(`hooks/`).
+- **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 검사하는 훅 스크립트 모음(`hooks/`). 위험 명령 필터는 휴리스틱 안전망이며 보안 경계가 아닙니다.
 - **자기개선 루프** — autoagent 데몬(`autoagent/`)이 쌓인 결과 기록과 교정 신호를 에이전트 지침 패치로 바꾸도록 설계되었습니다.
   - 안전한 패치만 자동 적용하고, 적용 전 원본을 보관해 두었다가 검증에 실패하면 되돌립니다.
   - 위험한 변경(삭제·외부 호출·권한·에이전트 정체성 등)은 사용자 승인 대기열로 갑니다.

@@ -6,6 +6,7 @@
 
 - Roster SoT: `lib/ga-env.sh` → `LAUNCHD_JOBS`; `scripts/render-launchd-plists.sh` → `JOBS` mirrors it
 - Lifecycle: `config.toml` → `[daemon.<job>]` — `mode = "keepalive"` or a daily `time = "HH:MM"`; the times below are the `config.toml.example` defaults
+- Switch: `[daemon.autoagent-cycle]` and `[daemon.wiki-compile]` (the two jobs that call Claude) take `enabled = false` → not loaded, deployed plist removed; set it with `glass-atrium daemons off|on <name>` (saves, then reloads), see all with `glass-atrium daemons list`
 
 | Label | Lifecycle | Runs | Log |
 |---|---|---|---|

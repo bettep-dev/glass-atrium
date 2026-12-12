@@ -290,6 +290,46 @@ crit_threshold=$((10#${tool_budget} * 8 / 10))
 #    file → exit 0. A corrupt/non-integer existing value resets to this call's count, never crashes.
 [[ -d "${budget_dir}" ]] || mkdir -p "${budget_dir}" 2>/dev/null || exit 0
 
+# Serialize the read-increment-write (and the .sig streak below) per agent. Parallel tool calls from
+# one subagent run this hook concurrently; without a lock two calls read the same prior value, one
+# increment is lost, and an exact-equality threshold can be stepped over. mkdir is atomic on every
+# filesystem this runs on. The lock is held for a few file ops, so a lock still present after the wait
+# is a leftover from a killed hook: remove it and try once more. Still no lock → proceed unlocked
+# (fail-open: a lost increment is the old behaviour, never a block).
+lock_dir="${counter_file}.lock"
+lock_held=0
+release_counter_lock() {
+  if ((lock_held == 1)); then
+    rmdir -- "${lock_dir}" 2>/dev/null || true
+    lock_held=0
+  fi
+}
+trap release_counter_lock EXIT
+acquire_counter_lock() {
+  local tries=0
+  while ((tries < LOCK_WAIT_TRIES)); do
+    if mkdir -- "${lock_dir}" 2>/dev/null; then
+      lock_held=1
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 0.02 2>/dev/null || sleep 1
+  done
+  rmdir -- "${lock_dir}" 2>/dev/null || true
+  if mkdir -- "${lock_dir}" 2>/dev/null; then
+    lock_held=1
+  fi
+  return 0
+}
+# TUNE: 100 x 20 ms = a 2 s wait before a lock is treated as left over.
+lock_wait_tries="${SUBAGENT_TOOL_BUDGET_LOCK_TRIES:-100}"
+[[ "${lock_wait_tries}" =~ ^[0-9]+$ ]] || lock_wait_tries=100
+readonly LOCK_WAIT_TRIES=$((10#${lock_wait_tries}))
+# The signature hash (one python3 start) is computed BEFORE taking the lock, so the lock covers only
+# a few small file reads and writes.
+signature="$(compute_signature "${input}")"
+acquire_counter_lock
+
 prior_count=0
 if [[ -f "${counter_file}" && -r "${counter_file}" ]]; then
   # Strip to digits — a corrupt/racing/non-integer file degrades to 0, never an arithmetic error.
@@ -312,7 +352,6 @@ printf '%s\n' "${new_count}" >"${counter_file}" 2>/dev/null || exit 0
 #    hard limit → BLOCK (exit 2) when the burn-in flag is armed, else a one-shot STDERR advisory.
 #    AD-4 deviation: plan specified "signature + zero-file-delta", but signature-only ships — the exact-duplicate call-signature sha256 is the tractable PreToolUse-only proxy; true zero-file-delta needs PostToolUse file-diff state not available in this hook's event.
 #    Precedent note: the ag2/AutoGen max_consecutive_auto_reply citation is goal-level only — that API is absent from ag2 1.0.0b0 (it lived in legacy AutoGen 0.x), so this streak brake is Atrium-designed, not a 1:1 port.
-signature="$(compute_signature "${input}")"
 if [[ -n "${signature}" ]]; then
   sig_file="${counter_file}.sig"
   prior_signature=""
@@ -334,6 +373,7 @@ if [[ -n "${signature}" ]]; then
   fi
   # Persist the streak; write failure → fail-open (the brake may misfire next call, never crashes).
   printf '%s\n%s\n' "${signature}" "${repeat}" >"${sig_file}" 2>/dev/null || true
+  release_counter_lock
 
   # Two INDEPENDENT branches over the same streak. BLOCK first (armed + streak at the block limit) so a
   # streak that climbed past both limits blocks rather than re-advising. Otherwise a one-shot advisory
@@ -352,11 +392,17 @@ if [[ -n "${signature}" ]]; then
   fi
 fi
 
-# 6. Threshold comparison. Fire ONCE at each crossing (equality test → not repeated every call).
-if ((new_count == crit_threshold)); then
+release_counter_lock
+
+# 6. Threshold comparison. Fire ONCE at each crossing: the call that moves the count from below a
+#    threshold to at-or-above it. A crossing test (not bare equality) still fires once if the count
+#    ever steps over a threshold, e.g. after a reset from a corrupt counter file.
+crossed() { ((10#${prior_count} < $1 && new_count >= $1)); }
+# shellcheck disable=SC2310  # crossed is a predicate; its status 1 is the no-crossing branch
+if crossed "${crit_threshold}"; then
   printf '[subagent-tool-budget-advisory] %s\n' \
     "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 80% of the ${tool_budget}-tool_use budget (anchored to the observed 40-52 tool_use truncation band, skills/glass-atrium-ops-orchestrator-role.md → Delegation-size discipline). NOTE: this is a TOOL_USE count, NOT a maxTurns/% — distinct units. Consider checkpointing to memory/progress-{task}.md and emitting a terminal [COMPLETION] (result: needs_context) with a resume point before truncation. Non-blocking — the tool call proceeds." >&2
-elif ((new_count == warn_threshold)); then
+elif crossed "${warn_threshold}"; then
   printf '[subagent-tool-budget-advisory] %s\n' \
     "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 70% of the ${tool_budget}-tool_use budget. NOTE: TOOL_USE count, NOT maxTurns/%. Plan to wrap up: finish the current work-unit, checkpoint remaining work to memory/progress-{task}.md. Non-blocking — the tool call proceeds." >&2
 fi
