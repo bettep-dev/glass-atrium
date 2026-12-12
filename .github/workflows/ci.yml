@@ -361,9 +361,10 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
-              # scripts/test runs this composite's step body against stubs. Pinned by
+              # scripts/test runs these composites' step bodies against stubs. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -391,9 +392,10 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
-              # The Playwright install test-monitor and test-e2e run. Pinned by
-              # scripts/test/ci-change-filter-coverage.bats.
+              # The Playwright install and the Postgres setup test-monitor and test-e2e run.
+              # Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
               - '**'
@@ -1024,8 +1026,10 @@ jobs:
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
       # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite also
-      # replaces the old single-shot psql probe with a pg_isready retry loop.
+      # replaces the old single-shot psql probe with a pg_isready retry loop. The
+      # step bound outlasts its two bounded apt attempts, their cleanup and that loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # oss-db-setup.sh runs `npm ci` + renders monitor/.env + createdb (main +
@@ -1426,10 +1430,11 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # Native peer-auth Postgres on the /tmp socket — same contract as
-      # test-monitor; the composite replaces the single-shot psql probe with a
-      # pg_isready retry loop.
+      # Native peer-auth Postgres on the /tmp socket — same contract and step
+      # bound as test-monitor; the composite replaces the single-shot psql probe
+      # with a pg_isready retry loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # The script clones THIS repo, so the live `glass_atrium` DB it diffs
