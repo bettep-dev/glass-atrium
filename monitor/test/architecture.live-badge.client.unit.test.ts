@@ -28,28 +28,28 @@ import { contrastRatio, type Rgba } from "./lib/wcag-contrast.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ARCH_SRC = resolve(__dirname, "../public/src/screens/architecture.jsx");
-// KPI 분모의 SoT — index.html:106 이 architecture.js(:116) 보다 먼저 싣는 순수 모델.
-// 샌드박스에도 같은 순서로 실어 맵이 실제로 읽는 window.HealthModel 을 진짜 모듈로 둠.
+// SoT of the KPI denominator — the pure model index.html:106 loads before architecture.js(:116).
+// Loaded in the same order in the sandbox so the window.HealthModel the map actually reads is the real module.
 const HEALTH_MODEL_SRC = resolve(__dirname, "../public/src/data/health-model.js");
 
 interface DaemonLiveStatus {
   daemon_name: string;
   status: string;
-  // 서버가 임계를 적용해 낸 판정 — /api/architecture/live 와 /api/health/daemons 가 같은 이름으로 냄.
+  // The verdict the server produced after applying thresholds — /api/architecture/live and /api/health/daemons report it under the same name.
   effective_status?: string;
   node_ids: string[];
   last_run_at?: string | null;
-  // 화면이 읽지 않는 원자료. 두 값이 있어도 tone 이 움직이지 않는다는 것이 아래 단언 대상임.
+  // Raw data the screen doesn't read. That tone doesn't move even when both values are present is what the assertions below target.
   expected_cadence_minutes?: number;
   staleness_minutes?: number;
 }
-// 확장 영역 한 줄 — 실행 하나의 날짜와 그 실행이 낸 사유들.
+// One line of the expanded region — one run's date and the reasons that run produced.
 interface DaemonRunRow {
   runDate: string;
   verdict: string;
   reasons: { message: string; count: number }[];
 }
-// 맵이 흡수한 health 응답 5종의 상태 묶음 — health.jsx 의 fetch 상태와 같은 모양.
+// State bundle of the five health responses the map absorbed — the same shape as health.jsx's fetch state.
 interface FetchState {
   status: string;
   data: unknown;
@@ -65,13 +65,13 @@ interface HealthCardDef {
   id: string;
   kind: string;
 }
-// T11: 훅 구성 한 줄 — 이벤트 하나와 그 이벤트에 걸린 matcher 들.
+// T11: one line of hook configuration — one event and the matchers attached to it.
 interface HookChainRow {
   event: string;
   hookCount: number;
   groups: { matcher: string; hooks: { command: string; type: string | null; timeout: number | null }[] }[];
 }
-// 표 행 확장의 본문 렌더러 — kind 별로 하나씩. hook 행은 구성과 실패 이력을 함께 냄 (AC-B2-5a).
+// Body renderers for table row expansion — one per kind. The hook row shows configuration and failure history together (AC-B2-5a).
 interface RowDetailRenderers {
   hook: (row: unknown, states: MapHealthStates) => unknown;
 }
@@ -80,20 +80,20 @@ interface HealthModelGlobal {
 }
 
 interface ArchHelpers {
-  // 맵의 health fetch 표 — 집합의 주인은 architecture.jsx 의 getMapHealthEndpoints.
+  // The map's health fetch table — the set is owned by architecture.jsx's getMapHealthEndpoints.
   getMapHealthEndpoints: (payloadDaemon: string) => string[];
-  // T11: hook-chain 응답을 이벤트 → matcher → 훅 줄로 접는 순수 fold.
+  // T11: pure fold turning the hook-chain response into event → matcher → hook lines.
   getHookChainRows: (state: FetchState | null | undefined) => HookChainRow[] | null;
   buildLiveDaemonsByNodeId: (
     daemons: DaemonLiveStatus[] | null | undefined,
   ) => Map<string, DaemonLiveStatus[]>;
-  // 링 tone 표 — /live 의 데몬 판정과 health 카드 판정을 한 node id 표로 접는 순수 fold.
+  // Ring tone table — pure fold collapsing /live's daemon verdicts and the health card verdicts into one node id table.
   buildRingToneByNodeId: (
     daemonsByNodeId: Map<string, DaemonLiveStatus[]>,
     partBindings: Record<string, string[]> | null | undefined,
     cardStates: unknown,
   ) => Map<string, string>;
-  // T9c: 선택 데몬의 payload 응답을 날짜 + 사유 줄로 접는 순수 fold.
+  // T9c: pure fold turning the selected daemon's payload response into date + reason lines.
   getDaemonRunRows: (
     payloadState: FetchState | null | undefined,
     daemonName: string,
@@ -116,14 +116,14 @@ const DAEMON_STATUS_TONE: Record<string, { tone: string; label: string }> = {
   quota_exceeded: { tone: "warn", label: "Usage limit" },
 };
 
-// 샌드박스 전역 — React/window.UI 스텁만 둔 빈 문맥. 무엇을 실을지는 부르는 쪽이 정함:
-// health-model.js 의 부재가 이 파일이 재는 사실 중 하나라 적재 순서를 고정하면 안 됨.
+// Sandbox globals — an empty context with only React/window.UI stubs. What to load is up to the caller:
+// health-model.js's absence is one of the facts this file measures, so the load order must not be fixed.
 function createArchContext(): Record<string, unknown> {
   // React stub — every hook returns a benign default; the (uninvoked) component
   // bodies touch React, so the stubs never actually drive a render.
   const reactStub = new Proxy(
     {
-      // 요소를 실제로 지음 — 렌더러가 낸 트리를 읽어야 '무엇이 그려졌는가' 를 잴 수 있음.
+      // Actually build the elements — 'what was drawn' can only be measured by reading the tree the renderer produced.
       createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({
         type,
         props: { ...(props || {}), children },
@@ -139,7 +139,7 @@ function createArchContext(): Record<string, unknown> {
     { get: (t: Record<string, unknown>, p: string) => (p in t ? t[p] : () => ({})) },
   );
   const uiStub = {
-    // 표시 문장은 이 테스트의 대상이 아님 — 값이 렌더러를 통과했는지만 보이면 됨.
+    // The display sentence is not this test's subject — it only needs to show the value passed through the renderer.
     formatRelativeTime: (v: string) => `rel:${v}`,
     formatKstFull: (v: string) => `kst:${v}`,
     resolveBadge: (tone: string) => ({ label: tone }),
@@ -162,8 +162,8 @@ function createArchContext(): Record<string, unknown> {
   return ctx;
 }
 
-// health-model.js 를 싣지 않은 문맥 — index.html:103 의 <script> 하나가 빠진 상태.
-// 화면 스크립트는 이미 빌드된 같은 원문을 씀: 두 문맥의 유일한 차이가 그 부재여야 함.
+// Context without health-model.js loaded — the state with index.html:103's single <script> missing.
+// The screen script uses the same already-built source: the only difference between the two contexts must be that absence.
 function loadArchWithoutHealthModel(code: string): Record<string, unknown> {
   const ctx = createArchContext();
   vm.runInContext(code, ctx);
@@ -176,8 +176,8 @@ function loadArchWithoutHealthModel(code: string): Record<string, unknown> {
 }
 
 // Build once, evaluate in a sandbox — the real top-level helper declarations.
-// 반환하는 code 가 AC-12 단언 대상(컴파일 산출물 원문) — 부재 단언은 sandbox 전역이 아니라
-// 이 텍스트를 봄(제거된 축약기/목적 맵은 호출되지 않아도 선언만으로 되살아날 수 있음).
+// The returned code is the subject of the AC-12 assertions (compiled output source) — absence assertions look at this text,
+// not the sandbox globals (removed abbreviators/purpose maps can come back by declaration alone even when uncalled).
 async function loadArch(): Promise<{
   helpers: ArchHelpers;
   code: string;
@@ -198,8 +198,8 @@ async function loadArch(): Promise<{
   const code = built.outputFiles[0].text;
 
   const ctx = createArchContext();
-  // index.html 의 적재 순서를 그대로 재현 — 모델 먼저, 화면 나중.
-  // 사본이 아니라 출하되는 원본을 실어야 정의 목록이 진짜 참조로 공유됨.
+  // Reproduce index.html's load order as is — model first, screen after.
+  // The shipped original, not a copy, must be loaded so the definition lists are shared as real references.
   vm.runInContext(readFileSync(HEALTH_MODEL_SRC, "utf8"), ctx);
   vm.runInContext(code, ctx);
 
@@ -252,8 +252,8 @@ async function loadArch(): Promise<{
 
 const { helpers: arch, code: archCode, rowDetails } = await loadArch();
 
-// 기본값은 서버가 임계 미만에서 내는 모양 — 판정이 마지막 상태와 같음.
-// 초과 구간은 `effective_status` 를 명시해 덮어씀.
+// The default is the shape the server produces below threshold — the verdict equals the last status.
+// The over-threshold range overrides by specifying `effective_status`.
 const daemon = (
   name: string,
   status: string,
@@ -309,12 +309,12 @@ test("empty / null daemon input yields an empty map (no throw)", () => {
   assert.strictEqual(arch.buildLiveDaemonsByNodeId(undefined).size, 0);
 });
 
-// --- AC-T2: 판정은 서버 필드에서만 옴 (화면 재계산 삭제) ---
+// --- AC-T2: verdicts come only from the server field (screen recomputation removed) ---
 //
-// 계기가 바뀌었음(ADR-20): 라이브 상태 표가 걷히며 그 표의 행 빌더도 함께 죽었으므로,
-// 같은 사실을 표가 아니라 링 tone 표에서 잼 — /live 의 데몬 판정을 읽는 화면 경로가 이제
-// 그것임. 축소된 범위를 밝혀 둠: 표가 재던 사실 중 tone 만 여기 남고, 상태 문장(라벨)은
-// 노드 상세 패널의 pill 이 JSX 안에서 직접 그리므로 이 파일에 잴 자리가 없음.
+// The gauge changed (ADR-20): when the live status table was removed its row builder died with it, so
+// the same fact is measured on the ring tone table instead of the table — that is now the screen path reading /live's
+// daemon verdicts. The narrowed scope is stated: of the facts the table measured only tone remains here; the status sentence (label)
+// is drawn directly inside JSX by the node detail panel's pill, so there is no place in this file to measure it.
 
 // daemons store answered (C1: /live tones need it) + no part bindings passed → no part tone lands,
 // so the table holds the daemon verdict alone (a part tone would rank-max fold into it).
@@ -325,19 +325,19 @@ const NO_CARD_STATES = {
   hookFailState: { status: "loading", data: null, error: null },
 };
 
-// 한 데몬을 제 node id 표로 접어 링 tone 하나를 냄.
+// Fold one daemon into its node id table to produce one ring tone.
 function ringToneOf(daemon: DaemonLiveStatus): string | undefined {
   return arch
     .buildRingToneByNodeId(arch.buildLiveDaemonsByNodeId([daemon]), null, NO_CARD_STATES)
     .get("cron");
 }
 
-test("AC-T2 초과 판정은 서버 필드에서 tone 으로 그대로 나옴", () => {
+test("an over-threshold verdict comes straight from the server field as the tone", () => {
   assert.strictEqual(ringToneOf(daemon("autoagent", "ok", { effective_status: "stale" })), "crit");
 });
 
-test("AC-T2 cadence 를 넘긴 staleness 가 있어도 화면은 판정을 올리지 않음", () => {
-  // 삭제된 재계산이 되살아나면 tone 이 warn 으로 밀리고 이 단언이 붉어짐.
+test("staleness past the cadence doesn't make the screen raise the verdict", () => {
+  // If the removed recomputation came back, the tone would be pushed to warn and this assertion would turn red.
   assert.strictEqual(
     ringToneOf(
       daemon("autoagent", "ok", {
@@ -349,7 +349,7 @@ test("AC-T2 cadence 를 넘긴 staleness 가 있어도 화면은 판정을 올�
   );
 });
 
-test("AC-T2 판정 필드가 없으면 상태를 지어내지 않고 미상으로 남김", () => {
+test("without a verdict field the state stays unknown rather than being made up", () => {
   // no verdict → info ('No data'), which rings dashed like an unread part — never ok, never blank.
   assert.strictEqual(
     ringToneOf({ daemon_name: "autoagent", status: "ok", node_ids: ["cron"] }),
@@ -409,13 +409,13 @@ test("T7 the payload endpoint carries the selected daemon, not a frozen literal"
   );
 });
 
-// 화면은 이 표를 두 몫으로 갈라 요청함 — 드릴다운을 따라 다시 나가는 것은 페이로드 하나뿐이고,
-// 나머지 넷은 머리글(스트립·KPI)이 서 있는 값이라 행을 펼칠 때 다시 나가면 안 됨.
-// 그 가름이 성립하려면 데몬 이름을 싣는 URL 이 정확히 하나여야 함 — 그 전제를 여기서 못 박음.
+// The screen splits this table into two shares when requesting — only the payload goes out again following the drilldown;
+// the other four are values the header (strip·KPI) stands on, so they must not go out again when a row expands.
+// For that split to hold, exactly one URL may carry the daemon name — that premise is pinned here.
 test("T7 exactly one endpoint follows the daemon, which is what lets the other four stay put", () => {
   const urls = arch.getMapHealthEndpoints("wiki");
-  // 파일 관례대로 이어붙여 비교함 — 화면 소스는 별도 realm 에서 평가되므로 그쪽 Array 는
-  // 내용이 같아도 prototype 이 달라 deepEqual 이 붙지 않음.
+  // Compare joined, per the file convention — the screen source is evaluated in a separate realm, so its Arrays
+  // have a different prototype even with identical contents and deepEqual doesn't match.
   assert.strictEqual(
     urls.filter((u) => u.includes("wiki")).join("\n"),
     "/api/health/daemon-payload?daemon=wiki&limit=10",
@@ -423,10 +423,10 @@ test("T7 exactly one endpoint follows the daemon, which is what lets the other f
   );
 });
 
-// 이름 안의 `&` 는 인코딩하지 않으면 질의를 한 칸 더 만듦 — 서버가 허용목록으로 거르지만
-// 그건 서버의 방어이고, 이 자리는 URL 을 조립하는 쪽이 제 값을 감쌌는지를 잼.
-// 조립된 원문 그대로 냄: `new URL` 은 파싱하면서 공백 같은 문자를 스스로 인코딩하므로,
-// 파싱한 값만 보면 감싸지 않은 구현도 초록이 됨(감싸는 쪽과 구별되지 않음).
+// An unencoded `&` in a name creates an extra query field — the server filters with an allowlist, but
+// that is the server's defense; this place measures whether the side assembling the URL wrapped its own value.
+// Return the assembled source as is: `new URL` encodes characters like spaces by itself while parsing,
+// so looking only at the parsed value, an implementation that doesn't wrap also goes green (indistinguishable from one that does).
 function getPayloadUrl(daemon: string): string {
   const raw = arch
     .getMapHealthEndpoints(daemon)
@@ -457,7 +457,7 @@ test("T7 a daemon name that would otherwise change the query is encoded into it"
 });
 
 test("T7 a daemon name carrying a space is encoded before the URL leaves the screen", () => {
-  // 원문을 잼 — fetch 에 넘기는 문자열이 이것이고, 파싱을 거치면 두 구현이 같아 보임.
+  // Measure the source — this is the string passed to fetch, and after parsing the two implementations look the same.
   const raw = getPayloadUrl("daily restart");
   assert.ok(
     !raw.includes(" "),
@@ -470,14 +470,14 @@ test("T7 a daemon name carrying a space is encoded before the URL leaves the scr
   );
 });
 
-// T7 의 KPI 세 절은 맵이 분모를 HEALTH_CARD_DEFS 에 위임하는지를 쟀음. 그 위임층(맵의
-// KPI 대리 함수와 모델의 집계 fold)이 함께 접히면서 분모는 표의 행 수가 됐고, 그 사실은
-// AC-B2-4b(merged-surface e2e)가 화면에서 직접 잼. 죽은 이름은 제거 원장이 따로 지킴.
-// 픽스처도 그 셋만 쓰던 것이라 함께 걷음.
+// T7's three KPI clauses measured whether the map delegates the denominator to HEALTH_CARD_DEFS. As that delegation layer (the map's
+// KPI proxy function and the model's aggregate fold) folded away together, the denominator became the table's row count, and that fact is
+// measured directly on screen by AC-B2-4b (merged-surface e2e). Dead names are guarded separately by the removal ledger.
+// The fixtures were used only by those three, so they were removed together.
 
 // --- T11: the hook chain fold and the row renderer that consumes it -------
 
-// 함수 컴포넌트를 실제로 불러 그 결과까지 펼침 — 렌더러가 낸 글을 재려면 트리를 끝까지 풀어야 함.
+// Actually call function components and expand their results — measuring the text a renderer produced requires unwinding the tree fully.
 function renderToText(node: unknown): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -490,15 +490,15 @@ function renderToText(node: unknown): string {
   return renderToText(el.children ?? null);
 }
 
-// 렌더된 트리의 모든 요소 부분트리 글 — 함수 컴포넌트는 불러서 그 결과까지 폄.
-// 포함 여부만 보는 단언은 matcher 를 한 목록에, 명령을 다른 목록에 평평히 늘어놓은 렌더러도
-// 통과함(둘 다 어딘가에는 있음). '어느 자리 안에서' 를 재려면 자리마다의 글이 필요함.
+// Text of every element subtree in the rendered tree — function components are called and expanded into their results.
+// An assertion that only checks inclusion would also pass a renderer that lays matchers flat in one list and commands in another
+// (both are somewhere). Measuring 'inside which place' needs the text of each place.
 function collectSubtreeTexts(node: unknown): string[] {
   return findElements(node, () => true).map((el) => renderToText(el));
 }
 
-// 렌더러에 먹일 훅 구성 — matcher 둘 · 훅 둘. 폴드 케이스와 같은 모양을 쓰되 값은 따로 둠:
-// 한 픽스처를 둘이 나눠 쓰면 어느 쪽이 그 값을 통과시킨 것인지 메시지에서 갈리지 않음.
+// Hook configuration to feed the renderer — two matchers · two hooks. Same shape as the fold cases, but separate values:
+// if two shared one fixture, the message couldn't tell which one let the value through.
 const HOOK_RENDER_EVENTS = [
   {
     event: "PreToolUse",
@@ -533,8 +533,8 @@ test("T11 the hook chain fold names every hook under the matcher it fires on", (
   assert.strictEqual(rows[0].groups.map((g) => g.matcher).join(","), "Write|Edit,Bash");
   assert.strictEqual(rows[1].hookCount, 0, "an event with no hooks reads zero, not absent");
 
-  // AC-B2-5e — 같은 사실을 렌더러가 이사한 자리에서 다시 잼. 접기 명부를 거치지 않고 hook 행의
-  // 본문 렌더러를 직접 부름: 폴드가 옳아도 렌더러가 matcher 를 안 부르면 화면에는 관계가 없음.
+  // AC-B2-5e — measure the same fact again where the renderer moved. Call the hook row's body renderer directly without going through
+  // the fold roster: even if the fold is right, if the renderer doesn't call the matcher, the relationship isn't on screen.
   const rendered = rowDetails.hook(null, {
     hookState: { status: "ready", error: null, data: { events: HOOK_RENDER_EVENTS, source_path: "/fixture/settings.json" } },
     hookFailState: { status: "ready", error: null, data: { days: 30, failures: [], last_failure_ts: null } },
@@ -550,10 +550,10 @@ test("T11 the hook chain fold names every hook under the matcher it fires on", (
     }
   }
 
-  // 여기까지는 '둘 다 어딘가에 있음' 뿐임 — 이 테스트의 이름이 부르는 사실은 관계임.
-  // 그래서 자리로 잼: 제 matcher 와 제 훅을 함께 담고 남의 matcher·훅은 담지 않는 부분트리가
-  // 하나는 있어야 함. matcher 를 한 목록에, 명령을 다른 목록에 늘어놓은 렌더러에서는 둘을
-  // 함께 담는 자리가 트리 전체뿐이고 그 자리는 남의 것도 담으므로 여기서 붉어짐.
+  // Up to here it's only 'both are somewhere' — the fact this test's name names is the relationship.
+  // So measure by place: there must be at least one subtree holding its own matcher and its own hooks and not holding
+  // others' matchers·hooks. In a renderer listing matchers in one list and commands in another, the only place holding both
+  // together is the whole tree, and that place also holds others', so it turns red here.
   const subtrees = collectSubtreeTexts(rendered);
   for (const group of HOOK_RENDER_EVENTS[0].groups) {
     const own = [group.matcher, ...group.hooks.map((h) => h.command)];
@@ -574,7 +574,7 @@ test("T11 a response that has not arrived folds to null, never to an empty confi
   assert.strictEqual(arch.getHookChainRows({ status: "loading", data: null, error: null }), null);
   assert.strictEqual(arch.getHookChainRows({ status: "error", data: null, error: "boom" }), null);
   assert.strictEqual(arch.getHookChainRows(null), null);
-  // 응답은 왔고 이벤트가 0개인 경우는 [] — '못 읽음' 과 '설정이 비었음' 은 다른 문장임.
+  // When the response arrived with 0 events it's [] — 'unreadable' and 'configuration empty' are different sentences.
   assert.deepStrictEqual(
     [...(arch.getHookChainRows({ status: "ready", data: { events: [] }, error: null }) || [])],
     [],
@@ -774,9 +774,9 @@ test("the advisory endpoint is on the polled health table, outside the daemon dr
     "the advisory must read the same 30-day window as the failure log beside it");
 });
 
-// T8 의 DOM-id 절은 그 id 와 함께 사라졌음 — 패널에는 접을 것이 없어 aria-controls 로 영역을
-// 가리킬 일이 없고, 상세는 제 부품 항목 '안에' 서므로 자리로 이미 결정됨. 그 포함 관계는
-// merged-surface e2e 의 AC-T8 상세 절이 잼(영역이 제 부품 안에 있고 제 데몬을 이름으로 실음).
+// T8's DOM-id clause disappeared with that id — the panel has nothing to collapse, so there's no need for aria-controls to point at a region,
+// and the detail stands 'inside' its part entry, so its place is already decided. That containment is
+// measured by merged-surface e2e's AC-T8 detail clause (the region is inside its part and carries its daemon by name).
 
 // --- T9c: the date + reason fold -------------------------------------------
 
@@ -834,8 +834,8 @@ test("T9c the fold carries each run's date and every signature behind it", () =>
   assert.deepStrictEqual(rows[1].reasons, [], "a clean run must fold to zero reasons, not to null");
 });
 
-// 드릴다운 재요청이 도는 동안의 반증 케이스 — 응답의 daemon 을 대조하지 않는 fold 는 여기서
-// 다른 작업의 실패를 이 행 아래 그리게 되므로 붉어짐.
+// Falsifying case while a drilldown refetch is in flight — a fold that doesn't check the response's daemon
+// would draw another job's failures under this row, so it turns red here.
 test("T9c a response that names a different daemon folds to null, not to that daemon's failures", () => {
   assert.strictEqual(
     arch.getDaemonRunRows(getPayloadState("autoagent"), "wiki"),
@@ -861,18 +861,18 @@ test("T9c a response still in flight folds to null and an empty roster folds to 
   assert.deepStrictEqual(empty, [], "a ready response with no entries must fold to an empty list");
 });
 
-// --- AC-B2-6a: '못 읽음' 을 부르는 표면은 부품 명부 가드 아래 있으면 안 됨 -----------
-// 부품 명부는 window.HealthModel 에서 옴 — index.html:103 이 architecture.js 와 따로 싣는
-// <script> 라 그 태그 하나만 빠져도 부품 목록이 통째로 빔. 경보가 그 가드 아래 있으면
-// 다섯 저장소가 전부 안 읽히는 화면이 '아무 일 없음' 과 같은 그림이 됨.
+// --- AC-B2-6a: the surface naming 'unreadable' must not sit under the parts-roster guard -----------
+// The parts roster comes from window.HealthModel — a <script> index.html:103 loads separately from architecture.js, so
+// missing just that one tag empties the parts list entirely. If the alert sat under that guard,
+// a screen where all five stores fail to read would look the same as 'nothing wrong'.
 //
-// 표가 사라지며 경보는 화면(ScreenArchitecture)으로 올라갔으므로 컴포넌트를 불러 그릴 자리가
-// 없어졌음 — 대신 그 경보를 세우는 두 순수 함수를 같은 문맥에서 직접 잼: 명부가 없을 때
-// 부품 목록은 비지만 저장소 사유는 여전히 이름을 부름. 그려진 경보의 자리(패널이 아니라
-// 페이지)는 merged-surface e2e 의 AC-B2-6b 가 잼.
+// With the table gone the alert moved up to the screen (ScreenArchitecture), so there's no longer a place to call and draw a component
+// — instead the two pure functions that raise that alert are measured directly in the same context: without the roster
+// the parts list is empty, but the store reasons still name names. Where the drawn alert sits (the page, not
+// the panel) is measured by merged-surface e2e's AC-B2-6b.
 
-// 화면이 흡수한 health 응답 5종 — PG 만 끊고 나머지는 답하게 둠.
-// 넷을 함께 끊으면 경보가 떴다는 사실만 보이고 '누가 끊겼는지' 를 못 가림.
+// The five health responses the screen absorbed — cut only PG and let the rest answer.
+// Cutting four together would only show that an alert appeared, not 'who was cut'.
 function healthStoreStates(overrides: Record<string, unknown> = {}) {
   return {
     daemonState: { status: "ready", data: { daemons: [] }, error: null },
@@ -897,10 +897,10 @@ test("AC-B2-6a a store that failed is still named when the health model never lo
   const ctx = loadArchWithoutHealthModel(archCode);
   const states = healthStoreStates();
 
-  // 명부가 없으므로 부품 목록은 비어야 함 — 이 절이 없으면 아래 사유 목록이 '명부가 살아 있어서'
-  // 나온 것인지 갈리지 않음.
-  // vm 문맥이 낸 배열은 프로토타입이 이 realm 의 것이 아님 — 파일의 다른 절들과 같이 펴서 비교함
-  // (펴지 않으면 값이 맞아도 deepStrictEqual 이 프로토타입에서 갈라짐).
+  // Without the roster the parts list must be empty — without this clause, it can't be told whether the reason list below came
+  // from 'the roster being alive'.
+  // Arrays produced by the vm context don't have this realm's prototype — spread them for comparison like the file's other clauses
+  // (without spreading, deepStrictEqual splits on the prototype even when values match).
   assert.deepStrictEqual(
     [...callInCtx<unknown[]>(ctx, "getHealthPartRows", states, undefined)],
     [],
@@ -919,8 +919,8 @@ test("AC-B2-6a a store that failed is still named when the health model never lo
   );
 });
 
-// 머리글의 범위 (39731 S2) — 드릴다운 응답은 노드 하나를 연 뒤의 사실이므로 레인에 서지 않음.
-// 서면 행 하나를 펼쳤다는 이유로 지도 전체가 '헬스를 못 읽음' 으로 떨어짐.
+// The header's scope (39731 S2) — the drilldown response is a fact after opening one node, so it doesn't stand in the lane.
+// If it did, the whole map would drop to 'health unreadable' just because one row was expanded.
 test("39731-S2 the drill-down store's failure is not a headline health fact", () => {
   const ctx = loadArchWithoutHealthModel(archCode);
   const reasons = callInCtx<string[]>(
@@ -938,8 +938,8 @@ test("39731-S2 the drill-down store's failure is not a headline health fact", ()
     `the drill-down response is not a headline payload — read: ${JSON.stringify(reasons)}`,
   );
 
-  // 대조군 — 머리글 하나를 끊으면 같은 호출이 그 이름을 부름. 없으면 위 빈 읽기는
-  // '무엇을 끊어도 조용한 함수' 의 산물일 수 있음.
+  // Control — cutting one header makes the same call name it. Without it, the empty read above could be
+  // the product of 'a function that stays quiet whatever is cut'.
   const named = callInCtx<string[]>(ctx, "getHealthStoreErrorsAR", healthStoreStates());
   assert.deepStrictEqual([...named], ["PostgreSQL"], "a headline store that failed must still be named");
 });
@@ -959,14 +959,14 @@ test("AC-B2-6a no model and no failure names nothing — the alert is not a perm
   );
 });
 
-// --- M1 (39731 S3·S4·S5): 행동을 바꾼 세 순수 함수에 절을 붙임 --------------------
-// 머리글 문장 · 레인 정렬 · 점선 링의 모집단은 화면의 유일한 harness health 사실인데
-// 어느 것도 절이 없었음. 셋 다 window/React 를 읽지 않는 순수 함수라 위 문맥에서 바로 잼.
+// --- M1 (39731 S3·S4·S5): clauses for the three pure functions that changed behaviour --------------------
+// The header sentence · lane ordering · the dashed-ring population are the screen's only harness health facts,
+// yet none had a clause. All three are pure functions that don't read window/React, so they're measured directly in the context above.
 const archCtx = arch as unknown as Record<string, unknown>;
-// 값 읽기 — callInCtx 는 부르기만 함. 표(ALARM_TONE_RANK 등)는 함수가 아님.
+// Reading values — callInCtx only calls. Tables (ALARM_TONE_RANK etc.) aren't functions.
 const readInCtx = <T,>(name: string): T => vm.runInContext(name, archCtx) as T;
 
-// --- 레인: 심각도 정렬과 live-overlay 행 (제거된 strip 의 유일한 대체 표면) ---------
+// --- Lane: severity ordering and the live-overlay row (the only replacement surface for the removed strip) ---------
 const alarmRows = (over: Record<string, unknown> = {}) =>
   callInCtx<{ key: string; tone: string; note: string }[]>(archCtx, "getAlarmRows", {
     offWriters: [],
@@ -977,7 +977,7 @@ const alarmRows = (over: Record<string, unknown> = {}) =>
   });
 
 test("M1 the lane stands the worse fact first whatever order it was assembled in", () => {
-  // governance(warn) 가 먼저 조립되고 dual-write·health-store·live-overlay(crit) 가 뒤에 옴.
+  // governance (warn) is assembled first, and dual-write·health-store·live-overlay (crit) come after.
   const rows = alarmRows({
     offWriters: [{ writer_name: "track-outcome" }],
     healthStoreErrors: ["PostgreSQL"],
@@ -1013,7 +1013,7 @@ test("M1 a live-overlay failure is named in the lane and names its own reason", 
   assert.ok(detail.includes("ECONNREFUSED"), `the row must carry the endpoint's own reason behind Details — read: "${detail}"`);
   assert.ok(!failed[0].note.includes("ECONNREFUSED"), `the visible note must be a plain next step, not the raw reason — read: "${failed[0].note}"`);
 
-  // 이유 없는 실패도 조용히 지나가면 안 됨 — strip 이 사라진 뒤 이 행이 유일한 표면임.
+  // A failure without a reason must not pass silently either — with the strip gone this row is the only surface.
   const bare = alarmRows({ liveState: { status: "error", data: null, error: null } });
   assert.ok(bare[0].note.length > 0, "a reasonless failure still needs a sentence");
 });
@@ -1034,7 +1034,7 @@ test("every tone the lane can paint has a rank, so no row sorts to nowhere", () 
     );
 });
 
-// --- 점선 링의 모집단: 판정을 못 받은 부품의 노드 ---------------------------------
+// --- The dashed-ring population: nodes of parts that got no verdict ---------------------------------
 test("M1 cutting a store can only add unverified nodes, never remove one", () => {
   const defs = (arch as unknown as { window: { HealthModel: { HEALTH_CARD_DEFS: { id: string }[] } } })
     .window.HealthModel.HEALTH_CARD_DEFS;

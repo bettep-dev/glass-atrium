@@ -96,7 +96,7 @@ const flagged = (...reasons: string[]): ReviewRow => ({
   review_flag_reasons: reasons,
 });
 
-test("reviewFlagReasons: review_flag !== true → 빈 배열 (단락)", () => {
+test("reviewFlagReasons: review_flag !== true → empty array (short-circuit)", () => {
   assert.deepStrictEqual(reasonKeys({ review_flag: false }), []);
   assert.deepStrictEqual(reasonKeys({ review_flag: null }), []);
   assert.deepStrictEqual(reasonKeys({}), []);
@@ -104,30 +104,30 @@ test("reviewFlagReasons: review_flag !== true → 빈 배열 (단락)", () => {
   assert.deepStrictEqual(reasonKeys(undefined), []);
 });
 
-test("AC-4.8: 기록된 모든 사유 토큰이 고유 라벨 + 실질 title 로 렌더 — catch-all 0건", () => {
+test("every recorded reason token renders with a unique label + substantive title — 0 catch-all", () => {
   const seenLabels = new Set<string>();
   for (const code of recorderTokens()) {
     const reasons = Array.from(ui.reviewFlagReasons(flagged(code)));
-    assert.strictEqual(reasons.length, 1, `${code}: 단일 사유여야 함`);
-    assert.strictEqual(reasons[0].key, code, `${code}: catch-all 로 떨어짐`);
-    assert.ok(reasons[0].label, `${code}: 라벨 누락`);
-    assert.ok(!seenLabels.has(reasons[0].label), `${code}: 라벨 중복 (${reasons[0].label})`);
-    // title 은 배지 툴팁의 유일한 설명 채널 · 전파 지점과 META 항목 어느 쪽이 죽어도 툴팁이 빈다.
-    // 등식만 두면 META 를 비웠을 때 양변이 함께 비어 통과하므로 비어있지 않음 단언이 그 구멍을 막는다.
+    assert.strictEqual(reasons.length, 1, `${code}: must be a single reason`);
+    assert.strictEqual(reasons[0].key, code, `${code}: fell into the catch-all`);
+    assert.ok(reasons[0].label, `${code}: missing label`);
+    assert.ok(!seenLabels.has(reasons[0].label), `${code}: duplicate label (${reasons[0].label})`);
+    // title is the badge tooltip's only explanation channel · if either the propagation point or the META entry dies, the tooltip goes empty.
+    // With only the equality, emptying META would empty both sides together and pass, so the non-empty assertion closes that gap.
     assert.strictEqual(
       reasons[0].title,
       ui.REVIEW_FLAG_REASON_META[code].title,
-      `${code}: title 이 META 테이블 값으로 전파되지 않음 — 배지 툴팁이 사유와 다른 문구를 보임 (got ${JSON.stringify(reasons[0].title)})`,
+      `${code}: title not propagated from the META table value — the badge tooltip shows wording different from the reason (got ${JSON.stringify(reasons[0].title)})`,
     );
     assert.ok(
       reasons[0].title,
-      `${code}: title 이 비어 있음 — 툴팁이 사라져 운영자가 이 사유가 왜 붙었는지 알 수 없음`,
+      `${code}: title is empty — the tooltip disappears and operators can't tell why this reason was attached`,
     );
     seenLabels.add(reasons[0].label);
   }
 });
 
-test("AC-4.9: 빈 carrier(구행)와 미상 토큰은 서로 구별되는 상태로 렌더", () => {
+test("an empty carrier (old row) and an unknown token render as distinct states", () => {
   const legacy = Array.from(ui.reviewFlagReasons({ review_flag: true, review_flag_reasons: [] }));
   const absent = reasonKeys({ review_flag: true });
   const unknown = Array.from(ui.reviewFlagReasons(flagged("not-a-real-reason")));
@@ -136,11 +136,11 @@ test("AC-4.9: 빈 carrier(구행)와 미상 토큰은 서로 구별되는 상태
   assert.deepStrictEqual(absent, ["unclassified"]);
   assert.deepStrictEqual(unknown.map((r) => r.key), ["unknown"]);
   assert.notStrictEqual(legacy[0].label, unknown[0].label);
-  // 미상 토큰 원문이 title 에 실려야 운영자가 무엇이 안 붙었는지 안다.
+  // The raw unknown token must be carried in title for operators to know what wasn't attached.
   assert.match(unknown[0].title, /not-a-real-reason/);
 });
 
-test("reviewFlagReasons: 복수 사유는 기록 순서와 무관하게 ORDER 순서로 정렬 + 중복 제거 — 미상 버킷은 말미", () => {
+test("reviewFlagReasons: multiple reasons sorted in ORDER regardless of recording order + deduplicated — the unknown bucket last", () => {
   const keys = reasonKeys(flagged("grader-contradiction", "overconfidence", "overconfidence"));
   assert.deepStrictEqual(keys, ["overconfidence", "grader-contradiction"]);
 
@@ -150,23 +150,23 @@ test("reviewFlagReasons: 복수 사유는 기록 순서와 무관하게 ORDER �
     `reason keys must be in REVIEW_FLAG_REASON_ORDER sequence, got ${JSON.stringify(keys)}`,
   );
 
-  // 미상 버킷은 ORDER 말미의 별도 항목 · 꼬리 버킷이 상수에서 빠지면 indexOf 가 -1 이라 맨 앞으로 샌다.
-  // 기대값을 ORDER 로 재계산하면 뮤테이션된 상수와 자기 정합해 통과하므로 리터럴 키 나열로 적는다.
+  // The unknown bucket is a separate entry at the end of ORDER · if the tail bucket dropped from the constant, indexOf is -1 and it leaks to the front.
+  // Recomputing the expected value from ORDER would self-agree with a mutated constant and pass, so it is written as a literal key list.
   const mixed = reasonKeys(flagged("not-a-real-reason", "grader-contradiction", "overconfidence"));
   assert.deepStrictEqual(
     mixed,
     ["overconfidence", "grader-contradiction", "unknown"],
-    `알려진 사유는 미상 버킷보다 항상 앞에 와야 함 — improvement 화면 행 분할이 [0].key 기준이라 미상이 앞으로 새면 분할이 뒤집힘 (got ${JSON.stringify(mixed)})`,
+    `known reasons must always come before the unknown bucket — the improvement screen row split keys on [0].key, so an unknown leaking to the front flips the split (got ${JSON.stringify(mixed)})`,
   );
 });
 
-test("reviewFlagReasons: 미상 토큰 여러 개는 한 버킷으로 접히되 각자 title 유지", () => {
+test("reviewFlagReasons: multiple unknown tokens fold into one bucket while each keeps its title", () => {
   const reasons = Array.from(ui.reviewFlagReasons(flagged("ghost-a", "ghost-b")));
   assert.deepStrictEqual(reasons.map((r) => r.key), ["unknown", "unknown"]);
   assert.notStrictEqual(reasons[0].title, reasons[1].title);
 });
 
-test("reviewFlagReasons: carrier 가 배열이 아니거나 빈 문자열이면 미분류로 처리", () => {
+test("reviewFlagReasons: a carrier that isn't an array or is an empty string is treated as unclassified", () => {
   assert.deepStrictEqual(reasonKeys({ review_flag: true, review_flag_reasons: "overconfidence" }), ["unclassified"]);
   assert.deepStrictEqual(reasonKeys({ review_flag: true, review_flag_reasons: null }), ["unclassified"]);
   assert.deepStrictEqual(reasonKeys(flagged("", "  ".trim())), ["unclassified"]);

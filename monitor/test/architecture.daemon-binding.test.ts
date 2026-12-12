@@ -173,9 +173,9 @@ function healthCards(rows: DaemonAggRow[], anchor: Date | null): DaemonStatusCar
 // so the row it emits is that daemon's own verdict. Narrowed on purpose: the tone is the
 // whole comparable now — the map's status sentence is drawn inline by the node panel's
 // pill, which has no unit instrument, so this assertion no longer reaches it.
-// architecture.jsx RING_TONE_RANK 의 키 집합 거울 — 그 상수는 렉시컬 선언이라 샌드박스
-// 바깥에서 읽을 수 없음. 등급이 없는 tone 은 링에 서지 않으므로, 그 자리를 두 화면이
-// 같은 빈 값으로 맞춰야 '같은 판정' 비교가 성립함. info('No data')는 점선 링으로 섬.
+// Mirror of the key set of architecture.jsx's RING_TONE_RANK — that constant is a lexical declaration and can't be read
+// outside the sandbox. A tone without a rank doesn't stand on a ring, so the two screens must agree on the same empty value
+// there for the 'same verdict' comparison to hold. info ('No data') stands as a dashed ring.
 const PAINTED_RING_TONES = new Set(["ok", "info", "warn", "crit"]);
 // daemons store answered (C1: /live tones need it); no part bindings reach the table, so no part tone lands.
 const NO_CARD_STATES = {

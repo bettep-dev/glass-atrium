@@ -2049,7 +2049,7 @@
     "scripts/llm-preflight.sh": "1a969af60f04a3164c9664a20bfc5d39371e7a06775aa95dd8508f612000e614",
     "scripts/migrate-claude-to-ga-data.sh": "437dc35578ded69c160b16f95a5fac112d563b7e483cb34d8a50db9239fb5e53",
     "scripts/monitor-log-rotate.sh": "9d77c7087ef93a4c76ca9f9d3c07eee7510af8e5e87fa5c859f005a4085c4143",
-    "scripts/naming-ratchet-baseline.txt": "29f9d512797d5a7616561f87c05e9e18db63b1dd17b83b0eeec88c2f8449a3bf",
+    "scripts/naming-ratchet-baseline.txt": "7fa4f3667da6482ec2e579acd3316452c6d29db53812f834ec13f153673aee7a",
     "scripts/naming-ratchet.sh": "27679dea477b8f92cba9195d0bce8854b7b225751b97513ad977415ff4a73d79",
     "scripts/pg-backup.sh": "7449b01203a4f6b24491fa3a6528cb4f2d5106eb68f08394c9523b12e1acbed2",
     "scripts/pii-scan.sh": "d93654d6038544163528fc2d454262d105af5e1cda9c898318760aaf83955a11",

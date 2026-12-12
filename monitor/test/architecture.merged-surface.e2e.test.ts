@@ -72,14 +72,14 @@ import { openPage } from "./lib/page-open.js";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
 
-// 화면이 고르는 canonical 맵 id — screens/architecture.jsx 의 같은 상수와 짝.
+// The canonical map id the screen picks — pairs with the same constant in screens/architecture.jsx.
 const CANONICAL_DIAGRAM_ID = "v2-overview-entry";
 
-// 링 조건을 급전하는 기본 daemon — 값은 DAEMON_NODE_BINDINGS 의 실제 키여야 함.
-// 키가 아니면 node_ids 가 비어 픽스처 전제가 무너짐.
+// Default daemon that powers the ring condition — the value must be a real key of DAEMON_NODE_BINDINGS.
+// If it isn't a key, node_ids is empty and the fixture premise collapses.
 const BOUND_DAEMON = "autoagent";
 
-// 시각 은닉 노드의 렌더 박스 상한(px) — 1px/clip 기법은 통과, 산문 블록은 초과.
+// Upper bound (px) on a visually hidden node's render box — the 1px/clip technique passes, a prose block exceeds it.
 const HIDDEN_BOX_MAX_PX = 2;
 
 type LiveOverrides = Partial<ArchitectureLiveResponse>;
@@ -114,18 +114,18 @@ function getLiveFixture(overrides: LiveOverrides = {}): ArchitectureLiveResponse
 			last_outcome_at: null,
 		},
 		governance: { absent: [], sourceMissing: false },
-		// 서버가 실제로 싣는 표 그대로 — 이 하네스의 기본 payload 는 /live 응답의 본이어야 함.
-		// `{}` 면 부품 링을 재는 AC-B2-3d 가 바인딩 부재로 공허 통과함. overrides 뒤에 있으므로
-		// 개별 케이스는 여전히 다른 표(또는 빈 표)로 덮어쓸 수 있음.
+		// Exactly the table the server actually ships — this harness's default payload must be modeled on the /live response.
+		// With `{}`, AC-B2-3d, which measures the part rings, passes vacuously for lack of bindings. Since it comes after overrides,
+		// individual cases can still overwrite it with a different table (or an empty one).
 		part_bindings: PART_NODE_BINDINGS,
 		...overrides,
 	};
 }
 
 /**
- * 자기개선 큐 픽스처 — 지도는 이 둘을 읽지 않지만 라우트가 답할 본문은 있어야 함(AC-B2-6c).
- * 전체 응답 타입은 수십 개 필드를 요구하므로, Pick 으로 읽기 계약만 묶어 둠.
- * 필드명이 바뀌면 컴파일에서 걸림.
+ * Self-improvement queue fixtures — the map no longer reads these two, but the route must still have a body to answer with (AC-B2-6c).
+ * The full response types require dozens of fields, so Pick binds only the read contract.
+ * A renamed field is caught at compile time.
  */
 type ProposalStub = Pick<ImprovementProposalRow, "id" | "status">;
 type PatternStub = Pick<
@@ -146,57 +146,57 @@ function getQueueFixture(overrides: Partial<QueueFixture> = {}): QueueFixture {
 	};
 }
 
-// ── health 픽스처 (T7: 맵이 흡수한 다섯 응답) ───────────────────────────────
-// 화면이 실제로 읽는 필드만 담되 타입으로 묶음 — 서버 계약이 움직이면 컴파일에서 걸림.
-// /api/health 의 응답 타입은 라우트 파일 안에 갇혀 있어 읽기 계약만 여기서 다시 묶음.
+// ── health fixtures (T7: the five responses absorbed by the map) ───────────────────────────────
+// Holds only the fields the screen actually reads, but bound by types — if the server contract moves, compilation catches it.
+// The /api/health response type is locked inside the route file, so only the read contract is re-bound here.
 type PgHealthStub = { status: "ok" | "degraded"; db: "open" | "closed"; browser: "ok" | "failed" | "unprobed" };
 type DaemonCardStub = Pick<DaemonStatusCard, "daemon_name" | "effective_status" | "last_run_at">;
 
-// 500 으로 끊을 수 있는 health 저장소 — 페이로드는 자기 손잡이(payloadFails)를 이미 가짐.
+// health store that can be cut off with a 500 — the payload already has its own handle (payloadFails).
 type HealthStore = "health" | "daemons" | "hookChain" | "hookFailures";
 
 interface HealthFixture {
 	daemons: DaemonCardStub[];
 	pg: PgHealthStub;
-	// source_* 까지 담음 — T11 의 전역 블록이 "이 구성이 어느 파일에서 왔는가" 를 냄.
+	// Includes source_* too — T11's global block states "which file this configuration came from".
 	hookChain: Pick<HealthHookChainResponse, "events" | "source_path" | "source_mtime">;
 	payload: Pick<HealthDaemonPayloadResponse, "entries">;
-	// 창 안 목록(failures)과 창 밖 최종기록(last_failure_ts)을 따로 실음 — T12c 가 재는 것이
-	// 정확히 그 둘이 다른 사실이라는 점이고, 한 값으로 접으면 빈 창 케이스를 세울 자리가 없어짐.
+	// Ships the in-window list (failures) and the out-of-window last record (last_failure_ts) separately — what T12c measures is
+	// exactly that the two are different facts; folding them into one value leaves no place to set up the empty-window case.
 	hookFailures: Pick<
 		HealthHookFailuresResponse,
 		"count_24h" | "unretried_count_24h" | "failures" | "error_kind_breakdown" | "last_failure_ts"
 	>;
-	// 페이로드 응답을 500 으로 끊음 — 화면 fetch 를 중단이 아닌 거부로 만듦.
-	// 못 읽음과 늦음을 따로 심는 두 손잡이라 하나로 접지 않음: 한 값으로는
-	// "끊긴 응답이 로딩으로 읽힌다" 는 결함을 세울 자리가 없어짐.
+	// Cut the payload response with a 500 — makes the screen fetch a rejection, not an abort.
+	// Two handles plant unreadable and late separately, so they aren't folded into one: with a single value
+	// there would be no place to set up the "a cut response reads as loading" defect.
 	payloadFails: boolean;
-	// 페이로드 응답을 이만큼 늦춤 — 아직 안 온 응답이 실제로 로딩으로 읽히는지 재는 자리.
+	// Delay the payload response by this much — the place to measure whether a response not yet arrived really reads as loading.
 	payloadDelayMs: number;
-	// 500 으로 끊을 저장소 — 표가 못 읽은 응답을 판정으로 꾸미지 않는지(AC-B2-6f), 그리고
-	// 끊긴 저장소를 이름으로 부르는지(AC-B2-6b) 재려면 하나씩 끊을 수 있어야 함.
+	// Stores to cut with a 500 — to measure that the table doesn't dress up an unreadable response as a verdict (AC-B2-6f) and
+	// names the cut store (AC-B2-6b), each must be cuttable on its own.
 	failedStores: HealthStore[];
 }
 
 const HEALTH = {
-	// HEALTH_CARD_DEFS 의 daemon 카드 이름 — 명부의 데몬 둘 전원.
+	// daemon card names in HEALTH_CARD_DEFS — both daemons on the roster.
 	OK_DAEMONS: ["autoagent", "wiki"],
-	// 부품 명부의 크기 — HEALTH_CARD_DEFS 5종(PG · Chromium · daemon×2 · hook chain).
-	// 표의 행 수가 이 명부를 따르는지 재는 자리라 화면이 아니라 명부의 사실임.
+	// Size of the parts roster — 5 HEALTH_CARD_DEFS entries (PG · Chromium · daemon×2 · hook chain).
+	// This measures whether the table's row count follows the roster, so it is a fact of the roster, not the screen.
 	EXPECTED_TOTAL: 5,
-	// 페이로드 항목 수 — 맵은 도착 건수만 한 줄로 냄(날짜·사유 펼침은 드릴다운 몫).
+	// Payload item count — the map shows only the arrival count on one line (expanding dates/reasons belongs to the drilldown).
 	PAYLOAD_ENTRIES: 3,
-	// 화면의 HEALTH_POLL_MS(60s) 한 틱 + 왕복 여유. 상수를 내보내지 않으므로 하네스가 상한만 가짐.
+	// One tick of the screen's HEALTH_POLL_MS (60s) + round-trip slack. The constant isn't exported, so the harness only holds an upper bound.
 	POLL_WAIT_MS: 100_000,
 	// part whose verdict rides the same health response as DAEMON_PART_ID, with no live daemon bound to it
 	WITNESS_PART_ID: "glass-atrium-wiki-curator",
 } as const;
 
-// 응답이 내는 마지막 실행 시각 — 명부에 있는 데몬만 이 값을 받고, 나머지 부품은 낼 실행이 없음.
+// Last run time the response reports — only daemons on the roster get this value; other parts have no runs to report.
 const DAEMON_RUN_TS = "2026-08-20T09:10:11.000Z";
 
-// 실패가 하나도 없는 hook-failures 응답 — 기본 픽스처와 T12c 의 창 픽스처가 같은 바닥에서 출발함.
-// 함수인 이유: 배열 두 개를 케이스마다 새로 냄(공유 참조면 한 케이스의 변형이 다음 케이스로 샘).
+// hook-failures response with no failures at all — the default fixture and T12c's window fixture start from the same floor.
+// Why a function: the two arrays are created fresh per case (with a shared reference, one case's mutation leaks into the next).
 function getEmptyHookFailures(): HealthFixture["hookFailures"] {
 	return {
 		count_24h: 0,
@@ -237,7 +237,7 @@ function getHealthFixture(overrides: Partial<HealthFixture> = {}): HealthFixture
 	};
 }
 
-// 공백 정규화 — 연속 공백·개행을 단일 공백으로 접고 양끝 trim (길이 비교 전제).
+// Whitespace normalization — folds runs of spaces/newlines into one space and trims both ends (precondition for length comparison).
 function getNormalized(s: string): string {
 	return (s || "").replace(/\s+/g, " ").trim();
 }
@@ -249,25 +249,25 @@ let page: Page;
 let expectedDescription: string;
 let selectors: { canvas: string; tabControl: string; desc: string };
 
-// 라이브 라우트가 요청 시점에 읽는 가변 픽스처 — openMap 이 케이스별로 갈아끼움.
+// Mutable fixture the live route reads at request time — openMap swaps it per case.
 let liveFixture: ArchitectureLiveResponse;
 let queueFixture: QueueFixture;
 let healthFixture: HealthFixture;
 
-// 자기개선 두 경로의 요청 '횟수' — 0 을 재는 계기이므로 집합이 아니라 수여야 함.
-// (집합은 '한 번도 안 옴' 과 '왔다가 지워짐' 을 같은 크기로 냄)
+// Request 'counts' for the two self-improvement paths — a gauge that measures 0, so it must be a number, not a set.
+// (a set reports 'never came' and 'came then removed' with the same size)
 const queueCounts = new Map<string, number>();
 
 function recordQueueHit(path: string): void {
 	queueCounts.set(path, (queueCounts.get(path) || 0) + 1);
 }
 
-// 맵이 실제로 요청한 health 경로 — 라우트 핸들러가 스스로 기록함.
-// 흡수 완결성(다섯 응답)을 소스 grep 이 아니라 브라우저 왕복으로 잼.
+// health paths the map actually requested — recorded by the route handlers themselves.
+// Absorption completeness (five responses) is measured by a browser round trip, not a source grep.
 const healthHits = new Set<string>();
 
-// 경로별 요청 '횟수' — 집합은 한 번 온 것과 네 번 온 것을 구별하지 못함.
-// 드릴다운 한 번이 다섯 응답을 모두 다시 끌고 오는지는 그 차이에서만 보임.
+// Per-path request 'counts' — a set can't tell one arrival from four.
+// Whether a single drilldown refetches all five responses shows only in that difference.
 const healthCounts = new Map<string, number>();
 
 function recordHealthHit(path: string): void {
@@ -275,16 +275,16 @@ function recordHealthHit(path: string): void {
 	healthCounts.set(path, (healthCounts.get(path) || 0) + 1);
 }
 
-// 지금 시점의 횟수 사본 — 클릭 전후를 비교하려면 살아 있는 Map 이 아니라 스냅샷이어야 함.
+// Snapshot of the counts right now — comparing before and after a click needs a snapshot, not the live Map.
 function getHealthCounts(): Record<string, number> {
 	return Object.fromEntries(healthCounts);
 }
 
-// 폴백 경고 감시 — 첫 렌더보다 먼저 붙어야 초기 경고를 놓치지 않으므로 페이지 생성 직후에 붙임.
+// Fallback warning watcher — must attach before the first render to not miss initial warnings, so it attaches right after page creation.
 let elkWatch: FallbackWatch;
 
-// 케이스별 live 픽스처를 심고 화면을 다시 세움. about:blank 경유는 같은 URL 재방문이
-// same-document 로 흡수되어 재요청이 일어나지 않는 경우를 막기 위함.
+// Plant the per-case live fixture and rebuild the screen. Going through about:blank prevents the case where revisiting the same URL
+// is absorbed as same-document and no refetch happens.
 async function openMap(
 	live: ArchitectureLiveResponse,
 	queue: QueueFixture = getQueueFixture(),
@@ -336,15 +336,15 @@ async function openMap(
 	});
 }
 
-// health 픽스처만 갈아끼우는 케이스용 — 큐를 기본값으로 다시 적는 자리 인자를 지움.
-// 케이스가 무엇을 바꾸는지가 호출 한 줄에 남음.
+// For cases that only swap the health fixture — drops the argument slot that rewrites the queue to its default.
+// What a case changes stays on its single call line.
 async function openMapWithHealth(health: HealthFixture): Promise<void> {
 	await openMap(getLiveFixture(), getQueueFixture(), health);
 }
 
-// 선택자 한 노드의 정규화된 innerText — 라벨과 값이 한 노드 안에 있는 표면을 이 함수로 읽음.
-// page.evaluate 는 함수를 직렬화해 보내므로 브라우저 안에서 바깥 도우미를 부를 수 없음:
-// 정규화식이 케이스마다 다시 적히지 않도록 읽는 자리를 하나로 둠.
+// Normalized innerText of one selector node — surfaces where the label and value sit in one node are read through this function.
+// page.evaluate serializes the function, so it can't call outside helpers inside the browser:
+// keep one reading place so the normalization expression isn't rewritten per case.
 async function getNodeText(selector: string): Promise<string> {
 	return await page.evaluate((sel) => {
 		const el = document.querySelector(sel);
@@ -352,8 +352,8 @@ async function getNodeText(selector: string): Promise<string> {
 	}, selector);
 }
 
-// aria-describedby 타깃을 SVG 에서 출발해 실제로 되짚어 읽음 — id 상수를 하네스가
-// 다시 적으면 배선이 끊겨도 초록이 됨.
+// Actually trace the aria-describedby target starting from the SVG — if the harness rewrote
+// the id constant, it would stay green even with the wiring cut.
 async function getDescProbe() {
 	return await page.evaluate((canvas) => {
 		const svgEl = document.querySelector(`${canvas} svg`);
@@ -373,7 +373,7 @@ async function getDescProbe() {
 }
 
 before(async () => {
-	// 라우트 핸들러 안에서 만들면 전제 위반이 500 으로 바뀌어 테스트가 초록으로 통과함 — before 에서 한 번만 만듦.
+	// Created inside the route handler, a premise violation turns into a 500 and the test passes green — created once in before.
 	liveFixture = getLiveFixture();
 	queueFixture = getQueueFixture();
 	healthFixture = getHealthFixture();
@@ -383,15 +383,15 @@ before(async () => {
 		prefix: "/",
 		index: ["index.html"],
 	});
-	// 다이어그램 라우트 손수 등록 — 사설 handleDiagrams 를 흉내내는 것이 아니라
-	// 그 핸들러가 쓰는 내보내진 진입점을 같이 씀.
+	// Register the diagrams route by hand — not imitating the private handleDiagrams, but
+	// using the same exported entry point that handler uses.
 	app.get("/api/architecture/diagrams", async (request: FastifyRequest) => {
 		const { doc } = await getArchitecture(request.log);
 		return doc.diagrams;
 	});
 	app.get("/api/architecture/live", async () => liveFixture);
-	// 자기개선 두 저장소 — 지도는 더 이상 읽지 않지만 라우트는 남김.
-	// 요청이 '일어나지 않았음' 은 응답하는 자리가 있어야만 셀 수 있음(AC-B2-6c).
+	// The two self-improvement stores — the map no longer reads them, but the routes remain.
+	// That a request 'did not happen' can only be counted when there is a place that answers (AC-B2-6c).
 	app.get("/api/improvement", async () => {
 		recordQueueHit("/api/improvement");
 		return queueFixture.improvement;
@@ -400,9 +400,9 @@ before(async () => {
 		recordQueueHit("/api/improvement/learning-log");
 		return queueFixture.learningLog;
 	});
-	// health 응답 5종 — 맵이 흡수한 뒤로 화면이 직접 읽는 경로 (ADR-B1 R2).
-	// 진짜 health 라우트는 PG·chromium 프로브를 물고 있어 이 하네스를 호스트 상태에 묶으므로
-	// live 라우트와 같은 방식으로 픽스처만 냄.
+	// The 5 health responses — paths the screen reads directly since the map absorbed them (ADR-B1 R2).
+	// The real health routes hold PG·chromium probes and would tie this harness to the host's state, so
+	// they only serve fixtures, the same way as the live route.
 	app.get("/api/health", async (_req: FastifyRequest, reply: FastifyReply) => {
 		recordHealthHit("/api/health");
 		if (healthFixture.failedStores.includes("health"))
@@ -425,11 +425,11 @@ before(async () => {
 		"/api/health/daemon-payload",
 		async (request: FastifyRequest, reply: FastifyReply) => {
 			const daemon = (request.query as { daemon?: string } | undefined)?.daemon || "";
-			// 질의 문자열까지 기록 — 선택 데몬이 URL 에 실려 나가는지가 T9c 드릴다운의 전제임.
+			// Record the query string too — whether the selected daemon goes out in the URL is the premise of the T9c drilldown.
 			recordHealthHit(`/api/health/daemon-payload?daemon=${daemon}`);
 
-			// 거부와 지연을 따로 냄 — 화면이 '못 읽음' 과 '아직 안 옴' 을 다른 문장으로 부르는지
-			// 재려면 그 둘을 각각 심을 수 있어야 함.
+			// Rejection and delay are served separately — to measure whether the screen calls 'unreadable' and 'not yet arrived'
+			// by different sentences, each must be plantable on its own.
 			if (healthFixture.payloadFails)
 				return reply.code(500).send({ error: "payload fixture failure" });
 
@@ -460,7 +460,7 @@ before(async () => {
 	await app.ready();
 	serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
 
-	// 라우트 왕복 대신 같은 생산자를 직접 부름 — 위 라우트가 쓰는 진입점과 동일.
+	// Call the same producer directly instead of a route round trip — the same entry point the route above uses.
 	const { doc } = await getArchitecture(app.log);
 	const canonical =
 		doc.diagrams.diagrams.find((d) => d.id === CANONICAL_DIAGRAM_ID) ??
@@ -496,7 +496,7 @@ test("AC-T15 description node is visually hidden yet still rendered", async () =
 	await openMap(getLiveFixture());
 	const probe = await getDescProbe();
 
-	// 렌더 트리에서 빼면 innerText 가 계측을 잃음 — 화면 밖/1px/클립으로 은닉하되 렌더는 유지.
+	// Removing it from the render tree loses the innerText measurement — hide it off-screen/1px/clip but keep it rendered.
 	assert.ok(
 		probe.width >= 0 && probe.width <= HIDDEN_BOX_MAX_PX,
 		`target #${probe.id} width ${probe.width}px must be visually hidden (<= ${HIDDEN_BOX_MAX_PX}px)`,
@@ -511,8 +511,8 @@ test("AC-T15 description node is visually hidden yet still rendered", async () =
 	);
 });
 
-// 산문 섹션이 자기를 부르던 세 자리 — 섹션 클래스 · 접근성 라벨 · 눈에 보이던 헤딩 문구.
-// 한 자리만 세면 나머지 둘이 남아도 초록이 됨.
+// The three places the prose section used to name itself — section class · accessibility label · the visible heading text.
+// Counting only one place stays green even if the other two remain.
 const PROSE_SECTION_SELECTOR = ".arch-prose";
 const PROSE_HEADING = "About this diagram";
 
@@ -523,7 +523,7 @@ test("AC-T17 the map renders no About this diagram prose section", async () => {
 		({ selector, heading }) => ({
 			sections: document.querySelectorAll(selector).length,
 			labelled: document.querySelectorAll(`[aria-label="${heading}"]`).length,
-			// 대소문자를 접고 셈 — innerText 는 text-transform 을 반영하므로 uppercase 헤딩은 원문 리터럴과 안 맞음.
+			// Count case-insensitively — innerText reflects text-transform, so an uppercase heading doesn't match the source literal.
 			headings:
 				(document.body.innerText || "").toUpperCase().split(heading.toUpperCase()).length - 1,
 		}),
@@ -536,8 +536,8 @@ test("AC-T17 the map renders no About this diagram prose section", async () => {
 		`prose section must be gone from all three of its surfaces — ${PROSE_SECTION_SELECTOR}, aria-label="${PROSE_HEADING}" and the visible heading text`,
 	);
 
-	// AC-T17 의 둘째 절 — 설명 전문은 T15 의 은닉 컨테이너에 남아야 함.
-	// 산문과 함께 설명까지 지우면 aria-describedby 가 끊겨 AC-11 이 무너짐.
+	// Second clause of AC-T17 — the full description must stay in T15's hidden container.
+	// Removing the description along with the prose would cut aria-describedby and break AC-11.
 	const desc = await getDescProbe();
 
 	assert.equal(desc.found, true, `aria-describedby target #${desc.id} must survive the prose removal`);
@@ -548,8 +548,8 @@ test("AC-T17 the map renders no About this diagram prose section", async () => {
 	);
 });
 
-// 걷어낸 대화형 범례의 표면 셀렉터 — 하나라도 남으면 그 UI 가 살아 있음.
-// 캡션의 정적 스와치 범례(.arch-legend-item)는 현행이라 대상 밖.
+// Surface selectors of the removed interactive legend — if any remain, that UI is alive.
+// The caption's static swatch legend (.arch-legend-item) is current and out of scope.
 const LEGEND_SELECTORS = [
 	".arch-legend-details",
 	".arch-legend-grid",
@@ -557,7 +557,7 @@ const LEGEND_SELECTORS = [
 	".arch-legend-swatch-line",
 ];
 
-// 분류별 흐림이 노드에 남기던 클래스 — 캔버스의 legend-focus, 대상 노드의 legend-hit.
+// Classes the per-category dimming left on nodes — the canvas's legend-focus, the target node's legend-hit.
 const NODE_DIM_SELECTOR = ".legend-focus, .legend-hit";
 
 test("the map renders no surface of the retired interactive legend", async () => {
@@ -581,8 +581,8 @@ test("the map renders no surface of the retired interactive legend", async () =>
 test("AC-T19 no interaction attaches the node-dim classes", async () => {
 	await openMap(getLiveFixture());
 
-	// details 가 닫혀 있어도 자식은 DOM 에 있으므로 DOM click 은 도달함 — Playwright 의
-	// 가시성 요구를 우회해야 "어떤 상호작용으로도" 를 실제로 잼.
+	// Even with details closed the children are in the DOM, so a DOM click reaches them — going around Playwright's
+	// visibility requirement is what actually measures "through any interaction".
 	const clicked = await page.evaluate(() => {
 		const root = document.querySelector(".arch-page");
 		if (!root) return -1;
@@ -594,7 +594,7 @@ test("AC-T19 no interaction attaches the node-dim classes", async () => {
 	});
 	assert.ok(clicked > 0, "map body must expose clickable controls — 0 clicks measures nothing");
 
-	// 흐림은 React state → effect 경로라 클릭 직후 프레임에는 아직 없음.
+	// Dimming goes through React state → effect, so it isn't there yet in the frame right after the click.
 	await page.waitForTimeout(500);
 	const dimmed = await page.evaluate(
 		(sel) => document.querySelectorAll(sel).length,
@@ -603,14 +603,14 @@ test("AC-T19 no interaction attaches the node-dim classes", async () => {
 	assert.equal(dimmed, 0, `${clicked} clicks left ${dimmed} element(s) carrying ${NODE_DIM_SELECTOR}`);
 });
 
-// 상시 칩이 렌더하던 정확한 라벨 — 기본 픽스처(writers 빈 배열 · 최근활동 0) 기준.
-// 맨 단어(cost/agent/outcome)는 다이어그램 노드 라벨과 충돌하므로(diagrams-source 의
-// outcome_block 등) 값까지 붙여 잼. 컨테이너 클래스는 세지 않음 — 칩이 살던 줄 자체가
-// 이제 화면에 없으므로 클래스로는 그 부재를 가릴 수 없음.
+// The exact labels the always-on chips used to render — based on the default fixture (empty writers array · recent activity 0).
+// Bare words (cost/agent/outcome) collide with diagram node labels (diagrams-source's
+// outcome_block etc.), so the value is attached too. The container class isn't counted — the line the chips lived on
+// is itself gone from the screen, so a class can't tell its absence.
 const CHIP_LABELS = ["Writer 0/0", "cost 0", "agent 0", "outcome \u2014"];
 
-// 실제 로스터 이름 — composeWriters(live-overlay.ts:383-387)가 내보내는 원소 모양과 같음.
-// 마커 스캔 실패도 dual_write_active:false 로 떨어지므로 경보는 그 기본값에서도 떠야 함.
+// Real roster names — the same element shape composeWriters (live-overlay.ts:383-387) emits.
+// A marker scan failure also falls to dual_write_active:false, so the alert must show at that default too.
 const OFF_WRITER = "outcome-record";
 const ON_WRITER = "cost-tracker";
 
@@ -622,12 +622,12 @@ function getWriter(name: string, dualWriteActive: boolean): WriterLiveStatus {
 	};
 }
 
-// 거버넌스 배너를 급전하는 부재 목록 — 배지가 이름을 실으므로 countAlertsNaming 으로 잴 수 있음.
+// Absence list that powers the governance banner — the badge carries names, so countAlertsNaming can measure it.
 function getGovernance(absentDoc: string): ArchitectureLiveResponse["governance"] {
 	return { absent: [absentDoc], sourceMissing: false };
 }
 
-// 이름을 본문에 담은 alert 만 셈 — 트리에 role=alert 가 이미 여럿이라 총수는 무엇도 재지 못함.
+// Count only alerts with the name in their body — the tree already has several role=alert, so the total measures nothing.
 async function countAlertsNaming(needle: string): Promise<number> {
 	return await page.evaluate(
 		(key) =>
@@ -641,7 +641,7 @@ async function countAlertsNaming(needle: string): Promise<number> {
 test("AC-T18(a) the ready map renders no live chips", async () => {
 	await openMap(getLiveFixture());
 
-	// 두 사실을 한 단언으로 묶음 — 따로 세우면 앞 단언이 걸릴 때 뒤 다리가 측정되지 않음.
+	// Two facts bound in one assertion — set up separately, the second leg goes unmeasured when the first assertion fails.
 	const found = await page.evaluate((labels) => {
 		const text = document.body.innerText || "";
 		return {
@@ -669,7 +669,7 @@ test("AC-T18(b) an inactive writer raises exactly one alert naming it", async ()
 		1,
 		`inactive ${OFF_WRITER} must be named by exactly one alert`,
 	);
-	// 정상 writer 까지 부르면 경보가 상시 칩으로 되돌아간 것임.
+	// If it named the healthy writer too, the alert would have reverted to an always-on chip.
 	assert.equal(
 		await countAlertsNaming(ON_WRITER),
 		0,
@@ -697,8 +697,8 @@ test("AC-T18(b) no writer alert exists while dual-write is active", async () => 
 	);
 });
 
-// 새 경보가 기존 배너를 밀어내지 않았음을 잠금 — 둘이 동시에 뜨는 픽스처로 잼.
-// 오늘 초록인 불변식 다리이고, 변위가 일어나야만 붉어짐.
+// Lock that the new alert didn't push out the existing banner — measured with a fixture where both show at once.
+// An invariant leg that is green today and turns red only if displacement happens.
 test("AC-T18(c) the governance banner survives beside the writer alert", async () => {
 	const absentDoc = "T18_ABSENT_DOC.md";
 
@@ -717,36 +717,36 @@ test("AC-T18(c) the governance banner survives beside the writer alert", async (
 });
 
 /**
- * AC-T5 — fault 데몬의 바인딩 노드에만 상태 링이 붙음 (ADR-4 의 fault 한정 되돌림).
- * 여기서는 어느 노드가 켜졌는지를 재고, 리터럴 톤 3종의 개수 대조는 T6 이 render-structure 에서 맡음.
- * 대조군 데몬을 함께 심는 이유: fault 하나만으로는 링이 자기 노드 밖으로 새지 않았음을 못 잼.
+ * AC-T5 — the status ring attaches only to the fault daemon's bound nodes (ADR-4's fault-only rollback).
+ * Here we measure which node lit up; the count comparison of the 3 literal tones belongs to T6 in render-structure.
+ * Why a control daemon is planted too: a single fault alone can't show that the ring didn't leak outside its own node.
  */
 const RING_CRIT_CLASS = "arch-node-live-crit";
 const RING_OK_CLASS = "arch-node-live-ok";
 const RING_WARN_CLASS = "arch-node-live-warn";
 const OK_DAEMON = "wiki";
 
-// 데몬 원천과 부품 원천이 같은 노드에서 만나는 자리 — HEALTH_CARD_DEFS 의 autoagent 카드 id.
+// Where the daemon source and the part source meet on the same node — HEALTH_CARD_DEFS's autoagent card id.
 const DAEMON_PART_ID = "daemon-cycle";
 
-// 데몬 둘 밖의 부품 셋(PG · Chromium export · hook chain) → 그 판정을 대신 내는 존.
-// 화면은 이 짝을 리터럴로 갖지 않음 — 그려지는 소스의 subgraph 멤버십과 part_bindings 를 곱해
-// "헬스 노드를 하나만 담은 존" 을 파생함. 여기 리터럴은 그 파생이 오늘 무엇을 내는지 못 박는 자리이고,
-// 집합 동등(그 셋이 전부인가)은 AC-B2-3f 가 따로 잼.
+// The three parts outside the two daemons (PG · Chromium export · hook chain) → the zones that report their verdict instead.
+// The screen doesn't hold these pairs as literals — it multiplies the drawn source's subgraph membership by part_bindings
+// to derive "zones holding exactly one health node". The literals here pin what that derivation yields today;
+// set equality (whether those three are all) is measured separately by AC-B2-3f.
 const ZONE_REPRESENTED_PART_ZONE: Readonly<Record<string, string>> = {
 	pg: "data",
 	browser: "export",
 	"hook-chain": "hooks",
 };
 
-// 존 링 클래스 — 노드 쪽 `arch-node-live-` 와 접두사를 가름(계수 다리가 섞이지 않게).
+// Zone ring class — a different prefix from the node-side `arch-node-live-` (so the counting legs don't mix).
 const ZONE_RING_OK_CLASS = "arch-zone-live-ok";
 const ZONE_RING_CRIT_CLASS = "arch-zone-live-crit";
 
-// 폴링 재도착을 재는 경로 — PG·Chromium 판정이 같은 응답에서 옴.
+// Path used to measure polling re-arrival — the PG·Chromium verdicts come from the same response.
 const PG_HEALTH_PATH = "/api/health";
 
-// 캔버스 SVG 의 element id — mermaid 가 렌더마다 새로 짓는 값이라 재렌더 여부의 지표가 됨.
+// The canvas SVG's element id — mermaid makes a new one per render, so it indicates whether a re-render happened.
 async function getCanvasSvgId(): Promise<string> {
 	return await page.evaluate((canvas) => {
 		const svgEl = document.querySelector(`${canvas} svg`);
@@ -754,7 +754,7 @@ async function getCanvasSvgId(): Promise<string> {
 	}, selectors.canvas);
 }
 
-// 해당 경로의 누적 요청 수가 목표에 닿을 때까지 대기 — 폴링 한 틱이 실제로 나갔는지의 근거.
+// Wait until the cumulative request count for the path reaches the target — the evidence that a polling tick actually went out.
 async function waitForHealthPoll(path: string, target: number): Promise<boolean> {
 	const deadline = Date.now() + HEALTH.POLL_WAIT_MS;
 	while (Date.now() < deadline) {
@@ -781,8 +781,8 @@ function getDaemon(name: string, effectiveStatus: string): DaemonLiveStatus {
 	};
 }
 
-// 그려진 노드 중 해당 데몬에 바인딩된 것 — 캔버스는 canonical 맵 하나뿐이라
-// 바인딩 id 전부가 렌더되지는 않음. 기대값을 상수로 적으면 맵 감축에 조용히 어긋남.
+// Drawn nodes bound to the given daemon — the canvas is only the one canonical map, so
+// not every bound id is rendered. Writing the expected value as a constant would silently drift with map reductions.
 function getRenderedBound(rendered: string[], daemonName: string): string[] {
 	const bound = new Set(DAEMON_NODE_BINDINGS[daemonName] ?? []);
 	return rendered.filter((id) => bound.has(id.slice(id.lastIndexOf(".") + 1)));
@@ -792,8 +792,8 @@ interface RingProbe {
 	rendered: string[];
 	ringed: string[];
 	ringClasses: string[];
-	// 노드 하나가 실제로 든 링 클래스 목록 — 총계만으로는 어느 노드가 어느 tone 인지 못 가름.
-	// 두 원천이 같은 노드를 짚는 자리(autoagent_d)의 최악-우선 결과를 재는 유일한 다리임.
+	// List of ring classes a single node actually carries — totals alone can't tell which node has which tone.
+	// The only leg that measures the worst-first result where the two sources hit the same node (autoagent_d).
 	classByNode: Record<string, string[]>;
 	hasCanvas: boolean;
 }
@@ -810,7 +810,7 @@ async function getRingProbe(): Promise<RingProbe> {
 			const nodeId = el.getAttribute("data-arch-node-id");
 			if (nodeId) rendered.push(nodeId);
 
-			// 접두사로 읽음 — 톤 이름을 바꿔 되살리는 경우까지 이 다리가 잡음.
+			// Read by prefix — this leg also catches a revival under a renamed tone.
 			const hits = (el.getAttribute("class") || "")
 				.split(/\s+/)
 				.filter((c) => c.startsWith("arch-node-live-"));
@@ -829,22 +829,22 @@ function getProbeState(probe: RingProbe): string {
 	return `canvas svg ${probe.hasCanvas ? "present" : "absent"}, ${probe.rendered.length} stamped node(s)`;
 }
 
-// 부품 바인딩 중 이 캔버스가 실제로 그린 것들 — 데몬 쪽 getRenderedBound 의 부품 판임.
+// Part bindings this canvas actually drew — the part version of the daemon-side getRenderedBound.
 function getRenderedPart(rendered: string[], partId: string): string[] {
 	const bound = new Set(PART_NODE_BINDINGS[partId] ?? []);
 	return rendered.filter((id) => bound.has(id.slice(id.lastIndexOf(".") + 1)));
 }
 
 interface ZoneRingProbe {
-	// 존 id → 그 존 g 가 든 존 링 클래스 목록. 모든 존을 실음(안 켜진 존은 빈 배열) —
-	// 켜져야 할 존만 담으면 "엉뚱한 존이 켜졌다" 를 못 잼.
+	// zone id → list of zone ring classes that zone g carries. Includes every zone (unlit zones get an empty array) —
+	// holding only the zones that should light can't measure "the wrong zone lit up".
 	zoneClasses: Record<string, string[]>;
-	// 존 링 사각형의 계산된 stroke — 클래스가 붙었는지가 아니라 실제로 그 색으로 그려지는지를 잼.
+	// Computed stroke of the zone ring rect — measures whether it is actually drawn in that color, not whether the class is attached.
 	zoneStroke: Record<string, string>;
 }
 
-// 존 id 는 cluster element id 의 마지막 '-' 뒤 segment 에서 뽑음. 화면 쪽은 아는 존 id 목록에
-// 접미사를 맞대는 다른 방법을 쓰므로, 두 파생이 갈라지면 여기가 먼저 붉어짐.
+// The zone id is taken from the segment after the last '-' of the cluster element id. The screen side uses a different method that
+// matches suffixes against the list of known zone ids, so if the two derivations diverge this turns red first.
 async function getZoneRingProbe(): Promise<ZoneRingProbe> {
 	return await page.evaluate((canvas) => {
 		const zoneClasses: Record<string, string[]> = {};
@@ -864,8 +864,8 @@ async function getZoneRingProbe(): Promise<ZoneRingProbe> {
 	}, selectors.canvas);
 }
 
-// 존 하나가 정확히 이 클래스 하나만 들었는지 + 그 색으로 실제로 그려지는지.
-// 색은 토큰에서 읽어 대조함 — 리터럴을 적으면 토큰이 바뀔 때 화면과 갈라짐.
+// Whether a zone carries exactly this one class + is actually drawn in that color.
+// The color is read from the token and compared — writing a literal would diverge from the screen when the token changes.
 async function assertZoneRing(
 	probe: ZoneRingProbe,
 	zoneId: string,
@@ -895,9 +895,9 @@ async function assertZoneRing(
 }
 
 /**
- * ok 존 — 판정 클래스는 들되 테두리를 그리지 않음 (39731 S2 링 규칙).
- * 클래스와 그림을 함께 재야 '클래스가 사라짐' 과 '그리지 않음' 이 갈림: 앞만 재면 판정이
- * 통째로 끊긴 지도도 초록이고, 뒤만 재면 링 규칙이 판정 자체를 지운 회귀가 지나감.
+ * ok zone — carries the verdict class but draws no border (39731 S2 ring rule).
+ * Measuring class and drawing together separates 'class disappeared' from 'not drawn': measuring only the first, a map whose verdicts
+ * are cut off entirely is green; measuring only the second, a regression where the ring rule erased the verdict itself slips by.
  */
 async function assertZoneUnringed(
 	probe: ZoneRingProbe,
@@ -930,7 +930,7 @@ async function assertZoneUnringed(
 	);
 }
 
-// 존이 대표하는 노드에는 링이 남으면 안 됨 — 같은 판정이 두 겹으로 읽힘.
+// The node a zone represents must not keep a ring — the same verdict would read twice.
 function assertNodeUnringed(probe: RingProbe, partId: string, zoneId: string): void {
 	const nodes = getRenderedPart(probe.rendered, partId);
 	assert.ok(
@@ -946,7 +946,7 @@ function assertNodeUnringed(probe: RingProbe, partId: string, zoneId: string): v
 	}
 }
 
-// 존 링이 기대 클래스를 들 때까지 대기 — 응답 도착과 DOM 반영 사이의 틈만 흡수함 (부품 링 대기의 존 판).
+// Wait until the zone ring carries the expected class — absorbs only the gap between response arrival and DOM update (zone version of the part ring wait).
 async function waitForZoneRing(zoneId: string, expected: string): Promise<ZoneRingProbe> {
 	const deadline = Date.now() + 10_000;
 	let probe = await getZoneRingProbe();
@@ -958,8 +958,8 @@ async function waitForZoneRing(zoneId: string, expected: string): Promise<ZoneRi
 	return probe;
 }
 
-// 부품 하나의 그려진 노드 전원이 정확히 이 클래스 하나만 들었는지 — 전제(그려짐)까지 함께 잼.
-// 전제를 빼면 "노드가 없어서 어긋남이 없다" 가 초록으로 지나감.
+// Whether every drawn node of one part carries exactly this one class — measures the premise (drawn) together.
+// Without the premise, "no mismatch because there are no nodes" slips by green.
 function assertPartRing(probe: RingProbe, partId: string, expected: string): void {
 	const nodes = getRenderedPart(probe.rendered, partId);
 	assert.ok(
@@ -1006,8 +1006,8 @@ test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", asy
 		getRenderedBound(probe.rendered, OK_DAEMON).length > 0,
 		`canonical map must render at least one ${OK_DAEMON} node — the ok leg is vacuous without it`,
 	);
-	// 정상 판정도 링을 켜므로 '켜진 노드 전체' 는 결함 집합이 아님.
-	// 새는지를 재는 자리는 crit 클래스를 든 노드 집합.
+	// A healthy verdict also lights a ring, so 'all lit nodes' is not the defect set.
+	// The place that measures leakage is the set of nodes carrying the crit class.
 	const critNodes = probe.ringed.filter((id) =>
 		(probe.classByNode[id] || []).includes(RING_CRIT_CLASS),
 	);
@@ -1019,9 +1019,9 @@ test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", asy
 });
 
 /**
- * AC-B2-3b — 결함 판정이 같은 노드의 정상 부품 판정에 덮이지 않음 (최악-우선).
- * 두 원천이 실제로 겹치는 유일한 종류의 노드 — /live 는 autoagent 를 stale 로, health 명부는 같은 데몬을 ok 로 냄.
- * 겹침이 비면 단언이 공허해지므로 먼저 잼.
+ * AC-B2-3b — a fault verdict isn't covered by the healthy part verdict on the same node (worst-first).
+ * The only kind of node where the two sources actually overlap — /live reports autoagent as stale while the health roster reports the same daemon as ok.
+ * If the overlap is empty the assertion becomes vacuous, so it is measured first.
  */
 test("AC-B2-3b a fault daemon verdict outranks the healthy part verdict on the same node", async () => {
 	const health = getHealthFixture();
@@ -1030,9 +1030,9 @@ test("AC-B2-3b a fault daemon verdict outranks the healthy part verdict on the s
 		`fixture precondition: the health roster must call ${BOUND_DAEMON} healthy — otherwise no ok verdict competes for the node`,
 	);
 
-	// 대조군 — 데몬 명부를 비워 부품 판정만 남김.
-	// 겹침 노드가 여기서 ok 로 켜져야 아래 crit 이 '경쟁에서 이겼다' 가 됨.
-	// 부품 판정이 아예 없으면 단언이 공허해짐.
+	// Control — empty the daemon roster, leaving only part verdicts.
+	// The overlapping node must light ok here for the crit below to mean 'won the race'.
+	// With no part verdict at all the assertion becomes vacuous.
 	await openMap(getLiveFixture({ daemons: [] }), getQueueFixture(), health);
 	assertPartRing(await waitForPartRing(DAEMON_PART_ID, RING_OK_CLASS), DAEMON_PART_ID, RING_OK_CLASS);
 
@@ -1068,10 +1068,10 @@ test("AC-B2-3b a fault daemon verdict outranks the healthy part verdict on the s
 });
 
 /**
- * AC-B2-3d — 부품 판정이 자기 자리를 켬. 데몬 둘 밖의 세 부품(PG · Chromium export · hook chain)은
- * 이 경로가 없으면 영영 판정 없이 남음.
- * 그 셋은 저마다 헬스 노드를 하나만 담은 존에 있어, 판정이 노드가 아니라 존 상자에 걸림 —
- * 그래서 존이 켜졌는지와 노드가 안 켜졌는지를 함께 잼. 앞만 재면 판정이 두 겹으로 읽히는 회귀가 지나감.
+ * AC-B2-3d — a part verdict lights its own place. The three parts outside the two daemons (PG · Chromium export · hook chain)
+ * would stay forever without a verdict if this path didn't exist.
+ * Each of those three is in a zone holding exactly one health node, so the verdict hangs on the zone box, not the node —
+ * so we measure together that the zone lit and the node didn't. Measuring only the first lets a regression where the verdict reads twice slip by.
  */
 test("AC-B2-3d healthy part verdicts light the zone that represents them", async () => {
 	await openMapWithHealth(getHealthFixture());
@@ -1103,11 +1103,11 @@ test("AC-B2-3d an unreachable PG and a failed export probe light their zones cri
 });
 
 /**
- * AC-B2-3f — 존이 판정을 대신 내는 자리는 오늘 정확히 셋임.
- * 화면은 이름 셋을 갖고 있지 않고 소스의 subgraph 멤버십 × part_bindings 로 파생하므로, 존이 갈리거나
- * 부품 바인딩이 옮겨 가면 파생 결과가 조용히 움직임 — 그 움직임을 여기서 붙잡음.
- * 데몬 존이 빠져 있는 것이 이 단언의 반쪽임: 헬스 노드 셋을 담은 존은 노드마다 다른 판정을 내야 하므로
- * 존 하나로 접으면 그 세 판정이 하나로 뭉개짐.
+ * AC-B2-3f — the places where a zone reports a verdict instead are exactly three today.
+ * The screen doesn't hold the three names; it derives them from the source's subgraph membership × part_bindings, so if zones split or
+ * part bindings move, the derived result shifts silently — that shift is caught here.
+ * The daemon zone being absent is half of this assertion: a zone holding three health nodes must give a different verdict per node,
+ * so folding it into one zone would mash those three verdicts into one.
  */
 test("AC-B2-3f exactly the zones with a single health node carry the verdict", async () => {
 	await openMapWithHealth(getHealthFixture());
@@ -1125,7 +1125,7 @@ test("AC-B2-3f exactly the zones with a single health node carry the verdict", a
 		"the screen derives zone representation from subgraph membership x part_bindings — the derived set moved",
 	);
 
-	// 데몬 존은 노드 셋이 저마다 판정을 내는 자리 — 존이 켜지면 그 셋이 하나로 접힌 것임.
+	// The daemon zone is where three nodes each give their own verdict — if the zone lights, those three have been folded into one.
 	const daemonNodes = getRenderedBound((await getRingProbe()).rendered, BOUND_DAEMON);
 	assert.ok(
 		daemonNodes.length > 0,
@@ -1134,11 +1134,11 @@ test("AC-B2-3f exactly the zones with a single health node carry the verdict", a
 });
 
 /**
- * AC-B2-3e — health 폴링만 도착하고 캔버스 재렌더가 없는 상황에서 링이 갱신됨.
- * 폴링 한 틱을 실제로 기다림(HEALTH_POLL_MS).
- * 수동 Refresh 로 대신하면 live 응답까지 다시 와 데몬 원천의 참조가 바뀜.
- * 그러면 부품 tone 이 효과 deps 에 없어도 초록이 되어 재는 것이 사라짐.
- * SVG 노드 동일성을 함께 잼 — 재렌더가 끼면 '재렌더 없이' 라는 전제 자체가 무너짐.
+ * AC-B2-3e — the ring updates when only the health poll arrives and the canvas isn't re-rendered.
+ * Actually waits for one poll tick (HEALTH_POLL_MS).
+ * Substituting a manual Refresh would bring the live response back too and change the daemon source's reference.
+ * Then it would be green even if the part tone weren't in the effect deps, and the measurement would vanish.
+ * SVG node identity is measured too — if a re-render sneaks in, the 'without re-render' premise itself collapses.
  */
 test("AC-B2-3e a health poll with no canvas re-render repaints the zone ring", async () => {
 	const pgZone = ZONE_REPRESENTED_PART_ZONE.pg;
@@ -1148,7 +1148,7 @@ test("AC-B2-3e a health poll with no canvas re-render repaints the zone ring", a
 	const svgIdBefore = await getCanvasSvgId();
 	const pollsBefore = getHealthCounts()[PG_HEALTH_PATH] || 0;
 
-	// 라우트가 요청마다 이 모듈 변수를 읽으므로, 화면을 다시 세우지 않고 응답만 갈아끼움.
+	// The route reads this module variable per request, so only the response is swapped without rebuilding the screen.
 	healthFixture = getHealthFixture({ pg: { status: "degraded", db: "closed", browser: "ok" } });
 	assert.equal(
 		await waitForHealthPoll(PG_HEALTH_PATH, pollsBefore + 1),
@@ -1165,7 +1165,7 @@ test("AC-B2-3e a health poll with no canvas re-render repaints the zone ring", a
 	await assertZoneRing(probe, pgZone, ZONE_RING_CRIT_CLASS, "--crit");
 });
 
-// 링이 기존 경보를 밀어내지 않았음을 잠금 — 셋이 동시에 뜨는 픽스처로 잼.
+// Lock that the ring didn't push out the existing alerts — measured with a fixture where all three show at once.
 test("AC-T5 the ring displaces neither the governance banner nor the writer alert", async () => {
 	const absentDoc = "T5_ABSENT_DOC.md";
 
@@ -1198,17 +1198,17 @@ test("AC-T5 the ring displaces neither the governance banner nor the writer aler
 });
 
 
-// ── P0-2 ELK 증명 (clauded-docs/26410 §7) ──────────────────────────────────────
-// 화면이 실제로 그린 캔버스를 재는 것이 요점 — 같은 소스를 옆에서 다시 렌더하면
-// 지시자가 화면 경로를 통과했는지는 못 잰다.
+// ── P0-2 ELK proof (clauded-docs/26410 §7) ──────────────────────────────────────
+// The point is to measure the canvas the screen actually drew — re-rendering the same source on the side
+// can't tell whether the directive passed through the screen path.
 
 function getCanvasProbe(): Promise<RenderProbe> {
 	return getProbe(page, selectors.canvas, "canonical map canvas");
 }
 
-// 대조군 — 같은 소스에 layout opt-out 지시자 한 줄만 앞세운 것. 테마·간격·라벨은 공유 설정에서
-// 그대로 오므로(지시자는 설정과 깊은 병합) 남는 차이가 레이아웃 엔진뿐이다
-// (테마를 함께 잃으면 노드 크기가 달라져 좌표 차이가 공허해짐).
+// Control — the same source with just one layout opt-out directive line prepended. Theme·spacing·labels come unchanged
+// from the shared config (the directive deep-merges with the config), so the only remaining difference is the layout engine
+// (losing the theme too would change node sizes and make the coordinate difference vacuous).
 function getLayoutControl(id: string, layout: string): Promise<RenderProbe> {
 	assert.equal(
 		CANONICAL_MAP.mermaid_drawn.includes("%%{init"),
@@ -1220,7 +1220,7 @@ function getLayoutControl(id: string, layout: string): Promise<RenderProbe> {
 
 test("P0-2 the map canvas is laid out by ELK, not by the silent dagre fallback", async () => {
 	await openMap(getLiveFixture());
-	// 전제 먼저 — logLevel 이 3 을 넘으면 아래 경고 단언 전부가 공허해짐.
+	// Premise first — if logLevel goes above 3, every warning assertion below becomes vacuous.
 	await assertFallbackWarningVisible(page);
 
 	const canvas = await getCanvasProbe();
@@ -1238,15 +1238,15 @@ test("P0-2 every canvas edge is axis-aligned while the dagre control is not", as
 	assert.equal(screenLinkCount, 3, "the map's three screen-drawn edges are drawn as canvas links");
 	assertOrthogonalLinks(canvas.links, "canonical map canvas");
 
-	// 대조군은 대각을 실제로 가졌음을 양성으로 세워야 한다.
-	// 파싱 실패를 "직교 아님" 으로 세면 dagre 가 C 를 그린다는 사실만으로 초록이 되고, 대각 0 개와 구별되지 않는다.
+	// The control must positively establish that it really has diagonals.
+	// Counting a parse failure as "not orthogonal" would go green merely because dagre draws C, indistinguishable from 0 diagonals.
 	const control = await getLayoutControl("d52-orthogonality-control", "dagre");
 	const controlDiagonals = findDiagonalSegments(control.links, "layout control");
 	assert.ok(
 		controlDiagonals.length > 0,
 		`the dagre control drew no diagonal segment — the verdict discriminates nothing (links: ${control.links.join(" | ")})`,
 	);
-	// 같은 규칙을 캔버스에 그대로 돌려 반대 판정을 받는다 — 대조군의 대각이 규칙의 산물이 아님을 잠근다.
+	// Run the same rule on the canvas and get the opposite verdict — locks that the control's diagonals aren't an artifact of the rule.
 	assert.deepStrictEqual(
 		findDiagonalSegments(canvas.links, "canonical map canvas"),
 		[],
@@ -1262,7 +1262,7 @@ test("P0-2 the canvas logs no layout fallback, and this harness would catch one"
 		"mermaid logged a layout fallback — the map rendered on dagre while asking for ELK",
 	);
 
-	// 감시기 반증 — 이 하네스에서 실제로 잡히는지 재지 않으면 위 0건은 문자열이 영영 안 맞아도 초록임.
+	// Falsify the watcher — without measuring that it really catches things in this harness, the 0 above is green even if the string never matches.
 	await getLayoutControl("d52-unregistered-control", "no-such-layout");
 	assert.ok(
 		elkWatch.messages.length > 0,
@@ -1271,17 +1271,17 @@ test("P0-2 the canvas logs no layout fallback, and this harness would catch one"
 	elkWatch.clear();
 });
 
-// 벤더 번들은 두 번째 mermaid 런타임(mermaid.core 11.17.0, startOnLoad 기본 참)을 통째로 안고 있다 —
-// 사이드카 embedded 목록과 번들 안 version 문자열이 근거. 정적 판독으로는 그 사본의 load 훅이 실제로
-// 발화하는지 가릴 수 없어서, 화면이 뜬 상태의 관측으로 가른다.
+// The vendor bundle carries a whole second mermaid runtime (mermaid.core 11.17.0, startOnLoad true by default) —
+// evidenced by the sidecar's embedded list and the version string inside the bundle. Static reading can't tell whether that copy's load hook
+// actually fires, so it is decided by observation with the screen up.
 //
-// 실측(이 하네스에서 잰 값): 플러그인의 지연 임포트 render 청크가 평가된 뒤에 load 를 인위로 다시 쏘면
-// 심어 둔 <div class="mermaid"> 가 실제로 렌더된다. 그때 CDN 인스턴스의 contentLoaded 는 한 번도 불리지
-// 않으므로(래핑해서 0회 확인) 그린 쪽은 임베드 사본이다. 생산 경로에서 잠잠한 이유는 순서 하나뿐이다:
-// 그 청크는 첫 ELK 레이아웃 중에 평가되고, 문서의 유일한 자연 load 는 그보다 먼저 지나간다. 그래서 아래는
-// 인위 이벤트를 쏘지 않고 생산 수명주기 그대로를 잰다.
-// Phase 1 이 이 번들을 지연 로드로 돌리면 다이어그램 없는 경로에서는 사본 자체가 사라진다 — 그게 구조적
-// 보장이고, 그 전까지는 이 관측이 유일한 근거다.
+// Measured (values taken in this harness): after the plugin's lazily imported render chunk is evaluated, artificially re-firing load
+// makes a planted <div class="mermaid"> actually render. The CDN instance's contentLoaded is never called then
+// (wrapped and confirmed 0 calls), so the one drawing is the embedded copy. The only reason it is quiet on the production path is ordering:
+// that chunk is evaluated during the first ELK layout, and the document's only natural load passes before that. So the test below
+// measures the production lifecycle as is, without firing artificial events.
+// Once Phase 1 makes this bundle lazy-loaded, the copy itself disappears on diagram-free paths — that is the structural
+// guarantee; until then this observation is the only evidence.
 test("P0-2 the embedded second mermaid runtime owns no global and renders nothing", async () => {
 	await openMap(getLiveFixture());
 
@@ -1304,8 +1304,8 @@ test("P0-2 the embedded second mermaid runtime owns no global and renders nothin
 			autoRendered: document.querySelectorAll(".mermaid[data-processed]").length,
 		};
 
-		// 검출기 반증 — 진짜 auto-render 를 한 번 일으켜 같은 셀렉터가 잡는지 잰다. 이게 없으면 위 0건은
-		// 셀렉터가 영영 안 맞아도 초록이다. data-processed 는 어느 사본이 그리든 같은 렌더 경로가 찍는다.
+		// Falsify the detector — trigger one real auto-render and check the same selector catches it. Without this the 0 above
+		// is green even if the selector never matches. data-processed is stamped by the same render path whichever copy draws.
 		const planted = document.createElement("div");
 		planted.className = "mermaid";
 		planted.textContent = "graph TD; Z-->Y";
@@ -1320,19 +1320,19 @@ test("P0-2 the embedded second mermaid runtime owns no global and renders nothin
 		};
 	});
 
-	// 전역은 플러그인 하나뿐 — esbuild --global-name 이 심는 이름이 정확히 하나여야 한다.
+	// Only one global, the plugin — esbuild --global-name must plant exactly one name.
 	assert.deepStrictEqual(
 		probe.elkGlobals,
 		["mermaidLayoutElk"],
 		`expected exactly one ELK plugin global, got: ${probe.elkGlobals.join(", ")}`,
 	);
-	// 페이지의 mermaid 는 index.html 이 설정한 CDN 인스턴스다. CDN UMD 는 버전 문자열을 노출하지 않아
-	// (window.mermaid.version 은 undefined) 버전으로는 못 가른다 — 대신 설정값이 index.html 것임을 재고,
-	// 임베드 네임스페이스와 동일 객체가 아님을 함께 잠근다.
+	// The page's mermaid is the CDN instance index.html configured. The CDN UMD doesn't expose a version string
+	// (window.mermaid.version is undefined), so the version can't tell them apart — instead measure that the config values are index.html's,
+	// and lock that it isn't the same object as the embedded namespace.
 	assert.equal(probe.embeddedIsPageMermaid, false, "the embedded mermaid copy became window.mermaid");
 	assert.equal(probe.securityLevel, "antiscript", "window.mermaid does not carry the config index.html initialized");
 	assert.equal(probe.startOnLoad, false, "window.mermaid does not carry the config index.html initialized");
-	// 생산 수명주기에서는 임베드 사본의 startOnLoad 경로가 아무것도 그리지 않는다.
+	// In the production lifecycle, the embedded copy's startOnLoad path draws nothing.
 	assert.equal(
 		probe.autoRendered,
 		0,
@@ -1344,23 +1344,23 @@ test("P0-2 the embedded second mermaid runtime owns no global and renders nothin
 	);
 });
 
-// ── P0-2 fix: 세 톤 분리 · 둥근 모서리 · 라벨 클리핑 (사용자 판정 3건) ──────────
-// 색 판정은 문자열 비교가 아니라 상대휘도 대비로 함 — "값이 서로 다르다" 는 1 단위
-// 차이도 만족시키므로, 사용자가 본 "구분되지 않는 검정 셋" 을 반증하지 못한다.
+// ── P0-2 fix: three-tone separation · rounded corners · label clipping (3 user verdicts) ──────────
+// Color verdicts use relative-luminance contrast, not string comparison — "the values differ" is satisfied by a 1-unit
+// difference, so it can't refute the "three indistinguishable blacks" the user saw.
 
-// 노드 fill : 존 fill — 박스가 존 위로 떠올라 보이는 최소 단차.
+// node fill : zone fill — the minimum step for boxes to look raised above the zone.
 const ZONE_TONE_MIN = 1.3;
-// 노드 stroke : 자기 fill — 테두리가 면에서 떨어져 보이는 최소 단차.
+// node stroke : its own fill — the minimum step for the border to look separate from the face.
 const EDGE_TONE_MIN = 1.5;
-// 존 stroke : 캔버스 — 존을 캔버스에서 떼어내는 일은 테두리가 한다(독트린상 면은 2%, 선은 10%).
+// zone stroke : canvas — separating the zone from the canvas is the border's job (per doctrine, faces 2%, lines 10%).
 const ZONE_EDGE_TONE_MIN = 1.5;
-// 존 fill : 캔버스 — 면은 은근해야 하므로 "다르다" 보다 약간 위, 단차 요구는 stroke 쪽에 둠.
+// zone fill : canvas — faces must be subtle, so slightly above "different"; the step requirement sits on the stroke side.
 const ZONE_FILL_TONE_MIN = 1.05;
-// 업스트림 독트린 r=8 의 하한.
+// Lower bound of the upstream doctrine r=8.
 const CORNER_RADIUS_MIN = 6;
-// 라벨 넘침 허용 오차(px).
+// Label overflow tolerance (px).
 const LABEL_OVERFLOW_TOLERANCE = 0.5;
-// 존 rect 상단 → 제목 상단, 제목 하단 → 첫 노드 상단 (SVG 사용자 단위).
+// zone rect top → title top, title bottom → first node top (SVG user units).
 const TITLE_TOP_MIN = 6;
 const TITLE_GAP_MIN = 12;
 
@@ -1385,8 +1385,8 @@ interface NodeVisual {
 	fontSize: string;
 	fontWeight: string;
 	fontFamily: string;
-	// 이 요소에 실제로 걸린 확대율. 루트 <svg> 의 CTM 은 1 로 나온다 — svg-pan-zoom 이
-	// viewBox 대신 내부 <g> 변환을 쓰므로 확대율은 요소 자신의 화면 CTM 에서만 읽힌다.
+	// Zoom actually applied to this element. The root <svg>'s CTM comes out as 1 — svg-pan-zoom uses
+	// an inner <g> transform instead of viewBox, so the zoom is read only from the element's own screen CTM.
 	scale: number;
 }
 
@@ -1409,9 +1409,9 @@ interface VisualProbe {
 	clusters: ClusterVisual[];
 }
 
-// 화면이 실제로 그린 캔버스 한 장에서 색·모서리·라벨 상자를 한 번에 걷어옴.
-// 페이지 안에서는 이름 붙은 함수를 쓰지 않는다 — 번들러의 keepNames 가 주입하는
-// __name 심볼이 페이지에 없어 evaluate 가 통째로 죽는다.
+// Collect colors·corners·label boxes in one pass from the single canvas the screen actually drew.
+// No named functions inside the page — the __name symbol injected by the bundler's keepNames
+// doesn't exist in the page, so evaluate dies entirely.
 async function getVisualProbe(): Promise<VisualProbe> {
 	return await page.evaluate((canvas) => {
 		const root = document.querySelector(canvas) as HTMLElement;
@@ -1452,7 +1452,7 @@ async function getVisualProbe(): Promise<VisualProbe> {
 			const label = g.querySelector("foreignObject") as SVGForeignObjectElement | null;
 			const rcs = rect ? (getComputedStyle(rect) as unknown as Record<string, string>) : null;
 			const box = rect ? rect.getBoundingClientRect() : null;
-			// 존은 노드의 DOM 조상이 아니라 형제이므로 포함 관계는 기하로만 판정된다.
+			// Zones are siblings of nodes, not DOM ancestors, so containment is decided only by geometry.
 			let firstNodeTop: number | null = null;
 			if (box) {
 				for (const nb of nodeBoxes) {
@@ -1487,7 +1487,7 @@ function toKey(c: Rgba): string {
 	return `${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)}`;
 }
 
-/** rx 는 속성으로도 CSS 기하 속성으로도 설정될 수 있어 둘 다 읽고 큰 쪽을 쓴다. */
+/** rx can be set as an attribute or as a CSS geometry property, so read both and use the larger. */
 function readEffectiveRadius(rxAttr: string | null, rxComputed: string): number {
 	const fromAttr = rxAttr === null ? 0 : Number.parseFloat(rxAttr);
 	const fromCss = Number.parseFloat(rxComputed);
@@ -1503,7 +1503,7 @@ test("P0-2-fix the canvas, its zones and its boxes read as three separate tones"
 	const clusterFills = probe.clusters.map((c) => parseColor(c.fill));
 	const clusterKeys = new Set(clusterFills.map(toKey));
 
-	// 존 면은 캔버스와 구별만 되면 됨 — 여기에 단차를 요구하면 은근해야 할 면이 밝아진다.
+	// The zone face only needs to be distinguishable from the canvas — requiring a step here would brighten a face that should be subtle.
 	const dimZoneFills = probe.clusters
 		.map((c) => ({ text: c.text, fill: c.fill, ratio: contrastRatio(parseColor(c.fill), canvas) }))
 		.filter((t) => t.ratio < ZONE_FILL_TONE_MIN);
@@ -1513,7 +1513,7 @@ test("P0-2-fix the canvas, its zones and its boxes read as three separate tones"
 		`zone fill vs the canvas ${probe.canvasBg} below ${ZONE_FILL_TONE_MIN} — the zone surface is invisible`,
 	);
 
-	// 존을 캔버스에서 떼어내는 단차는 테두리가 진다. 반투명 stroke 는 캔버스 위에 합성한 뒤라야 대비를 말할 수 있음.
+	// The border carries the step separating the zone from the canvas. A translucent stroke can speak of contrast only after compositing over the canvas.
 	const dimZoneEdges = probe.clusters
 		.map((c) => {
 			const stroke = compositeOver(parseColor(c.stroke), canvas);
@@ -1590,8 +1590,8 @@ test("P0-2-fix no node label overruns the box mermaid sized for it", async () =>
 	await openMap(getLiveFixture());
 	const probe = await getVisualProbe();
 
-	// span 자체의 bbox 는 넘침을 보고하지 않는다(상자에 맞춰 보고됨) — 실제 글리프 런을 Range 로 잼.
-	// 자명성 방지 — foreignObject 가 내용에 맞춰 커지는 상자라면 아래 비교는 항진명제다.
+	// The span's own bbox doesn't report overflow (it reports fitted to the box) — measure the actual glyph run with a Range.
+	// Guard against triviality — if the foreignObject were a box that grows to its content, the comparison below would be a tautology.
 	const overrun = probe.nodes
 		.map((n) => {
 			const fo = n.foRect;
@@ -1616,8 +1616,8 @@ test("P0-2-fix labels render in the same font mermaid measured them with", async
 	await openMap(getLiveFixture());
 	const probe = await getVisualProbe();
 
-	// 측정 조건의 실측치 — 같은 소스를 캔버스 CSS 밖(document.body)에 렌더하면 mermaid 자신의
-	// 스타일만 걸린 라벨이 나온다. 그것이 mermaid 가 상자 크기를 잰 서체다.
+	// Measured condition — rendering the same source outside the canvas CSS (document.body) yields labels with only mermaid's own
+	// styles applied. That is the font mermaid measured the box size with.
 	// the canvas renders with its map-only label override → the baseline must too, or the parity is against another font
 	const directive = await page.evaluate(
 		() => (window as never as { ARCH_MAP_LABEL_DIRECTIVE?: string }).ARCH_MAP_LABEL_DIRECTIVE ?? "",
@@ -1653,7 +1653,7 @@ test("every shown zone title clears the zone edge and the first box below", asyn
 
 	assert.ok(titled.length > 0, "no zone shows its title — the clearance claim is empty");
 
-	// 여백은 확대율과 무관한 주장이므로 사용자 단위로 판정하고 화면 px 은 기록만 한다.
+	// Margins are a claim independent of zoom, so judge in user units and only record screen px.
 	const crowded = titled
 		.map((c) => {
 			const rect = c.rectBox;
@@ -1677,8 +1677,8 @@ test("every shown zone title clears the zone edge and the first box below", asyn
 
 // --- T7: the map absorbs the five health responses -------------------------
 
-// 맵이 흡수한 다섯 경로. 페이로드는 질의 문자열까지 잼 — 선택 데몬이 URL 에 실려야
-// T9c 가 그 자리에서 드릴다운을 걸 수 있음.
+// The five paths the map absorbed. The payload is measured down to the query string — the selected daemon must go out in the URL
+// for T9c to attach the drilldown there.
 const ABSORBED_HEALTH_PATHS = [
 	"/api/health",
 	"/api/health/daemons",
@@ -1691,8 +1691,8 @@ const ABSORBED_HEALTH_PATHS = [
 test("the map requests every health response it absorbed", async () => {
 	await openMap(getLiveFixture());
 	await waitForPartVerdict("pg");
-	// 앵커는 판정 넷으로 서므로 페이로드 왕복이 아직 안 끝났을 수 있음 — 기한을 두고 기다림.
-	// 기한 초과는 흡수 누락으로 붉어짐(조용한 통과 없음).
+	// The anchor stands on four verdicts, so the payload round trip may not be done yet — wait with a deadline.
+	// Exceeding the deadline turns red as an absorption omission (no silent pass).
 	const deadline = Date.now() + 10_000;
 	while (healthHits.size < ABSORBED_HEALTH_PATHS.length && Date.now() < deadline) {
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1707,9 +1707,9 @@ test("the map requests every health response it absorbed", async () => {
 
 // --- B2-6a: the two always-on strips above the map are gone ----------------
 
-// 캔버스 앞에 서 있는 상자들 — 이름이 아니라 자리로 잼. 죽은 클래스 이름으로 재지 않는 이유는
-// AC-B2-5c 와 같음: 그 이름들은 원장의 것이고, 여기 다시 적으면 원장이 제 파일 밖에서 그것을 봄.
-// 클래스명을 값으로 내는 것은 붉을 때 무엇이 서 있는지 메시지에 남기기 위함임.
+// Boxes standing in front of the canvas — measured by position, not name. Why not measure by dead class names is
+// the same as AC-B2-5c: those names belong to the ledger, and writing them here again makes the ledger see them outside its own file.
+// Class names are returned as values to leave in the message what is standing there when it's red.
 async function getPreCanvasBoxes(): Promise<string[]> {
 	return await page.evaluate(() => {
 		const surface = document.querySelector(".arch-page");
@@ -1735,8 +1735,8 @@ test("AC-B2-6a no always-on fact strip stands between the page top and the map",
 		"a strip is standing above the map again — the map's own surfaces are the canvas and the table under it",
 	);
 
-	// 계기가 그 자리를 정말 보는지 반증 — 배너 하나를 심으면 같은 계기에 잡혀야 함.
-	// 없으면 위의 빈 읽기는 '아무것도 못 보는 탐침' 의 산물일 수 있음.
+	// Falsify that the gauge really sees that place — planting one banner must be caught by the same gauge.
+	// Without it, the empty read above could be the product of 'a probe that sees nothing'.
 	await openMap(getLiveFixture({ governance: getGovernance("B2_6A_ABSENT_DOC.md") }));
 	await waitForPartVerdict("pg");
 
@@ -1747,15 +1747,15 @@ test("AC-B2-6a no always-on fact strip stands between the page top and the map",
 	);
 });
 
-// 자기개선 두 경로의 요청 횟수 사본 — 살아 있는 Map 이 아니라 스냅샷이어야 비교가 시점에 묶임.
+// Snapshot of the request counts of the two self-improvement paths — the comparison is tied to a moment only with a snapshot, not the live Map.
 function getQueueCounts(): Record<string, number> {
 	return Object.fromEntries(queueCounts);
 }
 
 test("AC-B2-6c the map requests neither self-improvement store", async () => {
 	await openMap(getLiveFixture());
-	// 판정이 채워진 것을 기다림 — 행의 등장은 마운트 시점이라 앵커가 못 되고, '요청이 일어나지
-	// 않았음' 은 마운트 효과가 전부 발화할 기회를 가진 뒤라야 시점 문제가 아닌 사실이 됨.
+	// Wait for the verdicts to fill — the rows appear at mount time and can't be the anchor, and 'the request did not
+	// happen' becomes a fact rather than a timing issue only after all mount effects have had the chance to fire.
 	await waitForPartVerdict("pg");
 
 	assert.deepEqual(
@@ -1764,7 +1764,7 @@ test("AC-B2-6c the map requests neither self-improvement store", async () => {
 		"the map must read neither self-improvement store — the queue strip's fetch is gone with the strip",
 	);
 
-	// 계기가 살아 있는지 — 세지 않는 계수기 위의 0 은 아무것도 증명하지 않음.
+	// Whether the gauge is alive — a 0 on a counter that doesn't count proves nothing.
 	await page.evaluate(() => fetch("/api/improvement").then(() => undefined));
 
 	const deadline = Date.now() + 10_000;
@@ -1779,17 +1779,17 @@ test("AC-B2-6c the map requests neither self-improvement store", async () => {
 	);
 });
 
-// AC-B2-5c: 지도 아래의 화면-폭 상세 블록은 사라졌음 — 표까지 걷어낸 지금 펼칠 것은 노드 상세뿐임.
-// 이름이 아니라 자리로 잼: 다른 클래스를 달고 돌아온 전역 블록도 패널 밖의 상세이므로 붉어짐.
-// 죽은 토큰으로 재지 않는 이유 — 그 이름들은 원장(architecture.removal-ledger.static.test.ts)의
-// 것이고, 여기 다시 적으면 원장이 제 파일 밖에서 그 이름을 보고 붉어짐.
+// AC-B2-5c: the screen-wide detail block below the map is gone — with the table removed too, the only thing left to expand is node detail.
+// Measured by position, not name: a global block that comes back under a different class is still detail outside the panel, so it turns red.
+// Why not measure with dead tokens — those names belong to the ledger (architecture.removal-ledger.static.test.ts),
+// and writing them here again makes the ledger see them outside its file and turn red.
 test("AC-B2-5c the hook detail exists only inside the node panel", async () => {
 	await openMapWithHealth(getHookChainFixture());
 	await page.waitForSelector("svg g.node[data-arch-node-id]", { timeout: 30_000 });
 
-	// 노드를 누르기 전 — 훅 구성은 화면 어디에도 없어야 함. 지도는 설정 덤프가 아님.
-	// 컨트롤만 세는 절은 컨트롤 없이 늘 펼쳐진 채 돌아온 화면-폭 상세를 못 봄(그런 블록은
-	// 컨트롤이 0 건이라 초록으로 통과함) — 그래서 내용 자체를 자리로 잼.
+	// Before pressing a node — the hook configuration must be nowhere on screen. The map is not a config dump.
+	// A clause that only counts controls can't see screen-wide detail that comes back always expanded without controls (such a block
+	// has 0 controls and passes green) — so the content itself is measured by position.
 	assert.equal(
 		await page.evaluate(() => document.querySelectorAll(".arch-hook-chain, .arch-hook-fails").length),
 		0,
@@ -1812,7 +1812,7 @@ test("AC-B2-5c the hook detail exists only inside the node panel", async () => {
 		"hook detail outside the node panel is a screen-wide block returning under the map — with a control of its own or without one",
 	);
 
-	// 패널을 닫으면 상세도 트리에서 나가야 함 — 숨긴 채 남기면 접근성 트리에 빈 영역이 남음.
+	// Closing the panel must also take the detail out of the tree — leaving it hidden leaves an empty region in the accessibility tree.
 	await closePanel();
 	assert.equal(
 		await page.evaluate(() => document.querySelectorAll(".arch-hook-chain, .arch-hook-fails").length),
@@ -1823,10 +1823,10 @@ test("AC-B2-5c the hook detail exists only inside the node panel", async () => {
 
 // --- T11: the hook chain configuration in the hook row's expansion ---------
 
-// hook 부품 — 명부(HEALTH_CARD_DEFS)의 id 이고, 패널의 상세 영역이 그 id 로 달림.
+// hook part — the id in the roster (HEALTH_CARD_DEFS), and the panel's detail region is keyed by that id.
 const HOOK_ROW_ID = "hook-chain";
 
-// 훅 구성 픽스처 — 화면이 지어낼 수 없는 값들. 이벤트 2종 · matcher 2종 · 훅 3개.
+// Hook configuration fixture — values the screen can't make up. 2 events · 2 matchers · 3 hooks.
 const HOOK_FIXTURE_EVENTS: HealthHookChainResponse["events"] = [
 	{
 		event: "PreToolUse",
@@ -1863,8 +1863,8 @@ async function getHookRowText(): Promise<string> {
 	return await getNodeText(`[data-health-detail="${HOOK_ROW_ID}"]`);
 }
 
-// hook 부품의 노드를 열고 상세 영역 텍스트를 냄. 응답 왕복이 끝나야 채워지므로 기한을 두고
-// 기다림 — 초과하면 마지막으로 읽은 텍스트를 그대로 돌려 단언이 무엇을 봤는지 메시지에 남게 함.
+// Open the hook part's node and return the detail region text. It fills only after the response round trip, so wait
+// with a deadline — on timeout, return the last text read as is so the message records what the assertion saw.
 async function openHookHealth(needle: string): Promise<string> {
 	await openPartHealth(HOOK_ROW_ID);
 
@@ -1882,9 +1882,9 @@ async function openHookHealth(needle: string): Promise<string> {
 	return text;
 }
 
-// 접힘/펼침을 재던 절은 접을 것과 함께 사라졌음 — 패널은 노드 하나로 이미 좁혀져 있어 접어 둘
-// 비교 대상이 없음. 그 자리에 남는 계약은 '열면 서버가 준 구성이 빠짐없이 온다' 이고, '열기 전에는
-// 어디에도 없다' 는 AC-B2-5c 가 자리로 잼.
+// The clause that measured collapse/expand disappeared along with what it collapsed — the panel is already narrowed to one node, so there is
+// nothing to compare collapsed. The contract left in its place is 'opening brings the full configuration the server gave', and 'before opening
+// it is nowhere' is measured by position by AC-B2-5c.
 test("T11 opening the hook part renders the whole configuration it was served", async () => {
 	await openMapWithHealth(getHookChainFixture());
 
@@ -1929,9 +1929,9 @@ test("the hook configuration starts each child on its event's name, one disclosu
 	assert.equal(inner - outer, 18, "the inner edge sits one chevron and its gap past the outer edge");
 });
 
-// AC-B2-5a: 한 상세 영역이 구성과 실패 이력을 함께 냄 — 훅 신고 하나를 가르는 두 반쪽이
-// 화면 두 곳에 흩어져 있으면 조작자가 그 둘을 손으로 맞춰야 함.
-// 두 사실을 한 영역 안에서 잼: 각각이 어딘가에 있음이 아니라 '같은 자리에 있음' 이 계약임.
+// AC-B2-5a: one detail region shows configuration and failure history together — if the two halves that settle one hook report
+// were scattered over two places on screen, the operator would have to match them by hand.
+// Measure the two facts inside one region: the contract is 'in the same place', not that each is somewhere.
 test("AC-B2-5a the hook part detail carries the configuration and the failure log together", async () => {
 	await openMapWithHealth(
 		{
@@ -1955,7 +1955,7 @@ test("AC-B2-5a the hook part detail carries the configuration and the failure lo
 	);
 	assert.ok(text.includes(FAIL_HOOK_NAME), `one detail region must carry the failing hook, but it read: ${text}`);
 
-	// 실패 항목은 날짜를 실은 기계값이어야 함 — 표시 문장이 아니라 그 값으로 잼.
+	// A failure entry must be a machine value carrying the date — measured by that value, not the display sentence.
 	const rowStamps = await page.evaluate(
 		(id) =>
 			[...document.querySelectorAll(`[data-health-detail="${id}"] [data-hook-fail-row] time`)].map(
@@ -1968,20 +1968,20 @@ test("AC-B2-5a the hook part detail carries the configuration and the failure lo
 
 // --- T8 · T9c: the daemon part detail carries its last failure ---------------
 
-// 드릴다운을 옮겨 볼 둘째 데몬 — 바인딩 키여야 node_ids 가 비지 않음.
+// Second daemon to move the drilldown to — must be a binding key or node_ids is empty.
 const DRILLDOWN_DAEMON = "wiki";
 
-// 실패 픽스처의 값들 — 어느 것도 화면이 지어낼 수 없는 값임(플레이스홀더면 붉어짐).
-// 사유 둘: 여러 패치에 반복된 한도 초과 서명(count > 1) + 사이클 단위 doctor 판정.
+// Values of the failure fixture — none of them can be made up by the screen (a placeholder turns red).
+// Two reasons: a limit-exceeded signature repeated across several patches (count > 1) + a per-cycle doctor verdict.
 const PAYLOAD_FAIL_DATE = "2026-08-22";
 const PAYLOAD_OK_DATE = "2026-08-19";
 const PAYLOAD_QUOTA_MESSAGE = "haiku classify failed: quota exceeded";
 const PAYLOAD_QUOTA_COUNT = 4;
-// health-detail.ts 의 getDoctorFailureMessage 가 rc 를 읽어 내는 문장 그대로.
+// Exactly the sentence health-detail.ts's getDoctorFailureMessage produces from the rc.
 const PAYLOAD_DOCTOR_MESSAGE = "doctor verdict: fail (rc=1)";
 
-// 실패 사이클 하나 + 정상 사이클 하나 — 정상 사이클은 'N/M runs clean' 요약에만 세어지고
-// 목록에는 서지 않음이 드러남.
+// One failing cycle + one healthy cycle — the healthy cycle is counted only in the 'N/M runs clean' summary
+// and shows that it doesn't appear in the list.
 function getFailingPayload(): Pick<HealthDaemonPayloadResponse, "entries"> {
 	return {
 		entries: [
@@ -2017,19 +2017,19 @@ interface RowExpansionProbe {
 	regionText: string;
 }
 
-// 데몬 이름 → 그 데몬을 실은 부품 id. 패널은 부품 단위이고 픽스처는 데몬 이름으로 말하므로
-// 둘 사이를 옮기는 자리가 필요함. 명부(health-model.js)와 같은 짝이지만 여기서 다시 적지 않고
-// 하네스가 쓰는 둘만 이름으로 고정함 — 유도하면 구현의 규칙을 되읽어 무엇을 세든 초록이 됨.
+// daemon name → the part id carrying that daemon. The panel is per part and the fixtures speak in daemon names, so
+// a place to translate between the two is needed. It is the same pairing as the roster (health-model.js), but rather than rewriting it here
+// only the two the harness uses are pinned by name — deriving them would reread the implementation's rule and stay green whatever is counted.
 const DAEMON_PART_BY_NAME: Record<string, string> = {
 	autoagent: "daemon-cycle",
 	wiki: "glass-atrium-wiki-curator",
 };
 
 /**
- * 부품 항목에서 출발해 그 안의 상세 영역을 읽음. 표 시절에는 확장 컨트롤의 aria-controls 를
- * 되짚었으나 패널에는 접을 것이 없어 컨트롤이 없음 — 대신 영역이 제 부품 '안에' 있고 제
- * 데몬을 이름으로 실었는지를 잼. 자리와 이름을 함께 재지 않으면, 아무 데나 떠 있는 영역
- * 하나로도 단언이 통과함.
+ * Start from the part entry and read the detail region inside it. In the table days this traced the expand control's aria-controls,
+ * but the panel has nothing to collapse, so there is no control — instead measure that the region is 'inside' its part and carries its
+ * daemon by name. Without measuring position and name together, a single region floating anywhere
+ * would pass the assertion.
  */
 async function getPanelDetailProbe(daemon: string): Promise<RowExpansionProbe> {
 	return await page.evaluate((name) => {
@@ -2045,9 +2045,9 @@ async function getPanelDetailProbe(daemon: string): Promise<RowExpansionProbe> {
 	}, daemon);
 }
 
-// 부품 → 그 부품을 켜는 노드를 열어 상세 패널을 세움. 표를 걷어낸 뒤로 헬스 단언은 전부 이 문을
-// 지남: 명부 전원을 한 화면에 펴던 표 대신 부품은 제 노드의 패널에서만 보임. 짝은 서버 상수에서
-// 뽑음 — 하네스가 부품↔노드를 다시 적으면 바인딩이 어긋나도 두 사본이 함께 틀린 채 초록이 됨.
+// part → open the node that lights that part to bring up the detail panel. Since the table was removed, every health assertion goes through this door:
+// instead of a table laying out the whole roster on one screen, a part shows only in its node's panel. The pairs are taken from the server constant
+// — if the harness rewrote part↔node, both copies would be wrong together and stay green even with misaligned bindings.
 async function openPartHealth(partId: string): Promise<void> {
 	const [nodeId] = PART_NODE_BINDINGS[partId] ?? [];
 	assert.ok(nodeId, `fixture precondition: part '${partId}' binds no node, so no panel can carry it`);
@@ -2055,29 +2055,29 @@ async function openPartHealth(partId: string): Promise<void> {
 	const selector = `svg g.node[data-arch-node-id$=".${nodeId}"]`;
 	await page.waitForSelector(selector, { timeout: 30_000 });
 
-	// 닫기 · 기본 보기 · 누르기 · 항목 대기는 openNodePanel 안에 있음 — 항목까지 한 시도로 묶어야
-	// 빗나간 누르기가 되풀이에 닿음.
+	// Close · default view · press · wait for the entry are inside openNodePanel — binding up to the entry in one attempt
+	// lets a missed press reach the retry.
 	await openNodePanel(selector, `${nodeId}' for part '${partId}`, {
 		confirm: `[data-health-row="${partId}"]`,
 	});
 }
 
-// 노드가 그려진 자리를 재고 그 좌표를 직접 누름 — 드라이버의 스크롤·재시도 없이 한 번만 누르고,
-// 노드가 정말 그 자리에 그려졌는지까지 함께 재게 됨.
-// 노드를 누르는 자리는 전부 이 문을 지남 — 아래 더블클릭 간격 지킴이 모든 누르기에 걸려야 함.
+// Measure where the node is drawn and press those coordinates directly — press once without the driver's scroll/retry,
+// which also measures that the node is really drawn at that position.
+// Every node press goes through this door — the double-click interval guard below must apply to every press.
 async function clickNodeAt(selector: string, describe: string): Promise<void> {
-	// 노드가 트리에 들어오기를 먼저 기다림. 아래 되밀기는 '자리가 밀렸다' 만 고치고 '아직 없다' 는
-	// 못 고침 — box 가 null 이면 되밀기를 건너뛰고 바로 단언으로 감. 캔버스를 갈아끼우는 경로
-	// (수동 새로고침)가 그 창을 만듦. 기한이 다해도 삼키지 않음: 그대로 아래 단언이 무엇을 봤는지
-	// 말하며 붉어지므로, 이 기다림이 실패를 초록으로 만들지 않음.
+	// First wait for the node to enter the tree. The re-push below fixes only 'the position shifted', not 'not there yet'
+	// — if box is null, skip the re-push and go straight to the assertion. The path that swaps the canvas
+	// (manual refresh) opens that window. Even at the deadline it isn't swallowed: the assertion below turns red saying what it saw,
+	// so this wait doesn't turn a failure green.
 	await page
 		.waitForSelector(selector, { timeout: 15_000, state: "attached" })
 		.catch(() => null);
 
 	let box = await readNodeBox(selector);
-	// 자리를 못 잡았으면 기본 보기를 한 번 되밀고 다시 잼. 배율은 재는 순간과 누르는 순간 사이에도
-	// 밀릴 수 있어(부하가 높으면 기본 보기가 늦게 앉음) 미리 재는 것만으로는 경합이 남음.
-	// 되민 뒤에도 밖이면 그때는 진짜 결함이므로 아래 단언이 붉어짐 — 자가 치유가 실패를 삼키지 않음.
+	// If the position couldn't be found, re-push the default view once and measure again. The zoom can shift even between measuring and pressing
+	// (under high load the default view settles late), so measuring ahead alone leaves a race.
+	// If it's still outside after the re-push, that's a real defect, so the assertion below turns red — self-healing doesn't swallow failures.
 	if (box && !box.inside) {
 		await forceRefitCanvas();
 		box = await readNodeBox(selector);
@@ -2134,11 +2134,11 @@ async function readNodeBox(selector: string) {
 	}, selector);
 }
 
-// 지도를 기본 보기(개요)에 세움. 노드가 그려진 것과 기본 보기가 걸린 것은 다른 순간이고, openMap 은
-// SVG 가 나타나면 돌아오므로 그 사이에 재면 다른 배율의 자리를 재게 됨.
-// 기본 보기가 앉기를 기다리는 대신 화면의 Reset 컨트롤(캔버스 포커스 + `0` = resetView)을 눌러
-// 결정적으로 세우고, 그 배율이 CTM 에 실릴 때까지 기다림 — 라이브러리는 다음 프레임에 반영함.
-// 하네스가 변환행렬을 직접 쓰지는 않음: 그러면 제품이 그리는 자리가 아니라 하네스가 정한 자리를 재게 됨.
+// Put the map in the default view (overview). The node being drawn and the default view being applied are different moments, and openMap
+// returns once the SVG appears, so measuring in between would measure positions at a different zoom.
+// Instead of waiting for the default view to settle, press the screen's Reset control (canvas focus + `0` = resetView) to
+// set it deterministically, then wait until that zoom lands in the CTM — the library applies it on the next frame.
+// The harness doesn't write the transform matrix directly: then it would measure the position the harness chose, not where the product draws.
 async function forceRefitCanvas(): Promise<void> {
 	const canvas = page.locator(".arch-mermaid-canvas");
 	if ((await canvas.count()) === 0) return;
@@ -2166,7 +2166,7 @@ async function waitForFittedCanvas(): Promise<void> {
 	const canvas = page.locator(".arch-mermaid-canvas");
 	if ((await canvas.count()) === 0) return;
 
-	// 변환행렬이 붙기 전에는 누를 것도 없음 — svg-pan-zoom 이 붙기를 먼저 기다림.
+	// Nothing to press before the transform matrix is attached — first wait for svg-pan-zoom to attach.
 	await page.waitForFunction(
 		() => {
 			const vp = document.querySelector(".arch-mermaid-canvas .svg-pan-zoom_viewport");
@@ -2177,12 +2177,12 @@ async function waitForFittedCanvas(): Promise<void> {
 		{ timeout: 30_000 },
 	);
 
-	// 이미 맞춰져 있으면 그대로 둠 — 부품 다섯을 순회하는 절은 여기를 열 번 지나는데, 매번
-	// 포커스 + 키 + 폴링을 다시 돌리면 전체 스위트를 함께 돌릴 때 그 값이 기한을 넘겼음(실측 30.5초).
-	// 여기서 놓친 밀림은 clickNodeAt 이 누르기 직전에 다시 재어 되밀음.
+	// Leave it as is if already aligned — the clause iterating the five parts passes here ten times, and re-running
+	// focus + key + polling each time pushed it past the deadline when running the full suite together (measured 30.5s).
+	// A shift missed here is re-measured and re-pushed by clickNodeAt right before pressing.
 	if (await isCanvasFitted()) return;
 
-	// Reset 이 기본 보기 배율에 앉지 않으면 그 자체가 결함이라 forceRefitCanvas 의 대기가 붉어짐.
+	// If Reset doesn't settle at the default view zoom, that itself is a defect, so forceRefitCanvas's wait turns red.
 	await forceRefitCanvas();
 }
 
@@ -2191,23 +2191,23 @@ async function closePanelIfOpen(): Promise<void> {
 	await closePanel();
 }
 
-// 노드를 눌러 패널을 세우는 단 하나의 문. 자리마다 기한을 늘리던 것을 걷어내고 여는 행위 자체를
-// 되풀이함 — 기한이 다했다는 것은 누르기가 빗나갔다는 뜻이고(패널은 누르는 즉시 섬, 왕복이 없음),
-// 빗나간 누르기는 아무리 오래 기다려도 패널을 세우지 못하므로 기한을 늘리는 고침은 원리상 듣지 않음.
-// 여는 것은 멱등임 — 열려 있으면 닫고, 기본 보기를 다시 세우고, 자리를 다시 재어 누름.
-// 기한 총합은 늘리지 않음: 5 + 10 + 15 = 30초로, 이 파일이 한 번에 기다리던 30초와 같음.
-// 뒤 시도일수록 길게 잡는 이유 — 앞선 빗나감은 빨리 잡고, 정말 느린 기계에는 마지막 한 번을 길게 줌.
+// The single door that presses a node to bring up the panel. Instead of growing the deadline per place, the act of opening itself
+// is retried — a deadline running out means the press missed (the panel appears immediately on press, no round trip),
+// and a missed press never brings up the panel however long you wait, so growing deadlines can't work in principle.
+// Opening is idempotent — if open, close it, set the default view again, re-measure the position and press.
+// The total deadline isn't increased: 5 + 10 + 15 = 30s, the same 30s this file used to wait at once.
+// Why later attempts are longer — catch early misses quickly, and give a really slow machine one long final try.
 const OPEN_PANEL_ATTEMPT_MS = [5_000, 10_000, 15_000];
 
 interface OpenPanelOptions {
-	// 패널이 선 것만으로는 부족한 자리 — 읽을 요소가 서기까지 같은 시도 안에서 함께 기다림.
-	// 이것을 다음 줄의 별도 대기로 두면 되풀이가 그 요소에 닿지 못해, 되살릴 수 있는 빗나감이
-	// 그 대기에서 기한 초과로 굳음.
+	// Places where the panel appearing isn't enough — wait for the element to read within the same attempt.
+	// Putting it as a separate wait on the next line would keep the retry from reaching that element, so a recoverable miss
+	// would harden into a timeout in that wait.
 	confirm?: string;
 }
 
-// 마지막으로 본 상태 한 줄 — 되풀이가 실패를 삼키지 않게 하는 값임. 이 글이 없으면 붉은 자리가
-// '세 번 다 안 섰다' 까지만 말하고 무엇을 보고 그랬는지는 잃음.
+// One line of the last observed state — the value that keeps the retry from swallowing failures. Without it the red spot
+// only says 'none of the three came up' and loses what it saw.
 async function readOpenPanelState(selector: string, confirm?: string): Promise<string> {
 	const box = await readNodeBox(selector);
 	const seen = await page.evaluate((sel) => {
@@ -2231,8 +2231,8 @@ async function openNodePanel(
 ): Promise<number> {
 	const { confirm } = options;
 
-	// 노드가 트리에 들어오기를 여기서 한 번만 기다림 — 시도 안에 두면 없는 노드 하나에 이 기한이
-	// 배로 늚. 기한과 삼킴은 clickNodeAt 이 이미 쓰던 것과 같음(15초, 초과해도 아래 단언이 말함).
+	// Wait here only once for the node to enter the tree — inside the attempt, one missing node would multiply
+	// this deadline. The deadline and swallowing are the same as clickNodeAt already uses (15s; on timeout the assertion below speaks).
 	await page.waitForSelector(selector, { timeout: 15_000, state: "attached" }).catch(() => null);
 
 	let lastError = "";
@@ -2240,14 +2240,14 @@ async function openNodePanel(
 		const deadline = Date.now() + OPEN_PANEL_ATTEMPT_MS[attempt - 1];
 
 		try {
-			// 드로어는 모달이라 열린 채로는 오버레이가 지도의 클릭을 가로챔 — 조작자도 닫고 다시
-			// 눌러야 함. 하네스가 그 순서를 그대로 밟고, 되풀이할 때마다 다시 밟음.
+			// The drawer is modal, so while open its overlay intercepts clicks on the map — the operator too must close and
+			// press again. The harness follows that order as is, and follows it again on each retry.
 			await closePanelIfOpen();
 			await waitForFittedCanvas();
 			await clickNodeAt(selector, describe);
 
-			// 드로어는 어느 노드를 눌러도 서므로 그것이 '열렸다' 의 앵커임 — 헬스를 실은 노드만
-			// 구획을 내므로 구획의 등장은 앵커가 될 수 없음.
+			// The drawer appears whichever node is pressed, so it is the anchor for 'opened' — only nodes carrying health
+			// render the section, so the section appearing can't be the anchor.
 			await page.waitForSelector(".detail-overlay", {
 				timeout: Math.max(250, deadline - Date.now()),
 			});
@@ -2259,8 +2259,8 @@ async function openNodePanel(
 			continue;
 		}
 
-		// 한 번에 서지 않았다는 것은 그 자체로 신호임 — 초록 안에 묻히면 되풀이가 결함을 가린 것이
-		// 되므로, 몇 번째에 섰는지와 그때의 상태를 남김.
+		// Not appearing on the first try is itself a signal — buried inside a green, the retry would be hiding a defect,
+		// so record which attempt it came up on and the state at that time.
 		if (attempt > 1) {
 			process.stderr.write(
 				`[open-retry] panel for '${describe}' opened only on attempt ${attempt}/` +
@@ -2277,26 +2277,26 @@ async function openNodePanel(
 	);
 }
 
-// 데몬 부품의 노드를 엶 — 걷어낸 표에서 행 등장을 기다리던 자리. 드릴다운은 패널이 열릴 때
-// 그 데몬으로 옮겨가므로(architecture.jsx handleSelectNode) 여는 것과 드릴다운이 한 동작임.
+// Open a daemon part's node — the place that used to wait for a row to appear in the removed table. The drilldown moves to that daemon
+// when the panel opens (architecture.jsx handleSelectNode), so opening and drilling down are one action.
 async function openDaemonHealth(daemonName: string): Promise<void> {
 	const partId = DAEMON_PART_BY_NAME[daemonName];
 	assert.ok(partId, `fixture precondition: no roster part carries daemon '${daemonName}'`);
 	await openPartHealth(partId);
 }
 
-// 패널을 닫음 — 부품마다 노드가 다르므로 표에서 한 번에 읽던 것을 여기서는 순회로 읽음.
+// Close the panel — each part has a different node, so what was read at once from the table is read here by iteration.
 async function closePanel(): Promise<void> {
 	await page.keyboard.press("Escape");
-	// 헬스 구획이 아니라 오버레이의 사라짐을 기다림 — 헬스를 싣지 않은 노드를 연 경우
-	// 구획이 애초에 없어 detached 를 영원히 기다리게 됨.
-	// 기한은 파일의 다른 요소 대기와 같은 30초 — 브라우저 스위트 셋이 동시에 도는 조합 실행에서
-	// 15초는 한 번 걸렸음(맵 렌더 + 기본 보기가 그만큼 늦어짐). 붉게 실패하므로 위험은 flake 뿐이지만,
-	// 흔들리는 스위트는 이 시험들이 내는 신호 자체를 깎음.
+	// Wait for the overlay to disappear, not the health section — when a node without health is opened
+	// there is no section at all, so waiting for detached would wait forever.
+	// The deadline is 30s like the file's other element waits — in combined runs with the three browser suites going at once,
+	// 15s failed once (map render + default view got that slow). It fails red, so the only risk is flakes, but
+	// a flaky suite erodes the very signal these tests give.
 	await page.waitForSelector(".detail-overlay", { state: "detached", timeout: 30_000 });
 }
 
-// 부품 하나를 그 노드에서 읽어 오고 패널을 닫음.
+// Read one part from its node and close the panel.
 async function readPart<T>(partId: string, read: () => Promise<T>): Promise<T> {
 	await openPartHealth(partId);
 	const value = await read();
@@ -2305,10 +2305,10 @@ async function readPart<T>(partId: string, read: () => Promise<T>): Promise<T> {
 }
 
 /**
- * 표의 네 열이 실어 나르던 사실 — 이름 · 판정 · 마지막 실행 · 바인딩. 열은 사라졌지만 사실은
- * 사라지면 안 됨(그 조용한 소실이 이 작업의 실패 형태임)이라, 표의 모양을 재던 자리가 이제
- * 사실의 이사를 잼. `nodes` 는 형태만 바뀜: 연 노드는 여는 행위가 이미 말했으므로 남은
- * 바인딩만 부르고, 1:1 부품은 낼 것이 없어 빈 문자열임.
+ * Facts the table's four columns used to carry — name · verdict · last run · bindings. The columns are gone but the facts
+ * must not go (that silent loss is this work's failure mode), so the place that measured the table's shape now
+ * measures the facts' move. Only `nodes` changes form: the opened node is already stated by the act of opening, so only the
+ * remaining bindings are named, and 1:1 parts have nothing to show, so it is an empty string.
  */
 interface PartFacts {
 	found: boolean;
@@ -2318,13 +2318,13 @@ interface PartFacts {
 	lastRun: string;
 	alsoLights: string;
 	hasDetail: boolean;
-	// 데몬 부품마다 최근 실행 토글이 있음 — 드릴된 쪽은 펼쳐진 상태, 다른 쪽은 불러오는 컨트롤임.
+	// Each daemon part has a recent-runs toggle — the drilled one is expanded, the other is a control that loads it.
 	hasDrill: boolean;
-	// 토글의 aria-expanded 값 — 토글이 없으면 null.
+	// The toggle's aria-expanded value — null if there is no toggle.
 	drillExpanded: string | null;
-	// 토글의 aria-controls 원값 — 닫힌 토글은 없어야 함(null).
+	// The toggle's raw aria-controls — a closed toggle must have none (null).
 	drillControls: string | null;
-	// aria-controls 가 실재하는 이 행 자신의 상세 영역을 가리키는지.
+	// Whether aria-controls points to this row's own detail region, which really exists.
 	drillControlsDetail: boolean;
 }
 
@@ -2346,9 +2346,9 @@ async function getPartFacts(partId: string): Promise<PartFacts> {
 				drillControlsDetail: false,
 			};
 
-		// 머리글이 없으므로 자리로 읽음 — 이름 · 판정 · 마지막 실행이 head 안에서 이 순서임.
-		// 안쪽에 이름 붙은 함수를 두지 않음: 번들러가 keepNames 도우미(`__name`)를 끼워 넣는데
-		// 그 도우미는 페이지 문맥에 없어 evaluate 가 통째로 던짐.
+		// No header, so read by position — name · verdict · last run are in this order inside head.
+		// No named function inside: the bundler injects a keepNames helper (`__name`), and
+		// that helper doesn't exist in the page context, so evaluate throws entirely.
 		const head = [...(row.querySelector(".arch-part-head")?.children || [])].map((el) =>
 			(el.textContent || "").replace(/\s+/g, " ").trim(),
 		);
@@ -2365,7 +2365,7 @@ async function getPartFacts(partId: string): Promise<PartFacts> {
 			name: head[0] || "",
 			tone: row.getAttribute("data-health-tone"),
 			status: head[1] || "",
-			// 데몬 부품만 갖는 사실 — 없는 자리는 칸 자체가 없음이 정답임.
+			// A fact only daemon parts have — where it's absent, the right answer is that the cell doesn't exist at all.
 			lastRun: (head[2] || "").replace(/^Last run\s*/, ""),
 			alsoLights: also.replace(/^Also lights:\s*/, ""),
 			hasDetail: Boolean(row.querySelector("[data-health-detail]")),
@@ -2377,7 +2377,7 @@ async function getPartFacts(partId: string): Promise<PartFacts> {
 	}, partId);
 }
 
-// 상세 영역은 페이로드 왕복이 끝나야 채워짐 — 기한을 두고 기다리되 초과는 붉어짐.
+// The detail region fills only after the payload round trip — wait with a deadline, and a timeout turns red.
 async function waitForRegionText(daemon: string, needle: string): Promise<string> {
 	const deadline = Date.now() + 15_000;
 	let text = "";
@@ -2421,11 +2421,11 @@ test("AC-T8 a daemon part's detail stands open in the panel, named by the part i
 });
 
 /**
- * 이 작업의 지배 단언 — 표의 네 열이 나르던 사실이 전부 패널에 있는지.
- * 표가 사라지면 어느 열이 조용히 빠져도 지금 도는 어떤 테스트도 붉어지지 않음(열을 세던 계기가
- * 열과 함께 사라졌으므로). 그래서 사실 넷을 이름으로 고정해 여기서 잼:
- *   HEALTH → 이름 · Status → 판정(속성 + 글자) · Last run → 경과 판독 · Nodes → 남은 바인딩.
- * 넷째만 형태가 바뀜(연 노드는 빼고 남은 것만 부름) — 그 규칙 자체를 아래 마지막 절이 잼.
+ * This work's governing assertion — whether every fact the table's four columns carried is in the panel.
+ * Once the table is gone, no currently running test turns red if some column silently drops out (the gauge that counted columns
+ * disappeared with them). So the four facts are pinned by name and measured here:
+ *   HEALTH → name · Status → verdict (attribute + text) · Last run → elapsed reading · Nodes → remaining bindings.
+ * Only the fourth changes form (the opened node is left out, only the rest named) — the last clause below measures that rule itself.
  */
 test("AC-T8 the panel entry carries every fact the table's four columns named", async () => {
 	await openMap(getLiveFixture(), getQueueFixture(), getRanDaemonFixture(DAEMON_RUN_TS));
@@ -2445,7 +2445,7 @@ test("AC-T8 the panel entry carries every fact the table's four columns named", 
 		`Last run column → the entry must read the served instant as an elapsed time — read "${facts.lastRun}"`,
 	);
 
-	// Nodes 열 — 연 노드는 빼고 남은 바인딩만. autoagent 는 노드 하나뿐이라 낼 것이 없음.
+	// Nodes column — the opened node left out, only the remaining bindings. autoagent has a single node, so there's nothing to show.
 	assert.equal(
 		facts.alsoLights,
 		"",
@@ -2453,8 +2453,8 @@ test("AC-T8 the panel entry carries every fact the table's four columns named", 
 	);
 	await closePanel();
 
-	// 반증 방향 — 응답이 노드를 더 실어 주면 그 나머지가 이름으로 나와야 함. 이 절이 없으면
-	// 위의 빈 문자열은 '규칙대로 비었음' 과 '칸이 아예 없음' 을 구별하지 못함.
+	// Falsifying direction — if the response carries more nodes, the rest must show by name. Without this clause
+	// the empty string above can't tell 'empty by rule' from 'no cell at all'.
 	await openMap(
 		getLiveFixture({ part_bindings: { ...PART_NODE_BINDINGS, pg: ["pg_db", "injected_b"] } }),
 	);
@@ -2476,7 +2476,7 @@ test("AC-T8 opening another node moves the panel to that node's parts alone", as
 		"fixture precondition: the first node's part must stand",
 	);
 
-	// 드로어가 모달이라 다른 노드를 열려면 먼저 닫아야 함 — openPartHealth 가 그 순서를 밟음.
+	// The drawer is modal, so it must be closed before opening another node — openPartHealth follows that order.
 	await openPartHealth("hook-chain");
 	assert.equal(
 		(await getPartFacts(DAEMON_PART_BY_NAME[BOUND_DAEMON])).found,
@@ -2487,35 +2487,35 @@ test("AC-T8 opening another node moves the panel to that node's parts alone", as
 });
 
 /**
- * ADR-20 — 상태 링과 포커스 표식이 아홉 노드 전부에서 실제로 보이는지. 둘은 같은 채널을 쓰므로
- * 한 시험이 함께 잼.
+ * ADR-20 — whether the status ring and the focus mark are actually visible on all nine nodes. The two use the same channel, so
+ * one test measures both.
  *
- * 이 자리가 비어 있어서 두 결함이 초록으로 지나갔음:
- *  ① mermaid 는 classDef 를 도형의 인라인 style 로 찍고 거기에 !important 를 붙임. 인라인
- *     !important 는 스타일시트의 !important 보다 세므로 stroke 로는 이길 수 없음
+ * This place was empty, so two defects slipped by green:
+ *  ① mermaid stamps classDef as the shape's inline style and adds !important. Inline
+ *     !important beats stylesheet !important, so stroke can't win
  *     (focal=main_session · security=hook_pipeline · external=user).
- *  ② 선택자가 rect/polygon 만 짚어 원통(path)으로 그려지는 pg_db 를 놓쳤음.
- * 그 결과 판정을 받는 여섯 중 둘(pg_db · hook_pipeline)에 상태 링이 아예 안 떴음 — 표를 걷어낸
- * 근거("지도가 이미 상태를 보여 줌")가 그 둘에서는 거짓이었고, 포커스는 키보드가 헬스 상세로 가는
- * 유일한 길이라 안 보이는 포커스 자리는 WCAG 2.4.7 위반임.
+ *  ② the selector targeted only rect/polygon and missed pg_db, drawn as a cylinder (path).
+ * As a result, two of the six that get verdicts (pg_db · hook_pipeline) never showed a status ring — the reason for removing the table
+ * ("the map already shows status") was false for those two, and since focus is the only keyboard path to the health detail,
+ * an invisible focus spot violates WCAG 2.4.7.
  *
- * 노드 목록은 DOM 에서 뽑음 — 하네스가 이름을 다시 적으면 노드가 하나 늘 때 그 노드는 안 재짐.
- * 그리고 두 원인이 픽스처에 실제로 있는지를 먼저 못 박음(공허 방지): classDef 인라인
- * !important 를 단 도형이 최소 하나, rect 아닌 도형이 최소 하나 있어야 이 시험이 무언가를 잼.
+ * The node list is taken from the DOM — if the harness rewrote the names, a newly added node wouldn't be measured.
+ * And first pin that both causes really exist in the fixture (vacuity guard): there must be at least one shape with classDef inline
+ * !important and at least one non-rect shape for this test to measure anything.
  */
 interface RingProbeStyle {
 	id: string;
 	shapeTag: string;
 	inlineImportant: boolean;
-	// 심은 링 사각형의 계산값 — 클래스가 붙었는지가 아니라 그 사각형이 실제로 그려지는지를 잼.
+	// Computed values of the planted ring rect — measures whether that rect is actually drawn, not whether the class is attached.
 	ringDisplay: string;
 	ringStroke: string;
-	// 모서리 반경(표현 속성). 0 이면 각진 링 — outline 시절의 회귀가 되돌아온 것임.
+	// Corner radius (presentation attribute). 0 means a square ring — the outline-era regression has come back.
 	ringRadius: number;
 }
 
-// 디자인 토큰(`--accent` 등, `r g b` 3원소)을 computed 색 문자열로 — 기대색을 하네스가 다시
-// 적지 않게 함. 토큰이 바뀌면 화면과 시험이 함께 따라감.
+// Design token (`--accent` etc., `r g b` triple) to a computed color string — so the harness doesn't rewrite
+// expected colors. When a token changes, the screen and the test follow together.
 async function getTokenColour(token: string): Promise<string> {
 	return await page.evaluate((name) => {
 		const probe = document.createElement("span");
@@ -2527,9 +2527,9 @@ async function getTokenColour(token: string): Promise<string> {
 	}, token);
 }
 
-// 노드 하나하나에 상태/포커스를 걸어 두고 그때의 링 사각형을 읽음.
-// 값은 클래스를 떼기 전에 객체로 옮김 — getComputedStyle 은 살아 있는 선언이라, 떼고 나서 읽으면
-// 원상태를 다시 재게 됨(실측으로 한 번 속았음).
+// Apply status/focus to each node and read the ring rect at that moment.
+// Values are copied into an object before removing the class — getComputedStyle is a live declaration, so reading after removal
+// would measure the original state again (fooled by this once in practice).
 async function readNodeRings(applyState: "focus" | "crit"): Promise<RingProbeStyle[]> {
 	return await page.evaluate((mode) => {
 		const out = [];
@@ -2550,7 +2550,7 @@ async function readNodeRings(applyState: "focus" | "crit"): Promise<RingProbeSty
 			out.push({
 				id: el.getAttribute("data-arch-node-id") || "",
 				shapeTag: shape ? shape.tagName : "(none)",
-				// classDef 가 인라인으로 찍은 !important — 스타일시트가 이길 수 없는 채널의 표식.
+				// !important stamped inline by classDef — the mark of a channel stylesheets can't beat.
 				inlineImportant: /!important/i.test(shape?.getAttribute("style") || ""),
 				ringDisplay: cs ? cs.display : "(no ring rect)",
 				ringStroke: cs ? cs.stroke : "(no ring rect)",
@@ -2568,8 +2568,8 @@ test("ADR-20 every node shows its focus position, whatever classDef or shape it 
 	await openMap(getLiveFixture());
 	await waitForFittedCanvas();
 
-	// 키보드 모달리티를 먼저 세움 — 프로그램 focus() 만으로는 Chromium 이 :focus-visible 을 안 물릴 수 있고,
-	// 그러면 앞선 시험이 눌러 둔 키에 이 시험이 얹혀 도는 순서 의존이 됨.
+	// Establish keyboard modality first — programmatic focus() alone may not trigger :focus-visible in Chromium,
+	// which would make this test ride on keys pressed by an earlier test, an order dependency.
 	await page.keyboard.press("Tab");
 
 	const focused = await readNodeRings("focus");
@@ -2590,11 +2590,11 @@ test("ADR-20 every node shows its focus position, whatever classDef or shape it 
 		"a focused node with no visible marker is unreachable by sight — the keyboard is the only path to health detail",
 	);
 
-	// 색까지, 그것도 '우리가 정한 색' 인지 잼. 존재만 재면 이 절은 아무것도 못 잡음: 노드가
-	// 포커스를 받는 순간 Chromium 이 UA 기본 포커스 링(`auto 5px rgb(0,95,204)`)을 그리므로,
-	// 우리 규칙이 통째로 안 걸려도 아홉 개 모두 '표식 있음' 으로 균일하게 통과함(실측 — 종전의
-	// stroke 규칙은 classDef 인라인 !important 에 막혀 네 노드에서 안 걸렸는데, 그 자리를 UA 링이
-	// 덮고 있었음). 그래서 토큰에서 기대색을 읽어 대조함 — 리터럴을 적으면 토큰이 바뀔 때 갈라짐.
+	// Measure down to the color, and that it is 'the color we set'. Measuring presence alone catches nothing: the moment a node
+	// gets focus Chromium draws the UA default focus ring (`auto 5px rgb(0,95,204)`), so
+	// even if our rule didn't apply at all, all nine pass uniformly as 'has a mark' (measured — the former
+	// stroke rule was blocked by classDef inline !important on four nodes, and the UA ring was covering
+	// that spot). So read the expected color from the token and compare — writing a literal would diverge when the token changes.
 	const focusRing = await getTokenColour("--focus-ring");
 	const wrongColour = focused.filter((n) => n.ringStroke !== focusRing);
 	assert.deepEqual(
@@ -2603,7 +2603,7 @@ test("ADR-20 every node shows its focus position, whatever classDef or shape it 
 		`every node must mark focus in the focus-ring colour the screen declares (${focusRing}) — another colour is the browser's own ring standing in for a rule that did not apply`,
 	);
 
-	// 상태 링과 같은 반경 가족이어야 함 — 한 화면에서 굴린 표식과 각진 표식이 섞이면 둘이 다른 뜻으로 읽힘.
+	// Must be the same radius family as the status ring — mixing rounded and square marks on one screen would read as different meanings.
 	const square = focused.filter((n) => !(n.ringRadius > 0));
 	assert.deepEqual(
 		square.map((n) => `${n.id}: rx=${n.ringRadius}`),
@@ -2624,9 +2624,9 @@ test("ADR-20 every node can carry a state ring, whatever classDef or shape it ha
 		"a node whose verdict cannot be drawn breaks the reason the health table was removed — the map does not show its state",
 	);
 
-	// 판정도 '우리가 정한 색' 이어야 함 — 존재만 재면 mermaid 의 classDef 색(`.security>*` 는
-	// !important 로 stroke 와 점선까지 찍음)이 대신 서 있어도 통과함. 그리고 판정 색과 포커스 색은
-	// 달라야 함: 같으면 둘을 구별할 수 없음.
+	// The verdict must also be 'the color we set' — measuring presence alone would pass with mermaid's classDef color (`.security>*`
+	// stamps stroke and dashes with !important) standing in. And the verdict color and focus color must
+	// differ: if they matched, the two couldn't be told apart.
 	const crit = await getTokenColour("--crit");
 	const wrongColour = unlit.filter((n) => n.ringStroke !== crit);
 	assert.deepEqual(
@@ -2648,9 +2648,9 @@ test("ADR-20 every node can carry a state ring, whatever classDef or shape it ha
 	);
 });
 
-// 키보드만으로 상세에 닿는지 재는 반증 케이스. 표의 행은 진짜 button 이라 탭으로 닿았음 —
-// 표를 걷어내며 노드가 그 유일한 문이 됐으므로, 노드가 포커스를 못 받으면 마우스 없는
-// 조작자에게서 헬스 상세가 통째로 사라짐. 그 손실은 어떤 필드 단언에도 걸리지 않음.
+// Falsifying case measuring that the detail is reachable by keyboard alone. Table rows were real buttons, reachable by tab —
+// with the table removed the node became the only door, so if a node can't take focus, the health detail disappears entirely
+// for operators without a mouse. That loss isn't caught by any field assertion.
 test("AC-T8 the keyboard alone reaches a node and opens its health detail", async () => {
 	await openMap(getLiveFixture());
 	const [nodeId] = PART_NODE_BINDINGS["hook-chain"];
@@ -2713,7 +2713,7 @@ test("the expanded region counts the clean runs and lists only the failed run wi
 		text.includes(PAYLOAD_DOCTOR_MESSAGE),
 		"a second signature in the same run must not be dropped",
 	);
-	// 횟수 표기까지 잼 — 맨 숫자만 찾으면 픽스처의 어느 날짜에 우연히 그 자리가 들어와도 초록이 됨.
+	// Measure the count notation too — searching for a bare number would go green if that spot happened to fall in some fixture date.
 	assert.ok(
 		text.includes(`×${PAYLOAD_QUOTA_COUNT}`),
 		`a reason repeated across the cycle must carry its count, not read as a single event — read "${text}"`,
@@ -2821,7 +2821,7 @@ test("the drilled daemon drops its held failed runs when the overlay reports a l
 	assert.ok(!row.includes("Needs attention") && !row.includes("runs clean"), `the row rests on the later run alone — read "${row}"`);
 });
 
-// 드릴다운이 연 노드를 따라가는지 재는 반증 케이스 — 고정 리터럴 구현은 여기서 붉어짐.
+// Falsifying case measuring that the drilldown follows the opened node — a fixed-literal implementation turns red here.
 test("AC-T9 opening a second daemon's node drills the payload request into THAT daemon", async () => {
 	await openMap(
 		getLiveFixture({
@@ -2843,7 +2843,7 @@ test("AC-T9 opening a second daemon's node drills the payload request into THAT 
 	);
 });
 
-// 부품 판정이 서 있는 네 응답 — 드릴다운은 이들을 건드리면 안 됨.
+// The four responses carrying part verdicts — the drilldown must not touch them.
 const TABLE_BACKING_PATHS = [
 	"/api/health",
 	"/api/health/daemons",
@@ -2851,10 +2851,10 @@ const TABLE_BACKING_PATHS = [
 	"/api/health/hook-failures",
 ];
 
-// 다섯 응답을 한 effect 에 묶고 payloadDaemon 을 그 deps 에 넣은 구현은 여기서 붉어짐:
-// 노드 하나를 열면 네 응답이 함께 다시 나가고, 왕복이 끝날 때까지 PG·브라우저 판정이 빈 칸으로
-// 떨어짐 — 그 넷은 드릴다운을 따라 흔들리면 안 됨. 노드를 여는 것이 곧 드릴다운이 된 지금
-// (handleSelectNode) 이 절이 재는 위험은 오히려 커졌음.
+// An implementation that bundles the five responses in one effect with payloadDaemon in its deps turns red here:
+// opening one node sends the four responses again, and until the round trip ends the PG·browser verdicts drop
+// to empty cells — those four must not wobble with the drilldown. Now that opening a node is the drilldown
+// (handleSelectNode), the risk this clause measures has only grown.
 test("AC-T9 opening another daemon's node re-requests the payload alone", async () => {
 	await openMap(
 		getLiveFixture({
@@ -2867,7 +2867,7 @@ test("AC-T9 opening another daemon's node re-requests the payload alone", async 
 		true,
 		"fixture precondition: the map drills into its default daemon on mount",
 	);
-	// 첫 왕복이 다 앉은 뒤에 세어야 함 — 마운트분이 클릭분으로 새면 아무것도 재지 못함.
+	// Must count after the first round trip has fully settled — if the mount share leaks into the click share, nothing is measured.
 	await page.waitForTimeout(500);
 
 	const before = getHealthCounts();
@@ -2877,7 +2877,7 @@ test("AC-T9 opening another daemon's node re-requests the payload alone", async 
 		true,
 		"fixture precondition: the drilldown moved to the row that was expanded",
 	);
-	// 결함 있는 구현이 나머지 넷을 마저 보낼 시간을 줌 — 안 기다리면 경합으로 조용히 초록이 됨.
+	// Give a defective implementation time to send the other four — without waiting, a race goes silently green.
 	await page.waitForTimeout(500);
 
 	const after = getHealthCounts();
@@ -2888,9 +2888,9 @@ test("AC-T9 opening another daemon's node re-requests the payload alone", async 
 	);
 });
 
-// 못 읽은 응답과 아직 안 온 응답을 화면이 갈라 부르는지 재는 반증 케이스 — 형제 블록
-// (HookChainDetail · HookFailureDetail)이 이미 그렇게 함. 둘을 한 문장으로 접은 구현은
-// 끊긴 응답에도 "Loading …" 을 남겨 조작자가 기다릴지 고칠지 못 정하게 만듦.
+// Falsifying case measuring that the screen calls unreadable and not-yet-arrived responses differently — sibling blocks
+// (HookChainDetail · HookFailureDetail) already do. An implementation folding both into one sentence leaves
+// "Loading …" even for a cut response, so the operator can't decide whether to wait or fix.
 test("AC-T9 an errored payload response says it could not be read, not that it is loading", async () => {
 	await openMapWithHealth(getHealthFixture({ payloadFails: true }));
 	await openDaemonHealth(BOUND_DAEMON);
@@ -2906,8 +2906,8 @@ test("AC-T9 an errored payload response says it could not be read, not that it i
 	);
 });
 
-// 반대 방향 — 진짜로 늦은 응답은 여전히 로딩으로 읽혀야 함. 에러 분기를 너무 넓게 잡아
-// 응답 없음까지 '못 읽음' 으로 부르는 구현은 여기서 붉어짐.
+// The opposite direction — a genuinely late response must still read as loading. An implementation whose error branch is too broad,
+// calling even no-response 'unreadable', turns red here.
 test("AC-T9 a payload response still on its way reads as loading, not as unreadable", async () => {
 	await openMap(
 		getLiveFixture({
@@ -2916,7 +2916,7 @@ test("AC-T9 a payload response still on its way reads as loading, not as unreada
 		getQueueFixture(),
 		getHealthFixture({ payloadDelayMs: 5_000 }),
 	);
-	// 아직 한 번도 응답이 오지 않은 데몬으로 드릴다운함 — 기본 데몬은 마운트분이 이미 앉았을 수 있음.
+	// Drill down to a daemon that hasn't gotten a response yet — the default daemon's mount share may already have settled.
 	await openDaemonHealth(DRILLDOWN_DAEMON);
 
 	const text = await waitForRegionText(DRILLDOWN_DAEMON, "Loading recent runs");
@@ -2932,14 +2932,14 @@ test("AC-T9 a payload response still on its way reads as loading, not as unreada
 
 // --- AC-B2-4: the health table stands on the part roster ---------------------
 
-// 확장 컨트롤을 내야 하는 행 — 데몬 둘 + Hooks (AC-B2-4d). 명부에서 유도하지 않고 이름으로
-// 고정함: 유도하면 구현의 규칙을 그대로 되읽어 무엇을 세든 초록이 됨. 부품이 하나 늘면 여기가
-// 붉어지는 것이 맞음 — 새 부품은 '펼칠 것이 있는가' 를 스스로 밝혀야 함.
+// Rows that must offer an expand control — the two daemons + Hooks (AC-B2-4d). Pinned by name rather than derived
+// from the roster: deriving would reread the implementation's rule and stay green whatever is counted. If a part is added, this
+// should turn red — a new part must declare for itself whether it has anything to expand.
 const EXPANDABLE_PART_IDS = ["daemon-cycle", "glass-atrium-wiki-curator", "hook-chain"];
 
-// 판정 앵커 — 항목의 '등장' 이 아니라 tone 이 붙은 것을 기다림. 항목은 부품 명부로 서므로 health
-// 응답 없이도 패널을 여는 순간 그려짐: 등장을 기다리면 여는 것을 기다린 것이지 판정을 기다린 것이
-// 아님. 패널이 먼저 서야 하므로 여는 것과 기다리는 것이 여기서 한 동작임.
+// Verdict anchor — waits for the tone to attach, not for the entry to 'appear'. Entries stand on the parts roster, so they're drawn
+// the moment the panel opens even without a health response: waiting for appearance waits for the opening, not the verdict.
+// The panel must come up first, so opening and waiting are one action here.
 async function waitForPartVerdict(partId: string): Promise<void> {
 	await openPartHealth(partId);
 	await page.waitForSelector(`[data-health-row="${partId}"][data-health-tone]`, {
@@ -2958,7 +2958,7 @@ async function getPartRowText(partId: string): Promise<string> {
 	return await getNodeText(`[data-health-row="${partId}"]`);
 }
 
-// 지금 열려 있는 패널이 내는 부품 id 들.
+// Part ids the currently open panel shows.
 async function getPartRowIds(): Promise<string[]> {
 	return await page.evaluate(() =>
 		[...document.querySelectorAll("[data-health-row]")].map(
@@ -2967,9 +2967,9 @@ async function getPartRowIds(): Promise<string[]> {
 	);
 }
 
-// 그려지는 노드를 전부 열어 거기서 나온 부품 id 를 모음 — 표가 한 화면에 펴던 '명부 전원'을
-// 패널에서 재는 방법. 노드 목록은 화면이 실제로 각인한 것에서 뽑음: 하네스가 짝을 다시 적으면
-// 지도가 부품을 잃어도 두 사본이 함께 틀린 채 초록이 됨.
+// Open every drawn node and collect the part ids that come out — the way to measure in panels the 'whole roster' the table laid out
+// on one screen. The node list is taken from what the screen actually stamped: if the harness rewrote the pairs,
+// both copies would be wrong together and stay green even if the map lost a part.
 async function sweepPartIdsAcrossNodes(): Promise<string[]> {
 	await page.waitForSelector("svg g.node[data-arch-node-id]", { timeout: 30_000 });
 	const nodeIds: string[] = await page.evaluate(() =>
@@ -2980,9 +2980,9 @@ async function sweepPartIdsAcrossNodes(): Promise<string[]> {
 
 	const seen: string[] = [];
 	for (const nodeId of nodeIds) {
-		// 드로어가 선 것이 앵커임 — 헬스를 실은 노드만 구획을 내므로(빈 제목을 그리지 않는 것이
-		// 계약임) 구획의 등장을 기다릴 수는 없고, 드로어는 어느 노드를 눌러도 섬.
-		// 고정 sleep 을 쓰면 느린 기계에서 아직 안 선 패널을 '부품 없음' 으로 읽어 조용히 통과함.
+		// The drawer appearing is the anchor — only nodes carrying health render the section (not drawing an empty title is
+		// the contract), so the section's appearance can't be waited on, and the drawer appears whichever node is pressed.
+		// A fixed sleep would read a not-yet-open panel as 'no parts' on a slow machine and pass silently.
 		await openNodePanel(`svg g.node[data-arch-node-id="${nodeId}"]`, nodeId);
 		for (const id of await getPartRowIds()) if (!seen.includes(id)) seen.push(id);
 		await closePanel();
@@ -2990,8 +2990,8 @@ async function sweepPartIdsAcrossNodes(): Promise<string[]> {
 	return seen;
 }
 
-// 화면이 읽는 그 명부를 브라우저 안에서 그대로 읽음 — 하네스가 id 목록을 다시 적으면
-// 표가 명부를 떠나도 두 사본이 함께 틀린 채 초록이 됨.
+// Read the very roster the screen reads, inside the browser — if the harness rewrote the id list,
+// both copies would be wrong together and stay green even if the table left the roster.
 async function getRosterPartIds(): Promise<string[]> {
 	return await page.evaluate(
 		() =>
@@ -3001,8 +3001,8 @@ async function getRosterPartIds(): Promise<string[]> {
 	);
 }
 
-// 명부에서 앞의 n 항목을 덜어냄 — `HEALTH_CARD_DEFS` 는 동결되지 않은 채 참조로 내보내지므로
-// 행 수가 명부를 따르는지 반증할 수 있음. 케이스마다 페이지를 다시 여므로 되돌릴 필요가 없음.
+// Take the first n entries off the roster — `HEALTH_CARD_DEFS` is exported by reference without freezing, so
+// whether the row count follows the roster can be falsified. Each case reopens the page, so no need to restore.
 async function spliceRoster(count: number): Promise<number> {
 	return await page.evaluate((n) => {
 		const defs = (
@@ -3013,14 +3013,14 @@ async function spliceRoster(count: number): Promise<number> {
 	}, count);
 }
 
-// 수동 새로고침 — health 응답 넷이 다시 나가 새 상태 객체가 오므로 표가 명부를 다시 읽음.
-// 누른 뒤 지도가 다시 설 때까지 기다림. 안 기다리면 호출부가 갈아끼우는 도중을 재게 됨:
-// refreshTick 이 오르면 설계도 응답이 돌아오기 전에 diagState 가 loading 으로 서고, 그동안
-// DiagramBody 가 skeleton 을 대신 세워 캔버스 element 자체가 트리에서 빠짐 — 그 창에서는
-// 캔버스도 각인 노드도 함께 0 임(실측: 누른 뒤 85ms 지점). 그 창에 든 측정은 자리가 밀린 것이
-// 아니라 요소가 아예 없는 것이라, 되밀기로는 못 고침.
-// 기다리는 앵커를 응답으로 잡는 이유: skeleton 교체는 누르는 즉시 일어나므로, 응답이 온 시점은
-// 이미 그 창의 뒤임 — 옛 노드를 보고 일찍 돌아갈 여지가 없음.
+// Manual refresh — the four health responses go out again and new state objects arrive, so the table rereads the roster.
+// Wait until the map comes back up after pressing. Without waiting the caller would measure mid-swap:
+// when refreshTick rises, diagState stands as loading before the diagram response returns, and meanwhile
+// DiagramBody puts up a skeleton instead, taking the canvas element itself out of the tree — in that window
+// the canvas and stamped nodes are both 0 (measured: 85ms after the press). A measurement falling in that window isn't a shifted
+// position but a missing element, so a re-push can't fix it.
+// Why the wait anchor is the response: the skeleton swap happens immediately on press, so when the response arrives
+// it is already past that window — no room to return early after seeing the old nodes.
 async function refreshMap(): Promise<void> {
 	const landed = page.waitForResponse(
 		(response) => response.url().includes("/api/architecture/diagrams"),
@@ -3029,15 +3029,15 @@ async function refreshMap(): Promise<void> {
 	await page.click('[aria-label="Refresh system map"]');
 	await landed;
 
-	// 응답이 온 뒤에도 mermaid 가 다시 그리기 전까지는 노드가 없음 — 각인까지 기다림.
+	// Even after the response arrives, there are no nodes until mermaid redraws — wait for the stamping.
 	await page.waitForSelector(`${selectors.canvas} svg g.node[data-arch-node-id]`, {
 		timeout: 30_000,
 		state: "attached",
 	});
 }
 
-// 기한을 두고 행 수가 기대값에 닿기를 기다림 — 초과하면 마지막으로 읽은 수를 그대로 돌려
-// 단언 메시지가 무엇을 봤는지 남기게 함.
+// Wait with a deadline for the row count to reach the expected value — on timeout return the last count read as is
+// so the assertion message records what it saw.
 async function waitForRowCount(expected: number): Promise<number> {
 	const deadline = Date.now() + 15_000;
 	let count = -1;
@@ -3049,20 +3049,20 @@ async function waitForRowCount(expected: number): Promise<number> {
 	return count;
 }
 
-// 데몬 행 — 확장 컨트롤을 갖는 셋 중 hook 행을 뺀 둘. 이 둘만 데몬 응답을 원천으로 삼음.
+// Daemon rows — the two of the three with expand controls, minus the hook row. Only these two take daemon responses as their source.
 const DAEMON_PART_IDS = EXPANDABLE_PART_IDS.filter((id) => id !== "hook-chain");
 
-// 항목 하나가 내는 판정 두 갈래 — tone 속성과 판정 글자. 둘을 함께 읽는 이유는 속성만 재면
-// 글자로 지어낸 판정('Healthy')을 못 보고, 글자만 재면 앵커 계약이 안 걸리기 때문임.
-// 데몬 둘은 서로 다른 노드에 묶여 있으므로 표에서 한 번에 읽던 것을 노드 순회로 읽음.
+// The two branches of verdict one entry gives — the tone attribute and the verdict text. Why read both: measuring only the attribute
+// misses a verdict made up in text ('Healthy'), and measuring only the text doesn't exercise the anchor contract.
+// The two daemons are bound to different nodes, so what was read at once from the table is read by node iteration.
 async function getDaemonRowVerdicts(): Promise<{ id: string; tone: string | null; status: string }[]> {
 	const out: { id: string; tone: string | null; status: string }[] = [];
 	for (const id of DAEMON_PART_IDS) {
 		const facts = await readPart(id, () => getPartFacts(id));
 		out.push({
 			id,
-			// 항목 자체가 안 선 경우와 판정이 없는 경우를 갈라 부름 — 둘 다 null 로 접으면
-			// 픽스처 붕괴가 결함으로 읽힘.
+			// Distinguish an entry that never appeared from one without a verdict — folding both into null
+			// would make a fixture collapse read as a defect.
 			tone: facts.found ? facts.tone : "<the part did not render>",
 			status: facts.found ? facts.status : "<the part did not render>",
 		});
@@ -3070,9 +3070,9 @@ async function getDaemonRowVerdicts(): Promise<{ id: string; tone: string | null
 	return out;
 }
 
-// 끊긴 health 저장소를 부르는 경보 — 이름·자리·복구 컨트롤을 함께 읽음.
-// 셋을 따로 재면 '경보는 떴는데 되돌릴 길이 없음' 이나 '노드를 눌러야 보임' 이 초록으로 지나감.
-// 경보는 이제 지도 위 경보 레인의 한 행임 — `onPage` 가 그 자리를 잼.
+// Alert naming a cut health store — reads name·position·recovery control together.
+// Measuring the three separately lets 'alert shown but no way to recover' or 'visible only after pressing a node' slip by green.
+// The alert is now a row in the alert lane above the map — `onPage` measures that position.
 async function getStoreAlerts(): Promise<
 	{ text: string; onPage: boolean; inPanel: boolean; retries: number }[]
 > {
@@ -3082,8 +3082,8 @@ async function getStoreAlerts(): Promise<
 			.map((el) => ({
 				text: (el.textContent || "").replace(/\s+/g, " ").trim(),
 				onPage: Boolean(el.closest(".arch-alarm-lane")),
-				// 패널 안에 서면 노드를 눌러야 보임 — 헬스를 통째로 못 읽었다는 사실이
-				// 클릭 뒤에 숨는 것이 이 절이 막는 결함임.
+				// Inside the panel it would be visible only after pressing a node — the fact that health couldn't be read at all
+				// hiding behind a click is the defect this clause prevents.
 				inPanel: Boolean(el.closest("[data-node-health]")),
 				retries: el.querySelectorAll("button").length,
 			})),
@@ -3092,8 +3092,8 @@ async function getStoreAlerts(): Promise<
 
 test("AC-B2-6b a health store that failed is named by an alert standing on the page", async () => {
 	await openMapWithHealth(getHealthFixture({ failedStores: ["health"] }));
-	// 끊긴 저장소의 부품은 tone 을 못 받으므로 판정 앵커를 쓸 수 없음 — 경보 자체를 기다림.
-	// 부재는 아래 단언이 문장으로 보고함(여기서 던지면 붉은 이유가 타임아웃으로 바뀜).
+	// A cut store's part gets no tone, so the verdict anchor can't be used — wait for the alert itself.
+	// Absence is reported as a sentence by the assertion below (throwing here would turn the red reason into a timeout).
 	await page.waitForSelector('.arch-alarm-lane [data-alarm="health-store"]', { timeout: 15_000 }).then(
 		() => true,
 		() => false,
@@ -3116,7 +3116,7 @@ test("AC-B2-6b a health store that failed is named by an alert standing on the p
 		`the alert must name the store that failed, stand on the page where no click is needed to find it, and carry a way back — read: "${alerts[0].text}"`,
 	);
 
-	// 실패 표면이 성공 경로로 새지 않음 — 다섯이 모두 답하면 경보가 없어야 함.
+	// The failure surface doesn't leak into the success path — when all five answer there must be no alert.
 	await openMap(getLiveFixture());
 	await waitForPartVerdict("pg");
 	assert.deepEqual(
@@ -3128,7 +3128,7 @@ test("AC-B2-6b a health store that failed is named by an alert standing on the p
 
 test("AC-B2-6f a daemon part with no response carries no verdict, never a fabricated one", async () => {
 	await openMapWithHealth(getHealthFixture({ failedStores: ["daemons"] }));
-	// 데몬 응답만 끊었으므로 PG 부품은 판정을 받음 — 패널이 실제로 섰음을 그 앵커로 확인함.
+	// Only the daemon response was cut, so the PG part gets a verdict — that anchor confirms the panel really came up.
 	await waitForPartVerdict("pg");
 	await closePanel();
 
@@ -3139,7 +3139,7 @@ test("AC-B2-6f a daemon part with no response carries no verdict, never a fabric
 		"a daemon part whose response never arrived must carry no tone and read 'Not loaded' — a tone or a verdict word would be invented",
 	);
 
-	// 대조군 — 응답이 오면 같은 둘이 판정을 실음. 없으면 위 절은 '항목이 없어서' 초록일 수 있음.
+	// Control — when responses arrive, the same two carry verdicts. Without it the clause above could be green 'because there were no entries'.
 	await openMap(getLiveFixture());
 	await waitForPartVerdict("daemon-cycle");
 	await closePanel();
@@ -3153,10 +3153,10 @@ test("AC-B2-6f a daemon part with no response carries no verdict, never a fabric
 });
 
 /**
- * 표가 명부 전원을 한 화면에 펴던 자리를 패널이 대신함 — 그런데 패널은 연 노드의 부품만 냄.
- * 그래서 '전원이 여전히 닿는가' 를 화면 한 장이 아니라 노드 순회로 잼: 그려지는 노드를 전부 열어
- * 나온 부품의 합집합이 명부와 같아야 함. 어느 부품이 그려지지 않는 노드 뒤에 숨는 순간 이 절이
- * 붉어지고, 그 상황 자체는 바인딩 계기(architecture.health-binding AC-B2-2a/2b)가 따로 막음.
+ * The panel replaces the place where the table laid out the whole roster on one screen — but the panel shows only the opened node's parts.
+ * So 'is the whole roster still reachable' is measured by node iteration, not one screen: opening every drawn node,
+ * the union of the parts that come out must equal the roster. The moment some part hides behind an undrawn node this clause
+ * turns red, and that situation itself is separately prevented by the binding gauge (architecture.health-binding AC-B2-2a/2b).
  */
 test("AC-B2-4a every roster part is reachable by opening its node", async () => {
 	await openMap(getLiveFixture());
@@ -3192,12 +3192,12 @@ test("AC-B2-4b the entries follow the roster, and an empty roster leaves none", 
 	);
 	await closePanel();
 
-	// 명부에서 pg 를 덜어냄 — 같은 노드를 열어도 낼 부품이 없으므로 구획 자체가 서지 않아야 함.
+	// Take pg off the roster — even opening the same node, there is no part to show, so the section itself must not appear.
 	await spliceRoster(1);
 	await refreshMap();
 	const [pgNode] = PART_NODE_BINDINGS.pg;
-	// 이 절이 기다리는 것은 '항목 0개' 라, 빗나간 누르기도 0 을 내어 조용히 통과함 — openNodePanel
-	// 이 드로어가 선 것을 먼저 못박아 '안 열림' 과 '열렸는데 비었음' 을 가름.
+	// What this clause waits for is '0 entries', so a missed press also yields 0 and passes silently — openNodePanel
+	// first pins that the drawer appeared, separating 'didn't open' from 'opened but empty'.
 	await openNodePanel(`svg g.node[data-arch-node-id$=".${pgNode}"]`, pgNode);
 	assert.equal(
 		await waitForRowCount(0),
@@ -3222,17 +3222,17 @@ test("AC-B2-4c an unreachable database turns the PostgreSQL entry, not only the 
 		"crit",
 		"an unreachable database must turn its own entry crit — a verdict that lives only in the strip dies with the strip",
 	);
-	// 색만으로 판정을 말하면 색을 못 읽는 조작자와 하네스가 같은 문장을 못 읽음.
+	// A verdict told by color alone can't be read in the same sentence by color-blind operators and the harness.
 	const text = await getPartRowText("pg");
 	assert.match(text, /PostgreSQL/, `the entry must name the part it judges — read "${text}"`);
 	assert.match(text, /\bDown\b/, `the entry must state the verdict in words — read "${text}"`);
 });
 
-// 확장 컨트롤은 접을 것과 함께 사라졌음 — 남은 계약은 '읽을 것이 있는 부품만 상세를 낸다' 이고,
-// 그것이 원래 그 컨트롤이 지키던 약속임(빈 영역을 여는 자리는 읽을 것이 있다고 거짓말함).
-// 다만 한 노드에 데몬 부품이 둘이면 드릴다운 응답이 한 데몬 것뿐이라 한쪽은 상세를,
-// 다른 쪽은 그것을 불러오는 컨트롤을 냄 — 둘 다 '읽을 것이 있음' 이므로 함께 셈. 그 대신
-// '같은 노드에서 상세는 한 번에 하나' 를 아래 마지막 절이 따로 못 박음.
+// The expand control disappeared along with what it collapsed — the remaining contract is 'only parts with something to read show detail',
+// which is the promise that control originally kept (a place that opens an empty region lies that there is something to read).
+// But when one node has two daemon parts, the drilldown response is for one daemon only, so one shows detail and
+// the other shows a control to load it — both are 'something to read', so they are counted together. Instead,
+// 'one detail at a time on the same node' is pinned separately by the last clause below.
 test("only a part with something to show offers a detail or a way to load one", async () => {
 	await openMap(getLiveFixture(), getQueueFixture(), getHookChainFixture());
 
@@ -3253,9 +3253,9 @@ test("only a part with something to show offers a detail or a way to load one", 
 		"exactly the daemon parts and the hook chain part have something to show — nothing else does",
 	);
 
-	// 한 노드에 묶인 데몬 부품 둘 — 상세는 한쪽에만, 토글은 양쪽에 있되 펼쳐진 것은 상세를 그린
-	// 쪽뿐. 둘 다 상세를 그리면 한 데몬의 실행 목록이 다른 데몬의 것으로 읽힘.
-	// 명부의 데몬 부품은 노드를 따로 가지므로 응답의 part_bindings 로 둘째를 첫째의 노드에 묶음.
+	// Two daemon parts bound to one node — detail on one side only; toggles on both, but only the side that drew detail
+	// is expanded. If both drew detail, one daemon's run list would read as the other's.
+	// The roster's daemon parts have separate nodes, so the response's part_bindings binds the second to the first's node.
 	const shared = ["daemon-cycle", "glass-atrium-wiki-curator"];
 	const sharedBindings = { ...PART_NODE_BINDINGS, [shared[1]]: [...PART_NODE_BINDINGS[shared[0]]] };
 	await openMap(getLiveFixture({ part_bindings: sharedBindings }), getQueueFixture(), getHookChainFixture());
@@ -3277,7 +3277,7 @@ test("only a part with something to show offers a detail or a way to load one", 
 		"an open toggle must name the runs region it controls; a closed one points at nothing",
 	);
 
-	// 그 컨트롤을 누르면 드릴다운이 옮겨가고 둘의 역할이 맞바뀜.
+	// Pressing that control moves the drilldown and swaps the two roles.
 	await page.click(`[data-health-row="${shared[1]}"] .arch-part-drill`);
 	await page.waitForSelector(`[data-health-row="${shared[1]}"] [data-health-detail]`, { timeout: 30_000 });
 	const swapped = [await getPartFacts(shared[0]), await getPartFacts(shared[1])];
@@ -3319,7 +3319,7 @@ test("AC-B2-4e the Chromium export entry's tone follows the launch probe through
 		"a browser that cannot launch must read crit — every HTML export is failing",
 	);
 
-	// 미프로브는 실패가 아님 — 정상으로 꾸미지도, 장애로 부르지도 않는 셋째 값.
+	// Unprobed is not a failure — a third value, neither dressed up as healthy nor called an outage.
 	await openMapWithHealth(
 		getHealthFixture({ pg: { status: "ok", db: "open", browser: "unprobed" } }),
 	);
@@ -3342,16 +3342,16 @@ test("AC-B2-4e the Chromium export entry's tone follows the launch probe through
 
 // --- B2-4 / B2-5 guards: what the two moved columns read ---------------------
 
-// B2-4 는 Nodes 열의 원천을 /live 의 `daemons[].node_ids` 에서 같은 응답의 `part_bindings` 로
-// 옮겼고, 이번 작업은 그 열을 통째로 패널의 'Also lights' 로 옮겼음. 옮긴 자리에 값을 재는 단언이
-// 없으면 두 이사 모두 조용히 빈 칸으로 떨어질 수 있음 — 아래 두 절은 서로 다른 결함을 잡음:
-// 1절은 응답이 준 값을 그대로 싣는지, 2절은 그 값을 정말 응답에서 읽는지(제 사본이 아닌지).
+// B2-4 moved the Nodes column's source from /live's `daemons[].node_ids` to the same response's `part_bindings`,
+// and this work moved that whole column into the panel's 'Also lights'. Without assertions measuring the value where it moved,
+// both moves could silently drop to empty cells — the two clauses below catch different defects:
+// clause 1 whether it carries the value the response gave as is, clause 2 whether it really reads that value from the response (not its own copy).
 //
-// 형태가 하나 바뀐 것을 여기 못 박음: 패널은 '연 노드를 뺀 나머지' 만 부름. 연 노드는 패널을
-// 여는 행위가 이미 말했으므로 다시 부르면 같은 사실이 두 번 서고, 1:1 부품은 낼 것이 없어 빔.
-// 그 규칙 자체는 AC-T8 의 필드 이사 단언이 양방향으로 잼.
+// One change of form is pinned here: the panel names only 'the rest minus the opened node'. The opened node is already stated
+// by the act of opening the panel, so naming it again would state the same fact twice, and 1:1 parts have nothing to show, so it is empty.
+// That rule itself is measured in both directions by AC-T8's field-move assertion.
 
-// 부품 id → 그 부품의 남은 바인딩 글(패널을 열어 읽음).
+// part id → that part's remaining-bindings text (read by opening the panel).
 async function getAlsoLightsByPart(): Promise<Record<string, string>> {
 	const out: Record<string, string> = {};
 	for (const partId of await getRosterPartIds()) {
@@ -3363,8 +3363,8 @@ async function getAlsoLightsByPart(): Promise<Record<string, string>> {
 test("B2-4 guard the residual bindings come from the served part_bindings, not a map-local copy", async () => {
 	await openMap(getLiveFixture());
 
-	// 기대값은 서버 상수에서 뽑음 — 하네스가 목록을 다시 적으면 두 사본이 함께 틀린 채 초록이 됨.
-	// 연 노드를 뺀 나머지가 기대값이고, 오늘 다섯 부품은 모두 노드 하나에만 묶여 있으므로 전부 빔.
+	// Expected values are taken from the server constant — if the harness rewrote the list, both copies would be wrong together and stay green.
+	// The rest minus the opened node is the expected value, and today all five parts are bound to a single node, so all are empty.
 	const roster = await getRosterPartIds();
 	assert.equal(
 		roster.length,
@@ -3380,8 +3380,8 @@ test("B2-4 guard the residual bindings come from the served part_bindings, not a
 		"the residual binding of every part must follow the table the response served",
 	);
 
-	// 2절 — 응답을 갈아끼우면 글이 따라가야 함. 1절은 오늘의 기대값이 전부 빈 문자열이라
-	// 아무것도 그리지 않는 구현으로도 통과하므로, 응답만 아는 값을 심어야 원천이 어디인지가 갈림.
+	// Clause 2 — swapping the response must make the text follow. Clause 1's expected values today are all empty strings,
+	// so an implementation that draws nothing passes too; only planting a value the response alone knows separates where the source is.
 	await openMap(
 		getLiveFixture({
 			part_bindings: { ...PART_NODE_BINDINGS, pg: ["pg_db", "injected_a", "injected_b"] },
@@ -3394,11 +3394,11 @@ test("B2-4 guard the residual bindings come from the served part_bindings, not a
 		"a re-keyed table must move the value with it — a value this response never sent is the map reading a copy of its own",
 	);
 
-	// 반대 방향 — 응답이 노드를 하나도 안 실으면 부품이 아예 닿지 않아야 함(빈 글이 아니라 부재).
+	// The opposite direction — if the response carries no nodes at all, the part must not be reachable (absence, not empty text).
 	await openMap(getLiveFixture({ part_bindings: { ...PART_NODE_BINDINGS, browser: [] } }));
 	const [browserNode] = PART_NODE_BINDINGS.browser;
-	// 위와 같은 이유로 드로어를 먼저 못박음 — 여기서 재는 것도 '부재' 라 빗나간 누르기가 정답과
-	// 같은 글을 냄. 아래 300ms 는 늦게 그려지는 항목을 놓치지 않으려는 것으로 그대로 둠.
+	// For the same reason as above, pin the drawer first — this also measures 'absence', so a missed press yields the same text
+	// as the right answer. The 300ms below is kept so late-drawn entries aren't missed.
 	await openNodePanel(`svg g.node[data-arch-node-id$=".${browserNode}"]`, browserNode);
 	await page.waitForTimeout(300);
 	assert.equal(
@@ -3408,14 +3408,14 @@ test("B2-4 guard the residual bindings come from the served part_bindings, not a
 	);
 });
 
-// 응답이 실행을 실어 준 데몬 부품 — autoagent 하나. wiki 는 실행 없이 답해 None 갈래를 채움.
+// Daemon part whose response carries runs — autoagent alone. wiki answers without runs to fill the None branch.
 const RAN_PART_IDS = ["daemon-cycle"];
 
-// 대조 순간 — 첫 절이 실은 값과 자릿수까지 떨어뜨림. 상대시각은 버킷으로 접히므로 가까운 두 값은
-// 같은 글로 접혀 '움직였는가' 를 못 재게 됨.
+// The comparison moment — far enough from the first clause's value in magnitude. Relative times fold into buckets, so two close values
+// fold into the same text and 'did it move' can't be measured.
 const DAEMON_RUN_ALT_TS = "2019-03-04T05:06:07.000Z";
 
-// autoagent 만 그 순간을 보고하는 health 픽스처 — 절마다 그 순간만 갈아끼움.
+// health fixture where only autoagent reports that moment — each clause swaps only that moment.
 function getRanDaemonFixture(runTs: string): HealthFixture {
 	return getHealthFixture({
 		daemons: HEALTH.OK_DAEMONS.map((daemon_name) => ({
@@ -3426,9 +3426,9 @@ function getRanDaemonFixture(runTs: string): HealthFixture {
 	});
 }
 
-// 부품 id → Last run 글. 판정이 도착한 뒤에 읽음 — 실행 시각과 tone 이 같은 응답에서 오므로
-// 데몬 부품의 tone 이 붙었다는 것이 그 응답이 화면에 닿았다는 뜻임.
-// 실행을 갖지 않는 부품은 칸 자체가 없음이 정답이라 빈 문자열로 떨어짐(표에서는 '—' 였음).
+// part id → Last run text. Read after the verdict arrives — the run time and tone come from the same response, so
+// the daemon part's tone being attached means that response reached the screen.
+// For parts without runs, the right answer is no cell at all, so it falls to an empty string (it was '—' in the table).
 async function getLastRunByPart(runTs: string): Promise<Record<string, string>> {
 	await openMap(getLiveFixture(), getQueueFixture(), getRanDaemonFixture(runTs));
 	await waitForPartVerdict(RAN_PART_IDS[0]);
@@ -3441,11 +3441,11 @@ async function getLastRunByPart(runTs: string): Promise<Record<string, string>> 
 	return out;
 }
 
-// B2-4 는 Nodes 열에 두 절짜리 계기를 남겼지만 Last run 열에는 남기지 않았음. 그 칸의 '비어 있음'
-// 은 부품 대부분에서 정답이라 상수를 실은 구현이 눈에 띄지 않고 통과함 — 널 검사만 남기고 값을
-// 지어낸 구현(`row.lastRunAt ? "moments ago" : "—"`)은 '비어 있지 않음' 만 재는 단언 아래에서
-// 초록임. 그래서 두 절로 잼: 1절은 그 값이 경과 판독으로 읽히고 보고할 실행이 없는 부품만 비어
-// 있음을, 2절은 다른 순간을 실어 보내면 그 값이 따라 움직임을 잼. 상수는 2절에서 붉어짐.
+// B2-4 left a two-clause gauge on the Nodes column but not on the Last run column. That cell's 'empty'
+// is the right answer for most parts, so an implementation shipping a constant passes unnoticed — an implementation keeping only a null check and
+// making up the value (`row.lastRunAt ? "moments ago" : "—"`) is green under an assertion that only measures 'not empty'.
+// So it is measured in two clauses: clause 1 that the value reads as an elapsed reading and only parts with no runs to report are
+// empty, clause 2 that sending a different moment makes the value move with it. A constant turns red in clause 2.
 test("B2-5 guard the last-run reading tracks the served instant and empties only the parts without one", async () => {
 	const served = await getLastRunByPart(DAEMON_RUN_TS);
 	const roster = await getRosterPartIds();
@@ -3462,8 +3462,8 @@ test("B2-5 guard the last-run reading tracks the served instant and empties only
 			`a part whose response carried a run must read it as an elapsed time, but ${id} read "${served[id]}"`,
 		);
 	}
-	// 실행을 보고하지 않은 데몬 부품은 None 으로 남아야 함(없음이 보여야 하는 사실임, §2.2).
-	// 데몬이 아닌 부품은 그 칸 자체가 없음이 정답이라 빈 문자열임 — 둘을 갈라 잼.
+	// Daemon parts that reported no run must stay None (absence is a fact that must be visible, §2.2).
+	// For non-daemon parts the right answer is no cell at all, so an empty string — the two are measured apart.
 	for (const id of roster) {
 		if (RAN_PART_IDS.includes(id)) continue;
 		const expected = DAEMON_PART_IDS.includes(id) ? "None" : "";
@@ -3474,7 +3474,7 @@ test("B2-5 guard the last-run reading tracks the served instant and empties only
 		);
 	}
 
-	// 2절 — 값의 방향. 같은 부품에 다른 순간을 실어 보내면 그 글이 달라져야 함.
+	// Clause 2 — direction of the value. Sending a different moment for the same part must change its text.
 	const moved = await getLastRunByPart(DAEMON_RUN_ALT_TS);
 	for (const id of RAN_PART_IDS) {
 		assert.match(
@@ -3497,16 +3497,16 @@ test("B2-5 guard the last-run reading tracks the served instant and empties only
 
 // --- T12c: the hook failure log, in the same hook part detail --------------
 
-// 하네스 라우트가 내는 창 폭 — 화면이 "지난 N일" 을 응답에서 읽는지 재는 값이라 상수로 둠.
+// Window width the harness route reports — a constant measuring whether the screen reads "last N days" from the response.
 const HOOK_FAIL_WINDOW_DAYS = 30;
 
-// 창 안 실패 한 건의 값들 — 어느 것도 화면이 지어낼 수 없음(플레이스홀더 구현이면 붉어짐).
+// Values of the one in-window failure — none of them can be made up by the screen (a placeholder implementation turns red).
 const FAIL_WINDOW_TS = "2026-08-24T11:22:33.000Z";
 const FAIL_HOOK_NAME = "track-outcome.sh";
 const FAIL_TABLE = "core.outcomes";
 
-// 창 밖 최종기록 — 30일 창보다 오래된 날짜. 창이 비어도 남아 있어야 하는 사실이고,
-// 창 안 목록에서는 절대 유도할 수 없는 값임(목록이 비어 있으므로).
+// Out-of-window last record — a date older than the 30-day window. A fact that must remain even when the window is empty,
+// and a value that can never be derived from the in-window list (the list is empty).
 const FAIL_STALE_TS = "2026-05-02T07:08:09.000Z";
 
 function getHookFailureEntry(): HookFailureEntry {
@@ -3529,8 +3529,8 @@ function getFailuresFixture(
 	});
 }
 
-// 최종기록 줄이 실은 기계가 읽는 값 — 표시 문장은 tz/상대시간에 따라 흔들리지만 이 값은 안 흔들림.
-// 없으면 null: '줄이 없음' 과 '값이 없음' 을 부르는 이름이 서로 다름.
+// Machine-readable value the last-record line carries — the display sentence shifts with tz/relative time, but this value doesn't.
+// null if absent: 'no line' and 'no value' go by different names.
 async function getLastFailureStamp(): Promise<string | null> {
 	return await page.evaluate((id) => {
 		const el = document.querySelector(`[data-health-detail="${id}"] [data-hook-fail-last]`);
@@ -3555,7 +3555,7 @@ test("AC-T12 the hook part detail lists the failures the window actually returne
 		`the detail must state the window it counted over, but it read: ${text}`,
 	);
 
-	// 행의 시각은 응답 값에서 나와야 함 — 표시 문장이 아니라 기계값으로 잼.
+	// The row's time must come from the response value — measured by the machine value, not the display sentence.
 	const rowStamps = await page.evaluate((id) => {
 		return [...document.querySelectorAll(`[data-health-detail="${id}"] [data-hook-fail-row] time`)].map(
 			(el) => el.getAttribute("datetime") || "",
@@ -3564,8 +3564,8 @@ test("AC-T12 the hook part detail lists the failures the window actually returne
 	assert.deepEqual(rowStamps, [FAIL_WINDOW_TS], "each rendered row must carry the failure instant the response served");
 });
 
-// AC-T12 의 화면 몫이 사는 자리 — 빈 창이 '실패가 한 번도 없었다' 로 읽히면 안 됨.
-// 목록에서 최종기록을 유도하는 구현은 여기서 붉어짐: 목록이 비어 있어 유도할 값이 없음.
+// Where AC-T12's screen share lives — an empty window must not read as 'there has never been a failure'.
+// An implementation deriving the last record from the list turns red here: the list is empty, so there is no value to derive.
 test("AC-B2-5b an empty window still names when the last failure was", async () => {
 	await openMapWithHealth(getFailuresFixture({ failures: [], last_failure_ts: FAIL_STALE_TS }));
 
@@ -3584,16 +3584,16 @@ test("AC-B2-5b an empty window still names when the last failure was", async () 
 		"fixture precondition: the window returned no rows, so the detail must render none",
 	);
 
-	// AC-T12 의 "둘 중 하나라도 빠지면 실패" 를 나머지 방향에서 잼 — 최종기록만으로는
-	// 창을 얼마나 보고 비었다고 말하는지가 화면에 없음. 빈 창에서 개수 줄을 숨기는 구현은
-	// 여기서 붉어짐(0 도 사실이고, 그 0 이 최종기록과 짝을 이루는 문장임).
+	// Measures AC-T12's "fail if either is missing" from the other direction — the last record alone doesn't show on screen
+	// how long a window it looked at before calling it empty. An implementation hiding the count line on an empty window turns red
+	// here (0 is a fact too, and that 0 is the sentence paired with the last record).
 	assert.ok(
 		text.includes(`0 failures in the last ${HOOK_FAIL_WINDOW_DAYS} days`),
 		`an empty window must state the count and the window alongside the last failure, but it read: ${text}`,
 	);
 
-	// 반증 방향 — 표가 정말 비어 있으면 최종기록 줄 자체가 없어야 함.
-	// 이 줄이 상수라면 여기서도 나타나 붉어짐.
+	// Falsifying direction — if the table is really empty, the last-record line itself must not exist.
+	// If this line were a constant, it would show up here too and turn red.
 	await openMapWithHealth(getFailuresFixture({ last_failure_ts: null }));
 	await openHookHealth("never");
 	assert.equal(
@@ -3603,26 +3603,26 @@ test("AC-B2-5b an empty window still names when the last failure was", async () 
 	);
 });
 
-// ── AC-후속-4a(i) 벤더 번들을 언제 몇 번 받는가 ──────────────────────────────
-// 5 MB 벤더 IIFE 는 예전에 index.html 의 <script src> 였다 — 다이어그램이 하나도 없는
-// 라우트도 그 바이트를 파서가 멈춘 채 동기로 받았다. 지금은 mermaid-elk-loader.js 가
-// 첫 렌더 직전에 한 번만 들여온다. 그 차이는 "무엇이 그려졌나" 가 아니라 "언제 몇 번
-// 받았나" 에만 남으므로 두 방향을 함께 잰다 — 다이어그램 없는 라우트 0 건 · 맵 1 건.
-// 한쪽만으로는 배치를 구별하지 못한다: 0 건만 재면 아예 받지 않는 회귀(모든 다이어그램이
-// dagre 로 눕는다)가 통과하고, 1 건만 재면 모든 라우트가 받던 예전 배치도 그대로 통과한다.
+// ── Follow-up 4a(i): when and how many times the vendor bundle is fetched ──────────────────────────────
+// The 5 MB vendor IIFE used to be a <script src> in index.html — even routes without a single diagram
+// fetched those bytes synchronously with the parser halted. Now mermaid-elk-loader.js
+// pulls it in only once, right before the first render. That difference survives only in "when and how many times it was
+// fetched", not in "what was drawn", so both directions are measured together — 0 on a diagram-free route · 1 on the map.
+// Either alone can't distinguish the placement: measuring only 0 lets a never-fetch regression pass (every diagram
+// falls back to dagre), and measuring only 1 lets the old placement, where every route fetched it, pass as well.
 
-/** 사이드카가 이름을 적은 그 파일 하나 — mermaid-elk-loader.js 의 VENDOR_SRC 와 같은 경로. */
+/** The single file the sidecar names — the same path as VENDOR_SRC in mermaid-elk-loader.js. */
 const VENDOR_BUNDLE_PATH = "assets/vendor/mermaid-layout-elk-0.2.3.min.js";
 
 /**
- * 라우트 하나를 새 컨텍스트에서 열고 그 사이의 벤더 번들 요청을 모은다.
+ * Open one route in a fresh context and collect the vendor bundle requests in between.
  *
- * 청취기는 goto 보다 먼저 붙는다 — 예전 <script src> 는 파서가 만드는 동기 스크립트라
- * load 이벤트가 서기 전에 끝난다. goto 뒤에 붙이면 바로 그 배치의 요청을 놓쳐, 0 건이
- * "미뤘다" 가 아니라 "늦게 봤다" 가 된다.
+ * The listener attaches before goto — the old <script src> was a parser-created synchronous script, so
+ * it finished before the load event. Attaching after goto would miss exactly that placement's request, turning 0
+ * into "saw it late" rather than "deferred".
  *
- * 컨텍스트를 새로 여는 이유는 캐시다 — 앞 케이스가 받아 둔 5 MB 가 메모리 캐시에서
- * 나오면 요청 이벤트가 서지 않아 "1 건" 이 0 건으로 읽힌다.
+ * A fresh context is opened because of caching — if the 5 MB fetched by an earlier case came from the memory cache,
+ * no request event would fire and "1" would read as 0.
  */
 async function collectVendorRequests(
 	hash: string,
@@ -3631,8 +3631,8 @@ async function collectVendorRequests(
 	const probe = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 	const requests: string[] = [];
 	probe.on("request", (request) => {
-		// 경로를 정확히 맞춤 — 부분 문자열이면 `…min.js.absent` 처럼 이름이 드리프트한 요청도
-		// 세어, 배포되지 않는 경로를 받으러 간 회귀가 "1 건" 으로 통과한다.
+		// Match the path exactly — a substring would also count requests whose name drifted, like `…min.js.absent`,
+		// so a regression fetching an undeployed path would pass as "1".
 		if (new URL(request.url()).pathname === `/${VENDOR_BUNDLE_PATH}`) requests.push(request.url());
 	});
 	try {
@@ -3656,8 +3656,8 @@ async function collectVendorRequests(
 			`#${hash}: page-level network prerequisite unmet — React/mermaid CDN runtime did not load`,
 		);
 
-		// 로더는 어느 라우트에서나 실려야 한다. 실리지 않았다면 0 건은 "받을 시점을 미룬 것" 이
-		// 아니라 "받을 주체가 없는 것" 이라, 그 값으로는 배치를 증명하지 못한다.
+		// The loader must be present on every route. If it isn't, 0 doesn't mean "deferred the fetch" but
+		// "nothing there to fetch it", and that value can't prove the placement.
 		assert.equal(
 			await probe.evaluate(
 				() => typeof (window as never as { ensureElkLayout?: unknown }).ensureElkLayout,
@@ -3673,17 +3673,17 @@ async function collectVendorRequests(
 	}
 }
 
-test("AC-후속-4a(i) a diagram-free route pulls no vendor bundle", async () => {
-	// 이름이 드리프트하면 0 건은 미룬 증거가 아니라 못 알아본 증거가 된다.
+test("a diagram-free route pulls no vendor bundle (follow-up 4a(i))", async () => {
+	// If the name drifts, 0 becomes evidence of not recognizing it rather than of deferring.
 	assert.ok(
 		existsSync(resolve(PUBLIC_ROOT, VENDOR_BUNDLE_PATH)),
 		`${VENDOR_BUNDLE_PATH} is not under public/ — the counter would read 0 for a bundle that ships under another name`,
 	);
 
 	const requests = await collectVendorRequests("dashboard", async (probe) => {
-		// 화면이 실제로 섰는지 — 서기 전이라면 아직 아무것도 요청하지 않은 순간을 잰 것이다.
+		// Whether the screen really came up — before that, it would measure a moment when nothing had been requested yet.
 		await probe.waitForSelector('[data-screen-label="Dashboard"]', { timeout: 30_000 });
-		// 이 라우트에 다이어그램이 없다는 것은 요구의 전제다 — 생기면 0 건은 틀린 기대가 된다.
+		// That this route has no diagram is the premise of the requirement — if one appears, 0 becomes a wrong expectation.
 		assert.equal(
 			await probe.evaluate(
 				() =>
@@ -3702,8 +3702,8 @@ test("AC-후속-4a(i) a diagram-free route pulls no vendor bundle", async () => 
 	);
 });
 
-test("AC-후속-4a(i) opening the map pulls the vendor bundle exactly once", async () => {
-	// 앞 케이스가 갈아끼운 픽스처를 되돌림 — 맵은 live · queue · health 를 모두 읽는다.
+test("opening the map pulls the vendor bundle exactly once (follow-up 4a(i))", async () => {
+	// Restore the fixtures the earlier case swapped — the map reads live · queue · health all together.
 	liveFixture = getLiveFixture();
 	queueFixture = getQueueFixture();
 	healthFixture = getHealthFixture();
