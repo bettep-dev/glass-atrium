@@ -92,7 +92,7 @@ class _RecordingCursor:
     def __init__(self, log: list[tuple[str, tuple]]) -> None:
         self._log = log
 
-    def __enter__(self) -> "_RecordingCursor":
+    def __enter__(self) -> _RecordingCursor:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -113,7 +113,7 @@ class _RecordingConn:
     def __init__(self, log: list[tuple[str, tuple]]) -> None:
         self._log = log
 
-    def __enter__(self) -> "_RecordingConn":
+    def __enter__(self) -> _RecordingConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -131,7 +131,7 @@ class _NonCommittingConn:
     def __init__(self, conn: object) -> None:
         self._conn = conn
 
-    def __enter__(self) -> "_NonCommittingConn":
+    def __enter__(self) -> _NonCommittingConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:

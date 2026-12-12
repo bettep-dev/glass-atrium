@@ -87,7 +87,7 @@ def main():
         )
         return 2
     try:
-        with open(OUT_PATH, "r", encoding="utf-8") as fh:
+        with open(OUT_PATH, encoding="utf-8") as fh:
             payload = json.load(fh)
     # JSON parse fail → emit 200B preview + error together (non-JSON content
     # must not be silently skipped).

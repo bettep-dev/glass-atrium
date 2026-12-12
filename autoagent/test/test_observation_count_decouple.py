@@ -83,7 +83,7 @@ class _NonCommittingConn:
     def __init__(self, conn: object) -> None:
         self._conn = conn
 
-    def __enter__(self) -> "_NonCommittingConn":
+    def __enter__(self) -> _NonCommittingConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:

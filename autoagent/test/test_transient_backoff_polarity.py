@@ -125,7 +125,7 @@ class TransientBackoffPolarity(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     @staticmethod
-    def _timeout_call() -> tuple[None, "dc.PatchProposal", int]:
+    def _timeout_call() -> tuple[None, dc.PatchProposal, int]:
         return None, dc.PatchProposal(
             target_file="",
             rationale=f"{dc.HAIKU_TIMEOUT_RATIONALE_PREFIX} {_BASE_TIMEOUT_SEC}s",
@@ -163,7 +163,7 @@ class TransientBackoffPolarity(unittest.TestCase):
             stderr="",
         ), None, duration_ms
 
-    def _run(self, calls: list[object]) -> "dc.PatchProposal":
+    def _run(self, calls: list[object]) -> dc.PatchProposal:
         """Drive the retry ladder over a scripted _invoke_haiku_cli sequence.
 
         The script is exact-length on purpose — an unexpected extra attempt pops

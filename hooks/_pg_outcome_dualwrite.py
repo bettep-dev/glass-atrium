@@ -338,9 +338,9 @@ def _registry_agents():
     path = os.environ.get("CLAUDE_AGENT_REGISTRY_FILE") or os.path.expanduser(
         "~/.glass-atrium/agent-registry.json")
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             agents = json.load(f).get("agents")
-    except (OSError, IOError, ValueError):
+    except (OSError, ValueError):
         return None
     return agents if isinstance(agents, dict) else None
 

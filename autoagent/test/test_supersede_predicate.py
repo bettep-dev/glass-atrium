@@ -412,7 +412,7 @@ class TestSupersedeCallSiteBinding(unittest.TestCase):
         self.calls: list[tuple[object, ...]] = []
         self.pg_reach = seal_pg_reach(self)
 
-    def _pattern(self, label: str, frequency: str, *, row_id: int) -> "dc.Pattern":
+    def _pattern(self, label: str, frequency: str, *, row_id: int) -> dc.Pattern:
         return dc.Pattern(
             date="2026-07-01",
             label=label,
@@ -424,7 +424,7 @@ class TestSupersedeCallSiteBinding(unittest.TestCase):
             row_id=row_id,
         )
 
-    def _proposal(self, *_args: object, **_kwargs: object) -> "dc.PatchProposal":
+    def _proposal(self, *_args: object, **_kwargs: object) -> dc.PatchProposal:
         return dc.PatchProposal(
             target_file=str(self.target_md),
             rationale="probe rationale",

@@ -30,10 +30,10 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -60,7 +60,7 @@ from _pg_seal import (
     set_install_tree,
 )
 
-_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=UTC)
 _DAY = get_pair_windows(_NOW).end  # D
 _NEXT_NOW = _NOW + timedelta(days=1)  # a cycle on D + 1
 _AGENT = "glass-atrium-dev-python"
@@ -234,7 +234,7 @@ def _spawn(
 
 def _get_arm(salt_id: int, agent_id: str) -> int:
     """The hook's arm rule: sha256 over the decimal salt then the agent id, mod 2."""
-    return int(hashlib.sha256(f"{salt_id}{agent_id}".encode("utf-8")).hexdigest(), 16) % 2
+    return int(hashlib.sha256(f"{salt_id}{agent_id}".encode()).hexdigest(), 16) % 2
 
 
 def _get_hook_record(spawn: SpawnFacts, salt_id: int) -> SpawnFacts:
@@ -389,7 +389,7 @@ def _get_arm_spawns(
     )
     seen = [0, 0]
     spawns = []
-    for index, agent_id in zip(range(count), agent_ids):
+    for index, agent_id in zip(range(count), agent_ids, strict=False):
         arm = _get_arm(salts[0], agent_id)
         overage_rows = int(seen[arm] % 10 < tenths[arm])
         seen[arm] += 1
@@ -1650,7 +1650,7 @@ class LookTest(_ShadowFixture):
             look.payload["arms"],
             {
                 name: {
-                    "events": sum(is_event for is_event, own in zip(events, arms) if own == arm),
+                    "events": sum(is_event for is_event, own in zip(events, arms, strict=True) if own == arm),
                     "units": arms.count(arm),
                 }
                 for arm, name in enumerate(("control", "treatment"))
@@ -1670,7 +1670,7 @@ class LookTest(_ShadowFixture):
         # a reduction counts positive: control rate above treatment
         self.assertAlmostEqual(
             look.payload["z"],
-            -trial_design.get_independent_z(list(zip(arms, map(float, events)))),
+            -trial_design.get_independent_z(list(zip(arms, map(float, events), strict=True))),
             places=9,
         )
 
@@ -2413,7 +2413,7 @@ class HarmStopTest(_ShadowFixture):
                 self.history = list(_get_passing_history())
                 self.clock.now = _NOW
 
-                def _record(arm: int, index: int, spawn: SpawnFacts) -> SpawnFacts:
+                def _record(arm: int, index: int, spawn: SpawnFacts, lowest=lowest) -> SpawnFacts:
                     return spawn._replace(tool_use_actual=lowest[arm] + index % 5)
 
                 self._land_look_one((100, 100), change=_record, band=band)
@@ -2442,7 +2442,7 @@ class HarmStopTest(_ShadowFixture):
         self._cycle(_NEXT_NOW)
         looks = self._get_looks()
         self.assertEqual([look.payload["look"] for look in looks], [1, 2, 3, 4])
-        for look, single, double in zip(looks, one_sided, per_side):
+        for look, single, double in zip(looks, one_sided, per_side, strict=True):
             harm = look.payload["harm"]
             for name in ("primary", "no_subagent_stop", "verified_fail"):
                 self.assertEqual(harm[name]["sides"], 1, name)
@@ -2478,7 +2478,9 @@ class HarmStopTest(_ShadowFixture):
                 self.history = list(_get_passing_history())
                 self.clock.now = _NOW
 
-                def _mark(arm: int, index: int, spawn: SpawnFacts) -> SpawnFacts:
+                def _mark(
+                    arm: int, index: int, spawn: SpawnFacts, higher=higher, field=field
+                ) -> SpawnFacts:
                     is_marked = _is_marked(arm == higher, index)
                     value = not is_marked if field == "has_subagent_stop" else int(is_marked)
                     session = "one" if index < 50 else "two"
@@ -2525,7 +2527,7 @@ class FollowUpLookTest(_ShadowFixture):
         payload = self._get_preregistrations()[-1].payload
         payload["redelegation_test"]["redraws"] = self._REDRAWS
         payload["redelegation"]["minutes"] = minutes
-        for look, milestone in zip(payload["looks"], milestones):
+        for look, milestone in zip(payload["looks"], milestones, strict=False):
             look["milestone"] = milestone
         self.patterns = []
         self.history.append(_get_closed(-1))
@@ -2570,8 +2572,8 @@ class FollowUpLookTest(_ShadowFixture):
             {
                 name: {
                     "spawns": arms.count(arm),
-                    "follow_ups": sum(own for (_, own), of in zip(added, arms) if of == arm),
-                    "followed": sum(own > 0 for (_, own), of in zip(added, arms) if of == arm),
+                    "follow_ups": sum(own for (_, own), of in zip(added, arms, strict=True) if of == arm),
+                    "followed": sum(own > 0 for (_, own), of in zip(added, arms, strict=True) if of == arm),
                 }
                 for arm, name in enumerate(("control", "treatment"))
             },
@@ -3115,7 +3117,7 @@ class TrialDecisionTerminalizationLivePgTest(_LivePgFixture):
     trial decided without a win → terminal, stamped and so frozen against a later push."""
 
     _ACTOR = "daemon-cycle-trial-decision"
-    _HARM = {"harm": {"reason": "primary", "agent": _AGENT}}
+    _HARM: ClassVar[dict] = {"harm": {"reason": "primary", "agent": _AGENT}}
 
     def _decide(self, decision: dict, *, status: str = "pending", recorded_at=None) -> int:
         """A bound row, its live pre-registration and its decision row → the row's id."""
@@ -5034,7 +5036,7 @@ class HarmCheckTest(unittest.TestCase):
         rates = {"no_subagent_stop": 0.10, "verified_fail": 0.02}
         for name, rate in rates.items():
             for stage, alpha in (("trial", 0.05), ("watch", 0.0125)):
-                for key, design_effect in zip(_DESIGN_EFFECT_KEYS, (1, 2)):
+                for key, design_effect in zip(_DESIGN_EFFECT_KEYS, (1, 2), strict=True):
                     expected = trial_design.get_rate_harm(
                         rate, 840, alpha=alpha, design_effect=design_effect
                     )
@@ -5120,7 +5122,7 @@ class HarmCheckTest(unittest.TestCase):
         for row in _SYNTHETIC_MEASUREMENTS:
             guardrails = _get_harm_checks(row)["guardrails"]
             for name, by_design_effect in row.harms.items():
-                for key, pair in zip(_DESIGN_EFFECT_KEYS, by_design_effect):
+                for key, pair in zip(_DESIGN_EFFECT_KEYS, by_design_effect, strict=True):
                     stage = ("trial", "watch")[column]
                     actual = guardrails[name][stage]["minimum_detectable"][key]
                     # expected figures rounded to 3 places → ±0.0005

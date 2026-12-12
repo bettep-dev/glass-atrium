@@ -47,7 +47,7 @@ _VALID_DIFF = (
 )
 
 
-def _proposal(target_file: str, *, touched_frontmatter: bool = False) -> "dc.PatchProposal":
+def _proposal(target_file: str, *, touched_frontmatter: bool = False) -> dc.PatchProposal:
     return dc.PatchProposal(
         target_file=target_file,
         rationale="containment probe",

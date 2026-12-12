@@ -21,9 +21,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 
 # -- Constants ---------------------------------------------------------------
 
@@ -131,7 +129,7 @@ def _parse_frontmatter_tags(text: str) -> list[str]:
     block_m = re.search(r"^tags:\s*\n((?:\s+-\s*.+\n?)*)", fm_block, re.MULTILINE)
     if block_m:
         lines = block_m.group(1).strip().splitlines()
-        return [re.sub(r"^\s*-\s*", "", l).strip() for l in lines if l.strip()]
+        return [re.sub(r"^\s*-\s*", "", line).strip() for line in lines if line.strip()]
     return []
 
 

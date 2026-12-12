@@ -712,7 +712,7 @@ class MergeCandidateGateTest(unittest.TestCase):
                 self.assertEqual(cand.verify(str(p)), 0)
         self.assertNotIn("pre-verify REJECTED", captured.getvalue())
 
-    def _reject_line(self, stub: "_StubVerify") -> str:
+    def _reject_line(self, stub: _StubVerify) -> str:
         base = _doc(top="# A", region="b1\nb2", bottom="z")
         local = _doc(top="# A", region="LOCAL\nb1\nb2", bottom="z")
         release = _doc(top="# A", region="b1\nb2\nVENDOR", bottom="z")
@@ -2175,7 +2175,7 @@ class ArbiterRecordReplayTest(unittest.TestCase):
 
     # -- helpers -------------------------------------------------------------
 
-    def _plan(self, answer: str = None) -> em.MergeCandidate:
+    def _plan(self, answer: str | None = None) -> em.MergeCandidate:
         """Derive in-process under the plan mode, with the seam stubbed."""
         with _stub_model(answer or self._INTERLEAVE):
             return em.build_merge_candidate(
@@ -2638,7 +2638,7 @@ class ArbiterResolvedGateTest(unittest.TestCase):
     def test_when_no_answer_is_reached_then_the_gate_never_runs(self) -> None:
         """The arbiter-unavailable rung — the shape every contested file had
         before A6, and the live one while the model CLI is exhausted."""
-        cand, calls, applied, gate = self._drive("not an answer")
+        cand, calls, _applied, _gate = self._drive("not an answer")
 
         self.assertEqual(cand.resolution.verdict, em.MERGE_PENDING_ARBITRATION)
         self.assertFalse(cand.resolution.needs_llm)
@@ -2651,7 +2651,7 @@ class ArbiterResolvedGateTest(unittest.TestCase):
         its before-image — the restore itself is driven over the real
         transaction by "T19: a failed per-file transaction summarizes as
         rolled-back/unapplied" in scripts/test/glass-atrium-update.bats."""
-        cand, calls, applied, gate = self._drive(self._ANSWER, passed=False)
+        _cand, calls, _applied, gate = self._drive(self._ANSWER, passed=False)
 
         self.assertEqual(len(calls), 1)
         self.assertEqual(gate, 1)

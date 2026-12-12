@@ -91,9 +91,9 @@ def _srm_cache_file(cache_dir, transcript_path, filter_tag):
 def _srm_load_cache(cache_file):
     """Return the prior cache dict, or None on missing/corrupt (→ full rescan)."""
     try:
-        with open(cache_file, "r", encoding="utf-8") as fh:
+        with open(cache_file, encoding="utf-8") as fh:
             obj = _srm_json.load(fh)
-    except (OSError, IOError, ValueError):
+    except (OSError, ValueError):
         return None
     return obj if isinstance(obj, dict) else None
 
@@ -107,7 +107,7 @@ def _srm_store_cache(cache_file, obj):
         with open(tmp, "w", encoding="utf-8") as fh:
             _srm_json.dump(obj, fh)
         _srm_os.replace(tmp, cache_file)
-    except (OSError, IOError, ValueError):
+    except (OSError, ValueError):
         pass
 
 
@@ -262,7 +262,7 @@ def collect_read_paths(transcript_path, tool_names=("Read",)):
     name_set, filter_tag = _srm_normalize_tool_names(tool_names)
     try:
         cached = _srm_collect_incremental(transcript_path, name_set, filter_tag)
-    except (OSError, IOError):
+    except OSError:
         # Genuine transcript read error → preserve the raise contract.
         raise
     except Exception:  # noqa: BLE001 — any CACHE-layer defect → fall open to full scan

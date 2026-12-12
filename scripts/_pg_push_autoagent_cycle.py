@@ -160,7 +160,7 @@ def main():
         return 0
 
     try:
-        with open(OUT_PATH, "r", encoding="utf-8") as fh:
+        with open(OUT_PATH, encoding="utf-8") as fh:
             payload = json.load(fh)
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(

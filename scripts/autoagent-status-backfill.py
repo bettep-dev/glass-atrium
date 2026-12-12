@@ -174,7 +174,7 @@ def _collect_applied_tuples(from_date: _dt.date | None) -> tuple[list[dict], int
         files_scanned += 1
 
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 for lineno, line in enumerate(fh, start=1):
                     line = line.strip()
                     if not line:

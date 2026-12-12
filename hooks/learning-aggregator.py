@@ -447,12 +447,12 @@ def load_outcome(path: str) -> dict | None:
     A per-file exception is logged + returns None so one bad file cannot abort the aggregation."""
     # UTF-8 strict first, errors='replace' on failure (lossy is fine — only frontmatter needed)
     try:
-        with open(path, 'r', encoding='utf-8') as f:
+        with open(path, encoding='utf-8') as f:
             content = f.read()
     except UnicodeDecodeError as e:
         print(f"[learning-aggregator] UTF-8 decode failed, errors='replace' fallback: {os.path.basename(path)} ({e})", file=sys.stderr)
         try:
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            with open(path, encoding='utf-8', errors='replace') as f:
                 content = f.read()
         except OSError as e2:
             print(f"[learning-aggregator] fallback read also failed, skip: {os.path.basename(path)} ({e2})", file=sys.stderr)
@@ -605,7 +605,7 @@ def _append_audit_queue(path: str, reason: str) -> None:
     # idempotency: skip if the line already exists (keeps the file bounded)
     try:
         if os.path.exists(AUDIT_QUEUE_FILE):
-            with open(AUDIT_QUEUE_FILE, "r", encoding="utf-8") as f:
+            with open(AUDIT_QUEUE_FILE, encoding="utf-8") as f:
                 if line in f.read():
                     return
     except OSError as e:
@@ -639,7 +639,7 @@ def _read_audit_queue_pg_offset() -> int:
     Missing / unreadable / non-int → 0 (re-mirror from the top — the watermark only ever advances
     after a successful PG push, so a reset-to-0 cannot skip an un-pushed line)."""
     try:
-        with open(AUDIT_QUEUE_PG_OFFSET_FILE, "r", encoding="utf-8") as f:
+        with open(AUDIT_QUEUE_PG_OFFSET_FILE, encoding="utf-8") as f:
             return max(0, int(f.read().strip()))
     except (OSError, ValueError):
         return 0
@@ -667,7 +667,7 @@ def _sync_audit_queue_to_pg() -> int:
     if not HAS_PG_DUALWRITE:
         return 0
     try:
-        with open(AUDIT_QUEUE_FILE, "r", encoding="utf-8") as f:
+        with open(AUDIT_QUEUE_FILE, encoding="utf-8") as f:
             all_lines = f.readlines()
     except FileNotFoundError:
         return 0  # no file yet → nothing to mirror
@@ -867,7 +867,7 @@ def _load_registry_agents(path: str) -> frozenset[str] | None:
     Missing/unreadable/malformed → None, meaning validation is SKIPPED (fail-open: a registry
     problem must never drop real patterns)."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
@@ -1282,7 +1282,6 @@ def main(registry_path: str | None = None) -> None:
                 freq_str = cols[3]
                 agent_label = cols[4]
                 status_label = cols[5]
-                tier_label = cols[6] if len(cols) > 6 else "user-pending"
 
                 pat_core = _get_signature_core(pattern_label)
                 signature = f"{pat_core}|{agent_label}"
