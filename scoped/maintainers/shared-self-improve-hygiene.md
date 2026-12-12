@@ -41,4 +41,4 @@ Maintainer-facing material for that rule file. Nothing here binds a pipeline aut
 
 - `## Cross-References` lists no Tier-1 file: those reach every reader.
 - The orchestrator reaches `skills/glass-atrium-ops-orchestrator.md` → `### Self-Improvement User-Approval Trigger` through Tier-1 `core-learning-log.md` → Instruction Improvement Approval Tier.
-- It reaches `skills/glass-atrium-ops-orchestrator-role.md` → `## Harness Path Protection` through the heading index that `scoped/orchestrator-core.md` prints at SessionStart.
+- It reaches `skills/glass-atrium-ops-orchestrator-role.md` → `## Harness Path Protection` through the pointer in `scoped/orchestrator-core.md` → `## Harness path protection`, printed at SessionStart.

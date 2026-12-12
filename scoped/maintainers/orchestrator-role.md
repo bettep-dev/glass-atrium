@@ -182,7 +182,8 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - Measured, workflow path: of two spawns of one agent whose live frontmatter pinned a heavier model, the one carrying `model: 'sonnet'` ran every turn on the lighter model; the one without it ran on the pin.
   - Unmeasured: the manual `Agent` call's `model` input against a pin, and any `effort` tier on the lighter model.
   - Main-session copy: `scoped/orchestrator-core.md` → `## Request flow` step 4 carries the rule's short form; edit the two together.
-  - No hook, lint or test reads the option or the rule's text.
+  - One advisory reads the option: `hooks/enforce-workflow-verify-stage.sh` (hook and `--lint`) flags a judging or planning agent type (agent-registry.json phase `review` or `planning`) spawned with a `model` option other than its frontmatter pin, on stderr and as additionalContext; it never blocks, and no test reads the rule's text.
+    - The role file's Light-stage **Honest backing** line still reads "no hook or lint reads the option"; rewording it is owner-approved text, so it is left as is.
   - No failure cue rides on the dashboard `fail_rate`: monitor `agents.ts` groups it by agent alone, so it cannot tell a light spawn from the same agent's spawns on its pin.
 - The rule file's "every pin is LIVE-ONLY, and the updater preserves it across updates" (`### Cost-Tier Selection` → Model pins) is implemented by `autoagent/lib/editable_merge.py` → `_LOCAL_ONLY_FRONTMATTER_KEYS`, exactly `("model",)`.
   - `effort` is not in it: `_BASE_AWARE_FRONTMATTER_KEYS` keeps a live `effort` line only when it differs from base@install, or always when no base anchor exists (live-wins), so the LIVE-ONLY sentence never extends to `effort`.

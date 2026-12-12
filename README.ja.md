@@ -153,7 +153,7 @@
   - 毎セッション常時ロードされる規則には毎セッション必要な文だけを置き、詳細は必要なときに読む参照ファイルに置きます。
     - 常時ロードセット(グローバル憲章 + `paths:` のない `rules/glass-atrium/*.md`、8 ファイル): 156,912 → 79,104 UTF-16 単位
       - 最も大きな割合を占めるのは常時ロード規則 `rules/glass-atrium/orchestrator-role.md`(66,061 → 775 単位)です — 本文を必要なときに読む `skills/glass-atrium-ops-orchestrator-role.md` へ移し、スタブだけを残しました。
-    - メインセッションはこれに加えて、SessionStart フックが入れるオーケストレーターコア(`scoped/orchestrator-core.md`、7,731 単位)を受け取ります。
+    - メインセッションはこれに加えて、SessionStart フックが入れるオーケストレーターコア(`scoped/orchestrator-core.md`、7,297 単位)を受け取ります。
     - 必要なときに読むオーケストレータースキル(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,557 バイト
   - CI テスト(`scripts/test/startup-budget.bats`)が、常時ロードセットを 145,000 UTF-16 単位未満に保ちます。
 - **ライフサイクルフックパイプライン** — すべてのツール境界でシークレット・危険コマンド・予算・結果記録を検査するフックスクリプト群(`hooks/`)。危険コマンドのフィルターはヒューリスティックな安全網であり、セキュリティ境界ではありません。
