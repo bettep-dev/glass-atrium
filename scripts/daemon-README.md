@@ -89,6 +89,44 @@ launchctl bootout gui/$(id -u)/com.glass-atrium.<job>
 mv ~/Library/LaunchAgents/com.glass-atrium.<job>.plist ~/.Trash/
 ```
 
+## Linux: systemd User Units
+
+On Linux the same five jobs run as systemd **user** units instead of launchd jobs. The scheduler is chosen automatically: a Linux host without `launchctl` on `PATH` uses systemd, every other host uses launchd. `GA_SCHEDULER=systemd` or `GA_SCHEDULER=launchd` pins it.
+
+- Render: `glass-atrium render-plists` (and every Install) also writes `glass-atrium-<job>.service`, plus `glass-atrium-<job>.timer` for each daily job, into `rendered/systemd/` (override: `GA_SYSTEMD_OUT`). Source: `scripts/render-systemd-units.sh`, filling `scripts/systemd/glass-atrium.service.in` and `glass-atrium.timer.in`
+- Load: Install from the menu, `--load-launchd`, `glass-atrium reload-launchd` and `glass-atrium daemons on|off <name>` copy the units into `${XDG_CONFIG_HOME:-~/.config}/systemd/user`, run `systemctl --user daemon-reload`, then `enable` + `restart` each job's timer (daily jobs) or service (the monitor)
+- Switch: `[daemon.<job>] enabled = false` disables and stops the job's timer and service and removes its deployed units, exactly as on launchd
+- Uninstall: disables and stops every job, removes the deployed units (the rendered ones stay) and reloads the user manager
+- Lifecycle mapping: `mode = "keepalive"` → `Type=simple`, `Restart=on-failure`, `RestartSec=30`, `WantedBy=default.target` · `time = "HH:MM"` → a `Type=oneshot` service started by a timer with `OnCalendar=*-*-* HH:MM:00` and `Persistent=true` (a run missed while the machine was off or asleep starts once it is back, close to launchd's catch-up after sleep). Times are host local time, as with launchd
+- Commands, working directories, environment and log files are the same as in `## Jobs`
+
+> [!NOTE]
+> A systemd user manager runs only while you are logged in. To keep the monitor and the daily jobs running after logout or across reboots without a login, enable lingering once: `sudo loginctl enable-linger "$USER"`. Glass Atrium never does this for you.
+
+> [!NOTE]
+> `glass-atrium update` and the dashboard's update badge redeploy launchd jobs only. After an update on Linux, run `glass-atrium reload-launchd` to redeploy the units. The doctor's launchd checks find nothing deployed on a systemd host and skip; they do not inspect the systemd units yet.
+
+### Inspect
+
+```bash
+systemctl --user list-timers 'glass-atrium-*'
+systemctl --user status glass-atrium-monitor.service
+```
+
+### Run a scheduled job now
+
+```bash
+systemctl --user start glass-atrium-autoagent-cycle.service
+```
+
+### Unload by hand
+
+```bash
+systemctl --user disable --now glass-atrium-<job>.timer   # the monitor: glass-atrium-monitor.service
+rm ~/.config/systemd/user/glass-atrium-<job>.{service,timer}
+systemctl --user daemon-reload
+```
+
 ## Plist Key Reference
 
 | Key | Value | Why |
