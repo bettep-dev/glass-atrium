@@ -690,6 +690,10 @@ async function waitForTailwindStylesheet(page: Page): Promise<void> {
 // CDN host substrings whose <link href> + <style>@import refs are stripped for
 // zero network on open. Font-family fallback stack stays intact (only the remote
 // @import is removed → system/local Pretendard resolves on the user's machine).
+// Longest run the @import strip reads between "@import" and a CDN host: room for
+// url( + quote + scheme + padding, nothing more.
+const CDN_IMPORT_SCAN_MAX = 256;
+
 const WEBFONT_HOST_HINTS: readonly string[] = [
   "fonts.googleapis.com",
   "fonts.gstatic.com",
@@ -765,8 +769,12 @@ export function stripCdnScriptsAndFonts(html: string): string {
     h.replace(/\./g, "\\."),
   ).join("|");
   // Covers all quote styles + optional url() wrapper + optional trailing semicolon.
+  // The scan from "@import" to the host stays inside one statement (no ; { }) and is length-bound:
+  // an open-ended scan re-read the rest of the sheet from every "@import", so a stored body
+  // made of many of them cost quadratic time on the server, and a match could swallow the
+  // rules between an unrelated @import and a later mention of the host.
   const cdnImportRe = new RegExp(
-    `@import\\s+(?:url\\()?[\\s\\S]*?(?:${hostPattern})[^;]*;?`,
+    `@import\\s[^;{}]{0,${CDN_IMPORT_SCAN_MAX}}?(?:${hostPattern})[^;]*;?`,
     "gi",
   );
   for (const style of root.querySelectorAll("style")) {

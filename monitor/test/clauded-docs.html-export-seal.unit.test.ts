@@ -116,3 +116,39 @@ test("a plain export (no browser) carries the policy and still starts as a stand
     assert.ok(opened.body.textContent?.includes("<script>window.x = 1</script>"), format);
   }
 });
+
+// The @import strip reads one statement at a time. Before, the scan from each "@import" ran
+// to the end of the sheet, so a body made of many of them cost quadratic time on the server.
+test("the @import strip stays linear on a sheet made of @import statements", () => {
+  const strip = (count: number): number => {
+    const css = `${"@import x ".repeat(count)}fonts.googleapis.com`;
+    const started = performance.now();
+    stripCdnScriptsAndFonts(
+      `<!doctype html><html><head><style>${css}</style></head><body>x</body></html>`,
+    );
+    return performance.now() - started;
+  };
+  strip(1_000);
+  // 300,000 statements (3 MB): about 0.1 s bounded, about a minute unbounded (0.27 s at 20,000, x4 per doubling).
+  // The limit leaves a slow CI host room.
+  assert.ok(strip(300_000) < 5_000);
+});
+
+test("the @import strip removes only the CDN statements and keeps the rules around them", () => {
+  const out = stripCdnScriptsAndFonts(
+    [
+      "<!doctype html><html><head><style>",
+      '@import "local.css"; .a{color:red} .b{background:url(https://fonts.gstatic.com/x.png)}',
+      '@import url("https://fonts.googleapis.com/css2?family=Inter");',
+      "@import 'https://cdn.jsdelivr.net/x.css';",
+      '@import   url( "https://fonts.gstatic.com/a.css" ) screen;',
+      ".c{color:blue}",
+      "</style></head><body>x</body></html>",
+    ].join("\n"),
+  );
+  assert.match(out, /@import "local\.css";/);
+  assert.match(out, /\.a\{color:red\}/);
+  assert.match(out, /\.b\{background:url\(https:\/\/fonts\.gstatic\.com\/x\.png\)\}/);
+  assert.match(out, /\.c\{color:blue\}/);
+  assert.doesNotMatch(out, /fonts\.googleapis\.com|cdn\.jsdelivr\.net|a\.css/);
+});
