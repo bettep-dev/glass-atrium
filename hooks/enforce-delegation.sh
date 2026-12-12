@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
-# allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md) or a */memory/* session-state path
-# passes. Any other orchestrator write passes unless its target is a sensitive file:
+# allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md, judged on its physical target too) or
+# a */memory/* session-state path passes. Any other orchestrator write passes unless its target is a sensitive file:
 #   DEL-004 sensitive file — .env-class, secrets/credentials, private keys, or an .ssh/.aws/.gnupg dir,
 #           judged on the path as written AND on its physical path, every symlink hop followed (a link
 #           chain cannot launder it); a relative path, a chain that cannot be resolved or passes 40
@@ -66,12 +66,19 @@ case "${STATE}" in
   *) exit 0 ;; # empty (legit-empty field OR python3-absent fail-open) — today's silent allow
 esac
 
-# 2. Allow exact basenames (memory-index + root-rule files).
-BASENAME=$(basename "${FILE_PATH}")
-case "${BASENAME}" in
-  CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) exit 0 ;;
-  *) : ;;
-esac
+# 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
+#    allowance is honoured in step 5a, once the physical path is known, and only when that physical
+#    target carries an allowed name too and is not sensitive. A CLAUDE.md that is a symlink to
+#    ~/.ssh/authorized_keys (git checks symlinks out) therefore no longer passes on its name alone.
+is_allowed_basename() {
+  case "$(basename -- "${1}")" in
+    CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+ALLOWED_BASENAME=0
+# shellcheck disable=SC2310  # predicate call
+if is_allowed_basename "${FILE_PATH}"; then ALLOWED_BASENAME=1; fi
 
 # 3. Allow direct orchestrator writes to session-state files under any */memory/* segment.
 #    Normalize first so "memory/../hooks/x.sh" cannot spoof the segment. A "memory/" nested
@@ -165,7 +172,23 @@ block_write() {
   exit 2
 }
 
-# 5a. Session-state memory/ path (recorded in step 3): pass unless the target is sensitive by its
+# 5a. Allowed basename (recorded in step 2): pass when the name as written is not sensitive and,
+#     for an absolute path, the physical target also carries an allowed name and is not sensitive.
+#     A relative path keeps the allowance when its name is not sensitive (it cannot be resolved here).
+if [[ "${ALLOWED_BASENAME}" -eq 1 ]]; then
+  # shellcheck disable=SC2310  # predicate calls
+  if ! is_sensitive_path "${NORM_PATH}"; then
+    if [[ "${NORM_PATH}" != /* ]]; then
+      exit 0
+    fi
+    if ALLOWED_PHYSICAL="$(get_physical_path "${NORM_PATH}")" && is_allowed_basename "${ALLOWED_PHYSICAL}" \
+      && ! is_sensitive_path "${ALLOWED_PHYSICAL}"; then
+      exit 0
+    fi
+  fi
+fi
+
+# 5b. Session-state memory/ path (recorded in step 3): pass unless the target is sensitive by its
 #     normalized path or, for an absolute path, by its physical path. A relative memory/ path keeps
 #     the exemption when its name is not sensitive (it cannot be resolved here, as before).
 if [[ "${MEMORY_SESSION_STATE:-0}" -eq 1 ]]; then

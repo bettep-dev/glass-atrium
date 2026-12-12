@@ -328,3 +328,31 @@ write_capturing() {
     [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
   done
 }
+
+@test "an allowed basename that is a symlink to a sensitive file is blocked by its physical path" {
+  setup_work
+  mkdir -p "${WORK}/home/.ssh" "${WORK}/repo"
+  : >"${WORK}/home/.ssh/authorized_keys"
+  : >"${WORK}/.env"
+  ln -s "${WORK}/home/.ssh/authorized_keys" "${WORK}/repo/CLAUDE.md"
+  ln -s "${WORK}/.env" "${WORK}/repo/MEMORY.md"
+  local path
+  for path in "${WORK}/repo/CLAUDE.md" "${WORK}/repo/MEMORY.md"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "an allowed basename that is a plain file, or a link to another allowed name, still passes" {
+  setup_work
+  mkdir -p "${WORK}/repo" "${WORK}/shared"
+  : >"${WORK}/repo/CLAUDE.md"
+  : >"${WORK}/shared/CLAUDE.md"
+  ln -s "${WORK}/shared/CLAUDE.md" "${WORK}/repo/sub-CLAUDE-link"
+  mkdir -p "${WORK}/repo/pkg"
+  ln -s "${WORK}/shared/CLAUDE.md" "${WORK}/repo/pkg/CLAUDE.md"
+  write_capturing "${WORK}/repo/CLAUDE.md"
+  [[ "${status}" -eq 0 ]] || { echo "plain: ${output}"; return 1; }
+  write_capturing "${WORK}/repo/pkg/CLAUDE.md"
+  [[ "${status}" -eq 0 ]] || { echo "link to CLAUDE.md: ${output}"; return 1; }
+}
