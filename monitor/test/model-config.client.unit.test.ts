@@ -286,6 +286,7 @@ describe("validateFormMC: a field alert fits the 160 control slot", () => {
     { name: "cap outside the bounds", form: { models: {}, budgets: { "budget.worker_max_usd": "50.01" } }, key: "budget.worker_max_usd" },
     { name: "effort off the level list", form: { models: {}, budgets: {}, tiers: { "tier.worker_effort": "ultra" } }, key: "tier.worker_effort" },
     { name: "output tokens off the whole-number form", form: { models: {}, budgets: {}, tiers: { "tier.worker_max_output_tokens": "0" } }, key: "tier.worker_max_output_tokens" },
+    { name: "cycle ceiling off the two-decimal form", form: { models: {}, budgets: {}, tiers: { "tier.cycle_max_budget_usd": "25" } }, key: "tier.cycle_max_budget_usd" },
   ];
   for (const row of rows) {
     test(`${row.name}: the alert holds the 12-word bar`, () => {
@@ -300,6 +301,14 @@ describe("validateFormMC: a field alert fits the 160 control slot", () => {
     const tokens = sameRealm(mc.validateFormMC(rows[5].form, []))[rows[5].key];
     assert.deepStrictEqual([cap, tokens], ["Two decimals, $0.05 to $50.00", "Whole number, 1 to 999999, or blank"]);
   });
+});
+
+test("validateFormMC: the per-cycle ceiling takes two decimals from $0.05, up to 4 integer digits, or blank", () => {
+  const check = (value: string) => sameRealm(mc.validateFormMC({ models: {}, budgets: {}, tiers: { "tier.cycle_max_budget_usd": value } }, []))["tier.cycle_max_budget_usd"];
+  assert.deepStrictEqual(["0.05", "25.00", "9999.99", INHERIT_VALUE].map(check), [undefined, undefined, undefined, undefined], "accepted");
+  for (const value of ["0.01", "0.00", "25", "25.5", "10000.00", "-1.00"]) {
+    assert.strictEqual(check(value), "Two decimals, at least $0.05, or blank for no ceiling", value);
+  }
 });
 
 // --- diffFormMC: partial-PUT payload builder (only changed fields, null when none) ---
