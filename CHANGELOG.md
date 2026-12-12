@@ -34,6 +34,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The context, spawn-cost, spawn-budget, raw-store, egress, edit-syntax,
   worktree-lock, large-diff and output warnings now reach the agent as hook
   context too.
+- The monitor logs an error when the database ends an idle pooled connection;
+  before, it showed up only in debug output.
 
 ## [1.0.5] - 2026-11-27
 
