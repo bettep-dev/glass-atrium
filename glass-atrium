@@ -4,7 +4,8 @@
 # The MENU is the entire user-facing interface. `./glass-atrium` (no args) launches
 # an arrow-key TUI menu (alternate screen, raw single-key input from /dev/tty) whose
 # live progress pane runs each engine STEP directly and stamps a glyph per step —
-# no subprocess, no STDERR-marker parsing. There is NO user-facing subcommand surface.
+# no subprocess, no STDERR-marker parsing. The menu covers install and removal; a few
+# terminal subcommands (listed in usage()) cover checks and maintenance.
 #
 # Sources the install/uninstall ENGINE (lib/ga-core.sh) and drives it IN-PROCESS.
 #
@@ -23,18 +24,19 @@
 #                  token: claude setup-token -> 0600 render -> self-test; idempotent)
 #   Quit        -> trap-clean exit
 #
-# INTERNAL/UNDOCUMENTED passthrough: `glass-atrium <subcommand> [args]` still dispatches
-# to the matching engine function in-process. It is NOT a user-facing surface (absent
-# from --help) — it is retained solely so the test/E2E harnesses (oss-e2e-bootstrap.sh,
+# Passthrough: `glass-atrium <subcommand> [args]` dispatches to the matching engine function
+# in-process. The subcommands usage() lists (doctor, update, db-setup, uninstall, remote,
+# reload-launchd, repair-config-binaries) are user-facing and named in the README; every other
+# token is internal, kept so the test/E2E harnesses (oss-e2e-bootstrap.sh,
 # render-launchd-plists.bats, install-prune.bats) can drive discrete engine functions
-# without the TUI. End users invoke ONLY `./glass-atrium`.
+# without the TUI.
 #
 # Capability ladder (4 tiers): truecolor (COLORTERM) -> 256 -> 16 -> mono.
 # NO_COLOR / non-TTY / --ascii force the lower tiers; raw mode is NEVER entered
 # on a non-TTY.
 #
 # Usage:
-#   glass-atrium                 launch the interactive menu (the only invocation)
+#   glass-atrium                 launch the interactive menu
 #   glass-atrium --ascii         launch the menu with ASCII glyphs + mono palette
 #   glass-atrium -h | --help     usage
 #
@@ -944,16 +946,23 @@ usage() {
   cat <<'EOF'
 glass-atrium — the sole entry point for the Glass Atrium harness.
 
-  glass-atrium                 launch the interactive menu (the only invocation)
+  glass-atrium                 launch the interactive menu
   glass-atrium --ascii         launch the menu with ASCII glyphs + mono palette
   glass-atrium -h | --help     show this help
+
+Terminal commands:
+  glass-atrium doctor          read-only health check of the install (exit code is the verdict)
+  glass-atrium update [--help] update to the latest release (see its own --help)
+  glass-atrium db-setup        create the monitor databases if missing and apply pending migrations (safe to repeat)
+  glass-atrium uninstall --yes remove the install from the terminal (drops the Glass Atrium databases after a backup)
+                               --dry-run previews it · --purge-config also moves config.toml to the Trash
   glass-atrium remote <sub>    monitor access from registered devices on a trusted Wi-Fi:
                                on · off · list · revoke <id> · revoke-all · trust · reissue
   glass-atrium reload-launchd  re-render the launchd jobs and reload them (refused while an update runs)
   glass-atrium repair-config-binaries
                                re-resolve config.toml's node_bin / claude_bin; nothing else in it changes
 
-The menu is the whole interface (arrow keys / j,k to move · Enter to select · q to quit):
+The menu (arrow keys / j,k to move · Enter to select · q to quit):
   Install      deps preflight + install + monitor build + health gate
   Token Setup  provision the headless launchd OAuth token only
   Monitor      open the monitor dashboard in your browser
