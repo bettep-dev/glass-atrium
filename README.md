@@ -185,6 +185,7 @@
   - Daemon cards: the model for self-improvement and wiki-compile calls · a per-call budget cap · effort and output-token limits for each generation and pre-verify stage
     - The budget is not a monthly billing limit but a per-call hard cap that stops a single call from running away.
     - The daemon reads `daemon-config.json` once per cycle and applies it; a drift warning appears when the saved value differs from the one actually applied.
+    - To cap a whole self-improvement cycle, add `"cycle_max_budget_usd": "40.00"` (any 2-decimal amount) to `daemon-config.json`. Each call counts at its per-call cap, and once the next agent would not fit, the rest wait for the next cycle. Unset means no cycle cap; a malformed value stops generation until it is fixed.
 - **Owner queue** — on the monitor's **Queue** screen you answer the decisions and reports that sessions post, and send work orders to sessions.
   - The screen is a desk that fills one PC screen (for a phone, see Remote access below), and its three columns stay put: the session list on the left · the item list in the middle · **Orders** on the right.
     - A decision or report picked from the list opens in the middle column as a one-page sheet in place of the list, and you answer in the input below the sheet.

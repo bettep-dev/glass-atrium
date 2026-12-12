@@ -71,6 +71,7 @@ _CONTRACT_KEYS = {
         "pre_verify_effort",
         "worker_max_output_tokens",
         "pre_verify_max_output_tokens",
+        "cycle_max_budget_usd",
     ),
     "non_empty": ("worker_max_budget_usd", "pre_verify_max_budget_usd", "worker_model"),
 }
@@ -616,6 +617,33 @@ class CostTierRuleTextTest(unittest.TestCase):
             section,
             "must state the pinned worker-model-id fallback",
         )
+
+
+class CycleBudgetTest(unittest.TestCase):
+    """cycle_max_budget_usd: unset → "" (no ceiling); 2-decimal → kept; anything else → "0.00" + named."""
+
+    def test_unset_means_no_ceiling(self) -> None:
+        for payload in ({}, {"cycle_max_budget_usd": ""}):
+            out = dc.load_daemon_config(_write_config(payload))
+            self.assertEqual(out["cycle_max_budget_usd"], "")
+            self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_two_decimal_string_is_kept_verbatim(self) -> None:
+        out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "40.00"}))
+        self.assertEqual(out["cycle_max_budget_usd"], "40.00")
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_malformed_value_fails_closed_and_is_named(self) -> None:
+        for bad in ("40", "forty", 40, 40.0, "-1.00"):
+            with self.subTest(bad=bad):
+                out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": bad}))
+                self.assertEqual(out["cycle_max_budget_usd"], "0.00")
+                self.assertIn("is not a valid cycle budget", dc.CYCLE_BUDGET_ERROR)
+
+    def test_the_error_clears_on_the_next_load(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "x"}))
+        dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
 
 
 if __name__ == "__main__":
