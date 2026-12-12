@@ -7,9 +7,24 @@ import { assertTestDatabaseSelected } from "./test-db-guard.js";
 
 let prismaSingleton: PrismaClient | null = null;
 
+/** Longest a single statement may run before the server cancels it (ms). */
+export const STATEMENT_TIMEOUT_MS = 30_000;
+/** Longest a connection may sit idle inside an open transaction before the server ends it (ms). */
+export const IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
+/** Pool size, stated rather than left to the pg default so a reader sees the ceiling. */
+export const POOL_MAX_CONNECTIONS = 10;
+
 // adapter-pg ^7.8.0 timestamptz 9h drift 차단 → pg Pool startup param 으로 모든 커넥션 UTC 강제
 // (wire-protocol startup message → pool reuse 전체 일관). 대안 기각: pool.on('connect') SET TIME ZONE (node-postgres #3265 race) · $executeRaw SET TIME ZONE (재사용 커넥션 미적용)
-const POOL_STARTUP_OPTIONS = "-c timezone=UTC";
+const POOL_STARTUP_OPTIONS = [
+  "-c timezone=UTC",
+  // Server-side bounds, set the same way so every pooled connection carries them.
+  // A runaway query is cancelled after 30s instead of holding a pooled connection (and
+  // with it the owner queue) indefinitely; a transaction left open and idle is ended after 60s.
+  // Both sit well above the slowest route query and the interactive-transaction timeouts.
+  `-c statement_timeout=${STATEMENT_TIMEOUT_MS}`,
+  `-c idle_in_transaction_session_timeout=${IDLE_IN_TRANSACTION_TIMEOUT_MS}`,
+].join(" ");
 
 // warm-pool config — idle drain 차단으로 cold-start 제거 (drain → 0 시 Prisma 7 per-query-shape JS compile ~0.2~0.42s 재지불)
 const POOL_WARM_CONFIG = {
@@ -22,6 +37,8 @@ const POOL_WARM_CONFIG = {
   // connect timeout 5s — unset(0) = pg default = 무기한 connect. still-booting cluster 에 붙는
   // boot-time assert/prewarm 이 무기한 hang 하던 step-12 원인 → bounded 로 5s 내 throw → fatal exit → respawn
   connectionTimeoutMillis: 5000,
+  // the pg default, written down: the most connections this process opens
+  max: POOL_MAX_CONNECTIONS,
 } as const;
 
 /** Returns the lazily-initialized Prisma client (one per process). */
