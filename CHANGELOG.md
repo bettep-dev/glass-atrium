@@ -25,6 +25,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
 
+### Fixed
+
+- The self-improvement cycle exits 9 with a named error when `daemon-config.json`
+  is not valid JSON, its `cycle_max_budget_usd` is rejected, or a per-call budget
+  is not an amount, instead of running without the cycle budget or stopping
+  mid-cycle.
+
 ## [1.0.5] - 2026-11-27
 
 ### Changed
