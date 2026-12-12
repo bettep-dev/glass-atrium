@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| Latest release (v1.0.1 line) | Yes |
+| Latest release (see [CHANGELOG.md](CHANGELOG.md)) | Yes |
 | Older releases | No — please reproduce on the latest release |
 
 ## Reporting a vulnerability
