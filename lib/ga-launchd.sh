@@ -74,16 +74,18 @@ load_launchd_jobs() {
 
   # dry-run: report what WOULD load, touch neither launchctl nor LaunchAgents.
   if "${DRY_RUN}"; then
-    local job
+    local job would_load=0 would_skip=0
     for job in "${LAUNCHD_JOBS[@]}"; do
       # shellcheck disable=SC2310  # the switch verdict is branched on
       if ! ga_daemon_is_enabled "${job}"; then
         log "  dry-run: would skip ${LAUNCHD_LABEL_PREFIX}.${job} — switched off ([daemon.${job}] enabled = false)"
+        would_skip=$((would_skip + 1))
         continue
       fi
       log "  dry-run: would load ${LAUNCHD_LABEL_PREFIX}.${job} (copy → ${LAUNCH_AGENTS}, launchctl bootstrap gui/${UID})"
+      would_load=$((would_load + 1))
     done
-    log "== bootstrap: dry-run — --load-launchd would load ${#LAUNCHD_JOBS[@]} jobs (no launchctl invoked) =="
+    log "== bootstrap: dry-run — --load-launchd would load ${would_load}/${#LAUNCHD_JOBS[@]} jobs (${would_skip} switched off, no launchctl invoked) =="
     return 0
   fi
 
@@ -200,37 +202,92 @@ ga_daemons_set_enabled() {
   fi
 }
 
-# ga_daemons_main — the `daemons` subcommand: list the launchd jobs with their switch, or switch one of the
-# Claude-calling jobs on/off and reload. Exit: 0 done · 1 config write or reload failed · 2 usage/refused name.
+# join_words — its arguments on one line, separated by single spaces. The entry point runs with IFS=$'\n\t', so a
+# bare "${array[*]}" joins with newlines and splits a one-line message; the local IFS keeps the join a space.
+join_words() {
+  local IFS=' '
+  printf '%s' "$*"
+}
+
+# ga_daemons_list — the `daemons list` table: per launchd job its switch in config.toml (on / off / always-on) and
+# whether launchd has it loaded right now (loaded / not loaded, or n/a without launchctl, e.g. on Linux). A switch
+# value other than true/false is reported on stderr (the job stays on), and a switch the loaded state disagrees
+# with is named with the command that applies it. Read-only: `launchctl list` is the only launchd call.
+ga_daemons_list() {
+  local job label when state loaded verdict warn listing="" can_probe=false
+  local -a warnings=() off_but_loaded=() on_but_unloaded=()
+  # every substitution here ends in a command that succeeds: bash 3.2 fires an inherited ERR trap inside `$( )`
+  # on a failing last command even under `if`, so a failure is carried out as text instead
+  if command -v launchctl >/dev/null 2>&1; then
+    listing="$(launchctl list 2>/dev/null && printf '%s' '#probed' || :)"
+    if [[ "${listing}" == *'#probed' ]]; then can_probe=true; fi
+  fi
+  printf '%-20s %-10s %-11s %s\n' "JOB" "SWITCH" "LAUNCHD" "WHAT IT DOES"
+  for job in "${LAUNCHD_JOBS[@]}"; do
+    label="${LAUNCHD_LABEL_PREFIX}.${job}"
+    state=always-on
+    # shellcheck disable=SC2310  # pure predicate
+    if is_toggleable_daemon "${job}"; then
+      # the switch verdict and its invalid-value warning come from the one rule load_launchd_jobs uses; the
+      # warning is captured (not dropped) and the verdict rides out as the last line
+      # shellcheck disable=SC2310  # the verdict is carried as text
+      verdict="$(ga_daemon_is_enabled "${job}" 2>&1 && printf '\n=on' || printf '\n=off')"
+      state="${verdict##*=}"
+      warn="${verdict%=*}"
+      warn="${warn%$'\n'}"
+      if [[ -n "${warn}" ]]; then warnings+=("${warn#"${warn%%[![:space:]]*}"}"); fi
+    fi
+    loaded=n/a
+    if "${can_probe}"; then
+      loaded="not loaded"
+      if awk -v l="${label}" '$3 == l { found = 1 } END { exit found ? 0 : 1 }' <<<"${listing}"; then loaded=loaded; fi
+      if [[ "${state}" == off && "${loaded}" == loaded ]]; then off_but_loaded+=("${job}"); fi
+      if [[ "${state}" != off && "${loaded}" != loaded ]]; then on_but_unloaded+=("${job}"); fi
+    fi
+    if [[ "${state}" == always-on ]]; then
+      printf '%-20s %-10s %-11s %s\n' "${job}" "${state}" "${loaded}" "core job, cannot be switched off"
+    else
+      when="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "time")"
+      when="${when:+daily at ${when}}"
+      printf '%-20s %-10s %-11s %s\n' "${job}" "${state}" "${loaded}" "calls Claude ${when:-on its schedule}"
+    fi
+  done
+  if ! "${can_probe}"; then
+    printf '\nLAUNCHD n/a: launchctl is not available here (launchd runs only on macOS), so only the switches are shown.\n'
+  fi
+  if [[ "${#off_but_loaded[@]}" -gt 0 ]]; then
+    printf "\nSwitched off but still loaded: %s — run 'glass-atrium reload-launchd' to unload.\n" "$(join_words "${off_but_loaded[@]}")"
+  fi
+  if [[ "${#on_but_unloaded[@]}" -gt 0 ]]; then
+    printf "\nOn but not loaded: %s — run 'glass-atrium reload-launchd' to load.\n" "$(join_words "${on_but_unloaded[@]}")"
+  fi
+  # the `+` form, because bash 3.2 under `set -u` treats an empty array as unbound
+  for warn in ${warnings[@]+"${warnings[@]}"}; do
+    printf 'daemons: %s\n' "${warn}" >&2
+  done
+  return 0
+}
+
+# ga_daemons_main — the `daemons` subcommand: list the launchd jobs with their switch and loaded state, or switch one
+# of the Claude-calling jobs on/off and reload. Exit: 0 done · 1 config write or reload failed · 2 usage/refused name.
 ga_daemons_main() {
-  local sub="${1:-list}" job="${2:-}" value state when
+  local sub="${1:-list}" job="${2:-}" value names
+  names="$(join_words "${LAUNCHD_TOGGLEABLE_JOBS[@]}")"
   case "${sub}" in
     list)
-      for job in "${LAUNCHD_JOBS[@]}"; do
-        when="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "time")"
-        when="${when:+daily at ${when}}"
-        # shellcheck disable=SC2310  # pure predicate
-        if is_toggleable_daemon "${job}"; then
-          state=on
-          # shellcheck disable=SC2310  # the switch verdict is branched on
-          ga_daemon_is_enabled "${job}" 2>/dev/null || state=off
-          printf '%-20s %-10s calls Claude %s\n' "${job}" "${state}" "${when:-on its schedule}"
-        else
-          printf '%-20s %-10s core job, cannot be switched off\n' "${job}" "always-on"
-        fi
-      done
+      ga_daemons_list
       return 0
       ;;
     on) value=true ;;
     off) value=false ;;
     *)
-      printf 'usage: glass-atrium daemons [list | on <name> | off <name>]   (names: %s)\n' "${LAUNCHD_TOGGLEABLE_JOBS[*]}" >&2
+      printf 'usage: glass-atrium daemons [list | on <name> | off <name>]   (names: %s)\n' "${names}" >&2
       return 2
       ;;
   esac
   # shellcheck disable=SC2310  # pure predicate
   if ! is_toggleable_daemon "${job}"; then
-    printf "daemons: '%s' cannot be switched — only the jobs that call Claude can: %s\n" "${job}" "${LAUNCHD_TOGGLEABLE_JOBS[*]}" >&2
+    printf "daemons: '%s' cannot be switched — only the jobs that call Claude can: %s\n" "${job}" "${names}" >&2
     return 2
   fi
   # shellcheck disable=SC2310  # verdict branched on
@@ -324,7 +381,7 @@ unload_launchd_jobs() {
 # Returns 1 only when observed residue is still present after acting; the best-effort port free never sets it.
 retire_launchd_jobs() {
   if "${DRY_RUN}"; then
-    log "dry-run: skipping retired launchd job retirement (${LAUNCHD_RETIRED_JOBS[*]} + ${GA_DAEMON_SESSIONS[*]})"
+    log "dry-run: skipping retired launchd job retirement ($(join_words "${LAUNCHD_RETIRED_JOBS[@]}") + $(join_words "${GA_DAEMON_SESSIONS[@]}"))"
     return 0
   fi
   # is_sandbox_target returns 0 by contract (stdout verdict) → masking is intentional
@@ -340,7 +397,7 @@ retire_launchd_jobs() {
   local residue kind name
   residue="$(get_retired_residue)"
   if [[ -z "${residue}" ]]; then
-    log "retire: no retired residue (${LAUNCHD_RETIRED_JOBS[*]} + ${GA_DAEMON_SESSIONS[*]}) — nothing to do"
+    log "retire: no retired residue ($(join_words "${LAUNCHD_RETIRED_JOBS[@]}") + $(join_words "${GA_DAEMON_SESSIONS[@]}")) — nothing to do"
     return 0
   fi
   log "retire: retired residue present — ${residue//$'\n'/, }"

@@ -100,6 +100,7 @@ function getLiveFixture(overrides: LiveOverrides = {}): ArchitectureLiveResponse
 				// is `{ tone: 'info', label: status || '—' }`. A later T7/T8 assertion on the strip
 				// text inherits `critical`, not an em dash.
 				effective_status: "critical",
+				switched_off: false,
 				last_run_at: null,
 				staleness_minutes: 999,
 				node_ids: nodeIds,
@@ -772,6 +773,7 @@ function getDaemon(name: string, effectiveStatus: string): DaemonLiveStatus {
 	return {
 		daemon_name: name,
 		effective_status: effectiveStatus,
+		switched_off: false,
 		last_run_at: null,
 		staleness_minutes: null,
 		node_ids: nodeIds,
