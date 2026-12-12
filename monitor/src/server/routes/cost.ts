@@ -526,7 +526,7 @@ async function handleTurnStats(
   }
 }
 
-// GET /api/cost/kpi — top KPI band (오늘 비용 · 7일 비용 · 3h burn · 성공 작업당 비용).
+// GET /api/cost/kpi — top KPI band (today's cost · 7-day cost · 3h burn · cost per successful task).
 // Day buckets pinned in SQL to the configured day-bucket timezone (bind param;
 // event_date is that timezone's calendar day); the 3h burn compares against the
 // same wall-clock (event_date + event_time carries no tz).

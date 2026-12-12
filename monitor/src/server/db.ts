@@ -15,8 +15,8 @@ export const IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
 /** Pool size, stated rather than left to the pg default so a reader sees the ceiling. */
 export const POOL_MAX_CONNECTIONS = 10;
 
-// adapter-pg ^7.8.0 timestamptz 9h drift 차단 → pg Pool startup param 으로 모든 커넥션 UTC 강제
-// (wire-protocol startup message → pool reuse 전체 일관). 대안 기각: pool.on('connect') SET TIME ZONE (node-postgres #3265 race) · $executeRaw SET TIME ZONE (재사용 커넥션 미적용)
+// Block the adapter-pg ^7.8.0 timestamptz 9h drift → force UTC on every connection via a pg Pool startup param
+// (wire-protocol startup message → consistent across pool reuse). Rejected alternatives: pool.on('connect') SET TIME ZONE (node-postgres #3265 race) · $executeRaw SET TIME ZONE (not applied to reused connections)
 const POOL_STARTUP_OPTIONS = [
   "-c timezone=UTC",
   // Server-side bounds, set the same way so every pooled connection carries them.
@@ -27,16 +27,16 @@ const POOL_STARTUP_OPTIONS = [
   `-c idle_in_transaction_session_timeout=${IDLE_IN_TRANSACTION_TIMEOUT_MS}`,
 ].join(" ");
 
-// warm-pool config — idle drain 차단으로 cold-start 제거 (drain → 0 시 Prisma 7 per-query-shape JS compile ~0.2~0.42s 재지불)
+// warm-pool config — blocking idle drain removes cold starts (draining to 0 re-pays the Prisma 7 per-query-shape JS compile, ~0.2~0.42s)
 const POOL_WARM_CONFIG = {
-  // idleTimeoutMillis falsy(0) → idle-close setTimeout 미예약 → 무기한 유지 (양수값은 drain 만 지연, 결국 0 도달)
+  // idleTimeoutMillis falsy(0) → no idle-close setTimeout is scheduled → kept indefinitely (a positive value only delays the drain, which still reaches 0)
   idleTimeoutMillis: 0,
-  // pg-pool 은 reactive only (close 방지)이고 proactive fill 안 함 → boot pre-warm 이 1개 생성 후 유지
+  // pg-pool is reactive only (prevents close) and does no proactive fill → the boot pre-warm creates 1 connection, which is then kept
   min: 1,
-  // socket-level liveness — Unix socket 에선 무해, TCP 전환 대비 유지
+  // socket-level liveness — harmless on a Unix socket, kept in case of a switch to TCP
   keepAlive: true,
-  // connect timeout 5s — unset(0) = pg default = 무기한 connect. still-booting cluster 에 붙는
-  // boot-time assert/prewarm 이 무기한 hang 하던 step-12 원인 → bounded 로 5s 내 throw → fatal exit → respawn
+  // connect timeout 5s — unset(0) = pg default = unbounded connect. The boot-time assert/prewarm attaching to a still-booting cluster
+  // hung indefinitely (the step-12 cause) → bounded, it throws within 5s → fatal exit → respawn
   connectionTimeoutMillis: 5000,
   // the pg default, written down: the most connections this process opens
   max: POOL_MAX_CONNECTIONS,
@@ -63,7 +63,7 @@ export function getPrisma(): PrismaClient {
       "DATABASE_URL is not set; expected Unix-socket URL (postgresql://user@localhost/db?host=/tmp).",
     );
   }
-  // 단일 PoolConfig object → adapter-pg 가 그대로 new pg.Pool() 전달: options(UTC drift fix) + warm-pool 필드 공존
+  // a single PoolConfig object → adapter-pg passes it as is to new pg.Pool(): options (UTC drift fix) and warm-pool fields coexist
   // onPoolError is attached as a listener for the pool's "error" event.
   const adapter = new PrismaPg(
     {
