@@ -64,14 +64,24 @@ upsert_env() {
     # which processes `\b`-style escapes — also unsafe for paths). The key is a fixed
     # internal constant → safe via -v; exact-key match (split at first `=`) cannot
     # misfire on a key prefix.
+    #
+    # The rewrite lands by an atomic rename: the temp file sits NEXT TO .env (same
+    # filesystem, so `mv` is a rename, never a copy) and is created under the
+    # script's umask 077. A full disk or a kill mid-write leaves the old .env whole
+    # instead of an emptied or cut-off one, and no copy of .env is left in $TMPDIR.
     local tmp
-    tmp="$(mktemp)"
-    UPSERT_VAL="${env_val}" awk -v key="${env_key}" '
+    tmp="$(mktemp "${ENV_FILE}.XXXXXX")"
+    if UPSERT_VAL="${env_val}" awk -v key="${env_key}" '
       index($0, key "=") == 1 { print key "=" ENVIRON["UPSERT_VAL"]; next }
       { print }
-    ' "${ENV_FILE}" >"${tmp}" && cat "${tmp}" >"${ENV_FILE}"
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+    ' "${ENV_FILE}" >"${tmp}" && mv -f -- "${tmp}" "${ENV_FILE}"; then
+      :
+    else
+      # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+      if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+      echo "render-monitor-env: failed to rewrite ${env_key} in ${ENV_FILE} (left unchanged)" >&2
+      exit 19
+    fi
   else
     # If the last line ends without a newline, append glues onto that line and the existing key and the
     # new key merge into one line (both dotenv entries lost) → guarantee a line boundary before appending.
