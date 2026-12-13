@@ -3,6 +3,7 @@
 # systemd-units.bats — the Linux form of the launchd jobs: scripts/render-systemd-units.sh renders one user
 # service per active job plus a daily timer per scheduled job, and lib/ga-systemd.sh loads, switches and tears them
 # down through the same entry points the launchd hosts use (reload-launchd, daemons on|off, uninstall).
+# `daemons list` reads each job's loaded state from one `systemctl --user list-units` (n/a when it cannot list).
 #
 # Hermetic: systemctl and launchctl are PATH recorders, HOME / XDG_CONFIG_HOME (so the user unit dir), the
 # rendered dirs, config.toml and the reports dir are sandbox paths; GA_SCHEDULER pins the backend so the suite
@@ -27,8 +28,9 @@ setup() {
   REC="${SANDBOX}/rec"
   mkdir -p "${SANDBOX}/bin" "${SANDBOX}/home" "${SANDBOX}/reports"
   : >"${REC}"
-  # systemctl recorder: SYSTEMCTL_FAIL_ON=<verb> makes that verb fail
-  printf '#!/bin/bash\nprintf "systemctl %%s\\n" "$*" >>"%s"\n[[ "$2" != "${SYSTEMCTL_FAIL_ON:-}" ]]\n' "${REC}" >"${SANDBOX}/bin/systemctl"
+  # systemctl recorder: SYSTEMCTL_FAIL_ON=<verb> makes that verb fail; `list-units` prints ${SANDBOX}/units when present
+  printf '#!/bin/bash\nprintf "systemctl %%s\\n" "$*" >>"%s"\n[[ "$2" != "${SYSTEMCTL_FAIL_ON:-}" ]] || exit 1\nif [[ "$2" == list-units && -f "%s/units" ]]; then cat "%s/units"; fi\n' \
+    "${REC}" "${SANDBOX}" "${SANDBOX}" >"${SANDBOX}/bin/systemctl"
   printf '#!/bin/bash\nprintf "launchctl %%s\\n" "$*" >>"%s"\n' "${REC}" >"${SANDBOX}/bin/launchctl"
   chmod +x "${SANDBOX}/bin/systemctl" "${SANDBOX}/bin/launchctl"
   export HOME="${SANDBOX}/home" XDG_CONFIG_HOME="${SANDBOX}/home/.config"
@@ -204,6 +206,91 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "$(calls 'enable glass-atrium-autoagent-cycle.timer')" -eq 1 ]] || { cat "${REC}"; return 1; }
   [[ -f "${UNIT_DIR}/glass-atrium-autoagent-cycle.timer" ]] || return 1
+}
+
+# unit_line <unit> <active> <sub> — one `systemctl list-units --plain --no-legend` row for a unit systemd holds
+unit_line() { printf '%s loaded %s %s Glass Atrium job\n' "$1" "$2" "$3" >>"${SANDBOX}/units"; }
+
+LIST_UNITS_CALL='systemctl --user list-units --all --plain --no-legend --no-pager glass-atrium-*'
+
+@test "daemons list on a systemd host shows each job's timer or service state and names each mismatch" {
+  bash "${RENDERER}" 2>/dev/null
+  ga_daemons_set_enabled autoagent-cycle false
+  unit_line glass-atrium-monitor.service active running
+  unit_line glass-atrium-autoagent-cycle.timer active waiting
+  # a timer systemd holds but has not armed, a job whose service runs with no armed timer, and a failed timer
+  # (its row opens with a status mark): none of the three is loaded
+  unit_line glass-atrium-pg-backup.timer inactive dead
+  unit_line glass-atrium-wiki-compile.service active running
+  printf '* glass-atrium-monitor-log-rotate.timer loaded failed failed Glass Atrium job\n' >>"${SANDBOX}/units"
+  run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${lines[0]}" == "JOB                  SWITCH     SYSTEMD     WHAT IT DOES" ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"monitor              always-on  loaded      core job, cannot be switched off"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"monitor-log-rotate   always-on  not loaded  core job"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"pg-backup            always-on  not loaded  core job"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        loaded      calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         not loaded  calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"Switched off but still loaded: autoagent-cycle — run 'glass-atrium reload-launchd' to unload."* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"On but not loaded: monitor-log-rotate pg-backup wiki-compile — run 'glass-atrium reload-launchd' to load."* ]] \
+    || { echo "${output}"; return 1; }
+  [[ "${output}" != *"n/a"* && "${output}" != *"LAUNCHD"* ]] || { echo "${output}"; return 1; }
+  # read-only: one listing, nothing that changes the user manager, and launchd is never asked
+  [[ "$(cat "${REC}")" == "${LIST_UNITS_CALL}" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list on a systemd host agrees with what reload-launchd and daemons off leave behind" {
+  run reload_launchd_jobs
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  run ga_daemons_main off wiki-compile
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  # the state those two calls ask systemd for: every job but the switched-off one active
+  unit_line glass-atrium-monitor.service active running
+  local job
+  for job in monitor-log-rotate pg-backup autoagent-cycle; do unit_line "glass-atrium-${job}.timer" active waiting; done
+  : >"${REC}"
+  run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      on         loaded      calls Claude"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         off        not loaded  calls Claude"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *"still loaded"* && "${output}" != *"On but not loaded"* ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${REC}")" == "${LIST_UNITS_CALL}" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list on a systemd host degrades to the switches alone when the user manager cannot list" {
+  bash "${RENDERER}" 2>/dev/null
+  ga_daemons_set_enabled autoagent-cycle false
+  unit_line glass-atrium-monitor.service active running
+  export SYSTEMCTL_FAIL_ON=list-units
+  run ga_daemons_main list
+  unset SYSTEMCTL_FAIL_ON
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        n/a         calls Claude daily at 04:30"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"monitor              always-on  n/a         core job"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"SYSTEMD n/a: systemctl --user could not list the units here"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *"loaded"* ]] || { echo "${output}"; return 1; }
+
+  # no systemctl on PATH at all: only awk is needed to read config.toml
+  mkdir -p "${SANDBOX}/nosystemctl"
+  ln -s "$(command -v awk)" "${SANDBOX}/nosystemctl/awk"
+  : >"${REC}"
+  PATH="${SANDBOX}/nosystemctl" run ga_daemons_main list
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wiki-compile         on         n/a         calls Claude daily at 04:50"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"SYSTEMD n/a"* ]] || { echo "${output}"; return 1; }
+  [[ ! -s "${REC}" ]] || { cat "${REC}"; return 1; }
+}
+
+@test "daemons list on a systemd host runs under the entry point's strict mode" {
+  bash "${RENDERER}" 2>/dev/null
+  ga_daemons_set_enabled autoagent-cycle false
+  unit_line glass-atrium-monitor.service active running
+  run bash "${GA}/glass-atrium" daemons list
+  [[ "${status}" -eq 0 ]] || { echo "${status} ${output}"; return 1; }
+  [[ "${output}" == *"monitor              always-on  loaded      core job"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"autoagent-cycle      off        not loaded  calls Claude"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"On but not loaded: monitor-log-rotate pg-backup wiki-compile — run 'glass-atrium reload-launchd' to load."* ]] \
+    || { echo "${output}"; return 1; }
 }
 
 @test "a failed enable exits 23 and units that were never rendered exit 22" {
