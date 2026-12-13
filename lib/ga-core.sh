@@ -5,8 +5,8 @@
 # MUST be called once with the entry point's resolved root before any other fn — GA_ROOT is passed in,
 # NEVER self-derived from this file's BASH_SOURCE (which would resolve to <root>/lib/, one dir too deep).
 
-# thin-loader: source the seven functional-domain siblings
-# ga-core.sh is a THIN LOADER — it sources the seven domain siblings then defines the flow functions
+# thin-loader: source the functional-domain siblings
+# ga-core.sh is a THIN LOADER — it sources the domain siblings then defines the flow functions
 # below; `source lib/ga-core.sh` transitively loads every domain (zero consumer edits). Self-locates its
 # lib/ dir from BASH_SOURCE (source-path agnostic), but GA_ROOT still arrives ONLY via ga_init_env's $1,
 # never self-derived here. Env-first order (D2): the only source-time stmt is ga-env.sh's path-guard load,
@@ -33,6 +33,11 @@ source "${__ga_core_libdir}/ga-config-hooks.sh" || {
 # shellcheck source=lib/ga-launchd.sh
 source "${__ga_core_libdir}/ga-launchd.sh" || {
   printf "%s\n" "FATAL: cannot source ga-launchd.sh" >&2
+  return 1
+}
+# shellcheck source=lib/ga-systemd.sh
+source "${__ga_core_libdir}/ga-systemd.sh" || {
+  printf "%s\n" "FATAL: cannot source ga-systemd.sh" >&2
   return 1
 }
 # shellcheck source=lib/ga-db.sh

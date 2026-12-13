@@ -28,7 +28,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -55,7 +55,7 @@ except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
 
 from _pg_seal import seal_pg_reach  # noqa: E402 — test dir anchored above
 
-_APPLIED_TS = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
+_APPLIED_TS = datetime(2026, 7, 1, 12, 0, 0, tzinfo=UTC)
 _PROBE_AGENT = "post-apply-probe-agent"
 _PROBE_LABEL = "post-apply probe pattern"
 _PROPOSAL_ID = 123
@@ -492,7 +492,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
 class TestRevertedStatusBranches(unittest.TestCase):
     """AC1-4: neither status-classification branch resurrects a reverted row."""
 
-    def _report(self, statuses: list[str]) -> "dc.CycleReport":
+    def _report(self, statuses: list[str]) -> dc.CycleReport:
         return dc.CycleReport(
             cycle_date="2026-07-01",
             generated_at="2026-07-01T00:00:00.000Z",
@@ -616,7 +616,7 @@ class TestDropRevertedPatterns(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _pattern(self, row_id: int = 15) -> "dc.Pattern":
+    def _pattern(self, row_id: int = 15) -> dc.Pattern:
         return dc.Pattern(
             date="2026-07-01",
             label=_PROBE_LABEL,

@@ -513,12 +513,12 @@ def test_apply_inserts_and_removes_in_one_transaction(tmp_path: Path) -> None:
 def test_budget_daemon_carriers_pin() -> None:
     """Governance pin: the shared carrier constant is exactly the 4 daemon-owned
     in-body bullet carriers (D2) — edited only when the daemon adds/removes one."""
-    assert inject_sync._BUDGET_DAEMON_CARRIERS == {
+    assert {
         "glass-atrium-dev-nestjs",
         "glass-atrium-dev-python",
         "glass-atrium-dev-react",
         "glass-atrium-dev-shell",
-    }
+    } == inject_sync._BUDGET_DAEMON_CARRIERS
 
 
 def test_budget_dev_carrier_never_inserted_and_pruned_when_present(

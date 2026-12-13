@@ -517,6 +517,52 @@ describe("unused image clean-up", () => {
   });
 });
 
+describe("session rows that hold uploads", () => {
+  // a real 3 × 2 PNG
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+
+  async function seedUploads(imageDir: string, uploader: string, pastWindow: Date): Promise<{ unusedOld: string; unusedFresh: string; usedOld: string }> {
+    const ids = {
+      unusedOld: (await createImage(imageDir, png, "old.png", uploader)).id,
+      unusedFresh: (await createImage(imageDir, png, "fresh.png", uploader)).id,
+      usedOld: (await createImage(imageDir, png, "used.png", uploader)).id,
+    };
+    await getPrisma().queueImage.update({ where: { id: ids.unusedOld }, data: { createdAt: pastWindow } });
+    await getPrisma().queueImage.update({ where: { id: ids.usedOld }, data: { createdAt: pastWindow, usedAt: pastWindow } });
+    return ids;
+  }
+
+  test("a session row still holding uploads cannot be deleted, and its uploads and their files stay", async (t) => {
+    const imageDir = path.join(fixtureRoot, "held-images");
+    const sessionId = await seedSession({ state: "exited" });
+    const ids = await seedUploads(imageDir, sessionId, new Date(Date.now() - UNUSED_IMAGE_TTL_MS - MINUTE_MS));
+    t.after(() => getPrisma().queueImage.deleteMany({ where: { id: { in: Object.values(ids) } } }));
+
+    await assert.rejects(getPrisma().queueSession.delete({ where: { sessionId } }));
+
+    assert.equal(await getPrisma().queueSession.count({ where: { sessionId } }), 1);
+    assert.equal(await getPrisma().queueImage.count({ where: { id: { in: Object.values(ids) } } }), 3);
+    assert.equal(readdirSync(imageDir).length, 3);
+  });
+
+  test("a replaced row's unclaimed past-window upload is swept with its file, its fresh and claimed uploads stay, and the row is kept", async (t) => {
+    const imageDir = path.join(fixtureRoot, "replaced-images");
+    const now = new Date();
+    const sessionId = await seedSession();
+    const ids = await seedUploads(imageDir, sessionId, new Date(now.getTime() - UNUSED_IMAGE_TTL_MS - MINUTE_MS));
+    t.after(() => getPrisma().queueImage.deleteMany({ where: { id: { in: Object.values(ids) } } }));
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "replaced" } });
+
+    await deleteUnusedImages(buildDeps([sessionId], { imageDir, now: () => now }));
+
+    const kept = await getPrisma().queueImage.findMany({ where: { id: { in: Object.values(ids) } }, select: { id: true, uploaderSessionId: true } });
+    assert.deepEqual(new Set(kept.map((row) => row.id)), new Set([ids.unusedFresh, ids.usedOld]));
+    assert.ok(kept.every((row) => row.uploaderSessionId === sessionId));
+    assert.deepEqual(readdirSync(imageDir).sort(), [`${ids.unusedFresh}.png`, `${ids.usedOld}.png`].sort());
+    assert.deepEqual(await getSession(sessionId), { state: "exited", exitReason: "replaced" });
+  });
+});
+
 describe("claude child env", () => {
   const source = { HOME: "/Users/owner", PATH: "/opt/homebrew/bin:/usr/bin", USER: "owner", LANG: "en_US.UTF-8", TMPDIR: "/var/tmp/", DATABASE_URL: "fixture", CLAUDE_CONFIG_DIR: "/Users/owner/.claude-other", GA_ROOT: "/x" };
   const base = { HOME: source.HOME, PATH: source.PATH, USER: source.USER, LANG: source.LANG, TMPDIR: source.TMPDIR };

@@ -345,7 +345,7 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     registered: false,
   });
   assert.deepStrictEqual(body.unreadable, [
-    { file: "glass-atrium-dev-alpha.md", reason: "File is outside the agents folder" },
+    { file: "glass-atrium-dev-alpha.md", reason: "File is outside the agents folder", code: "outside_folder" },
     { file: "glass-atrium-dev-broken.md", reason: "No frontmatter block" },
     { file: "glass-atrium-zz-odd-pin.md", reason: "Model line is not a model id" },
   ]);
@@ -1066,7 +1066,7 @@ test("PUT agents: a rewritten file keeps its file mode", async () => {
 
 test("PUT agents: a name the server's own list does not hold as a readable agent in the folder is never written", async () => {
   const rows = [
-    { name: "a link to a file outside the folder", agent: "glass-atrium-dev-alpha", expected: { status: "refused", reason: "File is outside the agents folder" } },
+    { name: "a link to a file outside the folder", agent: "glass-atrium-dev-alpha", expected: { status: "refused", reason: "File is outside the agents folder", code: "outside_folder" } },
     { name: "a file with no frontmatter", agent: "glass-atrium-dev-broken", expected: { status: "refused", reason: "No frontmatter block" } },
     { name: "a path in the name", agent: "../agents-real/glass-atrium-dev-alpha", expected: { status: "gone" } },
     { name: "a name with no file", agent: "glass-atrium-zz-removed", expected: { status: "gone" } },
@@ -1140,7 +1140,7 @@ test("PUT agents: a write that would not read back, through the list's own reade
     const before = readAgentFolder();
     const res = await putAgents({ model: row.model, agents: [{ name, expected_pin: row.expectedPin }] });
     assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
-    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name, status: "refused", reason: row.reason }], row.name);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name, status: "refused", reason: row.reason, code: "read_back" }], row.name);
     assert.deepStrictEqual(readAgentFolder(), before, `${row.name}: no file written`);
   }
 });

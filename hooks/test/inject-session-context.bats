@@ -237,18 +237,25 @@ get_pointer_quote() {
   }
 }
 
-@test "a dozen long-titled open plans fit beside the core, five progress files and a changed-since integrity line under the hook cap" {
-  command -v jq >/dev/null 2>&1 || skip "jq required"
+# Seeds the longest startup context the hook can print: a dozen long-titled open plans (eight rows and the
+# "+N more" line), five full progress-file paths and an integrity line with findings and a changed-since suffix.
+# Args: $1=recorded integrity verdict count.
+seed_full_context() {
   local rows memory
-  rows="$(jq -cn '[range(12) | {id: (43800 + .), title: ("Plan — a direction plan whose title runs on past one hundred and forty characters, as the longest of the open plans do, so a whole title per row spends the budget " + (. | tostring)), doc_status: "implementing", last_status_model: "claude-opus-5-5"}]')"
+  rows="$(jq -cn '[range(12) | {id: (43800 + .), title: ("Plan — a direction plan whose title runs on past one hundred and forty characters, as the longest of the open plans do, so a whole title per row spends the budget " + (. | tostring)), doc_status: "implementing"}]')"
   seed_open_plans '{"total":12,"rows":'"${rows}"','"${OPEN_STAGES_FILTER}"'}'
   # Full tracker paths, as progress-tracker.sh lists them.
   memory=/Users/operator/.claude-personal/projects/-Users-operator/memory
   seed_tracker "${memory}/progress-release-batch-lane-h.md" "${memory}/progress-queue-batch3-layout.md" \
     "${memory}/progress-monitor-phone-layout.md" "${memory}/progress-hooks-down-diagnosis.md" \
     "${memory}/progress-wiki-deadlink-lines.md"
-  record_integrity_verdict 0
+  record_integrity_verdict "${1}"
   touch -t 209901010000 "${SANDBOX}/ga/hooks/hook-a.sh"
+}
+
+@test "a dozen long-titled open plans fit beside the core, five progress files and a changed-since integrity line under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  seed_full_context 0
   run_hook
   [[ "${status}" -eq 0 && "${output}" == *"[OPEN PLANS] 12 "* && "${output}" == *"clauded-docs/43811 "* ]] \
     && [[ "${output}" != *"[OPEN PLANS] omitted"* && "${output}" == *"[CONTINUITY] "* ]] \
@@ -256,6 +263,56 @@ get_pointer_quote() {
     echo "exit ${status}: ${output}"
     return 1
   }
+}
+
+@test "the longest startup context leaves at least the headroom floor under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v iconv >/dev/null 2>&1 || skip "iconv required"
+  # Room the next core or hook line can take before the open-plan list starts yielding to its overflow line.
+  # A resume, compact or fork start adds a pointer line of up to about 420 units on top; the list yields there first.
+  local floor=500 cap units headroom
+  cap="$(sed -n 's/^readonly CONTEXT_CAP_UNITS=\([0-9][0-9]*\)$/\1/p' "${HOOK_SH}")"
+  [[ "${cap}" =~ ^[0-9]+$ ]] || {
+    echo "CONTEXT_CAP_UNITS not found in ${HOOK_SH}"
+    return 1
+  }
+  seed_full_context 3
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[OPEN PLANS] 12 "* && "${output}" == *"3 finding(s)"* ]] \
+    && [[ "${output}" == *"changed since"* && "${output}" == *"[CONTINUITY] "* ]] || {
+    echo "the longest-context fixture did not print every leg (exit ${status}): ${output}"
+    return 1
+  }
+  units="$(printf '%s' "${output}" | iconv -f UTF-8 -t UTF-16LE | wc -c)"
+  units=$((${units//[[:space:]]/} / 2))
+  headroom=$((cap - units))
+  ((headroom >= floor)) || {
+    echo "session context headroom is ${headroom} UTF-16 units (longest startup context ${units} of the ${cap}-unit cap), under the ${floor}-unit floor"
+    echo "trim scoped/orchestrator-core.md, or shorten a line inject-session-context.sh prints, before adding to either"
+    return 1
+  }
+}
+
+@test "every README states the orchestrator core's measured size" {
+  command -v iconv >/dev/null 2>&1 || skip "iconv required"
+  local root="${BATS_TEST_DIRNAME}/../.." units want readme stated
+  # Whole file, trailing newline included, in UTF-16 units — the hook-cap unit; printed with a thousands comma.
+  units="$(iconv -f UTF-8 -t UTF-16LE "${CORE_SRC}" | wc -c)"
+  units=$((${units//[[:space:]]/} / 2))
+  want="$(printf '%d,%03d' $((units / 1000)) $((units % 1000)))"
+  ((units >= 1000)) || want="${units}"
+  for readme in README.md README.ko.md README.ja.md README.zh.md; do
+    [[ -f "${root}/${readme}" ]] || {
+      echo "${readme}: missing"
+      return 1
+    }
+    # The number right after the core's path: `scoped/orchestrator-core.md`, 7,429 units (or the 、 / ， separator).
+    stated="$(grep -Eo 'scoped/orchestrator-core\.md`(,|、|，) *[0-9][0-9,]*[0-9]' "${root}/${readme}" | sed -E 's/^[^`]*`(,|、|，) *//')"
+    [[ "${stated}" == "${want}" ]] || {
+      echo "${readme} states the orchestrator core as '${stated}' units; scoped/orchestrator-core.md measures ${want}"
+      return 1
+    }
+  done
 }
 
 @test "open plans past the row cap show the eight most recently updated and one line counting the rest" {

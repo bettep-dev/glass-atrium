@@ -26,7 +26,6 @@ import os
 import re
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -319,7 +318,6 @@ def run_deadlinks(
                 # Unambiguous rename → auto-fix.
                 resolved_to, sim = candidates[0]
                 ok = _apply_link_fix(entry, raw_link, resolved_to)
-                status: FixStatus = "auto-fixed" if ok else "dry-run-no-match"
                 if ok:
                     result.auto_fixed.append(DeadlinkRecord(
                         source_slug=source_slug,
@@ -424,7 +422,6 @@ def _main(argv: list[str]) -> int:
         # Override: treat notes_dir as wiki_root/notes by creating a temp
         # wiki_root that has a 'notes' symlink.  Simpler: just run scan directly.
         # Since run_deadlinks uses wiki_root / "notes", temporarily monkeypatch.
-        import types
         wiki_root = args.notes_dir.parent
 
     result = run_deadlinks(
@@ -522,16 +519,11 @@ def _self_test() -> int:
     else:
         print(f"T2 PASS: markdown link extraction {[s for _, s, _ in links2]}")
 
-    # fuzzy match hit.
-    all_slugs = {"new-slug", "some-unrelated-note", "another-note"}
-    # old-slug → new-slug: similarity should be above threshold.
-    cands = find_fuzzy_candidates("old-slug", all_slugs, threshold=0.5)
-    # At 0.5 threshold, new-slug (edit distance similar) might or might not match.
-    # Use a known close pair.
+    # fuzzy match hit, on a known close pair.
     all_slugs2 = {"claude-code-cli-reference-flags", "langchain-js-perplexity-docs"}
     cands2 = find_fuzzy_candidates("claude-code-cli-reference-flag", all_slugs2, threshold=0.85)
     if not cands2:
-        failures.append(f"T3 FAIL: expected fuzzy match for near-identical slug, got none")
+        failures.append("T3 FAIL: expected fuzzy match for near-identical slug, got none")
     else:
         print(f"T3 PASS: fuzzy match found: {cands2[0]}")
 
@@ -540,7 +532,7 @@ def _self_test() -> int:
     if cands3:
         failures.append(f"T4 FAIL: expected no match, got {cands3}")
     else:
-        print(f"T4 PASS: no fuzzy match for dissimilar slug")
+        print("T4 PASS: no fuzzy match for dissimilar slug")
 
     # category parsing.
     text5 = "---\ntitle: Test\ncategory: agent-engineering\ntags: [a]\n---\n# Body"

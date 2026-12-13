@@ -628,7 +628,7 @@ def _gap_line_split(
 
 
 def _answered_gaps(
-    resolution: "FileResolution",
+    resolution: FileResolution,
 ) -> list[tuple[RegionResolution, ConflictHunk, GapOutcome]]:
     """Every contested gap of every arbiter-resolved region, in document order."""
     return [
@@ -639,7 +639,7 @@ def _answered_gaps(
     ]
 
 
-def dropped_gap_lines(resolution: "FileResolution") -> list[str]:
+def dropped_gap_lines(resolution: FileResolution) -> list[str]:
     """Local lines the answers discarded — the only copy left once spliced.
 
     A gap answered LOCAL contributes nothing: its lines are still in the candidate,
@@ -653,7 +653,7 @@ def dropped_gap_lines(resolution: "FileResolution") -> list[str]:
     ]
 
 
-def resolved_gap_stats(resolution: "FileResolution") -> dict[str, str | int]:
+def resolved_gap_stats(resolution: FileResolution) -> dict[str, str | int]:
     """Shape of the contested gaps this file resolved through the arbiter.
 
     Says WHAT the answers displaced without pasting whole regions. Counts only —

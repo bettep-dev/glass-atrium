@@ -41,7 +41,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -345,7 +345,7 @@ class ProposalStatusSent(unittest.TestCase):
         )
         baseline = dc.WindowCount(spawns=200, events=20, sessions=20)
         power_pass = dc.PowerPass(pattern, baseline, 1.5, 500.0, [], None, None)
-        windows = dc.get_pair_windows(datetime(2026, 10, 3, 2, 0, tzinfo=timezone.utc))
+        windows = dc.get_pair_windows(datetime(2026, 10, 3, 2, 0, tzinfo=UTC))
         power = dc.PowerResult({}, [power_pass], windows)
         with tempfile.TemporaryDirectory() as tmp:
             agents_dir = Path(tmp)

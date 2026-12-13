@@ -96,8 +96,8 @@ class BackoffErrorSeam(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.pg_reach = seal_pg_reach(self)
 
-    def _run(self, *, streak: int, proposal: "dc.PatchProposal | None") -> "dc.PatchResult":
-        def _no_haiku(*args: object, **kwargs: object) -> "dc.PatchProposal":
+    def _run(self, *, streak: int, proposal: dc.PatchProposal | None) -> dc.PatchResult:
+        def _no_haiku(*args: object, **kwargs: object) -> dc.PatchProposal:
             if proposal is None:
                 raise AssertionError(
                     "generate_consolidated_proposal called on the back-off branch"

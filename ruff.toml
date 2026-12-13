@@ -1,13 +1,50 @@
 # Ruff lint gate for the Python sources (autoagent/, hooks/, scripts/, tests).
 #
-# Starts with the rules that find real breakage and pass on the tree today:
-#   E9   syntax and IO errors
-#   F63  invalid comparisons (`is` against a literal, etc.)
-#   F7   statements outside their block (`return` outside a function, ...)
-#   F82  undefined names
-# Widen `select` one rule family at a time, each with the fixes it needs in the same PR.
+# The daemon and the hooks run on an install's python3 3.9 (the launchd PATH floor), so the
+# shipped code is checked against 3.9: a 3.10+ construct there is reported as a syntax error,
+# and fixes never suggest 3.10+ syntax or library names. Tests run on CI's 3.11+ only.
 # CI runs the version pinned in the gate-lint job of .github/workflows/ci.yml.
-target-version = "py311"
+target-version = "py39"
+
+[per-file-target-version]
+"**/test/**" = "py311"
 
 [lint]
-select = ["E9", "F63", "F7", "F82"]
+# Each family below is here because it finds real breakage; widen with the fixes in the same PR.
+select = [
+  "E9",    # syntax and IO errors
+  "E7",    # statement checks: `== None`, bare `except:`, `type(x) == y`, ambiguous names
+  "W6",    # invalid escape sequences in strings
+  "F",     # pyflakes: undefined, unused and shadowed names, f-string and format mistakes
+  "B",     # bugbear: loop-variable closures, mutable defaults, swallowed or misused exceptions
+  "UP",    # pyupgrade, capped at the 3.9 floor above
+  "PLE",   # pylint errors: bad format strings, bad `__all__`, misused `await`/`yield`, ...
+  "PLW",   # pylint warnings: useless exception statements, self-assignment, bad open modes, ...
+  "PLR0124", # comparison of a name with itself
+  "PLR0133", # comparison of two constants
+  "PLR1704", # a local that rebinds a function argument
+  "PLR1711", # a bare `return` as the last statement
+  "PLR1714", # `x == a or x == b` chains
+  "PLR1722", # `exit()`/`quit()`, which `python -S` or a frozen build lacks
+  "PLR1730", # an `if` that is `min()`/`max()`
+  "PLR1736", # an index lookup of the value `enumerate()` already gives
+  "RUF",   # ruff's own checks: mutable class defaults, implicit Optional, unused unpacking, ...
+  "SIM101", "SIM115", "SIM118", "SIM201", "SIM202", "SIM208", "SIM210", "SIM211", "SIM212",
+  "SIM220", "SIM221", "SIM222", "SIM223", "SIM300", "SIM401", "SIM910", "SIM911",
+]
+ignore = [
+  # A `lambda: f()` wrapper looks `f` up at call time, so a test's patch of `f` stays in force.
+  "PLW0108",
+  # Module-level caches and test seams are set through `global` on purpose.
+  "PLW0603",
+  # `for line in f: line = line.strip()` (rebinding to the normalised value) is the house idiom.
+  "PLW2901",
+  # `%` formatting in log and SQL text is deliberate: it keeps the template greppable.
+  "UP031",
+  # The arrows and dashes in comments and docstrings are intended prose, not look-alike letters.
+  "RUF001", "RUF002", "RUF003",
+  # `[a] + list(b)` vs `[a, *b]` is a style choice with no breakage behind it.
+  "RUF005",
+  # Some `noqa` comments name rules of families not selected here yet; keep them for when they are.
+  "RUF100",
+]

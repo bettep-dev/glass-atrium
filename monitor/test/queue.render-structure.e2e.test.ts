@@ -1492,7 +1492,7 @@ describe("queue page on the mockup fixtures", () => {
   test("the Orders send label stays inside its row and leaves the box 220 beside it or the whole row under it, a 100-character name cut with the whole label in the title, from 1440 to 1920", async () => {
     const ticks = [
       { names: [EDGE_LONG_SESSION_NAME], label: `Send to ${EDGE_LONG_SESSION_NAME}`, isCut: true },
-      { names: ["harbor", "portfolio"], label: "Send to 2 sessions · resumes 1 ended", isCut: false },
+      { names: ["harbor", "pebble"], label: "Send to 2 sessions · resumes 1 ended", isCut: false },
     ];
     const rows = [];
     for (const width of [1440, 1568, 1605, 1645, 1728, 1920]) {
@@ -1531,9 +1531,9 @@ describe("queue page on the mockup fixtures", () => {
 
   // a commit button never ends in a broken word nor in blank: the resume tail stays whole where the button's room (the row less
   // the 220 box beside it, the whole row under it) holds it beside the head and the name at its 3ch floor, and a dropped tail
-  // leaves no width behind → the button ends where its shown label ends. portfolio is the edge fixture's ended session
+  // leaves no width behind → the button ends where its shown label ends. pebble is the edge fixture's ended session
   test("the Orders send button holds the label it shows: the resume tail whole where the button's room holds it beside the name at its floor, else dropped with no blank left, and the head whole, from 1440 to 1920", async () => {
-    const ticks = [["portfolio"], ["harbor", "portfolio"]];
+    const ticks = [["pebble"], ["harbor", "pebble"]];
     const rows = [];
     for (const width of [1440, 1568, 1605, 1645, 1690, 1728, 1920]) {
       for (const names of ticks) {

@@ -20,7 +20,15 @@ IFS=$'\n\t'
 trap 'if ((BASH_SUBSHELL > 0)); then exit 1; fi; exit 0' ERR
 
 # no new item fetch starts after this long → the pass stays bounded however many ids and marks it asks about
-readonly CHECK_BUDGET_S=3
+#   · ATRIUM_QUEUE_CHECK_BUDGET_S sets it in whole seconds, 1 to 30, for a host whose load stretches the pass;
+#     anything else keeps the 3 s default, well inside the host's 60 s Stop-hook timeout
+readonly CHECK_BUDGET_DEFAULT_S=3
+readonly CHECK_BUDGET_MAX_S=30
+CHECK_BUDGET_S="${ATRIUM_QUEUE_CHECK_BUDGET_S:-${CHECK_BUDGET_DEFAULT_S}}"
+if [[ ! "${CHECK_BUDGET_S}" =~ ^[1-9][0-9]?$ ]] || ((CHECK_BUDGET_S > CHECK_BUDGET_MAX_S)); then
+  CHECK_BUDGET_S="${CHECK_BUDGET_DEFAULT_S}"
+fi
+readonly CHECK_BUDGET_S
 readonly CHECK_FETCH_MAX_S=1
 # the nudge stamp's process key when the hook env holds no pid
 readonly NUDGE_NO_PID_KEY=no-pid

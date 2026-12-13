@@ -38,7 +38,18 @@ setup() {
 
 @test "ruff.toml: selects the breakage rule families" {
   [ -f "${RUFF_TOML}" ]
-  run grep -E '^select = \[.*"E9".*"F63".*"F7".*"F82".*\]$' "${RUFF_TOML}"
+  # One family per line in the select list; "F" (all of pyflakes) covers F63, F7 and F82.
+  local family
+  for family in E9 F B PLE; do
+    run grep -E "^ +\"${family}\", +#" "${RUFF_TOML}"
+    [ "${status}" -eq 0 ]
+  done
+}
+
+@test "ruff.toml: shipped code is checked against the daemon's python floor, tests against CI's" {
+  run grep -E '^target-version = "py39"$' "${RUFF_TOML}"
+  [ "${status}" -eq 0 ]
+  run grep -E '^"\*\*/test/\*\*" = "py311"$' "${RUFF_TOML}"
   [ "${status}" -eq 0 ]
 }
 

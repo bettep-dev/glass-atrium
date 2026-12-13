@@ -1,0 +1,11 @@
+# Rendered by scripts/render-systemd-units.sh from [daemon.@JOB@] in config.toml; edits here are overwritten.
+[Unit]
+Description=Glass Atrium @JOB@ (daily at @TIME@)
+
+[Timer]
+OnCalendar=*-*-* @TIME@:00
+Persistent=true
+Unit=@UNIT@.service
+
+[Install]
+WantedBy=timers.target

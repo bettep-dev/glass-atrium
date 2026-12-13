@@ -124,8 +124,8 @@ function buildFlowNodeFromMermaid(
   extracted: ExtractedNode,
   layerScopeId: string,
 ): FlowNode {
-  // description 은 서술이 있는 노드에만 실림 — 빈 문자열을 실으면 패널이 빈 칸을 제목과 함께
-  // 그려 "서술이 없음" 이 "서술을 못 읽음" 처럼 읽힘. 없는 키는 키가 없는 채로 둠.
+  // description rides only on nodes that have one — an empty string would make the panel draw a blank cell under the title,
+  // so "no description" reads like "description unreadable". A missing key stays missing.
   const description = NODE_DESCRIPTIONS[extracted.id];
 
   return {
@@ -198,13 +198,13 @@ function buildSystemDiagrams(options: BuildDiagramsOptions): SystemDiagrams {
   const aggregatedUnmapped = new Set<string>();
 
   for (const src of DIAGRAMS) {
-    // canonical 항목만 그려지는 문자열(drawn)로 치환 — 렌더가 읽는 payload 필드와 legend/클릭 인덱스가 같은 문자열이어야 SVG 와 일치함.
+    // Replace canonical entries with the drawn string — the payload field the render reads and the legend/click index must be the same string to match the SVG.
     const isCanonical = src.slug === CANONICAL_MAP.slug;
     const mermaid = isCanonical ? CANONICAL_MAP.mermaid_drawn : src.mermaid_source;
-    // 제목도 같은 자리에서 갈림 (ADR-16) — SVG 의 aria-label 과 내장 <title> 이 이 문자열을 실으므로
-    // source 제목이 남으면 스크린리더가 그리지 않는 그림(배정에서 끝나는 흐름)을 먼저 읽음.
+    // The title diverges at the same spot (ADR-16) — the SVG's aria-label and embedded <title> carry this string, so
+    // a leftover source title would make a screen reader first read a picture that is not drawn (a flow ending at assignment).
     const title = isCanonical ? CANONICAL_MAP.title ?? src.title : src.title;
-    // 서술도 같은 자리에서 갈림 (ADR-9) — drawn 이 그리지 않는 것을 source 서술이 부르면 a11y 서술이 그림과 어긋남.
+    // The description diverges at the same spot too (ADR-9) — a source description naming what drawn does not draw would put the a11y description out of step with the picture.
     const description = isCanonical ? CANONICAL_MAP.description ?? src.description : src.description;
     const built = buildSingleDiagram(src.slug, title, description, mermaid, logger);
     if (built === null) {
