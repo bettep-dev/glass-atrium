@@ -74,6 +74,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
+- CI runs the monitor's no-database steps (install, offline Prisma generate,
+  both typechecks, production build) on Node 26 as an advisory job; every
+  other monitor job stays on the version in `monitor/.nvmrc`.
 - A browser test's own deadline wait prints the same pending-request lines as a
   browser-library timeout when it expires.
 - The release workflow builds `manifest.json` from the tagged tree, carrying

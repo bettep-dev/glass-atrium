@@ -34,6 +34,8 @@
 #            on every PR; see its own comment for why.
 #            + test-naming-ratchet — likewise unfiltered, on the fast-gate
 #            alone; it gates no other job.
+#            + test-monitor-node26 — the monitor's no-DB steps on Node 26
+#            (advisory / PR-optional, continue-on-error), on the `monitor` filter.
 #   Stage 3  test-e2e (advisory / PR-optional, continue-on-error)
 #   Stage 4  ci-pass — the SINGLE required status check; aggregates the gate.
 
@@ -1199,6 +1201,67 @@ jobs:
           NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
 
   # ---------------------------------------------------------------------------
+  # Monitor on Node 26, WITHOUT a database. monitor/package.json accepts Node
+  # `>=24.0.0`, while every other monitor job installs the version pinned in
+  # monitor/.nvmrc (24) — this is the one job that runs a newer accepted major.
+  # Same service-free sequence as gate-typecheck, then the production build
+  # (tsc emit + asset copy + esbuild bundles + dist prune; nothing connects):
+  #   npm ci → db:generate:offline → typecheck → typecheck:test → build
+  # The node:test suite (Postgres + chromium, test-monitor) stays on the pinned
+  # version only.
+  #
+  # Advisory / PR-optional, wired like test-e2e: job-level continue-on-error and
+  # deliberately absent from ci-pass's `needs`, so a Node 26 failure shows as its
+  # own non-blocking check and never gates ci-pass.
+  # ---------------------------------------------------------------------------
+  test-monitor-node26:
+    name: "test: monitor typecheck + build on Node 26 (no DB, advisory)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    needs: [gate-lint, gate-typecheck, gate-doctor, detect-changes]
+    if: needs.detect-changes.outputs.monitor == 'true'
+    # Advisory / PR-optional: shows as its own non-blocking check and is
+    # excluded from ci-pass's failure gate.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Node 26 in place of monitor/.nvmrc + npm cache + Playwright browser cache.
+      - name: Set up monitor Node (26)
+        uses: ./.github/actions/setup-monitor-node
+        with:
+          node-version: "26"
+
+      # npm ci first: without it the prisma CLI and generated-client deps are
+      # absent, so the next `prisma generate` would fail.
+      - name: Install monitor deps
+        working-directory: monitor
+        run: npm ci
+
+      - name: Generate Prisma client (no DB)
+        working-directory: monitor
+        run: npm run db:generate:offline
+
+      - name: Typecheck
+        working-directory: monitor
+        run: npm run typecheck
+
+      # Separate program (tsconfig.test.json) — tsconfig.json includes src/**/* only,
+      # so the step above never reads a single test file.
+      - name: Typecheck (tests)
+        working-directory: monitor
+        run: npm run typecheck:test
+
+      # Production build: tsc reads the client generated above.
+      - name: Build
+        working-directory: monitor
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
   # Install path, one leg per supported platform (macOS and Linux — install.sh's
   # preflight refuses anything else with EXIT_UNSUPPORTED_OS). No other job runs
   # install.sh: this is the only place the installer is exercised at all. The job
@@ -1588,8 +1651,9 @@ jobs:
   # STAGE 4 — ci-pass: the SINGLE required status check. Runs with always() so
   # it observes every upstream result, then asserts the gate in a bash STEP
   # (not a job-level if:), so a real upstream failure yields a non-zero job exit
-  # the branch protection observes. test-e2e is deliberately NOT in `needs`
-  # (it is advisory/continue-on-error). An allowlist, not a denylist: a needed
+  # the branch protection observes. test-e2e and test-monitor-node26 are
+  # deliberately NOT in `needs` (both are advisory/continue-on-error). An
+  # allowlist, not a denylist: a needed
   # job passes only on 'success', or on 'skipped' where its own `if:` reads a
   # detect-changes output that is 'false'. Any other result fails the gate — a
   # job no hosted runner ever acquired ends with zero steps and a result that is
