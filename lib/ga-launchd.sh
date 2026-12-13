@@ -239,20 +239,27 @@ join_words() {
   printf '%s' "$*"
 }
 
-# ga_daemons_list — the `daemons list` table: per launchd job its switch in config.toml (on / off / always-on) and
-# whether launchd has it loaded right now (loaded / not loaded, or n/a without launchctl, e.g. on Linux). A switch
-# value other than true/false is reported on stderr (the job stays on), and a switch the loaded state disagrees
-# with is named with the command that applies it. Read-only: `launchctl list` is the only launchd call.
+# ga_daemons_list — the `daemons list` table: per job its switch in config.toml (on / off / always-on) and whether
+# the service manager has it loaded right now (loaded / not loaded, or n/a when it cannot be asked). On a launchd
+# host that is `launchctl list`; on a systemd host (ga_scheduler) it is the job's timer or service being active in
+# `systemctl --user list-units`. A switch value other than true/false is reported on stderr (the job stays on),
+# and a switch the loaded state disagrees with is named with the command that applies it. Read-only: that one
+# listing is the only service-manager call.
 ga_daemons_list() {
-  local job label when state loaded verdict warn listing="" can_probe=false
+  local job label when state loaded verdict warn listing="" can_probe=false manager=LAUNCHD
   local -a warnings=() off_but_loaded=() on_but_unloaded=()
   # every substitution here ends in a command that succeeds: bash 3.2 fires an inherited ERR trap inside `$( )`
   # on a failing last command even under `if`, so a failure is carried out as text instead
-  if command -v launchctl >/dev/null 2>&1; then
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    manager=SYSTEMD
+    listing="$(systemd_units_listing)"
+    if [[ "${listing}" == *'#probed' ]]; then can_probe=true; fi
+  elif command -v launchctl >/dev/null 2>&1; then
     listing="$(launchctl list 2>/dev/null && printf '%s' '#probed' || :)"
     if [[ "${listing}" == *'#probed' ]]; then can_probe=true; fi
   fi
-  printf '%-20s %-10s %-11s %s\n' "JOB" "SWITCH" "LAUNCHD" "WHAT IT DOES"
+  printf '%-20s %-10s %-11s %s\n' "JOB" "SWITCH" "${manager}" "WHAT IT DOES"
   for job in "${LAUNCHD_JOBS[@]}"; do
     label="${LAUNCHD_LABEL_PREFIX}.${job}"
     state=always-on
@@ -270,7 +277,12 @@ ga_daemons_list() {
     loaded=n/a
     if "${can_probe}"; then
       loaded="not loaded"
-      if awk -v l="${label}" '$3 == l { found = 1 } END { exit found ? 0 : 1 }' <<<"${listing}"; then loaded=loaded; fi
+      if [[ "${manager}" == SYSTEMD ]]; then
+        # shellcheck disable=SC2310  # pure predicate
+        if systemd_job_is_loaded "${job}" "${listing}"; then loaded=loaded; fi
+      elif awk -v l="${label}" '$3 == l { found = 1 } END { exit found ? 0 : 1 }' <<<"${listing}"; then
+        loaded=loaded
+      fi
       if [[ "${state}" == off && "${loaded}" == loaded ]]; then off_but_loaded+=("${job}"); fi
       if [[ "${state}" != off && "${loaded}" != loaded ]]; then on_but_unloaded+=("${job}"); fi
     fi
@@ -283,7 +295,11 @@ ga_daemons_list() {
     fi
   done
   if ! "${can_probe}"; then
-    printf '\nLAUNCHD n/a: launchctl is not available here (launchd runs only on macOS), so only the switches are shown.\n'
+    if [[ "${manager}" == SYSTEMD ]]; then
+      printf '\nSYSTEMD n/a: systemctl --user could not list the units here (no systemctl, or no user systemd instance for this login), so only the switches are shown.\n'
+    else
+      printf '\nLAUNCHD n/a: launchctl is not available here (launchd runs only on macOS), so only the switches are shown.\n'
+    fi
   fi
   if [[ "${#off_but_loaded[@]}" -gt 0 ]]; then
     printf "\nSwitched off but still loaded: %s — run 'glass-atrium reload-launchd' to unload.\n" "$(join_words "${off_but_loaded[@]}")"

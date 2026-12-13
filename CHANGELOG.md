@@ -151,6 +151,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with no next run, instead of Overdue.
 - `glass-atrium daemons list` shows whether launchd has each job loaded beside
   its switch, and reports a switch value that is neither true nor false.
+- On Linux, `glass-atrium daemons list` shows whether systemd has each job
+  loaded (its timer, or the monitor's service) and names a switch that
+  disagrees, instead of n/a.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
 
