@@ -10,13 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type RouteOptions } from "fastify";
 
-import { registerSurface } from "../src/server/app.js";
 import { disconnectPrisma } from "../src/server/db.js";
-import { type RemoteAccessActs, registerRemoteAdminRoutes } from "../src/server/remote/admin-routes.js";
-import { registerRemoteCliRoutes } from "../src/server/remote/cli-routes.js";
-import { DeviceConnections } from "../src/server/remote/connections.js";
-import { RegistrationCodes } from "../src/server/remote/registration-code.js";
-import { registerRemoteDeviceRoutes } from "../src/server/remote/routes.js";
 import {
   REMOTE_PRE_AUTH_ROUTES,
   REVIEWED_ROUTES,
@@ -24,6 +18,7 @@ import {
   getRouteClass,
   getRouteClassDigest,
 } from "../src/server/remote/route-classes.js";
+import { registerLiveRoutes } from "./lib/live-routes.js";
 
 after(() => disconnectPrisma());
 
@@ -292,39 +287,7 @@ async function collectLiveRoutes(): Promise<Set<string>> {
     for (const method of methods) routes.add(`${String(method).toUpperCase()} ${route.url}`);
   });
   try {
-    await registerSurface(app);
-    const devices = { list: async () => [], revoke: async () => false, revokeAll: async () => [] };
-    const audit = { insertEvent: async () => undefined };
-    const access: RemoteAccessActs = {
-      getConfirmFacts: async () => {
-        throw new Error("the confirm read is not part of this test");
-      },
-      turnOn: async () => ({ outcome: "write_failed", trustedCount: null, trust: null }),
-      trust: async () => ({ outcome: "write_failed", trustedCount: null }),
-      setOff: async () => "write_failed",
-      close: async () => undefined,
-      getSetupFacts: async () => {
-        throw new Error("the setup read is not part of this test");
-      },
-      readCertificate: async () => null,
-      isListening: false,
-      pendingStage: null,
-    };
-    await registerRemoteAdminRoutes(app, {
-      codes: new RegistrationCodes(),
-      devices,
-      connections: new DeviceConnections(),
-      audit,
-      access,
-    });
-    await registerRemoteCliRoutes(app, { devices, connections: new DeviceConnections(), audit });
-    await registerRemoteDeviceRoutes(app, {
-      preAuthRoutes: REMOTE_PRE_AUTH_ROUTES,
-      registration: { codes: new RegistrationCodes(), createDevice: async () => ({ outcome: "cap_reached" }) },
-      device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
-      connections: new DeviceConnections(),
-      audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
-    });
+    await registerLiveRoutes(app);
     await app.ready();
   } finally {
     await app.close();

@@ -24,6 +24,8 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 
 const SUITE_MARKER = `impr-restore-${randomUUID().slice(0, 8)}`;
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
 let app: FastifyInstance;
 let stubDir: string;
@@ -163,7 +165,7 @@ test("POST restore: applied proposal → 200 { status:'restored' } + argv carrie
   rmSync(argvFile, { force: true });
   process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-ok.sh", 0);
 
-  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore` });
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore`, headers: PAGE_HEADERS });
 
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.json(), {
@@ -186,7 +188,7 @@ test("POST restore: update.sh exit 10 → 422 { status:'restore_failed' }", asyn
     `no agents-bak snapshot for cycle-id '${appliedCycleId}'`,
   );
 
-  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore` });
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore`, headers: PAGE_HEADERS });
 
   assert.strictEqual(res.statusCode, 422);
   const body = res.json() as { status: string; id: number; reason: string };
@@ -202,7 +204,7 @@ test("POST restore: pending proposal → 409 { status:'not_restorable' } (no exe
   rmSync(argvFile, { force: true });
   process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-should-not-run.sh", 0);
 
-  const res = await app.inject({ method: "POST", url: `/api/improvement/${pendingId}/restore` });
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${pendingId}/restore`, headers: PAGE_HEADERS });
 
   assert.strictEqual(res.statusCode, 409);
   const body = res.json() as { status: string; id: number };
@@ -213,7 +215,7 @@ test("POST restore: pending proposal → 409 { status:'not_restorable' } (no exe
 
 // An updater-written release record is status='applied' but has no before-image, so the
 // status gate alone lets it through to a doomed exec. The pattern gate must reject it at
-// the API — a CLI caller sees the same 409 the UI would, not a misleading affordance.
+// the API — any caller that reaches the handler sees the 409, not a misleading affordance.
 test("POST restore: updater-written applied row → 409 { status:'not_restorable' } (no exec)", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   rmSync(argvFile, { force: true });
@@ -222,6 +224,7 @@ test("POST restore: updater-written applied row → 409 { status:'not_restorable
   const res = await app.inject({
     method: "POST",
     url: `/api/improvement/${updaterWrittenId}/restore`,
+    headers: PAGE_HEADERS,
   });
 
   assert.strictEqual(res.statusCode, 409);
@@ -238,7 +241,7 @@ test("POST restore: unknown id → 404 { status:'not_found' }", async (t) => {
   rmSync(argvFile, { force: true });
   process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-should-not-run-2.sh", 0);
 
-  const res = await app.inject({ method: "POST", url: "/api/improvement/999999999999/restore" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/999999999999/restore", headers: PAGE_HEADERS });
 
   assert.strictEqual(res.statusCode, 404);
   const body = res.json() as { status: string };
@@ -246,12 +249,26 @@ test("POST restore: unknown id → 404 { status:'not_found' }", async (t) => {
   assert.ok(!existsSync(argvFile), "update.sh must NOT be invoked for an unknown id");
 });
 
+// A header-less local client (a curl, a hook, an agent's shell) is answered by the page-origin
+// hook before the handler: no DB read and no exec, even for a restorable row.
+test("POST restore: header-less caller → 403 { error:'not_page_origin' } (no exec)", async (t) => {
+  if (!dbReady) return t.skip("DB unavailable");
+  rmSync(argvFile, { force: true });
+  process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-should-not-run-3.sh", 0);
+
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore` });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.json(), { error: "not_page_origin" });
+  assert.ok(!existsSync(argvFile), "update.sh must NOT be invoked for a caller that is not the page");
+});
+
 // Infra-class exit (e.g. lock held / missing python3) → 500 restore_error.
 test("POST restore: update.sh infra exit 3 → 500 { status:'restore_error' }", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-infra.sh", 3, "psql: not found");
 
-  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore` });
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore`, headers: PAGE_HEADERS });
 
   assert.strictEqual(res.statusCode, 500);
   const body = res.json() as { status: string; reason: string };
@@ -261,7 +278,7 @@ test("POST restore: update.sh infra exit 3 → 500 { status:'restore_error' }", 
 
 // Non-integer id is rejected before any DB / exec — runs even when the DB is down.
 test("POST restore: non-integer id → 400 { status:'invalid_param' }", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/improvement/abc/restore" });
+  const res = await app.inject({ method: "POST", url: "/api/improvement/abc/restore", headers: PAGE_HEADERS });
   assert.strictEqual(res.statusCode, 400);
   assert.deepStrictEqual(res.json(), { status: "invalid_param", param: "id" });
 });
