@@ -160,6 +160,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   label opens in full on a press.
 - The daemon runs the green test-suite gate before a trial graduation applies a
   single proposal, not only on the batch path; the operator approve stays exempt.
+- `daemon-apply.sh --proposal-id` refuses an auto-tier proposal that no live
+  trial pre-registered (exit 27) unless the monitor's Approve calls it; before,
+  the daemon's default actor applied it without a won trial.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,

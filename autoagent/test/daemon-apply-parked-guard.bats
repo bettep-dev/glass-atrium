@@ -64,12 +64,18 @@ teardown() {
 # install_psql_stub — the status flip logs its bindings AND its statement text (the provenance rows
 # below read both) and returns one id; the record-table probe answers present and the record
 # INSERT returns one id. The Nth single lookup answers from single.rows.N when scripted (a
-# single.rows.N.rc file scripts a query failure instead), else from single.rows.
+# single.rows.N.rc file scripts a query failure instead), else from single.rows. The live-trial read
+# answers a won trial unless STUB_TRIAL says otherwise.
 install_psql_stub() {
   cat >"${STUB}/psql" <<'STUB'
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) — the
+  # machine actor applies no other auto row. STUB_TRIAL=none: no trial names it, the operator's row.
+  *"core.autoagent_trial_ledger"*)
+    [[ "${STUB_TRIAL:-won|}" == none ]] || printf '%s\n' "${STUB_TRIAL:-won|}"
+    ;;
   *"'applied'::core"*)
     printf 'flip: %s\n' "$*" >>"${STUB_PSQL_LOG:?}"
     printf 'flip-sql<<<\n%s\n>>>\n' "${sql}" >>"${STUB_PSQL_LOG}"
@@ -470,7 +476,8 @@ dump_state() {
 @test "provenance: --actor carries the operator token into the flip binding" {
   single_row 205 probe-a "$(landing_diff probe-a)" >"${WORK}/single.rows"
   answer_guard 1 0 "${NO_GUARD}"
-  run_apply --proposal-id 205 --actor monitor-user
+  # the operator's row: no live trial names it
+  STUB_TRIAL=none run_apply --proposal-id 205 --actor monitor-user
 
   [[ "${status}" -eq 0 ]] && was_flipped 205 || {
     dump_state

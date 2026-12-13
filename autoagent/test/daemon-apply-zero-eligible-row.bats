@@ -121,8 +121,8 @@ SH
 
 # make_recording_psql — a psql that logs every call (argv + SQL) to STUB_PSQL_LOG and answers by
 # statement. The backlog SELECT answers per STUB_BACKLOG: `empty`, `fail` (an unreachable server), or
-# N eligible rows; the single lookup answers proposal 401; the flip, record probe and record insert
-# answer healthy. Every row targets STUB_TARGET with the diff STUB_DIFF_B64.
+# N eligible rows; the single lookup answers proposal 401, whose live trial is won; the flip, record
+# probe and record insert answer healthy. Every row targets STUB_TARGET with the diff STUB_DIFF_B64.
 make_recording_psql() {
   local dir="$1"
   # never redirect onto an inherited symlink
@@ -141,6 +141,9 @@ row() {
     "$(b64 "${STUB_TARGET:?}")" "${STUB_DIFF_B64:?}"
 }
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
+  # the machine actor applies no other auto row
+  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
   *"id::text = :'pid'"*) printf '%s|pending|auto|ok\n' "$(row 401)" ;;
   *"ORDER BY cycle_date ASC, id ASC"*)
     case "${STUB_BACKLOG:-empty}" in

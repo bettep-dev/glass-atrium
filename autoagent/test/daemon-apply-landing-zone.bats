@@ -118,13 +118,17 @@ EOF
 }
 
 # install_psql_stub — the PG stand-in for the single path: the id lookup answers
-# the per-test row file; the status flip, record-table probe, record insert and
-# stale-drain step each answer as a healthy database would.
+# the per-test row file; the live-trial read answers a won trial; the status flip,
+# record-table probe, record insert and stale-drain step each answer as a healthy
+# database would.
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
+  # the machine actor applies no other auto row
+  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
   *"'applied'::core"*) printf '1\n' ;;
   *"to_regclass('core.autoagent_apply_records')"*) printf 't\n' ;;
   *"INSERT INTO core.autoagent_apply_records"*) printf '1\n' ;;

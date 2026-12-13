@@ -86,6 +86,8 @@
 #   `auto` row only; a non-auto row is refused (exit 28), so a safety/user-tier
 #   proposal lands only through the click. A proposal a live trial pre-registered
 #   is not the click's to apply: its trial's decision state picks the actor (exit 27).
+#   An `auto` row no live trial pre-registered is the click's alone: any other
+#   actor is refused (exit 27), so the machine actor applies a won trial's row only.
 #   Selection: id=N only; the shell then branches on the row's status, the record
 #   table, its live trial's decision state, its approval tier and its generation
 #   outcome (exits 21/19/23/8/25/27/28/20 below).
@@ -256,12 +258,15 @@
 #          Does NOT collide with 0/2-25.
 #
 # Live-trial exit code (assert_trial_decision_state — every --proposal-id selection, a dry run and the
-# --auto-regen re-select included; a proposal no live pre-registration names is not judged):
+# --auto-regen re-select included):
 #     27 — --proposal-id: REFUSED on the decision state of the live trial that pre-registered the
 #          proposal, the leg named on stderr. open (no decision row) and decided without a win refuse
-#          every actor; won refuses every actor but the machine one, the cycle's graduation. A state
-#          read that fails or answers anything but one state line exits 27 too, never read as "no
-#          trial". Nothing applied, row left as it was. Does NOT collide with 0/2-26.
+#          every actor; won refuses every actor but the machine one, the cycle's graduation. No live
+#          pre-registration at all: an `auto` row is refused to every actor but monitor-user (the
+#          machine actor applies a won trial's row only); monitor-user applies it as its click, and
+#          a non-auto row is left to the tier gate (28). A state read that fails or answers anything
+#          but one state line exits 27 too, never read as "no trial". Nothing applied, row left as
+#          it was. Does NOT collide with 0/2-26.
 #
 # Approval-tier exit code (assert_approval_tier — every --proposal-id selection, a dry run and the
 # --auto-regen re-select included):
@@ -269,7 +274,8 @@
 #          alone (the click is the safety gate's human decision); every other actor, the machine
 #          default and graduation included, is refused. An empty tier field (an unreadable lookup)
 #          refuses every actor. Checked after the live-trial read (a non-auto row is never
-#          pre-registered, so 27 and 28 never compete on a real row) and ahead of the parked guard,
+#          pre-registered, and the no-trial leg of 27 judges `auto` rows only, so 27 and 28 never
+#          compete on a real row) and ahead of the parked guard,
 #          so a refused leg makes no psycopg connect. Nothing applied, row left as it was.
 #          Does NOT collide with 0/2-27.
 #
@@ -1349,19 +1355,24 @@ select_single_proposal() {
     if [[ "${DRY_RUN}" -eq 0 ]]; then
         assert_apply_record_table
     fi
-    assert_trial_decision_state
+    assert_trial_decision_state "${approval_tier}"
     assert_expected_diff "${diff_b64}"
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
 }
 
-# assert_trial_decision_state — exit 27 unless the live trial that pre-registered PROPOSAL_ID lets
-# REVIEW_ACTOR apply it: no such trial → any actor · won → the machine actor alone, the cycle's
-# graduation, carrying the pre-registered hash its landing must match (TRIAL_TEXT_SHA256) · open
-# or decided without a win → nobody. The row's status adds no leg: a won row
-# drained to snoozed is still the machine actor's alone. A read that fails or answers anything but
-# one state line is refused too — a trial that cannot be read is never "no trial".
+# assert_trial_decision_state TIER — exit 27 unless the live trial that pre-registered PROPOSAL_ID lets
+# REVIEW_ACTOR apply it: won → the machine actor alone, the cycle's graduation, carrying the
+# pre-registered hash its landing must match (TRIAL_TEXT_SHA256) · open or decided without a win →
+# nobody · no such trial, TIER auto → monitor-user alone · no such trial, any other TIER → not
+# judged here, the tier gate's (assert_approval_tier, exit 28).
+# Why the machine actor needs the trial: the cycle stores an `auto` row pending only with its
+# pre-registration, and graduation of a win is the machine actor's one apply call, so a
+# machine-actor call on an `auto` row no trial names is not the cycle's.
+# The row's status adds no leg: a won row drained to snoozed is still the machine actor's alone.
+# A read that fails or answers anything but one state line is refused too — a trial that cannot
+# be read is never "no trial".
 # Both lines from a subshell, for assert_approval_tier's reason: an EINTR'd in-shell printf would exit 1.
 assert_trial_decision_state() {
     local answer leg grammar='^(open|won|decided)\|[0-9a-f]*$'
@@ -1379,7 +1390,10 @@ assert_trial_decision_state() {
             if [[ -n "${EXPECT_TEXT_SHA256}" ]]; then
                 refuse_unexpected_row 'no live trial names it now'
             fi
-            return 0
+            if [[ "${REVIEW_ACTOR}" == monitor-user || "$1" != auto ]]; then
+                return 0
+            fi
+            leg="no live trial pre-registered it — actor ${REVIEW_ACTOR} applies a won trial's proposal only, and a row without a trial is monitor-user's to apply"
             ;;
         won)
             if [[ "${REVIEW_ACTOR}" == "${REVIEW_ACTOR_FLIP}" ]]; then
@@ -1389,12 +1403,12 @@ assert_trial_decision_state() {
                 fi
                 return 0
             fi
-            leg="won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
+            leg="its live trial is won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
             ;;
-        open) leg='open — no decision yet, no actor applies it' ;;
-        *) leg='decided without a win — no actor applies it' ;;
+        open) leg='its live trial is open — no decision yet, no actor applies it' ;;
+        *) leg='its live trial is decided without a win — no actor applies it' ;;
     esac
-    (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — its live trial is %s; nothing applied, row left as it was\n' \
+    (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
         "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "${leg}") >&2 || true # GA-ABSORB[handled@exit 27]: the exit is the verdict
     exit 27
 }
@@ -2707,7 +2721,8 @@ emit_zero_eligible_row() {
 #   SINGLE   = --proposal-id N: exactly one proposal; pre_verify gate bypassed,
 #              tier gate bypassed for monitor-user alone (its click is the
 #              user's approval), any other actor refused on a non-auto tier
-#              (exit 28). Highest priority.
+#              (exit 28) and on an auto row no live trial pre-registered
+#              (exit 27). Highest priority.
 #   BACKLOG  = cross-cycle PG backlog (oldest-first) — the default cron path.
 #   REPORT   = today's JSON report (when psql absent or dry-run).
 # PATCH_SOURCE drives the loud-fail contract: backlog AND single sources enforce

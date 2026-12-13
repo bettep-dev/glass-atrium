@@ -28,6 +28,9 @@ ADDED_LINE='record probe insertion'
 # The pre-registered text hash the decision-state stand-in answers beside a trial's state: the
 # probe insertion's own canary text (its added line, newline-ended), so a won offset_diff lands.
 TRIAL_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(f"{sys.argv[1]}\n".encode()).hexdigest())' "${ADDED_LINE}")"
+# The decision-state answer of a won trial whose pre-registration holds no text hash: what lets the
+# machine actor apply a row here whose landed text is not the row's subject (those rows pass TRIAL_SHA).
+WON_TRIAL='won|'
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
@@ -65,7 +68,8 @@ teardown() {
 # INSERT lands as one file per name (byte-exact, multi-line safe) with the statement text beside it.
 # STUB_PROBE answers the table probe (t | f | error); STUB_INSERT=error refuses the INSERT.
 # STUB_TRIAL answers the live-trial decision-state read: none (default) = no pre-registration names
-# the row · error = the read fails · any other value = the answer line itself.
+# the row, which only the operator applies · error = the read fails · any other value = the answer
+# line itself.
 # STUB_TIER is the looked-up row's approval tier (default auto; set but empty = an unreadable field).
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
@@ -277,7 +281,7 @@ has_abort_row() {
 }
 
 @test "a landed apply records the before-to-after diff and both whole-file digests in the applied row and the database record" {
-  run_apply offset_diff --proposal-id "${ROW_ID}"
+  STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
     return 1
@@ -316,7 +320,7 @@ has_abort_row() {
 }
 
 @test "the record statement carries no value: every value reaches psql as a -v binding" {
-  run_apply offset_diff --proposal-id "${ROW_ID}"
+  STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
     return 1
@@ -345,7 +349,7 @@ has_abort_row() {
     name="${row%%|*}"
     diff_fn="${row#*|}"
     cp -p -- "${BEFORE}" "${PROBE}"
-    run_apply "${diff_fn}" --proposal-id "${ROW_ID}"
+    STUB_TRIAL="${WON_TRIAL}" run_apply "${diff_fn}" --proposal-id "${ROW_ID}"
     [[ "${status}" -eq 9 ]] || {
       echo "${name}: ${output}"
       return 1
@@ -362,7 +366,7 @@ has_abort_row() {
 }
 
 @test "the already-applied regen arm flips the row and writes no record" {
-  run_apply stale_diff --proposal-id "${ROW_ID}" --auto-regen
+  STUB_TRIAL="${WON_TRIAL}" run_apply stale_diff --proposal-id "${ROW_ID}" --auto-regen
   [[ "${status}" -eq 12 ]] || {
     echo "${output}"
     return 1
@@ -416,7 +420,7 @@ has_abort_row() {
 @test "a dry run never probes the record table" {
   : >"${PG}/psql.log"
   # absent table → a probe that ran ends the dry run with exit 25
-  STUB_PROBE=f run_apply offset_diff --proposal-id "${ROW_ID}" --dry-run
+  STUB_PROBE=f STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}" --dry-run
   [[ "${status}" -eq 0 && "${output}" == *"processed=1"* ]] || {
     echo "the dry run failed or reached no row: ${output}"
     return 1
@@ -429,7 +433,7 @@ has_abort_row() {
 }
 
 @test "a failed record insert keeps the row applied and the JSONL record, and exits 26" {
-  STUB_INSERT=error run_apply offset_diff --proposal-id "${ROW_ID}"
+  STUB_INSERT=error STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 26 ]] || {
     echo "${output}"
     return 1
@@ -463,7 +467,7 @@ has_abort_row() {
     # shellcheck disable=SC2016  # $0 expands inside the written stub, not here
     printf '#!/usr/bin/env bash\n%s\n' 'case "$0" in *shasum) echo "deadbeef  -" ;; *) exit 2 ;; esac' >"${stub_tool}"
     chmod +x "${stub_tool}"
-    run_apply offset_diff --proposal-id "${ROW_ID}"
+    STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
     if ga_guard_path "${stub_tool}"; then rm -f -- "${stub_tool:?}"; fi
     [[ "${status}" -eq 26 ]] || {
       echo "${name}: ${output}"
@@ -484,7 +488,7 @@ has_abort_row() {
   done
 }
 
-@test "a live trial's decision state picks who may apply its proposal, and a proposal no trial pre-registered applies as before" {
+@test "a live trial's decision state picks who may apply its proposal, and a proposal no trial pre-registered applies for the operator alone" {
   # name | trial state | actor | exit | row status after | records written | the leg stderr names
   local rows=(
     "open, the machine actor|open|daemon-apply-flip|27|pending|0|live trial is open"
@@ -493,7 +497,7 @@ has_abort_row() {
     "won, the operator|won|monitor-user|27|pending|0|live trial is won"
     "decided without a win, the machine actor|decided|daemon-apply-flip|27|pending|0|live trial is decided without a win"
     "decided without a win, the operator|decided|monitor-user|27|pending|0|live trial is decided without a win"
-    "no pre-registration, the machine actor|none|daemon-apply-flip|0|applied|1|"
+    "no pre-registration, the machine actor|none|daemon-apply-flip|27|pending|0|no live trial pre-registered it"
     "no pre-registration, the operator|none|monitor-user|0|applied|1|"
   )
   local row name state actor code row_status records leg answer changed
@@ -513,6 +517,62 @@ has_abort_row() {
     changed=1
     if cmp -s "${PROBE}" "${BEFORE}"; then changed=0; fi
     [[ "${changed}" -eq "${records}" ]] || {
+      echo "${name}: target changed=${changed}: ${output}"
+      return 1
+    }
+    [[ "$(cat "${PG}/row-status")" == "${row_status}" && "$(insert_count)" -eq "${records}" ]] || {
+      echo "${name}: row $(cat "${PG}/row-status"), records $(insert_count): ${output}"
+      return 1
+    }
+  done
+}
+
+# The cycle stores an auto row pending only beside its pre-registration, and calls the apply as the
+# machine actor only for a won trial: an auto row no trial names reaches the apply through the
+# operator's approval alone, on every flag the single path takes.
+@test "an auto proposal no live trial pre-registered is refused to the machine actor on every single-path flag, and applies for the operator" {
+  # name | flags | exit | row status after | records written | target changed
+  local rows=(
+    "the default actor||27|pending|0|0"
+    "the machine actor named|--actor daemon-apply-flip|27|pending|0|0"
+    "the default actor, a dry run|--dry-run|27|pending|0|0"
+    "the default actor, the regenerating path|--auto-regen|27|pending|0|0"
+    "the operator|--actor monitor-user|0|applied|1|1"
+    "the operator, a dry run|--actor monitor-user --dry-run|0|pending|0|0"
+  )
+  local row name flags code row_status records landed changed args
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name flags code row_status records landed <<<"${row}"
+    cp -p -- "${BEFORE}" "${PROBE}"
+    printf 'pending' >"${PG}/row-status"
+    : >"${PG}/inserts"
+    : >"${PG}/psql.log"
+    : >"$(applied_log_path)"
+    args=()
+    IFS=' ' read -r -a args <<<"${flags}"
+    STUB_TRIAL=none run_apply offset_diff --proposal-id "${ROW_ID}" ${args[@]+"${args[@]}"}
+    [[ "${status}" -eq "${code}" ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    if [[ "${code}" -eq 27 ]]; then
+      [[ "${output}" == *"REFUSED proposal id=${ROW_ID} actor=daemon-apply-flip — no live trial pre-registered it"*"; nothing applied, row left as it was"* ]] || {
+        echo "${name}: refusal line: ${output}"
+        return 1
+      }
+      # refused at the selection: no flip, no stale count, no record statement reached the database
+      if grep -q -e "'applied'::core" -e 'stale_attempt_count' -e 'INSERT INTO core.autoagent_apply_records' "${PG}/psql.log"; then
+        echo "${name}: a writing statement reached psql: $(cat "${PG}/psql.log")"
+        return 1
+      fi
+      [[ "$(applied_row_count)" -eq 0 && ! -s "$(applied_log_path)" ]] || {
+        echo "${name}: the applied log holds a row: $(cat "$(applied_log_path)")"
+        return 1
+      }
+    fi
+    changed=1
+    if cmp -s "${PROBE}" "${BEFORE}"; then changed=0; fi
+    [[ "${changed}" -eq "${landed}" ]] || {
       echo "${name}: target changed=${changed}: ${output}"
       return 1
     }
