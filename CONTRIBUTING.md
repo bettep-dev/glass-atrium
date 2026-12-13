@@ -178,6 +178,36 @@ a conflicted region requires. The pair below is the repair that works:
    a green suite afterwards does not, since it cannot distinguish a resolved
    region from an untouched one.
 
+## Database migrations
+
+`glass-atrium update` applies pending migrations while the old monitor server is
+still running, and restarts it only afterwards. A migration that drops or renames
+something the old server reads (a column, a constraint, a table, a type or enum
+value) leaves that server failing every such request until the restart. Ship such
+a change as an **expand → contract** pair over two releases:
+
+1. **Expand** (release N): the code stops reading and writing the thing, and any
+   schema it moves to is added. Ship a migration for this half even when it changes
+   no schema; its SQL can be a comment saying which reads stopped.
+2. **Contract** (a later release): the migration drops or renames it, and carries
+   one marker line naming the expand half's migration directory:
+
+   ```sql
+   -- contract-of: 20270101000000_stop_reading_queue_item_flag
+   ALTER TABLE "monitor"."queue_items" DROP COLUMN "flag";
+   ```
+
+Before any file is swapped, the updater runs `scripts/check-migration-contract.py`
+over the arriving migrations and refuses (exit 20, nothing applied) a destructive
+one that has no marker, or whose expand half is not installed yet or arrives in the
+same update. `ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1` applies past it, for an
+operator who stops the monitor first. A constraint dropped and added again under
+the same name in one file is a replacement and passes. `glass-atrium db-setup`, the
+first-install path, runs no check: no old server is running then.
+`scripts/test/check-migration-contract.bats` runs the same rule over the tree, so a
+new unpaired destructive migration fails CI; the migrations written before the
+rule existed are exempt.
+
 ## Before you push
 
 - `./scripts/generate-manifest.sh` — regenerate `manifest.json` if you touched

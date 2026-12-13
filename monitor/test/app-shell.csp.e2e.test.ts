@@ -16,7 +16,7 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, BrowserContext, Page, Request } from "playwright";
 import { chromium } from "playwright";
 
-import { openPage } from "./lib/page-open.js";
+import { openPage, printPendingRequests } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -128,7 +128,9 @@ async function waitForSettled({ page, pending }: Shell): Promise<void> {
     const isQuiet = pending.size === 0 && !isBusy;
     if (isQuiet && wasQuiet) return;
     wasQuiet = isQuiet;
-    assert.ok(Date.now() < deadline, `page never settled — ${pending.size} requests in flight (${[...pending].map((request) => new URL(request.url()).host).join(", ")}), busy region ${isBusy}`);
+    const hasExpired = Date.now() >= deadline;
+    if (hasExpired) printPendingRequests("waitForSettled");
+    assert.ok(!hasExpired, `page never settled — ${pending.size} requests in flight (${[...pending].map((request) => new URL(request.url()).host).join(", ")}), busy region ${isBusy}`);
   }
 }
 

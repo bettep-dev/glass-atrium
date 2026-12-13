@@ -361,9 +361,13 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
-              # scripts/test runs this composite's step body against stubs. Pinned by
+              # scripts/test runs these composites' step bodies against stubs. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
+              # scripts/test/check-migration-contract.bats reads every migration (the pairing
+              # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'monitor/prisma/migrations/**'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -391,9 +395,10 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
-              # The Playwright install test-monitor and test-e2e run. Pinned by
-              # scripts/test/ci-change-filter-coverage.bats.
+              # The Playwright install and the Postgres setup test-monitor and test-e2e run.
+              # Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
               - '**'
@@ -556,10 +561,29 @@ jobs:
       # One leg, before the bats step → same ordering reason as the absorption audit.
       # Change-conditional → skipped when detect-changes reports no bash change.
       # Selected files ↔ bash filter globs: all match; only the launcher is pinned (ci-change-filter-coverage.bats).
-      - name: ShellCheck SC2115 over tracked shell files (blocking)
+      # Pinned → the same release archive and sha256 as gate-lint's (scripts/test/ci-lint-tool-pin.bats keeps the
+      # two equal), so a runner image bump cannot move what the SC2115 step finds.
+      - name: Install pinned shellcheck for the SC2115 step
+        id: sc2115-shellcheck
         if: matrix.root == 'scripts/test'
         run: |
-          shellcheck --version
+          set -Eeuo pipefail
+          readonly shellcheck_version=v0.12.0
+          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          bin_dir="${RUNNER_TEMP}/sc2115-bin"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "${shellcheck_sha256}" shellcheck.tar.xz | sha256sum -c -
+          mkdir -p "${bin_dir}"
+          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          echo "SC2115_SHELLCHECK=${bin_dir}/shellcheck" >>"${GITHUB_ENV}"
+
+      - name: ShellCheck SC2115 over tracked shell files (blocking)
+        id: sc2115
+        if: matrix.root == 'scripts/test'
+        run: |
+          "${SC2115_SHELLCHECK:?}" --version
           shebang_re='^#!.*[/[:space:]](ba|da|k)?sh([[:space:]]|$)'
           tracked="$(mktemp)"
           selected="$(mktemp)"
@@ -576,7 +600,7 @@ jobs:
             echo "::error::SC2115 step selected no tracked shell file"
             exit 1
           fi
-          xargs -0 shellcheck --include=SC2115 <"${selected}"
+          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}"
 
       # Delete-target audit (scripts/audit-rm.sh) → BLOCKING: an unconverted site or a grammar reject exits 1.
       # Scope + every tracked shell file it does not read → the scripts/audit-rm.sh header.
@@ -1024,8 +1048,10 @@ jobs:
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
       # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite also
-      # replaces the old single-shot psql probe with a pg_isready retry loop.
+      # replaces the old single-shot psql probe with a pg_isready retry loop. The
+      # step bound outlasts its two bounded apt attempts, their cleanup and that loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # oss-db-setup.sh runs `npm ci` + renders monitor/.env + createdb (main +
@@ -1066,6 +1092,19 @@ jobs:
           # Published from here rather than written as a step-level `env:` literal so
           # the peer-auth role always matches the runner's actual OS user.
           echo "MONITOR_TEST_DATABASE_URL=$TEST_DB_URL" >>"$GITHUB_ENV"
+
+      # The schema-absent database the reject-buckets and loop-suppression route suites read through
+      # MONITOR_TEST_LABEL_ABSENT_DATABASE_URL; unset, their two rows skip. The script applies every
+      # migration but the ones it lists, as raw SQL, and fails when a later one cannot apply there.
+      # Built on every leg: the shard split, not this step, decides which leg runs those files.
+      - name: Create the schema-absent test database
+        working-directory: monitor
+        env:
+          LABEL_ABSENT_DB: glass_atrium_test_label_absent
+        run: |
+          set -Eeuo pipefail
+          PGHOST=/tmp bash scripts/create-label-absent-db.sh "$LABEL_ABSENT_DB"
+          echo "MONITOR_TEST_LABEL_ABSENT_DATABASE_URL=postgresql://$(id -un)@localhost/${LABEL_ABSENT_DB}?host=/tmp" >>"$GITHUB_ENV"
 
       # MONITOR_TEST_DATABASE_URL (published into GITHUB_ENV by the create step) is the
       # only sanctioned way to point the suite at a database; test/lib/select-test-db.ts
@@ -1413,10 +1452,11 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # Native peer-auth Postgres on the /tmp socket — same contract as
-      # test-monitor; the composite replaces the single-shot psql probe with a
-      # pg_isready retry loop.
+      # Native peer-auth Postgres on the /tmp socket — same contract and step
+      # bound as test-monitor; the composite replaces the single-shot psql probe
+      # with a pg_isready retry loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # The script clones THIS repo, so the live `glass_atrium` DB it diffs
