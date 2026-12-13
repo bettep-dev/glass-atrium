@@ -2,6 +2,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from "fastify";
 
+import { OWNER_SESSION_ERROR, hasOwnerSession } from "../owner-session.js";
 import { MUTATION_METHODS, type PageOriginSignal, getLoopbackPageOrigins, getPageOriginSignal, isPageRead } from "../request-guards.js";
 
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
@@ -41,23 +42,35 @@ export function buildHostAllowlistHook(port: number): onRequestAsyncHookHandler 
  * An owner read returns every session's full id, the owner's answers and the lines a secret scan held back,
  * so a caller that sends no page signal gets none of it.
  * Safe only behind the Host allowlist — a DNS-rebound page sends same-origin fetch metadata and is stopped by the Host check.
+ * On the loopback instance the request must also carry this start's page session (owner-session.ts): 403 owner_session without it.
  */
 export function buildPageOriginHook(pageOrigins: ReadonlySet<string>): onRequestAsyncHookHandler {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     const origins = getListenerContext(request)?.getPageOrigins() ?? pageOrigins;
     if (!MUTATION_METHODS.has(request.method)) {
-      if (isPageRead(request.headers, origins)) return;
-      request.log.warn({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner read refused: not from the monitor page");
-      return reply.code(403).send({ error: "not_page_origin" });
+      if (!isPageRead(request.headers, origins)) {
+        request.log.warn({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner read refused: not from the monitor page");
+        return reply.code(403).send({ error: "not_page_origin" });
+      }
+      return refuseWithoutSession(request, reply);
     }
     const signal = getPageOriginSignal(request.headers, origins);
     if (signal === null) {
       request.log.warn({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner mutation refused: not from the monitor page");
       return reply.code(403).send({ error: "not_page_origin" });
     }
+    const refusal = refuseWithoutSession(request, reply);
+    if (refusal !== undefined) return refusal;
     // carrier field, not a Fastify decoration → same shape as AuditChangeCarrier; read only by the owner handlers
     (request as FastifyRequest & PageOriginCarrier).pageOriginSignal = signal;
   };
+}
+
+// info, not warn → a tab left open across a monitor restart sends one such request, then renews and retries
+function refuseWithoutSession(request: FastifyRequest, reply: FastifyReply): FastifyReply | undefined {
+  if (hasOwnerSession(request)) return undefined;
+  request.log.info({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner request refused: no page session from this start");
+  return reply.code(403).send({ error: OWNER_SESSION_ERROR });
 }
 
 /** Origins the monitor page is served from: every allowlisted loopback name at the monitor port, plain http. */

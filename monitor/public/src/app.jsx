@@ -287,6 +287,8 @@ function agentsToNavBadges(agentsState) {
 
 // remote device page — the shared CSRF wrapper goes in before any screen sends a mutation; no UI (a sandbox reading NAV) → loopback
 window.UI?.installRemoteFetch(window);
+// the Mac's own page — a request refused for its page session renews it and is sent once more; the remote page has its device session instead
+window.UI?.installOwnerFetch(window);
 const IS_REMOTE_PAGE = window.UI?.isRemotePage(window.location) === true;
 const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : NAV;
 // index.html's declaration (1280) → tablets and phones in landscape; a phone screen under 640 lays every route out at the device width

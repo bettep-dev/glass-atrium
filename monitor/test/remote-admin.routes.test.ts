@@ -42,6 +42,7 @@ import { createDevice, findActiveDevice, listActiveDevices, revokeAllDevices, re
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { createStandInTls } from "./lib/remote-tls.js";
+import { getOwnerCookie } from "./lib/owner-session.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -160,6 +161,7 @@ before(async () => {
   ca = await createStandInTls({ isCa: true });
   app = await buildApp(PORT, { admin: buildAdminDeps() });
   await app.ready();
+  pageCookie = await getOwnerCookie(app, `127.0.0.1:${PORT}`);
 });
 
 // a fresh limiter window per case → no case inherits another's open budget
@@ -223,8 +225,12 @@ async function trackOpenSocket(deviceId: bigint): Promise<net.Socket> {
   return socket;
 }
 
+// set once the app is built: the page loaded the shell before it sent any request, so each one carries this start's page session
+let pageCookie = "";
+
 function callAdmin(request: { method: InjectOptions["method"]; url: string; headers?: Record<string, string>; payload?: string }) {
-  return app.inject({ method: request.method, url: request.url, headers: request.headers ?? MAC_PAGE, ...(request.payload === undefined ? {} : { payload: request.payload }) });
+  const headers = { ...(request.headers ?? MAC_PAGE), cookie: pageCookie };
+  return app.inject({ method: request.method, url: request.url, headers, ...(request.payload === undefined ? {} : { payload: request.payload }) });
 }
 
 const ROUTES: { name: string; method: InjectOptions["method"]; getUrl: (id: bigint) => string }[] = [
@@ -304,6 +310,27 @@ describe("every admin route", () => {
           const response = await callAdmin({ method: route.method, url: route.getUrl(device.id), headers: refusal.headers });
           assert.equal(response.statusCode, 403, `${route.name} / ${refusal.name}: ${response.body}`);
           assert.ok(!("code" in JSON.parse(response.body)), `${route.name} / ${refusal.name}`);
+        }
+      }
+      assert.deepEqual([openedCodes, trail, (await listActiveDevices(db)).map((entry) => entry.id)], [[], [], [device.id]]);
+    });
+  });
+
+  test("refuses the page's own headers without this start's page session with 403 owner_session, and changes nothing", async () => {
+    const [name = "", value = ""] = pageCookie.split("=");
+    const sessions: { name: string; cookie?: string }[] = [
+      { name: "no cookie" },
+      { name: "another value under the cookie's name", cookie: `${name}=${"A".repeat(value.length)}` },
+      { name: "the value under another port's name", cookie: `ga_owner_16145=${value}` },
+      { name: "an empty value", cookie: `${name}=` },
+    ];
+    await runRolledBack(async () => {
+      const device = await addDevice("Owner iPhone");
+      for (const route of ROUTES) {
+        for (const session of sessions) {
+          const headers = session.cookie === undefined ? MAC_PAGE : { ...MAC_PAGE, cookie: session.cookie };
+          const response = await app.inject({ method: route.method, url: route.getUrl(device.id), headers });
+          assert.deepEqual([response.statusCode, JSON.parse(response.body)], [403, { error: "owner_session" }], `${route.name} / ${session.name}`);
         }
       }
       assert.deepEqual([openedCodes, trail, (await listActiveDevices(db)).map((entry) => entry.id)], [[], [], [device.id]]);

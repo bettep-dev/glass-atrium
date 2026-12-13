@@ -2500,6 +2500,52 @@ function readRemoteSession() {
   return remoteSession === null ? Promise.resolve(null) : remoteSession.read();
 }
 
+// loopback page (the Mac's own) — an owner route answers this when the page's session is absent or from an earlier monitor start
+const OWNER_PAGE = {
+  SHELL_URL: "/",
+  SESSION_ERROR: "owner_session",
+};
+
+/**
+ * Loopback page only: wraps the window's fetch so a same-origin request refused for its page session is sent once more
+ * after one shell re-read, which sets the session again → a tab left open across a monitor restart keeps working, no screen handles it.
+ * Re-reads in flight are joined; a failed re-read hands the first answer back.
+ */
+function installOwnerFetch(win = window) {
+  if (isRemotePage(win.location)) return;
+  const browserFetch = win.fetch.bind(win);
+  let renewal = null;
+  const renewSession = () => {
+    renewal ??= browserFetch(OWNER_PAGE.SHELL_URL, { cache: "no-store" })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        renewal = null;
+      });
+    return renewal;
+  };
+  win.fetch = (input, init) =>
+    browserFetch(input, init).then((response) => {
+      // every screen sends a URL and reusable init; a Request's body is spent by its first send, so one is never sent again
+      if (response.status !== 403 || typeof input !== "string" || !isOwnPath(input, win.location)) return response;
+      return isSessionRefusal(response)
+        .then((refused) => refused && renewSession())
+        .then((renewed) => (renewed ? browserFetch(input, init) : response));
+    });
+}
+
+function isOwnPath(input, location) {
+  return new URL(input, location.origin).origin === location.origin;
+}
+
+async function isSessionRefusal(response) {
+  try {
+    return (await response.clone().json())?.error === OWNER_PAGE.SESSION_ERROR;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Shared freshness stamp — hidden while the settled read is fresh or a first read is in flight (the paired Refresh label reads "Loading…");
  * otherwise the unread note or the read's age, "Last known" only over data still held.
@@ -3409,7 +3455,7 @@ window.UI = {
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead,
-  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession,
+  REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,

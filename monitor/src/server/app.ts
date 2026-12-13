@@ -14,6 +14,7 @@ import { registerAuditLogHook } from "./middleware/audit-log.js";
 import { registerRequestGuards } from "./request-guards.js";
 import { FRAME_DENY_HEADERS } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { createOwnerSession, setOwnerSession } from "./owner-session.js";
 import { type ListenerContext, buildHostAllowlistHook, getPageOrigins, setListenerContext } from "./queue/request-gate.js";
 import { type RemoteAdminDeps, registerRemoteAdminRoutes } from "./remote/admin-routes.js";
 import { registerRemoteCliRoutes } from "./remote/cli-routes.js";
@@ -40,6 +41,9 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
   // Before every route → the queue plugin copies the parsers the guards leave (text/plain removed) at its load
   // an Origin-only browser request passes only from the page's own origins at this port
   registerRequestGuards(app, getPageOrigins(port));
+
+  // before the routes → every owner route below asks for the session the shell document sets; new on each start
+  setOwnerSession(app, createOwnerSession(port), getPageOrigins(port));
 
   await registerSurface(app);
   if (options.admin !== undefined) {
