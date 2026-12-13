@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -72,7 +72,7 @@ _LIVE_PROPOSAL = {
     "generator_input_version": "gen-inputs-2",
 }
 _METRIC_KEY = "budget_overage"
-_DETECTION_START = datetime(2026, 9, 27, tzinfo=timezone.utc)
+_DETECTION_START = datetime(2026, 9, 27, tzinfo=UTC)
 _PAYLOAD = SimpleNamespace(
     # an A/A arm-difference design-effect row in the writer's shape
     DESIGN_EFFECT={

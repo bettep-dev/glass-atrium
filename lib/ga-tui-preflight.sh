@@ -1541,7 +1541,7 @@ EOF
     [[ "${pg_guard_rc}" -eq 0 ]] || return "${pg_guard_rc}"
 
     # (A3) initialize an UNINITIALIZED cluster data dir (identical rationale to the scroll path) —
-    # the "@18 install 중단" data-dir fallback. UNCOUNTED extra step (clamp-absorbed), gated on the
+    # the "@18 install aborted" data-dir fallback. UNCOUNTED extra step (clamp-absorbed), gated on the
     # PG_VERSION marker so a re-run / non-brew cluster is a no-op.
     if [[ "$(ga_pg_data_dir_initialized)" == "no" ]]; then
       preflight_panel_step_or_bail "postgres: initialize data dir" "" "$(ga_cmd_pg_initdb)" || return $?

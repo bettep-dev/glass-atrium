@@ -1,4 +1,4 @@
-// 위키 화면 — wiki.* + core.daemon_runs PG 소스 (파일시스템 비결합). 알람 레인 + 타일 밴드 + 열린 상태 행 + 상세 디스클로저.
+// Wiki screen — wiki.* + core.daemon_runs PG sources (decoupled from the filesystem). Alarm lane + tile band + open-state rows + detail disclosure.
 const {
 	useState: useStateW,
 	useEffect: useEffectW,
@@ -6,18 +6,18 @@ const {
 	useMemo: useMemoW,
 } = React;
 
-// 사이클 기간 allowlist — server ALLOWED_WIKI_DAYS 와 정합 (routes/wiki.ts).
+// Cycle period allowlist — matches server ALLOWED_WIKI_DAYS (routes/wiki.ts).
 const WIKI_CYCLE_DAYS = 30;
 
-// 실행 표 기간 allowlist — server allowlist 와 정합 (routes/health.ts).
+// Run table period allowlist — matches the server allowlist (routes/health.ts).
 const WIKI_REPORT_DAYS_CHOICES = [
 	{ key: 7, label: "7d" },
 	{ key: 30, label: "30d" },
 	{ key: 90, label: "90d" },
 ];
 
-// 희소 데이터 공용 임계 — 비0 포인트가 이 값 미만이면 넓은 빈 차트 대신 compact stat 으로 대체 (A4 통일).
-// 종전 KPI spark(≥2) · SparseTrendW(<3) · throughput(<3) 불일치를 단일 기준으로 정합.
+// Shared sparse-data threshold — below this many non-zero points, a compact stat replaces a wide empty chart (A4 unified).
+// Aligns the former KPI spark(≥2) · SparseTrendW(<3) · throughput(<3) mismatch on one criterion.
 const SPARSE_MIN_NONZERO = 4;
 
 function ScreenWiki() {
@@ -35,7 +35,7 @@ function ScreenWiki() {
 	const [cyclesState, setCyclesState] = useStateW(INITIAL_REGION_STATE);
 	const [indexState, setIndexState] = useStateW(INITIAL_REGION_STATE);
 	const [backlogState, setBacklogState] = useStateW(INITIAL_REGION_STATE);
-	// 일일 보고 — /api/health/wiki-reports (라우트 불변, 호출 화면만 이동). 기간 선택 state 동반.
+	// Daily reports — /api/health/wiki-reports (route unchanged, only the calling screen moved). Comes with the period-selection state.
 	const [reportState, setReportState] = useStateW(INITIAL_REGION_STATE);
 	const [reportDays, setReportDays] = useStateW(30);
 
@@ -81,10 +81,10 @@ function ScreenWiki() {
 
 	return (
 		<div className="flex flex-col">
-			{/* 공유 타입스케일(.fs-* / --fs-*) 마운트 — wiki 화면 폰트 토큰 소비처. */}
+			{/* Mounts the shared type scale (.fs-* / --fs-*) — where the wiki screen consumes font tokens. */}
 			<TypeScaleStyle />
 			<style>{`
-        /* 상태 막대 셀 — status mix 비율 바 (0폭 셀도 보더 유지하지 않도록 min-w 0). */
+        /* Status bar cell — status mix ratio bar (min-w 0 so even a zero-width cell keeps no border). */
         .w-mix-cell { min-width: 0; }
         /* fold summary = one full-width disclosure row (label left, count at the far end) → block flex over the atom's inline-flex */
         .w-disclosure > summary { display: flex; }
@@ -1143,14 +1143,14 @@ function buildNoteTypeRowsW(rows) {
 	}));
 }
 
-// 백로그 stale 임계(일) — wiki 데몬 사이클이 일일 → run_date 가 1일 초과 경과면 stale.
-// CYCLE_FRESH_OK_HOURS(24h)와 정합하되 run_date 는 날짜 단위라 일 카운트로 비교.
+// Backlog stale threshold (days) — the wiki daemon cycle is daily → stale once run_date is more than 1 day old.
+// Matches CYCLE_FRESH_OK_HOURS (24h), but run_date is date-granular so it compares by day count.
 const BACKLOG_STALE_DAYS = 1;
 const LIBRARY_COUNTING_NOTE_W =
 	"Waiting: originals not yet compiled. Broken links: last dry run.";
 
-// 'YYYY-MM-DD'(UTC) run_date → 오늘(UTC) 대비 경과일. 비정상/null → null (stale 분기 보류).
-// 데몬 run_date 가 UTC date 기준이므로 today 도 UTC 로 맞춰 비교 (outcomes.isoDayKeyO 패턴 미러).
+// 'YYYY-MM-DD' (UTC) run_date → days elapsed vs today (UTC). Invalid/null → null (stale branch withheld).
+// The daemon run_date is a UTC date, so today is also taken in UTC for the comparison (mirrors the outcomes.isoDayKeyO pattern).
 function ageInUtcDaysW(runDate) {
 	if (typeof runDate !== "string" || runDate.length < 10) return null;
 	const runMs = Date.parse(`${runDate.slice(0, 10)}T00:00:00Z`);
@@ -1232,12 +1232,12 @@ function buildThroughputModel(state) {
 		};
 	}
 
-	// 서버 내림차순(최신 우선) → 미니바는 오래된→최신 순서로 ascending 재배열.
+	// Server order is descending (newest first) → the mini bars are rearranged ascending, oldest→newest.
 	const ascending = [...rows].sort((a, b) =>
 		(a.run_date || "").localeCompare(b.run_date || ""),
 	);
 	const { dates: compiledDates, series: compiledSeries } = fillRunDaysW(ascending);
-	// 비0 포인트 수 — 캡션의 active days 수치 · 희소 판정은 SparseTrendW 가 자체 계산.
+	// Non-zero point count — the caption's active-days figure · SparseTrendW computes the sparse verdict itself.
 	const nonZeroCount = compiledSeries.filter((v) => v > 0).length;
 
 	const mix = computeStatusMix(rows);
@@ -1300,7 +1300,7 @@ const STATUS_CHIP_META = {
 	quota: { tone: "faint", label: "Usage limit" },
 };
 
-// status 분포 → 백분율. ok/partial/error/quota_exceeded 외 status 는 error 로 합산(보수적).
+// status distribution → percentages. Statuses other than ok/partial/error/quota_exceeded are summed into error (conservative).
 function computeStatusMix(rows) {
 	const total = rows.length;
 	if (total === 0) return EMPTY_MIX;
@@ -1325,7 +1325,7 @@ function computeStatusMix(rows) {
 	};
 }
 
-// payload JSON dump(<pre>) 원형 표시 — link-fix 목록 전용.
+// Shows the payload JSON dump (<pre>) as-is — link-fix list only.
 function BacklogExplorer({ label, count, payload }) {
 	return (
 		<WikiDisclosureW label={label} count={count}>
@@ -1444,12 +1444,12 @@ function WikiReportsBody({ state, shared, onRetry }) {
 
 	const sortedDesc = sortRunsNewestFirstW(reports);
 
-	// deadlinks/dedup = 미해결 백로그 스냅샷 (매 실행 동일값 재스탬프, per-cycle delta 아님) → 기간 합산 중복 과산정 방지 위해 최신 1건만 표시.
+	// deadlinks/dedup = unresolved backlog snapshot (re-stamped with the same value every run, not a per-cycle delta) → show only the latest one to avoid double-counting over the period.
 	const latestReport = sortedDesc[0];
 	const latestDeadlinks = latestReport?.deadlinks_count ?? 0;
 	const latestDedup = latestReport?.dedup_count ?? 0;
 
-	// 사이클별 백로그 추세 시리즈 — run_date asc (오래된→최신, 최신이 우측) · 미기록 행은 0 (MiniBars 듀얼인코딩 보조).
+	// Per-cycle backlog trend series — run_date asc (oldest→newest, newest on the right) · unrecorded rows are 0 (supports the MiniBars dual encoding).
 	const ascReports = [...sortedDesc].reverse();
 	const deadSeries = ascReports.map((r) =>
 		typeof r.deadlinks_count === "number" ? r.deadlinks_count : 0,
@@ -1458,11 +1458,11 @@ function WikiReportsBody({ state, shared, onRetry }) {
 		typeof r.dedup_count === "number" ? r.dedup_count : 0,
 	);
 
-	// deadlinks/dedup = 누적 백로그 스냅샷 → info 톤 고정 (정적값 영구 warn = 신호 희석).
+	// deadlinks/dedup = cumulative backlog snapshot → fixed info tone (a static value as a permanent warn = diluted signal).
 	return (
 		<div>
-			{/* per-run 보고는 동질 카드 N개 → 슬롭 card-grid 가 아니라 RECORD 표(.tbl)로 노출 (S1/S6).
-          최신 우선 · 수치 셀 .num · 시작 HH:mm · 상태 DAEMON_STATUS_TONE · 상태 톤은 날짜 뒤 톤 글리프 + 상태어가 담당. */}
+			{/* Per-run reports are N homogeneous cards → shown as a RECORD table (.tbl), not a sloppy card-grid (S1/S6).
+          Newest first · numeric cells .num · start HH:mm · status DAEMON_STATUS_TONE · the status tone is carried by the tone glyph after the date plus the status word. */}
 			<WikiReportsTable reports={sortedDesc} />
 		</div>
 	);
@@ -1549,9 +1549,9 @@ function isSameRunW(a, b) {
 	);
 }
 
-// 희소 추세(비0 포인트 < SPARSE_MIN_NONZERO) 공용 렌더 — 넓은 트랙 외톨이 막대가 "차트 깨짐"으로 읽히는 문제 회피.
-//   sparse → TrendChart 대신 한 줄 안내 · 헤드라인 수치(합계·활성일·피크)는 항상 차트 위.
-//   충분히 채워진 시리즈(비0 ≥ SPARSE_MIN_NONZERO) → 패널 폭 TrendChart(막대별 날짜·값 readout).
+// Shared render for sparse trends (non-zero points < SPARSE_MIN_NONZERO) — avoids a lone bar on a wide track reading as a "broken chart".
+//   sparse → one-line notice instead of TrendChart · headline figures (total · active days · peak) always above the chart.
+//   Well-filled series (non-zero ≥ SPARSE_MIN_NONZERO) → panel-width TrendChart (per-bar date·value readout).
 function SparseTrendW({ label, series, dates, stat }) {
 	const { TrendChart, formatKstDay } = window.UI;
 	const sparse = series.filter((v) => v > 0).length < SPARSE_MIN_NONZERO;
@@ -1589,7 +1589,7 @@ function describePeakW(series, dates) {
 	return `peak ${formatCountW(series[peakIndex])} on ${dates[peakIndex] || "an unknown day"}`;
 }
 
-// Pure helpers (wiki-scoped — health.jsx 미러).
+// Pure helpers (wiki-scoped — mirrors health.jsx).
 
 async function fetchJsonW(url, signal) {
 	const res = await fetch(url, {
@@ -1614,10 +1614,10 @@ function runFetchW(url, request, setState) {
 		});
 }
 
-// 공용 포매터 위임 (ui.jsx SoT) — 로컬 재구현 폐기. formatInt 가 wiki 가드(음수/NaN → '—') 승격 보유.
+// Delegates to the shared formatter (ui.jsx SoT) — local reimplementation dropped. formatInt carries the promoted wiki guard (negative/NaN → '—').
 const formatCountW = window.UI.formatInt;
 
-// JSONB payload 직렬화 — 순환참조/직렬화 불가 시 안전 폴백.
+// JSONB payload serialisation — safe fallback on circular references / unserialisable values.
 function stringifyPayloadW(payload) {
 	try {
 		return JSON.stringify(payload, null, 2);
@@ -1626,14 +1626,14 @@ function stringifyPayloadW(payload) {
 	}
 }
 
-// wiki last_status → tone. 캐논 DAEMON_STATUS_TONE(enum SoT, S4) 경유 — 로컬 status→color 맵 금지.
-// fail 은 서버 enum 밖이라 DAEMON_STATUS_TONE 미보유 → crit 로 보강(데몬 실패와 동일 응급도).
+// wiki last_status → tone. Goes through the canonical DAEMON_STATUS_TONE (enum SoT, S4) — no local status→color map.
+// fail is outside the server enum so DAEMON_STATUS_TONE lacks it → filled in as crit (same urgency as a daemon failure).
 function wikiStatusToneW(status) {
 	if (status === "fail") return "crit";
 	return window.UI.daemonStatusTone(status);
 }
 
-// wiki last_status → 표시 라벨. DAEMON_STATUS_TONE(Healthy/Warning/Down/Usage limit) 미러 — 화면 간 동일 어휘.
+// wiki last_status → display label. Mirrors DAEMON_STATUS_TONE (Healthy/Warning/Down/Usage limit) — same vocabulary across screens.
 function wikiStatusLabelW(status) {
 	if (status === "fail") return "Failed";
 	if (!status) return "No data";

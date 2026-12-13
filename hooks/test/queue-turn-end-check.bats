@@ -25,8 +25,11 @@ source "${BATS_TEST_DIRNAME}/lib/turn-transcript.bash"
 
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the hook under test
-  unset CLAUDE_CODE_SESSION_ID CLAUDE_PID ATRIUM_MONITOR_PORT
+  unset CLAUDE_CODE_SESSION_ID CLAUDE_PID ATRIUM_MONITOR_PORT ATRIUM_QUEUE_CHECK_BUDGET_S
   new_root
+  # A loaded host stretches the pass before its first item fetch; rows about what the check decides run under the
+  # widest budget, so only the rows about the budget itself depend on it, and those set it themselves.
+  export ATRIUM_QUEUE_CHECK_BUDGET_S=30
   # a live pid → its start time exists, as the session's own Claude process has one
   export CLAUDE_PID="$$"
   # an interactive or background session, the kinds the record check asks
@@ -419,12 +422,13 @@ assert_silent_turn_end() {
   # The budget is proven by the hook stopping early (fewer than 20 of 0.5 s fetches asked) and naming the
   # budget in its one stderr line — not by wall-clock time, which a loaded parallel suite run stretches.
   local id asked
+  export ATRIUM_QUEUE_CHECK_BUDGET_S=3
   for id in $(seq 101 120); do mark_items "${id}"; done
   set_reply "200 0.5" "$(item_reply held)"
   start_stub
   run_hook
   asked="$(requested_paths | wc -l | tr -d ' ')"
-  [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == queue-turn-end-check:*"check budget ran out"* && "${stderr}" != *$'\n'* ]] || {
+  [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == queue-turn-end-check:*"the 3 s check budget ran out"* && "${stderr}" != *$'\n'* ]] || {
     echo "status=${status} stdout=${output} stderr=${stderr}"
     return 1
   }
@@ -432,6 +436,24 @@ assert_silent_turn_end() {
     echo "asked ${asked} of 20 items"
     return 1
   }
+}
+
+@test "the check budget takes a whole number of seconds from 1 to 30 from the environment and keeps 3 s for anything else" {
+  local row value want id
+  for row in "2|2" "unset|3" "0|3" "31|3" "1.5|3"; do
+    IFS='|' read -r value want <<<"${row}"
+    stop_stub
+    new_root
+    if [[ "${value}" == unset ]]; then unset ATRIUM_QUEUE_CHECK_BUDGET_S; else export ATRIUM_QUEUE_CHECK_BUDGET_S="${value}"; fi
+    for id in $(seq 101 120); do mark_items "${id}"; done
+    set_reply "200 0.5" "$(item_reply held)"
+    start_stub
+    run_hook
+    [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == *"the ${want} s check budget ran out"* ]] || {
+      echo "budget '${value}': status=${status} stdout=${output} stderr=${stderr}"
+      return 1
+    }
+  done
 }
 
 @test "after a continuation the same items are not named again to the same Claude process until the interval passes" {

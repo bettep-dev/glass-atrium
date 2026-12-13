@@ -100,7 +100,7 @@ class _Cursor:
         self._inner = inner
         self.rowcount = -1
 
-    def __enter__(self) -> "_Cursor":
+    def __enter__(self) -> _Cursor:
         return self
 
     def __exit__(self, *exc_info: object) -> bool:
@@ -132,7 +132,7 @@ class _Connection:
         self._db.execute("ATTACH DATABASE ':memory:' AS pg_catalog")
         _create_enum_catalog(self._db)
 
-    def __enter__(self) -> "_Connection":
+    def __enter__(self) -> _Connection:
         return self
 
     def __exit__(self, *exc_info: object) -> bool:
@@ -420,7 +420,7 @@ def read_loop_events(
         rows = db.execute(
             "SELECT %s FROM %s ORDER BY id" % (", ".join(columns), _LOOP_EVENTS_TABLE)
         ).fetchall()
-    return [dict(zip(columns, row)) for row in rows]
+    return [dict(zip(columns, row, strict=True)) for row in rows]
 
 
 def read_proposal(
@@ -443,7 +443,7 @@ def read_proposal(
             ),
             key,
         ).fetchone()
-    return None if row is None else dict(zip(columns, row))
+    return None if row is None else dict(zip(columns, row, strict=True))
 
 
 @contextmanager

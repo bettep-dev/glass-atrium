@@ -40,7 +40,6 @@ from pathlib import Path
 from .atomic import _atomic_replace
 from .readers import (
     _INJECT_ARRAY_RES,
-    _TRACKED_INJECT_ARRAYS,
     ReaderError,
     parse_inject_text,
     parse_scope_dev_roster,

@@ -184,7 +184,7 @@ def load_pricing(sot_path=None):
     if cached is not None:
         return cached
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             doc = json.load(fh)
     except OSError as exc:
         raise PricingSotError(
@@ -608,7 +608,7 @@ def _read_overlay(overlay_path):
     if cached is not None and cached[0] == mtime_ns:
         return cached[1]
     try:
-        with open(overlay_path, "r", encoding="utf-8") as fh:
+        with open(overlay_path, encoding="utf-8") as fh:
             loaded = json.load(fh)
     except (OSError, ValueError) as exc:
         sys.stderr.write(
@@ -915,7 +915,7 @@ def _load_refreshed_copy(sot_path, tracked_doc):
     if not os.path.exists(copy_path):
         return None
     try:
-        with open(copy_path, "r", encoding="utf-8") as fh:
+        with open(copy_path, encoding="utf-8") as fh:
             doc = json.load(fh)
         _validate_sot(doc, copy_path)
     except (OSError, ValueError, PricingSotError) as exc:

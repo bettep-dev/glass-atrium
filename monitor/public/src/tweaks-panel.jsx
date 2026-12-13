@@ -1,6 +1,6 @@
-// tweaks-panel.jsx — 재사용 Tweaks 셸 + 폼 컨트롤 헬퍼
-// host 프로토콜 (__activate_edit_mode / __deactivate_edit_mode / __edit_mode_set_keys / ...) 소유
-// 프로토타입이 동일한 controls 셋 (slider/radio/toggle/color/...) 을 hand-draw 없이 재사용
+// tweaks-panel.jsx — reusable Tweaks shell + form-control helpers
+// owns the host protocol (__activate_edit_mode / __deactivate_edit_mode / __edit_mode_set_keys / ...)
+// prototypes reuse the same control set (slider/radio/toggle/color/...) without hand-drawing
 
 const __TWEAKS_STYLE = `
   .twk-panel{position:fixed;right:16px;bottom:16px;z-index:2147483646;width:280px;
@@ -94,8 +94,8 @@ const __TWEAKS_STYLE = `
   .twk-swatch::-webkit-color-swatch{border:0;border-radius:5.5px}
   .twk-swatch::-moz-color-swatch{border:0;border-radius:5.5px}
 
-  /* §3.5 dev-only carve-out: reduce-transparency 사용자는 blur 해제 + 불투명 복귀 (AP-5 의무).
-     패널은 단일 light-glass — 솔리드 fallback 도 light 면(불투명) 1종이면 충분. */
+  /* §3.5 dev-only carve-out: reduce-transparency users get blur off + back to opaque (AP-5 obligation).
+     The panel is a single light-glass — one solid fallback, a light opaque surface, is enough. */
   @media (prefers-reduced-transparency: reduce){
     .twk-panel{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(250,249,247,1)}
   }
@@ -105,22 +105,22 @@ const __TWEAKS_STYLE = `
   }
 `;
 
-// tweak values 의 SoT. setTweak 은 host (__edit_mode_set_keys) 로 영속화 → host 가 디스크 EDITMODE 블록 재기록
+// SoT of the tweak values. setTweak persists via the host (__edit_mode_set_keys) → the host rewrites the EDITMODE block on disk
 function useTweaks(defaults) {
   const [values, setValues] = React.useState(defaults);
-  // setTweak('key', value) / setTweak({ key: value }) 양쪽 수용 → "[object Object]" 키 영속화 사고 방지
+  // accepts both setTweak('key', value) / setTweak({ key: value }) → prevents persisting a "[object Object]" key
   const setTweak = React.useCallback((keyOrEdits, val) => {
     const edits = typeof keyOrEdits === 'object' && keyOrEdits !== null
       ? keyOrEdits : { [keyOrEdits]: val };
     setValues((prev) => ({ ...prev, ...edits }));
-    // host 는 동일 문서(모니터 SPA) 런타임 → same-origin 으로 타깃 제한 (wildcard 시 cross-origin parent 가 tweak 값 수신 가능)
+    // the host is the same document (monitor SPA) runtime → target restricted to same-origin (a wildcard would let a cross-origin parent receive tweak values)
     window.parent.postMessage({ type: '__edit_mode_set_keys', edits }, window.location.origin);
   }, []);
   return [values, setTweak];
 }
 
-// 플로팅 셸. listener 등록을 announce 보다 먼저 (역순일 경우 host activate 가 handler 없는 시점에 도달 → toolbar toggle silent no-op).
-// 닫기 버튼 → __edit_mode_dismissed → host 가 __deactivate_edit_mode 회신 → 패널 숨김
+// Floating shell. Register the listener before announcing (in reverse order the host activate arrives before any handler → toolbar toggle is a silent no-op).
+// Close button → __edit_mode_dismissed → host replies __deactivate_edit_mode → panel hidden
 function TweaksPanel({ title = 'Tweaks', children }) {
   const [open, setOpen] = React.useState(false);
   const dragRef = React.useRef(null);
@@ -155,7 +155,7 @@ function TweaksPanel({ title = 'Tweaks', children }) {
 
   React.useEffect(() => {
     const onMsg = (e) => {
-      // host 는 same-origin → 외부 origin 의 activate/deactivate 위조 차단
+      // the host is same-origin → rejects forged activate/deactivate from a foreign origin
       if (e.origin !== window.location.origin) return;
       const t = e?.data?.type;
       if (t === '__activate_edit_mode') setOpen(true);
@@ -194,7 +194,7 @@ function TweaksPanel({ title = 'Tweaks', children }) {
   };
 
   if (!open) return null;
-  // window.UI 는 ui.js 로드 후 정의 — 패널은 edit-mode 활성화(로드 후) 시점에만 렌더되므로 render-time 참조는 안전
+  // window.UI is defined after ui.js loads — the panel renders only once edit mode is active (after load), so the render-time reference is safe
   const { Icon } = window.UI;
   return (
     <>
@@ -261,7 +261,7 @@ function TweakRadio({ label, value, options, onChange }) {
   const idx = Math.max(0, opts.findIndex((o) => o.value === value));
   const n = opts.length;
 
-  // pointer-move 핸들러가 드래그 동안 살아있어 stale closure 차단용 ref (매 이동마다 onChange 발사 방지)
+  // ref keeps the pointer-move handler alive during the drag and avoids a stale closure (no onChange on every move)
   const valueRef = React.useRef(value);
   valueRef.current = value;
 

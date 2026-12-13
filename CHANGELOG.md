@@ -13,6 +13,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Linux hosts run the five background jobs as systemd user units and timers.
+  Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
+  automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
 - A queue session can attach a text file (`.txt`, `.md`, `.json`, `.csv`, `.log`
   or source code) or a PDF to a report or decision. The page shows a text file's
   start as plain text and offers a PDF as a download only; file text passes the
@@ -24,9 +27,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
   as unverified.
 - Release assets carry a signed GitHub build-provenance attestation; check one
   with `gh attestation verify` (see SECURITY.md).
+- The workflow lint notes when a review or planning agent is spawned with a
+  `model` option other than its frontmatter pin; the note also reaches the
+  model as hook context.
+- `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
+  (1 to 30 seconds, default 3) for heavily loaded hosts.
 
 ### Changed
 
+- The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
+  about 600 units of room under the 10,000-unit hook cap; a test fails when
+  that room drops below 500 units or when a README states a different size.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
