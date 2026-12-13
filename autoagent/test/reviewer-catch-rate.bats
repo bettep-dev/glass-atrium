@@ -75,7 +75,8 @@ printf '%s\n' "${CLAUDE_CONFIG_DIR}" >"${STUB_LOG_DIR}/config-${key}"
 fire() {
   local cmd
   [[ -f .claude/settings.json ]] || return 0
-  while IFS='' read -r cmd; do "${cmd}" </dev/null; done < <(jq -r --arg e "${1}" '.hooks[$e][]?.hooks[]?.command' .claude/settings.json)
+  # through a shell, as the client runs a hook command: a command that is not one shell word does not run
+  while IFS='' read -r cmd; do sh -c "${cmd}" </dev/null; done < <(jq -r --arg e "${1}" '.hooks[$e][]?.hooks[]?.command' .claude/settings.json)
 }
 encoded="$(printf '%s' "$(pwd -P)" | tr -c 'A-Za-z0-9' '-')"
 config="${STUB_CONFIG_OVERRIDE:-${CLAUDE_CONFIG_DIR}}"
@@ -158,7 +159,7 @@ run_runner() {
     CLAUDE_CONFIG_DIR="${CALLER_CONFIG_DIR}" \
     REVIEWER_CATCH_RATE_CONFIG_DIR="${CONFIG_DIR}" \
     REVIEWER_CATCH_RATE_CLAUDE_BIN="${LAUNCHER}" \
-    REVIEWER_CATCH_RATE_HOOKS_DIR="${HOOKS_DIR}" \
+    REVIEWER_CATCH_RATE_HOOKS_DIR="${STUB_HOOKS_DIR:-${HOOKS_DIR}}" \
     STUB_LOG_DIR="${STUB_LOG_DIR}" \
     STUB_REPLY_DIR="${STUB_REPLY_DIR}" \
     STUB_KEY_MODE="${STUB_KEY_MODE}" \
@@ -667,6 +668,25 @@ effort_after() { awk 'prev == "--effort" { print } { prev = $0 }' <<<"${1}"; }
     return 1
   }
   [[ "${argv}" == *$'--setting-sources\nproject,local'* ]]
+}
+
+@test "injection hooks under a hooks dir with a space run in the case session" {
+  local spaced="${BATS_TEST_TMPDIR}/hooks dir"
+  mkdir -p "${spaced}"
+  cp -p -- "${HOOKS_DIR}"/*.sh "${spaced}/"
+  add_case hit unquoted-var 'unquoted' 'unquoted variable'
+  STUB_HOOKS_DIR="${spaced}" run_runner --tier xhigh --corpus "${CORPUS}"
+  assert_status 0
+  [[ "${stderr}" == *"${spaced}"* ]] || {
+    printf 'the run did not use %s:\n%s\n' "${spaced}" "${stderr}"
+    return 1
+  }
+  local fired
+  fired="$(cat -- "${STUB_LOG_DIR}/hooks")"
+  [[ $'\n'"${fired}"$'\n' == *$'\ninject-scope-rules.sh\n'* && $'\n'"${fired}"$'\n' == *$'\ninject-scope-part-12.sh\n'* ]] || {
+    printf 'fired:\n%s\n' "${fired}"
+    return 1
+  }
 }
 
 @test "a missing shared path guard stops the run with exit 6 before any launch" {

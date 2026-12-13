@@ -293,3 +293,30 @@ JSON
   [[ "${output}" != *"dropped stale matcher"* ]] || return 1
   [[ -z "$(find "${TARGET}" -name 'settings.json.ga-stale-backup.*' 2>/dev/null | head -1)" ]] || return 1
 }
+
+# ---- quoted commands (the form wire-hooks stores under a HOME with a space) -------------------------
+
+@test "a quoted command under a stale matcher drops; the quoted expected row and a user command stay" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  # block-dangerous-commands.sh is expected under Bash only, so its Write|Edit|MultiEdit row is stale
+  jq -n --arg h "${spaced}" '{
+    hooks: {
+      PreToolUse: [
+        { matcher: "Write|Edit|MultiEdit", hooks: [
+            { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/block-dangerous-commands.sh\u0027") },
+            { type: "command", command: ("\u0027" + $h + "/my hooks/x.sh\u0027") } ] },
+        { matcher: "Bash", hooks: [
+            { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/block-dangerous-commands.sh\u0027") } ] }
+      ]
+    } }' >"${SETTINGS}"
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_reconcile
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"1 stale hook command(s) dropped"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c '[ .hooks.PreToolUse[] | { m: .matcher, c: [ .hooks[].command ] } ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg mine "'${spaced}/my hooks/x.sh'" --arg kept "'${spaced}/.glass-atrium/hooks/block-dangerous-commands.sh'" \
+      '[ { m: "Write|Edit|MultiEdit", c: [$mine] }, { m: "Bash", c: [$kept] } ]')" ]] || {
+    cat "${SETTINGS}"
+    return 1
+  }
+}

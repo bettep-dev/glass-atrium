@@ -123,6 +123,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 - Rendered launchd plists keep a root path with spaces as one word in their
   `bash -c` commands.
+- Hooks run under a HOME whose path has a space: install, update and
+  `glass-atrium wire-hooks` store each hook command in single quotes when the
+  hooks path holds a character the shell would split, and rewrite the bare
+  commands of an earlier wiring there. Commands under a plain path are
+  unchanged; a path with a single quote or a control character is refused.
 - `progress-tracker.sh` writes progress files under `$CLAUDE_CONFIG_DIR` (else
   `~/.claude`) instead of a fixed `~/.claude-personal` directory.
 - Subagent budget, stall and no-progress warnings, and the untrusted tool-output

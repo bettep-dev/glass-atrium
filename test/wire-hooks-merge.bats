@@ -412,13 +412,215 @@ command_objects() {
   }
 }
 
-# S7: an unquoted command under a HOME with a space splits in the shell → every hook exits 127 and fails open.
-@test "a HOME with a space refuses to wire rather than write hooks that never run" {
+# ---- hooks path the shell would split (a HOME with a space) ----------------------------------------
+# Claude Code runs each stored command through a shell, so a command is only as good as `sh -c` makes it.
+
+# wire-hooks with HOME=$1 against the sandboxed target.
+run_wire_at_home() {
+  run env HOME="$1" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" "${REAL_GA}" wire-hooks
+}
+
+# is_hook_bound <event> <basename> <matcher> with HOME=$1, read from the sandboxed settings.json.
+bound_at_home() {
+  env HOME="$1" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" bash -c '
+    set -Eeuo pipefail
+    # shellcheck source=/dev/null
+    source "$1/lib/ga-core.sh"
+    ga_init_env "$1"
+    is_hook_bound "$2" "$3" "$4"
+  ' _ "${GA}" "$2" "$3" "$4"
+}
+
+# Every EXPECTED_HOOK_BINDINGS basename, one per line, sorted unique.
+expected_basenames() {
+  awk '/^[[:space:]]*EXPECTED_HOOK_BINDINGS=\(/{f=1;next} f&&/^[[:space:]]*\)[[:space:]]*$/{f=0} f' "${GA}/lib/ga-env.sh" \
+    | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//' | awk -F'\t' '{ print $2 }' | LC_ALL=C sort -u
+}
+
+# A stub for every expected hook under <home>/.glass-atrium/hooks: each appends its own basename to ${TARGET}/ran.
+write_stub_hooks() {
+  local dir="$1/.glass-atrium/hooks" base
+  mkdir -p -- "${dir}"
+  while IFS= read -r base; do
+    # shellcheck disable=SC2016  # the stub expands $0 at its own run time
+    printf '#!/bin/sh\nprintf "%%s\\n" "${0##*/}" >>"%s/ran"\n' "${TARGET}" >"${dir}/${base}"
+    chmod +x "${dir}/${base}"
+  done < <(expected_basenames)
+}
+
+# Every stored hook command, one per line, in file order.
+stored_commands() {
+  jq -r '.hooks // {} | to_entries[] | .value[]? | .hooks[]? | .command' "${SETTINGS}"
+}
+
+# Run every stored command the way the client does; fail on the first that does not exit 0.
+run_stored_commands() {
+  local cmd
+  while IFS= read -r cmd; do
+    sh -c "${cmd}" </dev/null || {
+      echo "did not run: ${cmd}"
+      return 1
+    }
+  done < <(stored_commands)
+}
+
+@test "a HOME with a space wires every command quoted, and a shell runs each one" {
+  local spaced="${TARGET}/my home" dir total
+  dir="${spaced}/.glass-atrium/hooks"
+  write_stub_hooks "${spaced}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+
+  total="$(stored_commands | wc -l | tr -d ' ')"
+  [[ "${total}" -gt 0 ]] || { cat "${SETTINGS}"; return 1; }
+  # each command is the hook path in single quotes — one shell word
+  [[ "$(jq -r --arg d "${dir}/" --arg q "'" '[ .hooks[][] | .hooks[] | .command
+      | select((startswith($q + $d) and endswith($q)) | not) ] | length' "${SETTINGS}")" -eq 0 ]] || {
+    stored_commands
+    return 1
+  }
+  run_stored_commands || return 1
+  # every command reached its own stub: one line per stored command, each expected hook among them
+  [[ "$(wc -l <"${TARGET}/ran" | tr -d ' ')" -eq "${total}" ]] || { cat "${TARGET}/ran"; return 1; }
+  [[ "$(LC_ALL=C sort -u "${TARGET}/ran")" == "$(expected_basenames)" ]] || { LC_ALL=C sort -u "${TARGET}/ran"; return 1; }
+}
+
+@test "under a HOME with a space each wired row reads as bound, and a second wire writes nothing" {
+  local spaced="${TARGET}/my home" before backups_before
+  mkdir -p -- "${spaced}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(bound_at_home "${spaced}" PreToolUse advisory-spawn-budget.sh Agent)" == "yes" ]] || return 1
+  [[ "$(bound_at_home "${spaced}" PreToolUse validate-secret-scan.sh Bash)" == "yes" ]] || return 1
+  [[ "$(bound_at_home "${spaced}" Stop cost-tracker.sh "")" == "yes" ]] || return 1
+  [[ "$(bound_at_home "${spaced}" PreToolUse advisory-spawn-budget.sh Bash)" == "no" ]] || return 1
+
+  before="$(cat "${SETTINGS}")"
+  backups_before="$(find "${TARGET}" -name 'settings.json.ga-*backup*' | wc -l)"
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 && "$(cat "${SETTINGS}")" == "${before}" ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"wire_hooks: 0 binding(s) added"* ]] || { echo "${output}"; return 1; }
+  [[ "$(find "${TARGET}" -name 'settings.json.ga-*backup*' | wc -l)" -eq "${backups_before}" ]] || {
+    echo "a no-op re-wire took a backup: ${output}"
+    return 1
+  }
+}
+
+@test "a bare command under a HOME with a space is rewritten quoted once, with no second binding" {
+  local spaced="${TARGET}/my home" dir before
+  dir="${spaced}/.glass-atrium/hooks"
+  write_stub_hooks "${spaced}"
+  mkdir -p -- "${spaced}/my-hooks"
+  printf '#!/bin/sh\nexit 0\n' >"${spaced}/my-hooks/mine.sh"
+  chmod +x "${spaced}/my-hooks/mine.sh"
+  # a wiring written before commands were quoted: the bare path splits at the space and never ran
+  jq -n --arg d "${dir}/" --arg mine "'${spaced}/my-hooks/mine.sh'" '{
+    hooks: { PreToolUse: [
+      { matcher: "Agent", hooks: [ { type: "command", command: ($d + "advisory-spawn-budget.sh") } ] },
+      { matcher: "Bash", hooks: [
+          { type: "command", command: "~/.glass-atrium/hooks/block-dangerous-commands.sh" },
+          { type: "command", command: $mine } ] }
+    ] } }' >"${SETTINGS}"
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+
+  # the bare command became the quoted one — the same binding, not a second one beside it
+  [[ "$(jq -c '[ .hooks.PreToolUse[] | .hooks[] | .command | select(contains("advisory-spawn-budget.sh")) ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg c "'${dir}/advisory-spawn-budget.sh'" '[$c]')" ]] || { stored_commands; return 1; }
+  # a ~/ command already runs under this HOME: kept as written, and read as the binding it is
+  [[ "$(jq -c '[ .hooks.PreToolUse[] | .hooks[] | .command | select(contains("block-dangerous-commands.sh")) ]' "${SETTINGS}")" \
+    == '["~/.glass-atrium/hooks/block-dangerous-commands.sh"]' ]] || { stored_commands; return 1; }
+  # the user's own command is untouched
+  [[ "$(jq -r --arg mine "'${spaced}/my-hooks/mine.sh'" '.hooks.PreToolUse[1].hooks[1].command == $mine' "${SETTINGS}")" == "true" ]] || { stored_commands; return 1; }
+  [[ -n "$(find "${TARGET}" -name 'settings.json.ga-repoint-backup.*')" ]] || { echo "no backup before the rewrite"; return 1; }
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_stored_commands || return 1
+
+  before="$(cat "${SETTINGS}")"
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 && "$(cat "${SETTINGS}")" == "${before}" ]] || { echo "${output}"; return 1; }
+  [[ "$(find "${TARGET}" -name 'settings.json.ga-repoint-backup.*' | wc -l)" -eq 1 ]] || { echo "the second run rewrote again"; return 1; }
+}
+
+@test "a plain HOME keeps the bare command, and a command someone quoted by hand is the same binding" {
+  local home="${TARGET}/home" dir
+  dir="${home}/.glass-atrium/hooks"
+  write_stub_hooks "${home}"
+  jq -n --arg single "'${dir}/advisory-spawn-budget.sh'" --arg double "\"${dir}/validate-output.sh\"" '{
+    hooks: {
+      PreToolUse: [ { matcher: "Agent", hooks: [ { type: "command", command: $single } ] } ],
+      PostToolUse: [ { hooks: [ { type: "command", command: $double } ] } ]
+    } }' >"${SETTINGS}"
+  run_wire_at_home "${home}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+
+  # the two hand-quoted commands are still the only bindings of their hooks, byte-for-byte
+  [[ "$(jq -c '[ .hooks[][] | .hooks[] | .command | select(contains("advisory-spawn-budget.sh")) ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg c "'${dir}/advisory-spawn-budget.sh'" '[$c]')" ]] || { stored_commands; return 1; }
+  [[ "$(jq -c '[ .hooks[][] | .hooks[] | .command | select(contains("validate-output.sh")) ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg c "\"${dir}/validate-output.sh\"" '[$c]')" ]] || { stored_commands; return 1; }
+  # every command this run wrote is the bare absolute path, as before
+  [[ "$(jq -r --arg d "${dir}/" '[ .hooks[][] | .hooks[] | .command
+      | select(contains("advisory-spawn-budget.sh") or contains("validate-output.sh") | not)
+      | select(startswith($d) | not) ] | length' "${SETTINGS}")" -eq 0 ]] || { stored_commands; return 1; }
+  run_stored_commands || return 1
+}
+
+@test "a HOME with a non-ASCII letter keeps the bare command, and a shell runs it" {
+  local home="${TARGET}/Zoë" dir
+  dir="${home}/.glass-atrium/hooks"
+  write_stub_hooks "${home}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  run_wire_at_home "${home}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Agent") | .hooks[] | .command | select(endswith("/advisory-spawn-budget.sh"))' "${SETTINGS}")" \
+    == "${dir}/advisory-spawn-budget.sh" ]] || { stored_commands; return 1; }
+  run_stored_commands || return 1
+}
+
+@test "a HOME with a single quote refuses to wire rather than write hooks that never run" {
+  local quoted="${TARGET}/o'brien"
+  mkdir -p -- "${quoted}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  run_wire_at_home "${quoted}"
+  [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"single quote or a control character"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c . "${SETTINGS}")" == '{}' ]] || { cat "${SETTINGS}"; return 1; }
+}
+
+@test "declared options are repaired on a quoted command" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  jq -n --arg c "'${spaced}/.glass-atrium/hooks/cost-tracker.sh'" \
+    '{ hooks: { Stop: [ { hooks: [ { type: "command", command: $c, timeout: 5 } ] } ] } }' >"${SETTINGS}"
+  run env HOME="${spaced}" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" bash -c '
+    set -Eeuo pipefail
+    # shellcheck source=/dev/null
+    source "$1/lib/ga-core.sh"
+    ga_init_env "$1"
+    option_rows="$2"
+    get_expected_binding_option_rows() { printf "%s\n" "${option_rows}"; }
+    reconcile_hook_binding_options
+  ' _ "${GA}" "${STOP_OPTIONS_ROW}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c '.hooks.Stop[0].hooks[0] | {asyncRewake, timeout}' "${SETTINGS}")" == '{"asyncRewake":true,"timeout":1200}' ]] || {
+    cat "${SETTINGS}"
+    return 1
+  }
+}
+
+@test "doctor reads the quoted commands of a HOME with a space as bound, with no binding drift" {
   local spaced="${TARGET}/my home"
   mkdir -p -- "${spaced}"
   printf '%s\n' '{}' >"${SETTINGS}"
-  HOME="${spaced}" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" run "${REAL_GA}" wire-hooks
-  [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"space or shell metacharacter"* ]] || { echo "${output}"; return 1; }
-  [[ "$(jq -c . "${SETTINGS}")" == '{}' ]] || { cat "${SETTINGS}"; return 1; }
+  run_wire_at_home "${spaced}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  run env HOME="${spaced}" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" "${REAL_GA}" doctor
+  [[ "${output}" != *"dormant hook binding(s)"* ]] &&
+    [[ "${output}" == *"ok   : hook bound — PreToolUse -> advisory-spawn-budget.sh"* ]] &&
+    [[ "${output}" == *"no altered or surplus Atrium binding"* ]] || {
+    echo "${output}"
+    return 1
+  }
 }

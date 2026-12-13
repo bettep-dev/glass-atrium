@@ -3116,7 +3116,7 @@ verify_clean() {
   #    the wire-template repoint, assert a never-wired path and always PASS — a
   #    residual ${HOME}/.glass-atrium/hooks binding would slip through undetected.
   #    Mirror unwire_hooks' dir-prefix approach instead: FAIL on ANY command that
-  #    (tilde-normalized) resolves under EITHER Atrium hooks dir, so no residual
+  #    (quotes dropped, tilde-normalized: hook_command_path) resolves under EITHER Atrium hooks dir, so no residual
   #    Atrium binding under either prefix escapes the post-uninstall assertion.
   if [[ -f "${SETTINGS_JSON}" ]] && command -v jq >/dev/null 2>&1; then
     if ! jq -e . -- "${SETTINGS_JSON}" >/dev/null 2>&1; then
@@ -3126,11 +3126,8 @@ verify_clean() {
       local old_dir="${HOME}/.claude/hooks/" new_dir="${HOME}/.glass-atrium/hooks/"
       local residual
       residual="$(
-        jq -r --arg d1 "${old_dir}" --arg d2 "${new_dir}" --arg home "${HOME}" '
-          def norm:
-            (. // "")
-            | (if startswith("~/") then $home + .[1:] else . end);
-          [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command | norm
+        jq -r --arg d1 "${old_dir}" --arg d2 "${new_dir}" --arg home "${HOME}" "${GA_HOOK_COMMAND_JQ_DEFS}"'
+          [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command | hook_command_path
             | select(startswith($d1) or startswith($d2)) ] | length
         ' -- "${SETTINGS_JSON}"
       )"

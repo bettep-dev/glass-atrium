@@ -348,3 +348,39 @@ expected_count() {
     [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
   done
 }
+
+# ---- a HOME with a space: the dispatcher and the rows it replaces are stored quoted ---------------
+
+# Every command under event $1, raw as stored, one per line, sorted.
+raw_event_commands() {
+  jq -r --arg ev "$1" '(.hooks[$ev] // [])[] | (.hooks // [])[] | .command' "${SETTINGS}" | LC_ALL=C sort
+}
+
+@test "a HOME with a space: the quoted dispatcher replaces the quoted rows, and off brings them back once" {
+  local spaced="${TARGET}/my home" hooks
+  hooks="${spaced}/.glass-atrium/hooks"
+  mkdir -p -- "${spaced}"
+
+  set_switch false
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" wire
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  raw_event_commands PreToolUse >"${TARGET}/pre-off"
+  grep -qxF "'${hooks}/block-dangerous-commands.sh'" "${TARGET}/pre-off" || { cat "${TARGET}/pre-off"; return 1; }
+
+  set_switch true
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" wire
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(raw_event_commands PreToolUse)" == "'${hooks}/dispatch-pretooluse.sh'" ]] || { raw_event_commands PreToolUse; return 1; }
+  [[ "$(raw_event_commands PostToolUse)" == "'${hooks}/dispatch-posttooluse.sh'" ]] || { raw_event_commands PostToolUse; return 1; }
+
+  cp -p -- "${SETTINGS}" "${TARGET}/on.json"
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" wire
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  cmp -s "${SETTINGS}" "${TARGET}/on.json" || { echo "a repeat run with dispatch on rewrote settings.json"; return 1; }
+
+  set_switch false
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" wire
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  # the dispatcher is gone and each row is bound again exactly as the first run bound it
+  [[ "$(raw_event_commands PreToolUse)" == "$(cat "${TARGET}/pre-off")" ]] || { raw_event_commands PreToolUse; return 1; }
+}
