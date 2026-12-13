@@ -787,7 +787,7 @@ ga_pg_harden_guide() {
 # A restart that does not come back restores the old pg_hba.conf and settings and fails loudly.
 ga_pg_harden() {
   local -x PGCONNECT_TIMEOUT=5
-  local verdict major dir live_dir others hba backup
+  local verdict major dir live_dir others hba hba_new backup
   local -a psql_s
   verdict="$(ga_detect_pg_exposure)"
   case "${verdict}" in
@@ -826,8 +826,9 @@ ga_pg_harden() {
   fi
   backup="${hba}.ga-backup-$(date +%s)"
   cp -p -- "${hba}" "${backup}" && chmod 600 -- "${backup}" || return 1
-  if ! (umask 077 && ga_pg_hba_body >"${hba}.ga-new" && mv -f -- "${hba}.ga-new" "${hba}"); then
-    rm -f -- "${hba}.ga-new"
+  hba_new="${hba}.ga-new"
+  if ! (umask 077 && ga_pg_hba_body >"${hba_new}" && mv -f -- "${hba_new}" "${hba}"); then
+    if ga_guard_path "${hba_new}"; then rm -f -- "${hba_new:?}"; fi
     return 1
   fi
   if ! "${psql_s[@]}" -q >/dev/null 2>&1 <<'SQL'; then
@@ -841,7 +842,7 @@ SQL
   # listen_addresses and unix_socket_permissions take effect only at a restart
   if ! ga_pg_restart "${major}" "${dir}" || ! ga_pg_wait_ready; then
     cp -p -- "${backup}" "${hba}"
-    rm -f -- "${dir}/postgresql.auto.conf.ga-tmp"
+    if ga_guard_path "${dir}"; then rm -f -- "${dir:?}/postgresql.auto.conf.ga-tmp"; fi
     # drop the two ALTER SYSTEM lines so the next start uses the old settings again
     if [[ -f "${dir}/postgresql.auto.conf" ]]; then
       grep -vE '^(listen_addresses|unix_socket_permissions)[[:space:]]*=' -- "${dir}/postgresql.auto.conf" >"${dir}/postgresql.auto.conf.ga-tmp" \

@@ -180,7 +180,7 @@ hook_get_input_fields() {
     return 0
   fi
   printf '%s\n' "${input}" \
-    | python3 -I -c '
+    | python3 -I -S -c '
 import sys, json
 try:
     d = json.load(sys.stdin)

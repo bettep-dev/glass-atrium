@@ -774,7 +774,7 @@ try:
 except Exception:
     pass
 PY
-  printf '%s' "${script_src}" | python3 -I -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
+  printf '%s' "${script_src}" | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
 }
 
 # print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit

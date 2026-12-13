@@ -10565,6 +10565,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_outcome_dualwrite.py",
                 # what the evidence path sources, imports or runs
                 "hooks/lib/pipe-drain.sh",
+                "hooks/lib/project-settings-guard.sh",
                 "hooks/lib/code-based-grader.sh",
                 "hooks/lib/review-flag-reasons.sh",
                 "hooks/lib/scope-match.sh",
@@ -15921,7 +15922,7 @@ def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectatio
 # -- the owner's approval of a live trial's canary text -------------------------------------------
 
 
-def get_trial_trust_refusal(trial: "TrialCanary") -> str | None:
+def get_trial_trust_refusal(trial: TrialCanary) -> str | None:
     """Why the trial stage may not write this trial's canary; None when its pre-registration is
     the daemon's own and the owner approved its exact canary text."""
     refusal = get_preregistration_refusal(trial.payload, trial.agent)

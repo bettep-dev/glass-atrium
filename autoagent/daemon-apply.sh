@@ -1410,7 +1410,8 @@ refuse_unexpected_row() {
 # lookup encodes it) hashes to EXPECT_DIFF_SHA256; no expectation → nothing checked.
 assert_expected_diff() {
     local actual
-    [[ -n "${EXPECT_DIFF_SHA256}" ]] || return 0
+    [[ -n "${EXPECT_DIFF_SHA256}" ]] || return 0 # GA-ABSORB[benign]: no expectation was passed, so there is nothing to check
+    # GA-ABSORB[handled@refuse_unexpected_row]: a stored diff that does not decode leaves actual empty, which the comparison below refuses
     if ! actual="$(python3 -I -S -c 'import base64, hashlib, sys; print(hashlib.sha256(base64.b64decode(sys.argv[1], validate=True)).hexdigest())' "$1" 2>/dev/null)"; then
         actual=''
     fi
@@ -1688,6 +1689,7 @@ diff_shape_violation() {
     # --recount, which repairs hunk counts a plain parse rejects, so a diff with
     # wrong counts must not slip through here without a verdict.
     # A diff neither reading can parse is not a shape verdict: the apply step owns parseability.
+    # GA-ABSORB[handled@apply-step-parse-verdict]: each reading's stderr is noise here; its status picks the next reading or the return below
     report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" \
         || report="$(git apply --recount --numstat --summary "${diff_file}" 2>/dev/null)" \
         || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
@@ -1824,7 +1826,7 @@ apply_diff() {
         local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
         local numstat_out touched_paths
         if numstat_out="$(git -C "${GIT_ROOT}" apply --recount --numstat --summary \
-            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then
+            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then # GA-ABSORB[handled@needs_regen-route]: a patch git cannot parse is reported by the real apply below
             touched_paths="$(printf '%s\n' "${numstat_out}" | cut -f3-)"
             if [[ "${touched_paths}" != "${expected_path}" ]]; then
                 printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — git reads the patch as [%s], not as a content edit of %s alone; NOT applied\n' \

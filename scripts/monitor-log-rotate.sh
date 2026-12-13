@@ -32,6 +32,17 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# The shared path guard gates the one forced delete here (retire_legacy_tmp_log).
+# Readability checked first: bash 3.2 under set -e exits on a failed source before any message.
+SELF_DIR="$(dirname -- "${BASH_SOURCE[0]}")"
+readonly PATH_GUARD="${SELF_DIR}/lib/path-guard.sh"
+if [[ ! -r "${PATH_GUARD}" ]]; then
+  printf 'monitor-log-rotate: FATAL: cannot source the shared path guard %s\n' "${PATH_GUARD}" >&2
+  exit 1
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
+source "${PATH_GUARD}" || exit 1
+
 readonly LOG_ROOT="${HOME}/.claude/logs"
 # Second sink (legacy): launch agents rendered before the log move wrote their
 # StandardOutPath/StandardErrorPath into /tmp, this rotator's own two logs included. A job keeps
@@ -109,7 +120,7 @@ retire_legacy_tmp_log() {
   local dest
   dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"%Y-%m-%d_%H%M%S").gz"
   gzip -c -- "${legacy}" >"${dest}"
-  rm -f -- "${legacy}"
+  if ga_guard_path "${legacy}"; then rm -f -- "${legacy:?}"; fi
   echo "retired legacy /tmp log: ${legacy} -> ${dest}"
 }
 

@@ -29,6 +29,19 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 source "${BASH_SOURCE%/*}/hook-utils.sh"
+if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
+  # shellcheck source=lib/pipe-drain.sh
+  source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"
+else
+  # Library missing or unreadable → the same drain_after in place, so the hook keeps its verdict.
+  # A test, not a failed source: bash 3.2 exits on a missing sourced file even inside a condition.
+  drain_after() {
+    local rc=0
+    "$@" || rc=$?
+    cat >/dev/null || true
+    return "${rc}"
+  }
+fi
 
 export -n INPUT CMD
 INPUT=$(hook_read_input)
@@ -70,10 +83,10 @@ readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|
 # keeps its parts on the same match line.
 FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
 SPEAKS_HTTP=0
-if printf '%s\n' "${FLAT}" | grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
   case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
-  if printf '%s\n' "${FLAT}" | grep -qiE -- "${row#*=}"; then
+  if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${row#*=}"; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
       "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \

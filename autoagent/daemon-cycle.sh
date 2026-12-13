@@ -297,6 +297,7 @@ CYCLE_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # when it carries it — a report this run did not write (an earlier run's, or one another process put
 # at the dated path) never reaches the database. 32 random bytes as hex; od is POSIX. None drawn →
 # empty, named: the cycle still runs and this run pushes nothing (run_pg_push_stage).
+# GA-ABSORB[handled@the 64-hex guard below]: a failed draw leaves the nonce empty, which the guard names on stderr
 RUN_NONCE="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' 2>/dev/null)" || RUN_NONCE=""
 if ! [[ "${RUN_NONCE}" =~ ^[0-9a-f]{64}$ ]]; then
     RUN_NONCE=""
@@ -460,6 +461,22 @@ os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns))
 PY
 }
 
+# delete_push_snapshot SNAPSHOT SNAPSHOT_DIR — remove this run's private report copy and its mktemp
+# directory. The delete passes the shared path guard; when the guard cannot be loaded the copy stays
+# and stderr names it.
+delete_push_snapshot() {
+    local snapshot="$1" snapshot_dir="$2"
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/path-guard.sh
+    if [[ -r "${SCRIPT_DIR}/../scripts/lib/path-guard.sh" ]] && . "${SCRIPT_DIR}/../scripts/lib/path-guard.sh"; then
+        # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+        if ga_guard_path "${snapshot}"; then rm -f -- "${snapshot:?}"; fi
+    else
+        printf '[daemon-cycle] PG_PUSH WARN: the shared path guard could not be loaded — the private report copy stays at %s\n' \
+            "${snapshot}" >&2
+    fi
+    rmdir -- "${snapshot_dir}" 2>/dev/null || true # GA-ABSORB[benign]: teardown of a mktemp dir that may already be gone or still hold the kept copy
+}
+
 run_pg_push_stage() {
     local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py"
     local pg_rc=0 snapshot_dir="" snapshot=""
@@ -474,12 +491,11 @@ run_pg_push_stage() {
         fi
         # the copy keeps the report's own name: the push records its basename as the source file
         snapshot="${snapshot_dir}/${OUT_PATH##*/}"
-        if ! snapshot_run_report "${snapshot}" 2>/dev/null; then
+        if ! snapshot_run_report "${snapshot}" 2>/dev/null; then # GA-ABSORB[handled@PG_PUSH SKIP not_this_run]: the status is branched on and the skip is named on stderr
             # not this run's report (or unreadable): nothing pushed, nothing failed
             printf '[daemon-cycle] PG_PUSH SKIP reason=not_this_run out=%s — the report does not carry this run'"'"'s nonce; it is never ingested\n' \
                 "${OUT_PATH}" >&2
-            rm -f -- "${snapshot}"
-            rmdir -- "${snapshot_dir}" 2>/dev/null || true
+            delete_push_snapshot "${snapshot}" "${snapshot_dir}"
             return 0
         fi
         printf '[daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
@@ -488,8 +504,7 @@ run_pg_push_stage() {
             CYCLE_DATE="${CYCLE_DATE}" \
             CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
             "${PYTHON_BIN}" "${pg_push_py}" || pg_rc=$?
-        rm -f -- "${snapshot}"
-        rmdir -- "${snapshot_dir}" 2>/dev/null || true
+        delete_push_snapshot "${snapshot}" "${snapshot_dir}"
         printf '[daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
     else
         # skip reason — 5 fields: DRY_RUN flag / OUT_PATH presence / file size / helper presence / OUT_PATH
