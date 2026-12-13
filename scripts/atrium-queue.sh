@@ -124,7 +124,7 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
 The wait step: start a background wait, or start none — a wait of this session already runs, or its listener announces for it.
   ${cli} help
 Item JSON: title, body, optional linkedDocIds and attachments (1 to 8 absolute paths of PNG, JPEG, WebP or GIF
-  images, read and uploaded by this CLI); a decision adds options
+  images, text files or PDFs, read and uploaded by this CLI); a decision adds options
   [{code R1-R9, label, pros, cons}] (2 to 9), recommendedCode and optional isApprovalClass.
 The session id comes from CLAUDE_CODE_SESSION_ID — never pass it.
 Exit codes: 0 done · 1 monitor unreachable or failing · 2 refused by the monitor · 3 item of another session, or a

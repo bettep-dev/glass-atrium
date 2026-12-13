@@ -16,7 +16,7 @@ import "dotenv/config";
 import type { Prisma, QueueDelivery, QueueDeliveryRoute, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { buildClaudeChildEnv } from "../src/server/queue/child-env.js";
-import { UNUSED_IMAGE_TTL_MS, createImage } from "../src/server/queue/images.js";
+import { UNUSED_IMAGE_TTL_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
@@ -26,6 +26,7 @@ import { startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { BATCH_LIMIT, type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "../src/server/queue/sweep.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
 const MINUTE_MS = 60_000;
@@ -514,6 +515,28 @@ describe("unused image clean-up", () => {
     assert.deepEqual(new Set(kept.map((row) => row.id)), new Set([images.unusedFresh.id, images.usedOld.id, images.otherFolderOld.id]));
     assert.deepEqual(readdirSync(imageDir).sort(), [`${images.unusedFresh.id}.png`, `${images.usedOld.id}.png`, "notes.txt"].sort());
     assert.deepEqual(readdirSync(otherDir), [`${images.otherFolderOld.id}.png`]);
+  });
+});
+
+describe("unused session file clean-up", () => {
+  test("a session's text file or PDF no post claimed within the window is deleted with its file; a fresh one stays", async (t) => {
+    const imageDir = path.join(fixtureRoot, "clean-files");
+    const now = new Date();
+    const sessionId = await seedSession();
+    const files = {
+      textOld: await createSessionUpload(imageDir, Buffer.from("build log\n"), "run.log", sessionId, REPO_SECRET_SCANNER_PATH),
+      pdfOld: await createSessionUpload(imageDir, Buffer.from("%PDF-1.4\n%%EOF\n"), "plan.pdf", sessionId, REPO_SECRET_SCANNER_PATH),
+      textFresh: await createSessionUpload(imageDir, Buffer.from("notes\n"), "notes.md", sessionId, REPO_SECRET_SCANNER_PATH),
+    };
+    const ids = Object.values(files).map((file) => file.id);
+    t.after(() => getPrisma().queueImage.deleteMany({ where: { id: { in: ids } } }));
+    await getPrisma().queueImage.updateMany({ where: { id: { in: [files.textOld.id, files.pdfOld.id] } }, data: { createdAt: new Date(now.getTime() - UNUSED_IMAGE_TTL_MS - MINUTE_MS) } });
+
+    await deleteUnusedImages(buildDeps([sessionId], { imageDir, now: () => now }));
+
+    const kept = await getPrisma().queueImage.findMany({ where: { id: { in: ids } }, select: { id: true } });
+    assert.deepEqual(kept.map((row) => row.id), [files.textFresh.id]);
+    assert.deepEqual(readdirSync(imageDir), [`${files.textFresh.id}.txt`]);
   });
 });
 

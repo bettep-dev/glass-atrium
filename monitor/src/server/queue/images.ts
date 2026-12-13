@@ -1,6 +1,6 @@
-// Images on orders, report replies and decision answers, the owner's or a session's: upload into the queue image folder under its
-// uploader's pools, the file read back, the claim by one send, reply or answer, and the views. The folder is always passed in
-// (routes/queue.ts, scheduler.ts) → no default root here.
+// Images on orders, report replies and decision answers, the owner's or a session's, and a session's text or PDF files: upload into
+// the queue image folder under its uploader's pools, the file read back, the claim by one send, reply or answer, and the views.
+// The folder is always passed in (routes/queue.ts, scheduler.ts) → no default root here.
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -11,7 +11,9 @@ import { assertPathInsideRoot } from "../clauded-docs/storage.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { QueueRequestError } from "./errors.js";
+import { FILE_BYTES_MAX, getFileKind, getFileText, getLabelExtension, isPdf, isTextExtension } from "./file-format.js";
 import { ANIMATION_MAX, type ImageFacts, PIXEL_MAX, getImageFacts, isWithinAnimationMax, isWithinPixelMax } from "./image-format.js";
+import { assertTextsClean } from "./post-scan.js";
 
 export const IMAGE_BYTES_MAX = 10 * 1024 * 1024;
 /** An upload no send, reply or answer claimed within this window: refused by a send, deleted by the sweep. */
@@ -33,7 +35,19 @@ const IMAGE_FORMATS = {
   jpeg: { mime: "image/jpeg", extension: "jpg" },
   webp: { mime: "image/webp", extension: "webp" },
   gif: { mime: "image/gif", extension: "gif" },
+} as const;
+
+// A session's files: never drawn, always served as a download; text is labelled plain UTF-8 whatever its own extension
+const STORED_FORMATS = {
+  ...IMAGE_FORMATS,
+  text: { mime: "text/plain; charset=utf-8", extension: "txt" },
+  pdf: { mime: "application/pdf", extension: "pdf" },
 } as const satisfies Record<QueueImageType, { mime: string; extension: string }>;
+
+const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+
+/** A file scan reads up to FILE_BYTES_MAX.pdf → its own bound, past the relay check's two seconds. */
+const FILE_SCAN_TIMEOUT_MS = 15_000;
 
 /** Declared types the upload route parses: the four image types plus a type-less upload; the bytes alone decide. */
 export const UPLOAD_CONTENT_TYPES = [...Object.values(IMAGE_FORMATS).map((format) => format.mime), "application/octet-stream"];
@@ -42,7 +56,7 @@ export const UPLOAD_CONTENT_TYPES = [...Object.values(IMAGE_FORMATS).map((format
 const DOWNLOAD_NAME_REFUSED = /[\p{Cc}\p{Cf}\p{Cs}"'/\\]/gu;
 
 const STORED_NAME_SHAPE = new RegExp(
-  `^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:${Object.values(IMAGE_FORMATS).map((format) => format.extension).join("|")})$`,
+  `^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.(?:${Object.values(STORED_FORMATS).map((format) => format.extension).join("|")})$`,
 );
 
 /** Images of an item, in the order sent: what the owner page reads. */
@@ -54,6 +68,7 @@ export interface ImageView {
   name: string;
   type: QueueImageType;
   bytes: number;
+  /** 0 for a session's text or PDF file, which is never drawn. */
   width: number;
   height: number;
   /** Whose upload: the owner's, or the session's that posted the item it is linked to. */
@@ -75,6 +90,8 @@ export interface ImageFile {
   fileName: string;
   /** The label as a saved file name: see getDownloadName. */
   downloadName: string;
+  /** An image may be shown inline; a text or PDF file is only ever sent as a download. */
+  isDrawn: boolean;
 }
 
 type ImageLink = { image: QueueImage };
@@ -102,6 +119,38 @@ export async function createImage(imageDir: string, bytes: Buffer, name: string,
   const facts = getImageFacts(bytes);
   if (facts === null) throw new QueueRequestError(415, "unsupported_image", "only PNG, JPEG, WebP or GIF images are taken");
   assertWithinBounds(bytes, facts, uploaderSessionId === null ? "owner" : "session");
+  return storeUpload(imageDir, bytes, name, uploaderSessionId, facts);
+}
+
+/**
+ * Stores one session upload: an image as createImage takes it; any other bytes as the text file or PDF its label's extension names
+ * (file-format.ts), held to that kind's bytes and size and passed through the install's secret scanner before anything is written.
+ * @throws QueueRequestError 415 unsupported_image for a label with an image extension whose bytes are no image · unsupported_file for
+ *   an extension outside the allowlist · file_content_mismatch when the bytes do not fit it
+ * @throws QueueRequestError 422 file_too_large past FILE_BYTES_MAX · secret_match on a scanner match; 503 scan_unavailable
+ * @throws QueueRequestError as createImage does, for an image or for the pools
+ */
+export async function createSessionUpload(imageDir: string, bytes: Buffer, name: string, uploaderSessionId: string, scannerPath: string): Promise<ImageView> {
+  // a label naming an image type is held to the image rule → bytes that are no image keep createImage's own refusal
+  if (getImageFacts(bytes) !== null || IMAGE_EXTENSIONS.has(getLabelExtension(name) ?? "")) return createImage(imageDir, bytes, name, uploaderSessionId);
+  const kind = getFileKind(name);
+  if (kind === null) {
+    throw new QueueRequestError(415, "unsupported_file", "a session attaches PNG, JPEG, WebP or GIF images, text files (.txt, .md, .json, .csv, .log or source code) or a PDF");
+  }
+  if (bytes.length > FILE_BYTES_MAX[kind]) {
+    throw new QueueRequestError(422, "file_too_large", `a ${kind === "pdf" ? "PDF" : "text file"} may be at most ${FILE_BYTES_MAX[kind] / 1024 / 1024} MiB`);
+  }
+  const text = kind === "text" ? getFileText(bytes) : isPdf(bytes) ? bytes.toString("latin1") : null;
+  if (text === null || bytes.length === 0) {
+    const rule = kind === "text" ? "a text file must be non-empty UTF-8 with no control characters but tab, form feed and line breaks" : "a .pdf file must hold a PDF";
+    throw new QueueRequestError(415, "file_content_mismatch", rule);
+  }
+  await assertTextsClean(scannerPath, [text], "the file", kind === "pdf" ? { forms: "raw", timeoutMs: FILE_SCAN_TIMEOUT_MS } : { timeoutMs: FILE_SCAN_TIMEOUT_MS });
+  return storeUpload(imageDir, bytes, name, uploaderSessionId, { type: kind, width: 0, height: 0 });
+}
+
+// File `<random id>.<extension>` (owner-only), then its row; room check + write + row under one transaction lock shared by every pool
+async function storeUpload(imageDir: string, bytes: Buffer, name: string, uploaderSessionId: string | null, facts: ImageFacts): Promise<ImageView> {
   const id = randomUUID();
   const filePath = getImagePath(imageDir, id, facts.type);
   await mkdir(imageDir, { recursive: true, mode: 0o700 });
@@ -196,12 +245,18 @@ export async function getImageFileOrThrow(imageDir: string, id: string): Promise
   const filePath = getImagePath(imageDir, row.id, row.type);
   try {
     const fileName = path.basename(filePath);
-    const downloadName = getDownloadName(row.name, IMAGE_FORMATS[row.type].extension) ?? fileName;
-    return { bytes: await readFile(filePath), mime: IMAGE_FORMATS[row.type].mime, fileName, downloadName };
+    const downloadName = getDownloadName(row.name, getDownloadExtension(row.name, row.type)) ?? fileName;
+    return { bytes: await readFile(filePath), mime: STORED_FORMATS[row.type].mime, fileName, downloadName, isDrawn: row.type in IMAGE_FORMATS };
   } catch (error) {
     if (errnoCode(error) === "ENOENT") throw new QueueRequestError(404, "unknown_image", "image file not found");
     throw error;
   }
+}
+
+// A text file keeps its own allowed extension (notes.md stays notes.md); any other type takes its stored one
+function getDownloadExtension(label: string, type: QueueImageType): string {
+  const own = getLabelExtension(label);
+  return type === "text" && own !== null && isTextExtension(own) ? own : STORED_FORMATS[type].extension;
 }
 
 /**
@@ -250,7 +305,7 @@ export function getStoredImageId(fileName: string): string | null {
 
 /** Every built path is checked against the folder → no stored row can name a file outside it. */
 export function getImagePath(imageDir: string, id: string, type: QueueImageType): string {
-  const filePath = path.join(imageDir, `${id}.${IMAGE_FORMATS[type].extension}`);
+  const filePath = path.join(imageDir, `${id}.${STORED_FORMATS[type].extension}`);
   assertPathInsideRoot(filePath, imageDir);
   return filePath;
 }

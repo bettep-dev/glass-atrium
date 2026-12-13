@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueRequestError } from "../queue/errors.js";
-import { getImageFileOrThrow } from "../queue/images.js";
+import { createImage, getImageFileOrThrow } from "../queue/images.js";
 import { putAnswer, putLater, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
 import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
@@ -29,7 +29,7 @@ import { type IdParams, handleItemRequest, handleParsed, registerImageUploadRout
 
 /** Answer, reply or message text 20000 chars at up to 4 UTF-8 bytes each, plus 20 session ids and JSON framing. */
 const OWNER_ROUTE_OPTIONS = { bodyLimit: 96 * 1024 } as const;
-// An image is shown by the page's <img> or saved as a file: never sniffed into a document, never run, never embedded by another site
+// An image is shown by the page's <img> or saved as a file, a session's file only saved: never sniffed into a document, never run, never embedded by another site
 const IMAGE_SERVE_HEADERS = {
   "x-content-type-options": "nosniff",
   "cross-origin-resource-policy": "same-origin",
@@ -179,7 +179,12 @@ function registerSessionRoutes(app: FastifyInstance): void {
 
 // The owner's upload in its own encapsulated plugin; the parent's page-origin hook still runs first
 async function imageUploadPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
-  registerImageUploadRoute(app, options.imageDir, { route: "/api/queue/owner/images", schema: imageUploadQuerySchema, getUploader: () => null });
+  registerImageUploadRoute(app, {
+    route: "/api/queue/owner/images",
+    schema: imageUploadQuerySchema,
+    getUploader: () => null,
+    store: (bytes, query) => createImage(options.imageDir, bytes, query.name, null),
+  });
 }
 
 function registerImageServeRoute(app: FastifyInstance, imageDir: string): void {
@@ -190,7 +195,9 @@ function registerImageServeRoute(app: FastifyInstance, imageDir: string): void {
       input: { params: request.params, query: request.query },
       work: async ({ params, query }) => {
         const file = await getImageFileOrThrow(imageDir, params.id);
-        const disposition = query.download === undefined ? `inline; filename="${file.fileName}"` : getAttachmentDisposition(file.downloadName, file.fileName);
+        // a session's text or PDF file is never shown inline, whatever the flag
+        const isInline = query.download === undefined && file.isDrawn;
+        const disposition = isInline ? `inline; filename="${file.fileName}"` : getAttachmentDisposition(file.downloadName, file.fileName);
         reply.headers({ ...IMAGE_SERVE_HEADERS, "content-type": file.mime, "content-disposition": disposition });
         return file.bytes;
       },

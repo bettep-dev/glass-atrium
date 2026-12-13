@@ -747,7 +747,10 @@ Binds the body of a `report` or `decision` post, which the owner reads on the Qu
   - A session's images are not scanned for secrets: a screenshot can show a secret and nothing on the server can find it; never attach an image that shows a credential, token, key or personal data.
   - The monitor runs a post's title, body and option text through the install's secret patterns and refuses a match (`secret_match`, naming only the pattern code) or a scan that cannot run (`scan_unavailable`); the patterns miss most personal data, so never write a credential, token, key or personal data into them.
   - A refused upload fails the post: repost without it, its refusal code in the body; never retry it re-encoded or renamed.
-- **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose.
+- **Files**: a text file (`.txt`, `.md`, `.json`, `.csv`, `.log` or source code; UTF-8, at most 1 MiB) or a PDF (at most 10 MiB) the owner should read also travels in `attachments`.
+  - Any other kind, bytes that do not fit the extension, or a file past its size is refused (`unsupported_file`, `file_content_mismatch`, `file_too_large`), and the post fails as for an image.
+  - A file's text passes the same secret patterns as the body, refused the same way; a PDF's compressed parts are not readable by them, so never attach a file that holds a credential, token, key or personal data.
+- **Kept out**: a raw file or log dump pasted into the body — attach the file, or name it and say what it holds; a wall of prose.
 - **Language**: the body is written in the owner's language; identifiers, paths, commands and code keep their own form.
 - **Options**: a decision's options carry their own label, pros and cons — one short clause each, empty where the label says it all — so the body names the recommended option and its reason and repeats no option's pros or cons.
 - **Approval body**: the `### Posting an approval` items, six lines at most — one phone screen with the options — no heading or table; the rest goes behind a `clauded-docs/<id>` link.
@@ -775,6 +778,7 @@ Parser: `monitor/public/src/ui.jsx` → `getProseBlocks`, for a report or decisi
 
 - Shown as typed, never drawn: italic, strikethrough, checkboxes, HTML, tab indents, and web addresses, which are not clickable.
 - `[label](target)` shows as `label (target)`, and an image `![alt](src)` as `alt (src)`: only a document address inside it links.
+- An attached text file draws none of these forms: the page shows its first 20,000 characters as typed, with a download link for the whole; an attached PDF shows only as a download link, never opened in the page.
 
 ### Worked pair
 

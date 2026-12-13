@@ -489,10 +489,10 @@ post_attachments() {
   done
 }
 
-@test "help names attachments in the item JSON as absolute image paths this CLI reads and uploads" {
+@test "help names attachments in the item JSON as absolute image, text or PDF paths this CLI reads and uploads" {
   run_cli help
   [[ "${status}" -eq 0 && "${output}" == *"Item JSON: title, body, optional linkedDocIds and attachments (1 to 8 absolute paths of PNG, JPEG, WebP or GIF
-  images, read and uploaded by this CLI); a decision adds options"* ]] || {
+  images, text files or PDFs, read and uploaded by this CLI); a decision adds options"* ]] || {
     echo "status=${status} ${output}"
     return 1
   }

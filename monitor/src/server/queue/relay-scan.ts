@@ -28,11 +28,11 @@ export function getSecretScannerPath(gaRoot: string): string {
  * Scans the text in one scanner run; a scanner past its timeout is killed with its whole process group.
  * @param text - every form the checks read, one per line (raw, normalized with case kept, normalized and case-folded)
  */
-export function scanText(scannerPath: string, text: string): Promise<ScanOutcome> {
+export function scanText(scannerPath: string, text: string, timeoutMs: number = SCAN.TIMEOUT_MS): Promise<ScanOutcome> {
   return new Promise((resolve) => {
     const child = spawn(scannerPath, [], { env: SCAN_ENV, stdio: ["pipe", "pipe", "ignore"], detached: true });
     let stdout = "";
-    const timer = setTimeout(() => killGroup(child), SCAN.TIMEOUT_MS);
+    const timer = setTimeout(() => killGroup(child), timeoutMs);
     // a spawn failure may end in both events → the first outcome stands, a promise ignores a second resolve
     const settle = (outcome: ScanOutcome) => {
       clearTimeout(timer);
