@@ -87,7 +87,17 @@ preflight_eval_brew_shellenv() {
 
 # preflight_shell_rc — echo the login-shell rc file to persist PATH lines into. Default ~/.zshrc
 # (macOS default since Catalina) when $SHELL is unset/unrecognized. Echo-only so callers grep-guard the append.
+# Linux: bash reads ~/.bashrc in the terminals a desktop opens (creating a ~/.bash_profile there would
+# shadow the distribution's ~/.profile), and an unrecognized shell gets ~/.profile.
 preflight_shell_rc() {
+  if [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+    case "${SHELL:-}" in
+      */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
+      */bash) printf '%s\n' "${HOME}/.bashrc" ;;
+      *) printf '%s\n' "${HOME}/.profile" ;;
+    esac
+    return 0
+  fi
   case "${SHELL:-}" in
     */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
     */bash) printf '%s\n' "${HOME}/.bash_profile" ;;
@@ -1109,6 +1119,10 @@ preflight_build_summary() {
   # (3) brew batch — only when the missing-set is non-empty.
   cmd="$(ga_cmd_brew_batch)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
+  # (3b) apt backend — the system-package step's own lines (package install, service start, role);
+  # empty on the Homebrew backend and when the step has no work.
+  cmd="$(ga_label_apt_bootstrap)"
+  [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
   # (4) postgres service + role.
   # one-shot postgres VERSION advisory (EOL/upgrade note). WHY here: its module-global
   # once-guard only persists from a DIRECT main-shell call — ga_detect_postgres runs in
@@ -1116,10 +1130,13 @@ preflight_build_summary() {
   # this display layer. stderr-only (no PREFLIGHT_SUMMARY line); self-guards on psql
   # presence + major, so safe to call unconditionally.
   ga_warn_postgres_version
-  [[ "$(ga_detect_postgres)" == "present-but-down" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_service_start)"$'\n'
-  [[ "$(ga_detect_postgres_role)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_create_role)"$'\n'
+  # Homebrew backend only: on apt the service start + role are lines of the apt step above.
+  if [[ "$(ga_pkg_manager)" == "brew" ]]; then
+    [[ "$(ga_detect_postgres)" == "present-but-down" ]] \
+      && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_service_start)"$'\n'
+    [[ "$(ga_detect_postgres_role)" == "absent" ]] \
+      && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_create_role)"$'\n'
+  fi
   # (5) claude CLI — a human-readable label, NOT the bare ga_claude_install function
   # token the builder emits (meaningless in the consent / missing-set print).
   [[ "$(ga_detect_claude_cli)" == "absent" ]] \
@@ -1164,12 +1181,42 @@ preflight_all_present() {
   printf 'yes\n'
 }
 
+# preflight_report_manual_set — name what the selected package manager cannot install ($1 = the
+# newline-separated ga_manual_missing_set) and how to continue. stderr, like the non-interactive
+# FATAL below: visible on the CLI path, captured + surfaced on abort by the menu path.
+preflight_report_manual_set() {
+  local line
+  if [[ "$(ga_pkg_manager)" == "none" ]]; then
+    printf 'FATAL: no supported package manager found (Homebrew on macOS, apt-get on Debian/Ubuntu).\n' >&2
+    printf '       install the following by hand, then re-run:\n' >&2
+  else
+    printf 'FATAL: these dependencies are not in the stock apt repositories.\n' >&2
+    printf '       install them by hand, then re-run (the rest is installed with your consent):\n' >&2
+  fi
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && printf '         - %s\n' "${line}" >&2
+  done <<EOF
+$1
+EOF
+  return 0
+}
+
 # run_dependency_preflight — the orchestrator. ALWAYS-ON, runs FIRST in bootstrap.
 # Returns 0 to let bootstrap proceed; a non-zero return aborts the caller (the
 # passthrough exits PREFLIGHT_EXIT_BLOCKED, the menu renders the failure). Detect ->
 # no-op when fully provisioned -> else drive the consent/guide flow in install order.
 run_dependency_preflight() {
   preflight_build_summary
+
+  # MANUAL SET — what the selected package manager cannot install (apt: Node.js 24+ and bun; no
+  # supported package manager: everything missing). Listed and stopped on BEFORE any consent or
+  # install, so a run never half-provisions a host it cannot finish. Always empty on Homebrew.
+  local manual_set
+  manual_set="$(ga_manual_missing_set)"
+  if [[ -n "${manual_set}" ]]; then
+    preflight_report_manual_set "${manual_set}"
+    return 1
+  fi
 
   # FAST NO-OP — fully provisioned machine: log + continue silently. Uses the
   # engine log() (stderr) not the TTY chrome: the no-op path runs with no TTY
@@ -1268,6 +1315,14 @@ EOF
     if [[ "$(ga_detect_homebrew)" == "absent" ]]; then
       preflight_run_or_bail "Homebrew install" "$(ga_cmd_homebrew_install)" || return $?
       preflight_eval_brew_shellenv
+    fi
+
+    # (2b) apt backend — ONE step: install the missing packages, start PostgreSQL, create the
+    # peer-auth role. UNFRAMED like the Homebrew installer: sudo prompts on the live terminal.
+    # After it the PostgreSQL detects below read 'present', so the brew-shaped steps (3)-(4) no-op.
+    if [[ "$(ga_apt_bootstrap_needed)" == "yes" ]]; then
+      preflight_run_or_bail "system packages + PostgreSQL (apt-get)" "$(ga_cmd_apt_bootstrap)" || return $?
+      hash -r
     fi
 
     # (3) brew batch — single grouped `brew install` of only the missing formulae.
@@ -1417,7 +1472,9 @@ preflight_count_and_gate() {
   # contains 'postgresql@18'.
   if [[ "${missing_set}" == *"postgresql@18"* ]]; then
     g1=$((g1 + 2))
-  else
+  elif [[ "$(ga_pkg_manager)" == "brew" ]]; then
+    # Homebrew backend only: on apt the service start + role run inside the unframed apt step
+    # (uncounted, like the Homebrew installer), so no framed pg step follows it.
     [[ "$(ga_detect_postgres)" == "present-but-down" ]] && g1=$((g1 + 1))
     [[ "$(ga_detect_postgres_role)" == "absent" ]] && g1=$((g1 + 1))
   fi
@@ -1502,6 +1559,14 @@ EOF
       preflight_bracket preflight_run_or_bail "Homebrew install" "$(ga_cmd_homebrew_install)" || rc=$?
       [[ "${rc}" -eq 0 ]] || return "${rc}"
       preflight_eval_brew_shellenv
+    fi
+
+    # (2b) apt backend — the system-package step, UNFRAMED in its own bracket for the same reason
+    # as Homebrew (a live sudo prompt); identical to the scroll path otherwise.
+    if [[ "$(ga_apt_bootstrap_needed)" == "yes" ]]; then
+      preflight_bracket preflight_run_or_bail "system packages + PostgreSQL (apt-get)" "$(ga_cmd_apt_bootstrap)" || rc=$?
+      [[ "${rc}" -eq 0 ]] || return "${rc}"
+      hash -r
     fi
 
     # ENGAGE1 — dim the menu + show the work box for the framed non-interactive group. Placed AFTER

@@ -82,7 +82,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 # named exit codes
-readonly EXIT_NOT_MACOS=10
+readonly EXIT_UNSUPPORTED_OS=10
 readonly EXIT_MISSING_TOOL=11
 readonly EXIT_NO_RELEASE_REPO=12
 readonly EXIT_DIR_CONFLICT=13
@@ -178,12 +178,13 @@ require_sha256() {
 # NON-INTERACTIVE python3 runnability probe. Stock macOS ships /usr/bin/python3 as
 # an Apple CLT shim that pops a GUI install dialog when executed without the
 # Command Line Tools — PATH visibility alone is NOT runnability. The CLT gate
-# (xcode-select -p) applies ONLY to that Apple shim path; a brew/pyenv python3
-# runs without CLT and must never be rejected by it.
+# (xcode-select -p) applies ONLY to that Apple shim path on macOS; a brew/pyenv
+# python3 runs without CLT and must never be rejected by it, and on Linux
+# /usr/bin/python3 is the distribution's real interpreter.
 python3_runnable() {
   local py
   py="$(command -v python3 2>/dev/null)" || return 1
-  if [[ "${py}" == "/usr/bin/python3" ]]; then
+  if [[ "${py}" == "/usr/bin/python3" && "$(uname -s)" == "Darwin" ]]; then
     xcode-select -p >/dev/null 2>&1 || return 1
   fi
 }
@@ -191,7 +192,7 @@ python3_runnable() {
 # Resolve the manifest-parser backend ONCE: jq when present, runnable python3
 # otherwise — the fallback is what lets the one-liner run on a bare Mac BEFORE
 # ga-deps can ever install jq. Neither usable → loud-fail naming both accepted
-# parsers + the brew remedy.
+# parsers + the platform's remedy.
 require_manifest_parser() {
   if command -v jq >/dev/null 2>&1; then
     _ga_manifest_parser="jq"
@@ -202,8 +203,12 @@ require_manifest_parser() {
     _ga_manifest_parser="python3"
     return 0
   fi
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    die "${EXIT_MISSING_TOOL}" \
+      "no JSON parser available — install jq (brew install jq) or a runnable python3 (xcode-select --install), then re-run."
+  fi
   die "${EXIT_MISSING_TOOL}" \
-    "no JSON parser available — install jq (brew install jq) or a runnable python3 (xcode-select --install), then re-run."
+    "no JSON parser available — install jq or python3 with your package manager (Debian/Ubuntu: sudo apt-get install jq), then re-run."
 }
 
 # manifest_get <mode> <manifest.json> — the ONE shared manifest-parse helper for
@@ -267,15 +272,18 @@ PY
 }
 
 # preflight (loud-fail)
-# Verify the hard preconditions before touching the filesystem: macOS + the tools
-# the download/verify/extract needs. Stock-macOS bar by design: tar + curl +
-# shasum ship with the OS and the manifest parse falls back to runnable python3,
-# so a bare Mac passes with nothing preinstalled (no gh, no jq).
+# Verify the hard preconditions before touching the filesystem: a supported OS
+# (macOS or Linux) + the tools the download/verify/extract needs. Stock-macOS bar
+# by design: tar + curl + shasum ship with the OS and the manifest parse falls
+# back to runnable python3, so a bare Mac passes with nothing preinstalled (no gh,
+# no jq). A Linux host needs the same four: tar, curl, sha256sum and jq or python3.
 preflight() {
   local os
   os="$(uname -s)"
-  [[ "${os}" == "Darwin" ]] \
-    || die "${EXIT_NOT_MACOS}" "Glass Atrium requires macOS (detected: ${os})."
+  case "${os}" in
+    Darwin | Linux) ;;
+    *) die "${EXIT_UNSUPPORTED_OS}" "Glass Atrium requires macOS or Linux (detected: ${os})." ;;
+  esac
   require_tool tar
   require_tool curl
   require_sha256

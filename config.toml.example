@@ -25,9 +25,10 @@
 # unconfigured), so the doctor key-drift check skips it instead of reporting it.
 #
 # NOT externalized here: the PostgreSQL socket DATABASE_URL. It is a Unix-socket
-# peer-auth connection (host=/tmp, owner=$USER <your-user>, no password) bound to
-# the local PG data dir — an environment fact, not a tunable knob. Leave it in
-# monitor/.env.
+# peer-auth connection (host=<socket directory>, owner=$USER <your-user>, no
+# password) bound to the local PG data dir — an environment fact, not a tunable
+# knob. Leave it in monitor/.env. The socket directory is /tmp on macOS and
+# /var/run/postgresql on Debian/Ubuntu; GA_PG_SOCKET overrides it at install time.
 
 [meta]
 # IANA tz — all daemon schedules + log timestamps resolve against this.

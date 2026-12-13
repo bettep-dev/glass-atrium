@@ -46,6 +46,9 @@ setup() {
   # under the sandbox if the shadow is ever lost. The socket-blind `lsof -ti tcp:5432` fallback in
   # ga-daemons.sh stays uncovered, so the shadow remains the primary belt.
   export GA_PG_SOCKET="${SANDBOX}"
+  # Package-manager backend pinned to Homebrew: the driven rows script the brew-shaped boxed flow, and
+  # a Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend and its own step.
+  export GA_PKG_MANAGER=brew
 }
 
 teardown() {

@@ -47,6 +47,9 @@ SCRATCH_DIR="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
 # Covers the socket-scoped lsof + the stale-socket rm — NOT the port-scoped `lsof -ti tcp:5432` fallback
 GA_PG_SOCK_DIR="$(mktemp -d "${SCRATCH_DIR}/ga-pgsafe-sock.XXXXXX")"
 export GA_PG_SOCKET="${GA_PG_SOCK_DIR}"
+# Package-manager backend pinned to Homebrew: every scenario here scripts the brew-shaped flow, and a
+# Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend.
+export GA_PKG_MANAGER=brew
 
 # --- source the launcher as a library (main skipped by the source-guard) --------------
 # shellcheck source=/dev/null

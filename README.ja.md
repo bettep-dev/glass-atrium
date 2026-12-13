@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
 ![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
@@ -16,8 +16,8 @@
 
 > [!NOTE]
 > **ひと目でわかる: インストールが変えるものと元に戻す方法**
-> - **インストールされるもの:** 不足している依存関係(Homebrew 経由、一つずつ同意を確認)、`~/.glass-atrium` のハーネスファイル、`~/.claude` のファイル単位のリンクとフック設定(`settings.json` は先にバックアップ)、`http://127.0.0.1:16145` のローカルモニターと PostgreSQL データベース、シェル rc の PATH 1 行。
-> - **自動で動くもの:** launchd ジョブ 5 個。モニター、ログローテーション、DB バックアップは常に動き、autoagent-cycle と wiki-compile は定期的に Claude を呼び出し、`glass-atrium daemons off <名前>` で止められます。
+> - **インストールされるもの:** 不足している依存関係(macOS は Homebrew、Debian/Ubuntu は apt 経由、一つずつ同意を確認)、`~/.glass-atrium` のハーネスファイル、`~/.claude` のファイル単位のリンクとフック設定(`settings.json` は先にバックアップ)、`http://127.0.0.1:16145` のローカルモニターと PostgreSQL データベース、シェル rc の PATH 1 行。
+> - **自動で動くもの:** バックグラウンドジョブ 5 個(macOS は launchd、Linux は systemd ユーザーユニット)。モニター、ログローテーション、DB バックアップは常に動き、autoagent-cycle と wiki-compile は定期的に Claude を呼び出し、`glass-atrium daemons off <名前>` で止められます。
 > - **元に戻す方法:** `glass-atrium uninstall`(またはメニューの **Uninstall**)がジョブを止め、リンク・フック設定・PATH 行を削除し、データベースをバックアップしてから削除します。`~/.glass-atrium` と自分のファイルは残ります。詳しくは[アンインストール](#アンインストール)。
 
 - 一つのオーケストレーターが専門エージェントの部隊を監視・統制します。
@@ -229,7 +229,7 @@
   - 新しい調査・分析の前にまず参照して、既存の知識を再利用します。
 - **内部エージェントスキル** — エージェントとオーケストレーターが自動で呼び出す、漸進的開示方式の `SKILL.md` パッケージ([スキル](#スキル-内部の品質レイヤー)参照)。
 - **ファイル単位のシンボリックリンクファームインストール** — ユーザー所有のファイルと衝突なく共存できるよう、ディレクトリではなくファイル単位で `~/.claude/<rel>` → `~/.glass-atrium/<rel>` のシンボリックリンクを冪等に生成します。
-- **5 個のバックグラウンドデーモン** — `com.glass-atrium.*` の launchd ジョブで、すべて `config.toml` に宣言されています。
+- **5 個のバックグラウンドデーモン** — `com.glass-atrium.*` の launchd ジョブ(Linux では systemd ユーザーユニット)で、すべて `config.toml` に宣言されています。
   - 常駐(keepalive)1 個: monitor
   - スケジュール 4 個: モニターのログローテーション · PG バックアップ · autoagent cycle · wiki compile
   - 夜通し回る暖房・換気のように、誰かがスイッチを握っているのではなく、そもそも止まらないよう設計された建物の設備室です。
@@ -260,14 +260,16 @@
 
 ## クイックスタート
 
-- **前提要件**: macOS(Apple Silicon・Intel いずれも対応) · **ログイン済みの Claude サブスクリプションアカウント**
+- **前提要件**: macOS(Apple Silicon・Intel いずれも対応)または Debian/Ubuntu Linux · **ログイン済みの Claude サブスクリプションアカウント**
   - Claude Code CLI を含む残りの依存関係は、インストール TUI が同意を取ったうえで検出・インストールします。
   - 二つの段階は、ユーザー自身が踏む必要があります。
-    - Xcode Command Line Tools のインストールダイアログの承認
+    - Xcode Command Line Tools のインストールダイアログの承認(macOS)
     - `claude` へのログイン(通らなければインストールはここで止まります)
+  - Linux では、Node.js 24 以上と bun を先に自分でインストールしておく必要があります。標準の apt リポジトリにはどちらも無いため、インストーラーは名前を示して停止します。apt の無いディストリビューションでは、手動で入れるものの一覧をすべて表示します。
 - 一度の同意でインストールされ得るもの: `postgresql@18` · `node@24` · `bun` · FTS5 対応の `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · Python ライブラリ(`psycopg`・`psycopg2-binary`・`PyYAML`)
   - すでにあるものは飛ばされます。
-  - 初回インストールの所要時間は、その大半が Homebrew のダウンロードとモニターのビルドに左右されます。
+  - Debian/Ubuntu では同じ一式を apt で入れます(`postgresql`、`sqlite3`、CLI ツール、`python3-pip`)。Node.js と bun は含まれません。
+  - 初回インストールの所要時間は、その大半が パッケージのダウンロードとモニターのビルドに左右されます。
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash

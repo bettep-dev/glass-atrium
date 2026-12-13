@@ -16,6 +16,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Linux hosts run the five background jobs as systemd user units and timers.
   Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
   automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
+- The installer runs on Linux: `install.sh` accepts it, and the dependency
+  preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are
+  named for you to install first; a distribution without apt gets the full list
+  to install by hand). `GA_PG_SOCKET` sets the PostgreSQL socket directory for
+  the installer, database setup, `monitor/.env` and the Python helpers (default
+  `/var/run/postgresql` on Linux, `/tmp` on macOS); `GA_PKG_MANAGER` pins
+  `brew`, `apt` or `none`.
 - A queue session can attach a text file (`.txt`, `.md`, `.json`, `.csv`, `.log`
   or source code) or a PDF to a report or decision. The page shows a text file's
   start as plain text and offers a PDF as a download only; file text passes the
