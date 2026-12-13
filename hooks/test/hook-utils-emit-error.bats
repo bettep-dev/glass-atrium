@@ -123,3 +123,105 @@ print(d["severity"], d["error_code"], json.dumps(d["context"], sort_keys=True))
     [[ "${parsed}" == "block TST-020 ${expected}" ]] || { echo "row: ${label} — got: ${parsed}"; return 1; }
   done
 }
+
+# --- call-site argument order ----------------------------------------------------------------
+# emit_error takes (code, severity, message, suggestion, context). A call written against the
+# retired bilingual form (code, severity, message, message, suggestion, suggestion, context) still
+# runs: the second message becomes the suggestion, the real suggestion lands in the context slot
+# (where it is not JSON, so the context degrades to {}) and the real context is dropped. Nothing
+# fails at run time, so the call sites are read here instead. A hook that defines its own emit_error
+# (track-outcome.sh keeps the seven-field form) is read by its own definition, not this one.
+@test "call sites: no hook passes emit_error more than five arguments, and a literal fifth is a JSON object" {
+  run python3 -I -S - "${GA}/hooks" <<'PY'
+import glob, os, re, sys
+
+CALL = re.compile(r'(?<![\w-])(?:hook_)?emit_error[ \t]')
+
+
+def skip_quoted(src, i):
+    """src[i] opens a quote or a $( ) group; return the index just past its close."""
+    opener = src[i]
+    if opener == "'":
+        return src.index("'", i + 1) + 1
+    if opener == '"':
+        i += 1
+        while src[i] != '"':
+            if src[i] == '\\':
+                i += 2
+            elif src.startswith('$(', i):
+                i = skip_quoted(src, i + 1)
+            else:
+                i += 1
+        return i + 1
+    depth = 0  # opener is the "(" of a $( ) group
+    while True:
+        ch = src[i]
+        if ch in '\'"':
+            i = skip_quoted(src, i)
+            continue
+        if ch == '\\':
+            i += 2
+            continue
+        depth += ch == '('
+        depth -= ch == ')'
+        i += 1
+        if depth == 0:
+            return i
+
+
+def arguments(src, i):
+    """The words of the simple command whose arguments start at src[i]."""
+    words, word = [], None
+    while i < len(src):
+        ch = src[i]
+        if src.startswith('\\\n', i):
+            i += 2
+            continue
+        if ch in ' \t':
+            if word is not None:
+                words.append(word)
+                word = None
+            i += 1
+            continue
+        if ch in '\n;|&)<>':
+            break
+        if ch in '\'"' or src.startswith('$(', i):
+            start = i
+            i = skip_quoted(src, i + (ch == '$'))
+            word = (word or '') + src[start:i]
+            continue
+        word = (word or '') + ch
+        i += 1
+    if word is not None:
+        words.append(word)
+    return words
+
+
+bad = []
+for path in sorted(glob.glob(os.path.join(sys.argv[1], '*.sh'))):
+    with open(path, encoding='utf-8') as handle:
+        src = handle.read()
+    if os.path.basename(path) != 'hook-utils.sh' and re.search(r'^emit_error\(\)', src, re.M):
+        continue
+    for match in CALL.finditer(src):
+        line_start = src.rfind('\n', 0, match.start()) + 1
+        if src[line_start:match.start()].lstrip().startswith('#'):
+            continue
+        where = '%s:%d' % (os.path.basename(path), src.count('\n', 0, match.start()) + 1)
+        try:
+            args = arguments(src, match.end())
+        except (ValueError, IndexError):
+            bad.append(where + ': could not read the call')
+            continue
+        if len(args) > 5:
+            bad.append('%s: %d arguments' % (where, len(args)))
+        elif len(args) == 5 and not args[4].startswith(('"{', "'{", '"$', '%')):
+            bad.append('%s: fifth argument is not a JSON object: %s' % (where, args[4][:60]))
+print('\n'.join(bad))
+sys.exit(1 if bad else 0)
+PY
+  [[ "${status}" -eq 0 ]] || {
+    printf 'emit_error call sites with a shifted argument list:\n%s\n' "${output}" >&2
+    return 1
+  }
+}

@@ -111,6 +111,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The pricing self-refresh writes a newer repo copy to
   `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
   tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.
+- Error records from the large-diff, output, prompt-scan and tool-response
+  checks carry their suggestion in `suggestion` and their detail in `context`;
+  before, a second message took the suggestion's place and the detail was
+  dropped.
 
 ### Fixed
 
