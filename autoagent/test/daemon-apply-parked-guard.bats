@@ -14,6 +14,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=approve-token.bash
+source "${GA}/autoagent/test/approve-token.bash"
 
 NO_GUARD='{"guarded": [], "rejected": []}'
 
@@ -477,7 +479,8 @@ dump_state() {
   single_row 205 probe-a "$(landing_diff probe-a)" >"${WORK}/single.rows"
   answer_guard 1 0 "${NO_GUARD}"
   # the operator's row: no live trial names it
-  STUB_TRIAL=none run_apply --proposal-id 205 --actor monitor-user
+  AUTOAGENT_APPROVE_TOKEN="$(issue_approve_token "${WORK}/home/.glass-atrium" 205)" \
+    STUB_TRIAL=none run_apply --proposal-id 205 --actor monitor-user
 
   [[ "${status}" -eq 0 ]] && was_flipped 205 || {
     dump_state

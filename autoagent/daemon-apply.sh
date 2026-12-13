@@ -64,7 +64,8 @@
 #     daemon-apply.sh --actor TOKEN   # who to record as the mover of the rows
 #                                     # this run flips (default: the machine
 #                                     # token); the operator approve route
-#                                     # passes its own. See "Review actor" below.
+#                                     # passes its own, with the one-use record
+#                                     # that backs it. See "Review actor" below.
 #     daemon-apply.sh --proposal-id N # apply EXACTLY proposal N (single mode);
 #                                     # see "Single-proposal mode" below
 #     daemon-apply.sh --proposal-id N --auto-regen
@@ -284,6 +285,13 @@
 #     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
 #          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
 #          names it now. Nothing applied, row left as it was. Does NOT collide with 0/2-28.
+#
+# Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
+#     30 — --actor monitor-user: REFUSED because the run is not backed by the monitor's one-use
+#          approve record for this proposal: no --proposal-id, no value in AUTOAGENT_APPROVE_TOKEN, no
+#          record under the data root for that value, a record older than its window, one that names
+#          another proposal, or one already taken. Checked BEFORE the lock and before any statement.
+#          Nothing applied, row left as it was. Does NOT collide with 0/2-29.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -403,6 +411,88 @@ assert_review_actor() {
     printf '[daemon-apply] FATAL: unknown review actor %s (%s) — the flip-eligible set is %s, monitor-user\n' \
         "$1" "$2" "${REVIEW_ACTOR_FLIP}" >&2
     exit 24
+}
+
+# -- Approve token (monitor-user) --------------------------------------------
+# --actor monitor-user says the owner clicked Approve on the monitor page, and that click is what
+# lets a non-auto row land. The flag alone is a word any caller can pass, so the monitor backs it:
+# before it starts this script it writes <data root>/data/approve-tokens/<sha256 of a random value>
+# holding the proposal id, and hands the value in AUTOAGENT_APPROVE_TOKEN. A run as monitor-user
+# takes that record (reads it and removes it) or exits 30.
+APPROVE_TOKEN_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/approve-tokens"
+# The monitor writes the record and starts this script in one step; the window only bounds a record
+# left behind by a monitor that stopped in between.
+APPROVE_TOKEN_MAX_AGE_SECONDS=120
+readonly APPROVE_TOKEN_DIR APPROVE_TOKEN_MAX_AGE_SECONDS
+
+# take_approve_token PROPOSAL_ID — prints nothing and returns 0 once the record for the value in
+# AUTOAGENT_APPROVE_TOKEN is removed and names PROPOSAL_ID; otherwise prints the reason and returns 1.
+# The record is removed before its content is judged, so one value is good for one run whatever it
+# names. The value is read from the environment, never an argument, so it is not in the process list.
+take_approve_token() {
+    python3 -I -S - "${APPROVE_TOKEN_DIR}" "$1" "${APPROVE_TOKEN_MAX_AGE_SECONDS}" <<'PY'
+import hashlib
+import os
+import re
+import stat
+import sys
+import time
+
+directory, proposal_id, max_age = sys.argv[1], sys.argv[2], int(sys.argv[3])
+token = os.environ.get("AUTOAGENT_APPROVE_TOKEN", "")
+
+
+def refuse(reason):
+    print(reason)
+    sys.exit(1)
+
+
+if not re.fullmatch(r"[0-9a-f]{64}", token):
+    refuse("AUTOAGENT_APPROVE_TOKEN holds no approve value")
+try:
+    holder = os.lstat(directory)
+except OSError:
+    refuse("no approve record exists for the value handed over")
+if not stat.S_ISDIR(holder.st_mode) or holder.st_uid != os.geteuid() or holder.st_mode & 0o022:
+    refuse("the approve-record folder is not this user's own private folder")
+path = os.path.join(directory, hashlib.sha256(token.encode("ascii")).hexdigest())
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+except OSError:
+    refuse("no approve record exists for the value handed over")
+with os.fdopen(fd, "rb") as record:
+    facts = os.fstat(record.fileno())
+    named = record.read(64)
+try:
+    os.unlink(path)
+except OSError:
+    refuse("the approve record was already taken")
+if not stat.S_ISREG(facts.st_mode) or facts.st_uid != os.geteuid() or facts.st_mode & 0o077:
+    refuse("the approve record is not this user's own private file")
+if time.time() - facts.st_mtime > max_age:
+    refuse("the approve record is older than %d s" % max_age)
+if named.strip() != proposal_id.encode("ascii"):
+    refuse("the approve record names another proposal")
+PY
+}
+
+# assert_approve_token — exit 30 unless this run is not monitor-user's, or it is and the monitor's
+# one-use record for PROPOSAL_ID was taken. Runs once, after the arguments are validated.
+assert_approve_token() {
+    if [[ "${REVIEW_ACTOR}" != monitor-user ]]; then
+        return 0
+    fi
+    local reason
+    if [[ -z "${PROPOSAL_ID}" ]]; then
+        reason='the approve click names one proposal, and no --proposal-id was given'
+    elif reason="$(take_approve_token "${PROPOSAL_ID}")"; then
+        # taken → nothing this run starts (git, the regen call) needs the spent value
+        unset AUTOAGENT_APPROVE_TOKEN
+        return 0
+    fi
+    (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
+        "${PROPOSAL_ID:-none}" "${REVIEW_ACTOR}" "${reason:-the approve record could not be read}") >&2 || true # GA-ABSORB[handled@exit 30]: the exit is the verdict
+    exit 30
 }
 
 # -- CLI parse -------------------------------------------------------------
@@ -543,6 +633,9 @@ if ! [[ "${ANOMALY_THRESHOLD}" =~ ^[1-9][0-9]*$ ]]; then
         "${ANOMALY_THRESHOLD}" >&2
     exit 2
 fi
+
+# Every argument is valid here, and nothing has been read or locked yet.
+assert_approve_token
 
 # -- Git-apply target resolution (plain-path, git-FREE) --------------------
 # The transaction is git-free (lib/git-txn.sh: before-image copy + atomic

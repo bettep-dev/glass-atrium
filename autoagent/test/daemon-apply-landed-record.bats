@@ -18,6 +18,8 @@ REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 source "${GA}/scripts/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=../../hooks/test/lib/forced-write.bash
 source "${GA}/hooks/test/lib/forced-write.bash"
+# shellcheck source-path=SCRIPTDIR source=approve-token.bash
+source "${GA}/autoagent/test/approve-token.bash"
 
 BEGIN_MARK='<!-- EDITABLE:BEGIN -->'
 END_MARK='<!-- EDITABLE:END -->'
@@ -204,10 +206,13 @@ gutting_diff() {
 # run_apply DIFF_FN [ARGS...] — the real script, run directly with the stub PATH first, a temp HOME,
 # and the re-entry sentinel so no bats-invoked run shells the full suite.
 run_apply() {
-  local diff_fn="$1"
+  local diff_fn="$1" token=""
   shift
+  # The operator's runs carry the one-use record the approve route writes; the machine actor's do not.
+  [[ " $* " != *" monitor-user "* ]] || token="$(issue_approve_token "${FAKE_HOME}/.glass-atrium" "${ROW_ID}")"
   run env PATH="${STUB}:${PATH}" \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+    AUTOAGENT_APPROVE_TOKEN="${token}" \
     GIT_CONFIG_GLOBAL="${FAKE_HOME}/.gitconfig" \
     AUTOAGENT_REMOVAL_LIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
@@ -664,6 +669,7 @@ has_abort_row() {
     : >"${WORK}/other"
     run --separate-stderr env PATH="${STUB}:${PATH}" \
       HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+      AUTOAGENT_APPROVE_TOKEN="$(issue_approve_token "${FAKE_HOME}/.glass-atrium" "${ROW_ID}")" \
       GIT_CONFIG_GLOBAL="${FAKE_HOME}/.gitconfig" \
       AUTOAGENT_REMOVAL_LIVE=1 AUTOAGENT_REPORTS_DIR="${REPORTS}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
       AUTOAGENT_DAEMON_CYCLE_PY="${SEAM}" STUB_PG="${PG}" STUB_ROW_ID="${ROW_ID}" \

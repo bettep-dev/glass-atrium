@@ -39,6 +39,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=approve-token.bash
+source "${GA}/autoagent/test/approve-token.bash"
 
 # mirror_path — symlink every real-PATH executable into $1 EXCEPT the names in
 # $2.. (whole-PATH mirror per build_psql_masked_stub precedent: an allowlist that
@@ -198,8 +200,11 @@ run_single() {
 
 # run_single_operator — the single-proposal path as the monitor approve route drives it.
 run_single_operator() {
+  local token
+  token="$(issue_approve_token "${FAKE_HOME}/.glass-atrium" 999)"
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
+    AUTOAGENT_APPROVE_TOKEN="${token}" \
     "$@" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor monitor-user --agents-dir "${AGENTS}"
 }
