@@ -1,5 +1,6 @@
-// E2E chromium check of the Queue page's phone frame (screens/queue.jsx, app.jsx): the Queue route alone lays out at the device width
-// under 640, every other route and every wider device keeps index.html's 1280; there the shell's nav moves into a menu and the desk shows one view at a time.
+// E2E chromium check of the Queue page's phone frame (screens/queue.jsx, app.jsx): every route lays out at the device width under 640,
+// every wider device keeps index.html's 1280; there the shell's nav moves into a menu and the desk shows one view at a time.
+// The other routes' phone line and menu → test/app-shell.phone.e2e.test.ts
 //
 // Runner: npx tsx --test test/queue.phone.e2e.test.ts
 // Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
@@ -181,7 +182,7 @@ describe("the Queue page on a phone", () => {
     return page;
   };
 
-  describe("lays out at the device width while every other screen keeps 1280", () => {
+  describe("lays out at the device width, as every other screen does", () => {
     for (const viewport of PHONES) {
       test(`#queue on a ${viewport.width}-wide phone lays out at that width, unscaled`, async () => {
         const page = await openQueuePage(harness, viewport, getRestReadyText());
@@ -191,19 +192,19 @@ describe("the Queue page on a phone", () => {
         assert.deepEqual({ layout: widths.layout, scale: widths.scale }, { layout: viewport.width, scale: 1 }, JSON.stringify(widths));
       });
 
-      test(`every other route on a ${viewport.width}-wide phone still lays out at 1280`, async () => {
+      test(`every other route on a ${viewport.width}-wide phone lays out at that width too, unscaled`, async () => {
         const page = await openRoute(harness, viewport, "dashboard", "Dashboard");
         const labels = (await page.locator(`${SIDEBAR} .nav-item`).evaluateAll((items) => items.map((item) => item.getAttribute("title") ?? ""))).filter((label) => label !== "Queue");
-        const layoutByRoute: Record<string, { layout: number; isShown: boolean }> = {};
+        const layoutByRoute: Record<string, { layout: number; scale: number; isShown: boolean }> = {};
         for (const label of labels) {
-          await page.locator(`${SIDEBAR} .nav-item[title="${label}"]`).tap();
+          await pickFromMenu(page, label);
           await waitForRouteRead(page, label);
-          const { layout } = await getWidths(page);
-          layoutByRoute[label] = { layout, isShown: (await getRouteMark(page, label).count()) === 1 };
+          const { layout, scale } = await getWidths(page);
+          layoutByRoute[label] = { layout, scale, isShown: (await getRouteMark(page, label).count()) === 1 };
         }
         await page.close();
 
-        assert.deepEqual(layoutByRoute, Object.fromEntries(labels.map((label) => [label, { layout: DESKTOP_LAYOUT_WIDTH, isShown: true }])));
+        assert.deepEqual(layoutByRoute, Object.fromEntries(labels.map((label) => [label, { layout: viewport.width, scale: 1, isShown: true }])));
       });
     }
 
@@ -230,9 +231,9 @@ describe("the Queue page on a phone", () => {
       assert.ok(content?.includes("width=device-width") && !/maximum-scale|user-scalable/.test(content), String(content));
     });
 
-    test("entering Queue from the 1280 sidebar lays the page out at the phone's width, unscaled, at its left edge", async () => {
+    test("entering Queue from another route's menu keeps the phone's width, unscaled, at its left edge", async () => {
       const page = await openRoute(harness, PHONE, "dashboard", "Dashboard");
-      await page.locator(`${SIDEBAR} .nav-item[title="Queue"]`).tap();
+      await pickFromMenu(page, "Queue");
       await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
       const widths = await getWidths(page);
       await page.close();
@@ -246,20 +247,20 @@ describe("the Queue page on a phone", () => {
         name: "entered from another route",
         open: async (harness: Harness) => {
           const page = await openRoute(harness, PHONE, "dashboard", "Dashboard");
-          await page.locator(`${SIDEBAR} .nav-item[title="Queue"]`).tap();
+          await pickFromMenu(page, "Queue");
           await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
           return page;
         },
       },
     ];
     for (const start of LEAVE_STARTS) {
-      test(`leaving Queue through the menu, ${start.name}, shows the whole 1280 page as a fresh load would`, async () => {
+      test(`leaving Queue through the menu, ${start.name}, keeps the phone's width, unscaled, as a fresh load would`, async () => {
         const page = await start.open(harness);
         await pickFromMenu(page, "Dashboard");
         const widths = await getWidths(page);
         await page.close();
 
-        assert.deepEqual({ layout: widths.layout, isWholeWidthInView: widths.visual >= DESKTOP_LAYOUT_WIDTH - 1 }, { layout: DESKTOP_LAYOUT_WIDTH, isWholeWidthInView: true }, JSON.stringify(widths));
+        assert.deepEqual({ layout: widths.layout, scale: widths.scale, scrollX: widths.scrollX }, { layout: PHONE.width, scale: 1, scrollX: 0 }, JSON.stringify(widths));
       });
     }
 

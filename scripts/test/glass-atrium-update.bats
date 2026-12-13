@@ -4187,3 +4187,79 @@ STUB
     return 1
   }
 }
+
+# Apply of a changed scripts/tool.sh beside one arriving migration (MIG_SQL) under the real migration
+# contract checker. MIG_INSTALLED names a migration already on the install; MIG_SAME names a second
+# migration that arrives in the same update. GA_SKIP_DB_SETUP keeps the run off any database; the
+# monitor build the arriving migration triggers runs `true` in place of npm.
+run_migration_gate_apply() {
+  local migrations="monitor/prisma/migrations" rels=("scripts/tool.sh")
+  local arriving="${migrations}/20270102000000_drop_meadow/migration.sql"
+  seed_file "${INSTALL}" "scripts/tool.sh" "old"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "new content"
+  seed_file "${INSTALL}" "${migrations}/20260101000000_init/migration.sql" "CREATE TABLE t (meadow int);"
+  seed_file "${NEWSRC}" "${migrations}/20260101000000_init/migration.sql" "CREATE TABLE t (meadow int);"
+  rels+=("${migrations}/20260101000000_init/migration.sql")
+  if [[ -n "${MIG_INSTALLED:-}" ]]; then
+    seed_file "${INSTALL}" "${migrations}/${MIG_INSTALLED}/migration.sql" "-- reads of meadow stop here"
+    seed_file "${NEWSRC}" "${migrations}/${MIG_INSTALLED}/migration.sql" "-- reads of meadow stop here"
+    rels+=("${migrations}/${MIG_INSTALLED}/migration.sql")
+  fi
+  if [[ -n "${MIG_SAME:-}" ]]; then
+    seed_file "${NEWSRC}" "${migrations}/${MIG_SAME}/migration.sql" "-- reads of meadow stop here"
+    rels+=("${migrations}/${MIG_SAME}/migration.sql")
+  fi
+  seed_file "${NEWSRC}" "${arriving}" "${MIG_SQL}"
+  rels+=("${arriving}")
+  write_manifest "${WORK}/manifest.json" "${rels[@]}"
+  run --separate-stderr env -u ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION -u ATRIUM_UPDATE_MIGRATION_CHECK \
+    GA_SKIP_DB_SETUP=1 \
+    ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION="${ALLOW_DESTRUCTIVE:-}" \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_NPM=true \
+    bash "${SKILL}"
+}
+
+@test "the migration contract gate refuses an arriving destructive migration before any file is swapped, unless its expand half is installed" {
+  local drop='ALTER TABLE t DROP COLUMN meadow;'
+  local marked='-- contract-of: 20270101000000_expand_meadow\nALTER TABLE t DROP COLUMN meadow;'
+  # name | sql (printf %b) | installed expand | expand in the same update | override | want status | applied | stderr needle
+  local rows=(
+    "an additive migration applies|ALTER TABLE t ADD COLUMN harbor int;||||0|1|none drops or renames"
+    "an unmarked column drop is refused with the named code|${drop}||||20|0|no '-- contract-of:' line"
+    "a contract half whose expand half is installed applies|${marked}|20270101000000_expand_meadow|||0|1|none drops or renames"
+    "a contract half arriving with its expand half is refused|${marked}||20270101000000_expand_meadow||20|0|arrives in this same update"
+    "the override applies past an unmarked column drop|${drop}|||1|0|1|ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION set"
+  )
+  local row name want_status want_applied needle applied i=0
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name MIG_SQL MIG_INSTALLED MIG_SAME ALLOW_DESTRUCTIVE want_status want_applied needle <<<"${row}"
+    MIG_SQL="$(printf '%b' "${MIG_SQL}")"
+    i=$((i + 1))
+    WORK="${BATS_TEST_TMPDIR:?}/gate-row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    mkdir -p -- "${INSTALL}" "${NEWSRC}" "${STATE}"
+    run_migration_gate_apply
+    [[ "${status}" -eq "${want_status}" ]] || {
+      echo "${name}: status ${status}"
+      echo "${stderr}"
+      return 1
+    }
+    applied=0
+    [[ "$(cat "${INSTALL}/scripts/tool.sh")" != "new content" ]] || applied=1
+    [[ "${applied}" -eq "${want_applied}" ]] || {
+      echo "${name}: applied=${applied}"
+      echo "${stderr}"
+      return 1
+    }
+    [[ "${stderr}" == *"${needle}"* ]] || {
+      echo "${name}: stderr lacks ${needle}"
+      echo "${stderr}"
+      return 1
+    }
+  done
+}

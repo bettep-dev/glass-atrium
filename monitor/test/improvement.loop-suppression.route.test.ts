@@ -37,7 +37,7 @@
 // schema-absent case reads a second database on the same server from
 // MONITOR_TEST_LABEL_ABSENT_DATABASE_URL and skips when it is unset. That database is
 // shared with the reject-buckets suite; the migrations it omits and how to build it:
-// the header of improvement.reject-buckets.route.test.ts.
+// scripts/create-label-absent-db.sh.
 //
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/improvement.loop-suppression.route.test.ts
 

@@ -1,4 +1,5 @@
-// Page-open instrument (lib/page-open.ts) on a loopback server: a stalled request named at the timeout, a normal open measured.
+// Page-open instrument (lib/page-open.ts) on a loopback server: a stalled request named at the timeout (a Playwright one or a
+// test's own Node-side wait), a normal open measured.
 // No outbound network → the non-loopback hosts below are fulfilled by the test's own page.route.
 
 import test, { after, before, describe } from "node:test";
@@ -9,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import type { Browser, Page } from "playwright";
 import { chromium, errors } from "playwright";
 
-import { openPage } from "./lib/page-open.js";
+import { openPage, pollUntil } from "./lib/page-open.js";
 
 const STALL_PATH = "/stall.js";
 const EXTERNAL_URLS = ["https://cdn.harbor.example/meadow.js", "https://fonts.quartz.example/lumen.css"];
@@ -81,6 +82,43 @@ test("a plain wait that times out after an in-page action on an opened page prin
   const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
   assert.ok(pendingLine, `no printed line names the request pending at the wait's timeout: ${lines.join(" | ")}`);
   assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a Node-side wait that expires on an opened page prints the request left pending under its label, and returns the last value read", async (t) => {
+  t.mock.method(console, "log", () => undefined);
+  const printed = t.mock.method(console, "error", () => undefined);
+  const page = await browser.newPage();
+  let reads = 0;
+  let last: number;
+  try {
+    await openPage(page, `${serverUrl}/stalled-on-click.html`);
+    await page.click("#send");
+    last = await pollUntil("harbor wait", () => ++reads, () => false, { timeoutMs: 300, intervalMs: 50 });
+  } finally {
+    await page.close();
+  }
+  assert.equal(last, reads, "the value returned is the last one read");
+  const lines = printed.mock.calls.map((call) => String(call.arguments[0]));
+  assert.ok(lines.some((line) => line.startsWith("[page-open] harbor wait timed out")), `no line names the expired wait: ${lines.join(" | ")}`);
+  const pendingLine = lines.find((line) => line.includes(`${serverUrl}${STALL_PATH}`));
+  assert.ok(pendingLine, `no printed line names the request pending at the wait's expiry: ${lines.join(" | ")}`);
+  assert.match(pendingLine, /host=127\.0\.0\.1:\d+ elapsed=\d+ms/);
+});
+
+test("a Node-side wait that is met before its bound prints nothing and returns the accepted value", async (t) => {
+  t.mock.method(console, "log", () => undefined);
+  const printed = t.mock.method(console, "error", () => undefined);
+  const page = await browser.newPage();
+  let reads = 0;
+  let accepted: number;
+  try {
+    await openPage(page, `${serverUrl}/stalled-after-load.html`);
+    accepted = await pollUntil("meadow wait", () => ++reads, (value) => value === 3, { timeoutMs: 5_000, intervalMs: 10 });
+  } finally {
+    await page.close();
+  }
+  assert.equal(accepted, 3);
+  assert.deepEqual(printed.mock.calls.map((call) => String(call.arguments[0])), []);
 });
 
 describe("nothing is printed", () => {

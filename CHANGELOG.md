@@ -28,6 +28,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   model as hook context.
 - `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
   (1 to 30 seconds, default 3) for heavily loaded hosts.
+- `glass-atrium update` refuses, before any file changes (exit 20), a release
+  whose migration drops or renames what the running monitor reads, unless that
+  migration is the contract half of an expand → contract pair whose expand half
+  is already installed (CONTRIBUTING.md → Database migrations).
 
 ### Changed
 
@@ -39,9 +43,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`scan_unavailable`) refuses the post.
 - A repeated owner send key matches its stored order only within 24 hours of
   that order; a later repeat is refused with `send_key_expired`.
+- The monitor fits a phone screen on every page, not only Queue: under 640px
+  wide each page lays out at the device width, the sidebar becomes a menu in
+  a top line, and wide tables scroll sideways. Desktop and tablet layouts are
+  unchanged.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
+- A browser test's own deadline wait prints the same pending-request lines as a
+  browser-library timeout when it expires.
 - The release workflow builds `manifest.json` from the tagged tree, carrying
   forward the previous release's retired entries, before attesting and
   uploading it; pull requests no longer need a regenerated copy, and CI reports
