@@ -17,7 +17,7 @@
 | `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `~/.glass-atrium/logs/wiki-compile.log`, `~/.glass-atrium/logs/wiki-daemon-loop.log` |
 
 - `<root>`, `<monitor>`, `<log_root>` = `config.toml` → `[paths].root`, `[paths].monitor`, `[paths].log_root`
-- The daemon logs sit in the owner-only `~/.glass-atrium/logs` (0700), never `/tmp`; install, `--load-launchd` and `reload-launchd` create the dir before a job loads. Plists rendered before this move keep writing to `/tmp` until they are reloaded
+- The daemon logs sit in the owner-only `~/.glass-atrium/logs` (0700), never `/tmp`; install, `--load-launchd` and `reload-launchd` create the dir before a job loads. Plists and systemd units rendered before this move keep writing to `/tmp` until they are reloaded
 
 ## AutoAgent Cycle Limits
 
