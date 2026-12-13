@@ -87,7 +87,17 @@ preflight_eval_brew_shellenv() {
 
 # preflight_shell_rc — echo the login-shell rc file to persist PATH lines into. Default ~/.zshrc
 # (macOS default since Catalina) when $SHELL is unset/unrecognized. Echo-only so callers grep-guard the append.
+# Linux: bash reads ~/.bashrc in the terminals a desktop opens (creating a ~/.bash_profile there would
+# shadow the distribution's ~/.profile), and an unrecognized shell gets ~/.profile.
 preflight_shell_rc() {
+  if [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+    case "${SHELL:-}" in
+      */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
+      */bash) printf '%s\n' "${HOME}/.bashrc" ;;
+      *) printf '%s\n' "${HOME}/.profile" ;;
+    esac
+    return 0
+  fi
   case "${SHELL:-}" in
     */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
     */bash) printf '%s\n' "${HOME}/.bash_profile" ;;

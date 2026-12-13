@@ -1570,7 +1570,8 @@ t6_extract_fn() {
 # --- python3_runnable: NON-INTERACTIVE CLT-gated probe (unit, via function shadows) --------
 
 # Build a probe driver: the extracted python3_runnable + a `command` shadow resolving
-# python3 to $1 (empty → not found) + an xcode-select shadow returning $2.
+# python3 to $1 (empty → not found) + an xcode-select shadow returning $2. `uname` is shadowed as
+# Darwin: the CLT gate is the Apple shim's, and the probe applies it on macOS only.
 t6_build_probe() {
   local py_path="$1" clt_rc="$2" driver="${SANDBOX}/probe.sh"
   t6_extract_fn python3_runnable "${driver}" || return 1
@@ -1584,6 +1585,7 @@ command() {
   builtin command "\$@"
 }
 xcode-select() { return ${clt_rc}; }
+uname() { printf 'Darwin\n'; }
 python3_runnable
 PROBE
   printf '%s\n' "${driver}"

@@ -28,7 +28,8 @@
 #   Stage 2  language jobs (gated on fast-gate + per-stack `detect-changes` filter):
 #            test-bash · test-python · test-python-pytest · test-monitor (the
 #            sole Postgres+chromium job)
-#            + test-install-macos — the ONLY macos-latest job. Gated on the
+#            + test-install-macos — the install path on macOS and ubuntu (the
+#            ONLY job with a macos-latest leg). Gated on the
 #            fast-gate ALONE (no `detect-changes` filter, no `if:`), so it runs
 #            on every PR; see its own comment for why.
 #            + test-naming-ratchet — likewise unfiltered, on the fast-gate
@@ -1167,10 +1168,11 @@ jobs:
           NODE_OPTIONS="--test-shard=${SHARD}/${SHARD_TOTAL}" npm test
 
   # ---------------------------------------------------------------------------
-  # macOS install path. install.sh is macOS-ONLY by hard gate (preflight kills a
-  # non-Darwin `uname -s` with EXIT_NOT_MACOS), so every ubuntu job above is
-  # structurally blind to it: this is the only place the installer is exercised
-  # at all. It builds the release bundle FROM THE PR TREE, installs through the
+  # Install path, one leg per supported platform (macOS and Linux — install.sh's
+  # preflight refuses anything else with EXIT_UNSUPPORTED_OS). No other job runs
+  # install.sh: this is the only place the installer is exercised at all. The job
+  # id keeps its original name (the ci-pass gate and its tests key on it).
+  # It builds the release bundle FROM THE PR TREE, installs through the
   # documented local seam (GA_INSTALL_SRC_BUNDLE + GA_INSTALL_SRC_MANIFEST —
   # both set skips the network entirely) into a runner-temp sandbox, and asserts
   # preflight + the S2 staging SHA-256 verification actually ran.
@@ -1196,8 +1198,14 @@ jobs:
   # never binding into a real ~/.claude (asserted below as live non-contact).
   # ---------------------------------------------------------------------------
   test-install-macos:
-    name: "test: macOS install path (local bundle seam)"
-    runs-on: macos-latest
+    name: "test: install path (local bundle seam, ${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # fail-fast:false so a red leg does NOT cancel the other — each platform
+      # reports independently and ci-pass still observes the aggregate result.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
     # 20, not 10: the 700+-entry manifest --check plus the same-sized staging
     # verification are thousands of shasum forks, and macOS shasum is perl-based.
     # A cold runner has thin margin at 10; a flaky-timeout hunt costs more.
@@ -1214,11 +1222,12 @@ jobs:
           persist-credentials: false
 
       # Loud-fail on runner-image drift instead of dying deep inside the builder.
-      # brew is the sanctioned fallback for jq ONLY — the rest ship with macOS,
-      # so an absent one means a broken image, not a gap this job should paper over.
+      # brew is the sanctioned fallback for jq ONLY, and only on the macOS leg —
+      # the rest ship with macOS, and the ubuntu image carries all five, so an
+      # absent one means a broken image, not a gap this job should paper over.
       - name: Assert runner tool prerequisites
         run: |
-          if ! command -v jq >/dev/null 2>&1; then
+          if ! command -v jq >/dev/null 2>&1 && command -v brew >/dev/null 2>&1; then
             echo "jq absent from the runner image — installing via brew" >&2
             brew install jq
           fi
@@ -1237,7 +1246,7 @@ jobs:
       # exercised. The contract surface is the explicit `/bin/bash install.sh`
       # call below — publish-release.sh / generate-manifest.sh run under `env
       # bash` from PATH by their shebang, which is fine and is NOT that surface.
-      - name: Show /bin/bash version (bash 3.2 contract evidence)
+      - name: Show /bin/bash version (bash 3.2 contract evidence on the macOS leg)
         run: /bin/bash --version
 
       # Single source of truth for every sandbox path. `runner.temp` is an

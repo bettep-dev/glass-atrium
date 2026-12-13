@@ -98,8 +98,8 @@ remove_node_modules() {
 # remove_rc_lines — uninstall teardown: strip the PATH-export lines install persisted into the user's
 # login-shell rc (inverse of preflight_persist_rc_line). Install tags EVERY line with a trailing
 # ` # glass-atrium` marker; this removes ONLY lines bearing that EXACT marker — never a bare `export PATH`
-# (which would clobber the user's own). Both ~/.zshrc AND ~/.bash_profile are swept ($SHELL may differ from
-# install time). SAFETY: a timestamped .ga-backup is taken BEFORE any edit; marker lines are removed via
+# (which would clobber the user's own). Every file preflight_shell_rc can pick is swept — ~/.zshrc and
+# ~/.bash_profile (macOS), ~/.bashrc and ~/.profile (Linux) — since $SHELL may differ from install time. SAFETY: a timestamped .ga-backup is taken BEFORE any edit; marker lines are removed via
 # grep -v → temp file + atomic mv (never a partial rc). IDEMPOTENT (absent/no-marker = skip), GRACEFUL
 # (returns 0 — an rc edit failure NEVER aborts uninstall). LEGACY CAVEAT: pre-marker installs wrote UNMARKED
 # rc lines this deliberately won't catch — the accepted safe forward path (leave a stale-but-harmless PATH
@@ -110,7 +110,7 @@ remove_rc_lines() {
     return 0
   fi
   local marker=" # glass-atrium" rc backup tmp removed before after
-  for rc in "${HOME}/.zshrc" "${HOME}/.bash_profile"; do
+  for rc in "${HOME}/.zshrc" "${HOME}/.bash_profile" "${HOME}/.bashrc" "${HOME}/.profile"; do
     # IDEMPOTENT: absent rc, or one with no GA-marked line, is a clean skip. grep -F
     # (fixed-string) on the exact marker — no regex, no bare-export match.
     [[ -f "${rc}" ]] || continue

@@ -63,10 +63,13 @@ teardown() {
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
-# install.sh's preflight requires Darwin (named exit 10 elsewhere) — cases 1-4
-# drive the real script, so they skip on non-macOS runners.
-require_darwin() {
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh preflight requires macOS"
+# install.sh's preflight accepts macOS and Linux (named exit 10 elsewhere) — cases 1-4
+# drive the real script, so they skip only on a platform the installer refuses.
+require_supported_os() {
+  case "$(uname -s)" in
+    Darwin | Linux) ;;
+    *) skip "install.sh preflight requires macOS or Linux" ;;
+  esac
 }
 
 # The synthetic release member set (== manifest.files of every built release).
@@ -158,7 +161,7 @@ run_install() {
 # 1. fresh install → runnable no-.git tree
 
 @test "fresh install from a local bundle+manifest (test seam) yields a runnable no-.git tree" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -179,7 +182,7 @@ run_install() {
 # 2. reinstall preserves runtime data byte-intact (merge-not-wipe)
 
 @test "reinstall over an existing tree keeps the preserve-set byte-intact (merge-not-wipe)" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -225,7 +228,7 @@ run_install() {
 # 3. idempotency: same version + passing verify = no-op
 
 @test "idempotent reinstall: same version + passing verify is a documented no-op (zero churn)" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -245,7 +248,7 @@ run_install() {
 # 4. same-version-different-bytes → per-file verify rejects (exit 15)
 
 @test "same-version-different-bytes: per-file SHA-256 verify rejects loudly (exit 15), zero writes" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -266,7 +269,7 @@ run_install() {
 }
 
 @test "partial bundle: a spine that cannot load its path guard fails verify (exit 15), zero writes" {
-  require_darwin
+  require_supported_os
   local members
   members="$(list_members | grep -vxF 'scripts/lib/path-guard.sh')"
   list_members() { printf '%s\n' "${members}"; }
@@ -343,7 +346,7 @@ run_install() {
 # 6. consent gate: manifest-present + zero-links → NO farm write
 
 @test "consent gate: a prior extract without a consented deploy never fires the mirror farm" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install # fresh extract — the user then exits the menu WITHOUT installing
   [ "$status" -eq 0 ]
@@ -362,7 +365,7 @@ run_install() {
 # 7. consent gate: GA-pointing links present → reinstall refresh fires
 
 @test "consent gate: an existing consented deploy (GA-pointing links) arms the reinstall refresh" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -402,7 +405,7 @@ build_escaping_release() {
 }
 
 @test "install: an escaping files[] row exits 20 before verify_bundle and writes nothing" {
-  require_darwin
+  require_supported_os
   build_escaping_release
   run_install
   [ "${status}" -eq 20 ] || {
@@ -416,7 +419,7 @@ build_escaping_release() {
 }
 
 @test "install: an escaping modes key exits 20 and leaves the outside file's mode alone" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   printf 'outside\n' >"${WORK}/outside.txt"
   chmod 600 "${WORK}/outside.txt"
@@ -446,7 +449,7 @@ seed_symlinked_target_dir() {
 }
 
 @test "install: a files[] row through a symlinked GA_DIR directory exits 17 and creates nothing outside" {
-  require_darwin
+  require_supported_os
   seed_symlinked_target_dir
   mkdir -p "${SRC}/ext/new"
   printf 'payload\n' >"${SRC}/ext/new/x.txt"
@@ -467,7 +470,7 @@ seed_symlinked_target_dir() {
 }
 
 @test "install: a modes key through a symlinked GA_DIR directory is skipped with a WARN" {
-  require_darwin
+  require_supported_os
   seed_symlinked_target_dir
   build_release "1.0.0-test"
   jq '.modes = {"glass-atrium": "755", "ext/f.txt": "755"}' \

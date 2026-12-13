@@ -73,8 +73,14 @@ ga_join_lines() {
 # exits 2 with the "unable to get active developer directory" / "not found" marker, OR
 # the resolved path is missing); any other/ambiguous failure → 'present' so the installer
 # never auto-triggers over a likely-present toolchain. No version gate (CLT is binary).
+# macOS-only dependency: off macOS, with no xcode-select on PATH, there is nothing to install
+# and nothing to guide — 'present', so the gate never opens on a Linux host.
 ga_detect_xcode_clt() {
   local devdir status stderr
+  if [[ "$(uname -s 2>/dev/null)" != "Darwin" ]] && ! command -v xcode-select >/dev/null 2>&1; then
+    printf 'present\n'
+    return 0
+  fi
   # capture stderr (not-installed marker) separately from stdout (the path) + status.
   stderr="$(xcode-select -p 2>&1 1>/dev/null)" || true
   devdir="$(xcode-select -p 2>/dev/null)" && status=0 || status=$?
