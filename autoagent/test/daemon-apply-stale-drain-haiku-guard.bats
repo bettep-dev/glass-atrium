@@ -133,6 +133,9 @@ b64() {
 }
 
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
+  # the machine actor applies no other auto row
+  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
   *"translate(encode(convert_to"*)
     # single lookup — the backlog's 6 fields (free text base64-encoded, as the SELECT does), then
     # status, approval_tier (auto) and haiku_status (unset → ok, empty = NULL). STUB_RAW_ROW replaces

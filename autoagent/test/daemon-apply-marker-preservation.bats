@@ -190,7 +190,7 @@ verify() {
 # multi-cycle). It honors the mark_stale_attempt CTE's increment-then-flip-at-threshold
 # semantics; the id-only
 # single lookup returns the row with its stored status and an ok generation outcome; the
-# apply-record table probe answers present.
+# live-trial read answers a won trial; the apply-record table probe answers present.
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
@@ -222,6 +222,9 @@ emit_row() {
 }
 
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
+  # the machine actor applies no other auto row
+  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
   *stale_attempt_count*)
     row_count=$((row_count + 1))
     verdict=incremented
