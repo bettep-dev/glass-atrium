@@ -558,6 +558,25 @@ run_doctor() {
       log "  ok   : injector slot count agrees — ${slot_declared} part-slot binding row(s), chunker slots=${slot_constant}"
     fi
 
+    # Delivery mode. Nothing is logged for a valid `inline`, so a default install's report is
+    # unchanged. `reference` is named because the audit totals read below then describe an index
+    # plus core sections, not the printed corpus. A setting that is not a mode is a warn: the core
+    # delivers inline then and records it on its own sink only, at the next spawn.
+    local slot_mode=""
+    # GA-ABSORB[handled@the case below]: stderr only — an empty line matches neither arm and the audit above already proved the core runs
+    slot_mode="$(GA_CHUNK_RULES_ROOT="${GA_ROOT}" python3 "${chunk_core}" --print-mode 2>/dev/null)" || slot_mode=""
+    case "${slot_mode}" in
+      *" setting=invalid "*)
+        log "  warn : scope-rule delivery mode is set to a value that is neither inline nor reference (${slot_mode#* setting=invalid }) — every spawn receives the inline delivery"
+        log "         fix: set [hooks] scope_rules = \"inline\" or \"reference\" in config.toml"
+        inject_slot_warns=$((inject_slot_warns + 1))
+        ;;
+      "mode=reference "*)
+        log "  ok   : scope rules are delivered by reference (${slot_mode#* setting=valid }) — the totals audited here are the index and core sections a spawn receives"
+        ;;
+      *) ;;
+    esac
+
     # Whole-spawn capacity, two reads of the SAME audit and two different questions.
     #
     # The envelope read compares each agent's source DEMAND against the core's own soft= field —

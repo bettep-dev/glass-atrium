@@ -1,0 +1,83 @@
+{
+  "$schema": "scope-rule-index",
+  "version": "1.0",
+  "about": "One entry per scoped/ rule document an agent-registry.json row names under rules.scope or rules.shared. hooks/lib/inject_chunk.py reads it only when the scope-rule delivery mode is `reference` (config.toml: [hooks] scope_rules = \"reference\"): a member document too large to print whole is then delivered as one index line - its path, `purpose`, `read_before` and its section names - instead of its text. `purpose` is a noun phrase and `read_before` a phrase that completes \"Read before ...\"; neither ends in a period. A member with no entry still gets a line, built from its title, and an INDEXGAP row on the chunker's diagnostic sink. hooks/test/inject-scope-reference.bats fails while a registry member lacks an entry or an entry names a file that is gone.",
+  "documents": {
+    "scoped/scope-design.md": {
+      "purpose": "DESIGN scope rules: the platform design-token policy, vendor routing, LLM output validation and the CQRS exception",
+      "read_before": "your first design decision or design deliverable"
+    },
+    "scoped/scope-dev.md": {
+      "purpose": "DEV scope rules: the sprint-contract and plan-direction gates, the ambiguity gate, pre-execution verification (convention probe, pre-edit facts), the quality self-check, complexity proportionality and the modification-scope constraint",
+      "read_before": "your first edit, write or state-changing command in any implementation task"
+    },
+    "scoped/scope-meta.md": {
+      "purpose": "META scope rules: the CQRS exception, the outcome-driven rewrite policy, DEV rule inheritance for the prompt engineer, prompt authoring hygiene and the prompt-deliverable team rule",
+      "read_before": "authoring or rewriting a prompt, agent body, rule or skill"
+    },
+    "scoped/scope-planning.md": {
+      "purpose": "PLANNING scope rules: output-format routing, the pre-drawing doctrine, the designer co-emission trigger, the ambiguity gate, and claim marking and consultation",
+      "read_before": "writing or revising a plan, PRD or design document"
+    },
+    "scoped/scope-qa.md": {
+      "purpose": "QA scope rules for the code reviewer: the plan-direction verification gate, delegation bars, the four-dimension deliverable evaluation, the D8 visual sub-pass and regression-risk estimation; its opening lines say which QA agent each duty binds",
+      "read_before": "giving a review verdict, scoring a deliverable or verifying a plan"
+    },
+    "scoped/scope-report.md": {
+      "purpose": "REPORT scope rules: output-format routing and the emission contract, the diagram standard, the pre-drawing doctrine, the designer co-emission trigger, report structure and self-evaluation",
+      "read_before": "choosing an output format or emitting any report or document"
+    },
+    "scoped/scope-research.md": {
+      "purpose": "RESEARCH scope rules: source recency labels and iterative codebase retrieval",
+      "read_before": "citing a source or starting a retrieval pass"
+    },
+    "scoped/scope-security.md": {
+      "purpose": "SECURITY scope rules: the LLM-specific verdict criteria",
+      "read_before": "giving a security verdict"
+    },
+    "scoped/scope-wiki.md": {
+      "purpose": "WIKI scope rules: raw-store frontmatter validation and the staleness surface",
+      "read_before": "validating, compiling or writing a wiki note"
+    },
+    "scoped/shared-authoring-hygiene.md": {
+      "purpose": "Authoring hygiene for prompts, agent instructions, rules, skills and documents that direct work, plus the prompt-audit overrides",
+      "read_before": "authoring or editing a prompt, rule, skill, plan or handoff document"
+    },
+    "scoped/shared-code-structure.md": {
+      "purpose": "Code structure rules: newspaper and stepdown ordering, member ordering, the function size and complexity cap, SRP, CQS, one owner per derived fact, import direction and dependency injection",
+      "read_before": "adding or restructuring a class, function, module or type, or reviewing one for structure"
+    },
+    "scoped/shared-comment-logging.md": {
+      "purpose": "Comment and logging rules beyond the printed core: comment language and style, public API, inline and file-header comments, comments that must not be written, log levels and log message composition",
+      "read_before": "writing or editing a comment, docstring or log statement, or reviewing one"
+    },
+    "scoped/shared-design-token-consumption.md": {
+      "purpose": "Design-token consumption rules: the mandatory pre-execution gate, token lookup order, drift prevention and motion tokens",
+      "read_before": "any turn that emits UI markup, styling or animation"
+    },
+    "scoped/shared-investigation-discipline.md": {
+      "purpose": "Investigation discipline for defects: the confirm, hypothesize, verify, then fix sequence, the two-failure escalation rule and the red flags",
+      "read_before": "fixing a bug, resolving an error or investigating unexpected behaviour"
+    },
+    "scoped/shared-naming.md": {
+      "purpose": "Naming rules beyond the printed core: the edge-case verdicts for identifier kinds, scopes and bindings, family shapes, sibling sets, and reads and joins",
+      "read_before": "naming or renaming an identifier the printed core does not settle, or reviewing names"
+    },
+    "scoped/shared-performance.md": {
+      "purpose": "Performance rules: lazy loading, bounded fetches and pagination, and the frontend, backend and Android specifics",
+      "read_before": "writing code that fetches, renders or processes a collection"
+    },
+    "scoped/shared-search-first.md": {
+      "purpose": "Search-first rules: look for an existing implementation, package or framework feature before writing new code, and the fact-ownership search before changing how a domain fact is derived",
+      "read_before": "implementing new functionality, or changing a rule, threshold, limit or computed value"
+    },
+    "scoped/shared-testing.md": {
+      "purpose": "Testing rules: what makes a test a test, the meaningless-test prohibitions, mocking rules, test structure and naming, test depth and upkeep, and the 3-tier test hierarchy",
+      "read_before": "adding, editing, deleting or reviewing a test, or changing code a test covers"
+    },
+    "scoped/shared-type-safety.md": {
+      "purpose": "Type safety rules: the escape-hatch type ban, type assertions and non-null assertions",
+      "read_before": "writing or reviewing typed code"
+    }
+  }
+}
