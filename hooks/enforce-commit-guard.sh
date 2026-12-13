@@ -23,6 +23,17 @@ fi
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
 export -n INPUT COMMAND context ctx input rest
 INPUT=$(hook_read_input)
+
+# Fail closed: without python3, or on an envelope that is not a JSON object, the command would read
+# as empty and match no rule (a silent allow). Empty stdin stays "nothing to guard".
+hook_require_python3_unless_empty "${INPUT}" "GIT-000" \
+  "Commit guard unavailable: python3 is required to parse hook input"
+# shellcheck disable=SC2310  # predicate calls
+if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
+  emit_error "GIT-000" "block" "Commit guard: hook input is not a readable JSON object" \
+    "Retry the command; a malformed hook envelope is refused rather than read as an empty command" "{}"
+  exit 2
+fi
 COMMAND=$(hook_get_tool_input "${INPUT}" "command")
 
 # Dangerous command patterns — data-driven loop.
@@ -43,9 +54,9 @@ readonly IDX_VERB="[[:space:]](checkout([[:space:]]|\$)|restore[[:space:]]([^;&|
 readonly IDX_VALUE="[\"']?[^[:space:];&|'\"]"
 readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|export[[:space:]]+([^;&|]*[[:space:]])?GIT_INDEX_FILE=${IDX_VALUE}.*)${IDX_VERB}"
 RULES=(
-  "git\s+push\s+.*--force|git\s+push\s+-f\b${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
-  "git\s+reset\s+--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
-  "git\s+clean\s+-fd${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks git clean -fd whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.\s*\$${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+restore\s+\.\s*\$${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
   "(--work-tree|GIT_WORK_TREE)[=[:space:]][^;&|]*${IDX_VERB}|export[[:space:]]+([^;&|]*[[:space:]])?GIT_WORK_TREE=[^;&|]*[;&|].*${IDX_VERB}${US}GIT-006${US}Checkout into another work tree blocked${US}A checkout, or a restore --staged, under --work-tree or GIT_WORK_TREE (an exported one included) writes this repository's index (a --git-dir naming it included), so the other tree gets staged here; read a tree read-only with git archive <ref> | tar -x -C <dir>, or git worktree add <dir> <ref>, or give the command its own index with GIT_INDEX_FILE=<scratch file>${US}${IDX_EXEMPT}"
@@ -63,6 +74,14 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
+# The same command with git's global options (-C <dir>, -c <k=v>, --git-dir=<dir>, --no-pager and the like)
+# cut, so `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as
+# typed and on this copy, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
+readonly GIT_GLOBAL_OPTS='(([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+[^[:space:]]+)|([[:space:]]+-[^[:space:]-][^[:space:]]*)|([[:space:]]+--[A-Za-z][^[:space:]]*))+'
+GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${GIT_GLOBAL_OPTS}([[:space:]])/\\1git\\7/g" 2>/dev/null) || GIT_NORM="${COMMAND}"
+SUBJECTS=("${COMMAND}")
+[[ "${GIT_NORM}" == "${COMMAND}" ]] || SUBJECTS+=("${GIT_NORM}")
+
 for rule in "${RULES[@]}"; do
   IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
   # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
@@ -74,23 +93,25 @@ for rule in "${RULES[@]}"; do
       "{\"rule\":\"${code}\"}"
     exit 2
   fi
-  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-  printf '%s' "${COMMAND}" | drain_after grep -qE "${pattern}" || continue
-  rest="${COMMAND}"
-  if [[ -n "${exempt}" ]]; then
-    # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
-    rest=$(printf '%s' "${COMMAND}" | sed -E "s${US}${exempt}${US}${US}g" 2>/dev/null) || rest="${COMMAND}"
-  fi
-  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-  if printf '%s' "${rest}" | drain_after grep -qE "${pattern}"; then
-    context="{\"command\":\"${COMMAND}\"}"
-    # emit_error hands the context to jq as one argument; Linux refuses one of 131072 bytes or more.
-    if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
-    emit_error "${code}" "block" \
-      "${message}" "${suggestion}" \
-      "${context}"
-    exit 2
-  fi
+  for subject in "${SUBJECTS[@]}"; do
+    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+    printf '%s' "${subject}" | drain_after grep -qE "${pattern}" || continue
+    rest="${subject}"
+    if [[ -n "${exempt}" ]]; then
+      # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
+      rest=$(printf '%s' "${subject}" | sed -E "s${US}${exempt}${US}${US}g" 2>/dev/null) || rest="${subject}"
+    fi
+    # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+    if printf '%s' "${rest}" | drain_after grep -qE "${pattern}"; then
+      context="{\"command\":\"${COMMAND}\"}"
+      # emit_error hands the context to jq as one argument; Linux refuses one of 131072 bytes or more.
+      if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
+      emit_error "${code}" "block" \
+        "${message}" "${suggestion}" \
+        "${context}"
+      exit 2
+    fi
+  done
 done
 
 # --- C1-H/C2-H live-child commit advisory (ADVISORY ONLY — never exit 2) -------

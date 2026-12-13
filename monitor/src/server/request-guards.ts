@@ -2,10 +2,11 @@
 // form content-type refusal, and an explicit body limit. Registered once from buildApp before the
 // routes, so a route added later is covered without touching it.
 //
-// The gate evaluates the Sec-Fetch rules BEFORE the Origin rules, and that order is load-bearing:
-// modern browsers always send sec-fetch-site, so a page served from the same host on a different
-// port is rejected as `same-site` and never reaches the port-agnostic loopback allowance below.
-// A cross-origin request the loopback rule would have admitted is blocked — intended, not a bug.
+// The gate evaluates the Sec-Fetch rules BEFORE the Origin rules. A browser mutation passes only as
+// `same-origin` (the monitor page itself): `none` is a typed address or bookmark, which never sends a
+// POST/PUT/PATCH/DELETE, so a request claiming it is not the page. With no fetch metadata (an older
+// browser), an Origin passes only when it is one of the monitor's own page origins — its loopback
+// names at its own port — so a page another local server serves on another port is refused.
 //
 // Header absence (neither sec-fetch-site nor origin) is ALLOWED: curl, hooks and every agent path
 // in this system call the API that way, so rejecting absence would break the tooling the monitor
@@ -16,7 +17,7 @@ import type { IncomingHttpHeaders } from "node:http";
 
 import type { FastifyInstance } from "fastify";
 
-import { isLoopbackHost } from "./host-guard.js";
+import { getMonitorPort } from "./monitor-port.js";
 
 /**
  * The methods the gate judges. Exported because the audit hook must observe exactly the set
@@ -24,13 +25,23 @@ import { isLoopbackHost } from "./host-guard.js";
  */
 export const MUTATION_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-// same-origin = the monitor UI itself · none = address-bar / bookmark entry.
-const ALLOWED_FETCH_SITES = new Set(["same-origin", "none"]);
+// same-origin = the monitor UI itself; a mutation is never an address-bar / bookmark entry (none).
+const ALLOWED_MUTATION_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin"]);
+// same-origin = the page's own fetch · none = a typed address or bookmark, which reads only.
+const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin", "none"]);
+const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
 const BROWSER_HEADERS = ["origin", "referer", "cookie"] as const;
 const FETCH_METADATA_PREFIX = "sec-fetch-";
 
 /** Fastify 5 default, restated so the ceiling is a stated decision rather than an inherited one. */
 export const BODY_LIMIT_BYTES = 1024 * 1024;
+
+// API reads: a page on another site (or another port of this host) never reads or triggers one; the monitor page's own
+// fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
+const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+const API_PREFIX = "/api/";
+const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
+const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
 
 // the only types a document's form can send → a same-origin form, field-less included, never reaches a handler
 const FORM_MEDIA_TYPES: ReadonlySet<string> = new Set(["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]);
@@ -38,13 +49,20 @@ const FORM_MEDIA_TYPES: ReadonlySet<string> = new Set(["application/x-www-form-u
 const HTTP_FORBIDDEN = 403;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 
+/** Origins the monitor page is served from: every allowlisted loopback name at `port`, plain http. */
+export function getLoopbackPageOrigins(port: number): ReadonlySet<string> {
+  return new Set(LOOPBACK_HOSTNAMES.map((hostname) => `http://${hostname}:${port}`));
+}
+
 /**
  * Attaches the three request guards to `app`. MUST run before the routes are registered — the
  * body-limit leg rides an onRoute hook, which only sees routes added after it.
+ * @param pageOrigins - the origins the monitor page is served from; an Origin-only browser request
+ *   (no fetch metadata) passes only from one of them. Defaults to the loopback names at the monitor port.
  */
-export function registerRequestGuards(app: FastifyInstance): void {
+export function registerRequestGuards(app: FastifyInstance, pageOrigins: ReadonlySet<string> = getLoopbackPageOrigins(getMonitorPort())): void {
   app.addHook("onRequest", async (request, reply) => {
-    if (isAllowedRequest(request.method, request.headers)) {
+    if (isAllowedRequest(request.method, request.headers, pageOrigins)) {
       return;
     }
     request.log.warn(
@@ -57,6 +75,23 @@ export function registerRequestGuards(app: FastifyInstance): void {
       "cross-origin mutation blocked by the request gate",
     );
     await reply.code(HTTP_FORBIDDEN).send({ error: "cross_origin_blocked" });
+  });
+
+  // API reads: a cross-site page's <img> or fetch, or a stored document's image tag pointed at an expensive read, is refused
+  app.addHook("onRequest", async (request, reply) => {
+    if (isAllowedRead(request.method, request.url, request.headers, pageOrigins)) {
+      return;
+    }
+    request.log.warn(
+      {
+        route: request.routeOptions?.url ?? request.url,
+        method: request.method,
+        secFetchSite: getHeader(request.headers, "sec-fetch-site"),
+        secFetchDest: getHeader(request.headers, "sec-fetch-dest"),
+      },
+      "API read refused by the request gate: not from the monitor page",
+    );
+    await reply.code(HTTP_FORBIDDEN).send({ error: "cross_origin_read_blocked" });
   });
 
   // after the gate → a cross-site form keeps its 403; runs before routing, so no handler and no parser sees the body
@@ -92,20 +127,48 @@ export function registerRequestGuards(app: FastifyInstance): void {
   });
 }
 
-/** Decision table for the gate; non-mutation methods are never evaluated. */
-export function isAllowedRequest(method: string, headers: IncomingHttpHeaders): boolean {
+/**
+ * Decision table for the gate; non-mutation methods are never evaluated.
+ * @param pageOrigins - the monitor page's own origins: an Origin with no fetch metadata must be one of them
+ */
+export function isAllowedRequest(method: string, headers: IncomingHttpHeaders, pageOrigins: ReadonlySet<string>): boolean {
   if (!MUTATION_METHODS.has(method.toUpperCase())) {
     return true;
   }
   const site = getHeader(headers, "sec-fetch-site");
   if (site !== undefined) {
-    return ALLOWED_FETCH_SITES.has(site.trim().toLowerCase());
+    return ALLOWED_MUTATION_FETCH_SITES.has(site.trim().toLowerCase());
   }
   const origin = getHeader(headers, "origin");
   if (origin === undefined) {
     return true;
   }
-  return isLoopbackOrigin(origin);
+  return isPageOrigin(origin, pageOrigins);
+}
+
+/**
+ * Decision table for API reads (GET/HEAD under /api/). Header absence is allowed, as for mutations: curl, hooks and agents
+ * send no fetch metadata. A browser always does → its site must be same-origin or none, and its destination one the page uses.
+ * An older browser sends an Origin on a cross-origin fetch and no fetch metadata → that Origin must be a page origin.
+ * @param pageOrigins - the monitor page's own origins
+ */
+export function isAllowedRead(method: string, url: string, headers: IncomingHttpHeaders, pageOrigins: ReadonlySet<string>): boolean {
+  if (!READ_METHODS.has(method.toUpperCase()) || !url.startsWith(API_PREFIX)) {
+    return true;
+  }
+  const site = getHeader(headers, "sec-fetch-site");
+  if (site !== undefined && !ALLOWED_FETCH_SITES.has(site.trim().toLowerCase())) {
+    return false;
+  }
+  const origin = getHeader(headers, "origin");
+  if (site === undefined && origin !== undefined && !isPageOrigin(origin, pageOrigins)) {
+    return false;
+  }
+  const dest = getHeader(headers, "sec-fetch-dest")?.trim().toLowerCase();
+  if (dest === undefined || ALLOWED_READ_DESTS.has(dest)) {
+    return true;
+  }
+  return dest === "image" && IMAGE_READ_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
 /** Media type only: parameters and case never let a form type through. */
@@ -117,7 +180,7 @@ function isFormContentType(headers: IncomingHttpHeaders): boolean {
 /**
  * Session-only routes (relay, peers): no page calls them and their callers send none of these headers, so an Origin,
  * Referer, Cookie or any fetch metadata header marks a browser request, refused even where the mutation gate would
- * admit it (a loopback Origin on another port with no fetch metadata).
+ * admit it (the page's own Origin with no fetch metadata).
  */
 export function hasBrowserSignal(headers: IncomingHttpHeaders): boolean {
   return BROWSER_HEADERS.some((name) => headers[name] !== undefined) || Object.keys(headers).some((name) => name.startsWith(FETCH_METADATA_PREFIX));
@@ -146,6 +209,28 @@ export function getPageOriginSignal(headers: IncomingHttpHeaders, allowedOrigins
   return parsed !== null && allowedOrigins.has(parsed) ? "origin" : null;
 }
 
+// same-origin = the page's own fetch, <img> or link · none = a typed address or bookmark, which no other page and no script can produce
+const PAGE_READ_SITES: ReadonlySet<string> = new Set(["same-origin", "none"]);
+
+/**
+ * Read-side twin of getPageOriginSignal for owner reads: the request must come from the monitor's own page.
+ * Sec-Fetch-Site decides when present; otherwise an Origin, or with none a Referer, must name one of `allowedOrigins`
+ * (a same-origin GET carries no Origin). None of the three → false, so a header-less caller reads nothing.
+ * @param allowedOrigins - serialized origins (`http://127.0.0.1:<port>`) the monitor page is served from
+ */
+export function isPageRead(headers: IncomingHttpHeaders, allowedOrigins: ReadonlySet<string>): boolean {
+  const site = getHeader(headers, "sec-fetch-site");
+  if (site !== undefined) {
+    return PAGE_READ_SITES.has(site.trim().toLowerCase());
+  }
+  const source = getHeader(headers, "origin") ?? getHeader(headers, "referer");
+  if (source === undefined) {
+    return false;
+  }
+  const parsed = getSerializedOrigin(source);
+  return parsed !== null && allowedOrigins.has(parsed);
+}
+
 /** A duplicated header arrives as an array — the first value decides, so a second copy cannot slip the check. */
 function getHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
   const value = headers[name];
@@ -153,16 +238,13 @@ function getHeader(headers: IncomingHttpHeaders, name: string): string | undefin
 }
 
 /**
- * Port-agnostic loopback check on the Origin host. `Origin: null` is the literal opaque-origin
- * string (sandboxed iframe, some redirect chains) and is unparseable, as is any malformed value —
- * both fall through to false so a URL parse error can never escape as a 500.
+ * Whether an Origin is one of the monitor page's own (scheme, host and port). `Origin: null` is the
+ * literal opaque-origin string (sandboxed iframe, some redirect chains) and is unparseable, as is any
+ * malformed value — both fall through to false so a URL parse error can never escape as a 500.
  */
-function isLoopbackOrigin(origin: string): boolean {
-  try {
-    return isLoopbackHost(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
+function isPageOrigin(origin: string, pageOrigins: ReadonlySet<string>): boolean {
+  const parsed = getSerializedOrigin(origin);
+  return parsed !== null && pageOrigins.has(parsed);
 }
 
 /** `new URL().origin` normalizes case and default ports; `null` and malformed values → null, never a throw. */

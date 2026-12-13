@@ -111,7 +111,7 @@ async function register(request: FastifyRequest<{ Body: RegisterBody }>, reply: 
   // label checked before the code → a typo in the label never burns the owner's code
   if (!DEVICE.LABEL_PATTERN.test(label)) return reply.code(400).send({ error: "label_invalid" });
   const anonymous = getRemoteActor(null, getSourceAddress(request));
-  if (deps.registration.codes.consume(code) === "refused") {
+  if (deps.registration.codes.consume(code, getSourceAddress(request)) === "refused") {
     recordEvent(request, deps.audit, { actor: anonymous, actionKind: "remote.registration_failure", result: "blocked" });
     return reply.code(400).send({ error: "registration_refused" });
   }

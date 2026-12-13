@@ -88,6 +88,11 @@ for _hooks_dir in (_PG_HOOKS_DIR, _REPO_HOOKS_DIR):
     if str(_hooks_dir) not in sys.path:
         sys.path.insert(0, str(_hooks_dir))
 import ga_paths  # noqa: E402 — hooks dir pinned by the loop above
+from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the loop above
+    SANDBOX_ARGV,
+    build_child_env,
+    sandbox_cwd,
+)
 
 # Pair-window and floor-verdict SoT. UNGUARDED unlike the _pg_learning_dualwrite import
 # below: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
@@ -324,6 +329,19 @@ except Exception as _pg_loop_import_exc:  # noqa: BLE001 — psycopg or helper i
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
+
+# The headless OAuth token reaches the `claude -p` calls alone (_get_tier_call), never the
+# daemon's other children (git, psql helpers, daemon-apply.sh, the ps listing): it is taken out of
+# os.environ at import, so a child started with the inherited environment does not carry it.
+CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _hold_claude_oauth_token() -> str | None:
+    """Remove the token from this process's environment → its value, or None when unset."""
+    return os.environ.pop(CLAUDE_OAUTH_TOKEN_ENV, None) or None
+
+
+_CLAUDE_OAUTH_TOKEN = _hold_claude_oauth_token()
 
 # Cost guard (per cycle) — per-AGENT cap. One cycle starts a generator call for up to
 # N agents; 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
@@ -625,6 +643,8 @@ class ExitCode(IntEnum):
     AA_INVALIDATION_REFUSED = 16
     # --aa-invalidate on the open start without --confirm-open-aa, nothing written — irreversible
     AA_INVALIDATION_UNCONFIRMED = 17
+    # --approve-trial refused, nothing written — the stderr line names why
+    TRIAL_APPROVAL_REFUSED = 18
 
 
 # Intra-cycle Haiku spacing (FIX #5) ----------------------------------------
@@ -1511,6 +1531,14 @@ try:
 except Exception as _landing_zone_guard_import_exc:  # noqa: BLE001 — lib missing → trials refused, loudly
     _LANDING_ZONE_GUARD_IMPORT_EXC = _landing_zone_guard_import_exc
 
+# Captured, not written: with no signing module nothing is sealed or verified, so no trial binds,
+# no canary is written and no graduation is called — each refusal names the fault.
+_DAEMON_SIGNING_IMPORT_EXC: Exception | None = None
+try:
+    import daemon_signing
+except Exception as _daemon_signing_import_exc:  # noqa: BLE001 — lib missing → refused, loudly
+    _DAEMON_SIGNING_IMPORT_EXC = _daemon_signing_import_exc
+
 # Cooperative update pause-flag honor (T10) — the python twin of
 # scripts/lib/update-pause-flag.sh. While a Glass Atrium update swaps files it
 # holds a flag; the daemon cooperatively SUSPENDS its decision-to-run so a cycle
@@ -2356,7 +2384,12 @@ def _get_tier_call(role: Literal["worker", "pre_verify"]) -> tuple[list[str], di
     --effort, so the knob would otherwise lose silently.
     """
     knobs = TIER_KNOBS[role]
-    env = {**os.environ, "OTEL_METRICS_EXPORTER": "none"}
+    # Allowlisted env (claude_call_sandbox): the CLI's auth/config/proxy vars
+    # only, so a prompt-injected call has none of the daemon's other secrets.
+    env = {**build_child_env(), "OTEL_METRICS_EXPORTER": "none"}
+    # the held token (_hold_claude_oauth_token): added here and nowhere else
+    if _CLAUDE_OAUTH_TOKEN and CLAUDE_OAUTH_TOKEN_ENV not in env:
+        env[CLAUDE_OAUTH_TOKEN_ENV] = _CLAUDE_OAUTH_TOKEN
     tier_argv: list[str] = []
     if knobs.effort:
         tier_argv = ["--effort", knobs.effort]
@@ -2408,21 +2441,26 @@ def _invoke_haiku_cli(
     _CYCLE_LEDGER.charge(WORKER_MAX_BUDGET_USD)
     started = time.perf_counter()
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Text-only call: no tools, no MCP, no user settings, empty owner-only
+        # cwd (claude_call_sandbox) — the prompt embeds attacker-influenced text.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
         duration_ms = int((time.perf_counter() - started) * 1000)
         return completed, None, duration_ms
     except subprocess.TimeoutExpired as exc:
@@ -3603,6 +3641,100 @@ def _validate_unified_diff(
             pass
 
 
+# Git extended-header lines a single-agent-body text edit never carries. Each one
+# makes `git apply` do something the textual gates below cannot see: replace a
+# file wholesale from a binary blob, rename or copy another file over a target,
+# create a new file, or change modes. Matched at column 0 only: inside a hunk
+# every line starts with ' ', '+', '-' or '\\', so body text cannot trip it.
+_FORBIDDEN_DIFF_HEADER_PREFIXES: tuple[str, ...] = (
+    "GIT binary patch",
+    "Binary files ",
+    "literal ",
+    "delta ",
+    "rename from",
+    "rename to",
+    "rename old",
+    "rename new",
+    "copy from",
+    "copy to",
+    "new file mode",
+    "deleted file mode",
+    "old mode",
+    "new mode",
+    "similarity index",
+    "dissimilarity index",
+)
+
+# `git apply --summary` lines that announce a structural change (create, delete,
+# rename, copy, mode change). A plain content edit prints none.
+_FORBIDDEN_SUMMARY_PREFIXES: tuple[str, ...] = (
+    "create mode", "delete mode", "rename ", "copy ", "mode change",
+)
+
+
+def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
+    """Why ``diff`` is not a plain text edit of ``target_name`` alone, else None.
+
+    Two independent checks, both required to pass:
+
+    1. Textual: no column-0 git extended-header line (binary, rename, copy,
+       create, delete, mode). Paths are left to git's own reading below and to
+       the basename gate (``_get_foreign_header_basename``), which tells a
+       header from a hunk line that merely starts with dashes.
+    2. Git's own reading: ``git apply --numstat --summary`` must list exactly one
+       path, with numeric (non-binary) counts, basename ``target_name``, and no
+       structural summary line. The diff is read as written and, when that
+       fails to parse, with ``--recount`` as the apply step reads it. A diff
+       neither reading can parse is not a violation here — the applicability
+       gate owns parseability and its repair ladder.
+    """
+    for line in diff.splitlines():
+        if line.startswith(_FORBIDDEN_DIFF_HEADER_PREFIXES):
+            return f"extended git header {line[:40]!r}"
+    payload = diff if diff.endswith("\n") else diff + "\n"
+    # Read the diff as written first, then the way the apply reads it: the apply
+    # step runs `git apply --recount`, which repairs hunk counts a plain parse
+    # rejects. Without the second reading a diff with wrong counts gets no shape
+    # verdict here and is then applied, to whatever path git finds in it.
+    result = None
+    for extra in ((), ("--recount",)):
+        try:
+            result = subprocess.run(  # nosec — list form, no shell=True
+                ["git", "apply", *extra, "--numstat", "--summary", "-"],
+                input=payload,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"git apply --numstat failed to run: {type(exc).__name__}"
+        if result.returncode == 0:
+            break
+    if result is None or result.returncode != 0:
+        return None
+    paths: list[str] = []
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(_FORBIDDEN_SUMMARY_PREFIXES):
+            return f"git reports a structural change {stripped[:60]!r}"
+        fields = line.split("\t")
+        if len(fields) == 3:
+            added, removed, path = fields
+            if not (added.isdigit() and removed.isdigit()):
+                return f"git reports a binary change to {path!r}"
+            paths.append(path)
+    if len(paths) > 1:
+        return f"diff touches {len(paths)} files"
+    # An empty path (a quoted-empty header) names no file; the basename gate's
+    # quoted-path correction rewrites it onto the target before storage.
+    if paths and paths[0] and paths[0].rsplit("/", 1)[-1] != target_name:
+        return f"git reports the diff touches {paths[0]!r}"
+    return None
+
+
 def _gate_validated_diff(
     diff: str,
     target_file: Path,
@@ -3658,6 +3790,19 @@ def _gate_validated_diff(
         sys.stderr.write(
             f"[daemon-cycle] F2 GATE: diff '+++' header targets {declared!r} but "
             f"proposal target is {target_file.name!r} — wrong-file diff rejected "
+            f"(stored empty)\n"
+        )
+        return ""
+
+    # Shape assertion — a plain text edit of target_file and nothing else. The
+    # basename check below reads only '---'/'+++' pairs; binary, rename, copy,
+    # create and mode sections carry no such pair yet still make `git apply`
+    # rewrite or create OTHER files, outside every editable-region check.
+    violation = _get_diff_shape_violation(diff, target_file.name)
+    if violation is not None:
+        sys.stderr.write(
+            f"[daemon-cycle] F2 GATE: diff is not a plain text edit of "
+            f"{target_file.name!r} ({flatten_log_field(violation)}) — rejected "
             f"(stored empty)\n"
         )
         return ""
@@ -3894,6 +4039,7 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
             not diff.strip()
             and _diff_is_replace_shape(gate_input)
             and _get_foreign_header_basename(gate_input, target_file.name) is None
+            and _get_diff_shape_violation(gate_input, target_file.name) is None
         )
 
     if is_removal_refused:
@@ -3904,8 +4050,11 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
         touches = True
     # Also detect frontmatter touches by scanning the diff itself for identity field changes.
     # A '+' line containing 'name:' or 'tools:' etc. at column ≤4 signals frontmatter.
+    # The key-name scan is the secondary signal; where the diff LANDS is the deciding one.
     if not touches and diff:
-        touches = _diff_touches_frontmatter(diff)
+        touches = _diff_touches_frontmatter(diff) or _diff_lands_in_frontmatter(
+            diff, target_file
+        )
 
     # Storage entry -- REFUSE past the bound, never truncate (see
     # STORED_DIFF_CHAR_LIMIT for why a partial diff is the worse outcome). Stored
@@ -3941,6 +4090,24 @@ def _diff_touches_frontmatter(diff: str) -> bool:
         rf"^[+-]\s*({'|'.join(re.escape(k) for k in FRONTMATTER_IDENTITY_FIELDS)})\s*:"
     )
     return any(pattern.match(line) for line in _get_diff_lines(diff))
+
+
+def _diff_lands_in_frontmatter(diff: str, target: Path) -> bool:
+    """Positional frontmatter signal: does the diff change the target's frontmatter span?
+
+    WHY beside the key-name scan: that scan knows seven identity keys at column <= 4, so a
+    key outside the list (permissionMode, hooks) or one written quoted lands in the
+    frontmatter while reading as a body edit — and a body edit is the auto-apply tier.
+    Position has no such list: landing_zone_guard applies the diff to a scratch copy and
+    compares the span from line 1 through the line after the closing fence.
+
+    Fail-closed: with the guard module missing the answer is True, the human-gated tier.
+    """
+    if not diff.strip():
+        return False
+    if _LANDING_ZONE_GUARD_IMPORT_EXC is not None:
+        return True
+    return landing_zone_guard.touches_frontmatter(diff, str(target))
 
 
 # -- T3/T4: corpus-size telemetry + prose-only-add detection ----------------
@@ -4458,7 +4625,9 @@ def classify_patch_area(
 
     # --- frontmatter dry-run ----------------------------------------------
 
-    if patch.touched_frontmatter:
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, target_agent_path
+    ):
         return "frontmatter-dryrun"
 
     # --- body-auto (final gate) -------------------------------------------
@@ -4504,7 +4673,9 @@ def classify_safety_tier(patch: PatchProposal) -> str:
     # Trigger 3: frontmatter identity touched (already implied by
     # touched_frontmatter flag; classify_patch_area defers to dry-run, but
     # we still surface 'safety' for downstream user-approval routing).
-    if patch.touched_frontmatter:
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, Path(patch.target_file or "")
+    ):
         return "safety"
 
     # Trigger 1: sensitive target path. Shared primitive — same matcher the
@@ -4943,21 +5114,26 @@ def run_pre_verify(
     _CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
 
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
-                "--model", verifier_model,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Same tool-less sandbox as the worker call: the prompt embeds the
+        # proposed diff and the agent body, both attacker-influenced.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
+                    "--model", verifier_model,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired:
         return PreVerifyResult(
             passed=False,
@@ -5029,8 +5205,21 @@ def emit_report(report: CycleReport, out_path: Path) -> None:
         raise
 
 
+RUN_NONCE_ENV = "AUTOAGENT_RUN_NONCE"
+_RUN_NONCE_RE = re.compile(r"^[0-9a-f]{32,128}$")
+
+
+def get_run_nonce() -> str | None:
+    """This run's nonce from daemon-cycle.sh; None when unset or malformed (no field written)."""
+    nonce = os.environ.get(RUN_NONCE_ENV, "")
+    return nonce if _RUN_NONCE_RE.fullmatch(nonce) else None
+
+
 def _report_to_dict(report: CycleReport) -> dict:
+    # the driver pushes a report only when it carries the nonce it handed this run
+    nonce = get_run_nonce()
     return {
+        **({"run_nonce": nonce} if nonce is not None else {}),
         "cycle_date": report.cycle_date,
         "generated_at": report.generated_at,
         "patterns_processed": report.patterns_processed,
@@ -9700,6 +9889,8 @@ def _write_look_time_decision(canary: TrialCanary, payload: dict, occasion: str)
     faulted: named WARN, the trial left open. A decision whose row landed removes the trial's
     canary file."""
     (outcome,) = payload
+    # a win is sealed inside its own object → graduation applies only a win the daemon wrote
+    payload = _seal_live_decision(canary.key, canary.agent, payload, canary.payload)
     try:
         landed = _write_live_decision(canary.key, canary.agent, canary.pattern_id, payload)
     except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
@@ -10103,6 +10294,18 @@ def _put_trial_canary(trial: TrialCanary) -> None:
     text = _get_trial_canary_text(trial)
     if text is None:
         return
+    # LLM-written text reaches real subagents only once the owner approved exactly this text,
+    # on a pre-registration the daemon itself sealed; until then no file, any file in place removed
+    refusal = get_trial_trust_refusal(trial)
+    if refusal is not None:
+        _warn_trial(
+            f"trial {trial.key} ({trial.agent}): {refusal}",
+            "no canary written; a file in place is removed",
+        )
+        path = _get_canary_path(trial.agent)
+        if path in _get_canary_files(STAGE_AREA.TRIAL):
+            _delete_canaries([path], f"trial {trial.key} not approved", STAGE_AREA.TRIAL)
+        return
     if trial.is_started:
         _put_trial_file(trial, text, _get_utc_now())
         return
@@ -10379,6 +10582,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_outcome_dualwrite.py",
                 # what the evidence path sources, imports or runs
                 "hooks/lib/pipe-drain.sh",
+                "hooks/lib/project-settings-guard.sh",
                 "hooks/lib/code-based-grader.sh",
                 "hooks/lib/review-flag-reasons.sh",
                 "hooks/lib/scope-match.sh",
@@ -10391,6 +10595,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_connect.py",
                 "hooks/ga_paths.py",
                 "hooks/daemon_config.py",
+                "hooks/claude_call_sandbox.py",
                 "hooks/compliance_telemetry.py",
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",
@@ -10428,8 +10633,10 @@ AA = SimpleNamespace(
 
 # The per-agent canary files hooks/inject-scope-rules.sh reads at SubagentStart (set_canary_block).
 CANARY = SimpleNamespace(
-    # 3 daily intervals, one under the hook's 96 h CANARY_MAX_LEASE_MINUTES file-age bound
-    LEASE=timedelta(hours=72),
+    # 2 daily intervals and a 4-hour start-time slack: one missed daily cycle keeps delivery; a file
+    # left behind by a stopped daemon, or replayed from an earlier day, stops delivering within
+    # 52 hours (under the hook's CANARY_MAX_LEASE_MINUTES bound)
+    LEASE=timedelta(hours=52),
     # the A/A's pre-registered text: an empty canary, delivered as zero bytes
     AA_TEXT="",
     # = the hook's CANARY_FILE_MAX_BYTES: a larger file is refused, so never delivered
@@ -10968,6 +11175,9 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
         "text_sha256": _get_text_sha256(text),
         "expires_at": int((now + CANARY.LEASE).timestamp()),
     }
+    # sealed under its own name with the daemon key → a file another process wrote never verifies
+    # (daemon_signing.verify_canary_file, the hook's check before delivery)
+    body["mac"] = seal_canary_body(Path(name).stem, body)
     temp = f".{Path(name).stem}.{os.urandom(6).hex()}.tmp"
     with _open_canary_dir(should_create=True) as dir_fd:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -10980,6 +11190,20 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp, dir_fd=dir_fd)
             raise
+
+
+def seal_canary_body(agent_key: str, body: Mapping[str, object]) -> str:
+    """The canary body's mac. Raises SigningKeyUnavailable (an OSError) when no key can be held,
+    so no unsealed file is ever written."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        raise daemon_signing_unavailable()
+    return daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(agent_key, body)
+    )
+
+
+def daemon_signing_unavailable() -> OSError:
+    return OSError(f"signing module unavailable: {_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)}")
 
 
 def _get_canary_dir() -> Path:
@@ -15059,7 +15283,14 @@ def run_graduation_stage() -> frozenset[str]:
     won_agents = _get_graduating_agents(_read_won_pending_agents("no apply call this cycle"))
     if not won_agents:
         return frozenset()
-    outcomes = {proposal_id: _call_graduation_apply(proposal_id) for proposal_id in won_agents}
+    expectations = _get_graduation_expectations(won_agents)
+    won_agents = {pid: agent for pid, agent in won_agents.items() if pid in expectations}
+    if not won_agents:
+        return frozenset()
+    outcomes = {
+        proposal_id: _call_graduation_apply(proposal_id, expectations[proposal_id])
+        for proposal_id in won_agents
+    }
     still_pending = _read_won_pending_agents(
         "the apply outcomes go unreported, a row still pending is called again next writing cycle"
     )
@@ -15123,17 +15354,81 @@ def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
     )
 
 
-def _call_graduation_apply(proposal_id: int) -> str:
+# each won proposal's pre-registration, decision and proposal rows; binds the pre-registration
+# event and the proposal id list
+_GRADUATION_EVIDENCE_SQL = (
+    "SELECT (p.payload->>'proposal_id')::bigint, p.trial_key, p.agent, p.payload, d.payload, "
+    "w.target_file, w.proposed_diff "
+    "FROM core.autoagent_trial_ledger p "
+    "JOIN core.autoagent_trial_ledger d ON d.dedupe_key = p.trial_key || ':decision' "
+    "JOIN core.autoagent_proposals w ON w.id = (p.payload->>'proposal_id')::bigint "
+    "WHERE p.event = %s AND (p.payload->>'proposal_id')::bigint = ANY(%s) ORDER BY p.id"
+)
+
+
+def _read_graduation_evidence(proposal_ids: Sequence[int]) -> list[GraduationEvidence]:
+    """The won proposals' rows as stored; raises on a PG fault."""
+    with _pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            _GRADUATION_EVIDENCE_SQL,
+            (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, list(proposal_ids)),
+        )
+        rows = cur.fetchall()
+    return [GraduationEvidence(*row) for row in rows]
+
+
+def _get_graduation_expectations(won_agents: Mapping[int, str]) -> dict[int, GraduationExpectation]:
+    """Each won proposal whose rows verify → what its apply must find; every other one WARNed by
+    name and left out: a pre-registration or a win the daemon did not seal, a proposal row whose
+    diff or target is not the sealed one, more than one pre-registration naming it, or a
+    pre-registration under another trial key. A read fault → WARN, none."""
+    try:
+        evidence = _read_graduation_evidence(sorted(won_agents))
+    except Exception as exc:  # noqa: BLE001 — a read fault holds the apply, never the cycle
+        _warn_stage(
+            STAGE_AREA.GRADUATION,
+            f"won trials' provenance unreadable: {_describe_fault(exc)}",
+            "no apply call this cycle",
+        )
+        return {}
+    by_proposal: dict[int, list[GraduationEvidence]] = {}
+    for item in evidence:
+        by_proposal.setdefault(item.proposal_id, []).append(item)
+    expectations: dict[int, GraduationExpectation] = {}
+    for proposal_id in sorted(won_agents):
+        rows = by_proposal.get(proposal_id, [])
+        key = get_live_trial_key(proposal_id)
+        if len(rows) != 1:
+            verdict: GraduationExpectation | str = (
+                f"{len(rows)} pre-registrations with a decision name it, not one"
+            )
+        elif rows[0].trial_key != key or rows[0].agent != won_agents[proposal_id]:
+            verdict = "its pre-registration names another trial key or agent"
+        else:
+            verdict = get_graduation_verdict(rows[0])
+        if isinstance(verdict, str):
+            _warn_stage(
+                STAGE_AREA.GRADUATION,
+                f"trial {key}: proposal {proposal_id} refused — {verdict}",
+                "no apply call; the row stays as it is",
+            )
+            continue
+        expectations[proposal_id] = verdict
+    return expectations
+
+
+def _call_graduation_apply(proposal_id: int, expectation: GraduationExpectation) -> str:
     """The single-proposal apply with the daemon actor, never the regenerating path → its
-    outcome as the WARN names it. No timeout: a killed apply could stop between its file write
-    and its status write."""
+    outcome as the WARN names it. The apply refuses unless the row it reads still holds the
+    verified diff and the trial its verified text hash. No timeout: a killed apply could stop
+    between its file write and its status write."""
     script = _INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
     try:
         # stdout dropped, stderr inherited: the script's own refusal line reaches the cycle log
         # argv inline → the A/A scope closure walk resolves this run edge
         completed = subprocess.run(  # nosec — list form, no shell=True
             # the daemon's flip token — autoagent/daemon-apply.sh → REVIEW_ACTOR_FLIP
-            ["bash", str(script), "--proposal-id", str(proposal_id), "--actor", "daemon-apply-flip"],
+            ["bash", str(script), "--proposal-id", str(proposal_id), "--actor", "daemon-apply-flip", "--expect-diff-sha256", expectation.diff_sha256, "--expect-text-sha256", expectation.text_sha256],
             stdout=subprocess.DEVNULL,
             check=False,
         )
@@ -15519,7 +15814,257 @@ def _get_bound_preregistration_payload(
         return None
     row = get_redelegation_row(spawns, power_pass, windows)
     inputs = PreregistrationInputs(windows.start.detection, canary_text, row)
-    return get_preregistration_payload(power_pass, inputs)
+    payload = get_preregistration_payload(power_pass, inputs)
+    try:
+        return seal_preregistration_payload(
+            payload, agent=lead_pattern.agent, target_name=target.name, diff=diff
+        )
+    except (OSError, TypeError) as exc:
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: live trial refused — agent={lead_pattern.agent} "
+            f"pattern={lead_pattern.row_id}: pre-registration not sealed "
+            f"({_describe_fault(exc)}); no pre-registration, the floor closes the candidate\n"
+        )
+        return None
+
+
+# -- provenance of the trial ledger rows the cycle acts on ----------------------------------------
+#
+# A live trial's pre-registration and decision rows sit in a table any local process can write.
+# Each row the cycle writes is sealed with the daemon key (autoagent/lib/daemon_signing.py); the
+# trial stage writes no canary for a pre-registration it cannot verify, and graduation applies no
+# proposal unless its pre-registration and its win both verify and the proposal row still holds
+# the very diff the pre-registration sealed.
+
+PROVENANCE_KEY = "provenance"
+
+
+def get_preregistration_seal_fields(payload: Mapping, agent: str) -> dict[str, object] | None:
+    """The sealed fields of a pre-registration payload read back with its row's agent; None when
+    the payload lacks a field the seal binds."""
+    if not isinstance(payload, Mapping):
+        return None
+    provenance = payload.get(PROVENANCE_KEY)
+    canary = payload.get("canary")
+    if not isinstance(provenance, Mapping) or not isinstance(canary, Mapping):
+        return None
+    fields = {
+        "agent": agent,
+        "target": provenance.get("target"),
+        "diff_sha256": provenance.get("diff_sha256"),
+        "text_sha256": canary.get("text_sha256"),
+        "metric_key": payload.get("metric_key"),
+        "detection_start": payload.get("detection_start"),
+        "aa_start_id": payload.get("aa_start_id"),
+    }
+    for name in ("target", "diff_sha256", "text_sha256", "metric_key", "detection_start"):
+        if not isinstance(fields[name], str):
+            return None
+    aa_start_id = fields["aa_start_id"]
+    if aa_start_id is not None and (isinstance(aa_start_id, bool) or not isinstance(aa_start_id, int)):
+        return None
+    return fields
+
+
+def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str, diff: str) -> dict:
+    """The payload with its provenance: the target's name, the diff's sha256 and the mac over
+    them, the agent, the canary text hash and the trial's frozen identity. Raises OSError when
+    no key can be held."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        raise daemon_signing_unavailable()
+    provenance = {"target": target_name, "diff_sha256": _get_text_sha256(diff)}
+    sealed = {**payload, PROVENANCE_KEY: provenance}
+    fields = get_preregistration_seal_fields(sealed, agent)
+    if fields is None:
+        raise TypeError("the pre-registration lacks a field its seal binds")
+    provenance["mac"] = daemon_signing.sign(daemon_signing.PURPOSE.PREREGISTRATION, fields)
+    return sealed
+
+
+def get_preregistration_refusal(payload: object, agent: str) -> str | None:
+    """Why a stored pre-registration is not the daemon's own; None when its seal verifies."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return f"the signing module is unavailable ({_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)})"
+    fields = get_preregistration_seal_fields(payload, agent) if isinstance(payload, Mapping) else None
+    if fields is None:
+        return "its pre-registration carries no provenance the daemon sealed"
+    mac = payload[PROVENANCE_KEY].get("mac")
+    if not daemon_signing.verify(daemon_signing.PURPOSE.PREREGISTRATION, fields, mac):
+        return "its pre-registration's provenance does not verify under the daemon key"
+    return None
+
+
+def get_win_seal_fields(trial_key: str, agent: str, preregistration_mac: str) -> dict[str, object]:
+    return {"trial_key": trial_key, "agent": agent, "outcome": "win", "preregistration": preregistration_mac}
+
+
+def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistration: object) -> dict:
+    """A win's payload with its mac inside the win object (a key beside it would change the
+    decision's outcome, read as its one top-level key); every other decision unchanged. A win
+    whose pre-registration is unsealed, or no key → unsealed: graduation refuses it by name."""
+    win = payload.get("win") if isinstance(payload, dict) else None
+    if not isinstance(win, dict) or _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return payload
+    provenance = preregistration.get(PROVENANCE_KEY) if isinstance(preregistration, Mapping) else None
+    preregistration_mac = provenance.get("mac") if isinstance(provenance, Mapping) else None
+    if not isinstance(preregistration_mac, str):
+        return payload
+    try:
+        mac = daemon_signing.sign(
+            daemon_signing.PURPOSE.LIVE_DECISION,
+            get_win_seal_fields(trial_key, agent, preregistration_mac),
+        )
+    except OSError:
+        return payload
+    return {**payload, "win": {**win, PROVENANCE_KEY: {"mac": mac}}}
+
+
+class GraduationEvidence(NamedTuple):
+    """One won proposal's rows as graduation reads them."""
+
+    proposal_id: int
+    trial_key: str
+    agent: str  # the pre-registration row's
+    preregistration: object  # its payload
+    decision: object  # the decision row's payload
+    target_file: str | None  # the proposal row's
+    proposed_diff: str | None  # the proposal row's
+
+
+class GraduationExpectation(NamedTuple):
+    """What the apply must find: the diff the pre-registration sealed and its canary text hash."""
+
+    diff_sha256: str
+    text_sha256: str
+
+
+def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectation | str:
+    """The apply's expectation when every row verifies; otherwise why graduation refuses."""
+    refusal = get_preregistration_refusal(evidence.preregistration, evidence.agent)
+    if refusal is not None:
+        return refusal
+    payload = evidence.preregistration
+    provenance = payload[PROVENANCE_KEY]
+    win = evidence.decision.get("win") if isinstance(evidence.decision, Mapping) else None
+    win_provenance = win.get(PROVENANCE_KEY) if isinstance(win, Mapping) else None
+    win_mac = win_provenance.get("mac") if isinstance(win_provenance, Mapping) else None
+    fields = get_win_seal_fields(evidence.trial_key, evidence.agent, provenance["mac"])
+    if not daemon_signing.verify(daemon_signing.PURPOSE.LIVE_DECISION, fields, win_mac):
+        return "its win carries no provenance the daemon sealed"
+    if not isinstance(evidence.proposed_diff, str) or not isinstance(evidence.target_file, str):
+        return "its proposal row holds no diff or target"
+    if _get_text_sha256(evidence.proposed_diff) != provenance["diff_sha256"]:
+        return "its proposal row's diff is not the diff its pre-registration sealed"
+    if Path(evidence.target_file).name != provenance["target"]:
+        return "its proposal row's target is not the target its pre-registration sealed"
+    return GraduationExpectation(provenance["diff_sha256"], payload["canary"]["text_sha256"])
+
+
+# -- the owner's approval of a live trial's canary text -------------------------------------------
+
+
+def get_trial_trust_refusal(trial: TrialCanary) -> str | None:
+    """Why the trial stage may not write this trial's canary; None when its pre-registration is
+    the daemon's own and the owner approved its exact canary text."""
+    refusal = get_preregistration_refusal(trial.payload, trial.agent)
+    if refusal is not None:
+        return refusal
+    text_sha256 = trial.payload["canary"]["text_sha256"]
+    if not daemon_signing.has_trial_approval(trial.key, trial.agent, text_sha256):
+        return (
+            "its canary text awaits the owner's approval — review it in a terminal with "
+            f"`glass-atrium approve-trial {trial.key}`"
+        )
+    return None
+
+
+def get_terminal_safe_text(text: str) -> str:
+    """The text as the owner must read it: every character a terminal would act on or hide
+    (escape sequences, carriage returns, bidi and zero-width controls) escaped; newlines and tabs
+    kept."""
+    return "".join(
+        char
+        if char in "\n\t" or char.isprintable()
+        else (f"\\x{ord(char):02x}" if ord(char) < 0x100 else f"\\u{ord(char):04x}")
+        for char in text
+    )
+
+
+# Agent sessions set these in every tool's environment; an approval is the owner's act, not theirs
+_AGENT_SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+APPROVAL_PROMPT_HEX = 12
+
+
+def approve_trial(
+    trial_key: str,
+    *,
+    stdin=None,
+    stdout=None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """--approve-trial: show one open live trial's exact canary text and record the owner's
+    approval of it → 0; refused (nothing written) → ExitCode.TRIAL_APPROVAL_REFUSED.
+
+    Refused: from an agent session's environment, without an interactive terminal on both ends,
+    for a trial that is not open, whose pre-registration the daemon did not seal, whose text does
+    not hash to its pre-registered hash, or when the typed confirmation is not the first
+    APPROVAL_PROMPT_HEX characters of that hash.
+    """
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    environ = os.environ if environ is None else environ
+
+    def refuse(reason: str) -> int:
+        sys.stderr.write(f"[daemon-cycle] --approve-trial refused: {reason}; nothing written\n")
+        return ExitCode.TRIAL_APPROVAL_REFUSED
+
+    if any(environ.get(name) for name in _AGENT_SESSION_ENV):
+        return refuse("run from an agent session — the approval is the owner's, typed in a terminal")
+    if not (stdin.isatty() and stdout.isatty()):
+        return refuse("no interactive terminal")
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return refuse(f"signing module unavailable ({_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)})")
+    try:
+        trials = [trial for trial in _read_trial_canaries() if trial.key == trial_key]
+    except Exception as exc:  # noqa: BLE001 — a read fault refuses, never approves
+        return refuse(f"open live trials unreadable ({_describe_fault(exc)})")
+    if len(trials) != 1:
+        return refuse(f"no open live trial {trial_key}")
+    [trial] = trials
+    refusal = get_preregistration_refusal(trial.payload, trial.agent)
+    if refusal is not None:
+        return refuse(f"trial {trial_key}: {refusal}")
+    canary = trial.payload["canary"]
+    text, text_sha256 = canary.get("text"), canary["text_sha256"]
+    if not isinstance(text, str) or _get_foreign_text_sha256(text) != text_sha256:
+        return refuse(f"trial {trial_key}: its canary text does not hash to its pre-registered hash")
+    shown = get_terminal_safe_text(text)
+    stdout.write(
+        f"Live trial {trial_key}\nagent: {get_terminal_safe_text(trial.agent)}\ntext sha256: {text_sha256}\n"
+        + (
+            "Characters a terminal would not show as written are escaped below (\\x.., \\u....).\n"
+            if shown != text
+            else ""
+        )
+        + "Every treatment-arm spawn of this agent receives exactly the text between the markers:\n"
+        "----- BEGIN CANARY TEXT -----\n"
+        f"{shown}"
+        f"{'' if shown.endswith(chr(10)) else chr(10)}"
+        "----- END CANARY TEXT -----\n"
+        f"Type the first {APPROVAL_PROMPT_HEX} characters of the text sha256 to approve it: "
+    )
+    stdout.flush()
+    answer = stdin.readline().strip().lower()
+    if answer != text_sha256[:APPROVAL_PROMPT_HEX]:
+        return refuse("the confirmation did not match")
+    try:
+        path = daemon_signing.write_trial_approval(
+            trial_key, trial.agent, text_sha256, _get_utc_now().isoformat()
+        )
+    except (OSError, ValueError) as exc:
+        return refuse(f"approval not stored ({_describe_fault(exc)})")
+    stdout.write(f"approved — recorded at {path}; the next writing cycle writes its canary\n")
+    return 0
 
 
 def _get_lead_pass(power: PowerResult, lead_pattern: Pattern) -> PowerPass | None:
@@ -15786,7 +16331,19 @@ def _main(argv: list[str]) -> int:
         help="With --aa-invalidate: confirm invalidating the OPEN start, which irreversibly "
         "closes the running A/A. A closed start needs no confirmation.",
     )
+    parser.add_argument(
+        "--approve-trial",
+        default=None,
+        metavar="TRIAL_KEY",
+        help="Show an open live trial's exact canary text and record the owner's approval of "
+        "it, then exit (no cycle). Needs an interactive terminal outside any agent session; "
+        "until approved the trial stage writes no canary for the trial. Refused with exit 18.",
+    )
     args = parser.parse_args(argv)
+
+    if args.approve_trial is not None:
+        # Answered BEFORE the pause gate: its clean exit 0 would read as a recorded approval.
+        return approve_trial(args.approve_trial)
 
     if args.aa_start:
         if args.dry_run:

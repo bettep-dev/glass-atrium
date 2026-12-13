@@ -42,8 +42,12 @@ read_session_tokens() {
     printf '0\n'
     return 0
   }
-  SESSION_ID="${sid}" python3 -c '
-import os, sys
+  SESSION_ID="${sid}" python3 -I -c '
+import os, site, sys
+# -I drops the user site-packages, where the installer puts psycopg (pip --user), and PYTHONPATH: add
+# both back explicitly, absolute PYTHONPATH entries only. The cwd stays off sys.path, which is the point of -I.
+site.addsitedir(site.getusersitepackages())
+sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(p)]
 try:
     import psycopg
 except Exception:

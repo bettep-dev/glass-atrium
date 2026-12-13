@@ -11,12 +11,13 @@
 | Label | Lifecycle | Runs | Log |
 |---|---|---|---|
 | `com.glass-atrium.monitor` | keepalive | `node <monitor>/dist/server/main.js` | `<log_root>/monitor.out.log`, `<log_root>/monitor.err.log` |
-| `com.glass-atrium.monitor-log-rotate` | daily 02:30 | `scripts/monitor-log-rotate.sh` | `/tmp/monitor-log-rotate.out.log`, `/tmp/monitor-log-rotate.err.log` |
-| `com.glass-atrium.pg-backup` | daily 02:30 | `scripts/pg-backup.sh` | `/tmp/pg-backup.log` |
-| `com.glass-atrium.autoagent-cycle` | daily 04:30 | `autoagent/daemon-cycle.sh` | `/tmp/autoagent-daemon-loop.log` |
-| `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `/tmp/wiki-compile.log`, `/tmp/wiki-daemon-loop.log` |
+| `com.glass-atrium.monitor-log-rotate` | daily 02:30 | `scripts/monitor-log-rotate.sh` | `~/.glass-atrium/logs/monitor-log-rotate.out.log`, `~/.glass-atrium/logs/monitor-log-rotate.err.log` |
+| `com.glass-atrium.pg-backup` | daily 02:30 | `scripts/pg-backup.sh` | `~/.glass-atrium/logs/pg-backup.log` |
+| `com.glass-atrium.autoagent-cycle` | daily 04:30 | `autoagent/daemon-cycle.sh` | `~/.glass-atrium/logs/autoagent-daemon-loop.log` |
+| `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `~/.glass-atrium/logs/wiki-compile.log`, `~/.glass-atrium/logs/wiki-daemon-loop.log` |
 
 - `<root>`, `<monitor>`, `<log_root>` = `config.toml` → `[paths].root`, `[paths].monitor`, `[paths].log_root`
+- The daemon logs sit in the owner-only `~/.glass-atrium/logs` (0700), never `/tmp`; install, `--load-launchd` and `reload-launchd` create the dir before a job loads. Plists rendered before this move keep writing to `/tmp` until they are reloaded
 
 ## AutoAgent Cycle Limits
 
@@ -59,8 +60,8 @@ launchctl kickstart gui/$(id -u)/com.glass-atrium.autoagent-cycle
 ### View logs
 
 ```bash
-tail -50 /tmp/autoagent-daemon-loop.log
-tail -50 /tmp/wiki-daemon-loop.log
+tail -50 ~/.glass-atrium/logs/autoagent-daemon-loop.log
+tail -50 ~/.glass-atrium/logs/wiki-daemon-loop.log
 ```
 
 ## Loading the launchd Plists

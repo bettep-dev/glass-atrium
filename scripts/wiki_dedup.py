@@ -43,6 +43,7 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from daemon_config import WORKER_MAX_BUDGET_USD, WORKER_MODEL  # noqa: E402
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
+from claude_call_sandbox import SANDBOX_ARGV, build_child_env, sandbox_cwd  # noqa: E402
 
 # Cost guard: max 5 Haiku calls per cycle.
 MAX_LLM_CALLS = 5
@@ -411,20 +412,24 @@ def _call_haiku_dedup(
     )
 
     try:
-        completed = subprocess.run(  # noqa: S603
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=HAIKU_TIMEOUT_SEC,
-            check=False,
-            env={**os.environ, "OTEL_METRICS_EXPORTER": "none"},
-        )
+        # Text-only verdict on wiki note bodies: tool-less sandbox (claude_call_sandbox).
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # noqa: S603
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=HAIKU_TIMEOUT_SEC,
+                check=False,
+                env={**build_child_env(), "OTEL_METRICS_EXPORTER": "none"},
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired:
         return "error:haiku-timeout", "dedup verifier call timed out", "either"
     except FileNotFoundError:

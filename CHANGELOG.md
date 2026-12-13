@@ -132,6 +132,35 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
 
+### Security
+
+- The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
+  writes to the harness's own settings and hooks, and match sensitive file
+  names case-insensitively. Every inline Python call a hook makes runs in
+  isolated mode.
+- The post-edit hooks run a project's own formatters and `tsc` only in a
+  project the user trusts: set `GA_HOOK_PROJECT_TOOLS=1`, or list the project
+  root in `data/trusted-project-tools` under the data root.
+- A repository's own `.claude/settings*.json` can no longer switch the harness
+  gates off; session start warns when one tries.
+- The self-improvement daemon's model calls run without tools and with an
+  allowlisted environment, and the headless OAuth token reaches only the
+  `claude` call.
+- A proposed patch is judged by where git lands it, and a patch that touches
+  anything but the target text is refused.
+- A trial canary needs the owner's approval (`glass-atrium approve-trial <key>`),
+  and canary files carry a seal from a key only the daemon holds.
+- The monitor answers its owner routes, reads included, only to its own page,
+  and refuses cross-site and subresource reads of the API. An HTML export has
+  its scripts removed and carries a no-script policy. The remote registration
+  code is longer, with a cap on wrong entries per address.
+- The launchd job logs and the wiki lock moved out of `/tmp` into the
+  owner-only data root.
+- Install and update restrict the PostgreSQL cluster Glass Atrium manages to
+  the owner's socket when it holds only Glass Atrium's databases, and
+  `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
+  it; `glass-atrium doctor` reports an exposed cluster).
+
 ## [1.0.5] - 2026-11-27
 
 ### Changed

@@ -114,7 +114,7 @@ get_newest_quote() {
 find_newest_prose() {
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -f "${RESOLVER}" ]] || return 0
-  python3 "${RESOLVER}" transcript "${1}"
+  python3 -I -S "${RESOLVER}" transcript "${1}"
 }
 
 # stdout: $1 cleaned, capped and JSON-quoted; empty when nothing is left.
