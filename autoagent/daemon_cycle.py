@@ -324,6 +324,21 @@ from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinne
     PriorAttempt,
     TrialCandidate,
 )
+from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned above
+    CanaryDirUnsafe,
+    AaStateUnreadable,
+    AaFingerprintUnreadable,
+    AaEvidenceUnreadable,
+    AaStart,
+    AaWindow,
+    AaCriterion,
+    ToolUseReading,
+    AaLook,
+    AaRestart,
+    AaVoid,
+    InstallRefusedError,
+    CanaryRemoval,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -9511,22 +9526,6 @@ CANARY = SimpleNamespace(
 )
 
 
-class CanaryDirUnsafe(OSError):
-    """A canary directory segment below the data root is a symlink or not a directory."""
-
-
-class AaStateUnreadable(Exception):
-    """The open-A/A state cannot be read this cycle."""
-
-
-class AaFingerprintUnreadable(Exception):
-    """The installed manifest cannot yield the A/A fingerprint → fails closed."""
-
-
-class AaEvidenceUnreadable(Exception):
-    """A source the A/A result needs is unavailable this cycle."""
-
-
 # D1 break-even rule: the A/A's switch between injection (R1) and the switchback (R2)
 INSTRUMENT = SimpleNamespace(
     METRIC_KEY=METRIC_BUDGET_OVERAGE,  # per spawn, tool_use half included — the binding version
@@ -9543,21 +9542,6 @@ INSTRUMENT = SimpleNamespace(
         REFERENCE_SEGMENTS=("learning", "instrument-reference.json"),
     ),
 )
-
-
-class AaStart(NamedTuple):
-    id: int
-    is_closed: bool
-    fingerprint: dict[str, str] | None  # None = recorded while unreadable
-    window_start: datetime  # recorded_at of the start or its newest restart
-    duration: dict  # the rule frozen in the start payload
-    salt_id: int  # id of the start or its newest restart — the window's arm salt
-
-
-class AaWindow(NamedTuple):
-    start: datetime
-    end: datetime
-    days: int
 
 
 class AaSource(NamedTuple):
@@ -9577,44 +9561,9 @@ class AaEvidence(NamedTuple):
     is_decided: bool  # the start's instrument verdict row landed → read back, never decided again
 
 
-class AaCriterion(NamedTuple):
-    verdict: str
-    detail: dict
-
-
-class ToolUseReading(NamedTuple):
-    """A look's tool_use band input over spawns with a recorded tool_use line."""
-
-    shift: float  # mean tool uses, treatment − control
-    sd: float  # pooled within-arm sample sd
-    per_arm: int  # the smaller arm's count
-    is_overage_primary: bool  # upward-only stop when True
-
-
-class AaLook(NamedTuple):
-    """One look of a trial fed the A/A: the primary metric's arms, each rate guardrail's, the tool_use reading."""
-
-    arms: TrialArms
-    guardrails: Mapping[str, TrialArms]
-    tool_use: ToolUseReading | None = None  # None → no tool_use stop at this look
-
-
 class ArmedSpawn(NamedTuple):
     spawn: SpawnFacts
     arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
-
-
-class AaRestart(NamedTuple):
-    reason: str
-    fingerprint: dict[str, str] | None
-
-
-class AaVoid(NamedTuple):
-    """A detected void of one A/A — also the pending record kept while the ledger refuses it."""
-
-    start_id: int
-    agent: str
-    text_sha256: str | None  # None = no text the daemon could read
 
 
 def get_aa_fingerprint(root: Path) -> dict[str, str]:
@@ -9943,10 +9892,6 @@ def _delete_aa_canaries(reason: str) -> None:
         return
     kept = {_get_canary_path(agent).name for agent in open_trials}
     _delete_canaries([path for path in _get_canary_files() if path.name not in kept], reason)
-
-
-class InstallRefusedError(RuntimeError):
-    """A writing run_cycle refused before any stage; message: _get_install_refusal's."""
 
 
 def _get_install_refusal(root: Path) -> str | None:
@@ -10316,13 +10261,6 @@ def _delete_pending_void() -> None:
             f"pending void {path} not removed: {_describe_fault(exc)}",
             "it is dropped once a newer A/A opens",
         )
-
-
-class CanaryRemoval(NamedTuple):
-    """Why an entry is removed, and the stage a removal fault is named under."""
-
-    reason: str
-    area: str
 
 
 def _delete_canaries(paths: list[Path], reason: str, area: str = STAGE_AREA.AA) -> None:
