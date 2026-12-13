@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # install.sh — the one-line bootstrap for Glass Atrium.
 #
-#   curl -fsSL <raw-url>/install.sh | bash
+#   curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
+#
+# Published as a release asset: every release carries the tagged commit's copy of
+# this file beside manifest.json and the bundle, under the same build-provenance
+# attestation (SECURITY.md, "Verifying a release"), so the command above runs the
+# latest release's installer. The script does not know which release it shipped
+# with: it resolves the release to install on its own (latest, or GA_RELEASE_TAG),
+# so a copy from any release or checkout installs whichever release it is pointed at.
 #
 # DOWNLOADS the latest release bundle and EXTRACTS it into ~/.glass-atrium (a plain
 # tree, NO .git), then hands off to the interactive launcher (./glass-atrium), which

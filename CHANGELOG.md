@@ -60,6 +60,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   forward the previous release's retired entries, before attesting and
   uploading it; pull requests no longer need a regenerated copy, and CI reports
   a stale one as a warning.
+- The one-line install fetches `install.sh` from the latest release
+  (`releases/latest/download/install.sh`) instead of the `main` branch; every
+  release publishes it as an asset, attested with the manifest and bundle.
 - The monitor UI loads nothing from the internet: Tailwind is precompiled to a
   committed stylesheet (`npm run build:css`), and its libraries and fonts are
   served from repository copies of their npm packages (`npm run vendor:assets`).

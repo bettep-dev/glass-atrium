@@ -5,7 +5,8 @@
 # the jobs that read the manifest regenerate it in the workspace, and the release job regenerates
 # it from the tagged tree carrying forward the last published asset, then verifies it.
 # The release rows also hold the asset set together: what the build stages, what the provenance
-# step attests and what the Release uploads are the same three files, install.sh among them.
+# step attests and what the Release uploads are the same three files, install.sh among them, and
+# the READMEs point the one-line install at that asset.
 # Repo-only, like the other ci-*.bats suites; `gh` is a stub, nothing reaches the network.
 #
 # Run via: bats scripts/test/ci-manifest-release.bats
@@ -310,4 +311,21 @@ get_uploaded_assets() {
   run_step "${RELEASE_YML}" verify-installer
   [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"FATAL: the staged install.sh differs"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "the documented one-line install fetches install.sh from the latest release" {
+  local slug want readme
+  # The repo the installer installs from by default is the repo the command must name.
+  slug="$(sed -n 's/^readonly GA_RELEASE_REPO_DEFAULT="\(.*\)"$/\1/p' "${GA}/install.sh")"
+  [[ -n "${slug}" ]] || { echo "install.sh carries no GA_RELEASE_REPO_DEFAULT"; return 1; }
+  want="curl -fsSL https://github.com/${slug}/releases/latest/download/install.sh | bash"
+  for readme in README.md README.ko.md README.ja.md README.zh.md; do
+    grep -qxF "${want}" "${GA}/${readme}" || { echo "${readme}: no line '${want}'"; return 1; }
+    ! grep -qE '(raw/[^/ ]+|raw\.githubusercontent\.com/[^ ]+)/install\.sh' "${GA}/${readme}" \
+      || { echo "${readme}: still names a branch copy of install.sh"; return 1; }
+  done
+  # The installer's own usage line and the verification instructions name the same asset.
+  grep -qxF "#   ${want}" "${GA}/install.sh" || { echo "install.sh: usage line differs from '${want}'"; return 1; }
+  grep -qxF "gh attestation verify install.sh --repo ${slug}" "${GA}/SECURITY.md" \
+    || { echo "SECURITY.md: no verify command for install.sh"; return 1; }
 }

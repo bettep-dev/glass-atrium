@@ -134,6 +134,15 @@ gh attestation verify manifest.json --repo bettep-dev/glass-atrium
 gh attestation verify install.sh --repo bettep-dev/glass-atrium
 ```
 
+The one-line install runs the latest release's `install.sh` asset. To check the
+installer before it runs, download it instead of piping it:
+
+```bash
+curl -fsSLO https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh
+gh attestation verify install.sh --repo bettep-dev/glass-atrium
+bash install.sh
+```
+
 Releases published before provenance was added have no attestation, so the
 command reports none for them.
 
