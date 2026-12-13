@@ -138,6 +138,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
+- On Linux, the daily jobs' systemd units log to `~/.glass-atrium/logs`, as the
+  launchd jobs do, instead of `/tmp`; run `glass-atrium reload-launchd` to
+  redeploy units rendered earlier.
 - The monitor's full-screen viewer covers the whole window; a 12px band of the
   page no longer shows above it. An untagged Queue row no longer leaves an empty
   tag column, touch screens keep their native scrollbar on the sign-in page,

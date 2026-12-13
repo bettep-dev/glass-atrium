@@ -120,6 +120,8 @@ load_systemd_jobs() {
 
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found — required for --load-launchd on Linux"
   mkdir -p -- "${SYSTEMD_USER_DIR}"
+  # the units' StandardOutput/StandardError point into this dir and systemd creates no parent dir for them
+  ensure_launchd_log_dir
 
   local unit src activation old_timer skipped=0 started=()
   for job in "${LAUNCHD_JOBS[@]}"; do

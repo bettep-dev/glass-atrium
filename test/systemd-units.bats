@@ -88,6 +88,56 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
   grep -q '/home/ga-fake-user/.glass-atrium/monitor/dist/server/main.js' "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service" || return 1
 }
 
+@test "every job log but the monitor's sits in the owner-only data-root log dir, none in /tmp" {
+  # a home outside /tmp, so a /tmp path in a unit can only be a log sink (the sandbox home is under the temp dir)
+  write_config "/home/ga-fake-user"
+  run bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  local unit path n=0
+  for unit in "${GA_SYSTEMD_OUT}"/glass-atrium-*.service; do
+    [[ "${unit}" == *glass-atrium-monitor.service ]] && continue # the monitor logs to [paths].log_root
+    while IFS= read -r path; do
+      n=$((n + 1))
+      [[ "${path}" == "/home/ga-fake-user/.glass-atrium/logs/"* ]] || { echo "${unit##*/}: ${path}"; return 1; }
+    done < <(sed -n -e 's/^StandardOutput=append://p' -e 's/^StandardError=append://p' "${unit}")
+  done
+  [[ "${n}" -eq 8 ]] || { echo "read ${n} log paths"; return 1; }
+  grep -qx 'StandardOutput=append:/home/ga-fake-user/.claude/logs/monitor.out.log' \
+    "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service" || { cat "${GA_SYSTEMD_OUT}/glass-atrium-monitor.service"; return 1; }
+  run grep -l '/tmp/' "${GA_SYSTEMD_OUT}"/glass-atrium-*.service
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+}
+
+@test "the wiki daemon-cycle append goes to the data-root log dir, which the command creates first" {
+  run bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  local unit="${GA_SYSTEMD_OUT}/glass-atrium-wiki-compile.service" logs="${HOME}/.glass-atrium/logs"
+  grep -qF "(umask 077 && mkdir -p '${logs}'); ${HOME}/.glass-atrium/scripts/wiki-daemon-cycle.sh >> '${logs}/wiki-daemon-loop.log' 2>&1\"" \
+    "${unit}" || { cat "${unit}"; return 1; }
+}
+
+@test "loading the units creates the log dir 0700 first, and refuses a symlinked one" {
+  bash "${RENDERER}" 2>/dev/null
+  render_plists() { :; }
+  local logs="${HOME}/.glass-atrium/logs"
+  [[ ! -e "${logs}" ]] || { echo "the log dir exists before the load"; return 1; }
+  LOAD_LAUNCHD=true
+  run load_launchd_jobs
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ -d "${logs}" && ! -L "${logs}" ]] || { ls -la "${HOME}/.glass-atrium"; return 1; }
+  # shellcheck disable=SC2012  # one known dir: the mode column is the value under test, portable across BSD and GNU
+  [[ "$(ls -ld "${logs}" | cut -c1-10)" == "drwx------" ]] || { ls -ld "${logs}"; return 1; }
+
+  rmdir "${logs}"
+  mkdir -p "${SANDBOX}/elsewhere"
+  ln -s "${SANDBOX}/elsewhere" "${logs}"
+  : >"${REC}"
+  run load_launchd_jobs
+  [[ "${status}" -ne 0 ]] || { echo "a symlinked log dir was accepted"; return 1; }
+  [[ "${output}" == *"is a symlink"* ]] || { echo "${output}"; return 1; }
+  [[ ! -s "${REC}" ]] || { cat "${REC}"; return 1; }
+}
+
 @test "percent and dollar signs in a configured path are written so systemd takes them literally" {
   sed -i.bak -e 's|^root = .*|root = "/opt/ga%x/$y"|' "${GA_CONFIG_TOML}"
   run bash "${RENDERER}"
