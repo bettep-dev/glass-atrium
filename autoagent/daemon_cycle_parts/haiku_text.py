@@ -1,6 +1,6 @@
 """Haiku prompt templates and the text checks on a Haiku call's output: budget, auth and
-transient-overload detection, secret redaction, log-field flattening, retry constants and the
-response regexes.
+transient-overload detection, secret redaction, log-field flattening, retry constants, the
+response regexes and the fuzzy reading of a response the strict ones missed.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
 an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
@@ -428,3 +428,24 @@ _HAIKU_DIFF_FUZZY_ANCHOR_RE = re.compile(
     r"(^---\s+a/.+?\Z)",
     re.MULTILINE | re.DOTALL,
 )
+
+
+def _try_fuzzy_parse(raw: str) -> tuple[str | None, str | None]:
+    """Fuzzy fallback for RATIONALE / DIFF extraction.
+
+    Returns (rationale, raw_diff) where each element is None when the fuzzy
+    regex also missed. Callers MUST set parse_mode='fuzzy' when ANY non-None
+    value is returned — explicit status, no silent coerce.
+    """
+    rationale_m = _HAIKU_RATIONALE_FUZZY_RE.search(raw)
+    rationale = rationale_m.group(1).strip()[:400] if rationale_m else None
+
+    # Try DIFF: header anchor first (any case); fall back to bare --- a/ block.
+    diff_m = _HAIKU_DIFF_FUZZY_HEADER_RE.search(raw)
+    if diff_m:
+        raw_diff: str | None = diff_m.group(1).strip()
+    else:
+        anchor_m = _HAIKU_DIFF_FUZZY_ANCHOR_RE.search(raw)
+        raw_diff = anchor_m.group(1).strip() if anchor_m else None
+
+    return rationale, raw_diff
