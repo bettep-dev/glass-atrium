@@ -19,8 +19,16 @@
 #   Every subcommand: exit 3 when lib/path-guard.sh cannot be loaded (no lock touched, never
 #   contention) · exit 64 on a usage error.
 #
-# Lock dir: /tmp/wiki-lock-<name>.lock (the directory itself is the token).
-# Contains the holder PID + an acquire timestamp for debugging.
+# Lock dir: <data root>/run/locks/wiki-lock-<name>.lock (the directory itself is the
+# token), data root = ${GA_DATA_ROOT:-$HOME/.glass-atrium}. Contains the holder PID + an
+# acquire timestamp for debugging.
+#
+# Why not /tmp: /tmp is shared with every local account, so another user could pre-create
+# the lock dir with a live pid (a standing denial of the wiki jobs) or own it outright.
+# The parent is created owner-only (0700). A lock an older install left at
+# /tmp/wiki-lock-<name>.lock is still honoured during an upgrade, but only when this user
+# owns it: a live holder makes us wait, a dead one is reaped. A foreign-owned legacy dir
+# is ignored, never trusted and never removed.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -36,7 +44,10 @@ fi
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${PATH_GUARD}" || exit 3
 
-readonly LOCK_ROOT="/tmp"
+LOCK_ROOT="${WIKI_LOCK_ROOT:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/run/locks}"
+readonly LOCK_ROOT
+# Pre-upgrade location, read only for the backward-compatible check described above.
+readonly LEGACY_LOCK_ROOT="${WIKI_LOCK_LEGACY_ROOT:-/tmp}"
 readonly DEFAULT_TIMEOUT=30
 
 usage() {
@@ -52,6 +63,46 @@ EOF
 lock_path() {
   local name="$1"
   printf '%s/wiki-lock-%s.lock' "${LOCK_ROOT}" "${name}"
+}
+
+legacy_lock_path() {
+  local name="$1"
+  printf '%s/wiki-lock-%s.lock' "${LEGACY_LOCK_ROOT}" "${name}"
+}
+
+# Create the lock root owner-only. A root that exists but is not ours, or is a symlink,
+# is refused (exit 3) rather than written into.
+ensure_lock_root() {
+  if [[ -L "${LOCK_ROOT}" ]]; then
+    printf 'wiki-lock: FATAL: lock root %s is a symlink\n' "${LOCK_ROOT}" >&2
+    exit 3
+  fi
+  if [[ ! -d "${LOCK_ROOT}" ]]; then
+    (umask 077 && mkdir -p -- "${LOCK_ROOT}") || {
+      printf 'wiki-lock: FATAL: cannot create lock root %s\n' "${LOCK_ROOT}" >&2
+      exit 3
+    }
+  fi
+  if [[ ! -O "${LOCK_ROOT}" ]]; then
+    printf 'wiki-lock: FATAL: lock root %s is not owned by this user\n' "${LOCK_ROOT}" >&2
+    exit 3
+  fi
+  chmod 700 -- "${LOCK_ROOT}" 2>/dev/null || true
+}
+
+# 0 when a legacy /tmp lock owned by this user is held by a live pid (keep waiting).
+# A dead legacy holder is reaped here; a foreign-owned or symlinked legacy dir is ignored.
+legacy_lock_held() {
+  local legacy_dir="$1"
+  [[ -d "${legacy_dir}" && ! -L "${legacy_dir}" && -O "${legacy_dir}" ]] || return 1
+  local owner_pid
+  owner_pid="$(cat "${legacy_dir}/pid" 2>/dev/null || echo '')"
+  [[ -n "${owner_pid}" ]] || return 1
+  if kill -0 "${owner_pid}" 2>/dev/null; then
+    return 0
+  fi
+  reap_if_stale "${legacy_dir}"
+  return 1
 }
 
 # TUNE: a lock dir with no pid file is normally a few microseconds old (acquire writes the pid right
@@ -122,15 +173,18 @@ acquire_lock() {
   local name="$1"
   local timeout="${2:-${DEFAULT_TIMEOUT}}"
   local owner_pid="${3:-$$}"
-  local lock_dir
+  local lock_dir legacy_dir
   lock_dir="$(lock_path "${name}")"
+  legacy_dir="$(legacy_lock_path "${name}")"
+  ensure_lock_root
 
   local waited=0
   while ((waited <= timeout)); do
     reap_if_stale "${lock_dir}"
 
-    # Atomic: mkdir fails if directory exists.
-    if mkdir -- "${lock_dir}" 2>/dev/null; then
+    # Atomic: mkdir fails if directory exists. A live pre-upgrade holder still excludes us.
+    # shellcheck disable=SC2310  # predicate in a condition by design
+    if ! legacy_lock_held "${legacy_dir}" && mkdir -- "${lock_dir}" 2>/dev/null; then
       # temp + rename: a reader sees either no pid file or the whole pid, never a partial one.
       printf '%s\n' "${owner_pid}" >"${lock_dir}/pid.tmp"
       mv -f -- "${lock_dir}/pid.tmp" "${lock_dir}/pid"

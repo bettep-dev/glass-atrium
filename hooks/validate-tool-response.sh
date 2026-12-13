@@ -37,13 +37,14 @@ export -n INPUT TOOL_RESPONSE LOWER_RESPONSE input
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
 
-# Single-pass parse: tool_name + tool_response[:8000] in ONE python3 (was two — a hook_get_field
+# Single-pass parse: tool_name + the tool_response scan window in ONE python3 (was two — a hook_get_field
 # spawn plus an inline python3). NUL-delimited so an embedded newline in tool_response survives the
-# read; str()/[:8000]/replace('\x00','')/rstrip('\n') reproduce the prior hook_get_field + inline
-# captures byte-for-byte (print()'s str-coerce, the 8000-char truncation, and $()'s NUL + trailing
+# read; str()/window/replace('\x00','')/rstrip('\n') reproduce the prior hook_get_field + inline
+# captures byte-for-byte (print()'s str-coerce, the scanned window (whole text up to 16000 chars, else the first
+# and last 8000), and $()'s NUL + trailing
 # newline strip). replace('\x00','') is load-bearing: a JSON   decodes to a real NUL that would
 # truncate the `read -r -d ''` consumer mid-value and disarm the detector (bypass); stripping it
-# AFTER [:8000] mirrors the old $()-capture (bash drops NUL bytes). Fail-OPEN by design (advisory,
+# AFTER the window cut mirrors the old $()-capture (bash drops NUL bytes). Fail-OPEN by design (advisory,
 # never block): python3 absent → the `|| printf` fallback emits two empty NUL-terminated fields →
 # empty tool_name → the case below exits 0, matching the prior hook_get_field/$()-capture guards.
 TOOL_NAME=""
@@ -52,8 +53,9 @@ TOOL_RESPONSE=""
 {
   IFS= read -r -d '' TOOL_NAME
   IFS= read -r -d '' TOOL_RESPONSE
-} < <(python3 -c '
+} < <(python3 -I -S -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 try:
     d = json.load(sys.stdin)
     if not isinstance(d, dict):
@@ -63,7 +65,11 @@ except Exception:
 o = sys.stdout
 o.write(str(d.get("tool_name", "")).replace("\x00", "").rstrip("\n"))
 o.write("\0")
-o.write(str(d.get("tool_response", ""))[:8000].replace("\x00", "").rstrip("\n"))
+r = str(d.get("tool_response", ""))
+# head and tail windows: padding a page past 8000 characters must not hide an injection at its end
+if len(r) > 16000:
+    r = r[:8000] + "\n" + r[-8000:]
+o.write(r.replace("\x00", "").rstrip("\n"))
 o.write("\0")
 ' <<<"${INPUT}" 2>/dev/null || printf '\0\0')
 

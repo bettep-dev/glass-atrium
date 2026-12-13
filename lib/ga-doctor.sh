@@ -1306,6 +1306,29 @@ run_doctor() {
     fi
   fi
 
+  # 21b. PostgreSQL exposure (I2-1). GA's apps log in only over the Unix socket as the OS user, so a trust
+  #      rule another local user can reach (TCP while listening, or a socket others may open) hands any
+  #      local process the database for nothing. WARN with the remedy; the probe is lib/ga-deps.sh's
+  #      (sourced by the launcher), so a doctor run without it skips the check with a note.
+  local pg_exposure=0 pg_exposure_verdict=""
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" ]]; then
+    :
+  elif ! declare -F ga_detect_pg_exposure >/dev/null 2>&1; then
+    log "  note : PostgreSQL exposure check skipped — run it through 'glass-atrium doctor'"
+  else
+    pg_exposure_verdict="$(ga_detect_pg_exposure)"
+    case "${pg_exposure_verdict}" in
+      ok) log "  ok   : PostgreSQL admits no password-less login from other local users" ;;
+      down) log "  note : PostgreSQL exposure unread — no server on ${PG_SOCKET}" ;;
+      unknown) log "  note : PostgreSQL exposure unread — pg_hba rules not readable by this role" ;;
+      exposed:*)
+        pg_exposure=1
+        log "  warn : PostgreSQL lets other local users log in without a password (${pg_exposure_verdict#exposed:}) — run 'glass-atrium pg-harden'"
+        ;;
+      *) log "  note : PostgreSQL exposure unread (${pg_exposure_verdict})" ;;
+    esac
+  fi
+
   # 22. config.toml key drift vs the shipped template. Registration kind B (report-only): its log
   #     lines only — no counter, no term in the warning total, exit code unchanged. render_config
   #     returns early once no unexpanded ${HOME} token remains, so a key added to or removed from
@@ -1406,9 +1429,9 @@ run_doctor() {
   #
   #     The resolver declines a configured [paths].backup_dir it cannot safely adopt and says so
   #     ONCE, on stderr, in whichever process resolved it. The nightly launchd job is that process,
-  #     and its stderr goes to /tmp/pg-backup.log (scripts/render-launchd-plists.sh sets both
-  #     StandardOutPath and StandardErrorPath there) — a file nobody opens unless something has
-  #     already gone wrong, and one /tmp clears on reboot. So the WARN is written but unread, and
+  #     and its stderr goes to ~/.glass-atrium/logs/pg-backup.log (scripts/render-launchd-plists.sh
+  #     sets both StandardOutPath and StandardErrorPath there) — a file nobody opens unless something
+  #     has already gone wrong. So the WARN is written but unread, and
   #     between runs of the reconciler a declined value is effectively invisible. These rows are
   #     the standing surface for that.
   #
@@ -1661,7 +1684,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1669,7 +1692,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure — see above) =="
     fi
     return 0
   fi

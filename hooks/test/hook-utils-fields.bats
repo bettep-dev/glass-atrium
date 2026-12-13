@@ -281,7 +281,7 @@ py_spawn_count() {
   grep -q '"roots"' "${markers}/typecheck-pending_sessX.json" || return 1
 
   # Stop with the SAME session_id → EVENT routes to run_pending_typechecks; marker read then removed.
-  run env TYPECHECK_MARKER_DIR="${markers}" TYPECHECK_DRY_RUN=1 \
+  run env TYPECHECK_MARKER_DIR="${markers}" TYPECHECK_DRY_RUN=1 GA_HOOK_PROJECT_TOOLS=1 \
     bash "${GA}/hooks/post-edit-typecheck.sh" <<<'{"hook_event_name":"Stop","session_id":"sessX"}'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"DRY-RUN"* ]] || return 1

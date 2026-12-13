@@ -283,7 +283,7 @@ _e2e_run_hook() {
   # The primary TIMESTAMP assignment is the python stamp (the date form is now inside the
   # `if [[ -z ]]` fallback only).
   local assign; assign="$(printf '%s\n' "${src}" | grep -n 'TIMESTAMP=' | grep -v 'S_TIMESTAMP')"
-  [[ "${assign}" == *'python3 -c'* ]] \
+  [[ "${assign}" == *'python3 -I -c'* ]] \
     || { echo "primary TIMESTAMP= assignment is not the python sub-second stamp"; return 1; }
 }
 

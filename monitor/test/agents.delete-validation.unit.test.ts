@@ -14,6 +14,9 @@ import {
   validateDeleteRequest,
 } from "../src/server/routes/agents.js";
 
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 test("validateDeleteRequest: a name with a leading hyphen is an error (can't be read as a CLI flag)", () => {
   const v = validateDeleteRequest("--dry-run", { mode: "commit", confirm: "--dry-run" });
   assert.strictEqual(v.kind, "error");
@@ -75,7 +78,7 @@ test("route DELETE /api/agents/:name: a name with a leading hyphen → 400 (no D
   try {
     const res = await app.inject({
       method: "DELETE",
-      url: "/api/agents/--dry-run",
+      url: "/api/agents/--dry-run", headers: PAGE_HEADERS,
       payload: { mode: "commit", confirm: "--dry-run" },
     });
     assert.strictEqual(res.statusCode, 400);

@@ -320,3 +320,69 @@ run_hook_command() {
   grep -qi 'non-reliance' "${HOOK_SH}" || return 1
   grep -qi 'compensating factor' "${HOOK_SH}" || return 1
 }
+
+# Interpreter isolation: the hook-utils field readers run `python3 -I -c`, so a module file
+# planted in the working directory (a json.py that exits 0 on import) cannot stand in for the
+# standard library and turn the gate's parse into an empty allow.
+# GA-RM[not-executed]: test title text, which no shell runs
+@test "isolation: a json.py planted in the cwd cannot disarm the gate (rm -rf / still blocks)" {
+  local work="${BATS_TEST_TMPDIR}/planted"
+  mkdir -p "${work}"
+  printf 'import sys\nsys.exit(0)\n' >"${work}/json.py"
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  local payload='{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}'
+  run bash -c 'cd "$1" && bash "$2"' _ "${work}" "${HOOK_SH}" <<<"${payload}"
+  [[ "${status}" -eq 2 ]] || return 1
+  [[ "${output}" == *"SEC-010"* ]] || return 1
+}
+
+# A lone surrogate escape in the command once made the extractor raise on print and return "",
+# which the gate read as "no command" → allow. Malformed envelopes are refused outright.
+@test "a lone surrogate escape in the command does not disarm the gate (SEC-010)" {
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"rm -rf ~ # \ud800"}}'
+  [[ "${status}" -eq 2 ]]
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
+  run bash -c 'LC_ALL=C bash "$1"' _ "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf / \udfff"}}'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a malformed hook envelope is refused rather than read as an empty command" {
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"ls"'
+  [[ "${status}" -eq 2 ]]
+  run_hook '["not","an","object"]'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a benign command with a surrogate still passes" {
+  run_hook '{"tool_name":"Bash","tool_input":{"command":"echo \ud800"}}'
+  [[ "${status}" -eq 0 ]]
+}
+
+# GA-RM[not-executed]: test commands are hook payloads on stdin, only pattern-matched and never run
+@test "long options, --recursive, dd of=/dev and mkfs -t spellings are blocked" {
+  local rows=(
+    'rm-wipe@@rm -rf --no-preserve-root /'
+    'rm-wipe@@rm --recursive --force /'
+    'rm-wipe@@rm -r --one-file-system -f ~'
+    'dd-of@@dd of=/dev/sda if=/dev/zero bs=1M'
+    'mkfs@@mkfs -t ext4 /dev/sdb1'
+    'mkfs@@mkfs /dev/sdb'
+  )
+  local row name
+  for row in "${rows[@]}"; do
+    run_hook_command "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "row: ${row#*@@} → status ${status}: ${output}"; return 1; }
+    name="$(get_block_row "${output}")" || { echo "row: ${row#*@@} → ${output}"; return 1; }
+    [[ "${name}" == "${row%%@@*}" ]] || { echo "row: ${row#*@@} → matched ${name}"; return 1; }
+  done
+}
+
+@test "ordinary rm, dd and mkfs mentions still pass" {
+  local cmd
+  # GA-RM[not-executed]: command text handed to the hook as a payload, only pattern-matched and never run
+  for cmd in 'rm --force build/out.log' 'rm -rf --verbose ./build' 'which mkfs' 'man dd'; do
+    run_hook_command "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${output}"; return 1; }
+  done
+}

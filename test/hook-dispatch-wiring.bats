@@ -158,10 +158,12 @@ expected_count() {
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(event_hooks PreToolUse | grep -c '^dispatch-')" -eq 0 ]] || return 1
   [[ "$(event_hooks PostToolUse | grep -c '^dispatch-')" -eq 0 ]] || return 1
-  # validate-secret-scan.sh legitimately holds two PreToolUse rows (Bash and Write|Edit); every other
-  # basename appears once
-  [[ -z "$(event_hooks PreToolUse | grep -vx validate-secret-scan.sh | uniq -d)" ]] || return 1
-  [[ "$(event_hooks PreToolUse | grep -cx validate-secret-scan.sh)" -eq 2 ]] || return 1
+  # the two write gates legitimately hold more than one PreToolUse row: validate-secret-scan.sh three (Bash,
+  # NotebookEdit and the write tools), enforce-delegation.sh two (NotebookEdit and the write tools); every
+  # other basename appears once
+  [[ -z "$(event_hooks PreToolUse | grep -vx -e validate-secret-scan.sh -e enforce-delegation.sh | uniq -d)" ]] || return 1
+  [[ "$(event_hooks PreToolUse | grep -cx validate-secret-scan.sh)" -eq 3 ]] || return 1
+  [[ "$(event_hooks PreToolUse | grep -cx enforce-delegation.sh)" -eq 2 ]] || return 1
   [[ "$(event_hooks PreToolUse | LC_ALL=C sort -u | wc -l | tr -d ' ')" -eq "$(expected_count PreToolUse)" ]] || return 1
   [[ "$(event_hooks PostToolUse | LC_ALL=C sort -u | wc -l | tr -d ' ')" -eq "$(expected_count PostToolUse)" ]] || return 1
 }

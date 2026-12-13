@@ -30,6 +30,8 @@ import { openPage } from "./lib/page-open.js";
 // shared fixtures.
 
 const SUITE_MARKER = `load-more-test-${randomUUID()}`;
+// The page-origin hook gates the group routes: the monitor page sends same-origin fetch metadata, so the direct calls here do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
 // HERE = test directory — public/ is a sibling folder under the parent (repo root).
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -617,6 +619,7 @@ async function postGroup(memberIds: number[]): Promise<{ folder_id: number; memb
   const res = await app.inject({
     method: "POST",
     url: "/api/clauded-docs/group",
+    headers: PAGE_HEADERS,
     payload: { member_ids: memberIds },
   });
   if (res.statusCode !== 200) {
@@ -885,6 +888,7 @@ test("auto-ungroup: 3-doc group → POST /ungroup on 2 members → remaining 1 m
     const ungrpRes = await app.inject({
       method: "POST",
       url: "/api/clauded-docs/ungroup",
+      headers: PAGE_HEADERS,
       payload: { member_ids: [ids[0], ids[1]] },
     });
     assert.strictEqual(ungrpRes.statusCode, 200,
