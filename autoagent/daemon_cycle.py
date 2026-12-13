@@ -383,6 +383,24 @@ from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinne
     GraduationEvidence,
     GraduationExpectation,
 )
+from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned above
+    _DECISION_UNLANDED,
+    STAGE_AREA,
+    _warn_stage,
+    _warn_trial,
+    _warn_shadow,
+    _warn_aa,
+    _describe_fault,
+    _warn_unjudged,
+    _warn_power_unchecked,
+    _log_decided_trial_moves,
+    _log_invalidated_void,
+    _log_unstarted_void,
+    _log_trial_filing,
+    _get_void_cause,
+    _log_trial_void,
+    _warn_unbound,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -6683,14 +6701,6 @@ def _get_decided_trial_update_sql() -> str:
     )
 
 
-def _log_decided_trial_moves(moved: list[tuple]) -> None:
-    for proposal_id, status, outcome, reason in moved:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: trial decision step — proposal id={proposal_id} → {status} "
-            f"({outcome} {reason or 'no reason'}): reviewed, frozen against a same-key push\n"
-        )
-
-
 # -- Chronic Haiku-timeout back-off (generation side) -----------------------
 
 
@@ -7552,12 +7562,6 @@ def _get_stored_design_effect(payload: dict) -> float:
     if not math.isfinite(value):
         raise ValueError(f"stored design effect {value} is not finite")
     return max(value, 1.0)
-
-
-def _warn_power_unchecked(cause: str, scope: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: power check — {cause}; {scope} counts unchecked, none passing\n"
-    )
 
 
 def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> int | None:
@@ -8926,10 +8930,6 @@ def _write_shadow_row(row: ShadowRow, trial: TrialCanary | None = None) -> int |
         return None
 
 
-def _warn_shadow(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.SHADOW, cause, scope)
-
-
 def run_trial_stage() -> frozenset[str]:
     """Judge each open live trial's stored rows, then write its canary from its committed
     pre-registration; its decisions are the aa-invalidated void, the foreign-hash void and the
@@ -9095,15 +9095,6 @@ def _void_invalidated_trial(trial: TrialCanary) -> None:
         _delete_canaries([path], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
 
 
-def _log_invalidated_void(trial: TrialCanary, cause: str, landed: int) -> None:
-    if landed == 1:
-        _warn_trial(f"{cause} → voided", f"no look and no graduation ({trial.key}:decision)")
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — {cause}: no void written ({_DECISION_UNLANDED})\n"
-    )
-
-
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
     """Each open trial's stored delivered rows under the ingest's own rule; never raises.
 
@@ -9129,15 +9120,6 @@ def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
         _warn_unjudged(f"stored manifest rows unreadable: {_describe_fault(exc)}", "this cycle")
         return unjudged
     return _judge_other_hash_rows(stored, binding)
-
-
-def _warn_unjudged(cause: str, span: str) -> None:
-    """The one canary rule of every fault that leaves all open trials unjudged."""
-    _warn_trial(
-        cause,
-        f"no open trial judged {span} — no canary written or renewed, a file in place left to "
-        "its lease unless its unstarted void removes it",
-    )
 
 
 def _get_stage_binding(trial: TrialCanary) -> TrialBinding:
@@ -9288,19 +9270,6 @@ def _void_unstarted_trial(trial: TrialCanary) -> None:
         _delete_canaries([path], f"trial {trial.key} unstarted", STAGE_AREA.TRIAL)
 
 
-def _log_unstarted_void(trial: TrialCanary, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: trial stage — trial {trial.key} voided: {trial.agent}'s "
-            f"canary never started by its stated horizon ({trial.key}:decision)\n"
-        )
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — trial {trial.key}: no unstarted void written "
-        f"({_DECISION_UNLANDED})\n"
-    )
-
-
 def _write_live_decision(
     trial_key: str, agent: str, pattern_id: int | None, payload: dict
 ) -> int:
@@ -9393,25 +9362,6 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
     except Exception as exc:  # noqa: BLE001 — a fault is a record fault, never a failed cycle
         return _describe_fault(exc)
     return None if landed == 1 else f"{landed} rows landed"
-
-
-# a once-only decision write's 0 return: the key taken by another decider, or the ledger absent
-_DECISION_UNLANDED = "already decided or the ledger absent"
-STAGE_AREA = SimpleNamespace(
-    AA="A/A harness",
-    TRIAL="trial stage",
-    SHADOW="shadow stage",
-    BINDING="manifest binding",
-    GRADUATION="graduation",
-)
-
-
-def _warn_stage(area: str, cause: str, scope: str) -> None:
-    sys.stderr.write(f"[daemon-cycle] WARN: {area} — {cause}; {scope}\n")
-
-
-def _warn_trial(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.TRIAL, cause, scope)
 
 
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
@@ -11205,14 +11155,6 @@ def _write_aa_row(
         return None
 
 
-def _describe_fault(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:160]}"
-
-
-def _warn_aa(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.AA, cause, scope)
-
-
 def classify_failure_rationale(rationale: str) -> str:
     """Map a persisted proposal rationale → its failure class (the single SoT).
 
@@ -12990,21 +12932,6 @@ def _is_trial_hash(row: ManifestRow, binding: DeliveryBinding) -> bool:
     return row.delivered_hash == binding.trials[row.agent_type].text_sha256
 
 
-def _log_trial_filing(spool: str, rows: list[ManifestRow], binding: DeliveryBinding) -> None:
-    """One INFO line per trial: its rows bound, and how many are filed at its start."""
-    by_trial: dict[str, list[ManifestRow]] = defaultdict(list)
-    for row in rows:
-        by_trial[row.agent_type].append(row)
-    for agent, bound in by_trial.items():
-        trial = binding.trials[agent]
-        start = trial.started_at.replace(microsecond=0) if trial.started_at else None
-        filed = sum(1 for row in bound if start is not None and row.started_at >= start)
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: manifest binding — trial {trial.key}: {len(bound)} delivered "
-            f"row(s) of {spool} bound, {filed} filed at its start, {len(bound) - filed} in no arm\n"
-        )
-
-
 def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
     """The rows the racing predicate judges: one salt read; a fault leaves them unbound, named."""
     foreign, outside = unjudged
@@ -13093,27 +13020,6 @@ def _write_trial_void(void: TrialVoid, area: str) -> None:
     _log_trial_void(void, area, landed)
 
 
-def _get_void_cause(void: TrialVoid) -> str:
-    label = void.text_sha256 or "(unrecorded)"
-    return (
-        f"{void.agent}'s canary text {label} is not the pre-registered one "
-        f"({void.spool} line {void.line_offset}"
-    )
-
-
-def _log_trial_void(void: TrialVoid, area: str, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {area} — trial {void.key} voided: {_get_void_cause(void)}, "
-            f"{void.key}:decision)\n"
-        )
-    else:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: {area} — trial {void.key}: no foreign-hash void written "
-            f"({_DECISION_UNLANDED})\n"
-        )
-
-
 def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
     """The ledger row the doctor reads for a delivery bound to no trial; keyed by its spool line,
     so a re-read adds none."""
@@ -13126,13 +13032,6 @@ def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
         "delivered_hash": row.delivered_hash,
     }
     _write_aa_row(event, payload, f"{event}:{spool}:{row.line_offset}", agent=row.agent_type)
-
-
-def _warn_unbound(spool: str, count: int, cause: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest binding — {cause}; {count} delivered row(s) of {spool} "
-        "left unbound\n"
-    )
 
 
 def _get_manifest_rows(data: bytes, *, is_final: bool) -> tuple[list[ManifestRow], int]:
