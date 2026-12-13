@@ -50,10 +50,10 @@ from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta, timezone
 from enum import IntEnum
 from fractions import Fraction
-from itertools import groupby, starmap, takewhile
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Literal, NamedTuple, Optional, TypeVar
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
 
 # -- Constants --------------------------------------------------------------
 
@@ -210,6 +210,166 @@ from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pin
     DwcShareAlarm as DwcShareAlarm,
     _week_start as _week_start,
     find_dwc_share_alarms,
+)
+from daemon_cycle_parts.models import (  # noqa: E402 — hooks dir pinned above
+    Classification,
+    ApprovalTier as ApprovalTier,
+    Pattern,
+    PatchProposal,
+    PreVerifyResult,
+    PatchResult,
+)
+from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pinned above
+    COMPLIANCE_AXIS_KEYS as COMPLIANCE_AXIS_KEYS,
+    PROSE_ONLY_ADD_AXIS_KEY as PROSE_ONLY_ADD_AXIS_KEY,
+    DIFF_EXCERPT_CHAR_CAP,
+    classify_prose_only_add,
+    _compose_pre_verify_axes,
+    _HOOK_PATH_RE as _HOOK_PATH_RE,
+    _diff_touches_hook_file as _diff_touches_hook_file,
+    _PRE_VERIFY_PROMPT_TEMPLATE,
+    _PRE_VERIFY_AXIS_RE,
+    _PRE_VERIFY_VERDICT_RE,
+    _PRE_VERIFY_RATIONALE_RE,
+    DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
+    DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
+    DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
+    _diff_excerpt,
+    SCOPE_EMPTY_SIGNAL,
+    TARGET_EMPTY_SIGNAL,
+    _empty_excerpt_directive,
+    is_infra_pre_verify_status,
+)
+from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
+    PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
+    PRE_VERIFY_FAILURES_LIMIT,
+    LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
+    LANDED_HISTORY_LIMIT,
+    LANDED_HISTORY_ENTRY_CHAR_CAP,
+    _neutralize_field,
+    _render_pre_verify_failures_block,
+    _get_added_text,
+    _render_landed_history_block,
+)
+from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinned above
+    _PATTERN_NUMERIC_RE as _PATTERN_NUMERIC_RE,
+    PATTERN1_FAIL_LABEL_EN as PATTERN1_FAIL_LABEL_EN,
+    PATTERN1_FAIL_LABEL_KO as PATTERN1_FAIL_LABEL_KO,
+    _FAIL_COUNT_LABEL_PREFIXES as _FAIL_COUNT_LABEL_PREFIXES,
+    PATTERN1_SOFT_LABEL_EN as PATTERN1_SOFT_LABEL_EN,
+    PATTERN1_SOFT_LABEL_KO as PATTERN1_SOFT_LABEL_KO,
+    _DISPLAY_SOFT_MAP as _DISPLAY_SOFT_MAP,
+    _COVERS_CANON_MAP as _COVERS_CANON_MAP,
+    _apply_label_map as _apply_label_map,
+    _remap_display_label,
+    _canon_cover_label as _canon_cover_label,
+    covering_apply_count,
+    _covers_pattern_label,
+)
+from daemon_cycle_parts.discharge_match import (  # noqa: E402 — hooks dir pinned above
+    ROSTER,
+    _get_roster_alias,
+    PATTERN_TERMINAL_STATUSES,
+    _build_row_status_text,
+    DISCHARGE_EVENT_READ_FAILED as DISCHARGE_EVENT_READ_FAILED,
+    DISCHARGE_EVENT_UNRESOLVED as DISCHARGE_EVENT_UNRESOLVED,
+    DISCHARGE_EVENT_COVERED_TERMINAL as DISCHARGE_EVENT_COVERED_TERMINAL,
+    DISCHARGE_EVENT_INTAKE_MISS,
+    DischargeReport,
+    _canon_agent_key,
+    _index_rows_by_agent,
+    find_covered_pattern_rows,
+    _get_uncovered_cause as _get_uncovered_cause,
+    find_parked_proposals,
+)
+from daemon_cycle_parts.auth_backfill import (  # noqa: E402 — hooks dir pinned above
+    _MISLABELED_AUTH_HAIKU_STATUS,
+    _GENERIC_NONZERO_RATIONALE_PREFIX,
+    _BACKFILL_AUTH_HAIKU_STATUS,
+    _BACKFILL_AUTH_COST_GUARD,
+    _LOG_META_RE as _LOG_META_RE,
+    _LOG_RC_RE as _LOG_RC_RE,
+    _parse_haiku_failure_log_meta as _parse_haiku_failure_log_meta,
+    _collect_auth_failure_evidence,
+    _auth_backfill_decision,
+    _build_auth_backfill_rationale,
+)
+from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned above
+    _MD_POINTER_RE,
+    _EXAMPLE_CONTEXT_RE,
+    _iter_added_reference_lines,
+    _diff_context_lines,
+    _diff_modifies_out_of_region as _diff_modifies_out_of_region,
+    _REGEN_BLANK_ADDED_RE as _REGEN_BLANK_ADDED_RE,
+    _added_content_lines,
+    _stored_diff_already_applied,
+    _pattern_has_out_of_region_modify,
+)
+from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
+    PowerUnits,
+    PowerCheck,
+    GuardrailDesignEffects,
+    ArmCount,
+    TrialArms,
+    ShadowRow,
+    Look,
+    LookAccrual,
+    StartedTrial,
+    LookReadings,
+    PreregistrationInputs,
+    FollowUpBaseline,
+    GuardrailBaseline,
+    ToolUseBaseline,
+    HarmSizing,
+    HarmStage,
+    StageAlpha,
+    TrialCanary,
+    OpenTrials,
+    StageJudgment,
+    PriorAttempt,
+    TrialCandidate,
+)
+from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned above
+    CanaryDirUnsafe,
+    AaStateUnreadable,
+    AaFingerprintUnreadable,
+    AaEvidenceUnreadable,
+    AaStart,
+    AaWindow,
+    AaCriterion,
+    ToolUseReading,
+    AaLook,
+    AaRestart,
+    AaVoid,
+    InstallRefusedError,
+    CanaryRemoval,
+)
+from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pinned above
+    ManifestExposure,
+    ManifestRow,
+    StoredManifestRow,
+    ManifestSpoolClose,
+    DeliveryBinding,
+    TrialBinding,
+    SaltRows,
+    TrialVoid,
+    ManifestIngest,
+    UnjudgedRows,
+)
+from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned above
+    get_trial_key as get_trial_key,
+    _get_share,
+    _get_stage,
+    get_look_payload,
+    _get_pooled_z,
+    _get_reached_looks,
+    _get_look_decision,
+    _get_harm_stop as _get_harm_stop,
+    _get_recorded_harm_stop,
+    _get_follow_up_arms,
+    _is_break_even_map,
+    get_spawn_arm,
+    _get_sample_ratio_p,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
@@ -738,29 +898,6 @@ APPLY_CAP_REASON_TEMPLATE = (
     "run, overwriting its park time and reason. A real re-arm must first clear "
     "or scope that apply evidence; until then leave the status alone."
 )
-# Mirrors learning-aggregator.py _NUMERIC_RE (pattern-signature normalization).
-# The proposal-history match must strip the SAME volatile numerics the aggregator
-# strips when computing pattern_signature, or legacy numeric proposal labels
-# ("failure rate 47%") never match their stripped signature ("failure rate "). Keep in sync;
-# drift fails OPEN (missed match → no snooze).
-_PATTERN_NUMERIC_RE = re.compile(
-    r"\d[\d.]*%?|\d{4}-\d{2}-\d{2}|avg [\d.]+|score \d+|\d+/\d+"
-)
-# Pattern-1 FAIL literals — the stable pattern_signature core (G2: never remapped).
-# Defined here as the single in-file source of truth so _FAIL_COUNT_LABEL_PREFIXES
-# references them directly; the SOFT display labels + full decouple rationale follow
-# below (kept in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL in
-# learning-aggregator.py, which daemon_cycle.py does not import).
-PATTERN1_FAIL_LABEL_EN = "repeated failure by same agent"
-PATTERN1_FAIL_LABEL_KO = "동일 에이전트 반복 실패"
-# Pattern-1 signature cores — current English emit + the legacy Korean rows still live
-# in core.learning_log. Labels were deliberately kept verbatim through the AP-3
-# multi-signal re-key (pattern_signature stability), so these prefixes match both
-# pre- and post-re-key rows.
-_FAIL_COUNT_LABEL_PREFIXES = (
-    PATTERN1_FAIL_LABEL_EN,
-    PATTERN1_FAIL_LABEL_KO,
-)
 # Loop-event token for the intake pair re-check's skip; the monitor's suppression board
 # buckets this literal (improvement.ts → SUPPRESSION_EVAL_RESULTS).
 PAIR_FAIL_EVAL = "stale-pattern-skip"
@@ -774,71 +911,6 @@ NO_METRIC_KEY_REASON = (
     "only a keyed pattern is eligible"
 )
 
-# Pattern-1 DISPLAY label decouple (mirror of learning-aggregator.py P3a). The
-# title "repeated failure by same agent" / "동일 에이전트 반복 실패" is a FACTUAL
-# MISLABEL under the fleet-wide result=fail=0 regime: the trigger is keyed on a SOFT
-# negative-signal OR-superset (review_flag / done_with_concerns / blocked /
-# revision_count>=2), NOT result=fail. The displayed/persisted pattern_label is
-# remapped to the accurate SOFT label, while the pattern_signature CORE stays the
-# FAIL literal so _FAIL_COUNT_LABEL_PREFIXES startswith-matching + the accumulated
-# core.learning_log rows survive (G2 — NO signature/prefix rename here).
-#
-# daemon_cycle.py does NOT import learning-aggregator.py, so the literals are copied
-# verbatim (keep in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL there).
-#
-# The remap is UNCONDITIONAL (always SOFT), valid ONLY under the fail=0 invariant —
-# has_actual_fail is unpersisted, so it cannot be recomputed at display time without
-# re-reading live outcomes (that would be R3, rejected for window-SoT drift). The R2
-# trigger (persist a soft/hard marker keyed on the first genuine result=fail
-# pattern-1) is documented but NOT built — premature for a signal that has never
-# once fired (no result=fail row among the recorded outcomes).
-PATTERN1_SOFT_LABEL_EN = "recurring negative-signal concentration"
-PATTERN1_SOFT_LABEL_KO = "반복적 부정 신호 집중"
-# Forward DISPLAY map (FAIL literal → SOFT literal): applied to the persisted
-# proposal pattern_label only. Inverse CANON map (SOFT literal → FAIL literal):
-# applied to BOTH sides of _covers_pattern_label so the FAIL-anchored intake label
-# (reconstructed from the stable signature, never remapped per G2) still covers the
-# remapped SOFT stored proposal_label. Both maps key on the stable FAIL literals.
-_DISPLAY_SOFT_MAP: dict[str, str] = {
-    PATTERN1_FAIL_LABEL_EN: PATTERN1_SOFT_LABEL_EN,
-    PATTERN1_FAIL_LABEL_KO: PATTERN1_SOFT_LABEL_KO,
-}
-_COVERS_CANON_MAP: dict[str, str] = {soft: fail for fail, soft in _DISPLAY_SOFT_MAP.items()}
-
-
-def _apply_label_map(label: str, mapping: dict[str, str]) -> str:
-    """Apply a literal-substring substitution map to ``label``.
-
-    ``str.replace`` is already a no-op when the source literal is absent, so no
-    pre-membership guard is needed (the guard would be dead code).
-    """
-    for src, dst in mapping.items():
-        label = label.replace(src, dst)
-    return label
-
-
-def _remap_display_label(label: str) -> str:
-    """Remap the pattern-1 FAIL display literal (EN+KO) to the accurate SOFT label
-    in a persisted/displayed proposal label.
-
-    Substring replace (the label may be the bare literal OR embedded in a
-    multi-signal ``... (a / b)`` join). The pattern_signature core is untouched —
-    the intake-side Pattern.label (signature-derived) stays FAIL (G2), so the
-    anti-fossil gates keep matching on the stable prefix.
-    """
-    return _apply_label_map(label, _DISPLAY_SOFT_MAP)
-
-
-def _canon_cover_label(label: str) -> str:
-    """Canonicalize a label to its FAIL signature core (SOFT→FAIL substring replace)
-    before coverage containment.
-
-    Without this, after the display remap (T1/T2) + the data relabel (T3) the
-    FAIL-anchored intake label no longer covers the now-SOFT stored proposal_label,
-    so the reject-streak / non-auto-fixable gates stop terminalizing pattern-1 rows
-    → systemic re-emit. Keyed on the stable FAIL literals (G2-compliant).
-    """
-    return _apply_label_map(label, _COVERS_CANON_MAP)
 
 # Classification thresholds
 BODY_AUTO_LINE_LIMIT = 5
@@ -847,14 +919,6 @@ BODY_AUTO_LINE_LIMIT = 5
 FRONTMATTER_IDENTITY_FIELDS = frozenset(
     {"name", "description", "tools", "skills", "scope", "model", "maxTurns"}
 )
-
-Classification = Literal["body-auto", "frontmatter-dryrun", "reject"]
-
-# 2-tier approval (auto/safety). 'safety' fires only on irreversible/external
-# effects per core-security.md "High-impact actions"; quality issues are
-# auto-rejected (the impl-retry absorbs the recoverable subset upstream).
-
-ApprovalTier = Literal["auto", "safety", ""]
 
 # Sensitive target-path patterns (filename basenames / suffix matches).
 # Match against `Path(target_file).name` AND any parent component to catch
@@ -1031,23 +1095,6 @@ DEFAULT_RULES_DIR = HOME / ".claude" / "rules" / "glass-atrium"
 COMPLIANCE_MATRIX_FILE = DEFAULT_RULES_DIR / "core-compliance-matrix.md"
 GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 
-# The compliance axis key set — exactly these four. Any other key in a
-# pre_verify_axes payload is a non-compliance passenger (see
-# PROSE_ONLY_ADD_AXIS_KEY) and MUST NOT reach the failed-axis renderer, which
-# feeds its output back to the generator as "axes you failed".
-COMPLIANCE_AXIS_KEYS = ("C1", "C2", "C3", "C4")
-
-# Non-compliance passenger sharing the pre_verify_axes payload: the per-proposal
-# prose-only-add verdict (detection-only, never a gate). Absent ≠ false — the key
-# is written only when a diff existed to classify, so a reader treats absence as
-# UNCLASSIFIED. The verdict no longer carries a truncation sensitivity: it is
-# computed over the STORED diff, which is now whole or absent (a diff past
-# STORED_DIFF_CHAR_LIMIT is refused, stored empty). The former storage slice was
-# the live instance of that sensitivity — removals past the cut vanished, so a
-# subtraction patch read to this classifier as prose-only-add — and a refused row
-# writes NO key, i.e. reads as UNCLASSIFIED rather than as a false negative.
-PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add"
-
 # Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
 # caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
 # corpus size blinds the verifier to every block past it (the canonical Turn
@@ -1057,15 +1104,6 @@ PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add"
 # body reaches it.
 RULE_EXCERPT_CHAR_CAP = 120_000
 TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
-# Bound on the diff handed to the verifier. NOT a content cap: past it the
-# excerpt is cut at a LINE boundary under an explicit marker (_diff_excerpt), so
-# the verifier is never asked to judge a fragment cut mid-word. Sized from the
-# incident shape — a single-file EDITABLE-merge diff a little past the former 4000
-# bound, one removed and one added line each past ~1.5k chars, rejected on C3 as
-# "truncated mid-sentence" — at more than twice that, so a whole hunk pair over
-# an <= 8 KB agent body fits. A bound remains, unbounded excerpt
-# is forbidden (LLM10 unbounded consumption).
-DIFF_EXCERPT_CHAR_CAP = 12_000
 
 # Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
 # EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
@@ -1083,22 +1121,6 @@ DIFF_EXCERPT_CHAR_CAP = 12_000
 # Refusal is the only disposition that keeps the two distinguishable. A bound
 # still remains -- an unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
-# Optimizer-side memory (SkillOpt R2): the consolidated generation prompt
-# prepends this agent's recent pre_verify-FAILED diff shapes so the generator
-# learns to avoid known-bad patterns. HARD char cap (mirrors the 6000-char
-# excerpt caps above) keeps the prepended block from pushing prompt cost past
-# PRE_VERIFY_MAX_BUDGET_USD — truncation is loud, never advisory.
-PRE_VERIFY_FAILURES_CHAR_CAP = 4000
-PRE_VERIFY_FAILURES_LIMIT = 8
-
-# The other half of that memory: what this agent successfully LANDED. Without it
-# the generator recalls only a slice of its failures and nothing of its
-# successes, and re-proposes what is already in the body. Same HARD cap
-# discipline as the failure block — the two share one prompt's budget.
-LANDED_HISTORY_CHAR_CAP = 4000
-LANDED_HISTORY_LIMIT = 5
-LANDED_HISTORY_ENTRY_CHAR_CAP = 400
 
 # Trialled proposals + their ledger effect; a landed one renders here, not in landed history
 # Same HARD cap discipline as the landed-history block
@@ -1713,199 +1735,6 @@ def resolve_floor_terminalization(
 # -- Data models ------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Pattern:
-    """One intake row from core.learning_log (status='identified', intake tier band)."""
-
-    date: str
-    label: str
-    frequency: str  # raw text — may be "23", "≥40", "10/16", "9141" etc.
-    agent: str
-    status: str
-    tier: str
-    raw_line: str
-    # core.learning_log id (0 = synthetic, e.g. FU-3 regen). Lifecycle transitions
-    # key on id — renamed rows keep a legacy signature suffix (…|nodejs-dev with
-    # agent='dev-node'), so a "label|agent" reconstruction silently misses them.
-    row_id: int = 0
-    metric_key: str | None = None  # one of the helper's METRIC_KEYS; None = keyless row
-
-    @property
-    def freq_int(self) -> int:
-        """Best-effort numeric frequency for sorting (returns 0 on failure)."""
-        match = re.search(r"\d+", self.frequency)
-        return int(match.group(0)) if match else 0
-
-
-@dataclass(frozen=True)
-class PatchProposal:
-    """Haiku output describing a proposed edit to a single agent .md file."""
-
-    target_file: str            # absolute path
-    rationale: str              # 1-2 sentence reason from Haiku
-    proposed_diff: str          # unified-diff text (best-effort)
-    touched_frontmatter: bool   # classification hint
-    estimated_added_lines: int  # for body-auto threshold
-    raw_response: str           # full Haiku stdout (truncated for storage)
-    # '-' line count from the FULL diff, symmetric with estimated_added_lines.
-    # proposed_diff is no longer truncated -- it is either byte-identical to that
-    # full diff or EMPTY, because a diff past STORED_DIFF_CHAR_LIMIT is refused
-    # rather than stored. Re-deriving the count from it would therefore report 0
-    # for exactly the refused rows, erasing the size of what was refused from the
-    # subtraction ratchet the count is measured by.
-    estimated_removed_lines: int = 0
-    # Parse-path indicator (observability honesty):
-    #   'strict'  — both RATIONALE/DIFF markers parsed via canonical regex
-    #   'fuzzy'   — recovered via case-insensitive / unanchored fallback regex
-    #               (NOT silent — caller records this as ok:fuzzy-parsed)
-    #   'failed'  — both strict + fuzzy missed → JSONL parse-failure log emitted
-    #   'skipped' — generation bypassed (skip_haiku / file missing / timeout /
-    #               non-zero exit without quota signal)
-    #   'quota-limit' — claude CLI hit an EXTERNAL rate / usage / quota ceiling
-    #               (returncode != 0 with a quota-specific stderr/stdout pattern).
-    #               Surfaces as haiku_status='skipped:quota-limit'.
-    #   'budget-too-low' — LOCAL --max-budget-usd ceiling too low (self-inflicted
-    #               config failure, NOT external quota). Split out so a budget bug
-    #               never masquerades as an external quota signal. Surfaces as
-    #               haiku_status='skipped:budget-too-low'.
-    #   'transient-overload' — TRANSIENT infra blip (Overloaded / HTTP 529 /
-    #               connection reset / timeout) whose bounded retries
-    #               (MAX_TRANSIENT_RETRIES) were exhausted. Distinct from generic
-    #               'skipped' so an infra blip is told apart from a genuinely
-    #               empty/parse-failed output. Surfaces as haiku_status='skipped:transient'.
-    #   'escalated' — LEGACY tag, no longer produced (escalated_timeout carries
-    #               the fact now); the derivation switch still maps it so a
-    #               persisted or out-of-tree shape keeps its status.
-    parse_mode: str = "skipped"
-    # Whether the call that produced this proposal ran at HAIKU_ESCALATED_TIMEOUT_SEC.
-    # ORTHOGONAL to parse_mode: escalation is a timing fact, the parse path is a
-    # parsing fact, and one enum cannot carry both without destroying the other.
-    # Default-off — only the two clean-parse return sites in _run_haiku_with_retry
-    # set it, so every other producer stays zero-touch.
-    escalated_timeout: bool = False
-    # Structured failure discriminator (Loud-Fail instrumentation) — set on ANY
-    # Haiku failure boundary from the classify_failure_rationale taxonomy so the
-    # in-cycle class cannot diverge from the persisted-history classifier (FIX #2
-    # SoT). Empty when no failure was captured (happy path). The remaining fields
-    # carry the per-call evidence the raw_response[:400] collapse used to destroy.
-    failure_class: str = ""
-    failure_returncode: int | None = None     # subprocess returncode (None on timeout)
-    failure_signal: str = ""                  # decoded signal name when rc<0 (e.g. SIGKILL)
-    failure_duration_ms: int | None = None    # wall-clock call duration
-    failure_attempt: int | None = None        # 0-based transient-retry attempt index
-    failure_probe_result: str = ""            # bounded fail-open reachability verdict
-    failure_log_path: str = ""                # per-call untruncated stderr+stdout sink
-    # Wall-clock duration of a SUCCESSFUL generation call, in ms.
-    # Distinct field, never failure_duration_ms — that one documents failure evidence.
-    # Makes budget tightness (slow but under timeout) measurable with no failure row.
-    generation_duration_ms: int | None = None
-
-
-@dataclass(frozen=True)
-class PreVerifyResult:
-    """4-axis verification verdict for a patch.
-
-    Axes:
-        C1: compliance-matrix — Tier 1/2/3 loading policy not subverted.
-        C2: GLOBAL_RULES — ALL-scope rules, as delivered in the prompt
-                           excerpt, not violated.
-        C3: scope-* — target agent's scope-file rules not violated.
-        C4: self-consistency — patch does not contradict a rule the target
-                               agent file already states.
-
-    `passed` is True iff ALL 4 axes pass.
-
-    `axes` is a per-axis bool dict — keys are exactly {"C1","C2","C3","C4"}.
-
-    `status` is the verifier health: 'ok' (LLM responded with parseable verdict)
-    | 'skipped:<reason>' (skipped before LLM call) | 'error:<short>' (LLM call
-    failed; conservative fallback applied → passed=False).
-    """
-
-    passed: bool
-    rationale: str
-    axes: dict[str, bool]
-    status: str
-    latency_ms: int
-
-
-@dataclass
-class PatchResult:
-    """One row in the cycle report — combines pattern + proposal + classification + pre-verify."""
-
-    pattern_label: str
-    pattern_agent: str
-    pattern_frequency: str
-    target_file: str
-    classification: Classification
-    rationale: str
-    proposed_diff: str
-    # 'ok' | 'skipped:<reason>' | 'error:<short>'; updater-origin rows add
-    # 'verified:<gate>' for a gate that ran without a model call.
-    haiku_status: str
-    # Accurate '+' line count from the FULL diff. proposed_diff is stored whole or
-    # not at all (a diff past STORED_DIFF_CHAR_LIMIT is refused, stored empty), so
-    # re-deriving the count from it reports 0 for every refused row → carry the
-    # proposal's count instead. Default 0 keeps historical rows / partial
-    # constructions backward-compatible.
-    estimated_added_lines: int = 0
-    # Symmetric '-' count, same full-diff provenance as estimated_added_lines.
-    estimated_removed_lines: int = 0
-    error: str = ""
-    # Pre-verify outcome — None when not run (patch was reject/frontmatter-dryrun,
-    # or pre-verify itself was skipped).
-    pre_verify_passed: bool | None = None
-    pre_verify_status: str = ""  # mirrors PreVerifyResult.status
-    pre_verify_rationale: str = ""
-    # The four compliance axes (C1-C4) when pre-verify ran, PLUS the
-    # PROSE_ONLY_ADD_AXIS_KEY passenger when the proposal carried a diff. The
-    # passenger is a detection verdict, not a compliance axis — the four-axis
-    # contract is unchanged for every C* key, and the failed-axis renderer is
-    # constrained to COMPLIANCE_AXIS_KEYS so the passenger never renders as a
-    # failed axis. Composed by _compose_pre_verify_axes (both paths, including
-    # the no-pre-verify one).
-    pre_verify_axes: dict[str, bool] = field(default_factory=dict)
-    pre_verify_latency_ms: int = 0
-    # Routing hints consumed by _pg_push_autoagent_cycle.py — empty string
-    # when pre-verify did not run, "auto" when verified, "user" when not.
-    approval_tier: str = ""
-    status: str = ""
-    # Proposal-row labels — run_cycle sets only promotion_tier (the 'mention'
-    # floor); the other two stay at their defaults.
-    #   confidence_observed: no producer → None, stored NULL.
-    #   project_key: resolve_project_key().key (12 hex) for project isolation.
-    #   promotion_tier: mention/candidate/proposal/instruction-edit/skill-candidate.
-    confidence_observed: float | None = None
-    project_key: str = ""
-    promotion_tier: str = ""
-    # Structured Haiku-failure evidence mirrored from the proposal (Loud-Fail
-    # instrumentation). Empty/None on the happy path; carries the discriminator +
-    # per-call evidence into the cycle report JSON so a failure is diagnosable
-    # without re-running. failure_class follows the classify_failure_rationale
-    # taxonomy (single SoT shared with the persisted-history de-conflation).
-    failure_class: str = ""
-    failure_returncode: int | None = None
-    failure_signal: str = ""
-    failure_duration_ms: int | None = None
-    failure_attempt: int | None = None
-    failure_probe_result: str = ""
-    failure_log_path: str = ""
-    # Redacted head of the proposal's raw_response — a bounded, credential-scrubbed
-    # window of the failure stream carried into the cycle report JSON so a failure
-    # (notably auth/401) is diagnosable from the row alone. Empty on the happy path.
-    # MUST stay redacted (redact_secrets) — a 401 stream may echo a token.
-    failure_raw_head: str = ""
-    # Mirror of the proposal's successful-call duration (None on every failure path).
-    generation_duration_ms: int | None = None
-    # core.learning_log id of the lead pattern (None = synthetic); the discharge link.
-    learning_pattern_id: int | None = None
-    # GENERATOR_INPUT_VERSION as build_patch_result stamps it; None on a row built elsewhere.
-    generator_input_version: str | None = None
-    # bound candidate's pre-registration body — plain dicts only (asdict: NamedTuple → array)
-    # written by the push with the proposal, one transaction
-    preregistration_payload: dict | None = None
-
-
 @dataclass
 class CycleReport:
     """Top-level JSON shape written to daemon-reports/."""
@@ -1955,34 +1784,6 @@ def _agent_roster(agents_dir: Path) -> frozenset[str]:
         )
     except OSError:
         return frozenset()
-
-
-ROSTER = SimpleNamespace(
-    # canonical roster stems carry this prefix (agents/glass-atrium-<bare>.md)
-    STEM_PREFIX="glass-atrium-",
-    # opening literal the monitor's dormant-reason bucket matches (routes/improvement.ts)
-    MISMATCH_REASON="roster-mismatch",
-)
-
-
-def _get_roster_alias(agent: str, roster: frozenset[str]) -> str | None:
-    """Roster stem the bare/prefixed alias `agent` resolves to, or None.
-
-    Accumulated learning_log rows carry the same logical agent in bare form
-    ('dev-shell') while the live roster stem is the prefixed form
-    ('glass-atrium-dev-shell') — and vice versa on a bare-stem checkout.
-    Alias-trying both directions lets the caller rewrite Pattern.agent to the
-    REAL stem so downstream target_file resolution (agents/<stem>.md) hits the
-    file; no hit in either direction → None (caller keeps the loud-fail path).
-    """
-    prefixed = ROSTER.STEM_PREFIX + agent
-    if prefixed in roster:
-        return prefixed
-    if agent.startswith(ROSTER.STEM_PREFIX):
-        bare = agent[len(ROSTER.STEM_PREFIX):]
-        if bare in roster:
-            return bare
-    return None
 
 
 def read_user_pending_patterns(
@@ -2964,19 +2765,6 @@ def _run_haiku_with_retry(
     # Both attempts failed — return first failure (already logged by
     # _parse_haiku_response → _log_haiku_parse_failure).
     return first_proposal
-
-
-def _neutralize_field(text: str, *, cap: int = 160) -> str:
-    """Flatten newlines then repr-quote agent-authored free-text for prompt injection.
-
-    Agent-authored summary/label originate from [COMPLETION] blocks that are
-    influenceable by tool outputs / fetched URLs / file content (untrusted relay).
-    Flattening embedded newlines collapses any line-start RATIONALE:/DIFF:/'--- a/'
-    /'+++ b/'/@@ marker so no fake diff/response anchor survives at line-start, and
-    the repr-quote (mirroring the adjacent confidence!r/metric_pass!r) delimits the
-    value — preserving every semantic word the generation-Haiku needs (LLM01).
-    """
-    return repr(" ".join((text or "")[:cap].splitlines()))
 
 
 def _render_signals_block(
@@ -4342,80 +4130,6 @@ def audit_corpus_size(
     return signal
 
 
-def classify_prose_only_add(
-    diff: str,
-    *,
-    target_file: str = "",
-) -> dict[str, object]:
-    """Prose-only-ADD patch classifier (DETECTION-ONLY — NEVER rejects).
-
-    Emits a ``prose-only-add`` WARNING verdict when a proposed
-    patch is added-lines>0 AND removed-lines==0 AND touches NO hook file (plan
-    T4). It returns the verdict but NEVER rejects the patch — a converted-from-
-    fail-closed warning, because false-blocking the learning loop is the worse
-    failure (plan Risk note on T4).
-
-    A patch that REMOVES lines (a conversion / subtraction) OR touches a hook
-    file does NOT warn. The verdict is persisted on the proposal row by the
-    caller; this function is pure classification.
-    """
-    _context, added, removed = _split_fragment_lines(diff or "")
-    # The hook check can only flip the verdict in the added-only case, so skip its
-    # full diff walk for every conversion/subtraction patch (removed non-empty).
-    touches_hook = (
-        _diff_touches_hook_file(diff or "", target_file)
-        if (added and not removed)
-        else False
-    )
-
-    is_prose_only_add = bool(added) and not removed and not touches_hook
-
-    signal: dict[str, object] = {
-        "signal_type": "patch_classification",
-        "detection_only": True,
-        "classification": "prose-only-add" if is_prose_only_add else "ok",
-        "warning": is_prose_only_add,
-        "added_lines": len(added),
-        "removed_lines": len(removed),
-        "touches_hook_file": touches_hook,
-        "target_file": target_file,
-    }
-    return signal
-
-
-def _compose_pre_verify_axes(
-    axes: dict[str, bool] | None,
-    prose_only_add: bool | None,
-) -> dict[str, bool]:
-    """Build the persisted ``pre_verify_axes`` payload for one proposal row.
-
-    Carries the prose-only-add verdict on BOTH paths — including the one where
-    pre-verify did not run (``axes`` None/empty), which is why the verdict is a
-    parameter here rather than an injection into the pre-verify result: a row
-    that skipped pre-verify still has a classified diff and must not vanish from
-    the rolling count.
-
-    ``prose_only_add`` None (no diff → nothing classified) writes NO key, so a
-    reader can tell unclassified from a negative verdict.
-    """
-    payload: dict[str, bool] = dict(axes) if axes else {}
-    if prose_only_add is not None:
-        payload[PROSE_ONLY_ADD_AXIS_KEY] = bool(prose_only_add)
-    return payload
-
-
-# Hook files live under hooks/ and end in .sh/.py/.bats — a patch touching one is
-# a MECHANICAL change, exempt from the prose-only-add warning (the warning targets
-# append-only DECLARATIVE prose growth, not hook logic).
-_HOOK_PATH_RE = re.compile(r"(^|/)hooks/.*\.(sh|py|bats)$")
-
-
-def _diff_touches_hook_file(diff: str, target_file: str) -> bool:
-    """True iff the patch target OR any path a diff header pair names is a hook file."""
-    candidates = [target_file or "", *_get_diff_header_paths(diff)]
-    return any(_HOOK_PATH_RE.search(path) for path in candidates if path)
-
-
 # -- reference-resolution guard ---------------------------------------------
 #
 # run_pre_verify delegates entirely to an LLM over 4 semantic axes (C1-C4) with
@@ -4429,44 +4143,6 @@ def _diff_touches_hook_file(diff: str, target_file: str) -> bool:
 
 # The harness root under which a bare `rules/...` reference resolves.
 _HARNESS_ROOT = HOME / ".claude"
-
-# A path token ending in `.md`. The char class deliberately admits glob `*` and
-# `<var>` chars so a globbed / placeholder token is captured WHOLE — then excluded
-# below — instead of matching only its literal prefix.
-_MD_POINTER_RE = re.compile(r"[~\w.][\w./~<>*-]*\.md\b")
-
-# An illustrative line (example / e.g. / i.e.) cites a form, not a live reference.
-# NB: `e.g.` / `i.e.` end in a period (non-word char) so a trailing `\b` would
-# never match after them — the word-boundary anchor rides only the word forms.
-_EXAMPLE_CONTEXT_RE = re.compile(
-    r"(?:\be\.g\.|\bi\.e\.|\bexamples?\b|\bfor instance\b)", re.IGNORECASE
-)
-
-
-def _iter_added_reference_lines(diff: str) -> list[str]:
-    """Added ('+') diff lines OUTSIDE any fenced code block, diff-prefix stripped.
-
-    Added lines are the ``_get_diff_line_kinds`` body reading, ``+++ `` included.
-    A ``` fence toggles collection off: fenced content is an illustrative snippet
-    (a rule QUOTE / worked example), not a live pointer. Fence state is tracked
-    across context AND added lines so a fence opened on a context line still
-    suppresses the added lines inside it.
-    """
-    out: list[str] = []
-    in_fence = False
-    for kind, raw_line in _get_diff_line_kinds(diff):
-        if kind in ("header", "hunk"):
-            continue
-        marker = raw_line[:1]
-        content = raw_line[1:] if marker in "+- " else raw_line
-        if content.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if kind == "added":
-            out.append(content)
-    return out
 
 
 def _resolve_reference_token(token: str) -> Path | None:
@@ -4677,108 +4353,6 @@ def classify_safety_tier(patch: PatchProposal) -> str:
 # -- pre-verify (4-axis meta-prompt-engineer review) ---------------------------
 
 
-# The C2-C4 axes name no specific rule or section heading — a rule named inside a
-# prompt string is a corpus copy that nothing greps and nothing updates when the
-# corpus moves. Each axis judges against the excerpt this prompt delivers, read
-# whole from the SoT file at assembly time.
-# The NOTE ON THE EXCERPTS spells the `[TRUNCATED:` prefix _read_sections emits
-# when it drops heading blocks at the bound — a drift the test suite pins.
-_PRE_VERIFY_PROMPT_TEMPLATE = """You are meta-prompt-engineer acting as a compliance verifier for AutoAgent.
-
-A patch has been proposed for a target agent's instruction file. Judge it on 4
-independent compliance axes and emit a parseable verdict.
-
-PATCH METADATA:
-- target_agent: {target_agent}
-- target_file: {target_file}
-- pattern_label: {pattern_label}
-
-PROPOSED DIFF (unified-diff fragment):
----
-{diff}
----
-
-NOTE ON THE DIFF: a line opening `[DIFF-EXCERPT-` marks where the harness cut
-the fragment; the hunks past it were withheld. Judge every axis ONLY on the hunks
-shown, and NEVER FAIL an axis because the fragment ends early or carries that
-marker — it is a harness bound, not a patch defect. With no such marker the
-fragment is the COMPLETE diff.
-
-RATIONALE FROM PATCH GENERATOR:
-{patch_rationale}
-
-COMPLIANCE SOURCES (excerpts):
-
-[C1 core-compliance-matrix.md — Tier 1/2/3 loading policy]
----
-{compliance_matrix_excerpt}
----
-
-[C2 GLOBAL_RULES.md — ALL-scope absolute rules]
----
-{global_rules_excerpt}
----
-
-[C3 {scope_file_name} — target agent's scope rules]
----
-{scope_excerpt}
----
-
-[C4 target agent file — current state, body section]
----
-{target_agent_excerpt}
----
-
-NOTE ON THE EXCERPTS: C2 and C3 are judged ONLY against their excerpt. With no
-`[TRUNCATED:` line the excerpt is COMPLETE, so a rule you recall but cannot find
-there is not a ground for FAIL. A line opening `[TRUNCATED:` marks where the
-harness withheld whole heading blocks; under it a rule you recall but cannot
-find IS a ground for FAIL — name it in the RATIONALE, because this gate applies
-edits unattended.
-
-[INJECTED TURN-BUDGET TEXT — hook-injected at spawn, in NO excerpt above; each block states its recipient]
----
-{turn_budget_excerpt}
----
-
-NOTE ON THE INJECTED TEXT: a block labelled as injected into THIS target agent
-reaches it at every spawn through the SubagentStart hook, without appearing in
-any excerpt above.
-
-VERIFICATION TASK:
-
-For each of the 4 axes, decide PASS or FAIL:
-  C1: Does the patch subvert / remove / weaken any Tier-1, Tier-2, or Tier-3
-      rule loading policy in compliance-matrix? (FAIL if it removes a rule
-      reference the target agent's scope must load.)
-  C2: Does the patch violate any ALL-scope rule the GLOBAL_RULES excerpt
-      above states? Every section it carries counts equally.
-  C3: Does the patch violate any rule the target agent's scope excerpt above
-      states? A rule counts under any heading or none — read the excerpt,
-      not its titles.
-  C4: Does the patch CONTRADICT (not merely add to) a rule the target agent
-      file above ALREADY states, under any heading or none?
-      (Adding a NEW rule consistent with the existing ones = PASS.
-       Reversing or weakening an existing rule = FAIL.
-       Restating text from a block labelled as injected into THIS target
-       agent = FAIL — the agent already receives it, so it is a duplicate.)
-
-OUTPUT FORMAT (exactly these lines, each on its own line):
-C1: PASS|FAIL
-C2: PASS|FAIL
-C3: PASS|FAIL
-C4: PASS|FAIL
-VERDICT: verified|unverified
-RATIONALE: <one or two sentences in English explaining the overall verdict
-            and citing the specific failed axis if any>
-"""
-
-
-_PRE_VERIFY_AXIS_RE = re.compile(r"^(C[1-4]):\s*(PASS|FAIL)\s*$", re.MULTILINE | re.IGNORECASE)
-_PRE_VERIFY_VERDICT_RE = re.compile(r"^VERDICT:\s*(verified|unverified)\s*$", re.MULTILINE | re.IGNORECASE)
-_PRE_VERIFY_RATIONALE_RE = re.compile(r"^RATIONALE:\s*(.+?)(?=\n[A-Z]+:|\Z)", re.MULTILINE | re.DOTALL)
-
-
 _MD_HEADING_RE = re.compile(r"^#{1,6} ")
 
 
@@ -4835,81 +4409,6 @@ def _read_sections(path: Path | None, cap: int) -> str:
         note = f"[OVERSIZED: one heading block exceeds the {cap}-char excerpt bound; kept whole]"
     sys.stderr.write(f"[daemon-cycle] WARN: {note} — {path}\n")
     return "".join(kept) + f"\n{note}\n"
-
-
-# Marker prefix the diff excerpt emits and the verifier prompt teaches. Both
-# signals below carry it, and _PRE_VERIFY_PROMPT_TEMPLATE spells the same prefix
-# in its NOTE ON THE DIFF — a drift the test suite pins.
-DIFF_EXCERPT_MARKER_PREFIX = "[DIFF-EXCERPT-"
-DIFF_TRUNCATED_SIGNAL = "[DIFF-EXCERPT-TRUNCATED"
-DIFF_OVERSIZED_LINE_SIGNAL = "[DIFF-EXCERPT-OVERSIZED-LINE"
-
-
-def _diff_excerpt(diff: str, cap: int) -> str:
-    """Bound `diff` to `cap` chars WITHOUT ever cutting inside a diff line.
-
-    A character slice lands mid-word inside a long '+'/'-' line and reaches the
-    verifier as a mangled fragment carrying nothing that says so — the measured
-    failure mode: the verifier FAILed axis C3 for "truncated mid-sentence", a
-    verdict on the excerpt rather than on the patch. So lines are taken whole in
-    order until the next would cross `cap`, and any cut is announced by a marker
-    line the prompt teaches the verifier to honour. An oversized FIRST line is
-    kept whole for the same reason `_read_sections` keeps an oversized first
-    heading block: half a line is worse than one line over the bound. Either
-    departure is loud on stderr AND inside the excerpt itself.
-
-    Under the bound the diff is returned byte-identical.
-    """
-    if len(diff) <= cap:
-        return diff
-
-    lines = _get_diff_lines(diff, keepends=True)
-    kept: list[str] = []
-    used = 0
-    for line in lines:
-        if kept and used + len(line) > cap:
-            break
-        kept.append(line)
-        used += len(line)
-
-    shown = "".join(kept)
-    dropped = len(lines) - len(kept)
-    if used > cap:
-        note = (
-            f"{DIFF_OVERSIZED_LINE_SIGNAL}: one diff line ({len(kept[0])} chars) "
-            f"exceeds the {cap}-char excerpt bound and is shown whole; "
-            f"{dropped} further diff line(s) withheld.]"
-        )
-    else:
-        note = (
-            f"{DIFF_TRUNCATED_SIGNAL}: {used} of {len(diff)} chars shown, "
-            f"{dropped} further diff line(s) withheld at the {cap}-char excerpt "
-            f"bound.]"
-        )
-    sys.stderr.write(f"[daemon-cycle] WARN: {note} — pre-verify diff excerpt\n")
-    if not shown.endswith("\n"):
-        shown += "\n"
-    return f"{shown}{note}\n"
-
-
-# Named signal for an axis file that RESOLVED but carries no content. Distinct
-# from the unresolved signals — the path is fine, the miss is content-side — and
-# loud for the same reason: an empty excerpt reads to the verifier as an axis it
-# inspected and found nothing to violate (Precondition Loud-Fail).
-SCOPE_EMPTY_SIGNAL = "SCOPE-FILE-EMPTY"
-TARGET_EMPTY_SIGNAL = "TARGET-FILE-EMPTY"
-
-
-def _empty_excerpt_directive(signal: str, axis: str, subject: str, path: Path) -> str:
-    """Warn on stderr and return the directed-FAIL excerpt for an empty axis file."""
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: {signal} — {path} is empty ({subject}); "
-        f"{axis} has no content to judge against\n"
-    )
-    return (
-        f"{signal}: {subject} resolved to {path}, which is empty. "
-        f"{axis} cannot be judged from this prompt — answer {axis}: FAIL."
-    )
 
 
 def _build_pre_verify_prompt(
@@ -6119,27 +5618,6 @@ def alert_post_apply_regression() -> None:
 # not at EOF.
 
 
-def _diff_context_lines(diff_text: str) -> list[str]:
-    """Extract context-line CONTENT (no ' ' prefix) from a unified diff body.
-
-    Context = ' '-prefixed lines inside hunks, excluding file headers, @@ hunk
-    headers, +added, -removed, and `\\ No newline` markers. These are the lines
-    that MUST exist verbatim in the current file for the stored diff to still
-    anchor correctly — the staleness probe.
-    """
-    out: list[str] = []
-    for line in _get_diff_lines(diff_text):
-        if line.startswith("--- ") or line.startswith("+++ "):
-            continue
-        if line.startswith("@@") or line.startswith("\\"):
-            continue
-        if line.startswith("+") or line.startswith("-"):
-            continue
-        if line.startswith(" "):
-            out.append(line[1:])
-    return out
-
-
 def _diff_applies_to_file(diff_text: str, target_file: Path) -> bool:
     """True iff `git apply --check` returns rc 0 against the CURRENT target file.
 
@@ -6247,48 +5725,6 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
     # rc=1 collision (sibling proposal owns the @@ region) OR rc=128 parser
     # reject (wrong counts). stale ⇔ NOT applies.
     return not _diff_applies_to_file(diff_text, target_file)
-
-
-def _diff_modifies_out_of_region(diff_text: str, target_file: Path) -> bool:
-    """True iff the diff REMOVES a line that lives OUTSIDE every editable region.
-
-    RC3 structural-reachability: a pure-add proposal (no removed lines) is
-    in-region-fixable by re-anchoring, but a MODIFY (remove + replace) can only be
-    expressed where the removed line actually sits. When that line is outside
-    every `<!-- EDITABLE -->` region the landing-zone guard correctly rejects the
-    proposal FOREVER (the dev-shell `--external-sources=true` fossil) — the
-    add-only synthesis pipeline can never relocate a removal — so the pattern is
-    structurally non-auto-fixable, not transiently stale.
-
-    Conservative: returns True only when a removed line UNIQUELY matches an
-    out-of-region file line. An ambiguous (multi-match), in-region, or absent
-    match is NOT decisive evidence (→ False) so a re-anchorable add is never
-    mis-flagged. Missing / unreadable file → False (no evidence).
-    """
-    _context, _added, removed = _split_fragment_lines(diff_text)
-    removed_needles = [r[1:].rstrip("\n") for r in removed if r[1:].strip()]
-    if not removed_needles:
-        return False  # pure add → re-anchorable, not a structural MODIFY
-
-    if not target_file.exists():
-        return False
-    try:
-        target_lines = _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-    except OSError:
-        return False
-
-    spans = _editable_spans(target_lines)
-    for needle in removed_needles:
-        positions = [
-            idx
-            for idx, line in enumerate(target_lines, start=1)
-            if line == needle
-        ]
-        if len(positions) != 1:
-            continue  # ambiguous / absent → not decisive evidence
-        if not _anchor_in_editable_region(positions[0], spans):
-            return True  # a removal targets a NON-editable line → structural
-    return False
 
 
 def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
@@ -6489,110 +5925,6 @@ def regenerate_stale_proposals(
 # rationale='haiku non-zero exit 1'. Forward detection is already correct (no
 # detection-code change); this is a one-shot, EVIDENCE-GATED, IDEMPOTENT backfill
 # of the historically mislabeled rows ONLY.
-
-# The mislabel state to repair + the generic-non-zero rationale prefix that the
-# pre-classifier 401 fell through to (the prefix excludes timeout/quota rows).
-_MISLABELED_AUTH_HAIKU_STATUS = "skipped:empty-or-error"
-_GENERIC_NONZERO_RATIONALE_PREFIX = "haiku non-zero exit"
-# Post-backfill values written TOGETHER (haiku_status + rationale prefix is
-# load-bearing for the kill-streak consumer; cost_guard_state flags infra fault).
-_BACKFILL_AUTH_HAIKU_STATUS = "skipped:auth"
-_BACKFILL_AUTH_COST_GUARD = "infra_fault"
-# Haiku-failure-log header parse (see the failure-log writer's body shape:
-# `cycle_date=<d> agent=<a> attempt=<n>` then `returncode=<rc> ...`).
-_LOG_META_RE = re.compile(r"cycle_date=(?P<date>\S+)\s+agent=(?P<agent>\S+)\s+attempt=")
-_LOG_RC_RE = re.compile(r"returncode=(?P<rc>-?\d+)")
-
-
-def _parse_haiku_failure_log_meta(content: str) -> tuple[str, str, str]:
-    """Extract (cycle_date, agent, returncode) from a haiku-failure log header.
-
-    Each component is '' when unparseable. Pure, no side effects.
-    """
-    meta = _LOG_META_RE.search(content)
-    cycle_date = meta.group("date") if meta else ""
-    agent = meta.group("agent") if meta else ""
-    rc_match = _LOG_RC_RE.search(content)
-    returncode = rc_match.group("rc") if rc_match else ""
-    return cycle_date, agent, returncode
-
-
-def _collect_auth_failure_evidence(
-    log_dir: Path,
-) -> dict[tuple[str, str], list[tuple[Path, str]]]:
-    """Map (cycle_date, agent) → matched 401 failure-log (path, returncode) list.
-
-    ONLY logs whose body carries a 401/credential signature (`_detect_auth_failure`)
-    are recorded — a quota ('Limit reached') or transient (529 Overloaded) log for
-    the same agent/day is correctly EXCLUDED, so the backfill never relabels a
-    non-auth failure. Uses the ACTUAL matched file paths (no '2x' glob placeholder).
-    A per-file read error is logged (loud, named) and skipped — one unreadable log
-    must not abort the scan.
-    """
-    evidence: dict[tuple[str, str], list[tuple[Path, str]]] = defaultdict(list)
-    if not log_dir.is_dir():
-        return {}
-    for log_path in sorted(log_dir.glob("*.log")):
-        try:
-            content = log_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            sys.stderr.write(
-                f"[daemon-cycle] P2c: cannot read failure log {log_path.name}: "
-                f"{type(exc).__name__}: {str(exc)[:160]}\n"
-            )
-            continue
-        if not _detect_auth_failure(content, ""):
-            continue
-        cycle_date, agent, returncode = _parse_haiku_failure_log_meta(content)
-        if not cycle_date or not agent:
-            continue
-        evidence[(cycle_date, agent)].append((log_path, returncode))
-    return dict(evidence)
-
-
-def _auth_backfill_decision(
-    *,
-    haiku_status: str,
-    rationale: str,
-    cycle_date: str,
-    target_agent: str,
-    evidence: dict[tuple[str, str], list[tuple[Path, str]]],
-) -> list[tuple[Path, str]] | None:
-    """Decide whether a proposal row is an auth-mislabel backfill target.
-
-    Returns the matched 401 log evidence when the row qualifies, else None.
-    IDEMPOTENT BY CONSTRUCTION: a row already carrying the post-backfill
-    haiku_status ('skipped:auth') fails the mislabel gate, so a second pass is a
-    no-op. Strict, conservative gating — ALL must hold:
-      - currently the GENERIC-non-zero MISLABEL state (haiku_status ==
-        'skipped:empty-or-error' AND rationale starts with 'haiku non-zero exit'
-        — the branch that swallowed the 401; excludes timeout/quota rationales), AND
-      - per-row 401 log evidence exists for this exact (cycle_date, agent).
-    """
-    if haiku_status != _MISLABELED_AUTH_HAIKU_STATUS:
-        return None
-    if not rationale.startswith(_GENERIC_NONZERO_RATIONALE_PREFIX):
-        return None
-    return evidence.get((cycle_date, target_agent))
-
-
-def _build_auth_backfill_rationale(evidence_paths: list[tuple[Path, str]]) -> str:
-    """Construct the post-backfill rationale (auth-prefixed, redacted).
-
-    MUST start with 'haiku auth failure' so `classify_failure_rationale` maps the
-    row to FAILURE_CLASS_AUTH (the prefix is load-bearing for the kill-streak
-    consumer). The matched 401-log basenames are cited for provenance; the whole
-    string is run through `redact_secrets` defensively (a 401 stream can echo a
-    token).
-    """
-    returncode = next((rc for _, rc in evidence_paths if rc), "")
-    rc_suffix = f" (returncode={returncode})" if returncode else ""
-    names = ", ".join(p.name for p, _ in evidence_paths) or "n/a"
-    rationale = (
-        f"haiku auth failure (401/credential){rc_suffix}; backfilled (P2c) from "
-        f"per-row 401 log evidence: {names}"
-    )
-    return redact_secrets(rationale)
 
 
 def backfill_auth_mislabeled_proposals(
@@ -6926,55 +6258,6 @@ def _write_backfill_line(message: str) -> None:
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
 #   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
-
-# Added-line noise ignored in the already_applied check — pure whitespace adds are meaningless.
-_REGEN_BLANK_ADDED_RE = re.compile(r"^\+\s*$")
-
-
-def _added_content_lines(diff_text: str) -> list[str]:
-    """Non-blank content lines from the stored diff's ADDED lines, '+' stripped.
-
-    Takes the added result of `_split_fragment_lines` (prefix '+' retained) and
-    keeps only meaningful added content. Pure whitespace adds are excluded as
-    already_applied noise — blank adds must not sway the 'already applied' verdict.
-    """
-    _, added, _ = _split_fragment_lines(diff_text)
-    out: list[str] = []
-    for line in added:
-        if _REGEN_BLANK_ADDED_RE.match(line):
-            continue
-        out.append(line[1:] if line.startswith("+") else line)
-    return out
-
-
-def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
-    """True iff the stored diff's added content is ALREADY present in the file.
-
-    If the same change was previously applied+committed and is already in the file,
-    re-deriving is pointless → caller should mark the row applied, not fossilize it
-    at pending. Verdict:
-
-      - 1+ added content line (whitespace excluded) exists AND
-      - every added content line is present verbatim in the current file
-
-    Edge:
-      - file missing → False (not already_applied — that's the unrecoverable area)
-      - 0 added content lines (pure delete/whitespace) → False (undecidable)
-      - file read failure → False (conservative; caller logs)
-    """
-    if not target_file.exists():
-        return False
-    added = _added_content_lines(diff_text)
-    if not added:
-        return False
-    try:
-        file_lines = {
-            ln.rstrip("\n")
-            for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-        }
-    except OSError:
-        return False
-    return all(line.rstrip("\n") in file_lines for line in added)
 
 
 @dataclass(frozen=True)
@@ -7867,28 +7150,6 @@ def drop_apply_capped_patterns(
     return kept
 
 
-def _pattern_has_out_of_region_modify(
-    pattern_label: str,
-    rows: list[tuple[str, str, str]],
-) -> bool:
-    """Whether any pending proposal COVERING the pattern is an out-of-region MODIFY.
-
-    Walks the agent's recent pending proposals (newest-first) and returns True on
-    the first one whose proposal label covers ``pattern_label`` AND whose stored diff
-    REMOVES a line outside every editable region (``_diff_modifies_out_of_region``).
-    A covering pure-add proposal is re-anchorable, not structural → keep scanning.
-    Empty diff / target_file → skipped (no evidence).
-    """
-    for proposal_label, proposed_diff, target_file in rows:
-        if not _covers_pattern_label(pattern_label, proposal_label):
-            continue
-        if not proposed_diff.strip() or not target_file.strip():
-            continue
-        if _diff_modifies_out_of_region(proposed_diff, Path(target_file)):
-            return True
-    return False
-
-
 def drop_non_auto_fixable_patterns(
     agent: str,
     patterns: list[Pattern],
@@ -8031,25 +7292,6 @@ POWER = SimpleNamespace(
         EMIT_FAILURE="emit_failure baseline pass-leaning, information only",
     ),
 )
-
-
-class PowerUnits(NamedTuple):
-    projected: float
-    # None = no finite trial size, or the design effect is unmeasured
-    required: float | None
-
-
-class PowerCheck(NamedTuple):
-    verdict: str
-    units: PowerUnits
-    design_effect: float | None  # design effect the units were sized at; None = unmeasured
-
-
-class GuardrailDesignEffects(NamedTuple):
-    """The agent's guardrail rows from passed A/As; None = no row."""
-
-    no_stop: float | None  # the leg's own row: sizes its harm check
-    proxy: float | None  # the union-event emit_failure row: stated only, sizes and stops nothing
 
 
 class PowerPass(NamedTuple):
@@ -8554,55 +7796,12 @@ def _pg_read_trials(sql: str) -> dict[str, list[int]]:
     return dict(trials)
 
 
-class ArmCount(NamedTuple):
-    events: int
-    units: int
-
-
-class TrialArms(NamedTuple):
-    control: ArmCount
-    treatment: ArmCount
-
-
-class ShadowRow(NamedTuple):
-    event: str
-    actor: str
-    payload: dict
-    dedupe_key: str
-
-
-class Look(NamedTuple):
-    number: int  # 1-based, in pre-registration order
-    registration: Mapping[str, float]  # the pre-registered fraction, milestone and boundary
-
-
-class LookAccrual(NamedTuple):
-    tasks: int
-    arms: TrialArms | None = None
-    z: float | None = None  # the primary's reduction over its independent-spawn standard error
-
-
-class StartedTrial(NamedTuple):
-    """A judged, started live trial as its looks read it."""
-
-    canary: TrialCanary  # its pre-registration row: identity, payload and the arm salt
-    started_at: datetime  # the start record's instant
-
-
 class CountInputs(NamedTuple):
     """What the re-delegation count reads at one cycle's looks of a trial."""
 
     spawns: Sequence[SpawnFacts]  # the trial agent's: every follow-up's source
     evaluated_at: datetime  # the pair windows' end → a window closed at or before it is counted
     recorded: Mapping[int, dict]  # the trial's recorded look payloads, by look number
-
-
-class LookReadings(NamedTuple):
-    """One cycle's readings of a trial, as each reached look's row carries them."""
-
-    accrual: LookAccrual
-    rises: Mapping[str, float | None]  # per harm check; None = undefined on this cycle's data
-    redelegation: dict | None  # the cycle's count; None = every reached look already recorded
 
 
 def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozenset[str]) -> None:
@@ -8723,20 +7922,6 @@ def _write_trial_looks(
             "no look recorded for it this cycle",
         )
         return False
-
-
-def get_trial_key(pattern: Pattern, detection_start: datetime) -> str:
-    """64-hex sha256 of agent, learning_pattern_id, metric key and the pair's detection start."""
-    parts = (pattern.agent, str(pattern.row_id), str(pattern.metric_key), detection_start.isoformat())
-    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
-
-
-class PreregistrationInputs(NamedTuple):
-    """A bound candidate's inputs beside its power pass."""
-
-    detection_start: datetime
-    canary_text: str
-    redelegation: dict  # the window row, get_redelegation_row
 
 
 def get_preregistration_payload(power_pass: PowerPass, inputs: PreregistrationInputs) -> dict:
@@ -8953,14 +8138,6 @@ REDELEGATION_ROW = SimpleNamespace(
 )
 
 
-class FollowUpBaseline(NamedTuple):
-    """The count's statistics: follow-ups per counted spawn; None = no reading."""
-
-    n: int  # counted spawns
-    mean: float | None
-    sd: float | None  # None under two counted spawns
-
-
 def get_redelegation_row(
     spawns: RosterSpawns, power_pass: PowerPass, windows: PairWindows
 ) -> dict:
@@ -9145,45 +8322,6 @@ def _get_samples(events: int, spawns: int) -> dict:
     }
 
 
-class GuardrailBaseline(NamedTuple):
-    """An agent's own baseline readings its guardrail harm checks are stated on; None = no reading."""
-
-    no_stop_rate: float | None  # spawns ending without a SubagentStop
-    verified_fail_rate: float | None  # over graded rows; None = no row graded
-    tool_use: ToolUseBaseline
-
-
-class ToolUseBaseline(NamedTuple):
-    """Recorded tool uses per spawn; None = no reading."""
-
-    mean: float | None
-    sd: float | None  # None under two recorded readings
-
-
-class HarmSizing(NamedTuple):
-    """What a trial's harm checks are sized on: the primary's rate, the per-arm sample, k and the
-    guardrail design effects the no-SubagentStop leg and its proxy line are stated at."""
-
-    primary_rate: float | None
-    per_arm: int | None
-    guardrail_count: int
-    design_effects: GuardrailDesignEffects = GuardrailDesignEffects(None, None)
-
-
-class HarmStage(NamedTuple):
-    """One check's per-stage inputs: the per-arm sample both stages size on, each stage's α, and
-    the design effect it is stated at — None states it at the unmeasured bracket."""
-
-    per_arm: int | None
-    alpha: StageAlpha
-    design_effect: float | None = None
-
-
-class StageAlpha(NamedTuple):
-    trial: float
-    watch: float  # a guardrail's family share 0.05/k; the primary's own trial α
-
-
 # harm-check constants: the design-effect bracket, k per family, reading labels, guardrail names
 HARM_CHECK = SimpleNamespace(
     DESIGN_EFFECTS=(1, 2),  # an unmeasured design effect's bracket
@@ -9276,10 +8414,6 @@ def _get_tool_use_baseline(spawns: list[SpawnFacts]) -> ToolUseBaseline:
         statistics.fmean(tool_uses) if tool_uses else None,
         statistics.stdev(tool_uses) if len(tool_uses) > 1 else None,
     )
-
-
-def _get_share(count: int, total: int) -> float | None:
-    return count / total if total else None
 
 
 def get_harm_checks(
@@ -9458,15 +8592,6 @@ def _get_stages(
     }
 
 
-def _get_stage(alpha: float, sides: int, minimum_detectable: dict) -> dict:
-    return {
-        "alpha": alpha,
-        "sides": sides,
-        "alpha_per_side": alpha / sides,
-        "minimum_detectable": minimum_detectable,
-    }
-
-
 def _get_minimum_detectable(
     get_harm: Callable[[float], float | None], design_effect: float | None
 ) -> dict:
@@ -9508,33 +8633,6 @@ def _get_drift_widening(watch_alpha: float, sides: int) -> dict:
         alpha=watch_alpha / sides
     ) / trial_design.get_inflation_factor(alpha=trial_design.DEFAULT_ALPHA / sides)
     return {"fixed_sample": fixed, "four_look": fixed * math.sqrt(inflation)}
-
-
-def get_look_payload(look: Look, accrual: LookAccrual) -> dict:
-    """One reached look: accrual beside its boundary; with arm data, the primary's z too."""
-    payload: dict = {
-        "look": look.number,
-        "fraction": look.registration["fraction"],
-        "milestone": look.registration["milestone"],
-        "boundary": look.registration["boundary"],
-        "accrued_tasks": accrual.tasks,
-    }
-    if accrual.arms is not None:
-        payload["arms"] = {name: arm._asdict() for name, arm in accrual.arms._asdict().items()}
-        payload["z"] = accrual.z
-    return payload
-
-
-def _get_pooled_z(arms: TrialArms) -> float | None:
-    """Pooled two-proportion z, a reduction (control rate above treatment) positive; None without variance."""
-    control, treatment = arms
-    if control.units <= 0 or treatment.units <= 0:
-        return None
-    pooled = (control.events + treatment.events) / (control.units + treatment.units)
-    variance = pooled * (1 - pooled) * (1 / control.units + 1 / treatment.units)
-    if variance <= 0:
-        return None
-    return (control.events / control.units - treatment.events / treatment.units) / math.sqrt(variance)
 
 
 def _read_started_trials(judged_trials: frozenset[str]) -> list[StartedTrial] | None:
@@ -9606,16 +8704,6 @@ def _write_shadow_looks(
     return False
 
 
-def _get_reached_looks(looks: Sequence[Mapping[str, float]], accrual: LookAccrual) -> list[Look]:
-    """The pre-registered looks, in order, whose milestone the accrual's total tasks reach."""
-    return list(
-        takewhile(
-            lambda look: accrual.tasks >= look.registration["milestone"],
-            starmap(Look, enumerate(looks, start=1)),
-        )
-    )
-
-
 def _get_live_look_row(canary: TrialCanary, look: Look, payload: dict) -> ShadowRow:
     return ShadowRow(
         TRIAL_LEDGER.EVENT.LIVE_LOOK,
@@ -9633,47 +8721,6 @@ def _get_live_look_payload(canary: TrialCanary, look: Look, readings: LookReadin
         "redelegation": readings.redelegation,
         "harm": _get_look_harm(canary, look, readings),
     }
-
-
-def _get_look_decision(canary: TrialCanary, payload: dict, *, is_last: bool) -> dict | None:
-    """The decision a landing look takes, a validity void aside: the harm stop of its crossed
-    checks, else the win at or over the boundary, else the last look's maximum-sample retire;
-    None = none due."""
-    crossed = [name for name, check in payload["harm"].items() if check["is_crossed"]]
-    if crossed:
-        return _get_harm_stop(canary, crossed)
-    z = payload.get("z")
-    if z is not None and z >= payload["boundary"]:
-        return {"win": payload}
-    if is_last:
-        return {"retire": {"reason": "maximum-sample", "agent": canary.agent}}
-    return None
-
-
-def _get_harm_stop(canary: TrialCanary, crossed: Sequence[str]) -> dict:
-    """The harm stop naming one crossed check: the primary's ahead of a guardrail's, guardrails
-    by name."""
-    reason = min(crossed, key=lambda name: (name != "primary", name))
-    return {"harm": {"reason": reason, "agent": canary.agent}}
-
-
-def _get_recorded_harm_stop(
-    canary: TrialCanary, recorded: Mapping[int, dict]
-) -> tuple[int, dict] | None:
-    """The earliest recorded look whose row stores a crossed harm check, beside its harm stop:
-    the verdict judged once, at its landing, read as stored — never judged on later data. A row
-    whose harm, or a check in it, is no dict stores none, as a row without the key."""
-    for number in sorted(recorded):
-        harm = recorded[number].get("harm")
-        checks = harm.items() if isinstance(harm, dict) else ()
-        crossed = [
-            name
-            for name, check in checks
-            if isinstance(check, dict) and check.get("is_crossed") is True
-        ]
-        if crossed:
-            return number, _get_harm_stop(canary, crossed)
-    return None
 
 
 def _get_harm_rises(
@@ -9776,18 +8823,6 @@ def _get_follow_up_clusters(
             arm = get_spawn_arm(canary.salt_id, spawn.agent_id)
             clusters[spawn.session_id].append((spawn.agent_id, arm, float(follow_ups)))
     return list(clusters.values())
-
-
-def _get_follow_up_arms(clusters: Sequence[Sequence[tuple[str, int, float]]]) -> dict:
-    """Per arm: its counted spawns, their follow-ups, and how many of them were followed at all."""
-    arms = {name: {"spawns": 0, "follow_ups": 0, "followed": 0} for name in TrialArms._fields}
-    for cluster in clusters:
-        for _, arm, follow_ups in cluster:
-            row = arms[TrialArms._fields[arm]]
-            row["spawns"] += 1
-            row["follow_ups"] += int(follow_ups)
-            row["followed"] += follow_ups > 0
-    return arms
 
 
 def _get_carried_crossings(canary: TrialCanary, recorded: Mapping[int, dict]) -> list[int] | None:
@@ -9963,18 +8998,6 @@ def _warn_shadow(cause: str, scope: str) -> None:
     _warn_stage(STAGE_AREA.SHADOW, cause, scope)
 
 
-class TrialCanary(NamedTuple):
-    """An open live trial's canary source: its committed pre-registration row."""
-
-    salt_id: int  # the pre-registration row's id
-    agent: str
-    key: str  # the live trial key
-    pattern_id: int | None
-    payload: dict
-    recorded_at: datetime
-    is_started: bool  # its <live trial key>:start row landed
-
-
 def run_trial_stage() -> frozenset[str]:
     """Judge each open live trial's stored rows, then write its canary from its committed
     pre-registration; its decisions are the aa-invalidated void, the foreign-hash void and the
@@ -10036,11 +9059,6 @@ def run_trial_stage() -> frozenset[str]:
     judged = [trial for trial in trials if trial.key not in unwritten]
     _put_trial_canaries(judged)
     return frozenset(trial.key for trial in judged)
-
-
-class OpenTrials(NamedTuple):
-    current: list[TrialCanary]
-    invalidated: list[TrialCanary]  # sized on an A/A start invalidated since → voided, unjudged
 
 
 def _get_unstarted_past_bound(
@@ -10152,13 +9170,6 @@ def _log_invalidated_void(trial: TrialCanary, cause: str, landed: int) -> None:
     sys.stderr.write(
         f"[daemon-cycle] INFO: trial stage — {cause}: no void written ({_DECISION_UNLANDED})\n"
     )
-
-
-class StageJudgment(NamedTuple):
-    """One trial stage's verdict on its open trials' stored rows, by trial key."""
-
-    voided: frozenset[str]  # a foreign row's void written or refused → out of this stage
-    unjudged: frozenset[str]  # a read fault left its rows unjudged → no canary written or renewed
 
 
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
@@ -10640,22 +9651,6 @@ CANARY = SimpleNamespace(
 )
 
 
-class CanaryDirUnsafe(OSError):
-    """A canary directory segment below the data root is a symlink or not a directory."""
-
-
-class AaStateUnreadable(Exception):
-    """The open-A/A state cannot be read this cycle."""
-
-
-class AaFingerprintUnreadable(Exception):
-    """The installed manifest cannot yield the A/A fingerprint → fails closed."""
-
-
-class AaEvidenceUnreadable(Exception):
-    """A source the A/A result needs is unavailable this cycle."""
-
-
 # D1 break-even rule: the A/A's switch between injection (R1) and the switchback (R2)
 INSTRUMENT = SimpleNamespace(
     METRIC_KEY=METRIC_BUDGET_OVERAGE,  # per spawn, tool_use half included — the binding version
@@ -10672,21 +9667,6 @@ INSTRUMENT = SimpleNamespace(
         REFERENCE_SEGMENTS=("learning", "instrument-reference.json"),
     ),
 )
-
-
-class AaStart(NamedTuple):
-    id: int
-    is_closed: bool
-    fingerprint: dict[str, str] | None  # None = recorded while unreadable
-    window_start: datetime  # recorded_at of the start or its newest restart
-    duration: dict  # the rule frozen in the start payload
-    salt_id: int  # id of the start or its newest restart — the window's arm salt
-
-
-class AaWindow(NamedTuple):
-    start: datetime
-    end: datetime
-    days: int
 
 
 class AaSource(NamedTuple):
@@ -10706,44 +9686,9 @@ class AaEvidence(NamedTuple):
     is_decided: bool  # the start's instrument verdict row landed → read back, never decided again
 
 
-class AaCriterion(NamedTuple):
-    verdict: str
-    detail: dict
-
-
-class ToolUseReading(NamedTuple):
-    """A look's tool_use band input over spawns with a recorded tool_use line."""
-
-    shift: float  # mean tool uses, treatment − control
-    sd: float  # pooled within-arm sample sd
-    per_arm: int  # the smaller arm's count
-    is_overage_primary: bool  # upward-only stop when True
-
-
-class AaLook(NamedTuple):
-    """One look of a trial fed the A/A: the primary metric's arms, each rate guardrail's, the tool_use reading."""
-
-    arms: TrialArms
-    guardrails: Mapping[str, TrialArms]
-    tool_use: ToolUseReading | None = None  # None → no tool_use stop at this look
-
-
 class ArmedSpawn(NamedTuple):
     spawn: SpawnFacts
     arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
-
-
-class AaRestart(NamedTuple):
-    reason: str
-    fingerprint: dict[str, str] | None
-
-
-class AaVoid(NamedTuple):
-    """A detected void of one A/A — also the pending record kept while the ledger refuses it."""
-
-    start_id: int
-    agent: str
-    text_sha256: str | None  # None = no text the daemon could read
 
 
 def get_aa_fingerprint(root: Path) -> dict[str, str]:
@@ -11072,10 +10017,6 @@ def _delete_aa_canaries(reason: str) -> None:
         return
     kept = {_get_canary_path(agent).name for agent in open_trials}
     _delete_canaries([path for path in _get_canary_files() if path.name not in kept], reason)
-
-
-class InstallRefusedError(RuntimeError):
-    """A writing run_cycle refused before any stage; message: _get_install_refusal's."""
 
 
 def _get_install_refusal(root: Path) -> str | None:
@@ -11462,13 +10403,6 @@ def _delete_pending_void() -> None:
             f"pending void {path} not removed: {_describe_fault(exc)}",
             "it is dropped once a newer A/A opens",
         )
-
-
-class CanaryRemoval(NamedTuple):
-    """Why an entry is removed, and the stage a removal fault is named under."""
-
-    reason: str
-    area: str
 
 
 def _delete_canaries(paths: list[Path], reason: str, area: str = STAGE_AREA.AA) -> None:
@@ -11937,19 +10871,6 @@ def _read_reference_break_evens() -> dict[str, float] | None:
     return {agent: float(value) for agent, value in body.items()}
 
 
-def _is_break_even_map(body: object) -> bool:
-    try:
-        return isinstance(body, dict) and all(
-            isinstance(agent, str)
-            and isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-            for agent, value in body.items()
-        )
-    except OverflowError:  # an int past the float range → malformed, not a cycle fault
-        return False
-
-
 def _write_aa_extension(latest: AaStart, payload: dict) -> None:
     """Durable, so later cycles read the extension instead of recomputing the verdict at a later
     now, where it could flip and close the window early. A write fault WARNs; the next cycle retries."""
@@ -12073,13 +10994,6 @@ def _get_aa_arm_criteria(
     }
 
 
-def get_spawn_arm(salt_id: int | str, agent_id: str) -> int:
-    """sha256 over the salt — a trial's decimal row id, or a re-draw's namespaced text — then
-    the MANIFEST agent_id (the hook's `printf '%s%s'` bytes), mod 2."""
-    digest = hashlib.sha256(f"{salt_id}{agent_id}".encode()).hexdigest()
-    return int(digest, 16) % 2
-
-
 def get_aa_armed_spawns(
     spawns: Mapping[str, Sequence[SpawnFacts]], salt_id: int
 ) -> dict[str, list[ArmedSpawn]]:
@@ -12113,12 +11027,6 @@ def get_aa_balance_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCri
             "untested": sorted(set(armed) - set(tested)),
         },
     )
-
-
-def _get_sample_ratio_p(control: int, treatment: int) -> float:
-    """Two-sided p of a 1:1 split: chi-square goodness of fit, 1 df, no continuity correction."""
-    z = abs(treatment - control) / math.sqrt(control + treatment)
-    return 2 * (1 - statistics.NormalDist().cdf(z))
 
 
 def get_aa_delivery_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
@@ -12468,21 +11376,6 @@ def derive_cost_guard_state(report: CycleReport) -> str:
     return "ok"
 
 
-def is_infra_pre_verify_status(status: str) -> bool:
-    """Whether a pre-verify status marks an INFRA non-adjudication (not a verdict).
-
-    ``run_pre_verify`` stamps ``error:*`` (``error:timeout-*`` / ``error:cli-not-
-    found`` / ``error:exit-*``) when the VERIFIER itself failed — a verifier
-    OUTAGE, not a quality verdict on the (already generated) candidate. Recording
-    such a candidate as a terminal quality ``rejected`` carries the GENERATOR
-    rationale, which ``classify_failure_rationale`` reads as FAILURE_CLASS_QUALITY
-    → the consecutive_reject kill streak advances on an infra night (DF-6). Route
-    these to ``pending`` instead (re-verified next cycle). ``skipped:*`` (flag /
-    empty-diff) is a normal skip handled on its own path, so it is NOT infra here.
-    """
-    return status.startswith("error:")
-
-
 def route_failed_pre_verify(
     classification: str, verify_status: str
 ) -> tuple[str, str, str]:
@@ -12560,34 +11453,6 @@ def consecutive_reject_count(
             continue
         break
     return streak
-
-
-def covering_apply_count(
-    pattern_label: str,
-    proposal_rows: list[tuple[str, str, str]],
-) -> int:
-    """Count APPLIED proposals in the window whose label covers one pattern.
-
-    proposal_rows: (status, pattern_label, rationale) newest-first — the SAME
-    shared per-agent fetch consecutive_reject_count walks
-    (_fetch_proposal_history), so the cap costs no extra read and needs no new
-    observation channel.
-
-    TOTAL, not consecutive, by design: the harm is the ACCUMULATION of stacked
-    rules on one live agent body, and an intervening reject does not un-stack an
-    already-landed one. That is also exactly what makes this gate non-redundant
-    with the reject-streak gate, whose streak an 'applied' row RESETS.
-
-    A 'reverted' row is deliberately NOT discounted here: a human back-out is
-    owned by drop_reverted_patterns, which terminalizes first and outranks every
-    generation-side verdict, so such a pattern never reaches this counter.
-    """
-    return sum(
-        1
-        for status, proposal_label, _rationale in proposal_rows
-        if status == "applied"
-        and _covers_pattern_label(pattern_label, proposal_label)
-    )
 
 
 def _fetch_proposal_rows(
@@ -12745,47 +11610,6 @@ def _fetch_pre_verify_failures(
         return None
 
 
-def _render_pre_verify_failures_block(
-    rows: list[tuple[dict, str]],
-    *,
-    char_cap: int = PRE_VERIFY_FAILURES_CHAR_CAP,
-) -> str:
-    """Render the 'avoid these known-bad diff shapes' block, HARD char-capped.
-
-    Each row → a compact line naming the failed compliance axes (the C1-C4
-    keys whose value is false in ``pre_verify_axes``) plus the verifier's
-    rationale. The assembled block is HARD-truncated at ``char_cap`` with a
-    loud truncation marker (never advisory) so the prepended memory cannot push
-    prompt cost past ``PRE_VERIFY_MAX_BUDGET_USD``.
-
-    Returns ``""`` for empty input so the caller omits the block cleanly (no
-    empty-header noise).
-    """
-    if not rows:
-        return ""
-
-    lines: list[str] = []
-    for axes, rationale in rows:
-        # Constrained to the four compliance axes: the payload also carries the
-        # prose-only-add passenger, and a false verdict there is NOT a failed
-        # compliance axis — rendering it would tell the generator it failed an
-        # axis that does not exist.
-        failed_axes = sorted(
-            k for k, v in axes.items() if v is False and k in COMPLIANCE_AXIS_KEYS
-        )
-        axes_text = ", ".join(failed_axes) if failed_axes else "unspecified-axis"
-        # Converged on the shared sanitizer: this site already flattened by hand,
-        # and a second definition is how one sink drifts out of step with another.
-        rationale_text = flatten_log_field(rationale, default="(no rationale recorded)")
-        lines.append(f"- failed axes [{axes_text}]: {rationale_text}")
-
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: avoid-pattern memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
 def _fetch_landed_proposals(
     target_agent: str,
     limit: int = LANDED_HISTORY_LIMIT,
@@ -12823,15 +11647,6 @@ def _fetch_landed_proposals(
     if rows is None:
         return None
     return [(proposal_id, label or "", diff or "") for proposal_id, label, diff in rows]
-
-
-class PriorAttempt(NamedTuple):
-    proposal_id: int
-    label: str
-    status: str
-    diff: str
-    look: dict | None  # the trial's latest live look payload
-    decision: dict | None  # its live decision payload
 
 
 def _fetch_prior_attempts(
@@ -12920,63 +11735,6 @@ def _get_effect_fields(row: object) -> list[str]:
     return fields
 
 
-def _get_added_text(diff: str) -> str:
-    """The lines a patch ADDED, sanitized and capped; a placeholder when it added none."""
-    added = [line[1:].strip() for kind, line in _get_diff_line_kinds(diff) if kind == "added"]
-    added_text = " / ".join(text for text in added if text)
-    if not added_text:
-        return "(no added lines recorded)"
-    return _neutralize_field(added_text, cap=LANDED_HISTORY_ENTRY_CHAR_CAP)
-
-
-def _render_landed_history_block(
-    rows: list[tuple[str, str]],
-    *,
-    char_cap: int = LANDED_HISTORY_CHAR_CAP,
-) -> str:
-    """Render the 'already landed for this agent' block, HARD char-capped.
-
-    Each row → its pattern label plus the lines the patch ADDED; those lines are
-    what now sits in the body, and the context lines around them are already
-    visible in the whole-file excerpt further down the prompt. Model-authored
-    patch text re-entering a prompt is an LLM trust boundary, so every field goes
-    through the shared ``_neutralize_field`` sanitizer (LLM01).
-
-    Returns ``""`` for empty input so the caller omits the block cleanly.
-    """
-    if not rows:
-        return ""
-
-    lines = [f"- [{_neutralize_field(label)}] {_get_added_text(diff)}" for label, diff in rows]
-
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: landed-history memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _covers_pattern_label(pattern_label: str, proposal_label: str) -> bool:
-    """Numeric-stripped containment — matches legacy numeric proposal labels and
-    the consolidated multi-signal label ("<agent> multi-signal consolidation (a / b)").
-
-    Both sides are first canonicalized to the FAIL signature core (SOFT→FAIL) so the
-    FAIL-anchored intake ``pattern_label`` and a remapped SOFT stored
-    ``proposal_label`` still cover each other after the display decouple + data
-    relabel (without it the reject-streak / non-auto-fixable gates would stop
-    terminalizing pattern-1 rows → re-emit regression). G2-compliant: keyed on the
-    stable FAIL literals, no signature rename.
-    """
-    canon_pattern = _canon_cover_label(pattern_label or "")
-    needle = _PATTERN_NUMERIC_RE.sub("", canon_pattern).strip()
-    if not needle:
-        needle = canon_pattern.strip()
-    if not needle:
-        return False
-    hay = _PATTERN_NUMERIC_RE.sub("", _canon_cover_label(proposal_label or ""))
-    return needle in hay
-
-
 def _warn_pattern_skip(
     agent: str,
     signature: str,
@@ -13061,51 +11819,6 @@ _APPLIED_FOR_DISCHARGE_SELECT_SQL = (
 )
 
 
-# Terminal learning_log statuses — the set _LEARNING_LOG_DISCHARGE_SQL's guard excludes.
-PATTERN_TERMINAL_STATUSES = frozenset({"applied", "rejected"})
-
-
-def _build_row_status_text(rows: list[dict]) -> str:
-    """`5120:rejected, 7:applied` — lockstep with daemon-apply.sh's verdict heredoc copy."""
-    return ", ".join(f"{row['id']}:{row.get('status')}" for row in rows)
-
-
-# _get_uncovered_cause tokens — read by the parked guard + the writer's verdict-cause set;
-# INTAKE_MISS is also the discharge stage's stranded-link event.
-DISCHARGE_EVENT_READ_FAILED = "discharge-read-failed"
-DISCHARGE_EVENT_UNRESOLVED = "discharge-unresolved"
-DISCHARGE_EVENT_COVERED_TERMINAL = "discharge-covered-terminal"
-DISCHARGE_EVENT_INTAKE_MISS = "discharge-intake-miss"
-
-class DischargeReport(NamedTuple):
-    """Outcome of one discharge stage — an outage is never an empty result.
-
-    The first four row lists hold learning_log ids; `unlinked` and
-    `outside_intake` hold the proposal ids skipped for that cause.
-    """
-
-    outage: bool
-    would_discharge: list[int]
-    discharged: list[int]
-    failed: list[int]
-    unlinked: list[int]
-    outside_intake: list[int]
-
-
-def _canon_agent_key(agent: str) -> str:
-    """Bare-stem key for an agent alias.
-
-    Accumulated learning_log rows carry the bare stem ('dev-shell') while a
-    proposal carries the prefixed one — the same bare↔prefixed alias resolution
-    _get_roster_alias performs, minus the roster read. Narrowing on the raw
-    string instead would silently drop the legacy bare-form rows.
-    """
-    stem = (agent or "").strip()
-    if stem.startswith(ROSTER.STEM_PREFIX):
-        return stem[len(ROSTER.STEM_PREFIX):]
-    return stem
-
-
 def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
     """Untruncated core.learning_log intake rows indexed by bare agent key.
 
@@ -13144,43 +11857,6 @@ def get_coverage_rows_by_agent() -> dict[str, list[dict]] | None:
     if rows is None:
         return None
     return _index_rows_by_agent(rows)
-
-
-def _index_rows_by_agent(rows: list[dict]) -> dict[str, list[dict]]:
-    """Single keying site for both indexes — a key drift silently matches nothing."""
-    index: dict[str, list[dict]] = {}
-    for row in rows:
-        index.setdefault(_canon_agent_key(row.get("agent") or ""), []).append(row)
-    return index
-
-
-def find_covered_pattern_rows(
-    proposal_label: str,
-    agent: str,
-    rows_by_agent: dict[str, list[dict]],
-) -> list[int]:
-    """Row ids of `agent`'s stored pattern rows that `proposal_label` covers.
-
-    Reuses the shipped _covers_pattern_label matcher by name — the matcher
-    already handles both the legacy numeric form and the consolidated
-    multi-signal form, and already canonicalizes a display-remapped constituent
-    back to its stored signature core.
-
-    Resolution is PER-AGENT, which is what absorbs the forked legacy signature
-    core: each agent's label was generated from that agent's own rows, so needle
-    and haystack are always on the same side of the fork. Cross-fork containment
-    is false in both directions by design — the shared matcher is NOT loosened
-    to bridge it, because its three other consumers all terminalize on a match.
-
-    A shape the matcher cannot resolve yields an empty list, never a guess.
-    """
-    covered: list[int] = []
-    for row in rows_by_agent.get(_canon_agent_key(agent), ()):
-        signature = row.get("pattern_signature") or ""
-        # signature = "<label>|<agent>" (aggregator UPSERT contract).
-        if _covers_pattern_label(signature.rsplit("|", 1)[0], proposal_label):
-            covered.append(row["id"])
-    return covered
 
 
 def _fetch_applied_for_discharge() -> list[tuple] | None:
@@ -13339,31 +12015,6 @@ def _warn_stranded_link(
         )
 
 
-def _get_uncovered_cause(
-    label: str,
-    agent: str,
-    coverage_by_agent: dict[str, list[dict]] | None,
-) -> tuple[str, list[dict]]:
-    """Cause token for a proposal that matched no intake row, plus the rows it covers.
-
-    Terminal-only coverage is the expected aftermath of a pattern parked before
-    its proposal applied; a non-terminal covering row means the intake read lost it.
-    """
-    if coverage_by_agent is None:
-        return DISCHARGE_EVENT_READ_FAILED, []
-    covered_ids = set(find_covered_pattern_rows(label, agent, coverage_by_agent))
-    covering = [
-        row
-        for row in coverage_by_agent.get(_canon_agent_key(agent), ())
-        if row["id"] in covered_ids
-    ]
-    if not covering:
-        return DISCHARGE_EVENT_UNRESOLVED, []
-    if all(row.get("status") in PATTERN_TERMINAL_STATUSES for row in covering):
-        return DISCHARGE_EVENT_COVERED_TERMINAL, covering
-    return DISCHARGE_EVENT_INTAKE_MISS, covering
-
-
 # -- Parked-pattern apply guard ----------------------------------------------
 
 # Head of every guarded-reject rationale. classify_failure_rationale prefix-tests it and
@@ -13373,30 +12024,6 @@ _PARKED_PATTERN_REASON = "covering pattern parked before apply"
 # Actor token from the same closed set. The guard stamps WHO moved the row; the
 # verdict instant stays unwritten, since nothing here adjudicated it.
 _PARKED_PATTERN_ACTOR = "daemon-cycle-parked-guard"
-
-
-def find_parked_proposals(
-    triples: list[dict],
-    coverage_by_agent: dict[str, list[dict]],
-) -> list[dict]:
-    """Selected proposals whose covered pattern rows are all terminal, with those rows.
-
-    Parked = _get_uncovered_cause yields its covered-terminal cause: an empty covered
-    set or any non-terminal covered row applies as before.
-    """
-    parked: list[dict] = []
-    for triple in triples:
-        proposal_id = int(triple["proposal_id"])
-        cause, covering = _get_uncovered_cause(
-            triple.get("pattern_label") or "",
-            triple.get("pattern_agent") or "",
-            coverage_by_agent,
-        )
-        if cause != DISCHARGE_EVENT_COVERED_TERMINAL:
-            continue
-        rows = [{"id": row["id"], "status": row["status"]} for row in covering]
-        parked.append({"proposal_id": proposal_id, "rows": rows})
-    return parked
 
 
 def update_parked_proposal_status(parked: list[dict]) -> list[int]:
@@ -14137,33 +12764,6 @@ MANIFEST = SimpleNamespace(
 )
 MANIFEST_SPOOL_CLOSED_EVAL_RESULT = "manifest-spool-closed"
 
-# Optional, not `str | None`: an install's CLT python3 3.9 cannot evaluate the union.
-# arm, salt id, delivered, delivered hash — all None on a line predating the fields.
-ManifestExposure = tuple[Optional[int], Optional[int], Optional[bool], Optional[str]]  # noqa: UP045
-
-
-class ManifestRow(NamedTuple):
-    """One MANIFEST line in core.spawn_manifest column order, the spool column excluded."""
-
-    line_offset: int
-    agent_id: str | None
-    agent_type: str
-    session_id: str | None
-    started_at: datetime
-    ctx_bytes: int
-    blocks: str
-    arm: int | None
-    salt_id: int | None
-    delivered: bool | None
-    delivered_hash: str | None
-
-
-class StoredManifestRow(NamedTuple):
-    """A row read back from core.spawn_manifest, with the spool that names its line."""
-
-    spool: str
-    row: ManifestRow
-
 
 class ManifestExposureAbsent(Exception):
     """core.spawn_manifest has no exposure columns: no stored row says what was delivered."""
@@ -14173,67 +12773,6 @@ class ManifestExposureAbsent(Exception):
             "core.spawn_manifest has no exposure columns "
             f"(apply migration {MANIFEST.EXPOSURE_MIGRATION})"
         )
-
-
-@dataclass
-class ManifestSpoolClose:
-    """One spool's final re-read, recorded at its unlink."""
-
-    spool: str
-    lines_read: int
-    rows_present: int
-
-
-@dataclass
-class DeliveryBinding:
-    """One ingest's open-A/A state for its delivered rows: read at the first, voided at most once."""
-
-    agents_dir: Path
-    is_read: bool = False
-    roster: frozenset[str] = frozenset()  # roster agents in the hook_path_safe_key form
-    latest: AaStart | None = None
-    fault: str | None = None  # set → no row is bound this ingest
-    is_voided: bool = False
-    trials: dict[str, TrialBinding] = field(default_factory=dict)  # agent → its open live trial
-    voided: set[str] = field(default_factory=set)  # trial keys voided this ingest
-
-
-class TrialBinding(NamedTuple):
-    """An open live trial as the ingest binds to it."""
-
-    agent: str
-    key: str
-    pattern_id: int | None
-    text_sha256: str | None
-    committed_at: datetime  # the pre-registration's recorded_at
-    started_at: datetime | None  # None = no start record readable
-
-
-class SaltRows(NamedTuple):
-    """One salt read: the A/A salt ids, and each decided live pre-registration's (agent, hash)."""
-
-    aa_ids: frozenset[int]
-    decided: dict[int, tuple[str, str | None]]
-
-
-class TrialVoid(NamedTuple):
-    """A trial-leg foreign-hash void, named by the delivered row that voids the trial."""
-
-    key: str
-    agent: str
-    pattern_id: int | None
-    text_sha256: str | None  # None = no hash the hook recorded
-    spool: str
-    line_offset: int
-
-
-@dataclass
-class ManifestIngest:
-    """One cycle's ingest: ``status`` is ``ok`` or ``skipped:<reason>``."""
-
-    status: str
-    closed: list[ManifestSpoolClose] = field(default_factory=list)
-    rotated_to: str | None = None
 
 
 def get_manifest_log_path() -> Path:
@@ -14550,13 +13089,6 @@ def _log_trial_filing(spool: str, rows: list[ManifestRow], binding: DeliveryBind
             f"[daemon-cycle] INFO: manifest binding — trial {trial.key}: {len(bound)} delivered "
             f"row(s) of {spool} bound, {filed} filed at its start, {len(bound) - filed} in no arm\n"
         )
-
-
-class UnjudgedRows(NamedTuple):
-    """An ingest's delivered rows the racing predicate judges."""
-
-    foreign: list[ManifestRow]  # in an open trial, another hash than the trial's
-    outside: list[ManifestRow]  # bound to no open trial or A/A
 
 
 def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
@@ -15740,15 +14272,6 @@ def build_patch_result(
         generator_input_version=GENERATOR_INPUT_VERSION,
         preregistration_payload=preregistration_payload,
     )
-
-
-class TrialCandidate(NamedTuple):
-    """A routed candidate's inputs to its live pre-registration."""
-
-    lead_pattern: Pattern
-    route: tuple[str, str]  # (approval tier, status)
-    diff: str
-    target: Path  # the agent body the apply lands the diff on
 
 
 def _get_bound_preregistration_payload(

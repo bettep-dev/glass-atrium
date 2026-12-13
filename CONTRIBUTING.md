@@ -57,6 +57,14 @@ AutoAgent Python suites (pure stdlib, no third-party deps):
 python3 -m unittest discover -s autoagent/test -p 'test_*.py' -v
 ```
 
+Python lint and type check (CI pins the versions in the `gate-lint` job; the rule set is
+`ruff.toml`, the type-checked modules and settings are `mypy.ini`):
+
+```sh
+ruff check .
+mypy
+```
+
 Monitor typecheck + tests (Playwright chromium; run `oss-db-setup.sh` first,
 see above). The suite refuses to run against the live database, so point
 `MONITOR_TEST_DATABASE_URL` at a test-only one — create it once, migrate it,
