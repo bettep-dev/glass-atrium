@@ -375,8 +375,12 @@ ga_init_env() {
   # (atrium_pg_socket_dir): GA_PG_SOCKET when set, else /tmp on macOS and the detected directory (default
   # /var/run/postgresql) on Linux. The DB setup this engine delegates to receives the same value. A suite
   # sets GA_PG_SOCKET to a scratch directory so clear_unmanaged_pg_orphan can never reach a live socket.
-  PG_SOCKET="$(atrium_pg_socket_dir)"
-  readonly PG_SOCKET
+  # Resolved into a local first, then bound by the readonly builtin itself: a caller that already holds a
+  # readonly PG_SOCKET (the E2E bootstrap sources this engine in a subshell) gets a reported, non-fatal
+  # refusal from the builtin, where a plain assignment to that name would abort ga_init_env.
+  local _pg_socket_dir
+  _pg_socket_dir="$(atrium_pg_socket_dir)"
+  readonly PG_SOCKET="${_pg_socket_dir}"
 
   # fakechat port-cleanup lib — the shared, STRICTLY PORT-SCOPED fakechat_free_port
   # helper consumed by kill_daemon_tmux_sessions (retirement routine + uninstall teardown) to reap
