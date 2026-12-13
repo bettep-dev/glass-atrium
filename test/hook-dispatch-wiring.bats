@@ -8,6 +8,11 @@
 # hook bound twice, and a repeat run writes nothing. is_hook_bound (the doctor's and the wire loop's
 # lookup) reports a dispatched row bound exactly when its dispatcher is.
 #
+# The switch is read as: true = on, anything else = what config.toml.example states for the key (the
+# default). The existing-install rows start from a wired settings.json that carries the user's own
+# keys and hooks and turn the switch each way: one copy of the file as it was, the same Atrium
+# bindings a fresh wiring gives, a repeat run that writes nothing, and a doctor with nothing to report.
+#
 # Every assertion is gated `|| return 1` (a bare mid-body [[ ]] does not fail a test on bash 3.2).
 #
 # Run via: bats test/hook-dispatch-wiring.bats
@@ -21,12 +26,19 @@ REAL_GA="${GA}/glass-atrium"
 source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
+  load 'lib/bats-db-seal'
+  ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${REAL_GA}" ]] || skip "glass-atrium not found: ${REAL_GA}"
   TARGET="$(mktemp -d -t ga-dispatch-wiring-bats.XXXXXX)"
   SETTINGS="${TARGET}/settings.json"
   CONFIG="${TARGET}/config.toml"
   printf '{}\n' >"${SETTINGS}"
+  # the doctor rows read only the hook-binding and integrity lines: skip the manifest hashing, the
+  # live auth self-test and the daemon-report scan through their test seams
+  mkdir -p "${TARGET}/bin" "${TARGET}/empty-reports" "${TARGET}/data/logs" "${TARGET}/data/data"
+  printf '#!/bin/bash\necho OK\n' >"${TARGET}/bin/claude"
+  chmod +x "${TARGET}/bin/claude"
 }
 
 teardown() {
@@ -44,6 +56,50 @@ set_switch() {
 
 wire() {
   run env GA_TARGET_HOME="${TARGET}" GA_CONFIG_TOML="${CONFIG}" "${REAL_GA}" wire-hooks
+}
+
+doctor() {
+  run env GA_TARGET_HOME="${TARGET}" GA_CONFIG_TOML="${CONFIG}" GA_DATA_ROOT="${TARGET}/data" \
+    GA_GENERATE_MANIFEST="${TARGET}/no-such-manifest-gen" GA_AUTH_CLAUDE_BIN="${TARGET}/bin/claude" \
+    DOCTOR_AUTH_REPORTS_DIR="${TARGET}/empty-reports" "${REAL_GA}" doctor
+}
+
+# The copies of settings.json wire-hooks has left beside it, one per line, sorted.
+backups() {
+  find "${TARGET}" -name 'settings.json.ga-*' | LC_ALL=C sort
+}
+
+# Every Atrium binding as "event<TAB>matcher<TAB>basename<TAB>options", sorted: what a wiring is,
+# whatever order its groups were written in.
+atrium_bindings() {
+  jq -r '.hooks // {} | to_entries[] | .key as $ev | .value[] | (.matcher // "") as $m | (.hooks // [])[]
+    | select(.command | test("/\\.glass-atrium/hooks/"))
+    | [$ev, $m, (.command | split("/") | last), (del(.type, .command) | tojson)] | @tsv' "${SETTINGS}" | LC_ALL=C sort
+}
+
+# A settings.json wired with switch $1 from nothing; its Atrium bindings go to file $2.
+fresh_bindings() {
+  printf '{}\n' >"${SETTINGS}"
+  set_switch "$1"
+  wire
+  [[ "${status}" -eq 0 ]] || return 1
+  atrium_bindings >"$2"
+}
+
+# The user's own additions to a wired settings.json: a top-level key, a hook inside the first group
+# of each dispatchable event, and a group of their own.
+add_user_content() {
+  jq '.model = "user-pinned"
+    | .hooks.PreToolUse[0].hooks += [{"type":"command","command":"~/my-hooks/mine.sh"}]
+    | .hooks.PostToolUse += [{"matcher":"Bash","hooks":[{"type":"command","command":"~/my-hooks/post.sh"}]}]' \
+    "${SETTINGS}" >"${SETTINGS}.t"
+  mv -f -- "${SETTINGS}.t" "${SETTINGS}"
+}
+
+user_content_intact() {
+  [[ "$(jq -r '.model' "${SETTINGS}")" == "user-pinned" ]] || return 1
+  [[ "$(jq -r '[.hooks.PreToolUse[].hooks[].command | select(. == "~/my-hooks/mine.sh")] | length' "${SETTINGS}")" -eq 1 ]] || return 1
+  [[ "$(jq -r '[.hooks.PostToolUse[] | select(.matcher == "Bash") | .hooks[].command | select(. == "~/my-hooks/post.sh")] | length' "${SETTINGS}")" -eq 1 ]] || return 1
 }
 
 # Atrium command basenames under event $1, one per line, sorted (dups kept, so a double bind shows).
@@ -150,4 +206,143 @@ expected_count() {
     is_hook_bound PreToolUse block-dangerous-commands.sh Bash
   ' _ "${GA}"
   [[ "${output}" == $'no\nyes' ]] || return 1
+}
+
+@test "default: an absent table, an absent key and an unreadable value wire what the example config states" {
+  local stated variant
+  stated="$(awk '/^\[hooks\]/{f=1;next} /^\[/{f=0} f && /^dispatch[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); print; exit}' "${GA}/config.toml.example")"
+  [[ "${stated}" == "true" || "${stated}" == "false" ]] || {
+    echo "config.toml.example [hooks] dispatch reads '${stated}'"
+    return 1
+  }
+  fresh_bindings "${stated}" "${TARGET}/stated.tsv" || return 1
+  [[ -s "${TARGET}/stated.tsv" ]] || return 1
+  for variant in absent 'table' 'dispatch = "sometimes"' 'dispatch = 1' 'dispatch ='; do
+    printf '{}\n' >"${SETTINGS}"
+    case "${variant}" in
+      absent) set_switch absent ;;
+      table) printf '[meta]\ntimezone = "auto"\n\n[hooks]\n' >"${CONFIG}" ;;
+      *) printf '[meta]\ntimezone = "auto"\n\n[hooks]\n%s\n' "${variant}" >"${CONFIG}" ;;
+    esac
+    wire
+    [[ "${status}" -eq 0 ]] || return 1
+    atrium_bindings >"${TARGET}/got.tsv"
+    cmp -s "${TARGET}/stated.tsv" "${TARGET}/got.tsv" || {
+      echo "config variant '${variant}' wires differently from dispatch = ${stated}"
+      return 1
+    }
+  done
+}
+
+@test "existing install, switch turned on: one copy of the old file, the fresh dispatched wiring, then nothing to do" {
+  fresh_bindings true "${TARGET}/fresh-on.tsv" || return 1
+  # an install wired before the switch existed: per-hook rows, no [hooks] key written by anyone
+  printf '{}\n' >"${SETTINGS}"
+  set_switch false
+  wire
+  add_user_content
+  cp -p -- "${SETTINGS}" "${TARGET}/before.json"
+  local had new
+  had="$(backups)"
+  sleep 1 # backup names carry a one-second stamp
+  set_switch true
+  wire
+  [[ "${status}" -eq 0 ]] || return 1
+  new="$(comm -13 <(printf '%s\n' "${had}") <(backups))"
+  [[ "$(grep -c . <<<"${new}")" -eq 1 && "${new}" == *"settings.json.ga-dispatch-backup."* ]] || {
+    echo "copies taken by the switch: ${new:-none}"
+    return 1
+  }
+  cmp -s "${new}" "${TARGET}/before.json" || return 1
+  atrium_bindings >"${TARGET}/got.tsv"
+  cmp -s "${TARGET}/fresh-on.tsv" "${TARGET}/got.tsv" || {
+    diff "${TARGET}/fresh-on.tsv" "${TARGET}/got.tsv"
+    return 1
+  }
+  user_content_intact || return 1
+  [[ "${output}" == *"RESTART REQUIRED"* ]] || return 1
+  # again: nothing written, nothing copied, nothing announced
+  cp -p -- "${SETTINGS}" "${TARGET}/first.json"
+  had="$(backups)"
+  wire
+  [[ "${status}" -eq 0 ]] || return 1
+  cmp -s "${SETTINGS}" "${TARGET}/first.json" || return 1
+  [[ "$(backups)" == "${had}" && "${output}" != *"RESTART REQUIRED"* ]] || return 1
+}
+
+@test "existing install, switch turned back off: every row returns as a fresh per-hook wiring has it, then nothing to do" {
+  fresh_bindings false "${TARGET}/fresh-off.tsv" || return 1
+  printf '{}\n' >"${SETTINGS}"
+  set_switch true
+  wire
+  add_user_content
+  cp -p -- "${SETTINGS}" "${TARGET}/before.json"
+  local had new
+  had="$(backups)"
+  sleep 1
+  set_switch false
+  wire
+  [[ "${status}" -eq 0 ]] || return 1
+  new="$(comm -13 <(printf '%s\n' "${had}") <(backups))"
+  # one copy before the dispatchers go, one before the rows are added back
+  [[ "$(grep -c 'settings.json.ga-dispatch-backup\.' <<<"${new}")" -eq 1 && "$(grep -c 'settings.json.ga-backup\.' <<<"${new}")" -eq 1 &&
+    "$(grep -c . <<<"${new}")" -eq 2 ]] || {
+    echo "copies taken by the switch: ${new:-none}"
+    return 1
+  }
+  cmp -s "$(grep 'ga-dispatch-backup' <<<"${new}")" "${TARGET}/before.json" || return 1
+  atrium_bindings >"${TARGET}/got.tsv"
+  cmp -s "${TARGET}/fresh-off.tsv" "${TARGET}/got.tsv" || {
+    diff "${TARGET}/fresh-off.tsv" "${TARGET}/got.tsv"
+    return 1
+  }
+  user_content_intact || return 1
+  [[ "${output}" == *"RESTART REQUIRED"* ]] || return 1
+  cp -p -- "${SETTINGS}" "${TARGET}/first.json"
+  had="$(backups)"
+  wire
+  [[ "${status}" -eq 0 ]] || return 1
+  cmp -s "${SETTINGS}" "${TARGET}/first.json" || return 1
+  [[ "$(backups)" == "${had}" && "${output}" != *"RESTART REQUIRED"* ]] || return 1
+}
+
+@test "doctor: after wire-hooks has applied the switch, each way, no hook is dormant and no binding drifts" {
+  local mode
+  for mode in true false true; do
+    set_switch "${mode}"
+    wire
+    [[ "${status}" -eq 0 ]] || return 1
+    doctor
+    [[ "${output}" != *"NOT bound"* && "${output}" != *"dormant hook binding(s)"* && "${output}" != *"NOT wired"* ]] || {
+      echo "dispatch = ${mode}: $(grep -E 'NOT bound|dormant|NOT wired' <<<"${output}" | head -5)"
+      return 1
+    }
+    [[ "${output}" != *"binding DRIFT"* && "${output}" != *"switch not applied"* ]] || {
+      echo "dispatch = ${mode}: $(grep -E 'binding DRIFT|switch not applied' <<<"${output}" | head -5)"
+      return 1
+    }
+    if [[ "${mode}" == "true" ]]; then
+      [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash) — run by dispatch-pretooluse.sh"* ]] || return 1
+    else
+      [[ "${output}" != *"run by dispatch-"* ]] || return 1
+      [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash)"* ]] || return 1
+    fi
+  done
+}
+
+@test "doctor: a switch wire-hooks has not applied yet reads as pending, with every hook still bound" {
+  local mode other
+  for mode in true false; do
+    if [[ "${mode}" == "true" ]]; then other=false; else other=true; fi
+    printf '{}\n' >"${SETTINGS}"
+    set_switch "${other}"
+    wire
+    set_switch "${mode}"
+    doctor
+    [[ "$(grep -c "hook dispatch switch not applied" <<<"${output}")" -eq 2 ]] || {
+      echo "dispatch = ${mode} over a wiring made with ${other}: $(grep -c "switch not applied" <<<"${output}") pending line(s)"
+      return 1
+    }
+    [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
+  done
 }

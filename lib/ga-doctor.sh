@@ -146,7 +146,7 @@ run_doctor() {
         bound_seen="${bound_seen} ${pre_hook} "
       fi
     done
-    local binding event hook matcher hook_path
+    local binding event hook matcher hook_path via
     for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
       IFS=$'\t' read -r event hook matcher <<<"${binding}"
       # matcher-scoped check so the same hook bound under two matchers (e.g. validate-secret-scan.sh
@@ -154,7 +154,10 @@ run_doctor() {
       # is_hook_bound is a stdout verdict (exits 0) → SC2311 masking intentional (no file-scope set -e).
       # shellcheck disable=SC2310,SC2311,SC2312
       if [[ "$(is_hook_bound "${event}" "${hook}" "${matcher}")" == "yes" ]]; then
-        log "  ok   : hook bound — ${event} -> ${hook} (matcher=${matcher:-<none>})"
+        via=""
+        # shellcheck disable=SC2310,SC2311,SC2312
+        [[ "$(is_event_dispatched "${event}")" != "yes" ]] || via=" — run by $(get_hook_dispatcher "${event}")"
+        log "  ok   : hook bound — ${event} -> ${hook} (matcher=${matcher:-<none>})${via}"
         # mode is a per-FILE property (the binding is per-tuple), so a hook wired under two matchers
         # reports ONE executability line — the seen-list is a bash-3.2-safe substring set (no assoc arrays).
         hook_path="${GA_ROOT}/hooks/${hook}"
@@ -171,6 +174,8 @@ run_doctor() {
         unbound=$((unbound + 1))
       fi
     done
+    # shellcheck disable=SC2311  # stdout = the count of bound-yet-inert dispatchers
+    nonexec=$((nonexec + $(_doctor_report_hook_dispatchers)))
   fi
   # two CLASS-SCOPED aggregates so a mixed run (a facet miss AND a genuinely unbound hook) reports
   # both truthfully — one flattened line would either mislabel the facet or suppress the remedy the
@@ -1821,6 +1826,34 @@ _drop_window_cutoff_date() {
   return 1
 }
 
+# Per-event dispatchers (HOOK_DISPATCHERS), read-only. Two things the per-row loop cannot say:
+#   * a bound dispatcher whose file lacks the executable bit runs none of its event's rows — the same
+#     bound-yet-inert class as a wired hook without it, so it is a FAIL line and counts (stdout);
+#   * the wiring that is live differs from config.toml [hooks] dispatch (edited, or a release default
+#     changed, and `wire-hooks` has not run since). The hooks run either way, so this is a report-only
+#     line with the command that applies the switch — no counter, no warning total.
+_doctor_report_hook_dispatchers() {
+  local row event dispatcher path mode live nonexec=0
+  # shellcheck disable=SC2311,SC2312
+  mode="$(get_hook_dispatch_mode)"
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r event dispatcher <<<"${row}"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+    live="$(is_event_dispatched "${event}")"
+    path="${GA_ROOT}/hooks/${dispatcher}"
+    if [[ "${live}" == "yes" && -f "${path}" && ! -x "${path}" ]]; then
+      log "  FAIL : hook dispatcher wired but NOT executable — ${path} (DORMANT: no ${event} hook can run)"
+      nonexec=$((nonexec + 1))
+    fi
+    if [[ "${mode}" == "on" && "${live}" != "yes" ]]; then
+      log "  info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but ${event} is still wired hook by hook (those hooks run as before). Run 'glass-atrium wire-hooks', then start a NEW session."
+    elif [[ "${mode}" != "on" && "${live}" == "yes" ]]; then
+      log "  info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but ${event} still runs through ${dispatcher} (it runs every ${event} hook). Run 'glass-atrium wire-hooks', then start a NEW session."
+    fi
+  done
+  printf '%d\n' "${nonexec}"
+}
+
 # Days a hook-rewire marker is reported before doctor retires it. Window length is the ONLY thing
 # that clears the marker (see the helper below).
 GA_REWIRE_NOTICE_WINDOW_DAYS="${GA_REWIRE_NOTICE_WINDOW_DAYS:-7}"
@@ -2574,23 +2607,37 @@ get_hook_binding_drift() {
 }
 
 # EXPECTED_HOOK_BINDINGS as `event<US>hook<US>matcher` keys, the get_live_hook_bindings key form.
+# A dispatched event (is_event_dispatched: its HOOK_DISPATCHERS command is bound) is expected to hold
+# that one command with no matcher in place of its rows, the shape sync_hook_dispatchers writes.
 _get_expected_binding_keys() {
-  local binding event hook matcher
+  local binding event hook matcher row dispatcher
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r event dispatcher <<<"${row}"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+    [[ "$(is_event_dispatched "${event}")" != "yes" ]] || printf '%s\x1f%s\x1f\n' "${event}" "${dispatcher}"
+  done
   for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
     IFS=$'\t' read -r event hook matcher <<<"${binding}"
+    # shellcheck disable=SC2310,SC2311,SC2312
+    [[ "$(is_event_dispatched "${event}")" != "yes" ]] || continue
     printf '%s\x1f%s\x1f%s\n' "${event}" "${hook}" "${matcher}"
   done
 }
 
 # Live keys ($2) the expected keys ($1) do not list: altered when the table binds that hook under that
-# event with another matcher, else surplus. Logs each; stdout = the count.
+# event with another matcher, doubled when the event's bound dispatcher already runs that hook, else
+# surplus. Logs each; stdout = the count.
 _get_extra_binding_count() {
-  local key event hook matcher count=0
+  local key event hook matcher dispatcher count=0
   while IFS= read -r key; do
     [[ -n "${key}" ]] || continue
     grep -Fxq -- "${key}" <<<"$1" && continue
     IFS=$'\x1f' read -r event hook matcher <<<"${key}"
-    if [[ $'\n'"$1" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]]; then
+    dispatcher="$(get_hook_dispatcher "${event}")"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdicts, always exit 0
+    if [[ -n "${dispatcher}" && "$(is_event_dispatched "${event}")" == "yes" && "$(_is_expected_event_hook "${event}" "${hook}")" == "yes" ]]; then
+      log "  warn : binding DRIFT — binding doubled: ${event} ${hook} (matcher '${matcher}') is bound beside ${dispatcher}, which already runs it — the hook runs twice per call; 'glass-atrium wire-hooks' drops the extra binding"
+    elif [[ $'\n'"$1" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]]; then
       log "  warn : binding DRIFT — binding altered: ${event} ${hook} bound under matcher '${matcher}', which EXPECTED_HOOK_BINDINGS does not list for it"
     else
       log "  warn : binding DRIFT — binding surplus: ${event} ${hook} (matcher '${matcher}') is not in EXPECTED_HOOK_BINDINGS"
@@ -2598,6 +2645,19 @@ _get_extra_binding_count() {
     count=$((count + 1))
   done <<<"$2"
   printf '%d\n' "${count}"
+}
+
+# "yes" when EXPECTED_HOOK_BINDINGS binds basename $2 under event $1 with any matcher, else "no".
+_is_expected_event_hook() {
+  local binding event hook
+  for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
+    IFS=$'\t' read -r event hook _ <<<"${binding}"
+    if [[ "${event}" == "$1" && "${hook}" == "$2" ]]; then
+      printf 'yes\n'
+      return 0
+    fi
+  done
+  printf 'no\n'
 }
 
 # Declared option keys (EXPECTED_HOOK_BINDING_OPTIONS) whose live value differs on an Atrium command; a key no row

@@ -7,18 +7,30 @@
 # Matcher-scoped (command-WITHIN-matcher): a non-empty 3rd arg counts only hook-groups whose matcher EQUALS it, tracking each (event, matcher, basename) tuple independently — REQUIRED so one hook binds under two matchers (validate-secret-scan.sh on Write|Edit AND Bash). Absent matcher key ≡ empty-string matcher.
 # DF-28 truth-up: the empty-3rd-arg branch is NOT "matcher ignored" — it matches the basename ONLY within the empty/absent-matcher hook-group (a matcher-less registration: SessionStart/SubagentStop groups, advisory-subagent-budget.sh, validate-output.sh — each stored with no matcher key). A hook bound under a NON-empty matcher is deliberately NOT matched by an empty-arg query, mirroring the exact (event, matcher, basename) tuple scoping of the non-empty branch.
 # Always exits 0 (stdout verdict, like is_never_touch) so the ERR trap is inert.
-# Dispatch mode (config.toml [hooks] dispatch = true): a row of an event that has a dispatcher
-# (HOOK_DISPATCHERS) counts as bound when that dispatcher is bound with no matcher, because the
-# dispatcher runs the row; the row's own command is then deliberately absent (sync_hook_dispatchers).
+# Dispatched events: a row of an event whose dispatcher (HOOK_DISPATCHERS) is bound counts as bound,
+# because the dispatcher runs every row of its event whatever config.toml says; the row's own command
+# is then deliberately absent (sync_hook_dispatchers). The verdict follows the wiring that is live, not
+# the [hooks] dispatch switch, so a switch `wire-hooks` has not applied yet never reads as an unbound
+# hook (the doctor reports that state on its own line).
 is_hook_bound() {
-  local dispatcher
-  dispatcher="$(get_hook_dispatcher "$1")"
   # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdicts, always exit 0
-  if [[ -n "${dispatcher}" && "$(get_hook_dispatch_mode)" == "on" ]]; then
-    is_command_bound "$1" "${dispatcher}" ""
+  if [[ "$(is_event_dispatched "$1")" == "yes" ]]; then
+    printf 'yes\n'
     return 0
   fi
   is_command_bound "$@"
+}
+
+# "yes" when event $1 has a dispatcher (HOOK_DISPATCHERS) and SETTINGS_JSON binds it with no matcher,
+# else "no". Read-only, always exits 0.
+is_event_dispatched() {
+  local dispatcher
+  dispatcher="$(get_hook_dispatcher "$1")"
+  if [[ -z "${dispatcher}" ]]; then
+    printf 'no\n'
+    return 0
+  fi
+  is_command_bound "$1" "${dispatcher}" ""
 }
 
 # The (event, basename, matcher) lookup behind is_hook_bound, without the dispatch-mode substitution.
@@ -96,10 +108,11 @@ get_hook_dispatch_mode() {
 # matcher, at COMMAND granularity — a sibling command (user-owned or another Atrium hook) and every
 # group key survive; a group the drop emptied goes, and an event key it emptied is pruned (a
 # pre-existing empty [] stays). Same contract as reconcile_stale_hook_matchers: atomic (temp + jq
-# re-validate + mv, RENDER_TMP trap-swept), lazily backed up, values passed via --arg only, a no-op writes nothing.
+# re-validate + mv, RENDER_TMP trap-swept), lazily backed up (put_dispatch_backup), values passed via
+# --arg only, a no-op writes nothing.
 # Dropped command count → GA_DROPPED_COMMANDS (a stdout return would put each die in a subshell).
 drop_event_hook_commands() {
-  local ev="$1" bases_json before after group_before group_after backup
+  local ev="$1" bases_json before after group_before group_after
   GA_DROPPED_COMMANDS=0
   [[ -f "${SETTINGS_JSON}" && -n "$2" ]] || return 0
   bases_json="$(printf '%s\n' "$2" | jq -R . | jq -sc 'map(select(length > 0))')"
@@ -147,14 +160,24 @@ drop_event_hook_commands() {
     fi
     mv -f -- "${pruned}" "${RENDER_TMP}"
   fi
-  backup="${SETTINGS_JSON}.ga-dispatch-backup.$(date +%Y%m%d-%H%M%S)"
-  if [[ ! -e "${backup}" ]]; then
-    cp -p -- "${SETTINGS_JSON}" "${backup}"
-    log "drop_event_hook_commands: backed up settings.json -> ${backup}"
-  fi
+  put_dispatch_backup
   mv -f -- "${RENDER_TMP}" "${SETTINGS_JSON}"
   RENDER_TMP=""
   GA_DROPPED_COMMANDS=$((before - after))
+}
+
+# Copy settings.json aside before the dispatch switch's first write of a run; later writes of the same
+# run reuse that copy, so one run leaves one image of the file as it was before the switch touched it.
+# Distinct suffix from wire_hooks' own backup, like the other reconcile passes. sync_hook_dispatchers
+# clears GA_DISPATCH_BACKUP at its start.
+put_dispatch_backup() {
+  [[ -z "${GA_DISPATCH_BACKUP:-}" ]] || return 0
+  GA_DISPATCH_BACKUP="${SETTINGS_JSON}.ga-dispatch-backup.$(date +%Y%m%d-%H%M%S)"
+  # a copy an earlier run took within the same second is the older image: kept, never overwritten
+  if [[ ! -e "${GA_DISPATCH_BACKUP}" ]]; then
+    cp -p -- "${SETTINGS_JSON}" "${GA_DISPATCH_BACKUP}"
+    log "sync_hook_dispatchers: backed up settings.json -> ${GA_DISPATCH_BACKUP}"
+  fi
 }
 
 # Bring the PreToolUse/PostToolUse wiring in line with the dispatch switch (get_hook_dispatch_mode).
@@ -162,10 +185,12 @@ drop_event_hook_commands() {
 #         Atrium commands (every basename its EXPECTED_HOOK_BINDINGS rows name), so no hook runs twice;
 #   off → drop the dispatcher commands; the wire loop then binds the rows one by one.
 # The dispatcher is bound BEFORE the per-hook commands are dropped, so the gates never go unbound.
-# Counts → GA_DISPATCH_ADDED / GA_DISPATCH_REMOVED (for note_hook_rewire).
+# One backup per run, taken before the first write (put_dispatch_backup); a run that changes nothing
+# takes none. Counts → GA_DISPATCH_ADDED / GA_DISPATCH_REMOVED (for note_hook_rewire).
 sync_hook_dispatchers() {
   GA_DISPATCH_ADDED=0
   GA_DISPATCH_REMOVED=0
+  GA_DISPATCH_BACKUP=""
   local mode row ev base binding b_event b_hook names cmd
   mode="$(get_hook_dispatch_mode)"
   for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
@@ -192,12 +217,7 @@ sync_hook_dispatchers() {
         RENDER_TMP=""
         die "sync_hook_dispatchers: merge produced invalid JSON for ${ev} -> ${base} — no mutation occurred"
       fi
-      local add_backup
-      add_backup="${SETTINGS_JSON}.ga-dispatch-backup.$(date +%Y%m%d-%H%M%S)"
-      if [[ ! -e "${add_backup}" ]]; then
-        cp -p -- "${SETTINGS_JSON}" "${add_backup}"
-        log "sync_hook_dispatchers: backed up settings.json -> ${add_backup}"
-      fi
+      put_dispatch_backup
       mv -f -- "${RENDER_TMP}" "${SETTINGS_JSON}"
       RENDER_TMP=""
       log "  wired dispatcher (dispatch on): ${ev} -> ${base}"
@@ -816,7 +836,7 @@ wire_hooks() {
     # is_hook_bound returns 0 by contract (stdout verdict) → masking intentional (SC2311 = the sourced-lib analog of SC2310; no file-scope set -e here).
     # shellcheck disable=SC2310,SC2311,SC2312
     if [[ "$(is_hook_bound "${event}" "${hook}" "${matcher}")" == "yes" ]]; then
-      if [[ "$(get_hook_dispatch_mode)" == "on" && -n "$(get_hook_dispatcher "${event}")" ]]; then
+      if [[ "$(is_event_dispatched "${event}")" == "yes" ]]; then
         log "  skip (run by $(get_hook_dispatcher "${event}")): ${event} -> ${hook} (matcher=${matcher:-<none>})"
       else
         log "  skip (already wired): ${event} -> ${hook} (matcher=${matcher:-<none>})"

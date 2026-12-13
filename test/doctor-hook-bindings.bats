@@ -462,6 +462,115 @@ drop_group() {
   [[ "${status}" -eq 0 ]]
 }
 
+# --- per-event dispatchers (lib/ga-env.sh HOOK_DISPATCHERS) -------------------
+#
+# With config.toml [hooks] dispatch = true, wire-hooks binds one dispatcher per PreToolUse /
+# PostToolUse event in place of that event's rows, and the dispatcher runs the rows. The doctor
+# judges the wiring that is live: a dispatched event's rows read bound through the dispatcher,
+# the integrity comparison expects the dispatcher and none of the rows, and a switch that
+# wire-hooks has not applied yet is one report-only line per event — never a dormant hook.
+
+# write_full_settings with PreToolUse and PostToolUse rewritten to the dispatched shape.
+write_dispatched_settings() {
+  write_full_settings
+  jq '.hooks.PreToolUse = [ { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/dispatch-pretooluse.sh" } ] } ]
+    | .hooks.PostToolUse = [ { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/dispatch-posttooluse.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+}
+
+# $1 = true | false: the [hooks] dispatch value the doctor run reads.
+set_dispatch_switch() {
+  export GA_CONFIG_TOML="${TARGET}/config.toml"
+  printf '[meta]\ntimezone = "auto"\n\n[hooks]\ndispatch = %s\n' "$1" >"${GA_CONFIG_TOML}"
+}
+
+@test "dispatch: dispatched events read every row bound through the dispatcher, with no binding drift" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash) — run by dispatch-pretooluse.sh"* ]] || return 1
+  [[ "${output}" == *"ok   : hook bound — PostToolUse -> validate-output.sh (matcher=<none>) — run by dispatch-posttooluse.sh"* ]] || return 1
+  # an event with no dispatcher keeps its plain line
+  [[ "${output}" == *"ok   : hook bound — Stop -> cost-tracker.sh (matcher=<none>)"$'\n'* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"dormant hook binding(s)"* ]] || return 1
+  [[ "${output}" != *"binding DRIFT"* && "${output}" != *"switch not applied"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: per-hook wiring with the switch off prints no dispatcher line (negative control)" {
+  make_ga_sandbox
+  write_full_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash)"$'\n'* ]] || return 1
+  [[ "${output}" != *"run by dispatch-"* && "${output}" != *"switch not applied"* ]] || return 1
+  [[ "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: switch on but still wired hook by hook -> one info line per event, no dormant hook, no drift" {
+  # an install whose config (or a release default) turned dispatch on before wire-hooks ran
+  make_ga_sandbox
+  write_full_settings
+  set_dispatch_switch true
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but PreToolUse is still wired hook by hook"* ]] || return 1
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but PostToolUse is still wired hook by hook"* ]] || return 1
+  [[ "$(grep -c "switch not applied" <<<"${output}")" -eq 2 ]] || return 1
+  [[ "${output}" == *"glass-atrium wire-hooks"* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: switch off but a dispatcher still bound -> one info line per event, no dormant hook, no drift" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but PreToolUse still runs through dispatch-pretooluse.sh"* ]] || return 1
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but PostToolUse still runs through dispatch-posttooluse.sh"* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: a row bound beside the dispatcher that already runs it reads as doubled" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  jq '.hooks.PreToolUse += [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/block-dangerous-commands.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"binding DRIFT — binding doubled: PreToolUse block-dangerous-commands.sh (matcher 'Bash') is bound beside dispatch-pretooluse.sh"* ]] || return 1
+  [[ "$(grep -c "binding DRIFT" <<<"${output}")" -eq 1 ]] || return 1
+  # a foreign hook beside the dispatcher is the user's own and is never read
+  write_dispatched_settings
+  jq '.hooks.PreToolUse += [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/my-hooks/mine.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" != *"binding DRIFT"* ]] || return 1
+}
+
+@test "dispatch: a bound dispatcher without the executable bit -> FAIL line naming it + non-zero verdict" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  chmod 644 "${GA_SANDBOX}/hooks/dispatch-posttooluse.sh"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"FAIL : hook dispatcher wired but NOT executable — ${GA_SANDBOX}/hooks/dispatch-posttooluse.sh (DORMANT: no PostToolUse hook can run)"* ]] || return 1
+  [[ "${output}" != *"dispatch-pretooluse.sh (DORMANT"* ]] || return 1
+  [[ "${output}" == *"doctor: FAIL"* && "${status}" -ne 0 ]] || return 1
+  # an unbound dispatcher's mode is never read: per-hook wiring, same chmod
+  write_full_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" != *"hook dispatcher wired but NOT executable"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
 # --- wired-roster ship invariants: git index mode + manifest membership -------
 #
 # Claude Code exec()s each wired command directly, so a wired-but-644 hook is silently
