@@ -12,13 +12,15 @@
 # workflow-root-synthesis, incl. the RACE flush-race retry). THIS suite proves the PERF property they
 # do not measure — a revert to the 4-open form would land 3-4 here and fail.
 #
-# Method: a sitecustomize.py shim on PYTHONPATH wraps builtins.open and appends one line to a counter
-# file for every open() whose path ends in the subagent transcript basename. CPython auto-imports
-# sitecustomize at interpreter startup, so the shim is active for the hook's python3 subprocess
-# WITHOUT touching production code. The parent-transcript T9 synthesis read (/nonexistent/parent.jsonl)
-# and the PG helper never open this basename, so the count isolates the subagent-transcript opens in
-# the main parser block. DB-free: PG is fail-opened (PGHOST → nonexistent socket); the assertion reads
-# the open counter + the stderr parse_tier diagnostic, no live DB required.
+# Method: a python3 stand-in on PATH runs the recorder's main parser script under a preamble that
+# wraps builtins.open and appends one line to a counter file for every open() whose path ends in the
+# subagent transcript basename; every other start reaches the real interpreter untouched. The hook
+# starts Python isolated and without site (-I -S), so PYTHONPATH and sitecustomize — the seam this
+# suite once instrumented through — no longer reach it, by design. Production code stays untouched.
+# The parent-transcript T9 synthesis read (/nonexistent/parent.jsonl) and the PG helper never open
+# this basename, so the count isolates the subagent-transcript opens in the main parser block.
+# DB-free: PG is fail-opened (PGHOST → nonexistent socket); the assertion reads the open counter +
+# the stderr parse_tier diagnostic, no live DB required.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/track-outcome.sh"
@@ -49,12 +51,14 @@ setup() {
   PAYLOAD_FILE="${PO_TMP}/payload.json"
   OPEN_COUNT_FILE="${PO_TMP}/opens.log"
 
-  # sitecustomize open()-counter shim (auto-imported by CPython's site machinery when on PYTHONPATH).
+  # open()-counter preamble + the PATH stand-in that applies it to the main parser script only.
   SHIM_DIR="${PO_TMP}/pyshim"
   mkdir -p "${SHIM_DIR}"
-  cat >"${SHIM_DIR}/sitecustomize.py" <<'PY'
+  cat >"${SHIM_DIR}/count_open.py" <<'PY'
 import builtins
 import os
+import runpy
+import sys
 
 _real_open = builtins.open
 _counter = os.environ.get("OPEN_COUNT_FILE", "")
@@ -74,7 +78,20 @@ def _counting_open(file, *a, **k):
 
 
 builtins.open = _counting_open
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
 PY
+  REAL_PY3="$(command -v python3)"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf '%s\n' 'for _a in "$@"; do'
+    printf '%s\n' '  case "${_a}" in'
+    printf '%s\n' "    */outcome-record-*.py) exec \"${REAL_PY3}\" -I -S \"${SHIM_DIR}/count_open.py\" \"\${_a}\" ;;"
+    printf '%s\n' '  esac'
+    printf '%s\n' 'done'
+    printf '%s\n' "exec \"${REAL_PY3}\" \"\$@\""
+  } >"${SHIM_DIR}/python3"
+  chmod +x "${SHIM_DIR}/python3"
 }
 
 teardown() {
@@ -168,7 +185,7 @@ run_hook() {
   : >"${OPEN_COUNT_FILE}"
   run env \
     HOME="${SANDBOX_HOME}" GA_DATA_ROOT="${SANDBOX_HOME}/.glass-atrium" \
-    PYTHONPATH="${SHIM_DIR}" \
+    PATH="${SHIM_DIR}:${PATH}" \
     PGHOST="/nonexistent-socket-xyzzy" \
     CLAUDE_GATE_INFLIGHT="" \
     OPEN_COUNT_FILE="${OPEN_COUNT_FILE}" \

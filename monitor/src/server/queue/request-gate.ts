@@ -1,8 +1,8 @@
-// Queue request gate: the Host allowlist (DNS-rebinding block) on every queue route, the page-origin leg on owner mutations.
+// Queue request gate: the Host allowlist (DNS-rebinding block) on every queue route, the page-origin leg on owner routes.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestAsyncHookHandler } from "fastify";
 
-import { MUTATION_METHODS, type PageOriginSignal, getPageOriginSignal } from "../request-guards.js";
+import { MUTATION_METHODS, type PageOriginSignal, getLoopbackPageOrigins, getPageOriginSignal, isPageRead } from "../request-guards.js";
 
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
 
@@ -37,13 +37,20 @@ export function buildHostAllowlistHook(port: number): onRequestAsyncHookHandler 
 }
 
 /**
- * Owner-mutation hook: 403 unless the request carries the monitor page's own origin signal.
+ * Owner-route hook: 403 unless the request carries the monitor page's own origin signal, reads included.
+ * An owner read returns every session's full id, the owner's answers and the lines a secret scan held back,
+ * so a caller that sends no page signal gets none of it.
  * Safe only behind the Host allowlist — a DNS-rebound page sends same-origin fetch metadata and is stopped by the Host check.
  */
 export function buildPageOriginHook(pageOrigins: ReadonlySet<string>): onRequestAsyncHookHandler {
   return async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!MUTATION_METHODS.has(request.method)) return;
-    const signal = getPageOriginSignal(request.headers, getListenerContext(request)?.getPageOrigins() ?? pageOrigins);
+    const origins = getListenerContext(request)?.getPageOrigins() ?? pageOrigins;
+    if (!MUTATION_METHODS.has(request.method)) {
+      if (isPageRead(request.headers, origins)) return;
+      request.log.warn({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner read refused: not from the monitor page");
+      return reply.code(403).send({ error: "not_page_origin" });
+    }
+    const signal = getPageOriginSignal(request.headers, origins);
     if (signal === null) {
       request.log.warn({ route: request.routeOptions?.url ?? request.url, method: request.method }, "owner mutation refused: not from the monitor page");
       return reply.code(403).send({ error: "not_page_origin" });
@@ -55,7 +62,7 @@ export function buildPageOriginHook(pageOrigins: ReadonlySet<string>): onRequest
 
 /** Origins the monitor page is served from: every allowlisted loopback name at the monitor port, plain http. */
 export function getPageOrigins(port: number): ReadonlySet<string> {
-  return new Set(LOOPBACK_HOSTNAMES.map((hostname) => `http://${hostname}:${port}`));
+  return getLoopbackPageOrigins(port);
 }
 
 // no context → the loopback instance, today's sets unchanged

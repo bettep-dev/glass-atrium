@@ -24,7 +24,7 @@ test("the fixed limits are the plan's values", () => {
     {
       preAuth: [60, 60_000],
       codePerAddress: [3, 60_000],
-      codeTotal: [10, 60_000],
+      codeTotal: [120, 60_000],
       failedSession: [20, 10 * 60_000, 15 * 60_000],
       deviceRequests: [600, 60_000],
       deviceMutations: [60, 60_000],

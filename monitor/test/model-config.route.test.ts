@@ -420,7 +420,7 @@ test("a model value outside the id pattern → 400 field-level error + zero writ
   ] as const;
   const daemonConfigBefore = readFileSync(daemonConfigPath, "utf8");
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": row.value } } });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": row.value } } });
     assert.strictEqual(res.statusCode, 400, row.name);
     assert.strictEqual((res.json() as { field: string }).field, "models.model.daemon_cycle_worker", row.name);
   }
@@ -431,7 +431,7 @@ test("a model value outside the id pattern → 400 field-level error + zero writ
 test("a bare alias PUT → 400 with remediation message", async () => {
   // The words still match FREE_TEXT_MODEL_PATTERN — only the explicit reject-list stands between a bare alias and a silent 200.
   for (const value of ["sonnet", "opus", "haiku"]) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": value } } });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": value } } });
     assert.strictEqual(res.statusCode, 400, `${value} must 400`);
     const body = res.json() as { error: string; field: string; reason: string };
     assert.strictEqual(body.field, "models.model.daemon_cycle_worker");
@@ -462,7 +462,7 @@ test("PUT: a key only another group knows → 400 naming the group-qualified fie
     },
   ];
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: row.payload });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: row.payload });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
     assert.deepStrictEqual(
       res.json(),
@@ -504,7 +504,7 @@ test("PUT: a group that is not an object, or a body with no group → 400 naming
   const rowsBefore = await getConfigRows();
   const fileBefore = readFileSync(daemonConfigPath, "utf8");
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: row.payload });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: row.payload });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
     assert.deepStrictEqual(
       res.json(),
@@ -528,7 +528,7 @@ test("AC-3: per-call budget format → 400 atomic (no cross-field invariant)", a
   ] as const) {
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { budgets: { "budget.worker_max_usd": value } },
     });
     assert.strictEqual(res.statusCode, 400, `budget.worker_max_usd=${value} (${label}) must 400`);
@@ -542,7 +542,7 @@ test("AC-3: per-call budget format → 400 atomic (no cross-field invariant)", a
 test("AC-4: daemon-key change rewrites daemon-config.json — unknown keys + budget string survive", async () => {
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: {
       models: { "model.daemon_cycle_worker": "claude-sonnet-4-6" },
       budgets: { "budget.worker_max_usd": "1.50" },
@@ -577,14 +577,14 @@ test("PUT: caps, knobs and the daemon model write daemon-config.json and their r
   const prior = { worker: await getDbValue("model.daemon_cycle_worker"), cap: await getDbValue("budget.worker_max_usd") };
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-sonnet-5" }, budgets: { "budget.worker_max_usd": "2.00" }, tiers: { "tier.worker_effort": "high" } },
   });
   assert.strictEqual(res.statusCode, 200, res.body);
   assert.deepStrictEqual((res.json() as ModelConfigPutResponse).surfaces.map((surface) => surface.surface), ["daemon-config.json"]);
   assert.deepStrictEqual(readAgentFolder(), before);
 
-  await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
+  await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
 });
 
 // ----- audit single-writer (AC-9) ----------------------------------------------------
@@ -593,7 +593,7 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
   // The mutation targets a concrete id other than the baseline's (an equal-value PUT writes no row → poll timeout).
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-opus-4-8" } },
   });
   assert.strictEqual(res.statusCode, 200);
@@ -629,7 +629,7 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
 
   const restore = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-sonnet-4-6" } },
   });
   assert.strictEqual(restore.statusCode, 200);
@@ -654,7 +654,7 @@ test("daemon_config_sync: rendered-view mismatch → 'drift', missing file → '
   // Re-save heals: a PUT touching a daemon key re-renders the full desired state.
   const res3 = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-haiku-4-5" } },
   });
   assert.strictEqual(res3.statusCode, 200);
@@ -686,7 +686,7 @@ async function resetTierState(): Promise<void> {
 }
 
 async function putTiers(tiers: Record<string, unknown>): Promise<ModelConfigPutResponse> {
-  const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { tiers } });
+  const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { tiers } });
   assert.strictEqual(res.statusCode, 200, res.body);
   return res.json() as ModelConfigPutResponse;
 }
@@ -765,7 +765,7 @@ test("PUT tiers: a value outside the accepted set → 400 naming the field, and 
     // A valid budget rides along — validate-all-first means the bad tier blocks it too.
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { budgets: { "budget.worker_max_usd": "2.00" }, tiers: { [row.key]: row.value } },
     });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
@@ -983,7 +983,7 @@ test("un-migrated DB: a models-only Save preserves the cap and ends that domain'
     // The reported sequence: the operator changes only the model, so the PUT carries no budget.
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { models: { "model.daemon_cycle_worker": "claude-opus-5" } },
     });
     assert.strictEqual(res.statusCode, 200);

@@ -77,6 +77,11 @@ from daemon_config import (  # noqa: E402 — sys.path insert immediately above
     WORKER_MODEL,
 )
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
+from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the insert above
+    SANDBOX_ARGV,
+    build_child_env,
+    sandbox_cwd,
+)
 
 # Cycle-report output root via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — daemon-reports moved in the .claude→.glass-atrium
@@ -647,20 +652,25 @@ def propose_compilation(
     )
 
     try:
-        completed = subprocess.run(  # noqa: S603 — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env={**os.environ, "OTEL_METRICS_EXPORTER": "none"},
-        )
+        # Text-only call on a raw (untrusted) excerpt: no tools, no MCP, no user
+        # settings, allowlisted env, empty owner-only cwd (claude_call_sandbox).
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # noqa: S603 — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env={**build_child_env(), "OTEL_METRICS_EXPORTER": "none"},
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired as exc:
         return _failed_proposal(raw, f"haiku-timeout-{timeout_sec}s", str(exc)[:200])
     except FileNotFoundError as exc:

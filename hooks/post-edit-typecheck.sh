@@ -7,6 +7,8 @@
 # never undo it). Marker key = session_id (Stop payload carries no file_path). emit_error EXEMPT: raw
 # tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else an already-installed
 # tsc through `npx --no-install tsc` (never a download at turn end).
+# tsc runs only in a project the user trusts (hook_project_tools_trusted), because the project's own
+# binary and its tsconfig plugins are code the repository ships.
 # Env (testing): TYPECHECK_MARKER_DIR (marker dir) · TYPECHECK_DRY_RUN=1 (print plan, no tsc).
 
 set -Eeuo pipefail
@@ -71,7 +73,7 @@ record_marker() {
   command -v python3 >/dev/null 2>&1 || return 0
 
   printf '%s' "${project_root}" | TYPECHECK_MARKER_PATH="${marker_path}" \
-    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -c '
+    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -I -S -c '
 import json, os, sys
 
 root = sys.stdin.read().strip()
@@ -103,6 +105,12 @@ run_typecheck_for_root() {
   local project_root="${1}"
   [[ -d "${project_root}" ]] || return 0
   [[ -f "${project_root}/tsconfig.json" ]] || return 0
+
+  hook_project_tools_trusted "${project_root}" || {
+    printf '[post-edit-typecheck] skipped %s: project tools are not trusted (set GA_HOOK_PROJECT_TOOLS=1 or list the root in %s)\n' \
+      "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" >&2
+    return 0
+  }
 
   # Direct binary preferred, otherwise npx fallback. An array, because IFS is $'\n\t' here: a
   # "npx tsc" string would never split on its space and the fallback would run a binary named
@@ -147,7 +155,7 @@ run_pending_typechecks() {
 
   # Extract the PROJECT_ROOT list (newline-separated).
   local roots
-  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -c '
+  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -I -S -c '
 import json, os, sys
 
 mp = os.environ["TYPECHECK_MARKER_PATH"]

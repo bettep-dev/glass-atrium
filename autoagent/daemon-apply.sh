@@ -272,6 +272,12 @@
 #          pre-registered, so 27 and 28 never compete on a real row) and ahead of the parked guard,
 #          so a refused leg makes no psycopg connect. Nothing applied, row left as it was.
 #          Does NOT collide with 0/2-27.
+#
+# Graduation-expectation exit code (--expect-diff-sha256 / --expect-text-sha256, which the cycle's
+# graduation passes after verifying the trial's sealed rows):
+#     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
+#          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
+#          names it now. Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -415,9 +421,23 @@ REVIEW_ACTOR="${REVIEW_ACTOR_FLIP}"
 # daemon_cycle.py path for the regen call (env-overridable for test isolation).
 # Default is facade-safe: SCRIPT_DIR is the realpathed self dir (real tree).
 DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
+# Graduation's verified expectations (daemon_cycle._get_graduation_expectations): the sha256 of
+# the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
+# Set → the single proposal is applied only when the row read here still holds that diff and its
+# trial that hash (exit 29 otherwise), so a row rewritten after the cycle verified it never lands.
+EXPECT_DIFF_SHA256=""
+EXPECT_TEXT_SHA256=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --expect-diff-sha256)
+            EXPECT_DIFF_SHA256="${2:?--expect-diff-sha256 requires a value}"
+            shift 2
+            ;;
+        --expect-text-sha256)
+            EXPECT_TEXT_SHA256="${2:?--expect-text-sha256 requires a value}"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -493,6 +513,15 @@ if [[ -n "${PROPOSAL_ID}" ]] && ! [[ "${PROPOSAL_ID}" =~ ^[1-9][0-9]*$ ]]; then
     printf '[daemon-apply] FATAL: --proposal-id must be a positive integer (got %s)\n' \
         "${PROPOSAL_ID}" >&2
     exit 2
+fi
+
+# The expectations are graduation's: both or neither, each 64 lowercase hex, single mode only.
+if [[ -n "${EXPECT_DIFF_SHA256}${EXPECT_TEXT_SHA256}" ]]; then
+    if ! [[ "${EXPECT_DIFF_SHA256}" =~ ^[0-9a-f]{64}$ && "${EXPECT_TEXT_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
+        || [[ -z "${PROPOSAL_ID}" ]]; then
+        printf '[daemon-apply] FATAL: --expect-diff-sha256 and --expect-text-sha256 go together, each 64 lowercase hex digits, with --proposal-id\n' >&2
+        exit 2
+    fi
 fi
 
 # --auto-regen is single-mode ONLY (the batch backlog NEVER auto-regens, by
@@ -1321,6 +1350,7 @@ select_single_proposal() {
         assert_apply_record_table
     fi
     assert_trial_decision_state
+    assert_expected_diff "${diff_b64}"
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
@@ -1344,10 +1374,19 @@ assert_trial_decision_state() {
         exit 27
     fi
     case "${answer%%|*}" in
-        '') return 0 ;;
+        '')
+            # graduation verified a trial: a proposal no trial names now is not the one it verified
+            if [[ -n "${EXPECT_TEXT_SHA256}" ]]; then
+                refuse_unexpected_row 'no live trial names it now'
+            fi
+            return 0
+            ;;
         won)
             if [[ "${REVIEW_ACTOR}" == "${REVIEW_ACTOR_FLIP}" ]]; then
                 TRIAL_TEXT_SHA256="${answer#*|}"
+                if [[ -n "${EXPECT_TEXT_SHA256}" && "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
+                    refuse_unexpected_row "its trial's canary text hash is not the verified ${EXPECT_TEXT_SHA256}"
+                fi
                 return 0
             fi
             leg="won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
@@ -1358,6 +1397,26 @@ assert_trial_decision_state() {
     (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — its live trial is %s; nothing applied, row left as it was\n' \
         "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "${leg}") >&2 || true # GA-ABSORB[handled@exit 27]: the exit is the verdict
     exit 27
+}
+
+# refuse_unexpected_row REASON — exit 29: the row read here is not the one graduation verified.
+refuse_unexpected_row() {
+    (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
+        "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "$1") >&2 || true # GA-ABSORB[handled@exit 29]: the exit is the verdict
+    exit 29
+}
+
+# assert_expected_diff DIFF_B64 — exit 29 unless the stored diff (base64 of its UTF-8 bytes, as the
+# lookup encodes it) hashes to EXPECT_DIFF_SHA256; no expectation → nothing checked.
+assert_expected_diff() {
+    local actual
+    [[ -n "${EXPECT_DIFF_SHA256}" ]] || return 0
+    if ! actual="$(python3 -I -S -c 'import base64, hashlib, sys; print(hashlib.sha256(base64.b64decode(sys.argv[1], validate=True)).hexdigest())' "$1" 2>/dev/null)"; then
+        actual=''
+    fi
+    if [[ "${actual}" != "${EXPECT_DIFF_SHA256}" ]]; then
+        refuse_unexpected_row "its stored diff is not the verified diff (sha256 ${EXPECT_DIFF_SHA256})"
+    fi
 }
 
 # get_trial_decision_state — print `state|text_sha256` for the live pre-registration naming
@@ -1438,6 +1497,14 @@ verify_target_in_agents() {
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
 #                   between two GFM table rows (splits a table) → fail-closed (RC1
 #                   apply-side catch: an in-region insert that corrupts a table).
+#   outside_region_changed — the diff, applied to a scratch copy with the apply's own
+#                   flags, changes a byte outside the editable regions (frontmatter,
+#                   a marker line, a protected section). The anchor scan reads text
+#                   and is satisfiable by coincidence (`---` is a substring of every
+#                   table delimiter row); this positional check is what decides.
+#   marker_changed — the scratch apply adds or drops an EDITABLE marker.
+#   foreign_target — the patch, as git reads it, touches a path other than the target.
+#   dry_run_error — the scratch apply could not run → fail-closed (loud).
 #   header_less   — the diff has no '--- '/'+++ ' headers → a Strategy-B EOF-append
 #                   fragment, which by construction lands at EOF OUTSIDE any region.
 #   read_error    — the target file could not be read → fail-closed (loud).
@@ -1583,6 +1650,75 @@ assert_removal_evidence() {
     return 0
 }
 
+# diff_shape_violation — print why a stored diff is NOT a plain text edit of the
+# one target file, and return 1; return 0 (printing nothing) when it is.
+#
+# The landing-zone and removal gates read only hunk bodies and '---'/'+++'
+# pairs. `git apply` also honours git extended headers — a binary section
+# (GIT binary patch) replaces a file wholesale, 'rename from'/'copy from'
+# lands one file over another, 'new file mode' creates one — so a stored row
+# carrying one legitimate hunk plus such a section would pass every gate and
+# then rewrite OTHER agent bodies outside any editable region (and outside the
+# before-image this transaction restores). Two independent checks:
+#   1. Textual: no column-0 extended-header line. Inside a hunk every line
+#      starts with ' ', '+', '-' or '\', so agent body text cannot trip it.
+#   2. Git's own reading: `git apply --numstat --summary` must report one path,
+#      numeric (non-binary) counts, the target basename, no structural line.
+# Mirror of daemon_cycle._get_diff_shape_violation (proposal-time gate); this
+# is the apply-time half, which also covers a row written to the DB directly.
+#
+# shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
+diff_shape_violation() {
+    local target_base="$1"
+    local diff_file="$2"
+    local line
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        case "${line}" in
+            'GIT binary patch'*|'Binary files '*|'literal '*|'delta '* \
+            |'rename from'*|'rename to'*|'rename old'*|'rename new'* \
+            |'copy from'*|'copy to'*|'new file mode'*|'deleted file mode'* \
+            |'old mode'*|'new mode'*|'similarity index'*|'dissimilarity index'*)
+                printf 'extended git header: %s' "${line:0:40}"
+                return 1
+                ;;
+        esac
+    done <"${diff_file}"
+    local report
+    # Read as written first, then as the apply reads it: the real apply runs with
+    # --recount, which repairs hunk counts a plain parse rejects, so a diff with
+    # wrong counts must not slip through here without a verdict.
+    # A diff neither reading can parse is not a shape verdict: the apply step owns parseability.
+    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" \
+        || report="$(git apply --recount --numstat --summary "${diff_file}" 2>/dev/null)" \
+        || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
+    local count=0 added removed rest
+    while IFS= read -r line; do
+        [[ -n "${line// /}" ]] || continue
+        case "${line# }" in
+            'create mode'*|'delete mode'*|'rename '*|'copy '*|'mode change'*)
+                printf 'git reports a structural change: %s' "${line:0:60}"
+                return 1
+                ;;
+        esac
+        [[ "${line}" == *$'\t'*$'\t'* ]] || continue
+        IFS=$'\t' read -r added removed rest <<<"${line}"
+        if [[ ! "${added}" =~ ^[0-9]+$ || ! "${removed}" =~ ^[0-9]+$ ]]; then
+            printf 'git reports a binary change to %s' "${rest}"
+            return 1
+        fi
+        if [[ -n "${rest}" && "${rest##*/}" != "${target_base}" ]]; then
+            printf 'git reports the diff touches %s' "${rest}"
+            return 1
+        fi
+        count=$((count + 1))
+    done <<<"${report}"
+    if [[ "${count}" -gt 1 ]]; then
+        printf 'diff touches %s files' "${count}"
+        return 1
+    fi
+    return 0
+}
+
 # apply_diff — write proposal patch to a tempfile and apply.
 # Return codes (caller branches on the specific value):
 #   0 — applied. Either Strategy A (unified diff landed at its intended mid-file
@@ -1595,8 +1731,10 @@ assert_removal_evidence() {
 #       wrong-location patch recorded as success is a silent mis-application.
 #       No bytes written; caller leaves the row pending
 #       (no applied count, no PG flip) so regen can reprocess it.
-#   1 — header-less fragment with NO extractable '+' content → malformed input
-#       (caller's patch_apply_failed path).
+#   1 — malformed input (caller's patch_apply_failed path), no bytes written:
+#       a header-less fragment with NO extractable '+' content, OR a located
+#       diff git reads as anything but a content edit of this one target
+#       (foreign_target — see the path pin in Strategy A).
 #
 # label/diff_target args (3rd/4th, optional) attribute the skip log to the patch.
 # On rc 0 it sets APPLY_STRATEGY (recount | eof-append) — the landed record's strategy field.
@@ -1646,6 +1784,21 @@ apply_diff() {
     done
     printf '%s\n' "${diff_body}" >"${tmp}"
 
+    # Shape gate — a plain text edit of THIS target only (see
+    # diff_shape_violation). Refused as malformed (rc 1): no bytes written.
+    local shape_reason
+    # shellcheck disable=SC2310  # the verdict is the tested condition
+    if ! shape_reason="$(diff_shape_violation "$(basename -- "${diff_target:-${target}}")" "${tmp}")"; then
+        printf '[daemon-apply] WARN diff_shape_reject target=%s pattern=%s reason=%s (NOT applied)\n' \
+            "${target}" "${label}" "${shape_reason}" >&2
+        emit_log "$(printf '{"ts":%s,"status":"error","reason":"diff_shape_reject","pattern_label":%s,"target_file":%s,"detail":%s}' \
+            "$(ts_now_json)" \
+            "$(printf '%s' "${label}" | json_escape)" \
+            "$(printf '%s' "${diff_target:-${target}}" | json_escape)" \
+            "$(printf '%s' "${shape_reason}" | json_escape)")"
+        return 1
+    fi
+
     # Strategy A — located unified diff (has '--- '/'+++ ' headers).
     if grep -q '^--- ' "${tmp}" && grep -q '^+++ ' "${tmp}"; then
         # --recount recomputes hunk @@ counts from the actual hunk body, so
@@ -1657,8 +1810,40 @@ apply_diff() {
         # location (<GIT_ROOT>/agents/<file>.md). Path resolution ONLY — hunk
         # placement (mid-file insert vs EOF) is unaffected, so the rc-3
         # no-EOF-append safety invariant for located diffs is preserved.
+        #
+        # Path pin. The transaction's header guards (lib/git-txn.sh) read the
+        # diff's header lines by their own rules; git reads them by ITS rules, and
+        # only git's reading decides which file the bytes land on. So ask git:
+        # --numstat --summary (same --recount/--directory, nothing written) must
+        # print exactly ONE line, naming the row's own target. Anything else — a
+        # sibling, two files, a quoted path, or a --summary line (create, delete,
+        # rename, copy, mode change: none is a content edit of the target) — is
+        # malformed input (rc 1, no bytes written).
+        # A patch git cannot even parse is left to the real apply below, which
+        # fails the same way and reports it on the existing needs_regen route.
+        local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
+        local numstat_out touched_paths
+        if numstat_out="$(git -C "${GIT_ROOT}" apply --recount --numstat --summary \
+            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then
+            touched_paths="$(printf '%s\n' "${numstat_out}" | cut -f3-)"
+            if [[ "${touched_paths}" != "${expected_path}" ]]; then
+                printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — git reads the patch as [%s], not as a content edit of %s alone; NOT applied\n' \
+                    "${target}" "${label}" "${touched_paths//$'\n'/, }" "${expected_path}" >&2
+                return 1
+            fi
+        fi
+        # --include narrows the real apply to that one path as well. git matches
+        # it as a glob, and a pattern that fails to match makes the apply a silent
+        # no-op (rc 0): a basename carrying a glob metacharacter gets no --include
+        # and rests on the numstat equality above alone.
+        local include_args=()
+        case "${target##*/}" in
+            *[\*\?\[\\]*) ;;
+            *) include_args=("--include=${expected_path}") ;;
+        esac
         if git -C "${GIT_ROOT}" apply --recount --whitespace=nowarn \
-            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>"${apply_err}"; then
+            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} \
+            ${include_args[@]+"${include_args[@]}"} "${tmp}" 2>"${apply_err}"; then
             APPLY_STRATEGY="recount"
             return 0
         fi
@@ -1735,7 +1920,8 @@ sys.stdout.write("\n".join(out))
 # presence: a target that never had frontmatter is not penalized for its continued
 # absence (the rules files and the global-rules file never carried frontmatter).
 # Checks: non-empty · one heading · present-before frontmatter kept · editable-
-# region marker COUNTS not reduced · the multiset of lines absent after the apply
+# region marker COUNTS not reduced · every byte OUTSIDE the before-image's editable
+# regions unchanged · the multiset of lines absent after the apply
 # equal to the declared removal set (gate-armed patches only) · a won trial's
 # landed lines equal to its pre-registered text (is_trialled_text_landed) · not
 # shrunk below half the before-image line count.
@@ -1746,6 +1932,15 @@ sys.stdout.write("\n".join(out))
 # a boundary widens the editable surface every later landing-zone check reasons
 # against, so it is protected here, in the one deterministic slot before the bytes
 # reach the live harness.
+#
+# Why the outside-region bytes are compared: the pre-apply landing-zone guard
+# decides on a scratch copy, and this is the same question asked of the bytes the
+# apply really wrote. The frontmatter is where an agent's tools, model and
+# permission mode live, and it sits outside every region — so a patch that lands a
+# line there (anchored on the closing `---` fence, say) keeps the first-line
+# check, the marker counts and the size, and is caught only by position. A
+# before-image with no region at all is left to the checks above (present-before
+# semantics, as for the markers); the pre-apply guard already refuses to patch one.
 #
 # DEFECT CLASSES IT CANNOT DETECT: markdown has no compiler and a heading-bearing
 # file IS structurally valid, so a SEMANTIC regression that keeps the frontmatter,
@@ -1796,6 +1991,43 @@ verify_patched() {
             return 1
         fi
     done
+
+    # Outside-region bytes: a before-image that carried editable regions may differ
+    # from the result ONLY inside them (rationale in the header). Inline and
+    # stdlib-only so the predicate stays self-contained; the pairing mirrors
+    # lib/landing_zone_guard.py get_outside_region_verdict, which asks the same
+    # question of a scratch copy before the apply.
+    local _py_outside_region='
+import sys
+
+BEGIN, END = b"<!-- EDITABLE:BEGIN -->", b"<!-- EDITABLE:END -->"
+
+
+def get_outside_spans(path):
+    with open(path, "rb") as fh:
+        data = fh.read().replace(b"\r\n", b"\n")
+    spans, pos = [], 0
+    while True:
+        b = data.find(BEGIN, pos)
+        if b == -1:
+            break
+        e = data.find(END, b + len(BEGIN))
+        if e == -1:
+            break
+        spans.append(data[pos : b + len(BEGIN)])
+        pos = e
+    spans.append(data[pos:])
+    return spans, (data.count(BEGIN), data.count(END))
+
+
+before, after = get_outside_spans(sys.argv[1]), get_outside_spans(sys.argv[2])
+sys.exit(0 if len(before[0]) == 1 or before == after else 1)
+'
+    if ! python3 -c "${_py_outside_region}" "${before}" "${target}"; then
+        printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
+            "${target}" >&2
+        return 1
+    fi
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch
@@ -3229,8 +3461,18 @@ fi
 # already updated in-loop via update_db_status — this is reconciliation only.
 # Skipped in dry-run (the script itself is read+write to DB).
 BACKFILL_SCRIPT="${HOME}/.glass-atrium/scripts/autoagent-status-backfill.py"
-BACKFILL_LOG="/tmp/autoagent-status-backfill.log"
+# Owner-only log dir under the data root, never /tmp: a /tmp log is readable by every
+# local account and a pre-planted symlink there would redirect these appends.
+BACKFILL_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+BACKFILL_LOG="${BACKFILL_LOG_DIR}/autoagent-status-backfill.log"
 if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
+    (umask 077 && mkdir -p -- "${BACKFILL_LOG_DIR}") || true # GA-ABSORB[benign]: the backfill is non-fatal reconciliation — an unwritable log dir surfaces as the WARN below, never an apply failure
+    chmod 700 -- "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
+    if [[ -L "${BACKFILL_LOG}" ]]; then
+        printf '[daemon-apply] WARN status backfill log %s is a symlink — writing to stderr instead\n' \
+            "${BACKFILL_LOG}" >&2
+        BACKFILL_LOG=/dev/stderr
+    fi
     backfill_ts="$(ts_now)"
     printf '[%s] [autoagent-status-backfill] invoking from daemon-apply (--from-date=%s)\n' \
         "${backfill_ts}" "${CYCLE_DATE}" >>"${BACKFILL_LOG}"

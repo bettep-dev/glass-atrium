@@ -1,0 +1,391 @@
+"""The daemon key and the records it seals: canary files, pre-registrations, wins and approvals.
+
+Covers autoagent/lib/daemon_signing.py (the key's safety checks, the seals, the hook's
+verify-canary command), daemon_cycle's provenance helpers and graduation verdict, the owner's
+--approve-trial step, the held OAuth token and the cycle report's run nonce. No database.
+
+Run:
+    python3 -m unittest autoagent.test.test_daemon_signing -v
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+for _anchor in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent", _REPO_ROOT / "autoagent" / "lib"):
+    if str(_anchor) not in sys.path:
+        sys.path.insert(0, str(_anchor))
+
+import daemon_cycle as dc  # noqa: E402 — paths pinned above
+import daemon_signing  # noqa: E402
+
+_SIGNING_PY = _REPO_ROOT / "autoagent" / "lib" / "daemon_signing.py"
+_AGENT = "glass-atrium-dev-python"
+_TRIAL_KEY = "a" * 64
+_TEXT = "- probe rule\n"
+_TEXT_SHA256 = hashlib.sha256(_TEXT.encode("utf-8")).hexdigest()
+_DIFF = f"--- a/{_AGENT}.md\n+++ b/{_AGENT}.md\n@@ -1,1 +1,2 @@\n # body\n+- probe rule\n"
+
+
+class _DataRootCase(unittest.TestCase):
+    """A private data root: the key and approvals land under its secrets directory."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"GA_DATA_ROOT": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _canary_body(self, *, text: str = _TEXT, salt: int = 7, expires_at: int = 2_000_000_000):
+        body = {
+            "salt": salt,
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "expires_at": expires_at,
+        }
+        body["mac"] = daemon_signing.sign(
+            daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(_AGENT, body)
+        )
+        return body
+
+    def _write(self, body: object) -> Path:
+        path = self.root / f"{_AGENT}.json"
+        path.write_text(json.dumps(body), encoding="utf-8")
+        return path
+
+
+class KeyTest(_DataRootCase):
+    def test_a_created_key_is_owner_only_in_an_owner_only_directory(self) -> None:
+        key = daemon_signing.get_key(should_create=True)
+
+        self.assertEqual(len(key), 32)
+        self.assertEqual(daemon_signing.get_key(), key)
+        self.assertEqual(daemon_signing.get_key_path().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(daemon_signing.get_secrets_dir().stat().st_mode & 0o777, 0o700)
+
+    def test_a_reader_creates_no_key_and_verifies_nothing(self) -> None:
+        with self.assertRaises(daemon_signing.SigningKeyUnavailable):
+            daemon_signing.get_key()
+        self.assertFalse(daemon_signing.verify(daemon_signing.PURPOSE.CANARY_FILE, {}, "0" * 64))
+        self.assertFalse(daemon_signing.get_key_path().exists())
+
+    def test_an_unsafe_key_or_directory_is_refused_never_repaired(self) -> None:
+        daemon_signing.get_key(should_create=True)
+        key_path = daemon_signing.get_key_path()
+        rows = (
+            ("a group-readable key", lambda: key_path.chmod(0o640), lambda: key_path.chmod(0o600)),
+            (
+                "a world-readable directory",
+                lambda: key_path.parent.chmod(0o755),
+                lambda: key_path.parent.chmod(0o700),
+            ),
+        )
+        for name, break_it, restore in rows:
+            with self.subTest(name):
+                break_it()
+                try:
+                    with self.assertRaises(daemon_signing.SigningKeyUnavailable):
+                        daemon_signing.get_key()
+                finally:
+                    restore()
+        with self.subTest("a symlinked key"):
+            real = self.root / "elsewhere.key"
+            real.write_bytes(key_path.read_bytes())
+            real.chmod(0o600)
+            key_path.unlink()
+            key_path.symlink_to(real)
+            with self.assertRaises(daemon_signing.SigningKeyUnavailable):
+                daemon_signing.get_key()
+
+
+class SealTest(_DataRootCase):
+    def test_a_seal_verifies_only_its_own_purpose_and_fields(self) -> None:
+        fields = {"agent": _AGENT, "salt": 1}
+        mac = daemon_signing.sign(daemon_signing.PURPOSE.CANARY_FILE, fields)
+
+        self.assertTrue(daemon_signing.verify(daemon_signing.PURPOSE.CANARY_FILE, fields, mac))
+        self.assertFalse(daemon_signing.verify(daemon_signing.PURPOSE.LIVE_DECISION, fields, mac))
+        self.assertFalse(
+            daemon_signing.verify(daemon_signing.PURPOSE.CANARY_FILE, {**fields, "salt": 2}, mac)
+        )
+        self.assertFalse(daemon_signing.verify(daemon_signing.PURPOSE.CANARY_FILE, fields, None))
+
+    def test_a_canary_file_verifies_only_as_sealed_under_its_own_name(self) -> None:
+        body = self._canary_body()
+        self.assertTrue(daemon_signing.verify_canary_file(self._write(body), _AGENT))
+        rows = (
+            ("no mac", {k: v for k, v in body.items() if k != "mac"}, _AGENT),
+            ("another agent's name", body, "glass-atrium-dev-node"),
+            ("a later expiry", {**body, "expires_at": body["expires_at"] + 86400}, _AGENT),
+            ("another salt", {**body, "salt": 8}, _AGENT),
+            (
+                "another text under its own hash",
+                {**body, "text": "- other\n", "text_sha256": hashlib.sha256(b"- other\n").hexdigest()},
+                _AGENT,
+            ),
+            ("a text off its hash", {**body, "text": "- other\n"}, _AGENT),
+            ("a boolean salt", {**body, "salt": True}, _AGENT),
+            ("not an object", [body], _AGENT),
+        )
+        for name, forged, agent in rows:
+            with self.subTest(name):
+                self.assertFalse(daemon_signing.verify_canary_file(self._write(forged), agent))
+
+    def test_a_symlinked_canary_file_is_refused(self) -> None:
+        real = self.root / "real.json"
+        real.write_text(json.dumps(self._canary_body()), encoding="utf-8")
+        link = self.root / f"{_AGENT}.json"
+        link.symlink_to(real)
+
+        self.assertFalse(daemon_signing.verify_canary_file(link, _AGENT))
+
+    def test_the_hook_command_exits_0_only_on_a_sealed_file_or_stdin(self) -> None:
+        sealed = json.dumps(self._canary_body()).encode("utf-8")
+        forged = json.dumps({**self._canary_body(), "expires_at": 2_100_000_000}).encode("utf-8")
+        path = self.root / f"{_AGENT}.json"
+        rows = (
+            ("a sealed file", sealed, [str(path), _AGENT], 0),
+            ("a forged file", forged, [str(path), _AGENT], 1),
+            ("sealed bytes on stdin", sealed, ["-", _AGENT], 0),
+            ("forged bytes on stdin", forged, ["-", _AGENT], 1),
+        )
+        for name, raw, args, code in rows:
+            with self.subTest(name):
+                path.write_bytes(raw)
+                completed = subprocess.run(
+                    [sys.executable, "-I", "-S", str(_SIGNING_PY), "verify-canary", *args],
+                    input=raw,
+                    capture_output=True,
+                    env={**os.environ, "GA_DATA_ROOT": str(self.root)},
+                    check=False,
+                )
+                self.assertEqual((completed.returncode, completed.stdout), (code, b""), name)
+
+
+class ApprovalRecordTest(_DataRootCase):
+    def test_an_approval_holds_only_for_its_trial_agent_and_text(self) -> None:
+        daemon_signing.write_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256, "2026-12-12T00:00:00")
+
+        self.assertTrue(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+        self.assertFalse(daemon_signing.has_trial_approval("b" * 64, _AGENT, _TEXT_SHA256))
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, "other-agent", _TEXT_SHA256))
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, "c" * 64))
+
+    def test_an_approval_file_written_without_the_key_is_no_approval(self) -> None:
+        daemon_signing.get_key(should_create=True)
+        approvals = daemon_signing.get_secrets_dir() / daemon_signing.APPROVALS_DIR_NAME
+        approvals.mkdir(mode=0o700)
+        fields = daemon_signing.get_approval_fields(_TRIAL_KEY, _AGENT, _TEXT_SHA256)
+        (approvals / f"{_TRIAL_KEY}.json").write_text(
+            json.dumps({**fields, "approved_at": "now", "mac": "0" * 64}), encoding="utf-8"
+        )
+
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+
+
+def _sealed_preregistration(agent: str = _AGENT, diff: str = _DIFF) -> dict:
+    payload = {
+        "canary": {"text": _TEXT, "text_sha256": _TEXT_SHA256},
+        "metric_key": "budget_overage",
+        "detection_start": "2026-10-01T00:00:00+00:00",
+        "aa_start_id": 3,
+    }
+    return dc.seal_preregistration_payload(
+        payload, agent=agent, target_name=f"{agent}.md", diff=diff
+    )
+
+
+class ProvenanceTest(_DataRootCase):
+    def _evidence(self, **changes: object) -> dc.GraduationEvidence:
+        preregistration = _sealed_preregistration()
+        decision = dc._seal_live_decision(_TRIAL_KEY, _AGENT, {"win": {"look": 2}}, preregistration)
+        evidence = dc.GraduationEvidence(
+            proposal_id=11,
+            trial_key=_TRIAL_KEY,
+            agent=_AGENT,
+            preregistration=preregistration,
+            decision=decision,
+            target_file=f"/install/agents/{_AGENT}.md",
+            proposed_diff=_DIFF,
+        )
+        return evidence._replace(**changes)
+
+    def test_a_sealed_trial_graduates_with_its_sealed_diff_and_text_hashes(self) -> None:
+        verdict = dc.get_graduation_verdict(self._evidence())
+
+        self.assertEqual(
+            verdict,
+            dc.GraduationExpectation(hashlib.sha256(_DIFF.encode("utf-8")).hexdigest(), _TEXT_SHA256),
+        )
+
+    def test_a_forged_row_refuses_graduation_by_name(self) -> None:
+        evidence = self._evidence()
+        unsealed = {k: v for k, v in evidence.preregistration.items() if k != dc.PROVENANCE_KEY}
+        other_win = dc._seal_live_decision("b" * 64, _AGENT, {"win": {}}, evidence.preregistration)
+        rows = (
+            ("an unsealed pre-registration", {"preregistration": unsealed}, "no provenance"),
+            (
+                "a pre-registration re-pointed at another text",
+                {
+                    "preregistration": {
+                        **evidence.preregistration,
+                        "canary": {"text": "- x\n", "text_sha256": "f" * 64},
+                    }
+                },
+                "does not verify",
+            ),
+            ("another agent's row", {"agent": "glass-atrium-dev-node"}, "does not verify"),
+            ("an unsealed win", {"decision": {"win": {}}}, "win carries no provenance"),
+            ("another trial's win", {"decision": other_win}, "win carries no provenance"),
+            ("a swapped diff", {"proposed_diff": _DIFF + "+- extra\n"}, "not the diff"),
+            ("another target", {"target_file": "/install/agents/other.md"}, "not the target"),
+            ("no diff", {"proposed_diff": None}, "no diff or target"),
+        )
+        for name, changes, refusal in rows:
+            with self.subTest(name):
+                verdict = dc.get_graduation_verdict(evidence._replace(**changes))
+                self.assertIsInstance(verdict, str)
+                self.assertIn(refusal, verdict)
+
+    def test_only_a_win_is_sealed_and_its_outcome_stays_its_one_top_level_key(self) -> None:
+        preregistration = _sealed_preregistration()
+        win = dc._seal_live_decision(_TRIAL_KEY, _AGENT, {"win": {"look": 1}}, preregistration)
+        loss = dc._seal_live_decision(_TRIAL_KEY, _AGENT, {"loss": {"look": 1}}, preregistration)
+
+        self.assertEqual(list(win), ["win"])
+        self.assertEqual(set(win["win"][dc.PROVENANCE_KEY]), {"mac"})
+        self.assertEqual(loss, {"loss": {"look": 1}})
+
+
+class _Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+class ApproveTrialTest(_DataRootCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.trials = [
+            dc.TrialCanary(
+                salt_id=5,
+                agent=_AGENT,
+                key=_TRIAL_KEY,
+                pattern_id=1,
+                payload={**_sealed_preregistration(), "proposal_id": 11},
+                recorded_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                is_started=False,
+            )
+        ]
+        patcher = mock.patch.object(dc, "_read_trial_canaries", lambda: list(self.trials))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _approve(self, answer: str, *, environ: dict | None = None, tty: bool = True):
+        stdin = _Tty(answer + "\n") if tty else io.StringIO(answer + "\n")
+        stdout = _Tty() if tty else io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr):
+            code = dc.approve_trial(
+                _TRIAL_KEY, stdin=stdin, stdout=stdout, environ=environ or {}
+            )
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_the_owner_typing_the_hash_prefix_approves_exactly_the_shown_text(self) -> None:
+        code, shown, _ = self._approve(_TEXT_SHA256[: dc.APPROVAL_PROMPT_HEX])
+
+        self.assertEqual(code, 0)
+        self.assertIn(f"----- BEGIN CANARY TEXT -----\n{_TEXT}----- END CANARY TEXT -----", shown)
+        self.assertTrue(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+        self.assertIsNone(dc.get_trial_trust_refusal(self.trials[0]))
+
+    def test_each_refusal_writes_no_approval(self) -> None:
+        good = _TEXT_SHA256[: dc.APPROVAL_PROMPT_HEX]
+        rows = (
+            ("an agent session", good, {"CLAUDECODE": "1"}, True),
+            ("an agent session's entrypoint", good, {"CLAUDE_CODE_ENTRYPOINT": "cli"}, True),
+            ("no terminal", good, {}, False),
+            ("a wrong confirmation", "0" * dc.APPROVAL_PROMPT_HEX, {}, True),
+        )
+        for name, answer, environ, tty in rows:
+            with self.subTest(name):
+                code, _, stderr_text = self._approve(answer, environ=environ, tty=tty)
+                self.assertEqual(code, dc.ExitCode.TRIAL_APPROVAL_REFUSED)
+                self.assertIn("--approve-trial refused", stderr_text)
+                self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+
+    def test_an_unsealed_or_absent_trial_is_refused(self) -> None:
+        unsealed = {k: v for k, v in self.trials[0].payload.items() if k != dc.PROVENANCE_KEY}
+        rows = (
+            ("an unsealed pre-registration", [self.trials[0]._replace(payload=unsealed)]),
+            ("no open trial", []),
+        )
+        for name, trials in rows:
+            with self.subTest(name):
+                self.trials = trials
+                code, _, _ = self._approve(_TEXT_SHA256[: dc.APPROVAL_PROMPT_HEX])
+                self.assertEqual(code, dc.ExitCode.TRIAL_APPROVAL_REFUSED)
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+
+    def test_terminal_controls_in_the_text_are_shown_escaped(self) -> None:
+        self.assertEqual(
+            dc.get_terminal_safe_text("a\x1b[8mb‮c\r\n\td"), "a\\x1b[8mb\\u202ec\\x0d\n\td"
+        )
+
+
+class TrialTrustRefusalTest(_DataRootCase):
+    def test_a_trial_needs_a_sealed_pre_registration_and_the_owners_approval(self) -> None:
+        trial = dc.TrialCanary(
+            5, _AGENT, _TRIAL_KEY, 1, _sealed_preregistration(), datetime.now(timezone.utc), False
+        )
+        unsealed = {k: v for k, v in trial.payload.items() if k != dc.PROVENANCE_KEY}
+
+        self.assertIn("no provenance", dc.get_trial_trust_refusal(trial._replace(payload=unsealed)))
+        refusal = dc.get_trial_trust_refusal(trial)
+        self.assertIn("awaits the owner's approval", refusal)
+        self.assertIn(f"glass-atrium approve-trial {trial.key}", refusal)
+        daemon_signing.write_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256, "now")
+        self.assertIsNone(dc.get_trial_trust_refusal(trial))
+
+
+class HeldTokenTest(unittest.TestCase):
+    def test_the_token_is_out_of_the_environment_and_only_in_the_claude_call(self) -> None:
+        with mock.patch.dict(os.environ, {dc.CLAUDE_OAUTH_TOKEN_ENV: "oauth-fixture"}):
+            held = dc._hold_claude_oauth_token()
+            self.assertNotIn(dc.CLAUDE_OAUTH_TOKEN_ENV, os.environ)
+        self.assertEqual(held, "oauth-fixture")
+        with mock.patch.object(dc, "_CLAUDE_OAUTH_TOKEN", held), mock.patch.dict(
+            os.environ, {}, clear=False
+        ):
+            os.environ.pop(dc.CLAUDE_OAUTH_TOKEN_ENV, None)
+            _, env = dc._get_tier_call("worker")
+            self.assertEqual(env[dc.CLAUDE_OAUTH_TOKEN_ENV], "oauth-fixture")
+            self.assertNotIn(dc.CLAUDE_OAUTH_TOKEN_ENV, os.environ)
+
+
+class RunNonceTest(unittest.TestCase):
+    def test_the_report_carries_only_a_well_formed_nonce(self) -> None:
+        rows = (("a 64-hex nonce", "ab" * 32, "ab" * 32), ("malformed", "xyz", None), ("unset", None, None))
+        for name, value, expected in rows:
+            with self.subTest(name):
+                env = {} if value is None else {dc.RUN_NONCE_ENV: value}
+                with mock.patch.dict(os.environ, env):
+                    if value is None:
+                        os.environ.pop(dc.RUN_NONCE_ENV, None)
+                    self.assertEqual(dc.get_run_nonce(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

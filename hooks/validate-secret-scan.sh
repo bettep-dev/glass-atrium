@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit|Bash) — block on secret-pattern detection.
-#   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh.
+#   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh, plus a
+#   NotebookEdit's new_source and a MultiEdit-shaped edits[].new_string, each on a line of its own; an Edit of
+#     a readable file is scanned as the whole lines it leaves on disk (SCANNED_FIELD_PY).
 #   Bash channel: scan tool_input.command for a HIGH-SIGNAL credential value
 #     redirected/heredoc'd into a dotenv/secrets file (a secret can otherwise be
 #     written via `echo KEY=... > .env`, fully bypassing the Write|Edit channel).
@@ -56,12 +58,78 @@ readonly HASH_LIST_SHAPE='^[0-9a-f]{64}(,[0-9a-f]{64})*$'
 readonly REPLY_CODE_SHAPE='^[a-z_]{1,64}$'
 # the text the scanner sees → an approval binds the same lines; a lone surrogate → U+FFFD, the character a UTF-8
 # write of the text puts on disk; a field that is not text raises
-readonly SCANNED_FIELD_PY='import re
+# An Edit is scanned as it will sit on disk: every line of the rebuilt file that holds a replacement, whole → a secret
+# put together from the edit and the text already on that line (a key finished by a second edit, a value given a
+# credential name) is seen. The file is read once here; when it cannot be rebuilt (no such file, not a regular file,
+# over the cap, not UTF-8, old_string absent or empty) the scan is of new_string alone, as before. Every pattern is an
+# unanchored per-line match and each new_string line lies inside a rebuilt line → the rebuilt lines match whatever
+# new_string alone matches. A line is followed at most EDIT_LINE_REACH_CHARS to each side of a replacement → one edit
+# of a minified file never puts megabytes through the scanner.
+readonly EDIT_READ_CAP_BYTES=33554432
+readonly EDIT_LINE_REACH_CHARS=65536
+readonly SCANNED_FIELD_PY='import os, re, stat
 def get_written_text(text):
     return re.sub("[\ud800-\udfff]", "�", text)
+def get_edited_lines(ti, new):
+    path, old = ti.get("file_path"), ti.get("old_string")
+    if not isinstance(path, str) or not os.path.isabs(path) or not isinstance(old, str) or not old:
+        return None
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > '"${EDIT_READ_CAP_BYTES}"':
+            return None
+        with open(path, "rb") as f:
+            current = f.read('"${EDIT_READ_CAP_BYTES}"' + 1)
+        if len(current) > '"${EDIT_READ_CAP_BYTES}"':
+            return None
+        current = current.decode("utf-8").replace("\r\n", "\n")
+    except (OSError, ValueError):
+        return None
+    left = -1 if ti.get("replace_all") is True else 1
+    parts, spans, pos, size = [], [], 0, 0
+    while left != 0:
+        at = current.find(old, pos)
+        if at < 0:
+            break
+        parts.append(current[pos:at])
+        size += at - pos
+        spans.append((size, size + len(new)))
+        parts.append(new)
+        size += len(new)
+        pos = at + len(old)
+        left -= 1
+    if not spans:
+        return None
+    parts.append(current[pos:])
+    rebuilt = "".join(parts)
+    ranges = []
+    for start, end in spans:
+        first = max(rebuilt.rfind("\n", 0, start) + 1, start - '"${EDIT_LINE_REACH_CHARS}"')
+        last = rebuilt.find("\n", end, end + '"${EDIT_LINE_REACH_CHARS}"')
+        if last < 0:
+            last = min(len(rebuilt), end + '"${EDIT_LINE_REACH_CHARS}"')
+        if ranges and first <= ranges[-1][1]:
+            ranges[-1][1] = max(ranges[-1][1], last)
+        else:
+            ranges.append([first, last])
+    return "\n".join(rebuilt[first:last] for first, last in ranges)
 def get_scanned_field(d):
     ti = d.get("tool_input", {})
-    return get_written_text(ti.get("content", "") + ti.get("new_string", ""))'
+    content, new = ti.get("content", ""), ti.get("new_string", "")
+    edited = get_edited_lines(ti, new) if d.get("tool_name") == "Edit" else None
+    if edited is None:
+        text = content + new
+    else:
+        text = content + "\n" + edited if content else edited
+    extras = [ti.get("new_source", "")]
+    edits = ti.get("edits", [])
+    if not isinstance(edits, list):
+        raise TypeError("edits")
+    extras += [edit.get("new_string", "") for edit in edits]
+    for extra in extras:
+        if extra:
+            text += "\n" + extra
+    return get_written_text(text)'
 # payload on stdin, tool_name · command · scanned as the argument → that value's UTF-8 bytes; exit 1 for a payload it
 # cannot read (not JSON, not an object, the value not text)
 readonly PAYLOAD_TEXT_PY='import json, sys
@@ -73,19 +141,24 @@ elif sys.argv[1] == "command":
 else:
     text = get_scanned_field(d)
 sys.stdout.buffer.write(text.encode("utf-8"))'
-# payload on stdin, rule then the 1-based lines to approve as arguments → the consume body, the register body, the
-# hashes joined by commas; exit 65 no session_id, 66 a target path with no real parent directory, 67 a line that is not
-# one of the text's (an index not a decimal from 1 to the line count → lines[-1] would bind another line)
+# payload, a separator line, then the scanned text on stdin; rule then the 1-based lines to approve as arguments → the
+# consume body, the register body, the hashes joined by commas; exit 65 no session_id, 66 a target path with no real
+# parent directory, 67 a line that is not one of the text's (an index not a decimal from 1 to the line count →
+# lines[-1] would bind another line). The lines are those of the text the scanner was given, never a second reading
+# of the payload or the edited file → an approval binds exactly the lines that were scanned.
 readonly APPROVAL_BODIES_PY='import json, os, sys
-d = json.load(sys.stdin)
+payload, separator, scanned = sys.stdin.buffer.read().partition(b"\n\x1e\n")
+if not separator:
+    sys.exit(1)
+d = json.loads(payload.decode(sys.stdin.encoding, sys.stdin.errors))
 session = d.get("session_id")
 if not isinstance(session, str) or not session:
     sys.exit(65)
-path = d.get("tool_input", {}).get("file_path")
+path = d.get("tool_input", {}).get("file_path") or d.get("tool_input", {}).get("notebook_path")
 if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isdir(os.path.dirname(path)):
     sys.exit(66)
 path = os.path.realpath(path)
-lines = get_lines(get_scanned_field(d).encode("utf-8"))
+lines = get_lines(scanned[:-1] if scanned.endswith(b"\n") else scanned)
 indexes = sys.argv[2:]
 if not all(index.isascii() and index.isdigit() and 1 <= int(index) <= len(lines) for index in indexes):
     sys.exit(67)
@@ -189,6 +262,10 @@ set_approval_libs() {
   source "${hash_lib}" || return 1
   # shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
   source "${queue_lib}" || return 1
+  # The approval answer lets a held secret through, so its port comes from the install-time pin or the
+  # default, never from the environment, monitor/.env or config.toml (hook-utils.sh -> hook_approval_port).
+  QUEUE_PINNED_PORT="$(hook_approval_port)"
+  export -n QUEUE_PINNED_PORT
 }
 
 # The refusal's line for a registered request → its id and the one sanctioned route, never the line.
@@ -235,7 +312,8 @@ get_approval_outcome() {
     return 0
   fi
   rc=0
-  bodies="$(printf '%s\n' "${INPUT}" | python3 -I -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${SCANNED_FIELD_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
+  # a raw LF or U+001E is valid nowhere in a JSON payload → the first separator line is this one
+  bodies="$(printf '%s\n\036\n%s\n' "${INPUT}" "${1}" | python3 -I -S -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
     "${APPROVABLE_RULE}" "${indexes[@]}" 2>/dev/null)" || rc=$?
   case "${rc}" in
     0) ;;
@@ -260,9 +338,9 @@ put_consume_outcome() {
   local code body value
   code="$(queue_get_reply_code "${1}")"
   body="$(queue_get_reply_body "${1}")"
-  value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" decision 2>/dev/null)" || value=""
+  value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" decision 2>/dev/null)" || value=""
   if [[ "${code}" == 200 && "${value}" == pass ]]; then
-    value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)" || value=""
+    value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)" || value=""
     printf 'pass\t%s\t%s\n' "${value}" "${3}"
   elif [[ "${code}" == 409 && "${value}" == refuse ]]; then
     put_register_outcome "${2}"
@@ -283,11 +361,11 @@ put_register_outcome() {
   }
   code="$(queue_get_reply_code "${reply}")"
   body="$(queue_get_reply_body "${reply}")"
-  if [[ "${code}" == 200 ]] && value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)"; then
+  if [[ "${code}" == 200 ]] && value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" requestId 2>/dev/null)"; then
     printf 'request\t%s\n' "${value}"
     return 0
   fi
-  value="$(printf '%s\n' "${body}" | python3 -I -c "${REPLY_VALUE_PY}" error 2>/dev/null)" || value=""
+  value="$(printf '%s\n' "${body}" | python3 -I -S -c "${REPLY_VALUE_PY}" error 2>/dev/null)" || value=""
   [[ "${value}" =~ ${REPLY_CODE_SHAPE} ]] || value="no readable code"
   printf 'cause\tthe monitor did not register the request (HTTP %s, %s)\n' "${code}" "${value}"
 }
@@ -311,7 +389,7 @@ block_payload_unreadable() {
 # One payload value for the scan → its text; status 1 when the payload cannot be read.
 # Args: $1=tool_name · command · scanned
 get_payload_text() {
-  printf '%s\n' "${INPUT}" | python3 -I -c "${SCANNED_FIELD_PY}"$'\n'"${PAYLOAD_TEXT_PY}" "${1}" 2>/dev/null
+  printf '%s\n' "${INPUT}" | python3 -I -S -c "${SCANNED_FIELD_PY}"$'\n'"${PAYLOAD_TEXT_PY}" "${1}" 2>/dev/null
 }
 
 # Bash channel (HIGH SIGNAL ONLY).
@@ -369,7 +447,7 @@ get_payload_text() {
 # SECRETS_FILE — reusable basename fragment shared by every method alternative.
 SECRETS_FILE='[^ ]*(\.env(\.[a-z]+)?|\.envrc|secrets?(\.[a-z]+)?|credentials?(\.[a-z]+)?)'
 SECRET_TARGET='(>>?[ ]*'"${SECRETS_FILE}"'|<<[-]?[ ]*[A-Za-z'"'"'"]*EOF[^ ]*[ ]*>>?[ ]*[^ ]*(\.env|\.envrc|secrets?|credentials?)|(^|[ |;&])tee( +-a)?( +-[^ ]+)* +'"${SECRETS_FILE}"'|(^|[ |;&])dd( +[^ ]+)* +of='"${SECRETS_FILE}"'|open\([ ]*["'"'"'][^"'"'"']*(\.env(\.[a-z]+)?|\.envrc|secrets?(\.[a-z]+)?|credentials?(\.[a-z]+)?)["'"'"'][ ]*,[ ]*["'"'"'](w|a)["'"'"']|(^|[ |;&])(cp|mv)( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#]|$)|(^|[ |;&])sed( +[^ ;&|]+)*( +(-i[^ ]*|--in-place[^ ]*))( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])install( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$)|(^|[ |;&])ed( +[^ ;&|]+)* +'"${SECRETS_FILE}"'[ ]*([;&|#<]|$))'
-CRED_VALUE='(AKIA[0-9A-Z]{16}|ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|xox[bpoa]-[0-9a-zA-Z-]+|(password|passwd|api[_-]?key|secret|token|access[_-]?key|aws_secret_access_key)["'"'"' ]*[:=][ ]*["'"'"']?[^[:space:]"'"'"']{8,})'
+CRED_VALUE='(AKIA[0-9A-Z]{16}|gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|xox[bpoa]-[0-9a-zA-Z-]+|(password|passwd|api[_-]?key|secret|token|access[_-]?key|aws_secret_access_key)["'"'"' ]*[:=][ ]*["'"'"']?[^[:space:]"'"'"']{8,})'
 
 # Inspect a Bash command for a high-signal secret write; exit 2 on match.
 # Args: $1=command string

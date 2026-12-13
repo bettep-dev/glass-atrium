@@ -90,3 +90,48 @@ line3"
   done
   [ "$(cat "${sink}/pg-backup.log")" == "small" ] || { echo "below-threshold member mutated"; return 1; }
 }
+
+@test "a pre-move /tmp copy of a data-root log is archived under the data root and removed" {
+  local sink="${MR_TMP}/tmpsink" data="${MR_TMP}/.glass-atrium/logs"
+  printf 'old wiki loop line\n' >"${sink}/wiki-daemon-loop.log"
+  printf 'old backfill line\n' >"${sink}/autoagent-status-backfill.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ ! -e "${sink}/wiki-daemon-loop.log" ] || return 1
+  [ ! -e "${sink}/autoagent-status-backfill.log" ] || return 1
+  local archived
+  archived="$(ls "${data}"/wiki-daemon-loop.log.legacy-tmp.*.gz)"
+  [ "$(gzip -dc "${archived}")" = "old wiki loop line" ] || return 1
+  perms="$(stat -c '%a' "${data}" 2>/dev/null || stat -f '%Lp' "${data}")"
+  [ "${perms}" = "700" ] || { echo "data log dir mode ${perms}"; return 1; }
+}
+
+@test "a symlinked /tmp copy of a data-root log is left alone and its target untouched" {
+  local sink="${MR_TMP}/tmpsink"
+  printf 'victim\n' >"${MR_TMP}/victim.txt"
+  ln -s "${MR_TMP}/victim.txt" "${sink}/wiki-daemon-loop.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ -L "${sink}/wiki-daemon-loop.log" ] || return 1
+  [ "$(cat "${MR_TMP}/victim.txt")" = "victim" ] || return 1
+  ! ls "${MR_TMP}/.glass-atrium/logs"/wiki-daemon-loop.log.legacy-tmp.*.gz >/dev/null 2>&1 || return 1
+}
+
+@test "an oversized launchd sink log in the data-root dir rotates in place" {
+  local data="${MR_TMP}/.glass-atrium/logs"
+  mkdir -p "${data}"
+  head -c $((51 * 1024 * 1024)) /dev/zero >"${data}/pg-backup.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ -f "${data}/pg-backup.log" ] && [ ! -s "${data}/pg-backup.log" ] || { echo "not truncated in place"; return 1; }
+  ls "${data}"/pg-backup.log.*.gz >/dev/null 2>&1 || { echo "no archive"; return 1; }
+}
+
+@test "a symlinked /tmp launchd sink member is never truncated through" {
+  local sink="${MR_TMP}/tmpsink"
+  head -c $((51 * 1024 * 1024)) /dev/zero >"${MR_TMP}/victim.bin"
+  ln -s "${MR_TMP}/victim.bin" "${sink}/pg-backup.log"
+  run env HOME="${MR_TMP}" GA_DATA_ROOT="${MR_TMP}/.glass-atrium" bash "${ROTATE_SH}"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+  [ "$(wc -c <"${MR_TMP}/victim.bin" | tr -d ' ')" -eq $((51 * 1024 * 1024)) ] || { echo "symlink target truncated"; return 1; }
+}

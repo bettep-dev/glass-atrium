@@ -910,6 +910,8 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
+        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* Winning line-height/letter-spacing values — > + double-class specificity (0,2,1) beats the document's rescoped body rule (0,1,0) → no !important needed.
            line-height 1.75 · letter-spacing 0.012em (light-on-dark halation correction) · inherited base → per-element local overrides (code blocks/headings etc.) still apply. */
         .doc-fs-body-inner > .doc-body-isolation { line-height: 1.75; letter-spacing: 0.012em; }
@@ -3470,9 +3472,9 @@ function htmlToReactCD(htmlString, scopeClass) {
 		let liftedClassName = "";
 		let liftedStyle = null;
 		if (bodyEl) {
-			liftedClassName = bodyEl.getAttribute("class") || "";
+			liftedClassName = dropBoxClassesCD(bodyEl.getAttribute("class") || "");
 			const inlineStyle = bodyEl.getAttribute("style");
-			if (inlineStyle) liftedStyle = parseInlineStyleCD(inlineStyle);
+			if (inlineStyle) liftedStyle = dropBoxStyleCD(parseInlineStyleCD(inlineStyle));
 		}
 
 		// Flatten <head> + <body> children — the html/head/body wrappers themselves are only used as buffers.
@@ -3664,6 +3666,49 @@ function convertNodeCD(node, scopeClass, keyPath) {
 //   - kebab-case property → camelCase (vendor prefixes like -webkit- → WebkitTransform are handled by React)
 //   - strip '!important' tokens (React style objects don't understand important)
 //   - CSS variables (--foo) are kept as is (supported in React 18+)
+// The lifted <body> lands on the viewer's own container → it may colour and type it, never move it or lift its containment
+// (contain: layout is what keeps the document's fixed and absolute elements inside the body cell, off the viewer's chrome).
+const BOX_STYLE_KEYS_CD = new Set([
+	"position", "contain", "zIndex", "inset", "insetBlock", "insetInline", "top", "right", "bottom", "left",
+	"transform", "translate", "scale", "rotate", "containerType", "contentVisibility",
+]);
+// utility classes that would do the same through the class attribute, after any variant prefix (md:, dark:, hover:)
+const BOX_CLASS_RE_CD = /^-?(?:static|fixed|absolute|relative|sticky|isolate|inset(?:-[xy])?-.+|top-.+|right-.+|bottom-.+|left-.+|start-.+|end-.+|z-.+|contain-.+|transform.*|translate-.+|scale-.+|rotate-.+)$/;
+
+function dropBoxStyleCD(style) {
+	if (!style) return null;
+	const out = {};
+	for (const key of Object.keys(style)) {
+		if (!BOX_STYLE_KEYS_CD.has(key)) out[key] = style[key];
+	}
+	return Object.keys(out).length > 0 ? out : null;
+}
+
+// the class after its variant prefixes; a colon inside [...] belongs to an arbitrary value, not a variant
+function getBaseClassCD(name) {
+	let depth = 0;
+	let cut = 0;
+	for (let i = 0; i < name.length; i++) {
+		const ch = name[i];
+		if (ch === "[") depth++;
+		else if (ch === "]") depth = Math.max(0, depth - 1);
+		else if (ch === ":" && depth === 0) cut = i + 1;
+	}
+	return name.slice(cut).replace(/^!/, "");
+}
+
+// an arbitrary property class ([contain:none]) can set anything → dropped with the positioning utilities
+function dropBoxClassesCD(className) {
+	return className
+		.split(/\s+/)
+		.filter((name) => {
+			if (!name) return false;
+			const base = getBaseClassCD(name);
+			return !base.startsWith("[") && !BOX_CLASS_RE_CD.test(base);
+		})
+		.join(" ");
+}
+
 function parseInlineStyleCD(cssText) {
 	if (!cssText || typeof cssText !== "string") return null;
 	const out = {};

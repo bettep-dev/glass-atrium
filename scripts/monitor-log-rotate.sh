@@ -2,8 +2,9 @@
 # monitor-log-rotate.sh — size-triggered, fd-preserving rotation for monitor logs
 # Usage: monitor-log-rotate.sh
 #
-# Behavior: (1) iterate the canonical monitor logs (out + err) and the named /tmp
-#   launchd sink members (every rendered plist log, this rotator's own two included);
+# Behavior: (1) iterate the canonical monitor logs (out + err), the named /tmp
+#   launchd sink members (every rendered plist log, this rotator's own two included)
+#   and the named data-root logs (retiring any pre-move /tmp copy of those first);
 #   (2) rotate a log
 #   only when size exceeds the threshold (default 50 MiB), else skip silently;
 #   (3) copy to a timestamped sibling, gzip it, then truncate the original in place
@@ -32,10 +33,13 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly LOG_ROOT="${HOME}/.claude/logs"
-# Second sink: the installed launch agents write their StandardOutPath/StandardErrorPath
-# into /tmp (render-launchd-plists.sh), including this rotator's own two logs. The sink
-# is shared with unrelated files, so the members are named rather than globbed and the
-# archive prune is keyed to each member's own name. Overridable for test seeding only.
+# Second sink (legacy): launch agents rendered before the log move wrote their
+# StandardOutPath/StandardErrorPath into /tmp, this rotator's own two logs included. A job keeps
+# that fd until it is reloaded, so these copies are still rotated, never removed. The sink is
+# shared with every local account, so a member is touched only when it is a regular file this
+# user owns (a planted symlink or a foreign file is left alone), the members are named rather
+# than globbed, and the archive prune is keyed to each member's own name. Overridable for test
+# seeding only.
 readonly TMP_LOG_ROOT="${GA_TMP_LOG_ROOT:-/tmp}"
 readonly TMP_LOG_NAMES="autoagent-daemon-loop.log
 wiki-compile.log
@@ -43,6 +47,16 @@ pg-backup.log
 monitor-log-rotate.out.log
 monitor-log-rotate.err.log
 glass-atrium-update-oneshot.log"
+# Third sink: the owner-only data-root log dir that the shell-appended daemon logs moved
+# to out of /tmp. A pre-move copy still sitting in /tmp is archived here once (only a
+# regular file this user owns; a symlink or a foreign file is left alone) and removed —
+# nothing holds those two open, so removing them orphans no fd.
+readonly DATA_LOG_ROOT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+readonly DATA_LOG_NAMES="wiki-daemon-loop.log
+autoagent-status-backfill.log"
+# The launchd sinks' current home (render-launchd-plists.sh -> DATA_LOG_DIR, update.sh's one-shot):
+# the same names as the legacy /tmp members, rotated in the data-root dir.
+readonly DATA_SINK_NAMES="${TMP_LOG_NAMES}"
 # 50 MiB threshold — keeps the active log under a single grep buffer, batching
 # rotations to ~weekly cadence at observed write rates.
 readonly MAX_SIZE_BYTES=$((50 * 1024 * 1024))
@@ -86,6 +100,19 @@ rotate_one() {
   echo "rotated: ${rotated}.gz (size=${size})"
 }
 
+# Archive a pre-move /tmp copy of a data-root log into DATA_LOG_ROOT, then remove it.
+retire_legacy_tmp_log() {
+  local name="$1"
+  local legacy="${TMP_LOG_ROOT}/${name}"
+  [[ -f "${legacy}" && ! -L "${legacy}" && -O "${legacy}" ]] || return 0 # GA-ABSORB[benign]: no legacy copy, or a symlink or foreign file we must never read or remove — nothing to retire
+  (umask 077 && mkdir -p -- "${DATA_LOG_ROOT}")
+  local dest
+  dest="${DATA_LOG_ROOT}/${name}.legacy-tmp.$(date +"%Y-%m-%d_%H%M%S").gz"
+  gzip -c -- "${legacy}" >"${dest}"
+  rm -f -- "${legacy}"
+  echo "retired legacy /tmp log: ${legacy} -> ${dest}"
+}
+
 prune_archives() {
   local dir="$1" pattern="$2"
   # `|| true` justified: find exits non-zero on an empty dir or a concurrent-delete
@@ -104,8 +131,28 @@ main() {
   # Intentional split of the newline-separated member list (IFS=$'\n\t').
   # shellcheck disable=SC2086
   for name in ${TMP_LOG_NAMES}; do
-    rotate_one "${TMP_LOG_ROOT}/${name}"
+    # shared dir → only a regular file this user owns, never a symlink or someone else's file
+    if [[ -f "${TMP_LOG_ROOT}/${name}" && ! -L "${TMP_LOG_ROOT}/${name}" && -O "${TMP_LOG_ROOT}/${name}" ]]; then
+      rotate_one "${TMP_LOG_ROOT}/${name}"
+    fi
     prune_archives "${TMP_LOG_ROOT}" "${name}.*.gz"
+  done
+
+  # shellcheck disable=SC2086
+  for name in ${DATA_SINK_NAMES}; do
+    rotate_one "${DATA_LOG_ROOT}/${name}"
+    if [[ -d "${DATA_LOG_ROOT}" ]]; then
+      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+    fi
+  done
+
+  # shellcheck disable=SC2086
+  for name in ${DATA_LOG_NAMES}; do
+    retire_legacy_tmp_log "${name}"
+    rotate_one "${DATA_LOG_ROOT}/${name}"
+    if [[ -d "${DATA_LOG_ROOT}" ]]; then
+      prune_archives "${DATA_LOG_ROOT}" "${name}.*.gz"
+    fi
   done
 }
 

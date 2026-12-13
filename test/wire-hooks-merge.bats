@@ -178,28 +178,29 @@ count_bound_matcher() {
     [[ "${cmds}" == "${HOME}/.glass-atrium/hooks/${a},${HOME}/.glass-atrium/hooks/${b}" ]]
 }
 
-@test "two-matcher one-hook -> Bash matcher added when Write|Edit already present" {
-  # validate-secret-scan.sh pre-wired ONLY under Write|Edit. wire_hooks must add
-  # the SECOND (Bash) matcher group — the Write|Edit presence must NOT mask it
+@test "two-matcher one-hook -> Bash matcher added when Write|Edit|MultiEdit already present" {
+  # validate-secret-scan.sh pre-wired ONLY under Write|Edit|MultiEdit. wire_hooks must add
+  # the SECOND (Bash) matcher group — the Write|Edit|MultiEdit presence must NOT mask it
   # (command-WITHIN-matcher idempotency key, not command-within-event).
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] }
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] }
     ]
   }
 }
 JSON
   run_wire_sandbox
   [[ "${status}" -eq 0 ]]
-  # exactly one Write|Edit and one Bash group for validate-secret-scan (no dup)
-  [[ "$(count_bound_matcher validate-secret-scan.sh 'Write|Edit')" -eq 1 ]]
+  # exactly one Write|Edit|MultiEdit and one Bash group for validate-secret-scan (no dup)
+  [[ "$(count_bound_matcher validate-secret-scan.sh 'Write|Edit|MultiEdit')" -eq 1 ]]
   [[ "$(count_bound_matcher validate-secret-scan.sh 'Bash')" -eq 1 ]]
-  # total across matchers = 2 (one per matcher), not 1 and not 3
-  [[ "$(count_bound validate-secret-scan.sh)" -eq 2 ]]
+  [[ "$(count_bound_matcher validate-secret-scan.sh 'NotebookEdit')" -eq 1 ]]
+  # total across matchers = 3 (one per matcher: Write|Edit|MultiEdit, Bash, NotebookEdit), no duplicate
+  [[ "$(count_bound validate-secret-scan.sh)" -eq 3 ]]
   [[ "${output}" == *"wired: PreToolUse -> validate-secret-scan.sh (matcher=Bash)"* ]]
-  [[ "${output}" == *"skip (already wired): PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit)"* ]]
+  [[ "${output}" == *"skip (already wired): PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit)"* ]]
 }
 
 @test "U-B stale matcher -> a bogus matcher on a MATCHER-LESS expected hook is dropped" {
@@ -409,4 +410,15 @@ command_objects() {
     echo "a no-op re-wire took a backup: ${output}"
     return 1
   }
+}
+
+# S7: an unquoted command under a HOME with a space splits in the shell → every hook exits 127 and fails open.
+@test "a HOME with a space refuses to wire rather than write hooks that never run" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  printf '%s\n' '{}' >"${SETTINGS}"
+  HOME="${spaced}" GA_TARGET_HOME="${TARGET}" run "${REAL_GA}" wire-hooks
+  [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"space or shell metacharacter"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c . "${SETTINGS}")" == '{}' ]] || { cat "${SETTINGS}"; return 1; }
 }

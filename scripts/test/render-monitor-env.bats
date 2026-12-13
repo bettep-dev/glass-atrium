@@ -93,7 +93,7 @@ STUB
 }
 
 run_render() {
-  run env -u ATRIUM_CONFIG_TOML GA_ROOT="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
+  run env -u ATRIUM_CONFIG_TOML -u GA_DATA_ROOT GA_ROOT="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
 }
 
 @test "append onto a newline-less .env keeps each key on its own line" {
@@ -482,4 +482,19 @@ run_install_env_step() {
     return 1
   }
   [[ ! -e "${SANDBOX}/monitor/.env" && ! -e "${docs}" ]]
+}
+
+@test "the render pins the monitor port for the approval lookup, owner-only, and never through a symlink" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${SANDBOX}/data/monitor-port.pin")" == 17842 ]] || return 1
+  local mode
+  mode="$(stat -c '%a' "${SANDBOX}/data/monitor-port.pin" 2>/dev/null || stat -f '%Lp' "${SANDBOX}/data/monitor-port.pin")"
+  [[ "${mode}" == 600 ]] || { echo "pin mode ${mode}"; return 1; }
+  rm -f "${SANDBOX}/data/monitor-port.pin"
+  printf 'victim\n' >"${SANDBOX}/victim"
+  ln -s "${SANDBOX}/victim" "${SANDBOX}/data/monitor-port.pin"
+  run_render
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${SANDBOX}/victim")" == victim ]] || { echo "pinned through a symlink"; return 1; }
 }

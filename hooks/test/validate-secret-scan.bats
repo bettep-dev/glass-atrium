@@ -13,7 +13,8 @@
 # Requires: bats (brew install bats-core), bash 3.2+, python3 (fail-closed
 # precondition — the hook itself exits 2 without python3).
 #
-# Hermetic strategy: the hook reads ONLY stdin — no file is written; content/
+# Hermetic strategy: the hook reads stdin, plus for an Edit the file it names
+# (to scan the lines the edit leaves on disk) — it writes no file; content/
 # command strings are pattern-scanned in place. Credential fixtures are
 # SYNTHETIC and RUNTIME-ASSEMBLED from split fragments so no secret-shaped
 # literal ever sits in this file (it would trip the very gate under test on
@@ -259,7 +260,7 @@ set_list_fixture() {
   local digest
   digest="$(awk '/^readonly -a PATTERNS=\(/ { on = 1 } on { print } on && /^readonly -a NAMES=\(/ { names = 1 }
     names && /^\)$/ { exit }' "${SCANNER}" | shasum -a 256)"
-  [[ "${digest%% *}" == "5100262d7912252cb209a23f2fd4a42f54fcfd96f98dc66fdf744adce429afee" ]] \
+  [[ "${digest%% *}" == "c9bfb9e508e5bd24abda861d8de67bf32106282c72970b4d918ee8e4a1499ae9" ]] \
     || { echo "${digest}"; return 1; }
 }
 
@@ -393,6 +394,13 @@ use_monitor_stub() {
   mkdir -p "${BATS_TEST_TMPDIR}/project" "${HOME}"
   TARGET="$(cd -P -- "${BATS_TEST_TMPDIR}/project" && pwd -P)/app.ts"
   start_stub
+  pin_stub_port
+}
+
+# The approval lookup dials only the install-time pin (or the default port), never ATRIUM_MONITOR_PORT → pin the stub's.
+pin_stub_port() {
+  mkdir -p "${GA_DATA_ROOT}/data"
+  (umask 077 && printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${GA_DATA_ROOT}/data/monitor-port.pin")
 }
 
 # A main-session Write envelope carrying $1 as content to TARGET.
@@ -713,4 +721,163 @@ exit ${SCAN_MATCH}")"
   # status 1 alone → searched and not found; 2 (an unreadable root) is no evidence
   run grep -rl -- "${sentinel}" "${ps_log}" "${HOME}" "${TMPDIR}" "${GA_ROOT}"
   [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
+}
+
+@test "NotebookEdit channel: an AWS key in new_source blocks (SEC-001)" {
+  run_hook "$(jq -cn --arg c "x = '${AWS_FIXTURE}'" '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:$c}}')"
+  [[ "${status}" -eq 2 && "${output}" == *'"SEC-001"'* ]] || { echo "${output}"; return 1; }
+}
+
+@test "MultiEdit-shaped edits[]: a token in any edit's new_string blocks (SEC-002)" {
+  run_hook "$(jq -cn --arg c "t = ${GHP_FIXTURE}" '{tool_name:"MultiEdit",tool_input:{file_path:"/tmp/x.ts",edits:[{old_string:"a",new_string:"b"},{old_string:"c",new_string:$c}]}}')"
+  [[ "${status}" -eq 2 && "${output}" == *'"SEC-002"'* ]] || { echo "${output}"; return 1; }
+}
+
+@test "NotebookEdit with clean new_source passes" {
+  run_hook "$(jq -cn '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:"print(1)"}}')"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+# S6: token shapes the table missed. Each value is assembled at run time so no credential-shaped literal sits
+# in the repository.
+@test "S6: newer provider token shapes and DB URLs are caught by the scanner" {
+  local body row
+  body="$(printf 'A%.0s' {1..40})"
+  for row in \
+    "SEC-003@@key sk-ant-api03-${body}" \
+    "SEC-003@@key sk-proj-${body}" \
+    "SEC-003@@key sk_live_${body}" \
+    "SEC-002@@tok github_pat_11${body}" \
+    "SEC-002@@tok gho_${body:0:36}" \
+    "SEC-002@@tok glpat-${body:0:20}" \
+    "SEC-005@@url postgresql://app:pw@db/x" \
+    "SEC-005@@url mysql://root:pw@127.0.0.1/x" \
+    "SEC-005@@url redis://:pw@cache:6379"; do
+    run "${SCANNER}" <<<"${row#*@@}"
+    [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "${row%%@@*} → status ${status}: ${output}"; return 1; }
+    [[ "${output}" == "${row%%@@*}"$'\t'* ]] || { echo "${row%%@@*} → ${output}"; return 1; }
+  done
+}
+
+@test "S6: the Python body-file scanner mirrors the new shapes" {
+  local body
+  body="$(printf 'A%.0s' {1..40})"
+  cd "${BATS_TEST_DIRNAME}/../.." || return 1
+  run python3 -I -c '
+import sys
+sys.path.insert(0, "scripts/agent_lifecycle")
+from secret_scan import SecretDetected, scan_for_secrets
+for text in sys.argv[1:4]:
+    try:
+        scan_for_secrets(text)
+    except SecretDetected:
+        continue
+    sys.exit("missed: " + text[:8])
+scan_for_secrets(sys.argv[4])
+' "sk-ant-api03-${body}" "glpat-${body:0:20}" "mysql://u:p@h/x" "sk-learn and postgresql://localhost/x"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+# An Edit envelope for file $1 replacing $2 with $3; $4=true replaces every occurrence.
+get_edit_envelope() {
+  jq -cn --arg p "${1}" --arg o "${2}" --arg n "${3}" --argjson all "${4:-false}" --arg s "${SESSION_ID}" \
+    '{session_id:$s,tool_name:"Edit",tool_input:{file_path:$p,old_string:$o,new_string:$n,replace_all:$all}}'
+}
+
+# The delta alone held no pattern in every row here: the secret exists only on the line the edit leaves on disk.
+@test "an Edit that completes a secret from text already in the file is refused, and one that completes none passes" {
+  local file="${BATS_TEST_TMPDIR}/app.ts" head="${AWS_FIXTURE:0:10}" tail="${AWS_FIXTURE:10}" i
+  local names=() bodies=() olds=() news=() alls=() wants=() pad
+  # longer than the reach the hook follows a line to either side of a replacement
+  printf -v pad '%*s' 70000 ''
+  pad="${pad// /a}"
+  names+=("a key completed in the middle of one very long line") bodies+=("${pad} k = ${head}@@ ${pad}"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
+  names+=("a second edit appends the rest of a key") bodies+=("const k = ${head}@@"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
+  names+=("a removed line break joins two halves") bodies+=("k = ${head}"$'\n'"${tail}"$'\n') olds+=("${head:6}"$'\n') news+=("${head:6}") alls+=(false) wants+=(2)
+  names+=("a CRLF file is rebuilt like its LF form") bodies+=("a = 1"$'\r\n'"k = ${head}@@"$'\r\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
+  names+=("replace-all reaches the later occurrence") bodies+=("x = @@"$'\n'"k = ${head}@@"$'\n') olds+=("@@") news+=("${tail}") alls+=(true) wants+=(2)
+  names+=("a single replace leaves the later occurrence alone") bodies+=("x = @@"$'\n'"k = ${head}@@"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(0)
+  names+=("an edit elsewhere in a file that already holds a key") bodies+=("k = ${AWS_FIXTURE}"$'\n'"x = @@"$'\n') olds+=("@@") news+=("1") alls+=(false) wants+=(0)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    run_hook "$(get_edit_envelope "${file}" "${olds[${i}]}" "${news[${i}]}" "${alls[${i}]}")"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}: ${output}"; return 1; }
+    [[ "${status}" -eq 0 || "${output}" == *'"SEC-001"'* ]] || { echo "${names[${i}]}: ${output}"; return 1; }
+    [[ "${output}" != *"${AWS_FIXTURE}"* ]] || { echo "${names[${i}]}: the refusal repeats the key"; return 1; }
+  done
+}
+
+@test "an Edit whose file cannot be rebuilt is judged by its new text alone: a secret there is refused, plain text passes" {
+  local dir="${BATS_TEST_TMPDIR}/rebuild" i text want
+  local names=() paths=()
+  mkdir -p "${dir}/folder"
+  printf 'x = 1\n' >"${dir}/other.ts"
+  printf 'x = @@ \377\376\n' >"${dir}/latin.ts"
+  names+=("no such file") paths+=("${dir}/absent.ts")
+  names+=("the old text is not in the file") paths+=("${dir}/other.ts")
+  names+=("the path is a directory") paths+=("${dir}/folder")
+  names+=("the file is not UTF-8") paths+=("${dir}/latin.ts")
+  names+=("the path is relative") paths+=("other.ts")
+  for i in "${!names[@]}"; do
+    for text in "const k = ${AWS_FIXTURE}" "const k = 1"; do
+      want=0
+      [[ "${text}" != *"${AWS_FIXTURE}"* ]] || want=2
+      run_hook "$(get_edit_envelope "${paths[${i}]}" "@@" "${text}")"
+      [[ "${status}" -eq "${want}" ]] || { echo "${names[${i}]} (${text%% *}…): status ${status}: ${output}"; return 1; }
+    done
+  done
+}
+
+# The approval binds the line as it will sit on disk, never the fragment the edit carried.
+@test "an Edit that gives a value already in the file a credential name asks for approval of the whole resulting line" {
+  local name="pass""word" value="=supersecret123" line expected
+  use_monitor_stub
+  line="  ${name}${value};"
+  printf 'const a = 1\n  label%s;\n' "${value}" >"${TARGET}"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  run_hook "$(get_edit_envelope "${TARGET}" "label" "${name}")"
+  check_cause_refusal "renamed value" "${REQUEST_ID}" || return 1
+  expected="$(jq -cnS --arg s "${SESSION_ID}" --arg p "${TARGET}" --arg t "${line}" --arg h "$(get_hash "${line}")" \
+    '{sessionId:$s,path:$p,rule:"SEC-013",agent:{id:"",type:""},lines:[{text:$t,hash:$h}]}')"
+  [[ "$(get_request_body "${REGISTER_ROUTE}")" == "${expected}" ]] || { cat "${BATS_TEST_TMPDIR}/requests.log"; return 1; }
+}
+
+@test "an approved Edit passes on the hash of the whole line it leaves on disk" {
+  local line expected
+  use_monitor_stub
+  line="  ${CRED_FIXTURE};"
+  printf 'const a = 1\n  @@;\n' >"${TARGET}"
+  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
+  run_hook "$(get_edit_envelope "${TARGET}" "@@" "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "status ${status}: ${output}"; return 1; }
+  expected="$(jq -cnS --arg s "${SESSION_ID}" --arg p "${TARGET}" --arg h "$(get_hash "${line}")" \
+    '{sessionId:$s,path:$p,rule:"SEC-013",hashes:[$h]}')"
+  [[ "$(get_request_body "${CONSUME_ROUTE}")" == "${expected}" && "$(request_count)" -eq 1 ]] \
+    || { cat "${BATS_TEST_TMPDIR}/requests.log"; return 1; }
+}
+
+@test "the approval lookup ignores ATRIUM_MONITOR_PORT and monitor/.env: an unpinned stub answering pass is never asked" {
+  use_monitor_stub
+  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
+  # the stub stays reachable through the env and a rendered .env, but the pin now names a dead port
+  mkdir -p "${GA_ROOT}/monitor"
+  printf 'ATRIUM_MONITOR_PORT=%s\n' "${ATRIUM_MONITOR_PORT}" >"${GA_ROOT}/monitor/.env"
+  printf '1\n' >"${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 ]] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "$(request_count)" -eq 0 ]] || { echo "the fake monitor was asked: $(cat "${BATS_TEST_TMPDIR}/requests.log")"; return 1; }
+}
+
+@test "a group-writable or symlinked port pin is not trusted" {
+  use_monitor_stub
+  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
+  chmod 664 "${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
+  printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
+  rm -f "${GA_DATA_ROOT}/data/monitor-port.pin"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }
 }

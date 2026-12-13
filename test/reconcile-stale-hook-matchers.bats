@@ -77,8 +77,8 @@ count_all_cmd() {
 }
 
 # CASE 2 — a consolidated group: block-dangerous-commands.sh is expected under `Bash` only, so its
-# `Write|Edit` row is STALE, and it shares that group with validate-secret-scan.sh (for which
-# `Write|Edit` IS expected) plus a user-owned hook.
+# `Write|Edit|MultiEdit` row is STALE, and it shares that group with validate-secret-scan.sh (for which
+# `Write|Edit|MultiEdit` IS expected) plus a user-owned hook.
 write_case2() {
   cat >"${SETTINGS}" <<'JSON'
 {
@@ -86,7 +86,7 @@ write_case2() {
   "model": "user-pinned-model",
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Write|Edit", "customKey": "keepme", "hooks": [
+      { "matcher": "Write|Edit|MultiEdit", "customKey": "keepme", "hooks": [
           { "type": "command", "command": "~/.glass-atrium/hooks/block-dangerous-commands.sh" },
           { "type": "command", "command": "~/.glass-atrium/hooks/validate-secret-scan.sh" },
           { "type": "command", "command": "~/my-hooks/user-owned.sh" }
@@ -106,15 +106,15 @@ JSON
   [[ "${status}" -eq 0 ]] || return 1
   jq -e . "${SETTINGS}" >/dev/null || return 1
   # the stale (event, matcher, basename) row is gone; the EXPECTED Bash row survives
-  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit' block-dangerous-commands.sh)" -eq 0 ]] || return 1
+  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit|MultiEdit' block-dangerous-commands.sh)" -eq 0 ]] || return 1
   [[ "$(count_cmd block-dangerous-commands.sh)" -eq 1 ]] || return 1
   # SIBLING COMMANDS in the SAME group survive: the security hook whose matcher IS expected...
-  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit' validate-secret-scan.sh)" -eq 1 ]] || return 1
+  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit|MultiEdit' validate-secret-scan.sh)" -eq 1 ]] || return 1
   # ...and the user-owned foreign hook (collateral, not a match target)
   [[ "$(count_cmd user-owned.sh)" -eq 1 ]] || return 1
   # the group itself survives with its matcher AND every other group key intact
-  [[ "$(jq -r '[ .hooks.PreToolUse[] | select((.matcher // "") == "Write|Edit") ] | length' "${SETTINGS}")" -eq 1 ]] || return 1
-  [[ "$(jq -r '.hooks.PreToolUse[] | select((.matcher // "") == "Write|Edit") | .customKey' "${SETTINGS}")" == "keepme" ]] || return 1
+  [[ "$(jq -r '[ .hooks.PreToolUse[] | select((.matcher // "") == "Write|Edit|MultiEdit") ] | length' "${SETTINGS}")" -eq 1 ]] || return 1
+  [[ "$(jq -r '.hooks.PreToolUse[] | select((.matcher // "") == "Write|Edit|MultiEdit") | .customKey' "${SETTINGS}")" == "keepme" ]] || return 1
   # user-owned top-level keys untouched
   [[ "$(jq -c '.permissions' "${SETTINGS}")" == '{"allow":["Bash(ls:*)"],"deny":[]}' ]] || return 1
   [[ "$(jq -r '.model' "${SETTINGS}")" == "user-pinned-model" ]] || return 1
@@ -135,7 +135,7 @@ JSON
   [[ -n "${reported}" ]] || return 1
   [[ "${reported}" -eq "${actual}" ]] || return 1
   # the per-drop line also states its command count
-  [[ "${output}" == *"dropped stale matcher: PreToolUse -> block-dangerous-commands.sh (matcher=Write|Edit) — 1 command(s)"* ]] || return 1
+  [[ "${output}" == *"dropped stale matcher: PreToolUse -> block-dangerous-commands.sh (matcher=Write|Edit|MultiEdit) — 1 command(s)"* ]] || return 1
 }
 
 @test "C2-b2 two stale commands in ONE group: both drop cumulatively, the count sums" {
@@ -157,7 +157,7 @@ JSON
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
   after="$(count_all_cmd)"
-  # both expect Write|Edit, so BOTH Write commands are stale — the group survives for the foreign one
+  # both expect Write|Edit|MultiEdit, so BOTH Write commands are stale — the group survives for the foreign one
   [[ $((before - after)) -eq 2 ]] || return 1
   [[ "$(count_cmd user-owned.sh)" -eq 1 ]] || return 1
   [[ "$(jq -r '.hooks.PreToolUse | length' "${SETTINGS}")" -eq 1 ]] || return 1
@@ -213,7 +213,7 @@ JSON
   kept_read="$(jq -cS '.hooks.PreToolUse[] | select((.matcher // "") == "Read")' "${SETTINGS}")"
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
-  # only the stale Write row goes (validate-pre-write-raw.sh is expected under Write|Edit)
+  # only the stale Write row goes (validate-pre-write-raw.sh is expected under Write|Edit|MultiEdit)
   [[ "$(count_cmd validate-pre-write-raw.sh)" -eq 0 ]] || return 1
   # the expected-matcher group survives byte-for-byte, extra key and foreign sibling included
   [[ "$(jq -cS '.hooks.PreToolUse[] | select((.matcher // "") == "Bash")' "${SETTINGS}")" == "${kept_bash}" ]] || return 1
@@ -231,7 +231,7 @@ write_case1() {
       { "matcher": "Write", "hooks": [
           { "type": "command", "command": "~/.glass-atrium/hooks/validate-pre-write-raw.sh" }
       ] },
-      { "matcher": "Write|Edit", "hooks": [
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [
           { "type": "command", "command": "~/.glass-atrium/hooks/validate-secret-scan.sh" }
       ] }
     ]
@@ -245,7 +245,7 @@ JSON
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(count_cmd validate-pre-write-raw.sh)" -eq 0 ]] || return 1
-  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit' validate-secret-scan.sh)" -eq 1 ]] || return 1
+  [[ "$(count_cmd_matcher PreToolUse 'Write|Edit|MultiEdit' validate-secret-scan.sh)" -eq 1 ]] || return 1
   [[ "$(jq -r '.hooks.PreToolUse | length' "${SETTINGS}")" -eq 1 ]] || return 1
   [[ "$(jq -c '.permissions' "${SETTINGS}")" == '{"allow":["Bash(ls:*)"],"deny":[]}' ]] || return 1
   [[ "${output}" == *"backed up settings.json -> ${SETTINGS}.ga-stale-backup."* ]] || return 1
@@ -274,7 +274,7 @@ JSON
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Write|Edit", "hooks": [
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [
           { "type": "command", "command": "~/.glass-atrium/hooks/validate-secret-scan.sh" },
           { "type": "command", "command": "~/my-hooks/user-owned.sh" }
       ] },

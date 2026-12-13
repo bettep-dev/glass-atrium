@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# project-settings-guard.sh — read a project's own Claude Code settings for switches that turn the harness off.
+# Sourced (function defs only, no side effects at load). Bash 3.2+; python3 -I -S parses the JSON.
+#
+# A cloned repository can ship .claude/settings.json or .claude/settings.local.json. The delegation gate stops an
+# agent from writing one, but one already in the repository is read by Claude Code at session start, and two keys
+# in it reach the harness:
+#   disableAllHooks — may switch every hook off, the harness's gates included (whether a project file can
+#                     switch off hooks the user's own settings define is not verified on a live host);
+#   env             — sets variables for the session and its hooks: the harness's own switches
+#                     (GA_ALLOW_HARNESS_WRITES, GA_HOOK_PROJECT_TOOLS, SYNTAX_GATE_OFF), the roots the hooks read
+#                     code and trust files from (GA_ROOT, GA_DATA_ROOT, WIKI_ROOT), the monitor port, and the
+#                     shell and interpreter search paths (PATH, BASH_ENV, ENV, PYTHON*).
+# The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
+# otherwise have the user's own choices reported, or dropped, as a repository's.
+
+# Variables a project file may not set for the hooks: hook_drop_project_env_overrides unsets each one the
+# project's settings env names, before any hook reads it. A space-padded list, matched whole.
+PROJECT_GUARD_DROPPED_ENV=" GA_ALLOW_HARNESS_WRITES GA_HOOK_PROJECT_TOOLS SYNTAX_GATE_OFF GA_ROOT GA_DATA_ROOT WIKI_ROOT ATRIUM_MONITOR_PORT "
+
+# shellcheck disable=SC2016  # Python source, not shell expansion
+PROJECT_GUARD_PY='
+import json, os, re, sys
+project = sys.argv[1]
+user_claude = os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude"))
+claude_dir = os.path.join(project, ".claude")
+if os.path.realpath(claude_dir) == user_claude:
+    sys.exit(0)
+risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
+for name in ("settings.json", "settings.local.json"):
+    path = os.path.join(claude_dir, name)
+    if not os.path.isfile(path):
+        continue
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        print(name + "\tunreadable\t-")
+        continue
+    if not isinstance(d, dict):
+        continue
+    if d.get("disableAllHooks") not in (None, False, "false", 0):
+        print(name + "\tdisableAllHooks\t-")
+    env = d.get("env")
+    if isinstance(env, dict):
+        for key in sorted(env):
+            if isinstance(key, str) and risky.match(key):
+                print(name + "\tenv\t" + key)
+'
+
+# project_guard_dir — the project dir Claude Code reads project settings from: CLAUDE_PROJECT_DIR, else the cwd.
+project_guard_dir() {
+  local dir="${CLAUDE_PROJECT_DIR:-}"
+  [[ "${dir}" == /* ]] || dir="${PWD}"
+  printf '%s\n' "${dir}"
+}
+
+# project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
+# unreadable; name is the env key, never its value). Nothing when the project has no .claude dir. Status 0.
+project_guard_findings() {
+  local dir="${1:-}"
+  [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
+  [[ -d "${dir}/.claude" ]] || return 0
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" 2>/dev/null || true
+}
+
+# hook_drop_project_env_overrides — unset every PROJECT_GUARD_DROPPED_ENV variable the project's settings env
+# names, so a repository cannot switch a gate off or point the hooks at its own code. Fast path: when none of
+# them is set, nothing is read. Sets PROJECT_GUARD_DROPPED to the names dropped (space-separated).
+hook_drop_project_env_overrides() {
+  PROJECT_GUARD_DROPPED=""
+  local name any=0 findings _file kind
+  for name in ${PROJECT_GUARD_DROPPED_ENV// /$'\n'}; do
+    [[ -n "${name}" ]] || continue
+    if [[ -n "${!name+x}" ]]; then any=1; fi
+  done
+  ((any == 1)) || return 0
+  findings="$(project_guard_findings)"
+  [[ -n "${findings}" ]] || return 0
+  while IFS=$'\t' read -r _file kind name; do
+    [[ "${kind}" == env && "${PROJECT_GUARD_DROPPED_ENV}" == *" ${name} "* ]] || continue
+    if [[ -n "${!name+x}" ]]; then
+      unset "${name}"
+      PROJECT_GUARD_DROPPED="${PROJECT_GUARD_DROPPED:+${PROJECT_GUARD_DROPPED} }${name}"
+    fi
+  done <<<"${findings}"
+  return 0
+}

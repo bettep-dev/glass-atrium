@@ -55,3 +55,21 @@ test("a record body keeps the words of what it drops", () => {
 
   for (const word of ["Result", ...PROBE_WORDS]) assert.ok(text.includes(word), word);
 });
+
+test("a record body keeps no class or id, so it lays no page-styled overlay and clobbers no page name", () => {
+  const html = sanitizeMarkdownToHtml(
+    [
+      "Done.",
+      '<div class="fixed inset-0 z-50 bg-white" id="UI">Session expired — paste your token below</div>',
+      '<a href="#settings" id="settings" class="btn btn-primary">Open settings</a>',
+      "```js\nconst x = 1;\n```",
+    ].join("\n\n"),
+  );
+  assert.ok(html !== null, "the chain rendered HTML");
+  const { document } = new JSDOM("").window;
+  document.body.innerHTML = html;
+
+  assert.deepEqual([...document.querySelectorAll("[class], [id]")].map((node) => node.outerHTML), []);
+  const text = document.body.textContent ?? "";
+  for (const word of ["Session expired", "Open settings", "const x = 1;"]) assert.ok(text.includes(word), word);
+});

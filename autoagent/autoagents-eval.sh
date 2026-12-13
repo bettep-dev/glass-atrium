@@ -14,9 +14,13 @@
 #   --tools "Read,Glob,Grep" → Write-less by design: a read-only eval needs no write tool
 #   cwd "$AGENTS_DIR" → an OWNED dir, never /tmp: --setting-sources project,local resolves against cwd
 #   a world-writable cwd would let any local user plant .claude settings into the run — vector absent here
-#   --permission-mode bypassPermissions → accepted: it unloads the hook layer
-#   residual risk stays bounded by the Write-less read-only tool set above
-#   headless cron has no user to answer a permission prompt, so a prompt-stall is the worse failure
+#   --permission-mode dontAsk + --allowedTools Read,Glob,Grep → the three read tools are
+#   pre-approved (no prompt-stall on a headless cron) and anything else is DENIED, never granted:
+#   the former bypassPermissions also auto-granted every MCP tool the run could see
+#   --strict-mcp-config → no MCP surface at all: MCP servers are found by an upward walk from the
+#   cwd, and the --tools allowlist bounds built-in tools only
+#   residual: the read tools still reach files outside the agents dir; the eval answer is only
+#   logged and parsed for RESULT, never written into a tracked file
 
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -218,7 +222,9 @@ EVAL_RESULT=$(OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none CLAUDE_CODE_ENA
   --model "$WORKER_MODEL" \
   --setting-sources project,local \
   --tools "Read,Glob,Grep" \
-  --permission-mode bypassPermissions \
+  --strict-mcp-config \
+  --permission-mode dontAsk \
+  --allowedTools "Read,Glob,Grep" \
   --max-budget-usd 2.00 \
   --output-format text \
   "$EVAL_PROMPT" 2>/dev/null | sed '/^{$/,/^}$/d' || echo "EVAL_ERROR") # GA-ABSORB[handled@EVAL_ERROR-sentinel-branch]: a failed run yields the sentinel that the branch below turns into RESULT: FAIL

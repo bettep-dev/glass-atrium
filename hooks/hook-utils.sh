@@ -27,6 +27,15 @@ _hook_utils_source_path_guard() {
 }
 _hook_utils_source_path_guard
 
+# A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
+# and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).
+# Runs before any root below is derived. A missing lib leaves the environment as it is.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
+  hook_drop_project_env_overrides
+fi
+
 # Read hook JSON from stdin; empty read → empty JSON object.
 hook_read_input() {
   local input
@@ -43,20 +52,24 @@ hook_read_input() {
 hook_get_field() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c "
+    | python3 -I -S -c "
 import sys, json
+sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
 print(d.get(sys.argv[1], ''))
 " "${field}" 2>/dev/null || printf '%s\n' ""
 }
 
 # Extract a field from the tool_input sub-object.
+# Every extractor here writes with errors="backslashreplace": a lone surrogate (JSON "\ud800") would
+# otherwise raise on print and turn the whole value into "", which a pattern gate reads as allow.
 # Args: $1=json_input $2=field_name
 hook_get_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c "
+    | python3 -I -S -c "
 import sys, json
+sys.stdout.reconfigure(errors='backslashreplace')
 d = json.load(sys.stdin)
 print(d.get('tool_input', {}).get(sys.argv[1], ''))
 " "${field}" 2>/dev/null || printf '%s\n' ""
@@ -83,8 +96,9 @@ print(d.get('tool_input', {}).get(sys.argv[1], ''))
 hook_probe_tool_input() {
   local input="${1}" field="${2}"
   printf '%s\n' "${input}" \
-    | python3 -c '
+    | python3 -I -S -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 field = sys.argv[1]
 state = "unrecognized"
 value = ""
@@ -123,8 +137,9 @@ hook_get_fields() {
     return 0
   fi
   printf '%s\n' "${input}" \
-    | python3 -c '
+    | python3 -I -S -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 try:
     d = json.load(sys.stdin)
     if not isinstance(d, dict):
@@ -297,12 +312,27 @@ hook_log() {
 hook_is_subagent() {
   local origin
   # `|| true` inside the $() → a failed read never reaches a caller's inherited ERR trap (set -E).
-  origin="$(printf '%s\n' "${1}" | python3 -c '
+  origin="$(printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json
+sys.stdout.reconfigure(errors="backslashreplace")
 d = json.load(sys.stdin)
 print("subagent" if str(d.get("agent_id", "")).rstrip("\n").replace("\x00", "") else "main")
 ' 2>/dev/null || true)"
   [[ "${origin}" != "main" ]]
+}
+
+# Readable-envelope predicate for the fail-closed gates: 0 when $1 parses as a JSON object, 1 for
+# malformed JSON, a non-object root or a missing python3. The extractors above turn any parse failure
+# into an empty value, which a pattern gate would read as "no command" and allow.
+# Args: $1=json_input
+hook_input_parses() {
+  printf '%s\n' "${1}" | python3 -I -S -c '
+import sys, json
+try:
+    sys.exit(0 if isinstance(json.load(sys.stdin), dict) else 1)
+except Exception:
+    sys.exit(1)
+' 2>/dev/null
 }
 
 # Fail-closed python3 precondition guard — SECURITY hooks ONLY.
@@ -366,12 +396,17 @@ hook_normalize_path() {
   local -a out=()
   local lead=""
   [[ "${path}" == /* ]] && lead="/"
-  local saved_ifs="${IFS}"
+  local saved_ifs="${IFS}" glob_was_off=0
+  [[ $- == *f* ]] && glob_was_off=1
+  # Word-split on "/" intentionally to walk each segment, with globbing OFF: a segment such as
+  # "*" or "[mz]*" must stay literal, never expand against the hook's working directory (which
+  # could forge a "memory" segment or drop a ".."). `local -` is bash 4.4+, so restore by hand.
+  set -f
   IFS='/'
-  # Word-split on "/" intentionally to walk each segment.
   # shellcheck disable=SC2206
   local -a parts=(${path})
   IFS="${saved_ifs}"
+  [[ "${glob_was_off}" -eq 1 ]] || set +f
   # ${arr[@]+"${arr[@]}"} guards empty-array expansion under set -u on bash 3.2.
   for seg in ${parts[@]+"${parts[@]}"}; do
     case "${seg}" in
@@ -450,6 +485,50 @@ HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # A truncated agent fires no SubagentStop → a marker older than the TTL counts as dead, not running.
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
+
+# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh). Never the environment,
+# monitor/.env or config.toml, which an agent session can change: only the install-time pin
+# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it), read when it
+# is a regular file this user owns that group and others cannot write, else the shipped default port.
+# Host is fixed too: queue_send only ever dials 127.0.0.1.
+HOOK_MONITOR_PORT_PIN="${HOOK_DATA_DIR}/monitor-port.pin"
+HOOK_DEFAULT_MONITOR_PORT=16145
+# Integrity verdict dir (lib/ga-doctor.sh set_integrity_verdict writes it; inject-session-context.sh reads it).
+# The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
+# that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
+HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
+hook_approval_port() {
+  local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
+  if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then
+    mode="$(stat -c '%a' -- "${pin}" 2>/dev/null || stat -f '%Lp' -- "${pin}" 2>/dev/null || true)"
+    if [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]; then
+      IFS= read -r val <"${pin}" || true
+    fi
+  fi
+  if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
+    printf '%s\n' "$((10#${val}))"
+  else
+    printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
+  fi
+}
+
+# Project tool trust for the formatter and typecheck hooks. A repository's node_modules/.bin
+# binary, and a formatter that loads the repository's own config file, both run code the
+# repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
+# every project; otherwise the project's physical root must be listed, one absolute path per
+# line, in HOOK_PROJECT_TOOLS_TRUST. Args: $1=project root · returns 0 when trusted.
+HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
+hook_project_tools_trusted() {
+  local root="${1:-}" phys line
+  [[ -n "${root}" && -d "${root}" ]] || return 1
+  [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
+  phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
+  [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
+  done <"${HOOK_PROJECT_TOOLS_TRUST}"
+  return 1
+}
 
 # Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
 hook_get_live_child_count() {

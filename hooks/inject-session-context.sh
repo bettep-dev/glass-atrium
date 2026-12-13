@@ -88,7 +88,8 @@ get_open_plans() {
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310  # an unresolvable URL is the leg's fail-open answer
   url="$(get_monitor_docs_url)" || return 1
-  body="$(curl -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
+  # -q first and --noproxy '*': the list is read from this machine only, with no curlrc and no proxy in between
+  body="$(curl -q --noproxy '*' -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
   jq -r --argjson max "${OPEN_PLANS_MAX_ROWS}" --arg query "${OPEN_PLANS_QUERY}" "${OPEN_PLANS_JQ}" <<<"${body}"
 }
 
@@ -121,7 +122,12 @@ fi
 # Harness integrity — one line from the verdict the doctor or update preflight last recorded
 #   · writer and path: lib/ga-doctor.sh → set_integrity_verdict at lib/ga-env.sh → INTEGRITY_VERDICT (pinned by this hook's bats)
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
-#   · a manifest-listed file, the agents/ or hooks/ dir or settings.json newer than the verdict → named as changed since
+#   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
+#     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
+#     so re-dating an edited file no longer hides it (H2-7)
+#   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
+#     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
+#     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
 #   · detection only — the doctor is the authoritative surface; any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
@@ -134,6 +140,11 @@ get_integrity_line() {
   fi
   IFS=$'\t' read -r stamp count root settings <"${INTEGRITY_VERDICT}" || return 1
   [[ "${stamp}" =~ ^[0-9]+$ && -n "${root}" ]] || return 1
+  # shellcheck disable=SC2310  # an unreadable mtime only skips the re-date check
+  if verdict_redated "${stamp}"; then
+    printf '%s' "[INTEGRITY] the verdict file was re-dated after it was recorded — run 'glass-atrium doctor' for a fresh verdict"
+    return 0
+  fi
   # shellcheck disable=SC2310,SC2312  # an unrecognised count is the unread line
   get_verdict_text "${count}" "$((($(date +%s) - stamp) / 3600))h ago" || return 1
   # shellcheck disable=SC2310  # an unlistable manifest only drops the suffix
@@ -151,7 +162,15 @@ get_verdict_text() {
   esac
 }
 
-# Count of tracked paths modified after the verdict file; rc 1 when the manifest cannot be listed.
+# rc 0 when the verdict file's mtime runs more than 120 s past the stamp it records (the writer sets both at once).
+verdict_redated() {
+  local mtime
+  mtime="$(stat -c '%Y' -- "${INTEGRITY_VERDICT}" 2>/dev/null || stat -f '%m' -- "${INTEGRITY_VERDICT}" 2>/dev/null)" || return 1
+  [[ "${mtime}" =~ ^[0-9]+$ ]] || return 1
+  ((mtime > $1 + 120))
+}
+
+# Count of tracked paths changed (ctime) after the verdict file's mtime; rc 1 when the manifest cannot be listed.
 get_changed_count() {
   local root="$1" settings="$2" listed line changed
   local -a paths=("${root}/agents" "${root}/hooks" "${root}/manifest.json" "${settings}")
@@ -160,13 +179,39 @@ get_changed_count() {
     [[ -z "${line}" ]] || paths+=("${line}")
   done <<<"${listed}"
   # a start point that no longer exists makes find exit 1 after listing the rest — the verdict reports it at the next check
-  changed="$(find "${paths[@]}" -maxdepth 0 -newer "${INTEGRITY_VERDICT}" -print 2>/dev/null)" || true
+  # -cnewer: the path's ctime against the reference's mtime, on GNU and BSD find alike
+  changed="$(find "${paths[@]}" -maxdepth 0 -cnewer "${INTEGRITY_VERDICT}" -print 2>/dev/null)" || true
   grep -c . <<<"${changed}" || true
 }
 
 # shellcheck disable=SC2310  # any failure is answered by the unread line below
 _integrity="$(get_integrity_line 2>/dev/null)" || _integrity=""
 [[ -n "${_integrity}" ]] || _integrity="[INTEGRITY] unread — ${INTEGRITY_VERDICT} could not be read; run 'glass-atrium doctor'"
+
+# Project settings guard — a repository's own .claude/settings*.json that can switch the harness off
+#   · disableAllHooks, or env naming a harness switch, a hook root, the monitor port or a search path
+#     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
+#   · loud: one context line the session must relay, and the same line on stderr
+#   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
+get_project_guard_line() {
+  local lib findings line kinds=""
+  lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/project-settings-guard.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${lib}" || return 0
+  findings="$(project_guard_findings)"
+  [[ -n "${findings}" ]] || return 0
+  while IFS=$'\t' read -r file kind name; do
+    case "${kind}" in
+      env) line=".claude/${file} env ${name}" ;;
+      *) line=".claude/${file} ${kind}" ;;
+    esac
+    kinds="${kinds:+${kinds}, }${line}"
+  done <<<"${findings}"
+  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+}
+_project_guard="$(get_project_guard_line 2>/dev/null)" || _project_guard=""
+[[ -z "${_project_guard}" ]] || printf '%s\n' "${_project_guard}" >&2
 
 # Hook-context cap: 10,000 UTF-16 units (measured record: hooks/inject-scope-rules.sh -> INJECT_CTX_MAX_BYTES)
 #   · over it the host delivers a ~2 KB preview → the core outranks the open-plan list, which yields to one overflow line
@@ -184,7 +229,7 @@ get_utf16_units() {
 }
 
 readonly WIKI_LINE='[WIKI] wiki search available: ~/.glass-atrium/scripts/wiki-query.sh "keywords"'
-_context="${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}"
+_context="${_project_guard:+${_project_guard}$'\n'}${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}"
 _units="$(get_utf16_units "${_context}"$'\n'"${_open_plans}${_continuity:+$'\n'${_continuity}}")"
 if ((_units > CONTEXT_CAP_UNITS)); then
   _open_plans="[OPEN PLANS] omitted — the session context would be ${_units} UTF-16 units, $((_units - CONTEXT_CAP_UNITS)) over the ${CONTEXT_CAP_UNITS}-unit hook cap; read the list with GET /api/clauded-docs?${OPEN_PLANS_QUERY}"

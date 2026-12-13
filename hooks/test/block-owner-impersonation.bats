@@ -1,0 +1,102 @@
+#!/usr/bin/env bats
+# block-owner-impersonation.sh — PreToolUse(Bash): an agent shell call to the monitor's owner routes, with a
+# forged page-origin header, or to daemon-apply.sh with the operator actor → SEC-020 block (exit 2).
+# Reads and the machine apply stay open, and so does reading the monitor's own source.
+#
+# Run via: bats hooks/test/block-owner-impersonation.bats
+# Hermetic: the hook reads only stdin.
+
+HOOK_SH="${BATS_TEST_DIRNAME}/../block-owner-impersonation.sh"
+
+setup() {
+  [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
+  command -v python3 >/dev/null 2>&1 || skip "python3 required"
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+}
+
+run_cmd() {
+  run bash "${HOOK_SH}" <<<"$(jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+blocked() {
+  run_cmd "$1"
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): $1"; return 1; }
+  [[ "${output}" == *"SEC-020"* ]] || { echo "no SEC-020: ${output}"; return 1; }
+  if [[ -n "${2:-}" ]]; then [[ "${output}" == *"\"row\":\"$2\""* ]] || { echo "wrong row: ${output}"; return 1; }; fi
+}
+
+passed() {
+  run_cmd "$1"
+  [[ "${status}" -eq 0 ]] || { echo "blocked (status ${status}): $1 :: ${output}"; return 1; }
+}
+
+@test "forged Sec-Fetch-Site on a loopback POST is refused" {
+  blocked 'curl -s -H "Sec-Fetch-Site: same-origin" -X POST http://127.0.0.1:4823/api/whatever' page-header
+}
+
+@test "forged Origin naming the monitor is refused, any spelling of loopback" {
+  blocked "curl -H 'Origin: http://localhost:4823' http://localhost:4823/api/x" page-header
+  blocked "curl -H 'referer: http://[::1]:4823/' http://[::1]:4823/api/x" page-header
+  blocked "python3 -c 'import requests; requests.post(\"http://127.0.0.1:4823/api/y\", headers={\"Origin\": \"http://127.0.0.1:4823\"})'" page-header
+}
+
+@test "owner routes are refused even with no header" {
+  blocked 'curl -s http://127.0.0.1:4823/api/queue/owner/items' owner-route
+  blocked 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve' owner-route
+  blocked 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/reject' owner-route
+  blocked 'wget --post-data=x http://127.0.0.1:4823/api/dashboard/update' owner-route
+  blocked 'curl -X PATCH http://127.0.0.1:4823/api/outcomes/9/close' owner-route
+  blocked 'curl -X POST http://127.0.0.1:4823/api/clauded-docs/group -d {}' owner-route
+  blocked 'curl -X POST http://127.0.0.1:4823/api/clauded-docs/html-export -d {}' owner-route
+  blocked "node -e 'fetch(\"http://127.0.0.1:4823/api/queue/owner/sessions\")'" owner-route
+}
+
+@test "a request split over lines is read as one" {
+  blocked $'curl -s \\\n  -X POST \\\n  http://127.0.0.1:4823/api/queue/owner/messages/send'
+}
+
+@test "PUT and DELETE on model-config and agents are refused, their reads pass" {
+  blocked 'curl -X PUT http://127.0.0.1:4823/api/model-config -d @c.json' page-mutation
+  blocked 'curl http://127.0.0.1:4823/api/agents/foo --request DELETE' page-mutation
+  passed 'curl -s http://127.0.0.1:4823/api/model-config'
+  passed 'curl -s http://127.0.0.1:4823/api/agents/foo'
+}
+
+@test "daemon-apply with the operator actor is refused in either order" {
+  blocked 'bash ~/.glass-atrium/autoagent/daemon-apply.sh --proposal-id 4 --actor monitor-user' owner-actor
+  blocked 'A=monitor-user; autoagent/daemon-apply.sh --proposal-id 4 --actor=$A' owner-actor
+}
+
+@test "the machine apply and ordinary reads pass" {
+  passed 'bash autoagent/daemon-apply.sh --dry-run'
+  passed 'curl -s http://127.0.0.1:4823/api/clauded-docs/groups'
+  passed 'curl -s http://127.0.0.1:4823/api/clauded-docs/12/html-export'
+  passed 'curl -s http://127.0.0.1:4823/api/improvement'
+  passed 'ls -la'
+}
+
+@test "reading the monitor source for the route and header names passes" {
+  passed 'grep -rn "Sec-Fetch-Site" monitor/src'
+  passed 'grep -rn "/api/queue/owner" monitor/src/server/routes'
+  passed 'rg -n "monitor-user" monitor/src'
+}
+
+@test "empty stdin passes; unparsable input is refused" {
+  run bash "${HOOK_SH}" </dev/null
+  [[ "${status}" -eq 0 ]]
+  run bash "${HOOK_SH}" <<<'not json'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "reading daemon-apply for the actor token passes" {
+  passed 'grep -n monitor-user autoagent/daemon-apply.sh'
+}
+
+@test "a shell command that rewrites or re-dates the integrity verdict is refused (H2-7)" {
+  blocked 'touch -t 209901010000 ~/.glass-atrium/data/integrity/last-verdict' owner-trust
+  blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
+}
+
+@test "a shell write to the approval-lookup port pin is refused" {
+  blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
+}

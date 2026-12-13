@@ -248,8 +248,8 @@ function getMacPageHeaders(name: string, value?: string): Record<string, string>
 
 // what a document's markup can send at a same-origin route: fetch metadata yes, a script-set header never
 const DOCUMENT_ORIGIN = { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin", origin: `http://127.0.0.1:${PORT}` };
-// formStatus: the root request guard refuses a form content type before routing (request-guards.ts)
-const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string; formStatus?: 415 }[] = [
+// formStatus: a root request guard refuses before routing (request-guards.ts): a form content type (415), an API read a page can't fetch (403)
+const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string; formStatus?: 415 | 403 }[] = [
   {
     name: "an empty form post",
     method: "POST",
@@ -281,6 +281,7 @@ const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<s
     name: "an image request",
     method: "GET",
     headers: { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image", accept: "image/avif,image/webp,*/*" },
+    formStatus: 403,
   },
 ];
 
@@ -315,7 +316,7 @@ describe("every admin route", () => {
       for (const route of ROUTES) {
         for (const markup of MARKUP_REQUESTS) {
           const response = await callAdmin({ method: markup.method, url: route.getUrl(device.id), headers: markup.headers, payload: markup.payload });
-          // a form → the root guard's 415 at any path; else no route of the markup's method → the router's 404, one there → the page gate's 403
+          // a form → the root guard's 415, an image read → the read gate's 403, at any path; else no route of the markup's method → the router's 404, one there → the page gate's 403
           const expected = markup.formStatus ?? (markup.method === route.method ? 403 : 404);
           assert.equal(response.statusCode, expected, `${route.name} / ${markup.name}: ${response.statusCode} ${response.body}`);
         }

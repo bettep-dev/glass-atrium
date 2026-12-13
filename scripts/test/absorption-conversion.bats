@@ -250,6 +250,7 @@ make_wiki_sandbox() {
   # The compile script sources the envelope parser unconditionally at load time, so the sandbox
   # needs it even for fixtures that abort long before the model call (pin F2).
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
+  cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
   PG_REPORT_RECORD="${SANDBOX}/pg-report.jsonl"
   if [[ "${pg_posture}" == "healthy" ]]; then
     make_healthy_pg_helper "${SANDBOX}/_pg_dual_write_daemon.py"
