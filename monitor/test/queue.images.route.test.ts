@@ -1088,7 +1088,7 @@ describe("session files", () => {
   }
 
   function getServed(id: string, query = ""): Promise<LightMyRequestResponse> {
-    return send("GET", `/api/queue/owner/images/${id}${query}`, undefined, {});
+    return send("GET", `/api/queue/owner/images/${id}${query}`);
   }
 
   test("a text file of each allowed kind is stored as text with no pixel size, and a post links it beside an image", async () => {
@@ -1104,7 +1104,7 @@ describe("session files", () => {
     const imageId = await createSessionImageId(sessionId);
     const posted = await postAsSession({ kind: "report", sessionId, title: "Build finished", body: "Logs attached.", attachmentIds: [imageId, ids[0], ids[1]] });
     assert.equal(posted.statusCode, 201, posted.body);
-    const view = (await send("GET", `/api/queue/owner/items/${posted.json().id}`, undefined, {})).json();
+    const view = (await send("GET", `/api/queue/owner/items/${posted.json().id}`)).json();
     assert.deepEqual(view.attachments.map((file: { type: string }) => file.type), ["png", "text", "text"]);
     assert.deepEqual(getStoredNames().filter((name) => name.startsWith(ids[0])), [`${ids[0]}.txt`]);
   });
