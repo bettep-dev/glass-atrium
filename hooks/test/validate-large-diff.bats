@@ -149,3 +149,19 @@ git_call_count() {
     return 1
   }
 }
+
+# --- ERROR RECORD FIELDS ---------------------------------------------------------
+
+@test "record: the SCOPE-080 line carries its suggestion and the line count in the right fields" {
+  run_hook FAKE_UNSTAGED='401\t0\tbig.txt\n' FAKE_STAGED=''
+  [[ "${status}" -eq 0 ]] || return 1
+  local record
+  record="$(printf '%s\n' "${output}" | grep -F '"error_code":"SCOPE-080"')" || return 1
+  printf '%s\n' "${record}" | jq -e '
+    .message == "Large diff detected (>400 lines)"
+    and .suggestion == "Request qa-code-reviewer review before committing"
+    and .context == {"total_lines": 401}' >/dev/null || {
+    printf 'unexpected record: %s\n' "${record}" >&2
+    return 1
+  }
+}

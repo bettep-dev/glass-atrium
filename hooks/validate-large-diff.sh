@@ -21,9 +21,7 @@ TOTAL=$((LINES + STAGED))
 if [[ "${TOTAL}" -gt "${LARGE_DIFF_THRESHOLD}" ]]; then
   emit_error "SCOPE-080" "info" \
     "Large diff detected (>${LARGE_DIFF_THRESHOLD} lines)" \
-    "대규모 변경 감지 (${LARGE_DIFF_THRESHOLD}줄 초과)" \
     "Request qa-code-reviewer review before committing" \
-    "커밋 전 qa-code-reviewer 리뷰를 요청하세요" \
     "{\"total_lines\":${TOTAL}}"
   # stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
   hook_add_advisory "[large-diff] Large diff detected: ${TOTAL} changed lines (over ${LARGE_DIFF_THRESHOLD}). Request qa-code-reviewer review before committing. Non-blocking."
