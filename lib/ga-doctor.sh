@@ -848,7 +848,7 @@ run_doctor() {
             abort_cause="the apply-record table core.autoagent_apply_records could not be confirmed, so nothing was applied; run the pending monitor migration ('glass-atrium db-setup'), then let the next cycle apply"
             ;;
           *'"reason":"apply_record_failed"'*)
-            abort_cause="a patch landed and its row is applied, but its database record was not written — the JSONL applied row holds the record, so nothing re-applies; the cause is only on the daemon's 'apply record NOT written cause=' stderr line (patch_source backlog: /tmp/autoagent-daemon-loop.log · single: the monitor log for an Approve), fix it, then let the next cycle drain the rest"
+            abort_cause="a patch landed and its row is applied, but its database record was not written — the JSONL applied row holds the record, so nothing re-applies; the cause is only on the daemon's 'apply record NOT written cause=' stderr line (patch_source backlog: ~/.glass-atrium/logs/autoagent-daemon-loop.log · single: the monitor log for an Approve), fix it, then let the next cycle drain the rest"
             ;;
           *)
             abort_cause="the daemon has not reached its apply loop since; fix the named cause, then let the next cycle re-open the gate"

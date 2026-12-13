@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import hashlib
 import io
 import json
 import math
@@ -135,7 +134,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _is_diff_header_line as _is_diff_header_line,
     _GIT_QUOTE_ESCAPES as _GIT_QUOTE_ESCAPES,
     _GIT_OCTAL_ESCAPE_RE as _GIT_OCTAL_ESCAPE_RE,
-    _get_diff_header_paths,
+    _get_diff_header_paths as _get_diff_header_paths,
     _get_diff_header_pairs,
     _get_header_path as _get_header_path,
     _get_unquoted_git_path as _get_unquoted_git_path,
@@ -195,9 +194,10 @@ from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned a
     _HAIKU_RATIONALE_RE,
     _HAIKU_TOUCHES_RE,
     _HAIKU_DIFF_RE,
-    _HAIKU_RATIONALE_FUZZY_RE,
-    _HAIKU_DIFF_FUZZY_HEADER_RE,
-    _HAIKU_DIFF_FUZZY_ANCHOR_RE,
+    _HAIKU_RATIONALE_FUZZY_RE as _HAIKU_RATIONALE_FUZZY_RE,
+    _HAIKU_DIFF_FUZZY_HEADER_RE as _HAIKU_DIFF_FUZZY_HEADER_RE,
+    _HAIKU_DIFF_FUZZY_ANCHOR_RE as _HAIKU_DIFF_FUZZY_ANCHOR_RE,
+    _try_fuzzy_parse,
 )
 from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pinned above
     DWC_SHARE_ALARM_EVAL_RESULT,
@@ -228,9 +228,9 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _HOOK_PATH_RE as _HOOK_PATH_RE,
     _diff_touches_hook_file as _diff_touches_hook_file,
     _PRE_VERIFY_PROMPT_TEMPLATE,
-    _PRE_VERIFY_AXIS_RE,
-    _PRE_VERIFY_VERDICT_RE,
-    _PRE_VERIFY_RATIONALE_RE,
+    _PRE_VERIFY_AXIS_RE as _PRE_VERIFY_AXIS_RE,
+    _PRE_VERIFY_VERDICT_RE as _PRE_VERIFY_VERDICT_RE,
+    _PRE_VERIFY_RATIONALE_RE as _PRE_VERIFY_RATIONALE_RE,
     DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
     DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
     DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
@@ -239,6 +239,7 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     TARGET_EMPTY_SIGNAL,
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
+    _parse_pre_verify_response,
 )
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
@@ -261,7 +262,7 @@ from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinn
     _DISPLAY_SOFT_MAP as _DISPLAY_SOFT_MAP,
     _COVERS_CANON_MAP as _COVERS_CANON_MAP,
     _apply_label_map as _apply_label_map,
-    _remap_display_label,
+    _remap_display_label as _remap_display_label,
     _canon_cover_label as _canon_cover_label,
     covering_apply_count,
     _covers_pattern_label,
@@ -370,6 +371,56 @@ from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned a
     _is_break_even_map,
     get_spawn_arm,
     _get_sample_ratio_p,
+)
+from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
+    UNLIMITED_AGENTS,
+    CycleSpendLedger,
+    _parse_cycle_ceiling,
+    FloorTerminalization,
+    SingleRegenResult,
+    BackoffState,
+    RegressionGateReport,
+    ConfoundSignature,
+    GraduationEvidence,
+    GraduationExpectation,
+)
+from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned above
+    _DECISION_UNLANDED,
+    STAGE_AREA,
+    _warn_stage,
+    _warn_trial,
+    _warn_shadow,
+    _warn_aa,
+    _describe_fault,
+    _warn_unjudged,
+    _warn_power_unchecked,
+    _log_decided_trial_moves,
+    _log_invalidated_void,
+    _log_unstarted_void,
+    _log_trial_filing,
+    _get_void_cause,
+    _log_trial_void,
+    _warn_unbound,
+)
+from daemon_cycle_parts.canary_text import (  # noqa: E402 — hooks dir pinned above
+    get_canary_text,
+    _get_text_sha256,
+    _get_canary_text,
+    _get_foreign_text_sha256,
+)
+from daemon_cycle_parts.redelegation_reference import (  # noqa: E402 — hooks dir pinned above
+    REDELEGATION_ROW,
+    get_reference_rows,
+)
+from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinned above
+    BUDGET_FAMILY_SIGNATURE_CORES as BUDGET_FAMILY_SIGNATURE_CORES,
+    _TURN_BUDGET_SITE_PATTERNS as _TURN_BUDGET_SITE_PATTERNS,
+    match_turn_budget_site as match_turn_budget_site,
+    match_budget_family,
+)
+from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pinned above
+    _group_patterns_by_agent,
+    _consolidated_pattern_label,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
@@ -548,54 +599,6 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
-
-
-# Per-cycle agent cap sentinel — an explicit 0/negative limit, or a configured "0",
-# → unlimited (ALL agents). Positive int → cap.
-UNLIMITED_AGENTS = 1_000_000
-
-
-@dataclass
-class CycleSpendLedger:
-    """Worst-case spend of one cycle's worker and pre-verify calls.
-
-    The CLI runs with --output-format text, so the loop never learns a call's real
-    cost. Each call is charged at its own --max-budget-usd cap instead: the most it
-    may spend. ``charged`` therefore never undercounts, and a cycle that stops at
-    the ceiling has spent at most that much (plus the retries of the agent it was
-    on, see _run_generation_loop).
-
-    ceiling None = no ceiling (daemon-config.json cycle_max_budget_usd unset).
-
-    The ledger also counts the agents the cycle started a generator call for, against
-    ``max_agents`` (_resolve_agent_limit; UNLIMITED_AGENTS = no cap), and names the
-    agents that cap left for the next cycle.
-    """
-
-    ceiling: Decimal | None
-    charged: Decimal = Decimal("0.00")
-    calls: int = 0
-    max_agents: int = UNLIMITED_AGENTS
-    agents_started: int = 0
-    agents_held: list[str] = field(default_factory=list)
-
-    def charge(self, per_call_cap: str) -> None:
-        self.charged += Decimal(per_call_cap)
-        self.calls += 1
-
-    def has_room_for(self, amount: Decimal) -> bool:
-        return self.ceiling is None or self.charged + amount <= self.ceiling
-
-    def has_agent_slot(self) -> bool:
-        return self.agents_started < self.max_agents
-
-
-def _parse_cycle_ceiling(value: str) -> Decimal | None:
-    """daemon-config.json cycle_max_budget_usd → Decimal; "" → None (no ceiling).
-
-    The loader already validated the shape (a malformed value arrives as "0.00").
-    """
-    return Decimal(value) if value else None
 
 
 # The current cycle's ledger — replaced at the start of every run_cycle.
@@ -1331,28 +1334,6 @@ TURN_BUDGET_NOT_APPLICABLE = (
     "(not a budget-family patch — no injected turn-budget text is attached for it)"
 )
 
-# LABEL leg. Membership is containment against the STABLE pattern_signature core,
-# never the free-text label tail: learning-aggregator.py emits
-# "size-est under-estimate concentration (avg overrun +N tool_uses)", so equality
-# would miss every live row, and a display remap or a multi-signal "(a / b)" join
-# moves the core off position 0, so startswith (the _FAIL_COUNT_LABEL_PREFIXES
-# shape) would miss those. Copied verbatim from
-# SIZE_EST_UNDER_LABEL there (daemon_cycle.py does not import the aggregator).
-#
-# BUDGET_OVERAGE_LABEL is deliberately NOT a member: it reports a different axis —
-# turns spent past a budget, not a size-est under-estimate.
-BUDGET_FAMILY_SIGNATURE_CORES = frozenset({"size-est under-estimate concentration"})
-
-# SITE leg. Basename-anchored like _SAFETY_SENSITIVE_PATH_PATTERNS, matched
-# against the declared target AND the paths _get_diff_header_paths reads.
-#
-# GLASS_ATRIUM_GLOBAL_RULES.md is deliberately absent: its Turn Budget section
-# already reaches the verifier WHOLE in the C2 slot, so a row for it would attach
-# these blocks to every GLOBAL_RULES patch and buy nothing.
-_TURN_BUDGET_SITE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(^|/)shared-turn-budget\.md$"),
-    re.compile(r"(^|/)inject-scope-rules\.sh$"),
-)
 def _get_turn_budget_src() -> Path:
     """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
 
@@ -1481,35 +1462,6 @@ def _compose_budget_blocks(
             f"from {src}, so this prompt cannot show what the target agent receives at spawn."
         )
     return "\n\n".join(parts)
-
-
-def match_turn_budget_site(target_file: str, diff: str) -> str | None:
-    """Return the source of the first turn-budget site pattern the patch touches.
-
-    The declared target AND the diff's own header paths are both inspected — a
-    patch can be filed against one path and carry hunks against another.
-    """
-    candidates = [target_file or "", *_get_diff_header_paths(diff)]
-    for candidate in candidates:
-        for pat in _TURN_BUDGET_SITE_PATTERNS:
-            if pat.search(candidate):
-                return pat.pattern
-    return None
-
-
-def match_budget_family(pattern_label: str, target_file: str, diff: str) -> str | None:
-    """Return the leg identifying a budget-family proposal, else ``None``.
-
-    An OR of two legs, each covering the other's blind spot: the LABEL leg misses
-    a patch editing budget text under an unrelated label, and the SITE leg misses
-    a budget-family label patching an agent body.
-    """
-    label = pattern_label or ""
-    for core in sorted(BUDGET_FAMILY_SIGNATURE_CORES):
-        if core in label:
-            return f"label:{core}"
-    site = match_turn_budget_site(target_file, diff)
-    return f"site:{site}" if site else None
 
 
 # -- Promotion tier label ---------------------------------------------------
@@ -1673,23 +1625,6 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
     if patch.get("pre_verify_passed") is not True:
         return False
     return is_apply_eligible_haiku_status(str(patch.get("haiku_status", "")))
-
-
-@dataclass(frozen=True)
-class FloorTerminalization:
-    """Resolved status of a candidate at the floor.
-
-    `terminalized` is True only for an unbound auto+pending candidate — in that case the
-    routing fields carry the rewritten terminal-reject values; otherwise they echo
-    the inputs unchanged. `promotion_tier` always echoes its input (a label).
-    """
-
-    classification: str
-    approval_tier: str
-    status_value: str
-    rationale: str
-    terminalized: bool
-    promotion_tier: str
 
 
 def resolve_floor_terminalization(
@@ -3704,27 +3639,6 @@ def _log_haiku_parse_failure(
         )
 
 
-def _try_fuzzy_parse(raw: str) -> tuple[str | None, str | None]:
-    """Fuzzy fallback for RATIONALE / DIFF extraction.
-
-    Returns (rationale, raw_diff) where each element is None when the fuzzy
-    regex also missed. Callers MUST set parse_mode='fuzzy' when ANY non-None
-    value is returned — explicit status, no silent coerce.
-    """
-    rationale_m = _HAIKU_RATIONALE_FUZZY_RE.search(raw)
-    rationale = rationale_m.group(1).strip()[:400] if rationale_m else None
-
-    # Try DIFF: header anchor first (any case); fall back to bare --- a/ block.
-    diff_m = _HAIKU_DIFF_FUZZY_HEADER_RE.search(raw)
-    if diff_m:
-        raw_diff: str | None = diff_m.group(1).strip()
-    else:
-        anchor_m = _HAIKU_DIFF_FUZZY_ANCHOR_RE.search(raw)
-        raw_diff = anchor_m.group(1).strip() if anchor_m else None
-
-    return rationale, raw_diff
-
-
 def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     """Parse Haiku's structured response — be forgiving but report failures.
 
@@ -4502,29 +4416,6 @@ def _turn_budget_excerpt_for(patch: PatchProposal, pattern: Pattern) -> str:
     if match_budget_family(pattern.label, patch.target_file, patch.proposed_diff) is None:
         return TURN_BUDGET_NOT_APPLICABLE
     return _injected_budget_excerpt(patch.target_file)
-
-
-def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]:
-    """Parse the verifier's strict-format response.
-
-    Returns (axes_dict, verdict_from_explicit_field, rationale).
-
-    Conservative parsing: any axis the verifier omitted is treated as FAIL
-    (axis missing from response = no PASS evidence = fail).
-    """
-    raw = stdout.strip()
-    axes: dict[str, bool] = {"C1": False, "C2": False, "C3": False, "C4": False}
-    for match in _PRE_VERIFY_AXIS_RE.finditer(raw):
-        key = match.group(1).upper()
-        verdict = match.group(2).upper()
-        axes[key] = verdict == "PASS"
-
-    verdict_m = _PRE_VERIFY_VERDICT_RE.search(raw)
-    explicit_verified = bool(verdict_m and verdict_m.group(1).lower() == "verified")
-
-    rationale_m = _PRE_VERIFY_RATIONALE_RE.search(raw)
-    rationale = rationale_m.group(1).strip() if rationale_m else "(verifier did not emit a rationale)"
-    return axes, explicit_verified, rationale[:600]
 
 
 def _model_class(model_id: str) -> str:
@@ -6277,29 +6168,6 @@ def _write_backfill_line(message: str) -> None:
 #   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
 
 
-@dataclass(frozen=True)
-class SingleRegenResult:
-    """Single-proposal regen+validate result (source-of-truth for the stdout JSON)."""
-
-    proposal_id: int
-    action: Literal["regenerated", "already_applied", "unrecoverable", "invalid", "in_trial"]
-    preverify_passed: bool | None
-    preverify_axes: dict[str, bool] | None
-    reason: str
-    # Diff to UPDATE (filled only when regenerated + not dry_run — internal use).
-    new_diff: str = ""
-
-    def to_payload(self) -> dict[str, object]:
-        """Machine payload for the orchestrator (daemon-apply.sh). Excludes new_diff."""
-        return {
-            "proposal_id": self.proposal_id,
-            "action": self.action,
-            "preverify_passed": self.preverify_passed,
-            "preverify_axes": self.preverify_axes,
-            "reason": self.reason,
-        }
-
-
 def _classify_single_regen(
     *,
     proposal_id: int,
@@ -6759,24 +6627,7 @@ def _get_decided_trial_update_sql() -> str:
     )
 
 
-def _log_decided_trial_moves(moved: list[tuple]) -> None:
-    for proposal_id, status, outcome, reason in moved:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: trial decision step — proposal id={proposal_id} → {status} "
-            f"({outcome} {reason or 'no reason'}): reviewed, frozen against a same-key push\n"
-        )
-
-
 # -- Chronic Haiku-timeout back-off (generation side) -----------------------
-
-
-class BackoffState(NamedTuple):
-    """One target's back-off standing — a held hold is never a silent one."""
-
-    streak: int  # consecutive timeouts recorded under the CURRENT ceiling
-    held_cycles: int  # consecutive back-off skip cycles at the head
-    superseded_skipped: int  # timeouts looked past as measured under another ceiling
-    probe_due: bool
 
 
 def get_recorded_timeout_ceiling(rationale: str) -> int | None:
@@ -7639,12 +7490,6 @@ def _get_stored_design_effect(payload: dict) -> float:
     return max(value, 1.0)
 
 
-def _warn_power_unchecked(cause: str, scope: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: power check — {cause}; {scope} counts unchecked, none passing\n"
-    )
-
-
 def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> int | None:
     """Per-arm trial maximum at rate events/spawns, grown to power at k guardrails; None if unsized."""
     if not 0 < events < spawns:
@@ -8075,86 +7920,6 @@ class PreregistrationSource(NamedTuple):
     roster: RosterSpawnRead
 
 
-# the re-delegation count's remaining blind spots, stated on every window row
-REDELEGATION_ROW = SimpleNamespace(
-    BLIND_SPOTS=(
-        (
-            "capture: a re-delegation later than W is not counted, and W comes from overran gaps "
-            "that fan-out also feeds, so the true capture is unmeasured"
-        ),
-        (
-            "watch: fan-out drift between the reference window and the watch enters the contrast; "
-            "the reference install's watch calibration read the drift its history held, not its "
-            "distribution, on period pairs whose separation is shorter than the design's — a "
-            "horizon-long reference ending at the trial's start, a watch starting after the "
-            "trial's run to graduation — so its no-crossing reading is a lower bound, not a pass"
-        ),
-        "scope: a re-delegation to another agent type, or in a new parent session, is not counted",
-        (
-            "unobserved: a spawn with no SubagentStop or no parent session is outside the count; "
-            "the no-SubagentStop guardrail covers the first"
-        ),
-        "does less: a spawn that does less and is never re-delegated passes the count",
-    ),
-    RISE_LABELS=(
-        (
-            "unmeasured: no A/A writes a design-effect row for this guardrail, stated at design "
-            "effect 1 and 2"
-        ),
-        (
-            "model-based: the two-sample mean-shift formula, one-sided upward, at the trial's "
-            "maximum sample"
-        ),
-        (
-            "does not bound the randomization test's rise: the trial's test is the randomization "
-            "test, and on the reference install its rise fell outside this bracket"
-        ),
-    ),
-    # the reference install's read, shipped as a dated snapshot: both reference rows
-    REFERENCE=SimpleNamespace(
-        READ_DATE="2026-10-10",
-        LABELS=SimpleNamespace(
-            RISE=(
-                "on four looks",
-                "the reference install's, not the install's own",
-                "measured on budget_overage trials",
-                "on the calibration span's units",
-                "two of five deciding agents read through look 2 only",
-                "reference values only: no stop, size or power check reads them",
-            ),
-            STOP_SHIFT=(
-                (
-                    "the four-look false-stop share across the three agents read on four looks "
-                    "and both assumed shapes of a win"
-                ),
-                (
-                    "the shapes at the ends, both on one agent: 7.50 [6.38, 8.74] under a uniform "
-                    "shortening of a win, 3.55 under a concentrated one"
-                ),
-                "the reference install's, not the install's own, and no install measures its own",
-                (
-                    "measured on the metric key budget_overage, so a trial on another primary key "
-                    "carries these values labelled as that key's, not its own"
-                ),
-                (
-                    "the two shapes are assumptions: which one a real win resembles has no "
-                    "instrument before a live trial"
-                ),
-                "two of five deciding agents read through look 2 only",
-                "reference values only: no stop, size or power check reads them",
-            ),
-        ),
-    ),
-    # the count's randomization test, frozen on each pre-registration
-    TEST=SimpleNamespace(
-        # an 11,300-member reference: look 1 admits one member, the four looks 565 — alpha 0.05 exactly
-        REDRAWS=11_299,
-        # a re-draw's salt is "<namespace>:<index>:" → never a decimal arm salt
-        SALT_NAMESPACE="follow-up-redraw",
-    ),
-)
-
-
 def get_redelegation_row(
     spawns: RosterSpawns, power_pass: PowerPass, windows: PairWindows
 ) -> dict:
@@ -8183,28 +7948,6 @@ def get_redelegation_row(
         **_get_baseline_coverage(windows.start, covered_start),
         **get_reference_rows(),
         "blind_spots": list(REDELEGATION_ROW.BLIND_SPOTS),
-    }
-
-
-def get_reference_rows() -> dict:
-    """The count's rise and the stop shift as the reference install read them, on every install."""
-    return {
-        "reference_rise": {
-            "unit": "multiple of the margin",
-            "margin_multiples": [11, 26, 36],
-            "mean_count_percent": [9, 19],
-            "read_date": REDELEGATION_ROW.REFERENCE.READ_DATE,
-            "labels": list(REDELEGATION_ROW.REFERENCE.LABELS.RISE),
-        },
-        "stop_shift": {
-            "unit": "percent of true wins stopped falsely",
-            "metric_key": "budget_overage",
-            "false_stop_percent": [3.55, 7.50],
-            "above_alpha_cell_percent": 7.50,
-            "above_alpha_cell_interval_percent": [6.38, 8.74],
-            "read_date": REDELEGATION_ROW.REFERENCE.READ_DATE,
-            "labels": list(REDELEGATION_ROW.REFERENCE.LABELS.STOP_SHIFT),
-        },
     }
 
 
@@ -8290,17 +8033,6 @@ def _get_looks(required: float, boundaries: Sequence[float]) -> list[dict]:
         {"fraction": fraction, "milestone": fraction * required, "boundary": boundary}
         for fraction, boundary in zip(trial_design.LOOK_FRACTIONS, boundaries)
     ]
-
-
-def get_canary_text(diff: str) -> str:
-    """The rendered canary block: the diff's added lines, '+' stripped, each with its newline.
-
-    Removed and context lines are left out, so only an add-only diff's block is the bytes
-    graduation adds to the body; pre-registration refuses any other diff.
-    """
-    return "".join(
-        f"{line[1:]}\n" for kind, line in _get_diff_line_kinds(diff) if kind == "added"
-    )
 
 
 def _get_harm_payload(
@@ -9011,10 +8743,6 @@ def _write_shadow_row(row: ShadowRow, trial: TrialCanary | None = None) -> int |
         return None
 
 
-def _warn_shadow(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.SHADOW, cause, scope)
-
-
 def run_trial_stage() -> frozenset[str]:
     """Judge each open live trial's stored rows, then write its canary from its committed
     pre-registration; its decisions are the aa-invalidated void, the foreign-hash void and the
@@ -9180,15 +8908,6 @@ def _void_invalidated_trial(trial: TrialCanary) -> None:
         _delete_canaries([path], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
 
 
-def _log_invalidated_void(trial: TrialCanary, cause: str, landed: int) -> None:
-    if landed == 1:
-        _warn_trial(f"{cause} → voided", f"no look and no graduation ({trial.key}:decision)")
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — {cause}: no void written ({_DECISION_UNLANDED})\n"
-    )
-
-
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
     """Each open trial's stored delivered rows under the ingest's own rule; never raises.
 
@@ -9214,15 +8933,6 @@ def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
         _warn_unjudged(f"stored manifest rows unreadable: {_describe_fault(exc)}", "this cycle")
         return unjudged
     return _judge_other_hash_rows(stored, binding)
-
-
-def _warn_unjudged(cause: str, span: str) -> None:
-    """The one canary rule of every fault that leaves all open trials unjudged."""
-    _warn_trial(
-        cause,
-        f"no open trial judged {span} — no canary written or renewed, a file in place left to "
-        "its lease unless its unstarted void removes it",
-    )
 
 
 def _get_stage_binding(trial: TrialCanary) -> TrialBinding:
@@ -9373,19 +9083,6 @@ def _void_unstarted_trial(trial: TrialCanary) -> None:
         _delete_canaries([path], f"trial {trial.key} unstarted", STAGE_AREA.TRIAL)
 
 
-def _log_unstarted_void(trial: TrialCanary, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: trial stage — trial {trial.key} voided: {trial.agent}'s "
-            f"canary never started by its stated horizon ({trial.key}:decision)\n"
-        )
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — trial {trial.key}: no unstarted void written "
-        f"({_DECISION_UNLANDED})\n"
-    )
-
-
 def _write_live_decision(
     trial_key: str, agent: str, pattern_id: int | None, payload: dict
 ) -> int:
@@ -9478,25 +9175,6 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
     except Exception as exc:  # noqa: BLE001 — a fault is a record fault, never a failed cycle
         return _describe_fault(exc)
     return None if landed == 1 else f"{landed} rows landed"
-
-
-# a once-only decision write's 0 return: the key taken by another decider, or the ledger absent
-_DECISION_UNLANDED = "already decided or the ledger absent"
-STAGE_AREA = SimpleNamespace(
-    AA="A/A harness",
-    TRIAL="trial stage",
-    SHADOW="shadow stage",
-    BINDING="manifest binding",
-    GRADUATION="graduation",
-)
-
-
-def _warn_stage(area: str, cause: str, scope: str) -> None:
-    sys.stderr.write(f"[daemon-cycle] WARN: {area} — {cause}; {scope}\n")
-
-
-def _warn_trial(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.TRIAL, cause, scope)
 
 
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
@@ -10224,10 +9902,6 @@ def _get_canary_files(area: str = STAGE_AREA.AA) -> list[Path]:
     return [canary_dir / name for name in names]
 
 
-def _get_text_sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _put_aa_canaries(latest: AaStart, roster: frozenset[str]) -> None:
     """Rewrite each roster agent's canary from the daemon's own record: the window's salt, the
     A/A's empty text and a lease from now. A failed write WARNs; that agent keeps its old lease."""
@@ -10296,26 +9970,6 @@ def _read_canary_bytes(path: Path) -> bytes | None:
     except OSError:
         return None
     return raw if len(raw) <= CANARY.FILE_MAX_BYTES else None
-
-
-def _get_canary_text(raw: bytes) -> str | None:
-    """The canary object's text field as the hook reads it — the bytes as UTF-8, never an encoding
-    json guesses — or None. The hook's read drops NUL bytes, and no JSON parse admits a raw NUL, so
-    a file the two could read apart (UTF-16 or UTF-32, NUL-bearing) yields None."""
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    # ValueError spans JSONDecodeError, UnicodeError and the int digit limit; RecursionError = depth
-    except (ValueError, RecursionError):
-        return None
-    text = body.get("text") if isinstance(body, dict) else None
-    return text if isinstance(text, str) else None
-
-
-def _get_foreign_text_sha256(text: str | None) -> str | None:
-    if text is None:
-        return None
-    # surrogatepass: a lone surrogate (JSON "\ud800") is foreign text, hashed not raised
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _void_aa(latest: AaStart, agent: str, text_sha256: str | None) -> None:
@@ -11290,14 +10944,6 @@ def _write_aa_row(
         return None
 
 
-def _describe_fault(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:160]}"
-
-
-def _warn_aa(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.AA, cause, scope)
-
-
 def classify_failure_rationale(rationale: str) -> str:
     """Map a persisted proposal rationale → its failure class (the single SoT).
 
@@ -12153,14 +11799,6 @@ _REGRESSION_PROPOSALS_SELECT_SQL = (
 )
 
 
-class RegressionGateReport(NamedTuple):
-    """Gate verdict for one cycle — an indeterminate read is never an empty set."""
-
-    indeterminate: bool
-    blocked_rows: frozenset[int]
-    entries: tuple[tuple[str, int, int], ...]  # (agent, row_id, warning_age_days)
-
-
 def _as_utc(value: object) -> datetime | None:
     """UTC-aware datetime from a stored timestamp, or None when unparseable."""
     if isinstance(value, datetime):
@@ -12404,16 +12042,6 @@ _OVERAGE_ROWS_SELECT_SQL = (
 )
 
 
-class ConfoundSignature(NamedTuple):
-    """One agent's "patches landed, overage rate did not move" observation."""
-
-    agent: str
-    event_ts: datetime  # the agent's latest apply in the window — the dedup key
-    applied_count: int
-    pre_rate: float  # overage crossings per day before that apply
-    post_rate: float  # overage crossings per day after it
-
-
 def find_confound_signatures(
     applied_rows: list[tuple] | None,
     overage_rows: list[tuple] | None,
@@ -12644,69 +12272,6 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
                 },
             }
         )
-
-
-# -- Per-agent grouping -----------------------------------------------------
-
-
-def _group_patterns_by_agent(
-    patterns: list[Pattern],
-    *,
-    agent_cap: int,
-) -> list[tuple[str, list[Pattern]]]:
-    """Group patterns by .agent → list of (agent, [patterns]), agent cap applied.
-
-    Group order = each agent's first-appearance order (input is freq DESC, so the
-    highest-frequency agent comes first — high-freq priority when agent_cap < passing
-    agents). Within-group pattern order also preserves the input (freq DESC).
-
-    Args:
-        patterns: the power check's passing patterns (freq DESC).
-        agent_cap: max passing agents to process (UNLIMITED_AGENTS = unlimited).
-
-    Returns:
-        list of (agent, patterns) tuples — at most agent_cap.
-    """
-    grouped: dict[str, list[Pattern]] = {}
-    order: list[str] = []
-    for p in patterns:
-        if p.agent not in grouped:
-            grouped[p.agent] = []
-            order.append(p.agent)
-        grouped[p.agent].append(p)
-    capped = order if agent_cap >= UNLIMITED_AGENTS else order[:agent_cap]
-    return [(agent, grouped[agent]) for agent in capped]
-
-
-def _consolidated_pattern_label(agent: str, patterns: list[Pattern]) -> str:
-    """Compute the consolidated proposal's pattern_label (schema/dedup/monitor compatible).
-
-    - single pattern → that pattern's label as-is (preserve the simple case).
-    - multiple patterns → "<agent> multi-signal consolidation (<distinct label join>)".
-      distinct labels preserve input order (freq DESC), dedup, joined by ' / '.
-      Truncated at 200 chars (PG column + monitor display protection).
-
-    pattern_label is part of the dedup key (cycle_date, pattern_label,
-    target_file), so one proposal per agent per cycle → key stable.
-    """
-    if not patterns:
-        return f"{agent} multi-signal consolidation"
-    # _remap_display_label is the SOLE display/persist mutation (D1): the persisted
-    # pattern_label carries the accurate SOFT label when the pattern-1 FAIL literal
-    # (EN+KO) is present, while Pattern.label itself stays FAIL for the anti-fossil
-    # gates. Dedup keys on the RAW label so two FAIL-literal patterns collapse before
-    # the single remap.
-    if len(patterns) == 1:
-        return _remap_display_label(patterns[0].label)
-    seen: set[str] = set()
-    distinct: list[str] = []
-    for p in patterns:
-        if p.label not in seen:
-            seen.add(p.label)
-            distinct.append(_remap_display_label(p.label))
-    joined = " / ".join(distinct)
-    label = f"{agent} multi-signal consolidation ({joined})"
-    return label[:200]
 
 
 # -- Top-level cycle --------------------------------------------------------
@@ -13093,21 +12658,6 @@ def _is_trial_hash(row: ManifestRow, binding: DeliveryBinding) -> bool:
     return row.delivered_hash == binding.trials[row.agent_type].text_sha256
 
 
-def _log_trial_filing(spool: str, rows: list[ManifestRow], binding: DeliveryBinding) -> None:
-    """One INFO line per trial: its rows bound, and how many are filed at its start."""
-    by_trial: dict[str, list[ManifestRow]] = defaultdict(list)
-    for row in rows:
-        by_trial[row.agent_type].append(row)
-    for agent, bound in by_trial.items():
-        trial = binding.trials[agent]
-        start = trial.started_at.replace(microsecond=0) if trial.started_at else None
-        filed = sum(1 for row in bound if start is not None and row.started_at >= start)
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: manifest binding — trial {trial.key}: {len(bound)} delivered "
-            f"row(s) of {spool} bound, {filed} filed at its start, {len(bound) - filed} in no arm\n"
-        )
-
-
 def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
     """The rows the racing predicate judges: one salt read; a fault leaves them unbound, named."""
     foreign, outside = unjudged
@@ -13196,27 +12746,6 @@ def _write_trial_void(void: TrialVoid, area: str) -> None:
     _log_trial_void(void, area, landed)
 
 
-def _get_void_cause(void: TrialVoid) -> str:
-    label = void.text_sha256 or "(unrecorded)"
-    return (
-        f"{void.agent}'s canary text {label} is not the pre-registered one "
-        f"({void.spool} line {void.line_offset}"
-    )
-
-
-def _log_trial_void(void: TrialVoid, area: str, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {area} — trial {void.key} voided: {_get_void_cause(void)}, "
-            f"{void.key}:decision)\n"
-        )
-    else:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: {area} — trial {void.key}: no foreign-hash void written "
-            f"({_DECISION_UNLANDED})\n"
-        )
-
-
 def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
     """The ledger row the doctor reads for a delivery bound to no trial; keyed by its spool line,
     so a re-read adds none."""
@@ -13229,13 +12758,6 @@ def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
         "delivered_hash": row.delivered_hash,
     }
     _write_aa_row(event, payload, f"{event}:{spool}:{row.line_offset}", agent=row.agent_type)
-
-
-def _warn_unbound(spool: str, count: int, cause: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest binding — {cause}; {count} delivered row(s) of {spool} "
-        "left unbound\n"
-    )
 
 
 def _get_manifest_rows(data: bytes, *, is_final: bool) -> tuple[list[ManifestRow], int]:
@@ -14440,25 +13962,6 @@ def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistrati
     except OSError:
         return payload
     return {**payload, "win": {**win, PROVENANCE_KEY: {"mac": mac}}}
-
-
-class GraduationEvidence(NamedTuple):
-    """One won proposal's rows as graduation reads them."""
-
-    proposal_id: int
-    trial_key: str
-    agent: str  # the pre-registration row's
-    preregistration: object  # its payload
-    decision: object  # the decision row's payload
-    target_file: str | None  # the proposal row's
-    proposed_diff: str | None  # the proposal row's
-
-
-class GraduationExpectation(NamedTuple):
-    """What the apply must find: the diff the pre-registration sealed and its canary text hash."""
-
-    diff_sha256: str
-    text_sha256: str
 
 
 def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectation | str:

@@ -58,6 +58,32 @@ systemd_job_activation() {
   fi
 }
 
+# systemd_units_listing — one read-only `systemctl --user list-units` over this install's units (a line per unit
+# systemd holds: UNIT LOAD ACTIVE SUB DESCRIPTION), ending in the line `#probed` when the user manager answered.
+# No systemctl, or no user manager for this login, prints nothing. Always exits 0: the verdict rides out as text,
+# so a caller's `$( )` never ends in a failing command.
+systemd_units_listing() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if systemctl --user list-units --all --plain --no-legend --no-pager "${SYSTEMD_UNIT_PREFIX}-*" </dev/null 2>/dev/null; then
+    printf '%s\n' '#probed'
+  fi
+  return 0
+}
+
+# systemd_job_is_loaded — 0 when the unit that starts job $1 (systemd_job_activation: its timer, or the monitor's
+# service) is active in the listing $2 from systemd_units_listing — an armed timer or a running service, the state
+# load_systemd_jobs leaves a job in. A failed unit's line opens with a status mark on some systemd versions, so the
+# unit name is taken from the first or second field.
+systemd_job_is_loaded() {
+  local activation
+  activation="$(systemd_job_activation "$1")"
+  awk -v u="${activation}" '
+    $1 == u && $3 == "active" { found = 1 }
+    $2 == u && $4 == "active" { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' <<<"$2"
+}
+
 # systemd_stop_job — disable + stop job $1 (its timer and its service); a unit that is not loaded is a no-op.
 systemd_stop_job() {
   local unit="${SYSTEMD_UNIT_PREFIX}-$1" activation
@@ -120,6 +146,8 @@ load_systemd_jobs() {
 
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found — required for --load-launchd on Linux"
   mkdir -p -- "${SYSTEMD_USER_DIR}"
+  # the units' StandardOutput/StandardError point into this dir and systemd creates no parent dir for them
+  ensure_launchd_log_dir
 
   local unit src activation old_timer skipped=0 started=()
   for job in "${LAUNCHD_JOBS[@]}"; do

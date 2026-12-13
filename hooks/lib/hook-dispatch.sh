@@ -310,9 +310,15 @@ hook_dispatch_main() {
   done
   limit="${GA_HOOK_DISPATCH_HOOK_TIMEOUT_S:-}"
   [[ "${limit}" =~ ^[1-9][0-9]*$ ]] || limit="${HOOK_DISPATCH_HOOK_TIMEOUT_S}"
+  # No EXIT trap while the watcher is forked: a subshell stopped before it has reset its traps runs the
+  # one it inherited, and a watcher stopped that early (every hook already done) would delete the work
+  # dir under the results still to be read. A stop of the dispatcher itself between these lines leaves
+  # the dir behind rather than a wrong result.
+  trap - EXIT
   # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
   _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 &
   HOOK_DISPATCH_WATCH="$!"
+  trap '_hook_dispatch_cleanup' EXIT
   for ((i = 0; i < n; i++)); do
     rc=0
     # 2>/dev/null: the shell's own "Terminated" line for a child the watcher stopped

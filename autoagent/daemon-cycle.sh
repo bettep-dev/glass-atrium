@@ -50,10 +50,10 @@
 #
 # JSON is written via --out internally. All human-readable per-stage status
 # lines go to STDERR (`>&2`), NOT stdout — STDOUT carries no status. The
-# canonical run log is the launchd-redirected sink (the plist points
-# StandardOutPath/StandardErrorPath at /tmp/autoagent-daemon-loop.log), NOT the
-# launchd StandardOutPath as a separate phantom file. Inspect that single sink
-# for a run trace.
+# canonical run log is the scheduler-redirected sink (the launchd plist's
+# StandardOutPath/StandardErrorPath and the systemd unit's StandardOutput/
+# StandardError both point at ~/.glass-atrium/logs/autoagent-daemon-loop.log),
+# NOT a separate phantom file. Inspect that single sink for a run trace.
 #
 # Exit codes:
 #     0 — all dispatched stages succeeded (clean cycle)

@@ -136,9 +136,7 @@ LOWER_CONTENT=$(printf '%s\n' "${CONTENT}" | tr '[:upper:]' '[:lower:]')
 if printf '%s\n' "${LOWER_CONTENT}" | drain_after grep -qiE "${EN_ALTERNATION}"; then
   emit_error "SEC-070" "advisory" \
     "Prompt injection pattern detected" \
-    "프롬프트 인젝션 패턴 감지" \
-    "Verify content is intentional; not an injection attempt" \
-    "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+    "Verify content is intentional; not an injection attempt"
   hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (English). Check that the text is intended. Non-blocking."
   hook_flush_advisory PreToolUse
   exit 0
@@ -150,9 +148,7 @@ fi
 if printf '%s\n' "${CONTENT}" | drain_after grep -qE "${KO_ALTERNATION}"; then
   emit_error "SEC-070" "advisory" \
     "Prompt injection pattern detected (Korean)" \
-    "프롬프트 인젝션 패턴 감지 (한국어)" \
-    "Verify content is intentional; not an injection attempt" \
-    "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+    "Verify content is intentional; not an injection attempt"
   hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (Korean). Check that the text is intended. Non-blocking."
   hook_flush_advisory PreToolUse
   exit 0
@@ -164,9 +160,7 @@ fi
 if printf '%s\n' "${CONTENT}" | drain_after grep -qF "${b64_grep_args[@]}"; then
   emit_error "SEC-072" "advisory" \
     "Encoded injection marker detected" \
-    "인코딩된 인젝션 마커 감지" \
-    "Verify base64/encoded payload is intentional, not an evasion attempt" \
-    "base64/인코딩 페이로드가 의도된 것인지 확인하세요; 우회 시도가 아닌지 점검"
+    "Verify base64/encoded payload is intentional, not an evasion attempt"
   hook_add_advisory "SEC-072: the content of this write contains an encoded marker that is often used to hide instructions. Check that the encoded text is intended. Non-blocking."
   hook_flush_advisory PreToolUse
   exit 0
@@ -179,9 +173,7 @@ fi
 if [[ "${ZW_FLAG}" == "1" ]]; then
   emit_error "SEC-071" "advisory" \
     "Suspicious Unicode characters detected" \
-    "유니코드 비정상 문자 감지" \
-    "Verify zero-width/invisible characters are intentional" \
-    "제로 폭/보이지 않는 문자가 의도된 것인지 확인하세요"
+    "Verify zero-width/invisible characters are intentional"
   hook_add_advisory "SEC-071: the content of this write contains zero-width or other invisible Unicode characters. Check that they are intended. Non-blocking."
   hook_flush_advisory PreToolUse
 fi

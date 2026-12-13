@@ -103,6 +103,9 @@ if [[ "${CLAUDE_BIN_CONFIGURED}" == /* && "$(dirname -- "${CLAUDE_BIN_CONFIGURED
 fi
 readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
+# Data-root log dir, the same one render-launchd-plists.sh uses (DATA_LOG_DIR): the units set no GA_DATA_ROOT,
+# so at run time the data root is the target HOME's .glass-atrium.
+readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
 
 # Specifier escaping: systemd expands %X in every value below, so a literal % is written %%.
 esc_spec() { printf '%s\n' "${1//%/%%}"; }
@@ -168,6 +171,10 @@ write_atomic() {
   log "rendered ${dest}"
 }
 
+# Every job log but the monitor's sits in the owner-only data-root log dir, never /tmp: /tmp is shared with
+# every local account, and a file or symlink planted there under the log's name would take the job's output.
+# systemd opens StandardOutput=append: paths itself and creates no parent dir, so the load step makes
+# DATA_LOG_DIR (0700) before any unit starts (lib/ga-launchd.sh -> ensure_launchd_log_dir).
 render_job() {
   local job="$1" unit="${UNIT_PREFIX}-$1" when exec_start env workdir out_log err_log type extra
   when="$(job_time "${job}")"
@@ -183,26 +190,27 @@ render_job() {
     monitor-log-rotate)
       exec_start="$(exec_line /bin/bash "${ROOT_PATH}/scripts/monitor-log-rotate.sh")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}")"
-      out_log="/tmp/monitor-log-rotate.out.log"
-      err_log="/tmp/monitor-log-rotate.err.log"
+      out_log="${DATA_LOG_DIR}/monitor-log-rotate.out.log"
+      err_log="${DATA_LOG_DIR}/monitor-log-rotate.err.log"
       ;;
     pg-backup)
       exec_start="$(exec_line /bin/bash -c "${ROOT_PATH}/scripts/pg-backup.sh")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}")"
-      out_log="/tmp/pg-backup.log"
-      err_log="/tmp/pg-backup.log"
+      out_log="${DATA_LOG_DIR}/pg-backup.log"
+      err_log="${DATA_LOG_DIR}/pg-backup.log"
       ;;
     autoagent-cycle)
       exec_start="$(exec_line /bin/bash -l -c "bash ${ROOT_PATH}/autoagent/daemon-cycle.sh")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "TZ=${TIMEZONE}")"
-      out_log="/tmp/autoagent-daemon-loop.log"
-      err_log="/tmp/autoagent-daemon-loop.log"
+      out_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
+      err_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
-      exec_start="$(exec_line /bin/bash -lc "${ROOT_PATH}/scripts/wiki-daily-compile.sh; ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> /tmp/wiki-daemon-loop.log 2>&1")"
+      # the daemon-cycle append is opened by the shell, not systemd, so the command makes the dir itself
+      exec_start="$(exec_line /bin/bash -lc "${ROOT_PATH}/scripts/wiki-daily-compile.sh; (umask 077 && mkdir -p '${DATA_LOG_DIR}'); ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "WIKI_ROOT=${WIKI_ROOT}")"
-      out_log="/tmp/wiki-compile.log"
-      err_log="/tmp/wiki-compile.log"
+      out_log="${DATA_LOG_DIR}/wiki-compile.log"
+      err_log="${DATA_LOG_DIR}/wiki-compile.log"
       ;;
     *) die 4 "unknown job: ${job}" ;;
   esac

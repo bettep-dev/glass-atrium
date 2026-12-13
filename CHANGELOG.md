@@ -114,6 +114,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The pricing self-refresh writes a newer repo copy to
   `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
   tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.
+- Error records from the large-diff, output, prompt-scan and tool-response
+  checks carry their suggestion in `suggestion` and their detail in `context`;
+  before, a second message took the suggestion's place and the detail was
+  dropped.
 
 ### Fixed
 
@@ -141,6 +145,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
+- On Linux, the daily jobs' systemd units log to `~/.glass-atrium/logs`, as the
+  launchd jobs do, instead of `/tmp`; run `glass-atrium reload-launchd` to
+  redeploy units rendered earlier.
 - The monitor's full-screen viewer covers the whole window; a 12px band of the
   page no longer shows above it. An untagged Queue row no longer leaves an empty
   tag column, touch screens keep their native scrollbar on the sign-in page,
@@ -154,6 +161,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with no next run, instead of Overdue.
 - `glass-atrium daemons list` shows whether launchd has each job loaded beside
   its switch, and reports a switch value that is neither true nor false.
+- On Linux, `glass-atrium daemons list` shows whether systemd has each job
+  loaded (its timer, or the monitor's service) and names a switch that
+  disagrees, instead of n/a.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
 
