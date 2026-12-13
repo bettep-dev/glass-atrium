@@ -270,7 +270,7 @@
   - Most of a first install's time goes to Homebrew downloads and the monitor build.
 
 ```sh
-curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
+curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
 - When the interactive menu opens, choose **Install**.

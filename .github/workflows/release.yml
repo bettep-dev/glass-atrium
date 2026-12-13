@@ -6,6 +6,10 @@
 # skill read the release `manifest.json` over HTTPS; integrity is per-file
 # SHA-256 (never raw `main`, no git remote on the consumer).
 #
+# A third asset is install.sh, the tagged commit's bootstrap byte for byte. The
+# documented one-line install fetches it from releases/latest/download/install.sh,
+# so the installer and the bundle it installs come from the same release.
+#
 # The manifest is BUILT here, not taken as committed: PRs no longer have to keep
 # the committed manifest.json current, so this job regenerates it from the tagged
 # tree, carrying forward the retired map of the last published manifest.json
@@ -48,7 +52,7 @@ concurrency:
 
 jobs:
   publish:
-    name: publish GitHub Release (manifest + hashed bundle)
+    name: publish GitHub Release (manifest + hashed bundle + install.sh)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -213,25 +217,43 @@ jobs:
       - name: Scan the tracked tree for PII and credential shapes
         run: ./scripts/pii-scan.sh --worktree-only --no-machine-ids
 
-      # Stage manifest.json + the hashed bundle into a runner temp dir.
+      # Stage manifest.json + the hashed bundle + install.sh into a runner temp dir.
       - name: Build release assets
-        run: ./scripts/publish-release.sh build --out "${RUNNER_TEMP}/release"
+        id: build-assets
+        run: |
+          ./scripts/publish-release.sh build --out "${RUNNER_TEMP}/release"
+
+      # The installer asset must be the tagged commit's install.sh, byte for byte:
+      # it is what the one-line install runs, so it ships exactly as reviewed.
+      - name: Verify the staged install.sh is the tagged commit's
+        id: verify-installer
+        run: |
+          tagged="${RUNNER_TEMP}/install.sh.tagged"
+          git show "${GITHUB_SHA}:install.sh" >"${tagged}"
+          if ! cmp -s "${tagged}" "${RUNNER_TEMP}/release/install.sh"; then
+            echo "FATAL: the staged install.sh differs from ${GITHUB_SHA}:install.sh — refusing to publish" >&2
+            exit 1
+          fi
+          echo "ok: the staged install.sh is ${GITHUB_SHA}:install.sh"
 
       # Build provenance: a signed statement that these exact asset bytes were
       # built by this workflow, from this commit, in this repository. Users can
       # check it with `gh attestation verify <asset> --repo bettep-dev/glass-atrium`
       # (see SECURITY.md). The per-file SHA-256 manifest proves integrity; this
-      # adds the origin.
+      # adds the origin. install.sh is attested with the other two, so a user can
+      # check the installer the same way before running it.
       - name: Attest build provenance for the release assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/release/manifest.json
             ${{ runner.temp }}/release/glass-atrium-bundle-*.tar.gz
+            ${{ runner.temp }}/release/install.sh
 
-      # Upload both assets to a Release for the pushed tag. gh resolves
+      # Upload the three assets to a Release for the pushed tag. gh resolves
       # owner/repo from the github context — no URL hardcoded.
       - name: Create GitHub Release with assets
+        id: create-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -239,7 +261,8 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Glass Atrium ${manifest_version}" \
-            --notes "Glass Atrium release ${manifest_version} (manifest + hashed bundle)." \
+            --notes "Glass Atrium release ${manifest_version} (manifest + hashed bundle + install.sh)." \
             --generate-notes \
             "${RUNNER_TEMP}/release/manifest.json" \
-            "${RUNNER_TEMP}/release/glass-atrium-bundle-${manifest_version}.tar.gz"
+            "${RUNNER_TEMP}/release/glass-atrium-bundle-${manifest_version}.tar.gz" \
+            "${RUNNER_TEMP}/release/install.sh"

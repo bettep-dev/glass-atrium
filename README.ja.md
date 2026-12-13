@@ -270,7 +270,7 @@
   - 初回インストールの所要時間は、その大半が Homebrew のダウンロードとモニターのビルドに左右されます。
 
 ```sh
-curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
+curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
 - 対話メニューが開いたら **Install** を選んでください。

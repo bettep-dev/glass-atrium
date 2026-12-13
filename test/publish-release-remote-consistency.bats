@@ -16,7 +16,8 @@
 # release asset-less. The hardened path (a) requires the release to already exist, (b)
 # uploads-then-swaps (stages the new bundle under a temp .swap name FIRST so a failed
 # upload never touches the live bundle), (c) LOUD-fails (exit 8) on ANY re-upload failure,
-# (d) POST-VERIFIES both canonical assets are present (exit 8 if not) before dropping temp.
+# (d) POST-VERIFIES the canonical assets (manifest.json, the bundle, install.sh) are
+# present (exit 8 if not) before dropping temp.
 #   FAIL-BEFORE: the naive `gh release upload --clobber` returns 0 even when the release ends
 #   up WITHOUT its bundle. The POST-VERIFY rows drive that same silent-success stub through
 #   replace_release_assets and require exit 8 — the discriminator runs against the real code.
@@ -54,6 +55,7 @@ setup() {
   # canonical staged assets the replace path copies + uploads (item 4)
   : >"${OUT}/manifest.json"
   : >"${OUT}/glass-atrium-bundle-1.0.1.tar.gz"
+  : >"${OUT}/install.sh"
 
   # --- item 3 driver: source PUB, stub git, drive verify_publish_consistency ---
   CDRIVER="${SANDBOX}/consistency-driver.sh"
@@ -103,7 +105,10 @@ gh() {
     ;;
   *"release view"*) return "${GH_VIEW_RC:-0}" ;;
   *"release upload"*".swap"*) return "${GH_STAGE_RC:-0}" ;;
-  *"release upload"*) return "${GH_CANON_RC:-0}" ;;
+  *"release upload"*)
+    if [[ -n "${GH_UPLOAD_LOG:-}" ]]; then printf '%s\n' "${all}" >>"${GH_UPLOAD_LOG}"; fi
+    return "${GH_CANON_RC:-0}"
+    ;;
   *"release delete-asset"*) return "${GH_DELASSET_RC:-0}" ;;
   *) return 0 ;;
   esac
@@ -204,8 +209,8 @@ drive_replace() {
 # ITEM 4 — --replace-assets re-publish safety
 # ==========================================================================================
 
-@test "item4 pass-after: happy path (release exists, both uploads ok, both assets verified) → exit 0" {
-  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz'
+@test "item4 pass-after: happy path (release exists, both uploads ok, every asset verified) → exit 0" {
+  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz\ninstall.sh'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"replaced assets on v1.0.1"* ]] || return 1
   [[ "${output}" == *"REPLACE_OK"* ]] || return 1
@@ -243,10 +248,24 @@ drive_replace() {
   [[ "${output}" == *"MISSING manifest.json"* ]] || return 1
 }
 
+@test "item4 pass-after: POST-VERIFY catches a missing install.sh → exit 8" {
+  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz'
+  [[ "${status}" -eq 8 ]] || return 1
+  [[ "${output}" == *"MISSING install.sh"* ]] || return 1
+  [[ "${output}" != *"REPLACE_OK"* ]] || return 1
+}
+
+@test "replace: the canonical upload carries install.sh with the manifest and the bundle" {
+  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz\ninstall.sh' GH_UPLOAD_LOG="${SANDBOX}/uploads.log"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  grep -qxF "release upload v1.0.1 --repo owner/repo --clobber ${OUT}/manifest.json ${OUT}/glass-atrium-bundle-1.0.1.tar.gz ${OUT}/install.sh" \
+    "${SANDBOX}/uploads.log" || { cat "${SANDBOX}/uploads.log"; return 1; }
+}
+
 @test "replace: the exit teardown deletes the local swap copy under an absolute out dir" {
   local swap='glass-atrium-bundle-1.0.1.tar.gz.swap'
 
-  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz'
+  drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz\ninstall.sh'
   [[ "${status}" -eq 0 ]] || { echo "absolute out: rc=${status} ${output}"; return 1; }
   [[ ! -e "${OUT}/${swap}" ]] || { echo "absolute out: the swap copy outlived the run"; return 1; }
 }
@@ -257,6 +276,7 @@ drive_replace() {
   # A one-file release: the real manifest gates run against it, only git + gh are stubbed.
   mkdir -p "${cwd}" "${SANDBOX}/scripts"
   printf 'payload\n' >"${SANDBOX}/payload.txt"
+  printf '#!/usr/bin/env bash\n' >"${SANDBOX}/install.sh"
   printf '{"version":"1.0.1","files":["payload.txt"]}\n' >"${SANDBOX}/manifest.json"
   printf '#!/usr/bin/env bash\nexit 0\n' >"${SANDBOX}/scripts/generate-manifest.sh"
   chmod +x "${SANDBOX}/scripts/generate-manifest.sh"
@@ -283,7 +303,7 @@ main "$@"
 DRV
 
   run env GA_ROOT="${SANDBOX}" ATRIUM_RELEASE_REPO=owner/repo \
-    GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz' \
+    GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz\ninstall.sh' \
     bash -c 'cd -- "$1" && bash "$2" "$3" publish --execute --replace-assets --out rel' \
     _ "${cwd}" "${driver}" "${PUB}"
   [[ "${status}" -eq 0 ]] || { echo "relative out: rc=${status} ${output}"; return 1; }
