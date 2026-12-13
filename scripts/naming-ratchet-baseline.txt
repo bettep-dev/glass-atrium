@@ -50,7 +50,6 @@ ID_TITLE @test A5: the widened marker keeps total injected bytes within the ceil
 ID_TITLE @test A6: a marker that outgrows a fixed 256B reserve still keeps the emitted total within the ceiling
 ID_TITLE @test A7: the lib never exits and its re-source guard is set -e safe
 ID_TITLE @test AC-16: no tracked repo path matches the third-party denylist
-ID_TITLE @test AC-17: generate-manifest.sh --check exits 0 on this repo
 ID_TITLE @test AC-2/AC-3 wiki-daily-compile: no-unprocessed-skip reports the drop and still exits 0
 ID_TITLE @test AC-2/AC-3 wiki-daily-compile: wiki-root-missing reports the drop and still exits 1
 ID_TITLE @test AC-4.14 a registered agent outside the probe roster never flags
@@ -820,7 +819,6 @@ INCIDENT_HEADER # on the pg-report-drops sink (AC-2), while never changing the c
 INCIDENT_HEADER # pii-scan.sh release-gate scanner tests (T10 AC).
 INCIDENT_HEADER # publish-release.sh suite — pins the release-consistency gate (finding #17):
 INCIDENT_HEADER # replaces the model's Write tool on the nightly compile path (plan F1, pins §a
-INCIDENT_HEADER # repo (AC-17): the tracked manifest and the git-tracked file set agree in both
 INCIDENT_HEADER # run stays advisory unless `--strict` is passed. Every `--path` case below (F1-F16 and the advisory
 INCIDENT_HEADER # skill-registry-retired.bats — pins the retired-map row for skills/skill-registry.json (G-12).
 INCIDENT_HEADER # t12-silent-fail-triage.bats — pins two of T12's three frozen-manifest silent-fail sites, each of

@@ -24,7 +24,11 @@
 #   2. (commit + push the manifest via the normal PR flow)
 #   3. ATRIUM_RELEASE_REPO=<owner/repo> \
 #        scripts/publish-release.sh publish --execute    # after the repo exists
-#   - CI alternative: push a `v*` tag → .github/workflows/release.yml runs this.
+#   - CI alternative (preferred): push a `v*` tag → .github/workflows/release.yml
+#     regenerates the manifest from the tagged tree with --carry-forward of the
+#     last release's manifest.json asset, then runs `build`. Steps 1-2 belong to
+#     the release-prep PR that bumps ATRIUM_VERSION; feature PRs need not keep
+#     the committed copy current.
 #
 # Repo slug resolution: ATRIUM_RELEASE_REPO env → config.toml [release].repo →
 # unset (publish refuses). The slug is the ONLY repo coordinate — no URL is ever

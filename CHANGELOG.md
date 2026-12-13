@@ -52,6 +52,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The `ci-pass` gate logs every needed job's result on each run.
 - A browser test's own deadline wait prints the same pending-request lines as a
   browser-library timeout when it expires.
+- The release workflow builds `manifest.json` from the tagged tree, carrying
+  forward the previous release's retired entries, before attesting and
+  uploading it; pull requests no longer need a regenerated copy, and CI reports
+  a stale one as a warning.
 - The monitor UI loads nothing from the internet: Tailwind is precompiled to a
   committed stylesheet (`npm run build:css`), and its libraries and fonts are
   served from repository copies of their npm packages (`npm run vendor:assets`).
