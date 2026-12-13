@@ -58,7 +58,8 @@ SHIM
 run_hook() {
   local fp="${1}" payload
   payload="$(jq -n --arg f "${fp}" '{tool_input:{file_path:$f}}')"
-  run env PATH="${WORK}/mockbin:${PATH}" \
+  run env PATH="${WORK}/mockbin:${PATH}" GA_DATA_ROOT="${WORK}/data" \
+    GA_HOOK_PROJECT_TOOLS="${PROJECT_TOOLS:-1}" \
     bash -c 'cd -- "$1" && printf "%s" "$2" | bash "$3"' _ "${WORK}" "${payload}" "${HOOK_SH}"
 }
 
@@ -157,4 +158,56 @@ count_tag() {
   [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
   [[ "$(count_tag NPX)" == "0" ]] || return 1
   [[ "$(cat "${WORK}/src/app.ts")" == "const x=1;" ]] || return 1
+}
+
+# --- Trust gate: a repository's own formatter runs only in a trusted project ---
+
+@test "untrusted project (no opt-in, no trust entry) → no formatter and no npx runs" {
+  printf '{}\n' >"${WORK}/biome.json"
+  make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
+  make_shim "${WORK}/mockbin/npx" "NPX"
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+
+  PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
+  [[ "$(count_tag NPX)" == "0" ]] || return 1
+  [[ "$(cat "${WORK}/src/app.ts")" == "const x=1;" ]] || return 1
+}
+
+@test "project root listed in the trust file → formatter runs without the global opt-in" {
+  printf '{}\n' >"${WORK}/biome.json"
+  make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+  mkdir -p "${WORK}/data/data"
+  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+
+  PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(count_tag LOCAL_BIOME)" == "1" ]] || return 1
+}
+
+@test "a trust entry for another root does not trust this project" {
+  printf '{}\n' >"${WORK}/biome.json"
+  make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+  mkdir -p "${WORK}/data/data"
+  printf '%s\n' "${WORK}/other" "${WORK}/" >"${WORK}/data/data/trusted-project-tools"
+
+  PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
+  [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
+}
+
+@test "npx fallback never downloads: it is called with --no-install" {
+  printf '{}\n' >"${WORK}/biome.json"
+  cat >"${WORK}/mockbin/npx" <<SHIM
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >>"${WORK}/npx-args.log"
+SHIM
+  chmod +x "${WORK}/mockbin/npx"
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+
+  run_hook "${WORK}/src/app.ts"
+  [[ "${status}" -eq 0 ]] || return 1
+  grep -q -- '^--no-install @biomejs/biome format --write ' "${WORK}/npx-args.log" || return 1
 }

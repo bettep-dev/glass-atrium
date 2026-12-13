@@ -6,11 +6,13 @@ import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 export const REGISTRATION_CODE = {
   // 2-9 + A-Z without I and O → 32 symbols, no 0/O or 1/I confusion
   ALPHABET: "23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
-  // 8 symbols × 5 bits = 40 bits
-  LENGTH: 8,
+  // 12 symbols × 5 bits = 60 bits → guessing within the window is out of reach, so a stranger's wrong entries need not burn the code
+  LENGTH: 12,
   WINDOW_MS: 5 * 60_000,
-  // counted per code, not per address → spreading guesses over addresses buys nothing
-  MAX_FAILURES: 5,
+  // per address: its wrong entries stop counting for it, and never close the owner's open code
+  MAX_FAILURES_PER_ADDRESS: 5,
+  // all addresses together: a ceiling far above what a guess needs, so many hosts on the LAN still learn nothing
+  MAX_FAILURES: 200,
 } as const;
 
 /** One opaque outcome for wrong, expired, burned and "none open" → a caller learns nothing from a refusal. */
@@ -20,6 +22,7 @@ interface OpenCode {
   readonly digest: Buffer;
   readonly expiresAt: number;
   failures: number;
+  readonly failuresByAddress: Map<string, number>;
 }
 
 export interface RegistrationCodesOptions {
@@ -40,23 +43,30 @@ export class RegistrationCodes {
     for (let index = 0; index < REGISTRATION_CODE.LENGTH; index += 1) {
       code += REGISTRATION_CODE.ALPHABET[randomInt(REGISTRATION_CODE.ALPHABET.length)];
     }
-    this.#open = { digest: getDigest(code), expiresAt: this.#now() + REGISTRATION_CODE.WINDOW_MS, failures: 0 };
+    this.#open = { digest: getDigest(code), expiresAt: this.#now() + REGISTRATION_CODE.WINDOW_MS, failures: 0, failuresByAddress: new Map() };
     return code;
   }
 
-  /** Spends one entry: the right code closes the registration (single use), a wrong one counts toward burning it. */
-  consume(entry: string): CodeOutcome {
+  /**
+   * Spends one entry: the right code closes the registration (single use). A wrong one counts against its address,
+   * which is refused outright once it reaches its cap; only the far higher total closes the code.
+   * @param address - the caller's source address; one shared key when unknown
+   */
+  consume(entry: string, address = ""): CodeOutcome {
     const open = this.#open;
     if (open === null) return "refused";
     if (this.#now() >= open.expiresAt) {
       this.#open = null;
       return "refused";
     }
+    const addressFailures = open.failuresByAddress.get(address) ?? 0;
+    if (addressFailures >= REGISTRATION_CODE.MAX_FAILURES_PER_ADDRESS) return "refused";
     // equal-length digests → timingSafeEqual never throws and the compare time is independent of the entry
-    if (timingSafeEqual(getDigest(entry.trim().toUpperCase()), open.digest)) {
+    if (timingSafeEqual(getDigest(entry.replace(/\s+/g, "").toUpperCase()), open.digest)) {
       this.#open = null;
       return "accepted";
     }
+    open.failuresByAddress.set(address, addressFailures + 1);
     open.failures += 1;
     if (open.failures >= REGISTRATION_CODE.MAX_FAILURES) this.#open = null;
     return "refused";

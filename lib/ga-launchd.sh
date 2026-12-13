@@ -30,6 +30,20 @@ repoint_launchd() {
   log "launchd repoint done"
 }
 
+# ensure_launchd_log_dir — make the owner-only log dir the rendered plists point StandardOutPath and
+# StandardErrorPath at (scripts/render-launchd-plists.sh -> DATA_LOG_DIR). launchd opens those paths itself
+# and creates no parent dir, so the dir must exist before a job loads. 0700, owned by this user, never a
+# symlink: a dir anyone else can write or swap would take the daemons' output. Dies on a dir it cannot trust.
+ensure_launchd_log_dir() {
+  local dir="${GA_LAUNCHD_LOG_DIR:-${HOME}/.glass-atrium/logs}"
+  if [[ -L "${dir}" ]]; then
+    die "launchd log dir ${dir} is a symlink — refusing to point daemon logs through it; remove it and re-run"
+  fi
+  (umask 077 && mkdir -p -- "${dir}") || die "cannot create launchd log dir ${dir}"
+  [[ -O "${dir}" ]] || die "launchd log dir ${dir} is not owned by $(id -un) — refusing to write daemon logs there"
+  chmod 700 -- "${dir}" || die "cannot set 0700 on launchd log dir ${dir}"
+}
+
 # launchd plist render (file-write only — NEVER touches launchctl). Renders the active-roster
 # com.glass-atrium.* plists from the rendered config.toml. Loading them into
 # ~/Library/LaunchAgents stays a MANUAL user action (see scripts/daemon-README.md); the only
@@ -44,6 +58,7 @@ render_plists() {
   # config; GA_PLIST_OUT passes through from the environment.
   GA_CONFIG_TOML="${CONFIG_TOML}" bash "${PLIST_RENDERER}" \
     || die "launchd plist render failed — exit codes: 3=config 4=key 5=lint 6=path-leak"
+  ensure_launchd_log_dir
   # on a systemd host the units are what gets loaded; the plists stay rendered for the doctor's reference render
   # shellcheck disable=SC2310  # pure predicate
   if is_systemd_scheduler; then render_systemd_units; fi
@@ -105,6 +120,7 @@ load_launchd_jobs() {
 
   command -v launchctl >/dev/null 2>&1 || die "launchctl not found — required for --load-launchd"
   mkdir -p -- "${LAUNCH_AGENTS}"
+  ensure_launchd_log_dir
 
   local job label src dst loaded=0 skipped=0
   for job in "${LAUNCHD_JOBS[@]}"; do
