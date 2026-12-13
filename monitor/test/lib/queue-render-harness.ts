@@ -396,7 +396,7 @@ const RELAY_STATES: QueueState[] = [
     setUp: async (page) => {
       await askRedaction(page);
       await confirmRedaction(page);
-      await page.locator(".queue-sheet .card-foot", { hasText: "Text redacted." }).waitFor();
+      await waitForRedactionDone(page);
     },
   },
   {
@@ -805,6 +805,12 @@ export async function askRedaction(page: Page): Promise<void> {
 
 export function confirmRedaction(page: Page): Promise<void> {
   return page.getByRole("dialog", { name: "Redact this relay's text?" }).getByRole("button", { name: "Redact text" }).click();
+}
+
+// the foot's line shows at the server's answer; the text's place and the focus follow the lists' re-read → the state is whole once both have
+export async function waitForRedactionDone(page: Page): Promise<void> {
+  await page.locator(".queue-sheet .card-foot", { hasText: "Text redacted." }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === "queue-sheet-title" && document.querySelector(".queue-sheet .prose-text--as-sent") === null);
 }
 
 // every copy refused → the dialog keeps the error slot's line: the given words, or (null) whatever outage step the page draws
