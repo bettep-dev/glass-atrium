@@ -639,15 +639,18 @@ export async function registerImprovementRoutes(app: FastifyInstance): Promise<v
   // Interactive approval writers. approve shells to daemon-apply.sh (high-impact; an
   // unwanted apply is recoverable via the agents-bak before-image restore below). reject
   // is a status-only, low-risk transition to 'rejected'.
-  // Owner-only: like the other high-impact page acts, approve needs the monitor page's own
-  // origin signal, so a header-less local client (a curl, a hook, a prompt-injected agent)
-  // cannot apply a proposal. restore stays open — its route class is agent (no page caller).
+  // Owner-only: like the other high-impact page acts, approve, reject and restore need the
+  // monitor page's own origin signal, so a header-less local client (a curl, a hook, a
+  // prompt-injected agent) can neither apply a proposal nor roll one back.
   app.post<{ Params: { id: string } }>("/api/improvement/:id/approve", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleApprove);
   app.post<{ Params: { id: string } }>("/api/improvement/:id/reject", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleReject);
   // Git-free recovery for an applied proposal: rolls the touched agent .md files back from
   // the agents-bak before-image (handleRestore → scripts/update.sh --restore-agents). The
   // git-free daemon keeps no in-repo history, so there is no VCS rollback path.
-  app.post("/api/improvement/:id/restore", handleRestore);
+  // No page, script or hook calls it yet; from a shell the owner runs the same step as
+  // `glass-atrium update --restore-agents <cycle_date>_p<id>`. Its route class stays agent
+  // (remote/route-classes.ts) until the page calls it, so no registered device reaches it.
+  app.post<{ Params: { id: string } }>("/api/improvement/:id/restore", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleRestore);
 }
 
 // GET /api/improvement

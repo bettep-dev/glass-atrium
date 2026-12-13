@@ -60,6 +60,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
+- The monitor's restore route for an applied proposal
+  (`POST /api/improvement/:id/restore`) answers only its own page, like approve
+  and reject; a call without the page's headers gets 403 `not_page_origin`.
+  From a shell, `glass-atrium update --restore-agents <cycle-id>` restores the
+  same before-image.
 - A repeated owner send key matches its stored order only within 24 hours of
   that order; a later repeat is refused with `send_key_expired`.
 - A self-improvement cycle starts a generator call for at most 5 agents by
