@@ -15,14 +15,17 @@ authored); for anything contributed to this repository, English wins.
 
 ## Development setup
 
-macOS is the primary platform (the installer and launchd integration target
-it). Linux works for most of the bats suites — CI runs them on `ubuntu-latest`
-with the same hermetic sandboxes.
+macOS is the primary platform. The installer also runs on Linux (apt on
+Debian/Ubuntu, systemd user units in place of launchd), and CI runs the bats
+suites and the install path on `ubuntu-latest` with the same hermetic
+sandboxes. A change to the install path can only be exercised on one of the
+two from a single machine — say in the PR which one you ran.
 
 Shell/test tooling:
 
 ```sh
-brew install bats-core jq shellcheck
+brew install bats-core jq shellcheck          # macOS
+sudo apt-get install bats jq shellcheck       # Debian/Ubuntu
 ```
 
 The monitor additionally needs:
@@ -30,7 +33,10 @@ The monitor additionally needs:
 - **Node 24 or newer** (CI default pinned in `monitor/.nvmrc`)
 - **A local PostgreSQL (14+)** with peer authentication, listening on the
   `/tmp` Unix socket (the `host=/tmp` contract baked into
-  `monitor/.env.example`). No passwords — peer auth only.
+  `monitor/.env.example`). No passwords — peer auth only. On Linux the
+  default socket directory is `/var/run/postgresql` (where Debian/Ubuntu
+  packages listen); `GA_PG_SOCKET` names any other directory, and the setup
+  script writes it into `monitor/.env`.
 
 Bootstrap the monitor in one step (runs `npm ci`, renders `monitor/.env`,
 creates the main + shadow databases, runs `prisma generate` and

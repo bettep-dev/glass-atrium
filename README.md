@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
 ![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
@@ -16,8 +16,8 @@
 
 > [!NOTE]
 > **At a glance: what the install changes and how to undo it**
-> - **Installs:** missing dependencies through Homebrew (each with your consent), the harness files in `~/.glass-atrium`, per-file links and hook wiring in `~/.claude` (`settings.json` is backed up first), a local monitor at `http://127.0.0.1:16145` with its PostgreSQL database, and a PATH line in your shell rc.
-> - **Runs on its own:** five launchd jobs. The monitor, log rotation and DB backup always run; autoagent-cycle and wiki-compile call Claude on a schedule and can be switched off with `glass-atrium daemons off <name>`.
+> - **Installs:** missing dependencies through Homebrew on macOS or apt on Debian/Ubuntu (each with your consent), the harness files in `~/.glass-atrium`, per-file links and hook wiring in `~/.claude` (`settings.json` is backed up first), a local monitor at `http://127.0.0.1:16145` with its PostgreSQL database, and a PATH line in your shell rc.
+> - **Runs on its own:** five background jobs (launchd on macOS, systemd user units on Linux). The monitor, log rotation and DB backup always run; autoagent-cycle and wiki-compile call Claude on a schedule and can be switched off with `glass-atrium daemons off <name>`.
 > - **Undo:** `glass-atrium uninstall` (or **Uninstall** in the menu) stops the jobs, removes the links, hook wiring and PATH line, and drops the database after backing it up. `~/.glass-atrium` and your own files stay. Details in [Uninstall](#uninstall).
 
 - A single orchestrator watches over and reins in a fleet of specialist agents.
@@ -229,7 +229,7 @@
   - It is consulted first, ahead of any new research or analysis, to reuse existing knowledge.
 - **Internal agent skills** — progressive-disclosure `SKILL.md` packages that the agents and orchestrator invoke automatically (see [Skills](#skills-the-internal-quality-layer)).
 - **Per-file symlink farm install** — idempotently creates `~/.claude/<rel>` → `~/.glass-atrium/<rel>` symlinks at the file level, not the directory level, so they coexist with user-owned files without conflict.
-- **5 background daemons** — `com.glass-atrium.*` launchd jobs, all declared in `config.toml`.
+- **5 background daemons** — `com.glass-atrium.*` launchd jobs (systemd user units on Linux), all declared in `config.toml`.
   - 1 resident (keepalive): monitor
   - 4 scheduled: monitor log rotation · PG backup · autoagent cycle · wiki compile
   - Like heating and ventilation left running through the night, they are the building's utility room — designed never to stop, with nobody's hand on the switch.
@@ -260,14 +260,16 @@
 
 ## Quickstart
 
-- **Prerequisites**: macOS (Apple Silicon and Intel alike) · a **logged-in Claude subscription account**
+- **Prerequisites**: macOS (Apple Silicon and Intel alike) or Debian/Ubuntu Linux · a **logged-in Claude subscription account**
   - Every other dependency, the Claude Code CLI included, is detected and installed by the install TUI with your consent.
   - Two steps are yours to take.
-    - Approving the Xcode Command Line Tools install dialog
+    - Approving the Xcode Command Line Tools install dialog (macOS)
     - Logging in with `claude` (the install stops here if that does not go through)
+  - On Linux, install Node.js 24+ and bun yourself first: the stock apt repositories carry neither, so the installer names them and stops. A distribution without apt gets the full list of what to install by hand.
 - What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries (`psycopg` · `psycopg2-binary` · `PyYAML`)
   - Anything already present is skipped.
-  - Most of a first install's time goes to Homebrew downloads and the monitor build.
+  - On Debian/Ubuntu the same set comes from apt (`postgresql`, `sqlite3`, the CLI tools, `python3-pip`), without Node.js and bun.
+  - Most of a first install's time goes to package downloads and the monitor build.
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash

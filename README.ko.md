@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
 ![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
@@ -16,8 +16,8 @@
 
 > [!NOTE]
 > **한눈에 보기: 설치가 바꾸는 것과 되돌리는 법**
-> - **설치되는 것:** 없는 의존성(Homebrew, 하나하나 동의를 받음), `~/.glass-atrium` 의 하네스 파일, `~/.claude` 의 파일 단위 링크와 훅 연결(`settings.json` 은 먼저 백업), `http://127.0.0.1:16145` 의 로컬 모니터와 PostgreSQL 데이터베이스, 셸 rc 의 PATH 한 줄.
-> - **자동으로 실행되는 것:** launchd 작업 다섯 개. 모니터, 로그 회전, DB 백업은 항상 실행되고, autoagent-cycle 과 wiki-compile 은 일정에 따라 Claude 를 호출하며 `glass-atrium daemons off <이름>` 으로 끌 수 있습니다.
+> - **설치되는 것:** 없는 의존성(macOS 는 Homebrew, Debian/Ubuntu 는 apt, 하나하나 동의를 받음), `~/.glass-atrium` 의 하네스 파일, `~/.claude` 의 파일 단위 링크와 훅 연결(`settings.json` 은 먼저 백업), `http://127.0.0.1:16145` 의 로컬 모니터와 PostgreSQL 데이터베이스, 셸 rc 의 PATH 한 줄.
+> - **자동으로 실행되는 것:** 백그라운드 작업 다섯 개(macOS 는 launchd, Linux 는 systemd 사용자 유닛). 모니터, 로그 회전, DB 백업은 항상 실행되고, autoagent-cycle 과 wiki-compile 은 일정에 따라 Claude 를 호출하며 `glass-atrium daemons off <이름>` 으로 끌 수 있습니다.
 > - **되돌리는 법:** `glass-atrium uninstall`(또는 메뉴의 **Uninstall**)이 작업을 멈추고, 링크·훅 연결·PATH 줄을 지우고, 데이터베이스를 백업한 뒤 삭제합니다. `~/.glass-atrium` 과 사용자 파일은 남습니다. 자세한 내용은 [제거](#제거).
 
 - 하나의 오케스트레이터가 전문 에이전트 부대를 감시하고 통제합니다.
@@ -229,7 +229,7 @@
   - 새 조사·분석 전에 먼저 조회해 기존 지식을 재사용합니다.
 - **내부 에이전트 스킬** — 에이전트와 오케스트레이터가 자동으로 호출하는 점진적 공개 방식의 `SKILL.md` 패키지([스킬](#스킬-내부-품질-계층) 참고).
 - **파일 단위 심링크 팜 설치** — 사용자 소유 파일과 충돌 없이 공존하도록, 디렉터리가 아닌 파일 단위로 `~/.claude/<rel>` → `~/.glass-atrium/<rel>` 심링크를 멱등하게 생성합니다.
-- **5개 백그라운드 데몬** — `com.glass-atrium.*` launchd 작업, 모두 `config.toml` 에 선언되어 있습니다.
+- **5개 백그라운드 데몬** — `com.glass-atrium.*` launchd 작업(Linux 에서는 systemd 사용자 유닛), 모두 `config.toml` 에 선언되어 있습니다.
   - 상주(keepalive) 1개: monitor
   - 스케줄 4개: 모니터 로그 회전 · PG 백업 · autoagent cycle · wiki compile
   - 밤새 도는 난방·환기처럼, 누가 스위치를 쥔 게 아니라 애초에 멈추지 않게 설계된 건물의 설비실입니다.
@@ -260,14 +260,16 @@
 
 ## 빠른 시작
 
-- **사전 요구사항**: macOS(Apple Silicon·Intel 모두 지원) · **로그인된 Claude 구독 계정**
+- **사전 요구사항**: macOS(Apple Silicon·Intel 모두 지원) 또는 Debian/Ubuntu Linux · **로그인된 Claude 구독 계정**
   - Claude Code CLI를 포함한 나머지 의존성은 설치 TUI가 동의를 받아 탐지·설치합니다.
   - 두 단계는 사용자가 직접 밟아야 합니다.
-    - Xcode Command Line Tools 설치 대화상자 승인
+    - Xcode Command Line Tools 설치 대화상자 승인(macOS)
     - `claude` 로그인(통과하지 못하면 설치가 여기서 멈춥니다)
+  - Linux 에서는 Node.js 24 이상과 bun 을 먼저 직접 설치해야 합니다. 기본 apt 저장소에 둘 다 없어서, 설치 프로그램이 이름을 알려 주고 멈춥니다. apt 가 없는 배포판에서는 직접 설치할 목록 전체를 보여 줍니다.
 - 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
   - 이미 있는 것은 건너뜁니다.
-  - 첫 설치 시간은 대부분 Homebrew 내려받기와 모니터 빌드에 좌우됩니다.
+  - Debian/Ubuntu 에서는 같은 구성을 apt 로 설치합니다(`postgresql`, `sqlite3`, CLI 도구, `python3-pip`). Node.js 와 bun 은 제외됩니다.
+  - 첫 설치 시간은 대부분 패키지 내려받기와 모니터 빌드에 좌우됩니다.
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash

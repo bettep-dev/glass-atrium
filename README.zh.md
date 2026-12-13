@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
 ![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
@@ -16,8 +16,8 @@
 
 > [!NOTE]
 > **一览：安装会改动什么，以及如何撤销**
-> - **会安装：** 缺少的依赖（通过 Homebrew，逐项征得同意）、`~/.glass-atrium` 中的框架文件、`~/.claude` 中的逐文件链接和钩子配置（`settings.json` 会先备份）、位于 `http://127.0.0.1:16145` 的本地监控及其 PostgreSQL 数据库，以及 shell rc 中的一行 PATH。
-> - **会自动运行：** 五个 launchd 任务。监控、日志轮转和数据库备份始终运行；autoagent-cycle 和 wiki-compile 会按计划调用 Claude，可用 `glass-atrium daemons off <名称>` 关闭。
+> - **会安装：** 缺少的依赖（macOS 通过 Homebrew，Debian/Ubuntu 通过 apt，逐项征得同意）、`~/.glass-atrium` 中的框架文件、`~/.claude` 中的逐文件链接和钩子配置（`settings.json` 会先备份）、位于 `http://127.0.0.1:16145` 的本地监控及其 PostgreSQL 数据库，以及 shell rc 中的一行 PATH。
+> - **会自动运行：** 五个后台任务（macOS 上是 launchd，Linux 上是 systemd 用户单元）。监控、日志轮转和数据库备份始终运行；autoagent-cycle 和 wiki-compile 会按计划调用 Claude，可用 `glass-atrium daemons off <名称>` 关闭。
 > - **如何撤销：** `glass-atrium uninstall`（或菜单中的 **Uninstall**）会停止这些任务，删除链接、钩子配置和 PATH 行，并在备份后删除数据库。`~/.glass-atrium` 和你自己的文件会保留。详见[卸载](#卸载)。
 
 - 由单个编排器（orchestrator）统一监督和掌控一支专业智能体队伍。
@@ -229,7 +229,7 @@
   - 每次开始新的调查/分析之前会先行查询，以复用既有知识。
 - **内部智能体技能** — 由智能体和编排器自动调用、采用渐进式披露的 `SKILL.md` 包（参见[技能](#技能内部质量层)）。
 - **按文件的符号链接群安装** — 为与用户自有文件互不冲突地共存，以文件（而非目录）为单位，幂等地创建 `~/.claude/<rel>` → `~/.glass-atrium/<rel>` 符号链接。
-- **5 个后台守护进程** — `com.glass-atrium.*` 的 launchd 作业，全部在 `config.toml` 中声明。
+- **5 个后台守护进程** — `com.glass-atrium.*` 的 launchd 作业（Linux 上为 systemd 用户单元），全部在 `config.toml` 中声明。
   - 常驻（keepalive）1 个：monitor
   - 定时 4 个：监控日志轮转 · PG 备份 · autoagent cycle · wiki compile
   - 就像整夜运转的供暖与通风，没有谁一直攥着开关，而是这栋建筑从设计之初就注定不会停歇的设备间。
@@ -260,14 +260,16 @@
 
 ## 快速开始
 
-- **前置要求**：macOS（Apple Silicon 与 Intel 均支持） · **已登录的 Claude 订阅账号**
+- **前置要求**：macOS（Apple Silicon 与 Intel 均支持）或 Debian/Ubuntu Linux · **已登录的 Claude 订阅账号**
   - 包括 Claude Code CLI 在内的其余依赖，都由安装 TUI 征得同意后探测并安装。
   - 有两步需要你亲自完成。
-    - 批准 Xcode Command Line Tools 的安装对话框
+    - 批准 Xcode Command Line Tools 的安装对话框（macOS）
     - `claude` 登录（若未通过，安装就会停在这里）
+  - 在 Linux 上，需要先自行安装 Node.js 24 及以上版本和 bun：默认的 apt 软件源里两者都没有，安装程序会列出它们并停止。没有 apt 的发行版会得到一份需要手动安装的完整清单。
 - 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
   - 已经装好的会被跳过。
-  - 首次安装的耗时大多取决于 Homebrew 的下载与监控端的构建。
+  - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-pip`），不包括 Node.js 和 bun。
+  - 首次安装的耗时大多取决于 软件包的下载与监控端的构建。
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
