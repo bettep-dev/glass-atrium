@@ -46,12 +46,13 @@ test("P1-1 the config carries the ELK default and the log level the warning watc
 });
 
 test("P1-1 authored diagram text is rendered at a level that strips script", () => {
-	// 다이어그램 소스는 LLM 이 POST API 로 올린 문서 본문에서 온다. <pre class="mermaid"> 안의
-	// 텍스트는 sanitize.ts 를 지나지 않고 렌더러에 닿는다 — 내보내기가 저장 본문에서 직접 긁어
-	// 엔티티만 되돌리기 때문(html-export.ts extractMermaidSources). 즉 이 값이 그 통로의 유일한 방벽이다.
-	// 'loose' 만이 mermaid 의 script 제거 pre-pass 를 통째로 건너뛰고 click 콜백을 켠다(mermaid 11
-	// sanitizeMore / setClickFun). 'antiscript' 는 DOMPurify 를 태우면서 htmlLabels 는 남기므로
-	// 라벨의 <br/> 는 그대로 산다 — securityLevel 과 무관한 getEffectiveHtmlLabels 가 정한다.
+	// Diagram source comes from a document body an LLM uploaded through the POST API. The text inside
+	// <pre class="mermaid"> reaches the renderer without passing through sanitize.ts — the export reads
+	// it straight from the stored body and only decodes entities (html-export.ts extractMermaidSources).
+	// So this value is the setting that governs that text. Only 'loose' skips mermaid's script-stripping
+	// pre-pass entirely and turns click callbacks on (mermaid 11 sanitizeMore / setClickFun). 'antiscript'
+	// runs DOMPurify yet keeps htmlLabels, so a <br/> in a label survives — that is decided by
+	// getEffectiveHtmlLabels, independently of securityLevel.
 	assert.notEqual(
 		config.securityLevel,
 		"loose",

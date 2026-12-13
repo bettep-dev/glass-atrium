@@ -302,7 +302,7 @@ export interface OutcomeCrossAnalysisResponse {
   // keeps its ALL-rows meaning for the distribution display.
   reconstructed_total: number;
   // poisoned_window=TRUE rows excluded from every aggregate above — feeds the
-  // on-screen '오염 제외 N건' disclosure chip.
+  // on-screen disclosure chip that shows how many were excluded.
   excluded_poisoned_count: number;
   // Always 12 cells (4 metric_pass values × 3 confidence values).
   cells: OutcomeCrossAnalysisCell[];

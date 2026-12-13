@@ -1063,7 +1063,7 @@ async function handleCrossAnalysis(
           ${analyticsWhere}
           GROUP BY downgrade_origin
         `,
-        // 9-type × grader_verdict crosstab ('측정 분포' 9-type render support).
+        // 9-type × grader_verdict crosstab (9-type render support for the Measurement distribution card).
         prisma.$queryRaw<TaskTypeGraderDbRow[]>`
           SELECT
             task_type::text      AS task_type,
