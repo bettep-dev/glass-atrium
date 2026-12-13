@@ -41,8 +41,8 @@
 #     daemon-cycle.sh --full-cycle        # explicit alias for default
 #     daemon-cycle.sh --dry-run           # propagate dry-run to all stages
 #                                         # (also implies --skip-pre-verify on cycle stage)
-#     daemon-cycle.sh --limit N           # pattern limit
-#                                         # (default 0 = unbounded, process all; N>0 caps)
+#     daemon-cycle.sh --limit N           # per-cycle agent cap (N>0 caps, 0 = unbounded;
+#                                         # default: daemon-config.json cycle_max_agents)
 #     daemon-cycle.sh --apply-limit N     # per-cycle apply cap
 #                                         # (default 0 = unbounded, drain all; N>0 caps)
 #     daemon-cycle.sh --out PATH          # atomic JSON write to PATH
@@ -195,7 +195,14 @@ fi
 
 # -- Parse CLI args --------------------------------------------------------
 
-LIMIT="${AUTOAGENT_DAEMON_LIMIT:-0}"
+# LIMIT_GIVEN=0 → no --limit reaches the module, which then reads AUTOAGENT_AGENT_LIMIT, else
+# daemon-config.json cycle_max_agents (default 5). An explicit 0, by AUTOAGENT_DAEMON_LIMIT
+# or --limit, still means unbounded.
+LIMIT="${AUTOAGENT_DAEMON_LIMIT:-}"
+LIMIT_GIVEN=0
+if [[ -n "${LIMIT}" ]]; then
+    LIMIT_GIVEN=1
+fi
 # Default 0 = unbounded → drain the ENTIRE eligible pending backlog each run.
 # 0 maps to daemon-apply.sh's own LIMIT=0 unbounded semantics.
 # AUTOAGENT_APPLY_LIMIT env override + --apply-limit N CLI still cap when N>0.
@@ -212,10 +219,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit)
             LIMIT="${2:?--limit requires a value}"
+            LIMIT_GIVEN=1
             shift 2
             ;;
         --limit=*)
             LIMIT="${1#--limit=}"
+            LIMIT_GIVEN=1
             shift
             ;;
         --apply-limit)
@@ -278,7 +287,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Validate limits.
-if ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
+if [[ "${LIMIT_GIVEN}" -eq 1 ]] && ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
     printf '[daemon-cycle] FATAL: --limit must be a non-negative integer, 0=unbounded (got %s)\n' \
         "${LIMIT}" >&2
     exit 2
@@ -329,7 +338,10 @@ fi
 
 run_cycle_stage() {
     local rc=0
-    local args=("--limit" "${LIMIT}" "--out" "${OUT_PATH}")
+    local args=("--out" "${OUT_PATH}")
+    if [[ "${LIMIT_GIVEN}" -eq 1 ]]; then
+        args+=("--limit" "${LIMIT}")
+    fi
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi

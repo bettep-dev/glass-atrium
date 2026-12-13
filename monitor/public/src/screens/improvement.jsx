@@ -30,6 +30,9 @@ const LOOP_EVENTS_URL = `/api/improvement/loop-events?limit=${LOOP_EVENTS_LIMIT}
 const CORRECTION_SIGNALS_URL = "/api/improvement/correction-signals?limit=1";
 // corpus-audits — cycle_date UPSERT, so one row per cycle. Consumes only the latest reading + spark → a 60-cycle window.
 const CORPUS_AUDITS_URL = "/api/improvement/corpus-audits?limit=60";
+// The newest stored cycle report, through the read the health drill-down already uses. This screen consumes only its
+// cost_guard spend ledger (written by autoagent/daemon_cycle.py run_cycle) → one report is the whole window.
+const CYCLE_REPORT_URL = "/api/health/daemon-payload?daemon=autoagent&limit=1";
 // verified = applied/verified success (next to CTM) · the reject family = rejected/failed (next to EPM) → classified into the 2-series trend.
 const TREND_REJECT_RESULTS = new Set([
 	"reject",
@@ -141,6 +144,8 @@ function ScreenImprovement({ onNav }) {
 	const [loopEventsState, setLoopEventsState] = useSI(window.UI.INITIAL_REGION_STATE);
 	const [correctionState, setCorrectionState] = useSI(window.UI.INITIAL_REGION_STATE);
 	const [corpusAuditState, setCorpusAuditState] = useSI(window.UI.INITIAL_REGION_STATE);
+	// newest cycle report — feeds the spend row alone, which states its own failed read → outside the page's region list below
+	const [cycleReportState, setCycleReportState] = useSI(window.UI.INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
 	// id of the approve/reject in-flight card (scalar — card actions are serial, one at a time · no Set needed).
@@ -228,6 +233,7 @@ function ScreenImprovement({ onNav }) {
 			loadRegionI(LOOP_EVENTS_URL, setLoopEventsState),
 			loadRegionI(CORRECTION_SIGNALS_URL, setCorrectionState),
 			loadRegionI(CORPUS_AUDITS_URL, setCorpusAuditState),
+			loadRegionI(CYCLE_REPORT_URL, setCycleReportState),
 		];
 		return () => {
 			for (const request of requests) request.abort();
@@ -477,6 +483,7 @@ function ScreenImprovement({ onNav }) {
 						/>
 						<LoopOutputGroupI
 							statsState={statsState}
+							cycleReportState={cycleReportState}
 							loopEventsState={loopEventsState}
 							loopAggregate={loopAggregate}
 							listState={listState}
@@ -806,6 +813,7 @@ function RejectRateHeadlineI({ before, after }) {
 
 function LoopOutputGroupI({
 	statsState,
+	cycleReportState,
 	loopEventsState,
 	loopAggregate,
 	listState,
@@ -847,6 +855,7 @@ function LoopOutputGroupI({
 			{(statsState.status === "ready" && statsState.data) || isStatsCovered ? (
 				<CycleDecompositionRowI stats={statsState.data} />
 			) : null}
+			<CycleCostRowI state={cycleReportState} />
 			{/* The three cards are three answers to one question, so side by side in one row — stacking them would make the group header's basis
           read as attached to the first card only (wireframe Tier 4 = 3-col). */}
 			<window.UI.SplitRow layout="aligned" className="i-loop-grid">
@@ -885,6 +894,106 @@ function CycleDecompositionRowI({ stats }) {
 				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
 					<span>{label}</span>
 					<Badge role="count">{formatIntI(count)}</Badge>
+				</span>
+			))}
+		</div>
+	);
+}
+
+// autoagent/daemon_cycle.py UNLIMITED_AGENTS — the agent_cap a report carries when no cap was in force
+const UNLIMITED_AGENT_CAP_I = 1_000_000;
+// a USD amount as the cycle report writes it: digits with at most two decimals
+const CYCLE_USD_PATTERN_I = /^\d{1,9}(\.\d{1,2})?$/;
+// The amount is a bound, not a bill: the loop counts each call at its per-call budget cap and never reads a metered cost.
+const CYCLE_COST_BOUND_TITLE_I = "Each call counts at its per-call budget cap, so the cycle spent no more than this";
+const CYCLE_COST_LABEL_I = "Last cycle spend";
+
+function readCycleCountI(value) {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function readCycleUsdI(value) {
+	return typeof value === "string" && CYCLE_USD_PATTERN_I.test(value) ? value : null;
+}
+
+// The newest stored cycle report → its spend ledger (payload.cost_guard), or null when no report is stored or its ledger
+// cannot be read. The charged amount, the call count, the budget-held count and the agent cap are read together: one missing
+// or malformed → no ledger, so a report from before the ledger shows no figures rather than partial ones.
+// A limit that was not in force reads null, never a number; a count the report does not carry reads null, never 0.
+function getCycleCostI(data) {
+	const entry = data?.entries?.[0];
+	const guard = entry?.payload?.cost_guard;
+	if (typeof guard !== "object" || guard === null || Array.isArray(guard)) return null;
+	const chargedUsd = readCycleUsdI(guard.cycle_charged_usd);
+	const calls = readCycleCountI(guard.cycle_calls);
+	const budgetHeld = readCycleCountI(guard.cycle_deferred_agents);
+	const agentCap = readCycleCountI(guard.agent_cap);
+	if (chargedUsd === null || calls === null || budgetHeld === null || agentCap === null) return null;
+	return {
+		runDate: typeof entry.run_date === "string" ? entry.run_date : null,
+		chargedUsd,
+		calls,
+		agentsStarted: readCycleCountI(guard.cycle_agents_started),
+		budgetHeld,
+		capHeld: readCycleCountI(guard.agent_cap_deferred_agents),
+		// "" = no ceiling was set for that cycle
+		budgetUsd: readCycleUsdI(guard.cycle_max_budget_usd),
+		agentCap: agentCap === 0 || agentCap >= UNLIMITED_AGENT_CAP_I ? null : agentCap,
+	};
+}
+
+// One cycle's spend ledger → the row's words. An absent limit reads None, never 0; an absent count is left out.
+function getCycleCostPartsI(cost) {
+	const waiting = cost.budgetHeld + (cost.capHeld ?? 0);
+	return {
+		label: cost.runDate ? `${CYCLE_COST_LABEL_I}, ${formatDateI(cost.runDate)}` : CYCLE_COST_LABEL_I,
+		spend: `At most ${window.UI.formatUsd(cost.chargedUsd)} for ${formatIntI(cost.calls)} ${cost.calls === 1 ? "call" : "calls"}`,
+		counts: [
+			...(cost.agentsStarted === null ? [] : [["Agents started", cost.agentsStarted]]),
+			...(waiting > 0 ? [["Agents left for the next cycle", waiting]] : []),
+		],
+		limits: [
+			["Cycle budget", cost.budgetUsd === null ? null : window.UI.formatUsd(cost.budgetUsd)],
+			["Agent cap", cost.agentCap === null ? null : formatIntI(cost.agentCap)],
+		],
+	};
+}
+
+// Latest cycle spend row — sits under the cycle chips on the same text column, fed by its own read of the newest cycle report.
+// still loading, no stored report, or a report without the ledger → no row: a blank is not a zero
+// the read failed → the row keeps its label and reads Not loaded, with the reason on hover
+function CycleCostRowI({ state }) {
+	const { AbsentValue, Badge, getRegionView } = window.UI;
+	const view = getRegionView(state);
+	if (view === "error") {
+		return (
+			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+				<span className="fs-meta text-dim font-medium">{CYCLE_COST_LABEL_I}</span>
+				<span className="fs-meta"><AbsentValue kind="not-loaded" title={state.error} /></span>
+			</div>
+		);
+	}
+	const cost = view === "ready" ? getCycleCostI(state.data) : null;
+	if (!cost) return null;
+	const parts = getCycleCostPartsI(cost);
+	return (
+		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+			<span className="fs-meta text-dim font-medium">{parts.label}</span>
+			<span className="fs-meta text-ink tnum" title={CYCLE_COST_BOUND_TITLE_I}>{parts.spend}</span>
+			{parts.counts.map(([label, count]) => (
+				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
+					<span>{label}</span>
+					<Badge role="count">{formatIntI(count)}</Badge>
+				</span>
+			))}
+			{parts.limits.map(([label, value]) => (
+				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
+					<span>{label}</span>
+					{value === null ? (
+						<AbsentValue kind="none" title={`No ${label.toLowerCase()} was in force`} />
+					) : (
+						<span className="text-ink tnum">{value}</span>
+					)}
 				</span>
 			))}
 		</div>

@@ -48,7 +48,7 @@ make_python_stub() {
 #!/usr/bin/env bash
 case " $* " in
   *" --backfill-unadjudicated "*) printf 'mode\n' >>"${STUB_CALL_LOG}" ;;
-  *" --limit "*) printf 'cycle\n' >>"${STUB_CALL_LOG}" ;;
+  *" --out "*) printf 'cycle\n' >>"${STUB_CALL_LOG}" ;;
   *) printf 'py %s\n' "$*" >>"${STUB_CALL_LOG}" ;;
 esac
 exit 0

@@ -64,6 +64,18 @@ EFFORT_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 # Cycle ceiling shape — the per-call budgets' 2-decimal form (monitor BUDGET_VALUE_PATTERN)
 _CYCLE_BUDGET_PATTERN = re.compile(r"[0-9]+\.[0-9]{2}")
 
+# Agents one self-improvement cycle may start a generator call for when daemon-config.json
+# sets no cycle_max_agents. A runaway guard, not a throughput target: an agent reaches the
+# generator only once a pattern of its own passes the intake power check and it holds no
+# live trial, so an ordinary cycle starts fewer than this. What the cap bounds is the
+# cycle where most of the roster passes at once: 5 agents at the shipped per-call caps is
+# at most 100.00 USD of first-pass calls (worker + pre-verify each) against 480.00 for a
+# 24-agent roster. The agents past the cap keep their patterns and are read again next cycle.
+DEFAULT_CYCLE_MAX_AGENTS = 5
+
+# cycle_max_agents shape — "0" = no cap, else a count; 3 digits = fat-finger guard only
+_CYCLE_AGENTS_PATTERN = re.compile(r"0|[1-9][0-9]{0,2}")
+
 # 6-digit ceiling = fat-finger guard only — the CLI silently caps at the model's own limit
 _OUTPUT_CAP_PATTERN = re.compile(r"[1-9][0-9]{0,5}")
 
@@ -141,6 +153,12 @@ _FALLBACK: dict[str, str] = {
     # worker / pre-verify call at its per-call cap and starts no further agent once
     # the next one would not fit. Validated below; a malformed value fails closed.
     "cycle_max_budget_usd": "",
+    # Per-CYCLE cap on the agents the autoagent loop starts a generator call for, as a
+    # whole-number string; "0" = no cap. Not passed to the CLI either: daemon_cycle.py
+    # counts the agents it starts and leaves the rest for the next cycle. A JSON integer
+    # is read too, since this key is set by hand. Validated below; a malformed value
+    # fails the cycle rather than guess between the default and no cap.
+    "cycle_max_agents": str(DEFAULT_CYCLE_MAX_AGENTS),
     # CONCRETE ID, deliberately — this REPLACES the former T13 unpinned-alias
     # policy ('haiku'), retired here rather than carried over. Two reasons the
     # alias form cannot be kept for this key:
@@ -186,7 +204,9 @@ def load_daemon_config(
     Per-key resolution order: current key → pre-retirement legacy key
     (_LEGACY_KEY_ALIASES) → in-code literal. A tier knob instead resolves to its
     value when accepted, else to "" (unset); a set-but-rejected knob is also
-    named in ``KNOB_ERRORS``, never written to stderr here. A budget or model
+    named in ``KNOB_ERRORS``, never written to stderr here. ``cycle_max_agents``
+    resolves to its count as a string ("0" = no cap), a rejected value to the default
+    count with the reason in ``CYCLE_AGENTS_ERROR``. A budget or model
     value that fails the monitor's own rules falls back to its literal and is
     named in ``VALUE_ERRORS`` (and on stderr when ``warn`` is True).
 
@@ -205,10 +225,11 @@ def load_daemon_config(
     Returns:
         dict with exactly the _FALLBACK keys — all str values.
     """
-    global KNOB_ERRORS, VALUE_ERRORS, CYCLE_BUDGET_ERROR, CONFIG_FILE_ERROR
+    global KNOB_ERRORS, VALUE_ERRORS, CYCLE_BUDGET_ERROR, CYCLE_AGENTS_ERROR, CONFIG_FILE_ERROR
     KNOB_ERRORS = {}
     VALUE_ERRORS = {}
     CYCLE_BUDGET_ERROR = ""
+    CYCLE_AGENTS_ERROR = ""
     CONFIG_FILE_ERROR = ""
     config_path = path if path is not None else CONFIG_PATH
     try:
@@ -282,6 +303,19 @@ def load_daemon_config(
             '"40.00", or "" for no ceiling)'
         )
         out["cycle_max_budget_usd"] = "0.00"
+    agents_raw = raw.get("cycle_max_agents")
+    if agents_raw is not None and agents_raw != "":
+        agents_value = _get_cycle_agents_value(agents_raw)
+        if agents_value is None:
+            # Not guessed at: the operator may have meant fewer agents than the default,
+            # or no cap at all. The daemon names the reason and runs no cycle.
+            quoted = json.dumps(agents_raw, ensure_ascii=False, separators=(",", ":"))
+            CYCLE_AGENTS_ERROR = (
+                f"{quoted} is not a valid agent cap (allowed: a whole number from 1 to 999, "
+                "or 0 for no cap)"
+            )
+            agents_value = _FALLBACK["cycle_max_agents"]
+        out["cycle_max_agents"] = agents_value
     for key, kind in _KNOB_KINDS.items():
         value = raw.get(key)
         error = _get_knob_error(kind, value)
@@ -289,6 +323,21 @@ def load_daemon_config(
             KNOB_ERRORS[key] = error
         out[key] = value if error is None and isinstance(value, str) else ""
     return out
+
+
+def _get_cycle_agents_value(value: object) -> str | None:
+    """cycle_max_agents as its whole-number string; None when the value is not a count.
+
+    Accepts the string form the other keys use and a bare JSON integer. A bool is a
+    Python int but not a count, so it is rejected by name.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        value = str(value)
+    if isinstance(value, str) and _CYCLE_AGENTS_PATTERN.fullmatch(value):
+        return value
+    return None
 
 
 def _get_knob_error(kind: Literal["tier", "output cap"], value: object) -> str | None:
@@ -323,6 +372,9 @@ LEGACY_KEYS_IN_USE: tuple[str, ...] = ()
 # Why the latest load's cycle_max_budget_usd was rejected; "" when unset or accepted.
 CYCLE_BUDGET_ERROR: str = ""
 
+# Why the latest load's cycle_max_agents was rejected; "" when unset or accepted.
+CYCLE_AGENTS_ERROR: str = ""
+
 # Why the latest load could not use the file at all (unreadable, invalid JSON, not an
 # object); "" when it was read or is absent. Every value then fell back to its literal.
 CONFIG_FILE_ERROR: str = ""
@@ -343,6 +395,7 @@ WORKER_MAX_BUDGET_USD: str = _CONFIG["worker_max_budget_usd"]
 PRE_VERIFY_MAX_BUDGET_USD: str = _CONFIG["pre_verify_max_budget_usd"]
 WORKER_MODEL: str = _CONFIG["worker_model"]
 CYCLE_MAX_BUDGET_USD: str = _CONFIG["cycle_max_budget_usd"]
+CYCLE_MAX_AGENTS: str = _CONFIG["cycle_max_agents"]
 TIER_KNOBS: dict[Literal["worker", "pre_verify"], TierKnobs] = {
     "worker": TierKnobs(_CONFIG["worker_effort"], _CONFIG["worker_max_output_tokens"]),
     "pre_verify": TierKnobs(

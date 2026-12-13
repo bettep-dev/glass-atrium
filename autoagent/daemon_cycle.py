@@ -503,12 +503,13 @@ def _hold_claude_oauth_token() -> str | None:
 
 _CLAUDE_OAUTH_TOKEN = _hold_claude_oauth_token()
 
-# Cost guard (per cycle) — per-AGENT cap. One cycle processes up to N agents;
-# 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
-# default = ALL agents (every agent with 1+ prior-day failure signal).
-# Override via AUTOAGENT_AGENT_LIMIT env or --limit.
-DEFAULT_PATTERN_LIMIT = int(os.environ.get("AUTOAGENT_AGENT_LIMIT", "0") or "0")
-# 0 = unlimited (ALL agents). _resolve_agent_limit() maps 0/negative → unlimited sentinel.
+# Cost guard (per cycle) — per-AGENT cap. One cycle starts a generator call for up to
+# N agents; 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
+# Override via AUTOAGENT_AGENT_LIMIT env or --limit: N>0 caps, 0 = unlimited (ALL agents).
+# Unset → None → daemon-config.json cycle_max_agents decides, whose own default is
+# daemon_config.DEFAULT_CYCLE_MAX_AGENTS (_resolve_agent_limit).
+_AGENT_LIMIT_ENV = os.environ.get("AUTOAGENT_AGENT_LIMIT", "")
+DEFAULT_PATTERN_LIMIT: int | None = int(_AGENT_LIMIT_ENV) if _AGENT_LIMIT_ENV else None
 # Per-call Haiku CLI timeout (seconds). 180 ≈ 2.1x the worst healthy generation
 # (84.2s; median ~79s), so a slow-but-healthy call finishes on attempt 1 instead
 # of dying at the subprocess kill. Env-overridable like the backoff/threshold vars.
@@ -541,10 +542,17 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     KNOB_ERRORS,
     CYCLE_MAX_BUDGET_USD,
     CYCLE_BUDGET_ERROR,
+    CYCLE_MAX_AGENTS,
+    CYCLE_AGENTS_ERROR,
     CONFIG_FILE_ERROR,
     VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
+
+
+# Per-cycle agent cap sentinel — an explicit 0/negative limit, or a configured "0",
+# → unlimited (ALL agents). Positive int → cap.
+UNLIMITED_AGENTS = 1_000_000
 
 
 @dataclass
@@ -558,11 +566,18 @@ class CycleSpendLedger:
     on, see _run_generation_loop).
 
     ceiling None = no ceiling (daemon-config.json cycle_max_budget_usd unset).
+
+    The ledger also counts the agents the cycle started a generator call for, against
+    ``max_agents`` (_resolve_agent_limit; UNLIMITED_AGENTS = no cap), and names the
+    agents that cap left for the next cycle.
     """
 
     ceiling: Decimal | None
     charged: Decimal = Decimal("0.00")
     calls: int = 0
+    max_agents: int = UNLIMITED_AGENTS
+    agents_started: int = 0
+    agents_held: list[str] = field(default_factory=list)
 
     def charge(self, per_call_cap: str) -> None:
         self.charged += Decimal(per_call_cap)
@@ -570,6 +585,9 @@ class CycleSpendLedger:
 
     def has_room_for(self, amount: Decimal) -> bool:
         return self.ceiling is None or self.charged + amount <= self.ceiling
+
+    def has_agent_slot(self) -> bool:
+        return self.agents_started < self.max_agents
 
 
 def _parse_cycle_ceiling(value: str) -> Decimal | None:
@@ -582,10 +600,6 @@ def _parse_cycle_ceiling(value: str) -> Decimal | None:
 
 # The current cycle's ledger — replaced at the start of every run_cycle.
 _CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD))
-
-# Per-cycle agent cap sentinel — 0/negative/None → unlimited (ALL agents).
-# Positive int → ceiling. cost_guard is informational only (not a gate).
-UNLIMITED_AGENTS = 1_000_000
 
 # Chronic Haiku-timeout back-off (generation side) -------------------------
 #
@@ -1938,13 +1952,14 @@ def _put_roster_dormant(pattern_id: int, *, live: bool) -> None:
 
 
 def _resolve_agent_limit(limit: int | None) -> int:
-    """Normalize the per-cycle agent cap — 0/negative/None → unlimited sentinel.
+    """Normalize the per-cycle agent cap — a positive int caps, 0/negative → unlimited sentinel.
 
-    Receives DEFAULT_PATTERN_LIMIT (=AUTOAGENT_AGENT_LIMIT env) or --limit. Only
-    positive ints are treated as a ceiling; everything else → UNLIMITED_AGENTS.
+    Receives DEFAULT_PATTERN_LIMIT (=AUTOAGENT_AGENT_LIMIT env) or --limit. None = neither
+    was given → daemon-config.json cycle_max_agents, which the loader already validated
+    and which defaults to daemon_config.DEFAULT_CYCLE_MAX_AGENTS; its "0" is unlimited too.
     """
     if limit is None:
-        return UNLIMITED_AGENTS
+        limit = int(CYCLE_MAX_AGENTS)
     if limit <= 0:
         return UNLIMITED_AGENTS
     return limit
@@ -2136,6 +2151,8 @@ def _get_budget_config_errors() -> list[str]:
         )
     if CYCLE_BUDGET_ERROR:
         errors.append(f"cycle_max_budget_usd={CYCLE_BUDGET_ERROR}")
+    if CYCLE_AGENTS_ERROR:
+        errors.append(f"cycle_max_agents={CYCLE_AGENTS_ERROR}")
     for key, value in (
         ("worker_max_budget_usd", WORKER_MAX_BUDGET_USD),
         ("pre_verify_max_budget_usd", PRE_VERIFY_MAX_BUDGET_USD),
@@ -13350,7 +13367,7 @@ def _read_other_hash_rows(trials: Mapping[str, TrialBinding]) -> list[StoredMani
 
 def run_cycle(
     *,
-    limit: int = DEFAULT_PATTERN_LIMIT,
+    limit: int | None = DEFAULT_PATTERN_LIMIT,
     log_path: Path = DEFAULT_LEARNING_LOG,
     agents_dir: Path = DEFAULT_AGENTS_DIR,
     skip_haiku: bool = False,
@@ -13396,7 +13413,9 @@ def run_cycle(
         sys.stderr.write(_warn_line)
     agent_cap = _resolve_agent_limit(limit)
     global _CYCLE_LEDGER
-    _CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD))
+    _CYCLE_LEDGER = CycleSpendLedger(
+        ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD), max_agents=agent_cap
+    )
     if CYCLE_BUDGET_ERROR:
         sys.stderr.write(
             f"[daemon-cycle] CRIT: daemon-config.json cycle_max_budget_usd rejected — "
@@ -13409,7 +13428,7 @@ def run_cycle(
         patterns_processed=0,
         cost_guard={
             # Per-target: 1 Haiku call per agent → max_haiku_calls = agent cap.
-            # Informational only (not a gate).
+            # This dict only reports the cap; _run_generation_loop enforces it.
             "max_haiku_calls": agent_cap,
             "agent_cap": agent_cap,
             "worker_max_budget_usd_per_call": WORKER_MAX_BUDGET_USD,
@@ -13433,8 +13452,8 @@ def run_cycle(
 
     # per-TARGET (agent) flow: 1) read all user-pending patterns (agent cap applies
     # to agents, not patterns, so no slicing here) → 2) power check → 3) group its
-    # passes (freq DESC) by .agent → 4) agent cap on passing agents → 5) one
-    # consolidated multi-hunk proposal per agent.
+    # passes (freq DESC) by .agent → 4) one consolidated multi-hunk proposal per agent,
+    # up to the agent cap (counted in _run_generation_loop, after its gates).
     # Discharge first: a pattern whose patch already landed must not seed this
     # cycle's intake. One untruncated pattern read serves the discharge's intake
     # check and the regression gate's coverage question.
@@ -13452,7 +13471,7 @@ def run_cycle(
     power = check_pattern_power(patterns, skip_loop_emit=skip_loop_emit)
     report.power_check = power.counts
     agent_groups = _group_patterns_by_agent(
-        [power_pass.pattern for power_pass in power.passes], agent_cap=agent_cap
+        [power_pass.pattern for power_pass in power.passes], agent_cap=UNLIMITED_AGENTS
     )
     if not skip_loop_emit:  # no-write mode (--dry-run) writes no ledger row
         # the trial stage ahead of the looks → a trial takes one only when that stage judged it
@@ -13503,6 +13522,8 @@ def run_cycle(
     report.cost_guard["cycle_charged_usd"] = str(_CYCLE_LEDGER.charged)
     report.cost_guard["cycle_calls"] = _CYCLE_LEDGER.calls
     report.cost_guard["cycle_deferred_agents"] = len(deferred_agents)
+    report.cost_guard["cycle_agents_started"] = _CYCLE_LEDGER.agents_started
+    report.cost_guard["agent_cap_deferred_agents"] = len(_CYCLE_LEDGER.agents_held)
 
     # Just before cycle end, UPSERT the loop_event row directly to PG.
     # skip_loop_emit=True → block the PG call in unit-test / preflight paths.
@@ -13651,7 +13672,9 @@ def _run_generation_loop(
     """Per-agent generation loop — gates, then one routed row per agent.
 
     Appends each row to ``report.patches``. Returns the agents the cycle budget
-    deferred to the next cycle (empty when there is no ceiling or it was not reached). The promotion tier is a label only; a
+    deferred to the next cycle (empty when there is no ceiling or it was not reached); the
+    agents the agent cap left for the next cycle are named on the cycle's ledger
+    (``agents_held``). The promotion tier is a label only; a
     candidate bound to a live pre-registration stays pending auto, and
     resolve_floor_terminalization terminalizes every other auto candidate.
     """
@@ -13672,10 +13695,16 @@ def _run_generation_loop(
             agent_patterns = _drop_gated_patterns(agent, agent_patterns, run.regression_gate)
             if not agent_patterns:
                 continue
+        if not _CYCLE_LEDGER.has_agent_slot():
+            # Not a failure either: checked after the gates above, so an agent a gate
+            # drops this cycle never takes a slot from one that can run.
+            _CYCLE_LEDGER.agents_held.append(agent)
+            continue
         if not run.skip_haiku and not _CYCLE_LEDGER.has_room_for(agent_reserve):
             # Not a failure: the agent keeps its patterns and is picked up next cycle.
             deferred.append(agent)
             continue
+        calls_before = _CYCLE_LEDGER.calls
         report.patches.append(
             build_patch_result(
                 agent,
@@ -13688,6 +13717,18 @@ def _run_generation_loop(
                 skip_loop_emit=run.skip_loop_emit,
                 preregistration=preregistration,
             )
+        )
+        # A slot is taken by an agent that reached a generator call; the timeout back-off
+        # row calls nothing. A no-call run charges nothing, so it counts every agent it
+        # would have started.
+        if run.skip_haiku or _CYCLE_LEDGER.calls > calls_before:
+            _CYCLE_LEDGER.agents_started += 1
+    if _CYCLE_LEDGER.agents_held:
+        held = _CYCLE_LEDGER.agents_held
+        sys.stderr.write(
+            f"[daemon-cycle] INFO: agent cap {_CYCLE_LEDGER.max_agents} reached — "
+            f"{len(held)} agent(s) left for the next cycle: {', '.join(held[:10])} "
+            "(daemon-config.json cycle_max_agents, or --limit; 0 = no cap)\n"
         )
     if deferred and _CYCLE_LEDGER.ceiling is not None and _CYCLE_LEDGER.ceiling < agent_reserve:
         reserve_parts = f"worker cap {WORKER_MAX_BUDGET_USD}" + (
@@ -14691,7 +14732,13 @@ def _main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="daemon_cycle")
-    parser.add_argument("--limit", type=int, default=DEFAULT_PATTERN_LIMIT)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_PATTERN_LIMIT,
+        help="Per-cycle agent cap: N>0 caps, 0 = no cap. Default: AUTOAGENT_AGENT_LIMIT, "
+        "else daemon-config.json cycle_max_agents.",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-haiku", action="store_true")
     parser.add_argument(

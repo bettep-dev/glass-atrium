@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# daemon-cycle-knob-invalid.bats — a rejected daemon-config.json tier knob or cycle budget, or a
-# file that is not valid JSON, fails the cycle loud through the real driver + the real
+# daemon-cycle-knob-invalid.bats — a rejected daemon-config.json tier knob, cycle budget or cycle
+# agent cap, or a file that is not valid JSON, fails the cycle loud through the real driver + the real
 # daemon_cycle.py: named rc 9 on the cycle stage line, a FATAL line naming the cause, no CLI call,
 # and a degraded aggregate exit.
 #
@@ -72,6 +72,25 @@ run_driver_with_config() {
   grep -qF 'FATAL: daemon-config.json cycle_max_budget_usd="40" is not a valid cycle budget' \
     <<<"${output}" || { echo "${output}"; return 1; }
   [[ ! -e "${WORK}/claude-calls" ]] || { echo "the CLI stub ran"; return 1; }
+}
+
+@test "a rejected cycle agent cap fails the cycle stage with rc 9 and names the value" {
+  run_driver_with_config '{"worker_model": "claude-sonnet-5", "cycle_max_agents": "five"}'
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  grep -qF '[daemon-cycle] stage=cycle rc=9 FAILED' <<<"${output}" || { echo "${output}"; return 1; }
+  grep -qF 'FATAL: daemon-config.json cycle_max_agents="five" is not a valid agent cap' \
+    <<<"${output}" || { echo "${output}"; return 1; }
+  [[ ! -e "${WORK}/claude-calls" ]] || { echo "the CLI stub ran"; return 1; }
+}
+
+@test "a cycle agent cap, as a string or a number, and 0 for no cap pass the config gate" {
+  local value
+  for value in '"3"' '3' '"0"' '0'; do
+    run_driver_with_config "{\"worker_model\": \"claude-sonnet-5\", \"cycle_max_agents\": ${value}}"
+    [[ "${status}" -eq 0 ]] || { echo "${value}: ${output}"; return 1; }
+    grep -qF '[daemon-cycle] stage=cycle rc=0' <<<"${output}" || { echo "${value}: ${output}"; return 1; }
+    ! grep -qF 'FATAL: daemon-config.json' <<<"${output}" || { echo "${value}: ${output}"; return 1; }
+  done
 }
 
 @test "a valid cycle budget passes the config gate" {

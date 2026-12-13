@@ -48,6 +48,28 @@ interface LoopSandbox {
   ) => { recent: string; earlier: string | null };
   ErrorBannerI: unknown;
   CycleDecompositionRowI: (props: Record<string, unknown>) => RecordedElement;
+  getCycleCostI: (data: unknown) => CycleCost | null;
+  getCycleCostPartsI: (cost: CycleCost) => CycleCostParts;
+  CycleCostRowI: (props: { state?: unknown }) => RecordedElement | null;
+}
+
+// one stored cycle's spend ledger, as getCycleCostI reads it out of the report's cost_guard
+interface CycleCost {
+  runDate: string | null;
+  chargedUsd: string;
+  calls: number;
+  agentsStarted: number | null;
+  budgetHeld: number;
+  capHeld: number | null;
+  budgetUsd: string | null;
+  agentCap: number | null;
+}
+
+interface CycleCostParts {
+  label: string;
+  spend: string;
+  counts: Array<[string, number]>;
+  limits: Array<[string, string | null]>;
 }
 
 function isElement(value: unknown): value is RecordedElement {
@@ -533,4 +555,246 @@ test("a failed loop stats read sits on the chip row's text column", () => {
   assert.ok(failed, "the failure renders");
   assert.deepEqual(padOf(failed), padOf(chipRow));
   assert.notDeepEqual(padOf(chipRow), [], "the chip row holds an inline pad");
+});
+
+// cost_guard of a cycle that ran under both limits, verbatim as autoagent/daemon_cycle.py run_cycle writes it:
+// three agents started, one left by each limit
+const CAPPED_GUARD = {
+  max_haiku_calls: 10,
+  agent_cap: 5,
+  cycle_max_budget_usd: "60.00",
+  cycle_charged_usd: "60.00",
+  cycle_calls: 6,
+  cycle_agents_started: 3,
+  cycle_deferred_agents: 1,
+  agent_cap_deferred_agents: 1,
+};
+
+// the /api/health/daemon-payload answer for the newest autoagent report
+function getReport(costGuard: unknown, runDate: unknown = "2026-11-30") {
+  return { daemon: "autoagent", entries: [{ run_date: runDate, daemon_name: "autoagent", payload: { cycle_date: runDate, cost_guard: costGuard } }] };
+}
+
+const CAPPED_COST: CycleCost = {
+  runDate: "2026-11-30",
+  chargedUsd: "60.00",
+  calls: 6,
+  agentsStarted: 3,
+  budgetHeld: 1,
+  capHeld: 1,
+  budgetUsd: "60.00",
+  agentCap: 5,
+};
+
+// through JSON: the sandbox builds its values in its own realm, the expectations are built in this one
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+test("a cycle that ran under both limits yields its spend, its counts and both limits", () => {
+  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
+});
+
+// the report carries the no-cap sentinel and an empty ceiling → neither reaches the row as a number
+test("a cycle that ran with no limit reads null for both limits", () => {
+  const guard = { ...CAPPED_GUARD, agent_cap: 1_000_000, cycle_max_budget_usd: "", cycle_charged_usd: "480.00", cycle_calls: 48, cycle_agents_started: 24, cycle_deferred_agents: 0, agent_cap_deferred_agents: 0 };
+
+  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(guard))), {
+    runDate: "2026-11-30",
+    chargedUsd: "480.00",
+    calls: 48,
+    agentsStarted: 24,
+    budgetHeld: 0,
+    capHeld: 0,
+    budgetUsd: null,
+    agentCap: null,
+  });
+});
+
+// a report written before the two agent counts existed keeps its ledger; the counts it never recorded read null, not 0
+test("a report without the agent counts keeps its ledger and reads those counts null", () => {
+  const olderGuard = { max_haiku_calls: 10, agent_cap: 5, cycle_max_budget_usd: "60.00", cycle_charged_usd: "60.00", cycle_calls: 6, cycle_deferred_agents: 1 };
+  const cost = sandbox.getCycleCostI(getReport(olderGuard));
+
+  assert.deepEqual(plain(cost), { ...CAPPED_COST, agentsStarted: null, capHeld: null });
+});
+
+describe("a report the ledger cannot be read from yields no ledger at all", () => {
+  const rows: Array<{ name: string; data: unknown }> = [
+    { name: "no answer", data: null },
+    { name: "an answer with no stored report", data: { daemon: "autoagent", entries: [] } },
+    { name: "an answer that is not the payload shape", data: { rows: [] } },
+    { name: "a report with no payload", data: { entries: [{ run_date: "2026-11-30", payload: null }] } },
+    { name: "a report with no cost_guard", data: getReport(undefined) },
+    { name: "a cost_guard that is a list", data: getReport([CAPPED_GUARD]) },
+    // the shape every report had before the spend ledger was added
+    { name: "a cost_guard from before the ledger", data: getReport({ max_haiku_calls: 10, agent_cap: 5 }) },
+    { name: "a charged amount that is a number, not a string", data: getReport({ ...CAPPED_GUARD, cycle_charged_usd: 60 }) },
+    { name: "a charged amount that is not an amount", data: getReport({ ...CAPPED_GUARD, cycle_charged_usd: "lots" }) },
+    { name: "a negative charged amount", data: getReport({ ...CAPPED_GUARD, cycle_charged_usd: "-1.00" }) },
+    { name: "a call count that is a string", data: getReport({ ...CAPPED_GUARD, cycle_calls: "6" }) },
+    { name: "a fractional call count", data: getReport({ ...CAPPED_GUARD, cycle_calls: 1.5 }) },
+    { name: "a budget-held count that is a list of names", data: getReport({ ...CAPPED_GUARD, cycle_deferred_agents: ["agent-d"] }) },
+    { name: "a missing agent cap", data: getReport({ ...CAPPED_GUARD, agent_cap: undefined }) },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      assert.equal(sandbox.getCycleCostI(row.data), null);
+    });
+  }
+});
+
+// a malformed optional field costs that one field, not the ledger around it
+describe("a malformed optional field reads null and leaves the ledger standing", () => {
+  const rows: Array<{ name: string; data: unknown; expected: Partial<CycleCost> }> = [
+    { name: "a ceiling that is not an amount", data: getReport({ ...CAPPED_GUARD, cycle_max_budget_usd: "unlimited" }), expected: { budgetUsd: null } },
+    { name: "a started count that is a string", data: getReport({ ...CAPPED_GUARD, cycle_agents_started: "3" }), expected: { agentsStarted: null } },
+    { name: "a cap-held count that is a list of names", data: getReport({ ...CAPPED_GUARD, agent_cap_deferred_agents: ["agent-e"] }), expected: { capHeld: null } },
+    { name: "a report date that is not a string", data: getReport(CAPPED_GUARD, 20261130), expected: { runDate: null } },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      assert.deepEqual(plain(sandbox.getCycleCostI(row.data)), { ...CAPPED_COST, ...row.expected });
+    });
+  }
+});
+
+const COST_ROWS = [
+  {
+    name: "a cycle under both limits names its spend, its counts and both limits",
+    cost: CAPPED_COST,
+    expected: {
+      label: "Last cycle spend, 11-30",
+      spend: "At most $60.00 for 6 calls",
+      counts: [["Agents started", 3], ["Agents left for the next cycle", 2]],
+      limits: [["Cycle budget", "$60.00"], ["Agent cap", "5"]],
+    },
+  },
+  {
+    name: "a cycle with no limit and nobody waiting reads no value for either limit and drops the waiting count",
+    cost: { ...CAPPED_COST, chargedUsd: "1200.00", calls: 120, agentsStarted: 24, budgetHeld: 0, capHeld: 0, budgetUsd: null, agentCap: null },
+    expected: {
+      label: "Last cycle spend, 11-30",
+      spend: "At most $1,200.00 for 120 calls",
+      counts: [["Agents started", 24]],
+      limits: [["Cycle budget", null], ["Agent cap", null]],
+    },
+  },
+  {
+    name: "a single call reads in the singular",
+    cost: { ...CAPPED_COST, chargedUsd: "10.00", calls: 1, agentsStarted: 1, budgetHeld: 0, capHeld: 0 },
+    expected: {
+      label: "Last cycle spend, 11-30",
+      spend: "At most $10.00 for 1 call",
+      counts: [["Agents started", 1]],
+      limits: [["Cycle budget", "$60.00"], ["Agent cap", "5"]],
+    },
+  },
+  {
+    name: "a cycle that started nobody keeps its zero, and a zero spend stays a zero",
+    cost: { ...CAPPED_COST, chargedUsd: "0.00", calls: 0, agentsStarted: 0, budgetHeld: 0, capHeld: 0 },
+    expected: {
+      label: "Last cycle spend, 11-30",
+      spend: "At most $0.00 for 0 calls",
+      counts: [["Agents started", 0]],
+      limits: [["Cycle budget", "$60.00"], ["Agent cap", "5"]],
+    },
+  },
+  {
+    // a report written before the two agent counts existed → neither is shown as 0
+    name: "a report without the agent counts leaves the started count out and counts the budget-held agents alone",
+    cost: { ...CAPPED_COST, agentsStarted: null, capHeld: null, budgetHeld: 2 },
+    expected: {
+      label: "Last cycle spend, 11-30",
+      spend: "At most $60.00 for 6 calls",
+      counts: [["Agents left for the next cycle", 2]],
+      limits: [["Cycle budget", "$60.00"], ["Agent cap", "5"]],
+    },
+  },
+  {
+    name: "a report with no readable date keeps the label without one",
+    cost: { ...CAPPED_COST, runDate: null },
+    expected: {
+      label: "Last cycle spend",
+      spend: "At most $60.00 for 6 calls",
+      counts: [["Agents started", 3], ["Agents left for the next cycle", 2]],
+      limits: [["Cycle budget", "$60.00"], ["Agent cap", "5"]],
+    },
+  },
+];
+
+describe("the last cycle's spend reads as a bound, with the limits it ran under", () => {
+  for (const row of COST_ROWS) {
+    test(row.name, () => {
+      assert.deepEqual(plain(sandbox.getCycleCostPartsI(row.cost)), row.expected);
+    });
+  }
+});
+
+const REPORT_READY = { status: "ready", data: getReport(CAPPED_GUARD), error: null };
+
+// no stored ledger is not a cycle that cost nothing → the row is absent, never a row of zeros
+describe("a read that holds no ledger draws no spend row", () => {
+  const rows: Array<{ name: string; state: unknown }> = [
+    { name: "no state handed in", state: undefined },
+    { name: "the read still in flight", state: { status: "loading", data: null, error: null } },
+    { name: "no stored report", state: { status: "ready", data: { daemon: "autoagent", entries: [] }, error: null } },
+    { name: "a report from before the ledger", state: { status: "ready", data: getReport({ max_haiku_calls: 10, agent_cap: 5 }), error: null } },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      assert.equal(sandbox.CycleCostRowI({ state: row.state }), null);
+    });
+  }
+});
+
+test("the loop group hands the spend row its own read, apart from the loop stats", () => {
+  const rows = collectElements(
+    sandbox.LoopOutputGroupI({ statsState: { status: "loading" }, cycleReportState: REPORT_READY, loopEventsState: READY, listState: READY }),
+    [],
+  ).filter((el) => el.type === sandbox.CycleCostRowI);
+
+  assert.deepEqual(rows.map((el) => el.props.state), [REPORT_READY]);
+});
+
+const padOf = (el: RecordedElement | null) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
+
+test("the spend row sits on the chip row's text column and says on hover that its amount is a bound", () => {
+  const row = sandbox.CycleCostRowI({ state: REPORT_READY });
+  const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
+
+  assert.ok(row, "the row renders");
+  assert.deepEqual(padOf(row), padOf(chipRow));
+  const spend = collectElements(row, []).find((el) => el.props.children === "At most $60.00 for 6 calls");
+  assert.match(String(spend?.props.title), /no more than this/);
+  assert.match(getPrintedText(row), /^Last cycle spend, 11-30 At most \$60\.00 for 6 calls /);
+});
+
+test("a limit that was not in force reads None in the shared absent atom, a limit in force as its value", () => {
+  const { AbsentValue } = sandbox.window.UI;
+  const absentOf = (guard: unknown) => {
+    const row = sandbox.CycleCostRowI({ state: { status: "ready", data: getReport(guard), error: null } });
+    return row ? collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })) : null;
+  };
+
+  assert.deepEqual(absentOf(CAPPED_GUARD), []);
+  assert.deepEqual(absentOf({ ...CAPPED_GUARD, agent_cap: 1_000_000, cycle_max_budget_usd: "" }), [
+    { kind: "none", title: "No cycle budget was in force" },
+    { kind: "none", title: "No agent cap was in force" },
+  ]);
+});
+
+// a failed read is not an absent ledger → the row keeps its label and says so, on the chip row's column, with the reason on hover
+test("a failed cycle-report read keeps the row's label and reads Not loaded, never a figure", () => {
+  const { AbsentValue } = sandbox.window.UI;
+  const row = sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } });
+  const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
+
+  assert.ok(row, "the row renders");
+  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.equal(getPrintedText(row), "Last cycle spend");
+  assert.deepEqual(
+    collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })),
+    [{ kind: "not-loaded", title: "HTTP 503" }],
+  );
 });

@@ -74,8 +74,14 @@ _CONTRACT_KEYS = {
         "worker_max_output_tokens",
         "pre_verify_max_output_tokens",
         "cycle_max_budget_usd",
+        "cycle_max_agents",
     ),
-    "non_empty": ("worker_max_budget_usd", "pre_verify_max_budget_usd", "worker_model"),
+    "non_empty": (
+        "worker_max_budget_usd",
+        "pre_verify_max_budget_usd",
+        "worker_model",
+        "cycle_max_agents",
+    ),
 }
 
 _ABSENT = object()
@@ -707,6 +713,68 @@ class CycleBudgetTest(unittest.TestCase):
     def test_the_error_clears_on_the_next_load(self) -> None:
         dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "x"}))
         dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+
+class CycleAgentCapTest(unittest.TestCase):
+    """cycle_max_agents: unset → the default count; a count (string or JSON int) → its string,
+    "0" = no cap; anything else → the default count + named."""
+
+    def test_the_default_is_a_small_positive_cap(self) -> None:
+        # hand-written: a changed default is a behaviour change the owner signs off on
+        self.assertEqual(dc.DEFAULT_CYCLE_MAX_AGENTS, 5)
+        self.assertEqual(dc._FALLBACK["cycle_max_agents"], "5")
+
+    def test_unset_means_the_default_cap(self) -> None:
+        for payload in ({}, {"cycle_max_agents": ""}, {"cycle_max_agents": None}):
+            with self.subTest(payload=payload):
+                out = dc.load_daemon_config(_write_config(payload))
+                self.assertEqual(out["cycle_max_agents"], "5")
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_missing_file_means_the_default_cap(self) -> None:
+        out = dc.load_daemon_config(_create_scratch_dir() / "does-not-exist.json")
+        self.assertEqual(out["cycle_max_agents"], "5")
+        self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_count_is_kept_as_its_string(self) -> None:
+        for given, kept in (("1", "1"), ("12", "12"), ("999", "999"), (3, "3"), (999, "999")):
+            with self.subTest(given=given):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": given}))
+                self.assertEqual(out["cycle_max_agents"], kept)
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_zero_restores_no_cap(self) -> None:
+        for given in ("0", 0):
+            with self.subTest(given=given):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": given}))
+                self.assertEqual(out["cycle_max_agents"], "0")
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_malformed_value_keeps_the_default_and_is_named(self) -> None:
+        for bad in ("five", "-1", -1, "1000", 1000, "05", "3.0", 3.5, True, False, [3], {"n": 3}, " 3"):
+            with self.subTest(bad=bad):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": bad}))
+                self.assertEqual(out["cycle_max_agents"], "5")
+                self.assertIn("is not a valid agent cap", dc.CYCLE_AGENTS_ERROR)
+                self.assertIn("or 0 for no cap", dc.CYCLE_AGENTS_ERROR)
+
+    def test_the_error_quotes_the_value_as_written(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_agents": "five"}))
+        self.assertTrue(dc.CYCLE_AGENTS_ERROR.startswith('"five" is not a valid agent cap'))
+        dc.load_daemon_config(_write_config({"cycle_max_agents": True}))
+        self.assertTrue(dc.CYCLE_AGENTS_ERROR.startswith("true is not a valid agent cap"))
+
+    def test_the_error_clears_on_the_next_load(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_agents": "x"}))
+        dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_the_cap_does_not_disturb_the_budget_ceiling(self) -> None:
+        out = dc.load_daemon_config(
+            _write_config({"cycle_max_agents": "x", "cycle_max_budget_usd": "40.00"})
+        )
+        self.assertEqual(out["cycle_max_budget_usd"], "40.00")
         self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
 
 
