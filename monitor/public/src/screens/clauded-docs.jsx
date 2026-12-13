@@ -281,38 +281,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 		);
 	}, []);
 
-	// Fullscreen f/F toggle shortcut — Esc closes · Tab focus-trap · entry focus is delegated to the DetailSurface contract.
-	//   - selectedId null → fullscreen auto-exits (avoids an empty fullscreen).
-	//   - F toggle: disabled while an edit input has focus (avoids INPUT/TEXTAREA/contentEditable conflicts).
-	//   - Closing with F also clears selectedId → back to list-only.
+	// no selection → the full-screen viewer closes (never an empty one); a row press opens it, Esc · backdrop · Close close it (DetailSurface)
 	useEffectCD(() => {
-		if (selectedId == null && isFullscreen) {
-			setIsFullscreen(false);
-			return;
-		}
-		const onKey = (e) => {
-			const t = e.target;
-			const isEditing =
-				t &&
-				(t.tagName === "INPUT" ||
-					t.tagName === "TEXTAREA" ||
-					t.isContentEditable);
-			if (
-				!isEditing &&
-				(e.key === "f" || e.key === "F") &&
-				selectedId != null
-			) {
-				e.preventDefault();
-				if (isFullscreen) {
-					setIsFullscreen(false);
-					setSelectedId(null);
-				} else {
-					setIsFullscreen(true);
-				}
-			}
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		if (selectedId == null && isFullscreen) setIsFullscreen(false);
 	}, [isFullscreen, selectedId]);
 
 	// Search query debounce — applied after 250ms. In-flight requests cancelled via AbortController.
@@ -2939,9 +2910,9 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
 		const hasDocuments = (groupCounts?.total ?? 0) > 0;
 		return hasDocuments ? (
-			<EmptyState role="status" message="No open documents" hint="Pick All in Show to list done documents too." />
+			<EmptyState role="status" message="No open documents" />
 		) : (
-			<EmptyState role="status" message="No documents yet" hint="A report or plan appears here once an agent posts it." />
+			<EmptyState role="status" message="No documents yet" />
 		);
 	}
 	const { keyword, docStatusFilter, audienceFilter } = inlineFilterProps;

@@ -251,6 +251,34 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
+      # manifest.json is regenerated at release time (release.yml), so a PR need not
+      # carry a current copy: content drift (hashes, modes, a new file not yet listed)
+      # is REPORTED here as an annotation and the job stays green. What stays
+      # enforced: the committed copy is structurally valid (--validate: the shape a
+      # regeneration writes, stamped with the current ATRIUM_VERSION, so the
+      # version-bump PR regenerates it), and every path it lists still exists — the
+      # doctor step below FAILs on a listed source the checkout no longer has, because a
+      # source-tree deploy and doctor read that list in place. Exit codes other than
+      # --check's drift verdict (1) mean the generator could not answer: red, not a warning.
+      - name: Report manifest.json drift (warning only)
+        id: manifest-drift
+        run: |
+          ./scripts/generate-manifest.sh --validate manifest.json
+          if out="$(./scripts/generate-manifest.sh --check 2>&1)"; then
+            rc=0
+          else
+            rc=$?
+          fi
+          printf '%s\n' "${out}"
+          case "${rc}" in
+            0) ;;
+            1) echo "::warning title=manifest.json not current::the committed manifest differs from this tree — reported, not enforced; the release job regenerates it (scripts/generate-manifest.sh refreshes it locally)" ;;
+            *)
+              echo "::error title=manifest check unavailable::generate-manifest.sh --check exited ${rc}; drift was NOT evaluated on this run"
+              exit "${rc}"
+              ;;
+          esac
+
       - name: Run doctor against a throwaway target home
         run: |
           GA_TARGET_HOME="$(mktemp -d)" ./glass-atrium doctor
@@ -361,9 +389,13 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
-              # scripts/test runs this composite's step body against stubs. Pinned by
+              # scripts/test runs these composites' step bodies against stubs. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
+              # scripts/test/check-migration-contract.bats reads every migration (the pairing
+              # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'monitor/prisma/migrations/**'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -391,9 +423,10 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
-              # The Playwright install test-monitor and test-e2e run. Pinned by
-              # scripts/test/ci-change-filter-coverage.bats.
+              # The Playwright install and the Postgres setup test-monitor and test-e2e run.
+              # Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/setup-postgres-peer-auth/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
               - '**'
@@ -507,6 +540,14 @@ jobs:
           # a shallow checkout keeps the ref without the object, so every row would skip.
           fetch-depth: 0
 
+      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
+      # the committed copy need not be current (it is regenerated at release time), so
+      # this run regenerates it in the workspace first. Nothing is committed back.
+      - name: Regenerate manifest.json for this run
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
+
       # Every download the action makes goes through api.github.com, rate-limited per
       # shared runner IP when unauthenticated (a 403 fails the step) → pinned version
       # (no `releases/latest` lookup, cache key carries it), the job token for its reads,
@@ -556,10 +597,29 @@ jobs:
       # One leg, before the bats step → same ordering reason as the absorption audit.
       # Change-conditional → skipped when detect-changes reports no bash change.
       # Selected files ↔ bash filter globs: all match; only the launcher is pinned (ci-change-filter-coverage.bats).
-      - name: ShellCheck SC2115 over tracked shell files (blocking)
+      # Pinned → the same release archive and sha256 as gate-lint's (scripts/test/ci-lint-tool-pin.bats keeps the
+      # two equal), so a runner image bump cannot move what the SC2115 step finds.
+      - name: Install pinned shellcheck for the SC2115 step
+        id: sc2115-shellcheck
         if: matrix.root == 'scripts/test'
         run: |
-          shellcheck --version
+          set -Eeuo pipefail
+          readonly shellcheck_version=v0.12.0
+          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          bin_dir="${RUNNER_TEMP}/sc2115-bin"
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
+          printf '%s  %s\n' "${shellcheck_sha256}" shellcheck.tar.xz | sha256sum -c -
+          mkdir -p "${bin_dir}"
+          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
+          echo "SC2115_SHELLCHECK=${bin_dir}/shellcheck" >>"${GITHUB_ENV}"
+
+      - name: ShellCheck SC2115 over tracked shell files (blocking)
+        id: sc2115
+        if: matrix.root == 'scripts/test'
+        run: |
+          "${SC2115_SHELLCHECK:?}" --version
           shebang_re='^#!.*[/[:space:]](ba|da|k)?sh([[:space:]]|$)'
           tracked="$(mktemp)"
           selected="$(mktemp)"
@@ -576,7 +636,7 @@ jobs:
             echo "::error::SC2115 step selected no tracked shell file"
             exit 1
           fi
-          xargs -0 shellcheck --include=SC2115 <"${selected}"
+          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}"
 
       # Delete-target audit (scripts/audit-rm.sh) → BLOCKING: an unconverted site or a grammar reject exits 1.
       # Scope + every tracked shell file it does not read → the scripts/audit-rm.sh header.
@@ -822,6 +882,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
+      # the committed copy need not be current (it is regenerated at release time), so
+      # this run regenerates it in the workspace first. Nothing is committed back.
+      - name: Regenerate manifest.json for this run
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
+
       # The daemon's floor is an install's CLT python3 3.9 (end of the launchd
       # PATH): a 3.10+ construct evaluated at import breaks the cycle there, and the
       # matrix below cannot see it. Set up before the matrix Python, which then wins
@@ -1024,8 +1092,10 @@ jobs:
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
       # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite also
-      # replaces the old single-shot psql probe with a pg_isready retry loop.
+      # replaces the old single-shot psql probe with a pg_isready retry loop. The
+      # step bound outlasts its two bounded apt attempts, their cleanup and that loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # oss-db-setup.sh runs `npm ci` + renders monitor/.env + createdb (main +
@@ -1067,6 +1137,19 @@ jobs:
           # the peer-auth role always matches the runner's actual OS user.
           echo "MONITOR_TEST_DATABASE_URL=$TEST_DB_URL" >>"$GITHUB_ENV"
 
+      # The schema-absent database the reject-buckets and loop-suppression route suites read through
+      # MONITOR_TEST_LABEL_ABSENT_DATABASE_URL; unset, their two rows skip. The script applies every
+      # migration but the ones it lists, as raw SQL, and fails when a later one cannot apply there.
+      # Built on every leg: the shard split, not this step, decides which leg runs those files.
+      - name: Create the schema-absent test database
+        working-directory: monitor
+        env:
+          LABEL_ABSENT_DB: glass_atrium_test_label_absent
+        run: |
+          set -Eeuo pipefail
+          PGHOST=/tmp bash scripts/create-label-absent-db.sh "$LABEL_ABSENT_DB"
+          echo "MONITOR_TEST_LABEL_ABSENT_DATABASE_URL=postgresql://$(id -un)@localhost/${LABEL_ABSENT_DB}?host=/tmp" >>"$GITHUB_ENV"
+
       # MONITOR_TEST_DATABASE_URL (published into GITHUB_ENV by the create step) is the
       # only sanctioned way to point the suite at a database; test/lib/select-test-db.ts
       # fails the run loudly when it is absent rather than falling through to .env.
@@ -1098,14 +1181,15 @@ jobs:
   # (rules/, agents/, scoped/), so a docs-only PR still changes the installed
   # surface. Public-repo macOS minutes are unbilled, so always-run is cheap.
   #
-  # MANIFEST-FRESHNESS COUPLING (a deliberate policy choice, not a side effect):
-  # `publish-release.sh build` runs verify_manifest (generate-manifest.sh
-  # --check, a whole-set file/hash/mode comparison), and no other CI check
-  # catches a stale manifest today. Under always-run this job therefore becomes
-  # the FIRST enforcement point for manifest freshness — any PR touching a
-  # manifest-scope path stays red until manifest.json is regenerated. The
-  # rejected alternative was regenerating the manifest inside the job, which
-  # would have kept the install proof but dropped the freshness gate.
+  # MANIFEST: regenerated in the job, not required current in the PR. The
+  # committed manifest.json is refreshed at release time (release.yml regenerates
+  # it from the tagged tree, verifies it and attests the asset), so a PR that
+  # edits a shipped file no longer has to commit a regenerated copy. This job
+  # regenerates it from the PR tree before `publish-release.sh build` (whose
+  # verify_manifest --check then passes), so the install proof still runs the
+  # per-file SHA-256 staging verification against hashes of exactly these bytes.
+  # Drift is reported by gate-doctor as an annotation. Still enforced here: the
+  # regenerated retired map keeps every key of the PR target's tip.
   #
   # NOT a launchd/TCC test and NOT a live-harness test: GA_NO_RUN keeps the
   # launcher unstarted, and "hook placement" here means landing under GA_DIR —
@@ -1179,8 +1263,17 @@ jobs:
             echo "LIVE_CLAUDE_BEFORE=absent" >> "${GITHUB_ENV}"
           fi
 
+      # The bundle and its manifest must describe the same bytes; the committed copy
+      # may lag the PR tree, so regenerate it here (carrying its retired map forward).
+      - name: Regenerate manifest.json from the PR tree
+        id: manifest-regen
+        run: |
+          ./scripts/generate-manifest.sh
+
       # Retired-map carry-forward. Bare --check holds the map to HEAD's, so it misses
       # a key a branch commit dropped; the PR target's tip manifest still carries it.
+      # After the regeneration above, the only divergence --check can still report is
+      # such a dropped key (or a malformed map), never content drift.
       # The merge base would miss keys the target added after it, which is where a
       # lane-side conflict resolution drops them. A push has no target, so the step
       # skips. One ref at depth 1, no history walk; anonymous on this public repo.
@@ -1413,10 +1506,11 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # Native peer-auth Postgres on the /tmp socket — same contract as
-      # test-monitor; the composite replaces the single-shot psql probe with a
-      # pg_isready retry loop.
+      # Native peer-auth Postgres on the /tmp socket — same contract and step
+      # bound as test-monitor; the composite replaces the single-shot psql probe
+      # with a pg_isready retry loop.
       - name: Set up peer-auth Postgres on /tmp socket
+        timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
 
       # The script clones THIS repo, so the live `glass_atrium` DB it diffs

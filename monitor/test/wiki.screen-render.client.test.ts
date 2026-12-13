@@ -225,7 +225,7 @@ function getVisibleStrings(node: RenderedNode | string | null): string[] {
   return node.children.flatMap(getVisibleStrings);
 }
 
-test("the Runs fold's body prose fits the 90-char footnote cap, a longer qualifier behind its ⓘ", async () => {
+test("the Runs fold's body carries no prose line over the 90-char footnote cap, the change definition behind its ⓘ", async () => {
   const FOOTNOTE_CAP = 90;
   const mod = await loadWikiScreen();
   const tree = renderScreen(mod.React.createElement(mod.WikiRunTableSection as Component, RUN_TABLE_LOADING));
@@ -233,17 +233,16 @@ test("the Runs fold's body prose fits the 90-char footnote cap, a longer qualifi
   const body = fold.children.filter((child) => typeof child === "string" || child.type !== "summary");
   const lines = body.flatMap(getVisibleStrings);
 
-  assert.ok(lines.length > 0, "the fold body carries a note");
   for (const line of lines) assert.ok(line.length <= FOOTNOTE_CAP, `"${line.slice(0, 40)}…" is ${line.length} chars`);
   assert.equal(findNodes(fold, (n) => n.props.atom === "CardInfo").length, 1, "the change definition opens from one ⓘ");
 });
 
-test("the Runs fold's bar line says the range sets this table only and names the trend's fixed window", async () => {
+test("the Runs fold's bar holds its controls and no explanatory line", async () => {
   const mod = await loadWikiScreen();
   const tree = renderScreen(mod.React.createElement(mod.WikiRunTableSection as Component, RUN_TABLE_LOADING));
   const [bar] = findNodes(tree, (n) => /\bcard-bar\b/.test(classOf(n)));
-  const [note] = findNodes(bar, (n) => n.type === "span" && /\btext-faint\b/.test(classOf(n)));
-  assert.equal(collectText(note), "Sets this table only; the trend keeps 30d.");
+  assert.equal(findNodes(bar, (n) => n.type === "span" && /\btext-faint\b/.test(classOf(n))).length, 0);
+  assert.doesNotMatch(collectText(bar), /Sets this table only/);
 });
 
 test("the Runs fold body is flush so the table's edge cells hold the one card-pad column, controls on the card bar", async () => {
@@ -877,7 +876,7 @@ test("the run-history empty state tells a wiki that never ran from a quiet windo
   const mod = await loadWikiScreen();
   const ready = (data: unknown) => ({ status: "ready", data, error: null });
   const rows = [
-    { name: "never ran", summaryState: ready({ last_cycle_started_at: null }), message: "No runs yet", hint: /first daily wiki cycle/ },
+    { name: "never ran", summaryState: ready({ last_cycle_started_at: null }), message: "No runs yet", hint: null },
     { name: "ran before the window", summaryState: ready({ last_cycle_started_at: "2026-08-01T04:30:00Z", last_run_date: "2026-08-01" }), message: "No runs in the last 30 days", hint: /^Last run 08-01$/ },
     { name: "summary still loading", summaryState: LOADING, message: "No runs in the last 30 days", hint: null },
   ];

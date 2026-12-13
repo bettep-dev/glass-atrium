@@ -20,7 +20,9 @@ REPO_ONLY_PATHS='install.sh
 scripts/publish-release.sh
 ruff.toml
 .github/workflows/ci.yml
+.github/workflows/release.yml
 .github/actions/install-playwright-chromium/action.yml
+.github/actions/setup-postgres-peer-auth/action.yml
 autoagent/reviewer-catch-rate'
 
 setup() {

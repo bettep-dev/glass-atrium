@@ -165,7 +165,7 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "on with no device opens the connect card on the device choice and an empty device list",
       read: ready(SETUP_ON),
-      present: ["On", "Turn off", "Connect a device", "Which device are you connecting?", "iPhone or iPad", "Galaxy phone", "No device registered", "A device appears here once it registers.", "0 of 10", "Trusted networks: 1 · this Mac's network is one of them"],
+      present: ["On", "Turn off", "Connect a device", "Which device are you connecting?", "iPhone or iPad", "Galaxy phone", "No device registered", "0 of 10", "Trusted networks: 1 · this Mac's network is one of them"],
       absent: ["Remove all", "Closed on this network", "https://", "Step 1 of 5", IPHONE_TITLES[0]],
     },
     {

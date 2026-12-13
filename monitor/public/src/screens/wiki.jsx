@@ -956,7 +956,7 @@ function describeNotesStatW(model) {
 function describeRunHistoryEmptyW(summaryState) {
 	const summary = summaryState.status === "ready" ? summaryState.data : null;
 	if (summary && !summary.last_cycle_started_at) {
-		return { message: "No runs yet", hint: "History fills after the first daily wiki cycle." };
+		return { message: "No runs yet", hint: null };
 	}
 	return {
 		message: `No runs in the last ${WIKI_CYCLE_DAYS} days`,
@@ -977,7 +977,6 @@ function WikiRunTableSection({ reportState, days, onChangeDays, shared, onRetry 
 		>
 			{/* flush body → the table's edge cells carry the card-pad column once (spec §1 O4); controls ride the card bar */}
 			<window.UI.Cluster gap="control" className="card-bar">
-				<span className="fs-meta text-faint leading-tight">{`Sets this table only; the trend keeps ${WIKI_CYCLE_DAYS}d.`}</span>
 				<CardInfo label="How a change is counted" describedBy={`${WIKI_REGION_IDS.runTable}-title`}>
 					A change is a run whose status or backlog differs from the run before.
 				</CardInfo>

@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # ci-lint-tool-pin.bats — the gate-lint job's actionlint and shellcheck come only from archives
 # matching pinned sha256 digests, and the lint runs that installed shellcheck, never one on PATH,
-# over workflow and composite action run: bodies alike.
+# over workflow and composite action run: bodies alike. The test-bash job's recursive-delete lint
+# runs a shellcheck installed the same way, from the same pin, never the runner image's.
 # Runs the job's real step bodies against stub tools; repo-only, like ci-change-filter-coverage.
 #
 # Run via: bats scripts/test/ci-lint-tool-pin.bats
@@ -178,5 +179,82 @@ a composite outside .github/actions fails on its finding;tools/quartz/action.yml
 an sh step is checked as sh;.github/actions/lumen/action.yml;1;SC3010;    - shell: sh\n      run: |\n        [[ -n "$1" ]] && echo ok
 a run key without a block body fails;.github/actions/lumen/action.yml;1;not a block scalar;    - shell: bash\n      run: echo "$1"
 a run step without a plain shell name fails;.github/actions/lumen/action.yml;1;no plain shell;    - run: |\n        echo "$1"
+EOF
+}
+
+# The `readonly shellcheck_version=` and `readonly shellcheck_sha256=` lines of the step <id>.
+_get_shellcheck_pin() {
+  get_step_run_body "${CI_YML}" "$1" | grep -E '^readonly shellcheck_(version|sha256)='
+}
+
+@test "test-bash shellcheck install: an archive that differs from its pinned sha256 stops the step before shellcheck is installed" {
+  local body="${BATS_TEST_TMPDIR:?}/install.sh" runner_temp="${BATS_TEST_TMPDIR:?}/runner-temp"
+  local github_env="${BATS_TEST_TMPDIR:?}/github-env" fixture_dir="${BATS_TEST_TMPDIR:?}/fixture"
+  get_step_run_body "${CI_YML}" sc2115-shellcheck >"${body}"
+  mkdir -p "${runner_temp}" "${fixture_dir}"
+  : >"${github_env}"
+  _create_curl_stub "${BATS_TEST_TMPDIR}/stub-bin"
+  run env PATH="${BATS_TEST_TMPDIR}/stub-bin:${PATH}" FIXTURE_DIR="${fixture_dir}" \
+    RUNNER_TEMP="${runner_temp}" GITHUB_ENV="${github_env}" bash "${body}" </dev/null
+  [[ "${status}" -ne 0 && "${output}" == *FAILED* ]] || {
+    echo "the step did not stop at the sha256 check (exit ${status})"
+    echo "${output}"
+    return 1
+  }
+  local installed
+  installed="$(find "${runner_temp}" -type f -name shellcheck)"
+  [[ -z "${installed}" && ! -s "${github_env}" ]] || {
+    echo "a shellcheck from an unverified archive was installed or exported:"
+    echo "${installed}"
+    cat "${github_env}"
+    return 1
+  }
+}
+
+@test "test-bash shellcheck install: the test-bash shellcheck pin equals the gate-lint pin, so one bump moves both" {
+  local lint_pin sc2115_pin
+  lint_pin="$(_get_shellcheck_pin lint-tools)"
+  sc2115_pin="$(_get_shellcheck_pin sc2115-shellcheck)"
+  [[ "$(grep -c . <<<"${lint_pin}")" -eq 2 && "${lint_pin}" == "${sc2115_pin}" ]] || {
+    printf 'gate-lint pin:\n%s\ntest-bash pin:\n%s\n' "${lint_pin}" "${sc2115_pin}"
+    return 1
+  }
+}
+
+@test "test-bash delete-target lint: the step runs the installed shellcheck, never one on PATH, and its finding fails the step" {
+  local body="${BATS_TEST_TMPDIR:?}/sc2115.sh" lint_bin="${BATS_TEST_TMPDIR:?}/lint-bin"
+  local path_bin="${BATS_TEST_TMPDIR:?}/path-bin" calls="${BATS_TEST_TMPDIR:?}/tool-calls"
+  local repo="${BATS_TEST_TMPDIR:?}/repo"
+  get_step_run_body "${CI_YML}" sc2115 >"${body}"
+  _create_tool_stub "${lint_bin}/shellcheck" 'version: 0.0.0-installed'
+  _create_tool_stub "${path_bin}/shellcheck" 'version: 0.0.0-from-path'
+  mkdir -p "${repo}"
+  printf '#!/usr/bin/env bash\necho harbor\n' >"${repo}/meadow.sh"
+  git -C "${repo}" init -q
+  git -C "${repo}" add -- meadow.sh
+  local name lint_exit want_status
+  while IFS='|' read -r name lint_exit want_status; do
+    : >"${calls}"
+    # shellcheck disable=SC2016  # the inner script expands its own arguments
+    run env PATH="${path_bin}:${PATH}" SC2115_SHELLCHECK="${lint_bin}/shellcheck" TOOL_CALLS="${calls}" \
+      LINT_EXIT="${lint_exit}" bash -ec 'cd -- "$1" && bash -e "$2"' _ "${repo}" "${body}" </dev/null
+    [[ "${status}" -eq "${want_status}" ]] || {
+      echo "${name}: exit ${status}, want ${want_status}"
+      echo "${output}"
+      return 1
+    }
+    [[ "${output}" == *'version: 0.0.0-installed'* && "${output}" != *'0.0.0-from-path'* ]] || {
+      echo "${name}: the log does not show the installed shellcheck version alone"
+      echo "${output}"
+      return 1
+    }
+    [[ "$(cat "${calls}")" == "${lint_bin}/shellcheck --include=SC2115 meadow.sh" ]] || {
+      echo "${name}: the installed shellcheck did not lint the tracked file alone; calls:"
+      cat "${calls}"
+      return 1
+    }
+  done <<'EOF'
+a clean file passes|0|0
+a finding fails the step (xargs exits 123)|1|123
 EOF
 }

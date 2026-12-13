@@ -6,6 +6,15 @@
 # skill read the release `manifest.json` over HTTPS; integrity is per-file
 # SHA-256 (never raw `main`, no git remote on the consumer).
 #
+# The manifest is BUILT here, not taken as committed: PRs no longer have to keep
+# the committed manifest.json current, so this job regenerates it from the tagged
+# tree, carrying forward the retired map of the last published manifest.json
+# asset (what consumers actually received), verifies the result, then builds,
+# attests and uploads it. Nothing is committed back — the tag is immutable and
+# the asset is what install.sh and the updater read; the committed copy is
+# refreshed by the release-prep PR, and a lagging copy loses nothing because the
+# next release carries forward from this asset again.
+#
 # No repo URL is hardcoded: `${{ github.repository }}` and `${{ github.token }}`
 # resolve at runtime. It runs once per pushed `v<manifest.version>` tag and
 # creates no tag on its own. GitHub's generated notes (the merged PRs since the
@@ -27,9 +36,10 @@ name: release
 #     stored key) to sign a build-provenance attestation for each asset, and
 #     stores it in this repository's attestation store.
 # The GH_TOKEN is NOT declared at the workflow/job level: it is set STEP-SCOPED
-# (see the two `env: GH_TOKEN:` blocks below) so only the two steps that
-# actually call `gh` see it — the manifest-verify / tag-assert / build steps run
-# with no GH_TOKEN in their environment (least-privilege token exposure).
+# (see the three `env: GH_TOKEN:` blocks below) so only the three steps that
+# actually call `gh` see it — the manifest regenerate / verify / tag-assert /
+# build steps run with no GH_TOKEN in their environment (least-privilege token
+# exposure).
 permissions: {}
 
 concurrency:
@@ -115,20 +125,73 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # Refuse a stale manifest: version + per-file hashes + file list must match
-      # the tracked tree (generate-manifest.sh --check, exit 1 on any drift).
-      # HEAD is the tagged commit, so --check's own HEAD reference sees no dropped
-      # retired key here: the nearest earlier v* tag holds the map consumers last
-      # received, and a first release has none.
-      - name: Verify manifest integrity (--check against the last release)
+      # The map consumers last received is the manifest.json ASSET of the nearest
+      # earlier v* tag's Release — not the copy committed at that tag, which may
+      # lag now that PRs need not regenerate it. A first release has none. A tag
+      # whose Release is absent (404) or carries no manifest.json asset falls back
+      # to the copy committed at that tag, with a warning; any other API failure
+      # stops the release rather than carry forward an unknown map.
+      # STEP-SCOPED GH_TOKEN, read-only use (release metadata + asset download).
+      - name: Fetch the last release's manifest
+        id: last-release-manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tags="$(git tag --list 'v*' --merged "${GITHUB_SHA}^" --sort=-v:refname)"
           previous="${tags%%$'\n'*}"
           if [[ -z "${previous}" ]]; then
-            ./scripts/generate-manifest.sh --check
+            echo "no earlier v* tag: first release, no map to carry forward"
+            exit 0
+          fi
+          reference="${RUNNER_TEMP}/last-release-manifest.json"
+          if count="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${previous}" \
+            --jq '[.assets[] | select(.name == "manifest.json")] | length' 2>&1)"; then
+            :
+          elif [[ "${count}" == *"HTTP 404"* ]]; then
+            count=0
           else
-            git show "${previous}:manifest.json" >"${RUNNER_TEMP}/last-release-manifest.json"
-            ./scripts/generate-manifest.sh --check --reference "${RUNNER_TEMP}/last-release-manifest.json"
+            printf '%s\n' "${count}" >&2
+            echo "FATAL: could not read the ${previous} release — refusing to guess the map consumers received" >&2
+            exit 1
+          fi
+          if [[ "${count}" == "1" ]]; then
+            gh release download "${previous}" --repo "${GITHUB_REPOSITORY}" \
+              --pattern manifest.json --output "${reference}"
+            echo "ok: carrying forward the ${previous} release asset"
+          else
+            git show "${previous}:manifest.json" >"${reference}"
+            echo "::warning title=no release manifest asset::${previous} has no manifest.json release asset; carrying forward the copy committed at that tag"
+          fi
+          echo "LAST_RELEASE_MANIFEST=${reference}" >>"${GITHUB_ENV}"
+
+      # Build the manifest from the tagged tree. --carry-forward keeps every retired
+      # key and every hash the last release shipped for a path that is now gone, so
+      # the updater can still recognise and remove an untouched copy of it.
+      - name: Regenerate the manifest from the tagged tree
+        id: regenerate-manifest
+        run: |
+          if [[ -n "${LAST_RELEASE_MANIFEST:-}" ]]; then
+            ./scripts/generate-manifest.sh --carry-forward "${LAST_RELEASE_MANIFEST}"
+          else
+            ./scripts/generate-manifest.sh
+          fi
+          if git diff --quiet -- manifest.json; then
+            echo "ok: the committed manifest.json was already current"
+          else
+            echo "::notice title=manifest.json regenerated::the committed copy lagged the tagged tree; this release ships the regenerated manifest"
+            git diff --stat -- manifest.json
+          fi
+
+      # Refuse a manifest that does not describe the tagged tree: version + per-file
+      # hashes + modes + file list must match (generate-manifest.sh --check, exit 1
+      # on any drift), and no retired key the last release carried may be dropped.
+      - name: Verify the regenerated manifest (--check against the last release)
+        id: verify-manifest
+        run: |
+          if [[ -n "${LAST_RELEASE_MANIFEST:-}" ]]; then
+            ./scripts/generate-manifest.sh --check --reference "${LAST_RELEASE_MANIFEST}"
+          else
+            ./scripts/generate-manifest.sh --check
           fi
 
       # The pushed tag MUST equal v<manifest.version> so the release version of
