@@ -28,6 +28,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
 
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 const MARKER = `dashupd-${randomUUID().slice(0, 8)}`;
 const VERSION = `9.9.9-${MARKER}`;
 
@@ -211,7 +214,7 @@ async function reservedRows(since: Date): Promise<Array<{ id: string; status: st
 async function apply(): Promise<{ statusCode: number; body: Record<string, unknown> }> {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "apply" },
   });
   const body = res.json() as Record<string, unknown>;
@@ -226,7 +229,7 @@ async function apply(): Promise<{ statusCode: number; body: Record<string, unkno
 // the two-step modes are rejected at the boundary.
 // ---------------------------------------------------------------------------
 test("validation: non-object body → 400 invalid_body(field=body)", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/dashboard/update", payload: [] });
+  const res = await app.inject({ method: "POST", url: "/api/dashboard/update", headers: PAGE_HEADERS, payload: [] });
   assert.strictEqual(res.statusCode, 400);
   assert.deepStrictEqual(res.json(), { error: "invalid_body", field: "body", reason: "must be a JSON object" });
 });
@@ -234,7 +237,7 @@ test("validation: non-object body → 400 invalid_body(field=body)", async () =>
 test("validation: unknown mode → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "nope" },
   });
   assert.strictEqual(res.statusCode, 400);
@@ -244,7 +247,7 @@ test("validation: unknown mode → 400 invalid_body(field=mode)", async () => {
 test("validation: two-step mode 'preview' → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "preview" },
   });
   assert.strictEqual(res.statusCode, 400);
@@ -254,7 +257,7 @@ test("validation: two-step mode 'preview' → 400 invalid_body(field=mode)", asy
 test("validation: two-step mode 'commit' → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "commit", confirm: "a".repeat(64) },
   });
   assert.strictEqual(res.statusCode, 400);

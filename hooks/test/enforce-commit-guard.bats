@@ -259,3 +259,64 @@ ${padding}"
   [[ "${status}" -eq 2 ]] || { echo "${GUARD_ERR}"; return 1; }
   [[ "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || { echo "${GUARD_ERR}"; return 1; }
 }
+
+# --- Fail closed on an unreadable envelope (RT-H4) ---
+
+@test "a lone surrogate escape does not disarm the force-push rule" {
+  run bash "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"git push --force origin main # \ud800"}}'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a malformed hook envelope is refused (GIT-000)" {
+  run bash -c 'bash "$1" 2>&1' _ "${HOOK_SH}" <<<'{"tool_input":{"command":"git push -f"'
+  [[ "${status}" -eq 2 ]]
+  [[ "${output}" == *"GIT-000"* ]]
+}
+
+@test "without python3 on PATH a force push is refused, empty stdin still passes" {
+  source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
+  run_hook_with_no_python3 "${HOOK_SH}" '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}'
+  [[ "${status}" -eq 2 ]]
+  run_hook_with_no_python3 "${HOOK_SH}" ''
+  [[ "${status}" -eq 0 ]]
+}
+
+# --- S6: global options, +refspec and combined short flags --------------------
+
+@test "git global options before the subcommand no longer hide a blocked command" {
+  local row
+  for row in \
+    'GIT-002@@git -C ../other reset --hard' \
+    'GIT-002@@git --git-dir=/tmp/x/.git reset --hard HEAD' \
+    'GIT-002@@git -c core.pager=cat reset -q --hard' \
+    'GIT-001@@git --no-pager push --force origin main' \
+    'GIT-003@@git -C sub clean -fd'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "+refspec force pushes, combined -f flags and forced clean spellings are blocked" {
+  local row
+  for row in \
+    'GIT-001@@git push origin +main' \
+    'GIT-001@@git push origin +HEAD:release' \
+    'GIT-001@@git push -uf origin main' \
+    'GIT-003@@git clean -xfd' \
+    'GIT-003@@git clean -f' \
+    'GIT-003@@git clean -d --force'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "ordinary pushes, dry-run cleans and soft resets still pass" {
+  local cmd
+  for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
+    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
+  done
+}

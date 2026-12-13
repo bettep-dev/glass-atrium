@@ -125,7 +125,7 @@ recover_agent_type() {
 # Args: $1=agent_id $2=agent_type $3=tool_use_count $4=budget $5=crossed_pct.
 record_overage() {
   local a_id="${1}" a_type="${2}" count="${3}" budget="${4}" pct="${5}" row_json
-  row_json="$(AID="${a_id}" ATYPE="${a_type}" CNT="${count}" BUD="${budget}" PCT="${pct}" python3 -c '
+  row_json="$(AID="${a_id}" ATYPE="${a_type}" CNT="${count}" BUD="${budget}" PCT="${pct}" python3 -I -S -c '
 import json, os
 atype = os.environ.get("ATYPE", "") or None
 print(json.dumps({
@@ -147,7 +147,7 @@ print(json.dumps({
 # failure (absent python3 / malformed input / non-object root) → the caller then skips the brake (fail-open).
 # Args: $1=json_input.
 compute_signature() {
-  printf '%s\n' "${1}" | python3 -c '
+  printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json, hashlib
 try:
     d = json.load(sys.stdin)

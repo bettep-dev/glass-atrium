@@ -222,6 +222,12 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         "the install root _hook_utils_ga_root prints, joined with scripts/lib/atrium-config.sh",
     ),
     DeclaredEdge(
+        "hooks/lib/project-settings-guard.sh",
+        'python3 -c "${PROJECT_GUARD_PY}"',
+        None,
+        "the project settings scan: Python source held in the library's own literal, never a file",
+    ),
+    DeclaredEdge(
         "hooks/hook-utils.sh",
         '"${live_fn}"',
         None,
@@ -266,8 +272,15 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         None,
         "ps or its AUTOAGENT_PS_BIN override, not a repo file",
     ),
+    DeclaredEdge(
+        "hooks/inject-scope-rules.sh",
+        '"${module}"',
+        "autoagent/lib/daemon_signing.py",
+        "the canary seal check: the hook's install root joined with CANARY_VERIFY_MODULE_REL",
+    ),
 )
-# env hand-offs the row cannot evaluate; each passes data, never a code path
+# env hand-offs the row cannot evaluate; each passes data, never a code path. A row is
+# (raw, reason) or (raw, reason, sites) where the walk meets it at more than one site.
 _DATA_HANDOFFS = {
     "hooks/track-outcome.sh": (
         ('T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}"', "the transcript the T9 program reads"),
@@ -281,6 +294,9 @@ _DATA_HANDOFFS = {
     ),
     "hooks/agent-tracker.sh": (
         ('TIMESTAMP="${TIMESTAMP}"', "the event timestamp"),
+    ),
+    "hooks/inject-scope-rules.sh": (
+        ('GA_DATA_ROOT="${HOOK_DATA_DIR%/data}"', "the data root the seal key lives under"),
     ),
     "hooks/advisory-subagent-budget.sh": tuple(
         (f'{name}="${{{value}}}"', "a field of the overage row")
@@ -299,15 +315,22 @@ _DATA_HANDOFFS = {
         ),
         ('AUTOAGENT_GIT_ROOT="${AUTOAGENT_GIT_ROOT:-${HOME}/.glass-atrium}"', "the git root dir"),
         ('AUTOAGENT_GIT_PATHSPEC="${AUTOAGENT_GIT_PATHSPEC:-agents/}"', "a git pathspec"),
-        ('OUT_PATH="${OUT_PATH}"', "the cycle report's output file"),
-        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date"),
-        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time"),
+        ('OUT_PATH="${snapshot}"', "a private copy of this run's cycle report"),
+        ('AUTOAGENT_RUN_NONCE="${RUN_NONCE}"', "this run's report nonce, 64 hex characters"),
+        (
+            'CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_AUTH_TOKEN_HELD}"',
+            "the held headless auth token, set for the one LLM-calling command",
+        ),
+        # two sites: the report push and the run-row-only push
+        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date", 2),
+        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time", 2),
+        ('RUN_ROW_STAGE="${STAGE_MODE}"', "the dispatch stage, apply or aggregate"),
     ),
 }
 _DECLARED_EDGES += tuple(
-    DeclaredEdge(source, raw, None, reason)
+    DeclaredEdge(source, raw, None, reason, *sites)
     for source, rows in _DATA_HANDOFFS.items()
-    for raw, reason in rows
+    for raw, reason, *sites in rows
 )
 _USED_BINDINGS: set[Binding] = set()
 
@@ -1205,7 +1228,16 @@ def _get_command_words(words: list[str]) -> list[str]:
     return kept
 
 
+# Options that only set an interpreter's start-up mode and take no argument: they sit between the
+# interpreter and its -c / - / script operand (``python3 -I -S -c ...``) and name no edge themselves.
+_INTERPRETER_MODE_FLAGS = frozenset({"-I", "-S", "-P", "-s", "-E", "-B", "-u"})
+
+
 def _get_interpreter_edges(scope: _ShellScope, words: list[str], inline: set[str]) -> list[Edge]:
+    first = 1
+    while first < len(words) and words[first] in _INTERPRETER_MODE_FLAGS:
+        first += 1
+    words = words[:1] + words[first:]
     if "-c" in words[1:2] and len(words) > 2:
         return _get_inline_code_edges(scope, words[2], inline)
     operands = [word for word in words[1:] if not word.startswith("-")]

@@ -164,16 +164,16 @@ _idle_child() {
   [[ "${body}" == *'WORK_STATE'* ]]   # gated on run-state
 }
 
-@test "static: each of the 3 pg-resolve idle sites rebuilds STEP_BAR_CUR + seeds STEP_INDEX before the fork" {
+@test "static: each of the 4 pg-resolve idle sites rebuilds STEP_BAR_CUR + seeds STEP_INDEX before the fork" {
   local body
   body="$(_fn_body _run_dependency_preflight_boxed)"
   [[ -n "${body}" ]]
   run grep -cF 'start_idle_spinner "Resolving PostgreSQL"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
   # each resolve site rebuilds the bar BEFORE the spinner fork (the subshell snapshots STEP_BAR_CUR).
   run grep -cF 'STEP_BAR_CUR="$(build_run_bar)"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
   # each seeds STEP_INDEX only when empty (single mechanism; never overwrites a real mid-cluster index).
   run grep -cF 'STEP_INDEX="${STEP_INDEX:-0}"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
 }

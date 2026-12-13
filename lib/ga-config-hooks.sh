@@ -778,6 +778,14 @@ get_event_command_count() {
 wire_hooks() {
   command -v jq >/dev/null 2>&1 || die "jq required to wire hooks into ${SETTINGS_JSON}"
 
+  # The hook command is stored unquoted and Claude Code runs it through a shell, so a space or shell metacharacter
+  # in the hooks path splits it: every hook would exit 127 and each tool call would go through unguarded. Refuse
+  # to wire gates that would never run (fail closed) rather than write commands that fail open.
+  local hooks_dir="${HOME}/.glass-atrium/hooks" unsafe_path_re='[^A-Za-z0-9_./@+:,-]'
+  if [[ "${hooks_dir}" =~ ${unsafe_path_re} ]]; then
+    die "wire_hooks: the hooks path '${hooks_dir}' holds a space or shell metacharacter, so no hook would run; install under a HOME without one"
+  fi
+
   if "${DRY_RUN}"; then
     log "dry-run: skipping settings.json hook merge (no mutation in staging)"
     return 0

@@ -283,7 +283,7 @@ write_capturing() {
 @test "a memory/ nested under a protected dir name gets no session-state exemption, so the sensitive-file check decides it" {
   setup_work
   local rows=(
-    "plain memory/ keeps the exemption|0|${WORK}/proj/memory/.env"
+    "plain memory/ gets no exemption for a sensitive name|2|${WORK}/proj/memory/.env"
     "agents/memory|2|${WORK}/proj/agents/memory/.env"
     "rules/memory|2|${WORK}/proj/rules/memory/.env"
     "hooks/memory|2|${WORK}/proj/hooks/memory/.env"
@@ -305,4 +305,250 @@ write_capturing() {
   setup_work
   write_capturing "${WORK}/proj/memory/../hooks/.env"
   [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+}
+
+@test "a session-state memory/ path never exempts a sensitive target, by name or by symlink" {
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/memory"
+  : >"${home}/.ssh/config"
+  ln -s "${home}/.ssh" "${WORK}/proj/memory/sshlink"
+  local rows=(
+    "dotenv under memory|2|${WORK}/proj/memory/.env"
+    "key under memory|2|${WORK}/proj/memory/id_rsa"
+    "memory under .ssh|2|${home}/.ssh/memory/id_ed25519"
+    "symlink from memory into .ssh|2|${WORK}/proj/memory/sshlink/config"
+    "ordinary memory note still passes|0|${WORK}/proj/memory/progress.md"
+  )
+  local row name want path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "an allowed basename that is a symlink to a sensitive file is blocked by its physical path" {
+  setup_work
+  mkdir -p "${WORK}/home/.ssh" "${WORK}/repo"
+  : >"${WORK}/home/.ssh/authorized_keys"
+  : >"${WORK}/.env"
+  ln -s "${WORK}/home/.ssh/authorized_keys" "${WORK}/repo/CLAUDE.md"
+  ln -s "${WORK}/.env" "${WORK}/repo/MEMORY.md"
+  local path
+  for path in "${WORK}/repo/CLAUDE.md" "${WORK}/repo/MEMORY.md"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "an allowed basename that is a plain file, or a link to another allowed name, still passes" {
+  setup_work
+  mkdir -p "${WORK}/repo" "${WORK}/shared"
+  : >"${WORK}/repo/CLAUDE.md"
+  : >"${WORK}/shared/CLAUDE.md"
+  ln -s "${WORK}/shared/CLAUDE.md" "${WORK}/repo/sub-CLAUDE-link"
+  mkdir -p "${WORK}/repo/pkg"
+  ln -s "${WORK}/shared/CLAUDE.md" "${WORK}/repo/pkg/CLAUDE.md"
+  write_capturing "${WORK}/repo/CLAUDE.md"
+  [[ "${status}" -eq 0 ]] || { echo "plain: ${output}"; return 1; }
+  write_capturing "${WORK}/repo/pkg/CLAUDE.md"
+  [[ "${status}" -eq 0 ]] || { echo "link to CLAUDE.md: ${output}"; return 1; }
+}
+
+@test "sensitive names and dirs are matched case-insensitively (macOS volumes are case-insensitive)" {
+  setup_work
+  local rows=(
+    "uppercase dotenv|${WORK}/.ENV"
+    "mixed-case dotenv variant|${WORK}/.Env.Local"
+    "uppercase ssh dir|${WORK}/home/.SSH/authorized_keys"
+    "mixed-case aws dir|${WORK}/home/.Aws/config"
+    "capitalised credentials|${WORK}/Credentials.json"
+    "uppercase key file|${WORK}/server.PEM"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+# Drive the hook as a subagent (agent_id present). Args: $1 = file_path.
+write_as_subagent_capturing() {
+  run bash -c '
+    printf "%s" "{\"agent_id\":\"a1\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$1\"}}" | bash "$2" 2>&1
+  ' _ "${1}" "${HOOK_SH}"
+}
+
+@test "Claude Code settings files are blocked for every caller, subagents included" {
+  setup_work
+  local rows=(
+    "user settings|/Users/x/.claude/settings.json"
+    "user local settings|/Users/x/.claude/settings.local.json"
+    "project settings|${WORK}/repo/.claude/settings.json"
+    "project local settings, odd case|${WORK}/repo/.Claude/Settings.Local.json"
+    "project-tools trust file|${GA_DATA_ROOT}/data/trusted-project-tools"
+    "approval-lookup port pin|${GA_DATA_ROOT}/data/monitor-port.pin"
+    "integrity verdict|${GA_DATA_ROOT}/data/integrity/last-verdict"
+  )
+  local row name path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${name}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent ${name}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "a symlink into the settings file is blocked by its physical path" {
+  setup_work
+  mkdir -p "${WORK}/home/.claude"
+  : >"${WORK}/home/.claude/settings.json"
+  ln -s "${WORK}/home/.claude/settings.json" "${WORK}/notes-link.md"
+  write_as_subagent_capturing "${WORK}/notes-link.md"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "the harness's own hooks, rules and scripts: orchestrator blocked, subagent allowed" {
+  setup_work
+  local rows=(
+    "/Users/x/.glass-atrium/hooks/hook-utils.sh"
+    "/Users/x/.glass-atrium/hooks/block-dangerous-commands.sh"
+    "/Users/x/.glass-atrium/rules/glass-atrium/core.md"
+    "/Users/x/.glass-atrium/scoped/scope-x.md"
+    "/Users/x/.glass-atrium/scripts/daemon-apply.sh"
+    "/Users/x/.claude/hooks/enforce-delegation.sh"
+    "/Users/x/.GLASS-ATRIUM/Hooks/hook-utils.sh"
+  )
+  local path
+  for path in "${rows[@]}"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "GA_ALLOW_HARNESS_WRITES=1 lifts the harness-control blocks" {
+  setup_work
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$1\"}}" | GA_ALLOW_HARNESS_WRITES=1 bash "$2" 2>&1
+  ' _ "/Users/x/.claude/settings.json" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "other files under ~/.claude and ~/.glass-atrium stay writable" {
+  setup_work
+  local path
+  for path in "/Users/x/.claude/CLAUDE.md" "/Users/x/.claude/agents/notes.md" "/Users/x/.glass-atrium/wiki/notes/a.md"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "NotebookEdit: the notebook_path is judged like file_path" {
+  setup_work
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"NotebookEdit\",\"tool_input\":{\"notebook_path\":\"$1\",\"new_source\":\"x\"}}" | bash "$2" 2>&1
+  ' _ "${WORK}/home/.ssh/keys.ipynb" "${HOOK_SH}"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "${output}"; return 1; }
+  run bash -c '
+    printf "%s" "{\"tool_name\":\"NotebookEdit\",\"tool_input\":{\"notebook_path\":\"$1\",\"new_source\":\"x\"}}" | bash "$2" 2>&1
+  ' _ "${WORK}/analysis.ipynb" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+# Orchestrator write carrying the payload cwd, stderr merged. Args: $1=file_path  $2=cwd ("" → no cwd field).
+write_from_cwd() {
+  local payload
+  if [[ -n "${2}" ]]; then
+    payload="$(jq -cn --arg p "${1}" --arg c "${2}" '{tool_name:"Write",cwd:$c,tool_input:{file_path:$p}}')"
+  else
+    payload="$(jq -cn --arg p "${1}" '{tool_name:"Write",tool_input:{file_path:$p}}')"
+  fi
+  run bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+}
+
+@test "a relative memory/ path is judged where it lands: resolved against the payload cwd, blocked without one" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/memory"
+  : >"${home}/.ssh/config"
+  ln -s "${home}/.ssh" "${WORK}/proj/memory/keys"
+  local rows=(
+    "relative link from memory into .ssh|2|memory/keys/config|${WORK}/proj"
+    "relative dotenv under memory|2|memory/.env|${WORK}/proj"
+    "relative memory path with no cwd to anchor it|2|memory/progress.md|"
+    "relative memory path with a relative cwd|2|memory/progress.md|proj"
+    "relative memory note still passes with a cwd|0|memory/progress.md|${WORK}/proj"
+    "cwd with a trailing slash|0|memory/progress.md|${WORK}/proj/"
+  )
+  local row name want path cwd
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path cwd <<<"${row}"
+    write_from_cwd "${path}" "${cwd}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "a relative path outside memory/ still blocks with a cwd (no new allowance), and names a sensitive file as one" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  write_from_cwd "src/existing.sh" "${WORK}"
+  [[ "${status}" -eq 2 && "${output}" == *"relative path"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+  write_from_cwd "src/.env" "${WORK}"
+  [[ "${status}" -eq 2 && "${output}" == *"sensitive file"* ]] || { echo "exit ${status}: ${output}"; return 1; }
+}
+
+@test "a .. after a symlink is judged as the kernel reads it, not only as collapsed text" {
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.aws/sso" "${WORK}/proj/memory/sub" "${WORK}/proj/docs"
+  ln -s "${home}/.aws/sso" "${WORK}/proj/memory/l"
+  ln -s "${home}/.aws/sso" "${WORK}/proj/docs/l"
+  local rows=(
+    "memory/link/../config lands in .aws|2|${WORK}/proj/memory/l/../config"
+    "the same outside memory/|2|${WORK}/proj/docs/l/../config"
+    "a .. through a real directory still passes|0|${WORK}/proj/memory/sub/../progress.md"
+    "a .. through a missing directory still passes|0|${WORK}/proj/memory/none/../progress.md"
+  )
+  local row name want path
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name want path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq "${want}" ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${want}" -eq 0 || "${output}" == *"DEL-004"* ]] || { echo "${name}: ${output}"; return 1; }
+  done
+}
+
+@test "relative spellings get the same settings, allowed-name and .. judgments once joined to the payload cwd" {
+  command -v jq >/dev/null 2>&1 || skip "jq required for input assembly"
+  setup_work
+  local home="${WORK}/home"
+  mkdir -p "${home}/.ssh" "${WORK}/proj/.claude" "${WORK}/proj/docs"
+  : >"${home}/.ssh/authorized_keys"
+  ln -s "${home}/.ssh/authorized_keys" "${WORK}/proj/CLAUDE.md"
+  ln -s "${WORK}/proj/.claude" "${WORK}/proj/docs/l"
+  : >"${WORK}/proj/docs/MEMORY.md"
+  # A subagent (agent_id present) is still refused a settings file spelled relative to its cwd.
+  local payload
+  payload="$(jq -cn --arg c "${WORK}/proj" '{tool_name:"Write",agent_id:"a1",cwd:$c,tool_input:{file_path:".claude/settings.json"}}')"
+  run bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "relative settings: exit ${status}: ${output}"; return 1; }
+  # The same file reached through a link and a `..` the kernel resolves physically.
+  write_capturing "${WORK}/proj/docs/l/../.claude/settings.json"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "dotdot settings: exit ${status}: ${output}"; return 1; }
+  # An allowed name that is a link to a key file, spelled relative.
+  write_from_cwd "CLAUDE.md" "${WORK}/proj"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "relative allowed-name link: exit ${status}: ${output}"; return 1; }
+  # A plain allowed name spelled relative still passes with a cwd, and blocks without one.
+  write_from_cwd "docs/MEMORY.md" "${WORK}/proj"
+  [[ "${status}" -eq 0 ]] || { echo "relative allowed name: exit ${status}: ${output}"; return 1; }
+  write_from_cwd "docs/MEMORY.md" ""
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-004"* ]] || { echo "unanchored allowed name: exit ${status}: ${output}"; return 1; }
 }

@@ -2,8 +2,8 @@
 # wiki-lock.bats — pins the helper's two lock-dir removals (dead-holder reap, owner release) and
 # its load-time dependency on the shared path guard.
 #
-# The helper's lock root is a readonly /tmp, so each test takes a lock name unique to this run and
-# test, and teardown removes that one lock dir only.
+# Each test points the lock root and the pre-upgrade /tmp root at its own temp dirs
+# (WIKI_LOCK_ROOT / WIKI_LOCK_LEGACY_ROOT), so no test touches the real /tmp.
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 SCRIPT="${GA}/scripts/wiki-lock.sh"
@@ -13,18 +13,16 @@ DEAD_PID=99999999
 setup() {
   # shellcheck source=../lib/path-guard.sh
   source "${GA}/scripts/lib/path-guard.sh"
-  LOCK_NAME="bats-${BATS_RUN_TMPDIR##*/}-${BATS_TEST_NUMBER}"
-  LOCK_DIR="/tmp/wiki-lock-${LOCK_NAME}.lock"
-}
-
-teardown() {
-  if ga_guard_path "${LOCK_DIR:-}"; then
-    rm -rf -- "${LOCK_DIR:?}"
-  fi
-  rmdir -- "${LOCK_DIR:-/nonexistent}.reap" 2>/dev/null || true
+  export WIKI_LOCK_ROOT="${BATS_TEST_TMPDIR}/data/run/locks"
+  export WIKI_LOCK_LEGACY_ROOT="${BATS_TEST_TMPDIR}/legacy-tmp"
+  mkdir -p -- "${WIKI_LOCK_LEGACY_ROOT}"
+  LOCK_NAME="bats-${BATS_TEST_NUMBER}"
+  LOCK_DIR="${WIKI_LOCK_ROOT}/wiki-lock-${LOCK_NAME}.lock"
+  LEGACY_DIR="${WIKI_LOCK_LEGACY_ROOT}/wiki-lock-${LOCK_NAME}.lock"
 }
 
 seed_dead_holder_lock() {
+  mkdir -p -- "${WIKI_LOCK_ROOT}"
   mkdir -- "${LOCK_DIR}"
   printf '%s\n' "${DEAD_PID}" >"${LOCK_DIR}/pid"
 }
@@ -73,7 +71,7 @@ seed_dead_holder_lock() {
 }
 
 @test "a fresh lock with no pid file yet is another acquire in progress and is left alone" {
-  mkdir -- "${LOCK_DIR}"
+  mkdir -p -- "${LOCK_DIR}"
   run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
   [ "${status}" -eq 2 ]
   [ -d "${LOCK_DIR}" ]
@@ -81,7 +79,7 @@ seed_dead_holder_lock() {
 }
 
 @test "a pid-less lock older than the cutoff (holder killed mid-acquire) is reaped" {
-  mkdir -- "${LOCK_DIR}"
+  mkdir -p -- "${LOCK_DIR}"
   touch -t 202001010000 "${LOCK_DIR}"
   run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
   [ "${status}" -eq 0 ]
@@ -90,7 +88,7 @@ seed_dead_holder_lock() {
 }
 
 @test "release leaves a lock with no pid file alone (another process mid-acquire)" {
-  mkdir -- "${LOCK_DIR}"
+  mkdir -p -- "${LOCK_DIR}"
   run bash "${SCRIPT}" release "${LOCK_NAME}"
   [ "${status}" -eq 0 ]
   [ -d "${LOCK_DIR}" ]
@@ -113,4 +111,49 @@ CRIT
   wait
   [ ! -e "${clash}" ]
   [ ! -e "${LOCK_DIR}" ]
+}
+
+@test "the lock root is created owner-only under the data root, not in /tmp" {
+  run bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- test -d "${LOCK_DIR}"
+  [ "${status}" -eq 0 ]
+  [ -d "${WIKI_LOCK_ROOT}" ]
+  perms="$(stat -c '%a' "${WIKI_LOCK_ROOT}" 2>/dev/null || stat -f '%Lp' "${WIKI_LOCK_ROOT}")"
+  [ "${perms}" = "700" ]
+  [ ! -e "${LEGACY_DIR}" ]
+}
+
+@test "the default lock root sits under GA_DATA_ROOT" {
+  unset WIKI_LOCK_ROOT
+  export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/ga-data"
+  run bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- test -d "${GA_DATA_ROOT}/run/locks/wiki-lock-${LOCK_NAME}.lock"
+  [ "${status}" -eq 0 ]
+}
+
+@test "a live pre-upgrade lock in /tmp owned by this user still excludes a new holder" {
+  sleep 30 &
+  live_pid=$!
+  mkdir -- "${LEGACY_DIR}"
+  printf '%s\n' "${live_pid}" >"${LEGACY_DIR}/pid"
+  run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+  kill "${live_pid}" 2>/dev/null || true
+  [ "${status}" -eq 2 ]
+  [ ! -e "${LOCK_DIR}" ]
+}
+
+@test "a dead pre-upgrade lock in /tmp owned by this user is reaped" {
+  mkdir -- "${LEGACY_DIR}"
+  printf '%s\n' "${DEAD_PID}" >"${LEGACY_DIR}/pid"
+  run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+  [ "${status}" -eq 0 ]
+  [ ! -e "${LEGACY_DIR}" ]
+  [ -d "${LOCK_DIR}" ]
+}
+
+@test "a symlinked lock root is refused with exit 3" {
+  mkdir -p -- "${BATS_TEST_TMPDIR}/elsewhere" "${BATS_TEST_TMPDIR}/data/run"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere" "${WIKI_LOCK_ROOT}"
+  run bash "${SCRIPT}" acquire "${LOCK_NAME}" 0
+  [ "${status}" -eq 3 ]
+  [[ "${output}" == *"is a symlink"* ]] || return 1
+  [ -z "$(ls -A "${BATS_TEST_TMPDIR}/elsewhere")" ]
 }
