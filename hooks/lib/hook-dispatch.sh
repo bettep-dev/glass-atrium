@@ -36,7 +36,18 @@
 # Known difference: the host caps each additionalContext string at 10,000 characters per hook; joined
 # notes are measured as one string, so notes that each fit could together spill to a file preview.
 #
+# Time limit: the host ends a command hook at its binding's timeout, 600 seconds when the binding sets
+# none, and the other hooks' results still count. The dispatcher is one hook to the host, so it ends a
+# child itself a little earlier (HOOK_DISPATCH_HOOK_TIMEOUT_S) and reports it as "<hook> hook failed:
+# timed out"; the results of the hooks that finished are folded as usual. A child that answers the
+# stop with exit 2 keeps its block.
+#
 # Bash 3.2 compatible (no associative arrays, no wait -n, no mapfile).
+
+# Seconds a child may run: under the host's 600-second command-hook default (the dispatchers are bound
+# with no timeout of their own), with room left to fold and print. GA_HOOK_DISPATCH_HOOK_TIMEOUT_S
+# overrides it (tests; an install that binds the dispatcher with its own timeout).
+HOOK_DISPATCH_HOOK_TIMEOUT_S=585
 
 # Host matcher rules: "" or "*" match all; a matcher made only of letters, digits, _, -, space, comma
 # and | is an exact name or a list of exact names split on | or , (surrounding spaces trimmed);
@@ -262,7 +273,7 @@ if result:
 # Entry point. Args: $1=event (PreToolUse | PostToolUse) $2=hooks dir (the dispatcher script's own dir).
 # GA_HOOK_DISPATCH_BINDINGS overrides the file read for EXPECTED_HOOK_BINDINGS (tests).
 hook_dispatch_main() {
-  local event="$1" hooks_dir="$2" sot work tool i n rc sig=0 only=-1 all_block=1 base
+  local event="$1" hooks_dir="$2" sot work tool i n rc sig=0 only=-1 all_block=1 base limit
   local -a names pids
   sot="${GA_HOOK_DISPATCH_BINDINGS:-${hooks_dir}/../lib/ga-env.sh}"
 
@@ -270,6 +281,7 @@ hook_dispatch_main() {
     || _hook_dispatch_fail "${event}" "could not create a temp dir; no ${event} hook ran"
   HOOK_DISPATCH_WORK="${work}"
   HOOK_DISPATCH_PIDS=""
+  HOOK_DISPATCH_WATCH=""
   trap '_hook_dispatch_cleanup' EXIT
   trap '_hook_dispatch_stop 143' TERM
   trap '_hook_dispatch_stop 130' INT
@@ -296,9 +308,21 @@ hook_dispatch_main() {
     pids+=("$!")
     HOOK_DISPATCH_PIDS+=" $!"
   done
+  limit="${GA_HOOK_DISPATCH_HOOK_TIMEOUT_S:-}"
+  [[ "${limit}" =~ ^[1-9][0-9]*$ ]] || limit="${HOOK_DISPATCH_HOOK_TIMEOUT_S}"
+  # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
+  _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 &
+  HOOK_DISPATCH_WATCH="$!"
   for ((i = 0; i < n; i++)); do
     rc=0
-    wait "${pids[i]}" || rc=$?
+    # 2>/dev/null: the shell's own "Terminated" line for a child the watcher stopped
+    wait "${pids[i]}" 2>/dev/null || rc=$?
+    if [[ -e "${work}/${i}.late" ]] && ((rc != 2)); then
+      # stopped at the limit: the host would have dropped this hook's output and reported the timeout
+      rc=124
+      : >"${work}/${i}.out"
+      printf 'timed out after %s s\n' "${limit}" >>"${work}/${i}.err"
+    fi
     printf '%s\n' "${rc}" >"${work}/${i}.rc"
     if ((rc != 0)) || [[ -s "${work}/${i}.out" ]]; then
       sig=$((sig + 1))
@@ -309,6 +333,7 @@ hook_dispatch_main() {
     fi
   done
   HOOK_DISPATCH_PIDS=""
+  _hook_dispatch_unwatch
 
   if ((sig == 0)); then
     _hook_dispatch_cat_stderr "${work}" "${n}"
@@ -374,10 +399,48 @@ _hook_dispatch_cat_stderr() {
   return 0
 }
 
+# The time limit (see the header). Runs as a background subshell. Args: $1=seconds $2=work dir; then
+# the child pids in binding order. At the limit every child still running gets <work>/<i>.late and
+# SIGTERM, and SIGKILL two seconds later if it is still there. _hook_dispatch_unwatch ends it early.
+_hook_dispatch_watch() {
+  local limit="$1" work="$2" pid i=0 late="" naps
+  shift 2
+  # jobs -p, not $!: a stop that lands between a sleep's start and the next line still finds it
+  trap 'naps="$(jobs -p)"; [[ -z "${naps}" ]] || kill ${naps} 2>/dev/null; exit 0' TERM
+  sleep "${limit}" &
+  wait "$!" || true
+  for pid in "$@"; do
+    if kill -0 "${pid}" 2>/dev/null; then
+      : >"${work}/${i}.late"
+      kill -TERM "${pid}" 2>/dev/null || true
+      late+=" ${pid}"
+    fi
+    i=$((i + 1))
+  done
+  [[ -n "${late}" ]] || exit 0
+  sleep 2 &
+  wait "$!" || true
+  for pid in ${late}; do
+    kill -KILL "${pid}" 2>/dev/null || true
+  done
+  exit 0
+}
+
+# Ends the watcher and its sleep. Safe to call twice and with none started.
+_hook_dispatch_unwatch() {
+  local pid="${HOOK_DISPATCH_WATCH:-}"
+  HOOK_DISPATCH_WATCH=""
+  [[ -n "${pid}" ]] || return 0
+  kill -TERM "${pid}" 2>/dev/null || true
+  wait "${pid}" 2>/dev/null || true
+  return 0
+}
+
 # ga_guard_path comes from hook-utils.sh (sourced by the entry script); without it the temp dir is
 # left behind rather than deleted unguarded.
 _hook_dispatch_cleanup() {
   local w="${HOOK_DISPATCH_WORK:-}"
+  _hook_dispatch_unwatch
   declare -F ga_guard_path >/dev/null 2>&1 || return 0
   if ga_guard_path "${w}"; then
     rm -rf -- "${w:?}"
@@ -391,5 +454,6 @@ _hook_dispatch_stop() {
   for pid in ${HOOK_DISPATCH_PIDS:-}; do
     kill -TERM "${pid}" 2>/dev/null || true
   done
+  _hook_dispatch_unwatch
   exit "$1"
 }
