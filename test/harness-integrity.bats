@@ -282,6 +282,61 @@ get_expected_bindings() {
   }
 }
 
+# Rows of get_expected_bindings with every PreToolUse and PostToolUse row replaced by that event's
+# dispatcher, bound with no matcher: the shape wire_hooks writes with [hooks] dispatch = true.
+get_dispatched_bindings() {
+  get_expected_bindings | grep -Ev "^(PreToolUse|PostToolUse)$(printf '\t')"
+  printf 'PreToolUse\tdispatch-pretooluse.sh\t\nPostToolUse\tdispatch-posttooluse.sh\t\n'
+}
+
+@test "a dispatched event expects its dispatcher in place of its rows, and a row beside it reads as doubled" {
+  local -a live=()
+  local line
+  while IFS= read -r line; do live+=("${line}"); done < <(get_dispatched_bindings)
+  write_settings "${live[@]}"
+  run_detector get_hook_binding_drift all
+  [[ "${output}" == "0" ]] || {
+    echo "dispatched shape, count '${output}': ${stderr}"
+    return 1
+  }
+
+  # one event dispatched, the other wired row by row: each is judged by its own shape
+  live=()
+  while IFS= read -r line; do live+=("${line}"); done < <(get_expected_bindings | grep -v "^PreToolUse$(printf '\t')")
+  live+=($'PreToolUse\tdispatch-pretooluse.sh\t')
+  write_settings "${live[@]}"
+  run_detector get_hook_binding_drift all
+  [[ "${output}" == "0" ]] || {
+    echo "mixed shape, count '${output}': ${stderr}"
+    return 1
+  }
+
+  # a row left bound beside the dispatcher that runs it
+  live=()
+  while IFS= read -r line; do live+=("${line}"); done < <(get_dispatched_bindings)
+  live+=($'PreToolUse\tblock-dangerous-commands.sh\tBash')
+  write_settings "${live[@]}"
+  run_detector get_hook_binding_drift all
+  [[ "${output}" == "1" && "${stderr}" == *"binding doubled: PreToolUse block-dangerous-commands.sh (matcher 'Bash') is bound beside dispatch-pretooluse.sh"* ]] || {
+    echo "doubled row, count '${output}': ${stderr}"
+    return 1
+  }
+}
+
+@test "a dispatcher bound under a matcher does not stand in for its event's rows" {
+  # only the matcher-less binding runs for every tool, so only that one replaces the rows
+  local -a live=()
+  local line
+  while IFS= read -r line; do live+=("${line}"); done < <(get_expected_bindings)
+  live+=($'PreToolUse\tdispatch-pretooluse.sh\tBash')
+  write_settings "${live[@]}"
+  run_detector get_hook_binding_drift all
+  [[ "${output}" == "1" && "${stderr}" == *"binding surplus: PreToolUse dispatch-pretooluse.sh (matcher 'Bash')"* ]] || {
+    echo "count '${output}': ${stderr}"
+    return 1
+  }
+}
+
 # Run one detector with the binding-options table replaced by $1 (rows, one per line).
 run_detector_with_options() {
   local rows="$1"
