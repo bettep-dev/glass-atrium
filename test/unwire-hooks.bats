@@ -257,3 +257,28 @@ JSON
   # no backup file was created
   [[ -z "$(find "${TARGET}" -name 'settings.json.ga-backup.*' 2>/dev/null | head -1)" ]]
 }
+
+# ---- quoted commands (the form wire-hooks stores under a HOME with a space) -------------------------
+
+@test "quoted Atrium commands are removed; the user's quoted hook elsewhere is preserved" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  jq -n --arg h "${spaced}" '{
+    hooks: {
+      PreToolUse: [
+        { matcher: "Agent", hooks: [ { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/advisory-spawn-budget.sh\u0027") } ] },
+        { matcher: "Bash", hooks: [ { type: "command", command: ("\"" + $h + "/.claude/hooks/block-dangerous-commands.sh\"") } ] },
+        { matcher: "Bash", hooks: [ { type: "command", command: ("\u0027" + $h + "/my hooks/x.sh\u0027") } ] }
+      ],
+      Stop: [
+        { hooks: [ { type: "command", command: ($h + "/.glass-atrium/hooks/cost-tracker.sh") } ] },
+        { hooks: [ { type: "command", command: "~/.glass-atrium/hooks/queue-listener.sh" } ] }
+      ]
+    } }' >"${SETTINGS}"
+  HOME="${spaced}" run_unwire_sandbox
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c '[ .hooks | to_entries[] | .value[] | .hooks[] | .command ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg c "'${spaced}/my hooks/x.sh'" '[$c]')" ]] || { cat "${SETTINGS}"; return 1; }
+  # Stop held only Atrium commands: its key is pruned
+  [[ "$(jq -r '.hooks | has("Stop")' "${SETTINGS}")" == "false" ]] || { cat "${SETTINGS}"; return 1; }
+}

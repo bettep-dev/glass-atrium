@@ -223,3 +223,29 @@ JSON
   local left=("${SETTINGS}".ga-retire.*)
   [[ -f "${left[0]}" ]]
 }
+
+# ---- quoted commands (the form wire-hooks stores under a HOME with a space) -------------------------
+
+@test "a quoted command of the retired basename goes in either dir; every other quoted command stays" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  jq -n --arg h "${spaced}" '{
+    hooks: {
+      PreToolUse: [
+        { matcher: "Bash", hooks: [ { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/dropped-hook.sh\u0027") } ] },
+        { matcher: "Bash", hooks: [ { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/kept-hook.sh\u0027") } ] },
+        { matcher: "Bash", hooks: [ { type: "command", command: ("\u0027" + $h + "/elsewhere/dropped-hook.sh\u0027") } ] }
+      ],
+      Stop: [
+        { hooks: [ { type: "command", command: ("\"" + $h + "/.claude/hooks/dropped-hook.sh\"") } ] }
+      ]
+    } }' >"${SETTINGS}"
+  HOME="${spaced}" run_retire dropped-hook.sh
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"2 binding-group(s) retired for dropped-hook.sh"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -c '[ .hooks | to_entries[] | .value[] | .hooks[] | .command ]' "${SETTINGS}")" \
+    == "$(jq -cn --arg a "'${spaced}/.glass-atrium/hooks/kept-hook.sh'" --arg b "'${spaced}/elsewhere/dropped-hook.sh'" '[$a, $b]')" ]] || {
+    cat "${SETTINGS}"
+    return 1
+  }
+}
