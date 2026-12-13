@@ -275,7 +275,7 @@ JSON
         { hooks: [ { type: "command", command: "~/.glass-atrium/hooks/queue-listener.sh" } ] }
       ]
     } }' >"${SETTINGS}"
-  HOME="${spaced}" run_unwire_sandbox
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_unwire_sandbox
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "$(jq -c '[ .hooks | to_entries[] | .value[] | .hooks[] | .command ]' "${SETTINGS}")" \
     == "$(jq -cn --arg c "'${spaced}/my hooks/x.sh'" '[$c]')" ]] || { cat "${SETTINGS}"; return 1; }

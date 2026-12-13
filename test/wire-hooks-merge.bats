@@ -422,7 +422,7 @@ run_wire_at_home() {
 
 # is_hook_bound <event> <basename> <matcher> with HOME=$1, read from the sandboxed settings.json.
 bound_at_home() {
-  env HOME="$1" GA_TARGET_HOME="${TARGET}" bash -c '
+  env HOME="$1" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" bash -c '
     set -Eeuo pipefail
     # shellcheck source=/dev/null
     source "$1/lib/ga-core.sh"
@@ -535,7 +535,7 @@ run_stored_commands() {
   # the user's own command is untouched
   [[ "$(jq -r --arg mine "'${spaced}/my-hooks/mine.sh'" '.hooks.PreToolUse[1].hooks[1].command == $mine' "${SETTINGS}")" == "true" ]] || { stored_commands; return 1; }
   [[ -n "$(find "${TARGET}" -name 'settings.json.ga-repoint-backup.*')" ]] || { echo "no backup before the rewrite"; return 1; }
-  HOME="${spaced}" run_stored_commands || return 1
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_stored_commands || return 1
 
   before="$(cat "${SETTINGS}")"
   run_wire_at_home "${spaced}"

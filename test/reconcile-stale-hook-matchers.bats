@@ -310,7 +310,7 @@ JSON
             { type: "command", command: ("\u0027" + $h + "/.glass-atrium/hooks/block-dangerous-commands.sh\u0027") } ] }
       ]
     } }' >"${SETTINGS}"
-  HOME="${spaced}" run_reconcile
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_reconcile
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"1 stale hook command(s) dropped"* ]] || { echo "${output}"; return 1; }
   [[ "$(jq -c '[ .hooks.PreToolUse[] | { m: .matcher, c: [ .hooks[].command ] } ]' "${SETTINGS}")" \

@@ -240,7 +240,7 @@ JSON
         { hooks: [ { type: "command", command: ("\"" + $h + "/.claude/hooks/dropped-hook.sh\"") } ] }
       ]
     } }' >"${SETTINGS}"
-  HOME="${spaced}" run_retire dropped-hook.sh
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_retire dropped-hook.sh
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"2 binding-group(s) retired for dropped-hook.sh"* ]] || { echo "${output}"; return 1; }
   [[ "$(jq -c '[ .hooks | to_entries[] | .value[] | .hooks[] | .command ]' "${SETTINGS}")" \

@@ -212,7 +212,7 @@ JSON
   mkdir -p -- "${spaced}"
   jq -n --arg c "'${spaced}/.glass-atrium/hooks/advisory-spawn-budget.sh'" \
     '{ hooks: { PreToolUse: [ { matcher: "Agent", hooks: [ { type: "command", command: $c } ] } ] } }' >"${SETTINGS}"
-  HOME="${spaced}" run_verify_clean_sandbox
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_verify_clean_sandbox
   [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"1 Atrium hook binding(s) still present"* ]] || { echo "${output}"; return 1; }
 }
