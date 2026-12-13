@@ -1,8 +1,8 @@
 // App-shell viewport — index.html's own declaration, before any script runs: a phone lays the page out at the desktop width; a desktop browser keeps its window width.
-// The Queue route's device-width layout on a phone → test/queue.phone.e2e.test.ts
+// Every route's device-width layout on a phone (app.jsx → setViewport, after this static declaration) → test/app-shell.phone.e2e.test.ts, test/queue.phone.e2e.test.ts
 // Runner: npx tsx --test test/app-shell.viewport.e2e.test.ts
 //
-// Layout width only → every off-origin request is aborted, so no CDN script is fetched.
+// Layout width only → every script request and every off-origin request is aborted, so the width is read before app.jsx rewrites the declaration.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { Browser } from "playwright";
+import type { Browser, Request } from "playwright";
 import { chromium } from "playwright";
 
 import { openPage } from "./lib/page-open.js";
@@ -29,6 +29,11 @@ const DEVICES = [
 let app: FastifyInstance;
 let serverUrl: string;
 let browser: Browser;
+
+// the page's own document and styles only → no script runs, the vendored React and app.jsx included
+function isStaticDeclarationRequest(request: Request): boolean {
+  return request.url().startsWith(serverUrl) && request.resourceType() !== "script";
+}
 
 before(async () => {
   app = Fastify({ logger: false });
@@ -49,7 +54,7 @@ describe("app-shell layout width per device", () => {
       const context = await browser.newContext(device.options);
       try {
         const page = await context.newPage();
-        await page.route("**/*", (route) => (route.request().url().startsWith(serverUrl) ? route.continue() : route.abort()));
+        await page.route("**/*", (route) => (isStaticDeclarationRequest(route.request()) ? route.continue() : route.abort()));
         await openPage(page, `${serverUrl}/`, { waitUntil: "domcontentloaded" });
 
         const layoutWidth = await page.evaluate(() => document.documentElement.clientWidth);

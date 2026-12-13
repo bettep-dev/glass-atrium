@@ -39,6 +39,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`scan_unavailable`) refuses the post.
 - A repeated owner send key matches its stored order only within 24 hours of
   that order; a later repeat is refused with `send_key_expired`.
+- The monitor fits a phone screen on every page, not only Queue: under 640px
+  wide each page lays out at the device width, the sidebar becomes a menu in
+  a top line, and wide tables scroll sideways. Desktop and tablet layouts are
+  unchanged.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

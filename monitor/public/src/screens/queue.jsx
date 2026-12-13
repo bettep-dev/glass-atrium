@@ -206,7 +206,7 @@ function getQueueNavBadge(countState) {
 }
 
 /**
- * The Queue route's viewport declaration on this screen; null keeps the shell's own (index.html).
+ * The phone viewport declaration on this screen, for every route (app.jsx → setViewport); null keeps the shell's own (index.html).
  * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
  */
 function getPhoneViewport(screen) {
