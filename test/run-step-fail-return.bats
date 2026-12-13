@@ -139,7 +139,7 @@ print_step_captures() {
 # drive_db OSS_RC [NAME=VALUE…] — GA_LIB_DIR points ga_init_env's lib source at the real repo (the
 # sandbox root has none). GA_TARGET_HOME, GA_DATA_ROOT, AUTOAGENT_REPORTS_DIR and TMPDIR all resolve
 # inside the sandbox, so no row writes a live path; trailing NAME=VALUE pairs override the defaults (env
-# applies them in order). GA_PG_SOCKET is stripped: an ambient off-/tmp seam trips the DB-setup guard.
+# applies them in order). GA_PG_SOCKET is stripped: an ambient socket setting never re-points a row.
 drive_db() {
   local oss_rc="${1:-6}"
   shift || true
@@ -192,7 +192,7 @@ drive_gate() {
 }
 
 @test "setup_database runs to its marker when the caller exports an off-/tmp GA_PG_SOCKET" {
-  # An ambient socket seam must not reach the driver — the fail-closed DB-setup guard would end it.
+  # An ambient socket setting must not reach the driver — every row runs on the suite's own default.
   export GA_PG_SOCKET="${SANDBOX}/pgsock"
   mkdir -p "${GA_PG_SOCKET}"
   drive_db 0

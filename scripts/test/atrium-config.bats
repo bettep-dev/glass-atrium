@@ -747,3 +747,71 @@ backup_resolve() {
     return 1
   }
 }
+
+# === atrium_pg_socket_dir — the one PostgreSQL socket-directory setting ============================
+# uname is stubbed on PATH so each row names its platform; ATRIUM_PG_SOCKET_CANDIDATES keeps the
+# Linux probe inside WORK (never the host's real socket directories).
+
+# $1 = platform the uname stub answers · $2... = NAME=VALUE environment for the call.
+socket_dir_call() {
+  local os="$1"
+  shift
+  mkdir -p "${WORK}/uname-bin"
+  printf '#!/bin/bash\necho %s\n' "${os}" >"${WORK}/uname-bin/uname"
+  chmod +x "${WORK}/uname-bin/uname"
+  run env -u GA_PG_SOCKET -u ATRIUM_PG_SOCKET_CANDIDATES "$@" PATH="${WORK}/uname-bin:${PATH}" \
+    bash -c 'source "$1"; atrium_pg_socket_dir' _ "${REAL_LIB}"
+}
+
+# a real Unix socket named like a server's.
+serve_pg_socket() {
+  mkdir -p "$1"
+  # bound by a relative name from inside the directory: a long temp path would overflow sun_path.
+  (cd -- "$1" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(".s.PGSQL.5432")')
+}
+
+@test "pg socket dir: macOS default is /tmp" {
+  socket_dir_call Darwin
+  [[ "${status}" -eq 0 && "${output}" == "/tmp" ]]
+}
+
+@test "pg socket dir: macOS ignores the Linux candidates even when one holds a socket" {
+  serve_pg_socket "${WORK}/run-pg"
+  socket_dir_call Darwin ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg"
+  [[ "${status}" -eq 0 && "${output}" == "/tmp" ]]
+}
+
+@test "pg socket dir: GA_PG_SOCKET wins verbatim on every platform" {
+  local os
+  for os in Darwin Linux; do
+    socket_dir_call "${os}" GA_PG_SOCKET="/opt/pg/run" ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg"
+    [[ "${status}" -eq 0 && "${output}" == "/opt/pg/run" ]] || {
+      printf '%s: got %s\n' "${os}" "${output}" >&2
+      return 1
+    }
+  done
+}
+
+@test "pg socket dir: Linux default is /var/run/postgresql ahead of /tmp" {
+  # the shipped candidate order, read without probing: an empty-socket sandbox list of the same shape.
+  grep -qF 'ATRIUM_PG_SOCKET_CANDIDATES:-/var/run/postgresql:/tmp' "${REAL_LIB}"
+  socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
+}
+
+@test "pg socket dir: Linux follows the candidate that holds a server socket" {
+  serve_pg_socket "${WORK}/tmp-pg"
+  socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/tmp-pg" ]]
+  # both present → the earlier candidate wins
+  serve_pg_socket "${WORK}/run-pg"
+  socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
+}
+
+@test "pg socket dir: a regular file named like the socket is not a server socket" {
+  mkdir -p "${WORK}/tmp-pg"
+  : >"${WORK}/tmp-pg/.s.PGSQL.5432"
+  socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
+}

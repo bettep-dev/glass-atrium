@@ -50,9 +50,9 @@ Answer every question below at every executing site, all of them resolving.
 - **Path control** — does `${PG_SOCKET}/.s.PGSQL.5432` resolve to a path OTHER than the live server's socket?
   - The object is that ONE path, not the tree containing it.
   - A unique per-run `mktemp -d` directory PASSES even when it sits under `/tmp`, and the AF_UNIX `sun_path` cap (~104 bytes on macOS) forces `test/uninstall-detached-daemons.bats` there.
-  - What FAILS is `PG_SOCKET` resolving to the live socket's OWN directory — unset (defaults to `/tmp`), or an explicit `/tmp`.
+  - What FAILS is `PG_SOCKET` resolving to the live socket's OWN directory — unset (the platform default: `/tmp` on macOS, the detected directory on Linux), or that directory named explicitly.
   - Which seam sets it depends on how the file loads the code:
-    - `GA_PG_SOCKET`, read ONLY by `ga_init_env` (`lib/ga-env.sh`), where `readonly PG_SOCKET="${GA_PG_SOCKET:-/tmp}"` sits. The freeze fires when `ga_init_env` is CALLED — as the launcher source does — NOT when `lib/ga-env.sh` is sourced.
+    - `GA_PG_SOCKET`, read by `ga_init_env` (`lib/ga-env.sh`) through `atrium_pg_socket_dir` (`scripts/lib/atrium-config.sh`), where `PG_SOCKET` is resolved and made readonly. The freeze fires when `ga_init_env` is CALLED — as the launcher source does — NOT when `lib/ga-env.sh` is sourced.
     - a plain `PG_SOCKET=` assignment, which WORKS in a file that sources a domain lib directly and so never calls `ga_init_env`: nothing made the name readonly there, and exporting `GA_PG_SOCKET` in such a file is inert.
 - **Mechanism binding** — which shell actually runs the function?
   - A same-shell `run <fn>` is bound by shell functions AND by PATH stubs; a child-shell driver is bound ONLY by PATH stubs and EXPORTED environment.
@@ -63,8 +63,8 @@ Answer every question below at every executing site, all of them resolving.
 - **Ambiguous means fail** — an ambiguous site is never argued into a pass.
   - The one escape: prepend a scratch dir of record-only stubs to the PATH of the WHOLE invocation (a PATH stub binds in every child) and run that one file under it; unavailable → stop and report.
     - Known collisions of that whole-invocation run — a not-ok row one causes is an artifact, not a regression:
-      - an exported off-/tmp `GA_PG_SOCKET` trips the fail-closed seam guard `lib/ga-db.sh` → `_require_db_setup_ready` in a suite driving DB setup through `ga_init_env`;
-        - such a suite strips the name from its driver's environment, as `test/run-step-fail-return.bats` → `drive_db` does — never relying on `GA_DB_NAME`, which the guard ignores;
+      - an exported `GA_PG_SOCKET` is handed on to `monitor/scripts/oss-db-setup.sh` by `lib/ga-db.sh` in a suite driving DB setup through `ga_init_env`, so that suite's setup rows run against the scratch directory;
+        - such a suite strips the name from its driver's environment, as `test/run-step-fail-return.bats` → `drive_db` does — never relying on `GA_DB_NAME`, which does not re-point the socket;
       - a record-only `psql` stub prints nothing, so `hooks/test/ephemeral-pg-locale.bats` fails its rows asserting on its ephemeral cluster's `psql` output.
     - A colliding suite that executes neither function runs without the escape; one that executes either stays under this procedure.
 - **Post-condition, independent of all the reading**: record the live server's pid and its socket inode before the run and compare both after. A change in either means something reached it, whatever the file said.

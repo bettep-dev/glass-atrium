@@ -31,7 +31,10 @@ setup() {
   printf '#!/bin/bash\ntouch "%s/createdb-called"\nexit 1\n' "${SANDBOX}" >"${STUB_BIN}/createdb"
   printf '#!/bin/bash\nexit 0\n' >"${STUB_BIN}/npm"
   printf '#!/bin/bash\nexit 0\n' >"${STUB_BIN}/npx"
-  chmod +x "${STUB_BIN}/psql" "${STUB_BIN}/createdb" "${STUB_BIN}/npm" "${STUB_BIN}/npx"
+  # uname answers Darwin unless a row sets FAKE_UNAME: the rows below pin the macOS socket contract
+  # (host=/tmp), and a Linux runner's real uname would resolve the Linux default instead.
+  printf '#!/bin/bash\necho "${FAKE_UNAME:-Darwin}"\n' >"${STUB_BIN}/uname"
+  chmod +x "${STUB_BIN}/psql" "${STUB_BIN}/createdb" "${STUB_BIN}/npm" "${STUB_BIN}/npx" "${STUB_BIN}/uname"
 }
 
 teardown() {
@@ -39,16 +42,33 @@ teardown() {
 }
 
 # run the real script from the fake monitor root with stubbed CLIs.
-# $1 = GA_DB_NAME value ("" = unset, the default path).
+# $1 = GA_DB_NAME value ("" = unset, the default path). GA_PG_SOCKET never leaks in from the caller.
 run_setup() {
   local db_override="$1"
   if [[ -n "${db_override}" ]]; then
-    run env GA_DB_NAME="${db_override}" PATH="${STUB_BIN}:${PATH}" \
+    run env -u GA_PG_SOCKET GA_DB_NAME="${db_override}" PATH="${STUB_BIN}:${PATH}" \
       bash -c "cd \"${FAKE_ROOT}\" && exec bash \"${SETUP_SH}\""
   else
-    run env -u GA_DB_NAME PATH="${STUB_BIN}:${PATH}" \
+    run env -u GA_DB_NAME -u GA_PG_SOCKET PATH="${STUB_BIN}:${PATH}" \
       bash -c "cd \"${FAKE_ROOT}\" && exec bash \"${SETUP_SH}\""
   fi
+}
+
+# run_setup_socket NAME=VALUE… — the default-DB path with extra environment (GA_PG_SOCKET, FAKE_UNAME,
+# ATRIUM_PG_SOCKET_CANDIDATES); createdb records its args so a row can read the socket it was given.
+run_setup_socket() {
+  printf '#!/bin/bash\ncase "$*" in *pg_constraint*) echo 5 ;; *budget_overages*) echo core.budget_overages ;; *pg_indexes*) echo 9 ;; esac\nexit 0\n' >"${STUB_BIN}/psql"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"%s/createdb-args"\nexit 0\n' \
+    "${SANDBOX}" >"${STUB_BIN}/createdb"
+  run env -u GA_DB_NAME -u GA_PG_SOCKET "$@" PATH="${STUB_BIN}:${PATH}" \
+    bash -c "cd \"${FAKE_ROOT}\" && exec bash \"${SETUP_SH}\""
+}
+
+# make_pg_socket DIR — a real Unix socket named like a server's, so the Linux detection has one to find.
+make_pg_socket() {
+  mkdir -p "$1"
+  # bound by a relative name from inside the directory: a long temp path would overflow sun_path.
+  (cd -- "$1" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(".s.PGSQL.5432")')
 }
 
 # Parity-pin side A: the raw-SQL partial-index names the migrations create, and the schemas
@@ -680,4 +700,81 @@ STUB
     echo "teardown without a sandbox wrote: ${output}" >&2
     return 1
   }
+}
+
+# === socket directory: one setting for the probes, createdb and the rendered DATABASE_URL ===========
+
+@test "socket: GA_PG_SOCKET reaches createdb and both rendered URLs" {
+  run_setup_socket GA_PG_SOCKET="/opt/pg/run"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  grep -q '^-h /opt/pg/run glass_atrium$' "${SANDBOX}/createdb-args"
+  grep -q '^-h /opt/pg/run glass_atrium_shadow$' "${SANDBOX}/createdb-args"
+  grep -qF "DATABASE_URL=postgresql://$(id -un)@localhost/glass_atrium?host=/opt/pg/run" "${FAKE_ROOT}/.env"
+  grep -qF "SHADOW_DATABASE_URL=postgresql://$(id -un)@localhost/glass_atrium_shadow?host=/opt/pg/run" "${FAKE_ROOT}/.env"
+}
+
+@test "socket: Linux with no server socket yet uses the first candidate directory" {
+  run_setup_socket FAKE_UNAME=Linux ATRIUM_PG_SOCKET_CANDIDATES="${SANDBOX}/run-pg:${SANDBOX}/tmp-pg"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  grep -qF -- "-h ${SANDBOX}/run-pg glass_atrium" "${SANDBOX}/createdb-args"
+  grep -qF "DATABASE_URL=postgresql://$(id -un)@localhost/glass_atrium?host=${SANDBOX}/run-pg" "${FAKE_ROOT}/.env"
+}
+
+@test "socket: Linux follows the candidate directory that holds a server socket" {
+  make_pg_socket "${SANDBOX}/tmp-pg"
+  run_setup_socket FAKE_UNAME=Linux ATRIUM_PG_SOCKET_CANDIDATES="${SANDBOX}/run-pg:${SANDBOX}/tmp-pg"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  grep -qF -- "-h ${SANDBOX}/tmp-pg glass_atrium" "${SANDBOX}/createdb-args"
+  grep -qF "DATABASE_URL=postgresql://$(id -un)@localhost/glass_atrium?host=${SANDBOX}/tmp-pg" "${FAKE_ROOT}/.env"
+}
+
+@test "socket: macOS keeps /tmp even when a Linux candidate holds a socket" {
+  make_pg_socket "${SANDBOX}/run-pg"
+  run_setup_socket ATRIUM_PG_SOCKET_CANDIDATES="${SANDBOX}/run-pg"
+  [[ "${status}" -eq 0 ]]
+  grep -q '^-h /tmp glass_atrium$' "${SANDBOX}/createdb-args"
+  grep -qF "DATABASE_URL=postgresql://$(id -un)@localhost/glass_atrium?host=/tmp" "${FAKE_ROOT}/.env"
+}
+
+@test "socket: a GA_PG_SOCKET that is not a plain absolute path loud-fails (exit 7) before any DB action" {
+  local bad
+  for bad in "relative/dir" "/tmp/a b" "/tmp/x|y" "/tmp/a&b"; do
+    run_setup_socket GA_PG_SOCKET="${bad}"
+    [[ "${status}" -eq 7 && "${output}" == *"GA_PG_SOCKET="* ]] || {
+      echo "value=${bad} status=${status}: ${output}"
+      return 1
+    }
+    [[ ! -e "${SANDBOX}/createdb-args" && ! -e "${FAKE_ROOT}/.env" ]] || return 1
+  done
+}
+
+@test "socket: GA_PG_SOCKET vs a preserved .env on another socket loud-fails (exit 7) before any DB action" {
+  printf 'DATABASE_URL=postgresql://%s@localhost/glass_atrium?host=/tmp\n' "$(id -un)" >"${FAKE_ROOT}/.env"
+  local before
+  before="$(shasum "${FAKE_ROOT}/.env" | awk '{print $1}')"
+  run_setup_socket GA_PG_SOCKET="/var/run/postgresql"
+  [[ "${status}" -eq 7 ]]
+  [[ "${output}" == *"host=/tmp"* ]]
+  [[ ! -e "${SANDBOX}/createdb-args" ]]
+  [[ "$(shasum "${FAKE_ROOT}/.env" | awk '{print $1}')" == "${before}" ]]
+}
+
+@test "socket: GA_PG_SOCKET matching the preserved .env passes the guard" {
+  printf 'DATABASE_URL=postgresql://%s@localhost/glass_atrium?host=/var/run/postgresql\n' "$(id -un)" \
+    >"${FAKE_ROOT}/.env"
+  run_setup_socket GA_PG_SOCKET="/var/run/postgresql"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  grep -q '^-h /var/run/postgresql glass_atrium$' "${SANDBOX}/createdb-args"
 }

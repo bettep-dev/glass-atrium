@@ -50,13 +50,12 @@ ga_init_env() {
   readonly CONFIG_TOML="${GA_CONFIG_TOML:-${GA_ROOT}/config.toml}"
 
   # DB bootstrap — fresh-machine path delegates to the monitor's own setup script (createdb + .env + npm ci
-  # + prisma generate/deploy, each idempotent). DB_NAME / PG_SOCKET mirror the script's constants (peer-auth
-  # Unix socket). GA_DB_NAME points the presence probe AND the delegated setup at a throwaway DB (sandbox/CI),
-  # flowing through to oss-db-setup.sh unchanged (GA_* override pattern).
+  # + prisma generate/deploy, each idempotent). DB_NAME mirrors the script's constant. GA_DB_NAME points the
+  # presence probe AND the delegated setup at a throwaway DB (sandbox/CI), flowing through to
+  # oss-db-setup.sh unchanged (GA_* override pattern).
   readonly DB_SETUP_SCRIPT="${GA_ROOT}/monitor/scripts/oss-db-setup.sh"
   readonly DB_NAME="${GA_DB_NAME:-glass_atrium}"
-  # GA_PG_SOCKET is a TEST SEAM (default /tmp): lets a test redirect the socket dir so clear_unmanaged_pg_orphan's rm can never target the live /tmp socket. Unset → /tmp, production byte-identical (mirrors the GA_* override pattern).
-  readonly PG_SOCKET="${GA_PG_SOCKET:-/tmp}"
+  # PG_SOCKET (the peer-auth socket directory) is resolved after the shared libs load, further down.
 
   # launchd plist render — file-write ONLY (never launchctl). Output dir is the
   # renderer's GA_PLIST_OUT default (<GA root>/rendered/launchd, git-ignored) or
@@ -365,6 +364,13 @@ ga_init_env() {
     # shellcheck source=/dev/null
     source "${LIB_DIR}/${_e5_lib}"
   done
+
+  # PG_SOCKET — the PostgreSQL peer-auth socket directory, from the one resolver every shell consumer shares
+  # (atrium_pg_socket_dir): GA_PG_SOCKET when set, else /tmp on macOS and the detected directory (default
+  # /var/run/postgresql) on Linux. The DB setup this engine delegates to receives the same value. A suite
+  # sets GA_PG_SOCKET to a scratch directory so clear_unmanaged_pg_orphan can never reach a live socket.
+  PG_SOCKET="$(atrium_pg_socket_dir)"
+  readonly PG_SOCKET
 
   # fakechat port-cleanup lib — the shared, STRICTLY PORT-SCOPED fakechat_free_port
   # helper consumed by kill_daemon_tmux_sessions (retirement routine + uninstall teardown) to reap

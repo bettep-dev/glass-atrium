@@ -30,6 +30,8 @@
 
 import sys
 
+import _pg_connect  # noqa: F401 — importing it hands the socket-directory setting to libpq (PGHOST)
+
 EXIT_OK = 0
 EXIT_IMPORT_ERR = 3       # psycopg driver unavailable — silent degrade to .md fallback
 EXIT_DB_UNREACHABLE = 5   # connect/query failed — 1-line stderr note, degrade to fallback
