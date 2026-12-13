@@ -19,6 +19,7 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REPO_ONLY_PATHS='install.sh
 scripts/publish-release.sh
 ruff.toml
+mypy.ini
 .github/workflows/ci.yml
 .github/workflows/release.yml
 .github/actions/install-playwright-chromium/action.yml
