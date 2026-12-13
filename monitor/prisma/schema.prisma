@@ -21,9 +21,9 @@ datasource db {
 // Enums
 // ============================================================================
 
-/// daily-restart 데몬이 05:00 KST wiki 세션 context reset 담당.
-/// daemon_runs PK (run_date, daemon_name) 공유로 autoagent/wiki 양 역할 행이 같은
-/// 'daily-restart' 이름으로 상호 덮어씀 → 역할 한정 2종으로 식별 분리 (구 값은 과거 행 전용).
+/// The daily-restart daemon handles the 05:00 KST wiki session context reset.
+/// Sharing the daemon_runs PK (run_date, daemon_name), rows for the autoagent/wiki roles overwrote each other under the same
+/// 'daily-restart' name → separated into 2 role-specific values (the old value is for historical rows only).
 enum DaemonType {
   autoagent
   wiki
@@ -40,13 +40,13 @@ enum DaemonStatus {
   error
   missing
   stale
-  /// Claude Max quota 소진으로 daemon prompt 호출 실패 — user-domain 이므로 alert 억제 대상
+  /// daemon prompt call failed because the Claude Max quota ran out — user-domain, so alerts are suppressed
   quota_exceeded
-  /// patch 생성은 성공했으나 apply stage 가 중단(green-suite gate exit 16 등) — 'partial'(패치
-  /// 생성 부분실패)과 분리해야 두 신호를 구분 가능. cycle driver 가 apply rc 를 합성해 기록.
+  /// Patch generation succeeded but the apply stage aborted (green-suite gate exit 16 etc.) — must be separate from 'partial' (partial
+  /// patch generation failure) to tell the two signals apart. The cycle driver composes the apply rc into the record.
   apply_failed
-  /// apply script 부재/실행권한 상실로 stage 자체가 실행 불가 — 실패가 아닌 '불가용' 신호이므로
-  /// 'apply_failed'(실행 후 중단)와 분리. 미분리 시 rc 0 이 'ok' 로 합성되어 false green.
+  /// The stage can't run at all because the apply script is missing/lost its exec permission — an 'unavailable' signal, not a failure, so
+  /// separate from 'apply_failed' (aborted after running). Without the split, rc 0 is composed as 'ok' → false green.
   apply_unavailable
 
   @@schema("core")
@@ -56,8 +56,8 @@ enum CostGuardState {
   ok
   warn
   block
-  /// 401/credential 인증 실패 등 인프라 결함 — usage/spend 가 아닌 fault 신호이므로
-  /// 'warn'(사용량 알림)과 분리 (오분류 차단: auth 실패를 'Spending guard'로 표시 금지).
+  /// Infrastructure fault such as a 401/credential auth failure — a fault signal, not usage/spend, so
+  /// separate from 'warn' (usage alert) (prevents misclassification: never show an auth failure as 'Spending guard').
   infra_fault
 
   @@schema("core")
@@ -211,7 +211,7 @@ enum HookErrorKind {
   @@schema("core")
 }
 
-// 2026-05-19 (wave-alert-removal): AlertSeverity enum 제거 — alert subsystem 폐기.
+// 2026-05-19 (wave-alert-removal): AlertSeverity enum removed — alert subsystem retired.
 
 /// Source: plan §3.4 audit_log.result_code enum
 enum AuditResultCode {
@@ -231,14 +231,14 @@ enum AutoagentDecision {
   @@schema("monitor")
 }
 
-/// 문서 작업 단계 (workflow — group cascade 대상 · doc_status = "현재 작업 상태").
-/// 5단계 vocabulary — 화면 표기는 한국어, 저장 토큰은 영문 snake:
-///   doc_review 문서 검증 · implementing 구현중 · impl_review 구현 검증 ·
-///   impl_done 구현 완료 · done 종료
-///   - 구현 3단계는 optional — doc_review → done 만 모든 문서가 지나는 edge
-///   - 순서는 화면 affordance 일 뿐 · 서버는 임의 단계 간 전이를 허용
-/// progress = 폐기된 in-flight 토큰 — enum 에 잔존 (PG 는 ADD VALUE 의 역연산이 없음).
-///   - write alias 로 계속 수락 · 저장된 값은 read 시 doc_review 로 정규화 (행 drop 금지)
+/// Document work stage (workflow — subject to group cascade · doc_status = "current work state").
+/// 5-stage vocabulary — shown on screen as English labels, stored as English snake tokens:
+///   doc_review Doc review · implementing Implementing · impl_review Impl review ·
+///   impl_done Impl done · done Done
+///   - the 3 implementation stages are optional — doc_review → done is the only edge every document passes
+///   - the order is only a screen affordance · the server allows transitions between any stages
+/// progress = retired in-flight token — remains in the enum (PG has no inverse of ADD VALUE).
+///   - still accepted as a write alias · stored values are normalized to doc_review on read (no row drop)
 enum DocStatus {
   progress
   done
@@ -389,21 +389,21 @@ model Outcome {
   // Wave 15 fix: outcome-record.sh:373-417 computes attribution provenance
   // (agent-id-missing / cron-derived / completion-missing / etc.) — persistence
   // wire-up was missing → learning-aggregator.py:374-389 always saw empty string.
-  // Wave 2026-05-14 (plan doc 1012 P2) → 2026-05-29 (e5f3) — CHECK constraint NOT VALID, 9종 캐노니컬:
+  // Wave 2026-05-14 (plan doc 1012 P2) → 2026-05-29 (e5f3) — CHECK constraint NOT VALID, 9 canonical values:
   //   - hook-input             : default — happy path
-  //   - cron-derived           : autoagent-cron / wiki-daily-compile 등 5개 cron
-  //   - agent-id-missing       : Python label-clarification 분기
-  //   - subagent-stop-missing  : R1 인스트루멘테이션 라벨
-  //   - completion-missing     : [COMPLETION] block 부재 감지 (관측 라벨)
-  //   - conversation-only      : Tier-3 fallback — turn 0 tool_use (노이즈 식별)
-  //   - truncated_completion   : Tier-2 fallback — open tag + close tag 부재 (실 truncation)
-  //   - completion-synthesized : block 부재 → outcome-record.sh 결정론 합성 record (복구 산출물 · 2026-05-29 추가)
-  //   - budget-truncation      : subagent 예산 초과 truncation 라벨 (dual-write source · 9번째 값)
-  //   - structuredoutput-derived   : schema-mode terminal StructuredOutput, [COMPLETION] 부재 → 합성 done/low (10번째 값)
-  //   - structuredoutput-completion: SO input completion_block 필드에서 복구한 writer [COMPLETION] block (writer-emitted · 11번째 값)
-  // String? 유지 (Prisma enum 미도입). CHECK 는 migration 이 아닌 oss-db-setup.sh post-deploy
-  // raw-SQL 로 DB-side 적용 (applied baseline SQL 수정 시 checksum drift → 회피). Nullable:
-  // historical rows pre-2026-05-09 legitimately have NULL (NOT VALID 가 면제).
+  //   - cron-derived           : 5 crons such as autoagent-cron / wiki-daily-compile
+  //   - agent-id-missing       : Python label-clarification branch
+  //   - subagent-stop-missing  : R1 instrumentation label
+  //   - completion-missing     : detects a missing [COMPLETION] block (observation label)
+  //   - conversation-only      : Tier-3 fallback — turn 0 tool_use (noise identification)
+  //   - truncated_completion   : Tier-2 fallback — open tag + missing close tag (real truncation)
+  //   - completion-synthesized : block missing → deterministic record synthesized by outcome-record.sh (recovery output · added 2026-05-29)
+  //   - budget-truncation      : subagent budget-exceeded truncation label (dual-write source · 9th value)
+  //   - structuredoutput-derived   : schema-mode terminal StructuredOutput, [COMPLETION] missing → synthesized done/low (10th value)
+  //   - structuredoutput-completion: writer [COMPLETION] block recovered from the SO input completion_block field (writer-emitted · 11th value)
+  // Kept as String? (no Prisma enum). The CHECK is applied DB-side via oss-db-setup.sh post-deploy
+  // raw SQL rather than a migration (editing applied baseline SQL causes checksum drift → avoided). Nullable:
+  // historical rows pre-2026-05-09 legitimately have NULL (exempted by NOT VALID).
   attributionSource String?       @map("attribution_source")
   summary           String
   reviewFlag        Boolean       @default(false) @map("review_flag")
@@ -463,13 +463,13 @@ model Outcome {
   // The recorder's own correction-detector verdict, stored beside the agent-emitted
   // correction fields and independent of them.
   userCorrectionDetected Boolean? @map("user_correction_detected")
-  // TRUE = 오염 윈도우 격리 행 (2026-05-24 .. 2026-06-06 18:04 KST · metric_pass=false ·
-  // grader_verdict NULL) — 학습 파이프라인 소비자가 제외해야 할 quarantine 플래그.
-  // raw-SQL 런북(maintenance/poisoned-window-quarantine)만 set — writer/grader 미기입.
+  // TRUE = row quarantined in the contamination window (2026-05-24 .. 2026-06-06 18:04 KST · metric_pass=false ·
+  // grader_verdict NULL) — quarantine flag that learning-pipeline consumers must exclude.
+  // Set only by the raw-SQL runbook (maintenance/poisoned-window-quarantine) — not written by writer/grader.
   poisonedWindow    Boolean       @default(false) @map("poisoned_window")
-  // NULL = 아직 열린(open) 행 — done_with_concerns amber 배지가 "현재 열림"을 뜻하도록
-  // 하는 유일한 상태 축. 운영자/오케스트레이터의 사후 종결 액션(PATCH /:id/close)만
-  // 기록하며 writer emit 계약과 무관. 집계 쿼리는 이 컬럼을 소비하지 않음.
+  // NULL = row still open — the only state axis that makes the done_with_concerns amber badge mean
+  // "currently open". Records only the operator/orchestrator's after-the-fact close action (PATCH /:id/close)
+  // and is unrelated to the writer emit contract. Aggregate queries don't consume this column.
   closedAt          DateTime?     @map("closed_at") @db.Timestamptz(6)
   insertedAt        DateTime      @default(now()) @map("inserted_at") @db.Timestamptz(6)
 
@@ -523,7 +523,7 @@ model LearningLog {
   status               LearningStatus
   approvalTier         ApprovalTier   @map("approval_tier")
   lastUpdated          DateTime       @map("last_updated") @db.Timestamptz(6)
-  /// 2026-05-04 #26-pre: status 전이 audit 컬럼. PATCH /api/learning/patterns/:id/status 활성화 (사용자 명시 §8 권한 가드).
+  /// 2026-05-04 #26-pre: status transition audit column. Enables PATCH /api/learning/patterns/:id/status (explicit user §8 permission guard).
   lastTransitionAt     DateTime?      @map("last_transition_at") @db.Timestamptz(6)
   lastTransitionReason String?        @map("last_transition_reason") @db.VarChar(500)
   // Written by learning-aggregator.py → upsert_learning_pattern. NULL = keyless pattern.
@@ -553,14 +553,14 @@ model DaemonRun {
   patchesRejectCount Int?            @map("patches_reject_count")
   deadlinksCount     Int?            @map("deadlinks_count")
   dedupCount         Int?            @map("dedup_count")
-  // 위키 일일 컴파일 사이클 결과 — 04:00 wiki-daily-compile.sh 가 기록,
-  // 04:30 _pg_push_wiki_cycle.py upsert 시 미포함 → NULL 보존 (partial-upsert 안전)
+  // Wiki daily compile cycle result — written by wiki-daily-compile.sh at 04:00,
+  // not included in the 04:30 _pg_push_wiki_cycle.py upsert → NULL preserved (partial-upsert safe)
   compiledCount      Int?            @map("compiled_count")
   compiledTotal      Int?            @map("compiled_total")
   compileMs          BigInt?         @map("compile_ms")
-  // apply 단계 health 합성(compose)의 출처 — 'composed:<token>' | 'declined:<직전 status>'.
-  // nullable 필수: 컬럼 도입 이전 row 는 "합성됨"이 아니라 "기록 없음"으로 읽혀야 한다
-  // (partial-upsert 관례와 동일 — 미포함 시 NULL 보존)
+  // Source of the apply-stage health composition — 'composed:<token>' | 'declined:<previous status>'.
+  // Must be nullable: rows from before the column existed must read as "no record", not "composed"
+  // (same as the partial-upsert convention — NULL preserved when not included)
   applyStatusProvenance String?      @map("apply_status_provenance") @db.VarChar(64)
   notes              String?
   insertedAt         DateTime        @default(now()) @map("inserted_at") @db.Timestamptz(6)
@@ -1033,7 +1033,7 @@ model WikiDirtyFlag {
 // ============================================================================
 // Schema: monitor (web app's own state — audit, decisions, documents)
 // 2026-05-19 (wave-alert-removal): Alert · AlertInhibition · AlertArchive ·
-// AlertRule · AlertCadenceState 5개 model 제거 — alert subsystem 폐기.
+// AlertRule · AlertCadenceState 5 models removed — alert subsystem retired.
 // ============================================================================
 
 /// Source: monitor web write actions (per plan §3.4 monitor.audit_log —
@@ -1093,117 +1093,117 @@ model AutoagentDecisionRecord {
   @@schema("monitor")
 }
 
-/// 책임 단위:
-///   - 메타 = DB · 본문 = FS (ADR-1 하이브리드) — html_path 만 저장 · body blob 없음
-///   - HTML SoT (ADR-3) — content_hash 는 SHA256(HTML 본문) · last_synced_at = 사본 재생성 시각
-///   - 검색 인덱스 = tsvector(GIN) + pg_trgm(wiki.gin_trgm_ops 재사용 · monitor 스키마 한정 인덱스)
-///   - indexable_text = 앱 레이어가 HTML→plaintext 추출 후 채움 (Postgres GENERATED 불가 — 변환은 app 책임)
+/// Units of responsibility:
+///   - meta = DB · body = FS (ADR-1 hybrid) — only html_path is stored · no body blob
+///   - HTML SoT (ADR-3) — content_hash is SHA256(HTML body) · last_synced_at = copy regeneration time
+///   - search index = tsvector(GIN) + pg_trgm (reuses wiki.gin_trgm_ops · index limited to the monitor schema)
+///   - indexable_text = filled by the app layer after HTML→plaintext extraction (Postgres GENERATED not possible — conversion is the app's job)
 ///
-/// Note: tsvector `ts` 칼럼 + GIN 인덱스(`monitor_documents_ts_gin`,
-/// `monitor_documents_*_trgm`) 는 raw SQL appendix 로 추가됨
-/// (wiki.notes 와 동일 패턴 — Prisma DSL 은 GENERATED tsvector + gin_trgm_ops 를 표현 못 함).
+/// Note: the tsvector `ts` column + GIN indexes (`monitor_documents_ts_gin`,
+/// `monitor_documents_*_trgm`) are added via a raw SQL appendix
+/// (same pattern as wiki.notes — the Prisma DSL can't express GENERATED tsvector + gin_trgm_ops).
 model ClaudedDoc {
   id            BigInt    @id @default(autoincrement())
-  // 폐기된 prefix 분류의 잔존 데이터 — 앱이 더 이상 읽거나 쓰지 않음 (기존 행 backfill 보존 · 신규 행 NULL)
+  // Leftover data of the retired prefix classification — the app no longer reads or writes it (existing rows' backfill kept · new rows NULL)
   legacyPrefix  String?   @map("legacy_prefix")
   title         String
   author        String    @db.VarChar(64)
   createdAt     DateTime  @map("created_at") @db.Timestamptz(6)
   // Wave 3-2a follow-up (CID 2026-05-22T1135_doc-mgmt-enhance_a1b2) —
-  //   doc_type 컬럼 DROP (선행 migration) + DocType enum DROP (본 sub-cycle)
-  //   server route 의 60+ doc_type / DocTypeLiteral reference 전량 제거 후 enum 안전 DROP
-  // SHA256(HTML 본문) — ADR-3 SoT 무결성 검증 키 · 64자 hex
+  //   doc_type column DROP (earlier migration) + DocType enum DROP (this sub-cycle)
+  //   enum safely DROPped after removing all 60+ doc_type / DocTypeLiteral references in server routes
+  // SHA256(HTML body) — ADR-3 SoT integrity check key · 64-char hex
   contentHash   String    @map("content_hash") @db.VarChar(64)
-  // ADR-1 하이브리드 — monitor/data/documents/{id}.html 형식 절대 경로
+  // ADR-1 hybrid — absolute path of the form monitor/data/documents/{id}.html
   htmlPath      String    @map("html_path")
-  // 폐기된 사본 경로의 잔존 컬럼 — 항상 NULL · 계약 호환성 위해 보존 (앱이 더 이상 읽거나 쓰지 않음)
+  // Leftover column of the retired copy path — always NULL · kept for contract compatibility (the app no longer reads or writes it)
   mdCopyPath    String?   @map("md_copy_path")
-  // ADR-2 검색 인덱스 원천 — title + HTML 태그 제거 plaintext (앱 레이어 채움)
+  // ADR-2 search index source — title + HTML-tag-stripped plaintext (filled by the app layer)
   indexableText String    @map("indexable_text")
-  // ADR-3 사본 정합성 — html_path 기준 마지막 사본 생성 시각 · 사본 없으면 NULL
+  // ADR-3 copy consistency — time of the last copy generated from html_path · NULL if there is no copy
   lastSyncedAt  DateTime? @map("last_synced_at") @db.Timestamptz(6)
-  // 노출 비트 — 'exposed'/'hidden' 으로 목록·검색 노출 여부만 결정 · NULL = 미지정(read 시 exposed fallback)
-  //   - 레거시 값(public·ops → exposed · agent-only → hidden)은 backfill 없이 read-time 정규화
+  // Exposure bit — 'exposed'/'hidden' decides only list/search exposure · NULL = unspecified (exposed fallback on read)
+  //   - legacy values (public·ops → exposed · agent-only → hidden) are normalized at read time without backfill
   audience      String?   @db.VarChar(16)
-  // 행 입력 시각 — created_at 과 분리(에이전트 작성일 ≠ DB 적재일 가능성)
+  // Row insert time — separate from created_at (agent authoring date ≠ DB load date is possible)
   insertedAt    DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
-  // Phase 1b (plan doc#1789 rev2 ADR-4 R1): 본 문서가 대체(supersede)한 이전 버전 ID.
-  //   - NULL = chain root (전임자 없음 — 신규 작성본 또는 최초 버전)
-  //   - 값 존재 = 본 행이 supersedes_id 가 가리키는 행의 후속 버전 (Phase 2 에서 채택 시점 transition)
-  //   - Wave 3-2a follow-up — DocType.superseded enum 폐지 후 transition target = doc_status='done'
+  // Phase 1b (plan doc#1789 rev2 ADR-4 R1): ID of the previous version this document superseded.
+  //   - NULL = chain root (no predecessor — a newly written piece or the first version)
+  //   - value present = this row is the successor version of the row supersedes_id points to (transition at adoption time in Phase 2)
+  //   - Wave 3-2a follow-up — after retiring the DocType.superseded enum, transition target = doc_status='done'
   supersedesId  BigInt?   @map("supersedes_id")
-  // 문서 작업 단계 — DocStatus 5단계 · NOT NULL DEFAULT doc_review (신규 문서 = 문서 검증).
-  //   - 폐기된 progress 행은 doc_review 로 backfill · 토큰 자체는 alias 로 잔존 (enum 주석 참조)
-  //   - Phase B handleUpdate: same folder_id 행 cascade (app-layer single-statement CTE — DB trigger 미채택)
-  //   - cascade 범위는 terminal transition 한정 — root 종료 시에만 chain 전체, 그 외 단독 행
+  // Document work stage — DocStatus 5 stages · NOT NULL DEFAULT doc_review (new document = Doc review).
+  //   - retired progress rows are backfilled to doc_review · the token itself remains as an alias (see the enum comment)
+  //   - Phase B handleUpdate: cascade over rows with the same folder_id (app-layer single-statement CTE — no DB trigger)
+  //   - cascade scope limited to terminal transitions — the whole chain only when the root ends, otherwise the single row
   docStatus     DocStatus @default(doc_review) @map("doc_status")
-  // 마지막 상태 변경을 수행한 모델 id — NULL = unknown (화면이 unknown 으로 렌더 · 자리표시 금지).
-  //   - 운영자 본인의 조작은 예약 리터럴로 기록 — 모델 id 와 구분해 렌더
-  //   - 상태 write 마다 caller 가 공급 · 타임스탬프/actor 컬럼 미도입 (surface area 최소)
+  // id of the model that performed the last state change — NULL = unknown (the screen renders unknown · no placeholders).
+  //   - the operator's own actions are recorded with a reserved literal — rendered distinctly from model ids
+  //   - supplied by the caller on every state write · no timestamp/actor columns (minimal surface area)
   lastStatusModel String? @map("last_status_model") @db.VarChar(128)
-  // Phase A (사용자 directive 1·3·4) — 그룹 식별자 (NULL = ungrouped).
-  //   - 같은 folder_id 값 보유 행 = 같은 그룹 · 대제목 = 그룹 내 MAX(created_at) 행의 title
-  //   - 50 group/page pagination (CTE/window function — Part 2 §1 채택 D-pattern UNION ALL)
-  //   - 자기참조 FK (group root 행의 id 를 가리키는 패턴 — 별도 group 테이블 미생성, surface area 최소)
-  //   - onDelete: SetNull (group root 삭제 시 그룹 단절 · NOT CASCADE — silent 그룹 전체 삭제 위험 차단)
+  // Phase A (user directive 1·3·4) — group identifier (NULL = ungrouped).
+  //   - rows holding the same folder_id value = the same group · headline = title of the MAX(created_at) row in the group
+  //   - 50 group/page pagination (CTE/window function — Part 2 §1 adopted D-pattern UNION ALL)
+  //   - self-referencing FK (pattern pointing at the group root row's id — no separate group table, minimal surface area)
+  //   - onDelete: SetNull (deleting the group root breaks the group · NOT CASCADE — avoids silently deleting a whole group)
   folderId      BigInt?   @map("folder_id")
-  // Group display order (CID 2026-06-01T1145_group-order-db_b1a2) — 그룹 내 명시적 정렬 순서.
-  //   - NULLABLE: NULL = 미설정 (callers fall back to created_at 정렬) · 값 = 0-based 그룹 내 순서
-  //   - ungrouped 행(folder_id IS NULL)은 항상 NULL — 단일 멤버 그룹은 순서 개념 무의미
-  //   - drag-and-drop reorder UI/API 가 후속 cycle 에서 본 컬럼에 explicit 값 기록 (본 cycle = DB layer only)
-  //   - backfill: 기존 그룹 행을 folder_id 별 created_at ASC 0-based 채움 (현재 시각 순서 보존)
+  // Group display order (CID 2026-06-01T1145_group-order-db_b1a2) — explicit sort order within a group.
+  //   - NULLABLE: NULL = unset (callers fall back to created_at ordering) · value = 0-based order within the group
+  //   - ungrouped rows (folder_id IS NULL) are always NULL — ordering is meaningless for single-member groups
+  //   - a drag-and-drop reorder UI/API writes explicit values to this column in a later cycle (this cycle = DB layer only)
+  //   - backfill: existing group rows filled 0-based by created_at ASC per folder_id (preserves current time order)
   displayOrder  Int?      @map("display_order")
 
-  // 자기참조 양방향 named relation — "DocRevisionChain" (전임/후임 관계 단일 의미축)
-  //   - predecessor: 본 행이 대체한 이전 버전 (0..1 — supersedes_id 가 가리키는 행)
-  //   - successors: 본 행을 대체하는 후속 버전 목록 (0..N — 본 행의 id 를 supersedes_id 로 갖는 행들)
-  //   - onDelete: SetNull (전임 삭제 시 chain 단절 · NOT CASCADE — silent 다중 삭제 위험 차단)
-  //   - onUpdate: Cascade (BigInt PK 변경은 통상 발생하지 않으나 안전망)
+  // Self-referencing bidirectional named relation — "DocRevisionChain" (single semantic axis of predecessor/successor)
+  //   - predecessor: the previous version this row superseded (0..1 — the row supersedes_id points to)
+  //   - successors: list of later versions superseding this row (0..N — rows whose supersedes_id is this row's id)
+  //   - onDelete: SetNull (deleting the predecessor breaks the chain · NOT CASCADE — avoids silent multi-row deletes)
+  //   - onUpdate: Cascade (BigInt PK changes don't normally happen, but as a safety net)
   predecessor   ClaudedDoc?  @relation("DocRevisionChain", fields: [supersedesId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   successors    ClaudedDoc[] @relation("DocRevisionChain")
-  // Phase A — folder 자기참조 양방향 named relation ("DocFolderGroup")
-  //   - folderParent: 본 행이 속한 그룹의 root (0..1 — folder_id 가 가리키는 행)
-  //   - folderMembers: 본 행을 root 로 가리키는 멤버 행들 (0..N — 본 행의 id 를 folder_id 로 갖는 행들)
-  //   - 의미축 분리: DocRevisionChain 은 lifecycle 직렬 · DocFolderGroup 은 동일 작업 묶음 병렬
+  // Phase A — folder self-referencing bidirectional named relation ("DocFolderGroup")
+  //   - folderParent: root of the group this row belongs to (0..1 — the row folder_id points to)
+  //   - folderMembers: member rows pointing at this row as root (0..N — rows whose folder_id is this row's id)
+  //   - separate semantic axes: DocRevisionChain is lifecycle-serial · DocFolderGroup is a parallel bundle of the same work
   folderParent  ClaudedDoc?  @relation("DocFolderGroup", fields: [folderId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   folderMembers ClaudedDoc[] @relation("DocFolderGroup")
 
-  // 단일 콘텐츠 1행 — 동일 SHA256 본문 중복 적재 차단 (멱등성)
+  // One row per content — blocks loading the same SHA256 body twice (idempotency)
   @@unique([contentHash], map: "monitor_documents_hash_uniq")
-  // 목록 화면 작성일 역순 정렬 — 폐기된 (prefix, created_at) 복합 인덱스의 정렬 기능 대체
+  // List screen sorted by authoring date descending — replaces the sort role of the retired (prefix, created_at) composite index
   @@index([createdAt(sort: Desc)], map: "monitor_documents_created_idx")
-  // 작성자 facet
+  // Author facet
   @@index([author, createdAt(sort: Desc)], map: "monitor_documents_author_created_idx")
-  // Wave 3C — monitor_documents_type_created_idx DROP (docType 컬럼 제거 의존 cascade)
-  // Phase 1b partial index — revision chain 조회 (NULL 다수 → partial 로 storage + write cost 절감,
-  // outcomes_style_ref_agent_ts_idx 선례 동일 패턴).
-  // Note: Prisma DSL 은 WHERE 절 partial index 미지원 → migration SQL 에서만 정의
-  // (plain @@index 선언 시 migrate diff 가 partial predicate 를 drop 하고 full index 로 재생성).
+  // Wave 3C — monitor_documents_type_created_idx DROP (cascade dependent on removing the docType column)
+  // Phase 1b partial index — revision chain lookup (mostly NULL → partial saves storage + write cost,
+  // same pattern as the outcomes_style_ref_agent_ts_idx precedent).
+  // Note: the Prisma DSL doesn't support partial indexes with WHERE clauses → defined only in migration SQL
+  // (declaring a plain @@index makes migrate diff drop the partial predicate and recreate a full index).
   // Phase A partial indexes (migration 20260522165155):
   //   - monitor_documents_folder_id_idx ON (folder_id) WHERE folder_id IS NOT NULL
   //     → Phase B handleUpdate cascade WHERE folder_id = $1 (EXPLAIN: Index Scan, 0.146 ms)
   //   - monitor_documents_folder_created_idx ON (folder_id, created_at DESC, id DESC)
   //     WHERE folder_id IS NOT NULL
   //     → Phase B handleList group-page (Part 2 §1 D-pattern split-path UNION ALL · 1.912 ms @5000 rows)
-  //   - 두 인덱스 동일 partial predicate · 첫 번째는 cascade UPDATE 의 lightweight lookup, 두 번째는
-  //     list query 의 sort-aware covering — 분리 정당 (composite 단독으로 leading column equality 가능
-  //     하나 Postgres planner 가 cascade UPDATE 의 단순 lookup 에는 단일 컬럼 index 우선 선택).
+  //   - both indexes share the same partial predicate · the first is the lightweight lookup for the cascade UPDATE, the second is
+  //     the sort-aware covering for the list query — the split is justified (the composite alone allows leading column equality,
+  //     but the Postgres planner prefers a single-column index for the cascade UPDATE's simple lookup).
   // group-order partial index (migration 20260601114500 · CID 2026-06-01T1145_group-order-db_b1a2):
   //   - monitor_documents_folder_order_idx ON (folder_id, display_order) WHERE folder_id IS NOT NULL
-  //     → 후속 reorder API 의 group-member explicit-order 조회 (ORDER BY folder_id, display_order)
-  //   - 동일 partial predicate (folder_id IS NOT NULL) — 위 두 인덱스와 동일 convention
-  //   - Prisma DSL WHERE-절 partial 미지원 → @@index 미선언 · migration SQL 에서만 정의 (위 Note 동일).
+  //     → group-member explicit-order lookup for the later reorder API (ORDER BY folder_id, display_order)
+  //   - same partial predicate (folder_id IS NOT NULL) — same convention as the two indexes above
+  //   - Prisma DSL doesn't support WHERE-clause partials → no @@index declared · defined only in migration SQL (same as the Note above).
   @@map("documents")
   @@schema("monitor")
 }
 
 /// Source: monitor settings screen "Models & budgets" (per model-config spec doc 36166 D1 — key-value store)
-/// 1행 = 도메인별 모델 지정('model.*') 또는 daemon per-call hard-cap budget('budget.*').
-///   - DB = UI SoT — daemon-config.json 은 PUT write-through 로 렌더되는 소비자 뷰 (D2)
-///   - budget.* 값은 trailing-zero 보존 문자열 ('0.50' ≠ 0.5 — daemon-config.json loader 계약 ·
-///     daemon_cycle 이 `claude -p --max-budget-usd <value>` 로 verbatim 전달)
-///   - 'inherit' = 해당 surface 에 명시 모델 없음 (frontmatter model 라인 / REPL 키 부재·제거)
-///   - settings.json 쓰기 경로 없음 — orchestrator 도메인 = display-only (D5 harness-path 보호)
+/// 1 row = per-domain model assignment ('model.*') or daemon per-call hard-cap budget ('budget.*').
+///   - DB = UI SoT — daemon-config.json is a consumer view rendered via PUT write-through (D2)
+///   - budget.* values are strings that keep trailing zeros ('0.50' ≠ 0.5 — daemon-config.json loader contract ·
+///     daemon_cycle passes it verbatim as `claude -p --max-budget-usd <value>`)
+///   - 'inherit' = no explicit model for that surface (frontmatter model line / REPL key absent or removed)
+///   - no settings.json write path — orchestrator domain = display-only (D5 harness-path protection)
 model ModelConfig {
   configKey   String   @id @map("config_key") @db.VarChar(64)
   configValue String   @map("config_value")
@@ -1215,34 +1215,34 @@ model ModelConfig {
 }
 
 // ============================================================================
-// Wave 2 — Telemetry baseline (계획: clauded-docs/370 v2 후보 F)
-//   F = SkillActivation — agent activation 분포 측정 (Wave m9z3 cleanup 이전 skill+agent
-//       통합이었으나, Claude Code framework 가 Skill activation event 미지원 확인 →
-//       skill_name 컬럼·인덱스 drop · agent activation 단일 sink 로 좁힘. skill_name
-//       nonempty 행은 smoke-test 잔여분뿐 — 회귀 영향 없음).
-//   적재 빈도 가정 ≈ 100+ rows/hour → BigInt id · 시간축 + 이름축 + 필터축 index 의무.
+// Wave 2 — Telemetry baseline (plan: clauded-docs/370 v2 candidate F)
+//   F = SkillActivation — measures the agent activation distribution (before the Wave m9z3 cleanup it combined skill+agent,
+//       but after confirming the Claude Code framework has no Skill activation event →
+//       skill_name column/index dropped · narrowed to a single agent activation sink. skill_name
+//       nonempty rows are only smoke-test leftovers — no regression impact).
+//   Assumed load frequency ≈ 100+ rows/hour → BigInt id · time-axis + name-axis + filter-axis indexes required.
 // ============================================================================
 
-/// Source: orchestrator/subagent agent activation telemetry (plan clauded-docs/370 v2 후보 F)
-/// selected=false 행은 후보 제시 후 미선택 케이스 (false-positive activation 측정 신호).
-/// match_score 는 0.000–1.000 정밀도.
-/// 테이블명 `skill_activations` 는 Wave 2 origin 유지 (rename = R2 별도 cycle 결정 후보).
+/// Source: orchestrator/subagent agent activation telemetry (plan clauded-docs/370 v2 candidate F)
+/// selected=false rows are cases where a candidate was offered but not chosen (false-positive activation signal).
+/// match_score has 0.000–1.000 precision.
+/// Table name `skill_activations` kept from the Wave 2 origin (rename = candidate for a separate R2 cycle decision).
 model SkillActivation {
   id            BigInt   @id @default(autoincrement())
   occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
-  /// 'orchestrator' | 'subagent' | 'hook' | 'manual' — free-form (enum 화는 사용 패턴 누적 후 검토)
+  /// 'orchestrator' | 'subagent' | 'hook' | 'manual' — free-form (making it an enum to be reviewed after usage patterns accumulate)
   source        String   @db.VarChar(32)
-  /// 활성화된 agent (e.g., 'reporter') — Wave m9z3 cleanup 이후 NOT NULL 의도 (route 가 강제)
+  /// activated agent (e.g., 'reporter') — intended NOT NULL after the Wave m9z3 cleanup (enforced by the route)
   agentName     String?  @map("agent_name") @db.VarChar(64)
-  /// 매칭된 트리거 문구 또는 task description 요약 (≤ 500자 권장)
+  /// matched trigger phrase or task description summary (≤ 500 characters recommended)
   triggerPhrase String?  @map("trigger_phrase")
-  /// true = 실제 사용 · false = 후보 제시 후 미선택 (false-positive 신호)
+  /// true = actually used · false = offered as a candidate but not chosen (false-positive signal)
   selected      Boolean
-  /// 0.000 – 1.000 confidence · optional (소스가 score 미제공 시 NULL)
+  /// 0.000 – 1.000 confidence · optional (NULL when the source provides no score)
   matchScore    Decimal? @map("match_score") @db.Decimal(4, 3)
-  /// 위임 추적 ID (skills/glass-atrium-ops-orchestrator-role.md CID 포맷 — YYYY-MM-DDTHHMM_slug_xxxx)
+  /// delegation tracking ID (skills/glass-atrium-ops-orchestrator-role.md CID format — YYYY-MM-DDTHHMM_slug_xxxx)
   cid           String?  @db.VarChar(96)
-  /// 자유 형식 (e.g., user intent summary, fallback reason)
+  /// free form (e.g., user intent summary, fallback reason)
   metadata      Json?    @db.JsonB
 
   @@index([occurredAt], map: "skill_activations_ts_idx")

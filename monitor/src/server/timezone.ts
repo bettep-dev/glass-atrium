@@ -146,3 +146,18 @@ export function buildDayWindow(
     lastDay: Prisma.sql`${todayIso}::date`,
   };
 }
+
+export type DayWindow = ReturnType<typeof buildDayWindow>;
+
+/** Timestamptz column inside the bucket-tz day window, cut on instants so the column's index range-scans. */
+export function buildWindowFilter(column: Prisma.Sql, dayWindow: DayWindow): Prisma.Sql {
+  return Prisma.sql`${column} >= ((${dayWindow.firstDay})::timestamp AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)
+    AND ${column} < ((${dayWindow.lastDay} + 1)::timestamp AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)`;
+}
+
+/** ISO calendar day (YYYY-MM-DD) moved by `offset` days — calendar arithmetic, no timezone involved. */
+export function shiftIsoDay(isoDay: string, offset: number): string {
+  const day = new Date(`${isoDay}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + offset);
+  return day.toISOString().slice(0, 10);
+}

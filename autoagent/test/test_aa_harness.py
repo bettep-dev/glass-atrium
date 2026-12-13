@@ -36,7 +36,7 @@ import tempfile
 import unittest
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -66,7 +66,7 @@ from _pg_seal import (
     seal_pg_reach,
 )
 
-_NOW = datetime(2026, 10, 7, 4, 30, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 7, 4, 30, tzinfo=UTC)
 _CYCLE_DATE = "2026-10-07"
 _MIGRATION = SimpleNamespace(
     LEDGER="monitor/prisma/migrations/20261008000000_add_trial_ledger_and_cycle_verdicts/migration.sql",
@@ -1706,7 +1706,7 @@ def _get_history_spawns(
         SpawnFacts(
             agent_id, f"session-{agent_id}", first + step * index, int(index < events), True, ()
         )
-        for index, agent_id in zip(range(count), agent_ids)
+        for index, agent_id in zip(range(count), agent_ids, strict=False)
     ]
 
 
@@ -2341,7 +2341,7 @@ class AaCanaryTest(_AaResultFixture):
         )
         for name, age, delivered in rows:
             with self.subTest(name):
-                written_at = datetime.now(timezone.utc) - age
+                written_at = datetime.now(UTC) - age
                 # salt 7 puts agent_id a1 in the treatment arm
                 dc.put_canary_file("glass-atrium-dev-python", 7, "", written_at)
 
@@ -2361,7 +2361,7 @@ class AaCanaryTest(_AaResultFixture):
             with self.subTest(name):
                 # salt 7 puts agent_id a1 in the treatment arm
                 dc.put_canary_file(
-                    "glass-atrium-dev-python", 7, "", datetime.now(timezone.utc)
+                    "glass-atrium-dev-python", 7, "", datetime.now(UTC)
                 )
                 body = path.read_bytes()
                 path.write_bytes(body + b" " * (size - len(body)))
@@ -2810,7 +2810,7 @@ class AaCanaryTest(_AaResultFixture):
     ) -> bytes:
         """A canary the hook delivers — JSON string body `text`, the hash of its jq rendering
         (`rendered`, default `text`), in lease — plus a junk field."""
-        expires_at = int(datetime.now(timezone.utc).timestamp()) + 3600
+        expires_at = int(datetime.now(UTC).timestamp()) + 3600
         digest = hashlib.sha256(text if rendered is None else rendered).hexdigest()
         # salt 7 puts agent_id a1 in the treatment arm
         return (

@@ -27,7 +27,7 @@ import tempfile
 import unittest
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -65,9 +65,9 @@ except Exception as exc:  # noqa: BLE001 — an unimportable daemon skips, not e
     dc = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
-_CYCLE_1 = datetime(2026, 10, 5, 3, 0, 0, tzinfo=timezone.utc)
-_CYCLE_2 = datetime(2026, 10, 6, 3, 0, 0, tzinfo=timezone.utc)
-_CYCLE_3 = datetime(2026, 10, 7, 3, 0, 0, tzinfo=timezone.utc)
+_CYCLE_1 = datetime(2026, 10, 5, 3, 0, 0, tzinfo=UTC)
+_CYCLE_2 = datetime(2026, 10, 6, 3, 0, 0, tzinfo=UTC)
+_CYCLE_3 = datetime(2026, 10, 7, 3, 0, 0, tzinfo=UTC)
 
 
 def _get_line(
@@ -101,7 +101,7 @@ _AA = SimpleNamespace(
     SHA256=hashlib.sha256(b"").hexdigest(),
     SALT="7",
     # recorded_at carries microseconds, a MANIFEST started_at whole seconds; off the minute
-    WINDOW_START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=timezone.utc),
+    WINDOW_START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=UTC),
     FIRST_SECOND="2026-10-05T12:00:37Z",
     LAST_SECOND_BEFORE="2026-10-05T12:00:36Z",
     IN_WINDOW="2026-10-05T17:00:00Z",
@@ -120,8 +120,8 @@ _TRIAL = SimpleNamespace(
     TEXT=_TRIAL_TEXT,
     SHA256=hashlib.sha256(_TRIAL_TEXT.encode("utf-8")).hexdigest(),
     PATTERN_ID=41,
-    COMMIT=datetime(2026, 10, 5, 10, 0, 12, 250_000, tzinfo=timezone.utc),
-    START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=timezone.utc),
+    COMMIT=datetime(2026, 10, 5, 10, 0, 12, 250_000, tzinfo=UTC),
+    START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=UTC),
     BEFORE_COMMIT="2026-10-05T10:00:11Z",
     BEFORE_START="2026-10-05T11:00:00Z",
     START_SECOND="2026-10-05T12:00:37Z",
@@ -579,7 +579,7 @@ class TestManifestRotation(_IngestCase):
                     "a5e0c1d2b3f4a6978",
                     "glass-atrium-qa-code-reviewer",
                     None,
-                    datetime(2026, 1, 14, 9, 41, 23, tzinfo=timezone.utc),
+                    datetime(2026, 1, 14, 9, 41, 23, tzinfo=UTC),
                     3081,
                     "emit:/Users/dev/.glass-atrium/hooks/inject-scope-rules.sh"
                     ";lesson:/Users/dev/.glass-atrium/data/lessons.json",
@@ -1985,7 +1985,7 @@ class TestManifestArmParity(unittest.TestCase):
                 {
                     "salt": salt,
                     "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                    "expires_at": int(datetime.now(timezone.utc).timestamp()) + 3600,
+                    "expires_at": int(datetime.now(UTC).timestamp()) + 3600,
                     "text": text,
                 }
             ),

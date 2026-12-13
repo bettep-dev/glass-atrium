@@ -26,6 +26,7 @@ import { REVIEWED_ROUTES, getRouteClass } from "../src/server/remote/route-class
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -55,7 +56,7 @@ before(async () => {
   app = Fastify({ loggerInstance });
   registerAuditLogHook(app);
   const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
-  await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
 
@@ -351,7 +352,10 @@ describe("the line never leaves the store but by the owner read", () => {
     const sessionId = await seedSession();
     const line = createLine();
     const { requestId } = await postApproval(sessionId, line, true);
+    // each audit row is written after its reply, unawaited → wait for it before the next request, so the rows land in request order
+    await findAuditPayloads(sessionId, 1);
     const consumed = await send("POST", CONSUME, getConsumeBody(sessionId, line));
+    await findAuditPayloads(sessionId, 2);
     const spent = await send("POST", CONSUME, getConsumeBody(sessionId, line));
     const rejected = createLine();
     const refused = await send("POST", REGISTER, { ...getRegisterBody(sessionId, rejected), rule: "SEC-015" });

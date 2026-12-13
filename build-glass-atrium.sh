@@ -138,10 +138,10 @@ git -C "${DEST_ROOT}" config user.name >/dev/null 2>&1 || git -C "${DEST_ROOT}" 
 git -C "${DEST_ROOT}" config user.email >/dev/null 2>&1 || git -C "${DEST_ROOT}" config user.email "build@glass-atrium.local"
 
 git -C "${DEST_ROOT}" add -A
-git -C "${DEST_ROOT}" commit -q -m "초기 Glass Atrium 루트 프로젝트 이관
+git -C "${DEST_ROOT}" commit -q -m "Migrate the initial Glass Atrium root project
 
-~/.claude 하니스 실파일(8-item allowlist)을 ~/.glass-atrium 단일 git 루트로
-비파괴 복사 · 중첩 .git 6개 제외 · GLASS_ATRIUM_GLOBAL_RULES 심링크 트리내 상대링크 재타깃"
+Non-destructive copy of the ~/.claude harness files (8-item allowlist) into the single ~/.glass-atrium
+git root · 6 nested .git directories excluded · relative links in the GLASS_ATRIUM_GLOBAL_RULES symlink tree retargeted"
 
 # step 4: verify
 echo "[4/4] verify"

@@ -23,7 +23,13 @@ import type { AuditChangeCarrier } from "../middleware/audit-log.js";
 import { respondDbFailure } from "../db-failure.js";
 import { putChildStdin } from "../child-stdin.js";
 import { TASK_TYPES } from "../task-types.js";
-import { buildDayWindow, computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../timezone.js";
+import {
+  buildDayWindow,
+  buildWindowFilter,
+  computeBucketTzToday,
+  DAY_BUCKET_TIMEZONE,
+  type DayWindow,
+} from "../timezone.js";
 import type {
   AgentMutationErrorBody,
   AgentMutationInternalBody,
@@ -1710,14 +1716,6 @@ function parseDaysParam(raw: string | undefined): AgentsWindowDays | null {
   }
   // Type-narrow back to literal union — allowlist guarantees the cast is safe.
   return parsed as AgentsWindowDays;
-}
-
-type DayWindow = ReturnType<typeof buildDayWindow>;
-
-// Timestamptz column inside the bucket-tz day window, cut on instants so the column's index range-scans.
-function buildWindowFilter(column: Prisma.Sql, dayWindow: DayWindow): Prisma.Sql {
-  return Prisma.sql`${column} >= ((${dayWindow.firstDay})::timestamp AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)
-    AND ${column} < ((${dayWindow.lastDay} + 1)::timestamp AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)`;
 }
 
 // buildAgentMembershipFilter now lives in the shared `agents/registry.js` module

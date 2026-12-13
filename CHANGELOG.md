@@ -13,6 +13,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Linux hosts run the five background jobs as systemd user units and timers.
+  Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
+  automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
 - Queue sessions can attach images to a report or decision, shown in the viewer
   with a download control.
 - Session names are compared by a confusable-safe name key; look-alike and
@@ -20,9 +23,22 @@ history; `git log <previous-tag>..<tag>` has the full list.
   as unverified.
 - Release assets carry a signed GitHub build-provenance attestation; check one
   with `gh attestation verify` (see SECURITY.md).
+- The workflow lint notes when a review or planning agent is spawned with a
+  `model` option other than its frontmatter pin; the note also reaches the
+  model as hook context.
+- `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
+  (1 to 30 seconds, default 3) for heavily loaded hosts.
 
 ### Changed
 
+- The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
+  about 600 units of room under the 10,000-unit hook cap; a test fails when
+  that room drops below 500 units or when a README states a different size.
+- The monitor checks a queue post's title, body and option text against the
+  install's secret patterns; a match (`secret_match`) or a scan that cannot run
+  (`scan_unavailable`) refuses the post.
+- A repeated owner send key matches its stored order only within 24 hours of
+  that order; a later repeat is refused with `send_key_expired`.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
@@ -41,6 +57,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Outcomes screen's current window, prior window and heatmap now follow the
+  bucket-timezone day, so they agree with Cost and Agents near midnight.
+- The model-config screen picks its agent-file refusal wording from a code the
+  server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
   tracked set outgrows a single 128 KiB command-line argument.
 - `install.sh` checks the bundle's `apply-spine.sh` and `path-guard.sh` against

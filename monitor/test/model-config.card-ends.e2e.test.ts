@@ -540,7 +540,7 @@ test("1280px: a refused agent's reason line sits under its main line on the row'
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
   app.get("/api/model-config", async () => AGENTS_CONFIG);
   app.put("/api/model-config/agents", async () => ({
-    results: [{ name: "glass-atrium-dev-android", status: "refused", reason: "File is outside the agents folder" }],
+    results: [{ name: "glass-atrium-dev-android", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" }],
     agents: AGENTS_CONFIG.agents,
     unreadable: AGENTS_CONFIG.unreadable,
   }));
@@ -585,7 +585,7 @@ for (const width of [960, 768]) {
     await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
     app.get("/api/model-config", async () => AGENTS_CONFIG);
     app.put("/api/model-config/agents", async () => ({
-      results: [{ name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder" }],
+      results: [{ name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" }],
       agents: AGENTS_CONFIG.agents,
       unreadable: AGENTS_CONFIG.unreadable,
     }));

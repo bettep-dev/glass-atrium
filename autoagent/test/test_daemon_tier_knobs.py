@@ -500,8 +500,10 @@ class SingleRegenTrialTest(_RegenStoreFixture):
             with self.subTest(row=label):
                 classified: list[int] = []
 
-                def _classify(*, proposal_id: int, **_kwargs: object) -> object:
-                    classified.append(proposal_id)
+                def _classify(
+                    *, proposal_id: int, _classified: list[int] = classified, **_kwargs: object
+                ) -> object:
+                    _classified.append(proposal_id)
                     return dc.SingleRegenResult(
                         proposal_id=proposal_id,
                         action="regenerated",

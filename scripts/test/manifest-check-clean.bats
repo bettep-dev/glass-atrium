@@ -13,8 +13,8 @@ REAL_SPINE="${GA}/scripts/lib/apply-spine.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
 
-# 전제 미충족을 skip 으로 흡수하지 않고 붉게 실패시킴 — 두 파일 모두 manifest 추적
-# 대상이므로 부재는 깨진 트리이며, skip 은 AC-17 단언을 조용히 무력화함.
+# A missing precondition fails red instead of being absorbed as a skip — both files are tracked by
+# the manifest, so their absence is a broken tree, and a skip would quietly disable the AC-17 assertion.
 setup() {
   if [[ ! -f "${REAL_SCRIPT}" ]]; then
     echo "broken tree: generate-manifest.sh missing at ${REAL_SCRIPT}" >&2
@@ -66,7 +66,7 @@ make_sandbox() {
 }
 
 @test "AC-17: generate-manifest.sh --check exits 0 on this repo" {
-  # 소비자 설치본에는 .git 이 없어 generate-manifest.sh 가 exit 3 으로 끝남 — repo 전용 검사임.
+  # A consumer install has no .git, so generate-manifest.sh ends with exit 3 — this is a repo-only check.
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
     skip "not a git work tree (consumer install — repo-only check)"
   run -0 "${REAL_SCRIPT}" --check

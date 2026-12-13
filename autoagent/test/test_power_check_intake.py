@@ -27,7 +27,7 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -57,7 +57,7 @@ from _outcome_signal import (
 )
 from _pg_seal import get_connection, get_ephemeral_connection, seal_pg_reach
 
-_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=UTC)
 _WINDOWS = get_pair_windows(_NOW)
 _DAY = _WINDOWS.end  # D, the most recent UTC midnight
 # EMIT_ROW = the A/A row of emit_failure's attribution-leg definition; EMIT = the union event's

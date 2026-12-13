@@ -288,9 +288,9 @@ def dry_run_add(paths: StorePaths, req: AddRequest) -> str:
 __all__ = [
     "AddRefused",
     "AddRequest",
+    "RollbackFailedError",
+    "TransactionError",
     "dry_run_add",
     "evaluate_add_gate",
     "run_add",
-    "RollbackFailedError",
-    "TransactionError",
 ]

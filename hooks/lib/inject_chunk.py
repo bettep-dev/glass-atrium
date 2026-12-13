@@ -125,7 +125,7 @@ def _env_int(name, fallback):
     return fallback
 
 
-class Config(object):
+class Config:
     """Resolved paths and budgets for one invocation; every field is sandbox-overridable."""
 
     def __init__(self):
@@ -155,7 +155,7 @@ def get_membership(cfg, agent):
     read or the agent carries no rules block — never confused with a correctly-empty set.
     """
     try:
-        with open(cfg.registry, "r", encoding="utf-8") as handle:
+        with open(cfg.registry, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError) as exc:
         return [], [], "registry unreadable: %s (%s)" % (cfg.registry, exc)
@@ -301,7 +301,7 @@ def build_overflow_marker(cfg, undelivered):
 # --- packing -----------------------------------------------------------------
 
 
-class Piece(object):
+class Piece:
     """One renderable unit inside a part: a band lead or a whole section."""
 
     def __init__(self, text, member, heading, is_band):
@@ -453,7 +453,7 @@ def get_plan(cfg, agent):
     sources = []
     for member, path in present:
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 sources.append((member, handle.read()))
         except OSError as exc:
             missing.append(member)
@@ -567,7 +567,7 @@ def apply_overflow(cfg, agent, chunks, width, prelude, total):
 
 def get_registry_agents(cfg):
     try:
-        with open(cfg.registry, "r", encoding="utf-8") as handle:
+        with open(cfg.registry, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         return None
@@ -590,7 +590,7 @@ def get_demand(cfg, agent):
     for member in members:
         path = os.path.join(cfg.root, member)
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 units += u16(handle.read())
         except OSError:
             continue

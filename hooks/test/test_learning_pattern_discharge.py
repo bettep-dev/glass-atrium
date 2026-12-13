@@ -151,7 +151,7 @@ class _ScriptedCursor:
         self._recorder = recorder
         self._rows: list[tuple] = []
 
-    def __enter__(self) -> "_ScriptedCursor":
+    def __enter__(self) -> _ScriptedCursor:
         return self
 
     def __exit__(self, *exc: object) -> bool:
@@ -169,7 +169,7 @@ class _ScriptedConn:
     def __init__(self, recorder: _Recorder) -> None:
         self._recorder = recorder
 
-    def __enter__(self) -> "_ScriptedConn":
+    def __enter__(self) -> _ScriptedConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:
