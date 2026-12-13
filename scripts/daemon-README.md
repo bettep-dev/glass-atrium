@@ -18,6 +18,17 @@
 
 - `<root>`, `<monitor>`, `<log_root>` = `config.toml` → `[paths].root`, `[paths].monitor`, `[paths].log_root`
 
+## AutoAgent Cycle Limits
+
+- File: `daemon-config.json` under the data root (`~/.glass-atrium/data/`; override: `DAEMON_CONFIG`), read once per cycle by `hooks/daemon_config.py`
+- `cycle_max_agents` — how many agents one cycle starts a generator call for; set by hand, and the monitor's Save keeps it
+  - Default `5` when the key is absent · `"0"` = no cap · otherwise a whole number up to 999, as a string or a bare number
+  - Counted after the cycle's own gates, so an agent a gate holds back takes no slot; the agents past the cap keep their patterns and wait for the next cycle, named in one `INFO: agent cap N reached` log line
+  - One-run override: `daemon-cycle.sh --limit N`, or `AUTOAGENT_DAEMON_LIMIT=N` in its environment (`AUTOAGENT_AGENT_LIMIT=N` when `daemon_cycle.py` is run directly); `0` = no cap for that run
+- `cycle_max_budget_usd` — spend ceiling of one cycle, a 2-decimal string such as `"40.00"`; absent = no ceiling; set on the monitor's Models & budgets screen or by hand. Each call counts at its per-call budget cap, and an agent that would not fit waits for the next cycle
+- A value that is not valid fails the cycle (exit 9) with a `FATAL: daemon-config.json …` line until it is fixed
+- Every cycle report (`data/daemon-reports/autoagent-<date>.json` → `cost_guard`) records the cap in force (`agent_cap`), the agents started and left waiting, the calls made and the spend charged at the per-call caps
+
 ## Retired Jobs
 
 - `com.glass-atrium.autoagent-daemon`, `com.glass-atrium.wiki-daemon`, `com.glass-atrium.daemon-daily-restart` and the `claude-autoagent-daemon` / `claude-wiki-daemon` tmux sessions are no longer rendered or loaded

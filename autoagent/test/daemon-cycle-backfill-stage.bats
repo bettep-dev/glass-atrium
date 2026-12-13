@@ -65,7 +65,7 @@ case " $* " in
     if [[ -n "${STUB_MODE_TERM:-}" ]]; then kill -TERM "${PPID}"; fi
     exit "${STUB_MODE_RC:-0}"
     ;;
-  *" --limit "*)
+  *" --out "*)
     printf 'cycle %s\n' "$*" >>"${STUB_CALL_LOG}"
     if [[ -n "${STUB_CYCLE_PLANT_LOCK:-}" ]]; then
       mkdir -p -- "${STUB_CYCLE_PLANT_LOCK}" && : >"${STUB_CYCLE_PLANT_LOCK}/pid"

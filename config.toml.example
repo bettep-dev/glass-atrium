@@ -11,6 +11,11 @@
 # OUTPUTS of this file — edit here, re-render downstream. Daemon budgets and the
 # Haiku model id are NOT rendered from here: daemon-config.json holds them and the
 # Atrium Monitor dashboard writes that file at runtime — edit them there.
+# The self-improvement cycle's own limits are keys of that same file:
+# `cycle_max_agents` (agents one cycle starts a generator call for; default 5,
+# "0" = no cap), set by hand and kept by the dashboard's Save, and
+# `cycle_max_budget_usd` (spend ceiling; unset = none), set on the dashboard or by
+# hand. See scripts/daemon-README.md → AutoAgent Cycle Limits.
 #
 # Dead-key removal: keys with zero consumers are NOT exposed. `budget.max_turns`
 # is dropped — it is not wired to any `claude -p` call site. Do NOT re-add it.

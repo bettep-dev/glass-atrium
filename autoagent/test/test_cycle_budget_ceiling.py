@@ -213,6 +213,7 @@ class TestCycleBudgetConfigGate(unittest.TestCase):
             ("VALUE_ERRORS", {}),
             ("CONFIG_FILE_ERROR", ""),
             ("CYCLE_BUDGET_ERROR", ""),
+            ("CYCLE_AGENTS_ERROR", ""),
             ("CYCLE_MAX_BUDGET_USD", ""),
             ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
             ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),

@@ -44,7 +44,7 @@ make_stubs() {
   cat >"${WORK}/bin/python-stub" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
-  *" --limit "*) printf 'cycle %s\n' "$*" >>"${STUB_CALL_LOG}" ;;
+  *" --out "*) printf 'cycle %s\n' "$*" >>"${STUB_CALL_LOG}" ;;
   *) printf 'py %s\n' "$*" >>"${STUB_CALL_LOG}" ;;
 esac
 exit 0
