@@ -28,6 +28,7 @@
 - `cycle_max_budget_usd` — spend ceiling of one cycle, a 2-decimal string such as `"40.00"`; absent = no ceiling; set on the monitor's Models & budgets screen or by hand. Each call counts at its per-call budget cap, and an agent that would not fit waits for the next cycle
 - A value that is not valid fails the cycle (exit 9) with a `FATAL: daemon-config.json …` line until it is fixed
 - Every cycle report (`data/daemon-reports/autoagent-<date>.json` → `cost_guard`) records the cap in force (`agent_cap`), the agents started and left waiting, the calls made and the spend charged at the per-call caps
+- The monitor's Learning page shows the latest stored report's figures under Loop output: the spend as an upper bound ("At most …", because each call counts at its per-call cap and no metered cost is read), the calls, the agents started and left for the next cycle, and the budget and agent cap that cycle ran under (`None` when not in force)
 
 ## Retired Jobs
 

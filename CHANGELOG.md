@@ -50,7 +50,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A self-improvement cycle starts a generator call for at most 5 agents by
   default, and the rest wait for the next cycle; set `"cycle_max_agents"` in
   `daemon-config.json` (`"0"` = no cap) or pass `--limit N` (see
-  `scripts/daemon-README.md`).
+  `scripts/daemon-README.md`). The monitor's Learning page shows the last
+  cycle's spend as an upper bound, with the budget and agent cap it ran under.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
