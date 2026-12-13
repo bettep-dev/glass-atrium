@@ -898,6 +898,13 @@ passthrough() {
       reload_launchd_jobs || reload_rc=$?
       exit "${reload_rc}"
       ;;
+    pg-harden)
+      # I2-1 — restrict GA's PostgreSQL cluster to this user (peer socket only, TCP off, socket 0700); the
+      # doctor's remedy for its pg-exposure warning. rc is the verdict, so `exit` it (as in the doctor branch)
+      local harden_rc=0
+      ga_pg_harden || harden_rc=$?
+      exit "${harden_rc}"
+      ;;
     retire-launchd-jobs)
       # the autoagent-cycle retirement stage's entry: the routine's rc is the stage verdict, so `exit` it
       # (a non-zero `return` would trip the echo-only ERR trap, as in the doctor branch)
@@ -963,6 +970,9 @@ Terminal commands:
                                show each launchd job's switch and loaded state, or switch off/on one of
                                the two that call Claude (autoagent-cycle, wiki-compile); saves
                                config.toml, then reloads
+  glass-atrium pg-harden       restrict PostgreSQL logins to this user: socket only (peer), TCP off, owner-only socket
+  glass-atrium approve-trial <key>
+                               show a live trial's exact canary text and approve it (typed confirmation)
   glass-atrium repair-config-binaries
                                re-resolve config.toml's node_bin / claude_bin; nothing else in it changes
 
@@ -1011,6 +1021,15 @@ main() {
     local daemons_rc=0
     ga_daemons_main "$@" || daemons_rc=$?
     exit "${daemons_rc}"
+  fi
+
+  # `approve-trial <key>` takes its own argument → routed before the one-subcommand passthrough, like
+  # `remote`; `exit` the rc (18 = refused, nothing written) so a refusal never trips the echo-only ERR trap
+  if [[ $# -gt 0 && "$1" == "approve-trial" ]]; then
+    shift
+    local approve_rc=0
+    ga_approve_trial "$@" || approve_rc=$?
+    exit "${approve_rc}"
   fi
 
   # Any remaining argument => the internal/undocumented passthrough (engine call).

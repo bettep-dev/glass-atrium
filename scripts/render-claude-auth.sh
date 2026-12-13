@@ -84,6 +84,14 @@ if [[ "${oauth_value}" =~ [[:cntrl:]] ]]; then
   echo "render-claude-auth: value contains control characters — refusing to render" >&2
   exit 7
 fi
+# Token-alphabet guard: the file is read back as KEY=value lines by claude-auth-env.sh, which takes only
+# this alphabet (URL-safe base64 plus . ~ + / =). A value with quotes, $, `, ;, & or any other shell
+# metacharacter is refused here rather than written into a file a shell once sourced.
+readonly TOKEN_ALPHABET_RE='^[A-Za-z0-9._~+/=-]+$'
+if [[ ! "${oauth_value}" =~ ${TOKEN_ALPHABET_RE} ]]; then
+  echo "render-claude-auth: value has characters outside the token alphabet (letters, digits, . _ ~ + / = -) — refusing to render" >&2
+  exit 7
+fi
 
 # 3. ensure the 0600 secrets file
 # umask 077 around dir+file creation so neither is ever group/other-readable for

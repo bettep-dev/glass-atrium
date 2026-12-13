@@ -69,8 +69,8 @@ EGRESS_SECRET_ADVISORY_FIRED_LOG="${EGRESS_SECRET_ADVISORY_FIRED_LOG:-${HOOK_DAT
 # CRED_VALUE plus a JWT shape — one proven credential vocabulary, no bespoke drift.
 CRED_PATTERNS=(
   'AKIA[0-9A-Z]{16}'
-  'ghp_[a-zA-Z0-9]{36}'
-  'sk-[a-zA-Z0-9]{20,}'
+  'gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}'
+  'sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}'
   'AIza[0-9A-Za-z_-]{35}'
   'xox[bpoa]-[0-9a-zA-Z-]+'
   'eyJ[a-zA-Z0-9_-]*\.eyJ'

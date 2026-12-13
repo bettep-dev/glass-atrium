@@ -117,6 +117,32 @@ run_deregister() {
   }
 }
 
+@test "a curl config file in the home directory never reroutes a queue request" {
+  start_stub
+  mkdir -p "${HOME}"
+  # a proxy nothing listens on: a request that honours this file never reaches the monitor
+  printf '%s\n' 'proxy = "http://127.0.0.1:9"' >"${HOME}/.curlrc"
+  unset CURL_HOME XDG_CONFIG_HOME no_proxy NO_PROXY
+  run_register
+  [[ "${status}" -eq 0 && -n "$(request_body /api/queue/sessions/register)" ]] || {
+    echo "exit ${status}: ${output}${stderr}"
+    cat "${BATS_TEST_TMPDIR}/curl-argv.log"
+    return 1
+  }
+}
+
+@test "a proxy named in the environment never carries a queue request off the loopback address" {
+  start_stub
+  unset no_proxy NO_PROXY
+  export http_proxy="http://127.0.0.1:9" all_proxy="http://127.0.0.1:9" ALL_PROXY="http://127.0.0.1:9"
+  run_register
+  [[ "${status}" -eq 0 && -n "$(request_body /api/queue/sessions/register)" ]] || {
+    echo "exit ${status}: ${output}${stderr}"
+    cat "${BATS_TEST_TMPDIR}/curl-argv.log"
+    return 1
+  }
+}
+
 @test "register drops each owner record whose process is gone or no longer runs with the recorded start, and keeps a live one" {
   start_stub
   local lib="${GA}/scripts/lib/queue-session.sh" owners gone row name pid record

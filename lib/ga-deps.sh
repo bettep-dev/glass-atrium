@@ -351,7 +351,8 @@ ga_detect_postgres_role() {
   fi
   local osuser exists
   osuser="$(id -un)"
-  # rolsuper = the superuser bit; rolname must equal the OS user for peer auth.
+  # a login role that can create databases (superuser not required, I2-1); rolname must equal the OS
+  # user for peer auth.
   # SECURITY: bind the name via a psql VARIABLE (-v) + the :'rolename' quoted-substitution
   # form (safely single-quotes the value, so an apostrophe in the name never breaks out of
   # the SQL literal — parameterized binding, never concatenation; core-security.md).
@@ -360,7 +361,7 @@ ga_detect_postgres_role() {
   # false 'absent' for an existing role. Stdin keeps the parameterized binding executing.
   exists="$(
     psql -h "${PG_SOCKET}" -d postgres -v rolename="${osuser}" -tA 2>/dev/null <<'SQL' || true
-SELECT 1 FROM pg_roles WHERE rolname=:'rolename' AND rolsuper
+SELECT 1 FROM pg_roles WHERE rolname=:'rolename' AND rolcanlogin AND (rolsuper OR rolcreatedb)
 SQL
   )"
   if [[ -z "${exists}" ]]; then
@@ -890,7 +891,33 @@ ga_pg_initdb() {
     printf 'ga_pg_initdb: %s already initialized (PG_VERSION present) — skipping\n' "${dir}" >&2
     return 0
   fi
-  initdb -D "${dir}" --encoding=UTF8
+  # I2-1: peer for the Unix socket (the OS user reaches only its own role), scram for TCP (no role has a
+  # password, so a TCP login fails), and a conf block that turns TCP off and makes the socket owner-only.
+  initdb -D "${dir}" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256 || return 1
+  ga_pg_conf_block >>"${dir}/postgresql.conf"
+}
+
+# ga_pg_conf_block — the postgresql.conf settings GA's apps need and nothing more: they connect only over
+# the Unix socket as the OS user (monitor DATABASE_URL host=/tmp, psycopg "dbname=glass_atrium"), so TCP is
+# off and the socket file admits its owner alone (the socket dir stays /tmp, where every client looks).
+ga_pg_conf_block() {
+  printf '%s\n' '' '# Glass Atrium (I2-1): Unix socket only, and only its owner may open it.' \
+    "listen_addresses = ''" 'unix_socket_permissions = 0700'
+}
+
+# ga_pg_hba_body — the pg_hba.conf ga_pg_harden writes: socket logins by peer (OS user = role name),
+# TCP logins only with a password (scram), replication the same.
+ga_pg_hba_body() {
+  cat <<'HBA'
+# Written by Glass Atrium (I2-1). The previous file is kept beside this one as pg_hba.conf.ga-backup-<epoch>.
+# TYPE  DATABASE     USER  ADDRESS        METHOD
+local   all          all                  peer
+local   replication  all                  peer
+host    all          all   127.0.0.1/32   scram-sha-256
+host    all          all   ::1/128        scram-sha-256
+host    replication  all   127.0.0.1/32   scram-sha-256
+host    replication  all   ::1/128        scram-sha-256
+HBA
 }
 
 # ga_cmd_pg_initdb — emit the one-word function token ga_pg_initdb for in-process run_step (worker above).
@@ -952,18 +979,21 @@ ga_pg_wait_ready() {
   return 1
 }
 
-# ga_pg_ensure_role — IDEMPOTENT create of the OS-user superuser peer-auth role (createuser exits 1
+# ga_pg_ensure_role — IDEMPOTENT create of the OS-user peer-auth role (createuser exits 1
 # on an existing role — no --if-not-exists — which would block the install; this is a clean no-op).
 # Mechanism: a stdin-fed query interpolates :'rolename' (the -c path does NOT — see ga_detect_postgres_role),
 # then \gexec runs the generated CREATE ROLE only when the SELECT yields a row (role ABSENT). format('%I',…)
 # server-side quote-idents the name (injection-safe; name = `id -un` for peer-auth OS-user mapping).
 # ON_ERROR_STOP=1 makes a genuine psql/SQL error a real non-zero (loud-fail).
+# I2-1: the role it creates is LOGIN CREATEDB, never SUPERUSER — it owns the databases it creates (the
+# monitor's migrations need only trusted extensions; pg_bigm is optional and skipped when refused). On a
+# Homebrew cluster the OS user is already initdb's bootstrap superuser, so nothing is created there.
 ga_pg_ensure_role() {
   local osuser
   osuser="$(id -un)"
   # -h ${PG_SOCKET}: the same peer-auth socket dir the detect probes (single SoT).
   psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -v rolename="${osuser}" -q <<'SQL'
-SELECT format('CREATE ROLE %I LOGIN SUPERUSER', :'rolename')
+SELECT format('CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER', :'rolename')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rolename')
 \gexec
 SQL
@@ -973,6 +1003,140 @@ SQL
 # run_step (worker above; a stdin-fed psql cannot be a word-split one-line argv).
 ga_cmd_pg_create_role() {
   printf 'ga_pg_ensure_role\n'
+}
+
+# ga_detect_pg_exposure — whether a process running as ANOTHER local user can log in without a password:
+#   ok          — no trust rule is reachable by another user
+#   exposed:<r> — r is tcp-trust (a trust rule for TCP while the server listens on TCP) and/or
+#                 socket-trust (a trust rule for the socket while the socket file admits other users)
+#   unknown     — the server answered but the rules could not be read (pg_hba_file_rules needs a superuser)
+#   down        — no server on ${PG_SOCKET}
+# Read-only, single token, exit 0.
+ga_detect_pg_exposure() {
+  local -x PGCONNECT_TIMEOUT=2
+  local row listen perms host_trust local_trust reasons=""
+  if ! command -v psql >/dev/null 2>&1 || ! psql -h "${PG_SOCKET}" -d postgres -tAc 'SELECT 1' >/dev/null 2>&1; then
+    printf 'down\n'
+    return 0
+  fi
+  row="$(psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -tA -F '|' 2>/dev/null <<'SQL'
+SELECT current_setting('listen_addresses'),
+       current_setting('unix_socket_permissions'),
+       (SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust' AND type LIKE 'host%'),
+       (SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust' AND type = 'local')
+SQL
+  )" || row=""
+  IFS='|' read -r listen perms host_trust local_trust <<<"${row}"
+  if [[ ! "${host_trust}" =~ ^[0-9]+$ || ! "${local_trust}" =~ ^[0-9]+$ || ! "${perms}" =~ ^0?[0-7]{3,4}$ ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  if [[ -n "${listen//[[:space:]]/}" && "${host_trust}" -gt 0 ]]; then reasons="tcp-trust"; fi
+  # the last octal digit is "others"; the group digit too, since GA never sets a group on the socket
+  if [[ "${local_trust}" -gt 0 && ! "${perms}" =~ 00$ ]]; then reasons="${reasons}${reasons:+,}socket-trust"; fi
+  if [[ -n "${reasons}" ]]; then printf 'exposed:%s\n' "${reasons}"; else printf 'ok\n'; fi
+}
+
+# ga_pg_harden_guide — how to restrict a cluster GA will not change itself ($1 = why it will not).
+ga_pg_harden_guide() {
+  printf 'WARN: PostgreSQL lets other local users log in without a password (%s), and GA will not change\n' "$(ga_detect_pg_exposure)" >&2
+  printf '      this cluster itself: %s.\n' "$1" >&2
+  printf '      To restrict it: in pg_hba.conf replace every "trust" method with "peer" (local) or\n' >&2
+  printf '      "scram-sha-256" (host); in postgresql.conf set listen_addresses = '"''"' (or keep\n' >&2
+  printf '      localhost with passwords) and unix_socket_permissions = 0700; then restart the server.\n' >&2
+}
+
+# ga_pg_harden — restrict GA's own Homebrew cluster to the owner (I2-1), for fresh and existing installs:
+# pg_hba.conf → ga_pg_hba_body (the old file kept as pg_hba.conf.ga-backup-<epoch>, mode 600),
+# ALTER SYSTEM listen_addresses='' and unix_socket_permissions=0700, then a restart and a re-check.
+# Changes only a cluster that (a) is the brew postgresql@N keg's data dir GA manages, and (b) holds no
+# database but postgres, template0/1 and glass_atrium*: another program's database may rely on TCP or
+# trust, so that cluster gets the guide instead. GA_PG_HARDEN=0 skips it (the guide still prints).
+# A restart that does not come back restores the old pg_hba.conf and settings and fails loudly.
+ga_pg_harden() {
+  local -x PGCONNECT_TIMEOUT=5
+  local verdict major dir live_dir others hba hba_new backup
+  local -a psql_s
+  verdict="$(ga_detect_pg_exposure)"
+  case "${verdict}" in
+    ok | down) return 0 ;;
+    unknown)
+      printf 'NOTE: PostgreSQL access rules could not be read (not a superuser?) — run '"'"'glass-atrium doctor'"'"' after checking pg_hba.conf for "trust".\n' >&2
+      return 0
+      ;;
+    *) : ;;
+  esac
+  if [[ "${GA_PG_HARDEN:-1}" == "0" ]]; then
+    ga_pg_harden_guide "GA_PG_HARDEN=0 is set"
+    return 0
+  fi
+  major="$(ga_pg_keg_major)"
+  dir="$(ga_pg_data_dir)"
+  psql_s=(psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -tA)
+  live_dir="$("${psql_s[@]}" -c 'SHOW data_directory' 2>/dev/null)" || live_dir=""
+  if [[ -z "${major}" || -z "${dir}" || -z "${live_dir}" ]] \
+    || [[ "$(cd -P -- "${dir}" 2>/dev/null && pwd -P)" != "$(cd -P -- "${live_dir}" 2>/dev/null && pwd -P)" ]]; then
+    ga_pg_harden_guide "the running server is not the Homebrew postgresql@${major:-N} cluster GA manages"
+    return 0
+  fi
+  others="$("${psql_s[@]}" -c "SELECT string_agg(datname, ' ' ORDER BY datname) FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1') AND datname !~ '^glass_atrium(_[a-z0-9_]+)?\$'" 2>/dev/null)" || {
+    ga_pg_harden_guide "its database list could not be read"
+    return 0
+  }
+  if [[ -n "${others}" ]]; then
+    ga_pg_harden_guide "it also holds other databases (${others}) that may rely on the current access rules"
+    return 0
+  fi
+  hba="$("${psql_s[@]}" -c 'SHOW hba_file' 2>/dev/null)" || hba=""
+  if [[ -z "${hba}" || ! -f "${hba}" || -L "${hba}" || ! -O "${hba}" ]]; then
+    ga_pg_harden_guide "its pg_hba.conf (${hba:-unknown}) is not a regular file this user owns"
+    return 0
+  fi
+  backup="${hba}.ga-backup-$(date +%s)"
+  cp -p -- "${hba}" "${backup}" && chmod 600 -- "${backup}" || return 1
+  hba_new="${hba}.ga-new"
+  if ! (umask 077 && ga_pg_hba_body >"${hba_new}" && mv -f -- "${hba_new}" "${hba}"); then
+    if ga_guard_path "${hba_new}"; then rm -f -- "${hba_new:?}"; fi
+    return 1
+  fi
+  if ! "${psql_s[@]}" -q >/dev/null 2>&1 <<'SQL'; then
+ALTER SYSTEM SET listen_addresses = '';
+ALTER SYSTEM SET unix_socket_permissions = '0700';
+SQL
+    cp -p -- "${backup}" "${hba}"
+    printf 'ga_pg_harden: ALTER SYSTEM failed — pg_hba.conf restored from %s\n' "${backup}" >&2
+    return 1
+  fi
+  # listen_addresses and unix_socket_permissions take effect only at a restart
+  if ! ga_pg_restart "${major}" "${dir}" || ! ga_pg_wait_ready; then
+    cp -p -- "${backup}" "${hba}"
+    if ga_guard_path "${dir}"; then rm -f -- "${dir:?}/postgresql.auto.conf.ga-tmp"; fi
+    # drop the two ALTER SYSTEM lines so the next start uses the old settings again
+    if [[ -f "${dir}/postgresql.auto.conf" ]]; then
+      grep -vE '^(listen_addresses|unix_socket_permissions)[[:space:]]*=' -- "${dir}/postgresql.auto.conf" >"${dir}/postgresql.auto.conf.ga-tmp" \
+        && mv -f -- "${dir}/postgresql.auto.conf.ga-tmp" "${dir}/postgresql.auto.conf"
+    fi
+    ga_pg_restart "${major}" "${dir}" >/dev/null 2>&1 || true
+    printf 'ga_pg_harden: the server did not come back after the restart — pg_hba.conf and the settings were restored (backup %s); start it with: brew services restart postgresql@%s\n' "${backup}" "${major}" >&2
+    return 1
+  fi
+  verdict="$(ga_detect_pg_exposure)"
+  if [[ "${verdict}" == exposed:* ]]; then
+    printf 'ga_pg_harden: still %s after the restart — check %s by hand\n' "${verdict}" "${hba}" >&2
+    return 1
+  fi
+  printf 'PostgreSQL restricted to this user: socket only (peer), TCP off, socket mode 0700 (old pg_hba.conf: %s)\n' "${backup}" >&2
+  return 0
+}
+
+# ga_pg_restart — restart the brew postgresql@$1 cluster at $2: through brew services when it manages the
+# server (launchd would otherwise restart it behind pg_ctl's back), else pg_ctl.
+ga_pg_restart() {
+  if command -v brew >/dev/null 2>&1 && brew services list 2>/dev/null | grep -qE "^postgresql@$1[[:space:]]+started"; then
+    brew services restart "postgresql@$1" >/dev/null 2>&1
+  else
+    pg_ctl -D "$2" restart -m fast -w -s >/dev/null 2>&1
+  fi
 }
 
 # [6] claude CLI binary (AUTO-WITH-CONSENT, npm -g)

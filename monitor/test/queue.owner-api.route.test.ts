@@ -174,8 +174,27 @@ describe("page origin", () => {
     }
   });
 
-  test("owner reads need no sign-in and no page-origin header", async () => {
-    assert.equal((await send("GET", "/api/queue/owner/items?limit=1", undefined, { headers: {} })).statusCode, 200);
+  test("an owner read needs no sign-in, and is answered only to the monitor's own page", async () => {
+    const itemId = await seedDecision(await seedSession());
+    const rows: Array<{ name: string; headers: Record<string, string>; status: number }> = [
+      { name: "fetch metadata same-origin", headers: { "sec-fetch-site": "same-origin" }, status: 200 },
+      { name: "fetch metadata none (address bar)", headers: { "sec-fetch-site": "none" }, status: 200 },
+      { name: "Referer only, the page at the monitor port", headers: { referer: `http://127.0.0.1:${PORT}/` }, status: 200 },
+      { name: "Origin only, localhost at the monitor port", headers: { origin: `http://localhost:${PORT}` }, status: 200 },
+      { name: "no page signal at all", headers: {}, status: 403 },
+      { name: "fetch metadata cross-site", headers: { "sec-fetch-site": "cross-site" }, status: 403 },
+      { name: "fetch metadata same-site", headers: { "sec-fetch-site": "same-site" }, status: 403 },
+      { name: "a Referer on another port", headers: { referer: `http://127.0.0.1:${PORT + 1}/` }, status: 403 },
+      { name: "a foreign Origin beside the page's Referer", headers: { origin: "https://evil.example", referer: `http://127.0.0.1:${PORT}/` }, status: 403 },
+    ];
+    const urls = ["/api/queue/owner/items?limit=1", `/api/queue/owner/items/${itemId}`, `/api/queue/owner/items/${itemId}/scan-approval`, "/api/queue/owner/sessions", "/api/queue/owner/resumes", "/api/queue/owner/orders?kind=item"];
+    for (const row of rows) {
+      for (const url of urls) {
+        const response = await send("GET", url, undefined, { headers: row.headers });
+        // an admitted read may still answer 4xx of its own (an item with no scan request); only the gate answers not_page_origin
+        assert.equal(response.statusCode === 403 && response.json().error === "not_page_origin", row.status === 403, `${row.name} ${url}: ${response.statusCode} ${response.body}`);
+      }
+    }
   });
 
   test("a foreign Host is refused on owner and session routes even with same-origin fetch metadata", async () => {
@@ -822,7 +841,7 @@ describe("list and item detail", () => {
     const itemIds = { waiting: await seedItem(id.waiting), idle: await seedItem(id.idle) };
 
     const pull = await send("POST", "/api/queue/pending", { sessionId: id.waiting, pid, wait: true }, { headers: {} });
-    const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`, undefined, { headers: {} })).json().sessions;
+    const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`)).json().sessions;
     const details = await Promise.all([itemIds.waiting, itemIds.idle].map(async (itemId) => (await send("GET", `/api/queue/owner/items/${itemId}`)).json()));
 
     assert.equal(pull.statusCode, 200, pull.body);
@@ -970,7 +989,7 @@ describe("session list", () => {
     await seedItem(id.replaced, { status: "open", askedAt: minutesAgo(70) });
     await seedSession({ name: "another account" });
 
-    const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`, undefined, { headers: {} });
+    const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`);
 
     assert.equal(response.statusCode, 200, response.body);
     const { sessions, hasMore } = response.json();
@@ -1008,7 +1027,7 @@ describe("session list", () => {
     await seedItem(id.unusedWithItem);
 
     const read = async (query: string) => {
-      const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}${query}`, undefined, { headers: {} });
+      const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}${query}`);
       assert.equal(response.statusCode, 200, response.body);
       return new Map((response.json().sessions as Array<{ id: string; isHidden: boolean }>).map((row) => [row.id, row.isHidden]));
     };
@@ -1306,7 +1325,7 @@ describe("owner message send", () => {
 
 describe("order history", () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`, undefined, { headers: {} });
+  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`);
 
   function seedMessage(sessionId: string, answeredAt: Date, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
     return seedItem(sessionId, {
@@ -1420,8 +1439,8 @@ describe("order history", () => {
 describe("relay history", () => {
   const text = "Rebased feature/queue-mcp onto main; the relay suite is green.";
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getHistory = (query: string) => send("GET", `/api/queue/owner/orders?kind=relay&${query}`, undefined, { headers: {} });
-  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`, undefined, { headers: {} });
+  const getHistory = (query: string) => send("GET", `/api/queue/owner/orders?kind=relay&${query}`);
+  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`);
   // refusal rows placed in the past fall before suiteStart → removed here by id
   const placedRefusalIds: bigint[] = [];
 
@@ -1510,7 +1529,7 @@ describe("relay history", () => {
     const ids = { fromNamed: await seedRelay(named, nameless, minutesAgo(6)), fromNameless: await seedRelay(nameless, named, minutesAgo(5)) };
 
     const entries = (await getHistory(`sessionIds=${named}`)).json().items as Array<{ id: number; session: { key: unknown }; relay: { sender: { selfDeclaredName: string | null; key: unknown } } }>;
-    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`, undefined, { headers: {} })).json().sessions as Array<{ id: string; key: unknown }>;
+    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`)).json().sessions as Array<{ id: string; key: unknown }>;
 
     const [fromNamed, fromNameless] = [ids.fromNamed, ids.fromNameless].map((id) => entries.find((entry) => entry.id === Number(id)));
     const key = { named: getKey(named, "harbor", "meadow"), nameless: getKey(nameless, "monitor", "monitor") };
@@ -1537,7 +1556,7 @@ describe("relay history", () => {
     const states = ["answered", "delivering", "unacked", "held", "expired", "delivered", "withdrawn"] as const;
     for (const status of states) {
       const relayId = await seedRelay(sender, recipient, minutesAgo(5), { status, deliveredAt: status === "delivered" ? minutesAgo(4) : null, relayClosedAt: status === "withdrawn" ? minutesAgo(1) : null });
-      const view = (await send("GET", `/api/queue/owner/items/${relayId}`, undefined, { headers: {} })).json();
+      const view = (await send("GET", `/api/queue/owner/items/${relayId}`)).json();
       const before = await getItemRow(relayId);
 
       const resend = await send("POST", `/api/queue/owner/items/${relayId}/resend`);
@@ -1596,7 +1615,7 @@ describe("relay history", () => {
 
 describe("done items", () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getDone = (query: string) => send("GET", `/api/queue/owner/orders?kind=item&${query}`, undefined, { headers: {} });
+  const getDone = (query: string) => send("GET", `/api/queue/owner/orders?kind=item&${query}`);
   const getIdTimes = (response: LightMyRequestResponse) =>
     (response.json().items as Array<{ id: number; closedAt: string | null }>).map((item) => [item.id, item.closedAt]);
 
@@ -1714,8 +1733,8 @@ describe("relay redaction", () => {
     const sources = {
       "stored row": asJson(await getItemRow(itemId)),
       "audit rows": asJson(await getPrisma().auditLog.findMany({ where: { targetId: itemId } })),
-      "owner item": (await send("GET", `/api/queue/owner/items/${itemId}`, undefined, { headers: {} })).body,
-      "relay history": (await send("GET", `/api/queue/owner/orders?kind=relay&sessionIds=${recipient}`, undefined, { headers: {} })).body,
+      "owner item": (await send("GET", `/api/queue/owner/items/${itemId}`)).body,
+      "relay history": (await send("GET", `/api/queue/owner/orders?kind=relay&sessionIds=${recipient}`)).body,
       "session get": (await send("GET", `/api/queue/items/${itemId}?sessionId=${recipient}`, undefined, { headers: {} })).body,
       "session claim": (await send("POST", "/api/queue/pending", { sessionId: recipient }, { headers: {} })).body,
     };

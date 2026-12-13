@@ -774,7 +774,7 @@ try:
 except Exception:
     pass
 PY
-  printf '%s' "${script_src}" | python3 -I -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
+  printf '%s' "${script_src}" | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
 }
 
 # print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
@@ -2579,7 +2579,7 @@ PY
   # already checked upstream at ~L320) from tripping the errtrace ERR trap INSIDE this command
   # substitution; such a crash then yields EMPTY output, which the T12 branch below detects. A
   # successful helper always prints >=1 line (even its own except-branch emits PASS), so empty ⇔ crash.
-  helper_out="$(printf '%s' "${script_src}" | python3 -c "${verdict_py}" "${DEV_SET}" 2>/dev/null || true)"
+  helper_out="$(printf '%s' "${script_src}" | python3 -I -S -c "${verdict_py}" "${DEV_SET}" 2>/dev/null || true)"
   if [[ -z "${helper_out}" ]]; then
     # T12 manifest site (gate-evaluation): the verdict engine could NOT run, so the gate silently falls
     # open to PASS without evaluating the verify-stage. Surface the disarm with a named code; the

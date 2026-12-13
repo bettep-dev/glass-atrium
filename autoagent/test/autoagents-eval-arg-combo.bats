@@ -42,3 +42,12 @@ setup() {
 @test "the header carries the why-this-arg-combo rationale anchor (AC10)" {
   grep -q 'why this arg combo' "${REAL_SCRIPT}" || return 1
 }
+
+@test "the eval call grants no bypass mode and no MCP surface" {
+  local call
+  call="$(sed -n '/"\$CLAUDE" -p/,/"\$EVAL_PROMPT"/p' "${REAL_SCRIPT}")"
+  [[ "${call}" != *bypassPermissions* ]] || return 1
+  [[ "${call}" == *'--permission-mode dontAsk'* ]] || return 1
+  [[ "${call}" == *'--strict-mcp-config'* ]] || return 1
+  [[ "${call}" == *'--allowedTools "Read,Glob,Grep"'* ]] || return 1
+}

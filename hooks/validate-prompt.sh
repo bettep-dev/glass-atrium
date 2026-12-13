@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit) — advisory detection of prompt-injection patterns
+# PreToolUse(Write|Edit|MultiEdit) — advisory detection of prompt-injection patterns
 # On detection: STDERR warning (emit_error) + stdout additionalContext note + exit 0 (no block)
 # On error: no output + exit 0 (never block tool execution)
 #
@@ -48,11 +48,14 @@ ZW_FLAG=""
 {
   IFS= read -r -d '' CONTENT
   IFS= read -r -d '' ZW_FLAG
-} < <(python3 -c '
+} < <(python3 -I -S -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
     combined = d.get("tool_input", {}).get("content", "") + d.get("tool_input", {}).get("new_string", "")
+    # a MultiEdit carries its replacement text in edits[].new_string, one edit per line
+    for edit in d.get("tool_input", {}).get("edits", None) or []:
+        combined += "\n" + edit.get("new_string", "")
 except Exception:
     combined = ""
 suspects = any(ord(c) in (0x200B, 0x200C, 0x200D, 0xFEFF, 0x2060, 0x180E) for c in combined)

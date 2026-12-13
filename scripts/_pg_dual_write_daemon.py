@@ -50,6 +50,7 @@
 #   {"op": "write_wiki_note",            "args": {"path": "...", "title": "...", ...}}
 #   {"op": "bump_wiki_dirty",            "args": {}}
 #   {"op": "write_daemon_run",           "args": {"daemon_name": "wiki", "run_date": "...", ...}}
+#   {"op": "ensure_daemon_run",          "args": <write_daemon_run args>}  (insert only when the date has no row)
 #   {"op": "compose_daemon_run_apply_status",
 #                                        "args": {"daemon_name": "autoagent", "run_date": "...", "apply_status": "ok|apply_failed|apply_unavailable"}}
 #   {"op": "write_daemon_run_payload",   "args": {"daemon_name": "wiki", "run_date": "...", "payload": {...}}}
@@ -217,6 +218,26 @@ def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stat
     Unknown kwargs are silently dropped (forward-compatible). NULLable columns
     omitted from kwargs default to NULL.
     """
+    return _put_daemon_run(
+        daemon_name, run_date, started_at, ended_at, status, stats, should_replace=True
+    )
+
+
+def ensure_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stats):
+    """INSERT the core.daemon_runs row for (run_date, daemon_name) only when the date has none;
+    an existing row is left exactly as it is (ON CONFLICT DO NOTHING). Returns elapsed_ms.
+
+    For a dispatch that generated no report of its own (an apply-only or aggregate-only run): it
+    still gets a run row for the apply-health compose to fold into, while a row an earlier writing
+    run left that day keeps its patch-generation verdict and counts — a wholesale upsert would
+    erase them. Same stats kwargs as write_daemon_run; never a payload or a proposal.
+    """
+    return _put_daemon_run(
+        daemon_name, run_date, started_at, ended_at, status, stats, should_replace=False
+    )
+
+
+def _put_daemon_run(daemon_name, run_date, started_at, ended_at, status, stats, *, should_replace):
     start_ns = time.monotonic_ns()
     cols = ["run_date", "daemon_name", "started_at", "ended_at", "status"]
     vals = [run_date, daemon_name, started_at, ended_at, status]
@@ -241,15 +262,19 @@ def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stat
             vals.append(stats[k])
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
-    update_set = ", ".join(
-        "%s = EXCLUDED.%s" % (c, c)
-        for c in cols
-        if c not in ("run_date", "daemon_name")
-    )
+    if should_replace:
+        update_set = ", ".join(
+            "%s = EXCLUDED.%s" % (c, c)
+            for c in cols
+            if c not in ("run_date", "daemon_name")
+        )
+        conflict_arm = "DO UPDATE SET %s" % update_set
+    else:
+        conflict_arm = "DO NOTHING"
     sql = (
         "INSERT INTO core.daemon_runs (%s) VALUES (%s) "
-        "ON CONFLICT (run_date, daemon_name) DO UPDATE SET %s"
-    ) % (col_list, placeholders, update_set)
+        "ON CONFLICT (run_date, daemon_name) %s"
+    ) % (col_list, placeholders, conflict_arm)
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, vals)
@@ -1481,6 +1506,7 @@ OP_TABLE = {
     "bump_wiki_dirty": (bump_wiki_dirty, "wiki.dirty_flag"),
     "clear_wiki_dirty": (clear_wiki_dirty, "wiki.dirty_flag"),
     "write_daemon_run": (write_daemon_run, "core.daemon_runs"),
+    "ensure_daemon_run": (ensure_daemon_run, "core.daemon_runs"),
     "compose_daemon_run_apply_status": (
         compose_daemon_run_apply_status,
         "core.daemon_runs",

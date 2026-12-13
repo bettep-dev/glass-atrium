@@ -126,7 +126,8 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   run hook_dispatch_select PreToolUse Bash "${SOT}"
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "$(printf '%s\n' advisory-egress-secret.sh advisory-raw-store-read.sh \
-    advisory-subagent-budget.sh block-dangerous-commands.sh enforce-commit-guard.sh validate-secret-scan.sh)" ]] || {
+    advisory-subagent-budget.sh block-dangerous-commands.sh block-owner-impersonation.sh enforce-commit-guard.sh \
+    validate-secret-scan.sh)" ]] || {
     echo "got: ${output}"
     return 1
   }
