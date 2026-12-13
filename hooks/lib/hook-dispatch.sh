@@ -117,7 +117,7 @@ hook_dispatch_tool_name() {
     fi
   fi
   if command -v python3 >/dev/null 2>&1; then
-    if name="$(python3 -I -c '
+    if name="$(python3 -I -S -c '
 import json, sys
 d = json.load(sys.stdin)
 v = d.get("tool_name", "") if isinstance(d, dict) else ""
@@ -145,7 +145,7 @@ _hook_dispatch_fail() {
 # Prints "<exit status>\n<stdout>" framing on stdout: line 1 is the status, the rest the body.
 # The JSON output itself is what the host reads; stderr of the fold goes to the debug log.
 _hook_dispatch_fold() {
-  python3 -I -c '
+  python3 -I -S -c '
 import json, sys
 
 event, work = sys.argv[1], sys.argv[2]

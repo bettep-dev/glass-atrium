@@ -158,6 +158,9 @@ PATH_LEAD="${NODE_DIR}:"
 [[ "${BREW_DIR}" != "${NODE_DIR}" ]] && PATH_LEAD="${NODE_DIR}:${BREW_DIR}:"
 readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
+# Data-root log dir (ga_paths.get_log_root twin): the launchd env sets no GA_DATA_ROOT,
+# so at run time the data root is the target HOME's .glass-atrium.
+readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
 
 # XML escaping
 xml_escape() {
@@ -180,7 +183,8 @@ E_NODE="$(xml_escape "${NODE_BIN}")"
 E_LOGROOT="$(xml_escape "${LOG_ROOT}")"
 E_TZ="$(xml_escape "${TIMEZONE}")"
 E_WIKI="$(xml_escape "${WIKI_ROOT}")"
-readonly E_HOME E_PATH E_ROOT E_MONITOR E_NODE E_LOGROOT E_TZ E_WIKI
+E_DATA_LOG="$(xml_escape "${DATA_LOG_DIR}")"
+readonly E_HOME E_PATH E_ROOT E_MONITOR E_NODE E_LOGROOT E_TZ E_WIKI E_DATA_LOG
 
 # XML fragment helpers
 # one <string> element per argument (ProgramArguments entries)
@@ -231,8 +235,11 @@ XML
 }
 
 # per-job render
-# Shapes mirror the proven live plists 1:1. /tmp log paths are deliberate
-# (machine-shared, no user path; the daemon healthcheck scripts tail them).
+# Shapes mirror the proven live plists 1:1. Every StandardOutPath/StandardErrorPath sits in the
+# owner-only data-root log dir, never /tmp: /tmp is shared with every local account, and a file or
+# symlink planted there under the log's name would take the daemon's output. launchd opens these
+# paths itself and creates no parent dir, so the install step makes DATA_LOG_DIR (0700) before any
+# job loads (lib/ga-launchd.sh -> ensure_launchd_log_dir).
 render_job() {
   local job="$1"
   local label="${LABEL_PREFIX}.${job}"
@@ -261,8 +268,8 @@ render_job() {
         env_kv PATH "${E_PATH}"
       )"
       workdir="${E_HOME}"
-      out_log="/tmp/monitor-log-rotate.out.log"
-      err_log="/tmp/monitor-log-rotate.err.log"
+      out_log="${E_DATA_LOG}/monitor-log-rotate.out.log"
+      err_log="${E_DATA_LOG}/monitor-log-rotate.err.log"
       ;;
     pg-backup)
       cmd="$(xml_escape "$(sh_quote "${ROOT_PATH}/scripts/pg-backup.sh")")"
@@ -272,8 +279,8 @@ render_job() {
         env_kv PATH "${E_PATH}"
       )"
       workdir="${E_HOME}"
-      out_log="/tmp/pg-backup.log"
-      err_log="/tmp/pg-backup.log"
+      out_log="${E_DATA_LOG}/pg-backup.log"
+      err_log="${E_DATA_LOG}/pg-backup.log"
       ;;
     autoagent-cycle)
       # daemon-cycle.sh is consumed in place from the store (GA root) — the
@@ -286,11 +293,13 @@ render_job() {
         env_kv TZ "${E_TZ}"
       )"
       workdir="${E_HOME}"
-      out_log="/tmp/autoagent-daemon-loop.log"
-      err_log="/tmp/autoagent-daemon-loop.log"
+      out_log="${E_DATA_LOG}/autoagent-daemon-loop.log"
+      err_log="${E_DATA_LOG}/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
-      cmd="$(xml_escape "$(sh_quote "${ROOT_PATH}/scripts/wiki-daily-compile.sh"); $(sh_quote "${ROOT_PATH}/scripts/wiki-daemon-cycle.sh") >> /tmp/wiki-daemon-loop.log 2>&1")"
+      # The daemon-cycle append goes to the owner-only data-root log dir, never /tmp
+      # (shared with every local account, and a planted symlink would redirect it).
+      cmd="$(xml_escape "$(sh_quote "${ROOT_PATH}/scripts/wiki-daily-compile.sh"); (umask 077 && mkdir -p '${DATA_LOG_DIR}'); $(sh_quote "${ROOT_PATH}/scripts/wiki-daemon-cycle.sh") >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
       args_xml="$(arg_xml /bin/bash -lc "${cmd}")"
       env_xml="$(
         env_kv HOME "${E_HOME}"
@@ -298,8 +307,8 @@ render_job() {
         env_kv WIKI_ROOT "${E_WIKI}"
       )"
       workdir="${E_HOME}"
-      out_log="/tmp/wiki-compile.log"
-      err_log="/tmp/wiki-compile.log"
+      out_log="${E_DATA_LOG}/wiki-compile.log"
+      err_log="${E_DATA_LOG}/wiki-compile.log"
       ;;
     *) die 4 "unknown job: ${job}" ;;
   esac

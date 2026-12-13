@@ -223,7 +223,7 @@ PY
 )
 
 PIPELINE_OUT=""
-PIPELINE_OUT="$(printf '%s' "${INPUT}" | python3 -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
+PIPELINE_OUT="$(printf '%s' "${INPUT}" | python3 -I -S -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
 
 extract_field() {
   printf '%s\n' "${PIPELINE_OUT}" | sed -n "s/^@@${1}@@//p" | drain_after head -1

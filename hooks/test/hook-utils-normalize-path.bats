@@ -70,3 +70,20 @@ normalize_with_home() {
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == 'x' ]] || return 1
 }
+
+@test "glob characters in a segment stay literal (never expanded against the working directory)" {
+  local work="${BATS_TEST_TMPDIR}/cwd"
+  mkdir -p "${work}/memory" "${work}/zz"
+  run bash -c 'cd "$1" && source "$2" && hook_normalize_path "/home/u/.ssh/*/../authorized_keys"' _ "${work}" "${BATS_TEST_DIRNAME}/../hook-utils.sh"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "/home/u/.ssh/authorized_keys" ]
+  run bash -c 'cd "$1" && source "$2" && hook_normalize_path "/a/b/[mz]*/../../c"' _ "${work}" "${BATS_TEST_DIRNAME}/../hook-utils.sh"
+  [ "${output}" = "/a/c" ]
+}
+
+@test "the caller's globbing setting is left as it was" {
+  run bash -c 'source "$1"; hook_normalize_path /a/b >/dev/null; [[ $- == *f* ]] && echo off || echo on' _ "${BATS_TEST_DIRNAME}/../hook-utils.sh"
+  [ "${output}" = "on" ]
+  run bash -c 'source "$1"; set -f; hook_normalize_path /a/b >/dev/null; [[ $- == *f* ]] && echo off || echo on' _ "${BATS_TEST_DIRNAME}/../hook-utils.sh"
+  [ "${output}" = "off" ]
+}

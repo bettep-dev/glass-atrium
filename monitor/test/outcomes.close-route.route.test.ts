@@ -159,7 +159,7 @@ async function fetchSeedCrossAnalysis(): Promise<OutcomeCrossAnalysisResponse> {
 }
 
 async function close(id: number | string): Promise<Awaited<ReturnType<FastifyInstance["inject"]>>> {
-  return app.inject({ method: "PATCH", url: `/api/outcomes/${id}/close` });
+  return app.inject({ method: "PATCH", url: `/api/outcomes/${id}/close`, headers: { "sec-fetch-site": "same-origin" } });
 }
 
 // read: exposure — every row has closed_at, NULL before closing.

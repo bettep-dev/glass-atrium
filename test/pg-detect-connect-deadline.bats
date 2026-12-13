@@ -144,18 +144,18 @@ PSQL
   [[ "${output}" == "present" ]]
 }
 
-@test "connect-deadline(static): all FOUR pg detect/wait fns export PGCONNECT_TIMEOUT=2 (the 6 connect sites, bounded)" {
+@test "connect-deadline(static): all FIVE pg detect/wait fns export PGCONNECT_TIMEOUT=2 (every connect site, bounded)" {
   local fn body
   # the four function-level exports cover all six known connect sites at once (each fn's connects
   # inherit the local -x); value is exactly 2 — libpq's effective floor (it silently bumps <2 to 2).
-  for fn in ga_detect_postgres ga_detect_postgres_role ga_detect_postgres_utc ga_pg_wait_ready; do
+  for fn in ga_detect_postgres ga_detect_postgres_role ga_detect_postgres_utc ga_pg_wait_ready ga_detect_pg_exposure; do
     body="$(declare -f "${fn}")"
     [[ -n "${body}" ]]
     [[ "${body}" == *'local -x PGCONNECT_TIMEOUT=2'* ]]
   done
-  # exactly four export lines in the lib — no stray global leak, no over-broad injection.
+  # exactly five export lines in the lib — no stray global leak, no over-broad injection.
   run grep -cE '^[[:space:]]*local -x PGCONNECT_TIMEOUT=2$' "${DEPS_SH}"
-  [[ "${output}" -eq 4 ]]
+  [[ "${output}" -eq 5 ]]
 }
 
 # === Per-detect idle brackets across the boxed detect cluster (static) =========

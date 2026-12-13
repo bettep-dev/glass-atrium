@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
-# allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md) or a */memory/* session-state path
-# passes. Any other orchestrator write passes unless its target is a sensitive file:
+# PreToolUse(Write|Edit|MultiEdit|NotebookEdit) — orchestrator sensitive-file write gate. A subagent (agent_id present), an
+# allowed basename (CLAUDE/MEMORY/GLASS_ATRIUM_GLOBAL_RULES.md, judged on its physical target too) or
+# a */memory/* session-state path passes. Any other orchestrator write passes unless its target is a sensitive file:
 #   DEL-004 sensitive file — .env-class, secrets/credentials, private keys, or an .ssh/.aws/.gnupg dir,
 #           judged on the path as written AND on its physical path, every symlink hop followed (a link
-#           chain cannot launder it); a relative path, a chain that cannot be resolved or passes 40
-#           hops, or an internal error past the subagent check cannot be judged and blocks under
-#           DEL-004 too
+#           chain cannot launder it) — both with its `..` segments collapsed and as the kernel reads
+#           them; a relative path is judged joined to the payload cwd, and one outside memory/ and
+#           the allowed names, one with no payload cwd to anchor it, a chain that cannot be resolved
+#           or passes 40 hops, or an internal error past the subagent check cannot be judged and
+#           blocks under DEL-004 too
+#   DEL-005 harness control — Claude Code settings files and the project-tools trust file (blocked for
+#           every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
+#           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
 # Block channel = stderr emit_error + exit 2 (non-substitutable with the stdout decision channel — see shared-hook-capability-contract.md)
 #
 # memory/* path-prefix exception: the orchestrator MAY directly Write/Edit session-state files under
@@ -44,6 +49,14 @@ FILE_PATH=""
   IFS= read -r -d '' STATE || true
   IFS= read -r -d '' FILE_PATH || true
 } < <(hook_probe_tool_input "${INPUT}" "file_path")
+# NotebookEdit names its target notebook_path, not file_path: judge that path the same way.
+if [[ "${STATE}" == "empty" ]]; then
+  # shellcheck disable=SC2312
+  {
+    IFS= read -r -d '' STATE || true
+    IFS= read -r -d '' FILE_PATH || true
+  } < <(hook_probe_tool_input "${INPUT}" "notebook_path")
+fi
 
 case "${STATE}" in
   present) : ;; # real file_path in FILE_PATH — fall through to the path/basename/subagent checks
@@ -69,18 +82,28 @@ case "${STATE}" in
   *) exit 0 ;; # empty (legit-empty field OR python3-absent fail-open) — today's silent allow
 esac
 
-# 2. Allow exact basenames (memory-index + root-rule files).
-BASENAME=$(basename "${FILE_PATH}")
-case "${BASENAME}" in
-  CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) exit 0 ;;
-  *) : ;;
-esac
+# 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
+#    allowance is honoured in step 5a, once the physical path is known, and only when that physical
+#    target carries an allowed name too and is not sensitive. A CLAUDE.md that is a symlink to
+#    ~/.ssh/authorized_keys (git checks symlinks out) therefore no longer passes on its name alone.
+is_allowed_basename() {
+  case "$(basename -- "${1}")" in
+    CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+ALLOWED_BASENAME=0
+# shellcheck disable=SC2310  # predicate call
+if is_allowed_basename "${FILE_PATH}"; then ALLOWED_BASENAME=1; fi
 
 # 3. Allow direct orchestrator writes to session-state files under any */memory/* segment.
 #    Normalize first so "memory/../hooks/x.sh" cannot spoof the segment. A "memory/" nested
 #    directly under a protected dir name (agents/, rules/, hooks/, skills/, autoagent/, monitor/,
 #    scripts/) gets no exemption here: it falls through to the checks below like any other path.
 #    It passes unless a later check blocks it.
+#    The exemption is only recorded here; it is honoured after the sensitive-file predicate is
+#    defined (step 5a), so a sensitive name or a symlink into a sensitive dir under memory/
+#    (memory/.env, memory/id_rsa, memory/link -> ~/.ssh) is never exempted.
 #
 #    DUPLICATED LIST — READ BEFORE ADDING AN EIGHTH ARM. hooks/advisory-worktree-writer-lock.sh
 #    mirrors these seven arms VERBATIM to keep its lock exemption from contradicting this gate, and
@@ -89,27 +112,27 @@ esac
 #    FAILS to tell you. Extracting hook_is_session_state_path() into hook-utils.sh would make that
 #    drift impossible; it is DEFERRED, not overlooked, because it rewrites the predicate of a
 #    security-relevant gate and that deserves its own change with its own test. Until then: edit both.
-NORM_PATH=$(hook_normalize_path "${FILE_PATH}")
-case "/${NORM_PATH}/" in
+#
+#    A relative path is judged where the host will write it: joined to the payload's cwd. Without an
+#    absolute cwd it stays relative, gets no exemption below and blocks at the relative-path check —
+#    `memory/keys/config` with `memory/keys` linked into ~/.ssh is otherwise never resolved.
+JUDGED_PATH="${FILE_PATH}"
+RELATIVE_INPUT=0
+if [[ "${FILE_PATH}" != /* && "${FILE_PATH}" != '~' && "${FILE_PATH}" != '~/'* ]]; then
+  RELATIVE_INPUT=1
+  PAYLOAD_CWD="$(hook_get_field "${INPUT}" "cwd")"
+  if [[ "${PAYLOAD_CWD}" == /* ]]; then
+    JUDGED_PATH="${PAYLOAD_CWD%/}/${FILE_PATH}"
+  fi
+fi
+NORM_PATH=$(hook_normalize_path "${JUDGED_PATH}")
+# Matched lowercased: on a case-insensitive volume AGENTS/memory/ is agents/memory/.
+case "/$(printf '%s' "${NORM_PATH}" | tr '[:upper:]' '[:lower:]')/" in
   */agents/memory/* | */rules/memory/* | */hooks/memory/* | */skills/memory/* | \
     */autoagent/memory/* | */monitor/memory/* | */scripts/memory/*) : ;;
-  */memory/*) exit 0 ;;
+  */memory/*) MEMORY_SESSION_STATE=1 ;;
   *) : ;;
 esac
-
-# 4. Extract agent_id — if present, this is a sub-agent, so pass.
-#    Intended predicate call (hook_is_subagent returns 0/1) → SC2310 disabled.
-# shellcheck disable=SC2310
-if hook_is_subagent "${INPUT}"; then
-  exit 0
-fi
-
-# 5. Orchestrator write → block a sensitive target; anything else is direct work.
-#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
-#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
-#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
-#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
 
 # .env-class / secrets / credentials basenames (mirrors validate-secret-scan.sh SECRETS_FILE) + key files.
 readonly SENSITIVE_NAME_RE='^(\.env(\..+)?|\.envrc|secrets?(\..+)?|credentials?(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx))$'
@@ -148,12 +171,18 @@ get_physical_path() {
   done
 }
 
+# Case-insensitive on purpose: macOS volumes (APFS, HFS+) are case-insensitive by default, so
+# .ENV, .SSH/authorized_keys and Credentials.json name the same files as their lowercase forms.
+lowercase() { printf '%s' "${1}" | tr '[:upper:]' '[:lower:]'; }
+
 is_sensitive_path() {
-  case "${1}/" in
+  local lc
+  lc="$(lowercase "${1}")"
+  case "${lc}/" in
     */.ssh/* | */.aws/* | */.gnupg/*) return 0 ;;
     *) : ;;
   esac
-  [[ "$(basename -- "${1}")" =~ ${SENSITIVE_NAME_RE} ]]
+  [[ "$(basename -- "${lc}")" =~ ${SENSITIVE_NAME_RE} ]]
 }
 
 # Block with one of this hook's codes. Args: $1=code  $2=message  $3=suggestion.
@@ -165,19 +194,147 @@ block_write() {
   exit 2
 }
 
-# The sensitive-file judgment needs an absolute path and its physical path; without either it fails closed.
-[[ "${NORM_PATH}" == /* ]] || block_write "DEL-004" \
-  "Orchestrator direct write blocked: a relative path cannot be judged against the sensitive-file rule" \
-  "Retry with the absolute path, or delegate the edit to a sub-agent"
-# shellcheck disable=SC2310  # an unresolvable chain is answered by the DEL-004 block
-PHYSICAL_PATH="$(get_physical_path "${NORM_PATH}")" || block_write "DEL-004" \
-  "Orchestrator direct write blocked: the path's symlink chain could not be resolved (unreadable link or a loop), so it cannot be judged against the sensitive-file rule" \
-  "Retry with the resolved path, or delegate the edit to a sub-agent"
+# 3a. Resolve the target once, for the harness controls, both exemptions and the general rule.
+#     Two physical readings are judged, because the host may hand the path to the kernel as written
+#     or collapse its `..` segments first: the collapsed path's physical path, and the physical path
+#     of the path as written (`memory/link/../config` with `link` → ~/.aws/sso is ~/.aws/config to
+#     the kernel and memory/config once collapsed). A target is sensitive when either reading is.
+#     RESOLVED=1 only when both readings resolved; anything that needs a judgment blocks without it.
+RESOLVED=0
+PHYSICAL_PATH=""
+WRITTEN_PHYSICAL=""
+if [[ "${NORM_PATH}" == /* ]]; then
+  WRITTEN_PATH="${JUDGED_PATH}"
+  # shellcheck disable=SC2088  # literal ~ detection, expanded by hand (hook_normalize_path does the same)
+  if [[ "${WRITTEN_PATH}" == '~' ]]; then
+    WRITTEN_PATH="${HOME}"
+  elif [[ "${WRITTEN_PATH}" == '~/'* ]]; then
+    WRITTEN_PATH="${HOME}/${WRITTEN_PATH#\~/}"
+  fi
+  # shellcheck disable=SC2310  # an unresolvable chain leaves RESOLVED=0, which blocks below
+  if PHYSICAL_PATH="$(get_physical_path "${NORM_PATH}" 2>/dev/null)"; then
+    # shellcheck disable=SC2310
+    if WRITTEN_PHYSICAL="$(get_physical_path "${WRITTEN_PATH}" 2>/dev/null)"; then
+      # A `..` left in the written reading follows a component that does not exist, so it is lexical.
+      WRITTEN_PHYSICAL="$(hook_normalize_path "${WRITTEN_PHYSICAL}")"
+      RESOLVED=1
+    else
+      WRITTEN_PHYSICAL=""
+    fi
+  else
+    PHYSICAL_PATH=""
+  fi
+fi
 
+# 0 when any reading of the target is sensitive. Call only with RESOLVED=1.
+is_sensitive_target() {
+  # shellcheck disable=SC2310  # predicate calls
+  is_sensitive_path "${NORM_PATH}" || is_sensitive_path "${PHYSICAL_PATH}" \
+    || is_sensitive_path "${WRITTEN_PHYSICAL}"
+}
+
+# 3b. Harness controls. The settings files decide which hooks run, so a write to one is blocked for
+#     every caller, subagents included: ~/.claude/settings.json, settings.local.json, a project's
+#     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir. The harness's own code and rule trees
+#     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
+#     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
+#     Judged on the path as written and on both physical readings (step 3a), lowercased. GA_ALLOW_HARNESS_WRITES=1 in
+#     the environment Claude Code was started with lifts both blocks for a session the user means it.
+is_harness_settings() {
+  case "${1}" in
+    */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
+    *) : ;;
+  esac
+  [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]] && return 0
+  [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
+  [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
+}
+is_harness_code() {
+  local path="${1}" home="${2}"
+  case "${path}" in
+    "${home}"/.claude/hooks/* | "${home}"/.glass-atrium/hooks/* | "${home}"/.glass-atrium/rules/* | \
+      "${home}"/.glass-atrium/scoped/* | "${home}"/.glass-atrium/scripts/* | "${home}"/.glass-atrium/lib/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+HARNESS_PATHS=("$(lowercase "${NORM_PATH}")")
+if [[ -n "${PHYSICAL_PATH}" ]]; then HARNESS_PATHS+=("$(lowercase "${PHYSICAL_PATH}")"); fi
+if [[ -n "${WRITTEN_PHYSICAL}" ]]; then HARNESS_PATHS+=("$(lowercase "${WRITTEN_PHYSICAL}")"); fi
+HARNESS_HOMES=("$(lowercase "${HOME%/}")")
+if HARNESS_HOME_PHYSICAL="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P)"; then
+  HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
+fi
+HARNESS_CODE=0
+if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
+  for harness_path in "${HARNESS_PATHS[@]}"; do
+    # shellcheck disable=SC2310  # predicate calls
+    if is_harness_settings "${harness_path}"; then
+      block_write "DEL-005" \
+        "Write blocked: Claude Code settings decide which hooks run, so no agent edits them" \
+        "Ask the user to make this settings change themselves"
+    fi
+    for harness_home in "${HARNESS_HOMES[@]}"; do
+      # shellcheck disable=SC2310
+      if is_harness_code "${harness_path}" "${harness_home}"; then HARNESS_CODE=1; fi
+    done
+  done
+fi
+
+# 4. Extract agent_id — if present, this is a sub-agent, so pass.
+#    Intended predicate call (hook_is_subagent returns 0/1) → SC2310 disabled.
+# shellcheck disable=SC2310
+if hook_is_subagent "${INPUT}"; then
+  exit 0
+fi
+
+# 5. Orchestrator write → block a sensitive target; anything else is direct work.
+#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
+#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
+#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
+
+# 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
+#    may not write them directly.
+if [[ "${HARNESS_CODE}" -eq 1 ]]; then
+  block_write "DEL-005" \
+    "Orchestrator direct write blocked: the harness's own hooks, rules and scripts are never a direct edit" \
+    "Delegate the change to a sub-agent (glass-atrium-dev-shell for hooks and scripts), or ask the user"
+fi
+
+# 5a. Allowed basename (recorded in step 2): pass when the target resolved, no reading of it is
+#     sensitive, and both physical readings carry an allowed name too. A relative path is judged
+#     joined to the payload cwd; with no cwd to anchor it, it falls through and blocks below.
+if [[ "${ALLOWED_BASENAME}" -eq 1 && "${RESOLVED}" -eq 1 ]]; then
+  # shellcheck disable=SC2310  # predicate calls
+  if ! is_sensitive_target && is_allowed_basename "${PHYSICAL_PATH}" \
+    && is_allowed_basename "${WRITTEN_PHYSICAL}"; then
+    exit 0
+  fi
+fi
+
+# 5b. Session-state memory/ path (recorded in step 3): pass when it resolved and no reading of it is
+#     sensitive. Anything else — a sensitive name, a link into a sensitive dir, a relative path with
+#     no cwd to anchor it — falls through to the general rule and blocks there.
+if [[ "${MEMORY_SESSION_STATE:-0}" -eq 1 && "${RESOLVED}" -eq 1 ]]; then
+  # shellcheck disable=SC2310  # predicate call
+  if ! is_sensitive_target; then
+    exit 0
+  fi
+fi
+
+# 5c. General rule. A sensitive reading blocks first, so a relative spelling of a sensitive file is
+#     named as one; then a relative path outside the exemptions fails closed, as it always has.
 # shellcheck disable=SC2310  # predicate calls
-if is_sensitive_path "${NORM_PATH}" || is_sensitive_path "${PHYSICAL_PATH}"; then
+if is_sensitive_path "${NORM_PATH}" || { [[ "${RESOLVED}" -eq 1 ]] && is_sensitive_target; }; then
   block_write "DEL-004" \
     "Orchestrator direct write blocked: sensitive file (.env, secrets, credentials or a key)" \
     "Never a direct edit — ask the user, or delegate the change to a sub-agent with the user's explicit approval"
 fi
+[[ "${RELATIVE_INPUT}" -eq 0 && "${NORM_PATH}" == /* ]] || block_write "DEL-004" \
+  "Orchestrator direct write blocked: a relative path cannot be judged against the sensitive-file rule" \
+  "Retry with the absolute path, or delegate the edit to a sub-agent"
+[[ "${RESOLVED}" -eq 1 ]] || block_write "DEL-004" \
+  "Orchestrator direct write blocked: the path's symlink chain could not be resolved (unreadable link or a loop), so it cannot be judged against the sensitive-file rule" \
+  "Retry with the resolved path, or delegate the edit to a sub-agent"
 exit 0

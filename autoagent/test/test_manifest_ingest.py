@@ -670,6 +670,14 @@ class _DeliveryCase(_IngestCase):
 
     cycle = _CYCLE_1
 
+    def setUp(self) -> None:
+        super().setUp()
+        # every trial here is trusted: the owner-approval and sealed pre-registration gate is
+        # held by test_shadow_engine's TrialTrustTest
+        trust = mock.patch.object(dc, "get_trial_trust_refusal", lambda trial: None)
+        trust.start()
+        self.addCleanup(trust.stop)
+
     def _open_aa(self) -> None:
         self.ledger.latest = dc.AaStart(
             int(_AA.SALT), False, {}, _AA.WINDOW_START, {}, int(_AA.SALT)
@@ -1957,6 +1965,20 @@ class TestManifestLineParse(unittest.TestCase):
 _FIELD_RE = re.compile(r" (\w+)=(\S*)")
 
 
+def _seal_canary_body(data_root: Path, agent: str, body: dict) -> str:
+    """The mac the daemon seals a canary body with, under the key in `data_root`/secrets (created)."""
+    lib = str(_AUTOAGENT_DIR / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import daemon_signing  # noqa: PLC0415 — stdlib-only module beside the daemon
+
+    with mock.patch.dict(os.environ, {"GA_DATA_ROOT": str(data_root)}):
+        key = daemon_signing.get_key(should_create=True)
+    return daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(agent, body), key=key
+    )
+
+
 def _get_arm(salt_id: str, agent_id: str) -> str:
     """The daemon's recomputation: sha256 of the decimal salt then the MANIFEST agent_id, mod 2."""
     return str(int(hashlib.sha256(f"{salt_id}{agent_id}".encode()).hexdigest(), 16) % 2)
@@ -1980,17 +2002,15 @@ class TestManifestArmParity(unittest.TestCase):
         return dict(_FIELD_RE.findall(line.split(" blocks=", 1)[0]))
 
     def _spawn_line(self, salt: int, raw_agent_id: str, text: str) -> str:
-        self.canary.write_text(
-            json.dumps(
-                {
-                    "salt": salt,
-                    "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                    "expires_at": int(datetime.now(UTC).timestamp()) + 3600,
-                    "text": text,
-                }
-            ),
-            encoding="utf-8",
-        )
+        body = {
+            "salt": salt,
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "expires_at": int(datetime.now(UTC).timestamp()) + 3600,
+            "text": text,
+        }
+        # sealed as the daemon seals it — the hook delivers no file without the daemon key's mac
+        body["mac"] = _seal_canary_body(self.root, self._AGENT, body)
+        self.canary.write_text(json.dumps(body), encoding="utf-8")
         log = self.root / "manifest.log"
         log.unlink(missing_ok=True)
         result = subprocess.run(

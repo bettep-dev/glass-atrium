@@ -1080,7 +1080,7 @@ print_sentinel_owners() {
   [[ ! -e "${SANDBOX}/initdb-RAN" ]] # destructive re-init was prevented
 }
 
-@test "R1(initdb-fires): ga_pg_initdb runs initdb -D <dir> --encoding=UTF8 on an uninitialized dir" {
+@test "R1(initdb-fires): ga_pg_initdb runs initdb -D <dir> --encoding=UTF8 with peer/scram auth on an uninitialized dir" {
   PGSTUB_PREFIX="${SANDBOX}/brew"
   mkdir -p "${PGSTUB_PREFIX}/var/postgresql@18" # no PG_VERSION → uninitialized
   ga_pg_keg_major() { printf '18'; }
@@ -1092,7 +1092,10 @@ print_sentinel_owners() {
   PATH="${stub}:${PATH}" ga_pg_initdb
   [[ -e "${SANDBOX}/initdb-argv" ]]
   run cat "${SANDBOX}/initdb-argv"
-  [[ "${output}" == "-D ${PGSTUB_PREFIX}/var/postgresql@18 --encoding=UTF8" ]]
+  [[ "${output}" == "-D ${PGSTUB_PREFIX}/var/postgresql@18 --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256" ]]
+  # I2-1: the fresh cluster's conf turns TCP off and makes the socket owner-only
+  grep -qx "listen_addresses = ''" "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
+  grep -qx 'unix_socket_permissions = 0700' "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
 }
 
 # === R3 — foreign/broken postgres UTC-rejection detect ==================================

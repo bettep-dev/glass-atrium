@@ -20,10 +20,10 @@ import re
 # human-readable label so a hit names the credential TYPE, never its value.
 _SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"AKIA[0-9A-Z]{16}", "AWS access key"),
-    (r"ghp_[a-zA-Z0-9]{36}", "GitHub token"),
-    (r"sk-[a-zA-Z0-9]{20,}", "API key (sk-)"),
+    (r"gh[pousr]_[a-zA-Z0-9]{36}|github_pat_[a-zA-Z0-9_]{22,}|glpat-[a-zA-Z0-9_-]{20,}", "GitHub token"),
+    (r"sk-[a-zA-Z0-9]{20,}|sk-(ant|proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[sr]k_live_[a-zA-Z0-9]{20,}", "API key (sk-)"),
     (r"eyJ[a-zA-Z0-9_-]*\.eyJ", "JWT token"),
-    (r"postgres://[^ ]*@", "Postgres connection string"),
+    (r"(postgres(ql)?|mysql|mariadb|rediss?|amqps?|mssql)://[^ ]*@", "Postgres connection string"),
     (r"mongodb(\+srv)?://[^ ]*@", "MongoDB connection string"),
     (r"AIza[0-9A-Za-z_-]{35}", "Google API key"),
     (r"xox[bpoa]-[0-9a-zA-Z-]+", "Slack token"),

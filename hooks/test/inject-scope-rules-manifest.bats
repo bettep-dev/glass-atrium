@@ -353,23 +353,35 @@ write_manifest_lines() {
 }
 
 # Write a canary for glass-atrium-dev-front under the sandbox data root with salt $1, valid unless $2
-# names one delivery-check failure (expired · aged past the lease · hash mismatch · over the cap);
-# prints the text's Python hashlib hash, the daemon's side of the contract.
+# names one delivery-check failure (expired · aged past the lease · hash mismatch · over the cap ·
+# unsealed); prints the text's Python hashlib hash, the daemon's side of the contract. Sealed as the
+# daemon seals it (autoagent/lib/daemon_signing.py, key under the sandbox data root) unless unsealed.
 write_front_canary() {
-  local dir="${BATS_TEST_TMPDIR}/home/.glass-atrium/data/learning/canary"
+  local root="${BATS_TEST_TMPDIR}/home/.glass-atrium"
+  local dir="${root}/data/learning/canary"
   mkdir -p "${dir}"
-  python3 - "${dir}/glass-atrium-dev-front.json" "${1}" "${2:-valid}" <<'PY'
+  GA_DATA_ROOT="${root}" python3 - "${dir}/glass-atrium-dev-front.json" "${1}" "${2:-valid}" \
+    "${BATS_TEST_DIRNAME}/../../autoagent/lib" <<'PY'
 import hashlib, json, os, sys, time
-path, salt, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+path, salt, variant, lib = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+sys.path.insert(0, lib)
+import daemon_signing
 now = int(time.time())
 text = "C" * 1201 if variant == "overcap" else "CANARY_EXPOSURE_TEXT"
 digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
 stored = "0" * 64 if variant == "mismatch" else digest
 expires_at = now - 60 if variant == "expired" else now + 3600
+body = {"salt": salt, "text_sha256": stored, "expires_at": expires_at, "text": text}
+if variant != "unsealed":
+    body["mac"] = daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE,
+        daemon_signing.get_canary_fields("glass-atrium-dev-front", body),
+    )
 with open(path, "w", encoding="utf-8") as fh:
-    json.dump({"salt": salt, "text_sha256": stored, "expires_at": expires_at, "text": text}, fh)
+    json.dump(body, fh)
 if variant == "aged":
-    aged = now - (5760 + 60) * 60
+    # past the hook's CANARY_MAX_LEASE_MINUTES (3600)
+    aged = now - (3600 + 60) * 60
     os.utime(path, (aged, aged))
 print(digest, end="")
 PY
@@ -390,6 +402,7 @@ PY
     'treatment-arm canary aged past the lease|2|aged||arm=1 salt_id=2 delivered=0 delivered_hash=none'
     'treatment-arm canary with a hash mismatch|2|mismatch||arm=1 salt_id=2 delivered=0 delivered_hash=none'
     'treatment-arm canary over the cap|2|overcap||arm=1 salt_id=2 delivered=0 delivered_hash=none'
+    'unsealed treatment-arm canary|2|unsealed||arm=1 salt_id=2 delivered=0 delivered_hash=none'
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name salt variant extra want <<<"${row}"

@@ -677,6 +677,10 @@ video {
   top: 2.5rem;
 }
 
+.isolate {
+  isolation: isolate;
+}
+
 .col-span-2 {
   grid-column: span 2 / span 2;
 }
@@ -1765,6 +1769,10 @@ video {
   transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-backdrop-filter;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   transition-duration: 150ms;
+}
+
+.\[contain\:none\] {
+  contain: none;
 }
 
 .hover\:bg-sunken:hover {
