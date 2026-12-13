@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.glass-atrium/hooks/validate-edit-syntax.sh"
+            "command": "~/.glass-atrium/hooks/validate-edit-syntax.sh"
           }
         ]
       },
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.glass-atrium/hooks/advisory-egress-secret.sh"
+            "command": "~/.glass-atrium/hooks/advisory-egress-secret.sh"
           }
         ]
       },
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.glass-atrium/hooks/advisory-raw-store-read.sh"
+            "command": "~/.glass-atrium/hooks/advisory-raw-store-read.sh"
           }
         ]
       }
