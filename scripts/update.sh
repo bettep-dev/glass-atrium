@@ -2208,7 +2208,7 @@ update_merge_agent_editable_regions() {
     # body and leaves the run's total at the body count times the ceiling. The file
     # lives in this run's merge dir, so it is created and torn down with the run.
     plan_line="$(GA_ARBITER_RUN_COUNTER="${merge_dir}/arbiter-calls" \
-      python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
+      update_run_with_claude_auth python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
       --target "agents/${base}" --local "${local_file}" --release "${file}" \
       --out "${candidate}" --agent "${base%.md}" \
       --diff-out "${merge_dir}/${base}.resolved.diff" \
@@ -3459,12 +3459,25 @@ update_verify_claude_precondition() {
   update_log "claude precondition ok (resolved in the job env)"
 }
 
-# Headless-guarded auth load: source claude-auth-env.sh's exporter (a launchd job
+# Headless-guarded auth load: claude-auth-env.sh's non-exporting loader (a launchd job
 # cannot use the GUI keychain; the 0600 token file is the headless path). Best-effort.
+# The token is held in CLAUDE_AUTH_TOKEN_HELD, never exported: git, curl, tar, npm, psql
+# and every other child of the update run without it, and only the merge planner — whose
+# gap arbiter makes the claude call — gets it (update_run_with_claude_auth).
 update_headless_load_claude_auth() {
   [[ "${_update_headless}" -eq 1 ]] || return 0
-  if declare -F claude_auth_load_env >/dev/null 2>&1; then
-    claude_auth_load_env || true
+  if declare -F claude_auth_load_token >/dev/null 2>&1; then
+    claude_auth_load_token || true
+  fi
+}
+
+# update_run_with_claude_auth CMD... — CMD with the held token in its environment alone (none held,
+# or an interactive run that loaded none → CMD as is).
+update_run_with_claude_auth() {
+  if declare -F claude_auth_run >/dev/null 2>&1; then
+    claude_auth_run "$@"
+  else
+    "$@"
   fi
 }
 
@@ -3518,6 +3531,18 @@ update_xml_escape() {
   printf '%s' "${s}"
 }
 
+# Owner-only log dir the launchd plists write StandardOutPath/StandardErrorPath into (never /tmp, which every
+# local account shares). launchd creates no parent dir, so it must exist before a job loads: 0700, this
+# user's, never a symlink. Non-zero (and nothing made) when the dir cannot be trusted. Echoes the dir.
+update_launchd_log_dir() {
+  local dir="${ATRIUM_UPDATE_LAUNCHD_LOG_DIR:-${HOME}/.glass-atrium/logs}"
+  [[ ! -L "${dir}" ]] || return 1
+  (umask 077 && mkdir -p -- "${dir}") || return 1
+  [[ -O "${dir}" ]] || return 1
+  chmod 700 -- "${dir}" || return 1
+  printf '%s\n' "${dir}"
+}
+
 # Render the decoupled one-shot plist to update_oneshot_plist_path(). Env (HOME + a
 # PATH leading with the node + claude bins) is config-derived so `claude` resolves
 # for the merge stage; NO secret is embedded (the OAuth token is loaded at runtime
@@ -3525,8 +3550,13 @@ update_xml_escape() {
 # = a one-shot that runs on bootstrap then exits. Echoes the rendered path.
 update_render_oneshot_plist() {
   local out root node_bin node_dir claude_bin claude_dir path_value tmp
-  local e_home e_root e_script e_path
+  local e_home e_root e_script e_path log_dir e_log
   out="$(update_oneshot_plist_path)"
+  log_dir="$(update_launchd_log_dir)" || {
+    update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — one-shot plist not rendered"
+    return 1
+  }
+  e_log="$(update_xml_escape "${log_dir}/glass-atrium-update-oneshot.log")"
   root="$(update_ga_root)"
   node_bin=""
   if declare -F atrium_config_get >/dev/null 2>&1; then
@@ -3561,9 +3591,9 @@ update_render_oneshot_plist() {
 	<key>WorkingDirectory</key>
 	<string>${e_root}</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>StandardErrorPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key>
@@ -3616,6 +3646,8 @@ update_render_parity() {
   # skip here is exactly how the monitor boots without ATRIUM_* env → dev-fallback schedules + UTC
   # day-bucket under the launchd TZ=UTC shadow (Next-due 9h late). The WARN persists via update_log
   # (stderr → the one-shot job's StandardErrorPath log), so the skip is diagnosable, never invisible.
+  # the rendered plists log into the owner-only data-root dir, which launchd needs to exist
+  update_launchd_log_dir >/dev/null || update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — the daemons' logs will not open"
   if [[ -x "${render_launchd}" ]]; then
     "${render_launchd}" >/dev/null 2>&1 || update_log "WARN: render-launchd-plists failed — launchd parity skipped"
   else
@@ -3791,6 +3823,37 @@ update_get_integrity_report() (
   source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
   get_integrity_drift 2>&1
+)
+
+# I2-1 migration for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
+# when it holds only GA databases (anything else gets the manual steps), keeping the old pg_hba.conf beside
+# the new one. GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 skips it. Never fails the update: a refusal or a failed
+# restart is logged with its remedy ('glass-atrium pg-harden', 'glass-atrium doctor').
+update_pg_harden() {
+  local root out rc=0
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" || "${GA_PG_HARDEN:-1}" == "0" ]]; then
+    update_log "postgres access: not checked (GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 set) — 'glass-atrium doctor' reports it"
+    return 0
+  fi
+  root="$(update_ga_root)"
+  [[ -f "${root}/lib/ga-deps.sh" ]] || return 0
+  out="$(update_run_pg_harden "${root}" 2>&1)" || rc=$?
+  [[ -z "${out}" ]] || update_log "postgres access: ${out//$'\n'/ · }"
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "postgres access: WARN — the restriction did not complete (rc=${rc}); run '${root}/glass-atrium pg-harden', then '${root}/glass-atrium doctor'"
+  fi
+  return 0
+}
+
+# ga_pg_harden from install root $1 in an isolated subshell (ga-env.sh's readonly globals stay out).
+update_run_pg_harden() (
+  trap - ERR
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
+  ga_init_env "${1}" >/dev/null 2>&1 || exit 1
+  ga_pg_harden
 )
 
 # Re-deploy + reload EVERY resident (already-loaded) com.glass-atrium.* launchd job whose
@@ -4797,8 +4860,8 @@ update_run() {
   update_serialize_begin
 
   # Headless only: open the update_job tracking row (single-active enforced by the
-  # partial unique index → exit 8 on a 2nd active) + load the launchd claude auth
-  # token so the merge stage's gap arbiter inherits it (no-ops interactively).
+  # partial unique index → exit 8 on a 2nd active) + hold the launchd claude auth
+  # token for the merge stage's gap arbiter alone (no-ops interactively).
   update_job_begin
   update_headless_load_claude_auth
 
@@ -4964,6 +5027,10 @@ update_run() {
   # never runs over an older schema). Loud-fails with the named code 15 and leaves
   # the applied files in place — see update_migrate_deploy_post_apply.
   update_migrate_deploy_post_apply
+
+  # Step 9.2 — I2-1: restrict an existing install's PostgreSQL cluster to this user (peer socket only,
+  # TCP off, socket 0700). Report-only on failure: the files are applied and the database works as before.
+  update_pg_harden
 
   # Step 9.5 — record the restored state, so the session-start line stops showing the preflight count.
   update_report_integrity after
@@ -5131,7 +5198,7 @@ update_main() {
   # shellcheck source=/dev/null
   source "${lib_dir}/apply-spine.sh"
   # Headless claude auth: a launchd job cannot use the GUI keychain, so the merge
-  # stage's gap arbiter needs the 0600 token file's exporter. Function-only source.
+  # stage's gap arbiter needs the 0600 token file's loader. Function-only source.
   # shellcheck source=/dev/null
   source "${lib_dir}/claude-auth-env.sh"
   # The facade mirror-farm refresh wrapper (incident #58325) — farm_refresh /

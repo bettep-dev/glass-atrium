@@ -58,8 +58,17 @@ appreciated).
   installed tree.
 - **Loopback-only monitor by default** — the monitor binds `127.0.0.1:16145`;
   only the opt-in remote listener below ever binds another interface.
-  PostgreSQL is peer-auth over a Unix socket with no password material in
-  the repository.
+  PostgreSQL is reached only over its Unix socket with peer auth: the
+  installer and the updater set GA's own Homebrew cluster to TCP off
+  (`listen_addresses = ''`), an owner-only socket (`0700`) and a `pg_hba.conf`
+  of `peer` for the socket and `scram-sha-256` for TCP, keeping the old file
+  as `pg_hba.conf.ga-backup-<epoch>`. A cluster that also holds other
+  programs' databases is left as it is with the manual steps printed;
+  `glass-atrium doctor` warns while any local user can log in without a
+  password, and `glass-atrium pg-harden` applies the change. A role GA
+  creates is `LOGIN CREATEDB`, not a superuser; on a Homebrew cluster the
+  OS user is still the bootstrap superuser initdb made. No password
+  material is in the repository.
 - **Least-privilege agents** — each agent's tool allowlist is frozen at spawn
   time; high-impact actions require explicit user approval.
 - **Owner queue approvals** — an owner answer or owner message counts as

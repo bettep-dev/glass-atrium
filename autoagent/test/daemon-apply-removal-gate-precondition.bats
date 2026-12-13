@@ -41,6 +41,11 @@ source "${GA}/scripts/lib/path-guard.sh"
 # mutation runs, so an edit that moves it reddens this suite by name instead of
 # turning the probe into a no-op that reads as a passing negative.
 LIFT_ANCHOR='    local marker before_markers after_markers'
+# verify_patched's second marker-reading check (the outside-region byte
+# comparison) opens on this line and closes on its first `    fi`. The lift
+# mutation has to carry it out too, or the body still shows the gate a marker
+# check and the negative probe would be asserting the wrong thing.
+OUTSIDE_LIFT_ANCHOR="    local _py_outside_region='"
 
 setup() {
   [[ -r "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not readable: ${REAL_SCRIPT}"
@@ -147,12 +152,18 @@ FATAL_LINE='FATAL removal_gate_precondition'
     echo "the lift anchor is gone from verify_patched; re-derive it before trusting this probe" >&2
     return 1
   }
+  grep -qF "${OUTSIDE_LIFT_ANCHOR}" "${SNIPPET}" || {
+    echo "the outside-region lift anchor is gone from verify_patched; re-derive it before trusting this probe" >&2
+    return 1
+  }
 
-  # Move the marker loop verbatim into a helper verify_patched calls. Behaviour
-  # is preserved and only the loop's home changes — which is the whole point:
-  # the check still runs, and the gate can no longer see it.
-  local lifted="${WORK}/lifted.sh" helper="${WORK}/helper.sh"
-  awk -v helper="${helper}" -v anchor="${LIFT_ANCHOR}" '
+  # Move BOTH marker-reading checks (the count loop and the outside-region byte
+  # comparison) verbatim into helpers verify_patched calls. Behaviour is
+  # preserved and only their home changes — which is the whole point: the
+  # checks still run, and the gate can no longer see them.
+  local lifted="${WORK}/lifted.sh" helper="${WORK}/helper.sh" helper2="${WORK}/helper2.sh"
+  awk -v helper="${helper}" -v anchor="${LIFT_ANCHOR}" \
+    -v helper2="${helper2}" -v anchor2="${OUTSIDE_LIFT_ANCHOR}" '
     $0 == anchor {
       print "    verify_marker_counts \"${before}\" \"${target}\" || return 1"
       print "verify_marker_counts() {" > helper
@@ -166,18 +177,34 @@ FATAL_LINE='FATAL removal_gate_precondition'
       if ($0 == "    done") { print "}" > helper; inlift = 0 }
       next
     }
+    $0 == anchor2 {
+      print "    verify_outside_region \"${before}\" \"${target}\" || return 1"
+      print "verify_outside_region() {" > helper2
+      print "    local before=\"$1\" target=\"$2\"" > helper2
+      print $0 > helper2
+      inlift2 = 1
+      next
+    }
+    inlift2 {
+      print $0 > helper2
+      if ($0 == "    fi") { print "}" > helper2; inlift2 = 0 }
+      next
+    }
     { print }
   ' "${SNIPPET}" >"${lifted}"
-  cat "${helper}" >>"${lifted}"
+  cat "${helper}" "${helper2}" >>"${lifted}"
 
   bash -n "${lifted}" || {
     echo "the lift mutation produced unparseable shell, so the probe proves nothing" >&2
     return 1
   }
-  grep -q 'EDITABLE:BEGIN' "${helper}" || {
-    echo "the lift did not carry the marker loop into the helper" >&2
-    return 1
-  }
+  local lifted_helper
+  for lifted_helper in "${helper}" "${helper2}"; do
+    grep -q 'EDITABLE:BEGIN' "${lifted_helper}" || {
+      echo "the lift did not carry a marker check into ${lifted_helper##*/}" >&2
+      return 1
+    }
+  done
 
   drive "${lifted}"
   [[ "${output}" == *"${FATAL_LINE}"* ]] || {

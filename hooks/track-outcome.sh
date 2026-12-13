@@ -104,7 +104,7 @@ readonly CONCERNS_MAX=800
 # directive_hint (raw user text must never reach it). See the correction-capture block.
 
 # stop_hook_active check (infinite-loop prevention)
-STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
+STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -I -S -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
 [ "$STOP_ACTIVE" = "True" ] && exit 0
 
 # Field extraction + [COMPLETION] parsing + body-signal extraction (single python3 call)
@@ -1470,7 +1470,7 @@ PYEOF
 # fail-open inside the block if absent/unreadable (→ null verdict).
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 -I -S "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {
@@ -2037,7 +2037,7 @@ T9_CORRECTION_DETECTION="${T9_CORRECTION_DETECTION:-true}"
 T9_DETECTOR_VERDICT=""
 
 if [ "${T9_CORRECTION_DETECTION}" = "true" ]; then
-  T9_TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('transcript_path',''))" 2>/dev/null || true)
+  T9_TRANSCRIPT_PATH=$(printf '%s' "$INPUT" | python3 -I -S -c "import sys,json; d=json.load(sys.stdin); print(d.get('transcript_path',''))" 2>/dev/null || true)
 
   if [ -n "${T9_TRANSCRIPT_PATH}" ] && [ -r "${T9_TRANSCRIPT_PATH}" ]; then
     # Run transcript parse + regex + prior-outcome lookup in one python3 call; results via @@key@@value
@@ -2296,7 +2296,7 @@ out('prior_revision_count', str(prior_count))
 out('new_revision_count', str(new_count))
 PYEOF
 
-    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" python3 "$T9_PY_FILE" 2>/dev/null || true)
+    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" python3 -I -S "$T9_PY_FILE" 2>/dev/null || true)
 
     t9_extract() {
       printf '%s\n' "$T9_RESULT" | sed -n "s/^@@${1}@@//p" | drain_after head -1
@@ -2738,7 +2738,7 @@ SUMMARY=$(printf '%s' "$SUMMARY" | cut -c1-${BODY_SUMMARY_MAX})
 # BSD date has no sub-second %N, so stamp via python3 (already a hook dependency); the guarded
 # fall back to the second-precision form only fires if python3 is unavailable (a NOT NULL
 # record_ts is never emitted empty).
-TIMESTAMP=$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")' 2>/dev/null || true)
+TIMESTAMP=$(python3 -I -S -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")' 2>/dev/null || true)
 if [[ -z "${TIMESTAMP}" ]]; then
   TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 fi

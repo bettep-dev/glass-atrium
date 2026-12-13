@@ -22,7 +22,7 @@
 		filled: "Check the code, name this device, then tap Register device.",
 	};
 	// registration-code.ts → REGISTRATION_CODE (bound by remote-sign-in.e2e)
-	const CODE = { ALPHABET: "23456789ABCDEFGHJKLMNPQRSTUVWXYZ", LENGTH: 8 };
+	const CODE = { ALPHABET: "23456789ABCDEFGHJKLMNPQRSTUVWXYZ", LENGTH: 12 };
 	// the Mac's QR code → this page's own path + "#code=" + the open code
 	const FRAGMENT = { PAGE_PATH: "/sign-in.html", PREFIX: "#code=" };
 

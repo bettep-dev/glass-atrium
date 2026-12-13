@@ -353,13 +353,20 @@ json.dump({"ctm": [dict(row, text="CTM_RECALL_SENTINEL")], "epm": [dict(row, tex
   mkdir -p "${canary_dir}"
   for agent_file in "${AGENTS_DIR}"/glass-atrium-*.md; do
     agent="$(basename "${agent_file}" .md)"
-    text="$(python3 - "${canary_dir}/${agent}.json" "${agent}" <<'PY'
+    # sealed as the daemon seals it (autoagent/lib/daemon_signing.py, key under GA_DATA_ROOT)
+    text="$(python3 - "${canary_dir}/${agent}.json" "${agent}" "${REPO_ROOT}/autoagent/lib" <<'PY'
 import hashlib, json, sys, time
+sys.path.insert(0, sys.argv[3])
+import daemon_signing
 lead = "FULL_CAP_CANARY " + sys.argv[2] + " "
 text = lead + "C" * (1200 - len(lead))
+body = {"salt": 1, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "expires_at": int(time.time()) + 3600, "text": text}
+body["mac"] = daemon_signing.sign(
+    daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(sys.argv[2], body)
+)
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
-    json.dump({"salt": 1, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-               "expires_at": int(time.time()) + 3600, "text": text}, fh)
+    json.dump(body, fh)
 print(text, end="")
 PY
 )"

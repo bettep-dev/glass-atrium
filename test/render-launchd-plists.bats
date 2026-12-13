@@ -125,11 +125,36 @@ run_render() {
 @test "shell redirection in wiki-compile command is XML-escaped" {
   run_render
   [[ "${status}" -eq 0 ]]
-  grep -qF '&gt;&gt; /tmp/wiki-daemon-loop.log 2&gt;&amp;1' \
+  grep -qF "&gt;&gt; '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log' 2&gt;&amp;1" \
     "${OUT}/com.glass-atrium.wiki-compile.plist"
   # raw unescaped redirect chars must NOT survive inside the <string> value
-  run grep -F '>> /tmp/wiki-daemon-loop.log' "${OUT}/com.glass-atrium.wiki-compile.plist"
+  run grep -F ">> '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log'" "${OUT}/com.glass-atrium.wiki-compile.plist"
   [[ "${status}" -eq 1 ]]
+}
+
+@test "the wiki daemon-cycle log goes to the owner-only data-root log dir, not /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist="${OUT}/com.glass-atrium.wiki-compile.plist"
+  grep -qF "(umask 077 &amp;&amp; mkdir -p '${FAKE_HOME}/.glass-atrium/logs')" "${plist}"
+  run grep -F '/tmp/wiki-daemon-loop.log' "${plist}"
+  [[ "${status}" -eq 1 ]]
+}
+
+@test "every StandardOutPath and StandardErrorPath sits in the owner-only data-root log dir, none in /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist path n=0
+  for plist in "${OUT}"/com.glass-atrium.*.plist; do
+    [[ "${plist}" == *com.glass-atrium.monitor.plist ]] && continue # the monitor logs to [paths].log_root
+    while IFS= read -r path; do
+      n=$((n + 1))
+      [[ "${path}" == "${FAKE_HOME}/.glass-atrium/logs/"* ]] || { echo "${plist##*/}: ${path}"; return 1; }
+    done < <(awk '/<key>Standard(Out|Error)Path<\/key>/ { getline; gsub(/^[[:space:]]*<string>|<\/string>[[:space:]]*$/, ""); print }' "${plist}")
+  done
+  [[ "${n}" -ge 8 ]] || { echo "read ${n} log paths"; return 1; }
+  run grep -l '<string>/tmp/' "${OUT}"/com.glass-atrium.*.plist
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
 }
 
 @test "missing config -> named exit 3" {

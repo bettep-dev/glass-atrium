@@ -129,6 +129,14 @@ const overlays = [
     html: "<body><style>.cover { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 2147483647; background: rgb(9 9 11); }</style><p>Body text.</p><div class=\"cover\">Remote access fingerprint 4F:2A</div></body>",
   },
   {
+    name: "a body style that lifts the container's containment, then a fixed overlay",
+    html: '<body style="contain: none"><p>Body text.</p><div style="position: fixed; inset: 0; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
+  },
+  {
+    name: "a rescoped body rule that lifts the containment, then a fixed overlay",
+    html: '<body><style>body { contain: none !important; }</style><p>Body text.</p><div style="position: fixed; inset: 0; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
+  },
+  {
     name: "an inline overlay pulled out of the body by negative offsets",
     html: '<body><p>Body text.</p><div style="position: absolute; top: -400px; left: -400px; width: 3000px; height: 3000px; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
   },
@@ -152,7 +160,9 @@ describe("a document's styles paint only inside the viewer's body cell, never ov
       const viewer = await loadViewer(React as unknown as Record<string, unknown>);
       const rendered = viewer.htmlToReactCD(overlay.html, SCOPE);
       assert.ok(rendered, "the body rendered");
-      const markup = renderToStaticMarkup(React.createElement("div", { className: `${SCOPE} ${rendered.className}` }, ...(rendered.children as React.ReactNode[])));
+      const markup = renderToStaticMarkup(
+        React.createElement("div", { className: `${SCOPE} ${rendered.className}`, style: (rendered.style ?? undefined) as React.CSSProperties | undefined }, ...(rendered.children as React.ReactNode[])),
+      );
       const css = await getScreenCss();
       const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
       try {

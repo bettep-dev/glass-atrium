@@ -191,7 +191,7 @@ _parser_body() {
   # run asserts on the emitted JSON (an empty body yields no output → fail).
   # shellcheck disable=SC2312
   sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" \
-    | sed -n "/python3 -c '/,/^' 2>/p" | sed '1d;$d'
+    | sed -n "/python3 -I -S -c '/,/^' 2>/p" | sed '1d;$d'
 }
 
 # Run the sliced parser body directly (cost-math assertions on its stdout
@@ -207,7 +207,7 @@ _run_parser() {
     TRANSCRIPT_PATH="${xpath}" COST_TRACKER_TODAY="${today}" \
     PRICING_LIB_DIR="${HOOKS_DIR}/lib" PRICING_SOT_PATH="${FIXTURE_SOT}" \
     PRICING_REMOTE_DISABLE=1 \
-    python3 -c "${parser_body}"
+    python3 -I -c "${parser_body}"
 }
 
 # Fresh glass_atrium from the migrated template → no row or schema change crosses tests or rows.

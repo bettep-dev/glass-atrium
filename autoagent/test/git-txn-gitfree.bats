@@ -330,6 +330,87 @@ SHIM
   grep -q 'inserted line' "${TARGET}"
 }
 
+# ---------------------------------------------------------------------------
+# (7e) Orphan-header guard. The count guard wants an adjacent '--- ' -> '+++ '
+#      pair and the basename guard reads the FIRST '+++ ' line; a lone
+#      '+++ b/<target>' ahead of the real pair satisfies both while the patch
+#      reader takes the real pair — another file, outside the before-image and
+#      outside verify. Refused BEFORE any apply.
+# ---------------------------------------------------------------------------
+@test "APPLY_FAIL: a decoy '+++' line ahead of the real header pair is refused before apply (orphan-header guard)" {
+  local decoy
+  decoy="$(printf '%s\n' \
+    '+++ b/probe.md' \
+    '--- a/victim.md' '+++ b/victim.md' '@@ -1 +1,2 @@' ' x' '+y')"
+
+  # The precondition this guard exists for: both older guards read the decoy as fine.
+  [ "$(_git_txn_count_file_headers "${decoy}")" -eq 1 ]
+  [ "$(_git_txn_diff_header_basename "${decoy}")" = "probe.md" ]
+
+  GIT_TXN_RC=999
+  # Called bare, not under `run`: GIT_TXN_RC is a global a subshell would lose.
+  git_txn_apply \
+    "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "${decoy}" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}" 2>"${WORK}/stderr"
+  local fn_status=$?
+
+  [ "${fn_status}" -eq 0 ]
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
+  cmp -s "${PRISTINE}" "${TARGET}" # apply never ran
+  grep -q 'orphan file-header' "${WORK}/stderr"
+}
+
+@test "APPLY_FAIL: a lone '--- ' line ahead of the real header pair is refused the same way" {
+  local decoy
+  decoy="$(printf '%s\n' \
+    '--- a/victim.md' 'some prose' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1 +1,2 @@' ' x' '+y')"
+
+  GIT_TXN_RC=999
+  git_txn_apply \
+    "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "${decoy}" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}" 2>/dev/null
+
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
+  cmp -s "${PRISTINE}" "${TARGET}"
+}
+
+@test "orphan-header count: hunk-body content lines, git-format preambles and non-diff slots read 0" {
+  # A removed '-- rule' line and an added '++ note' line are BODY lines inside a hunk.
+  local body_lines
+  body_lines="$(printf '%s\n' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,3 @@' ' # Probe Agent' '--- rule' ' keep' '+++ note')"
+  [ "$(_git_txn_count_orphan_headers "${body_lines}")" -eq 0 ]
+
+  local git_format
+  git_format="$(printf '%s\n' \
+    'diff --git a/probe.md b/probe.md' 'index 1111111..2222222 100644' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1 +1,2 @@' ' x' '+y')"
+  [ "$(_git_txn_count_orphan_headers "${git_format}")" -eq 0 ]
+
+  # The updater passes a candidate PATH in the diff slot; a header-less fragment has no header.
+  [ "$(_git_txn_count_orphan_headers "/tmp/candidate/probe.md")" -eq 0 ]
+  [ "$(_git_txn_count_orphan_headers "+appended line")" -eq 0 ]
+
+  # And the two decoy shapes read 1 each.
+  [ "$(_git_txn_count_orphan_headers "$(printf '%s\n' '+++ b/a.md' '--- a/b.md' '+++ b/b.md' '@@ -1 +1 @@')")" -eq 1 ]
+  [ "$(_git_txn_count_orphan_headers "$(printf '%s\n' '--- a/b.md' '+++ b/b.md' '@@ -1 +1 @@' ' x' 'diff --git a/c b/c' '+++ b/c')")" -eq 1 ]
+}
+
+@test "OK: a well-formed diff with a '--- ' content line in its hunk body still proceeds" {
+  local diff
+  diff="$(printf '%s\n' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,2 +1,2 @@' ' # Probe Agent' '--- rule' '+new line')"
+
+  GIT_TXN_RC=999
+  git_txn_apply \
+    "${INSTALL_ROOT}" "${TARGET}" "${TARGET}" "${diff}" \
+    "${BACKUP_DIR}" _apply_ok _verify_ok "lbl" "${TARGET}"
+
+  [ "${GIT_TXN_RC}" -eq "${GIT_TXN_OK}" ]
+  grep -q 'inserted line' "${TARGET}"
+}
+
 # Protects git_txn_apply's caller under errexit: the header read must not exit 141 (SIGPIPE) on a large diff.
 # The diff is built inside the driver — passing it through argv or env could hit E2BIG on Linux.
 @test "header basename read keeps rc 0 under strict mode for a diff larger than the pipe buffer" {
