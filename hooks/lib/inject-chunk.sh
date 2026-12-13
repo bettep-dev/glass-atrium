@@ -8,7 +8,9 @@
 # A wrapper reaches a live install only through its release-manifest row. A binding carries no
 # argument, so a wrapper names its part in its own basename — the same string wire_hooks puts in
 # the bound command, which is why the two cannot drift. GA_CHUNK_PART overrides the derivation for
-# a sandbox that binds no wrapper.
+# a sandbox that binds no wrapper. The wrappers are byte-identical stubs: each one sources this
+# file, calls ga_chunk_inject, and keeps only the sink row for the state where this file does not
+# load.
 #
 # Selection, packing, counting and the warning-token set all live in the python core
 # (lib/inject_chunk.py): bash cannot count UTF-16 code units and jq counts code points.
@@ -118,6 +120,14 @@ ga_chunk_inject() {
   fi
   if [[ ! -f "${GA_CHUNK_CORE}" ]]; then
     ga_chunk_warn "core absent: ${GA_CHUNK_CORE}; slot skipped (part=${part})"
+    return 0
+  fi
+
+  # hook-utils.sh is sourced above, and a stub sources this file inside an `if`, where errexit is
+  # off: a hook-utils.sh that is absent leaves this function defined and its two readers not. Without
+  # this guard the first call below would fail into the stub's ERR trap and exit 0 with no row.
+  if ! declare -F hook_read_input >/dev/null 2>&1 || ! declare -F hook_get_field >/dev/null 2>&1; then
+    ga_chunk_warn "hook-utils.sh did not load; slot skipped (part=${part})"
     return 0
   fi
 
