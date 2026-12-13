@@ -70,17 +70,19 @@ _seed() {
     "an expand half that sorts after it is refused|-- contract-of: 20270301000000_expand_meadow||3|does not sort before it"
     "two marker lines are refused|-- contract-of: 20270101000000_expand_meadow\\n-- contract-of: 20270101000000_expand_meadow||3|more than one"
   )
-  local row name marker arriving want_status want_text names
+  local row name marker arriving want_status want_text names release index=0
   for row in "${rows[@]}"; do
     IFS='|' read -r name marker arriving want_status want_text <<<"${row}"
-    rm -rf -- "${RELEASE:?}"/*
-    _seed "${RELEASE}" 20270201000000_drop_meadow "${marker}\\n${drop}"
+    # a release tree of its own per row → no row reads what an earlier one seeded, and nothing is deleted
+    index=$((index + 1))
+    release="${RELEASE}-row-${index}"
+    _seed "${release}" 20270201000000_drop_meadow "${marker}\\n${drop}"
     names=(20270201000000_drop_meadow)
     if [[ -n "${arriving}" ]]; then
-      _seed "${RELEASE}" "${arriving}" '-- reads of meadow stop here'
+      _seed "${release}" "${arriving}" '-- reads of meadow stop here'
       names+=("${arriving}")
     fi
-    run python3 "${CHECKER}" update "${RELEASE}" "${INSTALLED}" "${names[@]}"
+    run python3 "${CHECKER}" update "${release}" "${INSTALLED}" "${names[@]}"
     [[ "${status}" -eq "${want_status}" && "${output}" == *"${want_text}"* ]] || {
       echo "${name}: exit ${status}, want ${want_status} with: ${want_text}"
       echo "${output}"
