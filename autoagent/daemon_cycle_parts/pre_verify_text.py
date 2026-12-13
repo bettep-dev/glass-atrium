@@ -1,6 +1,6 @@
-"""Pre-verify text for the daemon cycle: the verifier prompt and the patterns that read its
-answer, the bounded diff excerpt and empty-file directive it is handed, the prose-only-add
-verdict and the axes payload a proposal row stores.
+"""Pre-verify text for the daemon cycle: the verifier prompt, the patterns that read its answer
+and the parse over them, the bounded diff excerpt and empty-file directive it is handed, the
+prose-only-add verdict and the axes payload a proposal row stores.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
@@ -309,3 +309,26 @@ def is_infra_pre_verify_status(status: str) -> bool:
     empty-diff) is a normal skip handled on its own path, so it is NOT infra here.
     """
     return status.startswith("error:")
+
+
+def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]:
+    """Parse the verifier's strict-format response.
+
+    Returns (axes_dict, verdict_from_explicit_field, rationale).
+
+    Conservative parsing: any axis the verifier omitted is treated as FAIL
+    (axis missing from response = no PASS evidence = fail).
+    """
+    raw = stdout.strip()
+    axes: dict[str, bool] = {"C1": False, "C2": False, "C3": False, "C4": False}
+    for match in _PRE_VERIFY_AXIS_RE.finditer(raw):
+        key = match.group(1).upper()
+        verdict = match.group(2).upper()
+        axes[key] = verdict == "PASS"
+
+    verdict_m = _PRE_VERIFY_VERDICT_RE.search(raw)
+    explicit_verified = bool(verdict_m and verdict_m.group(1).lower() == "verified")
+
+    rationale_m = _PRE_VERIFY_RATIONALE_RE.search(raw)
+    rationale = rationale_m.group(1).strip() if rationale_m else "(verifier did not emit a rationale)"
+    return axes, explicit_verified, rationale[:600]

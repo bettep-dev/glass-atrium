@@ -194,9 +194,10 @@ from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned a
     _HAIKU_RATIONALE_RE,
     _HAIKU_TOUCHES_RE,
     _HAIKU_DIFF_RE,
-    _HAIKU_RATIONALE_FUZZY_RE,
-    _HAIKU_DIFF_FUZZY_HEADER_RE,
-    _HAIKU_DIFF_FUZZY_ANCHOR_RE,
+    _HAIKU_RATIONALE_FUZZY_RE as _HAIKU_RATIONALE_FUZZY_RE,
+    _HAIKU_DIFF_FUZZY_HEADER_RE as _HAIKU_DIFF_FUZZY_HEADER_RE,
+    _HAIKU_DIFF_FUZZY_ANCHOR_RE as _HAIKU_DIFF_FUZZY_ANCHOR_RE,
+    _try_fuzzy_parse,
 )
 from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pinned above
     DWC_SHARE_ALARM_EVAL_RESULT,
@@ -227,9 +228,9 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _HOOK_PATH_RE as _HOOK_PATH_RE,
     _diff_touches_hook_file as _diff_touches_hook_file,
     _PRE_VERIFY_PROMPT_TEMPLATE,
-    _PRE_VERIFY_AXIS_RE,
-    _PRE_VERIFY_VERDICT_RE,
-    _PRE_VERIFY_RATIONALE_RE,
+    _PRE_VERIFY_AXIS_RE as _PRE_VERIFY_AXIS_RE,
+    _PRE_VERIFY_VERDICT_RE as _PRE_VERIFY_VERDICT_RE,
+    _PRE_VERIFY_RATIONALE_RE as _PRE_VERIFY_RATIONALE_RE,
     DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
     DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
     DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
@@ -238,6 +239,7 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     TARGET_EMPTY_SIGNAL,
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
+    _parse_pre_verify_response,
 )
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
@@ -3637,27 +3639,6 @@ def _log_haiku_parse_failure(
         )
 
 
-def _try_fuzzy_parse(raw: str) -> tuple[str | None, str | None]:
-    """Fuzzy fallback for RATIONALE / DIFF extraction.
-
-    Returns (rationale, raw_diff) where each element is None when the fuzzy
-    regex also missed. Callers MUST set parse_mode='fuzzy' when ANY non-None
-    value is returned — explicit status, no silent coerce.
-    """
-    rationale_m = _HAIKU_RATIONALE_FUZZY_RE.search(raw)
-    rationale = rationale_m.group(1).strip()[:400] if rationale_m else None
-
-    # Try DIFF: header anchor first (any case); fall back to bare --- a/ block.
-    diff_m = _HAIKU_DIFF_FUZZY_HEADER_RE.search(raw)
-    if diff_m:
-        raw_diff: str | None = diff_m.group(1).strip()
-    else:
-        anchor_m = _HAIKU_DIFF_FUZZY_ANCHOR_RE.search(raw)
-        raw_diff = anchor_m.group(1).strip() if anchor_m else None
-
-    return rationale, raw_diff
-
-
 def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     """Parse Haiku's structured response — be forgiving but report failures.
 
@@ -4435,29 +4416,6 @@ def _turn_budget_excerpt_for(patch: PatchProposal, pattern: Pattern) -> str:
     if match_budget_family(pattern.label, patch.target_file, patch.proposed_diff) is None:
         return TURN_BUDGET_NOT_APPLICABLE
     return _injected_budget_excerpt(patch.target_file)
-
-
-def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]:
-    """Parse the verifier's strict-format response.
-
-    Returns (axes_dict, verdict_from_explicit_field, rationale).
-
-    Conservative parsing: any axis the verifier omitted is treated as FAIL
-    (axis missing from response = no PASS evidence = fail).
-    """
-    raw = stdout.strip()
-    axes: dict[str, bool] = {"C1": False, "C2": False, "C3": False, "C4": False}
-    for match in _PRE_VERIFY_AXIS_RE.finditer(raw):
-        key = match.group(1).upper()
-        verdict = match.group(2).upper()
-        axes[key] = verdict == "PASS"
-
-    verdict_m = _PRE_VERIFY_VERDICT_RE.search(raw)
-    explicit_verified = bool(verdict_m and verdict_m.group(1).lower() == "verified")
-
-    rationale_m = _PRE_VERIFY_RATIONALE_RE.search(raw)
-    rationale = rationale_m.group(1).strip() if rationale_m else "(verifier did not emit a rationale)"
-    return axes, explicit_verified, rationale[:600]
 
 
 def _model_class(model_id: str) -> str:
