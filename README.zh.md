@@ -153,7 +153,7 @@
   - 每次会话都常驻加载的规则里只放每次会话都需要的语句，细节则放在按需读取的参考文件中。
     - 常驻加载集（全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`，共 8 个文件）：156,912 → 79,104 UTF-16 单位
       - 占比最大的是常驻加载规则 `rules/glass-atrium/orchestrator-role.md`（66,061 → 775 单位）——其正文已移至按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`，只留下一个存根。
-    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`，7,731 单位）。
+    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`，7,297 单位）。
     - 按需读取的编排器技能（`skills/glass-atrium-ops-orchestrator.md`）：142,358 → 101,557 字节
   - CI 测试（`scripts/test/startup-budget.bats`）把常驻加载集守在 145,000 UTF-16 单位以下。
 - **生命周期钩子流水线** — 一组钩子脚本（`hooks/`），在每一个工具边界上检查密钥、危险命令、预算与结果记录。危险命令过滤器是启发式的安全网，而不是安全边界。

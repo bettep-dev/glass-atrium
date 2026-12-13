@@ -1,5 +1,5 @@
-// Architecture 설계도 화면 (Mermaid native rendering) — window.ScreenArchitecture 등록.
-// Data: /api/architecture/diagrams · Live: /api/architecture/live (마운트/Refresh 시 1회 fetch) · diagram-dominant 단일 컬럼 레이아웃.
+// Architecture blueprint screen (Mermaid native rendering) — registers window.ScreenArchitecture.
+// Data: /api/architecture/diagrams · Live: /api/architecture/live (fetched once on mount/Refresh) · diagram-dominant single-column layout.
 
 const {
 	useState: useStateAR,
@@ -75,17 +75,17 @@ const ZONE_PAD = 12;
 
 const TRANSLATE_RE = /translate\(\s*([-\d.e]+)[\s,]+([-\d.e]+)\s*\)/;
 
-// 존 제목 띠 높이(SVG 사용자 단위) — 렌더 후 조정이라 지시자의 diagramPadding 여유 안이어야 viewBox 를 넘지 않음.
+// Zone title band height (SVG user units) — adjusted after render, so it must stay within the directive's diagramPadding margin or it overflows the viewBox.
 const ZONE_TITLE_BAND = 8;
 
-// 화면이 선호하는 canonical 맵 id — 서버 CANONICAL_MAP.slug 와 같은 값이지만, 불일치는 payload 로 흡수함.
+// The canonical map id the screen prefers — the same value as the server CANONICAL_MAP.slug, but a mismatch is absorbed via the payload.
 const CANONICAL_DIAGRAM_ID = "v2-overview-entry";
 
-// 캔버스·탭 컨트롤 셀렉터 SoT — 구조 하네스가 window.ARCH_SELECTORS 로 같은 문자열을 읽음.
+// Canvas/tab control selector SoT — the structure harness reads the same strings via window.ARCH_SELECTORS.
 const ARCH_DESC_ID = "arch-svg-desc";
-// 캔버스 element id — 링 규칙의 특이도를 mermaid 의 classDef 규칙 위로 올리는 유일한 용도.
-// mermaid 가 `#<renderId> .security>*{…!important}` 꼴로 찍으므로(특이도 1,1,0) 클래스만으로는
-// 무엇을 적어도 못 이김 — 여기 id 하나가 그 한 칸을 벌어 줌. 하네스 셀렉터는 클래스 그대로임.
+// Canvas element id — its only use is raising the ring rules' specificity above mermaid's classDef rules.
+// mermaid stamps rules shaped like `#<renderId> .security>*{…!important}` (specificity 1,1,0), so classes alone
+// cannot win whatever they say — this one id gains that one slot. The harness selectors stay plain classes.
 const ARCH_CANVAS_ID = "arch-map-canvas";
 // canvas state markers — data attributes, since React rewrites className on re-render
 const CANVAS = {
@@ -103,9 +103,9 @@ const ARCH_SELECTORS = {
 	desc: `#${ARCH_DESC_ID}`,
 };
 
-// 판정 tone → 캔버스 노드 링 클래스.
-// info(no data)만 항목이 없음 — 판정을 못 받은 노드는 정상으로도 결함으로도 꾸미지 않음.
-// 링을 켜는 근거는 데몬 판정 ∪ 부품 판정.
+// verdict tone → canvas node ring class.
+// Only info (no data) has no entry — a node that received no verdict is dressed up neither as healthy nor as faulty.
+// The basis for turning a ring on is daemon verdict ∪ part verdict.
 const LIVE_RING_CLASS = {
 	ok: "arch-node-live-ok",
 	warn: "arch-node-live-warn",
@@ -113,8 +113,8 @@ const LIVE_RING_CLASS = {
 };
 const LIVE_RING_CLASSES = Object.values(LIVE_RING_CLASS);
 
-// 판정 tone → 존 상자 링 클래스. 노드 쪽과 접두사를 가른 이유는 계수임 — `arch-node-live-` 를
-// 세는 다리가 여럿이라(render-structure 의 접두사 다리) 존 링이 그 총계에 섞이면 노드 계약이 흐려짐.
+// verdict tone → zone box ring class. The prefix is split from the node side for counting — several legs count
+// `arch-node-live-` (render-structure's prefix leg), so zone rings mixed into that total would blur the node contract.
 const ZONE_RING_CLASS = {
 	ok: "arch-zone-live-ok",
 	warn: "arch-zone-live-warn",
@@ -125,7 +125,7 @@ const ZONE_RING_CLASSES = Object.values(ZONE_RING_CLASS);
 const NODE_UNVERIFIED_CLASS = "arch-node-unverified";
 const ZONE_UNVERIFIED_CLASS = "arch-zone-unverified";
 
-// 모서리 글리프 — 링 색만으로 tone 을 내면 색각 이상에서 판정이 통째로 사라짐.
+// Corner glyph — conveying tone through ring colour alone makes the verdict vanish entirely for colour-vision deficiency.
 const RING_GLYPH_CLASS = "arch-ring-glyph";
 const RING_GLYPH_PILL_CLASS = "arch-ring-glyph-pill";
 
@@ -139,7 +139,7 @@ const GLYPH_PILL_PAD_X = 10;
 const GLYPH_CAP_EM = 0.73;
 const RING_GLYPH_MARK = { warn: "!", crit: "!!" };
 
-// 링을 그리는 사각형의 클래스 — 상태용과 포커스용 둘. 클래스가 켜고 끄고, 이 사각형이 그림.
+// Classes of the rectangle that draws the ring — two, for state and for focus. Classes switch it on and off; this rectangle draws it.
 const RING_STATE_CLASS = "arch-ring-state";
 const RING_FOCUS_CLASS = "arch-ring-focus";
 // one health vocabulary for node accessible names and the caption's ring key.
@@ -164,42 +164,42 @@ const ZONE_FULL_TITLE_AR = {
 	export: "Document export",
 };
 
-// 링 반경 가족 — 도형 모서리(스타일시트의 r=8)에 링 간격을 더해야 동심으로 읽힘.
-// 두 값을 여기 두고 rx 를 표현 속성으로 찍음: 스타일시트의 `rx: 8px` 가 심은 사각형을 되누르지
-// 않도록 그쪽 선택자에서 이 클래스를 뺐고, 그래서 반경의 SoT 가 여기 하나임.
+// Ring radius family — the ring gap must be added to the shape corner (the stylesheet's r=8) to read as concentric.
+// Both values live here and rx is stamped as a presentation attribute: this class was removed from the stylesheet selector so its
+// `rx: 8px` does not press back on the planted rectangle, which makes this the single SoT for the radius.
 const NODE_CORNER_RADIUS = 8;
 const RING_GAP = 3;
 // focus ring one band outside the health ring's stroke → health ring keeps its colour, width and place.
 const FOCUS_RING_GAP = RING_GAP + 5;
 const RING_GAP_BY_CLASS = { [RING_FOCUS_CLASS]: FOCUS_RING_GAP };
 
-// 한 노드에 여러 판정이 겹칠 때 남길 하나 — 테두리는 한 겹뿐이라 최악이 이김.
-// 데몬과 부품이 같은 노드를 짚는 자리(autoagent_d)에서 한쪽 결함이 다른 쪽 정상에 덮이지 않게 함.
+// The one to keep when several verdicts overlap on a node — there is only one border, so the worst wins.
+// Where the daemon and a part point at the same node (autoagent_d), a fault on one side is not covered by healthy on the other.
 // info ('No data') outranks ok — a part with no data must not read as all-clear under an ok neighbour.
 const RING_TONE_RANK = { ok: 1, info: 2, warn: 3, crit: 4 };
 
-// ── health 응답 흡수 (ADR-B1 R2) ────────────────────────────────────────────
-// health.jsx 가 읽던 다섯 응답을 맵이 그대로 읽음 — 서버 계약 무변경, 요청 자리만 옮김.
-// 카드/KPI 모델(window.HealthModel)은 index.html 이 화면과 무관하게 싣고 있어
-// health 화면이 사라져도 고아가 되지 않음.
+// ── Absorbing the health responses (ADR-B1 R2) ────────────────────────────────────────────
+// The map reads the five responses health.jsx used to read as-is — server contract unchanged, only the request site moved.
+// The card/KPI model (window.HealthModel) is loaded by index.html regardless of screen,
+// so it does not become an orphan now that the health screen is gone.
 
 // error-copy source names — the banner, the region card and the lane row name one outage alike
 const DIAGRAM_SOURCE_AR = "the system map";
 const LIVE_SOURCE_AR = "the live overlay";
 
-// 페이로드 드릴다운 기본 데몬 — payload 를 실제로 기록하는 데몬(autoagent/wiki) 중 첫째.
+// Default daemon for the payload drill-down — the first of the daemons that actually record payloads (autoagent/wiki).
 const MAP_PAYLOAD_DAEMON = "autoagent";
 
-// health 폴링 주기 — 장애 대응 표면이라 수동 Refresh 만으로는 늦음.
-// 설계도/live/큐 fetch 는 이 틱을 타지 않음: 준정적 데이터를 60s 마다 다시 끌 이유가 없음.
+// health polling interval — an incident-response surface, so manual Refresh alone is too slow.
+// The blueprint/live/queue fetches do not ride this tick: there is no reason to pull quasi-static data again every 60s.
 const HEALTH_POLL_MS = 60_000;
 
 // The map's health fetch table: the five health endpoints the map absorbed plus the pricing advisory; this function owns the set.
-// 함수로 둠: 페이로드 URL 이 선택 데몬을 달고 나가야 하고(T9c 드릴다운),
-// 목록이 코드 안에 흩어지면 흡수 완결성을 셀 자리가 없어짐.
-// 데몬 이름은 응답에서 온 값이라 인코딩해 실음 — 이름 안의 `&`/공백이 그냥 붙으면 질의가
-// 한 칸 더 생기거나 잘려 다른 요청이 됨. 서버가 이름을 허용목록으로 거르지만(health-detail.ts),
-// 그건 서버의 방어지 이 URL 을 조립하는 쪽의 근거가 아님.
+// Kept as a function: the payload URL must carry the selected daemon (T9c drill-down),
+// and if the list were scattered through the code there would be nowhere to count absorption completeness.
+// The daemon name comes from the response, so it is encoded — a raw `&`/space in the name would add
+// a query slot or truncate it into a different request. The server filters names against an allowlist (health-detail.ts),
+// but that is the server's defence, not a basis for the side assembling this URL.
 function getMapHealthEndpoints(payloadDaemon) {
 	return [
 		"/api/health/daemons",
@@ -212,18 +212,18 @@ function getMapHealthEndpoints(payloadDaemon) {
 	];
 }
 
-// 표에서 페이로드 URL 이 앉은 자리 — 드릴다운 데몬을 따라 움직이는 유일한 항목, 폴링 무리와 드릴다운을 가르는 기준.
-// 두 무리의 목록은 언제나 위 표에서 파생 — URL 을 effect 안에 다시 적으면 흡수 표(T7)와 갈라짐.
+// Where the payload URL sits in the table — the only entry that moves with the drill-down daemon, the line between the polling group and the drill-down.
+// Both groups' lists are always derived from the table above — writing the URL again inside the effect would diverge from the absorption table (T7).
 const MAP_PAYLOAD_URL_INDEX = 3;
 
-// 행 확장 본문 — 부품 명부의 kind 중 펼칠 내용이 있는 것만 등록함. 없는 kind(pg · browser)는
-// 여기 없으므로 확장 컨트롤도 서지 않음: 빈 영역을 여는 버튼은 읽을 것이 있다고 거짓말함.
+// Row expansion body — only part-roster kinds with content to expand are registered. Kinds without any (pg · browser)
+// are not here, so no expand control appears either: a button that opens an empty area lies that there is something to read.
 const HEALTH_ROW_DETAILS = {
 	daemon: (row, states) => (
 		<DaemonRunDetail daemon={row.daemonName} cause={row.cause} state={states.payloadState} />
 	),
-	// 구성과 실패 이력이 한 확장 영역에 같이 옴 — "무엇이 걸렸나" 와 "무엇이 실패했나" 는
-	// 훅 신고 하나를 가르는 두 반쪽이라 떨어뜨려 두면 조작자가 화면 두 곳을 오가며 맞춰야 함.
+	// Configuration and failure history arrive in one expansion area — "what is hooked up" and "what failed" are
+	// two halves of a single hook report; kept apart, the operator would have to reconcile two places on the screen.
 	hook: (_row, states) => (
 		<>
 			<HookChainDetail state={states.hookState} />
@@ -233,8 +233,8 @@ const HEALTH_ROW_DETAILS = {
 	),
 };
 
-// hook-chain 응답 → 이벤트 한 줄씩 (T11). 훅 수는 그 이벤트의 모든 matcher 를 합친 값임.
-// null = 응답이 아직 없음(로딩/실패) · [] = 응답은 왔고 설정된 이벤트가 없음 — 다른 문장임.
+// hook-chain response → one line per event (T11). The hook count sums every matcher of that event.
+// null = no response yet (loading/failure) · [] = the response came and no events are configured — different statements.
 function getHookChainRows(state) {
 	if (!state || state.status !== "ready") return null;
 
@@ -252,9 +252,9 @@ function getHookChainRows(state) {
 	});
 }
 
-// error_kind → 표시 라벨. 라벨 자체가 신호라서 색은 보조임 — 색맹 안전(듀얼 인코딩).
-// 서버 union 5종을 모두 적음: 빠진 종류는 아래 폴백이 원문 문자열을 그대로 부르므로
-// 화면이 모르는 실패를 'Unknown' 으로 접어 없애지 않음.
+// error_kind → display label. The label itself is the signal and colour is secondary — colour-blind safe (dual encoding).
+// All 5 kinds of the server union are listed: a missing kind gets its raw string called out by the fallback below,
+// so the screen does not fold failures it does not know into 'Unknown'.
 const HOOK_FAIL_KIND = {
 	connection_refused: { tone: "crit", label: "Connection refused" },
 	timeout: { tone: "warn", label: "Timed out" },
@@ -267,9 +267,9 @@ function getHookFailKind(kind) {
 	return HOOK_FAIL_KIND[kind] || { tone: "info", label: String(kind || "—") };
 }
 
-// hook-failures 응답 → 실패 한 줄씩 (T12c). 창(days) 안의 목록이고, 창 밖 최종기록은
-// 이 목록이 아니라 응답의 last_failure_ts 가 냄 — 둘은 다른 사실이라 여기서 섞지 않음.
-// null = 응답이 아직 없음(로딩/실패) · [] = 응답은 왔고 창 안에 실패가 없음 — 다른 문장임.
+// hook-failures response → one line per failure (T12c). A list within the window (days); the last record outside the window
+// comes from the response's last_failure_ts, not this list — they are different facts, so they are not mixed here.
+// null = no response yet (loading/failure) · [] = the response came and there are no failures in the window — different statements.
 function getHookFailureRows(state) {
 	if (!state || state.status !== "ready") return null;
 
@@ -294,19 +294,19 @@ function getHookFailureTotal(data, listedCount) {
 	return Math.max(total, listedCount);
 }
 
-// 확장 영역의 실행 줄 — 선택 데몬의 payload 응답을 날짜 + 사유로 접음.
-// 응답이 든 daemon 이름을 대조함: 드릴다운 재요청이 도는 동안 이전 데몬의 실패를 새로 펼친 행
-// 아래 그리면 화면이 다른 작업의 장애를 이 작업의 것으로 말하게 됨.
-// null = 이 데몬의 응답이 아직 없음(로딩/실패) · [] = 응답은 왔고 실행 기록이 없음 — 둘은 다른 문장임.
+// Run lines of the expansion area — folds the selected daemon's payload response into date + reason.
+// Checks the daemon name in the response: while the drill-down re-request is in flight, drawing the previous daemon's failures under
+// the newly expanded row would make the screen attribute another job's outage to this one.
+// null = no response for this daemon yet (loading/failure) · [] = the response came and there are no run records — different statements.
 function getDaemonRunRows(payloadState, daemonName) {
 	if (!payloadState || payloadState.status !== "ready") return null;
 
 	const data = payloadState.data;
 	if (!data || data.daemon !== daemonName) return null;
 
-	// key 는 fold 가 냄 — 실패 로그 줄과 같은 방식. 날짜도 사유 문장도 로그에서 온 값이라
-	// 한 응답 안에서 되풀이될 수 있고, 겹친 key 는 React 경고에 더해 편집 중인 두 줄을
-	// 서로 섞음. 자리(index)를 붙여 응답 안에서 유일하게 만듦.
+	// The fold produces the key — the same way as the failure log lines. Dates and reason sentences come from the log,
+	// so they can repeat within one response, and duplicate keys trigger a React warning and also mix up
+	// two lines being edited. Appending the position (index) makes them unique within the response.
 	return (data.entries || []).map((entry, index) => ({
 		key: `${entry?.run_date}-${index}`,
 		runDate: entry?.run_date || null,
@@ -319,7 +319,7 @@ function getDaemonRunRows(payloadState, daemonName) {
 	}));
 }
 
-// 사유가 없는 실행이 스스로를 설명하는 문장 — 빈 자리는 '실패 없음'과 '읽을 payload 없음'을 구별하지 못함.
+// The sentence a run without a reason uses to explain itself — an empty spot cannot tell 'no failure' from 'no payload to read'.
 const RUN_VERDICT_NOTE = {
 	ok: "No failures recorded",
 	unknown: "No readable payload",
@@ -346,7 +346,7 @@ function ScreenArchitecture(
 	const [diagState, setDiagState] = useStateAR(INITIAL_REGION_STATE);
 	const [liveState, setLiveState] = useStateAR(INITIAL_REGION_STATE);
 
-	// health 응답 5종 — 각각 독립적으로 실패 가능. 한 응답이 죽어도 나머지 사실은 그대로 보임.
+	// The 5 health responses — each can fail independently. One response dying leaves the other facts visible.
 	const [daemonHealthState, setDaemonHealthState] = useStateAR(INITIAL_REGION_STATE);
 	const [hookState, setHookState] = useStateAR(INITIAL_REGION_STATE);
 	const [pgState, setPgState] = useStateAR(INITIAL_REGION_STATE);
@@ -357,19 +357,19 @@ function ScreenArchitecture(
 	// pricing advisory — rides the health poll, never a headline fact (no part verdict, no stamp)
 	const [unpricedModelState, setUnpricedModelState] = useStateAR(INITIAL_REGION_STATE);
 
-	// 페이로드 드릴다운 대상 — 확장 행이 고름 (T9c). 접어도 되돌리지 않음: 되돌리면 다섯 응답이
-	// 한 번 더 나가고 방금 읽은 실패가 표에서도 지워짐.
+	// Payload drill-down target — chosen by the expanded row (T9c). Not reset on collapse: resetting would send the five responses
+	// once more and erase the failures just read from the table too.
 	const [payloadDaemon, setPayloadDaemon] = useStateAR(MAP_PAYLOAD_DAEMON);
 
 	const [refreshTick, setRefreshTick] = useStateAR(0);
 
-	// health 전용 틱 — 60s 폴링이 설계도/live/큐 재요청까지 끌고 가지 않게 분리함.
+	// health-only tick — separated so the 60s poll does not drag blueprint/live/queue re-requests along.
 	const [healthTick, setHealthTick] = useStateAR(0);
 
-	// health 읽은 시각 — 머리글 넷 중 가장 늦게 도착한 응답의 시각. 판정 옆에 서는 유일한 신선도 사실임.
+	// When health was read — the time of the latest-arriving of the four header responses. The only freshness fact that stands next to the verdict.
 	const [healthAsOf, setHealthAsOf] = useStateAR(null);
 
-	// 노드 상세 modal — null 이면 닫힘. payload = { kind, payload, diagramId }
+	// node detail modal — null means closed. payload = { kind, payload, diagramId }
 	const [detail, setDetail] = useStateAR(null);
 
 	const diagAbortRef = useRefAR(null);
@@ -379,7 +379,7 @@ function ScreenArchitecture(
 
 	const triggerRefresh = useCallbackAR(() => setRefreshTick((t) => t + 1), []);
 
-	// /api/architecture/diagrams — one-shot per refreshTick. doc-derived 라 폴링 불요.
+	// /api/architecture/diagrams — one-shot per refreshTick. Doc-derived, so no polling needed.
 	useEffectAR(() => {
 		const ctrl = new AbortController();
 		diagAbortRef.current?.abort();
@@ -394,7 +394,7 @@ function ScreenArchitecture(
 		return () => ctrl.abort();
 	}, [refreshTick]);
 
-	// /api/architecture/live — refreshTick 당 1회 fetch. 데이터가 서비스 부팅 간 준정적이라 폴링 불요 (수동 Refresh 로 갱신).
+	// /api/architecture/live — fetched once per refreshTick. The data is quasi-static between service boots, so no polling needed (manual Refresh updates it).
 	useEffectAR(() => {
 		const ctrl = new AbortController();
 		liveAbortRef.current?.abort();
@@ -409,9 +409,9 @@ function ScreenArchitecture(
 		return () => ctrl.abort();
 	}, [refreshTick]);
 
-	// 폴링 health 무리 — getMapHealthEndpoints 에서 드릴다운 자리를 뺀 나머지, 병렬 발화 · refreshTick·healthTick 에서만 다시 나감.
-	// payloadDaemon 은 일부러 deps 에 없음 — 행을 펼쳐 이 무리가 다시 나가면 왕복 동안 PG·브라우저 판정이 빈 칸으로 떨어짐.
-	// 세터 순서 = 아래 URL 순서.
+	// Polling health group — getMapHealthEndpoints minus the drill-down slot, fired in parallel · re-sent only on refreshTick·healthTick.
+	// payloadDaemon is deliberately not in deps — if expanding a row re-sent this group, the PG·browser verdicts would drop to blanks during the round trip.
+	// Setter order = URL order below.
 	useEffectAR(() => {
 		const ctrl = new AbortController();
 		healthAbortRef.current?.abort();
@@ -424,7 +424,7 @@ function ScreenArchitecture(
 			setHookFailState,
 			setUnpricedModelState,
 		];
-		// 데몬 이름을 싣는 URL 은 덜어낸 페이로드 자리뿐 → 남는 목록은 이름과 무관, payloadDaemon 불요.
+		// The only URL carrying a daemon name is the payload slot that was taken out → the remaining list is name-independent, no payloadDaemon needed.
 		const urls = getMapHealthEndpoints(MAP_PAYLOAD_DAEMON).filter(
 			(_url, index) => index !== MAP_PAYLOAD_URL_INDEX,
 		);
@@ -445,8 +445,8 @@ function ScreenArchitecture(
 		return () => ctrl.abort();
 	}, [refreshTick, healthTick]);
 
-	// 드릴다운 요청 — 폴링 무리와 달리 선택 데몬을 따라 다시 나감 (T9c).
-	// 자기 요청만 중단 — 폴링 무리와 abort 컨트롤러를 공유하면 행을 펼칠 때 그쪽 왕복까지 끊김.
+	// Drill-down request — unlike the polling group, re-sent to follow the selected daemon (T9c).
+	// Aborts only its own request — sharing the abort controller with the polling group would cut that round trip too when a row expands.
 	useEffectAR(() => {
 		const ctrl = new AbortController();
 		payloadAbortRef.current?.abort();
@@ -465,7 +465,7 @@ function ScreenArchitecture(
 		return () => ctrl.abort();
 	}, [refreshTick, healthTick, payloadDaemon]);
 
-	// 60s 자동 새로고침 — health 는 장애 대응 표면이라 수동 Refresh 만으로는 늦음.
+	// 60s auto refresh — health is an incident-response surface, so manual Refresh alone is too slow.
 	useEffectAR(() => {
 		const intervalId = setInterval(() => setHealthTick((t) => t + 1), HEALTH_POLL_MS);
 		return () => clearInterval(intervalId);
@@ -473,18 +473,18 @@ function ScreenArchitecture(
 
 	// ── derived data ──────────────────────────────────────────────────────────
 
-	// 화면은 canonical 맵 한 장만 그림 — 나머지 여섯은 미렌더 source 레코드로 서버에 남음.
+	// The screen draws only the one canonical map — the other six remain on the server as unrendered source records.
 	const activeDiagram = useMemoAR(() => {
 		const all = diagState.status === "ready" ? diagState.data?.diagrams || [] : [];
-		// 서버가 canonical slug 를 바꾸면 id 매칭이 비므로 payload 첫 장으로 낙하 → 빈 화면 대신 지도를 유지함.
+		// If the server changes the canonical slug, id matching comes up empty, so it falls to the payload's first map → keeps a map instead of a blank screen.
 		return all.find((d) => d.id === CANONICAL_DIAGRAM_ID) || all[0] || null;
 	}, [diagState.status, diagState.data]);
 
-	// node.id → info (탐색용 — 상세 패널이 from/to 노드 라벨을 표시할 때 사용).
+	// node.id → info (for lookup — used when the detail panel shows from/to node labels).
 	const nodeIndex = useMemoAR(() => getNodeIndexAR(activeDiagram), [activeDiagram]);
 
-	// 라벨 → node.id (mermaid SVG 의 텍스트 라벨로 backend node 를 fuzzy match 할 때 사용).
-	// mermaid 가 노드 라벨을 임의로 줄바꿈/공백 변환할 수 있어 정규화 후 매칭.
+	// label → node.id (used to fuzzy-match backend nodes by the text labels in the mermaid SVG).
+	// mermaid may rewrap/convert whitespace in node labels arbitrarily, so match after normalising.
 	const nodeByLabel = useMemoAR(() => {
 		const m = new Map();
 		if (!activeDiagram) return m;
@@ -492,7 +492,7 @@ function ScreenArchitecture(
 			for (const node of layer.nodes || []) {
 				const norm = normalizeLabelAR(node.label);
 				if (norm) m.set(norm, node.id);
-				// 라벨의 첫 segment (·, — 분리 전)로도 색인 — mermaid 가 메타를 잘라낸 경우 대비
+				// Also index by the label's first segment (before the ·, — split) — in case mermaid cut off the meta
 				const head = normalizeLabelAR(node.label.split(/\s[·—]\s/)[0]);
 				if (head && !m.has(head)) m.set(head, node.id);
 			}
@@ -500,15 +500,15 @@ function ScreenArchitecture(
 		return m;
 	}, [activeDiagram]);
 
-	// unscoped mermaid node id → daemon 목록 — 서버 DAEMON_NODE_BINDINGS(node_ids) 기반. 소비자는 노드 상세 드로어의 daemon pill.
-	//   한 노드에 복수 daemon 바인딩 가능 → id 당 목록 보존, last-writer-wins 드롭 방지 (F39).
+	// unscoped mermaid node id → daemon list — based on the server DAEMON_NODE_BINDINGS (node_ids). Consumer: the daemon pill in the node detail drawer.
+	//   A node can have several daemon bindings → keeps a list per id, prevents last-writer-wins drops (F39).
 	const liveDaemonsByNodeId = useMemoAR(() => {
 		if (liveState.status !== "ready") return new Map();
 		return buildLiveDaemonsByNodeId(liveState.data?.daemons);
 	}, [liveState.status, liveState.data]);
 
-	// 존 대표 계획 — 헬스 노드를 하나만 담은 존의 목록. 소스의 subgraph 멤버십과 part_bindings 로만 짜임.
-	// 판정 자체는 안 들어옴(폴링마다 바뀌는 값) — 여기 들어오면 존과 노드 사이에서 링이 깜빡임.
+	// Zone representative plan — the list of zones holding exactly one health node. Built only from the source's subgraph membership and part_bindings.
+	// The verdict itself is not included (a value that changes every poll) — including it would make the ring flicker between zone and node.
 	const zoneRingPlan = useMemoAR(
 		() =>
 			buildZoneRingPlanAR(
@@ -525,8 +525,8 @@ function ScreenArchitecture(
 		hookFailState,
 	};
 
-	// 부품 행 — 표를 걷어낸 뒤로 상세 패널과 노드 클릭이 함께 읽으므로 화면 높이에서 한 번만 셈.
-	// 판정(tone·문장)은 health 카드 모델이, 노드 목록은 /live 의 part_bindings 가 냄 (ADR-5).
+	// Part rows — since the table was removed, the detail panel and node clicks read them together, so they are computed once at screen level.
+	// The verdict (tone·sentence) comes from the health card model, the node list from /live's part_bindings (ADR-5).
 	const schedulePartRows = useMemoAR(
 		() =>
 			getHealthPartRows(
@@ -552,12 +552,12 @@ function ScreenArchitecture(
 		[schedulePartRows, runRowsByDaemon],
 	);
 
-	// 링 근거원 — 데몬 판정 ∪ 부품 판정.
-	// 데몬은 /live 의 node_ids 로, 부품은 같은 응답의 part_bindings 로 노드를 찾음.
-	// 판정 자체는 부품 쪽만 health 응답에서 옴. 마지막으로 부품 행의 판정(실행 다리 포함)이 같은 순위로 겹침.
-	// 두 원천을 한 Map 으로 접는 이유 — autoagent_d 처럼 양쪽이 같은 노드를 짚는 자리가 있고 테두리는 한 겹뿐임.
-	// health 응답 넷이 deps 에 있어야 폴링 한 틱이 새 Map 이 됨.
-	// 캔버스 효과는 이 참조가 바뀔 때만 다시 칠함 — 빼면 첫 렌더만 맞고 이후 조용히 낡음.
+	// Ring basis — daemon verdict ∪ part verdict.
+	// Daemons find their nodes via /live's node_ids, parts via part_bindings in the same response.
+	// Only the part side's verdict comes from the health responses. Finally the part rows' verdicts (run leg included) overlay at the same rank.
+	// Why both sources fold into one Map — some spots, like autoagent_d, are pointed at by both sides and there is only one border.
+	// The four health responses must be in deps so one polling tick yields a new Map.
+	// The canvas effect repaints only when this reference changes — without them only the first render is right and it silently goes stale afterwards.
 	const ringToneByNodeId = useMemoAR(
 		() =>
 			buildRingToneByNodeId(liveDaemonsByNodeId, liveState.data?.part_bindings, {
@@ -577,13 +577,13 @@ function ScreenArchitecture(
 		],
 	);
 
-	// 끊긴 응답을 이름으로 부름 — 빈 판정 칸만으로는 '아직 안 옴' 과 '못 읽음' 이 같은 문장임.
-	// 표 안에 서 있던 경보인데 표가 사라졌으므로 페이지로 올림: 노드를 눌러야 보이는 자리에 두면
-	// 헬스를 통째로 못 읽은 사실이 클릭 뒤에 숨음 — 그건 누르기 전에 알아야 하는 사실임.
+	// Name the dropped responses — with only empty verdict cells, 'not arrived yet' and 'unreadable' read as the same statement.
+	// This alarm used to stand in the table, but the table is gone, so it moves up to the page: placing it where a node must be clicked
+	// would hide behind a click the fact that health could not be read at all — something to know before clicking.
 	const healthStoreErrors = getHealthStoreErrorsAR(headlineHealthStates);
 
-	// 판정을 못 받은 부품의 노드 — 링 tone 표와 반대 방향의 사실임. 그쪽은 판정이 온 노드만
-	// 담으므로 '아직 안 옴' 과 '정상' 이 같은 빈칸으로 읽힘. 점선 링이 그 둘을 가름.
+	// Nodes of parts that received no verdict — the opposite fact to the ring tone table. That table holds only nodes whose verdict arrived,
+	// so 'not arrived yet' and 'healthy' read as the same blank. The dashed ring tells the two apart.
 	const unverifiedNodeIds = useMemoAR(
 		() =>
 			buildUnverifiedNodeIds(liveState.data?.part_bindings, headlineHealthStates),
@@ -596,8 +596,8 @@ function ScreenArchitecture(
 		[healthPartRows],
 	);
 
-	// 머리글 넷이 아직 오는 중 — 캔버스가 판정을 다 실은 척하지 않도록 busy 로 냄.
-	// 모집단은 위 표 하나임 — 여기서 목록을 다시 적으면 저장소가 하나 늘 때 한쪽만 조용히 빠짐.
+	// The four header responses are still arriving — reported as busy so the canvas does not pretend it has all the verdicts.
+	// The population is the one table above — listing it again here would let one side silently miss a store when one is added.
 	const healthPending = Object.keys(HEALTH_STORE_LABELS_AR).some(
 		(key) => headlineHealthStates[key].status === "loading",
 	);
@@ -618,10 +618,10 @@ function ScreenArchitecture(
 				payload: { id: nodeId },
 				diagramId: CANONICAL_DIAGRAM_ID,
 			});
-			// 이 노드에서 가장 나쁜 데몬 부품으로 드릴다운을 옮김 — 패널이 열리는 순간 실행 목록이 차 있어야
-			// 하고, 응답은 한 번에 한 데몬 것임. 세터는 바인딩이 있으면 언제나 부르되 함수형으로
-			// 부름: 같은 이름이 돌아오면 React 가 동일값 bail-out 으로 리렌더를 접어 요청이 다시
-			// 나가지 않음. 함수형을 벗기면 그 bail-out 이 사라져 왕복 동안 실행 목록이 비워짐.
+			// Moves the drill-down to the worst daemon part on this node — the run list must be filled the moment the panel opens,
+			// and a response belongs to one daemon at a time. The setter is always called when there is a binding, but
+			// functionally: when the same name comes back, React's same-value bail-out collapses the re-render and the request is not
+			// re-sent. Dropping the functional form loses that bail-out and empties the run list during the round trip.
 			const drillDaemon = getDrillDaemonAR(healthPartRows, unscopedNodeIdAR(nodeId));
 			if (drillDaemon) setPayloadDaemon(() => drillDaemon);
 		},
@@ -630,18 +630,18 @@ function ScreenArchitecture(
 
 	const closeDetail = useCallbackAR(() => setDetail(null), []);
 
-	// 이중기록이 끊긴 writer — 상시 칩을 대신하는 조건부 경보의 유일한 근거.
-	//   live 응답 ready 시점에만 신뢰. 빈 배열이면 배너가 DOM 에 없음.
+	// Writers whose dual recording broke — the only basis for the conditional alarm that replaces the permanent chip.
+	//   Trusted only once the live response is ready. An empty array means the banner is not in the DOM.
 	const offWriters =
 		liveState.status === "ready"
 			? (liveState.data?.writers || []).filter((w) => !w.dual_write_active)
 			: [];
 
-	// 거버넌스 멤버십 — 컴플라이언스 매트릭스가 이름 댄 문서의 부재 목록(총계 아님).
+	// Governance membership — the list of missing documents the compliance matrix names (not a total).
 	const governance =
 		liveState.status === "ready" ? liveState.data?.governance : null;
 
-	// 경보 레인의 행 — 네 사실을 심각도 순으로 한 줄씩. 비면 레인이 DOM 에 없음.
+	// Alarm lane rows — four facts, one line each in severity order. When empty the lane is not in the DOM.
 	const pageFailure = getPageFailureAR(pageReadEntries);
 
 	const alarmRows = getAlarmRows({
@@ -657,9 +657,9 @@ function ScreenArchitecture(
 		<div className="h-full flex flex-col min-h-0">
 			<TypeScaleStyle />
 			<style>
-				{// arch-page: h-full flex 컨텍스트 안에서 부모 100% 차지 (viewport fit).
+				{// arch-page: takes 100% of the parent inside the h-full flex context (viewport fit).
 					".arch-page { display: flex; flex-direction: column; height: 100%; min-height: 0; flex: 1; } " +
-					// 다이어그램 본체 = 단일 컬럼, 가용 폭 100% 회수. 부수 패널은 가로 스트립/접이식으로 외부 배치.
+					// Diagram body = single column, reclaims 100% of the available width. Side panels are placed outside as horizontal strips/collapsibles.
 					".arch-main { display: flex; flex-direction: column; min-height: 0; flex: 1; } " +
 					// System parts takes the band the map leaves empty — a map floor keeps its fit scale, short viewports scroll
 					".arch-page:has(.arch-part-health) { overflow-y: auto; } " +
@@ -680,64 +680,64 @@ function ScreenArchitecture(
 					".arch-part-meta { grid-column: 1 / -1; } " +
 					// the canvas is the card body, flush to the hairline → the card clips its corners, no second rounded frame inside
 					".arch-col-card { flex: 1; overflow: hidden; } " +
-					// 훅 구성 — 이벤트 > matcher · 훅 두 가장자리. matcher 와 명령은 한 가장자리를 나눠 쓰고 잉크로 갈림.
+					// Hook configuration — event > matcher · two hook edges. The matcher and command share one edge, split by ink.
 					".arch-hook-events, .arch-hook-groups, .arch-hook-list { display: flex; flex-direction: column; } " +
 					".arch-hook-head { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; } " +
-					// svg-pan-zoom: overflow:hidden 으로 viewBox 밖 클리핑, svg 100%×100% + max-width none.
-					// 캔버스 면은 surface — 소스 지시자의 background·edgeLabelBackground 와 같은 토큰이어야 엣지 라벨 마스크가 드러나지 않음.
-					// 세 톤(캔버스 < 존 < 노드)의 맨 아래 칸 — 여기만 바꾸면 사다리가 어긋난다.
+					// svg-pan-zoom: overflow:hidden clips outside the viewBox, svg 100%×100% + max-width none.
+					// The canvas face is surface — it must be the same token as the source directive's background·edgeLabelBackground so the edge label masks do not show.
+					// The bottom step of the three tones (canvas < zone < node) — changing only this one throws the ladder off.
 					".arch-mermaid-canvas { width: 100%; flex: 1; min-height: 0; background: rgb(var(--surface)); border-radius: 0; overflow: hidden; position: relative; } " +
 					".arch-mermaid-canvas .arch-mermaid-host > svg { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; display: block; font-family: Pretendard, system-ui, sans-serif !important; } " +
-					// 노드 라벨 — 색만 보정한다.
-					// mermaid 는 이 규칙이 걸리지 않는 캔버스 밖에서 라벨을 재고 그 폭으로 foreignObject 를 자름.
-					// 서체(size·weight·family)를 건드리면 잰 상자보다 넓은 글리프 런이 그려져 끝 글자가 잘린다.
+					// Node labels — only the colour is corrected.
+					// mermaid measures labels outside the canvas, where this rule does not apply, and clips the foreignObject to that width.
+					// Touching the font (size·weight·family) draws glyph runs wider than the measured box and the last letters get clipped.
 					".arch-mermaid-canvas svg .nodeLabel, .arch-mermaid-canvas svg .node text, .arch-mermaid-canvas svg .node .label, .arch-mermaid-canvas svg .node foreignObject span { fill: rgb(var(--ink)) !important; color: rgb(var(--ink)) !important; } " +
 					// the leaf p carries no inline style — the external classDef's faint colour sits inline on its span, so only the p rule reaches ink
 					// canvas id → the weight that wins over mermaid's generated label rules
 					`#${ARCH_CANVAS_ID} svg .node foreignObject p { fill: rgb(var(--ink)) !important; color: rgb(var(--ink)) !important; } ` +
 					// zone titles and edge labels one step down — the boxes are what you click
 					`#${ARCH_CANVAS_ID} svg .cluster-label :is(.nodeLabel, text, span, p), #${ARCH_CANVAS_ID} svg .edgeLabel :is(text, span, p) { fill: rgb(var(--dim)) !important; color: rgb(var(--dim)) !important; } ` +
-					// 잰 상자와 그린 글리프 런의 잔여 오차(서브픽셀·힌팅)는 자르지 말고 흘려보냄 — 노드 rect 안쪽 패딩(12) 안이라 레이아웃 불변.
+					// The residual error (subpixel·hinting) between the measured box and the drawn glyph run flows out instead of being clipped — within the node rect's inner padding (12), so layout is unchanged.
 					".arch-mermaid-canvas svg .node foreignObject { overflow: visible; } " +
-					// 모서리 — 업스트림 독트린 r=8. mermaid 가 rx 를 표현 속성으로 찍으므로 CSS 기하 속성이 이김
-					// (소스 shape 를 바꾸는 대안은 content-budget 계수와 존 rect 를 동시에 흔들어 기각).
-					// 심은 링 사각형은 제 반경(getRingGeometryAR)을 표현 속성으로 가지므로 여기서 뺌 — CSS 기하
-					// 속성이 표현 속성을 이기니, 안 빼면 링이 8 로 되눌려 도형과 동심이 아니게 됨.
+					// Corners — upstream doctrine r=8. mermaid stamps rx as a presentation attribute, so the CSS geometry property wins
+					// (the alternative of changing the source shape was rejected because it shakes both the content-budget count and the zone rects).
+					// The planted ring rectangle carries its own radius (getRingGeometryAR) as a presentation attribute, so it is excluded here — the CSS geometry
+					// property beats presentation attributes, so without excluding it the ring would be pressed back to 8 and no longer be concentric with the shape.
 					".arch-mermaid-canvas svg :is(.node, .cluster) rect:not(.arch-ring) { rx: 8px; ry: 8px; } " +
-					// pan-drag 중 SVG 텍스트 select 차단 (클릭/줌/팬 보존).
+					// Blocks SVG text selection during pan-drag (keeps click/zoom/pan).
 					".arch-mermaid-canvas { user-select: none; -webkit-user-select: none; } " +
 					".arch-mermaid-canvas .node { cursor: pointer; } " +
 					// hover and keyboard focus brighten the shape, border included (hue kept) — the planted ring rects and the label keep their paint, the box keeps its size
 					`#${ARCH_CANVAS_ID} .node > ${NODE_SHAPE_SELECTOR} { transition: filter .12s; } ` +
 					`#${ARCH_CANVAS_ID} .node:is(:hover, :focus-visible) > ${NODE_SHAPE_SELECTOR} { filter: brightness(1.35); } ` +
-					// 상태 링 — 판정을 받은 노드·존의 테두리. no-data 는 규칙 자체가 없음.
-					// 채널은 mermaid 의 도형도 outline 도 아니고, 우리가 g 안에 심은 사각형임. 세 번 재서 여기까지 옴:
-					//  ① mermaid 는 classDef 를 도형의 인라인 style 로 찍고 거기에 !important 를 붙임
-					//     (`style="fill:… !important;stroke:… !important"`). 인라인 !important 는 스타일시트의
-					//     !important 보다 세므로 도형의 stroke 로는 못 냄 — focal(main_session) · security(hook_pipeline) ·
-					//     external(user) 세 노드가 그 자리임.
-					//  ② 선택자가 rect/polygon 만 짚으면 원통(path)으로 그려지는 pg_db 를 통째로 놓침.
-					//  ③ 그래서 g 하나에 outline 을 걸었는데, outline 은 SVG 에서 bbox 를 네모로 두를 뿐이라
-					//     모서리를 못 굴림 — 굴린 도형 위에 각진 테두리가 서는 어긋남이 남았음.
-					// 심은 사각형은 mermaid 가 만들지 않은 element 라 인라인 !important 와 겹치지 않고(①),
-					// 도형 bbox 로 재므로 종류를 안 가리며(②), 제 rx 를 가져 굴림(③).
-					// id 선택자와 !important 가 둘 다 필요한 이유 — mermaid 가 SVG 안에 스타일시트를 심고,
-					// 거기에 (a) `#<renderId> .node rect { fill:…; stroke:…; stroke-width:1px }` 와
-					// (b) classDef 마다 `#<renderId> .security>*{ stroke:…!important; stroke-dasharray:4,4!important }`
-					// 가 있음. 심은 사각형은 `.node rect` 이면서 classDef 를 단 g 의 직계 자식이라 둘 다에 걸림 —
-					// !important 만으로는 (b) 를 못 이기고(특이도 1,1,0), id 하나를 벌어야 넘어섬(실측: 안 붙이면
-					// 링이 fill=#332e2a 를 물려 안 보이고, security 노드에서는 점선이 됨).
-					// 도형 쪽 인라인 !important 와는 다른 자리임 — 심은 사각형에는 인라인 style 이 없음.
-					// stroke-dasharray 를 명시로 되돌리는 것도 (b) 때문임: 우리가 안 적은 속성은 그쪽이 그대로 이김.
-					// 선택자에 `rect` 를 붙여 두는 것도 같은 이유임 — (b) 는 (1,1,0) 이라 클래스 하나짜리
-					// `#… .arch-ring` 과 동점이 되고, 동점이면 나중에 선언된 쪽이 이기는데 mermaid 의 스타일시트는
-					// SVG 안에 있어 항상 나중임(실측: focal 노드 두께 2px · security 노드 점선).
-					// display 에는 !important 를 안 붙임: 아래 tone 규칙이 같은 속성을 특이도로 이겨야 링이 켜짐.
+					// State ring — the border of nodes/zones that received a verdict. no-data has no rule at all.
+					// The channel is neither mermaid's shape nor an outline but a rectangle we plant inside the g. It took three measurements to get here:
+					//  ① mermaid stamps classDef as the shape's inline style and adds !important to it
+					//     (`style="fill:… !important;stroke:… !important"`). Inline !important beats the stylesheet's
+					//     !important, so the shape's stroke cannot carry it — the focal (main_session) · security (hook_pipeline) ·
+					//     external (user) nodes are those spots.
+					//  ② A selector targeting only rect/polygon misses pg_db, drawn as a cylinder (path), entirely.
+					//  ③ So an outline went on the g, but in SVG an outline only boxes the bbox as a square and
+					//     cannot round the corners — an angular border standing over a rounded shape remained.
+					// The planted rectangle is an element mermaid did not create, so it does not collide with the inline !important (①),
+					// it measures the shape's bbox so it does not care about the kind (②), and it has its own rx so it rounds (③).
+					// Why both the id selector and !important are needed — mermaid plants a stylesheet inside the SVG,
+					// containing (a) `#<renderId> .node rect { fill:…; stroke:…; stroke-width:1px }` and
+					// (b) per classDef `#<renderId> .security>*{ stroke:…!important; stroke-dasharray:4,4!important }`.
+					// The planted rectangle is both a `.node rect` and a direct child of the classDef'd g, so both apply —
+					// !important alone cannot beat (b) (specificity 1,1,0); gaining one id slot gets past it (measured: without it
+					// the ring picks up fill=#332e2a and vanishes, and on the security node it turns dashed).
+					// This is a different spot from the shape's inline !important — the planted rectangle has no inline style.
+					// Restoring stroke-dasharray explicitly is also because of (b): any property we do not write is won by that side as-is.
+					// Keeping `rect` in the selector is for the same reason — (b) is (1,1,0), tying with a one-class
+					// `#… .arch-ring`, and on a tie the later declaration wins, and mermaid's stylesheet is inside the SVG
+					// so it is always later (measured: focal node thickness 2px · security node dashed).
+					// display gets no !important: the tone rules below must beat the same property by specificity for the ring to turn on.
 					`#${ARCH_CANVAS_ID} rect.arch-ring { display: none; fill: none !important; ` +
 					"stroke-width: 2.5 !important; stroke-dasharray: none !important; " +
 					"vector-effect: non-scaling-stroke; pointer-events: none; } " +
-					// ok 는 테두리를 그리지 않음 — 아홉 노드가 다 둘리면 손댈 곳이 테두리로 구별되지 않음.
-					// 클래스는 남김: 판정이 왔다는 사실의 유일한 표식이고, 링은 그 사실의 표현일 뿐임.
+					// ok draws no border — if all nine nodes were outlined, borders would no longer distinguish where to act.
+					// The class stays: it is the only marker that a verdict arrived, and the ring is merely the expression of that fact.
 					`#${ARCH_CANVAS_ID} .arch-node-unverified > rect.arch-ring-state, #${ARCH_CANVAS_ID} .arch-zone-unverified > rect.arch-ring-state { display: inline; stroke: rgb(var(--faint)) !important; stroke-dasharray: 4 3 !important; } ` +
 					// dashed is reserved for the unverified ring — the security classDef's dashed amber stroke would read as a second meaning.
 					`#${ARCH_CANVAS_ID} .node.security > ${NODE_SHAPE_SELECTOR} { stroke-dasharray: none !important; } ` +
@@ -752,28 +752,28 @@ function ScreenArchitecture(
 					`#${ARCH_CANVAS_ID} .arch-node-live-crit > text.arch-ring-glyph, #${ARCH_CANVAS_ID} .arch-zone-live-crit > text.arch-ring-glyph { display: inline; fill: rgb(var(--crit)); } ` +
 					`#${ARCH_CANVAS_ID} .arch-node-live-warn > rect.arch-ring-state, #${ARCH_CANVAS_ID} .arch-zone-live-warn > rect.arch-ring-state { display: inline; stroke: rgb(var(--warn)) !important; } ` +
 					`#${ARCH_CANVAS_ID} .arch-node-live-crit > rect.arch-ring-state, #${ARCH_CANVAS_ID} .arch-zone-live-crit > rect.arch-ring-state { display: inline; stroke: rgb(var(--crit)) !important; } ` +
-					// 줌/팬/맞춤 컨트롤 클러스터 — 캔버스 우하단. 불투명 면(상시 chrome) → blur 금지.
+					// Zoom/pan/fit control cluster — canvas bottom right. Opaque face (permanent chrome) → no blur.
 					// controls on the .btn atom · flex-end → the 32 squares and the wider Reset share the canvas-side edge
 					".arch-zoom-controls { position: absolute; right: 8px; bottom: 28px; display: flex; flex-direction: column; align-items: flex-end; z-index: 2; } " +
-					// 키보드 포커스 노드 ring — 클릭 가능 노드의 a11y focus 표식.
-					// 상태 링과 같은 사각형 채널·같은 반경 가족이되 그 바깥 한 겹에 섬 — 상태 링의 색·두께·자리는 포커스와 무관함.
-					// 키보드가 헬스 상세로 가는 유일한 길이라(ADR-20) 포커스 자리는 아홉 노드에서 똑같이 보여야 함.
-					// UA 기본 포커스 링은 여기서 끔 — 안 끄면 Chromium 이 `auto 5px rgb(0,95,204)` 를 네모로
-					// 덧그려, 굴린 표식 옆에 각진 표식이 하나 더 섬. 종전 stroke 규칙이 네 노드에서 안 걸렸을 때
-					// 그 자리를 대신 채우고 있던 것이 이 UA 링이었음(실측).
+					// Keyboard focus node ring — a11y focus marker for clickable nodes.
+					// Same rectangle channel and radius family as the state ring, but it stands one layer outside — the state ring's colour, thickness and position are independent of focus.
+					// The keyboard's only way to the health detail (ADR-20), so the focus spot must look the same on all nine nodes.
+					// The UA default focus ring is turned off here — otherwise Chromium draws `auto 5px rgb(0,95,204)` as a square on top,
+					// adding an angular marker next to the rounded one. When the old stroke rule failed on four nodes,
+					// this UA ring was what had been filling that spot instead (measured).
 					`#${ARCH_CANVAS_ID} .node:focus-visible { outline: none; } ` +
 					`#${ARCH_CANVAS_ID} .node:focus-visible > rect.arch-ring-focus { display: inline; stroke: rgb(var(--focus-ring)) !important; } ` +
-					// 노드 상세의 부품 목록 — 드로어 폭 안이라 표의 nowrap 대신 줄바꿈이 기본임.
+					// Part list in the node detail — inside the drawer width, so wrapping is the default instead of the table's nowrap.
 					".arch-part-entry { display: flex; flex-direction: column; min-width: 0; } " +
 					".arch-part-head { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; } " +
-					// 드릴다운 전환 — 한 노드에 데몬 부품이 둘 이상일 때만 섬. 진짜 button 이라
-					// 키보드 활성과 포커스 순서를 브라우저에서 그대로 받음.
+					// Drill-down switch — appears only when a node has two or more daemon parts. It is a real button, so
+					// it gets keyboard activation and focus order from the browser as-is.
 					// placement only — the .disclosure atom draws it; flex-start → the column never stretches its box
 					".arch-part-drill { align-self: flex-start; } " +
 					".arch-legend { display: flex; flex-wrap: wrap; } " +
 					`#${ARCH_CANVAS_ID} .${ZONE_TITLE_REDUNDANT_CLASS} > .cluster-label { display: none; } ` +
 					".arch-run-entry { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; } " +
-					// 모션 게이트 — 노드 transition 정지 (§8.4 계약). 줌 컨트롤은 .btn 이라 base.css 의 reduce 블록이 맡음.
+					// Motion gate — stops node transitions (§8.4 contract). The zoom controls are .btn, so base.css's reduce block handles them.
 					"@media (prefers-reduced-motion: reduce) { " +
 					".arch-mermaid-canvas .node, .arch-mermaid-canvas .node > * { animation: none !important; transition: none !important; } }"}
 			</style>
@@ -843,7 +843,7 @@ function ScreenArchitecture(
 
 			</div>
 
-			{/* 노드 클릭 → 드로어 (이름 / 설명 / 이 노드에 묶인 부품 헬스 + 그 로그 / 연결 flows) */}
+			{/* Node click → drawer (name / description / health of the parts bound to this node + their logs / connected flows) */}
 			{detail && (
 				<DetailModal
 					detail={detail}
@@ -923,7 +923,7 @@ function DiagramBody({
 	attentionCountByNodeId,
 	onSelectNode,
 }) {
-	// mermaid CDN polling — 외부 스크립트 로딩 완료 대기 (최대 5s).
+	// mermaid CDN polling — waits for the external script to finish loading (up to 5s).
 	const [mermaidReady, setMermaidReady] = useStateAR(() =>
 		Boolean(window.mermaid),
 	);
@@ -975,9 +975,9 @@ function MapLoadingAR() {
 	return <LoadingPlaceholder label={DIAGRAM_SOURCE_AR} minHeight={MAP_SLOT_MIN_PX} />;
 }
 
-// MermaidCanvas — window.mermaid.render 로 SVG 생성 → 컨테이너 주입 → svg-pan-zoom 활성화.
-// SECURITY: source 는 internal trusted 다이어그램 소스 → DOMPurify sanitize 생략 (외부 입력 노출 시 재검토 필수).
-// drag/click 구분: mousedown 좌표 추적 → 4px 이상 이동 시 drag (click 무시).
+// MermaidCanvas — generates SVG with window.mermaid.render → injects into the container → enables svg-pan-zoom.
+// SECURITY: the source is internal trusted diagram source → DOMPurify sanitize skipped (must be revisited if exposed to external input).
+// drag/click distinction: tracks mousedown coordinates → moving 4px or more is a drag (click ignored).
 function MermaidCanvas({
 	diagramId,
 	source,
@@ -992,7 +992,7 @@ function MermaidCanvas({
 }) {
 	const containerRef = useRefAR(null);
 	const panZoomRef = useRefAR(null);
-	// handleClick 의 drag 임계 검사용 (mousedown 시점 좌표).
+	// For handleClick's drag threshold check (coordinates at mousedown).
 	const dragStartRef = useRefAR(null);
 	const [renderState, setRenderState] = useStateAR({
 		status: "idle",
@@ -1000,7 +1000,7 @@ function MermaidCanvas({
 		svgHtml: null,
 	});
 
-	// 줌/팬/맞춤 컨트롤 — panZoomRef 인스턴스 위임. 인스턴스 부재 시 no-op (정적 폴백 안전).
+	// Zoom/pan/fit controls — delegate to the panZoomRef instance. No-op when the instance is absent (safe static fallback).
 	const zoomBy = useCallbackAR((factor) => {
 		const inst = panZoomRef.current;
 		if (inst) inst.zoomBy(factor);
@@ -1020,17 +1020,17 @@ function MermaidCanvas({
 		let cancelled = false;
 		setRenderState({ status: "rendering", error: null, svgHtml: null });
 
-		// mermaid.render unique id (diagram + timestamp 로 충돌 회피).
+		// mermaid.render unique id (diagram + timestamp avoids collisions).
 		const renderId = `mermaid-${diagramId}-${Date.now()}`;
 
-		// 웹폰트(Pretendard) 도착 전에 재면 mermaid 는 fallback 서체 폭으로 상자를 자름 — 뒤이어 swap 된 더 넓은 서체가 끝 글자를 넘긴다.
-		// fonts.ready 이후에 재게 해서 잰 서체 = 그린 서체를 만든다.
+		// Measuring before the web font (Pretendard) arrives makes mermaid clip boxes at the fallback font's width — the wider font swapped in afterwards overflows the last letters.
+		// Measuring after fonts.ready makes the measured font = the drawn font.
 		const fontsReady = document.fonts?.ready ?? Promise.resolve();
 
-		// ELK 레이아웃 준비(public/mermaid-elk-loader.js) — 벤더 번들은 이제 이 호출이 처음 부를 때
-		// 도착하므로, 기다리지 않고 그리면 등록 전이라 layout:'elk' 가 조용히 dagre 로 눕는다.
-		// 준비 함수가 아예 없으면(로더 스크립트 자체가 404) 폴백을 감수하고 그린다 — 다이어그램을
-		// 통째로 잃는 것보다는 dagre 로라도 보이는 편이 낫다는 판단은 대체된 인라인 등록의 `?? []` 와 같다.
+		// ELK layout preparation (public/mermaid-elk-loader.js) — the vendor bundle now arrives the first time this call
+		// runs, so drawing without waiting means layout:'elk' silently falls back to dagre because registration has not happened.
+		// When the preparation function is missing entirely (the loader script itself 404s), it draws accepting the fallback — the judgement that a
+		// dagre layout beats losing the diagram altogether is the same as the `?? []` of the replaced inline registration.
 		const elkReady = window.ensureElkLayout ? window.ensureElkLayout() : Promise.resolve();
 
 		Promise.all([fontsReady, elkReady])
@@ -1059,7 +1059,7 @@ function MermaidCanvas({
 		setMapColumnLayoutAR(svgEl, getMapColumnsAR(source), buildRedundantZoneIdsAR(source));
 	}, [renderState.status, renderState.svgHtml, source]);
 
-	// SVG 가 DOM 에 들어간 직후 — 라벨 매칭으로 backend node id 를 dataset 에 저장 (노드 클릭 → 상세).
+	// Right after the SVG enters the DOM — stores the backend node id in the dataset via label matching (node click → detail).
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
 		const root = containerRef.current;
@@ -1082,25 +1082,25 @@ function MermaidCanvas({
 
 			el.setAttribute("data-arch-node-id", matchedId);
 			el.setAttribute("data-arch-label", labelText.replace(/\s+/g, " ").trim());
-			// 키보드 진입 — 표를 걷어내며 노드가 헬스 상세로 가는 유일한 문이 됐음 (ADR-20).
-			// 표의 행은 진짜 button 이라 탭으로 닿았는데 노드는 캔버스만 포커스를 받아
-			// (tabIndex 는 캔버스에 있고 키 핸들러는 줌/팬뿐임) 마우스 없이는 상세에 닿을 길이
-			// 사라짐. 파일에 이미 `.node:focus-visible` 규칙이 있으나 포커스를 받을 수 있는
-			// 노드가 없어 죽어 있었음 — 여기서 살아남.
+			// Keyboard entry — with the table removed, nodes became the only door to the health detail (ADR-20).
+			// The table's rows were real buttons reachable by Tab, but only the canvas took focus among the nodes
+			// (tabIndex sits on the canvas and its key handler is zoom/pan only), so without a mouse there was no way
+			// to reach the detail. The file already had a `.node:focus-visible` rule, but no node could take
+			// focus so it was dead — it comes alive here.
 			el.setAttribute("tabindex", "0");
 			el.setAttribute("role", "button");
-			// 접근명은 라벨 그대로 — 화면이 읽은 그 글자여야 스크린리더와 보이는 것이 갈라지지 않음.
+			// The accessible name is the label as-is — it must be the text the screen read so the screen reader and what is visible do not diverge.
 			el.setAttribute("aria-label", labelText.replace(/\s+/g, " ").trim());
 		});
 		setFlowTabOrderAR(root);
 	}, [renderState.status, renderState.svgHtml, nodeByLabel]);
 
-	// 상태 링 — 판정(데몬 ∪ 부품) 하나를 테두리로 냄. 클래스만 켜고, 그리는 것은 심어 둔 사각형임.
-	//   위 효과가 심은 data-arch-node-id 를 되읽으므로 선언 순서가 곧 실행 순서임 — 앞으로 옮기면 첫 렌더에서 빈다.
-	//   폴링 tick 마다 다시 도는 유일한 캔버스 효과 — 재렌더 없이 판정만 바뀌는 경로가 여기임.
-	//   그래서 ringToneByNodeId 가 deps 에 있어야 함: 빼면 health 폴링이 와도 다시 칠하지 않음.
-	//   헬스 노드를 하나만 담은 존은 그 존 상자가 판정을 대신 냄 — 존이 낸 판정을 노드가 또 내면
-	//   같은 사실이 두 겹으로 읽히므로, 그 노드는 여기서 건너뜀.
+	// State ring — expresses one verdict (daemon ∪ part) as a border. Only switches classes; the planted rectangle does the drawing.
+	//   It re-reads the data-arch-node-id planted by the effect above, so declaration order is execution order — moving it earlier leaves it empty on first render.
+	//   The only canvas effect that reruns every polling tick — this is the path where only the verdict changes without a re-render.
+	//   Hence ringToneByNodeId must be in deps: without it, health polls arrive but nothing repaints.
+	//   A zone holding exactly one health node has its zone box express the verdict instead — if the node expressed the zone's verdict again,
+	//   the same fact would read twice, so that node is skipped here.
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
 		const root = containerRef.current;
@@ -1151,8 +1151,8 @@ function MermaidCanvas({
 		attentionCountByNodeId,
 	]);
 
-	// SVG a11y — root <svg> 에 role/aria-label + 내장 <title> + aria-describedby(외부 description) 부여.
-	//   mermaid 가 자체 생성한 <title>/aria-* 를 우리 의미값으로 덮어씀 (스크린리더가 다이어그램 목적 판독).
+	// SVG a11y — gives the root <svg> role/aria-label + an embedded <title> + aria-describedby (external description).
+	//   Overwrites mermaid's self-generated <title>/aria-* with our meaningful values (screen readers read the diagram's purpose).
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
 		const root = containerRef.current;
@@ -1164,7 +1164,7 @@ function MermaidCanvas({
 		svgEl.setAttribute("aria-label", `${diagramTitle} architecture diagram`);
 		svgEl.setAttribute("aria-describedby", ARCH_DESC_ID);
 
-		// 내장 <title> 갱신 — 호버 tooltip + 보조 a11y 채널.
+		// Updates the embedded <title> — hover tooltip + secondary a11y channel.
 		let titleEl = svgEl.querySelector(":scope > title");
 		if (!titleEl) {
 			titleEl = document.createElementNS(SVG_NS_AR, "title");
@@ -1174,11 +1174,11 @@ function MermaidCanvas({
 	}, [renderState.status, renderState.svgHtml, diagramTitle]);
 
 	/**
-	 * 존 제목 여백 — rect 를 위로만 늘려 띠를 만든다.
-	 * mermaid+ELK 는 존 rect 상단에서 첫 노드까지 (제목 높이 + 15) 만 비우고 제목은 그 안에서 테두리에 붙음.
-	 * subGraphTitleMargin 은 그 15 안에서 제목을 밀 뿐이고 ELK padding 키는 지시자에서 살아남지 못함.
-	 * 위로만 늘리므로 아래 모서리·노드 좌표는 불변 — 직교성/폭 계약 유지.
-	 * pan-zoom 이 bbox 를 읽기 전에 돌아야 함.
+	 * Zone title margin — stretches the rect upward only to make a band.
+	 * mermaid+ELK leaves only (title height + 15) between the zone rect top and the first node, and the title hugs the border within it.
+	 * subGraphTitleMargin only pushes the title within that 15, and the ELK padding key does not survive the directive.
+	 * It stretches upward only, so the bottom corners and node coordinates are unchanged — the orthogonality/width contract holds.
+	 * Must run before pan-zoom reads the bbox.
 	 */
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
@@ -1204,11 +1204,11 @@ function MermaidCanvas({
 	}, [renderState.status, renderState.svgHtml, source]);
 
 	/**
-	 * 링 사각형 심기 — 노드와 존마다 자리를 하나씩 만들어 둠. 켜고 끄는 것은 위 tone 효과의 클래스이고
-	 * 여기서는 기하만 정함, 그래서 폴링 tick 에는 다시 돌지 않음(deps 가 렌더에만 매임).
-	 * 존 제목 띠 효과 뒤에 서야 함 — 띠가 존 rect 를 위로 늘리므로, 먼저 재면 링이 옛 높이를 두름.
-	 * 판정을 못 받는 노드에도 심음: 심는 값은 기하뿐이고 display:none 이라 bbox 에 들어가지 않으므로
-	 * 맞춤 계산이 흔들리지 않고, "어느 노드든 판정을 그릴 수 있다" 는 성질이 클래스 하나로 성립함.
+	 * Plants ring rectangles — makes one slot per node and zone. Switching them on and off is the classes of the tone effect above;
+	 * here only the geometry is set, so it does not rerun on polling ticks (deps are tied to render only).
+	 * Must come after the zone title band effect — the band stretches zone rects upward, so measuring first would ring the old height.
+	 * Planted on nodes that cannot receive a verdict too: only geometry is planted and display:none keeps it out of the bbox, so
+	 * the fit computation does not wobble, and the property "any node can draw a verdict" holds with a single class.
 	 */
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
@@ -1224,7 +1224,7 @@ function MermaidCanvas({
 			.forEach((el) => ensureRingRectAR(el, RING_STATE_CLASS));
 	}, [renderState.status, renderState.svgHtml]);
 
-	// svg-pan-zoom 활성화 — diagramId 변경 → cleanup → 신규 SVG 재초기화 + 기본 보기(개요).
+	// Enables svg-pan-zoom — diagramId change → cleanup → reinitialise on the new SVG + default view (overview).
 	useEffectAR(() => {
 		if (renderState.status !== "ready") return;
 		if (!window.svgPanZoom) return;
@@ -1234,7 +1234,7 @@ function MermaidCanvas({
 		const svgEl = root.querySelector("svg");
 		if (!svgEl) return;
 
-		// mermaid 의 인라인 max-width/height 제거 (CSS !important 와 중복 안전망).
+		// Removes mermaid's inline max-width/height (a safety net alongside the CSS !important).
 		svgEl.style.maxWidth = "none";
 		svgEl.style.maxHeight = "none";
 
@@ -1243,7 +1243,7 @@ function MermaidCanvas({
 		let raf2 = 0;
 		try {
 			instance = window.svgPanZoom(svgEl, {
-				// 컨트롤 아이콘 제거 — 마우스 휠/드래그/더블클릭만 사용.
+				// Control icons removed — mouse wheel/drag/double-click only.
 				controlIconsEnabled: false,
 				minZoom: PAN_ZOOM.MIN,
 				maxZoom: PAN_ZOOM.MAX,
@@ -1252,25 +1252,25 @@ function MermaidCanvas({
 				zoomEnabled: true,
 				dblClickZoomEnabled: true,
 				mouseWheelZoomEnabled: true,
-				// false → 단일 클릭은 React onClick 으로 정상 버블링 → 노드 클릭 → 상세 모달 보존.
+				// false → a single click bubbles normally to React onClick → node click → keeps the detail modal.
 				preventMouseEventsDefault: false,
-				// 자동 fit/center 비활성 → applyDefaultViewAR 가 절대 행렬 스케일을 직접 계산.
+				// Auto fit/center disabled → applyDefaultViewAR computes the absolute matrix scale directly.
 				fit: false,
 				center: false,
 				contain: false,
 			});
 			panZoomRef.current = instance;
 
-			// 초기 동기 호출은 flex 레이아웃 미해결 → SVG 측정폭이 작아 fit 가 너무 작게 굳음.
-			//   double-rAF 로 레이아웃 정착 후 resize()→측정폭 갱신→fit 적용.
+			// The initial synchronous call runs before flex layout resolves → the measured SVG width is small and the fit sets too small.
+			//   double-rAF lets layout settle, then resize() → measured width updated → fit applied.
 			raf1 = requestAnimationFrame(() => {
 				raf2 = requestAnimationFrame(() => {
-					if (panZoomRef.current !== instance) return; // 그새 교체됨
+					if (panZoomRef.current !== instance) return; // replaced in the meantime
 					applyDefaultViewAR(instance, root);
 				});
 			});
 		} catch (_e) {
-			// 초기화 실패 → 정적 SVG 폴백 (pan/zoom 손실, 화면은 살아있음).
+			// Initialisation failure → static SVG fallback (pan/zoom lost, the screen stays alive).
 			instance = null;
 			panZoomRef.current = null;
 		}
@@ -1282,16 +1282,16 @@ function MermaidCanvas({
 				try {
 					panZoomRef.current.destroy();
 				} catch (_e) {
-					/* DOM 교체 직전 destroy 실패 무시 */
+					/* ignore a destroy failure right before the DOM swap */
 				}
 				panZoomRef.current = null;
 			}
-			// 정리되는 렌더의 short-graph clamp 가 재사용 캔버스 DOM 에 잔존 → 다음 그래프 측정 오염 차단.
+			// The short-graph clamp of the render being cleaned up lingers in the reused canvas DOM → blocks it polluting the next graph's measurement.
 			clearCanvasSizingAR(root);
 		};
 	}, [renderState.status, renderState.svgHtml]);
 
-	// 노드 클릭 — SVG event delegation (.node 셀렉터 closest 매칭, drag 는 무시).
+	// Node click — SVG event delegation (closest match on the .node selector, drags ignored).
 	const handleMouseDown = useCallbackAR((e) => {
 		dragStartRef.current = { x: e.clientX, y: e.clientY };
 	}, []);
@@ -1300,12 +1300,12 @@ function MermaidCanvas({
 		(e) => {
 			const nodeEl = e.target.closest("g.node");
 			if (!nodeEl) return;
-			// drag 였으면 무시 (pan 동작이지 노드 선택 아님).
+			// Ignored if it was a drag (a pan, not a node selection).
 			const start = dragStartRef.current;
 			if (start) {
 				const dx = e.clientX - start.x;
 				const dy = e.clientY - start.y;
-				if (dx * dx + dy * dy > 16) return; // 4px 이상 이동 → drag
+				if (dx * dx + dy * dy > 16) return; // moved 4px or more → drag
 			}
 			const matchedId = nodeEl.getAttribute("data-arch-node-id");
 			if (matchedId) onSelectNode(matchedId);
@@ -1313,9 +1313,9 @@ function MermaidCanvas({
 		[onSelectNode],
 	);
 
-	// 포커스된 노드에서의 Enter/Space — 클릭과 같은 문. 캔버스의 줌/팬 키와 한 핸들러에 섞지
-	// 않음: 그쪽은 캔버스가 포커스일 때 도는 것이고 이쪽은 노드가 포커스일 때만 돌아야 함.
-	// Space 는 기본 스크롤을 막음 — 안 막으면 상세가 열리면서 페이지가 함께 내려감.
+	// Enter/Space on a focused node — the same door as a click. Not mixed into one handler with the canvas zoom/pan keys:
+	// those run while the canvas has focus, and these must run only while a node has focus.
+	// Space has its default scroll blocked — otherwise the page scrolls down as the detail opens.
 	const handleNodeKeyDown = useCallbackAR(
 		(e) => {
 			if (e.key !== "Enter" && e.key !== " ") return;
@@ -1331,7 +1331,7 @@ function MermaidCanvas({
 		[onSelectNode],
 	);
 
-	// 키보드 탐색 — +/- 줌, 화살표 팬, 0 기본 보기 복귀. 캔버스 포커스 시 동작 (touch/mouse 동등 a11y).
+	// Keyboard navigation — +/- zoom, arrows pan, 0 returns to the default view. Works while the canvas has focus (a11y parity with touch/mouse).
 	const handleKeyDown = useCallbackAR(
 		(e) => {
 			const PAN_STEP = 40;
@@ -1393,11 +1393,11 @@ function MermaidCanvas({
 					onMouseDown={handleMouseDown}
 					onClick={handleClick}
 					onKeyDown={handleNodeKeyDown}
-					// SECURITY: internal trusted source — 위 SECURITY 주석 참조 (sanitize 생략).
+					// SECURITY: internal trusted source — see the SECURITY comment above (sanitize skipped).
 					dangerouslySetInnerHTML={{ __html: renderState.svgHtml }}
 				/>
 
-				{/* 줌/팬/맞춤 컨트롤 클러스터 — 우하단. 터치/마우스/키보드 동등 진입점. */}
+				{/* Zoom/pan/fit control cluster — bottom right. Equal entry point for touch/mouse/keyboard. */}
 				<div
 					className="arch-zoom-controls gap-stack"
 					role="group"
@@ -1438,16 +1438,16 @@ function MermaidCanvas({
 	);
 }
 
-// 줌 컨트롤 glyph — Icon SoT 마크업 재사용 (currentColor 상속), C32 icon tier 의 14 glyph (§7.15).
+// Zoom control glyphs — reuse the Icon SoT markup (inherit currentColor), the 14 glyphs of the C32 icon tier (§7.15).
 function ArchIconAR({ name }) {
 	const { Icon } = window.UI;
 	return <Icon name={name} size={14} />;
 }
 
-// 끊긴 health 응답의 표시 이름 — 사실 행과 로드 실패 경보가 같은 이름을 부르게 묶어 둠.
-// 값 없음(빈 배열)과 못 읽음을 화면에서 구별하는 유일한 자리임.
-// 머리글이 서 있는 응답 넷만 둠 — 드릴다운 응답(payloadState)은 노드 하나를 연 뒤의 사실이라
-// 여기 들면 행을 펼쳤다는 이유로 지도 전체가 '못 읽음' 이 됨.
+// Display names of dropped health responses — ties the fact rows and the load-failure alarm to calling the same names.
+// The only place on the screen that tells 'no value' (empty array) apart from 'unreadable'.
+// Holds only the four responses behind the header — the drill-down response (payloadState) is a fact that exists after opening one node,
+// so including it would make the whole map 'unreadable' just because a row was expanded.
 // inSentence — the page alert lists stores mid-sentence, so only the proper noun keeps a capital
 const HEALTH_STORE_LABELS_AR = {
 	daemonState: { name: "Daemons", inSentence: "daemon health" },
@@ -1492,17 +1492,17 @@ function getHealthStoreErrorsAR(states) {
 }
 
 /**
- * Hook chain 상세 — 이벤트 → matcher → 훅 (T11). 카드가 내던 요약(이벤트 수 · 훅 수)은
- * "어느 훅이 어느 matcher 에 걸렸는가" 를 대답하지 못하므로 그 관계를 그대로 폄.
- * 경로 · matcher · 명령 문자열은 settings.json 에서 읽어 온 서버 텍스트임. JSX 텍스트 자식으로만
- * 두어 React 가 이스케이프하게 함 — 이 경로에 raw-HTML 진입(dangerouslySetInnerHTML)을 들이면
- * 안 됨 (LLM01). 파일의 유일한 raw-HTML 자리는 mermaid 캔버스이고, 그쪽과 이 값은 만나지 않음.
+ * Hook chain detail — event → matcher → hook (T11). The summary the card used to give (event count · hook count) cannot answer
+ * "which hook is hooked to which matcher", so that relationship is laid out as-is.
+ * Paths · matchers · command strings are server text read from settings.json. They stay only as JSX text children
+ * so React escapes them — no raw-HTML entry (dangerouslySetInnerHTML) may be introduced on this path
+ * (LLM01). The file's only raw-HTML spot is the mermaid canvas, and these values never meet it.
  */
 function HookChainDetail({ state }) {
 	const { AbsentValue, MachineString, formatRelativeTime } = window.UI;
 	const rows = getHookChainRows(state);
 
-	// 못 읽음과 로딩을 갈라 부름 — 한 문장으로 접으면 조작자가 기다릴지 고칠지 못 정함.
+	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
 	if (state && state.status === "error")
 		return (
 			<span className="fs-meta text-dim">
@@ -1520,7 +1520,7 @@ function HookChainDetail({ state }) {
 
 	return (
 		<div className="arch-hook-chain">
-			{/* 어느 파일에서 읽었는지 — 훅이 안 돈다는 신고의 첫 확인 지점이 이 경로임 */}
+			{/* Which file it was read from — this path is the first thing to check when a hook is reported not running */}
 			<div className="arch-hook-head gap-list fs-meta text-dim">
 				{state.data?.source_path ? <MachineString className="text-ink">{state.data.source_path}</MachineString> : <AbsentValue kind="none" />}
 				{sourceMtime && <span>edited {formatRelativeTime(sourceMtime)}</span>}
@@ -1531,7 +1531,7 @@ function HookChainDetail({ state }) {
 						{row.groups.length === 0 ? (
 							<div className="arch-hook-head gap-list">
 								<MachineString className="fs-meta text-ink">{row.event}</MachineString>
-								{/* 0 도 사실로 냄 — 이벤트는 있는데 훅이 없다는 것이 조사할 상태임 */}
+								{/* 0 is shown as a fact too — events existing with no hooks is a state worth investigating */}
 								<span className="fs-meta text-faint">0 hooks</span>
 							</div>
 						) : (
@@ -1575,21 +1575,21 @@ function HookChainDetail({ state }) {
 }
 
 /**
- * Hook failure log 상세 — 창 안 실패 목록 + 창 무관 최종기록 (T12c).
- * 두 사실을 따로 부름: 목록은 days 창에 매인 값이라 창이 비면 사라지지만, 마지막으로 실패한
- * 시각은 창 밖 MAX 이므로 남음. 빈 창을 '한 번도 실패한 적 없음'으로 읽히게 두면 조작자가
- * 조사할 사건을 조사하지 않게 됨 — 서버가 그 둘을 갈라 주는 이유가 여기임.
- * 최종기록은 응답 필드에서만 읽음: 목록 최댓값으로 유도하면 빈 창에서 값이 사라짐.
- * hook 이름 · 테이블 · error_kind 는 실패 로그에서 온 서버 텍스트임. JSX 텍스트 자식과
- * dateTime/title 속성으로만 두어 React 가 이스케이프하게 함 — 이 경로에 raw-HTML
- * 진입(dangerouslySetInnerHTML)을 들이면 안 됨 (LLM01). 파일의 유일한 raw-HTML 자리는
- * mermaid 캔버스이고, 그쪽과 이 값은 만나지 않음.
+ * Hook failure log detail — failures within the window + the last record regardless of window (T12c).
+ * The two facts are named separately: the list is tied to the days window and disappears when the window is empty, but the last failure
+ * time is a MAX outside the window and remains. Letting an empty window read as 'never failed' would make the operator
+ * skip investigating an incident worth investigating — that is why the server separates the two.
+ * The last record is read only from the response field: deriving it from the list's maximum makes the value vanish on an empty window.
+ * hook names · tables · error_kind are server text from the failure log. They stay only as JSX text children and
+ * dateTime/title attributes so React escapes them — no raw-HTML
+ * entry (dangerouslySetInnerHTML) may be introduced on this path (LLM01). The file's only raw-HTML spot is
+ * the mermaid canvas, and these values never meet it.
  */
 function HookFailureDetail({ state }) {
 	const { AbsentValue, MachineString, StatusDot, formatRelativeTime, formatKstFull } = window.UI;
 	const rows = getHookFailureRows(state);
 
-	// 못 읽음과 로딩을 갈라 부름 — 한 문장으로 접으면 조작자가 기다릴지 고칠지 못 정함.
+	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
 	if (state && state.status === "error")
 		return (
 			<span className="fs-meta text-dim">
@@ -1607,7 +1607,7 @@ function HookFailureDetail({ state }) {
 	return (
 		<div className="arch-hook-fails">
 			<div className="arch-hook-head gap-list fs-meta text-dim">
-				{/* 0 도 사실로 냄 — 창이 비었다는 것 자체가 아래 최종기록과 짝을 이루는 문장임 */}
+				{/* 0 is shown as a fact too — the window being empty is itself a statement paired with the last record below */}
 				<span className="text-ink" data-hook-fail-total="">
 					{total} {total === 1 ? "failure" : "failures"} in the last{" "}
 					<window.UI.NoWrap>{days ?? <AbsentValue kind="none" />} days</window.UI.NoWrap>
@@ -1643,8 +1643,8 @@ function HookFailureDetail({ state }) {
 							)}
 							{row.hookName ? <MachineString className="text-ink">{row.hookName}</MachineString> : <AbsentValue kind="none" />}
 							{row.targetTable ? <MachineString>{row.targetTable}</MachineString> : <AbsentValue kind="none" />}
-							{/* 라벨이 신호이고 tone 은 점이 실음 — meta 크기 글자에 심각도 색을
-							    얹으면 AA 대비에 못 미치고, 색만으로 실패 종류를 가르지도 않음 */}
+							{/* The label is the signal and the dot carries the tone — putting a severity colour on meta-size text
+							    falls short of AA contrast, and colour alone does not distinguish failure kinds either */}
 							<span className="inline-flex items-center">
 								<StatusDot status={row.kind.tone} />
 								{row.kind.label}
@@ -1739,12 +1739,12 @@ function PricingAdvisoryBody({ state }) {
 	);
 }
 
-// 노드 상세의 헬스 구획 — 걷어낸 표가 서던 자리 (ADR-20). 표는 부품 명부 전체를 한 화면에
-// 폈고 이쪽은 클릭한 노드에 묶인 부품만 냄. 부품 전원이 여전히 닿는 근거는 화면이 아니라
-// 바인딩 계기임: 모든 부품이 노드를 최소 하나 갖고(AC-B2-2b) 그 노드가 전부 그려지므로
-// (AC-B2-2a) 그려지지 않는 노드 뒤에 숨는 부품이 있을 수 없음 — 그 조합은 붉은 테스트임.
-// 표가 내던 네 열 중 Nodes 만 형태가 바뀜: 클릭한 노드는 여는 행위가 이미 말했으므로 나머지
-// 바인딩만 남겨 부름(1:1 부품은 낼 것이 없어 아무것도 그리지 않음).
+// The health section of the node detail — where the removed table used to stand (ADR-20). The table laid out the whole part roster on one screen;
+// this shows only the parts bound to the clicked node. What still guarantees every part is reachable is not the screen but the
+// binding instrument: every part has at least one node (AC-B2-2b) and all those nodes are drawn
+// (AC-B2-2a), so no part can hide behind an undrawn node — that combination is a red test.
+// Of the table's four columns only Nodes changes form: opening the panel already names the clicked node, so only the remaining
+// bindings are called out (a 1:1 part has nothing to show, so nothing is drawn).
 
 function NodePartHealth({
 	nodeId,
@@ -1763,13 +1763,13 @@ function NodePartHealth({
 	const unscoped = unscopedNodeIdAR(nodeId);
 	const rows = partRows.filter((row) => row.nodeIds.includes(unscoped));
 
-	// 부품 행이 이미 부르는 데몬은 여기서 빼냄 — 같은 데몬이 두 줄로 서면 판정이 두 겹으로 읽힘.
+	// Daemons already called out by a part row are removed here — the same daemon on two lines reads as a doubled verdict.
 	const namedDaemons = new Set(rows.map((row) => row.daemonName).filter(Boolean));
 	const looseDaemons = (daemons || []).filter(
 		(daemon) => !namedDaemons.has(daemon.daemon_name),
 	);
 
-	// 이 노드에 묶인 판정이 하나도 없으면 구획 자체가 없음 — 빈 제목은 판정이 비었다고 거짓말함.
+	// When no verdict is bound to this node the section does not exist — an empty heading lies that the verdict is empty.
 	if (rows.length === 0 && looseDaemons.length === 0) return null;
 
 	const toggleRuns = (row, isOpen) => {
@@ -1788,10 +1788,10 @@ function NodePartHealth({
 			<window.UI.Stack gap="block" className="arch-drawer-part-list">
 				{rows.map((row) => {
 					const renderDetail = HEALTH_ROW_DETAILS[row.kind];
-					// 드릴다운 응답은 한 번에 한 데몬 것임 — 다른 데몬의 실행 목록을 이 데몬의 것으로
-					// 그리지 않도록 이름이 맞을 때만 상세를 폄 (한 노드에 데몬 부품이 둘 이상 묶일 수 있음).
+					// A drill-down response belongs to one daemon at a time — the detail expands only when the name matches, so another daemon's
+					// run list is not drawn as this daemon's (a node can have two or more daemon parts bound).
 					const isDrilled = !row.daemonName || row.daemonName === payloadDaemon;
-					// 남은 바인딩만 부름 — 클릭한 노드는 패널을 연 행위가 이미 말했음.
+					// Only the remaining bindings are called out — opening the panel already named the clicked node.
 					const alsoLights = row.nodeIds.filter((id) => id !== unscoped);
 					const isRunsOpen = isDrilled && !closedRowIds.has(row.id);
 					const runsId = `arch-runs-${row.id}`;
@@ -1828,8 +1828,8 @@ function NodePartHealth({
 								</div>
 							)}
 
-							{/* 펼칠 것이 없는 kind(pg · browser)는 아무것도 그리지 않음 — 빈 영역을 여는
-							    자리는 읽을 것이 있다고 거짓말함. 있는 kind 는 드릴된 데몬이면 바로 폄(트리거로 접힘). */}
+							{/* Kinds with nothing to expand (pg · browser) draw nothing — a spot that opens an empty area
+							    lies that there is something to read. Kinds with content expand right away when it is the drilled daemon (collapsed via the trigger). */}
 							{renderDetail && row.daemonName && (
 								// one label in both states → the open state rides aria-expanded and the chevron (§7.16)
 								<window.UI.DisclosureButton
@@ -1858,9 +1858,9 @@ function NodePartHealth({
 					);
 				})}
 
-				{/* 부품 표에 없는 데몬 — 종전에는 이름 옆 pill 줄이 실어 나르던 사실임. 같은 물음
-				    ("이 노드는 지금 어떤가")의 답이므로 같은 목록에 섬. 부품 행의 data 속성은
-				    쓰지 않음: 하네스가 그 이름으로 부품 판정을 세는데, 이 줄은 부품이 아님. */}
+				{/* Daemons not in the part table — a fact formerly carried by the pill line next to the name. It answers the same question
+				    ("how is this node right now"), so it stands in the same list. The part rows' data attributes are
+				    not used: the harness counts part verdicts by that name, and this line is not a part. */}
 				{looseDaemons.map((daemon) => (
 					<div
 						key={daemon.daemon_name}
@@ -1899,17 +1899,17 @@ function DrawerStatusAR({ tone, text }) {
 }
 
 /**
- * 확장 영역 본문 — 선택 데몬의 최근 실행을 날짜 + 사유로 나열함 (T9c).
- * 사유 문자열도 못 읽음 사유(state.error)도 서버에서 온 텍스트임. JSX 텍스트 자식으로만 두어 React 가
- * 이스케이프하게 함 — 이 경로에 raw-HTML 진입(dangerouslySetInnerHTML)을 들이면 안 됨 (LLM01).
- * 파일의 유일한 raw-HTML 자리는 mermaid 캔버스이고, 그쪽과 이 값은 만나지 않음.
+ * Expansion area body — lists the selected daemon's recent runs as date + reason (T9c).
+ * Both the reason strings and the unreadable reason (state.error) are server text. They stay only as JSX text children so React
+ * escapes them — no raw-HTML entry (dangerouslySetInnerHTML) may be introduced on this path (LLM01).
+ * The file's only raw-HTML spot is the mermaid canvas, and these values never meet it.
  */
 function DaemonRunDetail({ daemon, cause, state }) {
 	const { AbsentValue, formatKstDay } = window.UI;
 	const runs = getDaemonRunRows(state, daemon);
 
-	// 못 읽음과 로딩을 갈라 부름 — 한 문장으로 접으면 조작자가 기다릴지 고칠지 못 정함.
-	// fold 는 두 경우 모두 null 을 내므로(응답 없음 · 이름 불일치) 상태를 여기서 직접 읽어야 함.
+	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
+	// The fold yields null in both cases (no response · name mismatch), so the state must be read directly here.
 	if (state && state.status === "error")
 		return (
 			<span className="fs-meta text-dim">
@@ -1944,7 +1944,7 @@ function DaemonRunDetail({ daemon, cause, state }) {
 							{run.reasons.map((reason) => (
 								<li key={reason.key} className="fs-meta text-dim">
 									{reason.message ?? <AbsentValue kind="none" />}
-									{/* 한 사이클에 반복된 서명은 횟수까지 밝힘 — 단발 장애와 반복 장애는 다른 사건임 */}
+									{/* A signature repeated within one cycle shows its count — a one-off outage and a repeated outage are different incidents */}
 									{reason.count > 1 && (
 										<span className="text-faint"> ×{reason.count}</span>
 									)}
@@ -1960,7 +1960,7 @@ function DaemonRunDetail({ daemon, cause, state }) {
 	);
 }
 
-// Node detail drawer — node 만 처리 (layer/edge 클릭 없음). 오버레이/계약은 DetailSurface 위임.
+// Node detail drawer — handles nodes only (no layer/edge clicks). Overlay/contract delegated to DetailSurface.
 
 function DetailModal({
 	detail,
@@ -1977,7 +1977,7 @@ function DetailModal({
 	unpricedModelState,
 	onClose,
 }) {
-	// detail undefined 시 React state batching edge case 방어.
+	// Guards against the React state batching edge case where detail is undefined.
 	if (!detail) return null;
 
 	const nodeId = detail?.payload?.id;
@@ -2037,8 +2037,8 @@ function NodeDetailBody({
 	unpricedModelState,
 }) {
 	const { DetailField } = window.UI;
-	// node_ids 바인딩 기반 — 라벨/이름 fuzzy 매칭 폐기 (F32). 한 노드에 복수 daemon 바인딩 가능 (F39).
-	//   판정은 pill 줄이 아니라 아래 health 행이 실음 — 한 노드의 상태를 한 자리에서 읽게 함.
+	// Based on node_ids bindings — label/name fuzzy matching retired (F32). A node can have several daemon bindings (F39).
+	//   The verdict is carried by the health rows below, not a pill line — so a node's state is read in one place.
 	const daemons = liveDaemonsByNodeId.get(unscopedNodeIdAR(info.id)) || [];
 
 	const endpointIds = getFlowEndpointIdsAR(info.id, zoneIdByMemberId);
@@ -2047,8 +2047,8 @@ function NodeDetailBody({
 
 	return (
 		<>
-			{/* 순서는 조작자의 물음 순서임 — 무엇인가 · 지금 어떤가 · 무엇에 닿는가 ·
-			    어디를 여는가. 경로와 설명은 그 답을 고른 뒤에야 쓰이므로 뒤로 감. */}
+			{/* The order follows the operator's questions — what is it · how is it now · what does it reach ·
+			    where does it open. Path and description are used only after choosing those answers, so they go last. */}
 			<NodePartHealth
 				nodeId={info.id}
 				partRows={healthPartRows}
@@ -2186,11 +2186,11 @@ function getZoneFullTitleAR(scopedId) {
 	return Object.hasOwn(ZONE_FULL_TITLE_AR, zoneId) ? ZONE_FULL_TITLE_AR[zoneId] : null;
 }
 
-// Shared chrome (AR-suffixed: 다른 screen 의 helper 와 충돌 방지)
+// Shared chrome (AR-suffixed: prevents collisions with other screens' helpers)
 
 /**
- * 경보 레인의 행 — 공유 AlertCard 한 장으로 그림, tone 은 카드의 글리프 우물에만 실림.
- * role=alert 는 행 래퍼가 가짐 — 레인이 가지면 네 사실이 한 경보로 접혀 이름을 따로 셀 수 없음 · 카드는 hasLiveHost 로 역할을 내려놓음.
+ * Alarm lane row — drawn as one shared AlertCard; tone rides only in the card's glyph well.
+ * The row wrapper holds role=alert — if the lane held it, the four facts would fold into one alarm and could not be counted by name · the card gives up the role via hasLiveHost.
  */
 function AlarmRowAR({ row, onRetry }) {
 	const { AlertCard } = window.UI;
@@ -2215,8 +2215,8 @@ function AlarmRowAR({ row, onRetry }) {
 }
 
 /**
- * 경보 레인 — 조작자가 손을 대야 하는 사실만 심각도 순으로 폄.
- * 로딩도 빈 상태도 두지 않음: 둘 다 '문제 없음' 을 문제처럼 그림 — 행이 없으면 DOM 에 없음.
+ * Alarm lane — lays out only facts the operator must act on, in severity order.
+ * Neither loading nor an empty state: both would draw 'no problem' like a problem — with no rows it is not in the DOM.
  */
 function AlarmLaneAR({ rows, onRetry }) {
 	if (!rows || rows.length === 0) return null;
@@ -2252,15 +2252,15 @@ function getDefaultViewScaleAR(paneW, paneH, graphW, graphH) {
  * The library zoom bounds are relative to the zoom at the last resize(), so they are widened for the jump and rebased after it — a Reset from a deep zoom-in lands exactly here.
  */
 function applyDefaultViewAR(instance, root) {
-	// 직전 렌더의 short-graph clamp 를 측정 전 제거 → getSizes() 가 실제 전체 pane 측정 (early-return 가드보다 위 배치 필수).
+	// Removes the previous render's short-graph clamp before measuring → getSizes() measures the real full pane (must sit above the early-return guard).
 	clearCanvasSizingAR(root);
 	if (!instance || typeof instance.getSizes !== "function") return;
 	applyPaneFloorAR(root);
-	// pane 측정 dims 강제 갱신 (init 시점 stale 폭 방어).
+	// Forces the measured pane dims to refresh (guards against the stale width at init time).
 	try {
 		instance.resize();
 	} catch (_e) {
-		/* resize 실패 시 stale dims 로라도 진행 */
+		/* on resize failure, carry on even with stale dims */
 	}
 
 	const s = instance.getSizes();
@@ -2278,7 +2278,7 @@ function applyDefaultViewAR(instance, root) {
 	const relative = s.realZoom > 0 ? targetAbs / s.realZoom : targetAbs;
 	zoomUnclampedAR(instance, relative);
 
-	// pan({x,y}) 는 viewport CTM 의 e/f(화면픽셀 평행이동) 직접 설정 · viewBox 원점 상쇄(-origin*scale) + 양축 가운데 slack.
+	// pan({x,y}) sets the viewport CTM's e/f (screen-pixel translation) directly · cancels the viewBox origin (-origin*scale) + centres the slack on both axes.
 	const slackX = Math.max(0, (drawableW - realW * targetAbs) / 2);
 	// the short-graph clamp never takes the pane under the floor, a width-bound drawing included
 	const clampH = Math.max(frameH, MAP.PANE.FLOOR_PX);
@@ -2326,8 +2326,8 @@ function getControlsGutterAR(root) {
 	return Math.max(0, canvas.getBoundingClientRect().right - controls.getBoundingClientRect().left);
 }
 
-// 캔버스 인라인 sizing (short-graph clamp) 제거 → CSS 기본 flex-fill 복원 (이전 그래프 height/flex 잔존이 다음 측정 오염 차단).
-// root 는 컨테이너 또는 캔버스 자신 어디든 허용.
+// Removes the canvas inline sizing (short-graph clamp) → restores the CSS default flex-fill (blocks the previous graph's height/flex lingering and polluting the next measurement).
+// root may be either the container or the canvas itself.
 function clearCanvasSizingAR(root) {
 	const canvas = getCanvasAR(root);
 	if (!canvas) return;
@@ -2372,8 +2372,8 @@ function getCanvasAR(root) {
 	return root.classList?.contains("arch-mermaid-canvas") ? root : (root.closest?.(".arch-mermaid-canvas") ?? null);
 }
 
-// 서버 daemon 목록 → unscoped mermaid node id 별 daemon 배열 (F39).
-//   한 노드에 복수 daemon 바인딩 시 last-writer-wins 로 하나가 유실되지 않도록 id 당 목록 축적.
+// Server daemon list → daemon array per unscoped mermaid node id (F39).
+//   Accumulates a list per id so one is not lost to last-writer-wins when a node has several daemon bindings.
 function buildLiveDaemonsByNodeId(daemons) {
 	const m = new Map();
 	for (const d of daemons || []) {
@@ -3114,13 +3114,13 @@ function PartHealthRowAR({ row, isFolded = false, freshness, nodeIndex, onSelect
 	);
 }
 
-// 레인 정렬 순위 — 심각도만으로 셈. 같은 tone 안의 순서는 조립 순서(안정 정렬)가 냄.
-// 레인이 내는 모든 tone 이 여기 있어야 함 — 빠진 tone 은 NaN 비교로 제자리를 잃음.
+// Lane sort rank — counted by severity alone. Order within the same tone comes from assembly order (stable sort).
+// Every tone the lane emits must be here — a missing tone loses its place to a NaN comparison.
 const ALARM_TONE_RANK = { crit: 1, warn: 2, info: 3 };
 
 /**
- * 경보 레인의 행 — 네 사실을 한 목록으로 접고 심각도로 세움.
- * 각 사실의 근거는 화면이 이미 들고 있는 값뿐임 — 여기서 다시 판정하지 않음.
+ * Alarm lane rows — folds the four facts into one list and orders it by severity.
+ * Each fact's basis is only values the screen already holds — nothing is re-judged here.
  */
 function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) {
 	const rows = [];
@@ -3130,7 +3130,7 @@ function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) 
 			key: "dual-write",
 			tone: "crit",
 			title: "Dual-write stopped — these writers are not recording",
-			// 스캔 실패도 같은 false 로 떨어짐(live-overlay 의 fail-loud 기본값) — 두 원인을 함께 적음.
+			// A scan failure also falls to the same false (live-overlay's fail-loud default) — both causes are written together.
 			note: "Marker scan found no dual-write block, or could not read the file.",
 			badges: offWriters.map((w) => w.writer_name),
 		});
@@ -3171,10 +3171,10 @@ function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) 
 	return rows.sort((a, b) => ALARM_TONE_RANK[a.tone] - ALARM_TONE_RANK[b.tone]);
 }
 
-// 표 행 목록 — 부품 명부 한 항목 = 한 행 (ADR-5). 데몬 응답이 행 수를 정하지 않으므로 응답에 없는
-// 데몬도 제 행으로 남고, 명부가 줄면 행도 같은 수만큼 줆.
-//   판정(tone·문장)은 health 카드 모델이, 노드 목록은 /live 의 part_bindings 가 냄 — 어느 쪽도 여기서
-//   다시 재지 않음. 판정을 못 받은 행은 tone 을 아예 싣지 않음: 미수신과 정상은 다른 사실임.
+// Table row list — one part roster entry = one row (ADR-5). The daemon response does not decide the row count, so daemons missing
+// from the response keep their own rows, and when the roster shrinks the rows shrink by the same number.
+//   The verdict (tone·sentence) comes from the health card model and the node list from /live's part_bindings — neither is
+//   re-measured here. A row that received no verdict carries no tone at all: not-received and healthy are different facts.
 function getHealthPartRows(cardStates, partBindings, liveDaemons) {
 	const model = window.HealthModel;
 	if (!model || typeof model.resolveCardFacts !== "function") return [];
@@ -3182,7 +3182,7 @@ function getHealthPartRows(cardStates, partBindings, liveDaemons) {
 	return (model.HEALTH_CARD_DEFS || []).map((def) => {
 		const facts = model.resolveCardFacts(def, cardStates);
 		const isReady = facts.status === "ready";
-		// 데몬 행만 드릴다운 이름을 듦 — 나머지 행에는 부를 데몬이 없음.
+		// Only daemon rows carry a drill-down name — the other rows have no daemon to call.
 		const daemonName = def.kind === "daemon" ? def.daemonName : null;
 
 		return {
@@ -3192,7 +3192,7 @@ function getHealthPartRows(cardStates, partBindings, liveDaemons) {
 			daemonName,
 			tone: isReady ? facts.tone : null,
 			statusLabel: isReady ? getPartStatusLabel(def, facts) : null,
-			// 마지막 실행은 데몬 행만 갖는 사실임 — 나머지 칸은 비어 있음이 정답임.
+			// The last run is a fact only daemon rows have — for the other cells, empty is the right answer.
 			lastRunAt: isReady && facts.daemon ? facts.daemon.last_run_at || null : null,
 			nextRunAt: isReady && facts.daemon ? facts.daemon.expected_next_at || null : null,
 			// cadence is a schedule fact from /live, not a verdict — it holds even before the health read lands
@@ -3209,19 +3209,19 @@ function getDaemonCadenceAR(liveDaemons, daemonName) {
 	return daemon?.expected_cadence_minutes ?? null;
 }
 
-// 행의 상태 문장 — 데몬 행은 데몬 배지 표를 씀(stale 은 'Overdue' 라서 crit 의 기본 문장과 다름).
-// 나머지는 tone 기본 문장을 씀. 어느 쪽도 이 파일이 새로 짓지 않음 (ui.jsx 단일 SoT).
+// The row's status sentence — daemon rows use the daemon badge table (stale is 'Overdue', which differs from crit's default sentence).
+// The rest use the tone default sentence. Neither is newly composed by this file (ui.jsx single SoT).
 function getPartStatusLabel(def, facts) {
 	if (def.kind === "daemon" && facts.daemon)
 		return window.UI.daemonStatusLabel(facts.daemon.effective_status);
 	return window.UI.resolveBadge(facts.tone).label;
 }
 
-// unscoped mermaid node id → 링 tone — 데몬 판정과 부품 판정을 한 표로 접음.
-//   데몬 tone 은 서버 effective_status 를, 부품 tone 은 health 카드 모델을 그대로 소비함.
-//   어느 쪽도 여기서 다시 재지 않음 — 같은 입력에 답이 둘이 되면 링과 카드 격자가 갈라짐.
-//   판정을 못 받은 부품(status !== 'ready')은 항목을 만들지 않음.
-//   미도착과 정상은 다른 사실임.
+// unscoped mermaid node id → ring tone — folds daemon verdicts and part verdicts into one table.
+//   The daemon tone consumes the server effective_status as-is, the part tone the health card model as-is.
+//   Neither is re-measured here — two answers for the same input would split the ring from the card grid.
+//   Parts that received no verdict (status !== 'ready') get no entry.
+//   Not-arrived and healthy are different facts.
 function buildRingToneByNodeId(daemonsByNodeId, partBindings, cardStates, healthPartRows) {
 	const byNodeId = new Map();
 
@@ -3272,7 +3272,7 @@ function getRingClassAR(tone, ringClassByTone, isUnverified, unverifiedClass) {
 	return ringClassByTone[tone] || null;
 }
 
-// 판정을 못 받은 부품의 바인딩 노드 — 머리글 넷 중 아직 답하지 않았거나 못 읽은 카드의 것.
+// Bound nodes of parts that received no verdict — those of the four header cards that have not answered yet or could not be read.
 // null = bindings not loaded — which nodes carry health is unknown, so no node may read as judged.
 function buildUnverifiedNodeIds(partBindings, cardStates) {
 	if (!partBindings) return null;
@@ -3296,14 +3296,14 @@ function buildUnverifiedNodeIds(partBindings, cardStates) {
 	return ids;
 }
 
-// 존 하나가 헬스 노드를 정확히 하나만 담을 때, 그 판정은 노드가 아니라 존 상자가 냄.
-//   근거는 이미 있는 자료 둘뿐임 — 그려지는 mermaid 소스의 subgraph 블록(어느 노드가 어느 존인가)과
-//   /live 의 part_bindings(어느 노드가 판정을 받을 수 있는가). 존 이름을 여기 적어 두면 존이 늘거나
-//   갈릴 때 지도만 조용히 어긋나므로, 이름은 한 줄도 적지 않음.
-//   기준이 '판정이 지금 와 있는가' 가 아니라 '판정을 받을 수 있는가' 인 이유: 앞의 것으로 재면
-//   폴링이 한 번 늦을 때마다 같은 사실이 존과 노드 사이를 오가며 깜빡임.
-//   subgraph 중첩은 다루지 않음 — content-budget 의 subgraphDepth 상한이 1 이라 중첩이 오면
-//   그쪽이 먼저 붉어짐.
+// When a zone holds exactly one health node, the zone box, not the node, expresses that verdict.
+//   The basis is only two existing sources — the subgraph blocks of the drawn mermaid source (which node is in which zone) and
+//   /live's part_bindings (which nodes can receive a verdict). Writing zone names here would make only the map silently drift
+//   when zones grow or split, so not a single name is written.
+//   Why the criterion is 'can receive a verdict' rather than 'a verdict is here now': measuring by the latter would make
+//   the same fact flicker between zone and node every time a poll runs late.
+//   Nested subgraphs are not handled — content-budget's subgraphDepth cap is 1, so a nesting would turn
+//   that check red first.
 function buildZoneRingPlanAR(source, partBindings) {
 	const healthNodeIds = new Set();
 	for (const nodeIds of Object.values(partBindings || {}))
@@ -3334,7 +3334,7 @@ function buildZoneRingPlanAR(source, partBindings) {
 		}
 		if (!zoneId) continue;
 
-		// 선언 줄만 셈 — 여는 괄호가 붙은 첫 토큰. 엣지 줄과 `end` 는 여기서 걸러짐.
+		// Counts only declaration lines — the first token with an opening bracket attached. Edge lines and `end` are filtered out here.
 		const declared = /^([A-Za-z_][\w-]*)\s*[[({]/.exec(line);
 		if (!declared) continue;
 
@@ -3498,9 +3498,9 @@ function getPlainLabelAR(label) {
 	return normalizeLabelAR(String(label).replace(/<br\s*\/?>/gi, " "));
 }
 
-// mermaid 가 존 g 에 붙이는 id 는 `${renderId}-${zoneId}` 이고 renderId 는 렌더마다 새로 지어짐 —
-// 앞부분을 화면이 모르므로 뒤에서 맞춤. 하이픈 경계를 함께 봐서 `data` 가 `metadata` 를 물지 않게 하고,
-// 가장 긴 일치를 골라 한 존 id 가 다른 존 id 의 꼬리인 경우까지 가름.
+// The id mermaid gives a zone g is `${renderId}-${zoneId}`, and renderId is regenerated every render —
+// the screen does not know the front part, so it matches from the back. Checking the hyphen boundary keeps `data` from biting `metadata`,
+// and picking the longest match also separates the case where one zone id is the tail of another.
 // zone → its full wording as accessible name + hover tooltip; the drawn title stays the one-word display name
 function setZoneFullTitlesAR(root) {
 	const zoneIds = Object.keys(ZONE_FULL_TITLE_AR);
@@ -3527,10 +3527,10 @@ function matchZoneIdAR(elementId, zoneIds) {
 
 const SVG_NS_AR = "http://www.w3.org/2000/svg";
 
-// 도형 bbox 를 따 링 사각형 하나를 그 g 안에 심음 (없으면 만들고, 있으면 좌표만 갱신).
-//   g 안에 두므로 그룹 transform 을 그대로 물려받아 도형과 같은 좌표계에서 잼.
-//   mermaid 가 만들지 않은 element 라 classDef 인라인 !important 와 겹칠 자리가 없음.
-//   이미 심은 링은 셈에서 뺌 — 안 빼면 두 번째 호출이 링의 bbox 를 재서 매번 한 겹씩 커짐.
+// Takes the shape bbox and plants one ring rectangle inside that g (creates it if absent, otherwise only updates the coordinates).
+//   Being inside the g, it inherits the group transform and measures in the same coordinate system as the shape.
+//   It is an element mermaid did not create, so there is no spot to collide with the classDef inline !important.
+//   An already planted ring is excluded from the measurement — otherwise the second call measures the ring's bbox and grows one layer each time.
 function ensureRingRectAR(groupEl, ringClass) {
 	const box = getShapeBoxAR(groupEl);
 	if (!box) return null;
@@ -3555,8 +3555,8 @@ function getRingGeometryAR(box, ringClass) {
 }
 
 /**
- * 모서리 글리프 — 링과 같은 g 안에 심어 한 좌표계를 씀. tone 이 없으면 지움:
- * 남겨 두면 판정이 바뀐 노드가 옛 표식을 계속 실어 색과 글리프가 서로 다른 말을 함.
+ * Corner glyph — planted in the same g as the ring to share one coordinate system. Removed when there is no tone:
+ * left behind, a node whose verdict changed would keep carrying the old marker and colour and glyph would say different things.
  */
 function setCornerGlyphAR(groupEl, tone, attentionCount) {
 	const mark = getCornerGlyphTextAR(tone, attentionCount);
@@ -3638,32 +3638,32 @@ function setFlowTabOrderAR(root) {
 	for (const { el } of stops) el.parentNode.appendChild(el);
 }
 
-// 스키마 node id (`${diagramId}.${mermaidId}`) → unscoped mermaid id (마지막 '.' 뒤 segment).
+// schema node id (`${diagramId}.${mermaidId}`) → unscoped mermaid id (the segment after the last '.').
 function unscopedNodeIdAR(nodeId) {
 	if (typeof nodeId !== "string") return "";
 	const idx = nodeId.lastIndexOf(".");
 	return idx >= 0 ? nodeId.slice(idx + 1) : nodeId;
 }
 
-// 라벨 정규화 — mermaid SVG 텍스트와 backend node label 간 fuzzy 매칭용.
-//   공백/줄바꿈/탭 → 단일 공백 1개로, 양끝 trim, lowercase.
+// Label normalisation — for fuzzy matching between mermaid SVG text and backend node labels.
+//   spaces/newlines/tabs → a single space, trimmed at both ends, lowercase.
 function normalizeLabelAR(s) {
 	if (typeof s !== "string") return "";
 	return s.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-// mermaid SVG 노드 element 에서 라벨 텍스트 추출.
-//   mermaid 11 은 노드 안에 .nodeLabel / foreignObject / text 등 다양한 형식으로 라벨을 넣음.
-//   가장 일반적인 셀렉터를 우선 적용 → 없으면 g.node 의 textContent fallback.
+// Extracts the label text from a mermaid SVG node element.
+//   mermaid 11 puts labels inside nodes in various forms such as .nodeLabel / foreignObject / text.
+//   The most common selector is applied first → otherwise falls back to g.node's textContent.
 function extractMermaidNodeLabelAR(nodeEl) {
 	if (!nodeEl) return "";
-	// 1) htmlLabels:true 인 경우 — foreignObject > div.nodeLabel
+	// 1) with htmlLabels:true — foreignObject > div.nodeLabel
 	const htmlLabel = nodeEl.querySelector("foreignObject .nodeLabel");
 	if (htmlLabel && htmlLabel.textContent) return htmlLabel.textContent;
-	// 2) htmlLabels:false 인 경우 — text.nodeLabel
+	// 2) with htmlLabels:false — text.nodeLabel
 	const svgLabel = nodeEl.querySelector("text.nodeLabel");
 	if (svgLabel && svgLabel.textContent) return svgLabel.textContent;
-	// 3) fallback — 노드 전체 textContent (label 외에 svg 노이즈가 섞일 수 있음)
+	// 3) fallback — the whole node's textContent (svg noise besides the label may be mixed in)
 	return (nodeEl.textContent || "").trim();
 }
 

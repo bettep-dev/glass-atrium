@@ -30,6 +30,7 @@ import { deleteDirectory } from "./lib/remove-dir.js";
 import { SCAN_ITEM_BODY } from "./lib/queue-render-fixtures.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { recordQueries } from "./lib/query-recorder.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
@@ -66,7 +67,7 @@ after(async () => {
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
-  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   await instance.ready();
   return instance;
 }
@@ -781,6 +782,59 @@ interface HookPayloads {
 
 // fixture-only: a hand-written subagent PreToolUse payload, not a capture → which session id a live subagent payload carries is not shown here
 const hookPayloads: HookPayloads = JSON.parse(readFileSync(new URL("./fixtures/subagent-hook-payloads.json", import.meta.url), "utf8"));
+
+describe("post secret scan", () => {
+  const value = "correct-horse-battery";
+  const credential = `${["pass", "word"].join("")} = ${value}`;
+  const report = (sessionId: string, extra: object = {}): object => ({ kind: "report", sessionId, title: "Deploy finished", body: "Every probe passed.", ...extra });
+  const decision = (sessionId: string, label: string): object => ({
+    kind: "decision",
+    sessionId,
+    title: "Pick the cache backend",
+    body: "Two options fit the measured load.",
+    options: [
+      { code: "R1", label, pros: "no new service", cons: "slower reads" },
+      { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" },
+    ],
+    recommendedCode: "R1",
+  });
+
+  test("a post whose title, body or option text matches a credential pattern is refused naming only the pattern code, and stores nothing", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "a credential in the title", body: report(sessionId, { title: `the db ${credential}` }), pattern: "SEC-013", leak: value },
+      { name: "a credential in the body", body: report(sessionId, { body: `Deployed.\nthe db ${credential}` }), pattern: "SEC-013", leak: value },
+      { name: "a zero-width-split token in the body", body: report(sessionId, { body: `use ${["gh", "p_"].join("")}\u200b${"a1".repeat(18)} for the push` }), pattern: "SEC-002", leak: "a1".repeat(18) },
+      { name: "a credential in an option label", body: decision(sessionId, `keep ${credential}`), pattern: "SEC-013", leak: value },
+    ];
+    for (const row of rows) {
+      const response = await send("POST", "/api/queue/items", row.body);
+      assert.deepEqual([response.statusCode, response.json().error, response.json().pattern], [422, "secret_match", row.pattern], row.name);
+      assert.ok(!response.body.includes(row.leak), `${row.name}: no matched text in the reply`);
+    }
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+
+  test("a post with no credential shape is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await send("POST", "/api/queue/items", report(sessionId, { body: "The password rule changed; see the doc." }));
+    assert.equal(response.statusCode, 201, response.body);
+  });
+
+  test("a post is refused with 503 and stores nothing when the scanner cannot run", async () => {
+    const sessionId = await seedSession();
+    const instance = Fastify({ logger: false });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh") });
+    await instance.ready();
+    try {
+      const response = await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
+      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"]);
+    } finally {
+      await instance.close();
+    }
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+});
 
 describe("secret-approval post", () => {
   /** A request as the hook registers it from the subagent payload: that payload's session id, its agent as information. */
@@ -1537,7 +1591,7 @@ describe("peers", () => {
     const caller = await seedSession();
     const missingTranscript = path.join(fixtureRoot, "projects", `${randomUUID()}.jsonl`);
     const id = {
-      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/library" }),
+      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/orchard" }),
       probe: await seedSession({ isProbe: true }),
       unused: await seedSession({ transcriptPath: missingTranscript }),
       stale: await seedSession({ state: "stale" }),
@@ -1555,7 +1609,7 @@ describe("peers", () => {
       name: "queue relay",
       isNameRegistered: true,
       profileLabel: "default",
-      cwdTail: "git/library",
+      cwdTail: "git/orchard",
       state: "live",
       isWaiting: false,
     });

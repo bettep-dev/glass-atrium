@@ -34,7 +34,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -649,7 +649,7 @@ class RegressionGateInvarianceTest(unittest.TestCase):
     """
 
     _AGENT = "glass-atrium-agent-a"
-    _APPLIED_TS = datetime(2026, 9, 20, 3, 0, tzinfo=timezone.utc)
+    _APPLIED_TS = datetime(2026, 9, 20, 3, 0, tzinfo=UTC)
 
     def _blocked(self, warned_at: datetime) -> frozenset:
         report = dc.find_regression_blocked_rows(

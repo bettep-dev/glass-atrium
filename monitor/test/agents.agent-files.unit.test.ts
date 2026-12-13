@@ -100,14 +100,14 @@ describe("listAgentFiles: which entries of the agents folder are listed", () => 
     { name: "frontmatter that is not YAML", file: "glass-atrium-bad-yaml.md", reason: "Frontmatter could not be parsed" },
     { name: "a file the server may not read", file: "glass-atrium-locked.md", reason: "File could not be read" },
     { name: "a link whose target is missing", file: "glass-atrium-dangling.md", reason: "File could not be read" },
-    { name: "a link resolving outside the folder", file: "glass-atrium-outside.md", reason: "File is outside the agents folder" },
+    { name: "a link resolving outside the folder", file: "glass-atrium-outside.md", reason: "File is outside the agents folder", code: "outside_folder" },
   ];
   for (const row of unreadableRows) {
     test(`unreadable with its reason: ${row.name}`, async () => {
       const list = await listAgentFiles(agentsDir);
       assert.deepStrictEqual(
         list.unreadable.filter((u) => u.file === row.file),
-        [{ file: row.file, reason: row.reason }],
+        ["code" in row ? { file: row.file, reason: row.reason, code: row.code } : { file: row.file, reason: row.reason }],
       );
     });
   }

@@ -1,7 +1,7 @@
-// 앱 셸 — sidebar + screen routing + Tweaks panel
+// App shell — sidebar + screen routing + Tweaks panel
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
 
-// NAV 메뉴 — id=해시 라우팅 키 · badge=폴링 주입
+// NAV menu — id = hash routing key · badge = injected by polling
 const NAV = [
 	{ id: "dashboard", label: "Dashboard", icon: "dashboard" },
 	{ id: "cost", label: "Cost & usage", icon: "coin" },
@@ -17,13 +17,13 @@ const NAV = [
 	{ id: "remote-access", label: "Remote access", icon: "smartphone", isLoopbackOnly: true },
 ];
 
-// EDITMODE 마커 — host 프로토콜이 디스크 위 JSON 블록 재기록
+// EDITMODE marker — the host protocol rewrites the JSON block on disk
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	density: "comfortable",
 	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
-// id → screen 컴포넌트 매핑 — 각 screens/*.jsx 가 window 에 self-register
+// id → screen component mapping — each screens/*.jsx self-registers on window
 const Screens = {
 	dashboard: window.ScreenDashboard,
 	cost: window.ScreenCost,
@@ -82,7 +82,7 @@ function onSkipToContent(event) {
 	focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 }
 
-// hash 형식 `#screen?per-screen-query` — '?' 앞부분만 screen id
+// hash format `#screen?per-screen-query` — only the part before '?' is the screen id
 function parseHashScreen() {
 	const raw = window.location.hash.replace(/^#/, "").split("?")[0];
 	return NAV_ITEMS.some((n) => n.id === raw) ? raw : "dashboard";
@@ -122,12 +122,12 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 		<nav aria-label="Primary" className="flex-1 p-2 overflow-y-auto">
 			<div className="space-y-0.5">
 				{NAV_ITEMS.map((n) => {
-					// dynamicBadges 키 존재 = polled (null 이어도 정적 fallback 차단)
+					// a dynamicBadges key present = polled (blocks the static fallback even when null)
 					const hasDyn =
 						dynamicBadges &&
 						Object.prototype.hasOwnProperty.call(dynamicBadges, n.id);
 					const dyn = hasDyn ? dynamicBadges[n.id] : null;
-					// 합성 신호는 `badges` 배열, 단일 신호는 `badge`/`badgeTone` — 둘 다 동일 슬롯 렌더.
+					// a composite signal uses the `badges` array, a single signal `badge`/`badgeTone` — both render in the same slot.
 					const badges = getNavBadgesWorstFirst(
 						dyn?.badges ??
 							(hasDyn
@@ -147,7 +147,7 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 							title={n.label}
 						>
 							<Icon name={n.icon} size={14} />
-							{/* min-w-0 + truncate — 영문 라벨 + 복수 배지 동시 표시 시 220px 초과분은 라벨 말줄임 (배지는 shrink-0 보존). */}
+							{/* min-w-0 + truncate — with an English label plus several badges, anything over 220px truncates the label (badges keep shrink-0). */}
 							<span className="rail-hide flex-1 min-w-0 truncate">{n.label}</span>
 							{badges.map((b, i) => {
 								// FilledBadge caps only a number child → the numeral is capped here, inside the glyph + description children
@@ -171,20 +171,20 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
-// fetch 헬퍼 — non-2xx 를 reject 로 변환 (Promise.allSettled status='rejected')
+// fetch helper — turns non-2xx into a reject (Promise.allSettled status='rejected')
 function fetchJson(url) {
 	return fetch(url, { headers: { Accept: "application/json" } }).then((r) =>
 		r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
 	);
 }
 
-// harness 스토어 초기값 — 'loading' 은 '아직 모름'이고 0 이 아니다(가짜 정상 차단).
+// harness store initial value — 'loading' means 'not known yet', not 0 (blocks a fake healthy).
 const HARNESS_STORE_INITIAL = { status: "loading", data: null };
 
 /**
- * allSettled 결과 → harness 스토어 상태.
- * 실패한 재폴링 → 직전 판독 유지 + `error` 기록 → 표면은 unknown 으로 판독, healthy 아님.
- * 한 번도 답하지 않은 스토어만 error 상태 → fold 가 미수신 구분.
+ * allSettled result → harness store state.
+ * A failed re-poll → keep the previous reading + record `error` → the surface reads unknown, not healthy.
+ * Only a store that never answered is in the error state → the fold can tell not-received apart.
  */
 function toStoreState(settled, prev) {
 	if (settled.status === "fulfilled") return { status: "ready", data: settled.value, error: null };
@@ -227,9 +227,9 @@ function getHarness(stores) {
 	};
 }
 
-// harness fold → architecture(System map) nav 슬롯. 두 기여분(KPI 실패 카운트 · 다운 파트)이
-// 한 fold 에서 같이 나오므로 소스별 병합이 필요 없다 — 재폴링이 서로를 덮을 수 없음.
-// 키 존재 = polled 계약 유지: fold 가 아직 아무것도 관측 못 했으면 키 자체를 내지 않는다.
+// harness fold → architecture (System map) nav slot. Both contributions (KPI failure count · down parts)
+// come out of one fold, so no per-source merge is needed — re-polls cannot overwrite each other.
+// Keeps the key-present = polled contract: if the fold has observed nothing yet, the key is not emitted at all.
 function harnessToNavBadges(harness) {
 	if (!harness || harness.status !== "ready") return {};
 
@@ -373,14 +373,14 @@ class ScreenBoundary extends React.Component {
 }
 
 function App() {
-	// tweaks → --accent / data-density 동기화
+	// tweaks → sync --accent / data-density
 	const [tweaks, setTweak] = window.useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
 	const [isMenuOpen, setMenuOpen] = useS(false);
 
-	// harness 원본 스토어 — 셸이 한 cadence 로 읽고 fold 가 단일 상태로 접는다.
-	// 화면은 이 fold 만 받는다: 스크린이 같은 payload 를 다시 해석하면 nav 숫자와 어긋난다.
+	// harness source stores — the shell reads them at one cadence and the fold folds them into one state.
+	// Screens receive only this fold: a screen re-interpreting the same payload would disagree with the nav number.
 	const [kpiState, setKpiState] = useS(HARNESS_STORE_INITIAL);
 	const [liveState, setLiveState] = useS(HARNESS_STORE_INITIAL);
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
@@ -389,7 +389,7 @@ function App() {
 	const [agentsState, setAgentsState] = useS(HARNESS_STORE_INITIAL);
 	const [queueCountState, setQueueCountState] = useS(HARNESS_STORE_INITIAL);
 
-	// density 는 attribute 만 노출, CSS 매핑은 차후
+	// density only exposes the attribute; the CSS mapping comes later
 	useE(() => {
 		document.documentElement.setAttribute("data-density", tweaks.density);
 		document.documentElement.style.setProperty(
@@ -398,14 +398,14 @@ function App() {
 		);
 	}, [tweaks.density, tweaks.accent]);
 
-	// hash → state (뒤로/앞으로, 수동 편집, 딥링크)
+	// hash → state (back/forward, manual edits, deep links)
 	useE(() => {
 		const onHashChange = () => setActive(parseHashScreen());
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
 	}, []);
 
-	// state → hash (per-screen query suffix 보존, replaceState 로 히스토리 누적 방지)
+	// state → hash (keeps the per-screen query suffix; replaceState avoids piling up history)
 	useE(() => {
 		const cur = window.location.hash.replace(/^#/, "");
 		const qIdx = cur.indexOf("?");
@@ -417,8 +417,8 @@ function App() {
 	}, [active]);
 
 	// harness wave — every harness source on one 60s cadence; a failed read keeps the held data.
-	// 레인/타일이 살아있는 판독을 받아야 하므로 마운트 1회로는 부족하다.
-	// 같은 폴이 Dashboard 하네스 타일의 Retry → 화면이 두 번째 요청 경로를 갖지 않는다.
+	// The lanes/tiles must receive a live reading, so a single mount-time poll is not enough.
+	// The same poll backs the Dashboard harness tile's Retry → the screen never gets a second request path.
 	// one read in flight at a time: the poll, the Dashboard's re-read and the shared Refresh/Retry all join it
 	const isHarnessMountedRef = useR(true);
 	const harnessReadRef = useR(null);
@@ -489,7 +489,7 @@ function App() {
 		focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 	}, [active]);
 
-	// NAV 클릭 — state 변경 + screen 전환 시 stale query suffix 제거
+	// NAV click — state change + drop the stale query suffix on screen switch
 	const onNavClick = (id) => {
 		setActive(id);
 		const cur = window.location.hash.replace(/^#/, "");
@@ -505,7 +505,7 @@ function App() {
 		onNavClick(id);
 	};
 
-	// nav 숫자 · Dashboard 레인이 읽는 단일 harness 사실.
+	// The single harness fact read by the nav number · Dashboard lanes.
 	const harness = getHarness({
 		kpiState,
 		liveState,
@@ -519,8 +519,8 @@ function App() {
 	const queueBadges = window.QueueNav?.getQueueNavBadge(queueCountState) ?? {};
 	const { DetailSurface } = window.UI;
 
-	// min-h-[100dvh] — architecture (h-full) 가 부모 높이를 배로 끌어올리는 것 차단
-	// dvh — iOS Safari 주소창 가변 영역 안전 (vh 흔들림 회피)
+	// min-h-[100dvh] — stops architecture (h-full) from doubling the parent height
+	// dvh — safe with the iOS Safari address-bar variable area (avoids vh jitter)
 	return (
 		<div
 			lang="en"
@@ -568,7 +568,7 @@ function useDisplayTimezone(healthTimezone) {
 	return timezone;
 }
 
-// 테마(강조색) + 레이아웃(밀도) 두 섹션. TweaksPanel 미로드 시 null
+// Two sections: theme (accent colour) + layout (density). null when TweaksPanel is not loaded
 function TweaksUI({ tweaks, setTweak }) {
 	const { TweaksPanel, TweakSection, TweakRadio, TweakColor } = window;
 	if (!TweaksPanel) return null;
@@ -596,7 +596,7 @@ function TweaksUI({ tweaks, setTweak }) {
 	);
 }
 
-// #RRGGBB / #RGB → "r g b" CSS 변수 포맷
+// #RRGGBB / #RGB → "r g b" CSS variable format
 function hexToRgbTriplet(hex) {
 	const h = hex.replace("#", "");
 	const n =
@@ -612,6 +612,6 @@ function hexToRgbTriplet(hex) {
 	return `${r} ${g} ${b}`;
 }
 
-// 첫 페인트는 API 를 기다리지 않는다 — 표시 tz 는 App 이 셸 health 폴에서 시드 (useDisplayTimezone)
+// First paint does not wait for the API — the display tz is seeded by App from the shell health poll (useDisplayTimezone)
 setViewport(parseHashScreen());
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);

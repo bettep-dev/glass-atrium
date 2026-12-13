@@ -1326,14 +1326,17 @@ async function sendMessageQ({ body, names, shots = [], sendKey = { current: null
 	return false;
 }
 
+// the key names another order, or an order sent more than a day ago → spent, never sent again
+const SPENT_SEND_KEY_ERRORS_Q = new Set(["send_key_reused", "send_key_expired"]);
+
 /**
  * One key per composed order, kept until the server takes it → a re-send after a cut or an unreadable answer meets the landed order, never a second.
- * Refused `send_key_reused` → the key names another order → dropped, so the next send gets its own.
+ * Refused as a spent key → dropped, so the next send gets its own.
  */
 async function postOrderQ(order, sendKey) {
 	sendKey.current = getSendKeyQ(sendKey.current, order);
 	const answer = await sendOwnerRequestQ("/messages/send", { ...order, sendKey: sendKey.current.id });
-	if (isOkAnswerQ(answer) || answer.data?.error === "send_key_reused") sendKey.current = null;
+	if (isOkAnswerQ(answer) || SPENT_SEND_KEY_ERRORS_Q.has(answer.data?.error)) sendKey.current = null;
 	return answer;
 }
 

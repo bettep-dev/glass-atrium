@@ -1317,7 +1317,7 @@ describe("done items in the one list", () => {
     assert.deepEqual(Object.fromEntries(new URL(urls[0] as string, "http://monitor").searchParams), { limit: "30", kind: "item", sessionIds: SESSION_ID, profile: "personal" });
   });
 
-  const portfolio = buildSession({ id: "d4", name: "portfolio", profileLabel: "personal" });
+  const pebble = buildSession({ id: "d4", name: "pebble", profileLabel: "personal" });
   const open = (id: number, overrides: Record<string, unknown> = {}) => buildItem({ id, ...overrides });
   const getGroups = (items: unknown[], done: unknown[], filter: Record<string, string> = { profile: "" }, ids: string[] = []) =>
     call<Array<{ key: string; isDone?: boolean; label: string; rows: Array<{ id: number; item: { status: string } }> }>>("getListGroupsQ", items, { done: { items: done, nextCursor: null }, relays: { items: [], refusals: [], nextCursor: null } }, filter, ids);
@@ -1338,7 +1338,7 @@ describe("done items in the one list", () => {
   ];
   for (const row of scopes) {
     test(`the list's scope: ${row.name}`, () => {
-      const groups = getGroups([open(1), open(2, { session: portfolio })], [doneReport(), doneReport({ id: 807, session: portfolio })], row.filter, row.ids);
+      const groups = getGroups([open(1), open(2, { session: pebble })], [doneReport(), doneReport({ id: 807, session: pebble })], row.filter, row.ids);
       assert.deepEqual(groups.flatMap((group) => group.rows.map((row) => row.id)), row.expected);
     });
   }
@@ -1566,7 +1566,7 @@ describe("relays in the Done part", () => {
   // a relay is in scope by either end, a refusal too (the relay read takes the ticks as sessionIds and matches either end)
   const ticks = [
     { name: "only the sender ticked shows its relay", ids: [FIXTURE_SESSION_IDS.quartz], expected: [[412]] },
-    { name: "only one of its recipients ticked shows it", ids: [FIXTURE_SESSION_IDS.portfolio], expected: [[412]] },
+    { name: "only one of its recipients ticked shows it", ids: [FIXTURE_SESSION_IDS.pebble], expected: [[412]] },
     { name: "a third session ticked hides it", ids: [FIXTURE_SESSION_IDS.atrium], expected: [[398]] },
     { name: "a refusal shows by its sender, beside a relay to that session", ids: [FIXTURE_SESSION_IDS.harbor], expected: [["refused pair_cap"], [398]] },
   ];
@@ -3372,6 +3372,18 @@ describe("an order's send key", () => {
 
   test("the send after a key the server holds for another order carries a new key", async () => {
     const { keys } = await runSends([cut, reused, taken], [{ body: order }, { body: order }, { body: order }]);
+    assert.equal(keys[1], keys[0]);
+    assert.notEqual(keys[2], keys[1]);
+  });
+
+  const expired = answer(409, { error: "send_key_expired", reason: "this send key names an order sent more than 24 hours ago" });
+  test("a key whose order is past the replay window shows the server's refusal in the composer", async () => {
+    const { line } = await runSends([cut, expired], [{ body: order }, { body: order }]);
+    assert.equal(line, "Refused: this send key names an order sent more than 24 hours ago.");
+  });
+
+  test("the send after a key past the replay window carries a new key", async () => {
+    const { keys } = await runSends([cut, expired, taken], [{ body: order }, { body: order }, { body: order }]);
     assert.equal(keys[1], keys[0]);
     assert.notEqual(keys[2], keys[1]);
   });
