@@ -535,7 +535,7 @@ PY
   done
 }
 
-@test "T-SLOT-3: the shipped wrappers are one stub, byte for byte" {
+@test "the shipped wrappers are one stub, byte for byte" {
   # The wrappers carry no per-part text: the part is the basename's digits, read at run time. A
   # wrapper edited alone would be a slot that behaves differently from its siblings under the same
   # binding shape, and every surviving part still reads correctly alone, so no agent can notice.
@@ -576,7 +576,7 @@ mk_stub() {
   cp "${HOOKS_DIR}/inject-scope-part-01.sh" "${STUB}"
 }
 
-@test "T-STUB-1: a shipped stub with no library leaves a sink row naming its own part" {
+@test "a shipped stub with no library leaves a sink row naming its own part" {
   mk_stub 07
   run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
     bash "${STUB}" <<<'{"agent_type":"ag"}'
@@ -598,7 +598,7 @@ mk_stub() {
   }
 }
 
-@test "T-STUB-2: a library that fails to load is told apart from one that is absent" {
+@test "a library that fails to load is told apart from one that is absent" {
   mk_stub 11
   printf 'if then\n' >"${STUB_HOOKS}/lib/inject-chunk.sh"
   run env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" bash "${STUB}" <<<'{"agent_type":"ag"}'
@@ -609,7 +609,7 @@ mk_stub() {
   }
 }
 
-@test "T-STUB-3: the stub's row survives an EMPTY PATH" {
+@test "the stub's row survives an EMPTY PATH" {
   # The same property T-SEAM-3 pins for the library, asked of the one logger that is not in it.
   mk_stub 03
   local sink="${BATS_TEST_TMPDIR}/emptypath-stub/chunk.diag.log" bash_bin
@@ -624,7 +624,7 @@ mk_stub() {
   }
 }
 
-@test "T-STUB-4: a shipped stub beside the shipped library delivers the part its basename names" {
+@test "a shipped stub beside the shipped library delivers the part its basename names" {
   mk_file a.md 20 2000
   mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
   mk_stub 02
@@ -640,7 +640,7 @@ mk_stub() {
   }
 }
 
-@test "T-STUB-5: a library whose hook-utils.sh is gone records the abort instead of exiting quiet" {
+@test "a library whose hook-utils.sh is gone records the abort instead of exiting quiet" {
   # The stub sources the library inside an `if`, where errexit is off, so a hook-utils.sh that is
   # absent still leaves ga_chunk_inject defined — and its envelope readers not.
   mk_file a.md 4 500

@@ -9,7 +9,7 @@
 # travel through, and a rename yields no digits and is reported as a seam fault, never a silently
 # wrong part. Selection, packing, counting and every constant live in lib/inject-chunk.sh and
 # lib/inject_chunk.py. To change a slot, edit this file and copy it over its siblings;
-# hooks/test/inject-scope-chunker.bats T-SLOT-3 fails while any two differ.
+# hooks/test/inject-scope-chunker.bats fails while any two differ.
 set -Eeuo pipefail
 IFS=$'\n\t'
 # Installed BEFORE the source: a spawn that loses its scope rules is survivable, a spawn its own
