@@ -134,7 +134,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _is_diff_header_line as _is_diff_header_line,
     _GIT_QUOTE_ESCAPES as _GIT_QUOTE_ESCAPES,
     _GIT_OCTAL_ESCAPE_RE as _GIT_OCTAL_ESCAPE_RE,
-    _get_diff_header_paths,
+    _get_diff_header_paths as _get_diff_header_paths,
     _get_diff_header_pairs,
     _get_header_path as _get_header_path,
     _get_unquoted_git_path as _get_unquoted_git_path,
@@ -409,6 +409,12 @@ from daemon_cycle_parts.canary_text import (  # noqa: E402 — hooks dir pinned 
 from daemon_cycle_parts.redelegation_reference import (  # noqa: E402 — hooks dir pinned above
     REDELEGATION_ROW,
     get_reference_rows,
+)
+from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinned above
+    BUDGET_FAMILY_SIGNATURE_CORES as BUDGET_FAMILY_SIGNATURE_CORES,
+    _TURN_BUDGET_SITE_PATTERNS as _TURN_BUDGET_SITE_PATTERNS,
+    match_turn_budget_site as match_turn_budget_site,
+    match_budget_family,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
@@ -1322,28 +1328,6 @@ TURN_BUDGET_NOT_APPLICABLE = (
     "(not a budget-family patch — no injected turn-budget text is attached for it)"
 )
 
-# LABEL leg. Membership is containment against the STABLE pattern_signature core,
-# never the free-text label tail: learning-aggregator.py emits
-# "size-est under-estimate concentration (avg overrun +N tool_uses)", so equality
-# would miss every live row, and a display remap or a multi-signal "(a / b)" join
-# moves the core off position 0, so startswith (the _FAIL_COUNT_LABEL_PREFIXES
-# shape) would miss those. Copied verbatim from
-# SIZE_EST_UNDER_LABEL there (daemon_cycle.py does not import the aggregator).
-#
-# BUDGET_OVERAGE_LABEL is deliberately NOT a member: it reports a different axis —
-# turns spent past a budget, not a size-est under-estimate.
-BUDGET_FAMILY_SIGNATURE_CORES = frozenset({"size-est under-estimate concentration"})
-
-# SITE leg. Basename-anchored like _SAFETY_SENSITIVE_PATH_PATTERNS, matched
-# against the declared target AND the paths _get_diff_header_paths reads.
-#
-# GLASS_ATRIUM_GLOBAL_RULES.md is deliberately absent: its Turn Budget section
-# already reaches the verifier WHOLE in the C2 slot, so a row for it would attach
-# these blocks to every GLOBAL_RULES patch and buy nothing.
-_TURN_BUDGET_SITE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(^|/)shared-turn-budget\.md$"),
-    re.compile(r"(^|/)inject-scope-rules\.sh$"),
-)
 def _get_turn_budget_src() -> Path:
     """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
 
@@ -1472,35 +1456,6 @@ def _compose_budget_blocks(
             f"from {src}, so this prompt cannot show what the target agent receives at spawn."
         )
     return "\n\n".join(parts)
-
-
-def match_turn_budget_site(target_file: str, diff: str) -> str | None:
-    """Return the source of the first turn-budget site pattern the patch touches.
-
-    The declared target AND the diff's own header paths are both inspected — a
-    patch can be filed against one path and carry hunks against another.
-    """
-    candidates = [target_file or "", *_get_diff_header_paths(diff)]
-    for candidate in candidates:
-        for pat in _TURN_BUDGET_SITE_PATTERNS:
-            if pat.search(candidate):
-                return pat.pattern
-    return None
-
-
-def match_budget_family(pattern_label: str, target_file: str, diff: str) -> str | None:
-    """Return the leg identifying a budget-family proposal, else ``None``.
-
-    An OR of two legs, each covering the other's blind spot: the LABEL leg misses
-    a patch editing budget text under an unrelated label, and the SITE leg misses
-    a budget-family label patching an agent body.
-    """
-    label = pattern_label or ""
-    for core in sorted(BUDGET_FAMILY_SIGNATURE_CORES):
-        if core in label:
-            return f"label:{core}"
-    site = match_turn_budget_site(target_file, diff)
-    return f"site:{site}" if site else None
 
 
 # -- Promotion tier label ---------------------------------------------------
