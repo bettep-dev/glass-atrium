@@ -2,9 +2,10 @@
 # enforce-workflow-verify-stage.sh — the spawn-model advisory.
 #
 # A judging or planning agent type (registry phase review or planning) spawned with a `model` option
-# other than its frontmatter pin draws one advisory: on stderr, and in hook mode also as the one
-# stdout hookSpecificOutput.additionalContext object. --lint keeps stdout empty and exits 0, as for
-# every advisory.
+# other than its frontmatter pin draws one advisory: on stderr, and in hook mode also in the one
+# stdout hookSpecificOutput.additionalContext object, beside every other note the same call printed
+# (enforce-workflow-verify-stage-model-context.bats pins that channel). --lint keeps stdout empty and
+# exits 0, as for every advisory.
 #
 # Hermetic: the registry and the agents dir are fixtures under BATS_TEST_TMPDIR, read through the
 # hook's override variables, so no run reads the live install. Model values are placeholders; the
@@ -61,8 +62,10 @@ get_note() {
   local note context
   note="$(get_note)"
   context="$(jq -r '.hookSpecificOutput | select(.hookEventName == "PreToolUse") | .additionalContext' <<<"${output}" 2>/dev/null || true)"
+  # The context is the whole stderr: this script also draws the completion-channel note, and every
+  # note of the call now reaches the model, not the spawn-model one alone.
   [[ "${status}" -eq 0 && "${note}" == *"glass-atrium-qa-code-reviewer with model 'tier-light', while its frontmatter pins 'tier-heavy'"* ]] \
-    && [[ "${context}" == "${note}" ]] && grep -q 'advisory=[^[:space:]]*spawn-model' "${TRACE_LOG}" || {
+    && [[ "${context}" == "${stderr}" && "${context}" == *"${note}"* ]] && grep -q 'advisory=[^[:space:]]*spawn-model' "${TRACE_LOG}" || {
     echo "exit ${status}; stdout: ${output}; stderr: ${stderr}"
     return 1
   }
@@ -80,7 +83,7 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
   }
 }
 
-@test "spawns the advisory does not cover stay silent and print nothing on stdout" {
+@test "spawns the advisory does not cover stay silent on stderr and in the model's context" {
   local row name script
   local -a rows=(
     "option equal to the pin|await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', model: 'TIER-HEAVY'});"
@@ -93,7 +96,7 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
   for row in "${rows[@]}"; do
     IFS='|' read -r name script <<<"${row}"
     run_hook "${script}"
-    [[ "${status}" -eq 0 && -z "$(get_note)" && "${output}" != *hookSpecificOutput* ]] || {
+    [[ "${status}" -eq 0 && -z "$(get_note)" && "${output}" != *"ADVISORY (spawn model"* ]] || {
       echo "${name}: exit ${status}; stdout: ${output}; stderr: ${stderr}"
       return 1
     }
@@ -103,7 +106,7 @@ await agent('glass-atrium-qa-debugger', {goal: 'diagnose', model: chosenTier});"
 @test "an unreadable registry leaves the advisory silent" {
   rm -- "${WORKFLOW_GATE_REGISTRY_FILE}"
   run_hook "await agent('glass-atrium-qa-code-reviewer', {goal: 'judge', model: 'tier-light'});"
-  [[ "${status}" -eq 0 && -z "$(get_note)" && -z "${output}" ]] || {
+  [[ "${status}" -eq 0 && -z "$(get_note)" && "${output}" != *"ADVISORY (spawn model"* ]] || {
     echo "exit ${status}; stdout: ${output}; stderr: ${stderr}"
     return 1
   }

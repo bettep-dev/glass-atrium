@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # enforce-workflow-verify-stage.sh — PreToolUse(Workflow) static composition-declaration check.
 # Advisory: every tripped check prints a WARNING on stderr and exits 0, so the Workflow still runs.
+# Each WARNING and ADVISORY also reaches the model as the one stdout
+# hookSpecificOutput.additionalContext object (emit_note / flush_model_notes below → BUDGET).
 #
 # WHY: under ultracode the Workflow engine's internal agent() spawns fire NO PreToolUse(Agent)
 # event, so enforce-verification-gate.sh is bypassed and the {qa-code-reviewer, DEV} Plan Direction
@@ -143,7 +145,7 @@
 # defect to be tuned away: an analysis spawn whose deliverable is GENUINELY prose has no schema to
 # declare and nudges anyway. Whether a deliverable is structured is not statically decidable, so a
 # suppression heuristic here could only re-introduce the false-NEGATIVE direction this value exists
-# to cover; blocking this shape is a stated NON-GOAL, and one ignorable stderr line is the whole
+# to cover; blocking this shape is a stated NON-GOAL, and one ignorable note is the whole
 # cost. DEV scripts are excluded for a measured reason, not for symmetry with the sibling: a
 # canonical DEV workflow carries a reviewer verify-stage that is deliberately text-mode, so
 # including them would fire on nearly every copy-verbatim skeleton.
@@ -243,8 +245,7 @@
 # TWELFTH ADVISORY PASS (spawn model, advisory — NEVER exit 2): flags an agent() spawn of a judging or
 # planning agent type that carries a `model` option other than that agent's frontmatter pin — the
 # Light-stage rule gives such a stage no `model` option, and on the workflow path the option outranks
-# the pin. Runs on DEV and non-DEV scripts alike, and is the one advisory this hook also returns to the
-# model as hookSpecificOutput.additionalContext (hook-utils.sh → hook_add_advisory), besides stderr.
+# the pin. Runs on DEV and non-DEV scripts alike.
 #   Judging or planning → agent-registry.json phase `review` or `planning`, read at run time (no second
 #     roster). Type → the first argument when it is a quoted glass-atrium-* name, else a quoted
 #     agentType value in the call. Pin → the `model:` key of the live agents/<type>.md frontmatter.
@@ -355,13 +356,14 @@
 # truthfulness above — and the count is blind to a loop fan-out, which spawns N runtime instances from
 # ONE static position and so reads as one slot. That residual is unrepaired and stated at the counter.
 #
-# Exit codes (hook mode): 0 on every path. The warning causes print one stderr WARNING each:
+# Exit codes (hook mode): 0 on every path; stdout is empty, or the one additionalContext object when a
+# WARNING or ADVISORY printed. The warning causes print one stderr WARNING each:
 #   missing-declaration (block-nodecl) · malformed-declaration (block-grammar) · the five
 #   consistency-check causes above · zero-reviewer (block-norev) · verify-team-lacks-DEV
 #   (block-noverifydev) · doc-routing leak (block-docroute) · entry-miss (block-entry) ·
 #   size-attestation-miss (block-sizeest).
 # --lint: 0 = no cause warning · 1 = at least one cause WARNING line (advisories alone stay 0) · 2 = an
-#   unreadable file argument.
+#   unreadable file argument. stdout stays empty (--lint --template prints the scaffold there).
 # fail-open: script absent/empty/unparseable · no DEV spawn (simple workflow, Stage-2 exempt) ·
 #            wrong tool_name · any internal error → exit 0.
 
@@ -482,6 +484,125 @@ add_advisory() {
 # have NO side effects: LINT_MODE=1 makes emit_trace a no-op so a preview never appends to the firing log.
 LINT_MODE=0
 
+# --- model-facing channel: every WARNING and ADVISORY also reaches the model -------------------------
+# A hook that exits 0 shows its stderr to nobody but the debug log, so each note is ALSO returned as
+# the one stdout hookSpecificOutput.additionalContext object (hook-utils.sh → hook_add_advisory /
+# hook_flush_advisory). emit_note is the single exit for a note: stderr gets the full text exactly as
+# before, and hook mode queues the pair (short form, full text) for flush_model_notes. --lint queues
+# nothing, so its stdout stays empty. The fail-open diagnostics (internal error, jq absent,
+# WFG-VERDICT-FAILOPEN) are not notes and stay on stderr alone.
+#
+# BUDGET. The host caps one hook's additionalContext at 10,000 UTF-16 units and delivers a short
+# preview plus a file path above it (measured record: inject-scope-rules.sh → INJECT_CTX_MAX_BYTES).
+# Bytes are counted here, never fewer than units for UTF-8 text, so the count errs low on capacity
+# and never over the cap. The default leaves 2,000 bytes under the cap because the dispatcher
+# (lib/hook-dispatch.sh) joins this hook's context with the notes of the other hooks bound to the
+# same call and the host measures the joined string as one.
+# FULL TEXT WHEN IT FITS, SHORT FORMS WHEN IT DOES NOT. The full texts are written to be acted on and
+# adjudicated as printed (scaffold, one-edit fix, published false-positive list), and the model
+# cannot read this hook's stderr, so they are delivered whole while the joined notes fit the budget.
+# Above it EVERY note goes out as its short form — the same tag, the one-edit fix and the document the
+# full text cites — followed by one line that counts them and names where the full text is. Should
+# the short forms still not fit (only a small override reaches this), whole trailing notes are left
+# out and that line counts them too, so the context never exceeds the budget.
+readonly DEFAULT_CONTEXT_BUDGET_BYTES=8000
+context_budget_bytes="${WORKFLOW_GATE_CONTEXT_BUDGET_BYTES:-${DEFAULT_CONTEXT_BUDGET_BYTES}}"
+# An override outside 2000..10000 falls back to the default: below it the closing line and the longest
+# short form may not fit together, above it the host's own cap applies first.
+if [[ ! "${context_budget_bytes}" =~ ^[1-9][0-9]*$ ]] || ((${#context_budget_bytes} > 5)) \
+  || ((context_budget_bytes < 2000 || context_budget_bytes > 10000)); then
+  context_budget_bytes="${DEFAULT_CONTEXT_BUDGET_BYTES}"
+fi
+
+# Queued notes, parallel arrays in stderr order (bash 3.2: indexed arrays only).
+model_notes_full=()
+model_notes_short=()
+
+# emit_note SHORT FULL — print FULL on stderr; in hook mode queue it for the model with its short form.
+# SHORT is the text AFTER the tag: the tag ("[hook] ADVISORY (name, non-blocking): ") is cut from FULL,
+# so a short form can never carry a different tag than its full text. One trailing newline of FULL (a
+# heredoc read leaves one) is dropped. Never fails.
+emit_note() {
+  local short="${1}" full="${2}" tag nl=$'\n'
+  full="${full%"${nl}"}"
+  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
+  (printf '%s\n' "${full}") >&2 || true
+  [[ "${LINT_MODE:-0}" == "1" ]] && return 0
+  tag="${full%%): *}"
+  if [[ "${tag}" == "${full}" ]]; then
+    tag="[enforce-workflow-verify-stage] "
+  else
+    tag="${tag}): "
+  fi
+  model_notes_full[${#model_notes_full[@]}]="${full}"
+  model_notes_short[${#model_notes_short[@]}]="${tag}${short}"
+  return 0
+}
+
+# get_byte_count TEXT — bytes of TEXT (wc -c pads on macOS, hence the strip).
+get_byte_count() {
+  local bytes
+  bytes="$(printf '%s' "${1}" | wc -c)" || bytes=""
+  bytes="${bytes//[[:space:]]/}"
+  [[ "${bytes}" =~ ^[0-9]+$ ]] || bytes="${#1}"
+  printf '%s' "${bytes}"
+}
+
+# flush_model_notes — print the queued notes as the one stdout object (header above → BUDGET). Called
+# once, on hook mode's exit-0 path, after the trace line. An unreadable library leaves stdout empty.
+flush_model_notes() {
+  local count="${#model_notes_full[@]}" i context="" closing="" kept=0 kept_next left candidate bytes nl=$'\n'
+  ((count > 0)) || return 0
+  [[ -r "${BASH_SOURCE%/*}/hook-utils.sh" ]] || return 0
+  # shellcheck source=hook-utils.sh
+  source "${BASH_SOURCE%/*}/hook-utils.sh" || return 0
+  for ((i = 0; i < count; i++)); do
+    context="${context:+${context}${nl}}${model_notes_full[i]}"
+  done
+  bytes="$(get_byte_count "${context}")"
+  if ((bytes > context_budget_bytes)); then
+    context=""
+    for ((i = 0; i < count; i++)); do
+      context="${context:+${context}${nl}}${model_notes_short[i]}"
+    done
+    closing="$(get_closing_line "${count}" 0)"
+    bytes="$(get_byte_count "${context}${nl}${closing}")"
+    if ((bytes > context_budget_bytes)); then
+      # Even the short forms are over: keep the leading notes that fit beside the closing line.
+      context=""
+      for ((i = 0; i < count; i++)); do
+        candidate="${context:+${context}${nl}}${model_notes_short[i]}"
+        kept_next=$((i + 1))
+        left=$((count - kept_next))
+        closing="$(get_closing_line "${kept_next}" "${left}")"
+        bytes="$(get_byte_count "${candidate}${nl}${closing}")"
+        ((bytes <= context_budget_bytes)) || break
+        context="${candidate}"
+        kept="${kept_next}"
+      done
+      left=$((count - kept))
+      closing="$(get_closing_line "${kept}" "${left}")"
+    fi
+    context="${context:+${context}${nl}}${closing}"
+  fi
+  hook_add_advisory "${context}"
+  hook_flush_advisory PreToolUse || true
+}
+
+# get_closing_line SHORTENED OMITTED — the last line of a shortened context.
+get_closing_line() {
+  local line="[enforce-workflow-verify-stage] "
+  if ((${1} == 0)); then
+    line="${line}${2} note(s) did not fit this hook's ${context_budget_bytes}-byte context budget"
+  else
+    line="${line}${1} note(s) above are shortened to fit this hook's ${context_budget_bytes}-byte context budget"
+    if ((${2} > 0)); then
+      line="${line}, and ${2} more did not fit at all"
+    fi
+  fi
+  printf "%s. The full texts are on this hook's stderr (the debug log); print them again with: enforce-workflow-verify-stage.sh --lint <file holding the workflow script>." "${line}"
+}
+
 # emit_trace VERDICT SCRIPT_LEN — append one firing-trace line, FAIL-SAFE.
 # The verdict is ALWAYS decided before this runs; every failure mode here (unwritable dir, mkdir
 # refusal, printf error) is swallowed so the trace can NEVER alter the hook's exit code or verdict.
@@ -525,9 +646,10 @@ emit_trace() {
   ) 2>/dev/null || true
 }
 
-# print_cause_warning REASON TRACE_TAG — the stderr warning of a tripped check; returns, so the
-# trailing advisories and the one trace line still follow. Shared by every tripped check — only the
-# reason text and the trace tag differ.
+# print_cause_warning REASON TRACE_TAG SHORT — the warning of a tripped check, through emit_note (full
+# REASON on stderr; hook mode also queues it for the model, SHORT being its short form after the tag);
+# returns, so the trailing advisories and the one trace line still follow. Shared by every tripped
+# check — only the reason text, its short form and the trace tag differ.
 #
 # CENTRALIZED ENTRY ADDENDUM (message-only) — when the warning is one that SUPPRESSES the dedicated
 # entry-miss warning (a composition/verify cause tag or the docroute verdict all pre-empt the
@@ -543,7 +665,7 @@ emit_trace() {
 # set -u from tripping the ERR trap, which would drop the warning. The addendum is a single-quoted
 # heredoc (no expansion -> injection-safe).
 print_cause_warning() {
-  local reason="${1}"
+  local reason="${1}" reason_short="${3:-}"
   local addendum_allowed
   case "${2}" in
     block-nodecl | block-grammar | block-norev | block-noverifydev | block-declspawn | block-undecl | block-computed | block-order | block-upstream | block-docroute) addendum_allowed=true ;;
@@ -555,13 +677,14 @@ print_cause_warning() {
 ADDITIONALLY (entry classification / plan-reference also required): beyond the warning above, this Workflow script spawns DEV agent(s) with NEITHER a plan-reference NOR an [ENTRY-CLASS] simple-task classification, so it also needs an entry signal. Two ways to supply it: (1) PERSIST the plan to the monitor (POST /api/clauded-docs) and reference the minted clauded-docs/<N> id in the workflow script (=> plan-reference token) — then fix the issue above too, in the same pass; (2) if GENUINELY simple (none of the sizable criteria hold — see scope-dev.md Sprint Contract Gate), record an [ENTRY-CLASS] simple-task: multi-file=no cross-module=no turns<3 contract=no — <1-line> classification in the workflow script, with no plan-reference — path (2) alone clears the warning above when it is an [AGENT-COMPOSITION] one, since a simple-task entry owes no other attestation token; a doc-routing leak still needs its own fix. CAUTION: do NOT mint a throwaway token-doc purely to harvest a clauded-docs id — persist a REAL plan. Placement is not enforced (these tokens are raw-scanned), so a commented token also satisfies it.
 EOF
     )"
+    reason_short="${reason_short} ADDITIONALLY (entry classification / plan-reference also required): the script also carries no entry signal — add log('plan-ref: clauded-docs/<DOC_ID>') for a persisted plan, or an [ENTRY-CLASS] simple-task line when the work is genuinely simple; the simple-task line alone clears an [AGENT-COMPOSITION] warning."
   fi
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  # An interrupted in-shell write would hold the reason and flush it later into emit_trace's log.
-  (printf '%s\n' "${reason}") >&2 || true
+  # emit_note writes in a subshell: an interrupted in-shell write would hold the reason and flush it
+  # later into emit_trace's log.
+  emit_note "${reason_short}" "${reason}"
 }
 
-# print_resilience_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). The
+# print_resilience_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). The
 # DECISION of whether to fire moved INTO the python3 verdict helper (#45): the helper runs a PER-CALL-SITE
 # scan (a schema-mode agent spawn whose call is NOT .catch-chained, NOT inside a try block, NOT routed
 # through a robustAgent-style wrapper, and NOT inside a custom-named wrapper whose own call is
@@ -574,24 +697,24 @@ EOF
 # which is exactly why this remains advisory-only, fail-open (a surviving advisory MAY be a false alarm,
 # and it NEVER blocks).
 print_resilience_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (resilience, non-blocking): this workflow spawns a schema-mode agent() with at least one UNHANDLED spawn site (not .catch-chained, not inside a try{}, not routed through a robustAgent or custom .catch-chained wrapper). A schema-mode agent() THROWS on non-emit (uncaught → crashes the run) — wrap every schema-mode agent() in robustAgent so .catch(() => null) converts the throw to a handled null, via the retry-once-on-null + .catch(() => null) + .filter(Boolean) idiom (copy-verbatim skeleton: skills/glass-atrium-ops-orchestrator.md '#### Resilient Workflow Authoring [ORCHESTRATOR]' + the '#### Pipeline Acceptance Criteria [ORCHESTRATOR]' in-script verify-stage). PER-SITE scan with residual undecidability: Promise.allSettled + custom-helper indirection remain uncredited, so a surviving advisory MAY be a false alarm — ADVISORY ONLY, this check NEVER blocks.") >&2 || true
+  emit_note "a schema-mode agent() spawn site is unhandled, and a schema-mode agent() throws when its agent emits nothing. ONE-EDIT FIX: route every schema-mode agent() through robustAgent (retry once on null, .catch(() => null), .filter(Boolean)). Skeleton: skills/glass-atrium-ops-orchestrator.md '#### Resilient Workflow Authoring [ORCHESTRATOR]'. Promise.allSettled and helper indirection are not credited, so this may be a false alarm." \
+    "[enforce-workflow-verify-stage] ADVISORY (resilience, non-blocking): this workflow spawns a schema-mode agent() with at least one UNHANDLED spawn site (not .catch-chained, not inside a try{}, not routed through a robustAgent or custom .catch-chained wrapper). A schema-mode agent() THROWS on non-emit (uncaught → crashes the run) — wrap every schema-mode agent() in robustAgent so .catch(() => null) converts the throw to a handled null, via the retry-once-on-null + .catch(() => null) + .filter(Boolean) idiom (copy-verbatim skeleton: skills/glass-atrium-ops-orchestrator.md '#### Resilient Workflow Authoring [ORCHESTRATOR]' + the '#### Pipeline Acceptance Criteria [ORCHESTRATOR]' in-script verify-stage). PER-SITE scan with residual undecidability: Promise.allSettled + custom-helper indirection remain uncredited, so a surviving advisory MAY be a false alarm — ADVISORY ONLY, this check NEVER blocks."
   return 0
 }
 
-# print_analysis_size_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). The
+# print_analysis_size_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). The
 # DECISION fires INSIDE the python3 verdict helper: a schema-mode NON-DEV analysis/research/audit spawn
 # (an agent()/agentType literal NOT in the sync-gate-roster-fed DEV_SET) with NO [SIZE-EST] token, on a
 # NON-DEV workflow (a DEV workflow already draws the BLOCK_SIZEEST warning). It returns an
 # ANALYSIS_SIZE_ADVISE / ANALYSIS_SIZE_SILENT flag on its FOURTH output line. A nudge rather than a
 # cause-token warning: the analysis roster is exclusion-derived + broad — matching the resilience-advisory posture + the plan (clauded-docs/279 D2) fail-open floor.
 print_analysis_size_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (analysis size-attestation, non-blocking): this workflow spawns a schema-mode NON-DEV analysis/research/audit agent (researcher/planner/reporter/reviewer) but carries NO [SIZE-EST] delegation-size token. A single broad-read + high-effort + 3-4-field schema agent exhausts the turn budget before the terminal StructuredOutput (the non-emit failure class). RIGHT-SIZE at Decision time: emit the analysis-mode token log('[SIZE-EST] reads~=N fields=N effort=<medium|high> scope=<allowlist|bounded> — <reason>'), and if reads~ > ~20 OR fields > 3 OR (broad scope AND effort:high) SPLIT by domain into N narrow agents up front (never one broad agent then a reactive split). Bound each track: a file/dir read allowlist (NOT a repo sweep), effort matched to depth (default medium for broad reads; high only for narrow deep reasoning), <=2-3 output fields, and a HARD BUDGET guard ('STOP and EMIT partial when approaching ~N tool uses'). Presence-only, never estimate correctness — parity with the DEV [SIZE-EST]. ADVISORY ONLY, this check NEVER blocks (fail-open on ambiguous shapes).") >&2 || true
+  emit_note "a schema-mode NON-DEV analysis/research/audit agent is spawned with no [SIZE-EST] token. ONE-EDIT FIX: add log('[SIZE-EST] reads~=N fields=N effort=<medium|high> scope=<allowlist|bounded> — <reason>'), and split by domain up front when reads~ > ~20, fields > 3, or the scope is broad with effort high. Sizing guidance: enforce-workflow-verify-stage.sh --lint --template." \
+    "[enforce-workflow-verify-stage] ADVISORY (analysis size-attestation, non-blocking): this workflow spawns a schema-mode NON-DEV analysis/research/audit agent (researcher/planner/reporter/reviewer) but carries NO [SIZE-EST] delegation-size token. A single broad-read + high-effort + 3-4-field schema agent exhausts the turn budget before the terminal StructuredOutput (the non-emit failure class). RIGHT-SIZE at Decision time: emit the analysis-mode token log('[SIZE-EST] reads~=N fields=N effort=<medium|high> scope=<allowlist|bounded> — <reason>'), and if reads~ > ~20 OR fields > 3 OR (broad scope AND effort:high) SPLIT by domain into N narrow agents up front (never one broad agent then a reactive split). Bound each track: a file/dir read allowlist (NOT a repo sweep), effort matched to depth (default medium for broad reads; high only for narrow deep reasoning), <=2-3 output fields, and a HARD BUDGET guard ('STOP and EMIT partial when approaching ~N tool uses'). Presence-only, never estimate correctness — parity with the DEV [SIZE-EST]. ADVISORY ONLY, this check NEVER blocks (fail-open on ambiguous shapes)."
   return 0
 }
 
-# print_schema_cap_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). The
+# print_schema_cap_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). The
 # DECISION fires INSIDE the python3 verdict helper (get_schema_cap_rule) and arrives as a
 # SCHEMA_CAP_ADVISE[:R<n>] / SCHEMA_CAP_SILENT flag on its FIFTH output line. The `:R<n>` suffix is
 # TRACE instrumentation only (it names the matched rule, so firings are adjudicable per rule); the
@@ -599,27 +722,27 @@ print_analysis_size_advisory() {
 # than naming the matched rule or field — deliberate, and stated in the text so silence on a detail
 # is not read as a clean bill.
 print_schema_cap_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (schema-cap, non-blocking): this workflow declares a StructuredOutput schema cap matching at least one of three scoped rules. An over-tight cap is the dominant 'StructuredOutput schema retry cap (5) exceeded' cause — told only to emit, the model SHRINKS its prose on each internal retry instead of fixing the shape, so the loop never converges. PRESENCE-ONLY: this nudge does NOT name which rule or field matched, and it NEVER judges whether a cap fits its realistic content. The three rules, each with its ONE-EDIT fix: (R1) a maxLength on a completion-block field — DROP the cap entirely (a real block's length varies several-fold from run to run, so any fixed cap is overrun by some block, and the standing rule mandates the FULL multi-line block, so schema compliance and rule compliance are mutually exclusive under ANY such cap). (R2) a maxLength/maxItems inside an items object — remove the per-element caps and keep a single top-level item-count cap (per-element caps MULTIPLY the constraint count, so shrinking one element re-balances and overflows another). (R3) a maxLength strictly between 64 and 300 — raise the cap to the realistic worst case, or hand the bulk to a FILE and return a path plus a compact summary. DELIBERATE NON-FLAGS (published so silence is not mistaken for a clean bill): maxLength >= 300 on a non-completion non-item field; maxLength <= 64 (enum / verdict / identifier shapes); maxItems on a TOP-LEVEL array (one non-multiplying constraint on inherently multi-item content); the observed 500-char cap on a top-level free-text field; caps of EXACTLY 300 (excluded by R3's strict upper edge, a consistency choice against the guidance's own per-row floor — the largest accepted miss); and any cap notation carrying no numeric literal (a quoted shorthand type descriptor or a chained-builder form). HONEST LIMITS: raw-text scan over a comment-stripped + string-masked operand, no JS parse — a schema assembled by a helper / spread / variable / import, a variable-valued cap, and a fully-quoted JSON-style schema (where the cap TOKEN itself is string-resident) are all invisible; the items span is a brace-scan heuristic. ADVISORY ONLY, this check NEVER blocks.") >&2 || true
+  emit_note "a StructuredOutput schema cap matches one of three scoped rules; the note does not say which. ONE-EDIT FIX per rule: (R1) a maxLength on a completion-block field — drop the cap; (R2) a maxLength/maxItems inside an items object — remove the per-element caps and keep one top-level item-count cap; (R3) a maxLength strictly between 64 and 300 — raise it to the realistic worst case, or hand the bulk to a file and return a path plus a compact summary. The full text lists what is deliberately not flagged." \
+    "[enforce-workflow-verify-stage] ADVISORY (schema-cap, non-blocking): this workflow declares a StructuredOutput schema cap matching at least one of three scoped rules. An over-tight cap is the dominant 'StructuredOutput schema retry cap (5) exceeded' cause — told only to emit, the model SHRINKS its prose on each internal retry instead of fixing the shape, so the loop never converges. PRESENCE-ONLY: this nudge does NOT name which rule or field matched, and it NEVER judges whether a cap fits its realistic content. The three rules, each with its ONE-EDIT fix: (R1) a maxLength on a completion-block field — DROP the cap entirely (a real block's length varies several-fold from run to run, so any fixed cap is overrun by some block, and the standing rule mandates the FULL multi-line block, so schema compliance and rule compliance are mutually exclusive under ANY such cap). (R2) a maxLength/maxItems inside an items object — remove the per-element caps and keep a single top-level item-count cap (per-element caps MULTIPLY the constraint count, so shrinking one element re-balances and overflows another). (R3) a maxLength strictly between 64 and 300 — raise the cap to the realistic worst case, or hand the bulk to a FILE and return a path plus a compact summary. DELIBERATE NON-FLAGS (published so silence is not mistaken for a clean bill): maxLength >= 300 on a non-completion non-item field; maxLength <= 64 (enum / verdict / identifier shapes); maxItems on a TOP-LEVEL array (one non-multiplying constraint on inherently multi-item content); the observed 500-char cap on a top-level free-text field; caps of EXACTLY 300 (excluded by R3's strict upper edge, a consistency choice against the guidance's own per-row floor — the largest accepted miss); and any cap notation carrying no numeric literal (a quoted shorthand type descriptor or a chained-builder form). HONEST LIMITS: raw-text scan over a comment-stripped + string-masked operand, no JS parse — a schema assembled by a helper / spread / variable / import, a variable-valued cap, and a fully-quoted JSON-style schema (where the cap TOKEN itself is string-resident) are all invisible; the items span is a brace-scan heuristic. ADVISORY ONLY, this check NEVER blocks."
   return 0
 }
 
-# print_scope_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). Decided in
+# print_scope_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). Decided in
 # bash off the raw script text rather than in the verdict helper, so the helper's fixed output-line
 # contract is untouched.
-# print_sizeest_low_advisory / print_sizeest_high_advisory — ADVISORY-ONLY (stderr, NEVER blocks /
+# print_sizeest_low_advisory / print_sizeest_high_advisory — ADVISORY-ONLY (emit_note, NEVER blocks /
 # NEVER alters the exit code). The DECISION fires inside the verdict helper (sizeest_bounds) and
 # arrives as a value on the eleventh output line; these only render it. Both bounds are DERIVED from
 # skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget (the `ceil(files x 4.5)` empirical tool_use calibration and the
 # ~40 split trigger ahead of the measured 46-52 truncation band), never a count maintained here.
 print_sizeest_low_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY ([SIZE-EST] plausibility, non-blocking): the declared tool_uses~ value is BELOW the slot-count floor (implementation slots x 4.5, the empirical per-file tool_use calibration in skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget). Under-declaring is the DANGEROUS direction: it smuggles an oversized delegation past the split discipline, and the sub-agent then truncates mid-work with no [COMPLETION]. Re-estimate UP against the files x 4.5 floor and, if the honest estimate exceeds ~30, SPLIT the delegation instead of re-declaring it smaller — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST]. PLAUSIBILITY-ONLY, never estimate correctness — parity with the presence-only [SIZE-EST] gate. ADVISORY ONLY, this check NEVER blocks.") >&2 || true
+  emit_note "the declared tool_uses~ value is below the floor of implementation slots x 4.5. ONE-EDIT FIX: re-estimate up against that floor and, if the honest estimate exceeds ~30, split the delegation — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST] — instead of declaring it smaller. Calibration: skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget." \
+    "[enforce-workflow-verify-stage] ADVISORY ([SIZE-EST] plausibility, non-blocking): the declared tool_uses~ value is BELOW the slot-count floor (implementation slots x 4.5, the empirical per-file tool_use calibration in skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget). Under-declaring is the DANGEROUS direction: it smuggles an oversized delegation past the split discipline, and the sub-agent then truncates mid-work with no [COMPLETION]. Re-estimate UP against the files x 4.5 floor and, if the honest estimate exceeds ~30, SPLIT the delegation instead of re-declaring it smaller — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST]. PLAUSIBILITY-ONLY, never estimate correctness — parity with the presence-only [SIZE-EST] gate. ADVISORY ONLY, this check NEVER blocks."
 }
 
 print_sizeest_high_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY ([SIZE-EST] plausibility, non-blocking): the declared tool_uses~ value EXCEEDS the ~40 delegation ceiling (the HARD SECONDARY split trigger in skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget, set ahead of the measured 46-52 truncation band). A delegation this size is expected to run out of budget before its terminal emit: SPLIT it into sequential checkpointed sub-delegations — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST] — keeping each implementation together with its NEW tests and peeling off run-full-suite / report-consolidation instead. PLAUSIBILITY-ONLY, never estimate correctness. ADVISORY ONLY, this check NEVER blocks.") >&2 || true
+  emit_note "the declared tool_uses~ value exceeds the ~40 delegation ceiling. ONE-EDIT FIX: split it into sequential checkpointed sub-delegations — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST] — keeping each implementation with its new tests. Split trigger: skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget." \
+    "[enforce-workflow-verify-stage] ADVISORY ([SIZE-EST] plausibility, non-blocking): the declared tool_uses~ value EXCEEDS the ~40 delegation ceiling (the HARD SECONDARY split trigger in skills/glass-atrium-ops-orchestrator-role.md -> Spawn Budget, set ahead of the measured 46-52 truncation band). A delegation this size is expected to run out of budget before its terminal emit: SPLIT it into sequential checkpointed sub-delegations — one work-unit per DEV spawn, each declaring units=1 on its [SIZE-EST] — keeping each implementation together with its NEW tests and peeling off run-full-suite / report-consolidation instead. PLAUSIBILITY-ONLY, never estimate correctness. ADVISORY ONLY, this check NEVER blocks."
 }
 
 # get_size_est_form — the DEV-mode [SIZE-EST] form (hook-utils.sh → HOOK_SIZE_EST_FORM), read in a
@@ -647,30 +770,37 @@ get_units_advice() {
 }
 
 print_units_advisory() {
-  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-  (printf '[enforce-workflow-verify-stage] ADVISORY (units, non-blocking): a DEV spawn in this workflow %s\n' "${1}") >&2 || true
+  emit_note "a DEV spawn in this workflow carries more than one work-unit. ONE-EDIT FIX: split it to one work-unit per DEV spawn, unless every unit is tiny (one file each, no test change). Rule: skills/glass-atrium-ops-orchestrator-role.md → Spawn Granularity." \
+    "[enforce-workflow-verify-stage] ADVISORY (units, non-blocking): a DEV spawn in this workflow ${1}"
 }
 
 print_scope_advisory() {
-  printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (scope declaration, non-blocking): this workflow spawns DEV agent(s) but carries NO [SCOPE] declaration. Fix the delegation's literal scope in text before the work starts, in the canonical middot-separated grammar: log('[SCOPE] files=path/one, path/two · deliverable=<type> · out=none') (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Declare the paths that travel WITH the implementation too — its companion tests and any mandatory co-deliverable — so a compliant edit is not read as excess later. PRESENCE-ONLY, parity with [ENTRY-CLASS] / [SIZE-EST]: whether the declaration matches the user's instruction is never checked here. ADVISORY ONLY, this check NEVER blocks." >&2
+  emit_note "this workflow spawns DEV agent(s) and carries no [SCOPE] declaration. ONE-EDIT FIX: add log('[SCOPE] files=path/one, path/two · deliverable=<type> · out=none'), naming the companion tests and any mandatory co-deliverable too. Grammar: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size." \
+    "[enforce-workflow-verify-stage] ADVISORY (scope declaration, non-blocking): this workflow spawns DEV agent(s) but carries NO [SCOPE] declaration. Fix the delegation's literal scope in text before the work starts, in the canonical middot-separated grammar: log('[SCOPE] files=path/one, path/two · deliverable=<type> · out=none') (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Declare the paths that travel WITH the implementation too — its companion tests and any mandatory co-deliverable — so a compliant edit is not read as excess later. PRESENCE-ONLY, parity with [ENTRY-CLASS] / [SIZE-EST]: whether the declaration matches the user's instruction is never checked here. ADVISORY ONLY, this check NEVER blocks."
   return 0
 }
 
-# print_close_token_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). The
+# print_close_token_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). The
 # decision arrives as the helper's twelfth line; the remediation mirrors the --lint --template section.
 print_close_token_advisory() {
-  cat <<'EOF' >&2
+  local note=""
+  IFS= read -r -d '' note <<'EOF' || true # EOF before a NUL is the normal end of a heredoc
 [enforce-workflow-verify-stage] ADVISORY (close token, non-blocking): this DEV workflow references a plan but carries neither form of the close token, so the flow declares no close for that plan. ONE-EDIT FIX — add ONE line: log('[PLAN-CLOSE] in-script') when the script ends in the terminal Reconcile & Close phase (a glass-atrium-qa-code-reviewer spawn after the last delivering phase), or log('[PLAN-CLOSE] deferred: <the later script or step that closes the plan>') with the placeholder replaced by that script or step. Grammar SoT: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size; phase: skills/glass-atrium-ops-orchestrator.md -> In-script verify-stage (ultracode); scaffold: enforce-workflow-verify-stage.sh --lint --template. PRESENCE-ONLY: whether the form is truthful — a close form with no terminal phase in the script — is never checked here. ADVISORY ONLY, this check NEVER blocks: a multi-script track legitimately closes in a later script, which a block would false-positive on.
 EOF
+  emit_note "this DEV workflow references a plan and carries neither form of the close token. ONE-EDIT FIX: add log('[PLAN-CLOSE] in-script') when the script ends in the terminal Reconcile & Close phase, or log('[PLAN-CLOSE] deferred: <the later script or step that closes the plan>'). Grammar: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size." \
+    "${note}"
   return 0
 }
 
-# print_review_fallback_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code). The
-# decision arrives as the helper's thirteenth line. An external writer → no bash 3.2 EINTR on the write.
+# print_review_fallback_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code). The
+# decision arrives as the helper's thirteenth line.
 print_review_fallback_advisory() {
-  cat <<'EOF' >&2 || true
+  local note=""
+  IFS= read -r -d '' note <<'EOF' || true # EOF before a NUL is the normal end of a heredoc
 [enforce-workflow-verify-stage] ADVISORY (review fallback, non-blocking): a glass-atrium-qa-code-reviewer or glass-atrium-sec-guard read falls back to an empty value through a conditional (x ? ... : [], x || [], x ?? []) and a DEV spawn follows with no stop on the empty read, so a review that returned nothing lets the build run unreviewed. ONE-EDIT FIX — stop on the missing read before the DEV stage: if (!x) return { status: 'blocked', reason: '<the read that returned nothing>' }. TEXT PATTERN ONLY: a declaration bound to a call whose arguments quote the reviewer or sec-guard name, or whose helper is named for the review (review, secGuard); a destructured or reassigned read, a ternary spanning lines and a stop inside a nested function are not modelled. ADVISORY ONLY, this check NEVER blocks.
 EOF
+  emit_note "a glass-atrium-qa-code-reviewer or glass-atrium-sec-guard read falls back to an empty value and a DEV spawn follows with no stop on the empty read. ONE-EDIT FIX: stop before the DEV stage: if (!x) return { status: 'blocked', reason: '<the read that returned nothing>' }. Text pattern only; the full text lists what is not modelled." \
+    "${note}"
   return 0
 }
 
@@ -777,13 +907,13 @@ PY
   printf '%s' "${script_src}" | python3 -I -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
 }
 
-# print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
-# code). Outside --lint the same note is queued for the model's additionalContext, flushed once by
-# run_verdict_and_dispatch on its exit-0 path.
+# print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
+# code).
 print_spawn_model_advisory() {
-  local findings="${1}" agent option pin spawns="" note
+  local findings="${1}" agent option pin spawns="" note spawn_count=0
   while IFS=$'\t' read -r agent option pin; do
     [[ -n "${agent}" ]] || continue
+    spawn_count=$((spawn_count + 1))
     if [[ -n "${pin}" ]]; then
       spawns="${spawns:+${spawns}; }${agent} with model ${option}, while its frontmatter pins '${pin}'"
     else
@@ -792,12 +922,8 @@ print_spawn_model_advisory() {
   done <<<"${findings}"
   [[ -n "${spawns}" ]] || return 0
   note="[enforce-workflow-verify-stage] ADVISORY (spawn model, non-blocking): a judging or planning agent type (agent-registry.json phase review or planning) is spawned with a \`model\` option that differs from the model it would otherwise run on: ${spawns}. On the workflow path the option outranks the frontmatter pin, so that stage runs on the option's model. The Light-stage rule (skills/glass-atrium-ops-orchestrator-role.md → Cost-Tier Selection) gives a stage that judges, plans or changes code no \`model\` option: drop it from that spawn. TEXT SCAN: an options object passed by name and a type chosen at run time are not read. ADVISORY ONLY, this check NEVER blocks."
-  (printf '%s\n' "${note}") >&2 || true
-  [[ "${LINT_MODE:-0}" == "1" ]] && return 0
-  # shellcheck source=hook-utils.sh
-  if [[ -r "${BASH_SOURCE%/*}/hook-utils.sh" ]] && source "${BASH_SOURCE%/*}/hook-utils.sh"; then
-    hook_add_advisory "${note}"
-  fi
+  emit_note "${spawn_count} spawn(s) of a judging or planning agent type (agent-registry.json phase review or planning) carry a \`model\` option that differs from the model the type would otherwise run on, and on the workflow path the option wins. ONE-EDIT FIX: drop the \`model\` option from each such spawn. Rule: skills/glass-atrium-ops-orchestrator-role.md → Cost-Tier Selection." \
+    "${note}"
   return 0
 }
 
@@ -881,11 +1007,12 @@ get_supersede_chain() {
   return 1
 }
 
-# print_first_link_advisory DEPTH ROOT_ID — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
+# print_first_link_advisory DEPTH ROOT_ID — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
 # code). The literal is INTERPOLATED from FIRST_LINK_LITERAL, never retyped, so the remediation a reader
 # copies is the same bytes the scan looks for.
 print_first_link_advisory() {
-  printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (first-link question, non-blocking): this DEV workflow executes a REVISED plan (live supersede chain depth ${1}, chain root clauded-docs/${2}) but its text carries NO first-link question. Each link of a chained plan is justified against the state its predecessor established, so a per-link check passes at every step while the chain as a whole leaves what was asked; the earliest decision is the only one whose replacement re-prices everything built on it, and it is the one nobody re-opens. ONE-EDIT FIX — quote this sentence VERBATIM into the {glass-atrium-qa-code-reviewer, DEV} verify stage's goal text (a paraphrase silences this scan with no visible failure): ${FIRST_LINK_LITERAL}. Canonical duty text + the three-part answer shape: scoped/scope-dev.md -> 'Plan Direction Verification Gate [DEV+QA]', first-link question; copy-verbatim skeleton: skills/glass-atrium-ops-orchestrator.md -> 'Pipeline Acceptance Criteria'. HONEST CEILING: presence of the QUESTION only — the canonical verify stage is text-mode and declares no schema, so nothing can force an ANSWER into a payload, and whether the DEV answers is honor-system (a stated DOWNGRADE from the withdrawn schema-required-key shape, not a swap of equals). The revision test is a LIVE chain read: monitor down, curl absent, no plan-ref or a chain too deep to walk all yield SILENCE, so no nudge never means checked-and-clean. ADVISORY ONLY, this check NEVER blocks." >&2
+  emit_note "this DEV workflow executes a REVISED plan (live supersede chain depth ${1}, chain root clauded-docs/${2}) and its text carries no first-link question. ONE-EDIT FIX: quote this sentence verbatim into the {glass-atrium-qa-code-reviewer, DEV} verify stage's goal text: ${FIRST_LINK_LITERAL}. Duty text: scoped/scope-dev.md -> 'Plan Direction Verification Gate [DEV+QA]', first-link question." \
+    "[enforce-workflow-verify-stage] ADVISORY (first-link question, non-blocking): this DEV workflow executes a REVISED plan (live supersede chain depth ${1}, chain root clauded-docs/${2}) but its text carries NO first-link question. Each link of a chained plan is justified against the state its predecessor established, so a per-link check passes at every step while the chain as a whole leaves what was asked; the earliest decision is the only one whose replacement re-prices everything built on it, and it is the one nobody re-opens. ONE-EDIT FIX — quote this sentence VERBATIM into the {glass-atrium-qa-code-reviewer, DEV} verify stage's goal text (a paraphrase silences this scan with no visible failure): ${FIRST_LINK_LITERAL}. Canonical duty text + the three-part answer shape: scoped/scope-dev.md -> 'Plan Direction Verification Gate [DEV+QA]', first-link question; copy-verbatim skeleton: skills/glass-atrium-ops-orchestrator.md -> 'Pipeline Acceptance Criteria'. HONEST CEILING: presence of the QUESTION only — the canonical verify stage is text-mode and declares no schema, so nothing can force an ANSWER into a payload, and whether the DEV answers is honor-system (a stated DOWNGRADE from the withdrawn schema-required-key shape, not a swap of equals). The revision test is a LIVE chain read: monitor down, curl absent, no plan-ref or a chain too deep to walk all yield SILENCE, so no nudge never means checked-and-clean. ADVISORY ONLY, this check NEVER blocks."
   return 0
 }
 
@@ -918,53 +1045,63 @@ get_unstarted_plan_id() {
   return 1
 }
 
-# print_implementing_advisory PLAN_ID — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit code).
+# print_implementing_advisory PLAN_ID — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit code).
 print_implementing_advisory() {
-  printf '%s\n' "[enforce-workflow-verify-stage] ADVISORY (implementing stage, non-blocking): plan clauded-docs/${1} is still at doc_review while this DEV workflow starts on it — record the implementing stage before submitting the first DEV-spawning script, so the session-start open-plan list carries the plan until it closes (stage write recipe: skills/glass-atrium-ops-orchestrator.md -> Managed Document Completion (Direct Handling) -> Step 1). Only a glass-atrium-intel-planner document is ever named: a reporter-authored standing document cited at doc_review is never nudged. The stage is read LIVE: a monitor that is down or unreachable yields silence, so no nudge never means checked-and-clean. ADVISORY ONLY, this check NEVER blocks." >&2
+  emit_note "plan clauded-docs/${1} is still at doc_review while this DEV workflow starts on it. ONE-EDIT FIX: record the implementing stage before submitting the first DEV-spawning script. Recipe: skills/glass-atrium-ops-orchestrator.md -> Managed Document Completion (Direct Handling) -> Step 1." \
+    "[enforce-workflow-verify-stage] ADVISORY (implementing stage, non-blocking): plan clauded-docs/${1} is still at doc_review while this DEV workflow starts on it — record the implementing stage before submitting the first DEV-spawning script, so the session-start open-plan list carries the plan until it closes (stage write recipe: skills/glass-atrium-ops-orchestrator.md -> Managed Document Completion (Direct Handling) -> Step 1). Only a glass-atrium-intel-planner document is ever named: a reporter-authored standing document cited at doc_review is never nudged. The stage is read LIVE: a monitor that is down or unreachable yields silence, so no nudge never means checked-and-clean. ADVISORY ONLY, this check NEVER blocks."
   return 0
 }
 
-# print_completion_channel_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
+# print_completion_channel_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
 # code). The DECISION fires inside the verdict helper (completion_block_advisory_needed) and arrives as
 # the COMPLETION_ADVISE:property-absent value on the multiplexed TENTH output line.
 # Authored as a SINGLE-QUOTED heredoc → zero expansion: a workflow script is untrusted tool input.
 # The one-edit remediation, the published false-positive list and the honest scope boundary all ship
 # in the text, so a firing is actionable and adjudicable as printed.
 print_completion_channel_advisory() {
-  cat <<'EOF' >&2
+  local note=""
+  IFS= read -r -d '' note <<'EOF' || true # EOF before a NUL is the normal end of a heredoc
 [enforce-workflow-verify-stage] ADVISORY (completion channel, non-blocking): this workflow script carries a schema-mode site but never mentions the reserved completion-channel property, so a StructuredOutput payload has nowhere to carry the [COMPLETION] block. A schema-mode emit is engine-guaranteed while the text channel is honor-system — non-emission on the text channel recurs on a share of runs that varies by window (population = outcome rows attributed to the direct hook input or to one of the two synthesis arms; non-emission = the two synthesis arms) — so a schema omitting the property drops the writer signal SILENTLY: the recorder falls to derived synthesis and the run loses the writer's self-assessment. ONE-EDIT FIX — add this property to the schema you already declare:
   completion_block: { type: 'string', description: 'the FULL multi-line [COMPLETION] block: the tag alone on its line, each field on its own line, closed by [/COMPLETION] alone on its line' }
 and instruct the agent in its delegation prompt to FILL it — that half is prompt-side and is NOT checked here (an unfilled property yields an empty string and the same lost signal). WHERE THIS CHECK STOPS: it raises the floor from "channel structurally absent" to "channel structurally present" and no further. It does not reach whether the block is filled, whether a filled block parses, a second bare site behind a compliant one, or a spawn passing no schema at all — that last shape is deliberately out of reach, because forcing schema everywhere would trade the non-emit failure class for the crash-on-non-emit class. WHAT COUNTS AS A SITE, stated exactly so this nudge is not read as narrower than it is: the BARE WORD schema anywhere in the comment-stripped, string-masked script — not only a spawn argument. A key-position ABSENT value is the only exclusion (schema: undefined, schema: null, schema: void <anything>); everything else that spells the bare word is a site. KNOWN FALSE POSITIVES, published in FULL so a firing is adjudicable rather than mysterious, each measured against its candidate exclusion rather than assumed: a schema bound in ANOTHER module is invisible to this raw scan (site visible, property absent); ANY member read or write of the property (opts.schema) is a site, and excluding it is the one case that would blank a REAL site, since opts.schema = S followed by agent(t, opts) is a genuine schema-mode configuration; an assignment binding the bare word to undefined or null is a site, because the exclusion covers the key position only; an import, a destructuring bind, or a parameter named schema is a site, and excluding those is inert — the bind gets USED at a spawn and that use is itself a site, so only a bind with no use would fall silent; the bare word inside a REGEX LITERAL is a site, a lexical-class limit of the shared string mask rather than a value one. A quoted schema key is the mirror false NEGATIVE (the string mask blanks it) and fails open by design. MEASUREMENT SoT for the non-emission share quoted above: skills/glass-atrium-ops-orchestrator.md, section "Completion-channel non-emission" — re-derivation recipe and the population stated as attribution-token membership. This message quotes that share's shape, never a figure; re-derive the share there rather than adding a figure here. ADVISORY ONLY, this check NEVER blocks.
 EOF
+  emit_note "this workflow script carries a schema-mode site and never declares the reserved completion-channel property, so a StructuredOutput payload has nowhere to carry the [COMPLETION] block. ONE-EDIT FIX: add the string property completion_block to the schema you already declare, and tell the agent in its delegation prompt to fill it. Exact property line: enforce-workflow-verify-stage.sh --lint --template (Completion channel)." \
+    "${note}"
   return 0
 }
 
-# print_completion_per_site_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
+# print_completion_per_site_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
 # code). The DECISION fires inside the verdict helper (completion_per_site_advisory_needed) and arrives
 # as the COMPLETION_ADVISE:per-site-gap value on the SAME multiplexed TENTH output line — a value, not a
 # line, which is what keeps the output-arity seam paid once.
 # Authored as a SINGLE-QUOTED heredoc → zero expansion: a workflow script is untrusted tool input.
 print_completion_per_site_advisory() {
-  cat <<'EOF' >&2
+  local note=""
+  IFS= read -r -d '' note <<'EOF' || true # EOF before a NUL is the normal end of a heredoc
 [enforce-workflow-verify-stage] ADVISORY (completion channel per-site, non-blocking): this workflow declares the reserved completion-channel property on one schema-mode site and omits it from another, so the script-wide check reads the file as compliant while a second StructuredOutput payload still has nowhere to carry the [COMPLETION] block. One compliant site MASKS the bare one: a single declaration satisfies the script-wide token half for the whole file, and the run behind the bare site loses the writer's self-assessment because the recorder falls to derived synthesis. ONE-EDIT FIX — add the same property to the schema on the site that omits it:
   completion_block: { type: 'string', description: 'the FULL multi-line [COMPLETION] block: the tag alone on its line, each field on its own line, closed by [/COMPLETION] alone on its line' }
 and instruct that agent in its delegation prompt to FILL it — prompt-side, and NOT checked here. WHICH SITES THIS READS, stated exactly so silence is not mistaken for a clean bill: only a site whose schema is an INLINE OBJECT LITERAL, the one span in which presence and absence are both decidable from this file. A site whose schema is a named constant, a builder call, a spread or the object shorthand is SKIPPED rather than judged — its declaration lives elsewhere or nowhere, so calling it bare would report a gap this scan never saw. A file whose sites are all of that kind therefore stays silent: a false NEGATIVE, the safe direction, and the same polarity every residual in this pass takes. KNOWN FALSE POSITIVE: a site whose inline literal spreads a shared base carrying the property reads as bare, because the spread is a reference and the property is not inside the span — remediable by the same one-edit fix above. ADVISORY ONLY, this check NEVER blocks.
 EOF
+  emit_note "the reserved completion-channel property is declared on one schema-mode site and omitted from another. ONE-EDIT FIX: add the same string property completion_block to the inline schema that omits it, and tell that agent in its delegation prompt to fill it. Exact property line: enforce-workflow-verify-stage.sh --lint --template (Completion channel). Only a schema written as an inline object literal is read." \
+    "${note}"
   return 0
 }
 
-# print_completion_schema_absent_advisory — ADVISORY-ONLY (stderr, NEVER blocks / NEVER alters the exit
+# print_completion_schema_absent_advisory — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
 # code). The DECISION fires inside the verdict helper (completion_schema_absent_advisory_needed) and
 # arrives as the COMPLETION_ADVISE:schema-absent value on the SAME multiplexed TENTH output line.
 # Authored as a SINGLE-QUOTED heredoc → zero expansion: a workflow script is untrusted tool input.
 # A nudge is this value's ceiling: the shape is not statically separable from a legitimately prose
 # deliverable.
 print_completion_schema_absent_advisory() {
-  cat <<'EOF' >&2
+  local note=""
+  IFS= read -r -d '' note <<'EOF' || true # EOF before a NUL is the normal end of a heredoc
 [enforce-workflow-verify-stage] ADVISORY (completion channel absent, non-blocking): this workflow spawns a NON-DEV analysis/research/audit agent (researcher/planner/reporter/reviewer — anything off the DEV roster) but declares NO schema-mode site ANYWHERE in the script, so there is no StructuredOutput payload to carry the [COMPLETION] block at all. THIS IS THE MEASURED INCIDENT SHAPE: the recorded outage was a schema DROPPED from the spawn call, and that shape leaves nothing for the two sibling completion-channel checks to see, since both require a site to exist. WHY IT MATTERS: a schema-mode emit is engine-guaranteed while the text channel is honor-system — non-emission on the text channel recurs on a share of runs that varies by window (population = outcome rows attributed to the direct hook input or to one of the two synthesis arms; non-emission = the two synthesis arms) — so a spawn with no schema at all drops the writer signal SILENTLY: the recorder falls to derived synthesis and the run loses the writer's self-assessment. ONE-EDIT FIX — give the spawn a bounded schema carrying the reserved property, and instruct the agent in its delegation prompt to FILL it (prompt-side, NOT checked here):
   schema: { type: 'object', properties: { findings: { type: 'string' }, completion_block: { type: 'string', description: 'the FULL multi-line [COMPLETION] block: the tag alone on its line, each field on its own line, closed by [/COMPLETION] alone on its line' } } }
 KNOWN AND ACCEPTED OVER-NUDGE, published so it is not mistaken for a defect: an analysis spawn whose deliverable is GENUINELY prose has no schema to declare and fires this line anyway. Whether a deliverable is structured is not statically decidable, and forcing a schema onto every spawn would trade the non-emit failure class for the crash-on-non-emit class — so this shape is reachable by a nudge and nothing stronger, and blocking it is a stated NON-GOAL. If the deliverable really is prose, this line is noise: ignore it. WHAT SILENCES IT, stated exactly, all three: (a) any schema-mode site anywhere in the comment-stripped, string-masked script (a key-position ABSENT value — schema: undefined, schema: null, schema: void <anything> — is not a site); (b) any DEV agent literal in the script, because a DEV workflow carries a reviewer verify-stage that is deliberately text-mode and nudging it would fire on nearly every canonical skeleton; (c) a spawn whose agent name reaches the call through a WRAPPER instead of a spawn position — the roster half reads agent('<name>') and agentType: '<name>' only, so robustAgent('<name>', ...), the very shape the pre-flight guidance recommends for schema-mode spawns, is never seen and this line stays quiet on it. (c) is INHERITED rather than a property of this check: the roster half is the same shared predicate the analysis-size advisory reads, and that sibling is equally blind to the same shape, so widening it is a plan-level decision and not a defect in this line. Proportion, so the gap is neither hidden nor inflated: robustAgent exists to retry schema-mode NULLS, so the author writing the schema-ABSENT shape is the one least likely to be reaching for it. MEASUREMENT SoT for the non-emission share quoted above: skills/glass-atrium-ops-orchestrator.md, section "Completion-channel non-emission" — re-derivation recipe and the population stated as attribution-token membership. This message quotes that share's shape, never a figure; re-derive the share there rather than adding a figure here. ADVISORY ONLY, this check NEVER blocks.
 EOF
+  emit_note "this workflow spawns a NON-DEV analysis/research/audit agent and declares no schema-mode site, so no StructuredOutput payload can carry the [COMPLETION] block. ONE-EDIT FIX: give the spawn a bounded schema carrying the string property completion_block, and tell the agent in its delegation prompt to fill it. If the deliverable really is prose, ignore this note. Exact property line: enforce-workflow-verify-stage.sh --lint --template (Completion channel)." \
+    "${note}"
   return 0
 }
 
@@ -2663,7 +2800,7 @@ PY
   impl_slots="${impl_slots_raw#IMPL_SLOTS=}"
   [[ "${impl_slots}" =~ ^[0-9]+$ ]] || impl_slots=0
 
-  # RESILIENCE ADVISORY (fail-open, stderr-only) — the helper decided per-site whether >=1 unhandled
+  # RESILIENCE ADVISORY (fail-open, never a verdict) — the helper decided per-site whether >=1 unhandled
   # schema-mode agent spawn remains; print the nudge here so it rides along with ANY verdict (PASS or a
   # warning below). This NEVER alters the exit code.
   if [[ "${resil_flag}" == "RESIL_ADVISE" ]]; then
@@ -2671,7 +2808,7 @@ PY
     add_advisory "resilience"
   fi
 
-  # ANALYSIS-SIZE ADVISORY (fail-open, stderr-only) — the helper decided a schema-mode NON-DEV analysis
+  # ANALYSIS-SIZE ADVISORY (fail-open, never a verdict) — the helper decided a schema-mode NON-DEV analysis
   # spawn lacks a [SIZE-EST] token; nudge here so it rides ANY verdict. NEVER alters the exit code (the
   # DEV BLOCK_SIZEEST warning is decided independently in the case dispatch).
   if [[ "${analysis_size_flag}" == "ANALYSIS_SIZE_ADVISE" ]]; then
@@ -2679,7 +2816,7 @@ PY
     add_advisory "analysis-size"
   fi
 
-  # SCHEMA-CAP ADVISORY (fail-open, stderr-only) — the helper's isolated scan matched one of the three
+  # SCHEMA-CAP ADVISORY (fail-open, never a verdict) — the helper's isolated scan matched one of the three
   # scoped cap rules; nudge here so it rides ANY verdict. Placed BEFORE the entry-miss warning and the
   # verdict case dispatch, so a flagged cap on a warned script still prints both (pinned by the
   # disarm-regression fixture).
@@ -2690,7 +2827,7 @@ PY
     add_advisory "schema-cap${schema_cap_flag#SCHEMA_CAP_ADVISE}"
   fi
 
-  # COMPLETION-CHANNEL ADVISORY (fail-open, stderr-only) — the helper's isolated scans decided the
+  # COMPLETION-CHANNEL ADVISORY (fail-open, never a verdict) — the helper's isolated scans decided the
   # reserved completion-channel property is missing from a payload that needs it, or that no payload
   # exists at all; nudge here so it rides ANY verdict. Placed with the other advisory emitters, before
   # the entry-miss warning and the verdict case dispatch.
@@ -2717,7 +2854,7 @@ PY
     add_advisory "completion-channel${completion_flag#COMPLETION_ADVISE}"
   fi
 
-  # [SIZE-EST] PLAUSIBILITY ADVISORY (fail-open, stderr-only) — the helper bounded the DECLARED
+  # [SIZE-EST] PLAUSIBILITY ADVISORY (fail-open, never a verdict) — the helper bounded the DECLARED
   # DEV-mode tool_uses~ value against the slot count it already computes; nudge here so it rides ANY
   # verdict. Placed with the other advisory emitters, before the entry-miss warning and the verdict case
   # dispatch. Same multiplexed dispatch shape as the
@@ -2747,6 +2884,8 @@ PY
 
   trace_tag=""
   reason=""
+  # reason_short — the cause warning's short form for the model (emit_note), set beside each reason.
+  reason_short=""
   # ENTRY-MISS WARNING. Fires ONLY when the verdict is NOT already a BLOCK_* cause token (unquoted
   # BLOCK* glob — fully DECOUPLED) AND the entry signal is ENTRY_ADVISORY (DEV spawn with no plan-ref
   # AND no [ENTRY-CLASS] token). It can NEVER fire when entry_ok holds. Any python helper error yields
@@ -2762,6 +2901,7 @@ EOF
       emit_entry_token_scaffold
     )"
     reason="${entry_reason}"
+    reason_short="this Workflow script spawns DEV agent(s) with neither a plan-reference nor an [ENTRY-CLASS] simple-task classification. FIX, one of: (1) persist the plan (POST /api/clauded-docs) and add log('plan-ref: clauded-docs/<DOC_ID>'); (2) when genuinely simple, add log('[ENTRY-CLASS] simple-task: multi-file=no cross-module=no turns<3 contract=no — <1-line>'). Criteria: scope-dev.md Sprint Contract Gate."
     trace_tag="block-entry"
   fi
 
@@ -2775,6 +2915,7 @@ EOF
   case "${verdict}" in
     BLOCK_NODECL)
       trace_tag="block-nodecl"
+      reason_short="this Workflow script spawns DEV agent(s) and carries no [AGENT-COMPOSITION] declaration block. FIX: add one in a /* */ block comment — a verify: line (glass-atrium-qa-code-reviewer plus exactly one glass-atrium-dev-*, or upstream clauded-docs/<N>) and an impl: line; a block quoted inside a string literal reads as absent. Scaffold: enforce-workflow-verify-stage.sh --lint --template."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (missing composition declaration): this Workflow script spawns DEV agent(s) but carries NO [AGENT-COMPOSITION] declaration block. Like [SIZE-EST], the composition declaration is a MANDATORY author self-attestation on a DEV workflow that is not an [ENTRY-CLASS] simple-task entry — its ABSENCE there draws this warning (presence parity). A genuinely simple script with no plan-reference records [ENTRY-CLASS] simple-task instead and owes no declaration. It declares the verify team + the implementation spawns so the gate can consistency-check them against the code. STRING-RESIDENCY NOTE: if your block IS present but sits INSIDE a string literal (e.g. quoted in a goal/prompt template), it is treated as ABSENT on purpose (a worked example quoted into a prompt must stay inert) — move it into a real /* */ block comment. HONESTY: declaration truthfulness is NOT mechanically verified — same honor-system trust model as the sibling attestation tokens; only PRESENCE + CONSISTENCY are checked.
@@ -2791,6 +2932,7 @@ EOF
       ;;
     BLOCK_GRAMMAR)
       trace_tag="block-grammar"
+      reason_short="the [AGENT-COMPOSITION] block is not well-formed. FIX: exactly one comment-resident block closed by [/AGENT-COMPOSITION], one line per key from {verify, impl, impl-computed}, comma-separated agent names from the DEV roster or the reviewer literal, and at most one dev-* type in a team-form verify clause. Scaffold: enforce-workflow-verify-stage.sh --lint --template."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (malformed composition declaration): this Workflow script carries an [AGENT-COMPOSITION] block, but its contents are not well-formed. A well-formed sentinel pair means you opted INTO the contract, so a decidable author error draws this warning (NOT fail-open) — silently ignoring a typo would run unvalidated DEV work while you believe the gate validated it. One of these decidable errors was detected: an unterminated block (opening sentinel with no [/AGENT-COMPOSITION] close); 2+ comment-resident blocks (ambiguous authority); a line that does not begin with a known key + colon; a duplicate key; an unknown agent name (validated against the runtime DEV_SET + the reviewer literal — NOTE names must be COMMA-separated: a space-separated pair like `verify: glass-atrium-qa-code-reviewer glass-atrium-dev-nestjs` reads as ONE unknown name and warns here); a malformed `verify: upstream …` clause; or a team-form verify clause naming MORE THAN ONE dev-* type. Fix the block to the strict grammar below, then retry. HONESTY: only presence + grammar + code-consistency are mechanical; role truthfulness is honor-system.
@@ -2814,6 +2956,7 @@ EOF
       ;;
     BLOCK_NOREV)
       trace_tag="block-norev"
+      reason_short="this DEV workflow contains no glass-atrium-qa-code-reviewer spawn anywhere. FIX: add the reviewer verify spawn; the upstream form (verify: upstream clauded-docs/<N>) does not waive it."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (no reviewer, zero-reviewer guarantee): this DEV workflow contains NO glass-atrium-qa-code-reviewer spawn token ANYWHERE. This guarantee is UNCONDITIONAL — it is evaluated independently of the declaration form, so the upstream form does NOT waive it: even a workflow executing an already-verified plan must still carry a real reviewer spawn somewhere. Either add the reviewer verify spawn (in-script verify form), OR — if this workflow only EXECUTES an already-verified persisted plan AND still spawns a reviewer — keep the reviewer and use the upstream form (verify: upstream clauded-docs/<N>, cited by a plan-ref token in the body).
@@ -2822,6 +2965,7 @@ EOF
       ;;
     BLOCK_NOVERIFYDEV)
       trace_tag="block-noverifydev"
+      reason_short="the [AGENT-COMPOSITION] verify clause does not name both glass-atrium-qa-code-reviewer and a glass-atrium-dev-* partner. FIX: verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-<domain> — or the upstream form when the script executes an already-verified plan."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (verify team lacks the DEV half — Stage-2 DEV gate): the [AGENT-COMPOSITION] verify clause does NOT name BOTH glass-atrium-qa-code-reviewer AND a glass-atrium-dev-* partner. The Plan Direction Verification (Stage-2) gate REQUIRES a DEV verdict (feasible|infeasible) alongside the reviewer verdict — a reviewer-only verify team draws this warning. Fix the declaration: verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-<domain>. If there is NO genuine in-script verify DEV (e.g. a lone audit reviewer plus scattered implementation devs), this warning is correct — add a real {qa, dev} verify pair, or use the upstream form if executing an already-verified plan. HONESTY: this checks the DECLARATION names a DEV; it does NOT verify a feasible verdict was emitted (honor-system, same as the attestation tokens).
@@ -2830,6 +2974,7 @@ EOF
       ;;
     BLOCK_DECLSPAWN)
       trace_tag="block-declspawn"
+      reason_short="an agent role declared in [AGENT-COMPOSITION] has no matching spawn in the code (agent('<type>', …) first argument or agentType: '<type>'). FIX: add the missing spawn, correct the declared agentType, or move a computed spawn to an impl-computed: line."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (declared role never spawned): a literal agent role declared in [AGENT-COMPOSITION] (a verify-team member or an impl: spawn) has NO matching spawn-position token in the code (agent('<type>', …) first-arg OR agentType: '<type>'). The declaration must describe the ACTUAL spawns — a phantom verify team is falsifiable against code and warns. Either add the missing spawn, correct the declared agentType, or (if the spawn is computed/indirect) move it to an impl-computed: line so it is checked via data-literal presence instead.
@@ -2838,6 +2983,7 @@ EOF
       ;;
     BLOCK_UNDECL)
       trace_tag="block-undecl"
+      reason_short="a glass-atrium-dev-* type appears in the code and no verify / impl / impl-computed clause in [AGENT-COMPOSITION] covers it. FIX: add its agentType to an impl: or impl-computed: line, or remove the spawn; when the quoted name is only a mention, reword it so it is not a quoted literal."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (undeclared DEV spawn): a glass-atrium-dev-* type appears in the code whose agentType is NOT covered by any verify / impl / impl-computed clause in [AGENT-COMPOSITION]. Every DEV type MUST be declared (so a silently-added implementation dev cannot bypass the verify contract). This fires on TWO shapes: (1) a real Tier-B spawn (agent('glass-atrium-dev-*', …) OR agentType: '…') that is undeclared — add its agentType to an impl: (or impl-computed:) line, or remove the spawn; (2) PROSE-MENTION / config-array coverage (b-prime): an exact-quoted dev-* name that is NOT a real spawn — e.g. a dev-* name quoted inside a goal/prose string, or a dev literal parked in a data config array (agentType: b.agent over a BATCHES array) with ZERO agent() spawn positions. ONE-EDIT remediation for shape (2): if the quoted name is merely a MENTION, reword it so the dev-* name is NOT a quote-bounded literal (drop the quotes / paraphrase); if it IS a real (computed) spawn, declare its type on an impl-computed: line.
@@ -2846,6 +2992,7 @@ EOF
       ;;
     BLOCK_COMPUTED)
       trace_tag="block-computed"
+      reason_short="an impl-computed: agentType declared in [AGENT-COMPOSITION] does not appear as a data literal anywhere in the code. FIX: add the agent-type literal to the config data, or correct the declared type."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (declared computed spawn absent): an impl-computed: agentType declared in [AGENT-COMPOSITION] does NOT appear as a data-literal anywhere in the code (e.g. inside the config array the computed agentType selects over). A computed/indirect spawn (agentType: b.agent / a ternary) is verified by the presence of its declared agent-type literals in the data. Add the agent-type literal to the config data, or correct the declared type.
@@ -2854,6 +3001,7 @@ EOF
       ;;
     BLOCK_ORDER)
       trace_tag="block-order"
+      reason_short="a declared implementation dev-* spawn precedes every glass-atrium-qa-code-reviewer spawn, so the verify stage does not gate it. FIX: reorder so the {qa-code-reviewer, DEV} verify stage runs before the implementation agent(), or use a non-DEV agent for an earlier Discovery/Design step."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (ordering): a declared implementation dev-* spawn textually precedes EVERY glass-atrium-qa-code-reviewer spawn, so the implementation is not gated by the verify stage. On the greedy-earliest same-type binding (the first Tier-B spawn of a declared verify-dev type is the verify slot; the rest of the declared impl-type positions are implementation slots), some reviewer MUST precede the first implementation slot. Reorder so the {qa-code-reviewer, DEV} verify stage runs BEFORE the implementation agent(); OR, if the earlier dev-* is a pre-verify Discovery/Design step, use a NON-DEV agent for it (glass-atrium-intel-researcher / glass-atrium-intel-planner) so no dev-* precedes the reviewer; OR front-load a genuine reviewer-first {qa-code-reviewer, DEV} Contract verify phase BEFORE any Discovery dev-*. (Computed/indirect impl spawns have no static position → ordering is honor-system for those.)
@@ -2862,6 +3010,7 @@ EOF
       ;;
     BLOCK_UPSTREAM)
       trace_tag="block-upstream"
+      reason_short="the verify clause uses the upstream form (verify: upstream clauded-docs/<N>) and no plan-ref token in the script body cites that id. FIX: add log('plan-ref: clauded-docs/<N>') matching the declared id, or switch to the in-script verify form."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (upstream plan not cited): the [AGENT-COMPOSITION] verify clause uses the upstream form (verify: upstream clauded-docs/<N>) but the referenced plan id is NOT cited by a plan-ref token in the script BODY (outside the declaration). The upstream form waives the in-script {qa, dev} verify PAIR-MAPPING and ORDERING ONLY — it does NOT waive the zero-reviewer hard guarantee, and it is honest ONLY for a workflow that genuinely executes an already-verified persisted plan. So the script must reference that plan. Add a plan-ref citation, e.g. log('plan-ref: clauded-docs/<N>'), matching the declared id; or switch to the in-script verify form. CAUTION: do NOT mint a throwaway token-doc purely to harvest a clauded-docs id — reference a REAL, already-verified persisted plan (same honor-system floor as a fake plan-ref).
@@ -2870,6 +3019,7 @@ EOF
       ;;
     BLOCK_DOCROUTE)
       trace_tag="block-docroute"
+      reason_short="an intel-reporter / intel-planner spawn hardcodes a local filesystem path as its deliverable Target with no monitor-POST / clauded-docs routing instruction. FIX: route the document to POST /api/clauded-docs, or for a user-requested local file add log('[DOC-ROUTE] user-requested-local: <path> — <1-line justification>')."
       reason="$(
         cat <<'EOF'
 [enforce-workflow-verify-stage] WARNING (doc-routing leak): this Workflow spawns an intel-reporter / intel-planner agent whose prompt hardcodes a LOCAL filesystem path as the deliverable Target AND contains NO monitor-POST / clauded-docs routing instruction. Route the document to the monitor clauded-docs API (POST /api/clauded-docs); if a local path is only a /tmp staging buffer piped into a monitor POST, include the monitor-POST instruction so this static check recognizes the routing. USER-REQUESTED LOCAL: stamp log('[DOC-ROUTE] user-requested-local: <path> — <1-line justification>') (path/line-scoped; concrete dotted path required). HONEST LIMIT: a string heuristic over the script text only; no runtime write check backs it.
@@ -2879,24 +3029,24 @@ EOF
     BLOCK_SIZEEST)
       trace_tag="block-sizeest"
       size_est_form="$(get_size_est_form)"
+      reason_short="this Workflow spawns DEV agent(s) and carries no [SIZE-EST] token. FIX: add log('${size_est_form}') at every DEV spawn of a plan-referencing script, rounding up on a borderline count."
       reason="[enforce-workflow-verify-stage] WARNING (size-attestation miss): this Workflow spawns DEV agent(s) but carries NO [SIZE-EST] delegation-size self-attestation token. Record the pre-spawn size estimate at every DEV spawn of a plan-referencing script: log('${size_est_form}'), units= being the work-units that spawn carries (one by default). A genuinely simple script with no plan-reference records [ENTRY-CLASS] simple-task instead and owes no [SIZE-EST]. Under-estimating is the DANGEROUS error (it masks an oversized delegation past the split discipline); on a borderline count round UP. Placement is not enforced (raw-scanned); existence-only — the estimate correctness is never checked."
       ;;
     *) ;;
   esac
 
   if [[ -n "${reason}" ]]; then
-    print_cause_warning "${reason}" "${trace_tag}"
+    print_cause_warning "${reason}" "${trace_tag}" "${reason_short}"
   fi
   # Trailing advisories follow every verdict, warned or not. `|| true` keeps an advisory fault from
   # firing the fail-open ERR trap, which would drop the trace line and with it a trip's record.
   # shellcheck disable=SC2310  # deliberate: each advisory step guards its own failure
   print_trailing_advisories || true
   emit_trace "${trace_tag:-pass}" "${script_len}"
-  # The queued model-facing notes (only the spawn-model advisory queues one today) print as the one
-  # stdout object, on hook mode's exit-0 path; --lint keeps stdout empty.
-  if [[ "${LINT_MODE}" == "0" ]] && declare -F hook_flush_advisory >/dev/null; then
-    hook_flush_advisory PreToolUse || true
-  fi
+  # The queued model-facing notes print as the one stdout object, on hook mode's exit-0 path; --lint
+  # queues none, so its stdout stays empty. `|| true` keeps a flush fault away from the ERR trap.
+  # shellcheck disable=SC2310  # deliberate: the flush guards its own failure
+  flush_model_notes || true
   # --lint has no tool call to let through: a cause warning is a finding → exit 1.
   if [[ "${LINT_MODE}" == "1" && -n "${trace_tag}" ]]; then
     exit 1

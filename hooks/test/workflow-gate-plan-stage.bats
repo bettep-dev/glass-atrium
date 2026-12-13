@@ -44,8 +44,10 @@ use_fixture_monitor() {
 }
 
 # Prints the plan id the `implementing` nudge names, one per nudge line; nothing when there is none.
+# Reads the stderr lines: the model-facing copy of the same note is one JSON object line on stdout.
 get_nudged_ids() {
-  printf '%s\n' "${output}" | sed -n 's|.*plan clauded-docs/\([0-9]*\) is still at doc_review.*|\1|p'
+  printf '%s\n' "${output}" | grep -v '^{"hookSpecificOutput"' \
+    | sed -n 's|.*plan clauded-docs/\([0-9]*\) is still at doc_review.*|\1|p'
 }
 
 # Fire the hook directly (shebang + exec bit) over a Workflow envelope wrapping $1.
