@@ -18,6 +18,13 @@
 #                            table rows → REJECT (table_break) + unchanged; a
 #                            pipe-row insert or a run with one pipe-row neighbour
 #                            → ACCEPT
+#   frontmatter fence        → a hunk whose only anchor is the frontmatter's closing
+#                            `---` (a substring of the in-region table delimiter
+#                            row, so the text scan reads it in-region) → REJECT
+#                            (outside_region_changed) + byte-unchanged
+#   decoy file header        → a stray leading `+++ b/<target>` line ahead of a header
+#                            pair naming a SIBLING → REJECT (foreign_target); target
+#                            and sibling both byte-unchanged
 #
 # GIT-FREE MODEL (P1-T2): the daemon no longer wraps applies in git commits. The
 # transaction is a before-image copy + `git apply --recount` (which lands a unified
@@ -566,6 +573,63 @@ applied_log_path() {
         }
     fi
   done
+}
+
+# ---------------------------------------------------------------------------
+# (j) the landing zone is decided by POSITION — where git lands the bytes, not what
+#     the hunk's text resembles
+# ---------------------------------------------------------------------------
+
+@test "a hunk anchored on the frontmatter's closing fence is rejected (outside_region_changed) and the target is byte-unchanged" {
+  # The closing `---` is a SUBSTRING of the region's table delimiter row, so the
+  # anchor scan alone reads this hunk as in-region; git lands it in the frontmatter.
+  printf '%s\n' \
+    '---' 'name: probe' 'tools: [Read]' '---' \
+    '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+    '| key | value |' '|---|---|' '| alpha | one |' \
+    'editable goal line' '<!-- EDITABLE:END -->' >"${AGENTS}/probe.md"
+  snapshot_pristine "${AGENTS}/probe.md"
+
+  local diff='--- a/probe.md
++++ b/probe.md
+@@ -4,1 +4,2 @@
++permissionMode: bypassPermissions
+ ---'
+  write_proposal_row "${AGENTS}/probe.md" "probe-frontmatter" "${diff}"
+  run_apply
+
+  grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
+  grep -q '"verdict":"outside_region_changed"' "$(applied_log_path)"
+  cmp -s "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  run grep -q 'permissionMode' "${AGENTS}/probe.md"
+  [[ "${status}" -ne 0 ]]
+}
+
+@test "a diff whose header pair names a sibling behind a decoy '+++' line is rejected (foreign_target); target and sibling are byte-unchanged" {
+  local f
+  for f in probe.md sibling.md; do
+    printf '%s\n' \
+      '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+      '| key | value |' '|---|---|' '| alpha | one |' \
+      'editable goal line' '<!-- EDITABLE:END -->' >"${AGENTS}/${f}"
+  done
+  snapshot_pristine "${AGENTS}/probe.md"
+  cp -p -- "${AGENTS}/sibling.md" "${WORK}/sibling.snapshot"
+
+  # The first '+++ ' line names the row's own target; the header pair git honours
+  # names the sibling, which no before-image of this transaction covers.
+  local diff='+++ b/probe.md
+--- a/sibling.md
++++ b/sibling.md
+@@ -6,1 +6,2 @@
++injected into the sibling
+ |---|---|'
+  write_proposal_row "${AGENTS}/probe.md" "probe-decoy" "${diff}"
+  run_apply
+
+  grep -q '"verdict":"foreign_target"' "$(applied_log_path)"
+  cmp -s "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  cmp -s "${WORK}/sibling.snapshot" "${AGENTS}/sibling.md"
 }
 
 # ---------------------------------------------------------------------------

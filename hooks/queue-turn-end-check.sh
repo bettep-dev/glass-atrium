@@ -147,7 +147,7 @@ set_tool_turn() {
   pattern="(^|[[:space:]/\"'])${cli//./\\.}[\"']?[[:space:]]+record([[:space:]]|$)"
   if [[ "${is_shadowed}" == false ]]; then tool="mcp__${QUEUE_MCP_SERVER_NAME}__"; fi
   # the server's record tool, or its post tool flagged as the turn's last act: the turn's one unrefused post, sent alone
-  found="$(python3 -I "${TURN_READER}" turn "$1" 2>/dev/null \
+  found="$(python3 -I -S "${TURN_READER}" turn "$1" 2>/dev/null \
     | jq -r --arg tool "${tool}" --arg pattern "${pattern}" \
       '[.status, (.turn | strings // ""), (.started | strings // ""), (.tools == true | tostring),
         (($tool != "" and (.last_tool.name == $tool + "record"

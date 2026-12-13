@@ -27,6 +27,8 @@ import {
 } from "../architecture/live-overlay.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { getUpdateStatus } from "../update-status.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
+import { getMonitorPort } from "../monitor-port.js";
 import type {
   CostTimeseriesPoint,
   CostTimeseriesPriorWindow,
@@ -88,7 +90,8 @@ export async function registerDashboardRoutes(app: FastifyInstance): Promise<voi
   app.get("/api/dashboard/update-status", handleUpdateStatus);
   // P3-T3 self-update control plane — kept INSIDE this registrar (routes/index.ts
   // barrel-registers only registerDashboardRoutes, never edited).
-  app.post("/api/dashboard/update", handleUpdate);
+  // Owner-only: self-update runs install code, so only the monitor page may start it.
+  app.post("/api/dashboard/update", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleUpdate);
   app.get("/api/dashboard/update-job", handleUpdateJob);
 }
 

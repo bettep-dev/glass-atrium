@@ -183,6 +183,33 @@ _git_txn_diff_header_basename() {
   '
 }
 
+# _git_txn_count_orphan_headers — count '--- ' / '+++ ' header lines that sit
+# OUTSIDE a hunk body and are NOT one half of an adjacent '--- ' -> '+++ ' pair.
+# WHY: the two helpers above read headers by their own rules — the count wants an
+# adjacent pair, the basename takes the FIRST '+++ ' line. A lone '+++ b/<target>'
+# placed ahead of the real pair satisfies both (1 pair, basename == target) while
+# the patch reader takes the real pair, which may name ANOTHER file: the write
+# lands outside the before-image and outside verify. A well-formed single-file
+# diff has no such line, so any orphan is malformed input.
+# Hunk bodies are skipped: there a line starting '--- ' / '+++ ' is a removed /
+# added content line (the daemon applies with --recount, under which a body runs
+# to the next '@@ ' or 'diff ' line). Git-free by design (awk only) — this lib is
+# shared with the updater, whose "diff" slot carries a candidate path.
+# Arg: $1 diff text. Echoes the count.
+_git_txn_count_orphan_headers() {
+  local diff="$1"
+  printf '%s\n' "${diff}" | awk '
+    function close_pending() { if (pending) orphans++; pending = 0 }
+    /^@@ /   { close_pending(); in_hunk = 1; next }
+    /^diff / { close_pending(); in_hunk = 0; next }
+    in_hunk  { next }
+    /^--- /  { close_pending(); pending = 1; next }
+    /^\+\+\+ / { if (pending) pending = 0; else orphans++; next }
+    { close_pending() }
+    END { close_pending(); print orphans + 0 }
+  '
+}
+
 # _git_txn_capture_before_image — copy the single real target into the
 # caller-provided backup dir and verify the copy exists + is readable BEFORE any
 # apply touches the live file. Args: $1 real_target, $2 backup_dir, $3
@@ -328,6 +355,20 @@ git_txn_apply() {
   if [[ -n "${diff_basename}" && "${diff_basename}" != "${target_basename}" ]]; then
     printf 'git-txn: diff +++ header targets "%s" but transaction target is "%s" — wrong-file diff rejected before apply (target=%s install_root=%s)\n' \
       "${diff_basename}" "${target_basename}" "${target}" "${install_root}" >&2
+    GIT_TXN_RC="${GIT_TXN_APPLY_FAIL}"
+    return 0
+  fi
+
+  # -- Orphan-header guard. Both guards above trust header lines they select by
+  #    their own rules; a '--- ' / '+++ ' line outside a hunk body that is not one
+  #    half of an adjacent pair is a decoy for exactly those rules (see
+  #    _git_txn_count_orphan_headers). Rejected BEFORE any file is touched, same
+  #    APPLY_FAIL bucket as the two malformed-input cases above.
+  local n_orphans
+  n_orphans="$(_git_txn_count_orphan_headers "${diff}")"
+  if [[ "${n_orphans:-0}" -gt 0 ]]; then
+    printf 'git-txn: %s orphan file-header line(s) outside any hunk — a header the guards read and the patch reader does not; rejected before apply (target=%s install_root=%s)\n' \
+      "${n_orphans}" "${target}" "${install_root}" >&2
     GIT_TXN_RC="${GIT_TXN_APPLY_FAIL}"
     return 0
   fi

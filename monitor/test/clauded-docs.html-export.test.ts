@@ -449,13 +449,14 @@ test("both Chromium paths of renderSelfContainedHtml wait in the render line, so
 test("both export routes answer 503 export_busy with a retry hint while the render line is full", LINE_TEST_OPTIONS, async () => {
   const { id } = await postHtmlDoc(makeTitle("line-full-route"), makePreOnlyMermaidBody("line-full-route", MERMAID_V11_SRC));
   const requests = [
-    { name: "single export", method: "GET", url: `/api/clauded-docs/${id}/html-export`, payload: undefined },
-    { name: "multi export", method: "POST", url: "/api/clauded-docs/html-export", payload: { ids: [id] } },
+    { name: "single export", method: "GET", url: `/api/clauded-docs/${id}/html-export`, headers: {}, payload: undefined },
+    // the page-origin hook gates the multi export: the monitor page sends same-origin fetch metadata, so this row does too
+    { name: "multi export", method: "POST", url: "/api/clauded-docs/html-export", headers: { "sec-fetch-site": "same-origin" }, payload: { ids: [id] } },
   ] as const;
   const release = holdRenderLine(RENDER_LINE.MAX_LENGTH);
   try {
     for (const request of requests) {
-      const res = await app.inject({ method: request.method, url: request.url, payload: request.payload });
+      const res = await app.inject({ method: request.method, url: request.url, headers: request.headers, payload: request.payload });
       assert.deepStrictEqual([res.statusCode, res.json(), res.headers["retry-after"]], [503, { error: "export_busy" }, "5"], request.name);
     }
   } finally {

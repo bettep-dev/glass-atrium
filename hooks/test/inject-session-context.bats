@@ -503,6 +503,37 @@ seed_full_context() {
   }
 }
 
+@test "a curl config file in the home directory never diverts the open-plan list" {
+  seed_open_plans '{"total":1,"rows":[
+    {"id":40619,"title":"Plan — reconcile and close","doc_status":"implementing","last_status_model":null}],
+    '"${OPEN_STAGES_FILTER}"'}'
+  printf 'output = "%s"\n' "${SANDBOX}/diverted" >"${FAKE_HOME}/.curlrc"
+  run env -u CURL_HOME -u XDG_CONFIG_HOME HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  [[ "${status}" -eq 0 && ! -e "${SANDBOX}/diverted" ]] \
+    && printf '%s\n' "${output}" | grep -qxF -- '- clauded-docs/40619 · implementing · Plan — reconcile and close' || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
+@test "the open-plan request reads no curl config and goes through no proxy" {
+  local stub="${SANDBOX}/bin" log="${SANDBOX}/curl.log"
+  mkdir -p "${stub}"
+  # shellcheck disable=SC2016  # $* and CURL_LOG expand inside the stub, not here
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$*" >>"${CURL_LOG}"' \
+    "printf '%s\\n' '{\"total\":0,\"rows\":[],${OPEN_STAGES_FILTER}}'" >"${stub}/curl"
+  chmod +x "${stub}/curl"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" CURL_LOG="${log}" PATH="${stub}:${PATH}" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  # curl honours -q only as its first argument
+  [[ "${status}" -eq 0 && -f "${log}" && "$(head -n 1 -- "${log}")" == "-q --noproxy * "* ]] || {
+    echo "exit ${status}: $(cat -- "${log}" 2>/dev/null)"
+    return 1
+  }
+}
+
 @test "canary: session-start envelope → canary glyph on stdout exactly once" {
   run_hook
   [[ "${status}" -eq 0 ]] || return 1
@@ -598,11 +629,36 @@ record_integrity_verdict() {
     IFS='|' read -r name verdict touch want <<<"${row}"
     if ga_guard_path "${FAKE_HOME}"; then rm -rf -- "${FAKE_HOME:?}/.glass-atrium/data"; fi
     [[ -z "${verdict}" ]] || record_integrity_verdict "${verdict}"
-    [[ -z "${touch}" ]] || touch -t 209901010000 "${SANDBOX}/ga/${touch}"
+    # ctime has one-second grain on some filesystems: step past the verdict's second before the change
+    [[ -z "${touch}" ]] || { sleep 1; touch -t 209901010000 "${SANDBOX}/ga/${touch}"; }
     run_hook
     [[ "${status}" -eq 0 && "${output}" == *"${want}"* ]] || {
       echo "${name}: status ${status}, no '${want}' in: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
       return 1
     }
   done
+}
+
+@test "an edited tracked file back-dated with touch is still named as changed since" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  sleep 1
+  printf 'exit 1\n' >"${SANDBOX}/ga/hooks/hook-a.sh"
+  touch -t 200001010000 "${SANDBOX}/ga/hooks/hook-a.sh" "${SANDBOX}/ga/hooks"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"tracked file(s) changed since"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
+}
+
+@test "a verdict re-dated past its recorded stamp reads as re-dated, never clean" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  touch -t 209901010000 "${FAKE_HOME}/.glass-atrium/data/integrity/last-verdict"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[INTEGRITY] the verdict file was re-dated"* && "${output}" != *"clean at the last check"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
 }

@@ -15,6 +15,7 @@ CORE="${GA}/lib/ga-env.sh"
 # convenience — the set membership must name, so a vanished binding fails by name.
 SECURITY_CRITICAL_HOOKS=(
   block-dangerous-commands.sh
+  block-owner-impersonation.sh
   detect-secret-file-write.sh
   validate-pre-write-raw.sh
   validate-prompt.sh
