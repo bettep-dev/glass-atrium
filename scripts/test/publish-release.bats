@@ -9,6 +9,7 @@
 #   * dirty tree (staged only)   -> exit 7
 #   * --tag != v<version>        -> exit 7
 #   * the existing generate-manifest --check gate is preserved (runs first)
+#   * install.sh is staged beside the manifest and bundle, and named in the upload
 # Hermetic: per-test standalone git repo under a pwd -P temp root, with COPIES of the
 # real scripts at <sandbox>/scripts/ so their BASH_SOURCE-derived GA_ROOT resolves to
 # the sandbox, never the live ~/.glass-atrium tree. A gh stub satisfies the publish
@@ -58,6 +59,8 @@ setup() {
   # WITHOUT perturbing the --check gate.
   printf '# agent alpha\n' >"${WORK}/agents/alpha.md"
   printf 'release notes scratch\n' >"${WORK}/notes.txt"
+  # The repo-root bootstrap every release carries as an asset (outside SCOPE_PATHS too).
+  printf '#!/usr/bin/env bash\necho sandbox installer\n' >"${WORK}/install.sh"
 
   # Seed the minimal manifest the generator refuses to regenerate without
   # (files/hashes start empty, then get stamped).
@@ -104,6 +107,36 @@ teardown() {
   [[ "${output}" == *"DRY RUN"* ]] || return 1
   # The staged bundle IS built on the happy path (gate passed).
   [[ -f "${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz" ]] || return 1
+}
+
+@test "publish: install.sh is staged byte-identical and named in the upload command" {
+  run "${SCRIPT}" publish --out "${OUT}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  cmp -s "${WORK}/install.sh" "${OUT}/install.sh" || return 1
+  # The out dir holds exactly the three release assets.
+  local staged
+  staged="$(cd -- "${OUT}" && ls | LC_ALL=C sort | paste -sd' ' -)"
+  [[ "${staged}" == "glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz install.sh manifest.json" ]] \
+    || { echo "staged: ${staged}"; return 1; }
+  [[ "${output}" == *"gh release create v${MANIFEST_VERSION} "*" ${OUT}/manifest.json ${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz ${OUT}/install.sh" ]] \
+    || { echo "${output}"; return 1; }
+}
+
+@test "publish --replace-assets: the dry run names install.sh with the other two assets" {
+  run "${SCRIPT}" publish --replace-assets --out "${OUT}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"--clobber ${OUT}/manifest.json ${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz ${OUT}/install.sh" ]] \
+    || { echo "${output}"; return 1; }
+}
+
+@test "build: a tree without install.sh is refused (exit 3) before any asset is staged" {
+  git -C "${WORK}" rm -q install.sh
+  git -C "${WORK}" commit -qm 'drop the installer'
+
+  run "${SCRIPT}" build --out "${OUT}"
+  [[ "${status}" -eq 3 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"installer not found"* ]] || return 1
+  [[ ! -e "${OUT}" ]] || return 1
 }
 
 @test "publish: dirty working tree (unstaged) -> consistency gate exit 7" {
