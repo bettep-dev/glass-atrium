@@ -428,15 +428,23 @@ dispatch_stubs_limit() {
   [[ "${stderr}" == "blocked on stop" ]] || return 1
 }
 
-@test "time limit: a hook that ignores the stop is killed, and the dispatcher still answers" {
+@test "time limit: hooks that ignore the stop are killed, and the dispatcher still answers" {
   stub a.sh <<<'cat >/dev/null; trap "" TERM; while :; do sleep 1; done'
   stub b.sh <<<'cat >/dev/null; echo "blocked by b" >&2; exit 2'
-  bindings "PreToolUse|a.sh|Bash" "PreToolUse|b.sh|Bash"
+  stub c.sh <<<'cat >/dev/null; trap "" TERM; while :; do sleep 1; done'
+  bindings "PreToolUse|a.sh|Bash" "PreToolUse|b.sh|Bash" "PreToolUse|c.sh|Bash"
+  local start end
+  start="$(date +%s)"
   dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 1
+  end="$(date +%s)"
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"${output}")" == "deny" ]] || return 1
-  [[ "$(jq -r '.systemMessage' <<<"${output}")" == "a.sh hook failed: timed out after 1 s" ]] || {
+  [[ "$(jq -r '.systemMessage' <<<"${output}")" == "a.sh hook failed: timed out after 1 s"$'\n'"c.sh hook failed: timed out after 1 s" ]] || {
     echo "got: ${output}"
+    return 1
+  }
+  (((end - start) <= 10)) || {
+    echo "took $((end - start))s with a 1s limit"
     return 1
   }
 }

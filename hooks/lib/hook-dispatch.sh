@@ -404,6 +404,7 @@ _hook_dispatch_cat_stderr() {
 # SIGTERM, and SIGKILL two seconds later if it is still there. _hook_dispatch_unwatch ends it early.
 _hook_dispatch_watch() {
   local limit="$1" work="$2" pid i=0 late="" naps
+  local IFS=$' \t\n' # the pid lists below are split on spaces and newlines
   shift 2
   # jobs -p, not $!: a stop that lands between a sleep's start and the next line still finds it
   trap 'naps="$(jobs -p)"; [[ -z "${naps}" ]] || kill ${naps} 2>/dev/null; exit 0' TERM
