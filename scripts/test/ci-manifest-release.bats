@@ -4,6 +4,8 @@
 # repo holding a copy of the generator: gate-doctor reports drift as a warning and stays green,
 # the jobs that read the manifest regenerate it in the workspace, and the release job regenerates
 # it from the tagged tree carrying forward the last published asset, then verifies it.
+# The release rows also hold the asset set together: what the build stages, what the provenance
+# step attests and what the Release uploads are the same three files, install.sh among them.
 # Repo-only, like the other ci-*.bats suites; `gh` is a stub, nothing reaches the network.
 #
 # Run via: bats scripts/test/ci-manifest-release.bats
@@ -95,6 +97,7 @@ case "$1 $2" in
     done
     exit 2
     ;;
+  "release create") exit 0 ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 STUB
@@ -115,6 +118,49 @@ make_release_history() {
   git -C "${REPO}" rm -q rules/beta.md
   printf '# agent alpha, edited\n' >"${REPO}/agents/alpha.md"
   git -C "${REPO}" commit -qam drop-beta
+}
+
+# Add the release builder and a repo-root install.sh to the sandbox repo, then commit a current
+# manifest, so the release job's build step runs for real. Sets VERSION (the manifest version).
+add_release_builder() {
+  cp "${GA}/scripts/publish-release.sh" "${REPO}/scripts/"
+  cp "${GA}/scripts/lib/atrium-config.sh" "${REPO}/scripts/lib/"
+  printf '#!/usr/bin/env bash\necho sandbox installer\n' >"${REPO}/install.sh"
+  git -C "${REPO}" add -A
+  git -C "${REPO}" commit -qm release-builder
+  "${REPO}/scripts/generate-manifest.sh" >/dev/null || return 1
+  git -C "${REPO}" commit -qam manifest-with-builder
+  VERSION="$(jq -r '.version' "${REPO}/manifest.json")"
+}
+
+# One name per line: the files in the release staging dir.
+get_staged_assets() {
+  (cd -- "${WORK}/runner/release" && ls) | LC_ALL=C sort
+}
+
+# One name per line: the provenance step's subject-path entries, the bundle glob resolved to <version>.
+get_attested_assets() {
+  awk -v version="$1" '
+    in_subjects {
+      match($0, /^[[:space:]]*/)
+      if ($0 !~ /^[[:space:]]*$/ && RLENGTH <= key_indent) exit
+      if (NF == 0) next
+      name = $NF
+      sub(/^.*\//, "", name)
+      sub(/\*/, version, name)
+      print name
+      next
+    }
+    /^[[:space:]]*subject-path:[[:space:]]*\|[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/); key_indent = RLENGTH; in_subjects = 1
+    }
+  ' "${RELEASE_YML}" | LC_ALL=C sort
+}
+
+# One name per line: the asset files the recorded `gh release create` call was given.
+get_uploaded_assets() {
+  grep -F "release create" "${GH_LOG}" | tr ' ' '\n' \
+    | sed -n "s|^${WORK}/runner/release/||p" | LC_ALL=C sort
 }
 
 @test "gate-doctor drift step: a current manifest passes with no annotation" {
@@ -230,4 +276,38 @@ make_release_history() {
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   run_step "${RELEASE_YML}" verify-manifest
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "release: install.sh is staged from the tagged tree, attested and uploaded with the manifest and bundle" {
+  write_gh_stub
+  add_release_builder
+  local want staged attested uploaded
+  want="$(printf '%s\n' "glass-atrium-bundle-${VERSION}.tar.gz" install.sh manifest.json)"
+
+  run_step "${RELEASE_YML}" build-assets
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  staged="$(get_staged_assets)"
+  [[ "${staged}" == "${want}" ]] || { echo "staged: ${staged}"; return 1; }
+  cmp -s "${REPO}/install.sh" "${WORK}/runner/release/install.sh" || return 1
+
+  run_step "${RELEASE_YML}" verify-installer
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+
+  attested="$(get_attested_assets "${VERSION}")"
+  [[ "${attested}" == "${want}" ]] || { echo "attested: ${attested}"; return 1; }
+
+  GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" create-release
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  uploaded="$(get_uploaded_assets)"
+  [[ "${uploaded}" == "${want}" ]] || { echo "uploaded: ${uploaded}"; cat "${GH_LOG}"; return 1; }
+}
+
+@test "release: a staged install.sh that is not the tagged commit's stops the job" {
+  add_release_builder
+  run_step "${RELEASE_YML}" build-assets
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  printf 'echo edited after staging\n' >>"${WORK}/runner/release/install.sh"
+  run_step "${RELEASE_YML}" verify-installer
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"FATAL: the staged install.sh differs"* ]] || { echo "${output}"; return 1; }
 }
