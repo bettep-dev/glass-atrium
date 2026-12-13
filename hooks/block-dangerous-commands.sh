@@ -43,16 +43,25 @@ INPUT=$(hook_read_input)
 hook_require_python3_unless_empty "${INPUT}" "SEC-010" \
   "Dangerous-command gate unavailable: python3 is required to parse hook input"
 
+# An envelope that is not a JSON object would read as an empty command (a silent allow): refuse it.
+# shellcheck disable=SC2310  # predicate calls
+if ! hook_input_is_empty "${INPUT}" && ! hook_input_parses "${INPUT}"; then
+  emit_error "SEC-010" "block" "Dangerous-command gate: hook input is not a readable JSON object" \
+    "Retry the command; a malformed hook envelope is refused rather than read as an empty command" "{}"
+  exit 2
+fi
 CMD=$(hook_get_tool_input "${INPUT}" "command")
 
 # Wipe-target set consumed by the order-robust rm flag-run row:
 # root · /* · tilde · $HOME / ${HOME} (optionally double-quoted) · cwd dot · dot-dot.
 # shellcheck disable=SC2016  # literal \$ in an ERE — matches the $HOME text, never expands
 readonly RM_TARGETS='(/($|[^a-zA-Z])|/\*|~|"?\$\{?HOME\}?|\.\s*$|\.\.)'
-# Order-robust rm flag-run: any flag order/split, ≥1 r/R flag, optional -- end-of-options marker before
-# the target, RM_TARGETS target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general
-# row alone matches every wipe target above, including the -- form).
-readonly RM_WIPE_PATTERN='rm\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*(--\s+)?'"${RM_TARGETS}"
+# Order-robust rm flag-run: any flag order/split, ≥1 r/R flag (or --recursive), long options such as
+# --no-preserve-root anywhere in the run, optional -- end-of-options marker before the target, RM_TARGETS
+# target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general row alone matches every
+# wipe target above, including the -- form).
+readonly RM_FLAG='(-[a-zA-Z]+\s+|--[a-zA-Z][a-zA-Z-]*\s+)'
+readonly RM_WIPE_PATTERN='rm\s+'"${RM_FLAG}"'*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+'"${RM_FLAG}"'*(--\s+)?'"${RM_TARGETS}"
 
 # One `name=pattern` row per deletion heuristic, folded into a single ERE alternation below;
 # the name is the only command-derived datum the block output carries.
@@ -60,7 +69,8 @@ readonly RM_WIPE_PATTERN='rm\s+(-[a-zA-Z]+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA
 DANGEROUS_PATTERNS=(
   "rm-wipe=${RM_WIPE_PATTERN}"
   'dd-if=dd\s+if='
-  'mkfs=mkfs\.'
+  'dd-of=dd\s+([^;&|]*\s)?of=/dev/'
+  'mkfs=mkfs\.|mkfs\s+(-|/dev/)'
 )
 
 # Top-level `|` is the lowest ERE precedence, so each row's internal groups stay intact.
@@ -73,7 +83,7 @@ done
 # A judge failure of any kind, an unreadable judge file included, is status 1. Args: $1=command text
 is_trash_only_rm() {
   local residual
-  residual="$(python3 -I "${BASH_SOURCE%/*}/lib/trash_rm.py" <<<"${1}")" || return 1
+  residual="$(python3 -I -S "${BASH_SOURCE%/*}/lib/trash_rm.py" <<<"${1}")" || return 1
   # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
   if printf '%s' "${residual}" | drain_after grep -qE "${RM_WIPE_PATTERN}"; then
     return 1

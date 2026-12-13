@@ -66,7 +66,7 @@ case "${ext}" in
     command -v node >/dev/null 2>&1 || exit 0
     checker=(node --check)
     ;;
-  py) checker=(python3 -m py_compile) ;;
+  py) checker=(python3 -I -S -m py_compile) ;;
   *) exit 0 ;;
 esac
 
@@ -147,7 +147,7 @@ PY
 )"
 
 rc=0
-printf '%s' "${INPUT}" | python3 -c "${EFFECTIVE_PY}" "${src_file}" || rc=$?
+printf '%s' "${INPUT}" | python3 -I -S -c "${EFFECTIVE_PY}" "${src_file}" || rc=$?
 # Skip (3) or any internal failure → allow.
 [[ "${rc}" -eq 0 ]] || exit 0
 [[ -f "${src_file}" ]] || exit 0

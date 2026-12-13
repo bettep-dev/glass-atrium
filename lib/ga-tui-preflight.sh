@@ -1321,7 +1321,14 @@ EOF
     # is idempotent (\gexec NOT-EXISTS guard + ON_ERROR_STOP=1), so a re-run over an existing role is
     # a safe no-op and a truly-down server fails loudly rather than being silently skipped.
     if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
-      preflight_run_or_bail_framed "postgres: create superuser role" "$(ga_cmd_pg_create_role)" || return $?
+      preflight_run_or_bail_framed "postgres: create database role" "$(ga_cmd_pg_create_role)" || return $?
+    fi
+    # (4b) I2-1 — a cluster another local user can log in to without a password (trust over TCP, or over
+    # a socket others may open) is restricted to this user: peer socket only, TCP off, socket 0700.
+    # ga_pg_harden changes only the brew cluster GA manages holding only GA databases, else it prints the
+    # steps; UNCOUNTED extra step like initdb (clamp-absorbed).
+    if [[ "$(ga_detect_pg_exposure)" == exposed:* ]]; then
+      preflight_run_or_bail_framed "postgres: restrict logins to this user" "ga_pg_harden" || return $?
     fi
 
     # (5) claude CLI — native installer FIRST (curl|sh -> ~/.local/bin/claude), npm -g
@@ -1575,7 +1582,17 @@ EOF
     pg_role_verdict="$(ga_detect_postgres_role)"
     stop_idle_spinner
     if [[ "${pg_role_verdict}" != "present" ]]; then
-      preflight_panel_step_or_bail "postgres: create superuser role" "" "$(ga_cmd_pg_create_role)" || return $?
+      preflight_panel_step_or_bail "postgres: create database role" "" "$(ga_cmd_pg_create_role)" || return $?
+    fi
+    # (4b) I2-1 — owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
+    local pg_exposure_verdict
+    STEP_INDEX="${STEP_INDEX:-0}"
+    STEP_BAR_CUR="$(build_run_bar)"
+    start_idle_spinner "Resolving PostgreSQL"
+    pg_exposure_verdict="$(ga_detect_pg_exposure)"
+    stop_idle_spinner
+    if [[ "${pg_exposure_verdict}" == exposed:* ]]; then
+      preflight_panel_step_or_bail "postgres: restrict logins to this user" "" "ga_pg_harden" || return $?
     fi
 
     # (5) claude CLI — native installer FIRST, npm fallback — framed panel step.

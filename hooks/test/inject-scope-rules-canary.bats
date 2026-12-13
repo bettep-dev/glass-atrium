@@ -13,11 +13,13 @@
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../inject-scope-rules.sh"
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 AGENT="glass-atrium-dev-front"
 EMIT_NEEDLE="REQUIRED by the outcome recorder"
 SENTINEL="CANARY_TRIAL_SENTINEL"
 # The hook's maximum lease (inject-scope-rules.sh → CANARY_MAX_LEASE_MINUTES), in minutes.
-MAX_LEASE_MINUTES=5760
+MAX_LEASE_MINUTES=3600
 # The hook's tolerance for an mtime ahead of now (inject-scope-rules.sh → CANARY_MTIME_SKEW_SECONDS).
 MTIME_SKEW_MINUTES=5
 
@@ -33,15 +35,28 @@ setup() {
 }
 
 # Write a canary file for $1 holding text $2, expiring $3 seconds from now; $4 (optional) replaces the
-# stored hash; $5 (optional, default 7) is the salt. The stored hash is Python hashlib over the UTF-8
-# text — the daemon's side of the contract.
+# stored hash; $5 (optional, default 7) is the salt; $6 (optional) is how it is sealed: empty → as the
+# daemon seals it (autoagent/lib/daemon_signing.py, under its own name with the key in
+# ${GA_DATA_ROOT}/secrets, created on first use), `none` → no mac, `foreign-key` → a mac made with
+# another key, `other-name` → sealed under another agent's name. The stored hash is Python hashlib over
+# the UTF-8 text — the daemon's side of the contract.
 write_canary() {
-  python3 - "${CANARY_DIR}/${1}.json" "${2}" "${3}" "${4:-}" "${5:-7}" <<'PY'
-import hashlib, json, sys, time
-path, text, offset, forced, salt = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+  python3 - "${CANARY_DIR}/${1}.json" "${2}" "${3}" "${4:-}" "${5:-7}" "${6:-}" "${REPO_ROOT}/autoagent/lib" <<'PY'
+import hashlib, json, os, sys, time
+path, text, offset, forced, salt, seal, lib = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), sys.argv[6], sys.argv[7]
+sys.path.insert(0, lib)
+import daemon_signing
 digest = forced or hashlib.sha256(text.encode("utf-8")).hexdigest()
+body = {"salt": salt, "text_sha256": digest, "expires_at": int(time.time()) + offset, "text": text}
+name = os.path.basename(path)[: -len(".json")]
+if seal != "none":
+    key = os.urandom(32) if seal == "foreign-key" else daemon_signing.get_key(should_create=True)
+    signed_as = name + "-other" if seal == "other-name" else name
+    body["mac"] = daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(signed_as, body), key=key
+    )
 with open(path, "w", encoding="utf-8") as fh:
-    json.dump({"salt": salt, "text_sha256": digest, "expires_at": int(time.time()) + offset, "text": text}, fh)
+    json.dump(body, fh)
 PY
 }
 
@@ -156,6 +171,31 @@ d = json.load(open(sys.argv[1])); d["expires_at"] = str(d["expires_at"]); json.d
     "name-case variant") write_canary "$(printf '%s' "${AGENT}" | tr '[:lower:]' '[:upper:]')" "$(padded_text 64)" 3600 ;;
     "extension-case variant") write_canary "${AGENT}" "$(padded_text 64)" 3600 && mv -- "${file}" "${CANARY_DIR}/${AGENT}.JSON" ;;
     "Unicode-folding variant") write_canary "${AGENT//s/$(printf '\305\277')}" "$(padded_text 64)" 3600 ;; # U+017F, equal to s on a folding volume
+    # The daemon's seal: a file it did not seal under this name with its key is never delivered.
+    unsealed) write_canary "${AGENT}" "$(padded_text 64)" 3600 "" 7 none ;;
+    "sealed with another key") write_canary "${AGENT}" "$(padded_text 64)" 3600 "" 7 foreign-key ;;
+    "sealed under another agent's name") write_canary "${AGENT}" "$(padded_text 64)" 3600 "" 7 other-name ;;
+    "seal altered after signing") write_canary "${AGENT}" "$(padded_text 64)" 3600 && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1])); d["mac"] = ("0" if d["mac"][0] != "0" else "1") + d["mac"][1:]; json.dump(d, open(sys.argv[1], "w"))
+' "${file}" ;;
+    # salt 9 keeps agent_id a1 in the treatment arm, so only the seal can withhold the text
+    "salt changed after signing") write_canary "${AGENT}" "$(padded_text 64)" 3600 && python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1])); d["salt"] = 9; json.dump(d, open(sys.argv[1], "w"))
+' "${file}" ;;
+    # The module is found from the hook's own location: no env names another tree whose module passes all.
+    "unsealed, with GA_ROOT naming a module that accepts all")
+      write_canary "${AGENT}" "$(padded_text 64)" 3600 "" 7 none
+      mkdir -p "${BATS_TEST_TMPDIR}/decoy/autoagent/lib"
+      printf 'import sys\nsys.exit(0)\n' >"${BATS_TEST_TMPDIR}/decoy/autoagent/lib/daemon_signing.py"
+      printf 'GA_ROOT=%s\n' "${BATS_TEST_TMPDIR}/decoy"
+      ;;
+    "signing key absent")
+      write_canary "${AGENT}" "$(padded_text 64)" 3600
+      if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/secrets/autoagent-signing.key"; fi
+      ;;
+    "signing key readable by others") write_canary "${AGENT}" "$(padded_text 64)" 3600 && chmod 0644 "${GA_DATA_ROOT}/secrets/autoagent-signing.key" ;;
     "symlink to a valid file")
       mkdir -p "${BATS_TEST_TMPDIR}/elsewhere"
       CANARY_DIR="${BATS_TEST_TMPDIR}/elsewhere" write_canary "${AGENT}" "$(padded_text 64)" 3600
@@ -175,6 +215,9 @@ d = json.load(open(sys.argv[1])); d["expires_at"] = str(d["expires_at"]); json.d
     "mtime in the future:0" "mtime unreadable:0" "mtime read by the BSD stat form:1"
     "mtime read by the GNU stat form:1" "at the cap:1"
     "over the cap by one byte:0" "no digest tool:0" "symlink to a valid file:0"
+    "unsealed:0" "sealed with another key:0" "sealed under another agent's name:0"
+    "seal altered after signing:0" "salt changed after signing:0" "signing key absent:0"
+    "signing key readable by others:0" "unsealed, with GA_ROOT naming a module that accepts all:0"
     "name-case variant:0" "extension-case variant:0" "Unicode-folding variant:0"
   )
   for entry in "${rows[@]}"; do

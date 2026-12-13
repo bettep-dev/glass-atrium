@@ -20,6 +20,8 @@ import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js"
 import { BIGM_PROBE_SQL } from "../src/server/clauded-docs/search-sql.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
 // Common marker for rows this suite creates — cleanup LIKE-deletes by this marker title ·
 // after() hook scrubs even when try/finally is interrupted.
 const SUITE_MARKER = `route-test-${randomUUID()}`;
@@ -1241,6 +1243,7 @@ async function makeGroup(
   const groupRes = await appInst.inject({
     method: "POST",
     url: "/api/clauded-docs/group",
+    headers: PAGE_HEADERS,
     payload: { member_ids: ids },
   });
   assert.strictEqual(groupRes.statusCode, 200, "group POST 200");
@@ -1267,6 +1270,7 @@ test("PATCH .../group/:rootId/reorder: 0-based reassignment + within-group GET o
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
+      headers: PAGE_HEADERS,
       payload: { ordered_ids: shuffled },
     });
     assert.strictEqual(res.statusCode, 200, "reorder 200");
@@ -1298,6 +1302,7 @@ test("PATCH .../group/:rootId/reorder: ordered_ids containing an outside id → 
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
+      headers: PAGE_HEADERS,
       // Mix in an id not in the group (999999999) — violates set equality.
       payload: { ordered_ids: [...memberIds, 999999999] },
     });
@@ -1314,6 +1319,7 @@ test("PATCH .../group/:rootId/reorder: some members missing → 400 invalid_body
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
+      headers: PAGE_HEADERS,
       // List only 2 of the 3 members — partial ordering blocked.
       payload: { ordered_ids: [memberIds[0], memberIds[1]] },
     });
@@ -1330,6 +1336,7 @@ test("PATCH .../group/:rootId/reorder: duplicate id → 400 invalid_body", async
     const res = await app.inject({
       method: "PATCH",
       url: `/api/clauded-docs/group/${rootId}/reorder`,
+      headers: PAGE_HEADERS,
       payload: { ordered_ids: [memberIds[0], memberIds[0]] },
     });
     assert.strictEqual(res.statusCode, 400, "duplicate id → 400");
@@ -1343,6 +1350,7 @@ test("PATCH .../group/:rootId/reorder: nonexistent/empty group rootId → 404 no
   const res = await app.inject({
     method: "PATCH",
     url: `/api/clauded-docs/group/999999999/reorder`,
+    headers: PAGE_HEADERS,
     payload: { ordered_ids: [1] },
   });
   assert.strictEqual(res.statusCode, 404, "empty group → 404");
@@ -1580,7 +1588,7 @@ test("PUT /api/clauded-docs/:id: a stale expected_hash answers 409 hash_conflict
 test("POST /api/clauded-docs/group: a request naming a missing id answers 404 and regroups none of the ids that exist", async () => {
   const [first, second] = [await createDocOrFail("group-missing-a"), await createDocOrFail("group-missing-b")];
   const missingId = 2_000_000_000;
-  const res = await app.inject({ method: "POST", url: "/api/clauded-docs/group", payload: { member_ids: [first.id, second.id, missingId] } });
+  const res = await app.inject({ method: "POST", url: "/api/clauded-docs/group", headers: PAGE_HEADERS, payload: { member_ids: [first.id, second.id, missingId] } });
   assert.deepStrictEqual(
     [res.statusCode, res.json(), await getFolderId(first.id), await getFolderId(second.id)],
     [404, { error: "members_not_found", missing_ids: [missingId] }, null, null],
@@ -1589,9 +1597,9 @@ test("POST /api/clauded-docs/group: a request naming a missing id answers 404 an
 
 test("POST /api/clauded-docs/group: a member pulled out of a two-member group leaves the other one ungrouped", async () => {
   const [pulled, left, outsider] = [await createDocOrFail("group-pull-a"), await createDocOrFail("group-pull-b"), await createDocOrFail("group-pull-c")];
-  const first = await app.inject({ method: "POST", url: "/api/clauded-docs/group", payload: { member_ids: [pulled.id, left.id] } });
+  const first = await app.inject({ method: "POST", url: "/api/clauded-docs/group", headers: PAGE_HEADERS, payload: { member_ids: [pulled.id, left.id] } });
   assert.strictEqual(first.statusCode, 200, first.body);
-  const res = await app.inject({ method: "POST", url: "/api/clauded-docs/group", payload: { member_ids: [pulled.id, outsider.id] } });
+  const res = await app.inject({ method: "POST", url: "/api/clauded-docs/group", headers: PAGE_HEADERS, payload: { member_ids: [pulled.id, outsider.id] } });
   assert.strictEqual(res.statusCode, 200, res.body);
   assert.deepStrictEqual(
     [await getFolderId(left.id), await getFolderId(pulled.id), await getFolderId(outsider.id)],
