@@ -151,7 +151,8 @@ provisioned_host() {
 
 # deps SNIPPET — run SNIPPET with lib/ga-deps.sh sourced, on the stub-only PATH.
 deps() {
-  run env -i PATH="${STUB_BIN}" HOME="${SANDBOX}/home" ${GA_PKG_MANAGER:+GA_PKG_MANAGER="${GA_PKG_MANAGER}"} \
+  run env -i PATH="${STUB_BIN}" HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" \
+    ${GA_PKG_MANAGER:+GA_PKG_MANAGER="${GA_PKG_MANAGER}"} \
     bash -c '
       PG_SOCKET="/var/run/postgresql"
       GA_PG_WAIT_TIMEOUT_SECS=2
@@ -235,7 +236,7 @@ calls() { cat "${CALLS}"; }
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/pg_up"
+  rm "${STATE}/pg_up"
   deps 'printf "set=[%s]\n" "$(ga_apt_missing_set)"; ga_apt_bootstrap_needed'
   [[ "${lines[0]}" == "set=[]" && "${lines[1]}" == "yes" ]] || {
     echo "${output}"
@@ -298,7 +299,7 @@ calls() { cat "${CALLS}"; }
 @test "manual set: no package manager, server installed but unreachable, names the socket setting" {
   stub_uname Linux
   provisioned_host
-  rm -f "${STATE}/pg_up"
+  rm "${STATE}/pg_up"
   deps ga_manual_missing_set
   [[ "${#lines[@]}" -eq 1 ]] || {
     echo "${output}"
@@ -341,7 +342,7 @@ calls() { cat "${CALLS}"; }
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/role"
+  rm "${STATE}/role"
   # the invoking user cannot connect without a role, so the server probe is run as a user who can.
   deps 'ga_detect_postgres() { printf "present\n"; }; ga_detect_postgres_role() { printf "absent\n"; }; ga_label_apt_bootstrap'
   [[ "${output}" == "create the PostgreSQL superuser role tester (as the postgres system user)" ]] || {
@@ -397,7 +398,7 @@ stage_postgresql() {
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/pg_up"
+  rm "${STATE}/pg_up"
   deps ga_apt_bootstrap
   [[ "${status}" -eq 0 ]] || {
     echo "status=${status}: ${output}"
@@ -414,7 +415,7 @@ stage_postgresql() {
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/pg_up"
+  rm "${STATE}/pg_up"
   touch "${STATE}/systemctl_fails"
   deps ga_apt_bootstrap
   [[ "${status}" -eq 0 ]]
@@ -429,7 +430,7 @@ stage_postgresql() {
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/pg_up"
+  rm "${STATE}/pg_up"
   touch "${STATE}/systemctl_fails" "${STATE}/service_fails"
   deps ga_apt_bootstrap
   [[ "${status}" -eq 1 ]]
@@ -443,7 +444,7 @@ stage_postgresql() {
   stub_uname Linux
   stub_apt_host
   provisioned_host
-  rm -f "${STATE}/role"
+  rm "${STATE}/role"
   deps ga_apt_bootstrap
   [[ "${status}" -eq 0 ]] || {
     echo "status=${status}: ${output}"

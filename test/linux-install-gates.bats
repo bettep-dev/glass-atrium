@@ -32,7 +32,8 @@ stub_uname() {
 
 # run install.sh with a slash-less release slug: a passed preflight ends at exit 12.
 run_install_preflight() {
-  run env HOME="${SANDBOX}/home" GA_DIR="${SANDBOX}/ga-dir" TMPDIR="${SANDBOX}" \
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" \
+    GA_DIR="${SANDBOX}/ga-dir" TMPDIR="${SANDBOX}" \
     GA_RELEASE_REPO="no-slash-slug" PATH="${STUB_BIN}:${PATH}" /bin/bash "${INSTALL_SH}"
 }
 
@@ -153,7 +154,7 @@ run_clt_detect() {
   for t in bash cat sed head; do
     ln -sf "$(command -v "${t}")" "${STUB_BIN}/${t}"
   done
-  run env -i PATH="${STUB_BIN}" HOME="${SANDBOX}/home" bash -c '
+  run env -i PATH="${STUB_BIN}" HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" bash -c '
     source "$1/lib/ga-deps.sh"
     ga_detect_xcode_clt
   ' _ "${GA}"
@@ -183,7 +184,8 @@ run_clt_detect() {
 # $1 = platform · $2 = SHELL value ("" = unset).
 run_shell_rc() {
   stub_uname "$1"
-  run env HOME="${SANDBOX}/home" SHELL="$2" PATH="${STUB_BIN}:${PATH}" bash -c '
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" SHELL="$2" \
+    PATH="${STUB_BIN}:${PATH}" bash -c '
     source "$1/lib/ga-tui-preflight.sh"
     preflight_shell_rc
   ' _ "${GA}"
@@ -220,7 +222,7 @@ run_shell_rc() {
   for rc in .zshrc .bash_profile .bashrc .profile; do
     printf 'export EDITOR=vi\nexport PATH="/opt/tool/bin:$PATH" # glass-atrium\n' >"${SANDBOX}/home/${rc}"
   done
-  run env HOME="${SANDBOX}/home" bash -c '
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" bash -c '
     log() { :; }
     DRY_RUN=false
     source "$1/lib/ga-core.sh"

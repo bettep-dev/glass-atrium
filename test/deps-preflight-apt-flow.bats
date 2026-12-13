@@ -141,7 +141,8 @@ drive() {
     printf 'printf "rc=%%s\\n" "${rc:-0}"\n'
     printf 'cat "${REC_FILE}"\n'
   } >"${driver}"
-  run env HOME="${SANDBOX}/home" GA_PG_SOCKET="${SANDBOX}/sock" GA_PKG_MANAGER="$1" \
+  run env HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/home/.glass-atrium" \
+    GA_PG_SOCKET="${SANDBOX}/sock" GA_PKG_MANAGER="$1" \
     bash "${driver}" "${LAUNCHER}" "${SANDBOX}" </dev/null
 }
 

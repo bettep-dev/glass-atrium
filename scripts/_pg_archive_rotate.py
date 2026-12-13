@@ -20,7 +20,7 @@ import time
 # The socket-directory setting (GA_PG_SOCKET / the Linux default) reaches libpq as PGHOST when the
 # hook writers' _pg_connect is imported; it lives under hooks/, so pin that directory first. A
 # checkout without it keeps the driver default.
-_HOOKS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, "hooks")
+_HOOKS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
 if _HOOKS_DIR not in sys.path:
     sys.path.insert(0, _HOOKS_DIR)
 try:
