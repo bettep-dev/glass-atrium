@@ -30,6 +30,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The workflow lint notes when a review or planning agent is spawned with a
   `model` option other than its frontmatter pin; the note also reaches the
   model as hook context.
+- `[hooks] dispatch = true` in `config.toml` (off by default) starts one process
+  per PreToolUse and PostToolUse call, which runs that call's hooks, instead of
+  one per hook. Apply it with `glass-atrium wire-hooks` and start a new session;
+  `glass-atrium doctor` reports a switch not applied yet, and
+  `scripts/bench-hook-dispatch.sh` times both wirings on the machine it runs on.
 - `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
   (1 to 30 seconds, default 3) for heavily loaded hosts.
 - `glass-atrium update` refuses, before any file changes (exit 20), a release
