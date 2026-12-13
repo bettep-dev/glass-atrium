@@ -417,7 +417,7 @@ command_objects() {
   local spaced="${TARGET}/my home"
   mkdir -p -- "${spaced}"
   printf '%s\n' '{}' >"${SETTINGS}"
-  HOME="${spaced}" GA_TARGET_HOME="${TARGET}" run "${REAL_GA}" wire-hooks
+  HOME="${spaced}" GA_TARGET_HOME="${TARGET}" GA_DATA_ROOT="${TARGET}/data" run "${REAL_GA}" wire-hooks
   [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"space or shell metacharacter"* ]] || { echo "${output}"; return 1; }
   [[ "$(jq -c . "${SETTINGS}")" == '{}' ]] || { cat "${SETTINGS}"; return 1; }

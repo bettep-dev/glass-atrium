@@ -717,7 +717,7 @@ EOF
   for mode in --apply-only --aggregate-only --full-cycle; do
     # the dated report holds a report from elsewhere, carrying some other nonce
     printf '%s\n' '{"run_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "patches": []}' >"${OUT_JSON}"
-    rm -f -- "${ENVELOPE_LOG}"
+    if ga_guard_path "${ENVELOPE_LOG}"; then rm -f -- "${ENVELOPE_LOG:?}"; fi
     run_driver "${mode}"
     case "${mode}" in
       # no report of their own: the report push never runs, only the run-row write

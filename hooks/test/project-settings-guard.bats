@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# project-settings-guard — a repository's own .claude/settings*.json that switches the harness off (H2-6):
+# project-settings-guard — a repository's own .claude/settings*.json that switches the harness off:
 #   · project_guard_findings names disableAllHooks and the risky env keys, never a value;
 #   · the gates ignore the harness switches and roots such a file sets (hook-utils.sh drops them);
 #   · the SessionStart context carries a loud warning line;
@@ -13,8 +13,9 @@ setup() {
   [[ -f "${GUARD_LIB}" ]] || skip "guard lib not found"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   export HOME="${BATS_TEST_TMPDIR}/home"
+  export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data"
   PROJECT="${BATS_TEST_TMPDIR}/repo"
-  mkdir -p "${HOME}/.claude" "${PROJECT}/.claude"
+  mkdir -p "${HOME}/.claude" "${PROJECT}/.claude" "${GA_DATA_ROOT}/logs"
   export CLAUDE_PROJECT_DIR="${PROJECT}"
 }
 

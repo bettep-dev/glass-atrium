@@ -66,7 +66,7 @@ GIT_ROOT='${WORK}'
 GIT_PATHSPEC='agents/'
 _APPLY_DIR_ARGS=("--directory=agents")
 APPLY_STRATEGY=""
-delete_scratch_files() { command rm -f -- "\$@"; }
+delete_scratch_files() { command rm -f -- "\$@"; } # GA-RM[unvalidatable]: a stub of the script's own guarded helper; its operands are an argument list, never one variable
 emit_log() { printf 'LOG %s\n' "\$1" >&2; }
 ts_now_json() { printf '"t"'; }
 json_escape() { printf '"%s"' "\$(cat)"; }

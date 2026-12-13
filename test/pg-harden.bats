@@ -19,6 +19,9 @@ setup() {
   export PG_SOCKET="${T}/sock" DATA="${T}/data"
   export PGPORT=$((40000 + RANDOM % 20000))
   mkdir -p "${PG_SOCKET}"
+  # ga-deps.sh takes ga_guard_path from the entry point's env layer; loaded here as that layer does
+  # shellcheck source=../scripts/lib/path-guard.sh
+  source "${BATS_TEST_DIRNAME}/../scripts/lib/path-guard.sh"
   # shellcheck source=../lib/ga-deps.sh
   source "${BATS_TEST_DIRNAME}/../lib/ga-deps.sh"
   ga_pg_keg_major() { printf '16\n'; }

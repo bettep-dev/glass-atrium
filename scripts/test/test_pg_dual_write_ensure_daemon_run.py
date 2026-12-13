@@ -62,7 +62,7 @@ def _make_db(tmp_path: Path) -> Path:
 def _read_rows(db_path: Path) -> list[dict]:
     with closing(sqlite3.connect(db_path)) as db:
         rows = db.execute("SELECT %s FROM daemon_runs" % ", ".join(_COLUMNS)).fetchall()
-    return [dict(zip(_COLUMNS, row)) for row in rows]
+    return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
 
 
 def test_an_absent_run_row_is_inserted(tmp_path: Path):

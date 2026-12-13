@@ -491,7 +491,7 @@ run_install_env_step() {
   local mode
   mode="$(stat -c '%a' "${SANDBOX}/data/monitor-port.pin" 2>/dev/null || stat -f '%Lp' "${SANDBOX}/data/monitor-port.pin")"
   [[ "${mode}" == 600 ]] || { echo "pin mode ${mode}"; return 1; }
-  rm -f "${SANDBOX}/data/monitor-port.pin"
+  if ga_guard_path "${SANDBOX}"; then rm -f -- "${SANDBOX:?}/data/monitor-port.pin"; fi
   printf 'victim\n' >"${SANDBOX}/victim"
   ln -s "${SANDBOX}/victim" "${SANDBOX}/data/monitor-port.pin"
   run_render

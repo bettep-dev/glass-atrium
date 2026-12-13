@@ -13,6 +13,8 @@
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../inject-scope-rules.sh"
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 AGENT="glass-atrium-dev-front"
 EMIT_NEEDLE="REQUIRED by the outcome recorder"
 SENTINEL="CANARY_TRIAL_SENTINEL"
@@ -189,7 +191,10 @@ d = json.load(open(sys.argv[1])); d["salt"] = 9; json.dump(d, open(sys.argv[1], 
       printf 'import sys\nsys.exit(0)\n' >"${BATS_TEST_TMPDIR}/decoy/autoagent/lib/daemon_signing.py"
       printf 'GA_ROOT=%s\n' "${BATS_TEST_TMPDIR}/decoy"
       ;;
-    "signing key absent") write_canary "${AGENT}" "$(padded_text 64)" 3600 && rm -f -- "${GA_DATA_ROOT}/secrets/autoagent-signing.key" ;;
+    "signing key absent")
+      write_canary "${AGENT}" "$(padded_text 64)" 3600
+      if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/secrets/autoagent-signing.key"; fi
+      ;;
     "signing key readable by others") write_canary "${AGENT}" "$(padded_text 64)" 3600 && chmod 0644 "${GA_DATA_ROOT}/secrets/autoagent-signing.key" ;;
     "symlink to a valid file")
       mkdir -p "${BATS_TEST_TMPDIR}/elsewhere"

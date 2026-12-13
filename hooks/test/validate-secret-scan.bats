@@ -23,6 +23,8 @@
 # an adjacent-string split alone would not defuse it.
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-secret-scan.sh"
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 SCANNER="${BATS_TEST_DIRNAME}/../../scripts/lib/secret-scan.sh"
 # the scanner's exit contract: clean · match (stdout "<code>\t<name>", or "<line index>\t<code>" rows under the
 # list-all flag); every other status is a refusal
@@ -740,7 +742,7 @@ exit ${SCAN_MATCH}")"
 
 # S6: token shapes the table missed. Each value is assembled at run time so no credential-shaped literal sits
 # in the repository.
-@test "S6: newer provider token shapes and DB URLs are caught by the scanner" {
+@test "newer provider token shapes and DB URLs are caught by the scanner" {
   local body row
   body="$(printf 'A%.0s' {1..40})"
   for row in \
@@ -759,7 +761,7 @@ exit ${SCAN_MATCH}")"
   done
 }
 
-@test "S6: the Python body-file scanner mirrors the new shapes" {
+@test "the Python body-file scanner mirrors the new shapes" {
   local body
   body="$(printf 'A%.0s' {1..40})"
   cd "${BATS_TEST_DIRNAME}/../.." || return 1
@@ -876,7 +878,7 @@ get_edit_envelope() {
   run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
   [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
   printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
-  rm -f "${GA_DATA_ROOT}/data/monitor-port.pin"
+  if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/data/monitor-port.pin"; fi
   ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
   run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
   [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }

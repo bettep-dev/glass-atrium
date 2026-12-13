@@ -4,10 +4,10 @@
 # apply refuses (exit 29, nothing applied) when the row it reads is not that one, so a proposal row
 # or trial row rewritten between the cycle's check and the apply never lands.
 #
-#   E1  the two flags go together, each 64 lowercase hex, with --proposal-id; anything else exits 2
-#   E2  assert_expected_diff passes only the stored diff whose bytes hash to the expectation
-#   E3  a stored diff that does not decode, or decodes to another diff, exits 29 with a named line
-#   E4  no expectation → nothing checked (the operator's single apply is unchanged)
+#   - the two flags go together, each 64 lowercase hex, with --proposal-id; anything else exits 2
+#   - assert_expected_diff passes only the stored diff whose bytes hash to the expectation
+#   - a stored diff that does not decode, or decodes to another diff, exits 29 with a named line
+#   - no expectation → nothing checked (the operator's single apply is unchanged)
 #
 # Hermetic: the flag checks exit before any PG read; the helpers are extracted from the
 # non-sourceable script and driven in isolation. No PG, no ~/.glass-atrium state.
@@ -56,7 +56,7 @@ run_helper() {
   ' _ "${SNIPPET}" "$2"
 }
 
-@test "E1: the expectation flags go together, 64 lowercase hex each, with --proposal-id only" {
+@test "the expectation flags go together, 64 lowercase hex each, with --proposal-id only" {
   local args
   for args in \
     "--proposal-id 7 --expect-diff-sha256 ${HEX_A}" \
@@ -72,12 +72,12 @@ run_helper() {
   [[ -z "$(ls -A -- "${WORK}" | grep -v '^expect.sh$')" ]] || return 1
 }
 
-@test "E2: the stored diff whose bytes hash to the expectation passes" {
+@test "the stored diff whose bytes hash to the expectation passes" {
   run --separate-stderr -0 run_helper "${DIFF_SHA}" "${DIFF_B64}"
   [[ "${output}" == "checked" ]] || return 1
 }
 
-@test "E3: another diff, or a stored value that is not base64, exits 29 and names the refusal" {
+@test "another diff, or a stored value that is not base64, exits 29 and names the refusal" {
   local other_b64
   other_b64="$(printf '%s\n+- extra\n' "${DIFF}" | base64 | tr -d '\n')"
   for b64 in "${other_b64}" "not*base64"; do
@@ -88,12 +88,12 @@ run_helper() {
   done
 }
 
-@test "E4: no expectation checks nothing" {
+@test "no expectation checks nothing" {
   run --separate-stderr -0 run_helper "" "not*base64"
   [[ "${output}" == "checked" ]] || return 1
 }
 
-@test "E5: a won trial's text hash is compared against the expectation before the flip" {
+@test "a won trial's text hash is compared against the expectation before the flip" {
   grep -q 'TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}"' "${DAEMON_APPLY}" || return 1
   grep -q "refuse_unexpected_row 'no live trial names it now'" "${DAEMON_APPLY}" || return 1
   grep -q 'assert_expected_diff "${diff_b64}"' "${DAEMON_APPLY}" || return 1

@@ -90,10 +90,12 @@ test("GET /api/outcomes/search — an oversized offset is 400, not 503", async (
 
 test("POST /api/improvement/:id/approve|reject — an oversized id is 400 invalid_param", async () => {
   // Rejected at the parser stage — the daemon-apply script that a valid id would have run never runs.
+  // The page-origin hook gates both routes: the monitor page sends same-origin fetch metadata, so these rows do too.
   for (const action of ["approve", "reject"]) {
     const res = await app.inject({
       method: "POST",
       url: `/api/improvement/${BIGINT_OVERFLOW}/${action}`,
+      headers: { "sec-fetch-site": "same-origin" },
     });
     assert.strictEqual(res.statusCode, 400, `${action} → 400`);
     assert.deepStrictEqual(res.json(), { status: "invalid_param", param: "id" });

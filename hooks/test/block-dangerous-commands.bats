@@ -342,6 +342,7 @@ run_hook_command() {
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   run_hook '{"tool_name":"Bash","tool_input":{"command":"rm -rf ~ # \ud800"}}'
   [[ "${status}" -eq 2 ]]
+  # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   run bash -c 'LC_ALL=C bash "$1"' _ "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf / \udfff"}}'
   [[ "${status}" -eq 2 ]]
 }
@@ -359,7 +360,7 @@ run_hook_command() {
 }
 
 # GA-RM[not-executed]: test commands are hook payloads on stdin, only pattern-matched and never run
-@test "S6: long options, --recursive, dd of=/dev and mkfs -t spellings are blocked" {
+@test "long options, --recursive, dd of=/dev and mkfs -t spellings are blocked" {
   local rows=(
     'rm-wipe@@rm -rf --no-preserve-root /'
     'rm-wipe@@rm --recursive --force /'
@@ -377,8 +378,9 @@ run_hook_command() {
   done
 }
 
-@test "S6: ordinary rm, dd and mkfs mentions still pass" {
+@test "ordinary rm, dd and mkfs mentions still pass" {
   local cmd
+  # GA-RM[not-executed]: command text handed to the hook as a payload, only pattern-matched and never run
   for cmd in 'rm --force build/out.log' 'rm -rf --verbose ./build' 'which mkfs' 'man dd'; do
     run_hook_command "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${output}"; return 1; }

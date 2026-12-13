@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # block-owner-impersonation.sh — PreToolUse(Bash): an agent shell call to the monitor's owner routes, with a
-# forged page-origin header, or to daemon-apply.sh with the operator actor → SEC-020 block (exit 2).
+# forged page-origin header, or to daemon-apply.sh with the operator actor → blocked (exit 2).
 # Reads and the machine apply stay open, and so does reading the monitor's own source.
 #
 # Run via: bats hooks/test/block-owner-impersonation.bats
@@ -92,7 +92,7 @@ passed() {
   passed 'grep -n monitor-user autoagent/daemon-apply.sh'
 }
 
-@test "a shell command that rewrites or re-dates the integrity verdict is refused (H2-7)" {
+@test "a shell command that rewrites or re-dates the integrity verdict is refused" {
   blocked 'touch -t 209901010000 ~/.glass-atrium/data/integrity/last-verdict' owner-trust
   blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
 }

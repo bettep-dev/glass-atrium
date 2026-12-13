@@ -160,7 +160,7 @@ class TestTouchesFrontmatter(_AgentFixture):
 class TestClassificationByPosition(_AgentFixture):
     """daemon_cycle — the area gate and the safety tier read the positional signal."""
 
-    def _proposal(self, diff: str) -> "dc.PatchProposal":
+    def _proposal(self, diff: str) -> dc.PatchProposal:
         return dc.PatchProposal(
             target_file=str(self.target),
             rationale="frontmatter position probe",
@@ -171,7 +171,7 @@ class TestClassificationByPosition(_AgentFixture):
             parse_mode="strict",
         )
 
-    def _parse(self, diff: str) -> "dc.PatchProposal":
+    def _parse(self, diff: str) -> dc.PatchProposal:
         """The response parser, its F2 gate pinned to the fixture tree instead of ~/.claude."""
         unpinned = dc._gate_validated_diff
         dc._gate_validated_diff = functools.partial(unpinned, agents_dir=self.agents)

@@ -222,6 +222,12 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         "the install root _hook_utils_ga_root prints, joined with scripts/lib/atrium-config.sh",
     ),
     DeclaredEdge(
+        "hooks/lib/project-settings-guard.sh",
+        'python3 -c "${PROJECT_GUARD_PY}"',
+        None,
+        "the project settings scan: Python source held in the library's own literal, never a file",
+    ),
+    DeclaredEdge(
         "hooks/hook-utils.sh",
         '"${live_fn}"',
         None,

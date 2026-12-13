@@ -311,7 +311,7 @@ argv_value_after() {
   awk -v flag="${1}" '$0 == flag { getline; print; exit }' "${STUB_ARGV_DUMP}"
 }
 
-@test "AC1 the model invocation carries no tools and no bypass mode" {
+@test "the model invocation carries no tools and no bypass mode" {
   make_sandbox
   seed_raw alpha.md
 
@@ -736,7 +736,7 @@ load_ancestor_walk() {
   seed_raw alpha.md
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
-    '---' 'title: alpha' '---' 'leaked AKIAABCDEFGHIJKLMNOP here' \
+    '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
 
@@ -757,7 +757,8 @@ load_ancestor_walk() {
   seed_raw alpha.md
   cp "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/claude-auth-env.sh"
   mkdir -p "${HOME}/.glass-atrium/secrets"
-  printf 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-bats-sandbox-value\n' >"${HOME}/.glass-atrium/secrets/claude-auth.env"
+  # the fake token is put together at run time, so the tracked file holds no token-shaped text
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=%s-ant-oat01-bats-sandbox-value\n' sk >"${HOME}/.glass-atrium/secrets/claude-auth.env"
   chmod 600 "${HOME}/.glass-atrium/secrets/claude-auth.env"
   TOKEN_TRACE="${SANDBOX}/token-trace"
   export TOKEN_TRACE

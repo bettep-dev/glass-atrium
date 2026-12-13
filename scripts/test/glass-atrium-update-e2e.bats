@@ -214,9 +214,11 @@ brand new vendor agent" # (d) roster ADD
   # invocation (proving the writer stays serialized for the whole run) then exits
   # non-zero, so the contested gap is answered by neither side and (e) declines. It
   # never contacts the network.
-  cat >"${WORK}/fake-claude.sh" <<'STUB'
+  # The model call runs with an allowlisted environment, so the stub carries its two paths in its own
+  # text; a variable set on the updater would never reach it.
+  cat >"${WORK}/fake-claude.sh" <<STUB
 #!/usr/bin/env bash
-[[ -d "${GA_LOCK_DIR}" ]] && : >"${GA_LOCK_WITNESS}"
+[[ -d "${STATE}/daemon-reports/.apply-lock" ]] && : >"${WORK}/lock-witness"
 exit 1
 STUB
   chmod +x "${WORK}/fake-claude.sh"
@@ -229,8 +231,6 @@ STUB
     ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
     ATRIUM_UPDATE_ALLOW_ROSTER="1" \
     AUTOAGENT_CLAUDE_BIN="${WORK}/fake-claude.sh" \
-    GA_LOCK_DIR="${STATE}/daemon-reports/.apply-lock" \
-    GA_LOCK_WITNESS="${WORK}/lock-witness" \
     bash "${SKILL}"
 
   [ "$status" -eq 0 ]
@@ -299,13 +299,15 @@ STUB
   # (mid-run, lock + flag held); RESUME lets it finish, because bash
   # DEFERS a trapped signal until the foreground child tree exits. The RESUME
   # wait is BOUNDED so an aborted test can never strand a spinning stub.
-  cat >"${WORK}/fake-claude.sh" <<'STUB'
+  # The two handshake paths are written into the stub's own text: the model call runs with an
+  # allowlisted environment, so a variable set on the updater would never reach it.
+  cat >"${WORK}/fake-claude.sh" <<STUB
 #!/usr/bin/env bash
-[[ -n "${UPD_CLAUDE_READY:-}" ]] && : >"${UPD_CLAUDE_READY}"
+: >"${WORK}/claude.ready"
 j=0
-while [[ ! -e "${UPD_CLAUDE_RESUME:-}" && "${j}" -lt 100 ]]; do
+while [[ ! -e "${WORK}/claude.resume" && "\${j}" -lt 100 ]]; do
   sleep 0.1
-  j=$((j + 1))
+  j=\$((j + 1))
 done
 exit 1
 STUB
@@ -318,8 +320,6 @@ STUB
     ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
     ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
     AUTOAGENT_CLAUDE_BIN="${WORK}/fake-claude.sh" \
-    UPD_CLAUDE_READY="${WORK}/claude.ready" \
-    UPD_CLAUDE_RESUME="${WORK}/claude.resume" \
     bash "${SKILL}" </dev/null >"${WORK}/update.log" 2>&1 3>&- &
   UPDATE_PID=$!
 

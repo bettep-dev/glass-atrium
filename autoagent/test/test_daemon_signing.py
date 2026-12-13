@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -285,7 +285,7 @@ class ApproveTrialTest(_DataRootCase):
                 key=_TRIAL_KEY,
                 pattern_id=1,
                 payload={**_sealed_preregistration(), "proposal_id": 11},
-                recorded_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+                recorded_at=datetime(2026, 12, 1, tzinfo=UTC),
                 is_started=False,
             )
         ]
@@ -341,14 +341,14 @@ class ApproveTrialTest(_DataRootCase):
 
     def test_terminal_controls_in_the_text_are_shown_escaped(self) -> None:
         self.assertEqual(
-            dc.get_terminal_safe_text("a\x1b[8mb‮c\r\n\td"), "a\\x1b[8mb\\u202ec\\x0d\n\td"
+            dc.get_terminal_safe_text("a\x1b[8mb\u202ec\r\n\td"), "a\\x1b[8mb\\u202ec\\x0d\n\td"
         )
 
 
 class TrialTrustRefusalTest(_DataRootCase):
     def test_a_trial_needs_a_sealed_pre_registration_and_the_owners_approval(self) -> None:
         trial = dc.TrialCanary(
-            5, _AGENT, _TRIAL_KEY, 1, _sealed_preregistration(), datetime.now(timezone.utc), False
+            5, _AGENT, _TRIAL_KEY, 1, _sealed_preregistration(), datetime.now(UTC), False
         )
         unsealed = {k: v for k, v in trial.payload.items() if k != dc.PROVENANCE_KEY}
 

@@ -639,7 +639,7 @@ record_integrity_verdict() {
   done
 }
 
-@test "an edited tracked file back-dated with touch is still named as changed since (H2-7)" {
+@test "an edited tracked file back-dated with touch is still named as changed since" {
   mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
   record_integrity_verdict 0
   sleep 1
@@ -652,7 +652,7 @@ record_integrity_verdict() {
   }
 }
 
-@test "a verdict re-dated past its recorded stamp reads as re-dated, never clean (H2-7)" {
+@test "a verdict re-dated past its recorded stamp reads as re-dated, never clean" {
   mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
   record_integrity_verdict 0
   touch -t 209901010000 "${FAKE_HOME}/.glass-atrium/data/integrity/last-verdict"

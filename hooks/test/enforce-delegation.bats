@@ -382,7 +382,7 @@ write_as_subagent_capturing() {
   ' _ "${1}" "${HOOK_SH}"
 }
 
-@test "Claude Code settings files are blocked for every caller, subagents included (DEL-005)" {
+@test "Claude Code settings files are blocked for every caller, subagents included" {
   setup_work
   local rows=(
     "user settings|/Users/x/.claude/settings.json"

@@ -72,7 +72,9 @@ teardown() {
 }
 
 @test "approve-trial reports a tree without the daemon module (1)" {
-  rm -f "${SANDBOX}/autoagent/daemon_cycle.py"
+  # shellcheck source=../scripts/lib/path-guard.sh
+  source "${GA}/scripts/lib/path-guard.sh"
+  if ga_guard_path "${SANDBOX}"; then rm -f -- "${SANDBOX:?}/autoagent/daemon_cycle.py"; fi
   run ga_approve_trial "${KEY}"
   [ "${status}" -eq 1 ]
 }

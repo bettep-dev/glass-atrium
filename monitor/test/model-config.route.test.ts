@@ -808,7 +808,7 @@ test("PUT tiers: a per-cycle ceiling outside the accepted form → 400 naming th
     { name: "a JSON number", value: 25 },
   ];
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { tiers: { "tier.cycle_max_budget_usd": row.value } } });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { tiers: { "tier.cycle_max_budget_usd": row.value } } });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
     assert.strictEqual((res.json() as { field: string }).field, "tiers.tier.cycle_max_budget_usd", row.name);
   }

@@ -283,7 +283,7 @@ ${padding}"
 
 # --- S6: global options, +refspec and combined short flags --------------------
 
-@test "S6: git global options before the subcommand no longer hide a blocked command" {
+@test "git global options before the subcommand no longer hide a blocked command" {
   local row
   for row in \
     'GIT-002@@git -C ../other reset --hard' \
@@ -297,7 +297,7 @@ ${padding}"
   done
 }
 
-@test "S6: +refspec force pushes, combined -f flags and forced clean spellings are blocked" {
+@test "+refspec force pushes, combined -f flags and forced clean spellings are blocked" {
   local row
   for row in \
     'GIT-001@@git push origin +main' \
@@ -312,7 +312,7 @@ ${padding}"
   done
 }
 
-@test "S6: ordinary pushes, dry-run cleans and soft resets still pass" {
+@test "ordinary pushes, dry-run cleans and soft resets still pass" {
   local cmd
   for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
     'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"'; do
