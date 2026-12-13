@@ -289,6 +289,17 @@ from daemon_cycle_parts.auth_backfill import (  # noqa: E402 — hooks dir pinne
     _auth_backfill_decision,
     _build_auth_backfill_rationale,
 )
+from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned above
+    _MD_POINTER_RE,
+    _EXAMPLE_CONTEXT_RE,
+    _iter_added_reference_lines,
+    _diff_context_lines,
+    _diff_modifies_out_of_region as _diff_modifies_out_of_region,
+    _REGEN_BLANK_ADDED_RE as _REGEN_BLANK_ADDED_RE,
+    _added_content_lines,
+    _stored_diff_already_applied,
+    _pattern_has_out_of_region_modify,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -3900,44 +3911,6 @@ def audit_corpus_size(
 # The harness root under which a bare `rules/...` reference resolves.
 _HARNESS_ROOT = HOME / ".claude"
 
-# A path token ending in `.md`. The char class deliberately admits glob `*` and
-# `<var>` chars so a globbed / placeholder token is captured WHOLE — then excluded
-# below — instead of matching only its literal prefix.
-_MD_POINTER_RE = re.compile(r"[~\w.][\w./~<>*-]*\.md\b")
-
-# An illustrative line (example / e.g. / i.e.) cites a form, not a live reference.
-# NB: `e.g.` / `i.e.` end in a period (non-word char) so a trailing `\b` would
-# never match after them — the word-boundary anchor rides only the word forms.
-_EXAMPLE_CONTEXT_RE = re.compile(
-    r"(?:\be\.g\.|\bi\.e\.|\bexamples?\b|\bfor instance\b)", re.IGNORECASE
-)
-
-
-def _iter_added_reference_lines(diff: str) -> list[str]:
-    """Added ('+') diff lines OUTSIDE any fenced code block, diff-prefix stripped.
-
-    Added lines are the ``_get_diff_line_kinds`` body reading, ``+++ `` included.
-    A ``` fence toggles collection off: fenced content is an illustrative snippet
-    (a rule QUOTE / worked example), not a live pointer. Fence state is tracked
-    across context AND added lines so a fence opened on a context line still
-    suppresses the added lines inside it.
-    """
-    out: list[str] = []
-    in_fence = False
-    for kind, raw_line in _get_diff_line_kinds(diff):
-        if kind in ("header", "hunk"):
-            continue
-        marker = raw_line[:1]
-        content = raw_line[1:] if marker in "+- " else raw_line
-        if content.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if kind == "added":
-            out.append(content)
-    return out
-
 
 def _resolve_reference_token(token: str) -> Path | None:
     """Map an in-scope pointer token to the on-disk Path to check, else None.
@@ -5390,27 +5363,6 @@ def alert_post_apply_regression() -> None:
 # not at EOF.
 
 
-def _diff_context_lines(diff_text: str) -> list[str]:
-    """Extract context-line CONTENT (no ' ' prefix) from a unified diff body.
-
-    Context = ' '-prefixed lines inside hunks, excluding file headers, @@ hunk
-    headers, +added, -removed, and `\\ No newline` markers. These are the lines
-    that MUST exist verbatim in the current file for the stored diff to still
-    anchor correctly — the staleness probe.
-    """
-    out: list[str] = []
-    for line in _get_diff_lines(diff_text):
-        if line.startswith("--- ") or line.startswith("+++ "):
-            continue
-        if line.startswith("@@") or line.startswith("\\"):
-            continue
-        if line.startswith("+") or line.startswith("-"):
-            continue
-        if line.startswith(" "):
-            out.append(line[1:])
-    return out
-
-
 def _diff_applies_to_file(diff_text: str, target_file: Path) -> bool:
     """True iff `git apply --check` returns rc 0 against the CURRENT target file.
 
@@ -5518,48 +5470,6 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
     # rc=1 collision (sibling proposal owns the @@ region) OR rc=128 parser
     # reject (wrong counts). stale ⇔ NOT applies.
     return not _diff_applies_to_file(diff_text, target_file)
-
-
-def _diff_modifies_out_of_region(diff_text: str, target_file: Path) -> bool:
-    """True iff the diff REMOVES a line that lives OUTSIDE every editable region.
-
-    RC3 structural-reachability: a pure-add proposal (no removed lines) is
-    in-region-fixable by re-anchoring, but a MODIFY (remove + replace) can only be
-    expressed where the removed line actually sits. When that line is outside
-    every `<!-- EDITABLE -->` region the landing-zone guard correctly rejects the
-    proposal FOREVER (the dev-shell `--external-sources=true` fossil) — the
-    add-only synthesis pipeline can never relocate a removal — so the pattern is
-    structurally non-auto-fixable, not transiently stale.
-
-    Conservative: returns True only when a removed line UNIQUELY matches an
-    out-of-region file line. An ambiguous (multi-match), in-region, or absent
-    match is NOT decisive evidence (→ False) so a re-anchorable add is never
-    mis-flagged. Missing / unreadable file → False (no evidence).
-    """
-    _context, _added, removed = _split_fragment_lines(diff_text)
-    removed_needles = [r[1:].rstrip("\n") for r in removed if r[1:].strip()]
-    if not removed_needles:
-        return False  # pure add → re-anchorable, not a structural MODIFY
-
-    if not target_file.exists():
-        return False
-    try:
-        target_lines = _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-    except OSError:
-        return False
-
-    spans = _editable_spans(target_lines)
-    for needle in removed_needles:
-        positions = [
-            idx
-            for idx, line in enumerate(target_lines, start=1)
-            if line == needle
-        ]
-        if len(positions) != 1:
-            continue  # ambiguous / absent → not decisive evidence
-        if not _anchor_in_editable_region(positions[0], spans):
-            return True  # a removal targets a NON-editable line → structural
-    return False
 
 
 def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
@@ -6093,55 +6003,6 @@ def _write_backfill_line(message: str) -> None:
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
 #   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
-
-# Added-line noise ignored in the already_applied check — pure whitespace adds are meaningless.
-_REGEN_BLANK_ADDED_RE = re.compile(r"^\+\s*$")
-
-
-def _added_content_lines(diff_text: str) -> list[str]:
-    """Non-blank content lines from the stored diff's ADDED lines, '+' stripped.
-
-    Takes the added result of `_split_fragment_lines` (prefix '+' retained) and
-    keeps only meaningful added content. Pure whitespace adds are excluded as
-    already_applied noise — blank adds must not sway the 'already applied' verdict.
-    """
-    _, added, _ = _split_fragment_lines(diff_text)
-    out: list[str] = []
-    for line in added:
-        if _REGEN_BLANK_ADDED_RE.match(line):
-            continue
-        out.append(line[1:] if line.startswith("+") else line)
-    return out
-
-
-def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
-    """True iff the stored diff's added content is ALREADY present in the file.
-
-    If the same change was previously applied+committed and is already in the file,
-    re-deriving is pointless → caller should mark the row applied, not fossilize it
-    at pending. Verdict:
-
-      - 1+ added content line (whitespace excluded) exists AND
-      - every added content line is present verbatim in the current file
-
-    Edge:
-      - file missing → False (not already_applied — that's the unrecoverable area)
-      - 0 added content lines (pure delete/whitespace) → False (undecidable)
-      - file read failure → False (conservative; caller logs)
-    """
-    if not target_file.exists():
-        return False
-    added = _added_content_lines(diff_text)
-    if not added:
-        return False
-    try:
-        file_lines = {
-            ln.rstrip("\n")
-            for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-        }
-    except OSError:
-        return False
-    return all(line.rstrip("\n") in file_lines for line in added)
 
 
 @dataclass(frozen=True)
@@ -7032,28 +6893,6 @@ def drop_apply_capped_patterns(
             eval_result="repeat-apply-cap",
         )
     return kept
-
-
-def _pattern_has_out_of_region_modify(
-    pattern_label: str,
-    rows: list[tuple[str, str, str]],
-) -> bool:
-    """Whether any pending proposal COVERING the pattern is an out-of-region MODIFY.
-
-    Walks the agent's recent pending proposals (newest-first) and returns True on
-    the first one whose proposal label covers ``pattern_label`` AND whose stored diff
-    REMOVES a line outside every editable region (``_diff_modifies_out_of_region``).
-    A covering pure-add proposal is re-anchorable, not structural → keep scanning.
-    Empty diff / target_file → skipped (no evidence).
-    """
-    for proposal_label, proposed_diff, target_file in rows:
-        if not _covers_pattern_label(pattern_label, proposal_label):
-            continue
-        if not proposed_diff.strip() or not target_file.strip():
-            continue
-        if _diff_modifies_out_of_region(proposed_diff, Path(target_file)):
-            return True
-    return False
 
 
 def drop_non_auto_fixable_patterns(
