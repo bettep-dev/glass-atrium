@@ -535,6 +535,128 @@ PY
   done
 }
 
+@test "the shipped wrappers are one stub, byte for byte" {
+  # The wrappers carry no per-part text: the part is the basename's digits, read at run time. A
+  # wrapper edited alone would be a slot that behaves differently from its siblings under the same
+  # binding shape, and every surviving part still reads correctly alone, so no agent can notice.
+  local first="" file
+  for file in "${HOOKS_DIR}"/inject-scope-part-[0-9][0-9].sh; do
+    [[ -f "${file}" ]] || continue
+    if [[ -z "${first}" ]]; then
+      first="${file}"
+      continue
+    fi
+    cmp -s "${first}" "${file}" || {
+      printf '%s differs from %s — copy the edited stub over every sibling\n' "${file##*/}" "${first##*/}" >&2
+      return 1
+    }
+  done
+  [[ -n "${first}" ]] || {
+    printf 'no wrapper found under %s\n' "${HOOKS_DIR}" >&2
+    return 1
+  }
+  # No part digits inside the stub: a literal index would be a second declaration of the basename.
+  ! grep -Eq 'part=[0-9]|part [0-9]' "${first}" || {
+    printf 'the stub names a part literally: %s\n' "$(grep -En 'part=[0-9]|part [0-9]' "${first}")" >&2
+    return 1
+  }
+}
+
+# --- the shipped stub's own abort path ---------------------------------------
+#
+# The stub keeps one thing for itself: the sink row for the state where the library does not load.
+# These rows run the SHIPPED file, copied under a part basename into a sandbox hooks dir whose lib/
+# the test controls — the seam rows below build their own wrapper and so never execute this path.
+
+# Copy the shipped stub into a sandbox hooks dir. Args: $1=part digits · sets STUB and STUB_HOOKS.
+mk_stub() {
+  STUB_HOOKS="${BATS_TEST_TMPDIR}/stubhooks"
+  mkdir -p "${STUB_HOOKS}/lib"
+  STUB="${STUB_HOOKS}/inject-scope-part-${1}.sh"
+  cp "${HOOKS_DIR}/inject-scope-part-01.sh" "${STUB}"
+}
+
+@test "a shipped stub with no library leaves a sink row naming its own part" {
+  mk_stub 07
+  run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
+    bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  assert_eq "${output}" "" "a slot whose library is gone must emit nothing"
+  assert_err "SEAMFAULT"
+  grep -q ' \[inject-scope-chunk\] SEAMFAULT agent=unknown library unreadable: .*; slot skipped (part=07)$' "${SINK}" || {
+    printf 'no library-unreadable row for part 07: %s\n' "$(cat "${SINK}" 2>&1)" >&2
+    return 1
+  }
+  # The row carries the UTC stamp every other row of this sink carries.
+  grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z ' "${SINK}" || {
+    printf 'the row carries no timestamp: %s\n' "$(cat "${SINK}")" >&2
+    return 1
+  }
+  ! grep -q ' DROP ' "${SINK}" || {
+    printf 'a stub row carries the DROP aggregation token\n' >&2
+    return 1
+  }
+}
+
+@test "a library that fails to load is told apart from one that is absent" {
+  mk_stub 11
+  printf 'if then\n' >"${STUB_HOOKS}/lib/inject-chunk.sh"
+  run env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  grep -q 'library source failed: .*; slot skipped (part=11)$' "${SINK}" || {
+    printf 'no source-failed row for part 11: %s\n' "$(cat "${SINK}" 2>&1)" >&2
+    return 1
+  }
+}
+
+@test "the stub's row survives an EMPTY PATH" {
+  # The same property T-SEAM-3 pins for the library, asked of the one logger that is not in it.
+  mk_stub 03
+  local sink="${BATS_TEST_TMPDIR}/emptypath-stub/chunk.diag.log" bash_bin
+  mkdir -p "${sink%/*}"
+  bash_bin="$(command -v bash)"
+  run env PATH= GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${sink}" \
+    "${bash_bin}" "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  grep -q 'library unreadable: .*(part=03)$' "${sink}" || {
+    printf 'an empty PATH left no stub row: %s\n' "$(cat "${sink}" 2>&1)" >&2
+    return 1
+  }
+}
+
+@test "a shipped stub beside the shipped library delivers the part its basename names" {
+  mk_file a.md 20 2000
+  mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
+  mk_stub 02
+  cp "${LIB}" "${CORE}" "${STUB_HOOKS}/lib/"
+  cp "${HOOKS_DIR}/hook-utils.sh" "${STUB_HOOKS}/hook-utils.sh"
+  run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
+    bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  assert_has "part 02 of"
+  [[ ! -s "${SINK}" ]] || {
+    printf 'a healthy slot wrote a sink row: %s\n' "$(cat "${SINK}")" >&2
+    return 1
+  }
+}
+
+@test "a library whose hook-utils.sh is gone records the abort instead of exiting quiet" {
+  # The stub sources the library inside an `if`, where errexit is off, so a hook-utils.sh that is
+  # absent still leaves ga_chunk_inject defined — and its envelope readers not.
+  mk_file a.md 4 500
+  mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
+  mk_stub 04
+  cp "${LIB}" "${CORE}" "${STUB_HOOKS}/lib/"
+  run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
+    bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  assert_eq "${output}" "" "a slot with no envelope reader must emit nothing"
+  grep -q 'SEAMFAULT agent=unknown hook-utils.sh did not load; slot skipped (part=04)' "${SINK}" || {
+    printf 'no hook-utils row: %s\n' "$(cat "${SINK}" 2>&1)" >&2
+    return 1
+  }
+}
+
 # --- the slot library seam ---------------------------------------------------
 
 @test "T-SEAM-1: a wrapper's basename resolves its part, and an empty envelope emits nothing" {

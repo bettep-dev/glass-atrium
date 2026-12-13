@@ -3,13 +3,18 @@
 
 One process per bound slot: select the agent's scoped/ member files from the registry,
 split them at headings, pack them into capped parts, and render the part this slot owns.
-Packing is a pure function of (registry order, file bytes, the constants below), so the
-slots that run concurrently agree on the boundary set without sharing state.
+Packing is a pure function of (registry order, file bytes, the delivery mode, the constants
+below), so the slots that run concurrently agree on the boundary set without sharing state.
+
+Two delivery modes share that one packer (see resolve_mode). `inline` prints every member
+whole. `reference` prints an index line for each large member in place of its text, and
+keeps only the member's own core sections and the small members in print.
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -73,6 +78,13 @@ EVENT_SEAMFAULT = "SEAMFAULT"
 # the seam raises that one in states where this module never ran at all, and an operator reading
 # the sink has to be able to tell "the interpreter was missing" from "the code faulted".
 EVENT_INTERNAL = "INTERNAL"
+# A delivery mode that is set and is not one of SCOPE_RULE_MODES. The spawn still receives every
+# member, inline; the row is how an operator learns the opt-in they wrote is not in force.
+EVENT_BADMODE = "BADMODE"
+# Reference mode only: a member with no descriptor in the rule index, or an index that cannot be
+# read. The member still gets its index line, built from its title, so nothing goes undelivered;
+# the row names the entry to write.
+EVENT_INDEXGAP = "INDEXGAP"
 CHUNK_EVENTS = (
     EVENT_OVERSIZE,
     EVENT_OVERFLOW,
@@ -80,6 +92,8 @@ CHUNK_EVENTS = (
     EVENT_NOMEMBERSHIP,
     EVENT_SEAMFAULT,
     EVENT_INTERNAL,
+    EVENT_BADMODE,
+    EVENT_INDEXGAP,
 )
 
 # Exit status for an unhandled internal fault (sysexits EX_SOFTWARE). Every other path returns 0,
@@ -112,6 +126,40 @@ MEMBER_PREFIX = "scoped/"
 
 DEFAULT_ROOT = os.path.join(os.path.expanduser("~"), ".glass-atrium")
 
+# Delivery modes. `inline` is the default and the fallback for every unreadable or invalid
+# setting: a spawn that receives more text than it needed is a cost, and one that receives no
+# rules is a fault.
+MODE_INLINE = "inline"
+MODE_REFERENCE = "reference"
+SCOPE_RULE_MODES = (MODE_INLINE, MODE_REFERENCE)
+
+# Where the mode is set, in precedence order after the `--mode` flag: this variable (a sandbox, or
+# one session started with it exported), then the config.toml key below.
+MODE_ENV = "GA_CHUNK_SCOPE_RULES"
+MODE_TABLE = "[hooks]"
+MODE_KEY = "scope_rules"
+
+# Reference mode: a member at or under this many units is printed whole. Its index line would cost
+# a good part of it, and opening it costs a tool round trip on top, so listing it saves little —
+# and the agents whose whole corpus is this small (a verdict-only agent with a three-turn budget
+# is one) receive exactly what inline mode gives them.
+REFERENCE_WHOLE_MAX_UNITS = 2000
+
+# Reference mode: the H2 sections a member file itself sets apart as the part every member must
+# hold, printed even when the rest of the file is only listed. `Absolute Rules` is each scope
+# file's own heading for them; the other two are the role headings of scoped/shared-naming.md and
+# scoped/shared-comment-logging.md, whose maintainer notes admit only rules an agent gets wrong
+# without them. A heading renamed away from this list is not lost: it moves to its document's
+# section list. Matched as a prefix, because a scope file tags the heading (`[DEV]`).
+CORE_HEADINGS = (
+    "## Absolute Rules",
+    "## Agent Injection Core",
+    "## Core rules outside the delta-core",
+)
+
+# Reference mode: purpose and read-before text per member document, relative to the rules root.
+INDEX_FILE = "scoped/rule-index.json"
+
 
 def u16(text):
     """UTF-16 code-unit count: an astral character counts 2, as the engine counts it."""
@@ -139,10 +187,134 @@ class Config:
         self.max_units = _env_int("GA_CHUNK_MAX_UNITS", CHUNK_MAX_UNITS)
         self.reserve = _env_int("GA_CHUNK_RESERVE", CHUNK_RESERVE)
         self.slots = _env_int("GA_CHUNK_SLOTS", CHUNK_SLOTS)
+        # ATRIUM_CONFIG_TOML is the override every config.toml reader honours
+        # (scripts/lib/atrium-config.sh → atrium_config_file); the default sits under the same
+        # root the member files are read from.
+        self.config_toml = os.environ.get("ATRIUM_CONFIG_TOML", "") or os.path.join(
+            self.root, "config.toml"
+        )
+        self.index = os.environ.get("GA_CHUNK_INDEX", "") or os.path.join(self.root, INDEX_FILE)
+        self.whole_units = _env_int("GA_CHUNK_REFERENCE_WHOLE_UNITS", REFERENCE_WHOLE_MAX_UNITS)
+        # The mode get_plan packs for. main() sets it from resolve_mode; a caller that builds a
+        # Config and never resolves gets the default delivery.
+        self.mode = MODE_INLINE
+        self.mode_fault = ""
 
     @property
     def budget(self):
         return self.max_units - self.reserve
+
+
+# --- delivery mode -----------------------------------------------------------
+
+_TOML_BLANK = "[ \t\r\f\v]"
+
+
+def read_toml_value(path, table, key):
+    """One scalar from one config.toml table, or None when the file or the key is absent.
+
+    The grammar of scripts/lib/atrium-config.sh → atrium_toml_get, line for line, so this reader
+    and the shell readers of the same file can never disagree about what a line means: a table
+    opens at a line starting `[` and is compared with its whitespace removed, the first matching
+    key in the wanted table wins, a trailing `# comment` goes, and one pair of surrounding double
+    quotes is dropped.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+    except (OSError, ValueError):
+        return None
+    wanted = re.compile("^%s*%s%s*=" % (_TOML_BLANK, re.escape(key), _TOML_BLANK))
+    current = ""
+    for line in lines:
+        if re.match("^%s*\\[" % _TOML_BLANK, line):
+            current = re.sub(_TOML_BLANK, "", line)
+        if current != table or not wanted.match(line):
+            continue
+        value = re.sub("^[^=]*=%s*" % _TOML_BLANK, "", line, count=1)
+        value = re.sub("%s*(#.*)?$" % _TOML_BLANK, "", value, count=1)
+        if value.startswith('"'):
+            value = value[1:]
+        if value.endswith('"'):
+            value = value[:-1]
+        return value
+    return None
+
+
+def resolve_mode(cfg, flag=""):
+    """The delivery mode in force, where it was set, and the fault when the setting is invalid.
+
+    Returns (mode, source, fault). The first source that is SET decides: the `--mode` flag, then
+    the MODE_ENV variable, then config.toml. A set value that is not a mode does not fall through
+    to the next source — it resolves to inline with a fault, because an operator who misspelt
+    the opt-in must hear that rather than have a lower source answer in their place.
+
+    Read on every run, not at wire time: the binding rows are the same in both modes (a slot the
+    plan does not reach prints nothing), so there is nothing for a re-wire to change and the
+    switch takes effect at the next spawn.
+    """
+    candidates = (
+        ("--mode", flag or ""),
+        (MODE_ENV, os.environ.get(MODE_ENV, "")),
+        (cfg.config_toml, read_toml_value(cfg.config_toml, MODE_TABLE, MODE_KEY) or ""),
+    )
+    for source, raw in candidates:
+        value = raw.strip().lower()
+        if not value:
+            continue
+        if value in SCOPE_RULE_MODES:
+            return value, source, ""
+        shown = re.sub("[^\x21-\x7e]", "?", raw.strip())[:40]
+        fault = "%s=%s source=%s valid=%s — delivering %s" % (
+            MODE_KEY,
+            shown,
+            source,
+            "|".join(SCOPE_RULE_MODES),
+            MODE_INLINE,
+        )
+        return MODE_INLINE, source, fault
+    return MODE_INLINE, "default", ""
+
+
+def load_index(cfg):
+    """The rule index as {member: (purpose, read_before)}, plus a fault when it cannot be read.
+
+    An entry missing either string is dropped here, so a caller sees one shape: present and
+    usable, or absent.
+    """
+    try:
+        with open(cfg.index, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return {}, "index unreadable: %s (%s)" % (cfg.index, exc)
+    documents = data.get("documents") if isinstance(data, dict) else None
+    if not isinstance(documents, dict):
+        return {}, "index carries no documents table: %s" % cfg.index
+    usable = {}
+    for member, entry in documents.items():
+        if not isinstance(entry, dict):
+            continue
+        purpose = entry.get("purpose")
+        read_before = entry.get("read_before")
+        if isinstance(purpose, str) and isinstance(read_before, str):
+            if purpose.strip() and read_before.strip():
+                usable[member] = (purpose.strip(), read_before.strip())
+    return usable, ""
+
+
+def can_read_files(cfg, agent):
+    """False only when the registry lists the agent's tools and Read is not among them.
+
+    An agent that cannot open a file cannot follow an index, so it keeps the printed delivery
+    whatever the mode says.
+    """
+    try:
+        with open(cfg.registry, encoding="utf-8") as handle:
+            entry = (json.load(handle).get("agents") or {}).get(agent)
+    except (OSError, ValueError, AttributeError):
+        return True
+    tools = entry.get("tools") if isinstance(entry, dict) else None
+    return not isinstance(tools, list) or "Read" in tools
 
 
 # --- selection ---------------------------------------------------------------
@@ -232,22 +404,75 @@ def get_heading(atom):
     return atom.split("\n")[0].strip()[:60]
 
 
+def is_core_section(atom):
+    return atom.startswith(CORE_HEADINGS)
+
+
+def get_title(text, member):
+    """A document's H1 text — what an index line says about a member the index does not know."""
+    for line in text.split("\n"):
+        if line.startswith("# "):
+            return line[2:].strip()
+    return os.path.basename(member)
+
+
 # --- rendering ---------------------------------------------------------------
 
 
-def build_header(agent, part, total, width):
-    """Part header. Fixed-width indices keep its size independent of the packing it feeds."""
-    return (
-        "**Scope rules — part %s of %s · auto-injected at spawn for %s**\n"
+def build_header(agent, part, total, width, listed=False):
+    """Part header. Fixed-width indices keep its size independent of the packing it feeds.
+
+    `listed` is true when this agent's plan lists at least one document instead of printing it;
+    the second line then says what a listed document asks of the reader. The first line is the
+    same either way — it is what a transcript reader matches a delivery by.
+    """
+    lead = "**Scope rules — part %s of %s · auto-injected at spawn for %s**\n" % (
+        str(part).zfill(width),
+        str(total).zfill(width),
+        agent,
+    )
+    if listed:
+        return lead + (
+            "- Parts arrive in ANY order and each stands alone: apply THIS part now. A listed "
+            "rule document is printed in no part: Read it in full BEFORE the first action its "
+            "entry names."
+        )
+    return lead + (
         "- Parts arrive in ANY order and each stands alone: apply THIS part now. Read a band's "
         "named source in full only for a section no part carries."
-        % (str(part).zfill(width), str(total).zfill(width), agent)
     )
 
 
 def build_band(cfg, member):
     """Band lead naming the absolute source path, so an unreceived sibling section is Read-able."""
     return "**From `%s` (verbatim):**" % os.path.join(cfg.root, member)
+
+
+def build_core_band(cfg, member):
+    """Band lead for a listed document's core sections — the only part of it that is printed."""
+    return "**From `%s` (verbatim — its core sections only; Read the file for the rest):**" % (
+        os.path.join(cfg.root, member)
+    )
+
+
+INDEX_BAND = (
+    "**Rule documents listed, not printed — each binds you as if it were printed here. Read a "
+    "document in full BEFORE the first action its entry names:**"
+)
+# What an overflow marker calls an index line that found no slot: the whole document is unread.
+INDEX_HEADING = "(whole document)"
+
+
+def build_index_entry(cfg, member, purpose, read_before, sections):
+    """One listed document: its Read-able path, what it governs, and when it must be read."""
+    entry = "- `%s` — %s. Read before %s." % (
+        os.path.join(cfg.root, member),
+        purpose,
+        read_before,
+    )
+    if sections:
+        entry += "\n  Sections: %s" % " · ".join(sections)
+    return entry
 
 
 def build_conditional_stanza(cfg, conditionals):
@@ -312,37 +537,39 @@ class Piece:
         self.units = u16(text)
 
 
-def pack(cfg, agent, pieces_by_member, prelude, width):
-    """Greedy heading-boundary packing in declared member order.
+def pack(cfg, agent, groups, prelude, width, listed=False):
+    """Greedy heading-boundary packing in declared group order.
+
+    A group is one band lead and the atoms printed under it: `(band, [(text, member, heading)])`.
+    A part that opens inside a group repeats the group's band, so every part stands alone.
 
     Deterministic by construction: no timestamp, no directory order, no cache. Every slot
     recomputes the same boundaries from the same inputs.
     """
-    header_units = u16(build_header(agent, 1, 1, width))
+    header_units = u16(build_header(agent, 1, 1, width, listed))
     prelude_units = u16(prelude) + 2 if prelude else 0
 
     chunks = []
     current = []
     current_units = header_units + prelude_units
-    current_member = None
+    current_group = None
 
-    for member, atoms in pieces_by_member:
-        band = build_band(cfg, member)
+    for group, (band, items) in enumerate(groups):
         band_units = u16(band)
-        for atom in atoms:
-            need = 2 + u16(atom)
-            if current_member != member:
+        for text, member, heading in items:
+            need = 2 + u16(text)
+            if current_group != group:
                 need += 2 + band_units
             if current and current_units + need > cfg.budget:
                 chunks.append(current)
                 current = []
                 current_units = header_units
-                current_member = None
-                need = 2 + u16(atom) + 2 + band_units
-            if current_member != member:
+                current_group = None
+                need = 2 + u16(text) + 2 + band_units
+            if current_group != group:
                 current.append(Piece(band, member, "", True))
-                current_member = member
-            current.append(Piece(atom, member, get_heading(atom), False))
+                current_group = group
+            current.append(Piece(text, member, heading, False))
             current_units += need
     if current:
         chunks.append(current)
@@ -351,8 +578,8 @@ def pack(cfg, agent, pieces_by_member, prelude, width):
     return chunks
 
 
-def render(cfg, agent, chunk, part, total, width, prelude, tail):
-    body = [build_header(agent, part, total, width)]
+def render(cfg, agent, chunk, part, total, width, prelude, tail, listed=False):
+    body = [build_header(agent, part, total, width, listed)]
     if part == 1 and prelude:
         body.append(prelude)
     body.extend(piece.text for piece in chunk)
@@ -390,6 +617,11 @@ def warn(cfg, event, agent, detail):
 
 
 def get_allowance(cfg, agent, members, width):
+    """The printed delivery's allowance: every member under its own band. See get_band_allowance."""
+    return get_band_allowance(cfg, agent, [build_band(cfg, member) for member in members], width)
+
+
+def get_band_allowance(cfg, agent, bands, width, listed=False):
     """Largest atom that can still open a part, i.e. the H3 re-split threshold.
 
     Two terms are charged here that used to fall to CHUNK_RESERVE. pack() opens a part
@@ -400,11 +632,8 @@ def get_allowance(cfg, agent, members, width):
     defensive slack against a later wrapper growing the envelope the engine counts; an
     allowance that leans on it has spent that slack before the wrapper ever grows.
     """
-    header_units = u16(build_header(agent, 1, 1, width))
-    band_units = max(
-        [u16(build_band(cfg, member)) for member in members]
-        or [u16(build_band(cfg, MEMBER_PREFIX))]
-    )
+    header_units = u16(build_header(agent, 1, 1, width, listed))
+    band_units = max([u16(band) for band in bands] or [u16(build_band(cfg, MEMBER_PREFIX))])
     return cfg.budget - header_units - band_units - 4
 
 
@@ -421,6 +650,60 @@ def build_prelude(cfg, agent, fault, missing, oversize, conditionals):
             % (agent, cfg.registry),
         )
     return "\n\n".join(p for p in parts if p)
+
+
+# What an index line asks of the reader when the index has no entry for the document.
+FALLBACK_READ_BEFORE = "your first action in the work it governs"
+
+
+def get_listing(cfg, agent, sources):
+    """Reference mode: the members listed instead of printed, as {member: (purpose, read_before)}.
+
+    Returns (listing, warnings). The listing is empty in inline mode, for an agent that cannot
+    Read, and for an agent whose every member is small enough to print whole — and a plan with an
+    empty listing IS the inline plan, byte for byte.
+    """
+    if cfg.mode != MODE_REFERENCE or not can_read_files(cfg, agent):
+        return {}, []
+    large = [(member, text) for member, text in sources if u16(text) > cfg.whole_units]
+    if not large:
+        return {}, []
+    index, fault = load_index(cfg)
+    warnings = []
+    if fault:
+        warnings.append((EVENT_INDEXGAP, fault))
+    listing = {}
+    for member, text in large:
+        if member in index:
+            listing[member] = index[member]
+            continue
+        listing[member] = (get_title(text, member), FALLBACK_READ_BEFORE)
+        if not fault:
+            warnings.append((EVENT_INDEXGAP, "member=%s has no entry in %s" % (member, cfg.index)))
+    return listing, warnings
+
+
+def get_listed(cfg, member, text, descriptor, allowance):
+    """A listed document's index line, and the core sections printed alongside it.
+
+    Every H2 section is accounted for exactly once: printed as a core section, or named on the
+    index line. A core section too large for one part is named, not dropped — the line already
+    tells the reader to open the whole file.
+    """
+    core = []
+    names = []
+    for atom in split_sections(text, 2):
+        if not atom.startswith("## "):
+            continue
+        if is_core_section(atom) and u16(atom) <= allowance:
+            core.append(atom)
+        else:
+            names.append(get_heading(atom)[3:])
+    purpose, read_before = descriptor
+    entry = build_index_entry(cfg, member, purpose, read_before, names)
+    if u16(entry) > allowance:
+        entry = build_index_entry(cfg, member, purpose, read_before, [])
+    return entry, core
 
 
 # Width only ever grows (a wider index means a larger header, a smaller allowance and so at
@@ -459,12 +742,21 @@ def get_plan(cfg, agent):
             missing.append(member)
             warnings.append((EVENT_MISSINGSOURCE, "member=%s unreadable (%s)" % (member, exc)))
 
+    listing, listing_warnings = get_listing(cfg, agent, sources)
+    warnings.extend(listing_warnings)
+    listed = bool(listing)
+
     # The band lead names the member's ABSOLUTE path, so its size is per-member. The allowance
     # derives from the LONGEST band this selection will actually render: a fixed placeholder
     # shorter than the longest real member overstates the allowance, and an atom admitted on
     # that overstatement is packed into an empty part unconditionally (pack() has no second
     # check for the first atom of a part).
-    readable = [member for member, _ in sources]
+    bands = [INDEX_BAND] if listed else []
+    for member, text in sources:
+        if member not in listing:
+            bands.append(build_band(cfg, member))
+        elif any(is_core_section(atom) for atom in split_sections(text, 2)):
+            bands.append(build_core_band(cfg, member))
 
     width = 2
     chunks = []
@@ -472,11 +764,19 @@ def get_plan(cfg, agent):
     oversize_warnings = []
     prelude = ""
     for _ in range(WIDTH_PASSES):
-        allowance = get_allowance(cfg, agent, readable, width)
+        allowance = get_band_allowance(cfg, agent, bands, width, listed)
         oversize = []
         oversize_warnings = []
-        pieces_by_member = []
+        groups = []
+        entries = []
         for member, text in sources:
+            if member in listing:
+                entry, core = get_listed(cfg, member, text, listing[member], allowance)
+                entries.append((entry, member, INDEX_HEADING))
+                if core:
+                    band = build_core_band(cfg, member)
+                    groups.append((band, [(atom, member, get_heading(atom)) for atom in core]))
+                continue
             atoms, too_big = get_atoms(text, allowance)
             for atom in too_big:
                 heading = get_heading(atom)
@@ -489,9 +789,14 @@ def get_plan(cfg, agent):
                     )
                 )
             if atoms:
-                pieces_by_member.append((member, atoms))
+                band = build_band(cfg, member)
+                groups.append((band, [(atom, member, get_heading(atom)) for atom in atoms]))
+        # The index leads: a listed document's line reaches the reader ahead of any printed text,
+        # and the lines are the last thing an overflow would displace.
+        if entries:
+            groups.insert(0, (INDEX_BAND, entries))
         prelude = build_prelude(cfg, agent, fault, missing, oversize, conditionals)
-        chunks = pack(cfg, agent, pieces_by_member, prelude, width)
+        chunks = pack(cfg, agent, groups, prelude, width, listed)
         settled = max(2, len(str(len(chunks))))
         if settled == width:
             break
@@ -501,7 +806,7 @@ def get_plan(cfg, agent):
     total = len(chunks)
     tails = {}
     if total > cfg.slots:
-        chunks, tails = apply_overflow(cfg, agent, chunks, width, prelude, total)
+        chunks, tails = apply_overflow(cfg, agent, chunks, width, prelude, total, listed)
         warnings.append(
             (
                 EVENT_OVERFLOW,
@@ -511,12 +816,14 @@ def get_plan(cfg, agent):
 
     parts = []
     for index, chunk in enumerate(chunks, start=1):
-        text = render(cfg, agent, chunk, index, total, width, prelude, tails.get(index, ""))
+        text = render(
+            cfg, agent, chunk, index, total, width, prelude, tails.get(index, ""), listed
+        )
         parts.append(text)
     return parts, warnings, total
 
 
-def apply_overflow(cfg, agent, chunks, width, prelude, total):
+def apply_overflow(cfg, agent, chunks, width, prelude, total, listed=False):
     """Keep the first `slots` parts and let the last one name everything past them.
 
     The marker is budgeted INSIDE the last part: sections are displaced into the marker
@@ -548,9 +855,7 @@ def apply_overflow(cfg, agent, chunks, width, prelude, total):
     displaced = []
     while True:
         marker = build_overflow_marker(cfg, undelivered_of([displaced] + dropped))
-        rendered = render(
-            cfg, agent, last, len(kept), total, width, prelude, marker
-        )
+        rendered = render(cfg, agent, last, len(kept), total, width, prelude, marker, listed)
         if u16(rendered) <= cfg.max_units:
             break
         if not [p for p in last if not p.is_band]:
@@ -600,7 +905,10 @@ def get_demand(cfg, agent):
 def run_audit(cfg):
     """One line per registry agent, for a reader that wants every agent at one process cost.
 
-    Grammar: a `soft=` / `slots=` / `cap=` header line, then one line per agent —
+    Audits the plan of the delivery mode in force (`mode=` names it), which is what a spawn
+    receives; `--mode` audits the other one without changing any setting.
+
+    Grammar: a `soft=` / `slots=` / `cap=` / `mode=` header line, then one line per agent —
     `agent=<t> parts=<delivered> chunks=<needed> units=<delivered> demand=<source>
     largest=<n> events=<TOKEN,…|none>`. `parts` and `chunks` differ exactly when an overflow
     displaced content; `units` and `demand` differ by packing overhead and that same overflow.
@@ -611,7 +919,10 @@ def run_audit(cfg):
     if agents is None:
         sys.stderr.write("[inject-scope-chunk] audit: registry unreadable: %s\n" % cfg.registry)
         return 1
-    print("soft=%d slots=%d cap=%d" % (ENVELOPE_SOFT_UNITS, cfg.slots, cfg.max_units))
+    print(
+        "soft=%d slots=%d cap=%d mode=%s"
+        % (ENVELOPE_SOFT_UNITS, cfg.slots, cfg.max_units, cfg.mode)
+    )
     for agent in agents:
         parts, warnings, chunks = get_plan(cfg, agent)
         units = [u16(part) for part in parts]
@@ -638,6 +949,8 @@ def main(argv):
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--print-events", action="store_true")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--mode", default="")
+    parser.add_argument("--print-mode", action="store_true")
     args = parser.parse_args(argv)
 
     if args.print_events:
@@ -646,14 +959,32 @@ def main(argv):
         return 0
 
     cfg = Config()
+    cfg.mode, mode_source, cfg.mode_fault = resolve_mode(cfg, args.mode)
+
+    if args.print_mode:
+        # One line for a reader that reports the mode (the doctor): the mode in force, whether
+        # the setting behind it was valid, and where it was set. `source` is last because it may
+        # be a path with spaces in it.
+        if cfg.mode_fault:
+            sys.stderr.write("[inject-scope-chunk] %s %s\n" % (EVENT_BADMODE, cfg.mode_fault))
+        print(
+            "mode=%s setting=%s source=%s"
+            % (cfg.mode, "invalid" if cfg.mode_fault else "valid", mode_source)
+        )
+        return 0
 
     if args.audit:
+        # A reader's run, not a spawn: its stderr is seen, and the sink records deliveries only.
+        if cfg.mode_fault:
+            sys.stderr.write("[inject-scope-chunk] %s %s\n" % (EVENT_BADMODE, cfg.mode_fault))
         return run_audit(cfg)
 
     if not args.agent:
         return 0
 
     parts, warnings, total = get_plan(cfg, args.agent)
+    if cfg.mode_fault:
+        warnings.insert(0, (EVENT_BADMODE, cfg.mode_fault))
 
     # Part 1 owns the warning channel: every slot computes the same plan, so letting each
     # one warn would multiply one fault by the slot count in the sink.
@@ -670,6 +1001,7 @@ def main(argv):
                     "chunks": total,
                     "slots": cfg.slots,
                     "max_units": cfg.max_units,
+                    "mode": cfg.mode,
                     "units": [u16(p) for p in parts],
                     "events": [e for e, _ in warnings],
                 }

@@ -37,6 +37,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `scripts/bench-hook-dispatch.sh` times both wirings on the machine it runs on.
 - `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
   (1 to 30 seconds, default 3) for heavily loaded hosts.
+- `[hooks] scope_rules = "reference"` in `config.toml` gives a spawned agent an
+  index of its rule documents (path, purpose, when to read) plus each document's
+  core sections instead of the full text; the default `inline` is unchanged.
 - `glass-atrium update` refuses, before any file changes (exit 20), a release
   whose migration drops or renames what the running monitor reads, unless that
   migration is the contract half of an expand → contract pair whose expand half

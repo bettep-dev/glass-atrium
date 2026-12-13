@@ -834,6 +834,37 @@ drop_all_part_groups() {
   }
 }
 
+# The delivery mode is the core's to resolve; the doctor reports what it resolved. A default install
+# must read exactly as it did before the mode existed, so the inline arm asserts SILENCE.
+@test "split channel: the delivery mode is silent for inline, named for reference, a warn for a non-mode" {
+  make_ga_sandbox
+  write_chunk_registry
+  write_full_settings
+  mkdir -p "${GA_SANDBOX}/scoped"
+  printf '## S0\nbody\n' >"${GA_SANDBOX}/scoped/probe.md"
+  run_doctor_ga_sandbox
+  [[ "${output}" != *"delivered by reference"* && "${output}" != *"scope-rule delivery mode"* ]] || {
+    echo "an install with no setting reported a delivery mode: ${output}"
+    return 1
+  }
+  printf '[hooks]\nscope_rules = "reference"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : scope rules are delivered by reference (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "the reference mode was not named with its source: ${output}"
+    return 1
+  }
+  printf '[hooks]\nscope_rules = "on"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"warn : scope-rule delivery mode is set to a value that is neither inline nor reference (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "a non-mode value was not reported: ${output}"
+    return 1
+  }
+  [[ "${output}" == *"every spawn receives the inline delivery"* && "${output}" != *"delivered by reference"* ]] || {
+    echo "the non-mode warn does not state what a spawn receives: ${output}"
+    return 1
+  }
+}
+
 @test "split channel: an unreachable chunker core is BLIND, never an ok" {
   make_ga_sandbox
   write_chunk_registry
