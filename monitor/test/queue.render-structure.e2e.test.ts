@@ -1226,7 +1226,7 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(ends, ends.map((row) => ({ ...row, queue: row.docs })));
   });
 
-  // an answer held in flight → its composer's other button disabled; the not-received order's Resend → a secondary on the same desk
+  // at rest Answer later is the desk's quiet button; an answer held in flight → it is disabled; the not-received order's Resend → a secondary on the same desk
   test("every word button of the open decision's desk has a 1 px edge at rest in its rank's colour, a quiet label is dim, and a disabled one keeps a faint label at full strength on the line edge", async () => {
     harness.fixture = getNotReceivedFixture();
     let release = () => {};
@@ -1234,19 +1234,26 @@ describe("queue page on the mockup fixtures", () => {
     try {
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
       await pickWithNote(page);
+      // the pointer off every button and the 0.12 s edge transition settled first → never a hover or a mid-step colour
+      const readSettled = async () => {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
+        return page.evaluate(getButtonFacts);
+      };
+      const atRest = await readSettled();
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
       await page.locator(".queue-sheet [aria-busy='true']").waitFor();
-      await page.mouse.move(0, 0);
-      // the 0.12 s edge transition into the disabled look settled first → never a mid-step colour
-      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
-      const facts = await page.evaluate(getButtonFacts);
+      const inFlight = await readSettled();
       release();
       await page.close();
 
+      const facts = { tokens: atRest.tokens, buttons: [...atRest.buttons, ...inFlight.buttons] };
       const looks = facts.buttons.map((button) => ({ name: button.name, look: button.look }));
       const expected = facts.buttons.map((button) => ({ name: button.name, look: getRankLook(facts.tokens, button) }));
       assert.deepEqual(looks, expected);
-      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet shows every rank");
+      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet, at rest and with its answer in flight, shows every rank");
+      const laterRanks = [atRest, inFlight].map((read) => read.buttons.find((button) => button.name === "Answer later")?.rank);
+      assert.deepEqual(laterRanks, ["quiet", "disabled"], "Answer later is quiet at rest and disabled while the answer is in flight");
     } finally {
       release();
       harness.heldAct = null;
@@ -2670,21 +2677,25 @@ describe("queue page on the mockup fixtures", () => {
     });
 
     // spec §4.2 → Column rule, §14.3: one 44 line — number 40 · name 104 · title · tag 80 · fact 64 · age 32 · chevron 16, 8 between them and 12 on
-    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it, then on every row, an empty
-    // cell keeping its width; a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
+    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it: the fact cell then on every row, an
+    // empty one keeping its width, the tag cell on a tagged row alone, an untagged row's title running over that column (its 80 and the 8 before it);
+    // a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
     // chevron, and with names shown and the tag drawn leaves the fact column out → a drawn title holds 160 from 1440 and 154 at 1280.
     // The edge fixture's 100-character session is one recipient of a seven-session order → the name fixture sends one open item from it;
     // the Done bands (spec §4.6), relays on their way (spec §9.9) and Done and refused relays beside decisions and reports (layout §6 → Shared x) follow the same rule
-    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
-      // each cell's x from the row's start and its width; a cell the band does not draw → `-`
-      const getLayout = (width: number, cols: string) => {
+    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width and an untagged row's title its band's tag column, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
+      // each cell's x from the row's start and its width; a cell the band or the row does not draw → `-`; a row with no tag in a band that
+      // draws the tag column → no tag cell, its title 88 wider, every later cell on the band's x
+      const getLayout = (width: number, cols: string, isTagged = true) => {
         const isTagShown = cols.split(" ").includes("tag");
         const isFactShown = cols.split(" ").includes("fact") && !(isTagShown && width < 584);
         const trailing = [isTagShown ? 80 : 0, isFactShown ? 64 : 0, 32, width < 584 ? 0 : 16];
         const drawn = trailing.filter((cell) => cell > 0);
         const title = width - 32 - 40 - 8 - 104 - drawn.reduce((sum, one) => sum + one) - 8 * (1 + drawn.length) - 8;
+        const span = isTagShown && !isTagged ? 80 + 8 : 0;
+        if (span > 0) trailing[0] = 0;
         let x = 16;
-        return [[40, 8], [104, 12], [title, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
+        return [[40, 8], [104, 12], [title + span, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
           const at = cell === 0 ? "-" : `${x}+${cell}`;
           x += cell! + after!;
           return at;
@@ -2705,12 +2716,18 @@ describe("queue page on the mockup fixtures", () => {
             }).join(" ");
             const long = [...document.querySelectorAll<HTMLElement>(".queue-row-name")].find((name) => name.title === longName);
             const longBox = long?.closest(".queue-row-who")?.getBoundingClientRect();
+            const isTagged = (row: Element) => row.querySelector(":scope > .queue-row-tag") !== null;
             return {
               rowWidths: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().width)))],
-              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")]
-                .map((band) => ({ cols: band.dataset.cols ?? "unset", layouts: [...new Set([...band.querySelectorAll(".queue-row")].map(getCells))] })),
+              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")].map((band) => {
+                const bandRows = [...band.querySelectorAll(".queue-row")];
+                return {
+                  cols: band.dataset.cols ?? "unset",
+                  tagged: [...new Set(bandRows.filter(isTagged).map(getCells))],
+                  untagged: [...new Set(bandRows.filter((row) => !isTagged(row)).map(getCells))],
+                };
+              }),
               heights: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height)))],
-              emptyTags: rows.filter((row) => row.querySelector(".queue-row-tag")?.childElementCount === 0).length,
               isLongCut: long === undefined || (longBox !== undefined && getComputedStyle(long).textOverflow === "ellipsis" && long.scrollWidth > long.clientWidth && long.getBoundingClientRect().right <= longBox.right + 0.5),
             };
           }, EDGE_LONG_SESSION_NAME);
@@ -2720,14 +2737,20 @@ describe("queue page on the mockup fixtures", () => {
       }
 
       assert.ok(shown.every((one) => one.rowWidths.length === 1), "rows of one width");
-      assert.ok(shown.some((one) => one.emptyTags > 0), "a drawn tag column keeps an empty cell's width");
+      const allBands = shown.flatMap((one) => one.bands);
+      assert.ok(allBands.some((band) => band.cols.split(" ").includes("tag") && band.untagged.length > 0), "a band that draws the tag column holds a row with no tag");
+      assert.ok(allBands.every((band) => (band.tagged.length > 0) === band.cols.split(" ").includes("tag")), "a tag cell is drawn only in a band that draws the tag column, on at least one of its rows");
       assert.deepEqual([...new Set(shown.flatMap((one) => one.bands.map((band) => band.cols)))].sort(), ["", "fact", "tag fact"], "bands that draw neither, the fact alone, and both");
       assert.deepEqual(
         shown.map(({ width, rowWidths, bands, heights, isLongCut }) => ({ width, bands, heights, isLongCut, pane: rowWidths[0] })),
-        shown.map(({ width, rowWidths, bands }) => ({ width, bands: bands.map(({ cols }) => ({ cols, layouts: [getLayout(rowWidths[0]!, cols)] })), heights: [44], isLongCut: true, pane: rowWidths[0] })),
+        shown.map(({ width, rowWidths, bands }) => ({
+          width,
+          bands: bands.map(({ cols, tagged, untagged }) => ({ cols, tagged: tagged.map(() => getLayout(rowWidths[0]!, cols)), untagged: untagged.map(() => getLayout(rowWidths[0]!, cols, false)) })),
+          heights: [44], isLongCut: true, pane: rowWidths[0],
+        })),
       );
       assert.deepEqual(shown.filter((one) => one.width < 1568).map((one) => one.rowWidths[0]), [482, 482, 482, 482, 586, 586, 586, 586], "the panes of DESK_WIDTHS, less the card's two 1 px borders");
-      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number(band.layouts[0]?.split(" ")[2]?.split("+")[1])) }));
+      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number((band.tagged[0] ?? band.untagged[0])?.split(" ")[2]?.split("+")[1])) }));
       const [titles, titles1280] = [titlesByWidth.filter((one) => one.width >= 1440), titlesByWidth.filter((one) => one.width === 1280)].map((set) => set.flatMap((one) => one.titles));
       assert.ok(titles.every((title) => title >= 160), `the title from 1440 holds 160: ${titles}`);
       assert.ok(titles1280.length > 0 && titles1280.every((title) => title >= 154), `the 1280 title holds 154: ${titles1280}`);

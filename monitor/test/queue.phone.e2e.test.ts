@@ -357,13 +357,14 @@ describe("the Queue page on a phone", () => {
     const STATUS = ".queue-screen .page-head [role=status]";
 
     for (const viewport of PHONES) {
-      // each act drawn 32 with 6 of air above and below; its tap still reaches the banner's top and bottom
+      // each act drawn 32 with 6 of air above and below; its tap still reaches the banner's top and bottom. A label the banner cuts is a
+      // button of its own (app.jsx → RemoteDeviceLabel), not an act
       test(`at ${viewport.width} the remote banner is one 45 line: the device label in it, both acts drawn 32 at 6 from its top and taking a tap at its top and bottom, nothing past the screen`, async () => {
         const page = await openRemoteQueuePage(viewport);
         const banner = page.getByRole("complementary", { name: "Remote access" });
         const facts = await banner.evaluate((node) => {
           const bar = node.getBoundingClientRect();
-          const acts = [...node.querySelectorAll("button")].map((button) => {
+          const acts = [...node.querySelectorAll("button.btn")].map((button) => {
             const box = button.getBoundingClientRect();
             const isHit = (y: number) => document.elementFromPoint(box.left + box.width / 2, y)?.closest("button") === button;
             return { height: Math.round(box.height), air: Math.round(box.top - bar.top), isTapped: [isHit(bar.top + 1), isHit(bar.bottom - 2)] };
@@ -1217,7 +1218,7 @@ describe("the Queue page on a phone", () => {
           await page.close();
 
           assert.deepEqual({ ...foot, isSlackKept: slack >= FOOT_SLACK.RULED - FOOT_SLACK.TOLERANCE }, {
-            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, labels: row.labels, later: { words: "", title: `${row.labels[0]} (L)`, hasGlyph: true },
+            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, labels: row.labels, later: { words: "", title: row.labels[0], hasGlyph: true },
             isGlyphCentred: true, heights: row.labels.map(() => 44), isOneRowUnderNote: true, endGap: 16, isSlackKept: true,
           }, `slack ${slack}`);
         });
