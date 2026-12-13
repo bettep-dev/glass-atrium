@@ -25,7 +25,7 @@ def get_verdict(diff_text: str, target_path: str) -> str:
         return "header_less"
 
     try:
-        with open(target_path, "r", encoding="utf-8", newline="") as fh:
+        with open(target_path, encoding="utf-8", newline="") as fh:
             current = fh.read()
     except OSError:
         return "read_error"  # loud-fail: NEVER pass-through

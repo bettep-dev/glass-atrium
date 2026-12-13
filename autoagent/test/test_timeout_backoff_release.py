@@ -290,7 +290,7 @@ class NeverLockoutTest(unittest.TestCase):
 class RejectedMarkerHistoryTest(unittest.TestCase):
     """The reader's own SQL keys on rationale alone — a marker's status is invisible."""
 
-    def _read(self, marker_status: str) -> "dc.BackoffState":
+    def _read(self, marker_status: str) -> dc.BackoffState:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = Path(tmp.name) / "proposals.sqlite"
@@ -327,7 +327,7 @@ class RejectedMarkerHistoryTest(unittest.TestCase):
 class ReadSeamTest(unittest.TestCase):
     """The PG reader keeps its fail-OPEN posture — a read error never snoozes."""
 
-    def _read(self, rows: list[tuple[str]]) -> "dc.BackoffState":
+    def _read(self, rows: list[tuple[str]]) -> dc.BackoffState:
         cursor = mock.MagicMock()
         cursor.fetchall.return_value = rows
         conn = mock.MagicMock()
@@ -410,10 +410,10 @@ class CycleSeamTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.pg_reach = seal_pg_reach(self)
 
-    def _run(self, *, state: "dc.BackoffState") -> tuple["dc.PatchResult", str]:
+    def _run(self, *, state: dc.BackoffState) -> tuple[dc.PatchResult, str]:
         self.generated = False
 
-        def _probe_generation(*args: object, **kwargs: object) -> "dc.PatchProposal":
+        def _probe_generation(*args: object, **kwargs: object) -> dc.PatchProposal:
             self.generated = True
             return dc.PatchProposal(
                 target_file=str(self.target_md),

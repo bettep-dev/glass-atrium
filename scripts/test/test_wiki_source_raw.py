@@ -32,6 +32,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 # scripts/test/<this> → scripts/ holds wiki_daemon_cycle.py. The module guards
 # its entry point under ``if __name__ == "__main__"``, so import runs no cycle.
@@ -53,11 +54,8 @@ def _write_fixture(content: bytes) -> Path:
     """Persist raw bytes to a temp ``.md`` so a lone ``\\r`` reaches both
     extractors as a value byte (no universal-newline rewrite).
     """
-    handle = tempfile.NamedTemporaryFile(suffix=".md", delete=False)
-    try:
+    with tempfile.NamedTemporaryFile(suffix=".md", delete=False) as handle:
         handle.write(content)
-    finally:
-        handle.close()
     return Path(handle.name)
 
 
@@ -290,7 +288,7 @@ class TestBashPythonByteParity(unittest.TestCase):
     # Adversarial battery — each entry stresses one edge of the shared trim /
     # block-scan discipline (CRLF, lone \r, trailing tab, nbsp, body line,
     # missing, empty, first-of-many).
-    _FIXTURES: dict[str, bytes] = {
+    _FIXTURES: ClassVar[dict[str, bytes]] = {
         "crlf": b"title: x\r\n---\r\nsource_raw: my-slug-2026.md\r\n---\r\nbody\r\n",
         "lone_cr": b"---\nsource_raw: a\rb.md\n---\n",
         "trailing_tab": b"---\nsource_raw: slug.md\t\n---\n",

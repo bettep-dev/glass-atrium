@@ -383,7 +383,7 @@ def _insert_batch(hook_name, target_table, payload_ref, rows):
                 )
                 failed += 1
                 continue
-            cols = [c for c in row.keys() if c not in absent_cols]
+            cols = [c for c in row if c not in absent_cols]
             dedup_key = row.get("dedup_key")
             try:
                 sql = _build_insert_sql(target_table, cols)

@@ -237,7 +237,7 @@ def derive_session_rows(main_jsonl: Path):
 
     # ---- MAIN: forward-segment into turns ---------------------------------- #
     try:
-        with open(main_jsonl, "r", encoding="utf-8", errors="replace") as fh:
+        with open(main_jsonl, encoding="utf-8", errors="replace") as fh:
             records = []
             for line in fh:
                 line = line.strip()
@@ -337,7 +337,7 @@ def derive_session_rows(main_jsonl: Path):
             aseen = set()
             a_date = a_time = None
             try:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as afh:
+                with open(fpath, encoding="utf-8", errors="replace") as afh:
                     for aline in afh:
                         aline = aline.strip()
                         if not aline:
@@ -533,7 +533,7 @@ def apply_rows(per_session_rows):
         with conn.cursor() as cur:
             before = _current_stored_totals(cur, session_ids)
             pending = 0
-            for sid, rows in per_session_rows.items():
+            for rows in per_session_rows.values():
                 for row in rows:
                     cur.execute(sql, [row[c] for c in _COST_COLUMNS])
                     pending += 1
@@ -637,7 +637,7 @@ def main():
 
     derived_total = 0
     row_total = 0
-    for sid, rows in per_session_rows.items():
+    for rows in per_session_rows.values():
         derived_total += _session_totals(rows)
         row_total += len(rows)
 

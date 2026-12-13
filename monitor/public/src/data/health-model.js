@@ -1,10 +1,10 @@
-// 헬스 카드/KPI 순수 모델 (React/JSX 비의존) — architecture.jsx 표시층·monitor/test 공용.
-// 카드 tone 과 KPI 버킷을 단일 출처에서 결정 → '정상 N/M' 분모 == 렌더 카드 수 불변식 보장 (F02).
-// window.UI 는 호출 시점 참조 — node 테스트는 import 전 window.UI 스텁 주입으로 로드.
+// Pure health card/KPI model (no React/JSX dependency) — shared by the architecture.jsx display layer and monitor/test.
+// Card tone and KPI bucket are decided from a single source → guarantees the invariant 'healthy N/M' denominator == rendered card count (F02).
+// window.UI is referenced at call time — node tests load it after injecting a window.UI stub before import.
 
-// 컴포넌트 카드 정의 — PG / browser / daemon×2 / hook. KPI 분모 = 이 목록 중 ready 카드 수.
-// 의도적으로 동결하지 않음 — 참조로 내보낸 이 배열을 픽스처가 splice 로 줄였다 복원해
-// '분모가 정의 목록을 따른다'를 붉게 만들 수 있어야 함 (T14 · architecture.live-badge 픽스처).
+// Component card definitions — PG / browser / daemon×2 / hook. KPI denominator = number of ready cards in this list.
+// Deliberately not frozen — a fixture must be able to shrink this exported-by-reference array with splice and restore it
+// to turn 'the denominator follows the definition list' red (T14 · architecture.live-badge fixture).
 const HEALTH_CARD_DEFS = [
   { id: 'pg',            name: 'PostgreSQL',      icon: 'db',       kind: 'pg' },
   { id: 'browser',       name: 'Export via Chromium', icon: 'download', kind: 'browser' },
@@ -13,8 +13,8 @@ const HEALTH_CARD_DEFS = [
   { id: 'hook-chain',    name: 'Hooks',           icon: 'pulse',    kind: 'hook' },
 ];
 
-// 데몬 판정 = 서버의 effective_status 소비 — 지연 여부를 클라가 다시 계산하지 않음.
-// 판정을 못 받은 행(비객체·필드 부재) → 'missing': 모르는 상태를 정상으로 꾸미지 않음.
+// Daemon verdict = consumes the server's effective_status — the client does not recompute lateness.
+// A row that got no verdict (non-object · missing field) → 'missing': an unknown state is not dressed up as healthy.
 function resolveDaemonStatus(d) {
   if (!d || typeof d !== 'object') return 'missing';
   const status = d.effective_status;
@@ -25,15 +25,15 @@ function isDaemonStale(d) {
   return resolveDaemonStatus(d) === 'stale';
 }
 
-// 데몬 행 → 표시 tone/label — 서버 판정을 그대로 넘겨 매핑만 위임,
-// ui.jsx DAEMON_STATUS_TONE 단일 SoT. 로컬 리터럴 금지: crit/'Overdue' 도 info/'No data' 도
-// 공용 테이블에서만 결정 (screen 간 정합, F04).
+// Daemon row → display tone/label — passes the server verdict through and only delegates the mapping,
+// ui.jsx DAEMON_STATUS_TONE is the single SoT. No local literals: crit/'Overdue' and info/'No data' alike
+// are decided only in the shared table (cross-screen consistency, F04).
 function resolveDaemonDisplayMeta(d) {
   const status = resolveDaemonStatus(d);
   return { tone: window.UI.daemonStatusTone(status), label: window.UI.daemonStatusLabel(status) };
 }
 
-// kind 별 사실(facts) 산출 — tone/isStale 등 집계 입력만. 표시 문자열은 화면 빌더 담당.
+// Per-kind facts — only aggregation inputs such as tone/isStale. Display strings are the screen builder's job.
 const CARD_FACTS_RESOLVERS = {
   pg(_def, { pgState }) {
     if (pgState.status !== 'ready') return { status: pgState.status, error: pgState.error };
@@ -41,7 +41,7 @@ const CARD_FACTS_RESOLVERS = {
     return { status: 'ready', tone: pgOk ? 'ok' : 'crit', pgOk };
   },
 
-  // Chromium export 프로브 — /api/health `browser` 필드. KPI 분자/분모 포함 (F02).
+  // Chromium export probe — /api/health `browser` field. Included in the KPI numerator/denominator (F02).
   browser(_def, { pgState }) {
     if (pgState.status !== 'ready') return { status: pgState.status, error: pgState.error };
     const launch = pgState.data?.browser || 'unprobed';
@@ -57,9 +57,9 @@ const CARD_FACTS_RESOLVERS = {
     return { status: 'ready', tone: resolveDaemonDisplayMeta(daemon).tone, isStale: stale, daemon };
   },
 
-  // tone 소스 = core.hook_failures 24h recency (F08) — 설정 인벤토리는 sub-metric 강등.
-  // 실패 행 = 기록 못 하고 버린 쓰기 — retry_attempted=true 는 회복이 아니라 일시적 DB 오류로 재시도한 쓰기도 실패.
-  // crit = 재시도 없는 실패(일시적 DB 오류 아님 → 재시도로 안 낫는 결함) · warn = 일시적 DB 오류만 · 집계 미수신 → 설정 기반 폴백.
+  // Tone source = core.hook_failures 24h recency (F08) — the config inventory is demoted to a sub-metric.
+  // A failure row = a write that could not be recorded and was dropped — retry_attempted=true is not recovery; a write retried after a transient DB error still failed.
+  // crit = failure without retry (not a transient DB error → a defect retrying will not fix) · warn = transient DB errors only · aggregate not received → config-based fallback.
   hook(_def, { hookState, hookFailState }) {
     if (hookState.status !== 'ready') return { status: hookState.status, error: hookState.error };
     const events = hookState.data?.events || [];
@@ -81,8 +81,8 @@ function resolveCardFacts(def, states) {
   return resolver(def, states);
 }
 
-// daemon_run_payload jsonb 키 → 표시 라벨 (P18) — 동적/write-only 키라 하드코딩 맵 없이 humanize.
-// snake/kebab/camel → 공백 분리 후 첫 글자만 대문자 (키 원형 보존, 과도 변형 금지).
+// daemon_run_payload jsonb key → display label (P18) — dynamic/write-only keys, so humanize with no hardcoded map.
+// snake/kebab/camel → split on spaces, then capitalise only the first letter (keeps the key's original form, no over-transformation).
 function humanizePayloadKey(key) {
   const raw = String(key == null ? '' : key).trim();
   if (raw === '') return '—';
@@ -93,8 +93,8 @@ function humanizePayloadKey(key) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-// jsonb 값 → 표시 문자열 + 복합 여부. null/undefined→'—' · 원시값→문자열 · 객체/배열→compact JSON.
-// 직렬화 불가(순환참조 등) → 안전 폴백 (raw render 깨짐 방지).
+// jsonb value → display string + complex flag. null/undefined→'—' · primitive→string · object/array→compact JSON.
+// Not serialisable (circular reference etc.) → safe fallback (keeps the raw render from breaking).
 function formatPayloadValue(value) {
   if (value === null || value === undefined) return { text: '—', complex: false };
   const kind = typeof value;
@@ -108,8 +108,8 @@ function formatPayloadValue(value) {
   }
 }
 
-// payload 객체 → keyed/labeled 렌더 행 [{ key, label, text, complex }] (P18).
-// 비객체/배열/null → [] (빈 상태 위임). 카드 렌더층이 이 순수 변환만 소비.
+// payload object → keyed/labeled render rows [{ key, label, text, complex }] (P18).
+// non-object/array/null → [] (delegated to the empty state). The card render layer consumes only this pure transform.
 function toPayloadRows(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
   return Object.keys(payload).map((key) => {
@@ -118,21 +118,21 @@ function toPayloadRows(payload) {
   });
 }
 
-// 셸이 폴링한 harness 스토어 → 단일 harness 상태. System map nav 숫자 ·
-// Dashboard 레인/타일이 모두 이 결과 하나만 읽는다 → 같은 사실에 대해 두 표면이 어긋날 수 없음.
-// 파트 분모는 '셸이 실제로 관측한' 파트뿐 — 미관측 파트를 ok 로 세지 않는다.
+// Harness stores polled by the shell → a single harness state. The System map nav number and
+// the Dashboard lanes/tiles all read only this one result → two surfaces cannot disagree about the same fact.
+// The part denominator is only the parts 'the shell actually observed' — unobserved parts are not counted as ok.
 
-// 스토어가 ready 일 때만 값 추출 — 미수신을 0/빈값으로 꾸미지 않음 (unknown → null).
+// Extract values only when the store is ready — not-received is not dressed up as 0/empty (unknown → null).
 function readReady(state, pick) {
   return state && state.status === 'ready' ? pick(state.data) : null;
 }
 
-// tone → 파트 관측 결과. ok=정상 · warn=가동 중 주의(System map 'needs attention') · crit=고장 · 그 외(info·비ready)=관측 못 함(null).
-// 모르는 파트는 분모에서 빠진다 — 정상으로도 고장으로도 세지 않음.
+// tone → part observation. ok = healthy · warn = running but needs attention (System map 'needs attention') · crit = broken · anything else (info · not ready) = not observed (null).
+// An unknown part drops out of the denominator — counted neither as healthy nor as broken.
 const PART_OK_BY_TONE = { ok: true, warn: true, crit: false };
 
-// 셸 스토어 → resolveCardFacts 입력 이름. 미폴링 스토어도 loading 계약으로 채워
-// resolver 가 옵셔널 체크 없이 같은 형태를 읽는다.
+// Shell store → resolveCardFacts input name. Unpolled stores are also filled with the loading contract
+// so the resolver reads the same shape without optional checks.
 const STORE_UNPOLLED = { status: 'loading', data: null };
 
 function toCardStates(states) {
@@ -144,8 +144,8 @@ function toCardStates(states) {
   };
 }
 
-// 파트 판정은 System map 과 같은 resolveCardFacts tone 하나에서 나온다 — 두 번째 분류기를
-// 두면 같은 payload 로 레인은 'down', 맵은 '데이터 없음' 이라 말할 수 있음 (SRP).
+// The part verdict comes from the same single resolveCardFacts tone as the System map — a second classifier
+// would let the lane say 'down' while the map says 'no data' for the same payload (SRP).
 function foldHarness(states = {}) {
   const cardStates = toCardStates(states);
   const parts = HEALTH_CARD_DEFS.map((def) => {

@@ -42,6 +42,8 @@ export interface AgentFile {
 export interface UnreadableAgentFile {
   file: string;
   reason: string;
+  // Set when the page words the refusal itself, so it never keys on `reason`'s text
+  code?: AgentFileRefusalCode;
 }
 
 /** Both lists sorted by file name. */
@@ -68,8 +70,10 @@ const ROLE_LINE_DANGLING_TAIL = /(?:[\s,;:/–—-]+|\s+(?:and|or|of|for|to|into
 // Lowercase kebab name + `.md` → GLASS_ATRIUM_GLOBAL_RULES.md, references/ and templates/ never match.
 const AGENT_FILE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*\.md$/;
 
-// Refusal shown for a file whose realpath leaves the agents folder → the listing and the pin writer show the same words.
+// Refusal shown for a file whose realpath leaves the agents folder → the listing and the pin writer show the same words and code.
 export const AGENT_OUTSIDE_FOLDER_REASON = "File is outside the agents folder";
+export const AGENT_OUTSIDE_FOLDER_CODE = "outside_folder";
+export type AgentFileRefusalCode = typeof AGENT_OUTSIDE_FOLDER_CODE;
 
 // Raw JSON shape — unknown before validation.
 interface RawRegistryRoot {
@@ -358,7 +362,7 @@ async function readAgentFile(dir: string, realDir: string, file: string): Promis
   try {
     const resolved = await realpath(join(dir, file));
     if (dirname(resolved) !== realDir) {
-      return { file, reason: AGENT_OUTSIDE_FOLDER_REASON };
+      return { file, reason: AGENT_OUTSIDE_FOLDER_REASON, code: AGENT_OUTSIDE_FOLDER_CODE };
     }
     raw = await readFile(resolved, "utf8");
   } catch {

@@ -36,7 +36,7 @@ import os
 import re
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -65,7 +65,7 @@ except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
 _SHELL = "glass-atrium-dev-shell"
 _REACT = "glass-atrium-dev-react"
 
-_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=UTC)
 # One apply, 7 days back: the post window spans 7 full days of observation.
 _APPLIED_TS = _NOW - timedelta(days=7)
 _POST_SPAN_DAYS = 7.0

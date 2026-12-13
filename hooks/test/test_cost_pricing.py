@@ -72,6 +72,7 @@ import unittest
 import urllib.error
 from contextlib import redirect_stderr
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 _HOOKS_ROOT = Path(__file__).resolve().parent.parent
@@ -370,7 +371,7 @@ class ProductionSotTest(_LoaderCase):
         # case-insensitive). Pure unit calls: no network, no monkeypatch.
         for encoded in ("%2e%2e", "%2E%2E"):
             for name, base in _PIN_BASES.items():
-                url = "{0}{1}/{1}/EvilOrg/evil/main/x.json".format(base, encoded)
+                url = f"{base}{encoded}/{encoded}/EvilOrg/evil/main/x.json"
                 with self.subTest(source=name, encoded=encoded):
                     self.assertFalse(
                         pricing_loader._is_remote_url_allowed(url, name)
@@ -748,7 +749,7 @@ class RemoteResolutionTest(_LoaderCase):
     conversion, overlay persist, overlay short-circuit on the next lookup."""
 
     # 4e-06/tok -> 4.0/MTok etc. — the x1e6 conversion contract.
-    _CONVERTED = {"input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_creation": 5.0}
+    _CONVERTED: ClassVar[dict[str, float]] = {"input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_creation": 5.0}
 
     def setUp(self):
         super().setUp()
@@ -783,7 +784,7 @@ class RemoteResolutionTest(_LoaderCase):
         )
         overlay_path = self._overlay_path(path)
         self.assertTrue(os.path.isfile(overlay_path))
-        with open(overlay_path, "r", encoding="utf-8") as fh:
+        with open(overlay_path, encoding="utf-8") as fh:
             overlay = json.load(fh)
         entry = overlay["claude-foobar-9-9"]
         self.assertEqual(_base_fields(entry), self._CONVERTED)
@@ -897,7 +898,7 @@ class MultiSourceRemoteTest(_LoaderCase):
 
     # Per-MTok values as they appear in a format=sot payload — distinct from
     # every production row so a wrongly applied x1e6 conversion cannot hide.
-    _SOT_PAYLOAD_RATE = {
+    _SOT_PAYLOAD_RATE: ClassVar[dict[str, float]] = {
         "input": 7.0, "output": 21.0, "cache_read": 0.7, "cache_creation": 8.75,
     }
 
@@ -933,7 +934,7 @@ class MultiSourceRemoteTest(_LoaderCase):
         self.assertEqual(record["source"], "own-repo")
         self.assertEqual(record["rate"], self._SOT_PAYLOAD_RATE)
         # The overlay records own-repo as the winning source.
-        with open(self._overlay_path(path), "r", encoding="utf-8") as fh:
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
             overlay = json.load(fh)
         self.assertEqual(overlay["claude-foobar-9-9"]["source"], "own-repo")
 
@@ -989,7 +990,7 @@ class MultiSourceRemoteTest(_LoaderCase):
         self.assertEqual(record["source"], "litellm")
         self.assertEqual(record["rate"], RemoteResolutionTest._CONVERTED)
         self.assertIn("remote own-repo unavailable", err.getvalue())
-        with open(self._overlay_path(path), "r", encoding="utf-8") as fh:
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
             overlay = json.load(fh)
         self.assertEqual(overlay["claude-foobar-9-9"]["source"], "litellm")
 
@@ -1017,7 +1018,7 @@ class MultiSourceRemoteTest(_LoaderCase):
         self.assertEqual(record["source"], "litellm")
         self.assertIn("from own-repo failed sanity", err.getvalue())
         # The litellm rate (not the insane own-repo one) is what persisted.
-        with open(self._overlay_path(path), "r", encoding="utf-8") as fh:
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
             overlay = json.load(fh)
         self.assertEqual(
             _base_fields(overlay["claude-foobar-9-9"]), RemoteResolutionTest._CONVERTED
@@ -1031,7 +1032,7 @@ class SotSelfRefreshTest(_LoaderCase):
 
     # The row the fetched repo copy carries for the missing model —
     # per-MTok (format=sot), dominated by the fable-5 fallback (no warning).
-    _NEW_ROW = {"input": 7.0, "output": 21.0, "cache_read": 0.7, "cache_creation": 8.75}
+    _NEW_ROW: ClassVar[dict[str, float]] = {"input": 7.0, "output": 21.0, "cache_read": 0.7, "cache_creation": 8.75}
 
     def setUp(self):
         super().setUp()
@@ -1098,7 +1099,7 @@ class SotSelfRefreshTest(_LoaderCase):
         # fetched doc (whole-file, no merge).
         self.assertEqual(self._read_bytes(path), before)
         copy_path = self._refreshed_path(path)
-        with open(copy_path, "r", encoding="utf-8") as fh:
+        with open(copy_path, encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), fetched)
         self._assert_no_orphan_tmp(copy_path)
         # Loud advisory names BOTH last_verified values, where the copy went,
@@ -1171,7 +1172,7 @@ class SotSelfRefreshTest(_LoaderCase):
                 self.assertEqual(record["source"], "own-repo")
                 self.assertFalse(record["refreshed"])
                 self.assertEqual(record["rate"], self._NEW_ROW)
-                with open(self._overlay_path(path), "r", encoding="utf-8") as fh:
+                with open(self._overlay_path(path), encoding="utf-8") as fh:
                     overlay = json.load(fh)
                 self.assertEqual(overlay["claude-foobar-9-9"]["source"], "own-repo")
 
@@ -1301,7 +1302,7 @@ class SotSelfRefreshTest(_LoaderCase):
         # Memo NOT invalidated: the pre-refresh doc is still cached.
         self.assertIn(os.path.abspath(path), pricing_loader._SOT_CACHE)
         # Overlay persist (via the un-mocked path) succeeded — the degrade.
-        with open(self._overlay_path(path), "r", encoding="utf-8") as fh:
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
             self.assertIn("claude-foobar-9-9", json.load(fh))
 
     def test_refreshed_but_still_missing_continues_to_litellm_no_memo(self):
@@ -1324,7 +1325,7 @@ class SotSelfRefreshTest(_LoaderCase):
             [mock.call(_OWN_REPO_REMOTE_URL, 3), mock.call(_LITELLM_REMOTE_URL, 3)],
         )
         self.assertIn("refreshed", err.getvalue())
-        with open(self._refreshed_path(path), "r", encoding="utf-8") as fh:
+        with open(self._refreshed_path(path), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh), fetched, "refresh still happened")
         self.assertEqual(record["resolution"], "remote")
         self.assertEqual(record["source"], "litellm")
@@ -1618,7 +1619,7 @@ class OverlayTtlTest(_LoaderCase):
     """Step-2 TTL contract: fresh (within overlay_ttl_hours) serves, stale is a
     MISS (never served). Time is pinned via the _get_now_utc seam."""
 
-    _FIXED_NOW = datetime.datetime(2026, 7, 2, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    _FIXED_NOW = datetime.datetime(2026, 7, 2, 12, 0, 0, tzinfo=datetime.UTC)
 
     def setUp(self):
         super().setUp()

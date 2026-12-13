@@ -19,7 +19,13 @@ import {
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
-import { DAY_BUCKET_TIMEZONE } from "../timezone.js";
+import {
+  buildDayWindow,
+  buildWindowFilter,
+  computeBucketTzToday,
+  DAY_BUCKET_TIMEZONE,
+  shiftIsoDay,
+} from "../timezone.js";
 import { TASK_TYPES } from "../task-types.js";
 import type {
   AttributionDailyDevScope,
@@ -373,7 +379,7 @@ interface CrossCellDbRow {
   count: bigint;
 }
 
-interface PeriodBoundDbRow {
+interface PeriodBounds {
   period_start: string;
   period_end: string;
 }
@@ -1227,15 +1233,11 @@ async function getPriorWindow(
 ): Promise<OutcomeCrossAnalysisPriorWindow> {
   const priorWhere = buildWhereClause(filters, { excludePoisoned: true, scopeAgentKeys, isPriorWindow: true });
   const baseWhere = buildWhereClause(filters, { scopeAgentKeys, isPriorWindow: true });
-  const [byResultRows, baseTotal, period] = await Promise.all([
-    findByResultRows(priorWhere),
-    getRowCount(baseWhere),
-    getPriorPeriod(filters.days),
-  ]);
+  const [byResultRows, baseTotal] = await Promise.all([findByResultRows(priorWhere), getRowCount(baseWhere)]);
   const byResult = toByResult(byResultRows);
   const total = byResult.reduce((sum, row) => sum + row.count, 0);
   return {
-    ...period,
+    ...getPriorPeriod(filters.days),
     total,
     reconstructed_total: byResult.reduce((sum, row) => sum + row.reconstructed_count, 0),
     excluded_poisoned_count: baseTotal - total,
@@ -1249,8 +1251,8 @@ async function getSearchPriorWindow(
   scopeAgentKeys: string[] | undefined,
 ): Promise<OutcomeSearchPriorWindow> {
   const priorWhere = buildWhereClause(filters, { scopeAgentKeys, isPriorWindow: true });
-  const [total, period] = await Promise.all([getRowCount(priorWhere), getPriorPeriod(filters.days)]);
-  return { ...period, total };
+  const total = await getRowCount(priorWhere);
+  return { ...getPriorPeriod(filters.days), total };
 }
 
 async function getRowCount(where: Prisma.Sql): Promise<number> {
@@ -1265,16 +1267,10 @@ async function getRowCount(where: Prisma.Sql): Promise<number> {
   return bigintToNumber(row.total);
 }
 
-// YYYY-MM-DD bounds of the prior window: start inclusive, end exclusive.
-async function getPriorPeriod(days: number): Promise<PeriodBoundDbRow> {
-  const [period] = await getPrisma().$queryRaw<PeriodBoundDbRow[]>`
-    SELECT to_char(CURRENT_DATE - ${days * 2}::int, 'YYYY-MM-DD') AS period_start,
-           to_char(CURRENT_DATE - ${days}::int, 'YYYY-MM-DD') AS period_end
-  `;
-  if (period === undefined) {
-    throw new Error("prior-window period query returned no row");
-  }
-  return period;
+// YYYY-MM-DD bounds of the prior window in bucket-tz days: start inclusive, end exclusive (= the current window's first day).
+function getPriorPeriod(days: number): PeriodBounds {
+  const today = computeBucketTzToday(new Date());
+  return { period_start: shiftIsoDay(today, -(days * 2 - 1)), period_end: shiftIsoDay(today, -(days - 1)) };
 }
 
 /** `true` on '1'/'true', `false` when absent or any other value, `null` when requested on the unbounded days=all window. */
@@ -1315,17 +1311,19 @@ async function handleHeatmap(
   // endpoint, so ad-hoc/non-fleet agents would otherwise pollute the DOW×Hour
   // activity grid. AND-prefixed helper appended after the day-window WHERE.
   const agentMembership = buildAgentMembershipFilter(await loadCanonicalAgentKeys());
-  // Day-window literal — `days` came through the integer-range gate, no user
+  // Bucket-tz day window — `days` came through the integer-range gate, no user
   // string reaches SQL.
-  const intervalLiteral = Prisma.raw(`INTERVAL '${days} days'`);
+  const now = new Date();
+  const today = computeBucketTzToday(now);
+  const windowFilter = buildWindowFilter(Prisma.sql`record_ts`, buildDayWindow(today, days));
 
   const prisma = getPrisma();
   try {
     // `record_ts AT TIME ZONE <bucket tz>` converts the UTC timestamptz to the
     // configured day-bucket timezone before EXTRACT → DOW/HOUR are that tz's
     // day-of-week / hour-of-day, matching the FE's Sun~Sat / 0-23 labels. The
-    // day-WINDOW clause below stays UTC-anchored (CURRENT_DATE) — only the
-    // time-of-day bucket is tz-localized. The tz flows in as a bind parameter
+    // day-WINDOW clause cuts on the same timezone's day edges, so the grid holds
+    // exactly the window's `days` dates. The tz flows in as a bind parameter
     // (config-sourced, never user input). GROUP BY uses ordinals because each
     // `${}` placeholder is a distinct $n — repeating the EXTRACT expression
     // would no longer match the SELECT expression tree.
@@ -1335,7 +1333,7 @@ async function handleHeatmap(
         EXTRACT(HOUR FROM record_ts AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)::int AS hour,
         COUNT(*)::bigint                                                            AS cell_count
       FROM core.outcomes
-      WHERE record_ts >= CURRENT_DATE - ${intervalLiteral}
+      WHERE ${windowFilter}
         AND poisoned_window = FALSE
         ${resultClause}
         ${agentMembership}
@@ -1365,13 +1363,7 @@ async function handleHeatmap(
       totalCount += count;
     }
 
-    // Period bounds: report the [start, end) window in date-only form so the FE
-    // can label the heatmap. UTC midnight floor (matches existing formatDateOnly
-    // semantics across this file).
-    const now = new Date();
-    const periodEnd = formatDateOnly(now);
-    const periodStartMs = now.getTime() - days * 86_400_000;
-    const periodStart = formatDateOnly(new Date(periodStartMs));
+    // Period bounds: the window's first and last bucket-tz day, both inclusive.
     const bucketDates = getHeatmapBucketDates(now, days, DAY_BUCKET_TIMEZONE);
 
     request.log.info(
@@ -1390,8 +1382,8 @@ async function handleHeatmap(
         days,
         result: resultFilter,
         total_count: totalCount,
-        period_start: periodStart,
-        period_end: periodEnd,
+        period_start: bucketDates.first,
+        period_end: bucketDates.last,
         timezone: DAY_BUCKET_TIMEZONE,
         bucket_dates: bucketDates,
       },
@@ -1402,22 +1394,10 @@ async function handleHeatmap(
   }
 }
 
-/**
- * Bucket-tz calendar dates the heatmap window touches.
- * The window opens at UTC midnight of (UTC today - days) — the SQL CURRENT_DATE anchor, session tz pinned UTC —
- * so a tz ahead of UTC sees days + 2 dates before its anchor hour and days + 1 after it.
- */
+/** Bucket-tz calendar dates of the heatmap window: that timezone's today and the days - 1 before it. */
 export function getHeatmapBucketDates(now: Date, days: number, timeZone: string): OutcomeHeatmapBucketDates {
-  const anchorMs = Date.parse(`${formatDateOnly(new Date(now.getTime() - days * 86_400_000))}T00:00:00Z`);
-  const first = formatDateIn(new Date(anchorMs), timeZone);
-  const last = formatDateIn(now, timeZone);
-  const count = (Date.parse(`${last}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000 + 1;
-  return { first, last, count };
-}
-
-// en-CA → YYYY-MM-DD wall-clock date in `timeZone`
-function formatDateIn(date: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+  const last = computeBucketTzToday(now, timeZone);
+  return { first: shiftIsoDay(last, -(days - 1)), last, count: days };
 }
 
 function parseHeatmapDaysParam(raw: string | undefined): number | null {
@@ -2230,17 +2210,12 @@ function buildWhereClause(
     fragments.push(Prisma.sql`poisoned_window = FALSE`);
   }
 
-  // Day window — none when 'all'; the prior window ends (exclusive) where the current one starts → no gap, no overlap
+  // Day window — the bucket-tz today and the days-1 before it, as Cost and Agents count it; none when 'all'.
+  // The prior window is the same span ending the day before the current one starts → no gap, no overlap.
   if (filters.days !== "all") {
-    const currentStart = buildIntervalLiteral(filters.days);
-    if (options?.isPriorWindow === true) {
-      const priorStart = buildIntervalLiteral(filters.days * 2);
-      fragments.push(
-        Prisma.sql`record_ts >= CURRENT_DATE - ${priorStart} AND record_ts < CURRENT_DATE - ${currentStart}`,
-      );
-    } else {
-      fragments.push(Prisma.sql`record_ts >= CURRENT_DATE - ${currentStart}`);
-    }
+    const today = computeBucketTzToday(new Date());
+    const windowToday = options?.isPriorWindow === true ? shiftIsoDay(today, -filters.days) : today;
+    fragments.push(buildWindowFilter(Prisma.sql`record_ts`, buildDayWindow(windowToday, filters.days)));
   }
 
   if (filters.agent !== null) {
@@ -2464,20 +2439,6 @@ function emptyFilters(): ParsedFilters {
   };
 }
 
-// Why Prisma.raw for the INTERVAL: parameterized INTERVAL binding requires a
-// `($1 || ' days')::interval` text-cast that Prisma's template-tag does not
-// emit cleanly. The literal form is clearer; safe because daysValue was
-// allowlist-validated to a known integer ({7, 30, 90}). No user-controlled
-// input reaches SQL.
-function buildIntervalLiteral(daysValue: number | "all"): Prisma.Sql {
-  if (daysValue === "all") {
-    // Caller never invokes this with 'all' (gated upstream), but keep the
-    // type-safe branch so the cast below cannot fail at runtime.
-    return Prisma.empty;
-  }
-  return Prisma.raw(`INTERVAL '${daysValue} days'`);
-}
-
 function bigintToNumber(value: bigint): number {
   // PG SUM/COUNT and bigint columns return bigint; values realistic for this
   // app fit in safe-int range. Surface a clear error rather than silent truncation.
@@ -2485,11 +2446,6 @@ function bigintToNumber(value: bigint): number {
     throw new Error(`bigint ${value} exceeds Number.MAX_SAFE_INTEGER`);
   }
   return Number(value);
-}
-
-function formatDateOnly(date: Date): string {
-  // PG DATE / Date#toISOString → midnight-UTC; slice keeps Y-M-D for /heatmap meta.
-  return date.toISOString().slice(0, 10);
 }
 
 function truncateLesson(lesson: string | null): string | null {

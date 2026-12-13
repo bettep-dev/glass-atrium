@@ -14,8 +14,8 @@ REAL_SPINE="${GA}/scripts/lib/apply-spine.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
 
-# 전제 미충족을 skip 으로 흡수하지 않고 붉게 실패시킴 — 두 파일 모두 manifest 추적
-# 대상이므로 부재는 깨진 트리이며, skip 은 AC-17 단언을 조용히 무력화함.
+# A missing precondition fails red instead of being absorbed as a skip — both files are tracked by
+# the manifest, so their absence is a broken tree, and a skip would quietly disable this suite's assertions.
 setup() {
   if [[ ! -f "${REAL_SCRIPT}" ]]; then
     echo "broken tree: generate-manifest.sh missing at ${REAL_SCRIPT}" >&2

@@ -1,7 +1,7 @@
 // Response/request shapes for /api/model-config (spec doc 36166). The GET shape is the
 // frozen contract for the "Models & budgets" screen (T3) — field renames are breaking.
 
-import type { UnreadableAgentFile } from "../agents/registry.js";
+import type { AgentFileRefusalCode, UnreadableAgentFile } from "../agents/registry.js";
 
 export type ApplyMode =
   | "next-spawn"
@@ -113,11 +113,15 @@ export interface AgentPinPutBody {
   agents: Array<{ name: string; expected_pin: string | null }>;
 }
 
-/** One named agent's outcome; `reason` only on `refused`. */
+/** A refusal the page words itself: outside the folder, a write that failed, a write that would not read back as only the model changed. */
+export type AgentPinRefusalCode = AgentFileRefusalCode | "write_failed" | "read_back";
+
+/** One named agent's outcome; `reason` only on `refused`, `code` beside it when the page has its own words for that refusal. */
 export interface AgentPinResult {
   name: string;
   status: "applied" | "unchanged" | "changed_since_load" | "refused" | "gone";
   reason?: string;
+  code?: AgentPinRefusalCode;
 }
 
 export interface AgentPinPutResponse extends Pick<ModelConfigGetResponse, "agents" | "unreadable"> {

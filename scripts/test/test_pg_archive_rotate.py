@@ -16,7 +16,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import ModuleType
 
@@ -29,8 +29,8 @@ _NEEDS_TEST_DB = pytest.mark.skipif(_TEST_URL is None, reason="MONITOR_TEST_DATA
 # the monitor routes whose audit rows are relay records: relay refusals and sends, owner redactions
 _RELAY_ROUTES = ("/api/queue/relay", "/api/queue/owner/items/:id/redact")
 
-_AGED = datetime.now(timezone.utc) - timedelta(days=181)
-_RECENT = datetime.now(timezone.utc) - timedelta(days=179)
+_AGED = datetime.now(UTC) - timedelta(days=181)
+_RECENT = datetime.now(UTC) - timedelta(days=179)
 
 
 def _load_rotate() -> ModuleType:

@@ -178,7 +178,7 @@ class _UpsertTable:
         values = self._bind(sql, params)
         if len(columns) != len(values):
             raise AssertionError("INSERT column list and VALUES list disagree")
-        incoming = dict(zip(columns, values))
+        incoming = dict(zip(columns, values, strict=True))
         key_column = _conflict_key(sql)
         if key_column is not None:
             for stored in self.rows:

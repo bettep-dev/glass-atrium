@@ -21,9 +21,10 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import ClassVar
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -44,14 +45,14 @@ except ImportError as exc:  # psycopg absent → only the live class skips
 else:
     _IMPORT_ERROR = ""
 
-_UTC = timezone.utc
+_UTC = UTC
 _NOW = datetime(2026, 10, 5, 6, 30, tzinfo=_UTC)
 _DAY = timedelta(days=1)
 _MINUTE = timedelta(minutes=1)
 _TOOL_USE = "- **Tool use**: actual="  # track-outcome.sh TOOL_USE_LINE prefix
 # (arm, salt_id, is_delivered, delivered_hash) as core.spawn_manifest stores a MANIFEST line
 _SALT_ID = 4398046511107
-_TREATED = (1, _SALT_ID, True, hashlib.sha256("canary text\n".encode("utf-8")).hexdigest())
+_TREATED = (1, _SALT_ID, True, hashlib.sha256(b"canary text\n").hexdigest())
 _CONTROL = (0, _SALT_ID, False, None)
 _PRE_FIELD = (None, None, None, None)
 
@@ -189,7 +190,7 @@ class TestNewPairAnchor(unittest.TestCase):
 class TestSpawnHalf(unittest.TestCase):
     """The floor half is the sha256 parity of agent_id, stable across interpreter runs."""
 
-    _IDS = [f"a{index:04x}e5c1" for index in range(64)]
+    _IDS: ClassVar[list[str]] = [f"a{index:04x}e5c1" for index in range(64)]
 
     def test_the_half_matches_the_sha256_parity(self) -> None:
         for agent_id in self._IDS:
