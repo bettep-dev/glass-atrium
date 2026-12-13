@@ -300,6 +300,30 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
     _stored_diff_already_applied,
     _pattern_has_out_of_region_modify,
 )
+from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
+    PowerUnits,
+    PowerCheck,
+    GuardrailDesignEffects,
+    ArmCount,
+    TrialArms,
+    ShadowRow,
+    Look,
+    LookAccrual,
+    StartedTrial,
+    LookReadings,
+    PreregistrationInputs,
+    FollowUpBaseline,
+    GuardrailBaseline,
+    ToolUseBaseline,
+    HarmSizing,
+    HarmStage,
+    StageAlpha,
+    TrialCanary,
+    OpenTrials,
+    StageJudgment,
+    PriorAttempt,
+    TrialCandidate,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -7039,25 +7063,6 @@ POWER = SimpleNamespace(
 )
 
 
-class PowerUnits(NamedTuple):
-    projected: float
-    # None = no finite trial size, or the design effect is unmeasured
-    required: float | None
-
-
-class PowerCheck(NamedTuple):
-    verdict: str
-    units: PowerUnits
-    design_effect: float | None  # design effect the units were sized at; None = unmeasured
-
-
-class GuardrailDesignEffects(NamedTuple):
-    """The agent's guardrail rows from passed A/As; None = no row."""
-
-    no_stop: float | None  # the leg's own row: sizes its harm check
-    proxy: float | None  # the union-event emit_failure row: stated only, sizes and stops nothing
-
-
 class PowerPass(NamedTuple):
     """One power-passing pattern with the evidence a bound candidate's live trial is sized on."""
 
@@ -7560,55 +7565,12 @@ def _pg_read_trials(sql: str) -> dict[str, list[int]]:
     return dict(trials)
 
 
-class ArmCount(NamedTuple):
-    events: int
-    units: int
-
-
-class TrialArms(NamedTuple):
-    control: ArmCount
-    treatment: ArmCount
-
-
-class ShadowRow(NamedTuple):
-    event: str
-    actor: str
-    payload: dict
-    dedupe_key: str
-
-
-class Look(NamedTuple):
-    number: int  # 1-based, in pre-registration order
-    registration: Mapping[str, float]  # the pre-registered fraction, milestone and boundary
-
-
-class LookAccrual(NamedTuple):
-    tasks: int
-    arms: TrialArms | None = None
-    z: float | None = None  # the primary's reduction over its independent-spawn standard error
-
-
-class StartedTrial(NamedTuple):
-    """A judged, started live trial as its looks read it."""
-
-    canary: TrialCanary  # its pre-registration row: identity, payload and the arm salt
-    started_at: datetime  # the start record's instant
-
-
 class CountInputs(NamedTuple):
     """What the re-delegation count reads at one cycle's looks of a trial."""
 
     spawns: Sequence[SpawnFacts]  # the trial agent's: every follow-up's source
     evaluated_at: datetime  # the pair windows' end → a window closed at or before it is counted
     recorded: Mapping[int, dict]  # the trial's recorded look payloads, by look number
-
-
-class LookReadings(NamedTuple):
-    """One cycle's readings of a trial, as each reached look's row carries them."""
-
-    accrual: LookAccrual
-    rises: Mapping[str, float | None]  # per harm check; None = undefined on this cycle's data
-    redelegation: dict | None  # the cycle's count; None = every reached look already recorded
 
 
 def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozenset[str]) -> None:
@@ -7735,14 +7697,6 @@ def get_trial_key(pattern: Pattern, detection_start: datetime) -> str:
     """64-hex sha256 of agent, learning_pattern_id, metric key and the pair's detection start."""
     parts = (pattern.agent, str(pattern.row_id), str(pattern.metric_key), detection_start.isoformat())
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
-
-
-class PreregistrationInputs(NamedTuple):
-    """A bound candidate's inputs beside its power pass."""
-
-    detection_start: datetime
-    canary_text: str
-    redelegation: dict  # the window row, get_redelegation_row
 
 
 def get_preregistration_payload(power_pass: PowerPass, inputs: PreregistrationInputs) -> dict:
@@ -7959,14 +7913,6 @@ REDELEGATION_ROW = SimpleNamespace(
 )
 
 
-class FollowUpBaseline(NamedTuple):
-    """The count's statistics: follow-ups per counted spawn; None = no reading."""
-
-    n: int  # counted spawns
-    mean: float | None
-    sd: float | None  # None under two counted spawns
-
-
 def get_redelegation_row(
     spawns: RosterSpawns, power_pass: PowerPass, windows: PairWindows
 ) -> dict:
@@ -8149,45 +8095,6 @@ def _get_samples(events: int, spawns: int) -> dict:
         "efficacy": trial_design.get_maximum_sample_size(rate),
         "harm": trial_design.get_harm_sample_size(rate),
     }
-
-
-class GuardrailBaseline(NamedTuple):
-    """An agent's own baseline readings its guardrail harm checks are stated on; None = no reading."""
-
-    no_stop_rate: float | None  # spawns ending without a SubagentStop
-    verified_fail_rate: float | None  # over graded rows; None = no row graded
-    tool_use: ToolUseBaseline
-
-
-class ToolUseBaseline(NamedTuple):
-    """Recorded tool uses per spawn; None = no reading."""
-
-    mean: float | None
-    sd: float | None  # None under two recorded readings
-
-
-class HarmSizing(NamedTuple):
-    """What a trial's harm checks are sized on: the primary's rate, the per-arm sample, k and the
-    guardrail design effects the no-SubagentStop leg and its proxy line are stated at."""
-
-    primary_rate: float | None
-    per_arm: int | None
-    guardrail_count: int
-    design_effects: GuardrailDesignEffects = GuardrailDesignEffects(None, None)
-
-
-class HarmStage(NamedTuple):
-    """One check's per-stage inputs: the per-arm sample both stages size on, each stage's α, and
-    the design effect it is stated at — None states it at the unmeasured bracket."""
-
-    per_arm: int | None
-    alpha: StageAlpha
-    design_effect: float | None = None
-
-
-class StageAlpha(NamedTuple):
-    trial: float
-    watch: float  # a guardrail's family share 0.05/k; the primary's own trial α
 
 
 # harm-check constants: the design-effect bracket, k per family, reading labels, guardrail names
@@ -8967,18 +8874,6 @@ def _warn_shadow(cause: str, scope: str) -> None:
     _warn_stage(STAGE_AREA.SHADOW, cause, scope)
 
 
-class TrialCanary(NamedTuple):
-    """An open live trial's canary source: its committed pre-registration row."""
-
-    salt_id: int  # the pre-registration row's id
-    agent: str
-    key: str  # the live trial key
-    pattern_id: int | None
-    payload: dict
-    recorded_at: datetime
-    is_started: bool  # its <live trial key>:start row landed
-
-
 def run_trial_stage() -> frozenset[str]:
     """Judge each open live trial's stored rows, then write its canary from its committed
     pre-registration; its decisions are the aa-invalidated void, the foreign-hash void and the
@@ -9040,11 +8935,6 @@ def run_trial_stage() -> frozenset[str]:
     judged = [trial for trial in trials if trial.key not in unwritten]
     _put_trial_canaries(judged)
     return frozenset(trial.key for trial in judged)
-
-
-class OpenTrials(NamedTuple):
-    current: list[TrialCanary]
-    invalidated: list[TrialCanary]  # sized on an A/A start invalidated since → voided, unjudged
 
 
 def _get_unstarted_past_bound(
@@ -9156,13 +9046,6 @@ def _log_invalidated_void(trial: TrialCanary, cause: str, landed: int) -> None:
     sys.stderr.write(
         f"[daemon-cycle] INFO: trial stage — {cause}: no void written ({_DECISION_UNLANDED})\n"
     )
-
-
-class StageJudgment(NamedTuple):
-    """One trial stage's verdict on its open trials' stored rows, by trial key."""
-
-    voided: frozenset[str]  # a foreign row's void written or refused → out of this stage
-    unjudged: frozenset[str]  # a read fault left its rows unjudged → no canary written or renewed
 
 
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
@@ -11710,15 +11593,6 @@ def _fetch_landed_proposals(
     if rows is None:
         return None
     return [(proposal_id, label or "", diff or "") for proposal_id, label, diff in rows]
-
-
-class PriorAttempt(NamedTuple):
-    proposal_id: int
-    label: str
-    status: str
-    diff: str
-    look: dict | None  # the trial's latest live look payload
-    decision: dict | None  # its live decision payload
 
 
 def _fetch_prior_attempts(
@@ -14368,15 +14242,6 @@ def build_patch_result(
         generator_input_version=GENERATOR_INPUT_VERSION,
         preregistration_payload=preregistration_payload,
     )
-
-
-class TrialCandidate(NamedTuple):
-    """A routed candidate's inputs to its live pre-registration."""
-
-    lead_pattern: Pattern
-    route: tuple[str, str]  # (approval tier, status)
-    diff: str
-    target: Path  # the agent body the apply lands the diff on
 
 
 def _get_bound_preregistration_payload(
