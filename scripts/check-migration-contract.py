@@ -38,7 +38,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 # The newest migration written before this check existed; the ones up to it shipped unpaired.
 GRANDFATHERED_THROUGH = "20261203000000"
@@ -138,7 +138,7 @@ class UnreadableMigrationError(Exception):
     """A named migration's SQL could not be read."""
 
 
-def check_one(directory: Path, name: str, is_earlier_release: Callable[[str], Optional[str]]) -> Optional[str]:
+def check_one(directory: Path, name: str, is_earlier_release: Callable[[str], str | None]) -> str | None:
     """The refusal line for one migration, or None when it may apply."""
     sql_path = directory / name / "migration.sql"
     try:
@@ -164,7 +164,7 @@ def check_one(directory: Path, name: str, is_earlier_release: Callable[[str], Op
 def run_update(release_dir: Path, installed_dir: Path, names: list[str]) -> list[str]:
     arriving = set(names)
 
-    def is_earlier_release(expand: str) -> Optional[str]:
+    def is_earlier_release(expand: str) -> str | None:
         if expand in arriving:
             return "arrives in this same update, so the old server still reads what this drops"
         if not (installed_dir / expand / "migration.sql").is_file():
@@ -177,7 +177,7 @@ def run_update(release_dir: Path, installed_dir: Path, names: list[str]) -> list
 def run_tree(directory: Path) -> list[str]:
     names = sorted(p.parent.name for p in directory.glob("*/migration.sql"))
 
-    def is_earlier_release(expand: str) -> Optional[str]:
+    def is_earlier_release(expand: str) -> str | None:
         return None if expand in names else "is not in the migrations directory"
 
     newer = [name for name in names if name[:14] > GRANDFATHERED_THROUGH]

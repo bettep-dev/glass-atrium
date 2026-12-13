@@ -2037,7 +2037,7 @@
     "scripts/autoagent-status-backfill.py": "fa197b5940607b3b78c717876be142cf58a6487a33cf71fbe34c6936ae4b0151",
     "scripts/bench-hook-dispatch.sh": "eb42237388ebf733ed9f2b66a36134c65d1f4c3c103a8e3679625ba4c05e50c5",
     "scripts/bench-hook-parses.sh": "5408cf2b24d407f32ec03666d906ff15acfffc3d273d243e1439239a253475c9",
-    "scripts/check-migration-contract.py": "fed79a0d7a1638ff924b2e330a84ab7ba3522a0771b3da97e5b0ff58d75ee08c",
+    "scripts/check-migration-contract.py": "3456ae5becf2ee1e5cc913430979e939f29fdc9056bf6b9fb21fcb373844ea63",
     "scripts/check-pricing-roster.sh": "14d284ebfeb5e06817d94403111619c51bbe79e3d59be41260b4610a7d313263",
     "scripts/daemon-README.md": "afa2738354836c8dd78a153bedeab547a9757cd618af5e8c3b8f16b6a96d7255",
     "scripts/derive-retired-seed.sh": "020b96ff0b635ef100daa9f3f6513aa550003850108eaa8a94f83f2f55f666c8",
