@@ -8,7 +8,7 @@
 <!-- Every library, stylesheet and font is a repository copy under this origin (assets/vendor/npm/, pinned by vendor-assets.json) → the page loads nothing from the network but its own server -->
 <!-- Every other fetch kind → default-src 'none'; style-src keeps 'unsafe-inline' because the document viewer's Tailwind runtime, mermaid's SVG and document bodies write <style> elements at run time -->
 <meta http-equiv="Content-Security-Policy" content="script-src 'self'
-  'sha256-Vp26zPrkN0ylL9phKMPonsJppUPta8GPsCE54VR1Lko=';
+  'sha256-4ALAKV1R/nL+NRAlMTxW9GQTN4PV3mOXxAuNO8ahEUI=';
   style-src 'self' 'unsafe-inline';
   font-src 'self';
   img-src 'self' data: blob:;
@@ -39,8 +39,8 @@
 <!-- svg-pan-zoom 3.6.2 — adds wheel zoom + drag pan + double-click zoom-in + control icons to the SVG Mermaid generates. Exposed as window.svgPanZoom. -->
 <script src="assets/vendor/npm/svg-pan-zoom@3.6.2/svg-pan-zoom.min.js" integrity="sha384-GGX4llYprEPGp9w5caepn95YWAEflHnsA5ewt+Y+cBEb95og5cXKllnWKSELlzbx"></script>
 <script>
-  // 설정 전역이 없으면 initialize 는 인자 없이 호출된 것처럼 라이브러리 기본값(dagre · light)으로 조용히 성공한다 —
-  // 404 난 설정 파일이 "화면은 뜨는데 배치와 색만 다른" 모양으로 남지 않도록 여기서 크게 끊는다.
+  // Without the config global, initialize succeeds silently on the library defaults (dagre · light), as if called with no argument —
+  // so fail loudly here, rather than let a 404'd config file linger as "the page renders, only the layout and colours differ".
   if (!window.MERMAID_CONFIG) {
     throw new Error("public/mermaid-config.js did not load — window.MERMAID_CONFIG is missing, so mermaid would fall back to library defaults (dagre, light theme)");
   }
