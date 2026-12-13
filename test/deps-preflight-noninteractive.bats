@@ -62,6 +62,9 @@ setup() {
   # only ga-deps.sh, so ga_init_env never runs and neither pg-orphan function enters scope. Kept so a
   # later conversion to launcher-sourcing inherits the scratch redirect instead of the live /tmp.
   export GA_PG_SOCKET="${SANDBOX}"
+  # Package-manager backend pinned to Homebrew: the rows below pin the brew-shaped detect + command
+  # contract with brew stubs, and a Debian/Ubuntu runner (apt-get on PATH) would otherwise select apt.
+  export GA_PKG_MANAGER=brew
 }
 
 teardown() {

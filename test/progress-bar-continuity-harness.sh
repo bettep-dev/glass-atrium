@@ -37,6 +37,9 @@ LAUNCHER="${GA_DIR_ROOT}/glass-atrium"
 # `lsof -ti tcp:5432` fallback in ga-daemons.sh.
 GA_PG_SOCK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ga-pgsafe-sock.XXXXXX")"
 export GA_PG_SOCKET="${GA_PG_SOCK_DIR}"
+# Package-manager backend pinned to Homebrew: every scenario here scripts the brew-shaped flow, and a
+# Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend.
+export GA_PKG_MANAGER=brew
 
 # shellcheck source=/dev/null
 source "${LAUNCHER}"

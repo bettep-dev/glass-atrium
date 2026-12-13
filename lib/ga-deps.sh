@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Glass Atrium — bare-Mac dependency-bootstrap DETECTION + command-string layer.
+# Glass Atrium — bare-machine dependency-bootstrap DETECTION + command-string layer (Homebrew on macOS, apt on Debian/Ubuntu).
 # SOURCED ONLY by the entry point (glass-atrium) after ga_init_env; pure — each fn is a
 # read-only DETECT (stdout token, always exit 0) or an install-COMMAND-string BUILDER. No TUI
 # (prompts/run_step/consent live in the entry point).
@@ -131,10 +131,39 @@ ga_brew_prefix() {
   printf ''
 }
 
+# ga_pkg_manager — which package manager installs the missing set: 'brew', 'apt' or 'none'.
+#   GA_PKG_MANAGER (brew|apt|none) pins the answer; any other value is ignored.
+#   macOS  → brew, always (the flow this file grew up with — unchanged).
+#   Linux  → apt when apt-get AND dpkg-query are on PATH (Debian/Ubuntu); otherwise none: the
+#            preflight then lists what to install by hand and installs nothing. No other package
+#            manager is guessed, and Homebrew on Linux is used only when pinned.
+ga_pkg_manager() {
+  case "${GA_PKG_MANAGER:-}" in
+    brew | apt | none)
+      printf '%s\n' "${GA_PKG_MANAGER}"
+      return 0
+      ;;
+    *) ;; # unset or unrecognized → detect
+  esac
+  if [[ "$(uname -s 2>/dev/null)" != "Linux" ]]; then
+    printf 'brew\n'
+  elif command -v apt-get >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+    printf 'apt\n'
+  else
+    printf 'none\n'
+  fi
+}
+
 # ga_detect_homebrew — 'present' when a brew binary is discoverable (PATH or either
 # prefix), else 'absent'. FAIL-SAFE-SKIP: any discoverable brew counts as present.
+# Off the Homebrew backend (ga_pkg_manager) Homebrew is not a dependency at all — 'present',
+# so nothing ever offers to install it there.
 ga_detect_homebrew() {
   local prefix
+  if [[ "$(ga_pkg_manager)" != "brew" ]]; then
+    printf 'present\n'
+    return 0
+  fi
   prefix="$(ga_brew_prefix)"
   if [[ -n "${prefix}" ]]; then
     printf 'present\n'
@@ -436,6 +465,8 @@ GA_BREW_CLI_TOOLS=(
 # wrong-version (the gate failed → reinstall the pinned formula).
 ga_brew_missing_set() {
   local missing="" entry cmd formula verdict
+  # Homebrew backend only — the apt backend has its own set (ga_apt_missing_set).
+  [[ "$(ga_pkg_manager)" == "brew" ]] || return 0
 
   # postgresql@18 — fresh-install pin, added ONLY when postgres is truly ABSENT. ABSENT-ONLY (not
   # absent||wrong-version): a present-but-old (<14 → 'wrong-version') or present-but-down PG must NOT
@@ -500,6 +531,237 @@ EOF
     return 0
   }
   printf 'brew install %s\n' "${joined}"
+}
+
+# [4b] apt backend (Debian/Ubuntu) — the same detect-first contract as the brew batch
+
+# GA_APT_CLI_TOOLS — probe COMMAND : apt PACKAGE pairs, the apt twin of GA_BREW_CLI_TOOLS.
+GA_APT_CLI_TOOLS=(
+  "tmux:tmux"
+  "jq:jq"
+  "git:git"
+  "curl:curl"
+  "lsof:lsof"
+  "rsync:rsync"
+)
+
+# ga_apt_missing_set — echo (newline-separated) the apt PACKAGE names that are genuinely missing;
+# empty off the apt backend. FAIL-SAFE like the brew set: a tool already on PATH is never added.
+#   postgresql + postgresql-contrib — ABSENT-ONLY (a present-but-old or present-but-down server
+#     never gets a second one stacked over it; contrib carries the extensions the schema creates).
+#   sqlite3 — absent only. Debian/Ubuntu build it WITH FTS5; a present sqlite3 lacking FTS5 is not
+#     something a reinstall of the same package fixes, so that case is listed for the user instead
+#     (ga_manual_missing_set).
+#   python3 / python3-pip — python3 when absent; pip only when a python library is missing and
+#     `python3 -m pip` cannot run (the python-libs step installs through pip).
+# NOT here: Node.js 24+ and bun — the stock apt repositories carry neither (ga_manual_missing_set).
+ga_apt_missing_set() {
+  local missing="" entry cmd pkg
+  [[ "$(ga_pkg_manager)" == "apt" ]] || return 0
+
+  if [[ "$(ga_detect_postgres)" == "absent" ]]; then
+    missing="${missing}postgresql"$'\n'"postgresql-contrib"$'\n'
+  fi
+  if [[ "$(ga_detect_sqlite_fts5)" == "absent" ]]; then
+    missing="${missing}sqlite3"$'\n'
+  fi
+  for entry in "${GA_APT_CLI_TOOLS[@]}"; do
+    cmd="${entry%%:*}"
+    pkg="${entry##*:}"
+    if [[ "$(ga_detect_cli_tool "${cmd}")" == "absent" ]]; then
+      missing="${missing}${pkg}"$'\n'
+    fi
+  done
+  if ! command -v python3 >/dev/null 2>&1; then
+    missing="${missing}python3"$'\n'"python3-pip"$'\n'
+  elif [[ "$(ga_detect_python_libs)" != "present" ]] && ! python3 -m pip --version >/dev/null 2>&1; then
+    missing="${missing}python3-pip"$'\n'
+  fi
+  printf '%s' "${missing}"
+}
+
+# ga_manual_missing_set — echo (newline-separated, human-readable) what the selected package
+# manager CANNOT install, i.e. what the user installs by hand before the preflight can continue.
+# Empty on the Homebrew backend (brew carries the whole set).
+#   apt  — Node.js 24+ and bun (not in the stock repositories), a sqlite3 without FTS5.
+#   none — everything missing: no package manager is guessed on an unrecognized system.
+ga_manual_missing_set() {
+  local pm missing="" verdict entry cmd
+  pm="$(ga_pkg_manager)"
+  [[ "${pm}" != "brew" ]] || return 0
+
+  verdict="$(ga_detect_node)"
+  if [[ "${verdict}" == "absent" || "${verdict}" == "wrong-version" ]]; then
+    missing="${missing}Node.js 24 or newer, with npm (https://nodejs.org/en/download)"$'\n'
+  fi
+  if [[ "$(ga_detect_bun)" == "absent" ]]; then
+    missing="${missing}bun (https://bun.sh)"$'\n'
+  fi
+  verdict="$(ga_detect_sqlite_fts5)"
+  if [[ "${verdict}" == "wrong-version" || ("${pm}" == "none" && "${verdict}" == "absent") ]]; then
+    missing="${missing}sqlite3 built with the FTS5 extension"$'\n'
+  fi
+  [[ "${pm}" == "none" ]] || {
+    printf '%s' "${missing}"
+    return 0
+  }
+
+  verdict="$(ga_detect_postgres)"
+  if [[ "${verdict}" == "absent" ]]; then
+    missing="${missing}PostgreSQL 14 or newer — server and client tools (psql, createdb, pg_dump, pg_isready), running, with a superuser role named $(id -un)"$'\n'
+  elif [[ "${verdict}" == "present-but-down" ]]; then
+    missing="${missing}a running PostgreSQL server reachable through ${PG_SOCKET}, with a superuser role named $(id -un) (set GA_PG_SOCKET when its socket directory is elsewhere)"$'\n'
+  elif [[ "${verdict}" == "present" && "$(ga_detect_postgres_role)" == "absent" ]]; then
+    missing="${missing}a PostgreSQL superuser role named $(id -un)"$'\n'
+  fi
+  for entry in "${GA_APT_CLI_TOOLS[@]}"; do
+    cmd="${entry%%:*}"
+    if [[ "$(ga_detect_cli_tool "${cmd}")" == "absent" ]]; then
+      missing="${missing}${cmd}"$'\n'
+    fi
+  done
+  if ! command -v python3 >/dev/null 2>&1; then
+    missing="${missing}python3 with pip"$'\n'
+  fi
+  printf '%s' "${missing}"
+}
+
+# ga_apt_bootstrap_needed — 'yes' when the apt step has work: a package to install, a PostgreSQL
+# server to start, or the peer-auth role to create. 'no' off the apt backend.
+ga_apt_bootstrap_needed() {
+  if [[ "$(ga_pkg_manager)" != "apt" ]]; then
+    printf 'no\n'
+  elif [[ -n "$(ga_apt_missing_set)" || "$(ga_detect_postgres)" == "present-but-down" ||
+    "$(ga_detect_postgres_role)" == "absent" ]]; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
+}
+
+# ga_root_prefix — 'sudo ' when a root step needs sudo (not already root), else empty. `id -u`, not
+# ${EUID}: a PATH probe, so the consent summary and the workers below always agree.
+ga_root_prefix() {
+  if [[ "$(id -u 2>/dev/null)" == "0" ]]; then
+    printf ''
+  else
+    printf 'sudo '
+  fi
+}
+
+# ga_label_apt_bootstrap — the consent-summary lines for the apt step, one per thing it will do
+# (the package install, the service start, the role); empty when it has no work.
+ga_label_apt_bootstrap() {
+  local set_list joined pg_verdict sudo_prefix
+  [[ "$(ga_apt_bootstrap_needed)" == "yes" ]] || return 0
+  sudo_prefix="$(ga_root_prefix)"
+  set_list="$(ga_apt_missing_set)"
+  if [[ -n "${set_list}" ]]; then
+    joined="$(
+      ga_join_lines <<EOF
+${set_list}
+EOF
+    )"
+    printf '%sapt-get update && %sapt-get install -y %s\n' "${sudo_prefix}" "${sudo_prefix}" "${joined}"
+  fi
+  pg_verdict="$(ga_detect_postgres)"
+  if [[ "${pg_verdict}" == "absent" || "${pg_verdict}" == "present-but-down" ]]; then
+    printf 'start the PostgreSQL service if it is not running (%ssystemctl start postgresql)\n' "${sudo_prefix}"
+    printf 'create the PostgreSQL superuser role %s if it is missing (as the postgres system user)\n' "$(id -un)"
+  elif [[ "$(ga_detect_postgres_role)" == "absent" ]]; then
+    printf 'create the PostgreSQL superuser role %s (as the postgres system user)\n' "$(id -un)"
+  fi
+}
+
+# ga_as_root / ga_as_postgres — run one command as root / as the postgres system user. sudo
+# unless already root; a root caller reaches postgres through runuser (no sudo needed or assumed).
+ga_as_root() {
+  if [[ "$(id -u 2>/dev/null)" == "0" ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+ga_as_postgres() {
+  if [[ "$(id -u 2>/dev/null)" == "0" ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u postgres -- "$@"
+  else
+    sudo -u postgres "$@"
+  fi
+}
+
+# ga_apt_pg_start — start the packaged PostgreSQL service: systemd first, the SysV `service`
+# wrapper second (a container or WSL host without a running systemd). A psql client with no
+# server package reads present-but-down too; the server is NOT auto-installed over that verdict
+# (it cannot be told apart from a stopped server GA must not double up), so the failure names it.
+ga_apt_pg_start() {
+  if command -v systemctl >/dev/null 2>&1 && ga_as_root systemctl start postgresql; then
+    return 0
+  fi
+  if command -v service >/dev/null 2>&1 && ga_as_root service postgresql start; then
+    return 0
+  fi
+  printf 'could not start the PostgreSQL service (tried systemctl and service) — start it, then re-run.\n' >&2
+  printf 'when only the client tools are installed, install the server first: %sapt-get install postgresql postgresql-contrib\n' \
+    "$(ga_root_prefix)" >&2
+  return 1
+}
+
+# ga_apt_pg_ensure_role — IDEMPOTENT create of the OS-user superuser peer-auth role on a packaged
+# cluster. Same SQL as ga_pg_ensure_role; run AS the postgres system user, because a fresh Debian/
+# Ubuntu cluster has no other role yet (the invoking user cannot connect to create its own).
+ga_apt_pg_ensure_role() {
+  local osuser
+  osuser="$(id -un)"
+  ga_as_postgres psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -v rolename="${osuser}" -q <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN SUPERUSER', :'rolename')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rolename')
+\gexec
+SQL
+}
+
+# ga_apt_bootstrap — the apt backend's ONE consented step, IN-PROCESS (a guarded multi-statement
+# sequence cannot be a word-split argv; same token pattern as ga_homebrew_install): install the
+# missing packages, start PostgreSQL when it is not accepting connections, create the peer-auth
+# role. Each part re-detects first, so a re-run does only what is still missing. sudo prompts on
+# the terminal — the entry point runs this step unframed, like the Homebrew installer.
+ga_apt_bootstrap() {
+  local pkgs=() line set_list
+  set_list="$(ga_apt_missing_set)"
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && pkgs+=("${line}")
+  done <<EOF
+${set_list}
+EOF
+  if [[ "${#pkgs[@]}" -gt 0 ]]; then
+    ga_fetch_note "apt packages ($(
+      ga_join_lines <<EOF
+${set_list}
+EOF
+    ))" "the configured apt repositories"
+    ga_as_root apt-get update || return 1
+    ga_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" || return 1
+    hash -r
+  fi
+  if [[ "$(ga_detect_postgres)" == "present-but-down" ]]; then
+    ga_apt_pg_start || return 1
+    # Wait only through pg_isready (needs no role): the psql fallback inside ga_pg_wait_ready
+    # cannot pass on a fresh cluster before the role below exists.
+    if command -v pg_isready >/dev/null 2>&1; then
+      ga_pg_wait_ready || {
+        printf 'PostgreSQL did not accept connections on %s — set GA_PG_SOCKET when its socket directory is elsewhere\n' "${PG_SOCKET}" >&2
+        return 1
+      }
+    fi
+  fi
+  if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
+    ga_apt_pg_ensure_role || return 1
+  fi
+}
+
+# ga_cmd_apt_bootstrap — emit the one-word function token ga_apt_bootstrap for in-process run_step.
+ga_cmd_apt_bootstrap() {
+  printf 'ga_apt_bootstrap\n'
 }
 
 # [5] PostgreSQL service + peer-auth role command strings
