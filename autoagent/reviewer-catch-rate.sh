@@ -277,10 +277,11 @@ read_injection_hooks() {
 # bypassPermissions — claude-work-dev bypasses it, so it narrows no tool there.
 write_settings() {
   python3 -c '
-import json, sys
+import json, shlex, sys
 hooks_dir, names = sys.argv[1], sys.argv[2:]
+# the session runs each command through a shell: shlex.quote keeps a hooks dir with a space one word
 print(json.dumps({
-    "hooks": {"SubagentStart": [{"hooks": [{"type": "command", "command": hooks_dir + "/" + n}]} for n in names]},
+    "hooks": {"SubagentStart": [{"hooks": [{"type": "command", "command": shlex.quote(hooks_dir + "/" + n)}]} for n in names]},
     "permissions": {"allow": ["Workflow", "Read", "Glob", "Grep"]},
 }, indent=2))' "${HOOKS_DIR}" "${INJECTION_HOOKS[@]}"
 }
