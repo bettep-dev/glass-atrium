@@ -361,6 +361,31 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   [[ "${stderr}" == *"a.sh"* ]] || return 1
 }
 
+@test "run: the watcher is started with no exit trap of the dispatcher's to run" {
+  # A subshell stopped before it has reset its traps runs the EXIT trap it inherited. The watcher is
+  # stopped as soon as every hook is done, so with a hook that ends at once it can be stopped that
+  # early; the dispatcher's own trap deletes the work dir, which would take the results with it.
+  # The stand-in watcher records the EXIT trap it was started with; the hook waits for that record, so
+  # the stand-in is never stopped before it has written it.
+  stub a.sh <<<'cat >/dev/null; for _ in {1..100}; do [[ -e "${SEEN}.done" ]] && break; sleep 0.05; done; echo x'
+  bindings "PreToolUse|a.sh|"
+  mkdir -p "${WORK}/tmp"
+  printf '%s' "${BASH_PAYLOAD}" >"${WORK}/payload.json"
+  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" \
+    SEEN="${WORK}/seen" bash -c '
+    source "$1/hook-utils.sh"; source "$1/lib/hook-dispatch.sh"
+    _hook_dispatch_watch() { trap -p EXIT >"${SEEN}"; : >"${SEEN}.done"; }
+    hook_dispatch_main PreToolUse "$2"
+  ' _ "${HOOKS}" "${STUBS}" <"${WORK}/payload.json"
+  [[ "${status}" -eq 0 && "${output}" == "x" ]] || return 1
+  [[ -f "${WORK}/seen" && ! -s "${WORK}/seen" ]] || {
+    echo "watcher started with: $(cat "${WORK}/seen" 2>&1)"
+    return 1
+  }
+  # the dispatcher's own trap is back in place afterwards
+  [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
+}
+
 @test "run: a hook killed by a signal is a failed hook and the note beside it arrives" {
   stub a.sh <<<'cat >/dev/null; echo "about to die" >&2; kill -KILL $$'
   stub b.sh <<<'cat >/dev/null; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"note b\"}}"'
