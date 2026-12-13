@@ -13,6 +13,8 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${GA}/scripts/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=approve-token.bash
 source "${GA}/autoagent/test/approve-token.bash"
 
@@ -39,7 +41,8 @@ STUB_EOF
 }
 
 teardown() {
-  [[ -z "${WORK:-}" || ! -d "${WORK}" ]] || rm -rf -- "${WORK}"
+  if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
+  return 0
 }
 
 # run_apply [ARGS...] — the real script with the stub psql first, a temp HOME and data root.
@@ -133,6 +136,7 @@ refused() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${DATA_ROOT}" \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_PSQL_CALLS="${PSQL_CALLS}" \
     bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --proposal-id "${ROW_ID}" --actor monitor-user
+  [[ "${status}" -eq 30 ]] || return 1
   refused "the variable unset" "AUTOAGENT_APPROVE_TOKEN holds no approve value" || return 1
 }
 
