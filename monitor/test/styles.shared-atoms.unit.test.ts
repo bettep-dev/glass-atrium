@@ -59,10 +59,18 @@ function resolveVars(value: string, depth = 0): string {
   return next === value ? value : resolveVars(next, depth + 1);
 }
 
+// a px length, or a calc() that sums px terms each scaled by plain numbers (`calc(32px + 2 * 6px)` → 44)
 function getPx(value: string): number {
-  const m = resolveVars(value).match(/^(\d+(?:\.\d+)?)px$/);
-  assert.ok(m, `${value} does not resolve to a px length`);
-  return Number(m[1]);
+  const resolved = resolveVars(value);
+  const sum = resolved.match(/^calc\((.+)\)$/)?.[1] ?? resolved;
+  const terms = sum.split(/\s\+\s/).map((term) => {
+    const factors = term.split("*").map((factor) => factor.trim());
+    const px = factors.filter((factor) => /^\d+(?:\.\d+)?px$/.test(factor));
+    const scales = factors.filter((factor) => /^\d+(?:\.\d+)?$/.test(factor));
+    assert.ok(px.length === 1 && px.length + scales.length === factors.length, `${value} does not resolve to a px length`);
+    return scales.reduce((total, scale) => total * Number(scale), Number.parseFloat(px[0]!));
+  });
+  return terms.reduce((total, term) => total + term, 0);
 }
 
 const TOKENS = getRootBlock(TOKENS_CSS);

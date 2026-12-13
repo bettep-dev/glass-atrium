@@ -10,7 +10,7 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-import type { Locator, Page } from "playwright";
+import type { Page } from "playwright";
 
 import {
   DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
@@ -135,8 +135,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual({ named, missedReads: harness.missedReads }, { named: 0, missedReads: [] });
   });
 
-  // layout §6 → Gone: the rail foot holds one button, Automatic resumes
-  test("the rail foot holds one button, Automatic resumes, its label on one line inside the foot at every window width, with relays on record", async () => {
+  // layout §6 → Gone: the rail foot holds no button; the record of automatic resumes is not on the page
+  test("the rail foot holds no button at any window width, with relays on record", async () => {
     harness.fixture = getRelayRecordFixture();
     const found = [];
     for (const viewport of [MIN_WINDOW, ...VIEWPORTS]) {
@@ -158,7 +158,7 @@ describe("queue page on the mockup fixtures", () => {
 
     assert.deepEqual(found, [MIN_WINDOW, ...VIEWPORTS].map(({ width }) => ({
       width,
-      buttons: [{ label: "Automatic resumes 2", lines: 1, isInside: true }],
+      buttons: [],
     })));
   });
 
@@ -389,9 +389,9 @@ describe("queue page on the mockup fixtures", () => {
     const firstRow = await page.locator(".queue-row").first().getAttribute("id");
     await selectRow(page, 160);
     const first = await head();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const second = await head();
-    await page.keyboard.press("k");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Previous item" }).click();
     const back = await head();
     await page.close();
 
@@ -684,8 +684,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(cell, { isNameCut: true, mark: { text: "self", isOutsideName: true, isWhole: true }, ends: { text: true, isAfterMark: true }, label: true });
   });
 
-  // spec §11: the desk's keys on the real page, and the inset ring on the rows the cards clip
-  test("J / K move the focus on the list, Enter opens the sheet, J steps it, a digit picks, Esc returns to the row, N puts the caret in Orders and Esc gives the focus back to the middle pane", async () => {
+  // spec §11: the desk's keys on the real page (arrows, Enter, Esc; no single-letter keys), and the inset ring on the rows the cards clip
+  test("arrow keys move the focus on the list, Enter opens the sheet, a letter does nothing, Esc returns to the row and Esc in Orders gives the focus back to the middle pane", async () => {
     harness.fixture = getRestFixture();
     const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
     const active = () => page.evaluate(() => {
@@ -694,15 +694,19 @@ describe("queue page on the mockup fixtures", () => {
     });
     const rowIds = await page.evaluate(() => [...document.querySelectorAll(".queue-row")].map((row) => row.id));
     await page.focus(`#${rowIds[0]}`);
-    await page.keyboard.press("j");
+    await page.keyboard.press("ArrowDown");
     const stepped = { ...(await active()), isSheet: await page.locator(".queue-sheet").count() };
-    await page.keyboard.press("k");
+    await page.keyboard.press("ArrowUp");
     await page.keyboard.press("Enter");
     const entered = { ...(await active()), hash: await page.evaluate(() => window.location.hash) };
-    await page.keyboard.press("2");
-    const picked = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked));
-    await page.keyboard.press("j");
-    const next = await page.evaluate(() => [window.location.hash, (document.activeElement as HTMLElement).className]);
+    for (const key of ["2", "j", "n"]) await page.keyboard.press(key);
+    const ignored = await page.evaluate(() => ({
+      hash: window.location.hash,
+      picked: [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked),
+      focus: (document.activeElement as HTMLElement).id,
+    }));
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
+    const next = await page.evaluate(() => window.location.hash);
     await page.keyboard.press("Escape");
     const back = await active();
     await page.focus(".queue-rail-row .ctl-checkbox");
@@ -710,20 +714,17 @@ describe("queue page on the mockup fixtures", () => {
       const row = (document.activeElement as HTMLElement).closest(".queue-rail-row") as HTMLElement;
       return { offset: getComputedStyle(row).outlineOffset, style: getComputedStyle(row).outlineStyle };
     });
-    await page.keyboard.press("n");
-    const box = await active();
     await page.focus(".queue-order");
     await page.keyboard.press("Escape");
     const returned = await active();
     await page.close();
 
-    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "J focuses the next row and opens nothing");
+    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "ArrowDown focuses the next row and opens nothing");
     assert.deepEqual([entered.inSheet, entered.cls, entered.hash], [true, "card-body", `#queue?item=${rowIds[0]!.slice("queue-row-".length)}`], "Enter opens the row's sheet, the focus on its body");
-    assert.equal(picked, 1, "2 picks the second option");
-    assert.deepEqual(next, [`#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "card-body"], "J on the sheet opens the next item, the focus on its body");
+    assert.deepEqual(ignored, { hash: entered.hash, picked: -1, focus: entered.id }, "a digit or a letter picks, steps and moves nothing");
+    assert.equal(next, `#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "Next item opens the next item");
     assert.deepEqual([back.id, back.offset], [rowIds[1], "-2px"], "Esc gives the focus back to the row just read, its ring inset");
     assert.deepEqual([rail.style, rail.offset], ["solid", "-2px"], "a focused rail box rings its row, inset");
-    assert.equal(box.id, "queue-order-text", "N puts the caret in the order box");
     assert.deepEqual([returned.id, returned.offset], [rowIds[1], "-2px"], "Esc in Orders gives the focus back to the middle pane: the list's current row");
   });
 
@@ -855,7 +856,7 @@ describe("queue page on the mockup fixtures", () => {
     const before = await read();
     await selectRow(page, 103);
     const opened = await read();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const stepped = await read();
     await page.getByRole("button", { name: "Back to the list" }).click();
     const back = await read();
@@ -1225,7 +1226,7 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(ends, ends.map((row) => ({ ...row, queue: row.docs })));
   });
 
-  // an answer held in flight → its composer's other button disabled; the not-received order's Resend → a secondary on the same desk
+  // at rest Answer later is the desk's quiet button; an answer held in flight → it is disabled; the not-received order's Resend → a secondary on the same desk
   test("every word button of the open decision's desk has a 1 px edge at rest in its rank's colour, a quiet label is dim, and a disabled one keeps a faint label at full strength on the line edge", async () => {
     harness.fixture = getNotReceivedFixture();
     let release = () => {};
@@ -1233,19 +1234,26 @@ describe("queue page on the mockup fixtures", () => {
     try {
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
       await pickWithNote(page);
+      // the pointer off every button and the 0.12 s edge transition settled first → never a hover or a mid-step colour
+      const readSettled = async () => {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
+        return page.evaluate(getButtonFacts);
+      };
+      const atRest = await readSettled();
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
       await page.locator(".queue-sheet [aria-busy='true']").waitFor();
-      await page.mouse.move(0, 0);
-      // the 0.12 s edge transition into the disabled look settled first → never a mid-step colour
-      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
-      const facts = await page.evaluate(getButtonFacts);
+      const inFlight = await readSettled();
       release();
       await page.close();
 
+      const facts = { tokens: atRest.tokens, buttons: [...atRest.buttons, ...inFlight.buttons] };
       const looks = facts.buttons.map((button) => ({ name: button.name, look: button.look }));
       const expected = facts.buttons.map((button) => ({ name: button.name, look: getRankLook(facts.tokens, button) }));
       assert.deepEqual(looks, expected);
-      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet shows every rank");
+      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet, at rest and with its answer in flight, shows every rank");
+      const laterRanks = [atRest, inFlight].map((read) => read.buttons.find((button) => button.name === "Answer later")?.rank);
+      assert.deepEqual(laterRanks, ["quiet", "disabled"], "Answer later is quiet at rest and disabled while the answer is in flight");
     } finally {
       release();
       harness.heldAct = null;
@@ -1327,7 +1335,7 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Keyboard shortcuts", "Next image", "Next item", "Previous image", "Previous item"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Next image", "Next item", "Previous image", "Previous item"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
         ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled ? tokens.faint : tokens.dim, isDrawn: true,
@@ -1370,43 +1378,6 @@ describe("queue page on the mockup fixtures", () => {
       hovered: { fill: tint, glyph: tokens.ink, isEdgeless: true },
       held: { fill: tintFill, glyph: tokens.ink, isEdgeless: true },
       focused: { isVisible: true, outline: `rgb(${ringToken}) solid 2px`, offset: "2px" },
-    });
-  });
-
-  // spec §12.5 Reach: the system drawer opened on the Queue screen keeps its own close button → the system ghost's sunken fill, never the Queue tints
-  test("the Automatic resumes drawer's close button hovered and held takes the system ghost's sunken fill and ink glyph, and the Queue's icon buttons keep their tints", async () => {
-    harness.fixture = getRestFixture();
-    const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
-    const tokens = await page.evaluate(getButtonFacts).then((facts) => facts.tokens);
-    const [tint, tintFill] = await getTintFills(page);
-    const readFill = async (button: Locator) => {
-      const look = await getSettledLook(button);
-      return { fill: look.fill, glyph: look.label };
-    };
-    await page.getByRole("button", { name: /^Automatic resumes/ }).click();
-    const close = page.getByRole("dialog", { name: "Recent automatic resumes" }).getByRole("button", { name: "Close details" });
-    await close.hover();
-    const closeHovered = await readFill(close);
-    await page.mouse.down();
-    const closeHeld = await readFill(close);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Recent automatic resumes" }).waitFor({ state: "detached" });
-    const keys = page.getByRole("button", { name: "Keyboard shortcuts" });
-    await keys.hover();
-    const keysHovered = await readFill(keys);
-    await page.mouse.down();
-    const keysHeld = await readFill(keys);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.close();
-
-    assert.deepEqual({ closeHovered, closeHeld, keysHovered, keysHeld }, {
-      closeHovered: { fill: tokens.sunken, glyph: tokens.ink },
-      closeHeld: { fill: tokens.sunken, glyph: tokens.ink },
-      keysHovered: { fill: tint, glyph: tokens.ink },
-      keysHeld: { fill: tintFill, glyph: tokens.ink },
     });
   });
 
@@ -1881,7 +1852,7 @@ describe("queue page on the mockup fixtures", () => {
       }));
       await page.locator(".queue-sheet .card-foot", { hasText: "Answer R1 ·" }).waitFor();
       const answered = await getSheet();
-      await page.keyboard.press("j");
+      await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
       await page.locator(".queue-sheet .card-foot", { hasText: "Read ·" }).waitFor();
       const read = { ...(await getSheet()), hash: await page.evaluate(() => location.hash) };
       await page.close();
@@ -2706,21 +2677,25 @@ describe("queue page on the mockup fixtures", () => {
     });
 
     // spec §4.2 → Column rule, §14.3: one 44 line — number 40 · name 104 · title · tag 80 · fact 64 · age 32 · chevron 16, 8 between them and 12 on
-    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it, then on every row, an empty
-    // cell keeping its width; a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
+    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it: the fact cell then on every row, an
+    // empty one keeping its width, the tag cell on a tagged row alone, an untagged row's title running over that column (its 80 and the 8 before it);
+    // a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
     // chevron, and with names shown and the tag drawn leaves the fact column out → a drawn title holds 160 from 1440 and 154 at 1280.
     // The edge fixture's 100-character session is one recipient of a seven-session order → the name fixture sends one open item from it;
     // the Done bands (spec §4.6), relays on their way (spec §9.9) and Done and refused relays beside decisions and reports (layout §6 → Shared x) follow the same rule
-    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
-      // each cell's x from the row's start and its width; a cell the band does not draw → `-`
-      const getLayout = (width: number, cols: string) => {
+    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width and an untagged row's title its band's tag column, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
+      // each cell's x from the row's start and its width; a cell the band or the row does not draw → `-`; a row with no tag in a band that
+      // draws the tag column → no tag cell, its title 88 wider, every later cell on the band's x
+      const getLayout = (width: number, cols: string, isTagged = true) => {
         const isTagShown = cols.split(" ").includes("tag");
         const isFactShown = cols.split(" ").includes("fact") && !(isTagShown && width < 584);
         const trailing = [isTagShown ? 80 : 0, isFactShown ? 64 : 0, 32, width < 584 ? 0 : 16];
         const drawn = trailing.filter((cell) => cell > 0);
         const title = width - 32 - 40 - 8 - 104 - drawn.reduce((sum, one) => sum + one) - 8 * (1 + drawn.length) - 8;
+        const span = isTagShown && !isTagged ? 80 + 8 : 0;
+        if (span > 0) trailing[0] = 0;
         let x = 16;
-        return [[40, 8], [104, 12], [title, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
+        return [[40, 8], [104, 12], [title + span, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
           const at = cell === 0 ? "-" : `${x}+${cell}`;
           x += cell! + after!;
           return at;
@@ -2741,12 +2716,18 @@ describe("queue page on the mockup fixtures", () => {
             }).join(" ");
             const long = [...document.querySelectorAll<HTMLElement>(".queue-row-name")].find((name) => name.title === longName);
             const longBox = long?.closest(".queue-row-who")?.getBoundingClientRect();
+            const isTagged = (row: Element) => row.querySelector(":scope > .queue-row-tag") !== null;
             return {
               rowWidths: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().width)))],
-              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")]
-                .map((band) => ({ cols: band.dataset.cols ?? "unset", layouts: [...new Set([...band.querySelectorAll(".queue-row")].map(getCells))] })),
+              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")].map((band) => {
+                const bandRows = [...band.querySelectorAll(".queue-row")];
+                return {
+                  cols: band.dataset.cols ?? "unset",
+                  tagged: [...new Set(bandRows.filter(isTagged).map(getCells))],
+                  untagged: [...new Set(bandRows.filter((row) => !isTagged(row)).map(getCells))],
+                };
+              }),
               heights: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height)))],
-              emptyTags: rows.filter((row) => row.querySelector(".queue-row-tag")?.childElementCount === 0).length,
               isLongCut: long === undefined || (longBox !== undefined && getComputedStyle(long).textOverflow === "ellipsis" && long.scrollWidth > long.clientWidth && long.getBoundingClientRect().right <= longBox.right + 0.5),
             };
           }, EDGE_LONG_SESSION_NAME);
@@ -2756,14 +2737,20 @@ describe("queue page on the mockup fixtures", () => {
       }
 
       assert.ok(shown.every((one) => one.rowWidths.length === 1), "rows of one width");
-      assert.ok(shown.some((one) => one.emptyTags > 0), "a drawn tag column keeps an empty cell's width");
+      const allBands = shown.flatMap((one) => one.bands);
+      assert.ok(allBands.some((band) => band.cols.split(" ").includes("tag") && band.untagged.length > 0), "a band that draws the tag column holds a row with no tag");
+      assert.ok(allBands.every((band) => (band.tagged.length > 0) === band.cols.split(" ").includes("tag")), "a tag cell is drawn only in a band that draws the tag column, on at least one of its rows");
       assert.deepEqual([...new Set(shown.flatMap((one) => one.bands.map((band) => band.cols)))].sort(), ["", "fact", "tag fact"], "bands that draw neither, the fact alone, and both");
       assert.deepEqual(
         shown.map(({ width, rowWidths, bands, heights, isLongCut }) => ({ width, bands, heights, isLongCut, pane: rowWidths[0] })),
-        shown.map(({ width, rowWidths, bands }) => ({ width, bands: bands.map(({ cols }) => ({ cols, layouts: [getLayout(rowWidths[0]!, cols)] })), heights: [44], isLongCut: true, pane: rowWidths[0] })),
+        shown.map(({ width, rowWidths, bands }) => ({
+          width,
+          bands: bands.map(({ cols, tagged, untagged }) => ({ cols, tagged: tagged.map(() => getLayout(rowWidths[0]!, cols)), untagged: untagged.map(() => getLayout(rowWidths[0]!, cols, false)) })),
+          heights: [44], isLongCut: true, pane: rowWidths[0],
+        })),
       );
       assert.deepEqual(shown.filter((one) => one.width < 1568).map((one) => one.rowWidths[0]), [482, 482, 482, 482, 586, 586, 586, 586], "the panes of DESK_WIDTHS, less the card's two 1 px borders");
-      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number(band.layouts[0]?.split(" ")[2]?.split("+")[1])) }));
+      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number((band.tagged[0] ?? band.untagged[0])?.split(" ")[2]?.split("+")[1])) }));
       const [titles, titles1280] = [titlesByWidth.filter((one) => one.width >= 1440), titlesByWidth.filter((one) => one.width === 1280)].map((set) => set.flatMap((one) => one.titles));
       assert.ok(titles.every((title) => title >= 160), `the title from 1440 holds 160: ${titles}`);
       assert.ok(titles1280.length > 0 && titles1280.every((title) => title >= 154), `the 1280 title holds 154: ${titles1280}`);

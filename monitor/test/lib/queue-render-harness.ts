@@ -269,7 +269,7 @@ const LOOK_STATES: QueueState[] = [
     nn: "25b", name: "focus-row",
     setUp: async (page) => {
       await focusByKeyboard(page, page.locator(".queue-row").first());
-      await page.keyboard.press("j");
+      await page.keyboard.press("ArrowDown");
       await page.locator(".queue-row:focus-visible").waitFor();
     },
   },
@@ -280,8 +280,6 @@ const LOOK_STATES: QueueState[] = [
       await page.keyboard.press("Enter");
     },
   },
-  { nn: "25d", name: "focus-quiet", setUp: (page) => page.getByRole("button", { name: /^Automatic resumes/ }).focus() },
-  { nn: "25f", name: "key-list", setUp: (page) => page.getByRole("button", { name: /Keyboard shortcuts/ }).click() },
 ];
 
 // spec §12.5 close-ups: on an open decision the head holds icon buttons (back, Previous disabled, Next); the foot the primary and the quiet later
