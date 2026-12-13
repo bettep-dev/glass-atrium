@@ -265,7 +265,7 @@ These bind every workflow output schema you author. The failure they prevent (`S
 - **A retry must change strategy** — loosen (or drop the caps outright), switch to file-handoff, or fall through to the text-mode fallback.
   - Re-sending the identical tight schema reproduces the identical cap-exceeded failure.
 
-- **Backstop**: a non-blocking `PreToolUse(Workflow)` schema-cap advisory in `hooks/enforce-workflow-verify-stage.sh` (stderr-only — it never alters a verdict or an exit code).
+- **Backstop**: a non-blocking `PreToolUse(Workflow)` schema-cap advisory in `hooks/enforce-workflow-verify-stage.sh` (a note on stderr and in hook context — it never alters a verdict or an exit code).
 - **Machine-checked repetition** — rewording a rule out of existence turns these suites red:
   - `hooks/test/orchestrator-skill-schema-example.bats` greps this live file for each rule phrase above and the backstop hook's filename in the **Backstop** bullet.
   - `hooks/test/schema-cap-authority-single-site.bats` requires this section's heading, its parent section's heading and the no-`maxLength` phrase to survive here, as the target the charter and the META body point at.
