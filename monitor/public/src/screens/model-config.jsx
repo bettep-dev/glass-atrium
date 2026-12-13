@@ -573,7 +573,7 @@ function ScreenModelConfig() {
 function SyncTokenMC({ state, sync, freshness }) {
 	const { Icon, getFreshnessVerdict } = window.UI;
 
-	// the Refresh label already reads Loading… · agreement is silence · an empty roster → its cards say so
+	// the Refresh glyph already turns (its tooltip reads Loading…) · agreement is silence · an empty roster → its cards say so
 	if (state === "loading" || sync === "ok" || sync === "empty") return null;
 	if (state !== "ready" || !sync) {
 		return <span className="fs-meta text-faint">Sync state unavailable</span>;

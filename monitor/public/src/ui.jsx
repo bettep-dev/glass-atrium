@@ -1131,7 +1131,7 @@ function RowActions({ label, action, items = [], onPick, isRowControl = false })
   const menu = useMenuButton();
   return <div ref={menu.rootRef} className="row-actions" onKeyDown={(event) => putRowActionsKey(event, menu.close)}>
     {action}
-    {items.length > 0 && <button type="button" className="btn ghost icon row-actions-more" aria-label={label} {...menu.triggerProps}
+    {items.length > 0 && <button type="button" className="btn ghost icon row-actions-more" aria-label={label} title={label} {...menu.triggerProps}
       {...(isRowControl ? ROW_CONTROL_PROPS : null)}>
       <Icon name="ellipsis" size={16} />
     </button>}
@@ -2501,7 +2501,7 @@ function readRemoteSession() {
 }
 
 /**
- * Shared freshness stamp — hidden while the settled read is fresh or a first read is in flight (the paired Refresh label reads "Loading…");
+ * Shared freshness stamp — hidden while the settled read is fresh or a first read is in flight (the page's own regions show a first read);
  * otherwise the unread note or the read's age, "Last known" only over data still held.
  * A refresh in flight keeps the settled glyph and text and sets aria-busy; a read stamp re-renders on its own tick, so age-based staleness holds on screens that never poll.
  */
@@ -2539,14 +2539,15 @@ function getStampText({ settled, at, now, failedNote, failed, failedCount, regio
 }
 
 /**
- * Shared PageHeader Refresh control — one box width across labels, aria-disabled + aria-busy while a request is in flight.
+ * Shared PageHeader Refresh control — a glyph button (design §7.4): the glyph alone in one 32 square in every state,
+ * aria-disabled + aria-busy while a request is in flight.
  * Never natively disabled → a busy control keeps keyboard focus; the click guard makes it inert instead.
- * @param hasRead - a prior read exists; the in-flight label reads "Refreshing…" over held data, "Loading…" on the first wave
- * @param label - accessible name, stable across states (e.g. "Refresh cost data")
+ * @param hasRead - a prior read exists; the in-flight tooltip reads "Refreshing…" over held data, "Loading…" on the first wave
+ * @param label - accessible name, stable across states (e.g. "Refresh cost data"), and the tooltip at rest
  */
 function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Refresh' }) {
   const busyText = hasRead ? 'Refreshing…' : 'Loading…';
-  // motion-safe → the icon stays static under prefers-reduced-motion; the label still carries the busy cue
+  // motion-safe → the glyph stays static under prefers-reduced-motion; the half-strength busy look still carries the cue
   const iconClass = isBusy ? 'motion-safe:animate-spin' : '';
   const handleClick = (event) => {
     if (isBusy) return;
@@ -2554,12 +2555,11 @@ function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Re
     getHarnessRead();
   };
 
-  // fixed width → the busy label moves nothing; end-aligned → the visible label, not the invisible ghost box, meets the column's right edge
+  // no word in the box → no state changes its width; the name stays on aria-label, the wave on the tooltip
   return (
-    <button type="button" className="btn ghost sm w-28 justify-end" onClick={handleClick}
-      aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label}>
-      <Icon name="refresh" size={14} className={iconClass}/>
-      {isBusy ? busyText : 'Refresh'}
+    <button type="button" className="btn ghost icon" onClick={handleClick}
+      aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label} title={isBusy ? busyText : label}>
+      <Icon name="refresh" size={16} className={iconClass}/>
     </button>
   );
 }

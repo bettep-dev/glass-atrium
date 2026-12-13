@@ -928,7 +928,7 @@ test("the header sync token speaks only when the file needs action and leaves th
   // Loading and error are distinct readings — neither may look like a settled 'in sync'.
   const unavailable = textMc(renderComponentMc(screens.SyncTokenMC, { state: "error", sync: undefined }));
   assert.ok(unavailable.includes("unavailable") && !unavailable.includes("In sync"), "error never reads as in sync");
-  // the Refresh label already reads Loading… → the token adds no second busy cue
+  // the Refresh glyph already turns (its tooltip reads Loading…) → the token adds no second busy cue
   assert.strictEqual(textMc(renderComponentMc(screens.SyncTokenMC, { state: "loading", sync: undefined })), "");
 });
 

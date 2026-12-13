@@ -346,6 +346,24 @@ label.ctl-checkbox-hit {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
+/* §7.4 — a glyph button (.btn.ghost.icon) on every screen: no edge in any state (the ghost's transparent one) → the hover square is the
+   pointer's only shape cue, so it takes the selection tint a person can see (the sunken fill is 1.05:1 on the card) + ink glyph;
+   held = the tag fill, one step stronger; disabled = the faint glyph at full strength on no fill; in progress (aria-busy) keeps the
+   system's half strength. A drawer's own close button (.detail-head) stays the system's. */
+.btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):hover {
+	background: var(--tint-select);
+	color: rgb(var(--ink));
+}
+.btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):active {
+	background: var(--tint-fill);
+	color: rgb(var(--ink));
+}
+.btn.ghost.icon:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn),
+.btn.ghost.icon:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn):is(:hover, :active) {
+	opacity: 1;
+	background: transparent;
+	color: rgb(var(--faint));
+}
 
 /* ── Badge shell — single canonical FORM (shared by every role/variant) ────────────────────
    The styling layer of window.UI.Badge (ui.jsx). Every role shares this neutral shell FORM:
@@ -2137,17 +2155,7 @@ button.remote-banner-device {
 .queue-screen .btn:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn, .icon):is(:hover, :active) {
 	border-color: rgb(var(--line));
 }
-/* a glyph button: no edge in any state (the ghost's transparent one) → the hover square is the pointer's only shape cue, so it takes
-   the selection tint a person can see (the sunken fill is 1.05:1 on the card) + ink glyph; held = the tag fill, one step stronger;
-   the drawer's own close button (.detail-head) stays the system's, as with the word buttons */
-.queue-screen .btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):hover {
-	background: var(--tint-select);
-	color: rgb(var(--ink));
-}
-.queue-screen .btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):active {
-	background: var(--tint-fill);
-	color: rgb(var(--ink));
-}
+/* a glyph button's hover and held fills are the shared .btn.ghost.icon rule's (every screen), the drawer's own close button excepted */
 /* a box that takes images (§9.8): Add images on its last line at its end, 4 from the edge; the text keeps that 40 free */
 .queue-compose-box.has-images {
 	position: relative;
@@ -3443,15 +3451,21 @@ a.prose-link:hover {
 		overflow-x: auto;
 	}
 }
-/* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and a System map part row's open glyph
-   reach 44 = --ctl-min-h + its two 6 pads, as the Queue's controls and the menu's rows do */
+/* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
+   (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
+   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height (its own hit area reaches past the line) */
 @media (max-width: 640px) {
 	.seg button {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	.arch-part-row > .btn.icon {
+	.btn.icon:not(.stat-label > .btn.icon) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	/* outside the Queue (its heads are the 44 line themselves): in a card head, a toolbar row, a drawer head or a stacked table row the
+	   44 box overhangs the line's own padding by its two 6 → the 48 head and the 56 row keep their height, the title its centre line */
+	[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .detail-head, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+		margin-block: calc(-1 * var(--space-1_5));
 	}
 }
 

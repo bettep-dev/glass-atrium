@@ -179,12 +179,12 @@ function renderRefresh(props: RefreshProps): RenderedNode {
   return findNodes(tree, (n) => n.type === "button")[0];
 }
 
-test("the Refresh atom is busy and inert exactly while a request is in flight, stays focusable, and names the wave", () => {
-  const rows: Array<{ name: string; props: RefreshProps; busy: boolean; text: RegExp }> = [
-    { name: "first wave", props: { isBusy: true, hasRead: false }, busy: true, text: /Loading…/ },
-    { name: "refresh over held data", props: { isBusy: true, hasRead: true }, busy: true, text: /Refreshing…/ },
-    { name: "idle after a read", props: { isBusy: false, hasRead: true }, busy: false, text: /^\s*Refresh\s*$/ },
-    { name: "idle, never read", props: { isBusy: false, hasRead: false }, busy: false, text: /^\s*Refresh\s*$/ },
+test("the Refresh atom is busy and inert exactly while a request is in flight, stays focusable, and names the wave in its tooltip", () => {
+  const rows: Array<{ name: string; props: RefreshProps; busy: boolean; title: string }> = [
+    { name: "first wave", props: { isBusy: true, hasRead: false }, busy: true, title: "Loading…" },
+    { name: "refresh over held data", props: { isBusy: true, hasRead: true }, busy: true, title: "Refreshing…" },
+    { name: "idle after a read", props: { isBusy: false, hasRead: true }, busy: false, title: "Refresh cost data" },
+    { name: "idle, never read", props: { isBusy: false, hasRead: false }, busy: false, title: "Refresh cost data" },
   ];
   for (const row of rows) {
     const button = renderRefresh(row.props);
@@ -192,8 +192,17 @@ test("the Refresh atom is busy and inert exactly while a request is in flight, s
     assert.equal(button.props.disabled, undefined, `${row.name}: never natively disabled — focus stays on it`);
     assert.equal(button.props["aria-disabled"] === "true", row.busy, `${row.name}: aria-disabled`);
     assert.equal(button.props["aria-busy"] === "true", row.busy, `${row.name}: aria-busy`);
-    assert.match(collectText(button), row.text, row.name);
+    assert.equal(button.props.title, row.title, `${row.name}: tooltip`);
     assert.equal(button.props["aria-label"], "Refresh cost data", `${row.name}: stable accessible name`);
+  }
+});
+
+test("the Refresh atom is a glyph button: no word in any state, the refresh glyph alone", () => {
+  for (const props of [{ isBusy: false, hasRead: true }, { isBusy: true, hasRead: true }, { isBusy: true, hasRead: false }]) {
+    const button = renderRefresh(props);
+    assert.equal(collectText(button).trim(), "", `busy=${props.isBusy} read=${props.hasRead}: no visible word`);
+    assert.deepEqual(String(button.props.className).split(/\s+/).sort(), ["btn", "ghost", "icon"], "the shared glyph button classes, nothing else");
+    assert.equal(findNodes(button, (n) => n.type === "svg").length, 1, "one glyph");
   }
 });
 
@@ -206,11 +215,11 @@ test("a click on the Refresh atom starts a read only when idle", () => {
   }
 });
 
-test("the Refresh atom keeps one fixed-width box across its idle and busy labels", () => {
+test("the Refresh atom keeps one box across its idle and busy states", () => {
   const idle = renderRefresh({ isBusy: false, hasRead: true });
   const busy = renderRefresh({ isBusy: true, hasRead: true });
   assert.equal(idle.props.className, busy.props.className, "same box across states");
-  assert.match(String(busy.props.className), /\bw-\d+\b/, "a fixed width class");
+  assert.match(String(busy.props.className), /\bicon\b/, "the square glyph box, whose width no state changes");
 });
 
 test("the Refresh atom spins only while busy and only when motion is allowed", () => {
