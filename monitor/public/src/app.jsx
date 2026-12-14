@@ -425,6 +425,9 @@ function App() {
 	const [kpiState, setKpiState] = useS(HARNESS_STORE_INITIAL);
 	const [liveState, setLiveState] = useS(HARNESS_STORE_INITIAL);
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
+	// Effective display tz; the page keys on it. Key change → remount → memoized time strings re-render in the
+	// arrived zone; unchanged zone → no remount. An absent or invalid zone on the health read keeps the default.
+	const [displayTimezone, setDisplayTimezone] = useS(() => window.UI.getDisplayTimezone());
 	const [hookState, setHookState] = useS(HARNESS_STORE_INITIAL);
 	const [hookFailState, setHookFailState] = useS(HARNESS_STORE_INITIAL);
 	const [agentsState, setAgentsState] = useS(HARNESS_STORE_INITIAL);
@@ -469,6 +472,12 @@ function App() {
 			.then(([harnessRead, agentsRead, queueCountRead]) => {
 				if (!isHarnessMountedRef.current) return;
 				const settled = harnessRead.value; // readHarnessSources settles every source → never rejects
+				// the zone is set in the batch that stores its read → the page re-keys in the commit that first shows
+				// that read, never one commit later, over a page that had already drawn
+				if (settled.healthState.status === "fulfilled") {
+					window.UI.setDisplayTimezone(settled.healthState.value?.timezone);
+					setDisplayTimezone(window.UI.getDisplayTimezone());
+				}
 				setKpiState((prev) => toStoreState(settled.kpiState, prev));
 				setHealthState((prev) => toStoreState(settled.healthState, prev));
 				setLiveState((prev) => toStoreState(settled.liveState, prev));
@@ -510,7 +519,6 @@ function App() {
 		return () => window.UI.setShellBridge();
 	}, [pollHarness]);
 
-	const displayTimezone = useDisplayTimezone(healthState.data?.timezone);
 
 	useE(trackInputKind, []);
 
@@ -595,20 +603,6 @@ function App() {
 	);
 }
 
-/**
- * Effective display tz, seeded from the shell's own /api/health read; the page keys on it.
- * Key change → remount → memoized time strings re-render in the arrived zone; unchanged zone → no remount.
- * @param healthTimezone - `timezone` of the latest health read; absent or invalid keeps the default
- */
-function useDisplayTimezone(healthTimezone) {
-	const [timezone, setTimezone] = useS(() => window.UI.getDisplayTimezone());
-	useE(() => {
-		window.UI.setDisplayTimezone(healthTimezone);
-		setTimezone(window.UI.getDisplayTimezone());
-	}, [healthTimezone]);
-	return timezone;
-}
-
 // Two sections: theme (accent colour) + layout (density). null when TweaksPanel is not loaded
 function TweaksUI({ tweaks, setTweak }) {
 	const { TweaksPanel, TweakSection, TweakRadio, TweakColor } = window;
@@ -653,6 +647,6 @@ function hexToRgbTriplet(hex) {
 	return `${r} ${g} ${b}`;
 }
 
-// First paint does not wait for the API — the display tz is seeded by App from the shell health poll (useDisplayTimezone)
+// First paint does not wait for the API — the display tz is seeded by App from the shell health poll (pollHarness)
 setViewport();
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);
