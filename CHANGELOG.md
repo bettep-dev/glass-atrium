@@ -129,6 +129,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   foot line on how the model families differ. Both read the same in every
   state and open from the card's ⓘ; lines that report this window's data,
   warnings and errors stay on the card.
+- The README's Uninstall section (all four languages) says what an uninstall
+  deletes and what it leaves: the daemons' token file is deleted but the token
+  itself is not revoked, and PostgreSQL and the packages the install added stay,
+  with the command that stops the server.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
