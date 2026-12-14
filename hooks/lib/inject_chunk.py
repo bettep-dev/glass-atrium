@@ -6,9 +6,9 @@ split them at headings, pack them into capped parts, and render the part this sl
 Packing is a pure function of (registry order, file bytes, the delivery mode, the constants
 below), so the slots that run concurrently agree on the boundary set without sharing state.
 
-Two delivery modes share that one packer (see resolve_mode). `inline` prints every member
-whole. `reference` prints an index line for each large member in place of its text, and
-keeps only the member's own core sections and the small members in print.
+Two delivery modes share that one packer (see resolve_mode). `reference`, the default, prints
+an index line for each large member in place of its text, and keeps only the member's own core
+sections and the small members in print. `inline` prints every member whole.
 """
 
 import argparse
@@ -79,7 +79,7 @@ EVENT_SEAMFAULT = "SEAMFAULT"
 # the sink has to be able to tell "the interpreter was missing" from "the code faulted".
 EVENT_INTERNAL = "INTERNAL"
 # A delivery mode that is set and is not one of SCOPE_RULE_MODES. The spawn still receives every
-# member, inline; the row is how an operator learns the opt-in they wrote is not in force.
+# member, inline; the row is how an operator learns the setting they wrote is not in force.
 EVENT_BADMODE = "BADMODE"
 # Reference mode only: a member with no descriptor in the rule index, or an index that cannot be
 # read. The member still gets its index line, built from its title, so nothing goes undelivered;
@@ -126,12 +126,14 @@ MEMBER_PREFIX = "scoped/"
 
 DEFAULT_ROOT = os.path.join(os.path.expanduser("~"), ".glass-atrium")
 
-# Delivery modes. `inline` is the default and the fallback for every unreadable or invalid
-# setting: a spawn that receives more text than it needed is a cost, and one that receives no
-# rules is a fault.
+# Delivery modes. `reference` is what a spawn receives when nothing sets a mode. `inline` is what
+# it receives when a setting is not a mode: nobody chose the index then, and a spawn that receives
+# more text than it needed is a cost, where one that receives no rules is a fault.
 MODE_INLINE = "inline"
 MODE_REFERENCE = "reference"
 SCOPE_RULE_MODES = (MODE_INLINE, MODE_REFERENCE)
+MODE_DEFAULT = MODE_REFERENCE
+MODE_FALLBACK = MODE_INLINE
 
 # Where the mode is set, in precedence order after the `--mode` flag: this variable (a sandbox, or
 # one session started with it exported), then the config.toml key below.
@@ -197,7 +199,7 @@ class Config:
         self.whole_units = _env_int("GA_CHUNK_REFERENCE_WHOLE_UNITS", REFERENCE_WHOLE_MAX_UNITS)
         # The mode get_plan packs for. main() sets it from resolve_mode; a caller that builds a
         # Config and never resolves gets the default delivery.
-        self.mode = MODE_INLINE
+        self.mode = MODE_DEFAULT
         self.mode_fault = ""
 
     @property
@@ -245,9 +247,11 @@ def resolve_mode(cfg, flag=""):
     """The delivery mode in force, where it was set, and the fault when the setting is invalid.
 
     Returns (mode, source, fault). The first source that is SET decides: the `--mode` flag, then
-    the MODE_ENV variable, then config.toml. A set value that is not a mode does not fall through
-    to the next source — it resolves to inline with a fault, because an operator who misspelt
-    the opt-in must hear that rather than have a lower source answer in their place.
+    the MODE_ENV variable, then config.toml; with none set the mode is MODE_DEFAULT. A set value
+    that is not a mode does not fall through to the next source or to the default — it resolves
+    to MODE_FALLBACK with a fault, because an operator who misspelt a setting must hear that
+    rather than have a lower source answer in their place, and the printed delivery is the one
+    that cannot leave a rule unread while they do.
 
     Read on every run, not at wire time: the binding rows are the same in both modes (a slot the
     plan does not reach prints nothing), so there is nothing for a re-wire to change and the
@@ -270,10 +274,10 @@ def resolve_mode(cfg, flag=""):
             shown,
             source,
             "|".join(SCOPE_RULE_MODES),
-            MODE_INLINE,
+            MODE_FALLBACK,
         )
-        return MODE_INLINE, source, fault
-    return MODE_INLINE, "default", ""
+        return MODE_FALLBACK, source, fault
+    return MODE_DEFAULT, "default", ""
 
 
 def load_index(cfg):

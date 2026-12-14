@@ -4,7 +4,8 @@
 #   `inline` prints every member document. `reference` lists each large member on one index line
 #   (path, purpose, the action it must be read before, its section names) and prints only its core
 #   sections; a small member is printed whole in both. The mode is `[hooks] scope_rules` in
-#   config.toml, read by the core on every run.
+#   config.toml, read by the core on every run: `reference` when nothing sets it, `inline` when a
+#   setting is not a mode.
 #
 #   What each group pins, in file order:
 #     the mode's source   where the mode comes from, in what order, and what an invalid value does
@@ -163,18 +164,53 @@ mk_config() {
 
 # --- where the mode comes from -----------------------------------------------
 
-@test "with no setting anywhere the delivery is inline, and it is the printed corpus" {
+@test "with no setting anywhere the delivery is by reference: an index, not the printed corpus" {
   core --print-mode
-  assert_eq "${output}" "mode=inline setting=valid source=default"
+  assert_eq "${output}" "mode=reference setting=valid source=default"
   local plain flagged
   get_part 1
   plain="${CTX}"
+  get_part 1 --mode reference
+  flagged="${CTX}"
+  assert_eq "${plain}" "${flagged}" "an unset mode must equal an explicit reference"
+  assert_has "${plain}" "${INDEX_BAND_NEEDLE}"
+  assert_has "${plain}" "absolute-core body line."
+  assert_lacks "${plain}" "gate-one body line."
+  assert_lacks "${plain}" "plain-principles body line."
+  assert_eq "$(sink_rows 'inject-scope-chunk')" "0" "the default delivery is no fault and writes no row"
+}
+
+# The three shapes of an install that never chose a mode: no [hooks] table, a [hooks] table with
+# other keys only, and a key with nothing in it.
+@test "a config.toml with no [hooks] table, no scope_rules key or an empty one is the default" {
+  mk_config '[daemon.monitor]' 'mode = "keepalive"'
+  core --print-mode
+  assert_eq "${output}" "mode=reference setting=valid source=default" "no [hooks] table"
+  mk_config '[hooks]' 'dispatch = false'
+  core --print-mode
+  assert_eq "${output}" "mode=reference setting=valid source=default" "no scope_rules key"
+  mk_config '[hooks]' 'scope_rules = ""'
+  core --print-mode
+  assert_eq "${output}" "mode=reference setting=valid source=default" "an empty value"
+  get_part 1
+  assert_has "${CTX}" "${INDEX_BAND_NEEDLE}"
+}
+
+@test "[hooks] scope_rules = \"inline\" in config.toml keeps the full print, with no report" {
+  mk_config '[hooks]' 'dispatch = false' 'scope_rules = "inline"'
+  core --print-mode
+  assert_eq "${output}" "mode=inline setting=valid source=${ROOT}/config.toml"
+  local configured flagged
+  get_part 1
+  configured="${CTX}"
+  assert_eq "${stderr}" "" "a valid setting is not reported"
   get_part 1 --mode inline
   flagged="${CTX}"
-  assert_eq "${plain}" "${flagged}" "an unset mode must equal an explicit inline"
-  assert_has "${plain}" "gate-one body line."
-  assert_has "${plain}" "plain-principles body line."
-  assert_lacks "${plain}" "${INDEX_BAND_NEEDLE}"
+  assert_eq "${configured}" "${flagged}" "the configured inline must equal the flagged one"
+  assert_has "${configured}" "gate-one body line."
+  assert_has "${configured}" "plain-principles body line."
+  assert_lacks "${configured}" "${INDEX_BAND_NEEDLE}"
+  assert_eq "$(sink_rows 'inject-scope-chunk')" "0" "an explicit inline writes no sink row"
 }
 
 @test "[hooks] scope_rules = \"reference\" in config.toml selects the reference delivery" {
@@ -189,9 +225,9 @@ mk_config() {
 }
 
 @test "the key counts only under [hooks], and a commented key is no key" {
-  mk_config '[daemon.monitor]' 'scope_rules = "reference"' '[hooks]' '# scope_rules = "reference"'
+  mk_config '[daemon.monitor]' 'scope_rules = "inline"' '[hooks]' '# scope_rules = "inline"'
   core --print-mode
-  assert_eq "${output}" "mode=inline setting=valid source=default"
+  assert_eq "${output}" "mode=reference setting=valid source=default"
   mk_config '[hooks]' 'scope_rules = "inline"'
   core --print-mode
   assert_eq "${output}" "mode=inline setting=valid source=${ROOT}/config.toml"
@@ -210,14 +246,18 @@ mk_config() {
   assert_eq "${output}" "mode=inline setting=valid source=${other}"
 }
 
+# Not the default: nobody chose the index here, and the full print is the delivery that leaves no
+# rule unread while the setting is wrong.
 @test "an invalid value delivers inline and says so once, on stderr and on the sink" {
   local inline_ctx bad_ctx part
-  get_part 1
+  get_part 1 --mode inline
   inline_ctx="${CTX}"
   mk_config '[hooks]' 'scope_rules = "by-reference"'
   get_part 1
   bad_ctx="${CTX}"
   assert_eq "${bad_ctx}" "${inline_ctx}" "an invalid mode must deliver exactly the inline part"
+  assert_has "${bad_ctx}" "gate-one body line."
+  assert_lacks "${bad_ctx}" "${INDEX_BAND_NEEDLE}"
   assert_has "${stderr}" "BADMODE agent=ag scope_rules=by-reference source=${ROOT}/config.toml"
   assert_has "${stderr}" "delivering inline"
   # Part 1 owns the warning channel: the other slots compute the same fault and stay quiet.
@@ -237,7 +277,7 @@ mk_config() {
 }
 
 @test "the shipped wrappers deliver the configured mode with no re-wire" {
-  mk_config '[hooks]' 'scope_rules = "reference"'
+  # No config.toml at all: what an install that predates the key receives after an update.
   local ctx
   run_core bash "${HOOKS_DIR}/inject-scope-part-01.sh" <<<'{"agent_type":"ag"}'
   assert_eq "${status}" "0"
@@ -248,12 +288,26 @@ mk_config() {
   assert_eq "${status}" "0"
   assert_eq "${output}" "" "slot 12 has no part in this plan"
   assert_eq "$(sink_rows 'inject-scope-chunk')" "0" "a healthy reference delivery writes no sink row"
+  # The same bound wrapper, the next spawn after the key is written: the printed corpus.
+  mk_config '[hooks]' 'scope_rules = "inline"'
+  run_core bash "${HOOKS_DIR}/inject-scope-part-01.sh" <<<'{"agent_type":"ag"}'
+  assert_eq "${status}" "0"
+  ctx="$(ctx_of <<<"${output}")"
+  assert_lacks "${ctx}" "${INDEX_BAND_NEEDLE}"
+  assert_has "${ctx}" "gate-one body line."
+  mk_config '[hooks]' 'scope_rules = "reference"'
+  run_core bash "${HOOKS_DIR}/inject-scope-part-01.sh" <<<'{"agent_type":"ag"}'
+  ctx="$(ctx_of <<<"${output}")"
+  assert_has "${ctx}" "${INDEX_BAND_NEEDLE}"
 }
 
-@test "the shipped config template declares the key, optional, with inline as its value" {
+# The template states the default, so a fresh render and an install with no key agree.
+@test "the shipped config template declares the key, optional, with reference as its value" {
   local template="${REPO_ROOT}/config.toml.example"
   run_core ATRIUM_CONFIG_TOML="${template}" python3 "${CORE}" --print-mode
-  assert_eq "${output}" "mode=inline setting=valid source=${template}"
+  assert_eq "${output}" "mode=reference setting=valid source=${template}"
+  core --print-mode
+  assert_eq "${output%% source=*}" "mode=reference setting=valid" "the template value is the default"
   grep -B1 '^scope_rules = ' "${template}" | grep -q '^# ga:optional$' || {
     printf 'scope_rules is not marked optional in the template\n' >&2
     return 1
@@ -433,6 +487,8 @@ JSON
       return 1
     }
   done
+  core --audit
+  assert_has "${lines[0]}" " mode=reference"
   mk_config '[hooks]' 'scope_rules = "nope"'
   core --audit
   assert_has "${lines[0]}" " mode=inline"
