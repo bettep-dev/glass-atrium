@@ -132,6 +132,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The one-off `build-glass-atrium.sh` copy script at the repository root is
   removed. It predates the installer, no release bundle carried it, and nothing
   ran it.
+- Comments and help text no longer name internal plan steps or documents a
+  reader of this repository cannot open: `config.toml.example` describes the
+  render the installer performs today, the cycle's `--skip-pre-verify` and
+  `--skip-loop-emit` help say what each skips, and CONTRIBUTING.md ends at its
+  last section.
 
 ### Fixed
 

@@ -1,10 +1,12 @@
 # Glass Atrium — declarative configuration SoT (TEMPLATE).
 #
-# This is the tracked TEMPLATE. At install time it is rendered to `config.toml`
-# (git-ignored) by expanding the ${HOME}-based placeholders below — e.g.
-#   envsubst < config.toml.example > config.toml
-# or an equivalent sed substitution of ${HOME}. Install-time render is finalized
-# in Phase 5. Do NOT edit the rendered config.toml by hand for path values —
+# This is the tracked TEMPLATE. The installer renders it to `config.toml`
+# (git-ignored): `render_config` in lib/ga-config-hooks.sh replaces each literal
+# ${HOME} placeholder below with the installing user's home directory, leaves
+# every other character as written, and then sets [paths].node_bin and
+# [paths].claude_bin to the binaries found on this host. An already rendered
+# config.toml is kept (backed up first when a re-render replaces it).
+# Do NOT edit the rendered config.toml by hand for path values —
 # change them here and re-render, or set the documented override env vars.
 #
 # Single upper SoT. Downstream artifacts (.env / launchd plists) are RENDER

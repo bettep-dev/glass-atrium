@@ -52,8 +52,9 @@
 #   GA_ALLOW_DOWNGRADE  when 1, same as --allow-downgrade
 #   GA_INSTALL_SRC_BUNDLE + GA_INSTALL_SRC_MANIFEST
 #                     TEST SEAM — when BOTH are set, install from a local bundle +
-#                     manifest verbatim (skip the network). This is how the PHASE-2
-#                     acceptance test drives a real end-to-end no-.git install.
+#                     manifest verbatim (skip the network). This is how
+#                     scripts/test/glass-atrium-install.bats and the CI install
+#                     jobs drive a real end-to-end no-.git install.
 #
 # Exit codes (named, loud-fail — no silent precondition absorption):
 #   0   success (installed and either handed off or printed the run hint)
@@ -327,7 +328,7 @@ fetch_release() {
 
   # TEST SEAM — both set → a locally-built bundle + manifest are used verbatim,
   # skipping the network entirely (mirrors update.sh's ATRIUM_UPDATE_SRC_* seam), so
-  # the PHASE-2 acceptance test can exercise a real no-.git install hermetically.
+  # the install acceptance tests can exercise a real no-.git install hermetically.
   if [[ -n "${GA_INSTALL_SRC_BUNDLE:-}" && -n "${GA_INSTALL_SRC_MANIFEST:-}" ]]; then
     log "Installing from a local release bundle (test seam): ${GA_INSTALL_SRC_BUNDLE}"
     cp -- "${GA_INSTALL_SRC_MANIFEST}" "${dl_dir}/manifest.json" \

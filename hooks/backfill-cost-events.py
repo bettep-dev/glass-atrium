@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Backfill core.cost_events from session transcripts (token-collection fix).
 
-CID 2026-06-05T1734_token-collect_b2c3 — Phase 4 (backfill).
-
 WHY this exists
 ---------------
 Legacy cost_events rows captured only a small fraction of true session tokens.
@@ -15,7 +13,7 @@ Three root causes (see migration 20260605173400 + cost-tracker.sh header):
         keeping only the last assistant block of a multi-tool turn.
   RC2 — the old time-based dedup key (session_id, event_date, event_time) never
         collided across Stop multi-fires → every fire INSERTed. Fixed by the
-        stable (session_id, dedup_key) UPSERT arbiter (migration Phase 1).
+        stable (session_id, dedup_key) UPSERT arbiter (that same migration).
   RC3 — subagent (Task/workflow) tokens live in SEPARATE files under
         <session_dir>/subagents/**/agent-*.jsonl (flat + nested workflows/). The
         hook never opened them. A RECURSIVE glob is mandatory.
