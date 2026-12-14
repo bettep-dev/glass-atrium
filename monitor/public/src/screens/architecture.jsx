@@ -1,5 +1,12 @@
 // Architecture blueprint screen (Mermaid native rendering) — registers window.ScreenArchitecture.
 // Data: /api/architecture/diagrams · Live: /api/architecture/live (fetched once on mount/Refresh) · diagram-dominant single-column layout.
+import {
+  AbsentValue, AlertCard, DetailField, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState, FreshnessStamp,
+  HeadStatus, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader,
+  RefreshButton, RegionFailure, RegionUnavailable, Stack, StatusDot, TypeScaleStyle, daemonStatusLabel,
+  daemonStatusTone, formatKstDay, formatKstFull, formatRelativeTime, getDisplayName, getFetchError, getFreshnessVerdict,
+  getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionRequest, resolveBadge,
+} from "../ui.js";
 
 const {
 	useState: useStateAR,
@@ -330,18 +337,6 @@ const RUN_VERDICT_NOTE = {
 function ScreenArchitecture(
 	/* { onNav } unused — uniform Screen signature per app.jsx */
 ) {
-	const {
-		PageHeader,
-		TypeScaleStyle,
-		FreshnessStamp,
-		RefreshButton,
-		PageErrorBanner,
-		INITIAL_REGION_STATE,
-		putRegionRequest,
-		putRegionData,
-		putRegionFailure,
-		getRegionSummary,
-	} = window.UI;
 
 	const [diagState, setDiagState] = useStateAR(INITIAL_REGION_STATE);
 	const [liveState, setLiveState] = useStateAR(INITIAL_REGION_STATE);
@@ -872,7 +867,6 @@ function ScreenArchitecture(
  * @param children - the map body drawn inside the card
  */
 function MapRegionAR({ diagState, pageFailure, isBusy, onRetry, isEmpty, children }) {
-	const { getRegionView } = window.UI;
 	const view = getRegionView(diagState);
 
 	return (
@@ -893,7 +887,6 @@ function MapRegionAR({ diagState, pageFailure, isBusy, onRetry, isEmpty, childre
 
 // the page alert names the map → a quiet map-sized pointer · else the page's one failure shape, the alarm card with its Retry
 function MapFailureAR({ error, pageFailure, isBusy, onRetry }) {
-	const { PageErrorBanner, RegionFailure } = window.UI;
 	if (pageFailure?.sources?.includes(DIAGRAM_SOURCE_AR)) {
 		return (
 			<RegionFailure
@@ -944,7 +937,7 @@ function DiagramBody({
 
 	if (diagState.status === "loading") return <MapLoadingAR />;
 	const emptyMessage = getMapEmptyMessageAR(activeDiagram);
-	if (emptyMessage) return <window.UI.EmptyState icon="workflow" {...emptyMessage} />;
+	if (emptyMessage) return <EmptyState icon="workflow" {...emptyMessage} />;
 	if (!mermaidReady) return <MapLoadingAR />;
 	return (
 		<MermaidCanvas
@@ -971,7 +964,6 @@ function getMapEmptyMessageAR(activeDiagram) {
 }
 
 function MapLoadingAR() {
-	const { LoadingPlaceholder } = window.UI;
 	return <LoadingPlaceholder label={DIAGRAM_SOURCE_AR} minHeight={MAP_SLOT_MIN_PX} />;
 }
 
@@ -1360,7 +1352,6 @@ function MermaidCanvas({
 		return <MapLoadingAR />;
 	}
 	if (renderState.status === "error") {
-		const { RegionUnavailable } = window.UI;
 		return <RegionUnavailable source={DIAGRAM_SOURCE_AR} error={renderState.error} />;
 	}
 	return (
@@ -1430,7 +1421,6 @@ function MermaidCanvas({
 // Control glyphs — reuse the Icon SoT markup (inherit currentColor). An icon button draws 16 (§7.15, the one glyph size of the
 // C32 icon tier); the glyph that leads a word (Reset) passes 14, the size of a button's leading icon.
 function ArchIconAR({ name, size = 16 }) {
-	const { Icon } = window.UI;
 	return <Icon name={name} size={size} />;
 }
 
@@ -1465,7 +1455,7 @@ function getPageReadEntriesAR(diagState, liveState, healthStates) {
  */
 function getPageFailureAR(entries) {
 	const failed = entries.filter((entry) => entry.state && entry.state.error != null);
-	const shared = window.UI.getSharedFailure(
+	const shared = getSharedFailure(
 		failed.map((entry) => ({ source: entry.source, error: entry.state.error })),
 	);
 	if (shared) return shared;
@@ -1489,7 +1479,6 @@ function getHealthStoreErrorsAR(states) {
  * (LLM01). The file's only raw-HTML spot is the mermaid canvas, and these values never meet it.
  */
 function HookChainDetail({ state }) {
-	const { AbsentValue, MachineString, formatRelativeTime } = window.UI;
 	const rows = getHookChainRows(state);
 
 	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
@@ -1528,7 +1517,7 @@ function HookChainDetail({ state }) {
 							// hook paths run to ~30 lines — each event folds so the drawer reads as an event list first
 							<details>
 								<summary className="group disclosure">
-									<window.UI.DisclosureChevron />
+									<DisclosureChevron />
 									<span>
 										<MachineString className="fs-meta text-ink">{row.event}</MachineString>{" "}
 										<span className="fs-meta text-faint">{`${row.hookCount} ${row.hookCount === 1 ? "hook" : "hooks"}`}</span>
@@ -1576,7 +1565,6 @@ function HookChainDetail({ state }) {
  * the mermaid canvas, and these values never meet it.
  */
 function HookFailureDetail({ state }) {
-	const { AbsentValue, MachineString, StatusDot, formatRelativeTime, formatKstFull } = window.UI;
 	const rows = getHookFailureRows(state);
 
 	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
@@ -1600,7 +1588,7 @@ function HookFailureDetail({ state }) {
 				{/* 0 is shown as a fact too — the window being empty is itself a statement paired with the last record below */}
 				<span className="text-ink" data-hook-fail-total="">
 					{total} {total === 1 ? "failure" : "failures"} in the last{" "}
-					<window.UI.NoWrap>{days ?? <AbsentValue kind="none" />} days</window.UI.NoWrap>
+					<NoWrap>{days ?? <AbsentValue kind="none" />} days</NoWrap>
 				</span>
 				{rows.length < total && <span>showing newest {rows.length}</span>}
 				{lastFailure ? (
@@ -1662,7 +1650,6 @@ function HookFailureDetail({ state }) {
  * In flight with nothing held → no line: the advisory is no headline fact to wait on.
  */
 function PricingAdvisoryDetail({ state }) {
-	const { MachineString, formatRelativeTime, formatKstFull } = window.UI;
 	if (!state || (state.status !== "ready" && state.status !== "error")) return null;
 
 	return (
@@ -1689,7 +1676,6 @@ function PricingAdvisoryDetail({ state }) {
 
 // advisory heading sentence — one per state the read can land in
 function PricingAdvisoryBody({ state }) {
-	const { AbsentValue, StatusDot } = window.UI;
 	const data = state.data;
 	if (state.status === "error")
 		return (
@@ -1747,7 +1733,6 @@ function NodePartHealth({
 	hookFailState,
 	unpricedModelState,
 }) {
-	const { AbsentValue, MachineString, formatRelativeTime, daemonStatusLabel, daemonStatusTone } = window.UI;
 	const [closedRowIds, setClosedRowIds] = useStateAR(() => new Set());
 
 	const unscoped = unscopedNodeIdAR(nodeId);
@@ -1775,7 +1760,7 @@ function NodePartHealth({
 	return (
 		<div data-node-health={unscoped}>
 			<DrawerHeadingAR>Health ({rows.length + looseDaemons.length})</DrawerHeadingAR>
-			<window.UI.Stack gap="block" className="arch-drawer-part-list">
+			<Stack gap="block" className="arch-drawer-part-list">
 				{rows.map((row) => {
 					const renderDetail = HEALTH_ROW_DETAILS[row.kind];
 					// A drill-down response belongs to one daemon at a time — the detail expands only when the name matches, so another daemon's
@@ -1822,7 +1807,7 @@ function NodePartHealth({
 							    lies that there is something to read. Kinds with content expand right away when it is the drilled daemon (collapsed via the trigger). */}
 							{renderDetail && row.daemonName && (
 								// one label in both states → the open state rides aria-expanded and the chevron (§7.16)
-								<window.UI.DisclosureButton
+								<DisclosureButton
 									isOpen={isRunsOpen}
 									onToggle={() => toggleRuns(row, isRunsOpen)}
 									controls={isRunsOpen ? runsId : undefined}
@@ -1872,7 +1857,7 @@ function NodePartHealth({
 						</div>
 					</div>
 				))}
-			</window.UI.Stack>
+			</Stack>
 		</div>
 	);
 }
@@ -1882,7 +1867,7 @@ function DrawerStatusAR({ tone, text }) {
 	if (!tone) return <span className="fs-meta text-dim">{text}</span>;
 	return (
 		<span className="fs-meta inline-flex items-center text-dim">
-			<window.UI.StatusDot status={tone} />
+			<StatusDot status={tone} />
 			{text}
 		</span>
 	);
@@ -1895,7 +1880,6 @@ function DrawerStatusAR({ tone, text }) {
  * The file's only raw-HTML spot is the mermaid canvas, and these values never meet it.
  */
 function DaemonRunDetail({ daemon, cause, state }) {
-	const { AbsentValue, formatKstDay } = window.UI;
 	const runs = getDaemonRunRows(state, daemon);
 
 	// Calls loading and unreadable by different names — folding them into one sentence leaves the operator unable to decide whether to wait or fix.
@@ -1975,7 +1959,7 @@ function DetailModal({
 
 	let body;
 	if (!info)
-		body = <window.UI.EmptyState kind="no-results" hint="No node matches this label." />;
+		body = <EmptyState kind="no-results" hint="No node matches this label." />;
 	else
 		body = (
 			<NodeDetailBody
@@ -1995,7 +1979,6 @@ function DetailModal({
 		);
 
 	// kind comes from the layer — the node type reads "Agent" for the entry, orchestrator and scheduled jobs
-	const { DetailSurface } = window.UI;
 
 	return (
 		<DetailSurface
@@ -2026,7 +2009,6 @@ function NodeDetailBody({
 	hookFailState,
 	unpricedModelState,
 }) {
-	const { DetailField } = window.UI;
 	// Based on node_ids bindings — label/name fuzzy matching retired (F32). A node can have several daemon bindings (F39).
 	//   The verdict is carried by the health rows below, not a pill line — so a node's state is read in one place.
 	const daemons = liveDaemonsByNodeId.get(unscopedNodeIdAR(info.id)) || [];
@@ -2119,7 +2101,6 @@ function FlowSummary({ inbound, outbound, nodeIndex }) {
 }
 
 function FlowList({ title, items, nodeIndex, direction }) {
-	const { getDisplayName } = window.UI;
 	const peerWord = direction === "in" ? "from" : "to";
 	return (
 		<div>
@@ -2183,7 +2164,6 @@ function getZoneFullTitleAR(scopedId) {
  * The row wrapper holds role=alert — if the lane held it, the four facts would fold into one alarm and could not be counted by name · the card gives up the role via hasLiveHost.
  */
 function AlarmRowAR({ row, onRetry }) {
-	const { AlertCard } = window.UI;
 	const retry = onRetry && row.retry && (
 		<button className="btn sm" onClick={onRetry}>
 			Retry
@@ -2226,7 +2206,7 @@ async function fetchJsonAR(url, signal) {
 		signal,
 		headers: { Accept: "application/json" },
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res);
+	if (!res.ok) throw await getFetchError(res);
 	return res.json();
 }
 
@@ -2861,17 +2841,17 @@ function getLabelWordsAR(label) {
 // every region the page reads feeds the stamp; no read time until the map itself has been read
 // the map read in flight → no read time yet · once it answers, failed or not, the stamp dates what the page holds
 function getFreshnessInputAR(healthAsOf, regions, mapState) {
-	return { at: window.UI.getRegionView(mapState) === "loading" ? null : healthAsOf, regions };
+	return { at: getRegionView(mapState) === "loading" ? null : healthAsOf, regions };
 }
 
 // the all-clear is a verdict on the rows' own freshness — a warm-error re-read keeps status ready, so only the verdict sees it
 function getAttentionEmptyAR(partRows, isBusy, freshness) {
 	if (isBusy) return "Checking system parts…";
 	// a failed read is the alarm row's to say → no lead under it, nor an all-clear over a Not loaded row
-	const hasFailedRead = window.UI.getRegionSummary(freshness.regions).failedCount > 0;
+	const hasFailedRead = getRegionSummary(freshness.regions).failedCount > 0;
 	if (hasFailedRead && partRows.some((row) => !row.tone)) return null;
 	if (partRows.some((row) => row.tone)) {
-		const isFresh = window.UI.getFreshnessVerdict({ ...freshness, tone: "ok" }).tone === "ok";
+		const isFresh = getFreshnessVerdict({ ...freshness, tone: "ok" }).tone === "ok";
 		// listed "No data" rows → the lead names what the list holds, not only what it lacks
 		const unverifiedCount = partRows.filter((row) => row.tone === "info").length;
 		if (unverifiedCount > 0) {
@@ -2891,7 +2871,7 @@ function getPartStatusTextAR(row) {
 // a row's shown verdict follows the health stamp — an ok read under a failed re-read is last-known, never a bare Healthy
 function getPartStatusAR(row, freshness) {
 	if (!row.tone) return { tone: null, text: getPartStatusTextAR(row) };
-	const verdict = window.UI.getFreshnessVerdict({ ...freshness, tone: row.tone, label: row.statusLabel });
+	const verdict = getFreshnessVerdict({ ...freshness, tone: row.tone, label: row.statusLabel });
 	return { tone: verdict.tone, text: verdict.label };
 }
 
@@ -3011,13 +2991,12 @@ function getPartHealthStatusAR(partRows, freshness) {
 		.map(([rowTone, count]) => getFlaggedCountTextAR(rowTone, count))
 		.join(" · ");
 	// held read → the verdict label gains a "Last known" lead; the head keeps the count first
-	const isHeld = window.UI.getFreshnessVerdict({ ...freshness, tone, label: words }).label !== words;
+	const isHeld = getFreshnessVerdict({ ...freshness, tone, label: words }).label !== words;
 	return { tone, text: isHeld ? `${words} · Last known` : words };
 }
 
 // every part's state on the page — the drawer stays the drill, not the only place a state is read
 function PartHealthBlockAR({ partRows, isPending, attentionEmpty, freshness, nodeIndex, onSelectNode }) {
-	const { DisclosureChevron, HeadStatus } = window.UI;
 	if (partRows.length === 0) return null;
 
 	const { listed, healthy } = getPartHealthGroupsAR(partRows, isPending);
@@ -3063,7 +3042,6 @@ function PartHealthListAR({ rows, isFolded = false, freshness, nodeIndex, onSele
 }
 
 function PartHealthRowAR({ row, isFolded = false, freshness, nodeIndex, onSelectNode }) {
-	const { formatRelativeTime, HeadStatus } = window.UI;
 	const box = getPartBoxAR(row, nodeIndex);
 	const status = getPartStatusAR(row, freshness);
 	// a folded row's Healthy is its fold summary's own word · a held Last known still says more, so it stays
@@ -3203,8 +3181,8 @@ function getDaemonCadenceAR(liveDaemons, daemonName) {
 // The rest use the tone default sentence. Neither is newly composed by this file (ui.jsx single SoT).
 function getPartStatusLabel(def, facts) {
 	if (def.kind === "daemon" && facts.daemon)
-		return window.UI.daemonStatusLabel(facts.daemon.effective_status);
-	return window.UI.resolveBadge(facts.tone).label;
+		return daemonStatusLabel(facts.daemon.effective_status);
+	return resolveBadge(facts.tone).label;
 }
 
 // unscoped mermaid node id → ring tone — folds daemon verdicts and part verdicts into one table.
@@ -3226,7 +3204,7 @@ function buildRingToneByNodeId(daemonsByNodeId, partBindings, cardStates, health
 	if (cardStates?.daemonState?.status === "ready")
 		for (const [nodeId, daemons] of daemonsByNodeId) {
 			for (const d of daemons || [])
-				putTone(nodeId, window.UI.daemonStatusTone(d?.effective_status));
+				putTone(nodeId, daemonStatusTone(d?.effective_status));
 		}
 
 	const model = window.HealthModel;
