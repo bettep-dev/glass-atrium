@@ -423,6 +423,29 @@ print(len(lead.encode("utf-16-le")) // 2 + 64 + 10)')"
   assert_has "${ref_ctx}" "gate-two body line."
 }
 
+# An index line is built only from a document the core has just read, so no line can name a path
+# that is not there. A document that is gone has no text to print in either mode: it gets the
+# marker and the report the printed delivery gives it, and every other document keeps its own
+# delivery. The index still carries the entry — an entry alone never becomes a line.
+@test "a listed document whose file is gone is named as not delivered, never listed, and reported" {
+  local inline_ctx ref_ctx marker
+  mv "${ROOT}/scoped/scope-big.md" "${ROOT}/scope-big.md.moved-away"
+  marker="- \`${ROOT}/scoped/scope-big.md\` — membership names it; the file is not present."
+  get_part 1 --mode inline
+  inline_ctx="${CTX}"
+  assert_has "${inline_ctx}" "${marker}"
+  get_part 1
+  ref_ctx="${CTX}"
+  assert_has "${ref_ctx}" "Scope rules NOT delivered — member file absent on this install"
+  assert_has "${ref_ctx}" "${marker}"
+  assert_lacks "${ref_ctx}" "BIG scope rules: gate one and gate two"
+  assert_has "${stderr}" "MISSINGSOURCE agent=ag member=scoped/scope-big.md"
+  assert_eq "$(sink_rows ' MISSINGSOURCE agent=ag ')" "2" "one row per spawn, in each mode"
+  # The documents that are there keep their delivery.
+  assert_has "${ref_ctx}" "- \`${ROOT}/scoped/shared-plain.md\` — Plain rules: the principles. Read before writing new code."
+  assert_has "${ref_ctx}" "small-only body line."
+}
+
 @test "a document the index does not know is still listed, by its title, and reported" {
   python3 - "${ROOT}/scoped/rule-index.json" <<'PY'
 import json, sys
@@ -532,6 +555,59 @@ for member, (purpose, read_before) in sorted(index.items()):
     for label, text, limit in (("purpose", purpose, 260), ("read_before", read_before, 120)):
         if "\n" in text or text.endswith(".") or len(text) > limit:
             bad.append("%s of %s is multi-line, ends in a period, or exceeds %d characters" % (label, member, limit))
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+  [[ "${status}" -eq 0 ]] || {
+    printf '%s\n' "${output}" >&2
+    return 1
+  }
+}
+
+# The default delivery as a spawn receives it: the mode is resolved from an environment with no
+# setting, and the check reads the rendered parts, not the plan's inputs. Every document a
+# registry row names must reach the agent as printed text or as an index line, and every path a
+# part tells the agent to Read must be a file of the shipped tree.
+@test "by default every registry document is printed or listed, and every named path is a shipped file" {
+  run env -u GA_CHUNK_SLOTS -u GA_CHUNK_MAX_UNITS -u GA_CHUNK_RESERVE -u GA_CHUNK_INDEX \
+    -u GA_CHUNK_REFERENCE_WHOLE_UNITS -u GA_CHUNK_REGISTRY -u GA_CHUNK_SCOPE_RULES \
+    ATRIUM_CONFIG_TOML="${BATS_TEST_TMPDIR}/no-config.toml" \
+    GA_CHUNK_RULES_ROOT="${REPO_ROOT}" GA_CHUNK_SINK="${SINK}" python3 - "${CORE}" <<'PY'
+import os, re, sys
+sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
+import inject_chunk as core
+cfg = core.Config()
+cfg.mode, source, cfg.mode_fault = core.resolve_mode(cfg)
+bad = []
+if (cfg.mode, source, cfg.mode_fault) != (core.MODE_REFERENCE, "default", ""):
+    bad.append("the unset mode resolved to %s from %s" % (cfg.mode, source))
+listed_total = 0
+for agent in core.get_registry_agents(cfg) or []:
+    parts, warnings, total = core.get_plan(cfg, agent)
+    joined = "\n\n".join(parts)
+    members, conditionals, _ = core.get_membership(cfg, agent)
+    if not members:
+        bad.append("%s has no members" % agent)
+    for member in members:
+        path = os.path.join(cfg.root, member)
+        printed = ("**From `%s` (verbatim):**" % path) in joined
+        listed = ("\n- `%s` — " % path) in joined
+        listed_total += listed
+        if printed == listed:
+            state = "printed whole AND listed" if printed else "neither printed nor listed"
+            bad.append("%s: %s is %s" % (agent, member, state))
+    for path, _ in conditionals:
+        if ("- `%s` — applies when: " % os.path.join(cfg.root, path)) not in joined:
+            bad.append("%s: conditional %s is not named" % (agent, path))
+    # Every backticked path under the rules root, wherever a part names it.
+    named = set(re.findall("`(%s/[^`\n]+)`" % re.escape(cfg.root), joined))
+    if not named:
+        bad.append("%s: no part names a path" % agent)
+    for path in sorted(named):
+        if not os.path.isfile(path):
+            bad.append("%s: a part names %s, which is not a file" % (agent, path))
+if not listed_total:
+    bad.append("no document was listed: the default printed everything")
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 PY
