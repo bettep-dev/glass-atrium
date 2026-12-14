@@ -242,6 +242,20 @@ test("a timezone arriving on the health read re-keys the page, so every time str
   assert.deepEqual(findNodes(page, (n) => n.type === "time").map((n) => n.children[0]), ["America/New_York"]);
 });
 
+// a zone that landed one render after its read would remount a page that had already drawn that read
+test("the timezone reaches the page in the render that first holds the read that brought it", async () => {
+  const health = { ok: true, json: async () => ({ timezone: "America/New_York" }) };
+  const { render } = await mountShell({
+    fetch: (url) => (url === "/api/health" ? Promise.resolve(health) : Promise.reject(new Error("HTTP 503"))),
+  });
+  const getPage = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0];
+
+  render();
+  await new Promise((settle) => setImmediate(settle));
+
+  assert.equal(getPage(render()).props.key, "America/New_York", "the first render after the read settles");
+});
+
 // Harness endpoints answer on demand; one /api/dashboard/kpi request marks one harness read.
 function createHarnessFetch({ isHealthy }: { isHealthy: boolean }) {
   const state = { isHealthy, kpiReads: 0 };
