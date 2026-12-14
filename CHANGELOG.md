@@ -63,6 +63,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor loads its own client scripts as ES modules (`type="module"`,
   esbuild `--format=esm`). They still share names through `window`; moving
   them to imports follows one file at a time.
+- The monitor sends its display time zone with the page itself, so the first
+  screen is drawn in that zone at once instead of starting in UTC and loading
+  a second time when the first health read arrives.
 - With `[hooks] dispatch = true`, the dispatcher parses a tool call's payload
   once and the hooks it starts read their fields from that parse instead of
   starting an interpreter each (one Bash call: 15 `python3` starts down to 5).

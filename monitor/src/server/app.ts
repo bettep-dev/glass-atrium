@@ -14,6 +14,7 @@ import { registerAuditLogHook } from "./middleware/audit-log.js";
 import { registerRequestGuards } from "./request-guards.js";
 import { FRAME_DENY_HEADERS } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
+import { setDisplayZone } from "./display-zone.js";
 import { createOwnerSession, setOwnerSession } from "./owner-session.js";
 import { type ListenerContext, buildHostAllowlistHook, getPageOrigins, setListenerContext } from "./queue/request-gate.js";
 import { type RemoteAdminDeps, registerRemoteAdminRoutes } from "./remote/admin-routes.js";
@@ -23,6 +24,7 @@ import { buildRefusalLog } from "./remote/limits.js";
 import { type RemoteTls, getRemoteServerOptions, setRemoteSocketLimits } from "./remote/listener.js";
 import { type RemoteDeviceDeps, type RemoteRegistrationDeps, registerRemoteDeviceRoutes } from "./remote/routes.js";
 import type { QueueRouteOptions } from "./routes/queue.js";
+import { DAY_BUCKET_TIMEZONE } from "./timezone.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "..", "public");
@@ -115,6 +117,8 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
 
 /** The page and API surface (static shell + every route) → the remote route classes are checked against this set. */
 export async function registerSurface(app: FastifyInstance, queue?: QueueRouteOptions): Promise<void> {
+  // the zone /api/health reports, sent with the shell → the page's first render is already in it
+  setDisplayZone(app, DAY_BUCKET_TIMEZONE);
   await app.register(fastifyStatic, {
     root: PUBLIC_ROOT,
     prefix: "/",

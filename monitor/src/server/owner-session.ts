@@ -35,11 +35,16 @@ export function createOwnerSession(port: number): OwnerSession {
 export function setOwnerSession(app: FastifyInstance, session: OwnerSession, pageOrigins: ReadonlySet<string>): void {
   app.decorate(OWNER_SESSION, session);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
-    if (request.method !== "GET" || !SHELL_PATHS.has(getPath(request.url))) return;
+    if (request.method !== "GET" || !isShellPath(request.url)) return;
     if (!isPageRead(request.headers, pageOrigins)) return;
     // session cookie, HttpOnly → no page script reads it; Strict → sent on the page's own requests and a typed address only
     reply.header("set-cookie", `${session.cookieName}=${session.value}; Path=/; HttpOnly; SameSite=Strict`);
   });
+}
+
+/** Whether the URL names the shell document. */
+export function isShellPath(url: string): boolean {
+  return SHELL_PATHS.has(getPath(url));
 }
 
 /** Whether the request carries this start's page session. An instance given none (the remote listener, which has its own device session) asks for none. */
