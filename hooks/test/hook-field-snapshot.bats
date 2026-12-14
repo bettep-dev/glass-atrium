@@ -46,6 +46,10 @@ setup() {
 }
 
 teardown() {
+  # a directory a test handed to root comes back first, or its entries cannot be removed
+  if [[ -n "${HANDED_OFF:-}" && -d "${HANDED_OFF}" ]]; then
+    sudo -n chown "$(id -u)" "${HANDED_OFF}"
+  fi
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -451,6 +455,7 @@ SAFE_PAYLOAD='{"tool_name":"Bash","agent_id":"","tool_input":{"command":"echo sa
     chown 65534 "${WORK}/fields"
   elif sudo -n true 2>/dev/null; then
     sudo -n chown 0 "${WORK}/fields"
+    HANDED_OFF="${WORK}/fields"
   else
     skip "needs root or passwordless sudo to change the directory's owner"
   fi
