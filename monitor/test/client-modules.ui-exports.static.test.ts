@@ -22,7 +22,7 @@ function getNames(source: string, opener: string): string[] {
 }
 
 // a screen that has moved reads ui.jsx by import only
-const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx"];
+const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx", "outcomes.jsx"];
 
 describe("client modules · ui.jsx names", () => {
   test("every name on window.UI is exported, and nothing else is", () => {

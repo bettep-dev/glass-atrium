@@ -3,6 +3,20 @@
 // Hooks aliased with an O suffix → no window-scope collisions across modules.
 //
 // SECURITY: body_md carries user-supplied strings (concerns/lesson) → MarkdownView injects HTML only past the DOMPurify gate, else raw pre (core-security.md).
+import {
+  AbsentValue, AgentName, AlertCard, Badge, Bar, BarSearch, Card, CardInfo, Cluster, DateRange, DetailField,
+  DetailSurface, Disclosure, EMPTY_VALUE_TEXT, EmptyState, FilterBar, FilterTrigger, FreshnessStamp, HeadStatus,
+  INITIAL_REGION_STATE, Icon, LOW_N_MIN, LoadingPlaceholder, LowSampleMark, MachineString, OUTCOME_BREAKAGE_CRIT_SHARE,
+  OUTCOME_MISSING_REPORT_WARN_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE, PageErrorBanner, PageHeader, Pagination,
+  QuietButton, ROW_CONTROL_PROPS, RefreshButton, RegionFailure, RegionUnavailable, RowActions, SANITIZE_CONFIG,
+  SectionLabel, SkeletonRows, SplitRow, Stack, StatRow, StatusDot, Table, TableCell, TableRow, TypeScaleStyle,
+  formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
+  getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
+  getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
+  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
+} from "../ui.js";
+
 const {
   useState: useStateO,
   useEffect: useEffectO,
@@ -75,7 +89,7 @@ const ATTRIBUTION_SOURCE_OPTIONS = [
 // grader_verdict (measurement signal) — deterministic grader output (separate from the writer self-report metric_pass, colour-blind-safe dual encoding).
 //   verified_pass = measured pass · unverified = not measured (neutral, not a failure) · verified_fail = measured fail · NULL = legacy (before the grader).
 //   unverified/NULL must never be crit (red) — "not measured" is neutral muted.
-// icon = window.UI.Icon name (render path only, FIX-D centralisation) · symbol = string fallback (legacy/non-Icon contexts).
+// icon = ui.jsx's Icon name (render path only, FIX-D centralisation) · symbol = string fallback (legacy/non-Icon contexts).
 //   ✓→check · ○→circle (not-measured neutral) · ✕→x · –→minus (legacy dash). colorVar carries the tone that blocks a crit regression.
 const GRADER_VERDICT_META = {
   verified_pass: { label: 'Check passed', symbol: '✓', icon: 'check',  colorVar: '--ok'   },
@@ -111,11 +125,10 @@ function graderVerdictMetaO(verdict) {
   return GRADER_VERDICT_META[verdict] || GRADER_VERDICT_NULL_META;
 }
 
-// Render symbol SoT (FIX-D centralisation) — renders the screen-local meta.icon (Icon name) via window.UI.Icon.
+// Render symbol SoT (FIX-D centralisation) — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
 //   aria-hidden decorative by default + stroke=currentColor → inherits the wrapping span's tone colour (keeps the colour+symbol+text triple encoding).
 //   Not rendered when name is absent (drift guard). Colour is supplied by the caller's wrapping style={{color}}.
 function GlyphO({ name, size = 12, className = '' }) {
-  const { Icon } = window.UI;
   return name ? <Icon name={name} size={size} className={className} /> : null;
 }
 
@@ -147,7 +160,7 @@ const RESULT_COLOR_VAR = { ok: '--ok', warn: '--warn', crit: '--crit', info: '--
 // result enum → display colour token var. Goes through resolveResultMeta (ui.jsx) → guarantees a single source (no local result→color map).
 // With closedAt, a closed row is de-emphasised with --dim — the neutral tone's screen convention colour (--accent) is emphasis, so unsuitable.
 function resultColorVarO(result, closedAt) {
-  const meta = window.UI.resolveResultMeta(result, closedAt);
+  const meta = resolveResultMeta(result, closedAt);
   if (meta.closed) return '--dim';
   return RESULT_COLOR_VAR[meta.tone] || '--dim';
 }
@@ -235,7 +248,6 @@ function AttributionDevScopeO({ devScope }) {
   const total = Number(devScope.total_attributed) || 0;
   if (total <= 0) return null;
   const truncCount = Number(devScope.budget_truncation_count) || 0;
-  const { Stack, StatRow } = window.UI;
   const stats = [
     { key: 'budget_kill', label: 'Budget-kill rate', value: formatRateO(devScope.budget_truncation_rate), context: `${formatIntO(truncCount)} of ${formatIntO(total)}` },
     { key: 'synthesized', label: 'Synthesized rate', value: formatRateO(devScope.synthesized_rate), context: 'recovered from missing report' },
@@ -252,14 +264,13 @@ function AttributionDevScopeO({ devScope }) {
 //   Empty array/absent → null (a low-volume signal, shown only when non-empty · avoids empty-state clutter).
 function AttributionBudgetKillListO({ rows }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  const { Stack } = window.UI;
   return (
     <Stack gap="label">
       <div className="fs-meta text-dim">Budget-killed subagents (7d)</div>
       <Stack gap="stack">
         {rows.map((r) => (
           <div key={r.agent} className="flex items-center justify-between fs-meta tabular-nums">
-            <span className="text-dim truncate" style={{ maxWidth: 220 }} title={r.agent}><window.UI.AgentName name={r.agent}/></span>
+            <span className="text-dim truncate" style={{ maxWidth: 220 }} title={r.agent}><AgentName name={r.agent}/></span>
             <span className="text-ink font-semibold tabular-nums">{formatIntO(r.count)}</span>
           </div>
         ))}
@@ -325,7 +336,7 @@ function loopResultMetaO(result) {
   if (result === 'verified') return { tone: 'ok', symbol: '✓', icon: 'check', label: 'Passed' };
   if (result === 'reject' || result === 'fail') return { tone: 'crit', symbol: '✕', icon: 'x', label: result === 'fail' ? 'Failed' : 'Declined' };
   if (typeof result === 'string' && result.endsWith('_dryrun')) return { tone: 'warn', symbol: '⚠', icon: 'warn', label: 'Dry run' };
-  return { tone: 'info', symbol: 'ℹ', icon: 'info', label: result || window.UI.EMPTY_VALUE_TEXT };
+  return { tone: 'info', symbol: 'ℹ', icon: 'info', label: result || EMPTY_VALUE_TEXT };
 }
 
 // Non-actionable pseudo-agent IDs — attribution-fallback buckets (not real agents).
@@ -391,10 +402,6 @@ const SCREEN_OUTCOMES_CSS = `
 `;
 
 function ScreenOutcomes() {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner,
-    INITIAL_REGION_STATE, getRegionSummary, getSharedFailure,
-  } = window.UI;
 
   // Filter state — initialised from the URL hash → restores bookmarks / direct links.
   const [filter, setFilter] = useStateO(() => readViewFromHashO().filter);
@@ -483,7 +490,7 @@ function ScreenOutcomes() {
   }, [filter, sort, page, includeAll]);
 
   // Back / Forward / a hand-edited address → the screen follows the address.
-  useEffectO(() => window.UI.watchViewState(VIEW_STATE_O, (view) => {
+  useEffectO(() => watchViewState(VIEW_STATE_O, (view) => {
     const next = getViewPartsO(view);
     setFilter(next.filter);
     setKeywordInput(next.filter.q);
@@ -515,7 +522,6 @@ function ScreenOutcomes() {
 
   // Explorer fetch — reruns on filter / sort / page / refresh changes.
   useEffectO(() => {
-    const { putRegionRequest, putRegionData } = window.UI;
     const searchUrl = buildSearchUrlO(filter, sort, page, PAGE_LIMIT_DEFAULT, includeAll);
     const ctrl = new AbortController();
     filterAbortRef.current?.abort();
@@ -734,36 +740,36 @@ function ScreenOutcomes() {
       <div className="mt-section">
         <AgentFailureTableO state={analyticsState} {...regionRetry}/>
       </div>
-      <window.UI.Disclosure kind="status" title="Reporting health" sub={reportingHealthSummaryO(channelLivenessState, attributionState)} className="mt-section">
-        <window.UI.Stack>
-          <window.UI.SplitRow ratio="1:1-wide" layout="divided">
+      <Disclosure kind="status" title="Reporting health" sub={reportingHealthSummaryO(channelLivenessState, attributionState)} className="mt-section">
+        <Stack>
+          <SplitRow ratio="1:1-wide" layout="divided">
             <AttributionHealthBlock state={attributionState} period={analyticsPeriod} {...regionRetry}/>
             <ChannelLivenessBlock state={channelLivenessState} {...regionRetry}/>
-          </window.UI.SplitRow>
-          <window.UI.Disclosure kind="detail" level={3} isInline title="Daily breakdown" sub="Budget-killed subagents">
+          </SplitRow>
+          <Disclosure kind="detail" level={3} isInline title="Daily breakdown" sub="Budget-killed subagents">
             <AttributionBreakdownO state={attributionState}/>
-          </window.UI.Disclosure>
-        </window.UI.Stack>
-      </window.UI.Disclosure>
+          </Disclosure>
+        </Stack>
+      </Disclosure>
 
-      <window.UI.Disclosure kind="status" title="Self-report quality" sub={selfReportSummaryO(analyticsState)} className="mt-section">
-        <window.UI.Stack>
-          <window.UI.SplitRow ratio="1:1" layout="divided">
+      <Disclosure kind="status" title="Self-report quality" sub={selfReportSummaryO(analyticsState)} className="mt-section">
+        <Stack>
+          <SplitRow ratio="1:1" layout="divided">
             <GraderBreakdownBlock state={analyticsState} {...regionRetry}/>
             <CrosstabBlock state={analyticsState} {...regionRetry}/>
-          </window.UI.SplitRow>
-          <window.UI.Disclosure kind="detail" level={3} isInline title="By task type"
+          </SplitRow>
+          <Disclosure kind="detail" level={3} isInline title="By task type"
             tone={getTaskTypeFoldToneO(taskTypeRows)}
             sub={getTaskTypeFoldSubO(taskTypeRows)}>
             <TaskTypeGraderCrosstabO rows={taskTypeRows}/>
-          </window.UI.Disclosure>
-        </window.UI.Stack>
-      </window.UI.Disclosure>
+          </Disclosure>
+        </Stack>
+      </Disclosure>
 
       {/* Raw daemon cycle event log moved from Learning — operational data (not an aggregate signal · W3-T3/T7). */}
-      <window.UI.Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
+      <Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
         <LoopEventsRegion state={loopEventsState} {...regionRetry}/>
-      </window.UI.Disclosure>
+      </Disclosure>
 
       {detailRow && (
         <DetailModal
@@ -796,7 +802,6 @@ function AlarmLaneO({ channelLivenessState, searchState }) {
 
 // Silence from a high-volume channel disguises itself as a 'quality change' on every other card → qualifies for a lane row.
 function SilentChannelRowO({ channels }) {
-  const { AlertCard } = window.UI;
   return (
     <AlertCard
       tone="crit"
@@ -852,7 +857,7 @@ function reportingHealthSummaryO(channelLivenessState, attributionState) {
 function selfReportSummaryO(analyticsState) {
   if (analyticsState.status !== 'ready') return getUnloadedSummaryO(analyticsState.status);
   const overall = analyticsState.data?.overall;
-  return `${formatIntO(window.UI.getWriterTotal(overall))} of ${formatIntO(Number(overall?.total) || 0)} self-reported`;
+  return `${formatIntO(getWriterTotal(overall))} of ${formatIntO(Number(overall?.total) || 0)} self-reported`;
 }
 
 function loopEventsSummaryO(loopEventsState) {
@@ -877,13 +882,9 @@ const REGION_CARD_IDS = {
 
 // Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph (39578 §D-§E).
 
-// Tile tone/value computation — the threshold verdict comes only from the shared SoT (window.UI.outcomeShareTone); no second rule here.
+// Tile tone/value computation — the threshold verdict comes only from the shared SoT (ui.jsx's outcomeShareTone); no second rule here.
 // If the population is low-N, the tone claim is dropped (neutral) — one case in a small sample must not look crit.
 function buildStatusBandTilesO(data, attentionCount) {
-  const {
-    getWriterTotal, outcomeShareTone, LOW_N_MIN,
-    OUTCOME_BREAKAGE_CRIT_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE, OUTCOME_MISSING_REPORT_WARN_SHARE,
-  } = window.UI;
 
   const byResult    = data?.byResultCount || {};
   const total       = Number(data?.overall?.total) || 0;
@@ -958,18 +959,16 @@ function buildBandTrendsO(data, tiles, priorAttentionCount) {
 }
 
 function getBandTrendO(tile, priorTile) {
-  const { LOW_N_MIN } = window.UI;
   if (tile.count === null || priorTile.count === null || tile.population < LOW_N_MIN) return null;
   if (priorTile.population < LOW_N_MIN) return 'No comparison';
   const points = (tile.count / tile.population - priorTile.count / priorTile.population) * 100;
   if (Math.abs(points) < 0.05) return 'Level';
   // U+2212 minus → read as "minus", never as a dash; the points figure in the Dashboard trend's form
-  return `${points > 0 ? '+' : '\u2212'}${window.UI.formatDecimal(Math.abs(points))} pts`;
+  return `${points > 0 ? '+' : '\u2212'}${formatDecimal(Math.abs(points))} pts`;
 }
 
 // One stat row card — needs you · failed or blocked · the volume facts; the window once in the sub-line.
 function StatusBandO({ analyticsState, attentionState, windowDays, freshness, onRetry, shared }) {
-  const { getRegionView, getFreshnessVerdict, Card, StatRow, Stack } = window.UI;
   const view = getRegionView(analyticsState);
   // For blocked, the lane's outage banner owns the cause → here only 'failed to load'. Any other failure gets one banner in the band's spot.
   if (analyticsState.status === 'blocked') {
@@ -995,7 +994,7 @@ function StatusBandO({ analyticsState, attentionState, windowDays, freshness, on
   const bandTiles = buildStatusBandTilesO(analyticsState.data, attentionCount);
   const trends = isLoading ? {} : buildBandTrendsO(analyticsState.data, bandTiles, attentionState.data?.priorTotal ?? null);
   const prior = analyticsState.data?.overall?.prior_window;
-  const priorRange = prior ? window.UI.formatDayRange(prior) : null;
+  const priorRange = prior ? formatDayRange(prior) : null;
   // stale or partial read → an ok tile drops to neutral, warn/crit kept (the freshness rule)
   const tiles = bandTiles
     .map((tile) => ({ ...tile, trend: trends[tile.key] ?? null }))
@@ -1054,7 +1053,6 @@ function BandStatLabelO({ tile }) {
 // a reachable count jumps to its ledger section → a link-styled control, never a button tile
 // an unread count says so instead of a dash that reads as data: unloadedText when the tile names its own wait, else Not loaded
 function BandStatValueO({ tile, isLoading, unloadedText }) {
-  const { LoadingPlaceholder, AbsentValue } = window.UI;
   if (isLoading) {
     return <span className="inline-flex"><LoadingPlaceholder label={tile.label.toLowerCase()}/></span>;
   }
@@ -1097,7 +1095,6 @@ function formatShareO(count, population) {
 
 // the counting method and the delta's comparison window live here, never on a tile
 function BandRulesO({ tiles, reasons, priorRange }) {
-  const { DateRange, LOW_N_MIN } = window.UI;
   return (
     <dl className="fs-body flex flex-col gap-list">
       {tiles.map((tile) => (
@@ -1115,7 +1112,7 @@ function BandRulesO({ tiles, reasons, priorRange }) {
             <dd key={reason.key} className="flex items-center gap-label-inline text-dim">
               {glyph && <span className={`text-${reason.tone}`} aria-hidden="true"><GlyphO name={glyph} size={12}/></span>}
               {reason.label}
-              <span className="ml-auto tabular-nums text-ink">{reason.count === null ? <window.UI.AbsentValue kind="not-loaded" title="The open-caveat records were not read"/> : formatIntO(reason.count)}</span>
+              <span className="ml-auto tabular-nums text-ink">{reason.count === null ? <AbsentValue kind="not-loaded" title="The open-caveat records were not read"/> : formatIntO(reason.count)}</span>
             </dd>
           );
         })}
@@ -1152,7 +1149,6 @@ function focusLedgerSectionO(id, doc = document) {
 // by_agent_top_10 → per-agent open-caveat lookup. The stack rows (by_agent_result) carry no
 // such field, so it joins on the agent key — an agent outside the top-10 rollup has no loaded count.
 function buildAgentOpenCaveatMapO(byAgentTop) {
-  const { getWriterOpenCount } = window.UI;
   const rows = Array.isArray(byAgentTop) ? byAgentTop : [];
   return new Map(rows.map((row) => [row?.agent, getWriterOpenCount(row)]));
 }
@@ -1177,7 +1173,7 @@ function buildAgentFailureRowO(entry, openByAgent) {
     openCaveats: openByAgent.has(entry.agent) ? openByAgent.get(entry.agent) : null,
     total,
     rate: total > 0 ? (failed + blocked) / total : 0,
-    isLowSample: window.UI.isLowSample(total),
+    isLowSample: isLowSample(total),
   };
 }
 
@@ -1189,7 +1185,6 @@ function compareAgentFailureRowsO(a, b) {
 }
 
 function AgentFailureTableO({ state, onRetry, shared }) {
-  const { Card } = window.UI;
 
   return (
     <div id={REGION_CARD_IDS.agentFailures}>
@@ -1219,12 +1214,12 @@ const AGENT_FAILURE_STACK_BELOW_PX = 560;
 const OWN_FACE_TABLE_CLASS_O = 'tbl--own-face fs-meta border-separate border-spacing-0 [&_thead_th]:text-dim [&_thead_th]:font-medium [&_thead_th]:whitespace-nowrap';
 
 function AgentFailureBodyO({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   // the table keeps its shape while loading — an empty body would read as 'no agent failed'
   if (view === 'loading') {
-    return <window.UI.Table caption="Loading by-agent failures" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O}
+    return <Table caption="Loading by-agent failures" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O}
       isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
-      bodies={[{ key: 'skeleton', rows: <window.UI.SkeletonRows rows={3} columns={AGENT_FAILURE_COLUMNS_O.length}/>, isBusy: true, className: 'tbl-compact' }]}/>;
+      bodies={[{ key: 'skeleton', rows: <SkeletonRows rows={3} columns={AGENT_FAILURE_COLUMNS_O.length}/>, isBusy: true, className: 'tbl-compact' }]}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="by-agent failures" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.agentFailures} isInset/>;
@@ -1232,13 +1227,13 @@ function AgentFailureBodyO({ state, onRetry, shared }) {
 
   const rows = buildAgentFailureRowsO(state.data?.agentStack, state.data?.overall?.by_agent_top_10);
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No failed or blocked agent" hint="No registry agent failed or blocked in this window."/>;
+    return <EmptyState message="No failed or blocked agent" hint="No registry agent failed or blocked in this window."/>;
   }
 
   // the table's .tbl-wrap clips sideways and never scrolls → the sticky head reaches the 70vh card body, the scroller that does
   const maxRate = getFailureRateMaxO(rows);
   const getRows = (tableView) => rows.map((row) => <AgentFailureRowO key={row.agent} row={row} maxRate={maxRate} view={tableView}/>);
-  return <window.UI.Table caption="Failure rate by registry agent, worst first" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O} isHeadSticky
+  return <Table caption="Failure rate by registry agent, worst first" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O} isHeadSticky
     stackBelowPx={AGENT_FAILURE_STACK_BELOW_PX} className={OWN_FACE_TABLE_CLASS_O}
     bodies={[{ key: 'agents', rows: getRows, className: 'tbl-compact' }]}/>;
 }
@@ -1250,10 +1245,9 @@ function getFailureRateMaxO(rows) {
 }
 
 function AgentFailureRowO({ row, maxRate, view }) {
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view} className="outcome-row">
-      <TableCell view={view} className="text-ink truncate" title={row.agent}><window.UI.AgentName name={row.agent}/></TableCell>
+      <TableCell view={view} className="text-ink truncate" title={row.agent}><AgentName name={row.agent}/></TableCell>
       <AgentFailureRateCellO row={row} maxRate={maxRate} view={view}/>
       <TableCell view={view} textRole="meta" label="Failed" isNumeric className="text-ink">{formatIntO(row.failed)}</TableCell>
       <TableCell view={view} textRole="meta" label="Blocked" isNumeric className="text-ink">{formatIntO(row.blocked)}</TableCell>
@@ -1271,7 +1265,6 @@ const FAILURE_RATE_SLOT_WIDTH_O = '14ch';
 
 // bar = a neutral quantity against the column's worst rate · severity = a crit word over the breakage share · low-sample rows claim none
 function AgentFailureRateCellO({ row, maxRate, view }) {
-  const { Bar, StatusDot, LowSampleMark, TableCell, outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   const isHigh = !row.isLowSample && Boolean(outcomeShareTone(row.failed + row.blocked, row.total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit'));
   const runsNote = `${formatIntO(row.failed + row.blocked)} of ${formatIntO(row.total)} runs failed or blocked`;
   return (
@@ -1292,10 +1285,10 @@ function AgentFailureRateCellO({ row, maxRate, view }) {
 // null = the agent sits outside the top-10 rollup → Not loaded, never a zero that was not read
 function OpenCaveatCellO({ count, view }) {
   return (
-    <window.UI.TableCell view={view} textRole="meta" label="Open caveats" isNumeric className="text-ink">
+    <TableCell view={view} textRole="meta" label="Open caveats" isNumeric className="text-ink">
       {count !== null ? formatIntO(count)
-        : <window.UI.AbsentValue kind="not-loaded" title="Only the top 10 agents by volume carry an open-caveat count"/>}
-    </window.UI.TableCell>
+        : <AbsentValue kind="not-loaded" title="Only the top 10 agents by volume carry an open-caveat count"/>}
+    </TableCell>
   );
 }
 
@@ -1306,7 +1299,7 @@ function OpenCaveatCellO({ count, view }) {
 
 // a toned state → the shared head Status · no tone (nothing read, or nothing to count) → its faint word alone, no mark
 function BlockStatusO({ tone, children }) {
-  if (tone) return <window.UI.HeadStatus tone={tone}>{children}</window.UI.HeadStatus>;
+  if (tone) return <HeadStatus tone={tone}>{children}</HeadStatus>;
   return <span className="fs-meta text-dim">{children}</span>;
 }
 
@@ -1315,7 +1308,6 @@ function BlockStatusO({ tone, children }) {
  * @param isFlush - a table body whose edge cells carry the card padding → the head and foot take the same inset
  */
 function FoldBlockO({ id, title, status, info, isFlush = false, foot, children }) {
-  const { Stack, SectionLabel, CardInfo } = window.UI;
   const titleId = `${id}-title`;
   const inset = isFlush ? 'px-card-pad' : '';
 
@@ -1359,7 +1351,6 @@ const ATTRIBUTION_NO_SUMMARY_TITLE_O = 'The attribution read landed with no wind
 // first read in flight → no head (the body's loading status is the loading look) · failed or summary-less → Not loaded + its cause ·
 // read → the window's rate
 function getAttributionHeadBadgeO(state, period) {
-  const { getRegionView, getErrorCopy, AbsentValue } = window.UI;
   const view = getRegionView(state);
   if (view === 'loading') return null;
   if (view === 'error') {
@@ -1372,9 +1363,9 @@ function getAttributionHeadBadgeO(state, period) {
 }
 
 function AttributionHealthBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="record attribution" minHeight={200}/>;
+    return <LoadingPlaceholder label="record attribution" minHeight={200}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="record attribution" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.attribution}/>;
@@ -1382,20 +1373,20 @@ function AttributionHealthBody({ state, onRetry, shared }) {
 
   const summary = state.data?.window_summary;
   if (!summary) {
-    return <window.UI.AbsentValue kind="not-loaded" title={ATTRIBUTION_NO_SUMMARY_TITLE_O}/>;
+    return <AbsentValue kind="not-loaded" title={ATTRIBUTION_NO_SUMMARY_TITLE_O}/>;
   }
   const totalAttributed = Number(summary.total_attributed) || 0;
 
   // 0 attributed runs recorded (empty window) → notice indicator.
   if (totalAttributed === 0) {
-    return <window.UI.EmptyState message="No attributed runs" hint="None were recorded in this period."/>;
+    return <EmptyState message="No attributed runs" hint="None were recorded in this period."/>;
   }
 
   return (
-    <window.UI.Stack>
+    <Stack>
       <AttributionSummaryRow summary={summary} totalAttributed={totalAttributed}/>
       <AttributionDevScopeO devScope={summary?.dev_scope}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -1405,18 +1396,18 @@ function AttributionBreakdownO({ state }) {
   if (state.status !== 'ready' || !summary) return null;
 
   if (!(Number(summary.total_attributed) > 0)) {
-    return <window.UI.EmptyState message="No daily breakdown" hint="No day in this period has a record."/>;
+    return <EmptyState message="No daily breakdown" hint="No day in this period has a record."/>;
   }
 
   // backend sends active days only → 0-fill into the last ATTRIBUTION_GRID_BARS days.
   const series = Array.isArray(state.data?.days_series) ? state.data.days_series : [];
 
   return (
-    <window.UI.Stack>
+    <Stack>
       <AttributionDailyChart grid={buildAttributionGridO(series, ATTRIBUTION_GRID_BARS)}/>
       <AttributionLegend/>
       <AttributionBudgetKillListO rows={summary.budget_truncation_by_agent}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -1425,7 +1416,6 @@ function AttributionBreakdownO({ state }) {
 function AttributionSummaryRow({ summary, totalAttributed }) {
   const omissionBreakdown = buildLiteralOmissionBreakdownO(summary?.literal_omission_breakdown);
   const omissionMeta = ATTRIBUTION_CATEGORY_META.literal_omission;
-  const { Stack, StatRow } = window.UI;
   const stats = ATTRIBUTION_CATEGORY_ORDER.map((key) => {
     const meta = ATTRIBUTION_CATEGORY_META[key];
     const rate = summary ? summary[`${key}_rate`] : null;
@@ -1573,7 +1563,6 @@ function StackedYAxisO({ barAreaH, chartHeight }) {
 // pointer + arrow/Home/End → one active day; the first arrow press lands on the latest day
 function useStackedChartReadoutO(count) {
   const [activeIndex, setActiveIndex] = useStateO(null);
-  const { getRovingIndex, getChartIndexAtRatio } = window.UI;
   const handlers = {
     onPointerMove: (e) => {
       const box = e.currentTarget.getBoundingClientRect();
@@ -1592,7 +1581,7 @@ function useStackedChartReadoutO(count) {
 }
 
 function StackedChartTicksO({ grid }) {
-  const ticks = window.UI.getChartTicks(grid.length);
+  const ticks = getChartTicks(grid.length);
   const last = grid.length - 1;
   return (
     <div className="relative fs-meta tabular-nums text-faint mt-stack" style={{ height: 18 }} aria-hidden="true">
@@ -1692,7 +1681,6 @@ function getChannelWatchNoteO(threshold) {
 
 // first read in flight → no head · failed → Not loaded · no channel read → None · 'All recording' only over a read channel list
 function getChannelLivenessBadgeO(state) {
-  const { getRegionView, AbsentValue } = window.UI;
   const view = getRegionView(state);
   if (view === 'loading') return null;
   if (view === 'error') return { tone: null, text: <AbsentValue kind="not-loaded"/> };
@@ -1705,9 +1693,9 @@ function getChannelLivenessBadgeO(state) {
 }
 
 function ChannelLivenessBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="recording channels" minHeight={120}/>;
+    return <LoadingPlaceholder label="recording channels" minHeight={120}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="recording channels" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.channels}/>;
@@ -1715,7 +1703,7 @@ function ChannelLivenessBody({ state, onRetry, shared }) {
 
   const channels = getChannelsO(state);
   if (channels.length === 0) {
-    return <window.UI.EmptyState message="No channel activity" hint="No recording channel wrote in this window."/>;
+    return <EmptyState message="No channel activity" hint="No recording channel wrote in this window."/>;
   }
 
   // Silenced channels first — so rows that need action are not pushed below the scroll.
@@ -1723,7 +1711,7 @@ function ChannelLivenessBody({ state, onRetry, shared }) {
   const columns = getChannelColumnsO(state.data?.days, state.data?.thresholds?.eligibility_recency_days);
 
   return (
-    <window.UI.Table caption="Recording channels by state" columns={columns} widths={CHANNEL_WIDTHS_O} className={OWN_FACE_TABLE_CLASS_O}
+    <Table caption="Recording channels by state" columns={columns} widths={CHANNEL_WIDTHS_O} className={OWN_FACE_TABLE_CLASS_O}
       stackBelowPx={CHANNEL_STACK_BELOW_PX}
       bodies={[{ key: 'body', rows: (view) => ordered.map((channel) => (
         <ChannelRowO key={channel.attribution_source} channel={channel} view={view}/>
@@ -1747,7 +1735,6 @@ function getChannelColumnsO(days, recencyDays) {
 }
 
 function ChannelRowO({ channel, view }) {
-  const { TableRow, TableCell, StatusDot, MachineString } = window.UI;
   const meta = channelLivenessMetaO(channel);
 
   // the dot's sr-only word names the state → the painted word is for sight only
@@ -1774,7 +1761,7 @@ function ChannelRowO({ channel, view }) {
 
 function GraderBreakdownBlock({ state, onRetry, shared }) {
   // the foot footnotes the drawn breakdown → absent while the body shows loading, error or empty
-  const isReady = window.UI.getRegionView(state) === 'ready' && Boolean(state.data?.overall?.grader_breakdown);
+  const isReady = getRegionView(state) === 'ready' && Boolean(state.data?.overall?.grader_breakdown);
   const segments = isReady ? getDowngradeSegmentsO(state.data.overall.downgrade_breakdown) : [];
 
   return (
@@ -1791,9 +1778,9 @@ function getGraderTileKeysO(breakdown) {
 }
 
 function GraderBreakdownBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="check results" minHeight={120}/>;
+    return <LoadingPlaceholder label="check results" minHeight={120}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="check results" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.checks}/>;
@@ -1801,7 +1788,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
 
   const breakdown = state.data?.overall?.grader_breakdown;
   if (!breakdown) {
-    return <window.UI.EmptyState message="No check data" hint="None was recorded in this period."/>;
+    return <EmptyState message="No check data" hint="None was recorded in this period."/>;
   }
 
   const gradedTotal = Number(breakdown.graded_total) || 0;
@@ -1811,7 +1798,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
     return { key, label: <StatGlyphLabelO meta={meta}/>, value: formatIntO(count), context: getGraderStatContextO(key, count, gradedTotal) };
   });
 
-  return <window.UI.StatRow stats={stats}/>;
+  return <StatRow stats={stats}/>;
 }
 
 // a share of graded_total · not_measured (legacy NULL) sits outside it · an empty window → no line under its zero
@@ -1834,15 +1821,14 @@ const CHECK_COUNTING_NOTE_O = 'Shares count graded records only. Legacy records 
 // the counting rule in every state; the source table joins it only under a drawn breakdown
 function CheckNotesO({ segments }) {
   return (
-    <window.UI.Stack gap="block">
+    <Stack gap="block">
       <p>{CHECK_COUNTING_NOTE_O}</p>
       {segments.length > 0 && <DowngradeSourcesO segments={segments}/>}
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
 function DowngradeSourcesO({ segments }) {
-  const { Table, TableRow, TableCell } = window.UI;
   return (
     <Table caption="Where each verdict came from" isCaptionShown columns={DOWNGRADE_SOURCE_COLUMNS_O}
       bodies={[{ key: 'sources', rows: (view) => segments.map(({ key, count }) => (
@@ -1867,12 +1853,11 @@ function getTaskTypeFoldToneO(rows) {
 // the fold head's worst state in words → the colour of an opened fold is never its only cue
 function getTaskTypeFoldSubO(rows) {
   if (getTaskTypeFoldToneO(rows) !== 'crit') return null;
-  return <window.UI.HeadStatus tone="crit">{HIGH_FAILURE_RATE_WORD_O}</window.UI.HeadStatus>;
+  return <HeadStatus tone="crit">{HIGH_FAILURE_RATE_WORD_O}</HeadStatus>;
 }
 
 // a checkable type whose failed checks reach the breakage share, low samples excluded
 function isTaskTypeFailingO(row) {
-  const { outcomeShareTone, isLowSample, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   const total = Number(row.total) || 0;
   return row.by_design_unverified !== true && !isLowSample(total)
     && outcomeShareTone(row.verified_fail, total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit') === 'crit';
@@ -1952,7 +1937,7 @@ function TaskTypeGraderBarO({ row, maxTotal, hasStateSlot = false, isMuted }) {
       </div>
       {hasStateSlot && (
         <span className="fs-meta inline-flex items-center gap-label-inline whitespace-nowrap text-ink" style={{ width: TASK_TYPE_STATE_SLOT_WIDTH_O, flexShrink: 0 }}>
-          {isFailing && <><window.UI.StatusDot status="crit" word={HIGH_FAILURE_RATE_WORD_O} isInText/><span aria-hidden="true">{HIGH_FAILURE_RATE_WORD_O}</span></>}
+          {isFailing && <><StatusDot status="crit" word={HIGH_FAILURE_RATE_WORD_O} isInText/><span aria-hidden="true">{HIGH_FAILURE_RATE_WORD_O}</span></>}
         </span>
       )}
       <span className="fs-meta tabular-nums text-dim" style={{ width: 56, flexShrink: 0, textAlign: 'right' }}>
@@ -1986,8 +1971,8 @@ function CrosstabBlock({ state, onRetry, shared }) {
             </span>
           )}
           {state.status === 'ready' && (polarTotal > 0
-            ? <window.UI.HeadStatus tone="warn">{formatIntO(polarTotal)} mismatches</window.UI.HeadStatus>
-            : <window.UI.AbsentValue kind="none"/>)}
+            ? <HeadStatus tone="warn">{formatIntO(polarTotal)} mismatches</HeadStatus>
+            : <AbsentValue kind="none"/>)}
         </span>
       )}
       info={<p className="fs-body">Records whose writer reported high confidence while the record's own check failed. Empty rows are hidden.</p>}
@@ -1999,9 +1984,9 @@ function CrosstabBlock({ state, onRetry, shared }) {
 }
 
 function CrosstabBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="cross table" minHeight={160}/>;
+    return <LoadingPlaceholder label="cross table" minHeight={160}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="cross table" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.crosstab}/>;
@@ -2009,12 +1994,12 @@ function CrosstabBody({ state, onRetry, shared }) {
 
   const crosstab = state.data?.crosstab;
   if (!crosstab || crosstab.total === 0) {
-    return <window.UI.EmptyState message="No confidence-vs-self-check records" hint="None were recorded in this period."/>;
+    return <EmptyState message="No confidence-vs-self-check records" hint="None were recorded in this period."/>;
   }
 
   // the page's own-face table class: the .tbl cell geometry and the ledger's column-header face, no clickable-row hover (these rows open nothing)
   return (
-    <window.UI.Table caption="Records by writer confidence and self-check result" columns={CROSSTAB_COLUMNS_O}
+    <Table caption="Records by writer confidence and self-check result" columns={CROSSTAB_COLUMNS_O}
       className={OWN_FACE_TABLE_CLASS_O}
       bodies={[{ key: 'body', rows: (view) => getCrosstabVisibleRowsO(crosstab.byCell).map((rowKey) => (
         <CrosstabRow key={rowKey} view={view} rowKey={rowKey} byCell={crosstab.byCell}/>
@@ -2030,7 +2015,6 @@ const CROSSTAB_COLUMNS_O = [
 ];
 
 function CrosstabRow({ view, rowKey, byCell }) {
-  const { TableRow, TableCell } = window.UI;
   let rowTotal = 0;
   for (const col of CROSSTAB_METRIC_COLS) {
     rowTotal += (byCell[`${rowKey}|${col.key}`]?.count) || 0;
@@ -2052,7 +2036,6 @@ function CrosstabRow({ view, rowKey, byCell }) {
 const POLAR_CELL_NOTE_O = 'confidence and check disagree';
 
 function CrosstabCell({ view, cell, rowLabel, colLabel }) {
-  const { TableCell } = window.UI;
   const count = cell.count || 0;
 
   return (
@@ -2070,7 +2053,6 @@ function CrosstabCell({ view, cell, rowLabel, colLabel }) {
 }
 
 function CrosstabTotalRow({ view, byCell, total }) {
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view}>
       <TableCell view={view} kind="row-header" className="font-medium">Total</TableCell>
@@ -2116,9 +2098,9 @@ function LoopEventsRegion({ state, onRetry, shared }) {
 }
 
 function LoopEventsBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="run events" minHeight={200}/>;
+    return <LoadingPlaceholder label="run events" minHeight={200}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="run events" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.loopEvents} isInset/>;
@@ -2130,7 +2112,7 @@ function LoopEventsBody({ state, onRetry, shared }) {
 
   if (total === 0 || events.length === 0) {
     // The fold body is flush (the table's edge cells own the inset) → only the empty line takes card-pad directly
-    return <div className="p-card-pad"><window.UI.EmptyState message="No run events recorded yet" hint="The first recorded run appears here."/></div>;
+    return <div className="p-card-pad"><EmptyState message="No run events recorded yet" hint="The first recorded run appears here."/></div>;
   }
 
   const distMap = {};
@@ -2145,7 +2127,6 @@ function LoopEventsBody({ state, onRetry, shared }) {
     ['info', 'info',  'All events',    total],
   ];
 
-  const { Stack, Cluster, Table } = window.UI;
   const getRows = (tableView) => events.map((event) => <LoopEventRowO key={event.id} event={event} view={tableView}/>);
   return (
     <Stack gap="block" className="pt-card-pad">
@@ -2178,15 +2159,14 @@ const LOOP_EVENT_COLUMNS_O = Object.freeze([
 const LOOP_EVENT_STACK_BELOW_PX = 480;
 
 function LoopEventRowO({ event, view }) {
-  const { TableRow, TableCell } = window.UI;
   const meta = loopResultMetaO(event.eval_result);
   return (
     <TableRow view={view}>
       <TableCell view={view} textRole="meta" label="Time" className="text-faint tabular-nums whitespace-nowrap">
-        {window.UI.formatKstDateTime(event.event_ts)}
+        {formatKstDateTime(event.event_ts)}
       </TableCell>
       <TableCell view={view} className="text-dim truncate" style={{ maxWidth: 160 }} title={event.agent || ''}>
-        <window.UI.AgentName name={event.agent}/>
+        <AgentName name={event.agent}/>
       </TableCell>
       <TableCell view={view} textRole="meta" label="Result" title={String(event.eval_result || '')}>
         <span className="inline-flex items-center gap-label-inline text-ink whitespace-nowrap">
@@ -2226,7 +2206,6 @@ function ResultFilterBarO({
   filter, sort, keywordInput, distinctAgents, includeAll,
   onPatchFilter, onKeywordChange, onToggleIncludeAll, onSortChange, onReset,
 }) {
-  const { FilterBar, BarSearch } = window.UI;
   return <FilterBar label="Result filters" isApplied={isFilterAppliedO(filter, includeAll)} onReset={onReset}>
     <BarSearch label="Keyword search" value={keywordInput} onChange={onKeywordChange}
       placeholder="Search summary, lesson, concerns…" />
@@ -2242,14 +2221,14 @@ function ResultFilterBarO({
 
 // One radio axis — '' (All) is a real option, so the trigger always names the value in force.
 function FilterAxisTriggerO({ axis, options, value, onPick }) {
-  return <window.UI.FilterTrigger axis={axis} value={getOptionLabelO(options, value)}
+  return <FilterTrigger axis={axis} value={getOptionLabelO(options, value)}
     options={options.map(({ value: key, label }) => ({ key, label }))} chosenKeys={[value]} onPick={onPick} />;
 }
 
 // distinct agent ids → the Agent axis options, All first, each under its display name
 // a chosen agent outside the facet set (a hash link) stays an option → its trigger and check still name it
 function buildAgentOptionsO(agents, chosen) {
-  const getName = window.UI.getAgentDisplayName;
+  const getName = getAgentDisplayName;
   const ids = chosen && !agents.includes(chosen) ? [chosen, ...agents] : agents;
   return [{ value: '', label: 'All' }, ...ids.map((agent) => ({ value: agent, label: getName(agent) }))];
 }
@@ -2261,7 +2240,6 @@ function ResultTableCard({
   onPageChange, onSortChange, onResetFilter, onRowClick, onRetry, shared, closure, needsYou, needsYouCap, onToggleNeedsYou,
   filterControls = {},
 }) {
-  const { Card, Pagination } = window.UI;
   const { keywordInput = '', distinctAgents = [], includeAll = false, ...barHandlers } = filterControls;
 
   return (
@@ -2311,11 +2289,11 @@ function getDetailValueLabelO(axis, value) {
 function ResultTableBody({
   state, rows, filter, isFilterApplied, sort, onSortChange, onRowClick, onRetry, shared, closure, needsYou, needsYouCap, onToggleNeedsYou,
 }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
     const columns = getLedgerColumnsO(sort, onSortChange);
-    return <window.UI.Table caption="Loading outcome records" columns={columns} widths={LEDGER_WIDTHS_O} isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
-      bodies={[{ key: 'skeleton', rows: <window.UI.SkeletonRows rows={NEEDS_YOU_PAGE_CAP} columns={columns.length}/>, isBusy: true }]}/>;
+    return <Table caption="Loading outcome records" columns={columns} widths={LEDGER_WIDTHS_O} isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
+      bodies={[{ key: 'skeleton', rows: <SkeletonRows rows={NEEDS_YOU_PAGE_CAP} columns={columns.length}/>, isBusy: true }]}/>;
   }
   if (state.status === 'blocked') {
     return <PayloadUnavailableO label="Records" isInset/>;
@@ -2325,8 +2303,8 @@ function ResultTableBody({
   }
   if (rows.length === 0) {
     return isFilterApplied
-      ? <window.UI.EmptyState kind="no-results"/>
-      : <window.UI.EmptyState message="No task results" hint={`None were recorded in the last ${filter.days} days.`}/>;
+      ? <EmptyState kind="no-results"/>
+      : <EmptyState message="No task results" hint={`None were recorded in the last ${filter.days} days.`}/>;
   }
 
   return (
@@ -2397,7 +2375,7 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   const [activeRow, setActiveRow] = useStateO(0);
   const rowStarts = getLedgerRowStartsO(sections);
   const rowCount = getLedgerDisplayRowsO(sections).length;
-  const getFocusProps = (row, index) => window.UI.getRowFocusProps({
+  const getFocusProps = (row, index) => getRowFocusProps({
     index, activeIndex: activeRow, count: rowCount, onActivate: () => onRowClick(row), onActiveChange: setActiveRow,
   });
   const getRows = (view) => sections.flatMap((section, sectionIndex) => (section.rows.length === 0 ? [] : [
@@ -2409,7 +2387,7 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   ]));
 
   // the table's .tbl-wrap is positioned → AgentName's sr-only spans resolve inside it; clipped, never a scroller → the sticky head reaches the page
-  return <window.UI.Table caption="Outcome records" columns={getLedgerColumnsO(sort, onSortChange)} widths={LEDGER_WIDTHS_O}
+  return <Table caption="Outcome records" columns={getLedgerColumnsO(sort, onSortChange)} widths={LEDGER_WIDTHS_O}
     isHeadSticky stackBelowPx={LEDGER_STACK_BELOW_PX} className={OWN_FACE_TABLE_CLASS_O} bodies={[{ key: 'ledger', rows: getRows }]}/>;
 }
 
@@ -2437,7 +2415,6 @@ function getLedgerColumnsO(sort, onSortChange) {
 }
 
 function LedgerGroupRowO({ section, view }) {
-  const { TableRow, TableCell } = window.UI;
   return <TableRow view={view}><TableCell view={view} kind="group-header" id={section.anchorId}>{section.heading}</TableCell></TableRow>;
 }
 
@@ -2447,7 +2424,6 @@ function NeedsYouToggleRowO({ section, isCapped, onToggle, view }) {
   const hasToggle = typeof onToggle === 'function'
     && (isCapped ? section.hiddenCount > 0 : needsYouTotal > NEEDS_YOU_PAGE_CAP);
   if (!hasToggle) return null;
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view}>
       <TableCell view={view} kind="span">
@@ -2542,14 +2518,13 @@ function QaScoreDotsO({ qaScore }) {
 // revision_count mini flag — a UI.Bar marker when ≥2 (process improvement target, core-learning-log.md).
 //   number + warn-tone Bar (normalised to max 5) dual-encoded. <2 = number only (or 0 = dash).
 function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, focusProps }) {
-  const { TableRow, TableCell } = window.UI;
   const ts      = formatTimestampO(row.record_ts);
   const summary  = row.summary || '';
   // result tone/icon/label = RESULT_META SoT (T-OUT-1 — local result→color map removed, colour-blind-safe dual encoding).
   // closedAt = optimistic override first → shows closed immediately even before the server response arrives.
   const closedAt    = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
-  const resultMeta  = window.UI.resolveResultMeta(row.result, closedAt);
-  const resultLabel = window.UI.resolveResultMeta(row.result, null).label;
+  const resultMeta  = resolveResultMeta(row.result, closedAt);
+  const resultLabel = resolveResultMeta(row.result, null).label;
   const resultColor = `rgb(var(${resultColorVarO(row.result, closedAt)}))`;
   const isClosing   = closure?.pendingIds.has(row.id) === true;
   const canClose    = row.result === 'done_with_concerns' && !closedAt && typeof closure?.onMarkClosed === 'function';
@@ -2565,10 +2540,10 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
       {...focusProps}
       aria-label={[row.agent, row.task_type, resultMeta.label, why?.label, row.summary].filter(Boolean).join(' ')}>
       <TableCell view={view} textRole="meta" label="Time" className="text-ink tabular-nums whitespace-nowrap">
-        {ts ?? <window.UI.AbsentValue kind="none" title="No record time"/>}
+        {ts ?? <AbsentValue kind="none" title="No record time"/>}
       </TableCell>
       <TableCell view={view} textRole="meta" label="Agent" className="text-ink truncate" style={{ maxWidth: 140 }} title={row.agent}>
-        <window.UI.AgentName name={row.agent}/>
+        <AgentName name={row.agent}/>
       </TableCell>
       <TableCell view={view} textRole="meta" label="Task type" className="text-dim whitespace-nowrap">{row.task_type}</TableCell>
       <TableCell view={view} textRole="meta" label="Result" title={resultMeta.label}>
@@ -2588,7 +2563,7 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
         </span>
       </TableCell>
       <TableCell view={view} textRole="meta" label={isWhyBlank ? undefined : 'Why'} className="text-ink whitespace-nowrap" title={why?.note}>
-        {isWhyBlank ? <span className="sr-only">{window.UI.EMPTY_VALUE_TEXT}</span> : (why?.label ?? <window.UI.AbsentValue kind="none"/>)}
+        {isWhyBlank ? <span className="sr-only">{EMPTY_VALUE_TEXT}</span> : (why?.label ?? <AbsentValue kind="none"/>)}
       </TableCell>
       {/* width 100% + max-width 0 → the column takes only the width left in the scroller, so the ellipsis stays inside the card */}
       {/* stacked → the summary leads its two-line item at full width, so the wide-mode squeeze drops */}
@@ -2604,7 +2579,6 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
 
 // row onClick opens the drawer → the press stops here; pending dims only, no colour turn (a new meaning would read in)
 function CloseCaveatActionO({ rowId, isClosing, onClose }) {
-  const { RowActions, QuietButton, ROW_CONTROL_PROPS } = window.UI;
   return <RowActions label={`Actions for record ${rowId}`} action={
     <QuietButton {...ROW_CONTROL_PROPS} className="sm" aria-busy={isClosing} style={isClosing ? { opacity: 0.65 } : undefined}
       onClick={(e) => {
@@ -2624,7 +2598,7 @@ const WHY_BUDGET_KILLED_O = Object.freeze({ label: 'Budget-killed', note: 'Budge
 
 // Why a row needs a look → the first reason that applies + every reason's note; null when none applies (a broken row's Result cell says it)
 function getNeedsYouReasonO(row, closedAt) {
-  const flags = window.UI.reviewFlagReasons(row);
+  const flags = reviewFlagReasons(row);
   const whys = [
     flags.length > 0 && {
       label: `${flags[0].label}${flags.length > 1 ? ` +${flags.length - 1}` : ''}`,
@@ -2642,7 +2616,6 @@ function getNeedsYouReasonO(row, closedAt) {
 
 function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
   // Overlay/contract (focus-trap · scroll-lock · Esc/X/backdrop · nav Arrow bindings) delegated to DetailSurface.
-  const { DetailSurface } = window.UI;
 
   if (!detailRow) return null;
 
@@ -2676,11 +2649,11 @@ function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
       nav={{ onPrev: () => onNav('prev'), onNext: () => onNav('next'), hasPrev, hasNext }}
       footer={extraFoot}>
       {/* body order: identity (title) → facts → narrative → references */}
-      <window.UI.Stack gap="block">
+      <Stack gap="block">
         <DetailMetadata row={detailRow} detail={detailState?.status === 'ready' ? detailState.data : null} recordFields={fields}/>
         <DetailNarrative row={detailRow} detailState={detailState} markdown={body}/>
         <DetailReferences row={detailRow}/>
-      </window.UI.Stack>
+      </Stack>
     </DetailSurface>
   );
 }
@@ -2694,7 +2667,6 @@ function getGraderNoteO(verdict) {
 function DetailMetadata({ row, detail, recordFields = [] }) {
   // defensive guard — undefined row from a React batching edge case
   if (!row) return null;
-  const { Stack, DetailField } = window.UI;
   return (
     <Stack gap="list">
       {getDetailFactsO(row, detail, recordFields).map((fact) => (
@@ -2727,7 +2699,7 @@ function getDetailFactsO(row, detail, recordFields) {
 }
 
 function ResultFactO({ result }) {
-  const meta = window.UI.resolveResultMeta(result, null);
+  const meta = resolveResultMeta(result, null);
   return (
     <span className="inline-flex items-center gap-label-inline">
       <span style={{ color: `rgb(var(${resultColorVarO(result, null)}))` }} aria-hidden="true"><GlyphO name={meta.icon}/></span>
@@ -2751,7 +2723,6 @@ function GraderFactO({ verdict }) {
 }
 
 function ReviewFlagFactO({ row }) {
-  const { Badge, reviewFlagReasons } = window.UI;
   return (
     <span className="inline-flex items-center justify-end gap-label-inline flex-wrap">
       {row.review_flag ? 'Yes' : 'No'}
@@ -2767,7 +2738,7 @@ function QaScoreFactO({ qaScore }) {
   return (
     <span className="inline-flex items-center gap-label-inline">
       <QaScoreDotsO qaScore={qaScore}/>
-      <window.UI.MachineString className="text-dim">{qaScore}</window.UI.MachineString>
+      <MachineString className="text-dim">{qaScore}</MachineString>
     </span>
   );
 }
@@ -2778,15 +2749,15 @@ function DetailNarrative({ row, detailState, markdown }) {
   const lessonText = lesson || row?.lesson;
 
   return (
-    <window.UI.Stack gap="block">
+    <Stack gap="block">
       {lessonText && (
-        <window.UI.Stack gap="label">
+        <Stack gap="label">
           <h3 className="fs-title font-semibold">Lesson</h3>
           <p className="fs-body text-ink">{lessonText}</p>
-        </window.UI.Stack>
+        </Stack>
       )}
       <DetailBody detailState={detailState} markdown={body}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -2820,7 +2791,7 @@ function splitRecordFieldsO(markdown) {
 const RECORDER_PLACEHOLDERS_O = new Set(['(none)', '(not recorded)']);
 
 function isAbsentRecordValueO(value) {
-  return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !window.UI.hasFieldValue(value);
+  return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !hasFieldValue(value);
 }
 
 // path-valued record fields → machine strings (spec §2 family rule); Files one path per line (spec §6)
@@ -2836,7 +2807,7 @@ function FileListO({ files }) {
   const paths = files.split(',').map((path) => path.trim()).filter(Boolean);
   return (
     <ul>
-      {paths.map((path, i) => <li key={`${path}#${i}`}><window.UI.MachineString>{path}</window.UI.MachineString></li>)}
+      {paths.map((path, i) => <li key={`${path}#${i}`}><MachineString>{path}</MachineString></li>)}
     </ul>
   );
 }
@@ -2852,7 +2823,7 @@ function formatToolUseO(value) {
 // references block — the delegation's correlation id, last in the drawer
 function DetailReferences({ row }) {
   if (!row?.cid) return null;
-  return <window.UI.DetailField label="Correlation ID" value={row.cid} mono/>;
+  return <DetailField label="Correlation ID" value={row.cid} mono/>;
 }
 
 // evaluative_signal (-1/0/+1 ternary) → sign + meaning label. Gives meaning instead of a bare number (dual encoding).
@@ -2865,13 +2836,12 @@ function formatEvaluativeSignalO(signal) {
 
 function DetailBody({ detailState, markdown }) {
   // keeps the defensive guard + optional chaining.
-  if (!detailState) return <window.UI.LoadingPlaceholder label="body" minHeight={200}/>;
+  if (!detailState) return <LoadingPlaceholder label="body" minHeight={200}/>;
 
   if (detailState?.status === 'idle' || detailState?.status === 'loading') {
-    return <window.UI.LoadingPlaceholder label="body" minHeight={200}/>;
+    return <LoadingPlaceholder label="body" minHeight={200}/>;
   }
   if (detailState?.status === 'error') {
-    const { RegionUnavailable } = window.UI;
     return <RegionUnavailable source="the record body" error={detailState.error}/>;
   }
 
@@ -2906,7 +2876,6 @@ function sanitizeMarkdownToHtmlO(markdown) {
 // the whole screen, and an id would clobber a page global or retarget an in-page anchor. The drawer's .outcome-md rules style
 // bare elements only, so markdown loses nothing.
 function getBodySanitizeConfigO() {
-  const { SANITIZE_CONFIG } = window.UI;
   return {
     ...SANITIZE_CONFIG,
     FORBID_TAGS: [...SANITIZE_CONFIG.FORBID_TAGS, 'style'],
@@ -2946,7 +2915,6 @@ function MarkdownView({ markdown }) {
  * @param isInset - a flush card body → the failure takes the card padding as its own inset
  */
 function RegionErrorO({ source, state, onRetry, shared, focusTargetId, isInset = false }) {
-  const { RegionFailure } = window.UI;
   return <RegionFailure source={source} error={state.error} shared={shared} onRetry={onRetry} isBusy={state.busy} focusTargetId={focusTargetId} className={isInset ? 'p-card-pad' : ''}/>;
 }
 
@@ -2962,7 +2930,6 @@ function PayloadUnavailableO({ label, isInset = false }) {
 // blocked banner — shown when 30s+ of repeated backend failures suggest an outage rather than a
 // transient network blip. User can still trigger refresh manually via the page header.
 function BlockedBannerO({ detail }) {
-  const { AlertCard } = window.UI;
   return (
     <AlertCard
       tone="warn"
@@ -2994,7 +2961,7 @@ function isFilterAppliedO(filter, includeAll) {
 }
 
 // URL hash format: #outcomes?days=7&agent=glass-atrium-dev-react&q=phase&sort=record_ts%3Aasc&page=3
-// The 'outcomes' prefix is owned by app.jsx routing; the query is read and written through window.UI's view-state helper (design.md §12.13).
+// The 'outcomes' prefix is owned by app.jsx routing; the query is read and written through ui.jsx's view-state helper (design.md §12.13).
 // days keeps 'all' (the full-period view survives bookmarks/refresh); agent and attribution_source are open sets → free text.
 const getAxisValuesO = (options) => options.map((option) => option.value);
 const VIEW_PAGE_MAX_O = 100000;
@@ -3023,11 +2990,11 @@ function getViewPartsO(view) {
 }
 
 function readViewFromHashO() {
-  return getViewPartsO(window.UI.getViewState(VIEW_STATE_O));
+  return getViewPartsO(getViewState(VIEW_STATE_O));
 }
 
 function writeViewToHashO({ filter, sort, page, includeAll }) {
-  window.UI.setViewState(VIEW_STATE_O, { ...filter, sort, page: page + 1, scope: includeAll ? 'all' : 'registry' });
+  setViewState(VIEW_STATE_O, { ...filter, sort, page: page + 1, scope: includeAll ? 'all' : 'registry' });
 }
 
 // List of shared optional axes set on URLSearchParams after dropping empty values from the filter object.
@@ -3090,7 +3057,7 @@ function extractCanonicalAgentIdsO(summaryData) {
 
 async function fetchJsonO(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
@@ -3102,7 +3069,6 @@ async function fetchJsonO(url, signal) {
  * @returns cleanup that aborts the wave; a superseded or aborted wave never lands
  */
 function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
-  const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
   const ctrl = new AbortController();
   setter((s) => putRegionRequest(s, url, ctrl));
 
@@ -3119,7 +3085,7 @@ function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {
 
 // no rows held + failing past the threshold → outage ('blocked'); held rows stay on screen instead
 function putSearchFailureO(state, request, err, elapsedMs) {
-  const next = window.UI.putRegionFailure(state, request, err);
+  const next = putRegionFailure(state, request, err);
   const isOutage = next !== state && next.status === 'error' && elapsedMs >= BACKEND_FAIL_THRESHOLD_MS;
   return isOutage ? { ...next, status: 'blocked' } : next;
 }
@@ -3136,16 +3102,16 @@ function handleErrorO(err, setter) {
 
 
 // Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
-const formatIntO = window.UI.formatInt;
-const formatPctO = window.UI.formatPct;
-const formatDecimalO = window.UI.formatDecimal;
+const formatIntO = formatInt;
+const formatPctO = formatPct;
+const formatDecimalO = formatDecimal;
 
 // record_ts = real-UTC ISO (server .toISOString()) → shown as 'MM-DD HH:mm' in the display tz · absent → null (the caller shows None).
 // Calling getHours()/getMinutes() directly = the browser's local tz → violates the user's 'explicit tz' instruction →
-// delegates to window.UI.formatKstDateTime (Intl timeZone = config-seeded display tz, independent of the local tz).
+// delegates to ui.jsx's formatKstDateTime (Intl timeZone = config-seeded display tz, independent of the local tz).
 function formatTimestampO(iso) {
   if (!iso) return null;
-  return window.UI.formatKstDateTime(iso);
+  return formatKstDateTime(iso);
 }
 
 // held page → the last page that still has rows; an in-range page stays where it is
@@ -3166,7 +3132,7 @@ function formatRateO(rate, fixedDigits) {
 // no rate (no attributed run) → None with no tone, never a band
 function attributionOmissionBadgeO(rate) {
   const band = getAttributionOmissionBandO(rate);
-  return band ? { colorVar: band.colorVar, text: band.label } : { colorVar: null, text: <window.UI.AbsentValue kind="none"/> };
+  return band ? { colorVar: band.colorVar, text: band.label } : { colorVar: null, text: <AbsentValue kind="none"/> };
 }
 
 function getAttributionOmissionBandO(rate) {
@@ -3217,7 +3183,7 @@ function isoDayKeyO(date) {
 }
 
 // 'YYYY-MM-DD' → 'MM-DD' (for axis labels)
-const attributionDayLabelO = window.UI.formatKstDay;
+const attributionDayLabelO = formatKstDay;
 
 // ----- Analysis section helpers -----------------------------------------------------
 
@@ -3229,7 +3195,7 @@ function buildByResultCountMapO(byResult) {
   if (!Array.isArray(byResult)) return out;
   for (const row of byResult) {
     if (row && typeof row.result === 'string') {
-      out[row.result] = window.UI.getWriterCount(row);
+      out[row.result] = getWriterCount(row);
     }
   }
   return out;
