@@ -161,6 +161,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   checks carry their suggestion in `suggestion` and their detail in `context`;
   before, a second message took the suggestion's place and the detail was
   dropped.
+- The Queue page labels a dated time with the display zone's own abbreviation
+  (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
+  machine.
 
 ### Fixed
 
