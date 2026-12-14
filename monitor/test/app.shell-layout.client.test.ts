@@ -58,14 +58,16 @@ const readyOnceAnswered = (stores: Record<string, { status: string }>) =>
     ? { status: "loading" }
     : { status: "ready", downNames: [], failCount1h: 0 };
 
-async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness }: {
+async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC" }: {
+  /** the zone the page starts in: what the shell document brought, UTC when it brought none */
+  shellZone?: string;
   fetch?: (url: string) => Promise<unknown>;
   createRoot?: () => { render: (node: unknown) => void };
   screens?: ScreenFactory;
   foldHarness?: (stores: Record<string, { status: string; error?: string | null }>) => unknown;
 } = {}) {
   const { react, flushEffects, resetCursor } = createStatefulReact();
-  let displayTimezone = "UTC";
+  let displayTimezone = shellZone;
   const focusLog: FakeElement[] = [];
   const heading = fakeElement("h1", null, focusLog);
   const main = fakeElement("main", heading, focusLog);
@@ -254,6 +256,22 @@ test("the timezone reaches the page in the render that first holds the read that
   await new Promise((settle) => setImmediate(settle));
 
   assert.equal(getPage(render()).props.key, "America/New_York", "the first render after the read settles");
+});
+
+// the shell document brings the zone the health read reports, so the read changes nothing the page is keyed on
+test("a page that started in the server's zone keeps its key when the health read brings that zone", async () => {
+  const health = { ok: true, json: async () => ({ timezone: "America/New_York" }) };
+  const { render } = await mountShell({
+    shellZone: "America/New_York",
+    fetch: (url) => (url === "/api/health" ? Promise.resolve(health) : Promise.reject(new Error("HTTP 503"))),
+  });
+  const getKey = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0].props.key;
+
+  const first = getKey(render());
+  await new Promise((settle) => setImmediate(settle));
+  render();
+
+  assert.deepEqual([first, getKey(render())], ["America/New_York", "America/New_York"]);
 });
 
 // Harness endpoints answer on demand; one /api/dashboard/kpi request marks one harness read.

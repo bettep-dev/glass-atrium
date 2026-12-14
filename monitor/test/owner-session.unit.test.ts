@@ -18,7 +18,9 @@ import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 
 import { buildApp } from "../src/server/app.js";
+import { DISPLAY_ZONE_COOKIE } from "../src/server/display-zone.js";
 import { disconnectPrisma } from "../src/server/db.js";
+import { DAY_BUCKET_TIMEZONE } from "../src/server/timezone.js";
 import { getOwnerCookie } from "./lib/owner-session.js";
 
 const PORT = 16145;
@@ -44,9 +46,17 @@ after(async () => {
   await disconnectPrisma();
 });
 
-function getSetCookie(headers: Record<string, unknown>): string | undefined {
+// the shell also carries the display zone (src/server/display-zone.ts), after the session cookie
+const ZONE_COOKIE = `${DISPLAY_ZONE_COOKIE}=${encodeURIComponent(DAY_BUCKET_TIMEZONE)}; Path=/; SameSite=Strict`;
+
+function getSetCookies(headers: Record<string, unknown>): string[] {
   const value = headers["set-cookie"];
-  return Array.isArray(value) ? value.join("\n") : typeof value === "string" ? value : undefined;
+  return Array.isArray(value) ? value.map(String) : typeof value === "string" ? [value] : [];
+}
+
+/** Every cookie the answer sets except the display zone, which is no session and rides on any served shell. */
+function getSessionCookies(headers: Record<string, unknown>): string[] {
+  return getSetCookies(headers).filter((cookie) => cookie !== ZONE_COOKIE);
 }
 
 test("a shell read from the page sets the session cookie: HttpOnly, SameSite=Strict, no expiry", async () => {
@@ -61,7 +71,7 @@ test("a shell read from the page sets the session cookie: HttpOnly, SameSite=Str
     const res = await app.inject({ method: "GET", url: row.url, headers: { host: HOST, ...row.headers } });
 
     assert.equal(res.statusCode, 200, row.name);
-    assert.equal(getSetCookie(res.headers), `${pageCookie}; Path=/; HttpOnly; SameSite=Strict`, row.name);
+    assert.deepEqual(getSetCookies(res.headers), [`${pageCookie}; Path=/; HttpOnly; SameSite=Strict`, ZONE_COOKIE], row.name);
   }
 });
 
@@ -73,10 +83,10 @@ test("a conditional re-read answered 304 still sets the cookie, so a reload afte
   const again = await app.inject({ method: "GET", url: "/", headers: { host: HOST, "sec-fetch-site": "none", "if-none-match": String(etag) } });
 
   assert.equal(again.statusCode, 304);
-  assert.equal(getSetCookie(again.headers), `${pageCookie}; Path=/; HttpOnly; SameSite=Strict`);
+  assert.deepEqual(getSetCookies(again.headers), [`${pageCookie}; Path=/; HttpOnly; SameSite=Strict`, ZONE_COOKIE]);
 });
 
-test("a read that is not the page's shell read sets no cookie", async () => {
+test("a read that is not the page's shell read sets no session cookie", async () => {
   const rows = [
     { name: "no browser header at all", method: "GET", url: "/", headers: {} },
     { name: "a cross-site navigation", method: "GET", url: "/", headers: { "sec-fetch-site": "cross-site" } },
@@ -90,7 +100,7 @@ test("a read that is not the page's shell read sets no cookie", async () => {
   for (const row of rows) {
     const res = await app.inject({ method: row.method, url: row.url, headers: { host: HOST, ...row.headers } });
 
-    assert.equal(getSetCookie(res.headers), undefined, `${row.name} (status ${res.statusCode})`);
+    assert.deepEqual(getSessionCookies(res.headers), [], `${row.name} (status ${res.statusCode})`);
   }
 });
 
