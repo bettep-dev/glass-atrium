@@ -19,7 +19,8 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +29,7 @@ import "dotenv/config";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
+import { APPROVE_TOKEN_ENV, getApproveTokenDir } from "../src/server/approve-token.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import {
   buildAgentMembershipFilter,
@@ -47,6 +49,11 @@ let app: FastifyInstance;
 // Temp dir holding the daemon-apply stub scripts (one per exit-code branch).
 // AUTOAGENT_APPLY_SCRIPT points handleApprove at a chosen stub at call-time.
 let stubDir: string;
+
+// The approve route writes its one-use record under the data root → every approve below lands in
+// this temp root, never the machine's own.
+let dataRoot: string;
+let dataRootBefore: string | undefined;
 
 // Writes an executable stub that echoes its argv to stderr then exits `code`.
 // Used to drive each approve exit-code branch deterministically (no real daemon).
@@ -93,6 +100,9 @@ function writeArgvCaptureStub(name: string, code: number): { script: string; arg
 before(async () => {
   __resetImprovementStatsCacheForTests();
   stubDir = mkdtempSync(path.join(tmpdir(), "improvement-apply-stub-"));
+  dataRoot = mkdtempSync(path.join(tmpdir(), "improvement-data-root-"));
+  dataRootBefore = process.env.GA_DATA_ROOT;
+  process.env.GA_DATA_ROOT = dataRoot;
   app = Fastify({ logger: false });
   await registerImprovementRoutes(app);
   await app.ready();
@@ -100,8 +110,16 @@ before(async () => {
 
 after(async () => {
   delete process.env.AUTOAGENT_APPLY_SCRIPT;
+  if (dataRootBefore === undefined) {
+    delete process.env.GA_DATA_ROOT;
+  } else {
+    process.env.GA_DATA_ROOT = dataRootBefore;
+  }
   if (stubDir) {
     rmSync(stubDir, { recursive: true, force: true });
+  }
+  if (dataRoot) {
+    rmSync(dataRoot, { recursive: true, force: true });
   }
   try {
     await app.close();
@@ -1148,6 +1166,118 @@ test("POST approve: hands the operator actor to daemon-apply instead of letting 
     OPERATOR_ACTOR,
     "an operator approval is filed under the operator, never the daemon default",
   );
+});
+
+// --- The approve record (the one-use file behind --actor monitor-user) ------
+// daemon-apply.sh run as monitor-user takes the record the route wrote for this proposal, or exits 30.
+// The record and the value never reach the HTTP response, so the spawn boundary is where they show.
+
+// Writes a stub that notes what the route handed it — the value, the record folder's entries, the
+// record's content and which of them are private — then exits `code`. `takes` → it removes the
+// record first, as the real script does.
+function writeRecordCaptureStub(
+  name: string,
+  code: number,
+  takes: boolean,
+): { script: string; seenPath: string } {
+  const scriptPath = path.join(stubDir, name);
+  const seenPath = `${scriptPath}.seen`;
+  const lines = [
+    "#!/usr/bin/env bash",
+    'dir="${GA_DATA_ROOT}/data/approve-tokens"',
+    "{",
+    `  printf 'value=%s\\n' "\${${APPROVE_TOKEN_ENV}:-}"`,
+    "  printf 'argv=%s\\n' \"$*\"",
+    '  for f in "${dir}"/*; do',
+    `    printf 'entry=%s\\n' "\${f##*/}"`,
+    `    printf 'content=%s\\n' "$(cat "\${f}")"`,
+    "  done",
+    `  printf 'private-dir=%s\\n' "$(find "\${dir}" -maxdepth 0 -type d -perm 700 | wc -l | tr -d ' ')"`,
+    `  printf 'private-file=%s\\n' "$(find "\${dir}" -type f -perm 600 | wc -l | tr -d ' ')"`,
+    `} >${JSON.stringify(seenPath)}`,
+    ...(takes ? ['rm -f -- "${dir}"/*'] : []),
+    `exit ${code}`,
+    "",
+  ];
+  writeFileSync(scriptPath, lines.join("\n"), "utf8");
+  chmodSync(scriptPath, 0o755);
+  return { script: scriptPath, seenPath };
+}
+
+function readSeen(seenPath: string): Map<string, string[]> {
+  const seen = new Map<string, string[]>();
+  for (const line of readFileSync(seenPath, "utf8").split("\n")) {
+    const at = line.indexOf("=");
+    if (at === -1) continue;
+    const key = line.slice(0, at);
+    seen.set(key, [...(seen.get(key) ?? []), line.slice(at + 1)]);
+  }
+  return seen;
+}
+
+test("POST approve: backs each run with its own one-use record for that proposal and leaves none behind", async () => {
+  // name | the script's exit | it takes the record itself | the route's answer
+  const rows: Array<[string, number, boolean, number]> = [
+    ["the script applies and takes the record", 0, true, 200],
+    ["the script stops before it takes the record", 9, false, 422],
+  ];
+  const values: string[] = [];
+  for (const [name, code, takes, expected] of rows) {
+    const stub = writeRecordCaptureStub(`apply-record-${code}.sh`, code, takes);
+    process.env.AUTOAGENT_APPLY_SCRIPT = stub.script;
+
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
+    assert.strictEqual(res.statusCode, expected, name);
+
+    const seen = readSeen(stub.seenPath);
+    const value = seen.get("value")?.[0] ?? "";
+    assert.match(value, /^[0-9a-f]{64}$/, `${name}: the script is handed a 64-hex value`);
+    assert.deepStrictEqual(
+      seen.get("entry"),
+      [createHash("sha256").update(value, "ascii").digest("hex")],
+      `${name}: the one record is named by the value's digest, never the value`,
+    );
+    assert.deepStrictEqual(seen.get("content"), ["4242"], `${name}: the record names the approved proposal`);
+    assert.deepStrictEqual(seen.get("private-dir"), ["1"], `${name}: the record folder is the owner's alone`);
+    assert.deepStrictEqual(seen.get("private-file"), ["1"], `${name}: the record is the owner's alone`);
+    assert.ok(!(seen.get("argv")?.[0] ?? "").includes(value), `${name}: the value is not an argument`);
+    assert.ok(!res.body.includes(value), `${name}: the value is not in the answer`);
+    assert.deepStrictEqual(readdirSync(getApproveTokenDir()), [], `${name}: no record outlives the run`);
+    values.push(value);
+  }
+  assert.notStrictEqual(values[0], values[1], "two approves never share a value");
+});
+
+test("POST approve: exit 30 (the script did not take the record) → 500 { status: 'apply_error' }", async () => {
+  process.env.AUTOAGENT_APPLY_SCRIPT = writeExitStub("apply-no-record.sh", 30);
+  const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
+  assert.strictEqual(res.statusCode, 500);
+  const body = res.json() as { status: string; id: number; reason: string };
+  assert.strictEqual(body.status, "apply_error");
+  assert.strictEqual(body.id, 4242);
+  assert.ok(body.reason.includes("30"), "reason carries the exit code");
+  assert.deepStrictEqual(readdirSync(getApproveTokenDir()), [], "the record is removed all the same");
+});
+
+test("POST approve: a record that cannot be written → 500 { status: 'apply_error' } and the script never starts", async () => {
+  const stub = writeRecordCaptureStub("apply-unwritable.sh", 0, false);
+  process.env.AUTOAGENT_APPLY_SCRIPT = stub.script;
+  // a data root under a regular file: no folder can be made there, whoever runs the test
+  const blocker = path.join(stubDir, "not-a-folder");
+  writeFileSync(blocker, "", "utf8");
+  process.env.GA_DATA_ROOT = path.join(blocker, "root");
+  try {
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
+    assert.strictEqual(res.statusCode, 500);
+    const body = res.json() as { status: string; id: number; reason: string };
+    assert.strictEqual(body.status, "apply_error");
+    assert.strictEqual(body.id, 4242);
+    assert.match(body.reason, /approve record could not be written/);
+    assert.match(body.reason, /nothing was applied/);
+    assert.ok(!existsSync(stub.seenPath), "the apply script is not started without its record");
+  } finally {
+    process.env.GA_DATA_ROOT = dataRoot;
+  }
 });
 
 // Source-contract assertion over the route's own SQL.

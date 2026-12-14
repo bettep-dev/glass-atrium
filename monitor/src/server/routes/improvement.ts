@@ -21,6 +21,7 @@ import {
   buildAgentMembershipFragment,
   loadCanonicalAgentKeys,
 } from "../agents/registry.js";
+import { APPROVE_TOKEN_ENV, type ApproveToken, issueApproveToken } from "../approve-token.js";
 import { STRUCTUREDOUTPUT_COMPLETION_SOURCE } from "../attribution-sources.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
@@ -1867,8 +1868,9 @@ interface ApplyRun {
 }
 
 // Own process group → the timeout ends the script's python / git children too, which would otherwise hold its pipes open.
-async function runApplyScript(args: string[]): Promise<ApplyRun> {
-  const child = spawn(resolveApplyScript(), args, { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+// `env` is added to the server's own environment for this one child.
+async function runApplyScript(args: string[], env: Record<string, string>): Promise<ApplyRun> {
+  const child = spawn(resolveApplyScript(), args, { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
     if (stderr.length < APPLY_STDERR_MAX_CHARS) stderr += chunk;
@@ -1946,6 +1948,9 @@ const REVIEW_ACTOR_OPERATOR = "monitor-user";
 //        unread-state leg prints no REFUSED line → a failed read, answered as infra
 //   28 = approval-tier refusal (tier not auto for a non-click actor, or unreadable;
 //        nothing applied, row untouched) — 409
+//   30 = approve record not taken (none for the value in AUTOAGENT_APPROVE_TOKEN, too old,
+//        or naming another proposal; nothing applied) — not expected from here, the route
+//        writes the record right before it starts the script, so it falls to the generic 500
 //   2 = bad arg · 3 = no psql · 6 = DB update failed · 17 = parked-pattern guard gave
 //       no verdict (infra-class failures)
 const APPLY_EXIT_APPLIED = 0;
@@ -2000,7 +2005,22 @@ async function handleApprove(
   // spawn with an argv array, no shell → the id is a discrete argv element (defense-in-depth atop the int guard);
   // own process group → the timeout ends the script's children too. --auto-regen: on a stale stored diff the script
   // regenerates + pre-verifies + re-applies inline instead of dead-ending at exit 9.
-  const run = await runApplyScript(["--proposal-id", String(id), "--auto-regen", "--actor", REVIEW_ACTOR_OPERATOR]);
+  // The script applies as the operator only against this record, which it removes when it starts.
+  let token: ApproveToken;
+  try {
+    token = await issueApproveToken(id);
+  } catch (error) {
+    request.log.error({ route: "/api/improvement/:id/approve", id, err: error }, "approve failed — the approve record could not be written");
+    reply.code(500);
+    return { status: "apply_error", id, reason: "the approve record could not be written under the data root — nothing was applied" };
+  }
+  let run: ApplyRun;
+  try {
+    run = await runApplyScript(["--proposal-id", String(id), "--auto-regen", "--actor", REVIEW_ACTOR_OPERATOR], { [APPROVE_TOKEN_ENV]: token.value });
+  } finally {
+    // a record the script did not take is useless after this call; one that cannot be removed ages out in the script
+    await token.release().catch((error: unknown) => request.log.warn({ route: "/api/improvement/:id/approve", id, err: error }, "an unused approve record could not be removed"));
+  }
   const { exitCode, stderr } = run;
 
   // Loud-fail logging — never swallow the exit code / stderr. info on the

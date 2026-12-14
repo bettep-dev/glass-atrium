@@ -76,6 +76,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `daemon-config.json` (`"0"` = no cap) or pass `--limit N` (see
   `scripts/daemon-README.md`). The monitor's Learning page shows the last
   cycle's spend as an upper bound, with the budget and agent cap it ran under.
+- `autoagent/daemon-apply.sh --actor monitor-user` applies a proposal only for
+  the monitor's own Approve click: the monitor writes a one-use record under
+  `<data root>/data/approve-tokens/` and hands its value to the script, which
+  takes the record or exits 30 with nothing applied. A run from a shell with
+  that actor exits 30; approve from the monitor's Learning page instead.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
