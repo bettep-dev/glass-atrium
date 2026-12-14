@@ -1,0 +1,88 @@
+// The render harness reads a screen written as an ES module: its imports resolve to the window
+// globals a test stubs, and its top-level functions stay readable by name.
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+
+import { loadScreenModule } from "./lib/render-screen.js";
+
+const MODULE_SCREEN = `
+import { Card, fmtCount } from "../ui.js";
+import { getState } from "../data/health-model.js";
+import { getTokenRate } from "../data/pricing.js";
+
+export const ROW_LIMIT = 3;
+
+function getTitle(count) {
+  return fmtCount(count) + " · " + getState("ok") + " · " + getTokenRate("m");
+}
+
+export function ScreenProbe() {
+  return <Card title={getTitle(ROW_LIMIT)} />;
+}
+`;
+
+function writeScreen(source: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "render-screen-module-"));
+  const file = join(dir, "probe.jsx");
+  writeFileSync(file, source);
+
+  return file;
+}
+
+describe("render harness · a screen written as an ES module", () => {
+  it("resolves each import to the window global the imported file publishes", async () => {
+    const Card = () => null;
+    const context = await loadScreenModule(writeScreen(MODULE_SCREEN), {
+      window: {
+        UI: { Card, fmtCount: (count: number) => `${count} rows` },
+        HealthModel: { getState: (key: string) => `state:${key}` },
+        getTokenRate: (model: string) => `rate:${model}`,
+      },
+    });
+
+    const getTitle = context.getTitle as (count: number) => string;
+    assert.equal(getTitle(3), "3 rows · state:ok · rate:m");
+
+    const element = (context.ScreenProbe as () => { type: unknown; props: Record<string, unknown> })();
+    assert.equal(element.type, Card);
+    assert.equal(element.props.title, "3 rows · state:ok · rate:m");
+  });
+
+  it("reads an imported name through a stub that answers any name", async () => {
+    const asked: string[] = [];
+    const UI = new Proxy(
+      {},
+      {
+        get: (_target, name: string) => {
+          asked.push(name);
+          return (count: number) => `${name}(${count})`;
+        },
+      },
+    );
+    const context = await loadScreenModule(writeScreen(MODULE_SCREEN), {
+      window: { UI, HealthModel: { getState: () => "s" }, getTokenRate: () => "r" },
+    });
+
+    assert.equal((context.getTitle as (count: number) => string)(2), "fmtCount(2) · s · r");
+    assert.ok(asked.includes("fmtCount"), "the import reads the stub at call time");
+  });
+
+  it("names the import when the test put no global in place for it", async () => {
+    await assert.rejects(
+      loadScreenModule(writeScreen(MODULE_SCREEN), { window: { UI: {} } }),
+      /"\.\.\/data\/health-model\.js" is imported, but the test put no window global in place for it/,
+    );
+  });
+
+  it("still reads a screen written as a plain script", async () => {
+    const context = await loadScreenModule(
+      writeScreen("const { fmtCount } = window.UI;\nfunction getLabel(n) { return fmtCount(n); }\nwindow.ScreenProbe = getLabel;\n"),
+      { window: { UI: { fmtCount: (count: number) => `${count}!` } } },
+    );
+
+    assert.equal((context.getLabel as (count: number) => string)(4), "4!");
+  });
+});

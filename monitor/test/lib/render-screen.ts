@@ -264,6 +264,10 @@ export async function loadScreenModule(
   };
   context.window = context.window ?? context;
   context.globalThis = context;
+  // A screen written as an ES module names its neighbours by path. The sandbox has no module
+  // loader, so esbuild's iife output asks require() for each one → answer with the window global
+  // that file publishes, which is where a test already puts its stubs.
+  context.require = context.require ?? ((specifier: string) => getImported(specifier, context.window as Record<string, unknown>));
   vm.createContext(context);
   // esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
   // wrapper itself, so the module's top-level declarations land on the context
@@ -369,6 +373,21 @@ export function collectText(node: RenderedNode | string | null): string {
     return node;
   }
   return node.children.map(collectText).join(" ");
+}
+
+// import path → the window global the imported file publishes: ui.js → window.UI,
+// data/health-model.js → window.HealthModel, every other file → window itself (it assigns its names there).
+function getImported(specifier: string, win: Record<string, unknown>): unknown {
+  const imported = /(^|\/)ui\.js$/.test(specifier)
+    ? win.UI
+    : /(^|\/)data\/health-model\.js$/.test(specifier)
+      ? win.HealthModel
+      : win;
+  if (imported === undefined || imported === null) {
+    throw new Error(`"${specifier}" is imported, but the test put no window global in place for it`);
+  }
+
+  return imported;
 }
 
 function unwrapIife(text: string): string {
