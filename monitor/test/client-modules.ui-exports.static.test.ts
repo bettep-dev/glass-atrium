@@ -23,6 +23,8 @@ function getNames(source: string, opener: string): string[] {
 
 // a screen that has moved reads ui.jsx by import only
 const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx", "outcomes.jsx", "agents.jsx"];
+// the files beside ui.jsx that have moved read it from their own folder
+const MOVED_SHELL_FILES = ["tweaks-panel.jsx", "app.jsx"];
 
 describe("client modules · ui.jsx names", () => {
   test("every name on window.UI is exported, and nothing else is", () => {
@@ -37,6 +39,15 @@ describe("client modules · ui.jsx names", () => {
       const source = readFileSync(resolve(SRC_ROOT, "screens", file), "utf8").replace(/\/\/[^\n]*/g, "");
 
       assert.match(source, /from "\.\.\/ui\.js";/, "imports the built file name, the path the browser resolves");
+      assert.doesNotMatch(source, /window\.UI\b/);
+    });
+  }
+
+  for (const file of MOVED_SHELL_FILES) {
+    test(`${file} reads ui.jsx by import, not through window.UI`, () => {
+      const source = readFileSync(resolve(SRC_ROOT, file), "utf8").replace(/\/\/[^\n]*/g, "");
+
+      assert.match(source, /from "\.\/ui\.js";/, "imports the built file name, the path the browser resolves");
       assert.doesNotMatch(source, /window\.UI\b/);
     });
   }

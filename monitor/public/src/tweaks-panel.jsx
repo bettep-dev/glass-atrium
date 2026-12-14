@@ -1,6 +1,7 @@
 // tweaks-panel.jsx — reusable Tweaks shell + form-control helpers
 // owns the host protocol (__activate_edit_mode / __deactivate_edit_mode / __edit_mode_set_keys / ...)
 // prototypes reuse the same control set (slider/radio/toggle/color/...) without hand-drawing
+import { Icon } from "./ui.js";
 
 const __TWEAKS_STYLE = `
   .twk-panel{position:fixed;right:16px;bottom:16px;z-index:2147483646;width:280px;
@@ -194,8 +195,6 @@ function TweaksPanel({ title = 'Tweaks', children }) {
   };
 
   if (!open) return null;
-  // window.UI is defined after ui.js loads — the panel renders only once edit mode is active (after load), so the render-time reference is safe
-  const { Icon } = window.UI;
   return (
     <>
       <style>{__TWEAKS_STYLE}</style>

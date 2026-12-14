@@ -27,6 +27,8 @@ interface OwningSandbox {
 const sandbox = await buildScreenSandbox<OwningSandbox>(ARCH_SRC);
 
 const app = await loadScreenModule(APP_SRC, {
+  // the shell imports from ui.js; this read needs none of its names, so an empty object answers the import
+  UI: {},
   ReactDOM: { createRoot: () => ({ render: () => {} }) },
   location: { hash: "" },
   document: { getElementById: () => null, querySelector: () => null },

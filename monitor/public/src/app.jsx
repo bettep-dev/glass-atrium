@@ -1,4 +1,9 @@
 // App shell — sidebar + screen routing + Tweaks panel
+import {
+  Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
+  installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
+} from "./ui.js";
+
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
 
 // NAV menu — id = hash routing key · badge = injected by polling
@@ -90,7 +95,6 @@ function parseHashScreen() {
 
 // the icon rail keeps only an item's first count → worst tone first (stable: equal tones keep their source order)
 function getNavBadgesWorstFirst(badges) {
-	const { SEVERITY_RANK } = window.UI;
 	return [...badges].sort((a, b) => (SEVERITY_RANK[b.badgeTone] || 0) - (SEVERITY_RANK[a.badgeTone] || 0));
 }
 
@@ -117,7 +121,6 @@ function Sidebar({ active, onNav, harness, agentsState, queueBadges }) {
 // the phone layout's top line (base.css → .shell-phone-bar, drawn under 640 alone): the menu that stands in for the sidebar, then the page's name;
 // the Queue page draws its own menu in its header and hides this line
 function PhoneBar({ label, onOpenMenu }) {
-	const { Icon } = window.UI;
 	return (
 		<header className="shell-phone-bar">
 			<button type="button" className="btn ghost icon" aria-label="Open the menu" title="Open the menu" onClick={onOpenMenu}>
@@ -130,7 +133,6 @@ function PhoneBar({ label, onOpenMenu }) {
 
 // the shell's one nav list, badges included → hosted by the sidebar and by the phone layout's menu drawer
 function NavList({ active, onNav, harness, agentsState, queueBadges }) {
-	const { Icon, Badge, getBadgeCount } = window.UI;
 	const dynamicBadges = { ...harnessToNavBadges(harness), ...agentsToNavBadges(agentsState), ...queueBadges };
 	return (
 		<nav aria-label="Primary" className="flex-1 p-2 overflow-y-auto">
@@ -251,13 +253,13 @@ function harnessToNavBadges(harness) {
 	const failCount = harness.failCount1h;
 	if (failCount > 0) {
 		const title = `${failCount} failed ${failCount === 1 ? "task" : "tasks"} in the last hour`;
-		badges.push({ badge: String(failCount), badgeTone: "warn", glyph: window.UI.TONE_GLYPH.warn, source: "kpi", title, description: title });
+		badges.push({ badge: String(failCount), badgeTone: "warn", glyph: TONE_GLYPH.warn, source: "kpi", title, description: title });
 	}
 	// downNames = the Dashboard lane's harness-alarm set (crit) → numeral + tone match the page, daemons or not
 	const downCount = harness.downNames.length;
 	if (downCount > 0) {
 		const title = `${downCount} harness ${downCount === 1 ? "part" : "parts"} down: ${harness.downNames.join(" · ")}`;
-		badges.push({ badge: String(downCount), badgeTone: "crit", glyph: window.UI.TONE_GLYPH.crit, source: "down", title, description: title });
+		badges.push({ badge: String(downCount), badgeTone: "crit", glyph: TONE_GLYPH.crit, source: "down", title, description: title });
 	}
 	return { architecture: badges.length > 0 ? { badges } : null };
 }
@@ -281,15 +283,16 @@ function agentsToNavBadges(agentsState) {
 	].filter(Boolean);
 	const title = `${unsafeCount} ${unsafeCount === 1 ? "agent" : "agents"} unsafe to route (${split.join(", ")}): ${names}`;
 	const badgeTone = breaker.suspended_count > 0 ? "crit" : "warn";
-	const glyph = window.UI.TONE_GLYPH[badgeTone];
+	const glyph = TONE_GLYPH[badgeTone];
 	return { agents: { badge: String(unsafeCount), badgeTone, glyph, source: "breaker", title, description: title } };
 }
 
-// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation; no UI (a sandbox reading NAV) → loopback
-window.UI?.installRemoteFetch(window);
+// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation; a sandbox reading NAV hands in
+// a ui.js object without these three → they are skipped and the page counts as loopback
+installRemoteFetch?.(window);
 // the Mac's own page — a request refused for its page session renews it and is sent once more; the remote page has its device session instead
-window.UI?.installOwnerFetch(window);
-const IS_REMOTE_PAGE = window.UI?.isRemotePage(window.location) === true;
+installOwnerFetch?.(window);
+const IS_REMOTE_PAGE = isRemotePage?.(window.location) === true;
 const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : NAV;
 // index.html's declaration (1280) → tablets and phones in landscape; a phone screen under 640 lays every route out at the device width
 const VIEWPORT_TAG = document.querySelector('meta[name="viewport"]');
@@ -314,23 +317,22 @@ const REMOTE_ACT_COPY = {
  * @returns "closed" after off; rejects on a refused act, which never leaves the page
  */
 async function deleteRemoteAccess(act) {
-	const { LOGOUT_URL, OFF_URL } = window.UI.REMOTE_PAGE;
+	const { LOGOUT_URL, OFF_URL } = REMOTE_PAGE;
 	const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
 	if (!res.ok) throw new Error(`remote ${act} refused: HTTP ${res.status}`);
-	if (act === "logout") window.location.replace(window.UI.REMOTE_PAGE.SIGN_IN_URL);
+	if (act === "logout") window.location.replace(REMOTE_PAGE.SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
 /** Remote page only: this device's label plus the two acts that reduce access from here; a revoked device goes to sign-in. */
 function RemoteBanner() {
-	const { Icon, TONE_GLYPH } = window.UI;
 	const [label, setLabel] = useS("");
 	const [act, setAct] = useS({ pending: null, failed: null, state: "open" });
 	useE(() => {
 		let isLive = true;
-		window.UI.readRemoteSession()
+		readRemoteSession()
 			.then((session) => isLive && session && setLabel(session.device.label))
-			.catch((error) => error?.status === 401 && window.location.replace(window.UI.REMOTE_PAGE.SIGN_IN_URL));
+			.catch((error) => error?.status === 401 && window.location.replace(REMOTE_PAGE.SIGN_IN_URL));
 		return () => {
 			isLive = false;
 		};
@@ -407,7 +409,6 @@ class ScreenBoundary extends React.Component {
 
 	render() {
 		if (!this.state.hasFailed) return this.props.children;
-		const { EmptyState } = window.UI;
 		const reload = <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>;
 		return <EmptyState icon="crit" message="This screen could not be shown" hint="Reload the page to try again." action={reload} />;
 	}
@@ -427,7 +428,7 @@ function App() {
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
 	// Effective display tz; the page keys on it. Key change → remount → memoized time strings re-render in the
 	// arrived zone; unchanged zone → no remount. An absent or invalid zone on the health read keeps the default.
-	const [displayTimezone, setDisplayTimezone] = useS(() => window.UI.getDisplayTimezone());
+	const [displayTimezone, setShellTimezone] = useS(() => getDisplayTimezone());
 	const [hookState, setHookState] = useS(HARNESS_STORE_INITIAL);
 	const [hookFailState, setHookFailState] = useS(HARNESS_STORE_INITIAL);
 	const [agentsState, setAgentsState] = useS(HARNESS_STORE_INITIAL);
@@ -475,8 +476,8 @@ function App() {
 				// the zone is set in the batch that stores its read → the page re-keys in the commit that first shows
 				// that read, never one commit later, over a page that had already drawn
 				if (settled.healthState.status === "fulfilled") {
-					window.UI.setDisplayTimezone(settled.healthState.value?.timezone);
-					setDisplayTimezone(window.UI.getDisplayTimezone());
+					setDisplayTimezone(settled.healthState.value?.timezone);
+					setShellTimezone(getDisplayTimezone());
 				}
 				setKpiState((prev) => toStoreState(settled.kpiState, prev));
 				setHealthState((prev) => toStoreState(settled.healthState, prev));
@@ -515,8 +516,8 @@ function App() {
 
 	// shared Refresh/Retry → the shell's coalesced harness read (ui.jsx → getHarnessRead)
 	useE(() => {
-		window.UI.setShellBridge({ readHarness: pollHarness });
-		return () => window.UI.setShellBridge();
+		setShellBridge({ readHarness: pollHarness });
+		return () => setShellBridge();
 	}, [pollHarness]);
 
 
@@ -565,7 +566,6 @@ function App() {
 	const Screen = Screens[active];
 	const activeNav = NAV_ITEMS.find((n) => n.id === active);
 	const queueBadges = window.QueueNav?.getQueueNavBadge(queueCountState) ?? {};
-	const { DetailSurface } = window.UI;
 
 	// min-h-[100dvh] — stops architecture (h-full) from doubling the parent height
 	// dvh — safe with the iOS Safari address-bar variable area (avoids vh jitter)
@@ -590,7 +590,7 @@ function App() {
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
 								onOpenMenu={() => setMenuOpen(true)} />
 						) : (
-							<window.UI.EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
+							<EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}
 					</ScreenBoundary>
 				</main>

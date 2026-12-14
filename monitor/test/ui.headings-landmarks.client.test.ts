@@ -17,6 +17,8 @@ interface ElementLike { type?: unknown; props?: { children?: unknown } }
 
 async function getNavEntries(): Promise<Array<{ id: string; label: string }>> {
   const app = await loadScreenModule(resolve(SRC, "app.jsx"), {
+    // the shell imports from ui.js; this read needs none of its names, so an empty object answers the import
+    UI: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },
     document: { getElementById: () => null, querySelector: () => null },
