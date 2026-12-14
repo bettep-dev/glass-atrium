@@ -67,5 +67,5 @@ Each copy is in `agents/glass-atrium-design-designer.md`:
   - `scripts/agent_lifecycle/registry_ops.py` → `SCOPE_RULE_FILES`;
   - `rules/glass-atrium/core-compliance-matrix.md` (read by `hooks/validate-compliance-matrix.sh`);
   - `manifest.json`.
-- **Never diet the file to zero bytes**: `autoagent/daemon_cycle.py` → `SCOPE_EMPTY_SIGNAL` (`SCOPE-FILE-EMPTY`) directs a `C3: FAIL` verdict on an empty scope file.
+- **Never diet the file to zero bytes**: `autoagent/daemon_cycle_parts/pre_verify_text.py` → `SCOPE_EMPTY_SIGNAL` (`SCOPE-FILE-EMPTY`) directs a `C3: FAIL` verdict on an empty scope file.
 - **Manifest**: `manifest.json` carries a sha256 row for this note and for the rule file, so an edit to either needs a manifest regeneration — a whole-tree barrier step.

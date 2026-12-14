@@ -49,7 +49,7 @@ setup() {
   SANDBOX="$(mktemp -d -t ga-auth-scan.XXXXXX)"
   OUT="${SANDBOX}/out"
   ERRF="${SANDBOX}/err"
-  # the daemon_cycle.py auth-signature set (one alternative of the advisory's grep pattern).
+  # the autoagent/daemon_cycle_parts auth-signature set (one alternative of the advisory's grep pattern).
   AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
   # GA_ROOT into the empty sandbox → the step-1 secrets file is absent (hermetic, no real machine state).
   GA_ROOT="${SANDBOX}"

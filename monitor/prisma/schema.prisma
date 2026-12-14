@@ -662,7 +662,7 @@ model AutoagentProposal {
   indexedAt       DateTime               @default(now()) @map("indexed_at") @db.Timestamptz(6)
 
   // Pre-verify 4-axis verdict snapshot (added 2026-05-02).
-  // Mirrors PreVerifyResult fields in autoagent/daemon_cycle.py (C1=compliance-matrix,
+  // Mirrors PreVerifyResult fields in autoagent/daemon_cycle_parts/models.py (C1=compliance-matrix,
   // C2=GLOBAL_RULES, C3=scope-*, C4=self-consistency). All nullable: existing rows
   // backfill to NULL; rows older than 2026-05-02 cycle were never pre-verified.
   // Why JSONB for axes: 4-key bool object preserves per-axis traceability for the

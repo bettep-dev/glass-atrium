@@ -19,12 +19,12 @@ Companion to `scoped/scope-qa.md`, which carries QA-agent-facing duties only. Ev
 ## Which agent the file binds
 
 - Every duty in the rule file binds `glass-atrium-qa-code-reviewer`; none binds `glass-atrium-qa-debugger`.
-  - The rule file's opening line states it: the debugger receives the file whole, and this is the most useful fact the file holds for it.
+  - The rule file's opening line states it: the debugger is given the same file as the reviewer, and this is the most useful fact the file holds for it.
 - Most duty text is the Stage-2 gate, which fires only on a `{glass-atrium-qa-code-reviewer, DEV}` plan-verification spawn.
 
 ## Retention ledger — who reads each section
 
-A section stays when it obliges `glass-atrium-qa-code-reviewer`, which receives the rule file whole (`## How the reviewer reaches this file`).
+A section stays when it obliges `glass-atrium-qa-code-reviewer`, which receives the rule file at spawn (`## How the reviewer reaches this file`).
 
 | Section | Established reader |
 |---|---|
@@ -76,9 +76,9 @@ Decided removals from the rule file — do not re-add any of them:
 
 ## How the reviewer reaches this file
 
-- Through its `rules.scope` membership, `hooks/lib/inject_chunk.py` packs the rule file whole into both QA agents' part slots at spawn.
+- Through its `rules.scope` membership, `hooks/lib/inject_chunk.py` delivers the rule file through both QA agents' part slots at spawn: by default one index line (path, purpose, when to read, section names), the whole file under `[hooks] scope_rules = "inline"`.
 - The reviewer body's pointers into it — `### Stage-2 plan-verification spawn` and `#### Template field notes` — name the section they land on and carry no Read instruction.
-- **Pointers, not mirrors**: each section stays single-sited in the rule file and already sits in the reviewer's context. A Read route would re-fetch it; a body mirror would add a drift pair.
+- **Pointers, not mirrors**: each section stays single-sited in the rule file. By default the index line tells the reviewer to Read the file; under inline delivery the section already sits in the reviewer's context. A Read route in the body would repeat either; a body mirror would add a drift pair.
 
 ## Shape caps
 
@@ -108,7 +108,7 @@ Decided removals from the rule file — do not re-add any of them:
   - Slot 1 delivers no plan-gate block — `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_LEFTOVERS` asserts the retired marker and lead reach no agent — so the rule file is the gate's only delivered copy.
 - Two readers take the whole body: `hooks/lib/inject_chunk.py` (`## How the reviewer reaches this file`) and `autoagent/daemon_cycle.py`, which excerpts it into its verify prompt.
   - The daemon treats an empty scope file as a failing verdict (`SCOPE_EMPTY_SIGNAL`): dieting is free; emptying is not.
-  - Growth moves the QA part count: after an edit, `python3 hooks/lib/inject_chunk.py --audit` should still report `events=none` for both QA agents.
+  - Growth moves the QA part count under inline delivery: after an edit, `python3 hooks/lib/inject_chunk.py --audit --mode inline` should still report `events=none` for both QA agents.
 - The remaining couplings are on the path spelling and the file's existence:
   - the `rules.scope` arrays in `agent-registry.json` — permitted values are the closed frozenset in `scripts/agent_lifecycle/registry_ops.py`, pinned by `scripts/test/test_agent_lifecycle_overhaul.py`.
   - the basename-to-matrix-row check in `hooks/validate-compliance-matrix.sh` — a `-maxdepth 1` enumeration over `scoped/`, which is why this companion needs no matrix row.

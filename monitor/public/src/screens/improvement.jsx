@@ -900,7 +900,7 @@ function CycleDecompositionRowI({ stats }) {
 	);
 }
 
-// autoagent/daemon_cycle.py UNLIMITED_AGENTS — the agent_cap a report carries when no cap was in force
+// autoagent/daemon_cycle_parts/cycle_records.py UNLIMITED_AGENTS — the agent_cap a report carries when no cap was in force
 const UNLIMITED_AGENT_CAP_I = 1_000_000;
 // a USD amount as the cycle report writes it: digits with at most two decimals
 const CYCLE_USD_PATTERN_I = /^\d{1,9}(\.\d{1,2})?$/;

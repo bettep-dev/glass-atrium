@@ -17,7 +17,7 @@ Companion to `scoped/scope-dev.md`, which carries DEV-agent-facing duties only. 
 |---|---|---|
 | the loading stanza's DEV roster | `scripts/agent_lifecycle/readers.py` → `parse_scope_dev_roster`, re-parsed by `stanza.py` | an `agent_scope`-anchored brace list |
 | the same brace list | `autoagent/lib/roster_merge.py` → `_get_markdown_slots` | exactly one brace-delimited list file-wide |
-| the whole file, as DEV rule text | `hooks/lib/inject_chunk.py`, via each DEV row's `rules.scope` | heading boundaries |
+| the whole file: one index line of its section names by default, DEV rule text in print under `[hooks] scope_rules = "inline"` | `hooks/lib/inject_chunk.py`, via each DEV row's `rules.scope` | heading boundaries |
 | the first-link question's quoted sentence | `hooks/test/enforce-workflow-verify-stage-firstlink.bats` vs `FIRST_LINK_LITERAL` | `### Extraction constraints (the first-link question)` |
 | the style_ref, minimalism and non-waiver lead lines | `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_BLOCKS` | each anchor on one line, that line in no other member file |
 | the premise-audit lead | `skills/glass-atrium-ops-orchestrator.md` → `PREMISE_AUDIT_Q` | byte-identical with `scoped/scope-qa.md`; no scan reads it |
@@ -29,7 +29,7 @@ Companion to `scoped/scope-dev.md`, which carries DEV-agent-facing duties only. 
 - `parse_scope_dev_roster`: an absent list raises `ReaderError`/`StanzaError` and aborts the lifecycle add/delete.
   - Keep the stanza's `> **Inherits**:` and `> **See**:` lines brace-free, so the single-brace-list invariant holds.
 - `_get_markdown_slots`: its regex does not require the `agent_scope` prefix, so a second brace list anywhere makes the updater refuse the whole file at deploy and strand every unrelated edit in it.
-- `inject_chunk.py`: it packs whole sections into capped parts; a section too large for one part is named in an oversize marker instead of delivered. No `AGENT-INJECT` marker or extraction range applies.
+- `inject_chunk.py`: by default it prints one index line that names the file's sections. Under `[hooks] scope_rules = "inline"` it packs whole sections into capped parts; a section too large for one part is named in an oversize marker instead of delivered. No `AGENT-INJECT` marker or extraction range applies.
 - `advisory-preedit-facts.sh`: bound on `Stop` through `lib/ga-env.sh` → `EXPECTED_HOOK_BINDINGS`, not `settings.template.json`.
 - `validate-compliance-matrix.sh`: the scan is depth-1, so this companion, in a subdirectory, needs no matrix row.
 - Rule-file pointers here: one each under `## DEV Agent Fleet Governance [DEV+ORCHESTRATOR+META]` and `## Sprint Contract Gate [DEV+QA]`, the two externally-cited stub headings.
@@ -50,7 +50,7 @@ The suite runs a `sed` line range over the rule file, then pulls the backticked 
 
 ### Retired slot-1 blocks — what remains in the rule file
 
-- No slot-1 block reads the rule file: DEV agents receive it whole through the part slots by `rules.scope` membership.
+- No slot-1 block reads the rule file: DEV agents receive it through the part slots by `rules.scope` membership — one index line by default, the whole file under `[hooks] scope_rules = "inline"`.
   - The retirement rests on the overflow audit and the degraded-mode warning: `rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`.
 - Keep the style_ref emit bullet lead and the minimalism lead's words before its parenthetical.
   - Why: `hooks/test/inject-scope-rules-nodrop.bats` → `RETIRED_NEEDLES` asserts them absent from slot 1, and the check proves nothing once a phrase leaves the source.
@@ -268,6 +268,6 @@ Removed from the rule file, recorded so they are not re-derived as omissions:
 
 ## Leave-deleted verdicts here are dated, not closed
 
-- Every leave-deleted verdict in this companion, and in the audits behind it, was reasoned when a `scoped/` body reached no agent at spawn; the part slots now deliver this rule file whole to every DEV agent (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership vs. Delivery (per tier)`).
+- Every leave-deleted verdict in this companion, and in the audits behind it, was reasoned when a `scoped/` body reached no agent at spawn; the part slots now deliver this rule file to every DEV agent — by default as an index line the agent follows by reading the file, whole under `[hooks] scope_rules = "inline"` (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership vs. Delivery (per tier)`).
   - Re-examine a leave-deleted verdict against current delivery before relying on it.
 - Relocating a duty into an agent body to route around a delivery gap stays FORBIDDEN: it manufactures body-versus-rule-file drift.

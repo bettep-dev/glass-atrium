@@ -35,7 +35,7 @@ Corpus-maintenance companion. The agent never reads this file; the body holds ag
 
 - host: `core-outcome-record.md` → Result-selection criterion and Role → Allowed task_types (`review`) · `GLASS_ATRIUM_GLOBAL_RULES.md` → Verified References (anchor by symbol).
 - slot 1: the emit-format block; `BUDGET_ANALYSIS_AGENTS` (read bounding); `WIKI_UNTRUSTED_AGENTS` (raw-store data clause).
-- part slots: the `rules.scope` and `rules.shared` files of the reviewer's `agent-registry.json` row, whole.
+- part slots: the `rules.scope` and `rules.shared` files of the reviewer's `agent-registry.json` row — by default each large file as an index line with its core sections in print, every file whole under `[hooks] scope_rules = "inline"`.
 
 ## Decisions worth keeping
 

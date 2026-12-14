@@ -469,7 +469,7 @@ export interface ImprovementLearningLogRow {
   last_transition_at: string | null; // ISO8601 UTC
   last_transition_reason: string | null;
   // True when the row carries no metric key — the daemon's intake skips it every
-  // cycle (daemon_cycle.py NO_METRIC_KEY_EVAL). Key-only like the skip itself, so it
+  // cycle (daemon_cycle_parts/park_reasons.py NO_METRIC_KEY_EVAL). Key-only like the skip itself, so it
   // is independent of status and of the registry gate. A schema without the
   // metric_key column reads every row as keyless, as the intake does.
   intake_skipped: boolean;
