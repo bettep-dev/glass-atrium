@@ -270,7 +270,7 @@ describe("the board draws its lanes only when some lane holds a suggestion", () 
       const lines = findAll(tree, (el) => el.type === sandbox.window.UI.EmptyState);
       assert.equal(findAll(tree, (el) => el.type === sandbox.KanbanColumnI).length, row.lanes);
       assert.equal(lines.length, row.lines);
-      for (const line of lines) assert.equal(line.props.hint, undefined, "the empty board states one line, no hint");
+      for (const line of lines) assert.match(String(line.props.hint), /^[A-Z][^.]*\.$/, "the empty board states its title over one sentence");
     });
   }
 });

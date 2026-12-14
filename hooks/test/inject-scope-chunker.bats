@@ -50,6 +50,12 @@ setup() {
   ROOT="${BATS_TEST_TMPDIR}/root"
   SINK="${BATS_TEST_TMPDIR}/chunk.diag.log"
   mkdir -p "${ROOT}/scoped"
+  # This suite owns the packer, the cap and the seam, and its fixtures are sized against the
+  # printed delivery: a document over the whole-print threshold is one index line in the default
+  # mode, which packs nothing. The mode is stated here, for the core and for every wrapper a test
+  # starts, so the suite measures that delivery whatever the default is and whatever the caller's
+  # environment or config.toml says. inject-scope-reference.bats owns the mode itself.
+  export GA_CHUNK_SCOPE_RULES=inline
 }
 
 # Run the core against the fixture root. Args: the core's own flags.
@@ -178,13 +184,17 @@ core, cap = sys.argv[1], int(sys.argv[2])
 root = os.environ["GA_CHUNK_RULES_ROOT"]
 agents = sorted(json.load(open(os.path.join(root, "agent-registry.json")))["agents"])
 bad = []
-for agent in agents:
-    out = subprocess.run([sys.executable, core, "--agent", agent, "--plan"],
-                         capture_output=True, text=True).stdout
-    plan = json.loads(out)
-    for index, units in enumerate(plan["units"], start=1):
-        if units > cap:
-            bad.append("%s part %d = %d" % (agent, index, units))
+# The cap is the channel's, not a mode's: both deliveries are measured.
+for mode in ("inline", "reference"):
+    for agent in agents:
+        out = subprocess.run([sys.executable, core, "--agent", agent, "--plan", "--mode", mode],
+                             capture_output=True, text=True).stdout
+        plan = json.loads(out)
+        if plan["mode"] != mode:
+            bad.append("%s planned %s for --mode %s" % (agent, plan["mode"], mode))
+        for index, units in enumerate(plan["units"], start=1):
+            if units > cap:
+                bad.append("%s %s part %d = %d" % (agent, mode, index, units))
 print("AGENTS=%d" % len(agents))
 print("BAD=%s" % (";".join(bad) or "none"))
 PY

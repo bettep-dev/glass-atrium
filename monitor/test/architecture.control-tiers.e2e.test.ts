@@ -70,7 +70,7 @@ const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 soli
   .fs-meta { font-size: var(--fs-meta); line-height: 1.4; } .rotate-90 { transform: rotate(90deg); }`;
 
 // reference atoms the System map controls must match
-const REFERENCES = `<button id="ref-btn-icon" type="button" class="btn icon"><svg width="14" height="14"></svg></button>
+const REFERENCES = `<button id="ref-btn-icon" type="button" class="btn icon"><svg width="16" height="16"></svg></button>
   <button id="ref-btn-sm" type="button" class="btn sm">Reset</button>
   <button id="ref-disclosure" type="button" class="group disclosure fs-meta"><span>Runs</span></button>`;
 const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body style="margin: 0;">

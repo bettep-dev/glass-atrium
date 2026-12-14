@@ -1,6 +1,6 @@
 // Task results controls on their DESIGN.md §7.15 tiers, measured in a real browser on the shipped tokens.css, base.css, the role-key
-// utilities and the screen's own style block, rendered from the shipped components: the ledger's page "Previous / Next" each keep one
-// box in every state, the Time sort control draws the drawer's small ghost button, a card head's own status reads as glyph and word
+// utilities and the screen's own style block, rendered from the shipped components: the ledger's page Previous / Next glyph buttons each
+// keep one 32 square in every state, as the drawer's record steps do, the Time sort control draws the small quiet button, a card head's own status reads as glyph and word
 // with no pill, and the Results filter bar holds still as a keyword lands, each trigger naming its value.
 // Runner: npx tsx --test test/outcomes.control-tiers.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
@@ -86,6 +86,7 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
   <div id="mid-page" style="width: 1170px; padding: 24px;">${getLedger(1)}</div>
   <div id="ledger-rows" style="width: 1170px; padding: 24px;">${LEDGER_WITH_ROWS}</div>
   <div id="drawer">${DRAWER}</div>
+  <div id="quiet-small"><button type="button" class="btn ghost sm">Show all</button></div>
   <div id="crosstab" style="width: 560px; padding: 24px;">${CROSSTAB}</div>
   <div id="attribution" style="width: 560px; padding: 24px;">${ATTRIBUTION}</div>
   <div id="channels" style="width: 560px; padding: 24px;">${CHANNELS}</div>
@@ -95,6 +96,8 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
 const LEDGER_BUTTON = (id: string, label: string) => `#${id} button[aria-label="${label} page"]`;
 const DRAWER_BUTTON = (label: string) => `#drawer .detail-nav button[aria-label="${label} record"]`;
 const LABELS = ["Previous", "Next"] as const;
+// the small quiet word button (.btn.ghost.sm) at rest → the variant a header's sort control draws
+const QUIET_SMALL = "#quiet-small > button";
 // the properties that make a button variant: its edge, fill, ink, type and box
 const VARIANT_PROPS = ["border-top-color", "border-top-width", "background-color", "color", "font-size", "font-weight", "padding-top", "padding-left", "height"] as const;
 
@@ -146,6 +149,18 @@ describe("each pagination button keeps one 32 box in every state", () => {
     });
   }
 
+  for (const label of LABELS) {
+    test(`ledger ${label} and the drawer's ${label} are glyph buttons: a 32 square, no word, named and titled with their words`, async () => {
+      for (const [selector, name] of [[LEDGER_BUTTON("mid-page", label), `${label} page`], [DRAWER_BUTTON(label), `${label} record`]] as const) {
+        const read = await page.$eval(selector, (el) => ({
+          text: el.textContent?.trim(), title: el.getAttribute("title"), glyphs: el.querySelectorAll("svg").length,
+          width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height,
+        }));
+        assert.deepEqual(read, { text: "", title: name, glyphs: 1, width: 32, height: 32 }, name);
+      }
+    });
+  }
+
   test("unavailable on the first page, Previous stays focusable and keeps its enabled box", async () => {
     const disabled = LEDGER_BUTTON("first-page", "Previous");
     assert.equal(await page.$eval(disabled, (el) => el.getAttribute("aria-disabled")), "true");
@@ -173,9 +188,9 @@ const readTextLeft = (selector: string): Promise<number> =>
   });
 
 // the header row it sits in stays 40: ui.row-geometry pins a sortable header row holding a 32px control
-describe("the ledger's Time header sorts through the drawer's small ghost button", () => {
-  test("it draws the drawer's Next variant and keeps one 32 box in every state", async () => {
-    assert.deepEqual(await readVariantIn(SORT_BUTTON, []), await readVariantIn(DRAWER_BUTTON("Next"), []));
+describe("the ledger's Time header sorts through the small quiet button", () => {
+  test("it draws the small quiet button's variant and keeps one 32 box in every state", async () => {
+    assert.deepEqual(await readVariantIn(SORT_BUTTON, []), await readVariantIn(QUIET_SMALL, []));
     assert.equal((await readBox(SORT_BUTTON)).height, 32);
     await assertBoxHeldAcrossStates(SORT_BUTTON);
   });

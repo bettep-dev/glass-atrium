@@ -144,12 +144,14 @@ port = 16146
 # ga:optional
 dispatch = false
 
-# How a spawned agent receives its scope rules. "inline" prints every rule document its registry row
-# names into the spawn. "reference" prints an index instead (each document's path, what it governs,
-# and the action it must be read before) and keeps in print only each document's core sections and
-# the documents too short to be worth listing; the agent opens a listed document when its entry applies.
-# Absent key → inline. Any other value → inline, reported by `glass-atrium doctor` and on
+# How a spawned agent receives its scope rules. "reference" prints an index (each document's path,
+# what it governs, and the action it must be read before) and keeps in print only each document's
+# core sections and the documents too short to be worth listing; the agent opens a listed document
+# when its entry applies. "inline" prints every rule document its registry row names into the spawn,
+# several times the text for an implementation agent.
+# Absent key → reference. Any other value → inline, reported by `glass-atrium doctor` and on
 # logs/inject-scope-chunk.diag.log. Read at every spawn: no re-wire and no new session needed.
-# `python3 ~/.glass-atrium/hooks/lib/inject_chunk.py --audit --mode reference` prints per-agent sizes.
+# `python3 ~/.glass-atrium/hooks/lib/inject_chunk.py --audit --mode inline` (or `--mode reference`)
+# prints per-agent sizes for a mode without changing this setting.
 # ga:optional
-scope_rules = "inline"
+scope_rules = "reference"

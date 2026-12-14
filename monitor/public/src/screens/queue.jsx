@@ -1701,9 +1701,9 @@ function isThreadSettledQ(thread) {
 // nothing in either part (spec §10): the empty queue, the account filter's no-match, or the ticked sessions' nothing
 function ListEmptyQ({ queue, items }) {
 	const { EmptyState } = window.UI;
-	if (items.length === 0) return <EmptyState message="Nothing is waiting for you" />;
-	if (queue.filter.profile) return <EmptyState kind="no-results" message="No items match these filters." onReset={() => queue.setFilter(DEFAULT_FILTER_Q)} />;
-	return <EmptyState message={getTickedEmptyQ(queue.sessions)} action={<button type="button" className="btn ghost sm" onClick={queue.sessions.clear}>Show all sessions</button>} />;
+	if (items.length === 0) return <EmptyState message="Nothing is waiting for you" hint="An item appears here when a session asks for you." />;
+	if (queue.filter.profile) return <EmptyState kind="no-results" hint="No items match these filters." onReset={() => queue.setFilter(DEFAULT_FILTER_Q)} />;
+	return <EmptyState message="Nothing in this selection" hint={getTickedEmptyQ(queue.sessions)} action={<button type="button" className="btn ghost sm" onClick={queue.sessions.clear}>Show all sessions</button>} />;
 }
 
 /**
@@ -3464,7 +3464,7 @@ function SessionsBodyQ({ queue, rows }) {
 		<>
 			<p id={RAIL_HINT_Q.ID} hidden>{RAIL_HINT_Q.TEXT}</p>
 			<AllSessionsBandQ rows={rows} sessions={sessions} notReceived={[...view.notReceived.values()].reduce((sum, count) => sum + count, 0)} />
-			{live.length === 0 && <EmptyState message="No connected sessions" />}
+			{live.length === 0 && <EmptyState message="No connected sessions" hint="A session appears here while it is connected." />}
 			{live.map((row) => <SessionRailRowQ key={row.id} row={row} view={view} sessions={sessions} />)}
 			{ended.length > 0 && <EndedBandQ rows={ended} isOpen={sessions.isEndedShown} onToggle={() => sessions.setEndedShown(!sessions.isEndedShown)} />}
 			{sessions.isEndedShown && ended.map((row) => <SessionRailRowQ key={row.id} row={row} view={view} sessions={sessions} />)}
@@ -3662,7 +3662,7 @@ function ThreadQ({ orders, names, pageNames, busy }) {
 // spec §10 → Order view, no entry in scope
 function ThreadEmptyQ({ names }) {
 	const { EmptyState } = window.UI;
-	return <EmptyState message={names.length === 0 ? "No orders yet" : `No orders to ${getNameListQ(names)} yet`} />;
+	return <EmptyState message={names.length === 0 ? "No orders yet" : `No orders to ${getNameListQ(names)} yet`} hint="An order appears here once you send one." />;
 }
 
 // opens at its end · stays there as orders are added only if it was there · an earlier page keeps the entries on screen where they are

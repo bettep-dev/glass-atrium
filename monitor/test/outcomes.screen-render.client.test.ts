@@ -364,10 +364,10 @@ describe("a block's own status is the shared head Status on its title's line", (
 describe("an empty ledger names the window when no filter is applied, and leaves the reset to the filter bar when one is", () => {
   const onResetFilter = () => undefined;
   const rows = [
-    { name: "no filter, the 30-day window", filter: { days: 30 }, includeAll: false, text: "No task results in the last 30 days.", canReset: false },
-    { name: "no filter, the 7-day window", filter: { days: 7 }, includeAll: false, text: "No task results in the last 7 days.", canReset: false },
-    { name: "an agent filter", filter: { days: 30, agent: "glass-atrium-dev-front" }, includeAll: false, text: "No records match these filters.", canReset: false },
-    { name: "the include-all toggle", filter: { days: 30 }, includeAll: true, text: "No records match these filters.", canReset: false },
+    { name: "no filter, the 30-day window", filter: { days: 30 }, includeAll: false, text: "No task results None were recorded in the last 30 days.", canReset: false },
+    { name: "no filter, the 7-day window", filter: { days: 7 }, includeAll: false, text: "No task results None were recorded in the last 7 days.", canReset: false },
+    { name: "an agent filter", filter: { days: 30, agent: "glass-atrium-dev-front" }, includeAll: false, text: "No results No records match these filters.", canReset: false },
+    { name: "the include-all toggle", filter: { days: 30 }, includeAll: true, text: "No results No records match these filters.", canReset: false },
   ];
   for (const row of rows) {
     test(row.name, async () => {
@@ -778,7 +778,7 @@ describe("the Record attribution head names the missing-report level with no rat
       }
       if (row.title) assert.ok(String(absent[0]?.props.title).includes(row.title), "the failed read's own cause is in the title");
       if (row.isBodyEmpty !== undefined) {
-        const isBodyEmpty = /No attributed runs in this period/.test(collectText(tree));
+        const isBodyEmpty = /No attributed runs/.test(collectText(tree));
         assert.equal(isBodyEmpty, row.isBodyEmpty, "the head reads None exactly when the body reads the window as empty");
       }
     });

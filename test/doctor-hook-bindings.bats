@@ -785,6 +785,9 @@ drop_all_part_groups() {
   for ((i = 0; i < 200; i++)); do
     printf '## S%d\n%s\n\n' "${i}" "${section}" >>"${GA_SANDBOX}/scoped/probe.md"
   done
+  # Slot overflow is a property of the printed delivery: by reference this document is one index
+  # line. The install under inspection states the mode whose plan the row is about.
+  printf '[hooks]\nscope_rules = "inline"\n' >"${GA_SANDBOX}/config.toml"
   run_doctor_ga_sandbox
   [[ "${output}" == *"source demand at or above the 110000-unit soft envelope"* ]] || {
     echo "no envelope warn for an over-envelope member set: ${output}"
@@ -804,6 +807,22 @@ drop_all_part_groups() {
   }
   [[ "${output}" == *"recoverable by Read, not lost"* ]] || {
     echo "the overflow warn overstates the loss: ${output}"
+    return 1
+  }
+  # The same corpus with no setting: the doctor audits the plan a spawn receives, and the default
+  # plan lists the document, so it needs one part and no slot is short.
+  if ga_guard_path "${GA_SANDBOX}"; then
+    rm -f -- "${GA_SANDBOX:?}/config.toml"
+  else
+    return 1
+  fi
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"scope rules are delivered by reference (source=default)"* ]] || {
+    echo "the default mode was not named: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"available slot(s)"* ]] || {
+    echo "the default delivery reported a slot overflow for a listed document: ${output}"
     return 1
   }
 }
@@ -834,23 +853,38 @@ drop_all_part_groups() {
   }
 }
 
-# The delivery mode is the core's to resolve; the doctor reports what it resolved. A default install
-# must read exactly as it did before the mode existed, so the inline arm asserts SILENCE.
-@test "split channel: the delivery mode is silent for inline, named for reference, a warn for a non-mode" {
+# The delivery mode is the core's to resolve; the doctor reports what it resolved and where it was
+# set, so an install that never set the key reads apart from one that carries an explicit value.
+@test "split channel: the delivery mode is named with its source, and a non-mode is a warn" {
   make_ga_sandbox
   write_chunk_registry
   write_full_settings
   mkdir -p "${GA_SANDBOX}/scoped"
   printf '## S0\nbody\n' >"${GA_SANDBOX}/scoped/probe.md"
   run_doctor_ga_sandbox
-  [[ "${output}" != *"delivered by reference"* && "${output}" != *"scope-rule delivery mode"* ]] || {
-    echo "an install with no setting reported a delivery mode: ${output}"
+  [[ "${output}" == *"ok   : scope rules are delivered by reference (source=default)"* ]] || {
+    echo "an install with no setting did not report the default mode: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"printed in full"* && "${output}" != *"scope-rule delivery mode"* ]] || {
+    echo "an install with no setting reported another mode as well: ${output}"
     return 1
   }
   printf '[hooks]\nscope_rules = "reference"\n' >"${GA_SANDBOX}/config.toml"
   run_doctor_ga_sandbox
   [[ "${output}" == *"ok   : scope rules are delivered by reference (source=${GA_SANDBOX}/config.toml)"* ]] || {
     echo "the reference mode was not named with its source: ${output}"
+    return 1
+  }
+  # An explicit inline is a valid choice: named, never a warn.
+  printf '[hooks]\nscope_rules = "inline"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : scope rules are printed in full (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "an explicit inline was not named with its source: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"delivered by reference"* && "${output}" != *"scope-rule delivery mode"* ]] || {
+    echo "an explicit inline was reported as another mode or as a fault: ${output}"
     return 1
   }
   printf '[hooks]\nscope_rules = "on"\n' >"${GA_SANDBOX}/config.toml"

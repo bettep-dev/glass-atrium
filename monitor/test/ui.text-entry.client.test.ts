@@ -4,7 +4,7 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
@@ -45,6 +45,33 @@ describe("a machine string is typed as written", () => {
 test("a bar's search field offers no earlier entry over the rows, flags no word, and shows Search on a phone's action key", () => {
   const field = getField((UI.BarSearch as Component)({ label: "Search runs", value: "", onChange: noop }));
   assert.deepEqual(pick(field, ["type", "autoComplete", "spellCheck", "enterKeyHint"]), { type: "search", autoComplete: "off", spellCheck: false, enterKeyHint: "search" });
+});
+
+describe("a search field's placeholder ends with an ellipsis", () => {
+  const SRC = resolve(PUBLIC, "src");
+  const listJsx = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = resolve(dir, entry.name);
+    if (entry.isDirectory()) return listJsx(path);
+    return entry.name.endsWith(".jsx") ? [path] : [];
+  });
+
+  test("the atom's own placeholder is Search… when the caller names none", () => {
+    assert.equal(getField((UI.BarSearch as Component)({ label: "Search runs", value: "", onChange: noop })).placeholder, "Search…");
+    assert.equal(getField((UI.BarSearch as Component)({ label: "Keyword search", value: "", onChange: noop, placeholder: "Search summary, lesson, concerns…" })).placeholder,
+      "Search summary, lesson, concerns…");
+  });
+
+  test("every search field a screen draws names a placeholder that ends with the one-character ellipsis", () => {
+    const placeholders = listJsx(SRC).flatMap((path) => {
+      const source = readFileSync(path, "utf8");
+      // a screen's search field is the shared atom; a raw type="search" input outside it has no rule to follow
+      const raw = [...source.matchAll(/<input\b[^>]*type="search"[^>]*>/g)].filter(() => !path.endsWith("/ui.jsx")).map(() => `${path}: raw search input`);
+      const named = [...source.matchAll(/<BarSearch\b[\s\S]*?\/>/g)].map((m) => m[0].match(/placeholder="([^"]*)"/)?.[1] ?? "Search…");
+      return [...raw, ...named];
+    });
+    assert.deepEqual(placeholders.sort(), ["Search summary, lesson, concerns…", "Search…"]);
+    for (const text of placeholders) assert.match(text, /[^.…]…$/, `${text} ends with one ellipsis character`);
+  });
 });
 
 describe("the browser's own bars take the page ground", () => {
