@@ -42,7 +42,7 @@ setup() {
   # shellcheck source=../scripts/lib/atrium-config.sh
   source "${GA}/scripts/lib/atrium-config.sh"
   SANDBOX="$(mktemp -d -t ga-auth-quota.XXXXXX)"
-  # the daemon_cycle.py auth-signature set, verbatim from the launcher.
+  # the autoagent/daemon_cycle_parts auth-signature set, verbatim from the launcher.
   AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
   unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
   GA_AUTH_DAEMON_CONFIG="${SANDBOX}/daemon-config.json"

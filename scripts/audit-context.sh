@@ -309,4 +309,12 @@ PY
 export CLAUDE_AUDIT_ROOT="${CLAUDE_ROOT}"
 export CLAUDE_AUDIT_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_AUDIT_OUT_PATH="${OUT_PATH}"
-python3 -c "${py_src}"
+# The measurement imports PyYAML: it starts under the install's pinned environment when there is
+# one, else under python3 (lib/ga-python.sh beside this script).
+pkg_python="python3"
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+  source "${BASH_SOURCE[0]%/*}/lib/ga-python.sh"
+  pkg_python="$(ga_python_bin)"
+fi
+"${pkg_python}" -c "${py_src}"

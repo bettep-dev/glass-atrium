@@ -215,7 +215,7 @@ calls() { cat "${CALLS}"; }
   stub_apt_host
   deps ga_apt_missing_set
   [[ "${status}" -eq 0 ]]
-  [[ "${output}" == $'postgresql\npostgresql-contrib\nsqlite3\ntmux\njq\ngit\ncurl\nlsof\nrsync\npython3\npython3-pip' ]] || {
+  [[ "${output}" == $'postgresql\npostgresql-contrib\nsqlite3\ntmux\njq\ngit\ncurl\nlsof\nrsync\npython3\npython3-venv\npython3-pip' ]] || {
     echo "${output}"
     return 1
   }
@@ -244,21 +244,52 @@ calls() { cat "${CALLS}"; }
   }
 }
 
-@test "apt set: pip is added only when a python library is missing and pip cannot run" {
+@test "apt set: python3-venv and pip are added only while the python step has work and lacks them" {
   stub_uname Linux
   stub_apt_host
   provisioned_host
+  # python3 with no importable library; the words in STATE/python_has switch the two capabilities on.
   stub python3 '
     case "$*" in
-      "-m pip --version") [[ -e "${STATE}/pip" ]] ;;
+      "-m pip --version") grep -qw pip "${STATE}/python_has" ;;
+      "-c import venv, ensurepip") grep -qw venv_module "${STATE}/python_has" ;;
       -c*) exit 1 ;;
       *) exit 0 ;;
     esac'
+  # name | capabilities present | expected set (space-joined)
+  local rows=(
+    'no venv module, no pip||python3-venv python3-pip'
+    'pip only|pip|python3-venv'
+    'venv module only|venv_module|python3-pip'
+    'both|venv_module pip|'
+  )
+  local row name have want
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name have want <<<"${row}"
+    printf '%s\n' "${have}" >"${STATE}/python_has"
+    deps ga_apt_missing_set
+    [[ "$(printf '%s' "${output}" | tr '\n' ' ' | sed 's/ $//')" == "${want}" ]] || {
+      echo "${name}: got [${output}], expected [${want}]"
+      return 1
+    }
+  done
+}
+
+@test "apt set: a working user-site install on a python3 without the venv module asks for python3-venv" {
+  stub_uname Linux
+  stub_apt_host
+  provisioned_host
+  # every library imports, pip runs, but no environment can be built yet
+  stub python3 '
+    case "$*" in
+      "-c import venv, ensurepip") exit 1 ;;
+      *) exit 0 ;;
+    esac'
   deps ga_apt_missing_set
-  [[ "${output}" == "python3-pip" ]]
-  touch "${STATE}/pip"
-  deps ga_apt_missing_set
-  [[ -z "${output}" ]]
+  [[ "${output}" == "python3-venv" ]] || {
+    echo "${output}"
+    return 1
+  }
 }
 
 @test "manual set: apt leaves only Node.js 24+ and bun to the user" {
@@ -324,7 +355,7 @@ calls() { cat "${CALLS}"; }
     echo "${output}"
     return 1
   }
-  [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-pip" ]]
+  [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
   [[ "${lines[1]}" == *"(sudo systemctl start postgresql)" ]]
   [[ "${lines[2]}" == "create the PostgreSQL superuser role tester if it is missing (as the postgres system user)" ]]
 }
@@ -372,8 +403,8 @@ stage_postgresql() {
   run calls
   [[ "${lines[0]}" == "sudo apt-get update" ]]
   [[ "${lines[1]}" == "apt-get[frontend=] update" ]]
-  [[ "${lines[2]}" == "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-pip" ]]
-  [[ "${lines[3]}" == "apt-get[frontend=noninteractive] install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-pip" ]]
+  [[ "${lines[2]}" == "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
+  [[ "${lines[3]}" == "apt-get[frontend=noninteractive] install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
   [[ "${output}" == *"sudo systemctl start postgresql"* ]]
   [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -v rolename=tester -q"* ]]
   [[ -e "${STATE}/role" ]]

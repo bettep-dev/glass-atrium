@@ -275,6 +275,21 @@ update_require_tools() {
   [[ "${missing}" -eq 0 ]] || update_die "missing required tool(s) — install and retry"
 }
 
+# Interpreter for the updater's starts that import psycopg (the dual-write helper, the daemon
+# cycle's backfill mode): the install's pinned environment when it has one, else python3 — the
+# shared resolver beside the running updater (lib/ga-python.sh). The updater's own
+# standard-library starts keep python3.
+update_get_pkg_python() {
+  local resolver="${_update_script_dir}/lib/ga-python.sh"
+  if [[ -n "${_update_script_dir}" && -r "${resolver}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+    source "${resolver}"
+    ga_python_bin
+  else
+    printf 'python3\n'
+  fi
+}
+
 # Refuse the WHOLE run when a files[] entry or modes key escapes the install root.
 # Per-key skip is wrong here, unlike the retired sweep: a skipped files[] row leaves a
 # partial install and a skipped modes row a wrong mode. Keys travel NUL-delimited so a
@@ -614,7 +629,7 @@ update_emit_resolved_records() {
       GA_REC_HUNKS="${hunks}" GA_REC_DROPPED="${dropped}" GA_REC_ADDED="${added}" \
       GA_REC_REGIONS="${regions}" GA_REC_DIFF="${diff_file}" GA_REC_LANDED="${landed}" \
       GA_REC_DROPPED_TEXT="${dropped_text}" GA_REC_NEEDS_LLM="${needs_llm}" \
-      python3 -c "${_UPDATE_PROPOSAL_PY}" | python3 "${helper}" >/dev/null 2>&1; then
+      python3 -c "${_UPDATE_PROPOSAL_PY}" | "$(update_get_pkg_python)" "${helper}" >/dev/null 2>&1; then
       update_log "  resolved-gap discard recorded → core.autoagent_proposals (${target}, landed=${landed})"
     else
       update_log "WARN: could not record the resolved-gap discard for ${target} — this discard is stderr-only (deploy continues)"
@@ -2892,8 +2907,9 @@ update_wire_hooks_post_apply() {
 # Post-apply `npm ci` / `prisma generate` on an apply-set trigger or a self-heal need
 # (update_get_monitor_heal): a release ships a new package-lock or schema but never node_modules
 # or the git-ignored generated client, and the build's tsc fails on them yet still emits dist/server.
-#   * Registry reach — the updater's only one: this `npm ci`, stdin closed, fetch-bounded,
-#     never `npx`; the bounds miss the postinstall (playwright install chromium).
+#   * Registry reach — the updater's only npm one: this `npm ci`, stdin closed, fetch-bounded,
+#     never `npx`; the bounds miss the postinstall (playwright install chromium). The python
+#     environment re-sync (update_sync_python_env) is the one PyPI reach.
 #   * Never-installed monitor (no node_modules) → the heal's case (update_get_monitor_heal).
 #   * prisma.config.ts reads DATABASE_URL + SHADOW_DATABASE_URL through env(), which throws when
 #     unset → generate needs monitor/.env, though no DB connection; GA_SKIP_DB_SETUP never skips
@@ -3139,7 +3155,7 @@ update_run_unadjudicated_backfill() {
   fi
   reports="$(apply_lock_get_reports_dir)"
   update_log "migrate: running the unadjudicated backfill (${reports})"
-  python3 "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
+  "$(update_get_pkg_python)" "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
   update_log_backfill_rc "${rc}"
 }
 
@@ -3854,6 +3870,51 @@ update_run_pg_harden() (
   source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
   ga_pg_harden
+)
+
+# Re-sync an EXISTING pinned python environment (lib/ga-deps.sh, <runtime root>/venv) to the applied
+# release's pins: a release that moves a pin leaves the environment holding the old versions, and an
+# environment whose interpreter no longer runs gets rebuilt. Its own pip installs the pins from PyPI,
+# stdin closed. An install with NO environment is left exactly as it is — packages in the user site
+# keep working through the resolver's python3 fallback, and building an environment stays the
+# install step's consented work ('glass-atrium bootstrap'). Never fails the update: the files are
+# applied, and a failed re-sync is logged with its remedy while the old versions stay in use.
+update_sync_python_env() {
+  local root venv state rc=0
+  root="$(update_ga_root)"
+  [[ -f "${root}/lib/ga-deps.sh" && -r "${root}/scripts/lib/ga-python.sh" ]] || return 0
+  venv="$(
+    # shellcheck source=/dev/null
+    source "${root}/scripts/lib/ga-python.sh" && ga_python_venv_dir
+  )" || venv=""
+  # no environment (the common case, and every install that predates it): nothing to load or probe
+  if [[ -z "${venv}" || (! -e "${venv}" && ! -L "${venv}") ]]; then return 0; fi
+  state="$(update_run_python_env "${root}" ga_python_env_state 2>/dev/null)" || state=""
+  case "${state}" in
+    venv-stale | venv-broken) ;;
+    *) return 0 ;;
+  esac
+  update_log "python environment: does not hold the release's pinned versions (${state}) — re-syncing with its own pip from PyPI"
+  update_ticker_start
+  update_run_python_env "${root}" ga_python_env_install </dev/null || rc=$?
+  update_ticker_stop
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "python environment: WARN — the re-sync did not complete (rc=${rc}; PyPI unreachable?); run '${root}/glass-atrium bootstrap' from a terminal, then '${root}/glass-atrium doctor'"
+    return 0
+  fi
+  update_log "python environment: re-synced to the release's pins"
+}
+
+# One lib/ga-deps.sh function ($2) from install root $1 in an isolated subshell (ga-env.sh's readonly
+# globals stay out), rc 1 when the engine cannot load.
+update_run_python_env() (
+  trap - ERR
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
+  # shellcheck source=/dev/null
+  source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
+  ga_init_env "${1}" >/dev/null 2>&1 || exit 1
+  "${2}"
 )
 
 # Re-deploy + reload EVERY resident (already-loaded) com.glass-atrium.* launchd job whose
@@ -5020,6 +5081,10 @@ update_run() {
   # Step 8.5 — refresh the monitor dependencies / Prisma client BEFORE migrate (so it runs
   # the CLI the release pins) and before the build — see update_install_monitor_deps.
   update_install_monitor_deps
+
+  # Step 8.6 — re-sync an existing pinned python environment to the release's pins, before the
+  # daemons restart onto it — see update_sync_python_env. Report-only on failure.
+  update_sync_python_env
 
   # Step 9 — apply PENDING Prisma migrations. Position is load-bearing: AFTER the
   # verified file apply (so the new migration directories are on disk) and BEFORE

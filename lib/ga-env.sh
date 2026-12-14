@@ -10,6 +10,14 @@ source "${BASH_SOURCE[0]%/*}/../scripts/lib/path-guard.sh" || {
   return 1
 }
 
+# The interpreter resolver for the starts that import psycopg or PyYAML (ga_python_bin); the same one
+# copy the hooks, the daemons and lib/ga-deps.sh read.
+# shellcheck source=scripts/lib/ga-python.sh
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" || {
+  printf "%s\n" "FATAL: cannot source the interpreter resolver: ${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" >&2
+  return 1
+}
+
 # [1] idempotency sentinel + ga_init_env
 # The ONLY function that runs `readonly`. Assigns ALL shared constants + run-mode flag DEFAULTS (flags stay
 # plain/non-readonly so the caller's parse_args can set them). Idempotent: a second call (re-source /

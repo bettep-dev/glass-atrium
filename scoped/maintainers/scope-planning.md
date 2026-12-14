@@ -11,7 +11,7 @@ Corpus-maintenance companion to that rule file. Nothing here is delivered to an 
 
 ## Delivery status
 
-- The rule file reaches glass-atrium-intel-planner whole at spawn through the part slots, selected by its `agent-registry.json` row (`rules.scope`).
+- The rule file reaches glass-atrium-intel-planner at spawn through the part slots, selected by its `agent-registry.json` row (`rules.scope`): by default an index line plus its `## Absolute Rules` section in print, the whole file under `[hooks] scope_rules = "inline"`.
   - Mechanism: `rules/glass-atrium/core-compliance-matrix.md` → `### Membership vs. Delivery (per tier)`.
   - `scoped/scope-report.md` is not in that row.
 - A planner-body passage restating a rule-file duty is a redundant mirror — reduce it to a pointer plus the planner-only delta, the shape the body's Ambiguity Gate and claim-marking passages carry.
@@ -28,7 +28,7 @@ Corpus-maintenance companion to that rule file. Nothing here is delivered to an 
 
 | Reader | Reads | Consequence of breaking it |
 |---|---|---|
-| glass-atrium-intel-planner, at spawn | the whole file, as its Tier-2 rule text | the rule leaves the planner's context |
+| glass-atrium-intel-planner, at spawn | its Tier-2 rule text: an index line plus `## Absolute Rules` by default, the whole file under inline delivery | the rule leaves the planner's context |
 | `scripts/test/doctrine-budget-parity.bats` | `## Pre-drawing Doctrine [PLANNING]`: heading, non-empty body, the literal `scope-report.md`, any restated cap | an absent or emptied section reds the row; a restated cap diverging from the report SoT reds it too |
 | `autoagent/daemon_cycle.py` | the whole file, excerpted as the `C3` axis of the rule-improvement verify prompt | an empty file directs `C3: FAIL`; a rename or a move out of `scoped/` breaks its agent→scope-file map |
 | `scripts/agent_lifecycle/registry_ops.py` | the path, as the PLANNING scope file | a rename or move breaks its scope→file map |

@@ -554,7 +554,7 @@ build_step_plan() {
     uninstall)
       # run_uninstall body: manifest containment gate → launchd teardown → detached-daemon stop →
       # remote access keys + device rows → DB drop →
-      # node_modules removal → manifest-link removal → orphan sweep → empty-dir
+      # node_modules removal → python environment removal → manifest-link removal → orphan sweep → empty-dir
       # cleanup → update-state teardown → hook un-wire → shell-rc PATH-line removal. The engine's queue MCP
       # unregistration asks at a terminal, so the menu asks it after this plan (tui_queue_mcp_gate).
       # launchd teardown runs FIRST, then the detached-daemon stop reaches the tmux
@@ -576,6 +576,7 @@ build_step_plan() {
         "Remove remote access keys"
         "Drop databases"
         "Remove node_modules"
+        "Remove Python environment"
         "Remove manifest symlinks"
         "Sweep orphan symlinks"
         "Remove empty directories"
@@ -591,6 +592,7 @@ build_step_plan() {
         "Removing remote access keys…"
         "Dropping databases…"
         "Removing node_modules…"
+        "Removing Python environment…"
         "Removing manifest symlinks…"
         "Sweeping orphan symlinks…"
         "Removing empty directories…"
@@ -606,6 +608,7 @@ build_step_plan() {
         "ga_remote_uninstall"
         "drop_databases"
         "remove_node_modules"
+        "remove_python_venv"
         "remove_manifest_links"
         "sweep_orphans"
         "remove_empty_dirs"

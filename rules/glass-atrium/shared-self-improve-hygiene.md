@@ -106,7 +106,7 @@ Every sanctioned suppression in the enforced scope carries an adjacent annotatio
 | removes prose OR touches a hook (a conversion/subtraction patch) | no warning |
 
 - **Never fail-closed-reject on a match** — false-blocking the learning loop is the worse failure.
-- **Ownership**: the detector lives in `daemon_cycle.py` (DEV-owned); this table is the criteria SoT.
+- **Ownership**: the detector lives in `autoagent/daemon_cycle_parts/pre_verify_text.py` (DEV-owned); this table is the criteria SoT.
 
 ## Apply-Side Rollback Contract [DEV]
 

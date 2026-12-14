@@ -120,6 +120,7 @@ ga_cmd_pg_create_role() { printf 'rec_ok\n'; }
 ga_cmd_claude_cli_install() { printf 'rec_ok\n'; }
 ga_cmd_fakechat_install() { printf 'rec_ok\n'; }
 ga_cmd_marketplace_add() { printf 'rec_ok\n'; }
+ga_cmd_python_env() { printf 'rec_ok\n'; }
 ga_cmd_python_libs_user() { printf 'rec_ok\n'; }
 ga_cmd_python_libs_break_system() { printf 'rec_ok\n'; }
 rec_ok() { return 0; }

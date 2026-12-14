@@ -517,6 +517,15 @@ REVIEW_ACTOR="${REVIEW_ACTOR_FLIP}"
 # daemon_cycle.py path for the regen call (env-overridable for test isolation).
 # Default is facade-safe: SCRIPT_DIR is the realpathed self dir (real tree).
 DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
+# Interpreter for the daemon_cycle.py and status-backfill starts below, which import psycopg: the
+# install's pinned environment when it has one, else python3 (scripts/lib/ga-python.sh). The
+# standard-library starts in this file keep their own python3.
+PKG_PYTHON="python3"
+if [[ -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+    . "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
+    PKG_PYTHON="$(ga_python_bin)"
+fi
 # Graduation's verified expectations (daemon_cycle._get_graduation_expectations): the sha256 of
 # the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
 # Set → the single proposal is applied only when the row read here still holds that diff and its
@@ -1690,7 +1699,7 @@ assert_removal_evidence() {
     # Loud read (same contract as the landing-zone guard above): no absorption on
     # the python call, so a crash aborts rather than passing through.
     local evidence
-    evidence="$(printf '%s' "${diff}" | python3 "${DAEMON_CYCLE_PY}" \
+    evidence="$(printf '%s' "${diff}" | "${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" \
         --removal-evidence --target "${target}")"
 
     local header verdict live count
@@ -2950,7 +2959,7 @@ get_parked_guard_verdict() {
         guard_args+=(--reject-parked)
     fi
     local guard_out guard_rc
-    if guard_out="$(printf '%s\n' "${PATCH_ROWS[@]}" | python3 "${DAEMON_CYCLE_PY}" "${guard_args[@]}")"; then
+    if guard_out="$(printf '%s\n' "${PATCH_ROWS[@]}" | "${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" "${guard_args[@]}")"; then
         guard_rc=0
     else
         guard_rc=$?
@@ -3005,7 +3014,7 @@ set_parked_verdict() {
     fi
     local verdict interpreter
     if ! verdict="$(get_parked_guard_verdict)"; then
-        interpreter="$(command -v python3)"
+        interpreter="$(command -v "${PKG_PYTHON:-python3}")"
         printf '[daemon-apply] FATAL: parked-pattern guard gave no verdict (interpreter=%s daemon_cycle=%s) — applying nothing this run\n' \
             "${interpreter}" "${DAEMON_CYCLE_PY}" >&2
         emit_abort_row 'parked-pattern guard' parked_guard_abort_row
@@ -3427,7 +3436,7 @@ run_regen_for_single() {
     # daemon_cycle exit: 0 regenerated/already_applied · 1 invalid/unrecoverable ·
     # 2 bad args. We branch on the JSON `action` (authoritative verdict), NOT the
     # exit code; the code is captured only for the log.
-    if dc_out="$(python3 "${DAEMON_CYCLE_PY}" "${dc_args[@]}")"; then
+    if dc_out="$("${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" "${dc_args[@]}")"; then
         dc_rc=0
     else
         dc_rc=$?
@@ -3586,7 +3595,7 @@ if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
     backfill_ts="$(ts_now)"
     printf '[%s] [autoagent-status-backfill] invoking from daemon-apply (--from-date=%s)\n' \
         "${backfill_ts}" "${CYCLE_DATE}" >>"${BACKFILL_LOG}"
-    if python3 "${BACKFILL_SCRIPT}" --from-date "${CYCLE_DATE}" \
+    if "${PKG_PYTHON:-python3}" "${BACKFILL_SCRIPT}" --from-date "${CYCLE_DATE}" \
         >>"${BACKFILL_LOG}" 2>>"${BACKFILL_LOG}"; then
         printf '[daemon-apply] status backfill completed (log=%s)\n' \
             "${BACKFILL_LOG}" >&2

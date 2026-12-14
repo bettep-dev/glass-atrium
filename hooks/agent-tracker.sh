@@ -207,7 +207,7 @@ emit_error "DATA-073" "info" \
 # failure loud-fails inside the helper (structured stderr + best-effort
 # hook_failures) and is tolerated non-blocking here. psycopg connects via the
 # Unix socket only — never -h/-p (see _pg_dual_write.py header).
-printf '%s' "${ENVELOPE}" | python3 "${BASH_SOURCE%/*}/_pg_dual_write.py" >&2 || true
+printf '%s' "${ENVELOPE}" | "$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py" >&2 || true
 # PHASE1-DUALWRITE-END
 
 exit 0

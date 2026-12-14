@@ -95,6 +95,7 @@ Typecheck without a database is possible:
 - Run `npm --prefix monitor run db:generate:offline`, then `npm --prefix monitor run typecheck` — the `gate-typecheck` CI job runs the same script.
 - The script sets placeholder connection values itself, since Prisma's config resolves `env()` eagerly even though `prisma generate` never connects — export nothing, and put no credential on the command line.
 - In a fresh checkout or git worktree, run the script rather than copying `monitor/src/generated` from another worktree.
+- The client scripts (`monitor/public/src`) have their own check, which needs no database either: `npm --prefix monitor run lint` — ESLint with `monitor/eslint.config.mjs`, the last step of the same CI job.
 
 ## Testing changes against a live install
 

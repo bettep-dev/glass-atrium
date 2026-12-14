@@ -120,7 +120,7 @@
 1. **你向编排器（主会话）请求某件事**——修复 bug、企划功能、撰写报告。
 2. **编排器进行调查与分解**之后，参照能力注册表，组建一支专业智能体团队并确定执行顺序。
 3. **它逐一委派子任务**——每一次委派都会在实际执行*之前*先经过 PreToolUse 钩子（拦截危险命令、扫描密钥、标记越界范围、计划验证门）。
-4. **专业智能体执行工作**——在 SubagentStart 钩子所注入的自身范围规则之内。
+4. **专业智能体执行工作**——在 SubagentStart 钩子所交付的自身范围规则之内。默认交付规则文档的索引和每份文档的核心章节，设置 `[hooks] scope_rules = "inline"` 时交付全文。
    - 轮次预算是派生时刻施加的硬上限，而工具预算只是发出告警的建议性计量。
    - 较长的任务在触及上限之前先记下进度、停在可恢复的状态，这是设计出来的自律，而非机械保证。
    - 一旦自律没有守住，硬上限就会在作业途中把它切断。
@@ -164,7 +164,7 @@
     - 没有通过的 A/A 结果就无法通过检验力（power）检查，因此一个补丁都不会生成。
     - 新安装的首次 A/A 会在第一个写入周期（不是 `--dry-run` 的周期）自动开启。
     - A/A 关闭之后，包括以失败告终的情形，只有亲自运行 `daemon_cycle.py --aa-start`，才会开启下一次 A/A。
-      - 它运行的不是检出目录，而是安装版本（`~/.glass-atrium/autoagent/daemon_cycle.py`），并使用定时周期所用的 Python 解释器（`autoagent/daemon-cycle.sh` 的 `AUTOAGENT_PYTHON_BIN`）运行一次。
+      - 它运行的不是检出目录，而是安装版本（`~/.glass-atrium/autoagent/daemon_cycle.py`），并使用定时周期所用的 Python 解释器运行一次：安装时若已建好 Python 环境，就是 `~/.glass-atrium/venv/bin/python3`，否则是 `python3`（`autoagent/daemon-cycle.sh` 的 `AUTOAGENT_PYTHON_BIN` 会覆盖这两者）。
       - 该命令不会确认运行位置是否为安装版本。
       - 若被拒绝，它会说明原因，不记录任何内容，并以非 0 的退出码结束。
     - 处于开启状态的 A/A，在部署使安装指纹发生变化后，会在下一个写入周期自行重启测量窗口，因此无需你另外操作。
@@ -266,9 +266,10 @@
     - 批准 Xcode Command Line Tools 的安装对话框（macOS）
     - `claude` 登录（若未通过，安装就会停在这里）
   - 在 Linux 上，需要先自行安装 Node.js 24 及以上版本和 bun：默认的 apt 软件源里两者都没有，安装程序会列出它们并停止。没有 apt 的发行版会得到一份需要手动安装的完整清单。
-- 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
+- 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 固定版本的 Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
   - 已经装好的会被跳过。
-  - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-pip`），不包括 Node.js 和 bun。
+  - Python 库会装进本工具自己的虚拟环境（`~/.glass-atrium/venv`，用 `python3 -m venv` 创建），而不是你的用户或系统 site-packages。如果 `python3` 无法创建虚拟环境，安装程序会说明这一点并改用 `pip install --user`；`glass-atrium doctor` 会显示当前用的是哪一种以及各库的版本，`glass-atrium update` 会让已有的环境保持在固定版本。
+  - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-venv`、`python3-pip`），不包括 Node.js 和 bun。
   - 首次安装的耗时大多取决于 软件包的下载与监控端的构建。
 
 ```sh
@@ -363,6 +364,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - 存放真实文件的 `~/.glass-atrium` 文件夹同样会保留。
 - 守护进程使用的无头令牌文件（`~/.glass-atrium/secrets/claude-auth.env`，由 Token Setup 写入）会被删除。
   - 删除文件并不会吊销令牌本身。它由 `claude setup-token` 签发，有效期一年，在到期之前一直有效。
+- 安装时创建的 Python 环境（`~/.glass-atrium/venv`）会被删除，重新安装时会重建。通过备用方式装进用户 site 的 Python 库会保留。
 - PostgreSQL 本身以及安装时经你同意装上的软件包会保留。
   - 服务器会继续运行；其他软件可能正在使用它，所以卸载不会停止它。如果没有其他用途，请自行停止（macOS 为 `brew services stop postgresql@<版本>`，Linux 为 `sudo systemctl stop postgresql`）。
 - `~/.claude` 并**不会**被彻底清空。

@@ -193,6 +193,7 @@ npm start                       # node dist/server/main.js
 npm run db:status               # migration status
 npm run db:studio               # Prisma Studio (GUI)
 npm run typecheck               # tsc --noEmit
+npm run lint                    # eslint over public/src (eslint.config.mjs)
 ```
 
 ## Environment Variables (`.env`)

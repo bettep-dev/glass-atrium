@@ -4,8 +4,9 @@
 #
 # Slot 1 carries only the non-droppable emit/meter pair, the wiki-untrusted clause, the two budget
 # blocks and the canary block. Scope-file text (comment-logging, style_ref, minimalism, naming,
-# plan-gate) is NOT extracted here: the part slots (inject-scope-part-NN.sh) deliver it whole by
-# registry membership, so a slot-1 copy would reach the agent twice.
+# plan-gate) is NOT extracted here: the part slots (inject-scope-part-NN.sh) deliver it by registry
+# membership — an index plus each file's core sections by default, every file whole under
+# `scope_rules = "inline"` — so a slot-1 copy would reach the agent twice.
 # Two BUDGET-SIZING blocks (shared-turn-budget.md — injection-text SoT; policy SoT = GLOBAL_RULES
 # Turn Budget & Graceful Exit) ride DISJOINT rosters: BUDGET-DEV (sizing-only — the non-droppable
 # meter block already owns the 80%-ceiling half) → BUDGET_DEV_AGENTS, DEV(13) minus the four
@@ -51,8 +52,9 @@
 # (SoT core-compliance-matrix.md → "Membership vs. Delivery (per tier)").
 # So the SubagentStart channel is the only path a scope-file body can take: the part slots select
 # per agent from the registry row (agent-registry.json → agents[<type>].rules) and chunk the
-# selected bodies across the bound slots. `rules.conditional` entries are NOT chunked — they
-# ride as path pointers, because selection cannot key on a task at spawn.
+# selected bodies across the bound slots (by default the large ones are listed by path, not
+# chunked). `rules.conditional` entries are NOT chunked — they ride as path pointers, because
+# selection cannot key on a task at spawn.
 # Degraded mode: a part slot needs python3 and a readable registry, this slot needs neither — so an
 # install lacking either receives no scope-file text through any channel.
 

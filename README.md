@@ -120,7 +120,7 @@
 1. **You ask the orchestrator** (the main session) for something — fix a bug, plan a feature, write a report.
 2. **The orchestrator investigates and decomposes** the request, then consults the capability registry to assemble a team of specialist agents and an execution order.
 3. **It delegates each sub-task** — every delegation clears the PreToolUse hooks (dangerous-command blocking, secret scanning, scope-drift flagging, plan-verification gate) *before* the action actually runs.
-4. **The specialist agent does the work** — within its own scope rules, injected by the SubagentStart hook.
+4. **The specialist agent does the work** — within its own scope rules, delivered by the SubagentStart hook: by default an index of the rule documents plus each document's core sections, and the full text with `[hooks] scope_rules = "inline"`.
    - The turn budget is a hard cap applied at spawn time; the tool budget is an advisory meter that only warns.
    - A long task writing down its progress and stopping in a resumable state before it reaches the limit is designed discipline, not a mechanical guarantee.
    - Where the discipline does not hold, the hard cap cuts the work off mid-flight.
@@ -164,7 +164,7 @@
     - With no passed A/A result, the power check cannot pass, so no patch is generated.
     - A new install's first A/A opens automatically on its first writing cycle (a cycle that is not `--dry-run`).
     - Once an A/A has closed, failed closes included, the next one opens only when you run `daemon_cycle.py --aa-start` yourself.
-      - Run the installed copy (`~/.glass-atrium/autoagent/daemon_cycle.py`), not the checkout, once, with the Python interpreter the scheduled cycle uses (`AUTOAGENT_PYTHON_BIN` in `autoagent/daemon-cycle.sh`).
+      - Run the installed copy (`~/.glass-atrium/autoagent/daemon_cycle.py`), not the checkout, once, with the Python interpreter the scheduled cycle uses: `~/.glass-atrium/venv/bin/python3` when the install built its Python environment, otherwise `python3` (`AUTOAGENT_PYTHON_BIN` in `autoagent/daemon-cycle.sh` overrides both).
       - The command does not check that you are running it from the install.
       - If it is refused, it states the reason and exits non-zero without recording anything.
     - An open A/A restarts its measurement window by itself on the next writing cycle after a deploy changes the install fingerprint, so there is nothing for you to do.
@@ -266,9 +266,10 @@
     - Approving the Xcode Command Line Tools install dialog (macOS)
     - Logging in with `claude` (the install stops here if that does not go through)
   - On Linux, install Node.js 24+ and bun yourself first: the stock apt repositories carry neither, so the installer names them and stops. A distribution without apt gets the full list of what to install by hand.
-- What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries (`psycopg` · `psycopg2-binary` · `PyYAML`)
+- What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries at pinned versions (`psycopg` · `psycopg2-binary` · `PyYAML`)
   - Anything already present is skipped.
-  - On Debian/Ubuntu the same set comes from apt (`postgresql`, `sqlite3`, the CLI tools, `python3-pip`), without Node.js and bun.
+  - The Python libraries go into the harness's own virtual environment (`~/.glass-atrium/venv`, built with `python3 -m venv`), not into your user or system site-packages. Where `python3` cannot build one, the installer says so and falls back to `pip install --user`; `glass-atrium doctor` shows which of the two is in use and with which versions, and `glass-atrium update` keeps an existing environment at the pinned versions.
+  - On Debian/Ubuntu the same set comes from apt (`postgresql`, `sqlite3`, the CLI tools, `python3-venv`, `python3-pip`), without Node.js and bun.
   - Most of a first install's time goes to package downloads and the monitor build.
 
 ```sh
@@ -363,6 +364,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - The `~/.glass-atrium` folder holding the real files also remains.
 - The daemons' headless token file (`~/.glass-atrium/secrets/claude-auth.env`, written by Token Setup) is deleted.
   - Deleting the file does not revoke the token itself. `claude setup-token` issues it for one year, and it stays valid until that year ends.
+- The Python environment the install built (`~/.glass-atrium/venv`) is deleted; a reinstall rebuilds it. Python libraries that a fallback install put in your user site stay.
 - PostgreSQL itself and the packages the install added with your consent stay.
   - The server keeps running; the uninstall never stops it, since other software may be using it. If nothing else does, stop it yourself (`brew services stop postgresql@<version>` on macOS, `sudo systemctl stop postgresql` on Linux).
 - `~/.claude` is **not** emptied completely.

@@ -13,7 +13,7 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
 ## Membership
 
 - Membership is declared on the registry row (`agent-registry.json` → the agent's `rules` array) and in `rules/glass-atrium/core-compliance-matrix.md`; neither the rule file nor this note restates it.
-- Add no delivery-status claim ("nothing injects it at spawn") to either file: the body is delivered at spawn, so the claim is false and an editor could act on it.
+- Add no delivery-status claim ("nothing injects it at spawn") to either file: the body is delivered at spawn (listed for the agent to read by default, in print under inline delivery), so the claim is false and an editor could act on it.
 
 ## Retention ledger — who reads each section
 

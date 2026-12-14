@@ -220,7 +220,8 @@ dispatch_action_monitor_panel() {
 # dispatch_action_uninstall_panel — Uninstall through the work-area box. The destructive typed
 # confirmations run as cooked-mode PRE-gates (the box cannot host a visible typed prompt),
 # mirroring install's preflight pattern. The REAL uninstall engine logic (remove_manifest_links /
-# sweep_orphans / unwire_hooks / drop_databases / remove_node_modules / purge_config) + its exit
+# sweep_orphans / unwire_hooks / drop_databases / remove_node_modules / remove_python_venv /
+# purge_config) + its exit
 # codes are byte-for-byte unchanged — ONLY the progress render moves into the box. A cancelled
 # confirm returns 0.
 dispatch_action_uninstall_panel() {
@@ -236,7 +237,7 @@ dispatch_action_uninstall_panel() {
   backup_dir="$(ga_resolve_backup_dir 2>/dev/null)"
   # PRE-gate: the "remove" typed confirm in cooked mode. _confirm_pregate handles the
   # rmcup/smcup + stty toggle.
-  if ! _confirm_pregate "remove" "Uninstall: removes GA symlinks/hooks, DROPS the glass_atrium + shadow DBs (pre-drop pg_dump backup kept in ${backup_dir}), and deletes monitor/node_modules."; then
+  if ! _confirm_pregate "remove" "Uninstall: removes GA symlinks/hooks, DROPS the glass_atrium + shadow DBs (pre-drop pg_dump backup kept in ${backup_dir}), and deletes monitor/node_modules and the python environment."; then
     # Cancelled: a brief done line, then back to nav.
     status_line 0 "Uninstall cancelled" 0 0
     IFS= read -rsn1 _ <"${TTY}" || true

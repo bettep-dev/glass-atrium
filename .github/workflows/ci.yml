@@ -226,7 +226,8 @@ jobs:
   #   npm ci  →  npm run db:generate:offline  →  typecheck  →  typecheck:test
   # npm ci first so the prisma CLI + generated-client deps exist; generate lands
   # the client at src/generated/prisma; then tsc consumes it. Both programs run
-  # here once, so no test-monitor shard repeats them.
+  # here once, so no test-monitor shard repeats them. The client scripts' lint
+  # (`npm run lint`) rides the same install as the job's last step.
   # ---------------------------------------------------------------------------
   gate-typecheck:
     name: "gate: monitor typecheck (no DB)"
@@ -262,6 +263,12 @@ jobs:
       - name: Typecheck (tests)
         working-directory: monitor
         run: npm run typecheck:test
+
+      # public/src (the client scripts) is outside both tsc programs → ESLint is its static
+      # check (monitor/eslint.config.mjs). Needs the installed deps only, no generated client.
+      - name: Lint client scripts
+        working-directory: monitor
+        run: npm run lint
 
   # ---------------------------------------------------------------------------
   # Installer read-only preflight. `glass-atrium doctor` is mutation-free: it

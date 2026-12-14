@@ -2453,7 +2453,7 @@ function getCornerGlyphTextAR(tone, attentionCount) {
 	return attentionCount > 1 ? `${mark}×${attentionCount}` : mark;
 }
 
-const MAP_NODE_LINE_RE = /^(\s*[A-Za-z_][\w-]*)(\(\[|\[\(|\[\[|\[|\(\(|\(|\{)(?:"([^"]*)"|([^"\]\)}]*))(\]\)|\)\]|\]\]|\]|\)\)|\)|\})\s*$/;
+const MAP_NODE_LINE_RE = /^(\s*[A-Za-z_][\w-]*)(\(\[|\[\(|\[\[|\[|\(\(|\(|\{)(?:"([^"]*)"|([^"\])}]*))(\]\)|\)\]|\]\]|\]|\)\)|\)|\})\s*$/;
 
 /**
  * Draws every map label on one line — stored breaks are dropped and the wrap ceiling sits above the widest label.
@@ -3596,7 +3596,7 @@ function getShapeBoxAR(groupEl) {
 	);
 	if (!shape) return null;
 
-	let box = null;
+	let box;
 	try {
 		box = shape.getBBox();
 	} catch {

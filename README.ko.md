@@ -120,7 +120,7 @@
 1. **사용자가 오케스트레이터(메인 세션)에게** 무언가를 요청합니다 — 버그 수정, 기능 기획, 보고서 작성.
 2. **오케스트레이터가 조사하고 분해한** 뒤, 역량 레지스트리를 참조해 전문 에이전트 팀과 실행 순서를 짭니다.
 3. **각 하위 작업을 위임합니다** — 모든 위임은 실제 실행 *전에* PreToolUse 훅(위험 명령 차단·시크릿 스캔·범위 이탈 표시·계획 검증 게이트)을 통과합니다.
-4. **전문 에이전트가 작업을 수행합니다** — SubagentStart 훅이 주입한 자기 범위 규칙 안에서.
+4. **전문 에이전트가 작업을 수행합니다** — SubagentStart 훅이 전달한 자기 범위 규칙 안에서. 기본값으로는 규칙 문서의 색인과 각 문서의 핵심 섹션이 전달되고, `[hooks] scope_rules = "inline"`으로 설정하면 전문이 전달됩니다.
    - 턴 예산은 스폰 시점에 걸리는 하드 캡이고, 도구 예산은 경고만 내보내는 권고 계측입니다.
    - 긴 작업이 한계에 닿기 전에 진행 상황을 남기고 재개 가능한 상태로 멈추는 것은 설계된 규율이지 기계적 보장이 아닙니다.
    - 지켜지지 않으면 하드 캡이 작업 도중에 끊습니다.
@@ -164,7 +164,7 @@
     - 통과한 A/A 결과가 없으면 검정력 확인을 통과할 수 없어, 패치는 하나도 생성되지 않습니다.
     - 새 설치의 첫 A/A는 첫 쓰기 사이클(`--dry-run`이 아닌 사이클)에서 자동으로 열립니다.
     - A/A가 닫힌 뒤에는 실패로 닫힌 경우를 포함해, `daemon_cycle.py --aa-start`를 직접 실행해야만 다음 A/A가 열립니다.
-      - 체크아웃이 아니라 설치본(`~/.glass-atrium/autoagent/daemon_cycle.py`)을, 예약 사이클이 쓰는 파이썬 인터프리터(`autoagent/daemon-cycle.sh`의 `AUTOAGENT_PYTHON_BIN`)로 한 번 실행합니다.
+      - 체크아웃이 아니라 설치본(`~/.glass-atrium/autoagent/daemon_cycle.py`)을, 예약 사이클이 쓰는 파이썬 인터프리터로 한 번 실행합니다. 설치가 파이썬 환경을 만들었다면 `~/.glass-atrium/venv/bin/python3`, 아니면 `python3` 입니다(`autoagent/daemon-cycle.sh`의 `AUTOAGENT_PYTHON_BIN` 이 둘 다 대체합니다).
       - 이 명령은 실행 위치가 설치본인지 확인하지 않습니다.
       - 거부되면 이유를 밝히고 아무것도 기록하지 않은 채 0이 아닌 코드로 끝납니다.
     - 열려 있는 A/A는 배포로 설치 지문이 바뀌면 다음 쓰기 사이클에서 측정 창을 스스로 다시 시작하므로, 따로 할 일이 없습니다.
@@ -266,9 +266,10 @@
     - Xcode Command Line Tools 설치 대화상자 승인(macOS)
     - `claude` 로그인(통과하지 못하면 설치가 여기서 멈춥니다)
   - Linux 에서는 Node.js 24 이상과 bun 을 먼저 직접 설치해야 합니다. 기본 apt 저장소에 둘 다 없어서, 설치 프로그램이 이름을 알려 주고 멈춥니다. apt 가 없는 배포판에서는 직접 설치할 목록 전체를 보여 줍니다.
-- 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
+- 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 버전이 고정된 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
   - 이미 있는 것은 건너뜁니다.
-  - Debian/Ubuntu 에서는 같은 구성을 apt 로 설치합니다(`postgresql`, `sqlite3`, CLI 도구, `python3-pip`). Node.js 와 bun 은 제외됩니다.
+  - 파이썬 라이브러리는 사용자·시스템 site-packages 가 아니라 하네스 전용 가상 환경(`~/.glass-atrium/venv`, `python3 -m venv` 로 생성)에 설치됩니다. `python3` 가 가상 환경을 만들 수 없는 곳에서는 설치 프로그램이 그 사실을 알리고 `pip install --user` 로 대신 설치합니다. 둘 중 무엇을 어떤 버전으로 쓰는지는 `glass-atrium doctor` 가 보여 주고, `glass-atrium update` 는 이미 있는 환경을 고정 버전에 맞춥니다.
+  - Debian/Ubuntu 에서는 같은 구성을 apt 로 설치합니다(`postgresql`, `sqlite3`, CLI 도구, `python3-venv`, `python3-pip`). Node.js 와 bun 은 제외됩니다.
   - 첫 설치 시간은 대부분 패키지 내려받기와 모니터 빌드에 좌우됩니다.
 
 ```sh
@@ -363,6 +364,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - 실제 파일이 있는 `~/.glass-atrium` 폴더도 남습니다.
 - 데몬이 쓰던 헤드리스 토큰 파일(`~/.glass-atrium/secrets/claude-auth.env`, Token Setup 이 만든 파일)은 삭제합니다.
   - 파일을 지워도 토큰 자체가 철회되지는 않습니다. `claude setup-token` 이 1년짜리로 발급한 토큰이라 그 기간이 끝날 때까지 유효합니다.
+- 설치가 만든 파이썬 환경(`~/.glass-atrium/venv`)은 삭제하며, 재설치하면 다시 만들어집니다. 대체 설치로 사용자 site 에 들어간 파이썬 라이브러리는 남습니다.
 - PostgreSQL 자체와, 설치 때 동의를 받아 깐 패키지는 남습니다.
   - 서버는 계속 돌아갑니다. 다른 소프트웨어가 쓰고 있을 수 있어 제거 과정에서 멈추지 않습니다. 쓰는 곳이 없다면 직접 멈추세요(macOS 는 `brew services stop postgresql@<버전>`, Linux 는 `sudo systemctl stop postgresql`).
 - `~/.claude` 가 완전히 비지는 **않습니다**.

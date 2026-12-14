@@ -3052,7 +3052,7 @@ spool_drain() {
   for f in "${OUTCOME_SPOOL_DIR}"/*; do
     [ -e "${f}" ] || continue
     [ "${drained}" -ge "${OUTCOME_SPOOL_DRAIN_BATCH}" ] && break
-    if python3 "${PG_HELPER}" <"${f}" >/dev/null 2>&1; then
+    if "${PG_PYTHON}" "${PG_HELPER}" <"${f}" >/dev/null 2>&1; then
       # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
       spool_delete "${f}" && drained=$((drained + 1))
     else
@@ -3081,6 +3081,10 @@ needs_context_streak_record "${ENVELOPE_AGENT_ID:-}" "${RESULT}"
 # correction-detection events. DB contract: psycopg.connect("dbname=glass_atrium") only — no -h/host.
 # Sibling-of-this-script resolution — hooks run in place from the store (not farmed), so a HOME-anchored path breaks fresh installs.
 PG_HELPER="${BASH_SOURCE%/*}/_pg_outcome_dualwrite.py"
+# The helper imports psycopg: it starts under the install's pinned environment when there is one
+# (hook_python_bin, hook-utils.sh), else under python3 — also when hook-utils.sh was not readable.
+declare -F hook_python_bin >/dev/null || hook_python_bin() { printf 'python3\n'; }
+PG_PYTHON="$(hook_python_bin)"
 if [ -x "${PG_HELPER}" ]; then
   # Build JSON envelope: outcome dict mirrors frontmatter (parameter-name 3-layer discipline) + the
   # correction signal (if detected) + an empty learning_hint (learning-aggregator backfill is a separate
@@ -3185,7 +3189,7 @@ if [ -x "${PG_HELPER}" ]; then
     # Background would lose stderr ordering vs other emit_error lines, so run synchronously —
     # helper budget is <50ms typical.
     _pg_rc=0
-    printf '%s' "${PG_ENVELOPE}" | python3 "${PG_HELPER}" || _pg_rc=$?
+    printf '%s' "${PG_ENVELOPE}" | "${PG_PYTHON}" "${PG_HELPER}" || _pg_rc=$?
     if [ "${_pg_rc}" -ne 0 ]; then
       spool_persist "${PG_ENVELOPE}"
     else

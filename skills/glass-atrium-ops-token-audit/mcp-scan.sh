@@ -271,4 +271,12 @@ PY
 # 6. execute — env-pass paths (avoid arg quoting fragility), MCP listing via stdin
 export CLAUDE_MCP_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_MCP_OUT_PATH="${OUT_PATH}"
-printf '%s\n' "${MCP_RAW}" | python3 -c "${py_src}"
+# The measurement imports PyYAML: it starts under the install's pinned environment when there is
+# one, else under python3 (the shared resolver in the install tree's scripts/lib).
+pkg_python="python3"
+if [[ -r "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" ]]; then
+  # shellcheck source=../../scripts/lib/ga-python.sh
+  source "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"
+  pkg_python="$(ga_python_bin)"
+fi
+printf '%s\n' "${MCP_RAW}" | "${pkg_python}" -c "${py_src}"
