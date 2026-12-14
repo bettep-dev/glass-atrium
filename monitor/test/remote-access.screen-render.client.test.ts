@@ -118,8 +118,18 @@ function renderPage(mod: Mod, read: Record<string, unknown>): { tree: RenderedNo
   return { tree, text: collectText(tree).replace(/\s+/g, " ") };
 }
 
+// a button's name: its words, or its aria-label when it draws a glyph alone
+function getButtonName(node: RenderedNode): string {
+  return collectText(node).trim() || String(node.props["aria-label"] ?? "");
+}
+
 function getButtonNames(tree: RenderedNode): string[] {
   return findNodes(tree, (node) => node.type === "button").map((node) => collectText(node).trim());
+}
+
+// the pane foot's Back: a glyph alone, named twice
+function getBackButtons(tree: RenderedNode): RenderedNode[] {
+  return findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "Back");
 }
 
 const ready = (setup: Record<string, unknown>, devices: unknown[] = []) => ({ status: "ready", data: { setup, devices }, error: null, at: "2026-11-17T05:02:00.000Z" });
@@ -244,7 +254,7 @@ async function driveConnect(over: Record<string, unknown> = {}, device: string |
   });
   const getButtons = () => findNodes(view(), (node) => node.type === "button");
   const press = (name: string) => {
-    const button = getButtons().find((node) => collectText(node).replace(DONE_MARK, "").trim() === name);
+    const button = getButtons().find((node) => getButtonName(node).replace(DONE_MARK, "").trim() === name);
     assert.ok(button, `a button named "${name}"`);
     (button.props.onClick as () => void)();
   };
@@ -271,7 +281,7 @@ describe("the connect card is a procedure: one device, one open step, done steps
     for (const word of ["Step 1 of 5 · iPhone or iPad", "Change device", "In Downloads, AirDrop “Glass Atrium Local CA” to your iPhone.", "Download certificate", "Next", ...IPHONE_TITLES]) {
       assert.ok(text.includes(word), `shows "${word}"`);
     }
-    assert.ok(!getButtonNames(tree).includes("Back"), "no Back on step 1");
+    assert.equal(getBackButtons(tree).length, 0, "no Back on step 1");
     assert.equal(findNodes(tree, (node) => node.type === "ol").length, 1);
     assert.equal(findNodes(tree, (node) => node.type === "li").length, 5);
     assert.deepEqual(findNodes(tree, (node) => node.props["aria-current"] === "step").map((node) => ({ type: node.type, text: collectText(node).replace(/\s+/g, " ").trim() })), [{ type: "li", text: `1 ${IPHONE_TITLES[0]}` }]);
@@ -370,9 +380,13 @@ describe("the connect card is a procedure: one device, one open step, done steps
     card.press("Go to step 5");
 
     const text = card.text();
-    for (const word of ["Step 5 of 5", "Close any page that says “This Connection Is Not Private”.", "Show QR code", "Back"]) {
+    for (const word of ["Step 5 of 5", "Close any page that says “This Connection Is Not Private”.", "Show QR code"]) {
       assert.ok(text.includes(word), `shows "${word}"`);
     }
+    assert.deepEqual(
+      getBackButtons(card.view()).map((node) => ({ words: collectText(node).trim(), title: node.props.title, className: node.props.className })),
+      [{ words: "", title: "Back", className: "btn ghost icon" }],
+    );
     assert.deepEqual(card.doneTitles(), IPHONE_TITLES.slice(0, 4));
     assert.ok(!getButtonNames(card.view()).includes("Next"));
   });
