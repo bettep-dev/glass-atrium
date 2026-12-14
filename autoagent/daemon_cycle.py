@@ -456,6 +456,21 @@ from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned
     NO_METRIC_KEY_EVAL,
     NO_METRIC_KEY_REASON,
 )
+from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pinned above
+    _warn_removal_refusal,
+    REMOVAL_LIVE_ENV as REMOVAL_LIVE_ENV,
+    REMOVAL_VERDICT_OK,
+    REMOVAL_VERDICT_NO_REMOVAL,
+    REMOVAL_VERDICT_NO_MATCH,
+    REMOVAL_VERDICT_MULTIPLE_MATCH,
+    REMOVAL_VERDICT_OUT_OF_REGION,
+    REMOVAL_VERDICT_PROTECTED,
+    REMOVAL_VERDICT_AMBIGUOUS,
+    REMOVAL_VERDICT_UNREADABLE,
+    RemovalEvidence,
+    get_removal_live,
+    _get_declared_removals,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -2659,18 +2674,6 @@ def _render_machine_facts(spawn: TriggeringSpawn) -> str:
 #      reject), log a WARN to stderr and return the original raw text so the
 #      pending-resolver still records target_drift instead of vacuous-zero.
 
-def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -> None:
-    """Loud-fail line for a refused add-only rebuild — countable, not inferable.
-
-    Emitted in the file's established stderr shape so a refusal shows up in the
-    daemon log as its own record rather than as a missing append.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] REMOVAL REFUSAL: {site} would rebuild "
-        f"{target_file.name} from added lines only, discarding {removed_count} "
-        f"removed line(s) — refusing (stored empty)\n"
-    )
-
 
 def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
     """Convert LLM-emitted diff (possibly fenced/fragmentary) to a valid patch.
@@ -2785,72 +2788,6 @@ def _heading_level(line: str) -> int:
 # An addition defect is visible in the file; a removal defect is an absence
 # nobody reads, on a loop that writes live bodies unattended — so every
 # ambiguous input refuses rather than admits.
-
-# Opt-in for LIVE removal. Read at CALL time, not captured as an import-time
-# constant like the tuning knobs above: the apply path invokes this module per
-# patch, so a call-time read lets an operator arm and disarm the capability
-# without a daemon restart.
-REMOVAL_LIVE_ENV = "AUTOAGENT_REMOVAL_LIVE"
-
-REMOVAL_VERDICT_OK = "ok"
-REMOVAL_VERDICT_NO_REMOVAL = "no_removal"          # nothing declared, nothing implied
-REMOVAL_VERDICT_NO_MATCH = "no_match"
-REMOVAL_VERDICT_MULTIPLE_MATCH = "multiple_match"
-REMOVAL_VERDICT_OUT_OF_REGION = "out_of_region"
-REMOVAL_VERDICT_PROTECTED = "protected"
-REMOVAL_VERDICT_AMBIGUOUS = "ambiguous_removal_set"
-REMOVAL_VERDICT_UNREADABLE = "unreadable"
-
-
-class RemovalEvidence(NamedTuple):
-    """Verdict of the evidence rule plus the removal set it was derived from."""
-
-    ok: bool
-    verdict: str
-    declared: tuple[str, ...]
-    detail: str
-
-
-def get_removal_live() -> bool:
-    """Whether LIVE removal is armed (default OFF — dry-run reports only)."""
-    return os.environ.get(REMOVAL_LIVE_ENV, "").strip().lower() in {"1", "true", "yes"}
-
-
-def _get_declared_removals(diff_text: str) -> tuple[tuple[str, ...], bool]:
-    """Removal set declared by a stored diff, plus whether it LOOKS removal-bearing.
-
-    Enumerated from the RAW hunk lines — every line after an `@@` header — so the
-    two removals that matter most here are members: a deleted frontmatter
-    delimiter (`---` → the diff line `----`) and a deleted `-- `-prefixed line
-    (→ `--- `). The file header is recognised only in the pre-hunk preamble.
-
-    The second element is the AMBIGUITY probe: a diff whose preamble carries a
-    removal-shaped line while no hunk exists to declare it (a header-less
-    fragment) is removal-bearing with an EMPTY declared set — unreadable intent,
-    which the caller refuses rather than admits.
-    """
-    declared: list[str] = []
-    preamble_removal = False
-    in_hunk = False
-    for raw in _get_diff_lines(diff_text):
-        if raw.startswith("@@"):
-            in_hunk = True
-            continue
-        if not in_hunk:
-            # Pre-hunk preamble: `--- a/x` / `+++ b/x` / `diff --git` / `index`
-            # are headers; anything else starting with '-' is a stray removal
-            # the hunk enumeration below can never see.
-            if raw.startswith(("--- ", "+++ ", "diff --git", "index ")):
-                continue
-            if raw.startswith("-"):
-                preamble_removal = True
-            continue
-        if raw.startswith("diff --git"):
-            in_hunk = False  # next file's preamble
-            continue
-        if raw.startswith("-"):
-            declared.append(raw[1:])
-    return tuple(declared), preamble_removal or bool(declared)
 
 
 def _get_protected_kind(line: str) -> str | None:
