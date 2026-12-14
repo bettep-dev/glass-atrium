@@ -65,7 +65,7 @@ routing key, `label` the displayed (English UI) name.
 
 - **React 18.3.1 UMD** (`react` / `react-dom` production builds)
 - **No CDN**: every browser library, stylesheet and font is a repository copy under `public/assets/vendor/npm/<package>@<version>/`, byte for byte from the npm tarball and pinned by `vendor-assets.json` — the UI works with no internet. `npm run vendor:assets` refetches them after a version bump
-- **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to IIFE-format (`--format=iife`, `--jsx=transform`) `public/dist/*.js`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
+- **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to one ES module per file (`--format=esm`, `--jsx=transform`) under `public/dist/`, which `public/index.html` loads with `type="module"`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
 - **Load-order dependency**: `tweaks-panel → ui → screens/* → app` (window-globals) — guaranteed by the `<script src="dist/...">` order in `index.html`
 - **Tailwind 3.4.17, precompiled**: `public/styles/tailwind.css` is committed, built by `npm run build:css` from the classes in `public/index.html` + `public/src/` with the theme in `public/tailwind-config.js`; `test/tailwind.static-css.unit.test.ts` fails while it is stale. After adding a class to a screen, run `npm run build:css`. A class only a variable names (`text-${tone}`) needs a safelist entry in `tailwind.config.cjs`. Stored HTML documents carry their own utility classes, which no source names: the document viewer starts the vendored Tailwind runtime for those only (`public/tailwind-runtime-loader.js`)
 - In-house token CSS (`public/styles/tokens.css`, `base.css`)
@@ -116,7 +116,7 @@ monitor/
     ├── index.html              # same-origin script tags + dist/* load order
     ├── tailwind-config.js      # Tailwind theme (static build + the viewer's runtime)
     ├── assets/vendor/npm/      # browser libraries + fonts, copied from npm tarballs (vendor:assets)
-    ├── dist/                   # esbuild output (build:jsx) — *.js IIFE
+    ├── dist/                   # esbuild output (build:jsx) — *.js ES modules
     ├── styles/                 # tokens.css + base.css + tailwind.css (build:css, committed) + fonts.css
     └── src/
         ├── app.jsx             # NAV registry + screen dispatcher

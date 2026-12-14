@@ -1,6 +1,6 @@
 // Static check for the client scripts (public/src/**/*.jsx and the plain scripts in public/src/data) — `npm run lint`.
-// Each .jsx file is built as its own IIFE (package.json → build:jsx) and loaded by public/index.html as a classic
-// script, so a name one file declares never reaches another: what they share goes through `window.<Name>`.
+// Each .jsx file is built as its own module (package.json → build:jsx) and loaded by public/index.html with
+// type="module", so a name one file declares never reaches another: what they share goes through `window.<Name>`.
 //   · bare names a file may read = the browser's own + React/ReactDOM (no-undef)
 //   · `window.<Name>` = the browser's own + WINDOW_GLOBALS below, assigned only by the file listed there (monitor/window-globals)
 import path from "node:path";
