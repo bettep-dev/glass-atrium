@@ -702,7 +702,6 @@ function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgents
 					</Link>
 				}
 				bar={isListed ? <AgentBarMC {...apply.bar} knownModels={knownModels} /> : null}
-				foot={isEmpty ? null : AGENT_FOOT_MC}
 				isFlush={isListed}>
 				<AgentBodyMC state={state} items={items} isEmpty={isEmpty} knownModels={knownModels} apply={apply} />
 			</Card>
@@ -992,7 +991,7 @@ function UnreadableCellsMC({ view, file }) {
 
 /** The card's selection bar: always laid out; its controls appear only while a row is ticked. */
 function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onModel, onApply, onClear }) {
-	const { QuietButton, Select } = window.UI;
+	const { Icon, Select } = window.UI;
 	if (count === 0) {
 		return (
 			<div className="agent-bar">
@@ -1023,9 +1022,10 @@ function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onM
 						{isApplying ? "Applying…" : `Apply to ${getAgentCountTextMC(count)}`}
 					</button>
 				</div>
-				<QuietButton className="ms-auto" onClick={onClear} disabled={isApplying}>
-					Clear selection
-				</QuietButton>
+				{/* a glyph button (design §7.4), the Documents bulk bar's own: an x named and titled with its words */}
+				<button type="button" className="btn ghost icon ms-auto" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
+					<Icon name="x" size={16} />
+				</button>
 			</div>
 		</div>
 	);
@@ -1060,6 +1060,8 @@ function AgentInfoMC() {
 	return (
 		<Stack gap="block" className="fs-body">
 			<p>{AGENT_TIMING_MC.caveat}</p>
+			{/* how the model families differ: it only explains the model choice → here, never a foot line on the card (the constant keeps its first name) */}
+			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
 		</Stack>
@@ -1829,10 +1831,12 @@ function SurfaceResultCardMC({ result, onDismiss }) {
 			title="Save touched 1 surface"
 			right={
 				<button
-					className="btn ghost sm"
+					type="button"
+					className="btn ghost icon"
 					onClick={onDismiss}
-					aria-label="Dismiss save results">
-					<Icon name="x" size={14} />
+					aria-label="Dismiss save results"
+					title="Dismiss save results">
+					<Icon name="x" size={16} />
 				</button>
 			}>
 			<SurfaceResultRowMC result={result} />

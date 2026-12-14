@@ -398,10 +398,11 @@ interface EmptyCardReading {
   titleLeft: number;
   height: number;
   expectedHeight: number;
+  statePad: number;
   lineCount: number;
 }
 
-// each empty card: its title and line edges, its height against head + pad + one line + pad, the line's line count
+// each empty card: its title and line edges, its height against head + its one empty state (the state's own two pads included), the title's line count
 function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretchedEmptyCount: number }> {
   return page.evaluate(() => {
     const root = document.querySelector("#improvement-instrumentation")!;
@@ -420,7 +421,8 @@ function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretc
           lineLeft: lineBox.left,
           titleLeft: card.querySelector<HTMLElement>(".card-title")!.getBoundingClientRect().left,
           height: card.getBoundingClientRect().height,
-          expectedHeight: borders + head + pad + lineBox.height + pad,
+          expectedHeight: borders + head + card.querySelector<HTMLElement>(".placeholder")!.getBoundingClientRect().height,
+          statePad: parseFloat(getComputedStyle(card.querySelector<HTMLElement>(".placeholder")!).paddingTop) - pad,
           lineCount: Math.round(lineBox.height / parseFloat(getComputedStyle(line).lineHeight)),
         };
       }),
@@ -428,9 +430,9 @@ function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretc
   });
 }
 
-// spec 44084 §2.2 Empty: an empty card is its head and one line on the title's column, and no row stretches it
+// spec 44084 §2.2 Empty: an empty card is its head and its one empty state on the title's column, and no row stretches it
 for (const width of [1440, 1920]) {
-  test(`every empty instrumentation card is its head and one line on the title's column, never stretched, at ${width}px`, async () => {
+  test(`every empty instrumentation card is its head and one empty state on the title's column, never stretched, at ${width}px`, async () => {
     await withInstrumentationPage(width, async (page) => {
       const { cards, stretchedEmptyCount } = await readEmptyCards(page);
 
@@ -438,14 +440,15 @@ for (const width of [1440, 1920]) {
       assert.equal(stretchedEmptyCount, 0, `${width}px: a stretched row holds an empty card`);
       for (const card of cards) {
         assert.ok(Math.abs(card.lineLeft - card.titleLeft) <= 1, `${width}px: "${card.title}" line opens at ${card.lineLeft}, title at ${card.titleLeft}`);
-        assert.ok(Math.abs(card.height - card.expectedHeight) <= 1, `${width}px: "${card.title}" is ${card.height} tall, head and one line make ${card.expectedHeight}`);
+        assert.ok(Math.abs(card.height - card.expectedHeight) <= 1, `${width}px: "${card.title}" is ${card.height} tall, head and one empty state make ${card.expectedHeight}`);
+        assert.equal(card.statePad, 0, `${width}px: "${card.title}" pads its empty state by the card inset`);
       }
     }, EMPTY_SUGGESTIONS, {});
   });
 }
 
 // 1280 is the narrowest width where the empty cards sit in half columns
-test("every empty instrumentation line reads on one line at 1280px", async () => {
+test("every empty instrumentation title reads on one line at 1280px", async () => {
   await withInstrumentationPage(1280, async (page) => {
     const { cards } = await readEmptyCards(page);
 

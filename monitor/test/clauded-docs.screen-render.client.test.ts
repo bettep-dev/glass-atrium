@@ -896,9 +896,9 @@ test("while searching, a note says every stage is read, the stored stage stays c
 describe("an empty list shows first use on an empty corpus, else no-results only while a filter is applied", () => {
   const entry = { keyword: "", docStatusFilter: "open", audienceFilter: "all" };
   const rows = [
-    { name: "the entry view on an empty corpus", filters: entry, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: false, message: "No documents yet", hint: null },
-    { name: "the entry view while done documents exist", filters: entry, groupCounts: { open: 0, done: 3, total: 3 }, kind: undefined, hasReset: false, isApplied: false, message: "No open documents", hint: null },
-    { name: "the all stage on an empty corpus", filters: { ...entry, docStatusFilter: "" }, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: true, message: "No documents yet", hint: null },
+    { name: "the entry view on an empty corpus", filters: entry, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: false, message: "No documents yet", hint: /^A document appears here once one is saved\.$/ },
+    { name: "the entry view while done documents exist", filters: entry, groupCounts: { open: 0, done: 3, total: 3 }, kind: undefined, hasReset: false, isApplied: false, message: "No open documents", hint: /^No document is in an open stage; the other stages hold the rest\.$/ },
+    { name: "the all stage on an empty corpus", filters: { ...entry, docStatusFilter: "" }, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: true, message: "No documents yet", hint: /^A document appears here once one is saved\.$/ },
     { name: "an audience", filters: { ...entry, audienceFilter: "agent-only" }, groupCounts: null, kind: "no-results", hasReset: true, isApplied: true, message: undefined, hint: /audience:/ },
   ];
   for (const row of rows) {
@@ -914,8 +914,7 @@ describe("an empty list shows first use on an empty corpus, else no-results only
       assert.equal(typeof states[0].props.onReset === "function", row.hasReset);
       assert.equal((screen.isFilterAppliedCD as (f: unknown) => boolean)(filters), row.isApplied, "the bar keeps its own applied rule");
       if (row.message !== undefined) assert.equal(states[0].props.message, row.message);
-      if (row.hint) assert.match(String(states[0].props.hint), row.hint);
-      else assert.equal(states[0].props.hint, undefined, "an empty list carries no hint line");
+      assert.match(String(states[0].props.hint), row.hint, "every empty list carries its one sentence");
     });
   }
 });

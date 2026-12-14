@@ -240,17 +240,23 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
     _parse_pre_verify_response,
+    STORED_DIFF_CHAR_LIMIT,
 )
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
     PRE_VERIFY_FAILURES_LIMIT,
     LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
     LANDED_HISTORY_LIMIT,
-    LANDED_HISTORY_ENTRY_CHAR_CAP,
+    LANDED_HISTORY_ENTRY_CHAR_CAP as LANDED_HISTORY_ENTRY_CHAR_CAP,
     _neutralize_field,
     _render_pre_verify_failures_block,
-    _get_added_text,
+    _get_added_text as _get_added_text,
     _render_landed_history_block,
+    PRIOR_ATTEMPTS,
+    _get_prior_attempts_block,
+    _render_prior_attempts_block as _render_prior_attempts_block,
+    _get_effect_text as _get_effect_text,
+    _get_effect_fields as _get_effect_fields,
 )
 from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinned above
     _PATTERN_NUMERIC_RE as _PATTERN_NUMERIC_RE,
@@ -305,6 +311,9 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
     _added_content_lines,
     _stored_diff_already_applied,
     _pattern_has_out_of_region_modify,
+    _GIT_FILE_NOT_FOUND_RE,
+    _FORBIDDEN_DIFF_HEADER_PREFIXES,
+    _FORBIDDEN_SUMMARY_PREFIXES,
 )
 from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
     PowerUnits,
@@ -346,7 +355,7 @@ from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned a
     CanaryRemoval,
 )
 from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pinned above
-    ManifestExposure,
+    ManifestExposure as ManifestExposure,
     ManifestRow,
     StoredManifestRow,
     ManifestSpoolClose,
@@ -417,10 +426,133 @@ from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinne
     _TURN_BUDGET_SITE_PATTERNS as _TURN_BUDGET_SITE_PATTERNS,
     match_turn_budget_site as match_turn_budget_site,
     match_budget_family,
+    BUDGET_BLOCK_MARKERS,
+    TURN_BUDGET_SRC_NAME,
+    BUDGET_BLOCK_ROSTERS,
+    TURN_BUDGET_ROSTER_SRC,
+    TURN_BUDGET_NOT_INJECTED_SIGNAL,
+    TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL,
+    TURN_BUDGET_UNREADABLE_SIGNAL,
+    TURN_BUDGET_NOT_APPLICABLE,
 )
 from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pinned above
     _group_patterns_by_agent,
     _consolidated_pattern_label,
+)
+from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pinned above
+    HAIKU_TIMEOUT_RATIONALE_PREFIX,
+    _RECORDED_CEILING_RE as _RECORDED_CEILING_RE,
+    TIMEOUT_BACKOFF_RATIONALE_PREFIX,
+    TIMEOUT_BACKOFF_RATIONALE_TEMPLATE,
+    FAILURE_CLASS_QUALITY,
+    FAILURE_CLASS_SKIPPED,
+    FAILURE_CLASS_QUOTA,
+    FAILURE_CLASS_BUDGET,
+    FAILURE_CLASS_TRANSIENT,
+    FAILURE_CLASS_TIMEOUT,
+    FAILURE_CLASS_SUPERSEDE,
+    FAILURE_CLASS_AUTH,
+    FAILURE_CLASS_PARKED_PATTERN,
+    FAILURE_CLASS_REMOVAL_REFUSAL,
+    _NON_ADJUDICATION_CLASSES,
+    REMOVAL_REFUSAL_REASON_PREFIX,
+    OVERSIZE_DIFF_REFUSAL_REASON_PREFIX,
+    _BELOW_FLOOR_REJECT_PREFIX,
+    _BELOW_FLOOR_REJECT_REASON,
+    get_recorded_timeout_ceiling,
+)
+from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned above
+    ALL_REJECT_ALERT_EVAL_RESULT,
+    AUTH_OUTAGE_EVAL_RESULT,
+    POST_APPLY_REGRESSION_EVAL_RESULT,
+    REJECT_STREAK_REASON_TEMPLATE,
+    NON_AUTO_FIXABLE_REASON,
+    REVERTED_SNOOZE_REASON,
+    APPLY_CAP_REASON_TEMPLATE,
+    PAIR_FAIL_EVAL,
+    NO_METRIC_KEY_EVAL,
+    NO_METRIC_KEY_REASON,
+)
+from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pinned above
+    _warn_removal_refusal,
+    REMOVAL_LIVE_ENV as REMOVAL_LIVE_ENV,
+    REMOVAL_VERDICT_OK,
+    REMOVAL_VERDICT_NO_REMOVAL,
+    REMOVAL_VERDICT_NO_MATCH,
+    REMOVAL_VERDICT_MULTIPLE_MATCH,
+    REMOVAL_VERDICT_OUT_OF_REGION,
+    REMOVAL_VERDICT_PROTECTED,
+    REMOVAL_VERDICT_AMBIGUOUS,
+    REMOVAL_VERDICT_UNREADABLE,
+    RemovalEvidence,
+    get_removal_live,
+    _get_declared_removals,
+)
+from daemon_cycle_parts.manifest_lines import (  # noqa: E402 — hooks dir pinned above
+    MANIFEST,
+    MANIFEST_SPOOL_CLOSED_EVAL_RESULT,
+    ManifestExposureAbsent,
+    get_manifest_ingest_lock_path,
+    _skip_manifest_ingest,
+    _find_manifest_spools,
+    _get_lines_without_row,
+    _get_start_instant,
+    _get_row_trial,
+    _get_trial_floor,
+    _is_trial_hash,
+    _get_manifest_rows,
+    _get_manifest_row as _get_manifest_row,
+    _is_manifest_row_insertable as _is_manifest_row_insertable,
+    _get_manifest_id as _get_manifest_id,
+    _get_manifest_exposure as _get_manifest_exposure,
+    _get_manifest_number as _get_manifest_number,
+)
+from daemon_cycle_parts.aa_contract import (  # noqa: E402 — hooks dir pinned above
+    AA,
+    get_aa_fingerprint,
+    _is_aa_scoped as _is_aa_scoped,
+    _get_install_refusal,
+    _is_install_tree as _is_install_tree,
+    _get_config_root as _get_config_root,
+    _get_aa_result_payload,
+    get_aa_join_criterion,
+    _get_aa_sink_criterion,
+    get_aa_overall as get_aa_overall,
+)
+from daemon_cycle_parts.trial_sql import (  # noqa: E402 — hooks dir pinned above
+    _OPEN_LIVE_TRIAL_FROM as _OPEN_LIVE_TRIAL_FROM,
+    _AA_INVALIDATED_TRIAL_SQL as _AA_INVALIDATED_TRIAL_SQL,
+    _OPEN_LIVE_TRIAL_SQL as _OPEN_LIVE_TRIAL_SQL,
+    _HELD_LIVE_TRIAL_SQL as _HELD_LIVE_TRIAL_SQL,
+    _DECIDED_TRIAL_SQL,
+    LIVE_TRIAL,
+)
+from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinned above
+    _TERMINAL_NEGATIVE_STATUSES,
+    CYCLE_VERDICT,
+    _CYCLE_VERDICTS_MIGRATION,
+    _ALL_REJECT_HORIZON_DATES,
+    _get_streak_from_verdicts,
+    _get_horizon_reports,
+    _is_iso_date as _is_iso_date,
+)
+from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pinned above
+    _UNADJUDICATED_BACKFILL_LOG as _UNADJUDICATED_BACKFILL_LOG,
+    _CYCLE_PROCESS_PATHS as _CYCLE_PROCESS_PATHS,
+    _parse_process_listing,
+    _get_ancestor_pids,
+    _get_lock_holder_pid,
+    _find_live_cycle_pid,
+    _write_backfill_line,
+)
+from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pinned above
+    _split_outcome_windows,
+    _APPLIED_FOR_DISCHARGE_SELECT_SQL,
+    _REGRESSION_WARNINGS_SELECT_SQL,
+    _REGRESSION_PROPOSALS_SELECT_SQL,
+    _as_utc,
+    _APPLIED_FOR_CONFOUND_SELECT_SQL,
+    _OVERAGE_ROWS_SELECT_SQL,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
@@ -623,23 +755,6 @@ _CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_U
 TIMEOUT_BACKOFF_THRESHOLD = int(
     os.environ.get("AUTOAGENT_TIMEOUT_BACKOFF_THRESHOLD", "3") or "3"
 )
-# Rationale prefix written by _invoke_haiku_cli on TimeoutExpired — the durable,
-# queryable signal that a proposal row was a Haiku timeout. MUST stay in sync with
-# BOTH emitters: the TimeoutExpired branch in _invoke_haiku_cli and the true-stall
-# exhaustion rationale in _run_haiku_with_retry (single SoT for the timeout marker).
-HAIKU_TIMEOUT_RATIONALE_PREFIX = "haiku timeout after"
-# Every timeout emitter writes the ceiling it was measured against right after the
-# prefix, so a stored row's own regime is recoverable from its text alone.
-_RECORDED_CEILING_RE = re.compile(
-    rf"^{re.escape(HAIKU_TIMEOUT_RATIONALE_PREFIX)}\s+(\d+)s"
-)
-# Rationale stamped on a back-off skip row (observable, grep-able). N filled in.
-TIMEOUT_BACKOFF_RATIONALE_PREFIX = "chronic haiku-timeout back-off"
-TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
-    TIMEOUT_BACKOFF_RATIONALE_PREFIX + ": {n} consecutive timeouts on this target "
-    "(threshold {thr}) — generation snoozed to stop burning budget; recovers on "
-    "the next non-timeout generation. Resolve the candidate or raise the timeout."
-)
 # haiku_status of a back-off row — both all-reject counters exclude it: a marker is
 # neither pipeline output nor a rejection.
 TIMEOUT_BACKOFF_HAIKU_STATUS = "skipped:chronic-timeout-backoff"
@@ -652,88 +767,6 @@ TIMEOUT_BACKOFF_PROBE_ENV = "AUTOAGENT_TIMEOUT_BACKOFF_PROBE_CYCLES"
 TIMEOUT_BACKOFF_PROBE_CYCLES = max(
     1, int(os.environ.get(TIMEOUT_BACKOFF_PROBE_ENV, "3") or "3")
 )
-
-# Haiku failure-class de-conflation (kill-streak root-cause fix) ------------
-#
-# A Haiku invocation can fail two structurally distinct ways:
-#   - QUALITY reject — the model produced a genuine parsed candidate
-#     (parse_mode strict/fuzzy) that the pre-verify / review side REFUSED.
-#     This is real adjudication → it advances the kill streak.
-#   - NON-ADJUDICATION — the candidate was never genuinely adjudicated
-#     (infra non-zero exit, quota cap, local budget cap, transient overload,
-#     chronic timeout, empty/error output, mechanical supersede). No quality
-#     verdict was ever rendered → it MUST NOT advance the kill streak.
-# consecutive_reject_count historically de-conflated ONLY supersede + timeout
-# by rationale.startswith(...), so structurally-identical infra rationales
-# ('haiku non-zero exit {rc}', 'haiku quota limit detected', budget/transient)
-# silently advanced the streak → healthy patterns terminalized on infra nights.
-# classify_failure_rationale is the SINGLE SoT mapping a persisted rationale
-# string → a failure class; the same taxonomy labels the in-cycle structured
-# failure_class (FIX #1) so the two cannot diverge.
-FAILURE_CLASS_QUALITY = "quality"            # genuine strict/fuzzy reject → advance
-FAILURE_CLASS_SKIPPED = "skipped"            # empty / error / file-missing / generic non-zero
-FAILURE_CLASS_QUOTA = "quota-limit"          # external usage / quota ceiling
-FAILURE_CLASS_BUDGET = "budget-too-low"      # local --max-budget-usd ceiling
-FAILURE_CLASS_TRANSIENT = "transient-overload"  # Overloaded / 529 / reset blip
-FAILURE_CLASS_TIMEOUT = "chronic-timeout"    # Haiku call timed out
-FAILURE_CLASS_SUPERSEDE = "supersede"        # mechanical cross-day supersede
-FAILURE_CLASS_AUTH = "auth-failure"          # 401/credential — expired OAuth token
-FAILURE_CLASS_PARKED_PATTERN = "parked-pattern"  # apply guard: covering rows all terminal
-# ADJUDICATING (advances the streak, like quality) but named apart from it so an
-# operator can filter the pattern rows a removal refusal terminalizes: a pattern
-# whose only expressible fix needs a removal the loop cannot evidence is one the
-# loop should stop regenerating.
-FAILURE_CLASS_REMOVAL_REFUSAL = "removal-refusal"
-
-# Non-adjudication classes the kill streak looks PAST. A class NOT in this set
-# (notably FAILURE_CLASS_QUALITY and any unrecognized rationale) advances the
-# streak — default-to-advance on unknown keeps the kill mechanism armed for
-# genuine quality rejects; only a POSITIVELY-matched infra signature is skipped.
-_NON_ADJUDICATION_CLASSES = frozenset(
-    {
-        FAILURE_CLASS_SKIPPED,
-        FAILURE_CLASS_QUOTA,
-        FAILURE_CLASS_BUDGET,
-        FAILURE_CLASS_TRANSIENT,
-        FAILURE_CLASS_TIMEOUT,
-        FAILURE_CLASS_SUPERSEDE,
-        # Auth/401 is INFRA — the kill streak must look PAST it so a credential
-        # outage never advances the reject streak (fossilizing healthy agents
-        # like dev-shell / dev-front on a credential-expired night).
-        FAILURE_CLASS_AUTH,
-        # A guarded reject judges the pattern's state, never the candidate diff.
-        FAILURE_CLASS_PARKED_PATTERN,
-    }
-)
-# FAILURE_CLASS_REMOVAL_REFUSAL is deliberately ABSENT from the set above — the
-# refusal is evidence-based adjudication, so the streak must advance on it.
-
-# Rationale prefix stamped on a proposal the add-only rebuild sites refused
-# because its diff carried removed lines. Load-bearing: classify_failure_rationale
-# prefix-matches this literal to separate a refusal row from a quality reject.
-REMOVAL_REFUSAL_REASON_PREFIX = "removal-preserving refusal"
-
-# Rationale prefix stamped on a proposal REFUSED at the storage entry because its
-# diff exceeded STORED_DIFF_CHAR_LIMIT. Unlike REMOVAL_REFUSAL_REASON_PREFIX this
-# literal is deliberately NOT prefix-matched by classify_failure_rationale: an
-# unrecognized rationale takes that function's default-to-advance QUALITY branch,
-# which is the intended disposition. The bound EQUALS DIFF_EXCERPT_CHAR_CAP, so a
-# diff past it can never be handed to the verifier whole -- nothing downstream can
-# adjudicate it on its own complete evidence, and regenerating the pattern that
-# produced it is futile. That is the same ADJUDICATING reading that keeps
-# FAILURE_CLASS_REMOVAL_REFUSAL out of _NON_ADJUDICATION_CLASSES. Stated here
-# because the outcome arrives via a default: it is a considered disposition, not
-# an oversight.
-#
-# Residual, stated rather than justified away: a LEGITIMATE patch can exceed the
-# bound. Live agent bodies reach ~52 KB with EDITABLE regions near 29 KB, so "past
-# the bound" is NOT synonymous with "whole-file rewrite" -- do not read the
-# neighbouring DIFF_EXCERPT_CHAR_CAP note's "<= 8 KB agent body" as a claim that
-# bodies are that small; it bounds the cases that cap comfortably fits. Such a
-# patch is refused loudly and its pattern terminalizes. Accepted, because raising
-# the storage bound above the excerpt cap reintroduces exactly the fragment the
-# refusal exists to eliminate, and raising BOTH is a separate prompt-cost call.
-OVERSIZE_DIFF_REFUSAL_REASON_PREFIX = "oversize-diff refusal"
 
 # Per-call Haiku failure logs — one NON-overwritten file per (date, agent,
 # attempt) so the NEXT 04:30 failure carries the full untruncated streams that
@@ -755,15 +788,6 @@ HAIKU_FAILURE_LOG_DIR = ga_paths.get_log_root() / "autoagent-haiku-failures"
 ALL_REJECT_ALERT_THRESHOLD = int(
     os.environ.get("AUTOAGENT_ALL_REJECT_ALERT_THRESHOLD", "3") or "3"
 )
-# eval_result stamped on the alert loop event (grep-able, monitor-surfaced).
-ALL_REJECT_ALERT_EVAL_RESULT = "all-reject-alert"
-# eval_result stamped on the credential-outage loop event (grep-able).
-AUTH_OUTAGE_EVAL_RESULT = "auth-outage"
-
-# eval_result of the post-apply regression WARN loop event (alert_post_apply_regression)
-# DETECTION-ONLY, no auto-revert → a weeks-late revert clobbers intervening user edits
-# No safety-queue insert — that queue stays reserved for irreversible external effects
-POST_APPLY_REGRESSION_EVAL_RESULT = "post-apply-regression"
 
 # Days-since-last-applied corroborating crit (FIX #4) -----------------------
 #
@@ -836,51 +860,6 @@ INTER_CALL_SPACING_SEC = float(
 REJECT_STREAK_THRESHOLD = int(
     os.environ.get("AUTOAGENT_REJECT_STREAK_THRESHOLD", "3") or "3"
 )
-# last_transition_reason stamped on a reject-streak snooze (grep-able audit trail).
-# Structurally the repeat-apply cap, and its tail is sized the same way (see
-# APPLY_CAP_REASON_TEMPLATE below): consecutive_reject_count is recomputed each
-# cycle from the same _fetch_proposal_history rows, and the streak breaks ONLY on
-# a covering 'applied'/'approved' row — which a parked pattern can never produce,
-# because intake selects 'identified' only and a rejected row proposes nothing.
-# So the streak is frozen and a manual status reset re-derives it and re-parks in
-# the same cycle. The "re-arms by itself when its pair passes" clause in the
-# block comment above belongs to gate (2) pair re-check, NOT to this gate.
-REJECT_STREAK_REASON_TEMPLATE = (
-    "reject-streak snooze: {n} consecutive rejected proposals (threshold {thr}) "
-    "— NOT self re-arming: a status reset to 'identified' does not re-arm it — "
-    "the streak is recomputed each cycle from this agent's proposal history and "
-    "breaks only on a covering applied/approved row, which a parked pattern can "
-    "never produce, so the row re-parks next run, overwriting its park time and "
-    "reason. A real re-arm must first clear or scope that reject evidence; until "
-    "then leave the status alone."
-)
-# last_transition_reason stamped on a non-auto-fixable (out-of-region MODIFY)
-# terminalization (RC3). The add-only synthesis pipeline can never express a
-# removal, so a proposal that MODIFIES a line outside every editable region is
-# rejected by the landing-zone guard EVERY cycle — re-deriving it is wasted work
-# and the generator re-selects it forever. Terminalize so intake stops selecting
-# it; re-arm only after the target is wrapped in an EDITABLE region.
-NON_AUTO_FIXABLE_REASON = (
-    "non-auto-fixable: proposal modifies a line OUTSIDE every editable region "
-    "(structural — add-only synthesis cannot express the removal) — re-arm by "
-    "wrapping the target in an EDITABLE region then resetting status to 'identified'"
-)
-# last_transition_reason stamped on a reverted-pattern snooze: a human/CLI
-# back-out of an APPLIED proposal (status 'reverted') is the strongest terminal
-# verdict — regenerating from the same pattern would re-propose the exact
-# change a human just backed out.
-# Same tail correction and the same sizing discipline as APPLY_CAP_REASON_TEMPLATE
-# below: the head is fixed here (no substitution), so the budget is simply
-# LEARNING_LOG_REASON_MAX minus its length. Pinned by test_reason_tail_budget.py.
-REVERTED_SNOOZE_REASON = (
-    "reverted snooze: a covering applied proposal was reverted (human/CLI "
-    "back-out) — pattern excluded from re-application; NOT self re-arming: a "
-    "status reset to 'identified' does not re-arm it — the snooze is re-derived "
-    "each cycle from the reverted proposal rows in the same history window, so "
-    "the row re-parks next run, overwriting its park time and reason. A real "
-    "re-arm must first clear or scope that reverted-apply evidence; until then "
-    "leave the status alone."
-)
 # Repeat-apply cap. Non-redundant with the reject-streak gate precisely because
 # an 'applied' row RESETS that streak (consecutive_reject_count breaks on it), so
 # an apply/reject alternation regenerates forever and every apply stacks another
@@ -894,39 +873,6 @@ REVERTED_SNOOZE_REASON = (
 # observed per-agent proposal rate) so the cap cannot silently un-arm as older
 # applies scroll off — a materially larger cap would forfeit that guarantee.
 APPLY_CAP_THRESHOLD = int(os.environ.get("AUTOAGENT_APPLY_CAP_THRESHOLD", "3") or "3")
-# last_transition_reason stamped on a repeat-apply cap. The wording is
-# load-bearing: terminal 'rejected' means STOP PROPOSING and NOTHING else. The
-# targeted signal is still live (the overage counters keep recording it), so this
-# row is an OPEN item awaiting a human design decision. Never restate this
-# transition as resolved / fixed / closed, and never route it through the
-# applied-discharge path — that would claim a resolution the evidence refutes.
-# The tail is sized, not transcribed: everything through "another patch — " is
-# the head the monitor's parked count and the lifecycle test key on, and the
-# write path silently slices the whole reason to LEARNING_LOG_REASON_MAX, so the
-# tail's budget is that ceiling minus the WIDEST formatted head (the {n}/{thr}
-# substitution moves it). test_reason_tail_budget.py derives both sides and
-# fails if a future edit outgrows the budget.
-APPLY_CAP_REASON_TEMPLATE = (
-    "repeat-apply cap: {n} applied proposals (cap {thr}) did NOT abate the "
-    "signal — STOP PROPOSING; the underlying problem is UNRESOLVED and needs a "
-    "human design decision, not another patch — NOT self re-arming: a status "
-    "reset to 'identified' does not re-arm it — the cap is recomputed each "
-    "cycle from this agent's applied-proposal history, so the row re-parks next "
-    "run, overwriting its park time and reason. A real re-arm must first clear "
-    "or scope that apply evidence; until then leave the status alone."
-)
-# Loop-event token for the intake pair re-check's skip; the monitor's suppression board
-# buckets this literal (improvement.ts → SUPPRESSION_EVAL_RESULTS).
-PAIR_FAIL_EVAL = "stale-pattern-skip"
-
-# Intake eligibility is the primary metric key: a row without one is a discovery
-# row (a self-reported family) that no trial can measure, so intake skips it
-# loudly every cycle (stderr WARN + loop event) instead of generating from it.
-NO_METRIC_KEY_EVAL = "no-metric-key"
-NO_METRIC_KEY_REASON = (
-    "no metric key: a discovery row with no primary metric — skipped at intake; "
-    "only a keyed pattern is eligible"
-)
 
 
 # Classification thresholds
@@ -1122,54 +1068,6 @@ GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 RULE_EXCERPT_CHAR_CAP = 120_000
 TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
 
-# Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
-# EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
-# can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
-# byte-identical and the verifier is never handed a fragment of one. It also
-# retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
-# cut there are no removals past it to misread as prose-only-add.
-#
-# Past this bound the diff is REFUSED, never truncated. The former storage entry
-# was a bare `diff[:4000]` character slice applied AFTER the F2 validation gate,
-# which voided that gate's own contract ("never store a diff that fails git apply
-# --check") and reproduced the measured excerpt incident one layer down: a partial
-# diff is indistinguishable from a real one, so a reader cannot tell a genuine
-# add-only patch from the surviving head of one that removed lines past the cut.
-# Refusal is the only disposition that keeps the two distinguishable. A bound
-# still remains -- an unbounded stored diff is forbidden (LLM10).
-STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
-# Trialled proposals + their ledger effect; a landed one renders here, not in landed history
-# Same HARD cap discipline as the landed-history block
-PRIOR_ATTEMPTS = SimpleNamespace(
-    CHAR_CAP=4000,
-    LIMIT=5,
-    # binds the look event, the pre-registration event, the agent, then the limit
-    SQL=(
-        "SELECT pr.id, pr.pattern_label, pr.status::text, pr.proposed_diff, "
-        "(SELECT l.payload FROM core.autoagent_trial_ledger l "
-        "WHERE l.event = %s AND l.trial_key = t.trial_key ORDER BY l.id DESC LIMIT 1), "
-        "(SELECT d.payload FROM core.autoagent_trial_ledger d "
-        "WHERE d.dedupe_key = t.trial_key || ':decision') "
-        "FROM core.autoagent_trial_ledger t JOIN core.autoagent_proposals pr "
-        "ON pr.id = (t.payload->>'proposal_id')::bigint "
-        "WHERE t.event = %s AND pr.target_agent = %s "
-        "ORDER BY t.id DESC LIMIT %s"
-    ),
-    # the only look and decision fields the effect text renders, in order; a dot = a nested key
-    EFFECT_FIELDS=(
-        "reason",
-        "look",
-        "fraction",
-        "z",
-        "boundary",
-        "arms.control.events",
-        "arms.control.units",
-        "arms.treatment.events",
-        "arms.treatment.units",
-    ),
-)
-
 # Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
 # - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
 # - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
@@ -1292,47 +1190,6 @@ def _get_target_path(target_file: str) -> Path | None:
 # ones" — a clean PASS. This section attaches that text, budget-family only, so a
 # non-budget prompt pays none of its tokens, and labels each block with whether the
 # hook rosters actually inject it into the target agent.
-
-# Marker literals — verbatim copies of BUDGET_DEV_MARKER_START/END and
-# BUDGET_ANALYSIS_MARKER_START/END in hooks/inject-scope-rules.sh, which
-# daemon_cycle.py cannot source (shell). Same keep-in-sync convention as the
-# learning-aggregator label literals above; drift fails OPEN — an extraction that
-# matches nothing is loud and attaches no block, never a wrong one.
-BUDGET_BLOCK_MARKERS: tuple[tuple[str, str, str], ...] = (
-    (
-        "BUDGET-DEV",
-        "<!-- AGENT-INJECT:BUDGET-DEV:START -->",
-        "<!-- AGENT-INJECT:BUDGET-DEV:END -->",
-    ),
-    (
-        "BUDGET-ANALYSIS",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:START -->",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:END -->",
-    ),
-)
-TURN_BUDGET_SRC_NAME = "shared-turn-budget.md"
-
-# Receiving roster of each marker block, by the hook's declaration NAME. Members are
-# read from that declaration at assembly time — the hook arrays are the only
-# runtime source of who receives a block, and the registry carries no budget field.
-BUDGET_BLOCK_ROSTERS: dict[str, str] = {
-    "BUDGET-DEV": "BUDGET_DEV_AGENTS",
-    "BUDGET-ANALYSIS": "BUDGET_ANALYSIS_AGENTS",
-}
-TURN_BUDGET_ROSTER_SRC = Path("hooks") / "inject-scope-rules.sh"
-TURN_BUDGET_NOT_INJECTED_SIGNAL = "TURN-BUDGET-NOT-INJECTED"
-TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL = "TURN-BUDGET-DELIVERY-UNVERIFIED"
-
-# Named signal for an unreadable injected-text source, carried on BOTH channels —
-# the reason C3/C4 each carry one: a silently empty slot reads to the verifier as
-# "nothing is injected", which is the misjudgement this source exists to prevent.
-TURN_BUDGET_UNREADABLE_SIGNAL = "TURN-BUDGET-TEXT-UNREADABLE"
-
-# Attached to every non-budget-family prompt, so the slot always states whether
-# the harness looked rather than leaving an unexplained empty block.
-TURN_BUDGET_NOT_APPLICABLE = (
-    "(not a budget-family patch — no injected turn-budget text is attached for it)"
-)
 
 def _get_turn_budget_src() -> Path:
     """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
@@ -1529,18 +1386,6 @@ except Exception as _pause_import_exc:  # noqa: BLE001 — lib missing → grace
         f"[daemon-cycle] WARN: pause-flag lib import failed — update-pause gate "
         f"disabled: {type(_pause_import_exc).__name__}: {_pause_import_exc}\n"
     )
-
-# Rationale persisted on an auto candidate terminalized at generation (vs. emitted
-# as auto-pending limbo). Distinct from a quality reject so the board reads true.
-# Stable head of the confidence-floor reject reason. classify_failure_rationale
-# prefix-matches THIS literal to map a floor-terminalized row to a
-# non-adjudication class (so consecutive_reject_count looks past it) — keep the
-# reason string below derived from this prefix so the two cannot drift.
-_BELOW_FLOOR_REJECT_PREFIX = "deferred: below confidence floor"
-_BELOW_FLOOR_REJECT_REASON = (
-    f"{_BELOW_FLOOR_REJECT_PREFIX} — auto-apply closed until live trials; "
-    "the promotion tier is a label only"
-)
 
 
 # Apply-eligible haiku_status prefix — the SINGLE SoT for the haiku-skip gate the
@@ -2379,19 +2224,6 @@ def _get_avoid_patterns_block(agent: str) -> str:
     )
 
 
-def _get_prior_attempts_block(attempts: list[PriorAttempt]) -> str:
-    """Feedback half: what this agent already trialled; "" when it trialled nothing."""
-    attempts_body = _render_prior_attempts_block(attempts)
-    return (
-        "prior trial attempts for this agent, with their measured effect from the trial "
-        "ledger (an entry marked LANDED is already in the body — build on it, never "
-        "re-propose it; an entry marked NOT LANDED was trialled and did not land — never "
-        "re-propose it unchanged):\n" + attempts_body + "\n"
-        if attempts_body
-        else ""
-    )
-
-
 def _get_landed_history_block(agent: str, attempts: list[PriorAttempt]) -> str:
     """Feedback half: what this agent landed with no ledger row; "" when nothing landed."""
     # SQL already drops trialled ids; this keeps one block per id whatever the reader returns
@@ -2823,18 +2655,6 @@ def _render_machine_facts(spawn: TriggeringSpawn) -> str:
 #      reject), log a WARN to stderr and return the original raw text so the
 #      pending-resolver still records target_drift instead of vacuous-zero.
 
-def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -> None:
-    """Loud-fail line for a refused add-only rebuild — countable, not inferable.
-
-    Emitted in the file's established stderr shape so a refusal shows up in the
-    daemon log as its own record rather than as a missing append.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] REMOVAL REFUSAL: {site} would rebuild "
-        f"{target_file.name} from added lines only, discarding {removed_count} "
-        f"removed line(s) — refusing (stored empty)\n"
-    )
-
 
 def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
     """Convert LLM-emitted diff (possibly fenced/fragmentary) to a valid patch.
@@ -2949,72 +2769,6 @@ def _heading_level(line: str) -> int:
 # An addition defect is visible in the file; a removal defect is an absence
 # nobody reads, on a loop that writes live bodies unattended — so every
 # ambiguous input refuses rather than admits.
-
-# Opt-in for LIVE removal. Read at CALL time, not captured as an import-time
-# constant like the tuning knobs above: the apply path invokes this module per
-# patch, so a call-time read lets an operator arm and disarm the capability
-# without a daemon restart.
-REMOVAL_LIVE_ENV = "AUTOAGENT_REMOVAL_LIVE"
-
-REMOVAL_VERDICT_OK = "ok"
-REMOVAL_VERDICT_NO_REMOVAL = "no_removal"          # nothing declared, nothing implied
-REMOVAL_VERDICT_NO_MATCH = "no_match"
-REMOVAL_VERDICT_MULTIPLE_MATCH = "multiple_match"
-REMOVAL_VERDICT_OUT_OF_REGION = "out_of_region"
-REMOVAL_VERDICT_PROTECTED = "protected"
-REMOVAL_VERDICT_AMBIGUOUS = "ambiguous_removal_set"
-REMOVAL_VERDICT_UNREADABLE = "unreadable"
-
-
-class RemovalEvidence(NamedTuple):
-    """Verdict of the evidence rule plus the removal set it was derived from."""
-
-    ok: bool
-    verdict: str
-    declared: tuple[str, ...]
-    detail: str
-
-
-def get_removal_live() -> bool:
-    """Whether LIVE removal is armed (default OFF — dry-run reports only)."""
-    return os.environ.get(REMOVAL_LIVE_ENV, "").strip().lower() in {"1", "true", "yes"}
-
-
-def _get_declared_removals(diff_text: str) -> tuple[tuple[str, ...], bool]:
-    """Removal set declared by a stored diff, plus whether it LOOKS removal-bearing.
-
-    Enumerated from the RAW hunk lines — every line after an `@@` header — so the
-    two removals that matter most here are members: a deleted frontmatter
-    delimiter (`---` → the diff line `----`) and a deleted `-- `-prefixed line
-    (→ `--- `). The file header is recognised only in the pre-hunk preamble.
-
-    The second element is the AMBIGUITY probe: a diff whose preamble carries a
-    removal-shaped line while no hunk exists to declare it (a header-less
-    fragment) is removal-bearing with an EMPTY declared set — unreadable intent,
-    which the caller refuses rather than admits.
-    """
-    declared: list[str] = []
-    preamble_removal = False
-    in_hunk = False
-    for raw in _get_diff_lines(diff_text):
-        if raw.startswith("@@"):
-            in_hunk = True
-            continue
-        if not in_hunk:
-            # Pre-hunk preamble: `--- a/x` / `+++ b/x` / `diff --git` / `index`
-            # are headers; anything else starting with '-' is a stray removal
-            # the hunk enumeration below can never see.
-            if raw.startswith(("--- ", "+++ ", "diff --git", "index ")):
-                continue
-            if raw.startswith("-"):
-                preamble_removal = True
-            continue
-        if raw.startswith("diff --git"):
-            in_hunk = False  # next file's preamble
-            continue
-        if raw.startswith("-"):
-            declared.append(raw[1:])
-    return tuple(declared), preamble_removal or bool(declared)
 
 
 def _get_protected_kind(line: str) -> str | None:
@@ -3249,20 +3003,6 @@ def _resolve_in_region_anchor(
     )
 
 
-# git apply --check rc=1 stderr fragments that mean "header path did not
-# resolve to a real file" (the GA-monorepo prefix-mismatch class), as opposed
-# to a genuine "patch content conflicts with the on-disk file" rejection.
-# Matching the apply stage's GIT_ROOT + --directory keeps these distinguishable:
-# a path miss is a HARD reject (the diff can NEVER apply), whereas a content
-# conflict is still a parseable diff the downstream gate may repair/rebuild.
-_GIT_FILE_NOT_FOUND_RE = re.compile(
-    r"no such file or directory"
-    r"|does not exist in index"
-    r"|new file .* depends on old contents",
-    re.IGNORECASE,
-)
-
-
 def _resolve_apply_git_scope(agents_dir: Path) -> tuple[str, str]:
     """Mirror daemon-apply.sh's GIT_ROOT + --directory resolution.
 
@@ -3362,37 +3102,6 @@ def _validate_unified_diff(
             os.unlink(tmp_path)
         except OSError:
             pass
-
-
-# Git extended-header lines a single-agent-body text edit never carries. Each one
-# makes `git apply` do something the textual gates below cannot see: replace a
-# file wholesale from a binary blob, rename or copy another file over a target,
-# create a new file, or change modes. Matched at column 0 only: inside a hunk
-# every line starts with ' ', '+', '-' or '\\', so body text cannot trip it.
-_FORBIDDEN_DIFF_HEADER_PREFIXES: tuple[str, ...] = (
-    "GIT binary patch",
-    "Binary files ",
-    "literal ",
-    "delta ",
-    "rename from",
-    "rename to",
-    "rename old",
-    "rename new",
-    "copy from",
-    "copy to",
-    "new file mode",
-    "deleted file mode",
-    "old mode",
-    "new mode",
-    "similarity index",
-    "dissimilarity index",
-)
-
-# `git apply --summary` lines that announce a structural change (create, delete,
-# rename, copy, mode change). A plain content edit prints none.
-_FORBIDDEN_SUMMARY_PREFIXES: tuple[str, ...] = (
-    "create mode", "delete mode", "rename ", "copy ", "mode change",
-)
 
 
 def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
@@ -4829,11 +4538,6 @@ def emit_loop_events(report: CycleReport) -> int:
 
 # -- cycle-level all-reject alert --------------------------------------------
 
-# Terminal non-output statuses every all-reject discriminator reads. Named once
-# so the in-memory and the persisted walk cannot drift apart on the set.
-# 'unadjudicated' only reaches _is_non_adjudication_reject here, never counts.
-_TERMINAL_NEGATIVE_STATUSES = frozenset({"rejected", "reverted", "unadjudicated"})
-
 
 def _is_non_adjudication_reject(status: str, rationale: str | None) -> bool:
     """A terminal row that was never genuinely adjudicated.
@@ -4859,17 +4563,6 @@ def _is_non_adjudication_reject(status: str, rationale: str | None) -> bool:
     )
 
 
-CYCLE_VERDICT = SimpleNamespace(
-    # core."CycleVerdict" labels — one cycle date's state in the all-reject walk
-    EXTENDS="extends",
-    NEUTRAL="neutral",
-    BREAKS="breaks",
-)
-_CYCLE_VERDICTS_MIGRATION = "20261008000000_add_trial_ledger_and_cycle_verdicts"
-# Walk horizon in DISTINCT DATES; the backfill reads the same horizon of reports
-_ALL_REJECT_HORIZON_DATES = 400
-
-
 def _get_date_verdict(rows: Iterable[tuple[str, str | None]]) -> str:
     """One cycle date's (status, rationale) rows → its CYCLE_VERDICT label.
 
@@ -4884,17 +4577,6 @@ def _get_date_verdict(rows: Iterable[tuple[str, str | None]]) -> str:
         if not _is_non_adjudication_reject(status, rationale):
             verdict = CYCLE_VERDICT.EXTENDS
     return verdict
-
-
-def _get_streak_from_verdicts(verdicts: Iterable[str]) -> int:
-    """Leading run of extending dates over verdicts newest-first; neutral skips, breaks stops."""
-    streak = 0
-    for verdict in verdicts:
-        if verdict == CYCLE_VERDICT.BREAKS:
-            return streak
-        if verdict == CYCLE_VERDICT.EXTENDS:
-            streak += 1
-    return streak
 
 
 def _all_reject_streak_from_rows(rows: list[tuple[object, str, str | None]]) -> int:
@@ -5043,19 +4725,6 @@ def _get_report_backfill(
     return backfill
 
 
-def _get_horizon_reports(reports_dir: Path, current_cycle_date: str) -> list[tuple[str, Path]]:
-    """(date, path) of the horizon's report dates before the current one, newest first."""
-    report_paths = {
-        path.name.removeprefix("autoagent-").removesuffix(".json"): path
-        for path in reports_dir.glob("autoagent-*.json")
-    }
-    horizon = sorted(
-        (day for day in report_paths if _is_iso_date(day) and day < current_cycle_date),
-        reverse=True,
-    )[:_ALL_REJECT_HORIZON_DATES]
-    return [(day, report_paths[day]) for day in horizon]
-
-
 def _get_readable_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
     """_get_report_rows of one report; None, named on stderr, when it is unreadable or malformed."""
     try:
@@ -5087,13 +4756,6 @@ def _get_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
             raise ValueError("a patch status or rationale is not a string")
         rows.append((status, rationale))
     return rows if all(status for status, _ in rows) else None
-
-
-def _is_iso_date(text: str) -> bool:
-    try:
-        return date.fromisoformat(text).isoformat() == text
-    except ValueError:
-        return False
 
 
 def _days_since_last_applied(current_cycle_date: str | None) -> int:
@@ -5316,30 +4978,6 @@ def _smoothed_soft_negative_rate(rows: list[dict]) -> float:
     """
     negative_count = sum(1 for row in rows if _is_soft_negative_outcome(row))
     return beta_smoothed_rate(negative_count, len(rows))
-
-
-def _split_outcome_windows(
-    rows: list[dict],
-    applied_ts: datetime,
-) -> tuple[list[dict], list[dict]]:
-    """Partition agent outcome rows into (pre, post) windows around the apply.
-
-    A naive record_ts borrows applied_ts's tzinfo (PG returns tz-aware); a
-    row without record_ts cannot be placed on either side → skipped.
-    """
-    pre_rows: list[dict] = []
-    post_rows: list[dict] = []
-    for row in rows:
-        record_ts = row.get("record_ts")
-        if record_ts is None:
-            continue
-        if record_ts.tzinfo is None and applied_ts.tzinfo is not None:
-            record_ts = record_ts.replace(tzinfo=applied_ts.tzinfo)
-        if record_ts > applied_ts:
-            post_rows.append(row)
-        else:
-            pre_rows.append(row)
-    return pre_rows, post_rows
 
 
 def _fetch_applied_proposals() -> list[tuple] | None:
@@ -5973,11 +5611,9 @@ def backfill_auth_mislabeled_proposals(
 # rows written before the label existed, plus the updater's unlanded rows. Writes status
 # only, so the stored actor survives; every gate before the first connection needs none.
 _UNADJUDICATED_BACKFILL_PAGE_SIZE = 500
-_UNADJUDICATED_BACKFILL_LOG = "[daemon-cycle] unadjudicated backfill"
 _INSTALL_DB_NAME = "glass_atrium"
 _OPERATOR_ACTOR = "monitor-user"
 _UPDATER_RESOLVED_GAP_ACTOR = "updater-resolved-gap"
-_CYCLE_PROCESS_PATHS = ("autoagent/daemon-cycle.sh", "autoagent/daemon_cycle.py")
 _UNADJUDICATED_SELECT_SQL = (
     "SELECT id, rationale, reviewed_by FROM core.autoagent_proposals "
     "WHERE status = 'rejected' AND id > %s ORDER BY id LIMIT %s"
@@ -6061,46 +5697,6 @@ def _get_process_listing() -> dict[int, tuple[int, str]] | None:
     return _parse_process_listing(proc.stdout)
 
 
-def _parse_process_listing(stdout: str) -> dict[int, tuple[int, str]] | None:
-    listing: dict[int, tuple[int, str]] = {}
-    for line in stdout.splitlines():
-        if not line.strip():
-            continue
-        fields = line.split(None, 2)
-        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
-            _write_backfill_line(f"deferred — ps listing unparseable: {line[:80]!r}")
-            return None
-        listing[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) > 2 else "")
-    return listing
-
-
-def _get_ancestor_pids(listing: dict[int, tuple[int, str]]) -> set[int] | None:
-    """This process and every ancestor the listing names; None when it lacks this process."""
-    pid = os.getpid()
-    if pid not in listing:
-        return None
-    chain: set[int] = set()
-    while pid in listing and pid not in chain:
-        chain.add(pid)
-        pid = listing[pid][0]
-    return chain
-
-
-def _get_lock_holder_pid(pid_file: Path) -> int | None:
-    try:
-        text = pid_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return int(text) if text.isdigit() else None
-
-
-def _find_live_cycle_pid(listing: dict[int, tuple[int, str]], ancestors: set[int]) -> int | None:
-    for pid, (_ppid, args) in sorted(listing.items()):
-        if pid not in ancestors and any(path in args for path in _CYCLE_PROCESS_PATHS):
-            return pid
-    return None
-
-
 def _relabel_unadjudicated_rows(conn: object) -> int:
     """Keyset-page the 'rejected' rows by id and relabel the targets; returns the count."""
     update_sql = (
@@ -6148,10 +5744,6 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
         return ExitCode.BACKFILL_RECORD_FAILED
     _write_backfill_line(f"committed — {relabeled} row(s) relabeled unadjudicated")
     return 0
-
-
-def _write_backfill_line(message: str) -> None:
-    sys.stderr.write(f"{_UNADJUDICATED_BACKFILL_LOG}: {message}\n")
 
 
 # -- single-proposal regen + validity gate (accept path) --------------------
@@ -6628,12 +6220,6 @@ def _get_decided_trial_update_sql() -> str:
 
 
 # -- Chronic Haiku-timeout back-off (generation side) -----------------------
-
-
-def get_recorded_timeout_ceiling(rationale: str) -> int | None:
-    """Recover the ceiling a timeout row was measured against, or None."""
-    match = _RECORDED_CEILING_RE.match((rationale or "").strip())
-    return int(match.group(1)) if match else None
 
 
 def build_backoff_state(
@@ -7553,88 +7139,6 @@ def _send_power_verdict(
 SHADOW = SimpleNamespace(
     # W = 0 on every install → each spawn is its own task unit
     TASK_WINDOW=timedelta(0),
-)
-
-
-# open live trial = a live pre-registration with no <live trial key>:decision row; one statement
-_OPEN_LIVE_TRIAL_FROM = (
-    "FROM core.autoagent_trial_ledger p WHERE p.event = %s AND NOT EXISTS ("
-    "SELECT 1 FROM core.autoagent_trial_ledger d WHERE d.dedupe_key = p.trial_key || ':decision')"
-)
-# pre-registration p sized on an A/A start holding an aa-invalidation row (its rows size
-# nothing); binds the invalidation event as one parameter · text compare → a malformed id never
-# faults the read
-_AA_INVALIDATED_TRIAL_SQL = (
-    "p.payload->>'aa_start_id' IN (SELECT i.payload->>'start_id' "
-    "FROM core.autoagent_trial_ledger i WHERE i.event = %s)"
-)
-_OPEN_LIVE_TRIAL_SQL = (
-    "SELECT p.agent, (p.payload->>'proposal_id')::bigint AS proposal_id " + _OPEN_LIVE_TRIAL_FROM
-)
-# held live trial: open, or won with its row pending (leaving pending ends it) · binds the event
-_HELD_LIVE_TRIAL_SQL = (
-    "SELECT p.agent, (p.payload->>'proposal_id')::bigint AS proposal_id "
-    "FROM core.autoagent_trial_ledger p WHERE p.event = %s AND (NOT EXISTS ("
-    "SELECT 1 FROM core.autoagent_trial_ledger d WHERE d.dedupe_key = p.trial_key || ':decision') "
-    "OR EXISTS (SELECT 1 FROM core.autoagent_trial_ledger d, core.autoagent_proposals w "
-    "WHERE d.dedupe_key = p.trial_key || ':decision' AND d.payload->'win' IS NOT NULL "
-    "AND w.id = (p.payload->>'proposal_id')::bigint AND w.status = 'pending'))"
-)
-# per decided pre-registration: proposal id, outcome (one key per decision payload → min()), reason
-# binds the win's reason, the pre-registration event, then the invalidation event
-_DECIDED_TRIAL_SQL = (
-    "SELECT (p.payload->>'proposal_id')::bigint AS proposal_id, k.outcome, "
-    "CASE WHEN k.outcome = 'win' THEN %s::text "
-    "ELSE decision.payload -> k.outcome ->> 'reason' END AS reason "
-    "FROM core.autoagent_trial_ledger p "
-    "JOIN core.autoagent_trial_ledger decision "
-    "ON decision.dedupe_key = p.trial_key || ':decision' "
-    "CROSS JOIN LATERAL (SELECT min(key) AS outcome "
-    "FROM jsonb_object_keys(decision.payload) AS key) AS k "
-    "WHERE p.event = %s AND jsonb_typeof(decision.payload) = 'object' "
-    f"AND (NOT decision.payload ? 'win' OR {_AA_INVALIDATED_TRIAL_SQL})"
-)
-LIVE_TRIAL = SimpleNamespace(
-    OPEN_SQL=_OPEN_LIVE_TRIAL_SQL,
-    HELD_SQL=_HELD_LIVE_TRIAL_SQL,
-    # open trials' pre-registration rows: id (canary salt) · recorded_at (unstarted origin) · :start
-    CANARY_SQL=(
-        "SELECT p.id, p.agent, p.trial_key, p.learning_pattern_id, p.payload, p.recorded_at, "
-        "EXISTS ("
-        "SELECT 1 FROM core.autoagent_trial_ledger s WHERE s.dedupe_key = p.trial_key || ':start') "
-        + _OPEN_LIVE_TRIAL_FROM
-        + " ORDER BY p.id"
-    ),
-    # a proposals-row predicate over the held statement; binds the event as one parameter
-    IS_PROPOSAL_IN_TRIAL_SQL=(
-        f"EXISTS (SELECT 1 FROM ({_HELD_LIVE_TRIAL_SQL}) AS held_trial "
-        "WHERE held_trial.proposal_id = autoagent_proposals.id)"
-    ),
-    # an unstarted void's payload.void.reason; the doctor counts the void by this literal
-    UNSTARTED_REASON="unstarted",
-    # each held trial sized on an invalidated A/A start → its trial key; binds the
-    # pre-registration event, the invalidation event, then the pre-registration event again
-    INVALIDATED_SQL=(
-        "SELECT p.trial_key FROM core.autoagent_trial_ledger p WHERE p.event = %s AND "
-        + _AA_INVALIDATED_TRIAL_SQL
-        + " AND (p.payload->>'proposal_id')::bigint IN (SELECT proposal_id FROM ("
-        + _HELD_LIVE_TRIAL_SQL
-        + ") AS held_trial)"
-    ),
-    # the payload.void.reason of a trial voided because its A/A start is invalidated
-    AA_INVALIDATED_REASON="aa-invalidated",
-    # open trial binding row: agent, trial key, pattern id, canary hash, commit and start instants
-    BINDING_SQL=(
-        "SELECT p.agent, p.trial_key, p.learning_pattern_id, p.payload->'canary'->>'text_sha256', "
-        "p.recorded_at, (SELECT s.payload->>'started_at' FROM core.autoagent_trial_ledger s "
-        "WHERE s.dedupe_key = p.trial_key || ':start' LIMIT 1) "
-        + _OPEN_LIVE_TRIAL_FROM
-        + " ORDER BY p.id"
-    ),
-    # one trial's recorded look payloads; the look dedupe key holds one row per look number
-    LOOK_SQL=(
-        "SELECT payload FROM core.autoagent_trial_ledger WHERE event = %s AND trial_key = %s"
-    ),
 )
 
 
@@ -9179,146 +8683,6 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
 
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
-AA = SimpleNamespace(
-    SQL=SimpleNamespace(
-        # latest aa-start → its id, whether its aa-result or invalidation exists (either closes
-        # it), the fingerprint and recorded_at
-        # (window start) of the newest aa-start / aa-restart row since it, the start's frozen
-        # duration, and that newest row's id (the window's arm salt)
-        LATEST_START=(
-            "SELECT s.id, EXISTS (SELECT 1 FROM core.autoagent_trial_ledger r "
-            "WHERE (r.event = %(result)s AND r.dedupe_key = %(result_prefix)s::text || s.id::text) "
-            "OR (r.event = %(invalidation)s "
-            "AND r.dedupe_key = %(invalidation_prefix)s::text || s.id::text)), "
-            "f.payload->'fingerprint', f.recorded_at, s.payload->'duration', f.id "
-            "FROM core.autoagent_trial_ledger s CROSS JOIN LATERAL ("
-            "SELECT id, payload, recorded_at FROM core.autoagent_trial_ledger "
-            "WHERE event = ANY(%(fingerprinted)s) AND id >= s.id ORDER BY id DESC LIMIT 1) f "
-            "WHERE s.event = %(start)s ORDER BY s.id DESC LIMIT 1"
-        ),
-        # whether an aa-start row carries the id → the cause its invalidation records, NULL = none
-        INVALIDATION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(start)s AND id = %(start_id)s), "
-            "(SELECT payload->>'cause' FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # roster outcomes in the window → (all, those carrying agent_id + session_id that join a spawn)
-        JOIN_COVERAGE=(
-            "SELECT count(*), count(*) FILTER (WHERE o.agent_id IS NOT NULL "
-            "AND o.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM core.spawn_manifest m "
-            "WHERE m.agent_id = o.agent_id)) FROM core.outcomes o "
-            "WHERE o.agent = ANY(%(agents)s) AND o.record_ts >= %(start)s AND o.record_ts < %(end)s"
-        ),
-        # given salt ids naming one of the events → id, event, agent, canary hash, decision row
-        SALT_ROWS=(
-            "SELECT s.id, s.event, s.agent, s.payload->'canary'->>'text_sha256', EXISTS ("
-            "SELECT 1 FROM core.autoagent_trial_ledger d "
-            "WHERE d.dedupe_key = s.trial_key || ':decision') "
-            "FROM core.autoagent_trial_ledger s "
-            "WHERE s.event = ANY(%(events)s) AND s.id = ANY(%(ids)s)"
-        ),
-        # MANIFEST spool closes recorded from the window start → (spool, lines read, lines without a row)
-        SPOOL_CLOSES=(
-            "SELECT subject, lines_read, lines_without_row FROM core.autoagent_loop_events "
-            "WHERE eval_result = %(event)s AND event_ts >= %(start)s"
-        ),
-        # whether the window's extension row (keyed on its start and salt) exists
-        EXTENSION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # the window days of the start's landed instrument verdict row; no row before it lands
-        VERDICT_DAYS=(
-            "SELECT (payload->>'window_days')::int FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s"
-        ),
-    ),
-    SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
-    UNDEFINED_COLUMN_SQLSTATE="42703",
-    MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
-    BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
-    MINIMUM_DELIVERY_PERCENT=99,
-    TOOL_USE_GUARDRAIL="tool_use",
-    VERDICT=SimpleNamespace(
-        PASS="pass", FAIL="fail", PENDING_ARMS="pending-arms", VOID="void"
-    ),
-    # frozen in the start row: 14 days; 28 when one of the five busiest agents has < 200 spawns
-    DURATION={
-        "days": 14,
-        "extended_days": 28,
-        "busiest_agents": 5,
-        "minimum_spawns": 200,
-    },
-    # installed manifest entries a restart keys on: the code that writes or reads the A/A evidence,
-    # bodies and each migration on a criterion table; live file bytes are never hashed. A closed
-    # list, kept closed by autoagent/test/test_aa_scope_coverage.py
-    SCOPE=SimpleNamespace(
-        FILES=frozenset(
-            {
-                "hooks/inject-scope-rules.sh",
-                "hooks/hook-utils.sh",
-                "hooks/track-outcome.sh",
-                "hooks/_outcome_signal.py",
-                "hooks/_pg_learning_dualwrite.py",
-                "scripts/_pg_dual_write_daemon.py",
-                # evidence writers
-                "hooks/agent-tracker.sh",
-                "hooks/advisory-subagent-budget.sh",
-                "hooks/_pg_dual_write.py",
-                "hooks/_pg-write.py",
-                "hooks/_pg_outcome_dualwrite.py",
-                # what the evidence path sources, imports or runs
-                "hooks/lib/pipe-drain.sh",
-                "hooks/lib/project-settings-guard.sh",
-                "hooks/lib/code-based-grader.sh",
-                "hooks/lib/review-flag-reasons.sh",
-                "hooks/lib/scope-match.sh",
-                "hooks/lib/style-ref-consts.sh",
-                "hooks/lib/styleref-roster.sh",
-                "hooks/lib/hook-utils.sh",
-                "hooks/lib/worktree-lock.sh",
-                "hooks/lib/style_ref_match.py",
-                "hooks/_learning_log_limits.py",
-                "hooks/_pg_connect.py",
-                "hooks/ga_paths.py",
-                "hooks/daemon_config.py",
-                "hooks/claude_call_sandbox.py",
-                "hooks/compliance_telemetry.py",
-                "scripts/lib/atrium-config.sh",
-                "scripts/lib/apply-lock.sh",
-                "scripts/lib/path-guard.sh",
-            }
-        ),
-        DIRS=("autoagent/", "agents/"),
-        MIGRATION=re.compile(r"monitor/prisma/migrations/[^/]+/migration\.sql"),
-        # the six tables the A/A criteria read
-        TABLE_NAME=re.compile(
-            r'\bcore"?\."?(?:spawn_manifest|agent_events|budget_overages|outcomes'
-            r'|autoagent_loop_events|autoagent_trial_ledger)\b'
-        ),
-    ),
-    # an install's rendered config names the code tree it was installed as
-    INSTALL=SimpleNamespace(
-        CONFIG="config.toml",
-        SECTION="[paths]",
-        ROOT_KEY=re.compile(r'\s*root\s*=\s*"?([^"#]*)'),
-    ),
-    RESTART_REASON=SimpleNamespace(
-        CHANGED="fingerprint-changed", UNREADABLE="fingerprint-unreadable"
-    ),
-    REFUSAL=SimpleNamespace(
-        MANIFEST_UNREADABLE="manifest-unreadable",
-        ALREADY_OPEN="already-open",
-        LEDGER_UNREADABLE="ledger-unreadable",
-        LEDGER_UNWRITABLE="ledger-unwritable",
-        UNKNOWN_START="unknown-start",
-        CAUSE_MISSING="cause-missing",
-        OPEN_UNCONFIRMED="open-unconfirmed",
-    ),
-)
-
 
 # The per-agent canary files hooks/inject-scope-rules.sh reads at SubagentStart (set_canary_block).
 CANARY = SimpleNamespace(
@@ -9384,38 +8748,6 @@ class AaEvidence(NamedTuple):
 class ArmedSpawn(NamedTuple):
     spawn: SpawnFacts
     arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
-
-
-def get_aa_fingerprint(root: Path) -> dict[str, str]:
-    """The installed manifest's `.hashes` entries in the A/A scope: the evidence-path files,
-    `autoagent/`, `agents/`, and each migration whose installed SQL names a criterion table.
-
-    Raises AaFingerprintUnreadable on an unreadable or malformed manifest, an unreadable
-    listed migration, or no scoped entry.
-    """
-    manifest = root / "manifest.json"
-    try:
-        hashes = json.loads(manifest.read_text(encoding="utf-8"))["hashes"]
-        fingerprint = {
-            path: digest for path, digest in hashes.items() if _is_aa_scoped(root, path)
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise AaFingerprintUnreadable(f"{manifest}: {_describe_fault(exc)}") from exc
-    if not fingerprint:
-        raise AaFingerprintUnreadable(f"{manifest}: no entry in the A/A scope")
-    return fingerprint
-
-
-def _is_aa_scoped(root: Path, path: str) -> bool:
-    if path in AA.SCOPE.FILES or path.startswith(AA.SCOPE.DIRS):
-        return True
-    if AA.SCOPE.MIGRATION.fullmatch(path) is None:
-        return False
-    # selection only: the installed SQL decides membership, its manifest hash is what is kept
-    return (
-        AA.SCOPE.TABLE_NAME.search((root / path).read_text(encoding="utf-8"))
-        is not None
-    )
 
 
 def _read_latest_aa_start() -> AaStart | None:
@@ -9712,58 +9044,6 @@ def _delete_aa_canaries(reason: str) -> None:
         return
     kept = {_get_canary_path(agent).name for agent in open_trials}
     _delete_canaries([path for path in _get_canary_files() if path.name not in kept], reason)
-
-
-def _get_install_refusal(root: Path) -> str | None:
-    """None when root passes _is_install_tree; otherwise the refusal, naming only that check.
-
-    Guards exactly four entries, each as its first check:
-    - run_cycle when it writes (skip_loop_emit False): the whole cycle, reads included,
-      by raising InstallRefusedError, which _main ends with
-      ExitCode.CYCLE_INSTALL_REFUSED;
-    - run_aa_stage, run_trial_stage and ingest_manifest_log, whose own checks cover a
-      direct call.
-    Not guarded: run_cycle in no-write mode (--dry-run, --skip-loop-emit), start_aa
-    (--aa-start, the explicit command to open an A/A; a cycle opens its first one inside
-    run_aa_stage, behind that entry's check), and a direct call to any other writing stage —
-    run_shadow_stage among them.
-    """
-    if _is_install_tree(root):
-        return None
-    return (
-        f"no {AA.INSTALL.CONFIG} in code tree {root} declares that tree as its "
-        f"{AA.INSTALL.SECTION}.root"
-    )
-
-
-def _is_install_tree(root: Path) -> bool:
-    """True when root is the install its own rendered config.toml declares as [paths].root.
-    Compared by identity, so a symlinked path to the install matches."""
-    declared = _get_config_root(root / AA.INSTALL.CONFIG)
-    if declared is None or not Path(declared).is_absolute():
-        return False
-    try:
-        return os.path.samefile(declared, root)
-    except OSError:
-        return False
-
-
-def _get_config_root(config: Path) -> str | None:
-    """[paths].root as scripts/lib/atrium-config.sh → atrium_toml_get reads it; None when the
-    file or the key is absent or unreadable."""
-    try:
-        lines = config.read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):
-        return None
-    section = ""
-    for line in lines:
-        if line.lstrip().startswith("["):
-            section = "".join(line.split())
-        elif section == AA.INSTALL.SECTION:
-            match = AA.INSTALL.ROOT_KEY.match(line)
-            if match is not None:
-                return match.group(1).strip()
-    return None
 
 
 def _read_aa_state() -> AaStart | None:
@@ -10344,23 +9624,6 @@ def _write_aa_result(
     return landed == 1
 
 
-def _get_aa_result_payload(
-    window: AaWindow, criteria: Mapping[str, AaCriterion]
-) -> dict:
-    return {
-        "window": {
-            "start": window.start.isoformat(),
-            "end": window.end.isoformat(),
-            "days": window.days,
-        },
-        "criteria": {
-            name: {"verdict": criterion.verdict, **criterion.detail}
-            for name, criterion in criteria.items()
-        },
-        "overall": get_aa_overall(criteria),
-    }
-
-
 def _get_aa_design_effects(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, start_id: int
 ) -> tuple[dict[tuple[str, str], trial_design.ArmDesignEffect], list[str]]:
@@ -10808,47 +10071,6 @@ def get_tool_use_reading(
     )
 
 
-def get_aa_join_criterion(outcomes: int, joined: int) -> AaCriterion:
-    """Join coverage: at least MINIMUM_JOIN_PERCENT of the window's roster outcomes joined; none fails."""
-    is_covered = outcomes > 0 and joined * 100 >= outcomes * AA.MINIMUM_JOIN_PERCENT
-    return AaCriterion(
-        AA.VERDICT.PASS if is_covered else AA.VERDICT.FAIL,
-        {"outcomes": outcomes, "joined": joined},
-    )
-
-
-def _get_aa_sink_criterion(
-    closes: dict[str, tuple[int | None, int | None]] | None,
-    manifest_ingest: ManifestIngest | None,
-) -> AaCriterion:
-    """Sink: every MANIFEST spool closed since the window start kept a row per line read.
-
-    The close rows plus this cycle's ingest, each spool once; a close without its counts fails it
-    by name, and a schema without the count columns fails it with a named WARN.
-    """
-    if closes is None:
-        _warn_aa(
-            "sink: core.autoagent_loop_events has no lines_read / lines_without_row "
-            f"(apply migration {AA.SPOOL_CLOSE_COUNTS_MIGRATION})",
-            "the sink criterion fails",
-        )
-        return AaCriterion(AA.VERDICT.FAIL, {"count_columns_absent": True})
-    counts = dict(closes)
-    if manifest_ingest is not None:  # this cycle's own rows are among closes → keyed once by spool
-        counts.update(
-            (close.spool, (close.lines_read, _get_lines_without_row(close)))
-            for close in manifest_ingest.closed
-        )
-    uncounted = sorted(
-        spool for spool, (read, lost) in counts.items() if read is None or lost is None
-    )
-    lost = sum(lost for read, lost in counts.values() if read is not None and lost is not None)
-    return AaCriterion(
-        AA.VERDICT.PASS if lost == 0 and not uncounted else AA.VERDICT.FAIL,
-        {"spools": len(counts), "lines_lost": lost, "uncounted_closes": uncounted},
-    )
-
-
 def get_aa_engine_criterion(
     looks: Sequence[AaLook] | None, *, design_effect: float = 1.0
 ) -> AaCriterion:
@@ -10917,16 +10139,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def get_aa_overall(criteria: Mapping[str, AaCriterion]) -> str:
-    """Pass only when every criterion passes; a failure outranks pending arms."""
-    verdicts = {criterion.verdict for criterion in criteria.values()}
-    if AA.VERDICT.FAIL in verdicts:
-        return AA.VERDICT.FAIL
-    if AA.VERDICT.PENDING_ARMS in verdicts:
-        return AA.VERDICT.PENDING_ARMS
-    return AA.VERDICT.PASS
 
 
 def _write_aa_row(
@@ -11341,63 +10553,6 @@ def _fetch_prior_attempts(
     ]
 
 
-def _render_prior_attempts_block(
-    attempts: list[PriorAttempt],
-    *,
-    char_cap: int = PRIOR_ATTEMPTS.CHAR_CAP,
-) -> str:
-    """Render the 'already trialled for this agent' block, HARD char-capped.
-
-    Each attempt → its label, its LANDED marker or status, its measured effect and
-    the lines its patch ADDED. Ledger and patch text re-enter a prompt, so every field
-    goes through ``_neutralize_field`` (LLM01). ``""`` for empty input.
-    """
-    if not attempts:
-        return ""
-    lines: list[str] = []
-    for attempt in attempts:
-        # status is the proposal_status enum's text, a closed set
-        marker = "LANDED" if attempt.status == "applied" else f"NOT LANDED (status {attempt.status})"
-        lines.append(
-            f"- [{_neutralize_field(attempt.label)}] {marker} · effect: "
-            f"{_get_effect_text(attempt)} · added: {_get_added_text(attempt.diff)}"
-        )
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: prior-attempts memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _get_effect_text(attempt: PriorAttempt) -> str:
-    """The decision when one is recorded — its kind, then its fields — else the latest look,
-    else none reached."""
-    if attempt.decision is not None:
-        kind = next(iter(attempt.decision), "")
-        lead, fields = "decision: ", [kind, *_get_effect_fields(attempt.decision.get(kind))]
-    elif attempt.look is not None:
-        lead, fields = "latest look: ", _get_effect_fields(attempt.look)
-    else:
-        return "no look reached"
-    return _neutralize_field(lead + ", ".join(fields), cap=LANDED_HISTORY_ENTRY_CHAR_CAP)
-
-
-def _get_effect_fields(row: object) -> list[str]:
-    """``key=value`` for each of PRIOR_ATTEMPTS.EFFECT_FIELDS the row holds as a scalar, in
-    that order; no other key on the row is rendered."""
-    fields: list[str] = []
-    for name in PRIOR_ATTEMPTS.EFFECT_FIELDS:
-        value = row
-        for key in name.split("."):
-            if not isinstance(value, dict) or key not in value:
-                break
-            value = value[key]
-        else:
-            if not isinstance(value, (dict, list)):
-                fields.append(f"{name}={value}")
-    return fields
-
-
 def _warn_pattern_skip(
     agent: str,
     signature: str,
@@ -11470,15 +10625,6 @@ def _emit_gate_loop_event(
 # overlap; a re-discharge is a no-op (the SQL terminal guard reports not-matched).
 DISCHARGE_WINDOW_DAYS = int(
     os.environ.get("AUTOAGENT_DISCHARGE_WINDOW_DAYS", "2") or "2"
-)
-
-# Unlinked rows are selected too, so the stage can count the legacy rows it skips.
-_APPLIED_FOR_DISCHARGE_SELECT_SQL = (
-    "SELECT id, learning_pattern_id "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
 )
 
 
@@ -11779,38 +10925,6 @@ REGRESSION_LIVENESS_DAYS = int(
 # Live exclusion is opt-in; dry-run is the default (file env convention).
 REGRESSION_GATE_LIVE_ENV = "AUTOAGENT_REGRESSION_GATE_LIVE"
 
-_REGRESSION_WARNINGS_SELECT_SQL = (
-    "SELECT event_ts, agent "
-    "FROM core.autoagent_loop_events "
-    "WHERE eval_result = %s AND event_ts IS NOT NULL AND agent IS NOT NULL "
-    "AND event_ts > now() - make_interval(days => %s) "
-    "ORDER BY event_ts DESC"
-)
-
-# status 'reverted' is SELECTed, not filtered out: a human back-out releases the
-# gate early, and the release is decided in python so it is testable.
-_REGRESSION_PROPOSALS_SELECT_SQL = (
-    "SELECT id, target_agent, reviewed_at, pattern_label, status::text "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text IN ('applied', 'reverted') AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL AND pattern_label IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-
-def _as_utc(value: object) -> datetime | None:
-    """UTC-aware datetime from a stored timestamp, or None when unparseable."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    return None
-
 
 def find_regression_blocked_rows(
     warnings: list[tuple] | None,
@@ -12024,22 +11138,6 @@ CONFOUND_WINDOW_DAYS = int(os.environ.get(CONFOUND_WINDOW_ENV, "14") or "14")
 CONFOUND_MATERIAL_DROP = 0.20
 # Below this much elapsed post-apply time a rate is an artifact of its divisor.
 CONFOUND_MIN_POST_DAYS = 1.0
-
-_APPLIED_FOR_CONFOUND_SELECT_SQL = (
-    "SELECT target_agent, reviewed_at "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-_OVERAGE_ROWS_SELECT_SQL = (
-    "SELECT agent_type, ts "
-    "FROM core.budget_overages "
-    "WHERE agent_type IS NOT NULL "
-    "AND ts > now() - make_interval(days => %s)"
-)
 
 
 def find_confound_signatures(
@@ -12307,64 +11405,10 @@ def _pg_import_degradation_lines() -> list[str]:
 
 # -- MANIFEST ingest and rotation (core.spawn_manifest) ----------------------
 
-MANIFEST = SimpleNamespace(
-    LOG_NAME="inject-scope-rules.manifest.log",
-    # Spool name contract shared with hooks/inject-scope-rules.sh → INJECT_MANIFEST_SPOOL_SUFFIX_RE.
-    SPOOL_SUFFIX_RE=re.compile(r"[0-9]{8}T[0-9]{6}Z\.[0-9]+\.spool"),
-    # Lesson fields: the v1.0.1 hook's shape, still in upgrading installs' live logs.
-    # Exposure fields (inject-scope-rules.sh → get_canary_exposure_fields): a form no column holds → no match.
-    # Digit caps = COLUMN_MAX widths → int() never meets a run past its 4300-digit limit (Python ≥3.11).
-    LINE_RE=re.compile(
-        r"(?P<ts>\S+) \[inject-scope-rules\] MANIFEST agent_id=(?P<agent_id>\S+)"
-        r"(?: session_id=(?P<session_id>\S+))? agent=(?P<agent>\S+)"
-        r" ctx_bytes=(?P<ctx_bytes>[0-9]{1,10})(?: digest=\S+)?"
-        r"(?: lessons=\S+ lesson_truncated=[0-9]+)?"
-        r"(?: arm=(?P<arm>[01]|none) salt_id=(?P<salt_id>0|[1-9][0-9]{0,18}|none)"
-        r" delivered=(?P<delivered>[01]) delivered_hash=(?P<delivered_hash>[0-9a-f]{64}|none))?"
-        r" blocks=(?P<blocks>.*)"
-    ),
-    NONE_VALUE="none",
-    UNKNOWN_ID="unknown",
-    AGENT_TYPE_MAX_CHARS=64,
-    # PostgreSQL column types: ctx_bytes INTEGER, salt_id BIGINT.
-    COLUMN_MAX=SimpleNamespace(INTEGER=2**31 - 1, BIGINT=2**63 - 1),
-    STORED_OFFSETS_SQL="SELECT line_offset FROM core.spawn_manifest WHERE spool = %(spool)s",
-    # The migration adding arm, salt_id, delivered and delivered_hash.
-    EXPOSURE_MIGRATION="20261009000000_add_spawn_manifest_arm_fields",
-    # every open trial's stored delivered rows of another canary text, in one statement
-    # three parallel arrays, one element per trial: agent (hook_path_safe_key form), commit, hash
-    # IS DISTINCT FROM: a delivered row with no hash is another text's row, which <> would drop
-    OTHER_HASH_ROWS_SQL=(
-        "SELECT m.spool, m.line_offset, m.agent_id, m.agent_type, m.session_id, m.started_at, "
-        "m.ctx_bytes, m.blocks, m.arm, m.salt_id, m.delivered, m.delivered_hash "
-        "FROM core.spawn_manifest m JOIN unnest("
-        "%(agents)s::text[], %(floors)s::timestamptz[], %(hashes)s::text[]"
-        ") AS trial(agent, floor, text_sha256) ON m.agent_type = trial.agent "
-        "WHERE m.delivered AND m.started_at >= trial.floor "
-        "AND m.delivered_hash IS DISTINCT FROM trial.text_sha256 ORDER BY m.id"
-    ),
-)
-MANIFEST_SPOOL_CLOSED_EVAL_RESULT = "manifest-spool-closed"
-
-
-class ManifestExposureAbsent(Exception):
-    """core.spawn_manifest has no exposure columns: no stored row says what was delivered."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "core.spawn_manifest has no exposure columns "
-            f"(apply migration {MANIFEST.EXPOSURE_MIGRATION})"
-        )
-
 
 def get_manifest_log_path() -> Path:
     """The hook's live MANIFEST log under the install log root (hooks/hook-utils.sh → HOOK_LOG_DIR)."""
     return ga_paths.get_log_root() / MANIFEST.LOG_NAME
-
-
-def get_manifest_ingest_lock_path(live_log: Path) -> Path:
-    """The lock serializing ingests of one live log; beside it, so every install resolves it alike."""
-    return live_log.with_name(f"{live_log.name}.ingest.lock")
 
 
 def ingest_manifest_log(
@@ -12428,14 +11472,6 @@ def ingest_manifest_log(
         )
 
 
-def _skip_manifest_ingest(reason: str) -> ManifestIngest:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest ingest skipped — {reason}; "
-        "spools and the live log left as they were\n"
-    )
-    return ManifestIngest(status=f"skipped:{reason}")
-
-
 def _ingest_manifest_under_lock(
     live_log: Path,
     new_spool: Path,
@@ -12489,15 +11525,6 @@ def _ingest_manifest_under_lock(
     return ingest
 
 
-def _find_manifest_spools(live_log: Path) -> list[Path]:
-    prefix = f"{live_log.name}."
-    return sorted(
-        path
-        for path in live_log.parent.glob(f"{live_log.name}.*.spool")
-        if MANIFEST.SPOOL_SUFFIX_RE.fullmatch(path.name.removeprefix(prefix))
-    )
-
-
 def _close_manifest_spool(
     spool: Path, *, event_ts: str, binding: DeliveryBinding
 ) -> ManifestSpoolClose:
@@ -12533,10 +11560,6 @@ def _close_manifest_spool(
         }
     )
     return close
-
-
-def _get_lines_without_row(close: ManifestSpoolClose) -> int:
-    return max(0, close.lines_read - close.rows_present)
 
 
 def _get_unstored_deliveries(spool: str, rows: list[ManifestRow]) -> list[ManifestRow]:
@@ -12631,31 +11654,6 @@ def _get_trial_bindings(trials: Iterable[TrialBinding]) -> dict[str, TrialBindin
     """The one mapping rule of the ingest and the trial stage: agent (hook_path_safe_key form) →
     its open live trial; trials given in id order → the latest when several."""
     return {CANARY.UNSAFE_KEY.sub("", trial.agent): trial for trial in trials}
-
-
-def _get_start_instant(value: str | None) -> datetime | None:
-    """The start record's started_at; unreadable → None, so no row is filed at a guessed start."""
-    try:
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-
-
-def _get_row_trial(row: ManifestRow, binding: DeliveryBinding) -> TrialBinding | None:
-    """The agent's open trial when the row started at or after its commit's second."""
-    trial = binding.trials.get(row.agent_type)
-    if trial is None or row.started_at < _get_trial_floor(trial):
-        return None
-    return trial
-
-
-def _get_trial_floor(trial: TrialBinding) -> datetime:
-    """The commit's second: a MANIFEST started_at carries whole seconds, recorded_at finer."""
-    return trial.committed_at.replace(microsecond=0)
-
-
-def _is_trial_hash(row: ManifestRow, binding: DeliveryBinding) -> bool:
-    return row.delivered_hash == binding.trials[row.agent_type].text_sha256
 
 
 def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
@@ -12758,79 +11756,6 @@ def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
         "delivered_hash": row.delivered_hash,
     }
     _write_aa_row(event, payload, f"{event}:{spool}:{row.line_offset}", agent=row.agent_type)
-
-
-def _get_manifest_rows(data: bytes, *, is_final: bool) -> tuple[list[ManifestRow], int]:
-    """Spool bytes → (rows, lines read); line_offset = the 0-based line ordinal.
-
-    An unterminated last line may still be mid-append, so only the final re-read takes it.
-    """
-    lines = data.split(b"\n")
-    tail = lines.pop()
-    if is_final and tail:
-        lines.append(tail)
-    rows = [
-        row
-        for offset, raw in enumerate(lines)
-        if (row := _get_manifest_row(offset, raw.decode("utf-8", "replace"))) is not None
-    ]
-    return rows, len(lines)
-
-
-def _get_manifest_row(offset: int, line: str) -> ManifestRow | None:
-    match = MANIFEST.LINE_RE.fullmatch(line)
-    # NUL: psycopg refuses it in a text field → the spool's insert fails every cycle.
-    if match is None or "\x00" in line:
-        return None
-    try:
-        started_at = datetime.strptime(match["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        )
-    except ValueError:
-        return None
-    ctx_bytes = int(match["ctx_bytes"])
-    agent_type = match["agent"]
-    exposure = _get_manifest_exposure(match)
-    if not _is_manifest_row_insertable(ctx_bytes, agent_type, exposure[1]):
-        return None
-    return ManifestRow(
-        offset,
-        _get_manifest_id(match["agent_id"]),
-        agent_type,
-        _get_manifest_id(match["session_id"]),
-        started_at,
-        ctx_bytes,
-        match["blocks"],
-        *exposure,
-    )
-
-
-def _is_manifest_row_insertable(ctx_bytes: int, agent_type: str, salt_id: int | None) -> bool:
-    # Over a spawn_manifest column bound → uninsertable → no row, not a stuck spool.
-    return (
-        ctx_bytes <= MANIFEST.COLUMN_MAX.INTEGER
-        and len(agent_type) <= MANIFEST.AGENT_TYPE_MAX_CHARS
-        and (salt_id is None or salt_id <= MANIFEST.COLUMN_MAX.BIGINT)
-    )
-
-
-def _get_manifest_id(value: str | None) -> str | None:
-    return None if value in (None, MANIFEST.UNKNOWN_ID) else value
-
-
-def _get_manifest_exposure(match: re.Match[str]) -> ManifestExposure:
-    if match["delivered"] is None:
-        return (None, None, None, None)
-    return (
-        _get_manifest_number(match["arm"]),
-        _get_manifest_number(match["salt_id"]),
-        match["delivered"] == "1",
-        None if match["delivered_hash"] == MANIFEST.NONE_VALUE else match["delivered_hash"],
-    )
-
-
-def _get_manifest_number(value: str) -> int | None:
-    return None if value == MANIFEST.NONE_VALUE else int(value)
 
 
 def _read_stored_manifest_offsets(spool: str) -> frozenset[int]:

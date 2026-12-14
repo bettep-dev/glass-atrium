@@ -1380,9 +1380,9 @@ describe("done items in the one list", () => {
     test(`the one list: ${row.name}`, () => assert.deepEqual(getBody(bodyOf(listQueue(row.items, row.thread, {}, row.relays).queue)), row.expected));
   }
 
-  test("the empty queue says so in one line, with no hint under it", () => {
+  test("the empty queue says so in its title, over one sentence on what fills it", () => {
     const [empty] = findNodes(bodyOf(listQueue([], {}).queue), (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual([empty?.props.message, empty?.props.hint], ["Nothing is waiting for you", undefined]);
+    assert.deepEqual([empty?.props.message, empty?.props.hint], ["Nothing is waiting for you", "An item appears here when a session asks for you."]);
   });
 
   test("the head counts the open items alone: 0 waiting while only done rows show", () => {
@@ -3132,9 +3132,9 @@ describe("order composer", () => {
   ];
   for (const row of notes) test(`the note at rest: ${row.name}`, () => assert.equal(call("getOrderNoteQ", targetsOf(row.count), row.rows), row.note));
 
-  test("the Orders view with nothing ticked says there are no orders, with no hint line", () => {
+  test("the Orders view with nothing ticked says there are no orders, over one sentence on what fills it", () => {
     const [empty] = findNodes(render("ThreadEmptyQ", { names: [] }), (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual([empty?.props.message, empty?.props.hint], ["No orders yet", undefined]);
+    assert.deepEqual([empty?.props.message, empty?.props.hint], ["No orders yet", "An order appears here once you send one."]);
   });
 
   // spec §9.2 → Note at rest: where the owner decides whether to send, the note says what follows for a ticked session that does not listen
@@ -3837,10 +3837,10 @@ describe("sessions region", () => {
     assert.deepEqual(order, ["SessionsRegionQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"]);
   });
 
-  test("an empty rail says no session is connected, with no hint under it", () => {
+  test("an empty rail says no session is connected, over one sentence on what fills it", () => {
     const { tree } = renderRail({ region: { status: "ready", data: { sessions: [], hasMore: false }, error: null, busy: false } });
     const [empty] = findNodes(tree, (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No connected sessions", hint: undefined });
+    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No connected sessions", hint: "A session appears here while it is connected." });
   });
 
   test("the Sessions head holds no New order", () => assert.equal(buttonLabelled(renderRail().tree, "New order").length, 0));
@@ -4635,10 +4635,10 @@ describe("loading and empty states", () => {
     assert.deepEqual([placeholder?.props.label, card?.props.sub ?? null], ["the queue", null]);
   });
 
-  test("an empty thread names the ticked sessions, with no hint under it", () => {
+  test("an empty thread names the ticked sessions, over one sentence on what fills it", () => {
     const tree = render("ThreadEmptyQ", { names: ["quartz"] });
     const [empty] = findNodes(tree, (node) => node.props?.atom === "EmptyState");
-    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No orders to quartz yet", hint: undefined });
+    assert.deepEqual({ message: empty?.props.message, hint: empty?.props.hint }, { message: "No orders to quartz yet", hint: "An order appears here once you send one." });
   });
 
   test("a refusal reason that ends its own sentence gets no second period", () => {

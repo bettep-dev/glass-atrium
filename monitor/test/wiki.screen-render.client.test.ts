@@ -133,7 +133,7 @@ test("a series with too few active days states the gap through the shared empty 
 
   const empty = findNodes(tree, (n) => n.props.atom === "EmptyState");
   assert.equal(empty.length, 1, "the shared empty-state atom carries the sparse note");
-  assert.equal(empty[0].props.message, "Too few active days to draw a trend.");
+  assert.deepEqual([empty[0].props.message, empty[0].props.hint], ["Too few active days", "Too few active days to draw a trend."]);
   assert.equal(findNodes(tree, (n) => n.props.atom === "TrendChart").length, 0, "no chart is drawn for a sparse series");
   assert.equal(findNodes(tree, (n) => /\bplaceholder\b/.test(classOf(n))).length, 0, "the screen sets no placeholder class of its own");
 });
@@ -876,9 +876,9 @@ test("the run-history empty state tells a wiki that never ran from a quiet windo
   const mod = await loadWikiScreen();
   const ready = (data: unknown) => ({ status: "ready", data, error: null });
   const rows = [
-    { name: "never ran", summaryState: ready({ last_cycle_started_at: null }), message: "No runs yet", hint: null },
+    { name: "never ran", summaryState: ready({ last_cycle_started_at: null }), message: "No runs yet", hint: /^The first wiki cycle has not started\.$/ },
     { name: "ran before the window", summaryState: ready({ last_cycle_started_at: "2026-08-01T04:30:00Z", last_run_date: "2026-08-01" }), message: "No runs in the last 30 days", hint: /^Last run 08-01$/ },
-    { name: "summary still loading", summaryState: LOADING, message: "No runs in the last 30 days", hint: null },
+    { name: "summary still loading", summaryState: LOADING, message: "No runs in the last 30 days", hint: /^No run was recorded in this window\.$/ },
   ];
   for (const row of rows) {
     const tree = renderScreen(
@@ -887,8 +887,7 @@ test("the run-history empty state tells a wiki that never ran from a quiet windo
     const [empty] = findNodes(tree, (n) => n.props.atom === "EmptyState");
     assert.ok(empty, `${row.name}: an empty state renders`);
     assert.equal(empty.props.message, row.message, row.name);
-    if (row.hint) assert.match(String(empty.props.hint), row.hint, row.name);
-    else assert.equal(empty.props.hint ?? null, null, row.name);
+    assert.match(String(empty.props.hint), row.hint, row.name);
   }
 });
 

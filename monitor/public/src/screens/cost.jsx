@@ -729,7 +729,7 @@ function CostTrendBody({ state, days, bandOn, failures, onRetry }) {
 
   const points = getTrendPoints(state);
   if (points.length === 0) {
-    return <EmptyStateC message={`No cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   // Band rows extend buildTrendRow, so both chart modes read one row shape.
@@ -983,7 +983,7 @@ function TokenStackedBody({ state, days, failures, onRetry }) {
 
   const points = getTrendPoints(state);
   if (points.length === 0) {
-    return <EmptyStateC message={`No cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const shares = computeTokenShares(points);
@@ -1375,7 +1375,7 @@ function ModelCostBody({ state, days, failures, onRetry, isShowingAll = false })
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No per-model cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No per-model cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const modelRows = buildModelCostRows(rows);
@@ -1569,7 +1569,7 @@ function CacheHitBody({ state, days, failures, onRetry }) {
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No cache-hit events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cache-hit events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   // Header summary = pooled hit rate — Σcache_read / Σ(input+cache_read).
@@ -1821,7 +1821,7 @@ function SessionDistributionBody({ state, rows = [], days, failures, onRetry }) 
       onRetry={onRetry} failures={failures} minHeight={220}/>;
   }
   if (rows.length === 0) {
-    return <EmptyStateC message={`No session events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No session events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const formatCost = window.UI.getMoneyColumnFormat(rows.map((s) => s.total_cost_usd));
@@ -2042,7 +2042,7 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No data in the last ${days} days.`}/>;
+    return <EmptyStateC message="No data" hint={`Nothing was recorded in the last ${days} days.`}/>;
   }
 
   const totalErrors = rows.reduce((s, r) => s + (Number(r.error_count) || 0), 0);
@@ -2086,8 +2086,8 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
           </Stack>
         </>
       ) : (
-        <EmptyStateC message={`No unreadable entries in ${days} days.`}
-          hint={`${rows.length} days analyzed · ${formatIntC(totalEvents)} events total`}/>
+        <EmptyStateC message="No unreadable entries"
+          hint={`${rows.length} days analyzed in the last ${days} days · ${formatIntC(totalEvents)} events total`}/>
       )}
     </Stack>
   );
@@ -2310,7 +2310,7 @@ function TurnStatsBody({ state, days, failures, onRetry }) {
   const sessionPopulation = Number(state.data?.stop_reason_session_count) || 0;
   const turns = state.data?.turns ?? null;
   if (stopReasons.length === 0) {
-    return <EmptyStateC message={`No turn events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No turn events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const totalEvents = stopReasons.reduce((s, r) => s + (Number(r.event_count) || 0), 0);

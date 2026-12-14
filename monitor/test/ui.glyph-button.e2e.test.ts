@@ -34,6 +34,10 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
         <div class="card-head-text"><span class="card-title">Spend by day</span></div>
         ${glyphButton("info", "btn ghost sm icon", "How spend is counted")}
       </div>
+      <div class="card-bar" data-box="card-bar" style="display: flex; align-items: center; justify-content: space-between;">
+        <span>2 selected</span>
+        ${glyphButton("bar-clear", "btn ghost icon", "Clear selection")}
+      </div>
       <div style="display: flex; align-items: center; gap: 8px; padding: 16px;">
         ${glyphButton("glyph", "btn ghost icon", "Refresh cost data")}
         ${glyphButton("glyph-off", "btn ghost icon", "Refresh cost data", "disabled")}
@@ -48,6 +52,9 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
       <div class="flex-1 min-w-0" style="flex: 1 1 0; min-width: 0;"><div class="detail-title">Run 42</div></div>
       ${glyphButton("close", "btn ghost sm icon", "Close details")}
     </div>
+    <div style="position: relative; width: 160px; height: 32px;">
+      <div class="menu" role="menu"><button type="button" class="menu-item" role="menuitem" data-atom="menu-item">Rename</button></div>
+    </div>
   </div>
   <span data-probe="tint-select" style="background: var(--tint-select);">select</span>
   <span data-probe="tint-fill" style="background: var(--tint-fill);">fill</span>
@@ -59,6 +66,8 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
 const TRANSPARENT = "rgba(0, 0, 0, 0)";
 const PHONE_TARGET = 44;
 const CARD_HEAD = 48;
+const CARD_BAR = 48;
+const MENU_ITEM = 32;
 
 let browser: Browser;
 let desktop: Page;
@@ -174,7 +183,7 @@ describe("a glyph button outside the Queue", () => {
 });
 
 describe("a glyph button on a phone, outside the Queue", () => {
-  for (const id of ["glyph", "glyph-off", "glyph-busy", "info", "close"]) {
+  for (const id of ["glyph", "glyph-off", "glyph-busy", "info", "bar-clear", "close"]) {
     test(`${id} is a 44 target`, async () => {
       const size = await narrow.readBox(atom(id));
       assert.deepEqual([size.width, size.height], [PHONE_TARGET, PHONE_TARGET]);
@@ -188,6 +197,18 @@ describe("a glyph button on a phone, outside the Queue", () => {
     assert.ok(info.top >= head.top && info.bottom <= head.bottom, `ⓘ ${info.top}–${info.bottom} inside head ${head.top}–${head.bottom}`);
   });
 
+  test("a card bar stays its 48 line around the 44 glyph button, which stays inside it", async () => {
+    const [wideBar, bar, clear] = [await wide.readBox(box("card-bar")), await narrow.readBox(box("card-bar")), await narrow.readBox(atom("bar-clear"))];
+    assert.equal(wideBar.height, CARD_BAR, "precondition: the bar is 48 on a wide screen");
+    assert.equal(bar.height, CARD_BAR);
+    assert.ok(clear.top >= bar.top && clear.bottom <= bar.bottom, `button ${clear.top}–${clear.bottom} inside bar ${bar.top}–${bar.bottom}`);
+  });
+
+  test("a menu's item is a 44 row, 32 on a wide screen", async () => {
+    assert.equal((await wide.readBox(atom("menu-item"))).height, MENU_ITEM, "precondition: the control height on a wide screen");
+    assert.equal((await narrow.readBox(atom("menu-item"))).height, PHONE_TARGET);
+  });
+
   test("a drawer head keeps its height around the 44 close", async () => {
     const [wideHead, head] = [await wide.readBox(box("detail-head")), await narrow.readBox(box("detail-head"))];
     assert.equal(head.height, wideHead.height);
@@ -198,5 +219,18 @@ describe("a glyph button on a phone, outside the Queue", () => {
     const [wideInfo, info] = [await wide.readBox(atom("stat-info")), await narrow.readBox(atom("stat-info"))];
     assert.equal(label.height, wideLabel.height);
     assert.deepEqual([info.width, info.height], [wideInfo.width, wideInfo.height]);
+  });
+
+  test("a stat label's ⓘ takes a touch across a 44 square centred on its glyph, 24 tall on a wide screen", async () => {
+    // a point `reach` from the box's centre on each axis: does it still land on the trigger?
+    const readReach = (target: Page, reach: number) => target.$eval(atom("stat-info"), (button, distance) => {
+      const rect = button.getBoundingClientRect();
+      const [x, y] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      return [[x, y - distance], [x, y + distance], [x - distance, y], [x + distance, y]].map(([px, py]) => button.contains(document.elementFromPoint(px!, py!)));
+    }, reach);
+    assert.deepEqual(await readReach(phone, PHONE_TARGET / 2 - 0.5), [true, true, true, true], "21.5 from the centre, every way");
+    assert.deepEqual(await readReach(phone, PHONE_TARGET / 2 + 1), [false, false, false, false], "and no further");
+    assert.deepEqual((await readReach(desktop, 11.5)).slice(0, 2), [true, true], "the wide screen's 24");
+    assert.deepEqual((await readReach(desktop, 13)).slice(0, 2), [false, false]);
   });
 });

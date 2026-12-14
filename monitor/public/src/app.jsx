@@ -409,7 +409,7 @@ class ScreenBoundary extends React.Component {
 		if (!this.state.hasFailed) return this.props.children;
 		const { EmptyState } = window.UI;
 		const reload = <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>;
-		return <EmptyState message="This screen could not be shown." action={reload} />;
+		return <EmptyState icon="crit" message="This screen could not be shown" hint="Reload the page to try again." action={reload} />;
 	}
 }
 
@@ -582,7 +582,7 @@ function App() {
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
 								onOpenMenu={() => setMenuOpen(true)} />
 						) : (
-							<div className="placeholder">Coming soon — '{active}'</div>
+							<window.UI.EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}
 					</ScreenBoundary>
 				</main>
