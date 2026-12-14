@@ -52,6 +52,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   whose migration drops or renames what the running monitor reads, unless that
   migration is the contract half of an expand → contract pair whose expand half
   is already installed (CONTRIBUTING.md → Database migrations).
+- The monitor keeps each screen's view in the address: filters, search text,
+  sort, the selected tab, the time range and the page number are a query after
+  the screen id (`#outcomes?q=timeout&result=fail&page=3`), so a reload, Back
+  and a bookmark return to the same view. Defaults are left out, and a value
+  the screen does not accept reads as its default (`monitor/design.md` §12.13).
 
 ### Changed
 

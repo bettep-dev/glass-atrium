@@ -2028,6 +2028,113 @@ function Pagination({ page, pageSize, total, onPageChange, label = 'Pages', clas
   </nav>;
 }
 
+// ----- View state in the address ---------------------------------------------
+// A screen's filters, search text, sort, tab and page live in the query part of the hash: `#outcomes?q=timeout&result=fail&page=3`.
+// A screen declares them once — `{ screen: 'outcomes', keys: { page: { kind: 'int', min: 1, max: 9999, fallback: 1 }, … } }` — and
+// reads, writes and watches through the four functions below (design.md §12.13).
+//   kind 'choice' → one of `values` (matched as text, returned as declared) · 'int' → digits within min…max · 'text' → what the person typed.
+const VIEW_TEXT_MAX_LENGTH = 200;
+
+function getWindowHash() {
+  return typeof window.location?.hash === 'string' ? window.location.hash : '';
+}
+
+// '+' reads as a space → links written by URLSearchParams keep working; a part that does not decode reads as absent
+function getDecodedPart(text) {
+  try {
+    return decodeURIComponent(text.replace(/\+/g, ' '));
+  } catch (_error) {
+    return null;
+  }
+}
+
+// `#screen?key=value&…` → the screen id and the decoded pairs in address order
+function getHashParts(hash) {
+  const raw = String(hash ?? '').replace(/^#/, '');
+  const queryIndex = raw.indexOf('?');
+  if (queryIndex < 0) return { screen: raw, pairs: [] };
+
+  const pairs = [];
+  for (const part of raw.slice(queryIndex + 1).split('&')) {
+    const equalsIndex = part.indexOf('=');
+    const key = getDecodedPart(equalsIndex < 0 ? part : part.slice(0, equalsIndex));
+    const value = equalsIndex < 0 ? '' : getDecodedPart(part.slice(equalsIndex + 1));
+    if (key && value !== null) pairs.push([key, value]);
+  }
+  return { screen: raw.slice(0, queryIndex), pairs };
+}
+
+// address text → the key's value, undefined when the text is not one the key accepts
+function getViewValue(rule, raw) {
+  if (rule.kind === 'choice') return rule.values.find((value) => String(value) === raw);
+  if (rule.kind === 'int') {
+    const number = /^\d{1,15}$/.test(raw) ? Number(raw) : NaN;
+    return number >= rule.min && number <= rule.max ? number : undefined;
+  }
+  return raw.length <= (rule.maxLength ?? VIEW_TEXT_MAX_LENGTH) ? raw : undefined;
+}
+
+/**
+ * The view state the address names: every declared key, its fallback where the address has no accepted value for it.
+ * Another screen's address, an unknown key and an unaccepted value all read as the fallback; nothing here throws.
+ */
+function getViewState(view, hash = getWindowHash()) {
+  const { screen, pairs } = getHashParts(hash);
+  const state = {};
+  for (const [key, rule] of Object.entries(view.keys)) {
+    const pair = screen === view.screen ? pairs.find(([name]) => name === key) : undefined;
+    state[key] = (pair && getViewValue(rule, pair[1])) ?? rule.fallback;
+  }
+  return state;
+}
+
+/**
+ * The address for a view state: the declared keys in declared order, a fallback left out → an untouched screen stays a bare `#screen`.
+ * Keys this view does not declare (a record id another reader of the same screen owns) keep their place ahead of the declared ones.
+ */
+function getViewHash(view, state, hash = getWindowHash()) {
+  const { screen, pairs } = getHashParts(hash);
+  const kept = screen === view.screen ? pairs.filter(([key]) => !Object.hasOwn(view.keys, key)) : [];
+  const own = [];
+  for (const [key, rule] of Object.entries(view.keys)) {
+    const value = getViewValue(rule, String(state[key] ?? ''));
+    if (value !== undefined && value !== rule.fallback) own.push([key, String(value)]);
+  }
+  const query = [...kept, ...own].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
+  return query ? `#${view.screen}?${query}` : `#${view.screen}`;
+}
+
+/**
+ * Writes a view state into the address by replacing the current history entry — typing, picking and paging add no entry of their own.
+ * A write from a screen the address no longer names is dropped → a late write never puts one screen's query on another.
+ */
+function setViewState(view, state) {
+  const hash = getWindowHash();
+  if (getHashParts(hash).screen !== view.screen) return;
+
+  const next = getViewHash(view, state, hash);
+  if (next === hash) return;
+  try {
+    window.history.replaceState(null, '', next);
+  } catch (_error) {
+    // the browser refused the write (rate limit, sandboxed frame) → the screen keeps working, only the address lags
+  }
+}
+
+/**
+ * Back, Forward and a hand-edited address → `onState` receives the view state the address now names, while it names this screen.
+ * @returns the function that stops watching (an effect's cleanup)
+ */
+function watchViewState(view, onState) {
+  if (typeof window.addEventListener !== 'function') return () => {};
+
+  const onHashChange = () => {
+    if (getHashParts(getWindowHash()).screen === view.screen) onState(getViewState(view));
+  };
+  window.addEventListener('hashchange', onHashChange);
+  return () => window.removeEventListener('hashchange', onHashChange);
+}
+
 const BLANK_FIELD_TEXT = new Set(['', '—', '-', 'unknown', 'n/a', 'null', 'undefined']);
 
 // placeholder text counts as empty → the field is hidden instead of printing "unknown"
@@ -3488,4 +3595,5 @@ window.UI = {
   outcomeShareTone, resolveOutcomeRate, OUTCOME_BREAKAGE_CRIT_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE,
   OUTCOME_MISSING_REPORT_WARN_SHARE,
   getOutcomeCount, getOutcomeOpenCount, getWriterTotal, getWriterOpenCount, getWriterCount,
+  getViewState, getViewHash, setViewState, watchViewState,
 };

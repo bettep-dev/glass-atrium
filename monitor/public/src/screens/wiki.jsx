@@ -16,6 +16,12 @@ const WIKI_REPORT_DAYS_CHOICES = [
 	{ key: 90, label: "90d" },
 ];
 
+// View state in the address (design.md §12.13): #wiki?days=7 — the run table's range, the screen's one picked value
+const VIEW_STATE_W = {
+	screen: "wiki",
+	keys: { days: { kind: "choice", values: WIKI_REPORT_DAYS_CHOICES.map((choice) => choice.key), fallback: 30 } },
+};
+
 // Shared sparse-data threshold — below this many non-zero points, a compact stat replaces a wide empty chart (A4 unified).
 // Aligns the former KPI spark(≥2) · SparseTrendW(<3) · throughput(<3) mismatch on one criterion.
 const SPARSE_MIN_NONZERO = 4;
@@ -37,7 +43,9 @@ function ScreenWiki() {
 	const [backlogState, setBacklogState] = useStateW(INITIAL_REGION_STATE);
 	// Daily reports — /api/health/wiki-reports (route unchanged, only the calling screen moved). Comes with the period-selection state.
 	const [reportState, setReportState] = useStateW(INITIAL_REGION_STATE);
-	const [reportDays, setReportDays] = useStateW(30);
+	const [reportDays, setReportDays] = useStateW(() => window.UI.getViewState(VIEW_STATE_W).days);
+	useEffectW(() => { window.UI.setViewState(VIEW_STATE_W, { days: reportDays }); }, [reportDays]);
+	useEffectW(() => window.UI.watchViewState(VIEW_STATE_W, (view) => setReportDays(view.days)), []);
 
 	const [refreshTick, setRefreshTick] = useStateW(0);
 	const [settledAt, setSettledAt] = useStateW(null);

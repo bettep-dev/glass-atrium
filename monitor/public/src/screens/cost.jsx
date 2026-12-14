@@ -24,6 +24,12 @@ const COST_PERIODS = [
   { value: 90, label: '90d' },
 ];
 
+// View state in the address (design.md §12.13): #cost?days=7
+const VIEW_STATE_C = {
+  screen: 'cost',
+  keys: { days: { kind: 'choice', values: COST_PERIODS.map((p) => p.value), fallback: 30 } },
+};
+
 // Token categories (legend order; the chart stacks by window total) — a single --cat-1~4 token set.
 // Aligned 1:1 with ModelCostCard's cost_cache_creation→--cat-1 … cost_output→--cat-4 mapping
 // → consistent legend colours across ledger category rows · Token volume stack · model sub-bars.
@@ -61,7 +67,9 @@ function ScreenCost() {
     SplitRow, Disclosure,
   } = window.UI;
 
-  const [days, setDays] = useStateC(30);
+  const [days, setDays] = useStateC(() => window.UI.getViewState(VIEW_STATE_C).days);
+  useEffectC(() => { window.UI.setViewState(VIEW_STATE_C, { days }); }, [days]);
+  useEffectC(() => window.UI.watchViewState(VIEW_STATE_C, (view) => setDays(view.days)), []);
   const [refreshTick, setRefreshTick] = useStateC(0);
   // "As of" = client receive time of the LATEST successful fetch → one stamp per screen, kept across waves.
   const [asOfAt, setAsOfAt] = useStateC(null);

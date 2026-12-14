@@ -32,6 +32,8 @@ const DONE_KIND_Q = { decision: "Decision", report: "Report", relay: "Relay" };
 const REFUSED_KIND_Q = "Refused relay";
 // every key the page keeps in its hash → one writer merges them all; an old link's session= or view= is left out at the first write
 const HASH_KEYS_Q = ["profile", "item", "to"];
+// the filter's part of the hash as the shared view-state helper reads it (design.md §12.13) → Back, Forward and a hand edit reach the filter
+const VIEW_STATE_Q = { screen: "queue", keys: { profile: { kind: "text", fallback: DEFAULT_FILTER_Q.profile } } };
 const LIST_GROUPS_Q = {
 	decisions: { key: "decisions", label: "Decisions" },
 	reports: { key: "reports", label: "Reports" },
@@ -1383,6 +1385,8 @@ function getThreadEntriesQ(items) {
 function useFilterQ() {
 	const [filter, setFilter] = useStateQ(getFilterFromHashQ);
 	useEffectQ(() => { setFilterHashQ(filter); }, [filter]);
+	// an address naming the filter already held keeps the held object → nothing keyed on the filter re-runs
+	useEffectQ(() => window.UI.watchViewState(VIEW_STATE_Q, (view) => setFilter((held) => (held.profile === view.profile ? held : view))), []);
 	return [filter, setFilter];
 }
 

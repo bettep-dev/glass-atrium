@@ -169,6 +169,28 @@ const AUDIENCE_OPTIONS_CD = [
 // entry view of the list → the filter bar's reset target and its "applied" test
 const DEFAULT_FILTERS_CD = Object.freeze({ keyword: "", docStatusFilter: "open", audienceFilter: "all" });
 
+// View state in the address (design.md §12.13): #clauded-docs?q=plan&show=all&audience=agent-only
+// `doc` (getHashDocIdCD) is a record id, not view state → the helper keeps it in place and never writes it.
+const SHOW_ALL_KEY_CD = "all"; // the All stage is "" in the list request and `all` in the address
+const VIEW_STATE_CD = {
+	screen: "clauded-docs",
+	keys: {
+		q: { kind: "text", fallback: DEFAULT_FILTERS_CD.keyword },
+		show: { kind: "choice", values: DOC_STATUS_OPTIONS_CD.map((option) => option.value || SHOW_ALL_KEY_CD), fallback: DEFAULT_FILTERS_CD.docStatusFilter },
+		audience: { kind: "choice", values: AUDIENCE_OPTIONS_CD.map((option) => option.value), fallback: DEFAULT_FILTERS_CD.audienceFilter },
+	},
+};
+
+function getFiltersFromViewCD(view) {
+	return { keyword: view.q, docStatusFilter: view.show === SHOW_ALL_KEY_CD ? "" : view.show, audienceFilter: view.audience };
+}
+
+function getViewFromFiltersCD({ keyword, docStatusFilter, audienceFilter }) {
+	return { q: keyword, show: docStatusFilter || SHOW_ALL_KEY_CD, audience: audienceFilter };
+}
+
+const getHashFiltersCD = () => getFiltersFromViewCD(window.UI.getViewState(VIEW_STATE_CD));
+
 const SEARCH_DEBOUNCE_MS_CD = 250;
 
 const LIST_LIMIT_CD = 50;
@@ -198,12 +220,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	} = window.UI;
 
 	// Search query / filters.
-	const [keyword, setKeyword] = useStateCD(DEFAULT_FILTERS_CD.keyword);
-	const [debouncedQ, setDebouncedQ] = useStateCD("");
+	const [keyword, setKeyword] = useStateCD(() => getHashFiltersCD().keyword);
+	const [debouncedQ, setDebouncedQ] = useStateCD(() => getHashFiltersCD().keyword.trim());
 	// Show filter · default 'open' — the operator's open list is the screen's entry state.
 	//   · Sent as ?doc_status= to the /groups endpoint — the rows endpoint doesn't support it (search mode excluded).
-	const [docStatusFilter, setDocStatusFilter] = useStateCD(DEFAULT_FILTERS_CD.docStatusFilter);
-	const [audienceFilter, setAudienceFilter] = useStateCD(DEFAULT_FILTERS_CD.audienceFilter);
+	const [docStatusFilter, setDocStatusFilter] = useStateCD(() => getHashFiltersCD().docStatusFilter);
+	const [audienceFilter, setAudienceFilter] = useStateCD(() => getHashFiltersCD().audienceFilter);
 
 	// List / viewer / form state.
 	// region state (stale-while-revalidate) — data = latest page answer · shown rows = loadedRows (Load More append)
@@ -292,6 +314,18 @@ function ScreenClaudedDocs(/* { onNav } */) {
 		);
 		return () => clearTimeout(id);
 	}, [keyword]);
+
+	// the applied search and filters → the address; Back / Forward / a hand-edited address → the filters (design.md §12.13)
+	useEffectCD(() => {
+		window.UI.setViewState(VIEW_STATE_CD, getViewFromFiltersCD({ keyword: debouncedQ, docStatusFilter, audienceFilter }));
+	}, [debouncedQ, docStatusFilter, audienceFilter]);
+	useEffectCD(() => window.UI.watchViewState(VIEW_STATE_CD, (view) => {
+		const next = getFiltersFromViewCD(view);
+		setKeyword(next.keyword);
+		setDebouncedQ(next.keyword.trim());
+		setDocStatusFilter(next.docStatusFilter);
+		setAudienceFilter(next.audienceFilter);
+	}), []);
 
 	// filter/search/refresh change → offset=0 in the same render · an effect-time reset lets the fetch run once with the old offset
 	const listKey = `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`;
