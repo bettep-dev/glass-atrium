@@ -20,7 +20,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { readFileSync } from "node:fs";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 import { CANONICAL_MAP } from "../src/server/architecture/diagrams-source.js";
 import { getRootBlock, getTripletOrFail } from "./lib/css-source.js";
@@ -183,19 +183,7 @@ async function loadArch(): Promise<{
   code: string;
   rowDetails: RowDetailRenderers;
 }> {
-  const built = await esbuild.build({
-    entryPoints: [ARCH_SRC],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // No import/export → top-level fn decls become vm-context-global properties.
-    format: "esm",
-  });
-  const code = built.outputFiles[0].text;
+  const code = await transformClientScript(ARCH_SRC);
 
   const ctx = createArchContext();
   // Reproduce index.html's load order as is — model first, screen after.

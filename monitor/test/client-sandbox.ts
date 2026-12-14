@@ -10,28 +10,12 @@
 import vm from "node:vm";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const UI_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src/ui.jsx");
 
 async function transformScript(srcPath: string): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [srcPath],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // No import/export → top-level fn decls become vm-context-global properties.
-    format: "esm",
-  });
-  const output = built.outputFiles[0];
-  if (output === undefined) {
-    throw new Error(`esbuild produced no output for ${srcPath}`);
-  }
-  return output.text;
+  return transformClientScript(srcPath);
 }
 
 /** @param cookie - what `document.cookie` reads while ui.jsx loads; omitted = a document with none */

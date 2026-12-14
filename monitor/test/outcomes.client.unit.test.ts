@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 import { buildScreenSandbox, buildUiSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -77,19 +77,7 @@ interface AgentsHelpers {
 // augments the base stub (e.g. URLSearchParams for the outcomes URL builders, or a
 // non-empty window.UI for the agents module's top-level window.UI.STICKY_TH_STYLE read).
 async function loadScreen(src: string, extraCtx: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // plain script (no import/export) → top-level fn decls become context globals.
-    format: "esm",
-  });
-  const code = built.outputFiles[0].text;
+  const code = await transformClientScript(src);
 
   // React stub — every accessed prop returns a benign default; only the (uninvoked)
   // component bodies touch React, so the stubs never actually drive a render.
