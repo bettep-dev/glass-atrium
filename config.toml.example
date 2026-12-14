@@ -33,10 +33,13 @@
 # /var/run/postgresql on Debian/Ubuntu; GA_PG_SOCKET overrides it at install time.
 
 [meta]
-# IANA tz — all daemon schedules + log timestamps resolve against this.
+# IANA tz — the monitor's day buckets, the next-run times it shows for the
+# daily jobs, and the TZ the self-improvement cycle runs under resolve against
+# this. launchd and systemd start the daily jobs in the system clock's own
+# zone, whatever this says.
 # 'auto' (the default) detects the host zone at render time from the TZ-immune
 # /etc/localtime symlink (macOS /var/db/timezone/zoneinfo/, Linux
-# /usr/share/zoneinfo/), falling back to node Intl then Asia/Seoul. An explicit
+# /usr/share/zoneinfo/), falling back to node Intl then UTC. An explicit
 # IANA name (e.g. "America/New_York") is used verbatim and round-trips, with a
 # render-time warning when it differs from the detected host zone.
 timezone = "auto"

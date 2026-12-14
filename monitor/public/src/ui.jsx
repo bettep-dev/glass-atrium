@@ -2126,9 +2126,10 @@ function formatRelativeTime(iso, now = Date.now()) {
 }
 
 // The API provides UTC ISO (Z) → the display tz is seeded from the server /api/health timezone (config [meta].timezone)
-// — independent of the browser's local tz. Default Asia/Seoul = keeps the stock behaviour when seeding fails/is absent.
-// The Kst in formatKst* names keeps the default-tz (KST) convention — the actual conversion tz is DISPLAY_TIMEZONE.
-let DISPLAY_TIMEZONE = 'Asia/Seoul';
+// — independent of the browser's local tz. Default UTC = what every time reads until the first health read arrives, and
+// what it keeps reading when that read fails or carries no valid zone (the same last resort as the server's timezone.ts).
+// The Kst in formatKst* names is historical — the actual conversion tz is DISPLAY_TIMEZONE.
+let DISPLAY_TIMEZONE = 'UTC';
 
 // Seeded at boot from the server response timezone. An invalid IANA name → default kept
 // (the Intl constructor throwing is the validity check — keeps a wrong tz from breaking every screen's formatters).

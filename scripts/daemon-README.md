@@ -17,6 +17,7 @@
 | `com.glass-atrium.wiki-compile` | daily 04:50 | `scripts/wiki-daily-compile.sh`, then `scripts/wiki-daemon-cycle.sh` | `~/.glass-atrium/logs/wiki-compile.log`, `~/.glass-atrium/logs/wiki-daemon-loop.log` |
 
 - `<root>`, `<monitor>`, `<log_root>` = `config.toml` → `[paths].root`, `[paths].monitor`, `[paths].log_root`
+- A daily `time` is read on the machine's own clock: launchd and systemd start the job at that time in the system zone. `[meta].timezone` does not move it — it sets the zone of the monitor's day buckets and of the next-run times it shows, and the `TZ` the autoagent cycle runs under. `auto` (the default) is the detected host zone; a host whose zone cannot be read gets UTC.
 - The daemon logs sit in the owner-only `~/.glass-atrium/logs` (0700), never `/tmp`; install, `--load-launchd` and `reload-launchd` create the dir before a job loads. Plists and systemd units rendered before this move keep writing to `/tmp` until they are reloaded
 
 ## AutoAgent Cycle Limits

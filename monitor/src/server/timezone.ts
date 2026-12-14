@@ -1,12 +1,13 @@
 // Day-bucket timezone SoT — config.toml [meta].timezone, rendered to ATRIUM_TIMEZONE in monitor/.env
 // (render-monitor-env.sh). Routes bind it into SQL (AT TIME ZONE $n) and echo it in response timezone fields.
 //
-// Resolution priority: explicit (non-'auto') IANA > host detection > Asia/Seoul. In PRODUCTION the concrete
+// Resolution priority: explicit (non-'auto') IANA > host detection > UTC. In PRODUCTION the concrete
 // host name is resolved at BUILD time by render-monitor-env.sh (via the TZ-immune /etc/localtime symlink),
 // so this module normally receives an already-concrete name. The runtime host-detection branch below is
 // DEV-ONLY: the launchd job pins TZ=UTC, so runtime `Intl` returns 'UTC' in prod (the TZ shadow) and MUST NOT be trusted as the real host.
 // Production boot guard (resolveDayBucketTimezone): under NODE_ENV=production an absent ATRIUM_TIMEZONE
 // refuses the DEV-ONLY fallback outright — it raises a prominent, monitor-surfaced alarm and pins the last-resort.
+// The last resort is UTC: a machine whose zone cannot be read shows UTC days and times, never another region's.
 
 import { Prisma } from "../generated/prisma/client.js";
 import { type ConfigAlarmSink, isProductionEnv, makeConfigAlarm } from "./config-alarm.js";
@@ -14,7 +15,7 @@ import { type ConfigAlarmSink, isProductionEnv, makeConfigAlarm } from "./config
 // Re-exported so timezone.unit.test.ts's `import { type ConfigAlarmSink } from "./timezone.js"` seam stays intact.
 export type { ConfigAlarmSink };
 
-const LAST_RESORT_TIMEZONE = "Asia/Seoul";
+const LAST_RESORT_TIMEZONE = "UTC";
 const AUTO_SENTINEL = "auto";
 
 const defaultConfigAlarm = makeConfigAlarm("ATRIUM_TIMEZONE");
@@ -55,7 +56,7 @@ function isKnownTimezone(tz: string): boolean {
   return isValidIana(tz);
 }
 
-// auto/host path: resolved-host tz, null-guarded + IANA-validated → Asia/Seoul last-resort.
+// auto/host path: resolved-host tz, null-guarded + IANA-validated → UTC last-resort.
 // Never throws — an unresolvable host degrades to last-resort, not a boot abort (only an EXPLICIT invalid config is a loud boot failure).
 function detectHostTimezone(resolver: HostTimezoneResolver): string {
   const detected = resolver();
@@ -95,7 +96,8 @@ export function resolveDayBucketTimezone(
     // resolves to 'UTC' — never the real host. An absent ATRIUM_TIMEZONE in production means
     // render-monitor-env.sh never ran; degrading via the untrusted Intl fallback would silently pick
     // a wrong bucket. Raise a prominent, monitor-surfaced alarm and pin the declared last-resort
-    // instead of trusting the shadow. Development keeps the host-detection fallback unchanged.
+    // without consulting the shadow (both read UTC; the alarm is what tells the operator the zone was
+    // never rendered). Development keeps the host-detection fallback unchanged.
     if (isProductionEnv(nodeEnv)) {
       alarm(
         `ATRIUM_TIMEZONE absent under NODE_ENV=production — the DEV-ONLY Intl host-detection is ` +
@@ -111,7 +113,7 @@ export function resolveDayBucketTimezone(
   if (!isValidIana(raw)) {
     throw new Error(
       `invalid ATRIUM_TIMEZONE '${raw}' — must be an IANA timezone name ` +
-        `(e.g. ${LAST_RESORT_TIMEZONE}) or '${AUTO_SENTINEL}'`,
+        `(e.g. America/New_York) or '${AUTO_SENTINEL}'`,
     );
   }
   warnOnHostDivergence(raw, hostResolver);

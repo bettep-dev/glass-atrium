@@ -23,6 +23,8 @@ const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
 const realUiModule = (await loadScreenModule(UI_SRC)) as { UI: Record<string, unknown>; React: { createElement: (t: unknown, p: unknown) => unknown } };
 const realUi = realUiModule.UI;
+// every expected clock time and day band below is written in Asia/Seoul → seed it, as a health read from a machine there would
+(realUi.setDisplayTimezone as (zone: string) => void)("Asia/Seoul");
 const realUiReact = realUiModule.React;
 
 // the rail's box is read as the input assistive technology meets → the shared Checkbox renders for real

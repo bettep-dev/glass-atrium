@@ -137,6 +137,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   render the installer performs today, the cycle's `--skip-pre-verify` and
   `--skip-loop-emit` help say what each skips, and CONTRIBUTING.md ends at its
   last section.
+- The time zone of last resort is `UTC`, no longer `Asia/Seoul`. It is used
+  only when `[meta].timezone` is `auto` (or unset) and the host zone cannot be
+  read, or when the monitor starts in production with no rendered zone. No job
+  starts at a different time: launchd and systemd fire the daily jobs on the
+  system clock. What changes on such a host is the zone of the monitor's day
+  buckets and of the next-run times it shows, the `TZ` the autoagent cycle runs
+  under, the zone the wiki compile matches a quota notice on, and what a page
+  shows before its first health read. A detected or explicit zone is used as
+  before, and Asia/Seoul still reads `KST`.
 
 ### Fixed
 

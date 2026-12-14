@@ -108,6 +108,8 @@ Object.assign(sandbox.window.UI, {
   TONE_GLYPH: { ok: "✓", warn: "⚠", crit: "✕", info: "ℹ" },
   titleOf: (value: unknown) => value,
 });
+// the expected stamps below are written in Asia/Seoul → seed it, as a health read from a machine there would
+(sandbox.window.UI.setDisplayTimezone as (zone: string) => void)("Asia/Seoul");
 
 const AGENT = "glass-atrium-dev-node";
 const SIGNATURE = `size est overrun concentration|${AGENT}`;

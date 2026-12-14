@@ -117,7 +117,7 @@ export interface TurnStatsResponse {
 
 // GET /api/cost/kpi
 // Top KPI band of the cost screen: today's cost · 7-day cost · hourly burn (3h) ·
-// cost per successful task. Day buckets KST-pinned; the 3h burn window is rolling
+// cost per successful task. Day buckets pinned to the day-bucket zone; the 3h burn window is rolling
 // (liveness-style signal, not a calendar rate aggregate).
 export interface CostKpiResponse {
   today_cost_usd: number;
