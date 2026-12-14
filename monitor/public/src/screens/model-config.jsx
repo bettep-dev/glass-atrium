@@ -1485,6 +1485,10 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 					className={`field field--mono${error ? " is-error" : ""}`}
 					value={value}
 					placeholder="model id (lowercase)"
+					autoComplete="off"
+					autoCapitalize="none"
+					autoCorrect="off"
+					spellCheck={false}
 					onChange={(e) => onChange(e.target.value)}
 					aria-label={`${label} custom model id`}
 					aria-invalid={error ? "true" : undefined}
@@ -1652,6 +1656,7 @@ function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, o
 						className="field tabular-nums text-right"
 						value={value}
 						placeholder={budgetPlaceholderMC()}
+						autoComplete="off"
 						onChange={(e) => onChange(e.target.value)}
 						aria-label={`${meta.label} per-call cap in USD`}
 						aria-invalid={showError ? "true" : undefined}
@@ -1790,6 +1795,7 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 						className={`field tabular-nums${showError ? " is-error" : ""}`}
 						value={value === "inherit" ? "" : value}
 						placeholder={unsetLabel}
+						autoComplete="off"
 						onChange={(e) => onChange(e.target.value === "" ? "inherit" : e.target.value)}
 						aria-label={meta.label}
 						aria-invalid={showError ? "true" : undefined}

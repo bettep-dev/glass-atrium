@@ -74,6 +74,60 @@ test("on a phone a glyph button in a head or a stacked row overhangs the line's 
   assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
 });
 
+describe("a phone's typed text is the 16 step, the size under which a focused field zooms the page in", () => {
+  const rows = [
+    { path: "styles/base.css", tokens: "styles/tokens.css", selectors: [".field", ".bar-search-field", ".queue-compose-text"] },
+    { path: "sign-in.css", tokens: "sign-in.css", selectors: [".field"] },
+  ];
+  for (const row of rows) {
+    test(row.path, () => {
+      const css = read(row.path);
+      const phone = splitMedia(css, /\(max-width:\s*640px\)/).inside;
+      for (const selector of row.selectors) {
+        assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "font-size")), ["var(--fs-title)"], selector);
+      }
+      assert.match(read(row.tokens), /--fs-title:\s*16px/, "the page declares the 16 step it reads");
+    });
+  }
+
+  test("the phone rule comes after each field's own size, so it is the one that applies", () => {
+    const at = (needle: RegExp) => BASE_CSS.search(needle);
+    const phoneRule = at(/@media\s*\(max-width:\s*640px\)\s*\{\s*\.field,\s*\.bar-search-field,\s*\.queue-compose-text\s*\{/);
+    assert.ok(phoneRule > 0, "the three fields share one phone rule");
+    for (const own of [/\n\.field\s*\{/, /\n\.bar-search-field\s*\{/, /\n\.queue-compose-text\s*\{[^}]*font-size/]) {
+      assert.ok(at(own) > 0 && at(own) < phoneRule, `${own.source} sits before the phone rule`);
+    }
+  });
+});
+
+describe("a press on a control acts at once and flashes the selection tint", () => {
+  const CONTROLS = ["a", "button", "input", "label"];
+  const rows = [
+    { path: "styles/base.css", tint: "var(--tint-select)" },
+    { path: "sign-in.css", tint: "rgb(var(--ink) / 0.08)" },
+  ];
+  for (const row of rows) {
+    test(row.path, () => {
+      const css = read(row.path);
+      const rule = [...css.matchAll(/:is\(([^{}]+)\)\s*\{([^{}]*)\}/g)].find((m) => getDecl(m[2]!, "touch-action") !== undefined);
+      assert.ok(rule, "one :is() rule sets touch-action");
+      assert.equal(getDecl(rule[2]!, "touch-action"), "manipulation", "the page still pans and pinches");
+      const named = splitSelectors(rule[1]!);
+      for (const control of CONTROLS) assert.ok(named.includes(control), `${control} is in the list`);
+      assert.deepEqual(getBodies(css, "html").map((body) => getDecl(body, "-webkit-tap-highlight-color")).filter(Boolean), [row.tint]);
+    });
+  }
+
+  test("the selection tint the monitor's pages read is the value the sign-in page copies", () => {
+    assert.match(read("styles/tokens.css"), /--tint-select:\s*rgb\(var\(--ink\) \/ 0\.08\)/);
+  });
+});
+
+test("a drawer's body keeps a scroll that reaches its end from moving the page under the scrim", () => {
+  const bodies = getBodies(BASE_CSS, ".detail-body");
+  assert.deepEqual(bodies.map((body) => [getDecl(body, "overflow-y"), getDecl(body, "overscroll-behavior")]), [["auto", "contain"]]);
+});
+
 describe("a glyph button's states are one rule on every screen", () => {
   const LIVE = ':not(:disabled, [aria-disabled="true"], .detail-head .btn)';
   const OFF = ':is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn)';

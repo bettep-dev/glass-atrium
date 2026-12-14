@@ -7,6 +7,8 @@
 <!-- Pre-auth page: served to any device on the trusted Wi-Fi → its own files only, no inline script or style, no CDN -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; form-action 'self'; base-uri 'none'" />
 <meta name="referrer" content="no-referrer" />
+<!-- The browser's own bars take the page ground (sign-in.css → --surface) -->
+<meta name="theme-color" content="#0c0a09" />
 <title>Register this device · Atrium Monitor</title>
 <link rel="icon" href="data:," />
 <link rel="stylesheet" href="/sign-in.css" />

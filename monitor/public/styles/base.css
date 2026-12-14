@@ -5,6 +5,14 @@
 	outline: var(--focus-ring-width) solid rgb(var(--focus-ring));
 	outline-offset: var(--focus-ring-offset);
 }
+/* a press on a control acts at once: the browser holds no tap back for a double-tap zoom there; the page still pans and pinches */
+:is(a, button, input, select, textarea, label, summary, [role="button"], [role="tab"], [role="switch"], [role="option"], [role="menuitem"], [tabindex]:not([tabindex="-1"])) {
+	touch-action: manipulation;
+}
+/* the flash a touch browser lays over a pressed control is the system's own selection tint, never the engine's grey or blue */
+html {
+	-webkit-tap-highlight-color: var(--tint-select);
+}
 /* a disclosure chevron marks the open state — instant, so nothing to reduce under prefers-reduced-motion */
 details[open] > summary.disclosure > .disclosure-chevron {
 	transform: rotate(90deg);
@@ -3757,7 +3765,8 @@ a.prose-link:hover {
 	color: rgb(var(--ink));
 }
 .detail-sub { margin-top: var(--space-0_5); font-size: var(--fs-meta); color: rgb(var(--faint)); }
-.detail-body { padding: var(--space-4) var(--space-6); overflow-y: auto; flex: 1 1 auto; }
+/* a drawer's scroll ends at its own edge → the page under the scrim never takes the rest of the gesture */
+.detail-body { padding: var(--space-4) var(--space-6); overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; }
 /* bare — removes only the padding when children own their header/close (keeps overflow/flex scroll behaviour) */
 .detail-body--bare { padding: 0; }
 .detail-foot {
@@ -3911,6 +3920,16 @@ a.prose-link:hover {
 	background-position: right var(--space-2) center; /* chevron stays put even when the focus ring is added */
 }
 /* The option list is OS-native rendering — tokens.css color-scheme: dark draws it dark */
+
+/* a phone's typed text is the 16 step: iOS zooms the page in on a focused field under 16 and leaves it zoomed.
+   The line box and the 32 height stay → only the glyphs grow */
+@media (max-width: 640px) {
+	.field,
+	.bar-search-field,
+	.queue-compose-text {
+		font-size: var(--fs-title);
+	}
+}
 
 /* ── inline-affix wrapper — budget "$" etc. ($ aligns within the input height, height unchanged) ──
    The wrapper owns border/radius/fill/focus-ring; the inner input is borderless and transparent.

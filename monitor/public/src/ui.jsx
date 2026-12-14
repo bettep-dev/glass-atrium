@@ -1508,10 +1508,12 @@ function Link({ href, className = '', children, ...props }) {
 }
 
 // Free-text filter on a bar: the sunken fill carries the field's focus ring; a <label> fill → a press on the icon or padding focuses the field.
+// The list filters as the text changes → a phone's keyboard shows Search on its action key, and the browser offers no earlier entries over the rows.
 function BarSearch({ label, value, onChange, placeholder, className = '' }) {
   return <label className={`bar-search ${className}`.trim()}>
     <Icon name="search" size={14} />
     <input type="search" className="bar-search-field" aria-label={label} value={value} placeholder={placeholder}
+      autoComplete="off" spellCheck={false} enterKeyHint="search"
       onChange={(event) => onChange(event.target.value)} />
   </label>;
 }

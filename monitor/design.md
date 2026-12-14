@@ -384,7 +384,7 @@
 | `--fs-stat` | 20 | stat-row value · a card's lead number |
 | `--fs-title` | 16 | card title · drawer title |
 | `--fs-body` | 15 | 행 primary · prose · toast |
-| `--fs-control` | 14 | button · input · table cell · nav label |
+| `--fs-control` | 14 | button · input (16 on a phone, §9.1) · table cell · nav label |
 | `--fs-meta` | 13 | **floor** — label · `th` · caption · badge · chart tick · card meta |
 
 - **floor**: 렌더되는 모든 text node ≥ 13px — default view 의 System map label · tweaks 패널 포함. `--fs-micro` 는 `--fs-meta` alias. px 리터럴 font-size 금지.
@@ -846,6 +846,11 @@
 - 본문 텍스트 ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI · glyph ≥ 3:1 · AAA (7:1) 권장. 모든 면(`--elev-2` 포함)에서 — §4.1 표. `cat-2` / `cat-4` 는 text 색 금지.
 - 투명 표면 위 텍스트는 렌더된 합성(glass + 실배경) 기준, 가장 불리한 배경에서 측정 · scrim `rgb(var(--elev) / ≥0.85)`.
 - **hit target**: 인터랙티브 atom 최소 높이 `--ctl-min-h` 32px. 절대 하한 = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · ≤ 640px drawer head 버튼 ≥ 24).
+- **Touch**: every control (`a` · `button` · `input` · `select` · `textarea` · `label` · `summary` · the control roles · a focusable `tabindex`) is `touch-action: manipulation` → a press acts at once, the page still pans and pinches. The press flash is `--tint-select` (`-webkit-tap-highlight-color` on `html`). A drawer's `.detail-body` is `overscroll-behavior: contain`. The sign-in page carries the same two rules in its own sheet.
+- **Typed text on a phone (≤ 640px)**: `.field` · `.bar-search-field` · `.queue-compose-text` take `--fs-title` 16 — iOS zooms the page in on a focused field under 16 and leaves it zoomed; the line box and the 32 height stay. Sign-in page included.
+  - A machine string field (a custom model id, the agent name that confirms a delete) is typed as written: `autoComplete="off"` · `autoCapitalize="none"` · `autoCorrect="off"` · `spellCheck={false}`.
+  - `BarSearch`: `autoComplete="off"` · `spellCheck={false}` · `enterKeyHint="search"` (the list filters as the text changes).
+- **Browser bars**: `<meta name="theme-color">` = `--surface` as hex (`#0c0a09`) on `index.html` and `sign-in.html`.
 - **One focus rule**: the ring shows iff `:focus-visible` matches, operable or not = `outline` `--focus-ring-width` solid `--focus-ring` + `--focus-ring-offset`. box-shadow ring 금지.
   - Programmatic focus follows the input that caused it: after a keyboard action it rings, after a mouse click it does not (route h1 · Retry hand-off). No marker attribute forces a ring; no `[tabindex="-1"]:focus { outline: none }` override.
   - First load moves no focus (`app.jsx` → `focusedRoute` guard).
