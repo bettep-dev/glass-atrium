@@ -55,6 +55,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- With `[hooks] dispatch = true`, the dispatcher parses a tool call's payload
+  once and the hooks it starts read their fields from that parse instead of
+  starting an interpreter each (one Bash call: 15 `python3` starts down to 5).
+  A hook started by itself parses as before, and dispatch stays off by default:
+  on a Linux host it is faster for calls with six or more hooks and slower for
+  calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
 - A spawned agent receives its scope rules by reference by default: about
   14,000 UTF-16 units for an implementation agent in place of about 80,000. It
   applies at the next spawn after `glass-atrium update`, with no re-wire and no

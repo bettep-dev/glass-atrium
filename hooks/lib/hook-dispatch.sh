@@ -6,18 +6,22 @@
 #
 # What it does, per call:
 #   1. reads the payload from stdin once, into a private temp dir;
-#   2. reads tool_name and picks the event's rows from EXPECTED_HOOK_BINDINGS (lib/ga-env.sh) whose
-#      matcher matches it, with the host's matcher rules (hook_dispatch_matches);
-#   3. starts every picked hook as its own child, in parallel as the host does, each reading the same
+#   2. parses it once and writes the field snapshot (hook_dispatch_write_snapshot): what the extractors
+#      in hook-utils.sh print for each field, so the hooks started below read their fields from it
+#      with shell builtins and start no interpreter of their own for that;
+#   3. takes tool_name from that parse and picks the event's rows from EXPECTED_HOOK_BINDINGS
+#      (lib/ga-env.sh) whose matcher matches it, with the host's matcher rules (hook_dispatch_matches);
+#   4. starts every picked hook as its own child, in parallel as the host does, each reading the same
 #      payload file on stdin, with its own stdout/stderr files and exit status;
-#   4. folds the results into ONE hook result the host reads exactly as it would have read the set.
+#   5. folds the results into ONE hook result the host reads exactly as it would have read the set.
 #
 # Why children and not functions: a hook run in-process (sourced in a subshell) sees the dispatcher's
 # $0 (hook_emit_error names the hook from it, and that name is in the exit-2 text the model reads),
 # its $$ (enforce-commit-guard keys files on it), BASH_SUBSHELL > 0 (enforce-delegation's fail-closed
 # ERR trap tests for 0) and the dispatcher's shell options. None of the bound hooks is free of all four,
-# so every hook runs as the same executable the host would have started, and the saving is the host's
-# per-hook launch, not the hook's own work.
+# so every hook runs as the same executable the host would have started. The saving is the host's
+# per-hook launch and, through the snapshot, the per-hook parse of the payload; a hook's own logic,
+# its own embedded interpreter runs included, is untouched.
 #
 # Folding (code.claude.com/docs/en/hooks → Exit code output, Decision control):
 #   * no hook printed anything and none exited non-zero → silent exit 0 (stderr kept for the debug log);
@@ -48,6 +52,136 @@
 # with no timeout of their own), with room left to fold and print. GA_HOOK_DISPATCH_HOOK_TIMEOUT_S
 # overrides it (tests; an install that binds the dispatcher with its own timeout).
 HOOK_DISPATCH_HOOK_TIMEOUT_S=585
+
+# Largest payload, in characters, a snapshot is written for. Each extractor call reads the stored
+# payload back and compares it with its argument; past this size that costs more than the parse it
+# replaces (measured: about 28 ms per megabyte against a 22 ms interpreter start), so the hooks of a
+# larger call parse for themselves as before.
+HOOK_DISPATCH_SNAPSHOT_MAX_CHARS=262144
+
+# The one parse. stdin = the payload text and a newline, exactly what an extractor pipes to its own
+# interpreter; argv[1] = the directory to create; argv[2] = "stdlib" to parse with the json package.
+# Every value is produced by the expression the extractors use (str(value), encoded for a stdout with
+# errors="backslashreplace"), so what a hook reads back is what its own parse would have printed. No
+# directory is completed for a payload the extractors treat as unreadable (malformed JSON, a root
+# that is not an object), for a stdout that is not UTF-8, or for nesting deeper than 64 levels — far
+# below any recursion limit, so a value is never stored that one process could print and another not.
+# The default loader calls the C scanner the json package itself is built on, with the package's own
+# settings, and applies the three checks json.loads adds around it (no byte-order mark, JSON
+# whitespace skipped before the value, nothing but JSON whitespace after it): the same objects, without
+# the import of the package's regular-expression front end, which is half the start time. Without
+# that scanner the package is imported instead; hooks/test/hook-field-snapshot.bats runs both.
+# shellcheck disable=SC2016  # Python source, not shell expansion
+HOOK_DISPATCH_SNAPSHOT_PY='
+import sys
+import posix
+
+snap, loader = sys.argv[1], sys.argv[2]
+out = sys.stdout
+enc = out.encoding or "utf-8"
+errs = out.errors or "strict"
+if enc.lower().replace("_", "-") not in ("utf-8", "utf8"):
+    sys.exit(3)
+
+scan = None
+if loader != "stdlib":
+    try:
+        from _json import make_scanner
+
+        class Settings:
+            strict = True
+            object_hook = None
+            object_pairs_hook = None
+            parse_float = float
+            parse_int = int
+            parse_constant = {"-Infinity": float("-inf"), "Infinity": float("inf"), "NaN": float("nan")}.__getitem__
+
+        scan = make_scanner(Settings)
+    except Exception:
+        scan = None
+
+text = sys.stdin.read()
+if scan is None:
+    import json
+
+    d = json.loads(text)
+else:
+    if text.startswith("\ufeff"):
+        sys.exit(3)
+    pos, size = 0, len(text)
+    while pos < size and text[pos] in " \t\n\r":
+        pos += 1
+    d, pos = scan(text, pos)
+    while pos < size and text[pos] in " \t\n\r":
+        pos += 1
+    if pos != size:
+        sys.exit(3)
+if not isinstance(d, dict):
+    sys.exit(3)
+
+todo = [(d, 1)]
+while todo:
+    node, depth = todo.pop()
+    if depth > 64:
+        sys.exit(3)
+    for kid in node.values() if isinstance(node, dict) else node:
+        if isinstance(kid, (dict, list)):
+            todo.append((kid, depth + 1))
+
+SAFE = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+def put(scope, key, value):
+    if not 0 < len(key) <= 64 or not SAFE.issuperset(key):
+        return False
+    try:
+        s = str(value)
+        t = s.rstrip("\n")
+        cut = len(s) - len(t)
+        if "\x00" in s or cut > 64:
+            raise ValueError(key)
+        body = t.encode(enc, "backslashreplace")
+        try:
+            flag = 1 if t.encode(enc, errs) == body else 2
+        except Exception:
+            flag = 2
+    except Exception:
+        flag, cut, body = 0, 0, b""
+    name = "".join("-" + c if "A" <= c <= "Z" else c for c in key)
+    with open("%s/%s.%s" % (snap, scope, name), "wb") as fh:
+        fh.write(b"%d %d\n" % (flag, cut) + body)
+    return True
+
+posix.mkdir(snap, 0o700)
+top = [k for k, v in d.items() if put("f", k, v)]
+ti = d.get("tool_input")
+sub = [k for k, v in ti.items() if put("t", k, v)] if isinstance(ti, dict) else []
+with open(snap + "/meta", "w", encoding="ascii") as fh:
+    fh.write("1 %s %d\n %s \n %s \n" % (
+        "d" if isinstance(ti, dict) else "n",
+        1 if isinstance(d.get("tool_name", ""), str) else 0,
+        " ".join(top), " ".join(sub)))
+'
+
+# Writes the field snapshot (layout: hooks/hook-utils.sh → "Field snapshot") for payload text $2 into
+# the new directory $1; $3 = "stdlib" picks the json-package loader. The text is what a hook holds
+# after `$(cat)`: the bytes of stdin without NULs and trailing newlines. Returns 0 only when the
+# snapshot is complete and reads back as this payload in this shell, with the _HOOK_SNAP_* values of
+# that read left set for the caller. After any other outcome the caller must not name the directory.
+hook_dispatch_write_snapshot() {
+  local dir="$1" text="$2" loader="${3:-}"
+  [[ -n "${text}" && "${#text}" -le "${HOOK_DISPATCH_SNAPSHOT_MAX_CHARS}" ]] || return 1
+  declare -F _hook_snapshot_open >/dev/null 2>&1 || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  printf '%s\n' "${text}" | python3 -I -S -c "${HOOK_DISPATCH_SNAPSHOT_PY}" "${dir}" "${loader}" >/dev/null 2>&1 || return 1
+  _hook_snapshot_env
+  {
+    printf '%s' "${text}" >"${dir}/payload" \
+      && printf '%s' "${_HOOK_SNAP_ENV}" >"${dir}/env" \
+      && : >"${dir}/ready"
+  } 2>/dev/null || return 1
+  # read it back the way a hook will; on success the _HOOK_SNAP_* values stay set for the caller
+  GA_HOOK_FIELD_SNAPSHOT="${dir}" _hook_snapshot_open "${text}"
+}
 
 # Host matcher rules: "" or "*" match all; a matcher made only of letters, digits, _, -, space, comma
 # and | is an exact name or a list of exact names split on | or , (surrounding spaces trimmed);
@@ -273,9 +407,11 @@ if result:
 # Entry point. Args: $1=event (PreToolUse | PostToolUse) $2=hooks dir (the dispatcher script's own dir).
 # GA_HOOK_DISPATCH_BINDINGS overrides the file read for EXPECTED_HOOK_BINDINGS (tests).
 hook_dispatch_main() {
-  local event="$1" hooks_dir="$2" sot work tool i n rc sig=0 only=-1 all_block=1 base limit
+  local event="$1" hooks_dir="$2" sot work tool text known=0 i n rc sig=0 only=-1 all_block=1 base limit
   local -a names pids
   sot="${GA_HOOK_DISPATCH_BINDINGS:-${hooks_dir}/../lib/ga-env.sh}"
+  # never pass on a snapshot this call did not write
+  unset GA_HOOK_FIELD_SNAPSHOT
 
   work="$(mktemp -d "${TMPDIR:-/tmp}/ga-hook-dispatch.XXXXXX" 2>/dev/null)" \
     || _hook_dispatch_fail "${event}" "could not create a temp dir; no ${event} hook ran"
@@ -289,8 +425,22 @@ hook_dispatch_main() {
 
   # cat, not read: bash reads a pipe one byte per call, and a Write payload can be megabytes
   cat >"${work}/payload" 2>/dev/null || true
-  tool="$(hook_dispatch_tool_name "${work}/payload")" \
-    || _hook_dispatch_fail "${event}" "could not read tool_name (jq and python3 both unavailable or the payload is not JSON); no ${event} hook ran"
+  # the text a hook holds after `$(cat)`; 2>/dev/null: bash 4.4+ reports the NULs it drops
+  { text="$(<"${work}/payload")"; } 2>/dev/null || text=""
+  tool=""
+  # shellcheck disable=SC2310  # predicates: a status of 1 is the no-snapshot branch
+  if hook_dispatch_write_snapshot "${work}/fields" "${text}"; then
+    export GA_HOOK_FIELD_SNAPSHOT="${work}/fields"
+    # tool_name from the same parse when it is absent or a string every reader prints alike
+    if [[ "${_HOOK_SNAP_TOOL}" == "1" ]] && _hook_snapshot_lookup f tool_name && [[ "${_HOOK_SNAP_FLAG}" != "2" ]]; then
+      tool="${_HOOK_SNAP_VAL}"
+      known=1
+    fi
+  fi
+  if ((known == 0)); then
+    tool="$(hook_dispatch_tool_name "${work}/payload")" \
+      || _hook_dispatch_fail "${event}" "could not read tool_name (jq and python3 both unavailable or the payload is not JSON); no ${event} hook ran"
+  fi
 
   names=()
   while IFS= read -r base; do
