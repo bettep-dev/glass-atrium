@@ -3,8 +3,13 @@
 // ledger) stay in improvement.jsx; this file is a view toggled inside that screen, not a separate nav
 // item. Data arrives as props from the fetch-state the screen already received — fetching the same payload twice
 // would make the two views show different points in time.
+import {
+  AbsentValue, AgentName, Bar, BulletBar, CARD_SLOTS, Card, Cluster, EmptyState, Link, LoadingPlaceholder, QuietButton,
+  RegionFailure, Sparkline, SplitColumn, SplitRow, Stack, StatRow, Table, TableCell, TableRow, formatInt, formatKstDay,
+  getRegionView, getSlotRows,
+} from "../ui.js";
 
-const formatIntI = window.UI.formatInt;
+const formatIntI = formatInt;
 
 // Screen-shared atoms that improvement.jsx exposes as window.ImprovementShared. Resolving them at render time
 // avoids binding to the bundle load order — badge/symbol verdicts live in one original place only.
@@ -40,14 +45,12 @@ const CARD_HEAD_I = Object.freeze({
 });
 
 function getCardHeadPropsI({ title, sub, info, link }) {
-	const { Link } = window.UI;
 	return { title, sub, info, right: link && <Link href={link.href}>{link.label}</Link> };
 }
 
 // One banner per failed payload, in place of the group that payload owns.
 // `source` = the page's region name, so a shared outage banner naming it quiets this card
 function PayloadErrorCardI({ head, source, state, onRetry, failures, focusTargetId }) {
-	const { Card, RegionFailure } = window.UI;
 	return (
 		<Card {...getCardHeadPropsI(head)}>
 			<RegionFailure
@@ -65,7 +68,6 @@ function PayloadErrorCardI({ head, source, state, onRetry, failures, focusTarget
 // Flagged results — live in the instrumentation view, not the operating band. This number says what the grader
 // filtered, not what the loop produced, and the flagged rows themselves are owned by Task results.
 function FlaggedResultsCardI({ state, reviewReasons }) {
-	const { Card, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = getCardHeadPropsI(CARD_HEAD_I.flaggedResults);
 
 	if (state.status === "error") return null;
@@ -89,7 +91,6 @@ function FlaggedResultsCardI({ state, reviewReasons }) {
 
 // Ranked reason bars — the dominant reason leads; bar length relative to the largest.
 function FlaggedReasonBarsI({ segments }) {
-	const { Bar } = window.UI;
 	const ranked = getRankedReasonsI(segments);
 
 	if (ranked.length === 0) return null;
@@ -135,7 +136,6 @@ function ImprovementInstrumentationViewI({
 	onRetry,
 	failures,
 }) {
-	const { SplitRow, SplitColumn, getRegionView } = window.UI;
 	const rowLayout = {
 		signal: getRowLayoutI([
 			isCorpusGrowthEmptyI(corpusAuditState.data),
@@ -237,7 +237,6 @@ function getRowLayoutI(emptyFlags) {
 // every gauge here reads one window → an empty one says so unless it names what writes it
 const EMPTY_WINDOW_HINT_I = "None were recorded in this window.";
 function EmptyCardI({ title, sub, info, message, hint = EMPTY_WINDOW_HINT_I }) {
-	const { Card, EmptyState } = window.UI;
 	return (
 		<Card title={title} sub={sub} info={info} isFlush>
 			<EmptyState message={message} hint={hint} />
@@ -263,7 +262,6 @@ const TIER_BREAKDOWN_INFO_I =
 	"Pass and Fail are each task's self-reported result, recorded since automatic checking began; the pass rate uses these two only. Legacy counts tasks recorded before automatic checking.";
 
 function TierBreakdownCardI({ state, tierBreakdown }) {
-	const { Card, LoadingPlaceholder, StatRow } = window.UI;
 	const title = "Results by check status";
 	if (state.status === "error") return null;
 	if (state.status === "loading" || !tierBreakdown) {
@@ -330,7 +328,6 @@ function getTierCountsI(tierBreakdown) {
 // no buckets or no proposals in the window → empty state · error → the view renders one list-payload error banner instead of the card
 
 function ConfidenceDistCardI({ state, confidenceDist }) {
-	const { Card, BulletBar, LoadingPlaceholder, StatRow } = window.UI;
 	const title = "Suggestion confidence";
 	const sub = "Measured · 30 days";
 	if (state.status === "error") return null;
@@ -416,7 +413,6 @@ function getProposalCountI(buckets) {
 
 // flush body for a table under lead blocks — the leads take the card-pad inset, the table's edge cells already carry it
 function TableBodyI({ lead, children }) {
-	const { Stack } = window.UI;
 	return (
 		<Stack gap="block" className="pt-card-pad">
 			<Stack gap="block" className="px-card-pad">{lead}</Stack>
@@ -440,7 +436,6 @@ const LANE_COLUMNS_I = Object.freeze([
 ]);
 
 function ConfidenceLaneTableI({ buckets }) {
-	const { AbsentValue, Table, TableRow, TableCell } = window.UI;
 	return (
 		<Table caption="Suggestion confidence by group" columns={LANE_COLUMNS_I}>
 			{(view) => buckets.map((b) => {
@@ -479,7 +474,6 @@ const ADD_ONLY_COLUMNS_I = Object.freeze([
 ]);
 
 function ProseOnlyAddCardI({ state, summary }) {
-	const { AgentName, Card, CARD_SLOTS, LoadingPlaceholder, QuietButton, Table, TableRow, TableCell, getSlotRows } = window.UI;
 	const [isShowingAll, setShowingAll] = React.useState(false);
 	if (state.status === "error") return null;
 	if (state.status === "loading" || !summary) {
@@ -572,7 +566,6 @@ const STYLE_REF_INFO_I =
 	"Uncorroborated share = uncorroborated ÷ (corroborated + uncorroborated) — adjudicated rows only, unverifiable excluded (graduation gate under 10%).";
 
 function StyleRefCardI({ state, styleRef }) {
-	const { Card, BulletBar, LoadingPlaceholder, StatRow } = window.UI;
 	const title = "Style-check rate";
 	const sub = "7 days · checked before coding";
 	if (state.status === "error") return null;
@@ -682,7 +675,6 @@ const STYLE_REF_COL_WIDTHS_I = ["auto", ...Array(STYLE_REF_COLUMNS_I.length - 1)
 function StyleRefAgentTableI({ rows }) {
 	// rows = agent (variable) / columns = 6 (agent · reported · rate · corroborated · uncorroborated · unverifiable)
 	// No per-agent rate column — folding the three buckets into one ratio loses whether a row was adjudicated.
-	const { AbsentValue, AgentName, Table, TableRow, TableCell } = window.UI;
 	return (
 		<Table caption="Style-check rate by agent" columns={STYLE_REF_COLUMNS_I} widths={STYLE_REF_COL_WIDTHS_I} className="table-fixed">
 			{(view) => rows.map((r) => {
@@ -721,7 +713,6 @@ function StyleRefAgentTableI({ rows }) {
 // corroborated / uncorroborated / unverifiable counts + greenfield
 // never folded into one rate → judged rows and never-seen rows would mix in one number; the rate shows once, on the headline stat
 function StyleRefSplitI({ corroborated, uncorroborated, unverifiable, greenfield }) {
-	const { Cluster } = window.UI;
 	const cells = [
 		["Corroborated", corroborated, "✓", "text-ok"],
 		["Uncorroborated", uncorroborated, "⚠", "text-warn"],
@@ -807,7 +798,6 @@ function formatRateI(rate) {
 // + revision_count delta. An orphan table (not deployed / empty data) is shown as an honest empty state —
 // no fake 0. error (503 / table missing) → the view renders a retryable error banner instead of the card.
 function CorrectionSignalsCardI({ state }) {
-	const { Card, Cluster, formatKstDay, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = CARD_HEAD_I.correctionSignals;
 
 	if (state.status === "error") return null;
@@ -877,7 +867,6 @@ function isCorrectionSignalsEmptyI(data) {
 // Corpus growth card — core.autoagent_corpus_audits series (one row per cycle_date).
 // null is "unreadable" and 0 is "a measured 0" — different readings → null is never folded into 0.
 function CorpusGrowthCardI({ state }) {
-	const { Card, Cluster, formatKstDay, Sparkline, LoadingPlaceholder, Stack, StatRow } = window.UI;
 	const head = CARD_HEAD_I.corpusGrowth;
 
 	if (state.status === "error") return null;
@@ -994,7 +983,6 @@ function isCorpusGrowthEmptyI(data) {
 
 // null = insufficient data, never a measured zero → None, not 0.0%
 function getCorpusRateI(rate) {
-	const { AbsentValue } = window.UI;
 	return rate == null ? <AbsentValue kind="none" /> : formatRateI(rate);
 }
 
