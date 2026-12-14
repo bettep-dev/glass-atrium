@@ -764,7 +764,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
-  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={14}/></button>;
+  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
       <div id={titleId} className="detail-title">{title}</div>
@@ -2602,7 +2602,7 @@ function getStampText({ settled, at, now, failedNote, failed, failedCount, regio
  * Shared PageHeader Refresh control — a glyph button (design §7.4): the glyph alone in one 32 square in every state,
  * aria-disabled + aria-busy while a request is in flight.
  * Never natively disabled → a busy control keeps keyboard focus; the click guard makes it inert instead.
- * @param hasRead - a prior read exists; the in-flight tooltip reads "Refreshing…" over held data, "Loading…" on the first wave
+ * @param hasRead - a prior read exists; the in-flight word (drawn under the square and in the tooltip) reads "Refreshing…" over held data, "Loading…" on the first wave
  * @param label - accessible name, stable across states (e.g. "Refresh cost data"), and the tooltip at rest
  */
 function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Refresh' }) {
@@ -2615,12 +2615,17 @@ function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Re
     getHarnessRead();
   };
 
-  // no word in the box → no state changes its width; the name stays on aria-label, the wave on the tooltip
+  // no word in the box → no state changes its width; the name stays on aria-label, the wave on the tooltip.
+  // The wave is drawn too, since a phone shows no tooltip: it hangs under the square, out of flow (.refresh-busy), so the header's line and
+  // every sibling stay where they are (design §7.16). aria-hidden → the button's own aria-busy already says it, never twice.
   return (
-    <button type="button" className="btn ghost icon" onClick={handleClick}
-      aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label} title={isBusy ? busyText : label}>
-      <Icon name="refresh" size={16} className={iconClass}/>
-    </button>
+    <span className="refresh-ctl">
+      <button type="button" className="btn ghost icon" onClick={handleClick}
+        aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label} title={isBusy ? busyText : label}>
+        <Icon name="refresh" size={16} className={iconClass}/>
+      </button>
+      {isBusy && <span className="refresh-busy" aria-hidden="true">{busyText}</span>}
+    </span>
   );
 }
 

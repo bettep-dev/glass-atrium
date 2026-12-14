@@ -115,6 +115,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   drawer's Previous and Next record, a filter bar's Reset filters, and the
   Models page's Clear selection. On a phone each is a 44px target that leaves
   its row's height as it was.
+- The monitor's phone sizes follow one 44px rule: a bulk-action bar keeps its
+  48px height around its icon buttons, a stat label's ⓘ takes a 44px touch
+  area without growing its line, and a menu's items are 44px rows. Every icon
+  button draws its glyph at 16px (the drawer's close, Documents' viewer
+  buttons, the System map's zoom and open glyphs, and the Models page's
+  dismiss, now an icon button with a tooltip). While a page reads, the header
+  Refresh shows `Refreshing…` or `Loading…` under its square, so the state is
+  visible where no tooltip is.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

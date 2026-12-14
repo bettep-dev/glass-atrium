@@ -158,6 +158,22 @@ label.ctl-checkbox-hit {
 .page-head-group {
 	column-gap: var(--space-3);
 }
+/* the Refresh square and its in-flight word: the word hangs under the square, out of flow, on the header → content gap's one line →
+   no state moves the header's line or a sibling; end-aligned on the square's own end edge, the content column's */
+.refresh-ctl {
+	position: relative;
+	display: inline-flex;
+}
+.refresh-busy {
+	position: absolute;
+	inset-block-start: 100%;
+	inset-inline-end: 0;
+	font-size: var(--fs-meta);
+	line-height: var(--gap-header);
+	color: rgb(var(--dim));
+	white-space: nowrap;
+	pointer-events: none;
+}
 
 /* flex column → the body takes the remaining height and the foot pins to the bottom edge.
    One hairline edge — no shadow, no inset highlight.
@@ -3281,7 +3297,7 @@ a.prose-link:hover {
 	line-height: 1.4;
 	color: rgb(var(--dim));
 }
-/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area reaches past the line, adding no height */
+/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
 .stat-label > .btn.icon {
 	position: relative;
 	height: 1lh;
@@ -3461,19 +3477,25 @@ a.prose-link:hover {
 }
 /* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
    (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
-   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height (its own hit area reaches past the line) */
+   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height: its own hit area reaches the same 44
+   past the line, on both axes. A menu's items are 44 rows too */
 @media (max-width: 640px) {
-	.seg button {
+	.seg button,
+	.menu-item {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	.stat-label > .btn.icon::after {
+		inset: calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2);
 	}
 	.btn.icon:not(.stat-label > .btn.icon) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	/* outside the Queue (its heads are the 44 line themselves): in a card head, a toolbar row, a filter bar, the Models selection bar, a pagination row,
-	   a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head, the 40 foot and the
-	   56 row keep their height, the title its centre line */
-	[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+	/* outside the Queue (its heads are the 44 line themselves): in a card head, a card bar (a bulk-action bar), a toolbar row, a filter bar, the Models
+	   selection bar, a pagination row, a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head
+	   and bar, the 40 foot and the 56 row keep their height, the title its centre line. A plain table row is not in the list: a row with a glyph
+	   button grows to hold the 44 target, so the targets of two neighbouring rows never overlap */
+	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
 		margin-block: calc(-1 * var(--space-1_5));
 	}
 }

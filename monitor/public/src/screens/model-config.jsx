@@ -1830,10 +1830,12 @@ function SurfaceResultCardMC({ result, onDismiss }) {
 			title="Save touched 1 surface"
 			right={
 				<button
-					className="btn ghost sm"
+					type="button"
+					className="btn ghost icon"
 					onClick={onDismiss}
-					aria-label="Dismiss save results">
-					<Icon name="x" size={14} />
+					aria-label="Dismiss save results"
+					title="Dismiss save results">
+					<Icon name="x" size={16} />
 				</button>
 			}>
 			<SurfaceResultRowMC result={result} />

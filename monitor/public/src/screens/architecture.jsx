@@ -1417,7 +1417,7 @@ function MermaidCanvas({
 						aria-label="Reset diagram view"
 						title="Reset view"
 					>
-						<ArchIconAR name="maximize" />
+						<ArchIconAR name="maximize" size={14} />
 						Reset
 					</button>
 				</div>
@@ -1427,10 +1427,11 @@ function MermaidCanvas({
 	);
 }
 
-// Zoom control glyphs — reuse the Icon SoT markup (inherit currentColor), the 14 glyphs of the C32 icon tier (§7.15).
-function ArchIconAR({ name }) {
+// Control glyphs — reuse the Icon SoT markup (inherit currentColor). An icon button draws 16 (§7.15, the one glyph size of the
+// C32 icon tier); the glyph that leads a word (Reset) passes 14, the size of a button's leading icon.
+function ArchIconAR({ name, size = 16 }) {
 	const { Icon } = window.UI;
-	return <Icon name={name} size={14} />;
+	return <Icon name={name} size={size} />;
 }
 
 // Display names of dropped health responses — ties the fact rows and the load-failure alarm to calling the same names.

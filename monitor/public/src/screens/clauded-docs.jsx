@@ -2194,7 +2194,7 @@ function ViewerActionsCD({ doc, onClose, showToast }) {
 					aria-label="Close viewer"
 					title="Close viewer"
 				>
-					<Icon name="x" size={14} />
+					<Icon name="x" size={16} />
 				</button>
 			)}
 		</div>
@@ -2256,7 +2256,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 		>
 			<Icon
 				name={isExporting ? "loader" : "download"}
-				size={14}
+				size={16}
 				className={isExporting ? "doc-action-spinner" : ""}
 			/>
 		</button>

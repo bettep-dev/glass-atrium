@@ -68,9 +68,34 @@ test("on a phone a segmented choice and every glyph button outside a stat label 
   assert.deepEqual([seg, glyph], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
 });
 
-test("on a phone a glyph button in a head, a bar, a pagination row, a drawer foot or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
+test("on a phone a menu's items are 44 rows, the height of every other tap target", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
-  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
+  assert.deepEqual(getBodies(phone, ".menu-item").map((body) => getDecl(body, "min-height")), [PHONE_TARGET]);
+});
+
+test("a stat label's ⓘ keeps its one-line box and reaches a 24 target, 44 on a phone, through a hit area that adds no height", () => {
+  const { inside: phone, outside: desk } = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/);
+  const box = getBodies(desk, ".stat-label > .btn.icon");
+  assert.deepEqual(box.map((body) => [getDecl(body, "height"), getDecl(body, "min-height")]), [["1lh", "0"]], "one label line tall");
+  assert.deepEqual(getBodies(phone, ".stat-label > .btn.icon"), [], "no phone rule resizes the box itself");
+  assert.deepEqual(getBodies(desk, ".stat-label > .btn.icon::after").map((body) => [getDecl(body, "position"), getDecl(body, "inset")]),
+    [["absolute", "calc((100% - 24px) / 2) 0"]]);
+  assert.deepEqual(getBodies(phone, ".stat-label > .btn.icon::after").map((body) => getDecl(body, "inset")),
+    ["calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2)"], "44 on both axes, centred on the glyph");
+});
+
+test("the Refresh square's in-flight word hangs under it out of flow, so no state moves the header's line", () => {
+  const wrap = getBodies(BASE_CSS, ".refresh-ctl");
+  const word = getBodies(BASE_CSS, ".refresh-busy");
+  assert.deepEqual(wrap.map((body) => [getDecl(body, "position"), getDecl(body, "display")]), [["relative", "inline-flex"]]);
+  assert.deepEqual(word.map((body) => ["position", "inset-block-start", "inset-inline-end", "font-size", "line-height", "white-space", "pointer-events"]
+    .map((prop) => getDecl(body, prop))),
+    [["absolute", "100%", "0", "var(--fs-meta)", "var(--gap-header)", "nowrap", "none"]], "one line of the header → content gap, on the square's end edge");
+});
+
+test("on a phone a glyph button in a head, a card bar, a toolbar, a pagination row, a drawer foot or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
+  const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
+  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
   assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
 });
 
