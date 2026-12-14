@@ -14,6 +14,7 @@ import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
 import { ScreenQueue } from "./screens/queue.js";
+import { QueueNav } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
@@ -313,7 +314,7 @@ const DESKTOP_VIEWPORT = VIEWPORT_TAG?.getAttribute("content");
 // rewritten in place on boot and rotation (screens/queue.jsx → getPhoneViewport, the one phone declaration)
 function setViewport() {
 	if (!VIEWPORT_TAG) return;
-	const content = window.QueueNav?.getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
+	const content = QueueNav?.getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
 // red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
@@ -523,7 +524,7 @@ function App() {
 	);
 	// a background Queue tab shows what waits in its title (screens/queue.jsx → getQueueTitle)
 	useE(() => {
-		document.title = active === "queue" && window.QueueNav ? window.QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
+		document.title = active === "queue" && QueueNav ? QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
 	}, [active, queueCountState]);
 
 	// shared Refresh/Retry → the shell's coalesced harness read (ui.jsx → getHarnessRead)
@@ -577,7 +578,7 @@ function App() {
 
 	const Screen = Screens[active];
 	const activeNav = NAV_ITEMS.find((n) => n.id === active);
-	const queueBadges = window.QueueNav?.getQueueNavBadge(queueCountState) ?? {};
+	const queueBadges = QueueNav?.getQueueNavBadge(queueCountState) ?? {};
 
 	// min-h-[100dvh] — stops architecture (h-full) from doubling the parent height
 	// dvh — safe with the iOS Safari address-bar variable area (avoids vh jitter)
