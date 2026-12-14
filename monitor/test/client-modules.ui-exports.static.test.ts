@@ -52,6 +52,15 @@ describe("client modules · ui.jsx names", () => {
     });
   }
 
+  test("app.jsx takes the queue nav slot by import, and queue.jsx exports it", () => {
+    const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
+    const queue = readFileSync(resolve(SRC_ROOT, "screens/queue.jsx"), "utf8");
+
+    assert.match(app, /import \{ QueueNav \} from "\.\/screens\/queue\.js";/);
+    assert.doesNotMatch(app, /window\.QueueNav\b/);
+    assert.ok(queue.includes("export { QueueNav };"), "queue.jsx exports QueueNav");
+  });
+
   test("app.jsx takes the tweaks panel by import, and tweaks-panel.jsx exports each name it takes", () => {
     const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
     const panel = readFileSync(resolve(SRC_ROOT, "tweaks-panel.jsx"), "utf8");
