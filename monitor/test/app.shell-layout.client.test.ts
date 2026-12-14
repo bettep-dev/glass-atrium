@@ -65,7 +65,7 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
   foldHarness?: (stores: Record<string, { status: string; error?: string | null }>) => unknown;
 } = {}) {
   const { react, flushEffects, resetCursor } = createStatefulReact();
-  let displayTimezone = "Asia/Seoul";
+  let displayTimezone = "UTC";
   const focusLog: FakeElement[] = [];
   const heading = fakeElement("h1", null, focusLog);
   const main = fakeElement("main", heading, focusLog);
@@ -233,7 +233,7 @@ test("a timezone arriving on the health read re-keys the page, so every time str
   });
   const getPage = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0];
 
-  assert.equal(getPage(render()).props.key, "Asia/Seoul", "the default zone renders before the read settles");
+  assert.equal(getPage(render()).props.key, "UTC", "the default zone renders before the read settles");
   await new Promise((settle) => setImmediate(settle));
   render();
   const page = getPage(render());

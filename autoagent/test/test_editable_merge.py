@@ -2057,7 +2057,7 @@ class ContestedRegionKeepsLivePinsTest(unittest.TestCase):
             verify_fn=stub,
         )
 
-        # Phase 1 half: the contested region emits no marker, so apply accepts it.
+        # First half: the contested region emits no marker, so apply accepts it.
         self.assertEqual(cand.resolution.verdict, em.MERGE_PENDING_ARBITRATION)
         self.assertFalse(cand.resolution.has_conflict)
         with tempfile.TemporaryDirectory() as d:
@@ -2066,7 +2066,7 @@ class ContestedRegionKeepsLivePinsTest(unittest.TestCase):
             self.assertEqual(cand.verify(str(path)), 0)
             landed = path.read_text(encoding="utf-8")
 
-        # Phase 0 half: read back from DISK, not from the in-memory candidate — the
+        # Second half: read back from DISK, not from the in-memory candidate — the
         # carry is only proven once it survives the write.
         self.assertIn("model: claude-opus-5\n", landed)  # live-only, live-wins
         self.assertIn("effort: xhigh\n", landed)  # base-aware pin, differs from base

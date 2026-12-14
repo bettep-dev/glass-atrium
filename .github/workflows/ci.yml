@@ -1390,10 +1390,8 @@ jobs:
           git show FETCH_HEAD:manifest.json >"${RUNNER_TMP}/target-tip-manifest.json"
           ./scripts/generate-manifest.sh --check --reference "${RUNNER_TMP}/target-tip-manifest.json"
 
-      # The real bundle+manifest builder. NOT the repo-root build-glass-atrium.sh
-      # (a one-shot ~/.claude → ~/.glass-atrium migration copier that requires an
-      # existing $HOME/.claude and produces neither tar nor manifest — it FATALs
-      # on a runner). `build` needs no network and no gh; gh is publish-only.
+      # The bundle+manifest builder. `build` needs no network and no gh; gh is
+      # publish-only.
       - name: Build the release bundle from the PR tree
         run: bash scripts/publish-release.sh build --out "${GA_RELEASE_OUT}"
 

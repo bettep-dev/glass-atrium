@@ -1658,7 +1658,7 @@ function getStageOptionsCD(groupCounts) {
 	});
 }
 
-// Relative age leads · the absolute KST date stays one hover away.
+// Relative age leads · the absolute date in the display zone stays one hover away.
 function DocAgeCellCD({ view, createdAt, age, isStale }) {
 	const { TableCell } = window.UI;
 	return (
@@ -3115,7 +3115,7 @@ function describeApiErrorCD(payload, status) {
 const formatIntCD = window.UI.formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
-// → delegated to a fixed-KST formatter instead of browser-local getHours/getDate (user instruction: show times explicitly in KST).
+// → delegated to the shared display-zone formatters instead of browser-local getHours/getDate, so every screen reads one zone.
 const formatDateCD = window.UI.formatKstDate;
 const formatDateTimeCD = window.UI.formatKstDateTime;
 

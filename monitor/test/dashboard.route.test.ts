@@ -74,7 +74,7 @@ test("GET /api/dashboard/kpi: happy path — 200 + full shape incl. 24h split fi
     assert.ok(!Number.isNaN(Date.parse(body.last_etl_at)), "last_etl_at parses as a date");
   }
   assert.strictEqual(body.timezone, "UTC");
-  // response echo = the setting resolved by timezone.ts (ATRIUM_TIMEZONE unset → Asia/Seoul).
+  // response echo = the setting resolved by timezone.ts (ATRIUM_TIMEZONE unset → the host zone, else UTC).
   assert.strictEqual(body.day_bucket_timezone, DAY_BUCKET_TIMEZONE);
 });
 

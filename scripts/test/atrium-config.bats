@@ -103,6 +103,52 @@ lib_call() {
   [[ "${status}" -eq 0 ]]
 }
 
+# atrium_resolve_timezone (explicit value > host detection > UTC)
+
+# Runs atrium_resolve_timezone with both host detectors shadowed: `readlink` answers
+# $1 for /etc/localtime (empty → no link) and `node` prints $2 (empty → no zone).
+# Args: $1 = link target · $2 = node zone · $3 = configured [meta].timezone value.
+zone_call() {
+  local bin="${WORK}/zone-bin"
+  mkdir -p -- "${bin}"
+  cat >"${bin}/readlink" <<STUB
+#!/usr/bin/env bash
+[[ "\$1" == "/etc/localtime" && -n "$1" ]] || exit 1
+printf '%s\n' "$1"
+STUB
+  cat >"${bin}/node" <<STUB
+#!/usr/bin/env bash
+printf '%s' "$2"
+STUB
+  chmod +x "${bin}/readlink" "${bin}/node"
+  run --separate-stderr env PATH="${bin}:${PATH}" bash -c 'source "$1"; atrium_resolve_timezone "$2"' _ "${REAL_LIB}" "$3"
+}
+
+@test "timezone 'auto': a host whose zone cannot be read resolves to UTC" {
+  zone_call "" "" auto
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "UTC" ]]
+  zone_call "/some/unanchored/path" "" ""
+  [[ "${output}" == "UTC" ]]
+}
+
+@test "timezone 'auto': the /etc/localtime zone wins, then the node zone" {
+  zone_call "/usr/share/zoneinfo/Asia/Seoul" "Europe/Paris" auto
+  [[ "${output}" == "Asia/Seoul" ]]
+  zone_call "" "Europe/Paris" auto
+  [[ "${output}" == "Europe/Paris" ]]
+}
+
+@test "timezone explicit: the configured zone is used as written, even with no host zone" {
+  zone_call "" "" Asia/Seoul
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "Asia/Seoul" ]]
+  [[ -z "${stderr}" ]]
+  zone_call "/var/db/timezone/zoneinfo/America/New_York" "" Asia/Seoul
+  [[ "${output}" == "Asia/Seoul" ]]
+  [[ "${stderr}" == *"differs from detected host tz America/New_York"* ]]
+}
+
 # atrium_monitor_port resolver (ADR-1 precedence chain, AC-S1.1)
 
 # Runs atrium_monitor_port in a fresh bash with the resolver inputs pinned.

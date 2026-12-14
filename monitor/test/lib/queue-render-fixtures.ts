@@ -19,7 +19,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSET_ROOT = resolve(HERE, "..", "..", "..", "docs", "assets");
 const MIN_MS = 60_000;
 
-/** The page's clock is pinned here → every relative age in a capture reads the same on every run (15:00 KST). */
+/** The page's clock is pinned here → every relative age in a capture reads the same on every run (15:00 in Asia/Seoul, the zone the harness seeds). */
 export const FIXTURE_NOW = Date.UTC(2026, 10, 13, 6, 0, 0);
 export const FIXTURE_CLI_PATH = "/Users/owner/.glass-atrium/scripts/atrium-queue.sh";
 
