@@ -361,6 +361,10 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - The remote access keys and registered-device records (the CA each device trusts you must remove yourself)
 - Your own files are left untouched.
   - The `~/.glass-atrium` folder holding the real files also remains.
+- The daemons' headless token file (`~/.glass-atrium/secrets/claude-auth.env`, written by Token Setup) is deleted.
+  - Deleting the file does not revoke the token itself. `claude setup-token` issues it for one year, and it stays valid until that year ends.
+- PostgreSQL itself and the packages the install added with your consent stay.
+  - The server keeps running; the uninstall never stops it, since other software may be using it. If nothing else does, stop it yourself (`brew services stop postgresql@<version>` on macOS, `sudo systemctl stop postgresql` on Linux).
 - `~/.claude` is **not** emptied completely.
   - The update baseline (`~/.claude/data/update/baseline-manifest.json`) and the base@install store of original agents (`~/.claude/data/update/base-agents/`) stay by default.
   - They are the reference points that let a reinstall carry your own agent edits forward through a 3-anchor merge.
