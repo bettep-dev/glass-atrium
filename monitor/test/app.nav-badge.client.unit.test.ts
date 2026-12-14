@@ -98,13 +98,15 @@ async function loadApp(): Promise<AppSurface> {
     { get: (t: Record<string, unknown>, p: string) => (p in t ? t[p] : () => ({})) },
   );
   const location = { hash: "" };
+  // Bootstrap fetch at module tail — leave pending so sync eval finishes, no mount.
+  const fetch = () => new Promise(() => {});
   const ctx: Record<string, unknown> = {
-    window: { location, useTweaks: () => [{}, () => {}] },
+    // a browser window carries fetch itself — the shell wraps it at load
+    window: { location, fetch, useTweaks: () => [{}, () => {}] },
     React: reactStub,
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     document: { getElementById: () => ({}), querySelector: () => null, documentElement: { style: {} } },
-    // Bootstrap fetch at module tail — leave pending so sync eval finishes, no mount.
-    fetch: () => new Promise(() => {}),
+    fetch,
     Intl,
     console,
     setInterval: () => 0,

@@ -20,6 +20,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { buildApp } from "../src/server/app.js";
 import { ROUTE_RESOURCE, registerAuditLogHook, setAuditTarget } from "../src/server/middleware/audit-log.js";
 import { registerRoutes } from "../src/server/routes/index.js";
+import { getOwnerCookie } from "./lib/owner-session.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 
 // Unique marker isolates this suite's rows in payload for scrub + assertion.
@@ -513,7 +514,7 @@ test("assembly: one owner answer through the production buildApp writes exactly 
     const answer = await assembly.inject({
       method: "POST",
       url: `/api/queue/owner/items/${item.id}/answer`,
-      headers: { host, "sec-fetch-site": "same-origin" },
+      headers: { host, "sec-fetch-site": "same-origin", cookie: await getOwnerCookie(assembly, host) },
       payload: { code: "R2" },
     });
     assert.strictEqual(answer.statusCode, 200, answer.body);

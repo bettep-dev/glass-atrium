@@ -65,6 +65,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and reject; a call without the page's headers gets 403 `not_page_origin`.
   From a shell, `glass-atrium update --restore-agents <cycle-id>` restores the
   same before-image.
+- The monitor's owner routes also ask for a page session: the shell document
+  sets a cookie that lasts for one monitor start, and a page request without it
+  gets 403 `owner_session`. The page renews the cookie by itself and sends the
+  request once more, so a tab left open across a monitor restart keeps working.
 - A repeated owner send key matches its stored order only within 24 hours of
   that order; a later repeat is refused with `send_key_expired`.
 - A self-improvement cycle starts a generator call for at most 5 agents by

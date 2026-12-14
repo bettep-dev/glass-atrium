@@ -11,6 +11,7 @@
 //   - the agent-called neighbours (outcome close-by-cid, document move-group) stay open to a header-less caller
 //   - every live POST, PUT, PATCH and DELETE route · refuses a header-less caller as not from the page, or is named in OPEN_ROUTES
 //     with its reason; an OPEN_ROUTES entry that names no live route fails too, so a new route has to be put on one side
+//   - the same routes on an instance that holds a page session · the page's own headers with no session cookie → 403 owner_session
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -19,6 +20,8 @@ import Fastify, { type FastifyInstance, type RouteOptions } from "fastify";
 
 import { disconnectPrisma } from "../src/server/db.js";
 import { getMonitorPort } from "../src/server/monitor-port.js";
+import { createOwnerSession, setOwnerSession } from "../src/server/owner-session.js";
+import { getPageOrigins } from "../src/server/queue/request-gate.js";
 import { registerAgentsRoutes } from "../src/server/routes/agents.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
@@ -188,6 +191,31 @@ describe("every live state-changing route", () => {
       if (!isRefused) answers.push(`${route.method} ${route.url} → ${res.statusCode}`);
     }
     assert.deepEqual(answers, [], "give these routes the page-origin hook, or name them in OPEN_ROUTES with who calls them");
+  });
+
+  test("on an instance that holds a page session, a route outside OPEN_ROUTES refuses the page's headers without the cookie", async () => {
+    const port = getMonitorPort();
+    const sessionApp = Fastify({ logger: false });
+    setOwnerSession(sessionApp, createOwnerSession(port), getPageOrigins(port));
+    await registerLiveRoutes(sessionApp);
+    await sessionApp.ready();
+    try {
+      const open = new Set(OPEN_ROUTES.map((entry) => entry.route));
+      const answers: string[] = [];
+      for (const route of liveRoutes) {
+        if (open.has(`${route.method} ${route.url}`)) continue;
+        const res = await sessionApp.inject({
+          method: route.method,
+          url: route.url.replace(/:[^/]+/g, "1"),
+          headers: { host: PAGE_HOST, "sec-fetch-site": "same-origin" },
+        });
+        const isRefused = res.statusCode === 403 && res.body === JSON.stringify({ error: "owner_session" });
+        if (!isRefused) answers.push(`${route.method} ${route.url} → ${res.statusCode}`);
+      }
+      assert.deepEqual(answers, [], "these routes answered a page request that carried no session cookie");
+    } finally {
+      await sessionApp.close();
+    }
   });
 
   test("every OPEN_ROUTES entry names a live route, once", () => {
