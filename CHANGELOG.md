@@ -90,6 +90,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   in flight (the tooltip then reads `Refreshing…` or `Loading…`). Icon buttons
   on every page share the Queue's hover, pressed and disabled look, and under
   640px wide each is a 44px target.
+- Three more monitor controls are icon buttons, each named by its `aria-label`
+  and tooltip: Documents' bulk bar draws its zip download and its clear
+  selection as glyphs (Group and Ungroup keep their words), and the Remote
+  page's connect steps draw Back as an arrow.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

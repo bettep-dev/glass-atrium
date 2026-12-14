@@ -1406,6 +1406,26 @@ test("the bulk bar selection count takes fs-body and its rule sets no size or we
   assert.doesNotMatch(cssRuleBodyIfAny(getScreenCss(screen), ".doc-group-action-bar .selection-count"), /(^|[;\s])font-(size|weight)\s*:/);
 });
 
+test("the bulk bar's download and clear are glyph buttons named by aria-label and title; Group and Ungroup keep their words", async () => {
+  const screen = await loadDocsScreen();
+  const render = (selectionSize: number) =>
+    findNodes(renderScreen((screen.GroupActionBarCD as Component)({ selectionSize, canGroup: true, canUngroup: true })), (n) => n.type === "button")
+      .map((n) => ({ words: collectText(n).trim(), label: n.props["aria-label"], title: n.props.title, className: String(n.props.className), isDisabled: n.props.disabled === true }));
+
+  const [group, ungroup, download, clear] = render(2);
+  const [, , over] = render(51);
+
+  assert.deepEqual([group.words, ungroup.words], ["Group", "Ungroup"]);
+  assert.deepEqual(
+    [download, clear],
+    [
+      { words: "", label: "Download as zip", title: "Download 2 as zip", className: "btn ghost icon", isDisabled: false },
+      { words: "", label: "Clear selection", title: "Clear selection", className: "btn ghost icon", isDisabled: false },
+    ],
+  );
+  assert.deepEqual({ title: over.title, isDisabled: over.isDisabled }, { title: "Up to 50 documents per download", isDisabled: true });
+});
+
 test("the last stage actor rides the Status cell's tooltip, never a line under the status", async () => {
   const screen = await loadDocsScreen();
   const base = listCardProps(() => undefined);

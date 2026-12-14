@@ -733,11 +733,11 @@ function StepValueRA({ step, device, setup, devices, address, trouble, onAct, on
 
 // Back at the start, the forward control at the end · step 1's Next stays secondary beside its certificate button · the scan step moves on by itself
 function PaneFootRA({ step, index, forward, hasFingerprint, onAct }) {
-	const { QuietButton } = window.UI;
+	const { Icon } = window.UI;
 	const nextClass = step.kind === "send" ? "btn ra-pane-next" : "btn primary ra-pane-next";
 	return (
 		<div className="control-row ra-pane-foot">
-			{index > 0 && <QuietButton onClick={() => onAct({ type: "back" })}>Back</QuietButton>}
+			{index > 0 && <button type="button" className="btn ghost icon" aria-label="Back" title="Back" onClick={() => onAct({ type: "back" })}><Icon name="arrow-left" size={16} /></button>}
 			{step.kind !== "scan" && <button type="button" className={nextClass} disabled={step.kind === "fingerprint" && !hasFingerprint} onClick={() => onAct({ type: "next", hasFingerprint })}>{forward}</button>}
 		</div>
 	);

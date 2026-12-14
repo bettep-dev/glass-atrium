@@ -1744,24 +1744,24 @@ function GroupActionBarCD({
 			</button>
 			<button
 				type="button"
-				className="btn ghost sm"
+				className="btn ghost icon"
 				onClick={onExportZip}
 				disabled={!canExportZip}
 				aria-disabled={!canExportZip}
 				title={exportZipTitle}
 				aria-label="Download as zip"
 			>
-				<Icon name="download" size={13} />
-				Download as zip
+				<Icon name="download" size={16} />
 			</button>
 			<div className="ml-auto flex gap-control">
 				<button
 					type="button"
-					className="btn ghost sm"
+					className="btn ghost icon"
 					onClick={onClear}
 					aria-label="Clear selection"
+					title="Clear selection"
 				>
-					Clear selection
+					<Icon name="x" size={16} />
 				</button>
 			</div>
 		</div>
