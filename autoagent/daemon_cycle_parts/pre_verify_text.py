@@ -1,6 +1,6 @@
 """Pre-verify text for the daemon cycle: the verifier prompt, the patterns that read its answer
 and the parse over them, the bounded diff excerpt and empty-file directive it is handed, the
-prose-only-add verdict and the axes payload a proposal row stores.
+prose-only-add verdict and the axes payload a proposal row stores, and the bound on a stored diff.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
@@ -332,3 +332,21 @@ def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]
     rationale_m = _PRE_VERIFY_RATIONALE_RE.search(raw)
     rationale = rationale_m.group(1).strip() if rationale_m else "(verifier did not emit a rationale)"
     return axes, explicit_verified, rationale[:600]
+
+
+# Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
+# EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
+# can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
+# byte-identical and the verifier is never handed a fragment of one. It also
+# retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
+# cut there are no removals past it to misread as prose-only-add.
+#
+# Past this bound the diff is REFUSED, never truncated. The former storage entry
+# was a bare `diff[:4000]` character slice applied AFTER the F2 validation gate,
+# which voided that gate's own contract ("never store a diff that fails git apply
+# --check") and reproduced the measured excerpt incident one layer down: a partial
+# diff is indistinguishable from a real one, so a reader cannot tell a genuine
+# add-only patch from the surviving head of one that removed lines past the cut.
+# Refusal is the only disposition that keeps the two distinguishable. A bound
+# still remains -- an unbounded stored diff is forbidden (LLM10).
+STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
