@@ -49,14 +49,19 @@ function isGlyphButton(tag: string): boolean {
   });
 }
 
-type GlyphButton = { at: string; tag: string };
+type GlyphButton = { at: string; tag: string; body: string };
 
 function readGlyphButtons(): GlyphButton[] {
   return listJsx(SRC).flatMap((path) => {
     const source = readFileSync(path, "utf8");
     return [...source.matchAll(/<button\b/g)].map((m) => ({ offset: m.index ?? 0, tag: readOpeningTag(source, m.index ?? 0) }))
       .filter(({ tag }) => isGlyphButton(tag))
-      .map(({ offset, tag }) => ({ at: `${relative(SRC, path)}:${source.slice(0, offset).split("\n").length}`, tag }));
+      .map(({ offset, tag }) => ({
+        at: `${relative(SRC, path)}:${source.slice(0, offset).split("\n").length}`,
+        tag,
+        // what the button draws: from the end of its opening tag to its closing tag (a glyph button nests no button)
+        body: source.slice(offset + tag.length, source.indexOf("</button>", offset + tag.length)),
+      }));
   });
 }
 
@@ -71,4 +76,11 @@ test("every glyph button carries an aria-label and a title", () => {
   const unnamed = BUTTONS.filter(({ tag }) => !/\baria-label=/.test(tag) || !/\btitle=/.test(tag))
     .map(({ at, tag }) => `${at} lacks ${[/\baria-label=/.test(tag) ? null : "aria-label", /\btitle=/.test(tag) ? null : "title"].filter(Boolean).join(" + ")}`);
   assert.deepEqual(unnamed, []);
+});
+
+// one glyph size for every glyph button (design.md §7.4 · §7.15): the Icon atom's default 16, or 16 named
+test("every glyph button draws its glyph at 16", () => {
+  const sized = BUTTONS.flatMap(({ at, body }) => [...body.matchAll(/<\w*Icon\w*\b[^>]*?\bsize=\{([^}]*)\}/g)].map((m) => ({ at, size: m[1]!.trim() })));
+  assert.ok(sized.length >= MIN_GLYPH_BUTTONS, `read ${sized.length} sized glyphs`);
+  assert.deepEqual(sized.filter(({ size }) => size !== "16").map(({ at, size }) => `${at} draws ${size}`), []);
 });

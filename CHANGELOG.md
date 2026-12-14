@@ -44,9 +44,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `scripts/bench-hook-dispatch.sh` times both wirings on the machine it runs on.
 - `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
   (1 to 30 seconds, default 3) for heavily loaded hosts.
-- `[hooks] scope_rules = "reference"` in `config.toml` gives a spawned agent an
-  index of its rule documents (path, purpose, when to read) plus each document's
-  core sections instead of the full text; the default `inline` is unchanged.
+- `[hooks] scope_rules` in `config.toml` chooses how a spawned agent receives
+  its rule documents: `"reference"` (an index with each document's path, purpose
+  and when to read it, plus each document's core sections) or `"inline"` (the
+  full text). `glass-atrium doctor` names the mode in force and where it is set.
 - `glass-atrium update` refuses, before any file changes (exit 20), a release
   whose migration drops or renames what the running monitor reads, unless that
   migration is the contract half of an expand → contract pair whose expand half
@@ -54,6 +55,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- A spawned agent receives its scope rules by reference by default: about
+  14,000 UTF-16 units for an implementation agent in place of about 80,000. It
+  applies at the next spawn after `glass-atrium update`, with no re-wire and no
+  new session, to every `config.toml` that has no `scope_rules` key. The updater
+  leaves the key as it finds it, so a file that already carries
+  `scope_rules = "inline"` under `[hooks]` (written by a development build that
+  shipped that line, or by you) keeps the full text: change the line to
+  `scope_rules = "reference"` or delete it to switch. A value that is neither
+  mode delivers the full text and is reported by `glass-atrium doctor`.
 - The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
   that room drops below 500 units or when a README states a different size.
@@ -102,6 +112,33 @@ history; `git log <previous-tag>..<tag>` has the full list.
   ground (`theme-color`). A custom model id and the agent name that confirms a
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
+- Every empty screen, list and table state in the monitor has one structure:
+  an icon, a title that says what is missing, one description sentence (the
+  window that was read, or what fills it) and at most one action. A filtered
+  list that matches nothing reads `No results` over its sentence and keeps its
+  worded Reset filters.
+- Every monitor search field's placeholder ends with an ellipsis: Task results
+  reads `Search summary, lesson, concerns…`, Documents keeps `Search…`, and a
+  search field that names none takes `Search…`.
+- More monitor buttons are icon buttons, each named by the words it used to
+  show (`aria-label` and tooltip): a ledger's Previous and Next page, a
+  drawer's Previous and Next record, a filter bar's Reset filters, and the
+  Models page's Clear selection. On a phone each is a 44px target that leaves
+  its row's height as it was.
+- The monitor's phone sizes follow one 44px rule: a bulk-action bar keeps its
+  48px height around its icon buttons, a stat label's ⓘ takes a 44px touch
+  area without growing its line, and a menu's items are 44px rows. Every icon
+  button draws its glyph at 16px (the drawer's close, Documents' viewer
+  buttons, the System map's zoom and open glyphs, and the Models page's
+  dismiss, now an icon button with a tooltip). While a page reads, the header
+  Refresh shows `Refreshing…` or `Loading…` under its square, so the state is
+  visible where no tooltip is.
+- Two more monitor cards keep their definitions behind the ⓘ button: the
+  Pattern ledger no longer prints what `Live`, `Inert` and `×N` mean under its
+  section heads, and the Models page's Agent models card no longer carries a
+  foot line on how the model families differ. Both read the same in every
+  state and open from the card's ⓘ; lines that report this window's data,
+  warnings and errors stay on the card.
 - The README's Uninstall section (all four languages) says what an uninstall
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,

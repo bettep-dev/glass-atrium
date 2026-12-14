@@ -563,10 +563,11 @@ run_doctor() {
       log "  ok   : injector slot count agrees — ${slot_declared} part-slot binding row(s), chunker slots=${slot_constant}"
     fi
 
-    # Delivery mode. Nothing is logged for a valid `inline`, so a default install's report is
-    # unchanged. `reference` is named because the audit totals read below then describe an index
-    # plus core sections, not the printed corpus. A setting that is not a mode is a warn: the core
-    # delivers inline then and records it on its own sink only, at the next spawn.
+    # Delivery mode. Both modes are named with where the mode was set, because the audit totals
+    # read below describe an index plus core sections in one and the printed corpus in the other,
+    # and `source=default` against a config.toml path is how a reader tells an install that never
+    # set the key from one that carries an explicit value. A setting that is not a mode is a warn:
+    # the core delivers inline then and records it on its own sink only, at the next spawn.
     local slot_mode=""
     # GA-ABSORB[handled@the case below]: stderr only — an empty line matches neither arm and the audit above already proved the core runs
     slot_mode="$(GA_CHUNK_RULES_ROOT="${GA_ROOT}" python3 "${chunk_core}" --print-mode 2>/dev/null)" || slot_mode=""
@@ -578,6 +579,9 @@ run_doctor() {
         ;;
       "mode=reference "*)
         log "  ok   : scope rules are delivered by reference (${slot_mode#* setting=valid }) — the totals audited here are the index and core sections a spawn receives"
+        ;;
+      "mode=inline "*)
+        log "  ok   : scope rules are printed in full (${slot_mode#* setting=valid }) — an explicit setting; with no [hooks] scope_rules key a spawn receives the index and core sections instead"
         ;;
       *) ;;
     esac

@@ -519,4 +519,24 @@ describe("the page-header Refresh is one glyph square in every state", () => {
       assert.ok(Math.abs(fit.offX) < 0.5 && Math.abs(fit.offY) < 0.5, `glyph centre off by ${fit.offX}, ${fit.offY}`);
     });
   }
+
+  test("the in-flight word hangs under the square, end-aligned on it, and leaves the line's height as it was", async () => {
+    const [idle, busy] = await Promise.all([REFRESH_STATES[0].id, REFRESH_STATES[1].id].map((id) => page.$eval(`#${id}`, (group) => {
+      const word = group.querySelector(".refresh-busy")?.getBoundingClientRect();
+      const button = group.querySelector("button")!.getBoundingClientRect();
+      return {
+        height: group.getBoundingClientRect().height,
+        text: group.querySelector(".refresh-busy")?.textContent ?? null,
+        word: word ? { top: word.top, right: word.right, height: word.height } : null,
+        buttonBottom: button.bottom,
+        buttonRight: button.right,
+      };
+    })));
+    assert.equal(idle!.word, null, "no word at rest");
+    assert.equal(busy!.text, "Refreshing…");
+    assert.equal(busy!.height, idle!.height, "the group's line keeps its height");
+    assert.ok(Math.abs(busy!.word!.top - busy!.buttonBottom) < 0.5, `the word starts at ${busy!.word!.top}, the square ends at ${busy!.buttonBottom}`);
+    assert.ok(Math.abs(busy!.word!.right - busy!.buttonRight) < 0.5, `the word ends at ${busy!.word!.right}, the square at ${busy!.buttonRight}`);
+    assert.equal(busy!.word!.height, 16, "one line of the header → content gap");
+  });
 });

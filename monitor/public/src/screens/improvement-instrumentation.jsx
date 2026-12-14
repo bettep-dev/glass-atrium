@@ -233,12 +233,14 @@ function getRowLayoutI(emptyFlags) {
 	return emptyFlags.some(Boolean) ? "content" : "equal";
 }
 
-// spec 44084 §2.2 Empty: head + one line · flush body → the line's own inset meets the title's
-function EmptyCardI({ title, sub, info, message }) {
+// spec 44084 §2.2 Empty: head + the shared empty state · flush body → its own inset meets the title's
+// every gauge here reads one window → an empty one says so unless it names what writes it
+const EMPTY_WINDOW_HINT_I = "None were recorded in this window.";
+function EmptyCardI({ title, sub, info, message, hint = EMPTY_WINDOW_HINT_I }) {
 	const { Card, EmptyState } = window.UI;
 	return (
 		<Card title={title} sub={sub} info={info} isFlush>
-			<EmptyState message={message} />
+			<EmptyState message={message} hint={hint} />
 		</Card>
 	);
 }
@@ -273,7 +275,7 @@ function TierBreakdownCardI({ state, tierBreakdown }) {
 	}
 
 	if (isTierBreakdownEmptyI(tierBreakdown)) {
-		return <EmptyCardI title={title} sub={TIER_BREAKDOWN_SUB_I} info={TIER_BREAKDOWN_INFO_I} message="No task results in this window" />;
+		return <EmptyCardI title={title} sub={TIER_BREAKDOWN_SUB_I} info={TIER_BREAKDOWN_INFO_I} message="No task results" />;
 	}
 	const { passCnt, failCnt, baselineCnt, totalCnt } = getTierCountsI(tierBreakdown);
 
@@ -342,7 +344,7 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 
 	// 0 proposals in the window → one empty-card line instead of hiding the card (data shows automatically once a proposal occurs)
 	if (isConfidenceDistEmptyI(confidenceDist)) {
-		return <EmptyCardI title={title} sub={sub} message="No suggestions in this window" />;
+		return <EmptyCardI title={title} sub={sub} message="No suggestions" />;
 	}
 
 	const buckets = getConfidenceBucketsI(confidenceDist);
@@ -491,7 +493,7 @@ function ProseOnlyAddCardI({ state, summary }) {
 	const sub = `${formatIntI(Number(summary.window_days ?? 0))} days`;
 	const info = summary.truncation_caveat || null;
 	if (isProseOnlyAddEmptyI(summary)) {
-		return <EmptyCardI title={ADD_ONLY_TITLE_I} sub={sub} info={info} message="No add-only patches in this window" />;
+		return <EmptyCardI title={ADD_ONLY_TITLE_I} sub={sub} info={info} message="No add-only patches" />;
 	}
 	// server orders by agent name → rank by count before the slot cut, so the collapsed rows are the top ones
 	const agents = (Array.isArray(summary.agents) ? [...summary.agents] : []).sort(
@@ -596,7 +598,7 @@ function StyleRefCardI({ state, styleRef }) {
 		!Number.isNaN(Number(overallEmission));
 	// no rate = no task result in the window (the gate's own No outcomes case) · a known 0 keeps the data form
 	if (!hasEmission) {
-		return <EmptyCardI title={title} sub={sub} info={STYLE_REF_INFO_I} message="No task results in this window" />;
+		return <EmptyCardI title={title} sub={sub} info={STYLE_REF_INFO_I} message="No task results" />;
 	}
 	const gradeBadge = styleRefGradeBadgeI(overallEmission, overallUncorroborated);
 	const hasUncorroborated =
@@ -820,7 +822,7 @@ function CorrectionSignalsCardI({ state }) {
 	const d = state.data;
 	// Empty table → one honest empty-card line (with the condition that fills it). No fake 0%.
 	if (isCorrectionSignalsEmptyI(d)) {
-		return <EmptyCardI {...head} message="No correction signals yet — each detection logs one" />;
+		return <EmptyCardI {...head} message="No correction signals yet" hint="Each detection logs one." />;
 	}
 
 	const agr = d.agreement;
@@ -888,7 +890,7 @@ function CorpusGrowthCardI({ state }) {
 	}
 
 	if (isCorpusGrowthEmptyI(state.data)) {
-		return <EmptyCardI {...head} message="No corpus readings yet — each daemon cycle writes one" />;
+		return <EmptyCardI {...head} message="No corpus readings yet" hint="Each daemon cycle writes one." />;
 	}
 	const rows = state.data.audits;
 	const latest = rows[0];

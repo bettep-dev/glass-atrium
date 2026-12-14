@@ -103,11 +103,11 @@ SubagentStart channels carry text and divide the work by kind:
 
 | Channel | Code | What it carries |
 |---|---|---|
-| Part slots | `hooks/inject-scope-part-*.sh` → `hooks/lib/inject_chunk.py` | the row's `scope` and `shared` `scoped/` files, whole at heading boundaries · `.conditional` entries as path pointers |
+| Part slots | `hooks/inject-scope-part-*.sh` → `hooks/lib/inject_chunk.py` | the row's `scope` and `shared` `scoped/` files: by default one index line per large file plus its core sections, and each small file whole; every file whole at heading boundaries under `[hooks] scope_rules = "inline"` · `.conditional` entries as path pointers |
 | Slot 1 | `hooks/inject-scope-rules.sh` | the named blocks below, plus the emit-format directive and turn-budget meter, built in the hook rather than extracted |
 
 - **Slot 1 MUST carry no scope-file text**: Tier-2 and Tier-3 bodies ride the part slots only, and no Tier-2 or Tier-3 file carries a slot-1 marker.
-- **Overflow audit**: `python3 hooks/lib/inject_chunk.py --audit` MUST report `events=none` for every agent. An OVERFLOW displaces a member band, and no slot-1 copy remains behind it.
+- **Overflow audit**: `python3 hooks/lib/inject_chunk.py --audit --mode inline` and `--audit --mode reference` MUST each report `events=none` for every agent. An OVERFLOW displaces a member band or an index line, and no slot-1 copy remains behind it.
 - **Degraded mode**: an install with no runnable python3, or an unreadable registry, delivers no scope-file text at all; `lib/ga-doctor.sh` MUST warn when a part slot is bound in that state.
 
 ### Injected Blocks (SubagentStart allowlist)

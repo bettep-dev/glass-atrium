@@ -184,7 +184,7 @@
 | agent 이름 | `AgentName` | caller `className` (텍스트만) |
 | 수치 | `StatRow` · `StatNotes` · `ToneGlyph` · `HeadStatus` · `Sparkline` · `MiniBars` · `TrendChart` · `Bar` · `BulletBar` | `.stat-row` · `.stat*` · `.tone-glyph` · `.one-line-box` |
 | 표 | `Table` · `TableHead` | `.tbl` |
-| 페이지 | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` (deprecated, §12.5) |
+| 페이지 | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` + `-icon` · `-title` · `-hint` · `-action` (the atom's own, §7.10) |
 | 신선도 | `FreshnessStamp` · `RefreshButton` | `.fs-meta` sans tnum `--faint` (§12.2) · `.btn.ghost.sm` |
 | 로딩 | `LoadingPlaceholder` · `SkeletonRows` | `role="status"` `.fs-meta` `--dim` · inline bar |
 | 오류 · region | `RegionFailure`(→ `RegionUnavailable` / `RegionCovered`) · `PageErrorBanner`(→ `AlertCard`) · `AlertCard` · `AlarmRow` · `RetryButton` | `.stack` · `.fs-meta` · `.alert-card*` · `.alarm-row*` · `.btn.sm` |
@@ -198,7 +198,7 @@
 - **`MiniBars`**: `Sparkline` 과 같은 60×22 SVG 막대 · `label` 있으면 `role="img"`, 없으면 aria-hidden.
 - **신선도**:
   - `FreshnessStamp` = "as of HH:MM" · `--fs-meta` sans tnum `--faint` (§12.2) · nowrap. 선행 glyph 만 색 — Fresh ✓ `--ok` · Stale / Partial ⚠ `--warn` · Not read ✕ `--crit`. 단어 sr-only, 전체 시각 `title`. 첫 read 진행 중엔 stamp 없음 (Refresh 라벨 `Loading…` 이 유일한 busy cue) · 새로고침 중엔 직전 stamp 와 그 settled glyph 유지 + `aria-busy`. `Last known` 은 실패한 region 이 아직 data 를 들고 있을 때만 (아니면 `read just now · 1 of 7 failed`).
-  - `RefreshButton` = `btn ghost sm` 고정 폭 `w-28` · 라벨 끝 정렬(`justify-end`) → 보이는 라벨 끝이 콘텐츠 열 오른쪽 가장자리에 맞음 · refresh icon `motion-safe:animate-spin` · 라벨 "Refreshing…"(직전 read 있음) / "Loading…"(첫 read).
+  - `RefreshButton` = an icon button `.btn.ghost.icon` (§7.4), its 32 square on the content column's right edge · refresh icon `motion-safe:animate-spin` · while a read is in flight the word "Refreshing…" (a prior read exists) / "Loading…" (the first read) is drawn under the square (`.refresh-busy`: `--fs-meta` `--dim`, one line of the header → content gap, end-aligned on the square, out of flow → no state moves the header's line) and is the tooltip; the name stays the act.
 - **로딩**:
   - `LoadingPlaceholder` = `role="status"` · `--fs-meta` `--dim` · refresh icon `motion-safe:animate-spin` + "Loading <label>…" · `minHeight` 로 settled 높이 예약 → layout shift 0.
   - `SkeletonRows` = 실제 `tbody` 안 · 실제 header 아래 · 실제 row 높이의 aria-hidden 행. 셀마다 정적 bar (높이 10 · 폭 70% · `--radius-inline` · `--faint` 0.3), pulse 없음.
@@ -408,6 +408,7 @@
 | stat context | 1줄 — 기간 또는 delta (§12.8) | — |
 | footnote | ≤ 90자, 카드당 최대 1개 | `FOOTNOTE_CAP` (dashboard · improvement · wiki) |
 
+- **Search placeholder**: every search or filter text field (`BarSearch`) shows a placeholder that ends with an ellipsis `…` (one character, never three dots) — `Search…`, or the fields it reads: `Search summary, lesson, concerns…`. The atom's default is `Search…`; the accessible name stays on `aria-label`, never on the placeholder. An example value in a form field (`model id (lowercase)`) is not a search prompt and takes no ellipsis.
 - **cap 초과 설명** → card header 의 focusable ⓘ (`CardInfo`)가 여는 drawer 로. **hover-only `title` 로 정의를 숨기지 않는다.**
   - drawer 제목 = `infoLabel`: 기본 "How this is counted" · 설정 용어집 "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). ⓘ 의 `aria-describedby` = 카드 제목.
 - **데이터는 고치지 않고 clamp**: 요약 · 문서 제목 = 1줄 ellipsis + `title` (Tailwind `truncate` 또는 `-webkit-line-clamp: 1`) · 사유 · 제안 = 2줄 (`-webkit-line-clamp: 2`), 전문은 행 drawer.
@@ -534,7 +535,7 @@
 - base: padding 6px 12px · min-height `--ctl-min-h` 32 · `--radius-control` 6 · `--fs-control` 14 · 500 · `--elev` fill · 1px `--control-edge` · transition 120ms (hover 표준). hover: `--sunken` + border `--faint`. glass 불필요.
 - Tiers (§12.3): primary `.primary` = `--ink` fill + `--surface` text, the one commit action per surface · secondary = base `.btn`, elev fill + 1px `--control-edge` (fill + border is an open decision) · quiet `.ghost` = 투명 · `--dim` → hover `--sunken` + `--ink`, every action inside a bar or header line.
 - Queue screen (`.queue-screen`, its image viewer's bar included; a drawer's own close excluded): a word button carries a 1px edge at rest — the quiet one `--control-edge` too. Hover / pressed walk the edge control edge → `--faint` → `--ink` and the primary's fill `--ink` → `--dim` → `--faint`. Disabled = no fill · `--line` edge · `--faint` label at full opacity. In progress (`aria-busy`) = the rest look at full opacity with the `…ing…` label. Other screens keep the system word button.
-- Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the tooltip reading `Refreshing…` / `Loading…`, the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
+- Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the word `Refreshing…` / `Loading…` under the square and in the tooltip (a phone shows no tooltip, reduced motion no turn), the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. One glyph size: every icon button draws 16; 14 is the glyph that leads a word (`Reset` on the System map, `Delete document`). The square, not the glyph, sits on the line's column edge: a header's Refresh, a card head's ⓘ and a bar's last icon button end on the content column like any other control, so the glyph stands 8 inside it — the edge a hover fill, a focus ring and the 44 target are measured from. Previous / Next (a ledger's pages: `chevron-left` / `chevron-right`; a drawer's records and the Queue's items: `chevron-up` / `chevron-down`) a filter bar's Reset filters (`filter-x`) and a selection bar's Clear selection (`x`) are icon buttons, each named and titled with the words it used to show. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
 - `.danger`: `--crit` fill + `--elev` knock-out text — 6.32.
 - **red-outline destructive** (§4.2 destructive action): `.btn` variant 아닌 screen-local inline style — crit 텍스트 + crit border, fill 없음.
   - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": `.btn` 의 `--elev` 위 6.32 · hover `--sunken` 6.62.
@@ -560,7 +561,7 @@
 - 그룹 행 (`.is-grouped`, `model-config.jsx`): 하단 border 없음.
 - caption: 기본 sr-only, `isCaptionShown` 이면 section-label 스타일.
 - sortable column header (Task results Time): `btn ghost sm tbl-sort` inside the `th` (`aria-sort` on the `th`) · pulled back by the `.sm` inline padding + 1px edge → the label stays on the column's text axis (body cells · card head at an edge column), the 32 box overhangs into the cell padding.
-- ledger pagination (card foot, Task results): "Previous / Next" at `btn ghost sm`, the DetailSurface record nav's variant (§7.8) — one variant per pagination role.
+- ledger pagination (card foot, Task results): Previous / Next are icon buttons `btn ghost icon` (§7.4) — `chevron-left` / `chevron-right`, named and titled `Previous page` / `Next page`, an end step `aria-disabled` and still focusable. The DetailSurface record nav (§7.8) is the same variant with `chevron-up` / `chevron-down` — one variant per pagination role.
 
 ### 7.6 Segmented — `.seg`
 
@@ -594,7 +595,7 @@
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).
 - body 16px 24px · foot 12px 24px `--sunken`.
-- **상호작용 계약**: 닫기 X · Esc · backdrop · focus trap (진입 포커스 + Tab 순환 + 닫힐 때 트리거 복귀) · 배경 `inert` + body scroll-lock · 가장 나중에 열린 surface 가 키보드 소유 (drawer 위 confirm) · `nav` 제공 시 foot 에 "Previous / Next" (`btn ghost sm`) + Arrow 키.
+- **상호작용 계약**: 닫기 X · Esc · backdrop · focus trap (진입 포커스 + Tab 순환 + 닫힐 때 트리거 복귀) · 배경 `inert` + body scroll-lock · 가장 나중에 열린 surface 가 키보드 소유 (drawer 위 confirm) · `nav` 제공 시 foot 에 Previous / Next icon buttons (`btn ghost icon`, `chevron-up` / `chevron-down`, `aria-label` = `title` = `Previous record` / `Next record`) + Arrow 키.
 - **scrim**: 솔리드 `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
 - No `.modal` class remains; every dialog is `DetailSurface`.
 
@@ -633,9 +634,13 @@
 
 ### 7.10 Empty state — `EmptyState` (`.placeholder`)
 
-- `.placeholder` (deprecated for `EmptyState`): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · 좌측 정렬. Two empty states: §12.5.
+- `.placeholder` (`EmptyState`'s own class, never set by a screen): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · 좌측 정렬. Two empty states: §12.5.
   - inline: host 가 이미 card column 위 (padded card body · fold body) → 0 · flush card 의 직접 body (`.card-body.flush` · body 없이 content 를 담은 `.card`) → `--card-pad`. 어느 쪽이든 message x = card title x.
-- `EmptyState`: message 1줄 (원인) + 선택 hint (다음 단계) + 선택 action (재시도 버튼).
+- `EmptyState` = one structure for every empty screen, list and table state, top to bottom on one column (the shape of Geist's Empty State and shadcn/ui's Empty, kept left-aligned on the card column, §12.5):
+  - **icon** (`.placeholder-icon`): one bare Lucide glyph, 20, `--dim`, `aria-hidden` — `inbox` for first use, `search-x` for no results, or the caller's `icon` for the thing that is missing (`file-text`, `smartphone`, `chart-line`). Never boxed or tiled (§12.3 Icons) and never an illustration. `--gap-label` 8 below it.
+  - **title** (`message`, `.placeholder-title`): what is missing, a few words with no closing period — `--fs-control` 14 / 500 `--ink`. It is the state's first `div`, so its x is the card title's x.
+  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Every call site passes one (`test/ui.empty-state-structure.unit.test.ts`).
+  - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the description. An empty state never holds two.
 - 가짜 SVG 일러스트 · 더미 데이터 금지. 실 자산은 사용자에게 요청.
 
 ### 7.11 레이아웃 — `SplitRow` · `SplitColumn` · 간격 그리드
@@ -753,8 +758,8 @@
 | Tier · members | Height | Padding (block / inline) | Font (size / line / weight) | Outline mechanism |
 |---|---|---|---|---|
 | C32 button · `.btn` | 32 | 6 / 12 | 14 / 18 / 500 | 1px border, width constant, color swaps only; pressed = ink edge + ✓; ghost = transparent border |
-| C32 small · `.btn.sm`, pagination, drawer nav, load-more | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
-| C32 icon-only · `.btn.icon` (close, zoom +/−, Refresh) | 32 x 32 | 0 | glyph 14 · 16 on a `.btn.ghost.icon` act (Refresh, the Queue's) | as C32 button |
+| C32 small · `.btn.sm`, load-more | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
+| C32 icon-only · `.btn.icon` (close, zoom +/−, Refresh, pagination, drawer nav, Reset filters) | 32 x 32 | 0 | glyph 16 | as C32 button |
 | C32 segment · `.seg` option (page-wide range) | 32 | 6 / 8 | 14 / 18 / 500 in every state | no group ring; selected = raised thumb + inset 1px control edge; focus outline inset −2 |
 | C32 field · `.field`, `.field-select`, `.field-affix` (form inputs) | 32 | 6 / 8; select inline-end = chevron gutter | 14 / 18 / 400 | 1px border resting on the control edge; focus = border color plus global outline |
 | C32 bar search (filter bar or card head) | 32 | 6 / 8; inline-start = icon gutter | 14 / 18 / 400 | no border: sunken fill + leading faint search icon; focus = global outline |
@@ -846,6 +851,8 @@
 - 본문 텍스트 ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI · glyph ≥ 3:1 · AAA (7:1) 권장. 모든 면(`--elev-2` 포함)에서 — §4.1 표. `cat-2` / `cat-4` 는 text 색 금지.
 - 투명 표면 위 텍스트는 렌더된 합성(glass + 실배경) 기준, 가장 불리한 배경에서 측정 · scrim `rgb(var(--elev) / ≥0.85)`.
 - **hit target**: 인터랙티브 atom 최소 높이 `--ctl-min-h` 32px. 절대 하한 = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · ≤ 640px drawer head 버튼 ≥ 24).
+  - **Phone (≤ 640px)**: a tap target is 44 = `--ctl-min-h` + two `--space-1_5`. Every icon button, a segmented choice, a menu's item and the navigation's rows are 44 boxes; a stat label's ⓘ keeps its one-line box and takes the 44 through its hit area, on both axes.
+  - A 44 icon button never changes the height of the line that holds it: in a card head, a card bar (a bulk-action bar included), a toolbar row, a filter bar, a pagination row, a drawer head or foot and a stacked table row it overhangs the line's own padding by the 12 it grew. A plain table row with a row-menu glyph is the one line that grows (40 → 52), so the targets of two neighbouring rows never overlap.
 - **Touch**: every control (`a` · `button` · `input` · `select` · `textarea` · `label` · `summary` · the control roles · a focusable `tabindex`) is `touch-action: manipulation` → a press acts at once, the page still pans and pinches. The press flash is `--tint-select` (`-webkit-tap-highlight-color` on `html`). A drawer's `.detail-body` is `overscroll-behavior: contain`. The sign-in page carries the same two rules in its own sheet.
 - **Typed text on a phone (≤ 640px)**: `.field` · `.bar-search-field` · `.queue-compose-text` take `--fs-title` 16 — iOS zooms the page in on a focused field under 16 and leaves it zoomed; the line box and the 32 height stay. Sign-in page included.
   - A machine string field (a custom model id, the agent name that confirms a delete) is typed as written: `autoComplete="off"` · `autoCapitalize="none"` · `autoCorrect="off"` · `spellCheck={false}`.
@@ -1042,7 +1049,8 @@
 |---|---|---|
 | Button — primary | the one commit action in a surface (Save, Approve) | ink fill, surface text, h32, radius 6, 14/500 |
 | Button — secondary | any other in-page action outside a bar (Show all) | elev fill + 1px `--control-edge`, h32, radius 6, 14/500 — fill + border is an open decision |
-| Button — quiet | an action inside a bar or header line (Refresh, Previous/Next, Reset filters) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — quiet | an action inside a bar or header line whose act needs its word (Turn off, Show all) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — icon | a familiar act inside a bar or header line (Refresh, Previous / Next, Reset filters, Clear selection, ⓘ, close) | the glyph alone, 16 in a 32 square, no edge or fill at rest; named by `aria-label` and `title`; selection-tint fill on hover (§7.4) |
 | Link | navigation to another page or document ("Task results →") | ink text, trailing →, underline on hover, no box, inline height |
 | Inline link | a document reference inside body text (`ProseText`, §7.13) | `a.prose-link`: ink text, always underlined (1 px, offset 0.2em; 2 px on hover), no arrow — the underline is its non-colour cue |
 | Search (bar) | free-text filter in a filter bar or card head | sunken fill + leading search icon, no border, h32, radius 6; focus ring on focus |
@@ -1060,7 +1068,7 @@
 - Retire: the `.pill` border, `.pill--ctl-h`, the Filters popover, `Badge role="count"` in prose, `Badge role="status"` in table cells, the `.seg` outer ring, the bordered `.field` as a bar search, the `--selected-fill` inversion on toggles.
 - **Filter bar**:
   - Every filter axis is a trigger on the bar showing its value; too many axes for one line → the bar wraps, never one "Filters · N" button.
-  - Reset filters (quiet) shows only while a filter is applied; at defaults it is hidden with its slot kept.
+  - Reset filters is an icon button (`filter-x`, `aria-label` = `title` = `Reset filters`) at the bar's end; it shows only while a filter is applied; at defaults it is hidden with its slot kept.
 - **Menu**: one surface for filter triggers and row-action overflow — inset and item gaps on role tokens, ✓ on chosen values, label-only items.
 - **Card head**: title 16/600 + sub 13 dim on one baseline; right slot = ⓘ icon button + at most one action (Link or quiet); never a badge beside a button at control height.
 - **Page header** (O5): one title line.
@@ -1084,14 +1092,15 @@
 ### 12.5 States — empty, loading, error
 
 - Every list, form and control specs empty, loading, error, invalid, disabled and in-progress.
-- Two empty states, both left-aligned on the card column (the card title's x), message 14 ink + hint 13 dim, no border or fill:
-  - **First use**: what is missing + when it fills or the action that creates it ("No runs yet — the wiki compiles nightly at 04:30").
-  - **No results**: `No records match these filters.` + Reset filters (quiet).
+- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · one description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
+  - **First use**: the title says what is missing, the description when it fills or the action that creates it (`No runs yet` over `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events` over `None were recorded in the last 30 days.`).
+  - **No results**: the title `No results` + `No records match these filters.` (or the caller's sentence naming the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
+  - A tile's or a chart slot's own one-line reading of nothing (`No spend recorded`, `No data in range`) is a value, not an empty state, and stays one dim line.
 - Loading: skeleton rows at the real row height under the real header (loading marks: §8).
 - In-card error: the alarm-row geometry (§7.9) — glyph on the card column, cause and next step on the content column after it, Retry at the row end on the right card column, one hairline under it when more follows in the card; no tint, no radius.
 - A card has one head in every state: title, sub and ⓘ do not change with the data — the ⓘ says what the card measures, which still holds at zero.
 - Peer lanes in one card are a CSS grid with `grid-template-rows: subgrid` (header · body · foot), so headers share height and empty bodies share height; a lane header holds one line, secondary breakdowns move into the body or behind ⓘ.
-- An empty card collapses to its head + one empty line; it never keeps a stretched blank body.
+- An empty card collapses to its head + its one empty state; it never keeps a stretched blank body.
 
 ### 12.6 Tables, pagination and drawers
 
@@ -1103,10 +1112,10 @@
 - **Cells**: a status column only where status varies; an empty cell reads `None` in faint ink, never blank.
   - Exception: a cell whose group heading fixes its value for every row in that group stays visually empty, with `None` in sr-only text; a `None` that varies by row stays faint `None`.
 - **Fixtures**: test and screenshot data mix long names, empty values and 1,000+ numbers.
-- **Row actions**: visible on every row, two at most, the second an overflow menu (⋯); or the whole row is the click target with no action buttons.
+- **Row actions**: visible on every row, two at most, the second an overflow menu (⋯); or the whole row is the click target with no action buttons. A menu's items are one control height tall, 44 on a phone (§9.1).
 - **Master–detail desk**: a screen whose rows are pending owner actions (the Queue) opens the pressed row in the list's own pane, with a way back and previous / next; record detail elsewhere still opens in the drawer.
 - **One selection**: on such a desk one tick per row of its rail is the whole selection — the scope of the list, the filter of the side thread and the recipients of the next send; a row is its checkbox's label, and opening, stepping or going back changes no tick.
-- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next quiet. Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
+- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next icon buttons (§7.5). Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
 - **No horizontal scroll** in drawers or cards: width overflow is solved by stacking, not scrolling.
 - Stacked mode: when the measured width of the table's own wrapper falls under the table's threshold, rows become stacked two-line items (primary 15 ink + meta line 13 dim), not a scrolling grid.
 - **Nested ledger** (`Table isNested`): a table inside a padded card body sits on that body's column — caption, first and last cell and stacked rows take no inset of their own; interior 12, row rule and row height stay the house ones, group and clickable rows included.
@@ -1144,7 +1153,7 @@
 - **Stat row** (`StatRow`, `ui.jsx`) — a card's top-line numbers, never a tile per stat:
   - One card, its stats divided by vertical hairlines, each = label 13/500 dim · value `--fs-stat` + unit · one context line (period or delta).
   - The stats share one label row, one value line and one context row: a label that wraps lowers the row's value line, never only its own value; a label wraps, never truncates.
-  - A label holding its counting rule's ⓘ (`CardInfo`) stays one line tall: the trigger sits in a box one label line tall, its 24 target a hit area that adds no height, so every label's text shares one top.
+  - A label holding its counting rule's ⓘ (`CardInfo`) stays one line tall: the trigger sits in a box one label line tall, its 24 target (44 on a phone, §9.1) a hit area that adds no height, so every label's text shares one top.
   - Only signals that change the next action; source and as-of time sit once in the card sub-line when every stat shares them, else on the stat's context line.
   - A stat that opens a drill-down is a Link-styled value, not a button tile.
   - Detail past a stat's context line goes to the card's one ⓘ, its body `StatNotes({ stats })`: one paragraph per stat with a note, 8 apart (`--gap-list`), its label in ink, then the note — a string, or a node such as `DayTokens` to keep a window token whole. Callers: Wiki Health (`wiki.jsx` → `WikiTileBand`) · Dashboard Status (`dashboard.jsx` → `StatusCard`).
@@ -1155,6 +1164,8 @@
   - No percentage-of-percentage or window-arithmetic prose: one delta ("+0.2 pt") with its comparison window inside ⓘ.
   - A fraction "(182/14,318)" is dropped when the count is already shown.
   - Counting method, sampling window, lane caps, glyph legends → ⓘ (`CardInfo`) — except the System map legend, the key to the canvas, which stays on the page (§7.14).
+    - The same holds for a sentence that only says what a section, a column or a control's choices mean (the Pattern ledger's `Live`, `Inert` and `×N`; how the model families of the Models page differ): it is the same in every state, so it sits in the card's ⓘ as `label — sentence`, never as a line or a footnote on the face.
+    - Sentences that stay on the face: a reading of this window's data (`Cycles ran on 5 of the 7 days.`), what an act will do before it is taken (a merge proposal, a turn-off, a delete), a degraded or failed state, an empty state's description (§12.5), and the steps of a setup flow.
   - A source repeated per row ("Read from daemon-config.json" ×6) → once in the card foot.
   - One-row summary rails that re-group the table beside them are removed.
 - **Charts**: only a pattern one number cannot show, typed by the question (trend, comparison, composition, distribution); a sparkline draws a real series or is removed.

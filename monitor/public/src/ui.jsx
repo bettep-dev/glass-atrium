@@ -125,22 +125,28 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
-// Shared empty-state atom (canonical) — the single SoT for per-screen EmptyState* copies + the board dashed-col idiom.
-//   Reuses the borderless, backgroundless .placeholder (base.css) form → one empty-state notation across the repo.
-//   message = one line of core cause · hint = next step/elaboration (optional) · action = slot (retry button etc., optional).
-//   The atom owns the type — message 14 ink (.placeholder) · hint 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → one fixed sentence + a quiet reset (only when onReset is given) · 'first-use' → caller's message.
+// Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
+//   One structure, top to bottom on the card column: icon · title · one-sentence description · at most one action.
+//   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
+//   hint = the description (when it fills, or the next step) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+const NO_RESULTS_TITLE = 'No results';
 const NO_RESULTS_MESSAGE = 'No records match these filters.';
+const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
+const EMPTY_STATE_ICON_SIZE = 20;
 
-function EmptyState({ kind = 'first-use', message, hint, action, onReset, role, className='' }) {
+function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
-  const text = isNoResults ? NO_RESULTS_MESSAGE : message;
+  const title = isNoResults ? NO_RESULTS_TITLE : message;
+  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <div><DayTokens>{text}</DayTokens></div>
-      {hint && <div className="placeholder-hint"><DayTokens>{hint}</DayTokens></div>}
-      {slot && <div className="mt-2 flex">{slot}</div>}
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
+      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
+      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
 }
@@ -758,7 +764,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
-  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={14}/></button>;
+  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
       <div id={titleId} className="detail-title">{title}</div>
@@ -768,12 +774,13 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   </div>;
 
   // When nav is given, Prev/Next are promoted to the footer — coexists with an explicit footer.
+  // Glyph buttons (design §7.4): the list runs top to bottom → up / down, as the Queue's item steps; the name and the tooltip carry the words.
   const navFoot = nav ? <div className="detail-nav">
-    <button className="btn ghost sm" onClick={nav.onPrev} disabled={!nav.hasPrev} aria-label="Previous record">
-      <Icon name="arrowU" size={14}/> Previous
+    <button type="button" className="btn ghost icon" onClick={nav.onPrev} disabled={!nav.hasPrev} aria-label="Previous record" title="Previous record">
+      <Icon name="chevron-up" size={16}/>
     </button>
-    <button className="btn ghost sm" onClick={nav.onNext} disabled={!nav.hasNext} aria-label="Next record">
-      Next <Icon name="arrowD" size={14}/>
+    <button type="button" className="btn ghost icon" onClick={nav.onNext} disabled={!nav.hasNext} aria-label="Next record" title="Next record">
+      <Icon name="chevron-down" size={16}/>
     </button>
   </div> : null;
   const foot = (footer || navFoot) ? <div className="detail-foot">{navFoot}{footer}</div> : null;
@@ -1476,7 +1483,7 @@ function FilterGlyphButton({ axis, value, icon, isApplied, triggerProps }) {
 const RESET_HIDDEN_STYLE = Object.freeze({ visibility: 'hidden' });
 
 /**
- * Filter triggers in one bar; the quiet reset shows only while a filter is applied and holds its slot at defaults.
+ * Filter triggers in one bar; the reset glyph button (design §7.4, named and titled Reset filters) shows only while a filter is applied and holds its slot at defaults.
  * A reset moves focus to the bar's first control — the hidden reset would otherwise drop it to the page.
  */
 function FilterBar({ label, isApplied, onReset, children, className = '' }) {
@@ -1488,8 +1495,8 @@ function FilterBar({ label, isApplied, onReset, children, className = '' }) {
 
   return <div ref={barRef} role="group" aria-label={label} className={`filter-bar ${className}`.trim()}>
     {children}
-    <QuietButton className="filter-bar-reset" style={isApplied ? undefined : RESET_HIDDEN_STYLE}
-      onClick={onResetClick}>Reset filters</QuietButton>
+    <button type="button" className="btn ghost icon filter-bar-reset" style={isApplied ? undefined : RESET_HIDDEN_STYLE}
+      aria-label="Reset filters" title="Reset filters" onClick={onResetClick}><Icon name="filter-x" size={16} /></button>
   </div>;
 }
 
@@ -1509,7 +1516,10 @@ function Link({ href, className = '', children, ...props }) {
 
 // Free-text filter on a bar: the sunken fill carries the field's focus ring; a <label> fill → a press on the icon or padding focuses the field.
 // The list filters as the text changes → a phone's keyboard shows Search on its action key, and the browser offers no earlier entries over the rows.
-function BarSearch({ label, value, onChange, placeholder, className = '' }) {
+// The placeholder ends with an ellipsis (design.md §5.3): it names what the field searches and says that typing goes on from there.
+const BAR_SEARCH_PLACEHOLDER = 'Search…';
+
+function BarSearch({ label, value, onChange, placeholder = BAR_SEARCH_PLACEHOLDER, className = '' }) {
   return <label className={`bar-search ${className}`.trim()}>
     <Icon name="search" size={14} />
     <input type="search" className="bar-search-field" aria-label={label} value={value} placeholder={placeholder}
@@ -1992,7 +2002,7 @@ function isProseLatin(char) {
 }
 
 /**
- * Pagination bar: the row range left, Previous · current page · Next right; nothing renders for an empty result.
+ * Pagination bar: the row range left, Previous · current page · Next right, the two steps glyph buttons (design §7.4) named and titled with their words; nothing renders for an empty result.
  * An end step stays focusable (aria-disabled + click guard) → pressing Next onto the last page never drops focus to the body.
  * @param page - 0-based page index; caller clamps its own held page to `ceil(total / pageSize) - 1` when total shrinks → the rows it slices match the range shown
  * @param total - matched row count
@@ -2009,9 +2019,11 @@ function Pagination({ page, pageSize, total, onPageChange, label = 'Pages', clas
   return <nav className={`pagination ${className}`.trim()} aria-label={label}>
     <span className="pagination-range">{`${formatInt(current * pageSize + 1)}–${formatInt(last)} of ${formatInt(total)}`}</span>
     <div className="pagination-steps">
-      <QuietButton aria-label="Previous page" aria-disabled={hasPrev ? undefined : 'true'} onClick={getStepHandler(hasPrev, current - 1)}>Previous</QuietButton>
+      <button type="button" className="btn ghost icon" aria-label="Previous page" title="Previous page" aria-disabled={hasPrev ? undefined : 'true'}
+        onClick={getStepHandler(hasPrev, current - 1)}><Icon name="chevron-left" size={16} /></button>
       <span className="pagination-current" aria-current="page"><span className="sr-only">Page </span>{current + 1}<span className="sr-only">{` of ${pageCount}`}</span></span>
-      <QuietButton aria-label="Next page" aria-disabled={hasNext ? undefined : 'true'} onClick={getStepHandler(hasNext, current + 1)}>Next</QuietButton>
+      <button type="button" className="btn ghost icon" aria-label="Next page" title="Next page" aria-disabled={hasNext ? undefined : 'true'}
+        onClick={getStepHandler(hasNext, current + 1)}><Icon name="chevron-right" size={16} /></button>
     </div>
   </nav>;
 }
@@ -2590,7 +2602,7 @@ function getStampText({ settled, at, now, failedNote, failed, failedCount, regio
  * Shared PageHeader Refresh control — a glyph button (design §7.4): the glyph alone in one 32 square in every state,
  * aria-disabled + aria-busy while a request is in flight.
  * Never natively disabled → a busy control keeps keyboard focus; the click guard makes it inert instead.
- * @param hasRead - a prior read exists; the in-flight tooltip reads "Refreshing…" over held data, "Loading…" on the first wave
+ * @param hasRead - a prior read exists; the in-flight word (drawn under the square and in the tooltip) reads "Refreshing…" over held data, "Loading…" on the first wave
  * @param label - accessible name, stable across states (e.g. "Refresh cost data"), and the tooltip at rest
  */
 function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Refresh' }) {
@@ -2603,12 +2615,17 @@ function RefreshButton({ isBusy = false, hasRead = false, onRefresh, label = 'Re
     getHarnessRead();
   };
 
-  // no word in the box → no state changes its width; the name stays on aria-label, the wave on the tooltip
+  // no word in the box → no state changes its width; the name stays on aria-label, the wave on the tooltip.
+  // The wave is drawn too, since a phone shows no tooltip: it hangs under the square, out of flow (.refresh-busy), so the header's line and
+  // every sibling stay where they are (design §7.16). aria-hidden → the button's own aria-busy already says it, never twice.
   return (
-    <button type="button" className="btn ghost icon" onClick={handleClick}
-      aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label} title={isBusy ? busyText : label}>
-      <Icon name="refresh" size={16} className={iconClass}/>
-    </button>
+    <span className="refresh-ctl">
+      <button type="button" className="btn ghost icon" onClick={handleClick}
+        aria-disabled={isBusy ? 'true' : undefined} aria-busy={isBusy ? 'true' : undefined} aria-label={label} title={isBusy ? busyText : label}>
+        <Icon name="refresh" size={16} className={iconClass}/>
+      </button>
+      {isBusy && <span className="refresh-busy" aria-hidden="true">{busyText}</span>}
+    </span>
   );
 }
 

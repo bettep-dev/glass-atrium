@@ -460,10 +460,10 @@ describe("the connect card is a procedure: one device, one open step, done steps
     assert.deepEqual(card.doneTitles(), IPHONE_TITLES);
   });
 
-  test("at the device limit the card holds the limit line alone", async () => {
+  test("at the device limit the card holds the limit as its one empty state, with no button", async () => {
     const card = await driveConnect({ devices: Array.from({ length: 10 }, (_, i) => ({ ...DEVICES[0], id: String(i) })) }, null);
 
-    assert.equal(card.text().trim(), "10 of 10 devices registered; remove one to connect another.");
+    assert.equal(card.text().trim().replace(/\s+/g, " "), "Device limit reached 10 of 10 devices registered; remove one to connect another.");
     assert.deepEqual(getButtonNames(card.view()), []);
   });
 });
