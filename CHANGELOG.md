@@ -94,6 +94,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and tooltip: Documents' bulk bar draws its zip download and its clear
   selection as glyphs (Group and Ungroup keep their words), and the Remote
   page's connect steps draw Back as an arrow.
+- On a phone the monitor's typed fields (a form field, a bar's search, the Queue
+  composer, the sign-in page's two fields) are 16px, so iOS no longer zooms the
+  page in when one takes focus. A press on any control acts without the
+  double-tap wait and flashes the monitor's own selection tint, a drawer's
+  scroll stops at its own edge, and the browser's bars take the page's dark
+  ground (`theme-color`). A custom model id and the agent name that confirms a
+  delete are typed as written (no capital, no correction, no earlier entry), and
+  a search field shows Search on a phone's action key.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

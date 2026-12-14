@@ -1452,6 +1452,10 @@ function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange
           className={`field field--mono${value.length > 0 && !matches ? ' is-error' : ''}`}
           value={value}
           placeholder={agentName}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           disabled={committing}
           onChange={(e) => onChange(e.target.value)}
           aria-label="Type the agent name to confirm deletion"
