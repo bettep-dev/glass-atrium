@@ -495,6 +495,18 @@ from daemon_cycle_parts.manifest_lines import (  # noqa: E402 — hooks dir pinn
     _get_manifest_exposure as _get_manifest_exposure,
     _get_manifest_number as _get_manifest_number,
 )
+from daemon_cycle_parts.aa_contract import (  # noqa: E402 — hooks dir pinned above
+    AA,
+    get_aa_fingerprint,
+    _is_aa_scoped as _is_aa_scoped,
+    _get_install_refusal,
+    _is_install_tree as _is_install_tree,
+    _get_config_root as _get_config_root,
+    _get_aa_result_payload,
+    get_aa_join_criterion,
+    _get_aa_sink_criterion,
+    get_aa_overall as get_aa_overall,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -8926,146 +8938,6 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
 
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
-AA = SimpleNamespace(
-    SQL=SimpleNamespace(
-        # latest aa-start → its id, whether its aa-result or invalidation exists (either closes
-        # it), the fingerprint and recorded_at
-        # (window start) of the newest aa-start / aa-restart row since it, the start's frozen
-        # duration, and that newest row's id (the window's arm salt)
-        LATEST_START=(
-            "SELECT s.id, EXISTS (SELECT 1 FROM core.autoagent_trial_ledger r "
-            "WHERE (r.event = %(result)s AND r.dedupe_key = %(result_prefix)s::text || s.id::text) "
-            "OR (r.event = %(invalidation)s "
-            "AND r.dedupe_key = %(invalidation_prefix)s::text || s.id::text)), "
-            "f.payload->'fingerprint', f.recorded_at, s.payload->'duration', f.id "
-            "FROM core.autoagent_trial_ledger s CROSS JOIN LATERAL ("
-            "SELECT id, payload, recorded_at FROM core.autoagent_trial_ledger "
-            "WHERE event = ANY(%(fingerprinted)s) AND id >= s.id ORDER BY id DESC LIMIT 1) f "
-            "WHERE s.event = %(start)s ORDER BY s.id DESC LIMIT 1"
-        ),
-        # whether an aa-start row carries the id → the cause its invalidation records, NULL = none
-        INVALIDATION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(start)s AND id = %(start_id)s), "
-            "(SELECT payload->>'cause' FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # roster outcomes in the window → (all, those carrying agent_id + session_id that join a spawn)
-        JOIN_COVERAGE=(
-            "SELECT count(*), count(*) FILTER (WHERE o.agent_id IS NOT NULL "
-            "AND o.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM core.spawn_manifest m "
-            "WHERE m.agent_id = o.agent_id)) FROM core.outcomes o "
-            "WHERE o.agent = ANY(%(agents)s) AND o.record_ts >= %(start)s AND o.record_ts < %(end)s"
-        ),
-        # given salt ids naming one of the events → id, event, agent, canary hash, decision row
-        SALT_ROWS=(
-            "SELECT s.id, s.event, s.agent, s.payload->'canary'->>'text_sha256', EXISTS ("
-            "SELECT 1 FROM core.autoagent_trial_ledger d "
-            "WHERE d.dedupe_key = s.trial_key || ':decision') "
-            "FROM core.autoagent_trial_ledger s "
-            "WHERE s.event = ANY(%(events)s) AND s.id = ANY(%(ids)s)"
-        ),
-        # MANIFEST spool closes recorded from the window start → (spool, lines read, lines without a row)
-        SPOOL_CLOSES=(
-            "SELECT subject, lines_read, lines_without_row FROM core.autoagent_loop_events "
-            "WHERE eval_result = %(event)s AND event_ts >= %(start)s"
-        ),
-        # whether the window's extension row (keyed on its start and salt) exists
-        EXTENSION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # the window days of the start's landed instrument verdict row; no row before it lands
-        VERDICT_DAYS=(
-            "SELECT (payload->>'window_days')::int FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s"
-        ),
-    ),
-    SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
-    UNDEFINED_COLUMN_SQLSTATE="42703",
-    MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
-    BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
-    MINIMUM_DELIVERY_PERCENT=99,
-    TOOL_USE_GUARDRAIL="tool_use",
-    VERDICT=SimpleNamespace(
-        PASS="pass", FAIL="fail", PENDING_ARMS="pending-arms", VOID="void"
-    ),
-    # frozen in the start row: 14 days; 28 when one of the five busiest agents has < 200 spawns
-    DURATION={
-        "days": 14,
-        "extended_days": 28,
-        "busiest_agents": 5,
-        "minimum_spawns": 200,
-    },
-    # installed manifest entries a restart keys on: the code that writes or reads the A/A evidence,
-    # bodies and each migration on a criterion table; live file bytes are never hashed. A closed
-    # list, kept closed by autoagent/test/test_aa_scope_coverage.py
-    SCOPE=SimpleNamespace(
-        FILES=frozenset(
-            {
-                "hooks/inject-scope-rules.sh",
-                "hooks/hook-utils.sh",
-                "hooks/track-outcome.sh",
-                "hooks/_outcome_signal.py",
-                "hooks/_pg_learning_dualwrite.py",
-                "scripts/_pg_dual_write_daemon.py",
-                # evidence writers
-                "hooks/agent-tracker.sh",
-                "hooks/advisory-subagent-budget.sh",
-                "hooks/_pg_dual_write.py",
-                "hooks/_pg-write.py",
-                "hooks/_pg_outcome_dualwrite.py",
-                # what the evidence path sources, imports or runs
-                "hooks/lib/pipe-drain.sh",
-                "hooks/lib/project-settings-guard.sh",
-                "hooks/lib/code-based-grader.sh",
-                "hooks/lib/review-flag-reasons.sh",
-                "hooks/lib/scope-match.sh",
-                "hooks/lib/style-ref-consts.sh",
-                "hooks/lib/styleref-roster.sh",
-                "hooks/lib/hook-utils.sh",
-                "hooks/lib/worktree-lock.sh",
-                "hooks/lib/style_ref_match.py",
-                "hooks/_learning_log_limits.py",
-                "hooks/_pg_connect.py",
-                "hooks/ga_paths.py",
-                "hooks/daemon_config.py",
-                "hooks/claude_call_sandbox.py",
-                "hooks/compliance_telemetry.py",
-                "scripts/lib/atrium-config.sh",
-                "scripts/lib/apply-lock.sh",
-                "scripts/lib/path-guard.sh",
-            }
-        ),
-        DIRS=("autoagent/", "agents/"),
-        MIGRATION=re.compile(r"monitor/prisma/migrations/[^/]+/migration\.sql"),
-        # the six tables the A/A criteria read
-        TABLE_NAME=re.compile(
-            r'\bcore"?\."?(?:spawn_manifest|agent_events|budget_overages|outcomes'
-            r'|autoagent_loop_events|autoagent_trial_ledger)\b'
-        ),
-    ),
-    # an install's rendered config names the code tree it was installed as
-    INSTALL=SimpleNamespace(
-        CONFIG="config.toml",
-        SECTION="[paths]",
-        ROOT_KEY=re.compile(r'\s*root\s*=\s*"?([^"#]*)'),
-    ),
-    RESTART_REASON=SimpleNamespace(
-        CHANGED="fingerprint-changed", UNREADABLE="fingerprint-unreadable"
-    ),
-    REFUSAL=SimpleNamespace(
-        MANIFEST_UNREADABLE="manifest-unreadable",
-        ALREADY_OPEN="already-open",
-        LEDGER_UNREADABLE="ledger-unreadable",
-        LEDGER_UNWRITABLE="ledger-unwritable",
-        UNKNOWN_START="unknown-start",
-        CAUSE_MISSING="cause-missing",
-        OPEN_UNCONFIRMED="open-unconfirmed",
-    ),
-)
-
 
 # The per-agent canary files hooks/inject-scope-rules.sh reads at SubagentStart (set_canary_block).
 CANARY = SimpleNamespace(
@@ -9131,38 +9003,6 @@ class AaEvidence(NamedTuple):
 class ArmedSpawn(NamedTuple):
     spawn: SpawnFacts
     arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
-
-
-def get_aa_fingerprint(root: Path) -> dict[str, str]:
-    """The installed manifest's `.hashes` entries in the A/A scope: the evidence-path files,
-    `autoagent/`, `agents/`, and each migration whose installed SQL names a criterion table.
-
-    Raises AaFingerprintUnreadable on an unreadable or malformed manifest, an unreadable
-    listed migration, or no scoped entry.
-    """
-    manifest = root / "manifest.json"
-    try:
-        hashes = json.loads(manifest.read_text(encoding="utf-8"))["hashes"]
-        fingerprint = {
-            path: digest for path, digest in hashes.items() if _is_aa_scoped(root, path)
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise AaFingerprintUnreadable(f"{manifest}: {_describe_fault(exc)}") from exc
-    if not fingerprint:
-        raise AaFingerprintUnreadable(f"{manifest}: no entry in the A/A scope")
-    return fingerprint
-
-
-def _is_aa_scoped(root: Path, path: str) -> bool:
-    if path in AA.SCOPE.FILES or path.startswith(AA.SCOPE.DIRS):
-        return True
-    if AA.SCOPE.MIGRATION.fullmatch(path) is None:
-        return False
-    # selection only: the installed SQL decides membership, its manifest hash is what is kept
-    return (
-        AA.SCOPE.TABLE_NAME.search((root / path).read_text(encoding="utf-8"))
-        is not None
-    )
 
 
 def _read_latest_aa_start() -> AaStart | None:
@@ -9459,58 +9299,6 @@ def _delete_aa_canaries(reason: str) -> None:
         return
     kept = {_get_canary_path(agent).name for agent in open_trials}
     _delete_canaries([path for path in _get_canary_files() if path.name not in kept], reason)
-
-
-def _get_install_refusal(root: Path) -> str | None:
-    """None when root passes _is_install_tree; otherwise the refusal, naming only that check.
-
-    Guards exactly four entries, each as its first check:
-    - run_cycle when it writes (skip_loop_emit False): the whole cycle, reads included,
-      by raising InstallRefusedError, which _main ends with
-      ExitCode.CYCLE_INSTALL_REFUSED;
-    - run_aa_stage, run_trial_stage and ingest_manifest_log, whose own checks cover a
-      direct call.
-    Not guarded: run_cycle in no-write mode (--dry-run, --skip-loop-emit), start_aa
-    (--aa-start, the explicit command to open an A/A; a cycle opens its first one inside
-    run_aa_stage, behind that entry's check), and a direct call to any other writing stage —
-    run_shadow_stage among them.
-    """
-    if _is_install_tree(root):
-        return None
-    return (
-        f"no {AA.INSTALL.CONFIG} in code tree {root} declares that tree as its "
-        f"{AA.INSTALL.SECTION}.root"
-    )
-
-
-def _is_install_tree(root: Path) -> bool:
-    """True when root is the install its own rendered config.toml declares as [paths].root.
-    Compared by identity, so a symlinked path to the install matches."""
-    declared = _get_config_root(root / AA.INSTALL.CONFIG)
-    if declared is None or not Path(declared).is_absolute():
-        return False
-    try:
-        return os.path.samefile(declared, root)
-    except OSError:
-        return False
-
-
-def _get_config_root(config: Path) -> str | None:
-    """[paths].root as scripts/lib/atrium-config.sh → atrium_toml_get reads it; None when the
-    file or the key is absent or unreadable."""
-    try:
-        lines = config.read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):
-        return None
-    section = ""
-    for line in lines:
-        if line.lstrip().startswith("["):
-            section = "".join(line.split())
-        elif section == AA.INSTALL.SECTION:
-            match = AA.INSTALL.ROOT_KEY.match(line)
-            if match is not None:
-                return match.group(1).strip()
-    return None
 
 
 def _read_aa_state() -> AaStart | None:
@@ -10091,23 +9879,6 @@ def _write_aa_result(
     return landed == 1
 
 
-def _get_aa_result_payload(
-    window: AaWindow, criteria: Mapping[str, AaCriterion]
-) -> dict:
-    return {
-        "window": {
-            "start": window.start.isoformat(),
-            "end": window.end.isoformat(),
-            "days": window.days,
-        },
-        "criteria": {
-            name: {"verdict": criterion.verdict, **criterion.detail}
-            for name, criterion in criteria.items()
-        },
-        "overall": get_aa_overall(criteria),
-    }
-
-
 def _get_aa_design_effects(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, start_id: int
 ) -> tuple[dict[tuple[str, str], trial_design.ArmDesignEffect], list[str]]:
@@ -10555,47 +10326,6 @@ def get_tool_use_reading(
     )
 
 
-def get_aa_join_criterion(outcomes: int, joined: int) -> AaCriterion:
-    """Join coverage: at least MINIMUM_JOIN_PERCENT of the window's roster outcomes joined; none fails."""
-    is_covered = outcomes > 0 and joined * 100 >= outcomes * AA.MINIMUM_JOIN_PERCENT
-    return AaCriterion(
-        AA.VERDICT.PASS if is_covered else AA.VERDICT.FAIL,
-        {"outcomes": outcomes, "joined": joined},
-    )
-
-
-def _get_aa_sink_criterion(
-    closes: dict[str, tuple[int | None, int | None]] | None,
-    manifest_ingest: ManifestIngest | None,
-) -> AaCriterion:
-    """Sink: every MANIFEST spool closed since the window start kept a row per line read.
-
-    The close rows plus this cycle's ingest, each spool once; a close without its counts fails it
-    by name, and a schema without the count columns fails it with a named WARN.
-    """
-    if closes is None:
-        _warn_aa(
-            "sink: core.autoagent_loop_events has no lines_read / lines_without_row "
-            f"(apply migration {AA.SPOOL_CLOSE_COUNTS_MIGRATION})",
-            "the sink criterion fails",
-        )
-        return AaCriterion(AA.VERDICT.FAIL, {"count_columns_absent": True})
-    counts = dict(closes)
-    if manifest_ingest is not None:  # this cycle's own rows are among closes → keyed once by spool
-        counts.update(
-            (close.spool, (close.lines_read, _get_lines_without_row(close)))
-            for close in manifest_ingest.closed
-        )
-    uncounted = sorted(
-        spool for spool, (read, lost) in counts.items() if read is None or lost is None
-    )
-    lost = sum(lost for read, lost in counts.values() if read is not None and lost is not None)
-    return AaCriterion(
-        AA.VERDICT.PASS if lost == 0 and not uncounted else AA.VERDICT.FAIL,
-        {"spools": len(counts), "lines_lost": lost, "uncounted_closes": uncounted},
-    )
-
-
 def get_aa_engine_criterion(
     looks: Sequence[AaLook] | None, *, design_effect: float = 1.0
 ) -> AaCriterion:
@@ -10664,16 +10394,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def get_aa_overall(criteria: Mapping[str, AaCriterion]) -> str:
-    """Pass only when every criterion passes; a failure outranks pending arms."""
-    verdicts = {criterion.verdict for criterion in criteria.values()}
-    if AA.VERDICT.FAIL in verdicts:
-        return AA.VERDICT.FAIL
-    if AA.VERDICT.PENDING_ARMS in verdicts:
-        return AA.VERDICT.PENDING_ARMS
-    return AA.VERDICT.PASS
 
 
 def _write_aa_row(
