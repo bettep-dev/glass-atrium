@@ -60,6 +60,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- With `[hooks] dispatch = true`, the dispatcher parses a tool call's payload
+  once and the hooks it starts read their fields from that parse instead of
+  starting an interpreter each (one Bash call: 15 `python3` starts down to 5).
+  A hook started by itself parses as before, and dispatch stays off by default:
+  on a Linux host it is faster for calls with six or more hooks and slower for
+  calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
 - A spawned agent receives its scope rules by reference by default: about
   14,000 UTF-16 units for an implementation agent in place of about 80,000. It
   applies at the next spawn after `glass-atrium update`, with no re-wire and no
@@ -171,6 +177,23 @@ history; `git log <previous-tag>..<tag>` has the full list.
   foot of Queue's Sessions, and single-key shortcuts with their key list are
   gone. Enter on a list row, Cmd/Ctrl+Enter to send, Esc and the arrow keys
   stay. System map's open control is an icon button with an accessible label.
+- The one-off `build-glass-atrium.sh` copy script at the repository root is
+  removed. It predates the installer, no release bundle carried it, and nothing
+  ran it.
+- Comments and help text no longer name internal plan steps or documents a
+  reader of this repository cannot open: `config.toml.example` describes the
+  render the installer performs today, the cycle's `--skip-pre-verify` and
+  `--skip-loop-emit` help say what each skips, and CONTRIBUTING.md ends at its
+  last section.
+- The time zone of last resort is `UTC`, no longer `Asia/Seoul`. It is used
+  only when `[meta].timezone` is `auto` (or unset) and the host zone cannot be
+  read, or when the monitor starts in production with no rendered zone. No job
+  starts at a different time: launchd and systemd fire the daily jobs on the
+  system clock. What changes on such a host is the zone of the monitor's day
+  buckets and of the next-run times it shows, the `TZ` the autoagent cycle runs
+  under, the zone the wiki compile matches a quota notice on, and what a page
+  shows before its first health read. A detected or explicit zone is used as
+  before, and Asia/Seoul still reads `KST`.
 
 ### Fixed
 
@@ -195,6 +218,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   checks carry their suggestion in `suggestion` and their detail in `context`;
   before, a second message took the suggestion's place and the detail was
   dropped.
+- The Queue page labels a dated time with the display zone's own abbreviation
+  (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
+  machine.
 
 ### Fixed
 

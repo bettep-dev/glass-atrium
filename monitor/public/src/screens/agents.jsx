@@ -2491,7 +2491,7 @@ function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureB
 }
 
 // Server last_breakage_at (MAX(record_ts), blocked included) first · when absent, falls back to a client-derived event_date.
-// The server value is an absolute timestamp → visible text is relative time (tz-independent) · the tooltip absolute value is pinned to KST; a client-derived value stays a YYYY-MM-DD string.
+// The server value is an absolute timestamp → visible text is relative time (tz-independent) · the tooltip absolute value reads in the display zone; a client-derived value stays a YYYY-MM-DD string.
 function getPairOutcomesHref(pair, days) {
   return `#outcomes?agent=${encodeURIComponent(pair.agent)}&task_type=${encodeURIComponent(pair.task_type)}&days=${days}`;
 }

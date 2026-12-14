@@ -4848,7 +4848,7 @@ update_run() {
   local orphan_removes
   root="$(update_ga_root)"
   # git is NOT required — requiring it would loud-fail the
-  # git-less no-.git consumer install Phase 2 exists to enable.
+  # git-less (no-.git) release install this updater serves.
   update_require_tools jq python3
 
   # Retention: prune agents-bak before-image snapshots older than 14 days at the

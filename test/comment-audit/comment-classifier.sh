@@ -49,7 +49,7 @@ tsv_header() {
   printf 'path\tcomment_lines\tcode_lines\tratio\tshellcheck_count\tsecurity_count\textref_count\tbanner_count\n'
 }
 
-# The D3 in-scope surface, as the committed baseline holds it: 78 shell + 26 bats + 52 TS = 156.
+# The D3 in-scope surface, as the committed baseline holds it: 77 shell + 26 bats + 52 TS = 155.
 # lib/ga-tui-*.sh and the launcher are Track A; scripts/agent_lifecycle is pure Python
 # (Non-Goal); monitor/src/generated/prisma is Prisma-generated — all excluded. Emits
 # paths relative to REPO_ROOT (the caller cd's there first).
@@ -64,7 +64,7 @@ build_surface() {
   for f in scripts/*.sh; do printf '%s\n' "${f}"; done
   for f in scripts/lib/*.sh; do printf '%s\n' "${f}"; done
   printf '%s\n' 'monitor/scripts/oss-db-setup.sh'
-  printf '%s\n' 'build-glass-atrium.sh' 'install.sh'
+  printf '%s\n' 'install.sh'
   for f in hooks/test/*.bats; do printf '%s\n' "${f}"; done
   for f in scripts/test/*.bats; do printf '%s\n' "${f}"; done
   find monitor/src/server -name '*.ts' ! -name '*.d.ts' ! -name '*.spec.ts' | LC_ALL=C sort
