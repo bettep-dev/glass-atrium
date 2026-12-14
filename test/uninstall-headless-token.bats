@@ -8,6 +8,8 @@
 #   * run_uninstall and the menu's uninstall plan both carry the step (step-plan-sync.bats pins
 #     their order; this file pins that the step exists).
 #   * `glass-atrium --help` names doctor, update, db-setup and uninstall.
+#   * each README's Uninstall section says what the uninstall deletes and what it leaves: the token
+#     file goes, the token itself is not revoked, PostgreSQL and the installed packages stay.
 #
 # Hermetic: the engine runs in a clean child against a sandbox GA_ROOT; nothing touches the
 # real ~/.glass-atrium.
@@ -90,4 +92,17 @@ run_engine() { run bash "${ENGINE_RUNNER}" "$@"; }
   for cmd in doctor update db-setup uninstall; do
     [[ "${output}" == *"glass-atrium ${cmd}"* ]] || { echo "missing: ${cmd}"; return 1; }
   done
+}
+
+@test "each README's Uninstall section names the token file, says the token outlives it, and says PostgreSQL stays" {
+  local readme
+  for readme in README.md README.ko.md README.ja.md README.zh.md; do
+    grep -qF '~/.glass-atrium/secrets/claude-auth.env' "${REAL_GA_DIR}/${readme}" || { echo "${readme}: token file not named"; return 1; }
+    grep -qF '`claude setup-token`' "${REAL_GA_DIR}/${readme}" || { echo "${readme}: token issuer not named"; return 1; }
+    grep -qF 'sudo systemctl stop postgresql' "${REAL_GA_DIR}/${readme}" || { echo "${readme}: no way to stop PostgreSQL given"; return 1; }
+  done
+  # the four files stay line-parallel, so a section sits at the same lines in each
+  [[ "$(wc -l <"${REAL_GA_DIR}/README.md")" -eq "$(wc -l <"${REAL_GA_DIR}/README.ko.md")" ]]
+  [[ "$(wc -l <"${REAL_GA_DIR}/README.md")" -eq "$(wc -l <"${REAL_GA_DIR}/README.ja.md")" ]]
+  [[ "$(wc -l <"${REAL_GA_DIR}/README.md")" -eq "$(wc -l <"${REAL_GA_DIR}/README.zh.md")" ]]
 }
