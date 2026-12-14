@@ -246,11 +246,16 @@ from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinne
     PRE_VERIFY_FAILURES_LIMIT,
     LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
     LANDED_HISTORY_LIMIT,
-    LANDED_HISTORY_ENTRY_CHAR_CAP,
+    LANDED_HISTORY_ENTRY_CHAR_CAP as LANDED_HISTORY_ENTRY_CHAR_CAP,
     _neutralize_field,
     _render_pre_verify_failures_block,
-    _get_added_text,
+    _get_added_text as _get_added_text,
     _render_landed_history_block,
+    PRIOR_ATTEMPTS,
+    _get_prior_attempts_block,
+    _render_prior_attempts_block as _render_prior_attempts_block,
+    _get_effect_text as _get_effect_text,
+    _get_effect_fields as _get_effect_fields,
 )
 from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinned above
     _PATTERN_NUMERIC_RE as _PATTERN_NUMERIC_RE,
@@ -1001,37 +1006,6 @@ TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
 # Refusal is the only disposition that keeps the two distinguishable. A bound
 # still remains -- an unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
-# Trialled proposals + their ledger effect; a landed one renders here, not in landed history
-# Same HARD cap discipline as the landed-history block
-PRIOR_ATTEMPTS = SimpleNamespace(
-    CHAR_CAP=4000,
-    LIMIT=5,
-    # binds the look event, the pre-registration event, the agent, then the limit
-    SQL=(
-        "SELECT pr.id, pr.pattern_label, pr.status::text, pr.proposed_diff, "
-        "(SELECT l.payload FROM core.autoagent_trial_ledger l "
-        "WHERE l.event = %s AND l.trial_key = t.trial_key ORDER BY l.id DESC LIMIT 1), "
-        "(SELECT d.payload FROM core.autoagent_trial_ledger d "
-        "WHERE d.dedupe_key = t.trial_key || ':decision') "
-        "FROM core.autoagent_trial_ledger t JOIN core.autoagent_proposals pr "
-        "ON pr.id = (t.payload->>'proposal_id')::bigint "
-        "WHERE t.event = %s AND pr.target_agent = %s "
-        "ORDER BY t.id DESC LIMIT %s"
-    ),
-    # the only look and decision fields the effect text renders, in order; a dot = a nested key
-    EFFECT_FIELDS=(
-        "reason",
-        "look",
-        "fraction",
-        "z",
-        "boundary",
-        "arms.control.events",
-        "arms.control.units",
-        "arms.treatment.events",
-        "arms.treatment.units",
-    ),
-)
 
 # Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
 # - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
@@ -2226,19 +2200,6 @@ def _get_avoid_patterns_block(agent: str) -> str:
         "diff types that previously failed pre_verify for this agent "
         "(patterns to avoid):\n" + failures_body + "\n"
         if failures_body
-        else ""
-    )
-
-
-def _get_prior_attempts_block(attempts: list[PriorAttempt]) -> str:
-    """Feedback half: what this agent already trialled; "" when it trialled nothing."""
-    attempts_body = _render_prior_attempts_block(attempts)
-    return (
-        "prior trial attempts for this agent, with their measured effect from the trial "
-        "ledger (an entry marked LANDED is already in the body — build on it, never "
-        "re-propose it; an entry marked NOT LANDED was trialled and did not land — never "
-        "re-propose it unchanged):\n" + attempts_body + "\n"
-        if attempts_body
         else ""
     )
 
@@ -11106,63 +11067,6 @@ def _fetch_prior_attempts(
         )
         for proposal_id, label, status, diff, look, decision in rows
     ]
-
-
-def _render_prior_attempts_block(
-    attempts: list[PriorAttempt],
-    *,
-    char_cap: int = PRIOR_ATTEMPTS.CHAR_CAP,
-) -> str:
-    """Render the 'already trialled for this agent' block, HARD char-capped.
-
-    Each attempt → its label, its LANDED marker or status, its measured effect and
-    the lines its patch ADDED. Ledger and patch text re-enter a prompt, so every field
-    goes through ``_neutralize_field`` (LLM01). ``""`` for empty input.
-    """
-    if not attempts:
-        return ""
-    lines: list[str] = []
-    for attempt in attempts:
-        # status is the proposal_status enum's text, a closed set
-        marker = "LANDED" if attempt.status == "applied" else f"NOT LANDED (status {attempt.status})"
-        lines.append(
-            f"- [{_neutralize_field(attempt.label)}] {marker} · effect: "
-            f"{_get_effect_text(attempt)} · added: {_get_added_text(attempt.diff)}"
-        )
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: prior-attempts memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _get_effect_text(attempt: PriorAttempt) -> str:
-    """The decision when one is recorded — its kind, then its fields — else the latest look,
-    else none reached."""
-    if attempt.decision is not None:
-        kind = next(iter(attempt.decision), "")
-        lead, fields = "decision: ", [kind, *_get_effect_fields(attempt.decision.get(kind))]
-    elif attempt.look is not None:
-        lead, fields = "latest look: ", _get_effect_fields(attempt.look)
-    else:
-        return "no look reached"
-    return _neutralize_field(lead + ", ".join(fields), cap=LANDED_HISTORY_ENTRY_CHAR_CAP)
-
-
-def _get_effect_fields(row: object) -> list[str]:
-    """``key=value`` for each of PRIOR_ATTEMPTS.EFFECT_FIELDS the row holds as a scalar, in
-    that order; no other key on the row is rendered."""
-    fields: list[str] = []
-    for name in PRIOR_ATTEMPTS.EFFECT_FIELDS:
-        value = row
-        for key in name.split("."):
-            if not isinstance(value, dict) or key not in value:
-                break
-            value = value[key]
-        else:
-            if not isinstance(value, (dict, list)):
-                fields.append(f"{name}={value}")
-    return fields
 
 
 def _warn_pattern_skip(
