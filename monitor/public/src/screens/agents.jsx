@@ -3496,5 +3496,4 @@ function getFailedRateAg(failure) {
   return (rate * (Number(failure.fail_count) || 0)) / breakages;
 }
 
-window.ScreenAgents = ScreenAgents;
 export { ScreenAgents };

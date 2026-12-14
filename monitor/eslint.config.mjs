@@ -12,7 +12,6 @@ const SRC_DIR = path.join(import.meta.dirname, "public/src");
 
 // Assigned by a script outside public/src (a vendored library or a loader beside index.html) → no linted file assigns it.
 const OUTSIDE = [];
-const TWEAKS = ["tweaks-panel.jsx"];
 const PRICING = ["data/pricing.js"];
 
 // Cross-file contract: name → the linted files that assign it. A name absent here is not shared.
@@ -36,37 +35,11 @@ const WINDOW_GLOBALS = {
 	TOKEN_RATES_DEFAULT_MODEL: PRICING,
 	TOKEN_CATEGORY_RATES: PRICING,
 	getTokenRate: PRICING,
-	// tweaks-panel.jsx — Object.assign(window, { … })
-	useTweaks: TWEAKS,
-	TweaksPanel: TWEAKS,
-	TweakSection: TWEAKS,
-	TweakRow: TWEAKS,
-	TweakSlider: TWEAKS,
-	TweakToggle: TWEAKS,
-	TweakRadio: TWEAKS,
-	TweakSelect: TWEAKS,
-	TweakText: TWEAKS,
-	TweakNumber: TWEAKS,
-	TweakColor: TWEAKS,
-	TweakButton: TWEAKS,
 	UI: ["ui.jsx"],
-	// one screen component per file, read by app.jsx
-	ScreenDashboard: ["screens/dashboard.jsx"],
-	ScreenCost: ["screens/cost.jsx"],
-	ScreenAgents: ["screens/agents.jsx"],
-	ScreenOutcomes: ["screens/outcomes.jsx"],
-	ScreenImprovement: ["screens/improvement.jsx"],
-	ScreenWiki: ["screens/wiki.jsx"],
-	ScreenArchitecture: ["screens/architecture.jsx"],
-	ScreenClaudedDocs: ["screens/clauded-docs.jsx"],
-	ScreenModelConfig: ["screens/model-config.jsx"],
-	ScreenQueue: ["screens/queue.jsx"],
-	ScreenRemoteAccess: ["screens/remote-access.jsx"],
 	// improvement.jsx ⇄ improvement-instrumentation.jsx read each other at render time
 	ImprovementShared: ["screens/improvement.jsx"],
 	ImprovementInstrumentationView: ["screens/improvement-instrumentation.jsx"],
 	ImprovementInstrumentationVerdicts: ["screens/improvement-instrumentation.jsx"],
-	QueueNav: ["screens/queue.jsx"],
 	// read by the node tests of the map (test/architecture.*.test.ts)
 	ARCH_SELECTORS: ["screens/architecture.jsx"],
 	ARCH_MAP_LABEL_DIRECTIVE: ["screens/architecture.jsx"],

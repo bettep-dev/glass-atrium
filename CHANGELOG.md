@@ -61,8 +61,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 ### Changed
 
 - The monitor loads its own client scripts as ES modules (`type="module"`,
-  esbuild `--format=esm`). They still share names through `window`; moving
-  them to imports follows one file at a time.
+  esbuild `--format=esm`). The app shell, the tweaks panel and every screen
+  take each other's names by import; `window.UI`, the two data files and the
+  link between the two improvement files still go through `window`.
 - The monitor sends its display time zone with the page itself, so the first
   screen is drawn in that zone at once instead of starting in UTC and loading
   a second time when the first health read arrives.

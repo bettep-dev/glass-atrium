@@ -1,4 +1,4 @@
-// Screen 04 — Outcome analysis (live data via /api/outcomes/*) · window.ScreenOutcomes.
+// Screen 04 — Outcome analysis (live data via /api/outcomes/*) · exports ScreenOutcomes.
 // Analysis sections on top, explorer below (filter bar under the Results card head + results table).
 // Hooks aliased with an O suffix → no window-scope collisions across modules.
 //
@@ -3257,5 +3257,4 @@ function buildCrosstabO(cells) {
   return { byCell, total, polarTotal };
 }
 
-window.ScreenOutcomes = ScreenOutcomes;
 export { ScreenOutcomes };

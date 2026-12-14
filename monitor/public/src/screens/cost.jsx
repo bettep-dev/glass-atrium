@@ -2466,5 +2466,4 @@ function computeSparkDeltaC(series) {
   return ((last - first) / Math.abs(first)) * 100;
 }
 
-window.ScreenCost = ScreenCost;
 export { ScreenCost };

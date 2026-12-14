@@ -1617,5 +1617,4 @@ function wikiStatusLabelW(status) {
 	return daemonStatusLabel(status);
 }
 
-window.ScreenWiki = ScreenWiki;
 export { ScreenWiki };
