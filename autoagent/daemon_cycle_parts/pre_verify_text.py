@@ -1,7 +1,6 @@
 """Pre-verify text for the daemon cycle: the verifier prompt, the patterns that read its answer
 and the parse over them, the bounded diff excerpt and empty-file directive it is handed, the
-prose-only-add verdict and the axes payload a proposal row stores, the bounds on the rule and
-target excerpts and on a stored diff, and the signals naming an unresolved scope or target file.
+prose-only-add verdict and the axes payload a proposal row stores, and the bound on a stored diff.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
@@ -335,16 +334,6 @@ def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]
     return axes, explicit_verified, rationale[:600]
 
 
-# Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
-# caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
-# corpus size blinds the verifier to every block past it (the canonical Turn
-# Budget section of GLOBAL_RULES.md sits well past 6000 chars). Sized above the
-# generator-view headroom floor — twice the 51,401-char maximum
-# first-editable-region-to-end span over the registry agent corpus — so no live
-# body reaches it.
-RULE_EXCERPT_CHAR_CAP = 120_000
-TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
-
 # Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
 # EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
 # can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
@@ -361,13 +350,3 @@ TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
 # Refusal is the only disposition that keeps the two distinguishable. A bound
 # still remains -- an unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
-# Named signal for an unresolvable C3 scope file, carried on BOTH the stderr
-# channel and the prompt body. A neutral "(file not available)" excerpt reads to
-# the verifier as an axis it inspected and cleared, so the miss needs a name the
-# log side and the verifier can each key on (Precondition Loud-Fail).
-SCOPE_UNRESOLVED_SIGNAL = "SCOPE-FILE-UNRESOLVED"
-
-# Named signal for an unresolvable C4 target file, carried on BOTH channels for
-# the same reason C3 carries one.
-TARGET_UNRESOLVED_SIGNAL = "TARGET-FILE-UNRESOLVED"

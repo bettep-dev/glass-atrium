@@ -240,11 +240,7 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
     _parse_pre_verify_response,
-    RULE_EXCERPT_CHAR_CAP,
-    TARGET_AGENT_EXCERPT_CHAR_CAP,
     STORED_DIFF_CHAR_LIMIT,
-    SCOPE_UNRESOLVED_SIGNAL,
-    TARGET_UNRESOLVED_SIGNAL,
 )
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
@@ -1062,6 +1058,16 @@ DEFAULT_RULES_DIR = HOME / ".claude" / "rules" / "glass-atrium"
 COMPLIANCE_MATRIX_FILE = DEFAULT_RULES_DIR / "core-compliance-matrix.md"
 GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 
+# Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
+# caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
+# corpus size blinds the verifier to every block past it (the canonical Turn
+# Budget section of GLOBAL_RULES.md sits well past 6000 chars). Sized above the
+# generator-view headroom floor — twice the 51,401-char maximum
+# first-editable-region-to-end span over the registry agent corpus — so no live
+# body reaches it.
+RULE_EXCERPT_CHAR_CAP = 120_000
+TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
+
 # Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
 # - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
 # - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
@@ -1101,6 +1107,13 @@ _AGENT_SCOPE_MAP: dict[str, str] = {
 }
 
 
+# Named signal for an unresolvable C3 scope file, carried on BOTH the stderr
+# channel and the prompt body. A neutral "(file not available)" excerpt reads to
+# the verifier as an axis it inspected and cleared, so the miss needs a name the
+# log side and the verifier can each key on (Precondition Loud-Fail).
+SCOPE_UNRESOLVED_SIGNAL = "SCOPE-FILE-UNRESOLVED"
+
+
 def _get_scoped_dir() -> Path:
     """Resolve the live scope-*.md store (``<base>/scoped``).
 
@@ -1137,6 +1150,11 @@ def _scope_file_for_agent(agent: str) -> Path | None:
         )
         return None
     return candidate
+
+
+# Named signal for an unresolvable C4 target file, carried on BOTH channels for
+# the same reason C3 carries one.
+TARGET_UNRESOLVED_SIGNAL = "TARGET-FILE-UNRESOLVED"
 
 
 def _get_target_path(target_file: str) -> Path | None:
