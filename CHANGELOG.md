@@ -123,6 +123,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   dismiss, now an icon button with a tooltip). While a page reads, the header
   Refresh shows `Refreshing…` or `Loading…` under its square, so the state is
   visible where no tooltip is.
+- Two more monitor cards keep their definitions behind the ⓘ button: the
+  Pattern ledger no longer prints what `Live`, `Inert` and `×N` mean under its
+  section heads, and the Models page's Agent models card no longer carries a
+  foot line on how the model families differ. Both read the same in every
+  state and open from the card's ⓘ; lines that report this window's data,
+  warnings and errors stay on the card.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

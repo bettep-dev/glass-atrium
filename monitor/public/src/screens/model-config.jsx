@@ -702,7 +702,6 @@ function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgents
 					</Link>
 				}
 				bar={isListed ? <AgentBarMC {...apply.bar} knownModels={knownModels} /> : null}
-				foot={isEmpty ? null : AGENT_FOOT_MC}
 				isFlush={isListed}>
 				<AgentBodyMC state={state} items={items} isEmpty={isEmpty} knownModels={knownModels} apply={apply} />
 			</Card>
@@ -1061,6 +1060,8 @@ function AgentInfoMC() {
 	return (
 		<Stack gap="block" className="fs-body">
 			<p>{AGENT_TIMING_MC.caveat}</p>
+			{/* how the model families differ: it only explains the model choice → here, never a foot line on the card (the constant keeps its first name) */}
+			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
 		</Stack>

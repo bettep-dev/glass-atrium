@@ -1164,6 +1164,8 @@
   - No percentage-of-percentage or window-arithmetic prose: one delta ("+0.2 pt") with its comparison window inside ⓘ.
   - A fraction "(182/14,318)" is dropped when the count is already shown.
   - Counting method, sampling window, lane caps, glyph legends → ⓘ (`CardInfo`) — except the System map legend, the key to the canvas, which stays on the page (§7.14).
+    - The same holds for a sentence that only says what a section, a column or a control's choices mean (the Pattern ledger's `Live`, `Inert` and `×N`; how the model families of the Models page differ): it is the same in every state, so it sits in the card's ⓘ as `label — sentence`, never as a line or a footnote on the face.
+    - Sentences that stay on the face: a reading of this window's data (`Cycles ran on 5 of the 7 days.`), what an act will do before it is taken (a merge proposal, a turn-off, a delete), a degraded or failed state, an empty state's description (§12.5), and the steps of a setup flow.
   - A source repeated per row ("Read from daemon-config.json" ×6) → once in the card foot.
   - One-row summary rails that re-group the table beside them are removed.
 - **Charts**: only a pattern one number cannot show, typed by the question (trend, comparison, composition, distribution); a sparkline draws a real series or is removed.

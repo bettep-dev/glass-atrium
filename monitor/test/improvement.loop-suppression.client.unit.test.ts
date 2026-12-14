@@ -541,17 +541,26 @@ test("every ledger section head reads <Name> · <window> (<count>)", () => {
   assert.match(text, /Recurrence rates · last 7 days/);
 });
 
-describe("the Live list's key line shows only while the list holds a row", () => {
+// What a section or the count column means is a definition: it sits behind the card's ⓘ in every state, never on the face.
+describe("the ledger's section and column definitions sit behind its ⓘ, not on its face", () => {
+  const TERMS = [
+    /Live\s+—\s+Patterns the loop can still propose a fix for\./,
+    /Inert\s+—\s+The loop skips these at intake every cycle\./,
+    /×N\s+—\s+Times seen, all time\./,
+  ];
   const rows = [
-    { name: "a live row brings the ×N key", patterns: LEDGER_STATE.data.patterns, hasKey: true },
-    { name: "an empty live list drops the ×N key", patterns: [LEDGER_STATE.data.patterns[1]], hasKey: false },
+    { name: "a ledger with a live row", patterns: LEDGER_STATE.data.patterns },
+    { name: "a ledger with no live row", patterns: [LEDGER_STATE.data.patterns[1]] },
   ];
   for (const row of rows) {
     test(row.name, () => {
       const state = { ...LEDGER_STATE, data: { ...LEDGER_STATE.data, patterns: row.patterns } };
-      const text = textOf(sandbox.PatternLedgerCardI({ state, suppression: SUPPRESSION, onRowClick: () => {} }));
-      assert.equal(text.includes("×N = times seen, all time"), row.hasKey);
-      assert.match(text, /Patterns the loop can still propose a fix for\./, "the Live head's plain line stays");
+      const tree = sandbox.PatternLedgerCardI({ state, suppression: SUPPRESSION, onRowClick: () => {} });
+      const face = faceTextOf(tree).replace(/\s+/g, " ");
+      const notes = textOf(findByType(tree, sandbox.window.UI.CardHead)?.props.info).replace(/\s+/g, " ");
+      for (const term of TERMS) assert.match(notes, term);
+      assert.doesNotMatch(face, /can still propose a fix|skips these at intake|times seen|Times seen/, "no definition line on the face");
+      assert.match(face, /Live · last 7 days/, "the section heads stay");
     });
   }
 });
@@ -583,7 +592,9 @@ describe("the recurrence head says on how many days cycles ran only when fewer t
   }
 });
 
-test("the inert fold says what inert means under its head", () => {
+test("the inert fold holds its head and its rows; what inert means is in the card's ⓘ", () => {
   const [fold] = detailsOf(sandbox.PatternLedgerCardI({ state: LEDGER_STATE, suppression: SUPPRESSION }), []).filter((g) => /Inert\s+·/.test(textOf(g)));
-  assert.match(textOf(fold), /The loop skips these at intake every cycle\./);
+  assert.ok(fold, "the fold is drawn");
+  assert.doesNotMatch(textOf(fold), /skips these at intake/);
+  assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), /Inert — The loop skips these at intake every cycle\./);
 });

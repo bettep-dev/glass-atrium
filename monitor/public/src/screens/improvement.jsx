@@ -1914,7 +1914,8 @@ function LedgerSectionHeadI({ label, basis, count, title }) {
 	);
 }
 
-// one dim line under a section head — what the head no longer explains
+// one dim line under a section head — a reading of this window's data (on how many days cycles ran).
+// What a section or a column means is a definition → the card's ⓘ (LEDGER_TERMS_I), never a line on the face.
 function LedgerHeadLineI({ children }) {
 	return <p className="fs-meta text-dim mb-stack">{children}</p>;
 }
@@ -1929,7 +1930,6 @@ function LedgerInertSectionI({ rows }) {
 				<window.UI.DisclosureChevron />
 				<LedgerSectionHeadI label="Inert" basis="last 7 days" count={rows.length} />
 			</summary>
-			<LedgerHeadLineI>The loop skips these at intake every cycle.</LedgerHeadLineI>
 			<InertLabelRowsI groups={getPatternGroupsI(rows)} />
 		</details>
 	);
@@ -2010,7 +2010,15 @@ function LedgerFooterI({ total }) {
 	return <div className="card-foot">{`${formatIntI(total)} patterns, all time`}</div>;
 }
 
-// "How this is counted" drawer — each recurring cause's remedy, the declined count and the figures' gates.
+// what the two candidate sections and the count column mean — the same in every state of the card
+const LEDGER_TERMS_I = [
+	{ label: "Live", desc: "Patterns the loop can still propose a fix for." },
+	{ label: "Inert", desc: "The loop skips these at intake every cycle." },
+	{ label: "×N", desc: "Times seen, all time." },
+];
+
+// "How this is counted" drawer — the sections' and the count column's meaning, each recurring cause's remedy,
+// the declined count and the figures' gates.
 // declined = every rejected pattern row — wider than the Held head (rejected rows with a transition cause)
 function LedgerNotesI({ suppression, declined }) {
 	// held remedies sit under their names on the face → only the recurring causes' remedies live here
@@ -2020,6 +2028,11 @@ function LedgerNotesI({ suppression, declined }) {
 	const offRegistry = Number(suppression?.off_registry_parked ?? 0);
 	return (
 		<div className="flex flex-col gap-list fs-body">
+			{LEDGER_TERMS_I.map((term) => (
+				<p key={term.label}>
+					<span className="text-ink font-semibold">{term.label}</span> — {term.desc}
+				</p>
+			))}
 			{[...causes.values()].map((b) => (
 				<p key={b.cause}>
 					<span className="text-ink font-semibold">{b.label}</span> — {b.hint}
@@ -2547,12 +2560,7 @@ function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures 
 
 // Live zone — proposal-eligible rows only, card kept when empty (held still reads) · same-title rows grouped, each led by its agent.
 function LedgerLiveSectionI({ rows, maxFreq, onRowClick }) {
-	const head = (
-		<>
-			<LedgerSectionHeadI label="Live" basis="last 7 days" count={rows.length} />
-			<LedgerHeadLineI>Patterns the loop can still propose a fix for.</LedgerHeadLineI>
-		</>
-	);
+	const head = <LedgerSectionHeadI label="Live" basis="last 7 days" count={rows.length} />;
 	if (rows.length === 0) {
 		return (
 			<div>
@@ -2564,7 +2572,6 @@ function LedgerLiveSectionI({ rows, maxFreq, onRowClick }) {
 	return (
 		<div className="flex flex-col gap-list">
 			{head}
-			<LedgerHeadLineI>×N = times seen, all time</LedgerHeadLineI>
 			<CandidateTableI rows={rows} maxFreq={maxFreq} onRowClick={onRowClick} />
 		</div>
 	);
