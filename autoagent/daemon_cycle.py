@@ -549,6 +549,15 @@ from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pi
     _find_live_cycle_pid,
     _write_backfill_line,
 )
+from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pinned above
+    _split_outcome_windows,
+    _APPLIED_FOR_DISCHARGE_SELECT_SQL,
+    _REGRESSION_WARNINGS_SELECT_SQL,
+    _REGRESSION_PROPOSALS_SELECT_SQL,
+    _as_utc,
+    _APPLIED_FOR_CONFOUND_SELECT_SQL,
+    _OVERAGE_ROWS_SELECT_SQL,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -4951,30 +4960,6 @@ def _smoothed_soft_negative_rate(rows: list[dict]) -> float:
     """
     negative_count = sum(1 for row in rows if _is_soft_negative_outcome(row))
     return beta_smoothed_rate(negative_count, len(rows))
-
-
-def _split_outcome_windows(
-    rows: list[dict],
-    applied_ts: datetime,
-) -> tuple[list[dict], list[dict]]:
-    """Partition agent outcome rows into (pre, post) windows around the apply.
-
-    A naive record_ts borrows applied_ts's tzinfo (PG returns tz-aware); a
-    row without record_ts cannot be placed on either side → skipped.
-    """
-    pre_rows: list[dict] = []
-    post_rows: list[dict] = []
-    for row in rows:
-        record_ts = row.get("record_ts")
-        if record_ts is None:
-            continue
-        if record_ts.tzinfo is None and applied_ts.tzinfo is not None:
-            record_ts = record_ts.replace(tzinfo=applied_ts.tzinfo)
-        if record_ts > applied_ts:
-            post_rows.append(row)
-        else:
-            pre_rows.append(row)
-    return pre_rows, post_rows
 
 
 def _fetch_applied_proposals() -> list[tuple] | None:
@@ -10624,15 +10609,6 @@ DISCHARGE_WINDOW_DAYS = int(
     os.environ.get("AUTOAGENT_DISCHARGE_WINDOW_DAYS", "2") or "2"
 )
 
-# Unlinked rows are selected too, so the stage can count the legacy rows it skips.
-_APPLIED_FOR_DISCHARGE_SELECT_SQL = (
-    "SELECT id, learning_pattern_id "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
 
 def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
     """Untruncated core.learning_log intake rows indexed by bare agent key.
@@ -10931,38 +10907,6 @@ REGRESSION_LIVENESS_DAYS = int(
 # Live exclusion is opt-in; dry-run is the default (file env convention).
 REGRESSION_GATE_LIVE_ENV = "AUTOAGENT_REGRESSION_GATE_LIVE"
 
-_REGRESSION_WARNINGS_SELECT_SQL = (
-    "SELECT event_ts, agent "
-    "FROM core.autoagent_loop_events "
-    "WHERE eval_result = %s AND event_ts IS NOT NULL AND agent IS NOT NULL "
-    "AND event_ts > now() - make_interval(days => %s) "
-    "ORDER BY event_ts DESC"
-)
-
-# status 'reverted' is SELECTed, not filtered out: a human back-out releases the
-# gate early, and the release is decided in python so it is testable.
-_REGRESSION_PROPOSALS_SELECT_SQL = (
-    "SELECT id, target_agent, reviewed_at, pattern_label, status::text "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text IN ('applied', 'reverted') AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL AND pattern_label IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-
-def _as_utc(value: object) -> datetime | None:
-    """UTC-aware datetime from a stored timestamp, or None when unparseable."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    return None
-
 
 def find_regression_blocked_rows(
     warnings: list[tuple] | None,
@@ -11176,22 +11120,6 @@ CONFOUND_WINDOW_DAYS = int(os.environ.get(CONFOUND_WINDOW_ENV, "14") or "14")
 CONFOUND_MATERIAL_DROP = 0.20
 # Below this much elapsed post-apply time a rate is an artifact of its divisor.
 CONFOUND_MIN_POST_DAYS = 1.0
-
-_APPLIED_FOR_CONFOUND_SELECT_SQL = (
-    "SELECT target_agent, reviewed_at "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-_OVERAGE_ROWS_SELECT_SQL = (
-    "SELECT agent_type, ts "
-    "FROM core.budget_overages "
-    "WHERE agent_type IS NOT NULL "
-    "AND ts > now() - make_interval(days => %s)"
-)
 
 
 def find_confound_signatures(
