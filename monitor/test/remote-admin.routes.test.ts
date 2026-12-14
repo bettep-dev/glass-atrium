@@ -815,7 +815,7 @@ describe("the certificate download", () => {
 
   test("each device's file name, every Settings path but the installer's and every download line carry the CN the shell writes into the CA", async () => {
     const shell = await readFile(path.join(MONITOR_DIR, "..", "lib", "ga-remote.sh"), "utf8");
-    const screen = await loadScreenModule(path.join(MONITOR_DIR, "public", "src", "screens", "remote-access.jsx"));
+    const screen = await loadScreenModule(path.join(MONITOR_DIR, "public", "src", "screens", "remote-access.jsx"), { UI: {} });
     const devices = Object.values(vm.runInContext("DEVICE_RA", screen) as Record<string, DeviceWords>);
     const cn = CA_CN_LINE.exec(shell)?.[1] ?? "no CN line in the CA config";
 
