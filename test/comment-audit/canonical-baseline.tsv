@@ -75,7 +75,6 @@ scripts/lib/claude-auth-env.sh	17	23	0.7391	1	0	0	0
 scripts/lib/mirror-farm.sh	80	76	1.0526	1	0	0	0
 scripts/lib/wiki-compile-lock.sh	19	23	0.8261	0	0	0	0
 monitor/scripts/oss-db-setup.sh	144	184	0.7826	0	1	0	13
-build-glass-atrium.sh	41	144	0.2847	0	0	1	7
 install.sh	182	195	0.9333	4	1	0	12
 hooks/test/advisory-subagent-budget-overage.bats	21	130	0.1615	0	0	0	0
 hooks/test/code-based-grader.bats	43	209	0.2057	0	0	3	8
@@ -155,4 +154,4 @@ monitor/src/server/types/telemetry.ts	30	69	0.4348	0	0	0	4
 monitor/src/server/types/wiki.ts	62	64	0.9688	0	0	0	5
 monitor/src/server/update-status.ts	66	349	0.1891	0	0	0	5
 monitor/src/server/version.ts	21	60	0.3500	0	0	0	0
-TOTAL	14419	35922	0.4014	170	25	134	386	files=156
+TOTAL	14378	35778	0.4019	170	25	133	379	files=155

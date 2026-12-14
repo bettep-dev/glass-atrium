@@ -29,27 +29,30 @@ test("auto + host detection succeeds (valid IANA) → adopts the detected host t
   assert.strictEqual(resolveDayBucketTimezone("auto", hostValid), "Europe/Paris");
 });
 
-test("auto + host unresolved (undefined) → last-resort Asia/Seoul (not a throw)", () => {
-  assert.strictEqual(resolveDayBucketTimezone("auto", hostUndefined), "Asia/Seoul");
+test("auto + host unresolved (undefined) → last-resort UTC (not a throw)", () => {
+  assert.strictEqual(resolveDayBucketTimezone("auto", hostUndefined), "UTC");
 });
 
-test("auto + host empty string → last-resort Asia/Seoul", () => {
-  assert.strictEqual(resolveDayBucketTimezone("auto", hostEmpty), "Asia/Seoul");
+test("auto + host empty string → last-resort UTC", () => {
+  assert.strictEqual(resolveDayBucketTimezone("auto", hostEmpty), "UTC");
 });
 
-test("auto + host invalid name → last-resort Asia/Seoul (the auto path doesn't abort boot)", () => {
-  assert.strictEqual(resolveDayBucketTimezone("auto", hostInvalid), "Asia/Seoul");
+test("auto + host invalid name → last-resort UTC (the auto path doesn't abort boot)", () => {
+  assert.strictEqual(resolveDayBucketTimezone("auto", hostInvalid), "UTC");
 });
 
-// ── empty/undefined branch: treated the same as auto (replaces the old 'always Asia/Seoul' assumption) ──
+test("auto + host in Asia/Seoul → that host zone, as detected", () => {
+  assert.strictEqual(resolveDayBucketTimezone("auto", () => "Asia/Seoul"), "Asia/Seoul");
+});
+
+// ── empty/undefined branch: treated the same as auto ──
 
 test("env undefined → host detection path same as auto (adopts host when valid)", () => {
-  // Old behaviour: undefined → unconditionally Asia/Seoul. New behaviour: host detection (injected seam).
   assert.strictEqual(resolveDayBucketTimezone(undefined, hostValid), "Europe/Paris");
 });
 
-test("empty string → host detection path same as auto, Asia/Seoul when host unresolved", () => {
-  assert.strictEqual(resolveDayBucketTimezone("", hostUndefined), "Asia/Seoul");
+test("empty string → host detection path same as auto, UTC when host unresolved", () => {
+  assert.strictEqual(resolveDayBucketTimezone("", hostUndefined), "UTC");
 });
 
 // ── explicit branch: non-'auto' concrete IANA ────────────────────────────
@@ -59,6 +62,7 @@ test("an explicit valid IANA passes through as is (the value itself is honored r
   assert.strictEqual(resolveDayBucketTimezone("America/New_York", hostUtc), "America/New_York");
   assert.strictEqual(resolveDayBucketTimezone("Europe/Berlin", hostUtc), "Europe/Berlin");
   assert.strictEqual(resolveDayBucketTimezone("UTC", hostUtc), "UTC");
+  assert.strictEqual(resolveDayBucketTimezone("Asia/Seoul", hostUtc), "Asia/Seoul");
 });
 
 test("explicit invalid name → loud fail at boot (throw, including the env-var name)", () => {
@@ -72,7 +76,7 @@ test("explicit invalid name → loud fail at boot (throw, including the env-var 
 // ── production boot guard: NODE_ENV=production + ATRIUM_TIMEZONE absent ──────
 // launchd shadows TZ=UTC, so the DEV-ONLY Intl detection returns 'UTC' (not the real host).
 // Absent in prod → misconfiguration where render-monitor-env.sh didn't run → no silent degrade:
-// fire a prominent/surfaced alarm + pin the last resort (the shadow 'UTC' is not trusted). dev unchanged.
+// fire a prominent/surfaced alarm + pin the last resort (the host resolver is never consulted). dev unchanged.
 
 // Injected alarm sink — captures the emitted message in-process (no default logger.error, deterministic).
 function captureAlarm(): { sink: ConfigAlarmSink; calls: string[] } {
@@ -94,9 +98,9 @@ function countingResolver(value: string | undefined): { resolver: HostTimezoneRe
 
 test("prod + ATRIUM_TIMEZONE absent (undefined) → alarm fired + last resort pinned, Intl fallback not run", () => {
   const alarm = captureAlarm();
-  const host = countingResolver("UTC"); // returns the shadow value, but prod doesn't trust it
+  const host = countingResolver("Europe/Paris"); // a concrete host answer, which prod must not adopt
   const resolved = resolveDayBucketTimezone(undefined, host.resolver, "production", alarm.sink);
-  assert.strictEqual(resolved, "Asia/Seoul", "absent in prod → last-resort Asia/Seoul, not the shadow 'UTC'");
+  assert.strictEqual(resolved, "UTC", "absent in prod → last-resort UTC, not whatever the runtime resolver says");
   assert.strictEqual(alarm.calls.length, 1, "absence in prod is one prominent alarm, not silent");
   assert.match(alarm.calls[0] ?? "", /NODE_ENV=production/, "the alarm message includes the prod context");
   assert.match(alarm.calls[0] ?? "", /render-monitor-env\.sh/, "the alarm message includes the remediation");
@@ -105,9 +109,10 @@ test("prod + ATRIUM_TIMEZONE absent (undefined) → alarm fired + last resort pi
 
 test("prod + explicit 'auto' (equivalent to absent) → same alarm + last resort pinned", () => {
   const alarm = captureAlarm();
-  const resolved = resolveDayBucketTimezone("auto", hostUtc, "production", alarm.sink);
-  assert.strictEqual(resolved, "Asia/Seoul");
+  const resolved = resolveDayBucketTimezone("auto", hostValid, "production", alarm.sink);
+  assert.strictEqual(resolved, "UTC");
   assert.strictEqual(alarm.calls.length, 1);
+  assert.match(alarm.calls[0] ?? "", /last-resort 'UTC'/, "the alarm names the zone it pinned");
 });
 
 test("dev (NODE_ENV=development) + absent → Intl fallback runs as before (unchanged), no alarm", () => {
