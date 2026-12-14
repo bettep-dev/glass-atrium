@@ -56,3 +56,29 @@ describe("app shell · own client scripts", () => {
     assert.equal(at("dist/app.js"), builtSrcs.length - 1);
   });
 });
+
+// Module scripts let the page reach its load event before the first render; a face fetched only then arrives
+// after text was laid out in the fallback, and every row re-wraps once.
+describe("app shell · faces of the first paint", () => {
+  const page = parseHtml(readFileSync(resolve(MONITOR_ROOT, "public/index.html"), "utf8"));
+  const preloads = page.querySelectorAll('link[rel="preload"][as="font"]');
+  const fontsCss = readFileSync(resolve(MONITOR_ROOT, "public/styles/fonts.css"), "utf8");
+
+  test("the sans and the mono face are fetched while the page loads", () => {
+    const hrefs = preloads.map((node) => node.getAttribute("href") ?? "");
+
+    assert.equal(hrefs.filter((href) => /PretendardVariable\.woff2$/.test(href)).length, 1, "the sans face");
+    assert.equal(hrefs.filter((href) => /jetbrains-mono-latin-wght-normal\.woff2$/.test(href)).length, 1, "the mono face");
+  });
+
+  test("every preloaded face is a file a @font-face rule names, fetched the way a face is", () => {
+    for (const node of preloads) {
+      const href = node.getAttribute("href") ?? "";
+      assert.ok(fontsCss.includes(`url("../${href}")`), `${href} is not a face fonts.css names`);
+      assert.doesNotThrow(() => readFileSync(resolve(MONITOR_ROOT, "public", href)), `${href} is not on disk`);
+      // a face is fetched without credentials — a preload that omits crossorigin is fetched twice
+      assert.ok(node.hasAttribute("crossorigin"), `${href} preloads without crossorigin`);
+      assert.equal(node.getAttribute("type"), "font/woff2");
+    }
+  });
+});

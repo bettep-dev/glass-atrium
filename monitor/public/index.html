@@ -22,6 +22,9 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="48x48" href="/assets/favicon/favicon-48x48.png" />
 <link rel="apple-touch-icon" href="/assets/favicon/apple-touch-icon.png" />
+<!-- The two faces the first paint draws with, fetched while the page loads: text is laid out once, in its own face, instead of in the fallback first and again when the face arrives -->
+<link rel="preload" as="font" type="font/woff2" crossorigin href="assets/vendor/npm/pretendard@1.3.9/PretendardVariable.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="assets/vendor/npm/@fontsource-variable/jetbrains-mono@5.3.1/jetbrains-mono-latin-wght-normal.woff2" />
 <!-- Pretendard + JetBrains Mono @font-face rules over the vendored woff2 files -->
 <link rel="stylesheet" href="styles/fonts.css" />
 <link rel="stylesheet" href="styles/tokens.css?v=18" />
