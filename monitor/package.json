@@ -44,12 +44,16 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@mermaid-js/layout-elk": "0.2.3",
     "@types/archiver": "^7.0.0",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^24.12.2",
     "@types/pg": "^8.20.0",
     "esbuild": "^0.28.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "marked": "^16.4.2",
     "prisma": "^7.8.0",
     "qrcode-generator": "2.0.4",
