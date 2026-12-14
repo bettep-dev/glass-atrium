@@ -1,11 +1,17 @@
 // Screen 01 — Dashboard: triage. The Needs you alarm list + one status card of four stats + the week panels;
 // answers only "does anything need me, is the harness healthy" and links every other question to its owning screen.
 // Harness facts come from the shell fold (prop) as the single source — the screen does not re-read the harness stores.
-const { useState: useStateD, useEffect: useEffectD, useRef: useRefD, useCallback: useCallbackD } = React;
+import {
+  AbsentValue, AlarmRow, AlertCard, Badge, Card, DayTokens, FreshnessStamp, HeadStatus, INITIAL_REGION_STATE, Icon,
+  LAST_KNOWN_TEXT, LOW_N_MIN, Link, LoadingPlaceholder, MachineString, NoWrap, OUTCOME_BREAKAGE_CRIT_SHARE,
+  OUTCOME_OPEN_CAVEAT_WARN_SHARE, PageErrorBanner, PageHeader, RESULT_META, RefreshButton, RetryButton, SplitRow, Stack,
+  StatNotes, StatRow, ToneGlyph, TypeScaleStyle, formatDayRange, formatDecimal, formatInt, formatKstDay, formatPct,
+  formatSpendMultiple, formatSpendSoFar, formatUsdCompact, getErrorCopy, getFetchError, getHeldCause,
+  getMoneyColumnFormat, getNoticePointer, getRegionSummary, getRegionView, getSharedFailure, getWriterCount,
+  getWriterTotal, putRegionData, putRegionFailure, putRegionRequest, resolveOutcomeRate, resolveResultMeta,
+} from "../ui.js";
 
-// Number formatting — consumes the shared ui.jsx SoT (ui.js loads before dashboard.js → window.UI available).
-const formatUsdCompact = window.UI.formatUsdCompact;
-const formatInt = window.UI.formatInt;
+const { useState: useStateD, useEffect: useEffectD, useRef: useRefD, useCallback: useCallbackD } = React;
 
 // Update control constants (P3-T4) — poll interval · stale cutoff · endpoints.
 // UPDATE_STALE_MS mirrors the server routes/dashboard.ts DEFAULT_STALE_MS (30 min) — the client stale verdict
@@ -43,9 +49,6 @@ const SPEND_BASELINE_DAYS = 7;
 const SEVERITY_RANK = { crit: 3, warn: 2, info: 1, neutral: 0 };
 
 function ScreenDashboard({ onNav, harness, onRetryHarness }) {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner, MachineString, INITIAL_REGION_STATE, getRegionSummary,
-  } = window.UI;
 
   const [costState,      setCostState]      = useStateD(INITIAL_REGION_STATE);
   const [agentsState,    setAgentsState]    = useStateD(INITIAL_REGION_STATE);
@@ -211,7 +214,6 @@ const NO_SHARED_SOURCES = Object.freeze([]);
 // ≥2 sources failing on one cause (stats + week panels, unloaded or held) → one page banner carries the only Retry
 // panels on another cause keep their own Retry → the stats' banner still stands without them
 function getPageSharedFailure(stats, panels = []) {
-  const { getSharedFailure } = window.UI;
   const statEntries = stats.map((stat) => ({ source: stat.source, error: stat.error }));
   return getSharedFailure([...statEntries, ...panels]) ?? getSharedFailure(statEntries);
 }
@@ -241,7 +243,6 @@ function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob })
 
 // one alarm row — the amount-first title, an optional detail, then a Link to the owning page or the row's own control (children)
 function AlarmLaneRow({ alarm, onNav, children }) {
-  const { AlarmRow, Link } = window.UI;
   const actions = children || alarm.target ? (
     <>
       {children}
@@ -267,7 +268,6 @@ const RESULTS_STAT_POINTER = 'the Failed or blocked stat above';
 
 // spec 44084 §9 — one card, four stats (label, value, one context line); every counting rule and window behind one ⓘ
 function StatusCard({ stats, onRetry, sharedSources = NO_SHARED_SOURCES }) {
-  const { Card, StatRow, StatNotes } = window.UI;
   const noted = stats.filter((stat) => stat.notes?.length > 0);
   const items = stats.map((stat) => buildStatItem(stat, { onRetry, isRetryShared: sharedSources.includes(stat.source) }));
   return (
@@ -296,10 +296,9 @@ function getStatLabel(stat) {
 
 // the one visible line: the builder's context or a banner pointer; the stat's own Retry rides it
 function getStatContext(stat, { onRetry, isRetryShared }) {
-  const { DayTokens, HeadStatus, RetryButton } = window.UI;
   const isCovered = isRetryShared && stat.error != null;
   // a banner-carried outage is stated once, above → the value reads Not loaded, the line is the pointer alone
-  const text = isCovered && stat.status === 'error' ? window.UI.getNoticePointer() : stat.context;
+  const text = isCovered && stat.status === 'error' ? getNoticePointer() : stat.context;
   const hasRetry = Boolean(stat.canRetry) && !isRetryShared;
   if (!text && !hasRetry) return null;
   const line = <DayTokens>{text}</DayTokens>;
@@ -320,7 +319,6 @@ function getStatContext(stat, { onRetry, isRetryShared }) {
 const FIRING_TONES = new Set(['warn', 'crit']);
 
 function StatValue({ stat }) {
-  const { AbsentValue, ToneGlyph } = window.UI;
   if (stat.absent) return <AbsentValue kind={stat.absent}/>;
   const figure = <span className={`whitespace-nowrap${stat.isBusy ? ' opacity-70' : ''}`}>{stat.value}</span>;
   if (!FIRING_TONES.has(stat.tone) || stat.isContextTripped) return figure;
@@ -329,7 +327,6 @@ function StatValue({ stat }) {
 
 // the card's one ⓘ — each stat's notes led by its label
 function buildStatNote(stat) {
-  const { DayTokens } = window.UI;
   return { key: stat.id, label: getStatLabel(stat), info: <DayTokens>{stat.notes.join(' ')}</DayTokens> };
 }
 
@@ -338,14 +335,14 @@ function buildStatNote(stat) {
 function WeekRow({ spendState, outcomesState, heatmapState, onRetrySpend, onRetryHeatmap, sharedSources = NO_SHARED_SOURCES }) {
   return (
     <>
-      <window.UI.SplitRow ratio={hasHourGridSlot(heatmapState) ? 'rest:content' : '1:1'}>
+      <SplitRow ratio={hasHourGridSlot(heatmapState) ? 'rest:content' : '1:1'}>
         <WeekPanel id="dash-week-results" title="Task results" state={outcomesState} source="task results"
           note={`${OUTCOME.COUNTING_NOTE} ${RESULTS_PANEL_NOTE}`} isRetryShared={sharedSources.includes('task results')}
           render={(data) => <ResultPanel panel={buildResultPanel(data)}/>}/>
         <WeekPanel id="dash-week-hours" title="Runs by hour" state={heatmapState} source="runs by hour"
           note={(data) => <HourGridNote grid={data ? buildHourGrid(data) : null}/>} onRetry={onRetryHeatmap} isRetryShared={sharedSources.includes('runs by hour')}
           render={(data) => <HourGrid grid={buildHourGrid(data)}/>}/>
-      </window.UI.SplitRow>
+      </SplitRow>
       <WeekPanel id="dash-week-spend" title="Spend per day" state={spendState} source="daily spend" onRetry={onRetrySpend}
         isRetryShared={sharedSources.includes('daily spend')}
         render={(data) => <SpendStrip strip={buildSpendStrip(data.points)}/>}/>
@@ -364,14 +361,13 @@ function hasHourGridSlot(state) {
 // a panel without onRetry shares its source with a stat → the stat speaks for the failure, the panel only points to it
 // note: a sentence, or (data | null) → the drawer body, so a fact read from the payload joins the method it qualifies
 function WeekPanel({ id, title, state, source, onRetry, render, note = null, isRetryShared = false }) {
-  const { Card, LoadingPlaceholder, Stack } = window.UI;
   const view = getPanelView(state);
   const hasData = view === 'ready' || view === 'held';
   const info = note && (typeof note === 'function' ? note(hasData ? state.data : null) : <p className="fs-body">{note}</p>);
   // a held reading says Last known in plain words beside the title, never a badge (spec 44084 §3)
   return (
     <section id={id} aria-label={title} aria-busy={state.busy ? 'true' : undefined}>
-      <Card title={title} sub={view === 'held' ? window.UI.LAST_KNOWN_TEXT : null} info={info}>
+      <Card title={title} sub={view === 'held' ? LAST_KNOWN_TEXT : null} info={info}>
         <Stack gap="list">
           {view === 'loading' && <LoadingPlaceholder label={title.toLowerCase()}/>}
           <PanelFailure id={id} view={view} state={state} source={source} onRetry={onRetry} isRetryShared={isRetryShared}/>
@@ -384,18 +380,17 @@ function WeekPanel({ id, title, state, source, onRetry, render, note = null, isR
 
 // held data whose latest read failed → 'held', the same last-known rule markHeldStat applies to the stats
 function getPanelView(state) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   return view === 'ready' && state.error != null ? 'held' : view;
 }
 
 // a failure the page banner carries points up to it → one cause, one Retry
 // held → the head already says Last known and names the panel, so the body is one bare line
 function PanelFailure({ id, view, state, source, onRetry, isRetryShared }) {
-  const { AlertCard, RetryButton, getErrorCopy } = window.UI;
   if (view !== 'error' && view !== 'held') return null;
   if (!onRetry || isRetryShared) {
     const lead = view === 'held' ? "Couldn't refresh" : 'Not loaded';
-    return <p className="fs-meta text-dim">{window.UI.getNoticePointer(lead, isRetryShared ? undefined : RESULTS_STAT_POINTER)}</p>;
+    return <p className="fs-meta text-dim">{getNoticePointer(lead, isRetryShared ? undefined : RESULTS_STAT_POINTER)}</p>;
   }
   const retry = <RetryButton onRetry={onRetry} isBusy={state.busy} isInline focusTargetId={id}/>;
   if (view === 'held') return <AlertCard tone="neutral" surface="bare" title="Couldn't refresh." actions={retry}/>;
@@ -407,14 +402,14 @@ function PanelFailure({ id, view, state, source, onRetry, isRetryShared }) {
 // no span (a payload without window dates) → the count alone
 function SpanLine({ span, children }) {
   if (span == null) return <p className="fs-meta text-dim">{children}</p>;
-  return <p className="fs-meta text-dim"><window.UI.DayTokens>{span}</window.UI.DayTokens>{children != null && <> · {children}</>}</p>;
+  return <p className="fs-meta text-dim"><DayTokens>{span}</DayTokens>{children != null && <> · {children}</>}</p>;
 }
 
 // the server zero-fills each day → no points at all means no window to state
 function SpendStrip({ strip }) {
   if (strip.bars.length === 0) return <p className="fs-meta text-dim">No spend recorded</p>;
   const max = Math.max(...strip.bars.map((bar) => bar.cost)) || 1;
-  const formatCost = window.UI.getMoneyColumnFormat(strip.bars.map((bar) => bar.cost));
+  const formatCost = getMoneyColumnFormat(strip.bars.map((bar) => bar.cost));
   return (
     <>
       <SpanLine span={strip.span}/>
@@ -438,7 +433,6 @@ function SpendStrip({ strip }) {
 // a result's bar is a quantity → the data colour; the label word (ui.jsx RESULT_META) names the result
 // the breakage group under the result rows → a block gap marks the boundary
 function ResultPanel({ panel }) {
-  const { Stack } = window.UI;
   const subLine = <SpanLine span={panel.span}>{formatInt(panel.writerTotal)} task results</SpanLine>;
   if (panel.writerTotal <= 0) return subLine;
   return (
@@ -448,7 +442,7 @@ function ResultPanel({ panel }) {
         <ul className="flex flex-col gap-list">
           {panel.rows.map((row) => (
             <li key={row.result} className="dash-result-row gap-label-inline fs-body">
-              <span>{window.UI.resolveResultMeta(row.result).label}</span>
+              <span>{resolveResultMeta(row.result).label}</span>
               <div aria-hidden="true">
                 <div className="dash-result-fill text-data" style={{ width: `${(row.count / panel.writerTotal) * 100}%` }}/>
               </div>
@@ -465,10 +459,9 @@ function ResultPanel({ panel }) {
 
 // the whole row is one Link (spec 44084 §9.1) → name left, count and the Link's arrow right
 function BreakageAgents({ agents }) {
-  const { Link } = window.UI;
   if (agents.length === 0) return <p className="fs-meta text-dim">No agent had a failed or blocked run.</p>;
   return (
-    <window.UI.Stack gap="list">
+    <Stack gap="list">
       <h3 className="fs-meta text-dim">Most failed or blocked</h3>
       <ul className="flex flex-col gap-list">
         {agents.map((row) => (
@@ -482,7 +475,7 @@ function BreakageAgents({ agents }) {
           </li>
         ))}
       </ul>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -533,7 +526,6 @@ function HourGrid({ grid }) {
 
 // the ⓘ drawer — the basis and the window's date count; the weekday fold once the payload names a doubled weekday
 function HourGridNote({ grid }) {
-  const { NoWrap } = window.UI;
   return (
     <>
       <p className="fs-body">{HOUR.GRID_BASIS}{grid?.dateCount ? ` Covers ${grid.dateCount} calendar dates.` : ''}</p>
@@ -585,11 +577,10 @@ function getDrillClick(target, onNav) {
 // 0. Update control — renders the self-update notice as a compact 3-state toolbar badge (replaces the old full-width card).
 //   Single atomic apply: yellow "Update available <target>" (click) → updating (spinner) → green "✓ <version>" (persistent
 //   resting). Driven by polling availability (/api/dashboard/update-status) + update-job (/api/dashboard/update-job) ·
-//   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (window.UI.Badge) — only tone/leading icon/text/interaction
+//   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
 //   change per state (not a colour-only signal: the leading Icon dual-encodes shape+color). An in-progress job past the heartbeat is stalled →
 //   degrades to failed (crit, click = retry) (no permanent spinner). A non-actionable verdict (unknown/source-dev) + no job → null (no signal).
 function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
-  const { Icon, Badge } = window.UI;
   const [phase,       setPhase]       = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
   const [actionError, setActionError] = useStateD(null);    // { message, canRetry } | null (mutation error → failed)
 
@@ -798,7 +789,7 @@ function describePartState(count, isDown) {
 // the Task results stat's rule, worded: the tripped line's share and its count — the thresholds stay behind the stat's ⓘ
 function buildOutcomeAlarm({ outcomesState }) {
   if (outcomesState?.data == null) return null;
-  const rate = window.UI.resolveOutcomeRate(outcomesState.data);
+  const rate = resolveOutcomeRate(outcomesState.data);
   if (!FIRING_TONES.has(rate.tone)) return null;
   const isCrit = rate.tone === 'crit';
   const count = isCrit ? rate.breakage : rate.openCaveats;
@@ -896,7 +887,6 @@ const UNREAD_LINE = Object.freeze({ tone: 'unknown', isContextTripped: true });
 // the failed refresh → the line's title and the card's ⓘ · shared freshness rule → a held warn/crit keeps its alarm, a held all-clear reads unknown
 function markHeldStat(stat, state) {
   if (stat.status === 'loading' || stat.status === 'error' || state?.error == null) return stat;
-  const { LAST_KNOWN_TEXT, getHeldCause } = window.UI;
   const isAlarm = FIRING_TONES.has(stat.tone);
   const cause = getHeldCause(stat.source);
   return {
@@ -956,7 +946,7 @@ function getHarnessVerdict(harness, isPartlyUnread, coverage) {
 // the held line's shape → the state alone on the line, every unread source in the title and the ⓘ note
 function describeUnread(harness, lostCount) {
   const sources = harness.unreadSources.join(' · ');
-  if (lostCount === 0) return { context: window.UI.LAST_KNOWN_TEXT, cause: window.UI.getHeldCause(sources) };
+  if (lostCount === 0) return { context: LAST_KNOWN_TEXT, cause: getHeldCause(sources) };
   const context = `${formatInt(lostCount)} not read`;
   return { context, cause: `${context} — couldn't read ${sources}` };
 }
@@ -978,7 +968,7 @@ function joinPartNames(names) {
 // before the first read → loading; a failure with no data → failed; anything else → null, the builder reads the data
 // a cold error stays 'error' through its Retry (getRegionView) → the focused Retry never becomes a loader
 function buildPendingStat(base, state) {
-  const view = state ? window.UI.getRegionView(state) : 'loading';
+  const view = state ? getRegionView(state) : 'loading';
   if (view === 'loading') return { ...base, status: 'loading', tone: 'neutral', value: null, context: null };
   if (view === 'error') return buildFailedStat(base, state.error);
   return null;
@@ -986,7 +976,7 @@ function buildPendingStat(base, state) {
 
 // the shared error copy on the stat's own line; what to do next and the raw answer ride the card's ⓘ
 function buildFailedStat(base, error) {
-  const copy = window.UI.getErrorCopy(error, base.source);
+  const copy = getErrorCopy(error, base.source);
   return {
     ...base, ...UNREAD_LINE, status: 'error', value: null, absent: 'not-loaded', context: copy.sentence,
     notes: [copy.next, copy.detail].filter(Boolean), error, canRetry: true,
@@ -1000,7 +990,7 @@ function buildOutcomeStat(outcomesState) {
   };
   const pending = buildPendingStat(base, outcomesState);
   if (pending) return pending;
-  const rate = window.UI.resolveOutcomeRate(outcomesState.data);
+  const rate = resolveOutcomeRate(outcomesState.data);
   const trend = describeOutcomeTrend(rate, outcomesState.data?.prior_window);
   return {
     ...base, status: OUTCOME.STAT_STATUS[rate.status], tone: rate.tone,
@@ -1046,7 +1036,6 @@ function describeOutcomeContext(rate) {
 
 // the alert lines and the caveat share → behind ⓘ, beside the counting rule
 function describeOutcomeLines(rate) {
-  const { LOW_N_MIN, OUTCOME_BREAKAGE_CRIT_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE } = window.UI;
   if (rate.status === 'low-n') return [`Needs ${LOW_N_MIN} task results to judge.`];
   if (!OUTCOME.JUDGED.has(rate.status)) return [];
   const caveats = `Open caveats ${getSharePct(rate.openCaveats, rate.writerTotal)} (${formatInt(rate.openCaveats)})`;
@@ -1059,27 +1048,27 @@ function describeOutcomeLines(rate) {
 // shares, never counts → a busier week at the same failure rate reads level
 function describeOutcomeTrend(rate, prior) {
   if (!prior || !OUTCOME.JUDGED.has(rate.status)) return null;
-  const priorRange = window.UI.formatDayRange(prior);
-  const priorRate = window.UI.resolveOutcomeRate(prior);
+  const priorRange = formatDayRange(prior);
+  const priorRate = resolveOutcomeRate(prior);
   if (!OUTCOME.JUDGED.has(priorRate.status)) return `No comparison — too few task results in ${priorRange}`;
   const points = (rate.breakage / rate.writerTotal - priorRate.breakage / priorRate.writerTotal) * 100;
-  const change = Math.abs(points) < 0.05 ? 'Level' : `${points > 0 ? 'Up' : 'Down'} ${window.UI.formatDecimal(Math.abs(points))} pts`;
+  const change = Math.abs(points) < 0.05 ? 'Level' : `${points > 0 ? 'Up' : 'Down'} ${formatDecimal(Math.abs(points))} pts`;
   return `${change} since ${formatDay(prior.period_end)} vs ${getSharePct(priorRate.breakage, priorRate.writerTotal)} in ${priorRange}`;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // server-anchored YYYY-MM-DD → MM-DD; never re-derived from the browser clock
-const formatDay = window.UI.formatKstDay;
+const formatDay = formatKstDay;
 
 function formatAlertLine(share) {
-  return window.UI.formatPct(share * 100);
+  return formatPct(share * 100);
 }
 
 // headline share without its counts → the value stays on one line; the counts ride the context line
 // callers pass a writer total past the low-n gate → the denominator is never 0
 function getSharePct(numerator, denominator) {
-  return window.UI.formatPct((numerator / denominator) * 100);
+  return formatPct((numerator / denominator) * 100);
 }
 
 // stat 3 — fleet. headline = suspended agents from the circuit-breaker summary; an unloaded breaker is unavailable, never 0
@@ -1157,13 +1146,12 @@ function describeSpendTrend(harness) {
   if (change === 0) return `Level with ${comparand}`;
   // a rise of 100% or more is a multiple (spec 44084 §2.1) → no three-digit percentage
   if (ratio >= 2) return `${ratio.toFixed(1)}\u00d7 yesterday by this time (${formatUsdCompact(prior)})`;
-  return `${change > 0 ? 'Up' : 'Down'} ${window.UI.formatPct(Math.abs(change))} on ${comparand}`;
+  return `${change > 0 ? 'Up' : 'Down'} ${formatPct(Math.abs(change))} on ${comparand}`;
 }
 
 // amount first (spec 44084 §3.4) — the verdict trips on the larger of so-far and pace → the title names that leg,
 // the detail its multiple of the 7-day average
 function describeSpendAlarm(spend) {
-  const { formatSpendSoFar, formatSpendMultiple } = window.UI;
   const soFar = formatSpendSoFar(spend.today);
   const isPaceLed = spend.pace >= spend.today;
   const judged = isPaceLed ? spend.pace : spend.today;
@@ -1196,12 +1184,12 @@ function toHarnessRegion(harness) {
 // known results always get a row, zero included → an absent Failed reads as none, not as missing
 function buildResultPanel(data) {
   const byResult = new Map((data?.by_result ?? []).map((row) => [row.result, row]));
-  const order = Object.keys(window.UI.RESULT_META);
+  const order = Object.keys(RESULT_META);
   const results = [...order, ...[...byResult.keys()].filter((result) => !order.includes(result))];
-  const rows = results.map((result) => ({ result, count: window.UI.getWriterCount(byResult.get(result)) }));
+  const rows = results.map((result) => ({ result, count: getWriterCount(byResult.get(result)) }));
   const start = data?.prior_window?.period_end;
   return {
-    rows, writerTotal: window.UI.getWriterTotal(data), agents: getBreakageAgents(data?.by_agent_result),
+    rows, writerTotal: getWriterTotal(data), agents: getBreakageAgents(data?.by_agent_result),
     span: start ? `${formatDay(start)} – today` : null,
   };
 }
@@ -1213,7 +1201,7 @@ function getBreakageAgents(rows) {
   const counts = new Map();
   for (const row of rows ?? []) {
     if (!BREAKAGE.RESULTS.includes(row.result)) continue;
-    counts.set(row.agent, (counts.get(row.agent) ?? 0) + window.UI.getWriterCount(row));
+    counts.set(row.agent, (counts.get(row.agent) ?? 0) + getWriterCount(row));
   }
   return [...counts].filter(([, count]) => count > 0)
     .sort(([agentA, countA], [agentB, countB]) => countB - countA || agentA.localeCompare(agentB))
@@ -1277,13 +1265,12 @@ function readUpdateJob(jobState) {
 // ── Pure helpers ──
 async function fetchJson(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
 // one region read → resolves true only when its answer arrived (an abort or failure is false)
 function runFetch(url, setter, request) {
-  const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
   setter((state) => putRegionRequest(state, url, request));
   return fetchJson(url, request.signal)
     .then((data) => {
