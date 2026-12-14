@@ -537,6 +537,15 @@ from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinn
     _get_horizon_reports,
     _is_iso_date as _is_iso_date,
 )
+from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pinned above
+    _UNADJUDICATED_BACKFILL_LOG as _UNADJUDICATED_BACKFILL_LOG,
+    _CYCLE_PROCESS_PATHS as _CYCLE_PROCESS_PATHS,
+    _parse_process_listing,
+    _get_ancestor_pids,
+    _get_lock_holder_pid,
+    _find_live_cycle_pid,
+    _write_backfill_line,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -5641,11 +5650,9 @@ def backfill_auth_mislabeled_proposals(
 # rows written before the label existed, plus the updater's unlanded rows. Writes status
 # only, so the stored actor survives; every gate before the first connection needs none.
 _UNADJUDICATED_BACKFILL_PAGE_SIZE = 500
-_UNADJUDICATED_BACKFILL_LOG = "[daemon-cycle] unadjudicated backfill"
 _INSTALL_DB_NAME = "glass_atrium"
 _OPERATOR_ACTOR = "monitor-user"
 _UPDATER_RESOLVED_GAP_ACTOR = "updater-resolved-gap"
-_CYCLE_PROCESS_PATHS = ("autoagent/daemon-cycle.sh", "autoagent/daemon_cycle.py")
 _UNADJUDICATED_SELECT_SQL = (
     "SELECT id, rationale, reviewed_by FROM core.autoagent_proposals "
     "WHERE status = 'rejected' AND id > %s ORDER BY id LIMIT %s"
@@ -5729,46 +5736,6 @@ def _get_process_listing() -> dict[int, tuple[int, str]] | None:
     return _parse_process_listing(proc.stdout)
 
 
-def _parse_process_listing(stdout: str) -> dict[int, tuple[int, str]] | None:
-    listing: dict[int, tuple[int, str]] = {}
-    for line in stdout.splitlines():
-        if not line.strip():
-            continue
-        fields = line.split(None, 2)
-        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
-            _write_backfill_line(f"deferred — ps listing unparseable: {line[:80]!r}")
-            return None
-        listing[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) > 2 else "")
-    return listing
-
-
-def _get_ancestor_pids(listing: dict[int, tuple[int, str]]) -> set[int] | None:
-    """This process and every ancestor the listing names; None when it lacks this process."""
-    pid = os.getpid()
-    if pid not in listing:
-        return None
-    chain: set[int] = set()
-    while pid in listing and pid not in chain:
-        chain.add(pid)
-        pid = listing[pid][0]
-    return chain
-
-
-def _get_lock_holder_pid(pid_file: Path) -> int | None:
-    try:
-        text = pid_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return int(text) if text.isdigit() else None
-
-
-def _find_live_cycle_pid(listing: dict[int, tuple[int, str]], ancestors: set[int]) -> int | None:
-    for pid, (_ppid, args) in sorted(listing.items()):
-        if pid not in ancestors and any(path in args for path in _CYCLE_PROCESS_PATHS):
-            return pid
-    return None
-
-
 def _relabel_unadjudicated_rows(conn: object) -> int:
     """Keyset-page the 'rejected' rows by id and relabel the targets; returns the count."""
     update_sql = (
@@ -5816,10 +5783,6 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
         return ExitCode.BACKFILL_RECORD_FAILED
     _write_backfill_line(f"committed — {relabeled} row(s) relabeled unadjudicated")
     return 0
-
-
-def _write_backfill_line(message: str) -> None:
-    sys.stderr.write(f"{_UNADJUDICATED_BACKFILL_LOG}: {message}\n")
 
 
 # -- single-proposal regen + validity gate (accept path) --------------------
