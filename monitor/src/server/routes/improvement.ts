@@ -336,7 +336,7 @@ interface LearningLogStatusDbRow {
   count: bigint;
 }
 
-// Opening literal of daemon_cycle.py APPLY_CAP_REASON_TEMPLATE, stamped onto
+// Opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, stamped onto
 // last_transition_reason by drop_apply_capped_patterns. It is the only marker that
 // separates a repeat-apply cap from any other terminal 'rejected' transition, so the
 // count keys on it rather than on status alone.
@@ -375,7 +375,7 @@ interface ApplyCapDbRow {
 // on ImprovementLoopSuppressionState (types/improvement.ts).
 
 // Opening literals of the daemon's last_transition_reason stamps
-// (daemon_cycle.py APPLY_CAP_REASON_TEMPLATE / REJECT_STREAK_REASON_TEMPLATE /
+// (daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE / REJECT_STREAK_REASON_TEMPLATE /
 // NON_AUTO_FIXABLE_REASON / REVERTED_SNOOZE_REASON).
 // Hardcoded rather than derived: a daemon rewording must surface as a bucket
 // dropping to zero, not as a silently tracked rename.
@@ -542,7 +542,7 @@ interface ProseOnlyAddAgentDbRow {
   count: bigint;
 }
 
-// pre_verify_axes passenger key written by daemon_cycle.py PROSE_ONLY_ADD_AXIS_KEY.
+// pre_verify_axes passenger key, daemon_cycle_parts/pre_verify_text.py PROSE_ONLY_ADD_AXIS_KEY.
 const PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add";
 
 // Stated on the payload rather than left to the reader: the verdict is derived from

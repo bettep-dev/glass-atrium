@@ -431,7 +431,7 @@ ga_claude_auth_env_lib() { printf '%s\n' "${GA_DIR}/scripts/lib/claude-auth-env.
 # Anthropic credential in the install shell cannot SHADOW the rendered OAuth token (the false-401 root
 # cause). On failure it emits an ACTIONABLE stderr message disambiguating token-absent from token-
 # rejected — never printing the token value. The probe output is scanned for
-# the daemon_cycle.py auth signatures (401/403 / "Invalid authentication credentials" / "Failed to
+# the autoagent/daemon_cycle_parts auth signatures (401/403 / "Invalid authentication credentials" / "Failed to
 # authenticate") so a non-zero-masking CLI that still 401s is caught. Output is otherwise DISCARDED
 # (never logged) — it could echo the rejected credential. The probe is BOUNDED by run_with_timeout
 # (GA_AUTH_SELFTEST_TIMEOUT_SECS, default 30s) so a hung CLI on this menu hot path cannot stall the
@@ -511,7 +511,7 @@ headless_auth_selftest() {
 
   # SELF-TEST FAILURE = a non-zero probe exit (a non-zero `claude -p` OR a run_with_timeout expiry,
   # exit 124) OR a rc-0-masking 401/credential signature in the body (the CLI can exit 0 while
-  # reporting an API error in-band; matches the daemon_cycle.py _HAIKU_AUTH_PATTERNS set). Consolidated
+  # reporting an API error in-band; matches the autoagent/daemon_cycle_parts _HAIKU_AUTH_PATTERNS set). Consolidated
   # so the diagnostic disambiguation below runs for BOTH failure modes before the single return 1.
   local failed=0
   if [[ "${probe_rc}" -ne 0 ]]; then

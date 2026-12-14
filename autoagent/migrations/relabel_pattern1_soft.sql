@@ -22,7 +22,7 @@
 -- Signature safety (G2): pattern_label is a DISPLAY column. core.learning_log
 -- pattern_signature (the daemon _FAIL_COUNT prefix-match target) is NOT touched, so
 -- the anti-fossil gates keep matching the stable FAIL anchor. The companion
--- _covers_pattern_label anchor-canon (daemon_cycle.py) keeps FAIL-intake covering the
+-- _covers_pattern_label anchor-canon (daemon_cycle_parts/pattern_labels.py) keeps FAIL-intake covering the
 -- now-SOFT stored proposal_label, so reject-streak / non-auto-fixable terminalization
 -- still fires post-relabel (no re-emit regression — V1).
 --

@@ -807,7 +807,7 @@ class MergeCandidateGateTest(unittest.TestCase):
         self.assertIn("forged via axis key", line)
 
     def test_flatten_log_field_covers_every_python_whitespace_terminator(self) -> None:
-        # Unit-level pin for the shared sanitizer. It is defined in daemon_cycle
+        # Unit-level pin for the shared sanitizer. It is defined in daemon_cycle_parts
         # (beside redact_secrets, its peer boundary scrubber) and tested here,
         # beside the consumer whose forging window motivated it.
         flatten = em.dc.flatten_log_field

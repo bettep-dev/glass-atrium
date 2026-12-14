@@ -60,7 +60,7 @@ setup() {
   # GA_DIR resolves the Stage-A scripts (render + env lib); GA_ROOT anchors the sandbox secrets file.
   GA_DIR="${GA}"
   GA_ROOT="${SANDBOX}"
-  # the daemon_cycle.py auth-signature set, verbatim from the launcher.
+  # the autoagent/daemon_cycle_parts auth-signature set, verbatim from the launcher.
   AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
   # point the self-test at the REAL env lib so the render→load→probe chain runs end-to-end.
   GA_AUTH_ENV_LIB="${GA}/scripts/lib/claude-auth-env.sh"

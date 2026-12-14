@@ -37,7 +37,7 @@ const SUITE_MARKER = `impr-parked-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Verbatim opening literal of daemon_cycle.py APPLY_CAP_REASON_TEMPLATE. Hardcoded
+// Verbatim opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE. Hardcoded
 // here on purpose: if the daemon's stamp changes, this suite must go red rather than
 // silently track the route's own copy of the prefix.
 const CAP_REASON =
