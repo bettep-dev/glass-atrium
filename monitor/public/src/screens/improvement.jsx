@@ -758,7 +758,7 @@ function TrendCardI({ state, aggregate, failures, onRetry }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.trend}>
 				<CardHead title="Verified vs rejected" />
-				<window.UI.EmptyState message="Not enough scored cycles to chart yet" />
+				<window.UI.EmptyState icon="chart-line" message="Not enough scored cycles to chart yet" hint="The chart draws once two cycles carry a score." />
 			</div>
 		);
 	}
@@ -1047,7 +1047,8 @@ function KanbanCardI({
 					<LoadingPlaceholder label="suggestions" className="flex-1" />
 				</div>
 			) : isBoardEmpty ? (
-				<window.UI.EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"} />
+				<window.UI.EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"}
+					hint={hasNoCycleI(stats) ? "The first improvement cycle has not run." : "The next improvement cycle adds its suggestions here."} />
 			) : (
 				<div className="flex flex-col gap-block p-card-pad">
 					{awaitingRows.length > 0 ? (
@@ -1119,9 +1120,11 @@ function KanbanColumnI({
 	// both lanes cap at the M slot → their show-all feet line up across the grid
 	const { rows: cappedRows, hiddenCount } = getSlotRows(rows, "M");
 	const shown = isExpanded ? rows : cappedRows;
-	// an empty lane says so in one line (the shared EmptyState atom), no line on what would fill it
+	// an empty lane takes the shared EmptyState structure: what is missing, then what would fill it
 	const emptyMessage =
 		column.key === "applied" ? "Nothing applied yet" : "Nothing rejected";
+	const emptyHint =
+		column.key === "applied" ? "A suggestion moves here once it is applied." : "A rejected suggestion moves here.";
 	return (
 		<div className="flex flex-col min-w-0 gap-label">
 			<div className="flex flex-col gap-stack">
@@ -1145,7 +1148,7 @@ function KanbanColumnI({
 			</div>
 			<div className="flex flex-col gap-list">
 				{rows.length === 0 ? (
-					<EmptyState message={emptyMessage} />
+					<EmptyState message={emptyMessage} hint={emptyHint} />
 				) : isCompact ? (
 					<RejectedCompactListI rows={shown} onRowClick={onRowClick} />
 				) : (
@@ -1878,7 +1881,7 @@ function HeldCauseRowsI({ view, bucket, rows, isHumanCause }) {
 function LedgerPlainRowsI({ rows }) {
 	if (rows.length === 0) {
 		return (
-			<window.UI.EmptyState message="Counted, but no row came back within the read limit" />
+			<window.UI.EmptyState message="No row within the read limit" hint="Counted, but no row came back within the read limit." />
 		);
 	}
 	return (
@@ -1911,7 +1914,8 @@ function LedgerSectionHeadI({ label, basis, count, title }) {
 	);
 }
 
-// one dim line under a section head — what the head no longer explains
+// one dim line under a section head — a reading of this window's data (on how many days cycles ran).
+// What a section or a column means is a definition → the card's ⓘ (LEDGER_TERMS_I), never a line on the face.
 function LedgerHeadLineI({ children }) {
 	return <p className="fs-meta text-dim mb-stack">{children}</p>;
 }
@@ -1926,7 +1930,6 @@ function LedgerInertSectionI({ rows }) {
 				<window.UI.DisclosureChevron />
 				<LedgerSectionHeadI label="Inert" basis="last 7 days" count={rows.length} />
 			</summary>
-			<LedgerHeadLineI>The loop skips these at intake every cycle.</LedgerHeadLineI>
 			<InertLabelRowsI groups={getPatternGroupsI(rows)} />
 		</details>
 	);
@@ -2007,7 +2010,15 @@ function LedgerFooterI({ total }) {
 	return <div className="card-foot">{`${formatIntI(total)} patterns, all time`}</div>;
 }
 
-// "How this is counted" drawer — each recurring cause's remedy, the declined count and the figures' gates.
+// what the two candidate sections and the count column mean — the same in every state of the card
+const LEDGER_TERMS_I = [
+	{ label: "Live", desc: "Patterns the loop can still propose a fix for." },
+	{ label: "Inert", desc: "The loop skips these at intake every cycle." },
+	{ label: "×N", desc: "Times seen, all time." },
+];
+
+// "How this is counted" drawer — the sections' and the count column's meaning, each recurring cause's remedy,
+// the declined count and the figures' gates.
 // declined = every rejected pattern row — wider than the Held head (rejected rows with a transition cause)
 function LedgerNotesI({ suppression, declined }) {
 	// held remedies sit under their names on the face → only the recurring causes' remedies live here
@@ -2017,6 +2028,11 @@ function LedgerNotesI({ suppression, declined }) {
 	const offRegistry = Number(suppression?.off_registry_parked ?? 0);
 	return (
 		<div className="flex flex-col gap-list fs-body">
+			{LEDGER_TERMS_I.map((term) => (
+				<p key={term.label}>
+					<span className="text-ink font-semibold">{term.label}</span> — {term.desc}
+				</p>
+			))}
 			{[...causes.values()].map((b) => (
 				<p key={b.cause}>
 					<span className="text-ink font-semibold">{b.label}</span> — {b.hint}
@@ -2352,7 +2368,7 @@ function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.changeSummary}>
 				<CardHead title="Applied changes" />
-				<window.UI.EmptyState message="No improvement cycles recorded yet" />
+				<window.UI.EmptyState message="No improvement cycles recorded yet" hint="The first recorded cycle lists its applied changes here." />
 			</div>
 		);
 	}
@@ -2544,24 +2560,18 @@ function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures 
 
 // Live zone — proposal-eligible rows only, card kept when empty (held still reads) · same-title rows grouped, each led by its agent.
 function LedgerLiveSectionI({ rows, maxFreq, onRowClick }) {
-	const head = (
-		<>
-			<LedgerSectionHeadI label="Live" basis="last 7 days" count={rows.length} />
-			<LedgerHeadLineI>Patterns the loop can still propose a fix for.</LedgerHeadLineI>
-		</>
-	);
+	const head = <LedgerSectionHeadI label="Live" basis="last 7 days" count={rows.length} />;
 	if (rows.length === 0) {
 		return (
 			<div>
 				{head}
-				<window.UI.EmptyState message="No candidate patterns in the last 7 days" />
+				<window.UI.EmptyState message="No candidate patterns" hint="None were detected in the last 7 days." />
 			</div>
 		);
 	}
 	return (
 		<div className="flex flex-col gap-list">
 			{head}
-			<LedgerHeadLineI>×N = times seen, all time</LedgerHeadLineI>
 			<CandidateTableI rows={rows} maxFreq={maxFreq} onRowClick={onRowClick} />
 		</div>
 	);

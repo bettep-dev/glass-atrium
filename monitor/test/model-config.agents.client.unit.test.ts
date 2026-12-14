@@ -192,15 +192,18 @@ describe("the selection bar reads its state in words", () => {
     assert.strictEqual(text, "Select agents to set one model for all of them");
     assert.doesNotMatch(html, /<select|<button/);
   });
-  test("ticked → the count, the model choice in order, Apply naming the count and Clear selection", () => {
+  test("ticked → the count, the model choice in order, Apply naming the count and the Clear selection glyph button", () => {
     const { html, text } = barText({ count: 3 });
-    assert.match(text, /^3 selected .*Apply to 3 agents Clear selection$/);
+    assert.match(text, /^3 selected .*Apply to 3 agents$/);
+    const [clear] = [...html.matchAll(/<button[^>]*aria-label="Clear selection"[^>]*>/g)].map((m) => m[0]);
+    assert.match(clear ?? "", /class="btn ghost icon ms-auto"/);
+    assert.match(clear ?? "", /title="Clear selection"/);
     const options = [...html.matchAll(/<option[^>]*value="([^"]*)"/g)].map((m) => m[1]);
     assert.deepStrictEqual(options, ["", OPUS, SONNET, "inherit"]);
     assert.match(html, /<option[^>]*value="inherit"[^>]*>No pin — session model</);
     assert.match(html, /<option[^>]*value=""[^>]*>Choose a model</);
   });
-  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent Clear/));
+  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent$/));
   test("Apply with no model → the alert and the select's crit edge", () => {
     const { html } = barText({ count: 3, isModelMissing: true });
     assert.match(html, /role="alert"[^>]*>(?:<[^>]+>)*✕/);
@@ -228,12 +231,21 @@ describe("the card states", () => {
   test("a failed read says the agent list could not be read", () => {
     assert.match(collectText(section({ state: "unavailable", agents: undefined })), /Not available — the agent list could not be read\./);
   });
-  test("a listed card carries the timing sub, the cost line foot and the head mark for unreadable files", () => {
-    const text = collectText(section({ unreadable: UNREADABLE }));
+  test("a listed card carries the timing sub and the head mark for unreadable files, and no foot line", () => {
+    const tree = section({ unreadable: UNREADABLE });
+    const text = collectText(tree);
     assert.match(text, /Agent models/);
     assert.match(text, /Applies after a session restart/);
-    assert.match(text, /Fable and Opus: deepest, costliest\. Haiku: fastest, cheapest\./);
     assert.match(text, /1 file not readable/);
+    assert.doesNotMatch(text, /deepest, costliest/, "how the model families differ is not a line on the card");
+    assert.strictEqual(findNodes(tree, (n) => String(n.props.className ?? "").split(/\s+/).includes("card-foot")).length, 0);
+  });
+  // a sentence that only explains the model choice sits behind the card's ⓘ, beside the timing caveat and the spawn order
+  test("the card's ⓘ says how the model families differ", () => {
+    const text = collectText(render("AgentInfoMC", {})).replace(/\s+/g, " ");
+    assert.match(text, /deepest, costliest\. .*fastest, cheapest\./);
+    assert.match(text, /How a spawn picks its model/);
+    assert.match(text, /Where a pin lives/);
   });
   test("loading holds twelve skeleton rows under the header", () => {
     const tree = section({ state: "loading", agents: undefined });

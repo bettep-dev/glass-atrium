@@ -197,6 +197,25 @@ test("the Refresh atom is busy and inert exactly while a request is in flight, s
   }
 });
 
+test("the Refresh atom draws the wave's word under the square while a request is in flight, and only then", () => {
+  const rows: Array<{ props: RefreshProps; word: string | null }> = [
+    { props: { isBusy: true, hasRead: false }, word: "Loading…" },
+    { props: { isBusy: true, hasRead: true }, word: "Refreshing…" },
+    { props: { isBusy: false, hasRead: true }, word: null },
+    { props: { isBusy: false, hasRead: false }, word: null },
+  ];
+  for (const { props, word } of rows) {
+    const tree = renderScreen(React.createElement(ui.RefreshButton as Component, { label: "Refresh cost data", onRefresh: () => {}, ...props })) as RenderedNode;
+    const wrap = findNodes(tree, (n) => n.props.className === "refresh-ctl");
+    assert.equal(wrap.length, 1, "one wrapper in every state");
+    assert.equal(wrap[0]!.children[0], findNodes(tree, (n) => n.type === "button")[0], "the button is the wrapper's first child in every state");
+    const words = findNodes(tree, (n) => n.props.className === "refresh-busy");
+    assert.deepEqual(words.map((n) => collectText(n)), word ? [word] : [], JSON.stringify(props));
+    // the button's own aria-busy carries the state for a screen reader → the drawn word is not read a second time
+    for (const node of words) assert.equal(node.props["aria-hidden"], "true");
+  }
+});
+
 test("the Refresh atom is a glyph button: no word in any state, the refresh glyph alone", () => {
   for (const props of [{ isBusy: false, hasRead: true }, { isBusy: true, hasRead: true }, { isBusy: true, hasRead: false }]) {
     const button = renderRefresh(props);

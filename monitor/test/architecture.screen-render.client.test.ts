@@ -308,7 +308,8 @@ test("a diagram with no source says so without naming the field", async () => {
   const diagState = { status: "ready", data: { diagrams: [] }, error: null, busy: false };
   const tree = renderScreen(mod.React.createElement(mod.DiagramBody, { diagState, activeDiagram: { id: "canonical", mermaid_source: "  " } }));
 
-  assert.deepEqual(findNodes(tree, (n) => n.props.atom === "EmptyState").map((n) => n.props.message), ["This diagram has no source."]);
+  assert.deepEqual(findNodes(tree, (n) => n.props.atom === "EmptyState").map((n) => [n.props.message, n.props.hint]),
+    [["This diagram has no source", "Its entry in the diagram source is empty."]]);
 });
 
 // §12.5: the six-key legend keeps its place under the h1 whatever the map read did

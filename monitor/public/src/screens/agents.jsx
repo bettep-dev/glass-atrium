@@ -913,7 +913,7 @@ function AgentSummaryBody({ failures, state, days, sortBy, onSortChange, selecte
   }
   const agents = readyData(state)?.agents ?? [];
   if (agents.length === 0) {
-    return <window.UI.EmptyState message={`No agent activity in the last ${days} days.`}/>;
+    return <window.UI.EmptyState message="No agent activity" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   // pseudo-agents (subagent_stop_missing / unknown) are not sorted → split off into a collapsed footer at the bottom.
@@ -2087,7 +2087,7 @@ function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
 function MergedBreakageBody({ merged, days }) {
   const { EmptyState, MachineString } = window.UI;
   if (!merged || merged.total === 0) {
-    return <EmptyState message={`No failed or blocked tasks in the last ${days} days`}/>;
+    return <EmptyState message="No failed or blocked tasks" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   return (
@@ -2193,7 +2193,7 @@ function SuccessRateMatrixBody({ failures, state, days, onRetry }) {
 
   const notice = readyData(state)?.truncated === true && <MatrixRowLimitNote/>;
   if (matrix.agents.length === 0) {
-    return <MatrixInsetAg>{notice}<window.UI.EmptyState message={`No success-rate events in the last ${days} days.`}/></MatrixInsetAg>;
+    return <MatrixInsetAg>{notice}<window.UI.EmptyState message="No success-rate events" hint={`None were recorded in the last ${days} days.`}/></MatrixInsetAg>;
   }
   return <SuccessRateMatrixPanel matrix={matrix} notice={notice}/>;
 }
@@ -2470,7 +2470,7 @@ function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureB
     return <window.UI.RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
   }
   if (pairs.length === 0) {
-    return <window.UI.EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}.`}/>;
+    return <window.UI.EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`} hint="Every pair is above that rate."/>;
   }
 
   return <TopNFailingAgentsTable pairs={pairs} failureByAgent={failureByAgent} days={days}/>;
@@ -2608,7 +2608,7 @@ function QualityHealthTimeline({ failures, state, onRetry }) {
   }
   const rows = readyData(state)?.rows ?? [];
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No review flags."/>;
+    return <window.UI.EmptyState message="No review flags" hint="No agent is flagged for review."/>;
   }
 
   const chartRows = rows.map((r) => ({
@@ -2805,7 +2805,7 @@ function LifecycleStatsBody({ failures, state, days, rows, onSelect, onRetry }) 
     return <window.UI.RegionFailure source={REGION_FEEDERS.lifecycle} region="lifecycle stats" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.lifecycle} onRetry={onRetry}/>;
   }
   if (rows.length === 0) {
-    return <window.UI.EmptyState message={`No lifecycle events in the last ${days} days.`}/>;
+    return <window.UI.EmptyState message="No lifecycle events" hint={`None were recorded in the last ${days} days.`}/>;
   }
   return <LifecycleStatsTable rows={rows} onSelect={onSelect}/>;
 }

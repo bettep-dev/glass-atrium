@@ -1204,7 +1204,9 @@ test("log integrity with no unreadable entry says so in plain words, never the r
   const tree = renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} });
   // the message prop rides down the EmptyState atom's own nodes → one distinct message per empty state
   const messages = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.message));
-  assert.deepEqual([...messages], ["No unreadable entries in 30 days."]);
+  assert.deepEqual([...messages], ["No unreadable entries"]);
+  const hints = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.hint));
+  assert.deepEqual([...hints], ["1 days analyzed in the last 30 days · 1,187 events total"]);
 });
 
 test("an average turn count drops a trailing .0", () => {
