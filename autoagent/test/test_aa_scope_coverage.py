@@ -189,9 +189,10 @@ _BINDINGS = (
     Binding(
         "autoagent/daemon-cycle.sh",
         "PYTHON_BIN",
-        '"${AUTOAGENT_PYTHON_BIN:-python3}"',
+        '"${AUTOAGENT_PYTHON_BIN:-$(ga_python_bin)}"',
         "python3",
-        "an interpreter override, never a repo file",
+        "an interpreter override, or the resolver's answer (the install's pinned environment's "
+        "python3, else python3); never a repo file",
     ),
     Binding(
         "autoagent/daemon-cycle.sh",
@@ -214,6 +215,12 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         '"${guard}"',
         "scripts/lib/path-guard.sh",
         "the loader's own dir joined with ../scripts/lib/path-guard.sh",
+    ),
+    DeclaredEdge(
+        "hooks/hook-utils.sh",
+        '"${_HOOK_UTILS_SCRIPTS_LIB}/ga-python.sh"',
+        "scripts/lib/ga-python.sh",
+        "the loader's own dir joined with ../scripts/lib/ga-python.sh, the interpreter resolver",
     ),
     DeclaredEdge(
         "hooks/lib/hook-utils.sh",
@@ -657,6 +664,10 @@ _NON_RUN_WORDS = frozenset(
 )
 _ARGV_WORDS = frozenset({'"$@"', "$@", '"${@}"', "${@}"})
 _INTERPRETERS = frozenset({"bash", "sh", "zsh", "python", "python3"})
+# A start through the shared interpreter resolver (scripts/lib/ga-python.sh, and the hooks' lazy
+# wrapper of it) is a python3 start: the resolver prints the install's pinned environment's python3
+# or the bare name, never a repo file, and the script operand after it is the edge.
+_INTERPRETER_RESOLVER = re.compile(r'"?\$\((?:ga_python_bin|hook_python_bin)\)"?')
 _SELF_DIR = re.compile(
     r'^"?\$\(\s*(?:cd\s+(?:-P\s+)?)?"?\$\(\s*dirname\s+"?\$\{?(?:BASH_SOURCE(?:\[0\])?|0)\}?"?\s*\)'
     r'(?P<tail>/[\w./-]*)?"?(?:\s*(?:>\s*/dev/null|2>&1))*\s*(?:&&\s*pwd(?:\s+-P)?\s*)?\)"?$'
@@ -926,6 +937,8 @@ class _ShellScope:
         ansi_c = _ANSI_C_WORD.fullmatch(word)
         if ansi_c:
             return _get_ansi_c_text(ansi_c.group(1))
+        if _INTERPRETER_RESOLVER.fullmatch(word):
+            return "python3"
         if "$(" in word or "`" in word:
             return None
         value = self._substitute(word.replace('"', "").replace("'", ""), seen)
@@ -2037,6 +2050,54 @@ class HandoffShapeTest(unittest.TestCase):
                 ]
 
                 self.assertEqual(edges, expected)
+
+
+# name, shell text, the targets its run edges reach (None = an edge the row cannot resolve)
+_RESOLVER_START_ROWS = (
+    (
+        "the hooks' wrapper before a script",
+        '"$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py"',
+        ["hooks/_pg_dual_write.py"],
+    ),
+    (
+        "a variable holding the resolver's answer",
+        'PY="$(ga_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "mode flags between the resolver and the script",
+        '"$(hook_python_bin)" -I "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "any other command substitution stays unresolved",
+        '"$(pick_tool)" "${BASH_SOURCE%/*}/_pg-write.py"',
+        [None],
+    ),
+    (
+        "a resolver call inside a longer word stays unresolved",
+        '"$(ga_python_bin)-wrapper" "${BASH_SOURCE%/*}/_pg-write.py"',
+        [None],
+    ),
+)
+
+
+class ResolverStartTest(unittest.TestCase):
+    def test_a_start_through_the_interpreter_resolver_reaches_its_script_operand(self) -> None:
+        for name, text, expected in _RESOLVER_START_ROWS:
+            with self.subTest(name):
+                scope = _ShellScope("hooks/fixture.sh", text)
+                targets = [
+                    edge.target
+                    for words in scope.commands
+                    for edge in _get_command_edges(scope, words, set())
+                ]
+
+                self.assertEqual(targets, expected)
+
+    def test_the_resolver_is_scoped_and_walked(self) -> None:
+        self.assertIn("scripts/lib/ga-python.sh", dc.AA.SCOPE.FILES)
+        self.assertIn("scripts/lib/ga-python.sh", _get_closure().walked)
 
 
 # -- the retire stop's reason ------------------------------------------------------------------

@@ -100,7 +100,7 @@ detail_label="summary"
 # regardless, and an empty result simply falls through to the legacy .md scan below.
 PG_READ_HELPER="${_HOOK_DIR}/_pg_outcome_read.py"
 if [[ -z "${PRECOMPACT_DB_DISABLE:-}" && -r "${PG_READ_HELPER}" ]] && command -v python3 >/dev/null 2>&1; then
-  db_tuples="$(python3 "${PG_READ_HELPER}" "${DB_FETCH_LIMIT}" || true)"
+  db_tuples="$("$(hook_python_bin)" "${PG_READ_HELPER}" "${DB_FETCH_LIMIT}" || true)"
   [[ -n "${db_tuples}" ]] && outcome_tuples="${db_tuples}"
 fi
 

@@ -65,6 +65,14 @@ die() { printf '[wiki-sync] ERROR: %s\n' "$*" >&2; exit 1; }
 
 command -v sqlite3 >/dev/null 2>&1 || die "sqlite3 not in PATH"
 command -v python3  >/dev/null 2>&1 || die "python3 not in PATH"
+# The indexer below imports the psycopg dual-write helper: it starts under the install's pinned
+# environment when there is one, else under python3 (lib/ga-python.sh).
+PKG_PYTHON="python3"
+if [[ -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+  . "${SCRIPT_DIR}/lib/ga-python.sh"
+  PKG_PYTHON="$(ga_python_bin)"
+fi
 
 # 1. Ensure DB
 if [[ ! -f "${DB_PATH}" ]]; then
@@ -80,7 +88,7 @@ run_sync() {
   MASTER_INDEX="${MASTER_INDEX}" \
   FORCE_INDEX="${force_index}" \
   PG_HELPER_DIR="${SCRIPT_DIR}" \
-  python3 - <<'PYEOF'
+  "${PKG_PYTHON}" - <<'PYEOF'
 import os
 import re
 import sqlite3

@@ -19,13 +19,31 @@ _hook_utils_source_path_guard() {
     self="$(readlink -f -- "${self}")" || return 0
   fi
   if [[ "${self}" == */* ]]; then guard="${self%/*}"; else guard="."; fi
-  guard="${guard}/../scripts/lib/path-guard.sh"
+  _HOOK_UTILS_SCRIPTS_LIB="${guard}/../scripts/lib"
+  guard="${_HOOK_UTILS_SCRIPTS_LIB}/path-guard.sh"
   if [[ -f "${guard}" ]]; then
     # shellcheck source-path=SCRIPTDIR source=../scripts/lib/path-guard.sh
     source "${guard}"
   fi
 }
+_HOOK_UTILS_SCRIPTS_LIB=""
 _hook_utils_source_path_guard
+
+# Interpreter for a hook start that imports psycopg, psycopg2 or PyYAML: the install's pinned
+# environment when the shared resolver finds one, else python3 (scripts/lib/ga-python.sh, loaded on
+# first use so a hook that starts no such helper reads no extra file). Never for the `python3 -I -S`
+# parse helpers below: they need no package, and -S would hide the environment's packages anyway.
+hook_python_bin() {
+  if ! declare -F ga_python_bin >/dev/null && [[ -f "${_HOOK_UTILS_SCRIPTS_LIB}/ga-python.sh" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+    source "${_HOOK_UTILS_SCRIPTS_LIB}/ga-python.sh"
+  fi
+  if declare -F ga_python_bin >/dev/null; then
+    ga_python_bin
+  else
+    printf 'python3\n'
+  fi
+}
 
 # A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
 # and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).

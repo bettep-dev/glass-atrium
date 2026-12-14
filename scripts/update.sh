@@ -275,6 +275,21 @@ update_require_tools() {
   [[ "${missing}" -eq 0 ]] || update_die "missing required tool(s) — install and retry"
 }
 
+# Interpreter for the updater's starts that import psycopg (the dual-write helper, the daemon
+# cycle's backfill mode): the install's pinned environment when it has one, else python3 — the
+# shared resolver beside the running updater (lib/ga-python.sh). The updater's own
+# standard-library starts keep python3.
+update_get_pkg_python() {
+  local resolver="${_update_script_dir}/lib/ga-python.sh"
+  if [[ -n "${_update_script_dir}" && -r "${resolver}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+    source "${resolver}"
+    ga_python_bin
+  else
+    printf 'python3\n'
+  fi
+}
+
 # Refuse the WHOLE run when a files[] entry or modes key escapes the install root.
 # Per-key skip is wrong here, unlike the retired sweep: a skipped files[] row leaves a
 # partial install and a skipped modes row a wrong mode. Keys travel NUL-delimited so a
@@ -614,7 +629,7 @@ update_emit_resolved_records() {
       GA_REC_HUNKS="${hunks}" GA_REC_DROPPED="${dropped}" GA_REC_ADDED="${added}" \
       GA_REC_REGIONS="${regions}" GA_REC_DIFF="${diff_file}" GA_REC_LANDED="${landed}" \
       GA_REC_DROPPED_TEXT="${dropped_text}" GA_REC_NEEDS_LLM="${needs_llm}" \
-      python3 -c "${_UPDATE_PROPOSAL_PY}" | python3 "${helper}" >/dev/null 2>&1; then
+      python3 -c "${_UPDATE_PROPOSAL_PY}" | "$(update_get_pkg_python)" "${helper}" >/dev/null 2>&1; then
       update_log "  resolved-gap discard recorded → core.autoagent_proposals (${target}, landed=${landed})"
     else
       update_log "WARN: could not record the resolved-gap discard for ${target} — this discard is stderr-only (deploy continues)"
@@ -3139,7 +3154,7 @@ update_run_unadjudicated_backfill() {
   fi
   reports="$(apply_lock_get_reports_dir)"
   update_log "migrate: running the unadjudicated backfill (${reports})"
-  python3 "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
+  "$(update_get_pkg_python)" "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
   update_log_backfill_rc "${rc}"
 }
 

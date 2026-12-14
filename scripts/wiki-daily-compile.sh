@@ -205,6 +205,14 @@ WIKI_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # splits the row at the KST/UTC date boundary, leaving the cron side without its payload.
 WIKI_RUN_DATE="$(date -u +%Y-%m-%d)"
 PG_HELPER="$WIKI_COMPILE_SELF_DIR/_pg_dual_write_daemon.py"
+# The helper imports psycopg: it starts under the install's pinned environment when there is one,
+# else under python3 (lib/ga-python.sh).
+PG_PYTHON="python3"
+if [[ -r "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+  . "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh"
+  PG_PYTHON="$(ga_python_bin)"
+fi
 
 # 0. Concurrency guard (wiki-lock) + the single teardown path.
 # Bash traps REPLACE rather than stack (pin P2): a second `trap ... EXIT` for the private run dir
@@ -496,7 +504,7 @@ _inject_source_raw() {
 # status untouched.
 pg_write_report() {
   local site="$1" envelope="$2"
-  printf '%s\n' "$envelope" | python3 "$PG_HELPER" >>"$LOG_FILE" 2>&1 \
+  printf '%s\n' "$envelope" | "${PG_PYTHON:-python3}" "$PG_HELPER" >>"$LOG_FILE" 2>&1 \
     || drop_pg_report "$site" "$?" # GA-CONVERTED: reporting failure surfaced to stderr + pg-report-drops sink
 }
 

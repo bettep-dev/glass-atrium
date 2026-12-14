@@ -325,7 +325,16 @@ fi
 
 # -- Locate python3 --------------------------------------------------------
 
-PYTHON_BIN="${AUTOAGENT_PYTHON_BIN:-python3}"
+# No override → the shared resolver's answer (scripts/lib/ga-python.sh): the install's pinned
+# environment when it has one, else python3. The cycle, its PG writers and the aggregator import
+# psycopg, which a plain python3 finds only when the packages live in the user site.
+if [[ -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+    . "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
+else
+    ga_python_bin() { printf 'python3\n'; }
+fi
+PYTHON_BIN="${AUTOAGENT_PYTHON_BIN:-$(ga_python_bin)}"
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     printf '[daemon-cycle] FATAL: %s not found on PATH\n' "${PYTHON_BIN}" >&2
     exit 3

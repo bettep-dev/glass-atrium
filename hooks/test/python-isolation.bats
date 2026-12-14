@@ -18,20 +18,23 @@
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 
-# Starts that cannot take -I -S because their program imports the database driver from the user
-# site. One `<file>|<fixed substring of the line>` per start; each needs a reason here.
+# Starts that cannot take -I -S because their program imports the database driver, which lives in
+# the install's pinned environment (its site-packages load through site) or, on an install without
+# one, in the user site. Each starts under the shared resolver (hook_python_bin → scripts/lib/
+# ga-python.sh). One `<file>|<fixed substring of the line>` per start; each needs a reason here.
 #   - advisory-context-budget.sh / advisory-spawn-cost.sh: inline psycopg read; the program drops
 #     the cwd entry itself before importing (asserted by its own row below).
-#   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh: the _pg_*.py writers and
-#     reader, started by file path from the hooks directory (their sys.path[0] is that directory,
-#     never the cwd or TMPDIR).
+#   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh, advisory-subagent-
+#     budget.sh: the _pg_*.py writers and reader, started by file path from the hooks directory
+#     (their sys.path[0] is that directory, never the cwd or TMPDIR).
 USER_SITE_STARTS=(
-  'hooks/advisory-context-budget.sh|SESSION_ID="${sid}" python3 -I -c'
-  'hooks/advisory-spawn-cost.sh|SESSION_ID="${sid}" python3 -I -c'
-  'hooks/agent-tracker.sh|python3 "${BASH_SOURCE%/*}/_pg_dual_write.py"'
-  'hooks/cost-tracker.sh|["python3", helper]'
-  'hooks/pre-compact.sh|python3 "${PG_READ_HELPER}"'
-  'hooks/track-outcome.sh|python3 "${PG_HELPER}"'
+  'hooks/advisory-context-budget.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
+  'hooks/advisory-spawn-cost.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
+  'hooks/advisory-subagent-budget.sh|"$(hook_python_bin)" "${overage_writer}"'
+  'hooks/agent-tracker.sh|"$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py"'
+  'hooks/cost-tracker.sh|[os.environ.get("PG_PYTHON") or "python3", helper]'
+  'hooks/pre-compact.sh|"$(hook_python_bin)" "${PG_READ_HELPER}"'
+  'hooks/track-outcome.sh|"${PG_PYTHON}" "${PG_HELPER}"'
 )
 
 setup() {
@@ -56,8 +59,8 @@ list_hook_shell_files() {
     cd "${REPO_ROOT}" || exit 1
     ls hooks/*.sh hooks/lib/*.sh
     # scripts/lib files the hooks source (hook-utils, queue hooks, secret scan, worktree lock).
-    printf '%s\n' scripts/lib/apply-lock.sh scripts/lib/atrium-config.sh scripts/lib/path-guard.sh \
-      scripts/lib/queue-session.sh scripts/lib/secret-scan.sh
+    printf '%s\n' scripts/lib/apply-lock.sh scripts/lib/atrium-config.sh scripts/lib/ga-python.sh \
+      scripts/lib/path-guard.sh scripts/lib/queue-session.sh scripts/lib/secret-scan.sh
   )
 }
 
@@ -74,9 +77,13 @@ is_user_site_start() {
 @test "lint: every Python start in the hook surface carries -I -S (or is a listed user-site start)" {
   local file line_no line offenders=""
   # A start = python3 followed by a flag, a bare '-', or a path/variable operand; and the
-  # exec-list form "python3", inside embedded Python. Prose such as `python3 is required` and
-  # probes such as `command -v python3 >/dev/null` match neither.
-  local start_re='(^|[^_A-Za-z0-9])python3[[:space:]]+(-[A-Za-z]|-[[:space:]]|"?\$|"?[./~])|"python3"[[:space:]]*,'
+  # exec-list form "python3", inside embedded Python; and the same operands after the resolver
+  # ("$(hook_python_bin)" or the "${PG_PYTHON}" it was read into). Prose such as `python3 is
+  # required`, probes such as `command -v python3 >/dev/null` and a bare assignment from the
+  # resolver match none of them.
+  local operand_re='[[:space:]]+(-[A-Za-z]|-[[:space:]]|"?\$|"?[./~])'
+  local start_re='(^|[^_A-Za-z0-9])python3'"${operand_re}"'|"python3"[[:space:]]*,'
+  start_re="${start_re}"'|"\$\(hook_python_bin\)"'"${operand_re}"'|"\$\{PG_PYTHON\}"'"${operand_re}"
   while IFS= read -r file; do
     [[ -f "${REPO_ROOT}/${file}" ]] || continue
     while IFS=: read -r line_no line; do
@@ -102,6 +109,75 @@ is_user_site_start() {
       return 1
     }
   done
+}
+
+# -S hides the pinned environment's site-packages, so a start that goes through the resolver for a
+# package must never carry it: the import would fail and the writer would record nothing.
+@test "lint: no start through the interpreter resolver carries -S" {
+  local file hits=""
+  while IFS= read -r file; do
+    [[ -f "${REPO_ROOT}/${file}" ]] || continue
+    hits="${hits}$(grep -nE '"\$(\(hook_python_bin\)|\{PG_PYTHON\})"[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*S' \
+      "${REPO_ROOT}/${file}" | sed "s|^|${file}:|" || true)"
+  done < <(list_hook_shell_files)
+  if [[ -n "${hits}" ]]; then
+    printf 'resolver starts carrying -S:\n%s\n' "${hits}" >&2
+    return 1
+  fi
+}
+
+# Write an executable stand-in for the environment's interpreter that records its argv and stdin
+# marker, then exits 0. Args: $1=data root whose venv/bin/python3 is created.
+plant_env_python() {
+  mkdir -p "${1}/venv/bin"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\n' "${BATS_TEST_TMPDIR}/env-python.calls" \
+    >"${1}/venv/bin/python3"
+  chmod +x "${1}/venv/bin/python3"
+}
+
+@test "resolver: hook_python_bin names the environment's python3 only when it is an executable file" {
+  # shellcheck source=/dev/null
+  source "${HOOKS_DIR}/hook-utils.sh"
+  [[ "$(hook_python_bin)" == "python3" ]] || return 1
+  mkdir -p "${GA_DATA_ROOT}/venv/bin"
+  : >"${GA_DATA_ROOT}/venv/bin/python3"
+  [[ "$(hook_python_bin)" == "python3" ]] || return 1
+  chmod +x "${GA_DATA_ROOT}/venv/bin/python3"
+  [[ "$(hook_python_bin)" == "${GA_DATA_ROOT}/venv/bin/python3" ]] || return 1
+}
+
+@test "resolver: the agent-event writer starts under the environment's python3 when one exists" {
+  plant_env_python "${GA_DATA_ROOT}"
+  run bash "${HOOKS_DIR}/agent-tracker.sh" \
+    <<<'{"hook_event_name":"SubagentStart","agent_id":"iso-agent","agent_type":"glass-atrium-dev-shell"}'
+  [[ "${status}" -eq 0 ]] || return 1
+  grep -qF -- "/_pg_dual_write.py" "${BATS_TEST_TMPDIR}/env-python.calls" || return 1
+}
+
+@test "resolver: the advisory reads start under the environment's python3 with -I and without -S" {
+  local hook
+  plant_env_python "${GA_DATA_ROOT}"
+  for hook in advisory-context-budget.sh advisory-spawn-cost.sh; do
+    CONTEXT_BUDGET_ADVISORY_CACHE_BYPASS=1 SPAWN_COST_ADVISORY_CACHE_BYPASS=1 \
+      run bash "${HOOKS_DIR}/${hook}" <<<'{"tool_name":"Agent","session_id":"iso-sess"}'
+    [[ "${status}" -eq 0 ]] || return 1
+  done
+  [[ "$(grep -c -- '^-I -c ' "${BATS_TEST_TMPDIR}/env-python.calls")" -eq 2 ]] || return 1
+}
+
+@test "resolver: a real environment started with -I imports its own package, and -S hides it" {
+  local venv="${GA_DATA_ROOT}/venv" site_dir
+  python3 -I -m venv --without-pip "${venv}" >/dev/null 2>&1 || skip "venv module unavailable"
+  site_dir="$("${venv}/bin/python3" -I -c 'import site; print(site.getsitepackages()[0])')"
+  [[ -d "${site_dir}" ]] || skip "venv site-packages not found"
+  mkdir -p "${site_dir}/ga_pinned_probe"
+  printf 'VALUE = "pinned"\n' >"${site_dir}/ga_pinned_probe/__init__.py"
+  # shellcheck source=/dev/null
+  source "${HOOKS_DIR}/hook-utils.sh"
+  run "$(hook_python_bin)" -I -c 'import ga_pinned_probe; print(ga_pinned_probe.VALUE)'
+  [[ "${status}" -eq 0 && "${output}" == "pinned" ]] || return 1
+  run "$(hook_python_bin)" -I -S -c 'import ga_pinned_probe'
+  [[ "${status}" -ne 0 ]] || return 1
 }
 
 # The seam `-I` leaves open: site still runs the interpreter's own site-packages, so one `.pth`

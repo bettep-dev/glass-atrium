@@ -352,4 +352,12 @@ export DRY_RUN="${DRY_RUN}"
 export CHECK_MODE="${CHECK_MODE}"
 export SYNC_LIB_DIR="${SCRIPT_DIR}"
 
-python3 -c "${PY_SRC}"
+# The reader imports PyYAML: it starts under the install's pinned environment when there is one,
+# else under python3 (lib/ga-python.sh; lib/ga-doctor.sh probes the same interpreter).
+PKG_PYTHON="python3"
+if [[ -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+  source "${SCRIPT_DIR}/lib/ga-python.sh"
+  PKG_PYTHON="$(ga_python_bin)"
+fi
+"${PKG_PYTHON}" -c "${PY_SRC}"
