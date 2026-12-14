@@ -408,6 +408,7 @@
 | stat context | 1줄 — 기간 또는 delta (§12.8) | — |
 | footnote | ≤ 90자, 카드당 최대 1개 | `FOOTNOTE_CAP` (dashboard · improvement · wiki) |
 
+- **Search placeholder**: every search or filter text field (`BarSearch`) shows a placeholder that ends with an ellipsis `…` (one character, never three dots) — `Search…`, or the fields it reads: `Search summary, lesson, concerns…`. The atom's default is `Search…`; the accessible name stays on `aria-label`, never on the placeholder. An example value in a form field (`model id (lowercase)`) is not a search prompt and takes no ellipsis.
 - **cap 초과 설명** → card header 의 focusable ⓘ (`CardInfo`)가 여는 drawer 로. **hover-only `title` 로 정의를 숨기지 않는다.**
   - drawer 제목 = `infoLabel`: 기본 "How this is counted" · 설정 용어집 "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). ⓘ 의 `aria-describedby` = 카드 제목.
 - **데이터는 고치지 않고 clamp**: 요약 · 문서 제목 = 1줄 ellipsis + `title` (Tailwind `truncate` 또는 `-webkit-line-clamp: 1`) · 사유 · 제안 = 2줄 (`-webkit-line-clamp: 2`), 전문은 행 drawer.

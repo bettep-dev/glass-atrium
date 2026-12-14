@@ -2218,7 +2218,7 @@ function ResultFilterBarO({
   const { FilterBar, BarSearch } = window.UI;
   return <FilterBar label="Result filters" isApplied={isFilterAppliedO(filter, includeAll)} onReset={onReset}>
     <BarSearch label="Keyword search" value={keywordInput} onChange={onKeywordChange}
-      placeholder="Search summary, lesson, concerns" />
+      placeholder="Search summary, lesson, concerns…" />
     <FilterAxisTriggerO axis="Agent" options={buildAgentOptionsO(distinctAgents, filter.agent)} value={filter.agent || ''}
       onPick={(agent) => onPatchFilter({ agent })} />
     {FILTER_AXES_O.map(({ axis, label, options }) => <FilterAxisTriggerO key={axis} axis={label} options={options}

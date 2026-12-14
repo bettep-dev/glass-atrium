@@ -107,6 +107,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   window that was read, or what fills it) and at most one action. A filtered
   list that matches nothing reads `No results` over its sentence and keeps its
   worded Reset filters.
+- Every monitor search field's placeholder ends with an ellipsis: Task results
+  reads `Search summary, lesson, concerns…`, Documents keeps `Search…`, and a
+  search field that names none takes `Search…`.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.

@@ -73,7 +73,7 @@ const MOUNT_FIXTURE = `(fixture) => {
     const [model, setModel] = React.useState('opus');
     return h(UI.Stack, { gap: 'block' },
       h(UI.Cluster, { gap: 'control' },
-        h(UI.BarSearch, { label: 'Search outcomes', value: query, onChange: setQuery, placeholder: 'Search' }),
+        h(UI.BarSearch, { label: 'Search outcomes', value: query, onChange: setQuery, placeholder: 'Search…' }),
         h(UI.QuietButton, { icon: 'refresh', onClick: () => {} }, 'Refresh')),
       h('p', null, 'Read the ', h(UI.Link, { href: '#outcomes' }, 'Task results')),
       h(UI.Select, { id: 'model', label: 'Model', value: model, onChange: setModel,
