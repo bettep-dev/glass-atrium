@@ -7,6 +7,15 @@
 // Data model:
 //   - audience (exposed/hidden) — legacy rows may arrive with ops/public/agent-only values, so normalize on read.
 //   - html_path  — monitor-internal FS path (no direct user access — goes through the viewer).
+import {
+  AbsentValue, AgentName, AlertCard, Badge, BarSearch, Card, CardHead, Checkbox, DetailSurface, DisclosureChevron,
+  EmptyState, FilterBar, FilterTrigger, FreshnessStamp, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
+  PageHeader, ROW_CONTROL_PROPS, RefreshButton, RegionUnavailable, RowActions, SANITIZE_CONFIG, Stack, TONE_GLYPH,
+  TONE_ICON, Table, TableCell, TableRow, TypeScaleStyle, formatInt, formatKstDate, formatKstDateTime, getAttachmentName,
+  getDisplayName, getFetchError, getRegionView, getRowKeyAction, getViewState, putRegionData, putRegionFailure,
+  putRegionRequest, setViewState, watchViewState,
+} from "../ui.js";
+
 const {
 	useState: useStateCD,
 	useEffect: useEffectCD,
@@ -189,7 +198,7 @@ function getViewFromFiltersCD({ keyword, docStatusFilter, audienceFilter }) {
 	return { q: keyword, show: docStatusFilter || SHOW_ALL_KEY_CD, audience: audienceFilter };
 }
 
-const getHashFiltersCD = () => getFiltersFromViewCD(window.UI.getViewState(VIEW_STATE_CD));
+const getHashFiltersCD = () => getFiltersFromViewCD(getViewState(VIEW_STATE_CD));
 
 const SEARCH_DEBOUNCE_MS_CD = 250;
 
@@ -209,15 +218,6 @@ const GROUP_MIN_MEMBERS_CD = 2;
 
 // Main screen
 function ScreenClaudedDocs(/* { onNav } */) {
-	const {
-		PageHeader,
-		TypeScaleStyle,
-		DetailSurface,
-		INITIAL_REGION_STATE,
-		putRegionRequest,
-		putRegionData,
-		putRegionFailure,
-	} = window.UI;
 
 	// Search query / filters.
 	const [keyword, setKeyword] = useStateCD(() => getHashFiltersCD().keyword);
@@ -317,9 +317,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 	// the applied search and filters → the address; Back / Forward / a hand-edited address → the filters (design.md §12.13)
 	useEffectCD(() => {
-		window.UI.setViewState(VIEW_STATE_CD, getViewFromFiltersCD({ keyword: debouncedQ, docStatusFilter, audienceFilter }));
+		setViewState(VIEW_STATE_CD, getViewFromFiltersCD({ keyword: debouncedQ, docStatusFilter, audienceFilter }));
 	}, [debouncedQ, docStatusFilter, audienceFilter]);
-	useEffectCD(() => window.UI.watchViewState(VIEW_STATE_CD, (view) => {
+	useEffectCD(() => watchViewState(VIEW_STATE_CD, (view) => {
 		const next = getFiltersFromViewCD(view);
 		setKeyword(next.keyword);
 		setDebouncedQ(next.keyword.trim());
@@ -914,7 +914,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation .mermaid svg :is(.node, .cluster) rect { rx: var(--radius-tile); ry: var(--radius-tile); }
         .doc-meta-row { grid-template-columns: 88px 1fr; }
         /* .doc-toast → shared SoT in base.css */
-        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical window.UI.Badge; unused screen-local CSS removed. */
+        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical Badge; unused screen-local CSS removed. */
         /* code viewer (yaml/json/txt) — --doc-code surface + --doc-line border + --doc-ink text.
            github-dark.min.css colors the .hljs span.hljs-* tokens — this container only defines chrome (background/border/padding/font). */
         .doc-code-pre { margin: var(--space-4) 0; padding: var(--space-4); background: rgb(var(--doc-code)); border: 1px solid rgb(var(--doc-line)); border-radius: var(--radius-control); overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size: var(--fs-meta); line-height: 1.6; color: rgb(var(--doc-ink)); }
@@ -1119,7 +1119,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 function DocToastCD({ toast }) {
 	return (
 		<div className={`doc-toast ${toast.tone}`} role="status" aria-live="polite">
-			<span className="doc-toast-glyph" aria-hidden="true">{window.UI.TONE_GLYPH[toast.tone]}</span>
+			<span className="doc-toast-glyph" aria-hidden="true">{TONE_GLYPH[toast.tone]}</span>
 			{toast.message}
 		</div>
 	);
@@ -1130,19 +1130,17 @@ const TONE_TEXT_CLASS_CD = { crit: "text-crit", warn: "text-warn" };
 
 // severity glyph before neutral words — a tone never paints the words themselves
 function ToneGlyphCD({ tone }) {
-	return <window.UI.Icon name={window.UI.TONE_ICON[tone]} size={12} className={TONE_TEXT_CLASS_CD[tone]} />;
+	return <Icon name={TONE_ICON[tone]} size={12} className={TONE_TEXT_CLASS_CD[tone]} />;
 }
 
 // before the first read the list placeholder is the one loading label → no stamp, and Refresh is not busy yet
 // the freshness slot: the stamp after a first read only
 function DocHeaderFreshnessCD({ asOf, listState }) {
-	const { FreshnessStamp } = window.UI;
 	return asOf != null ? <FreshnessStamp {...getFreshnessInputCD(asOf, listState)} /> : null;
 }
 
 // the refresh slot: busy only over a held read
 function DocHeaderRefreshCD({ asOf, listState, onRefresh }) {
-	const { RefreshButton } = window.UI;
 	const hasRead = asOf != null;
 	return (
 		<RefreshButton
@@ -1156,7 +1154,6 @@ function DocHeaderRefreshCD({ asOf, listState, onRefresh }) {
 
 // Cell for descriptive tags only — renders audience/format chips outside the title column.
 function DocTagsCellCD({ view, audience, format, commonFormat, commonAudience = null }) {
-	const { AbsentValue, Badge, TableCell } = window.UI;
 	const isAudienceShown = audience === "hidden" && commonAudience !== "hidden";
 	const isFormatShown = Boolean(DOC_FORMAT_BADGE_CD[format]) && format !== commonFormat;
 	return (
@@ -1176,7 +1173,6 @@ function DocTagsCellCD({ view, audience, format, commonFormat, commonAudience = 
 
 // Author cell — 1-line clamp. The full value is carried by the title= tooltip.
 function DocAuthorCellCD({ view, author }) {
-	const { TableCell, AgentName } = window.UI;
 	return (
 		<TableCell view={view} textRole="meta" label="Author" className="fs-meta text-dim">
 			<span className="doc-cell-clamp" title={author}>
@@ -1222,7 +1218,6 @@ function DocListCardCD({
 	onSelect,
 	onRetry,
 }) {
-	const { Card, Icon, Badge, MachineString, RegionUnavailable, LoadingPlaceholder, ROW_CONTROL_PROPS, getRegionView, Table, TableRow, TableCell } = window.UI;
 	const [focusRowId, setFocusRowId] = useStateCD(null);
 	// load-more keeps its own button spinner → only a first-page read dims the held rows
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
@@ -1403,7 +1398,7 @@ function DocListCardCD({
 							hasTagsColumn,
 							selectAll: (
 								/* select-all 3-state cycle: unchecked → checked → indeterminate → checked */
-								<window.UI.Checkbox
+								<Checkbox
 									isChecked={isAllSelected}
 									isMixed={isPartialSelected}
 									onChange={() => {
@@ -1480,7 +1475,7 @@ function DocListCardCD({
 												className="doc-checkbox-cell"
 												onClick={(e) => e.stopPropagation()}
 											>
-												<window.UI.Checkbox
+												<Checkbox
 													isRowControl
 													isChecked={isSelectedMulti}
 													onChange={() => onToggleSelection(row.id)}
@@ -1638,7 +1633,6 @@ function getLedgerColumnsCD({ hasTagsColumn, selectAll }) {
 
 // search → every stage read, so a trailing note says so · note slot kept in list mode → no move or wrap on search · Show value applies once search clears
 function DocFilterBarCD({ isSearchMode, groupCounts, inlineFilterProps }) {
-	const { FilterBar, FilterTrigger, BarSearch } = window.UI;
 	const { keyword, docStatusFilter, audienceFilter } = inlineFilterProps;
 	return (
 		<FilterBar label="Document filters" isApplied={isFilterAppliedCD(inlineFilterProps)} onReset={() => setDefaultFiltersCD(inlineFilterProps)} className="min-w-0">
@@ -1692,7 +1686,6 @@ function getStageOptionsCD(groupCounts) {
 
 // Relative age leads · the absolute date in the display zone stays one hover away.
 function DocAgeCellCD({ view, createdAt, age, isStale }) {
-	const { TableCell } = window.UI;
 	return (
 		<TableCell
 			view={view}
@@ -1703,7 +1696,7 @@ function DocAgeCellCD({ view, createdAt, age, isStale }) {
 			title={`Created ${formatDateCD(createdAt)}`}>
 			{/* age, then the stale glyph inline on one line, never stacked */}
 			<div className="doc-age-line flex justify-end items-center gap-label-inline">
-				<span className="doc-age-value flex-none">{age ? age.label : <window.UI.AbsentValue kind="none" />}</span>
+				<span className="doc-age-value flex-none">{age ? age.label : <AbsentValue kind="none" />}</span>
 				{/* the Created floor holds no room for the word → glyph-only; "stale" rides the title and sr-only text (relative → the sr-only box resolves here) */}
 				{isStale && (
 					<span
@@ -1732,7 +1725,6 @@ function GroupActionBarCD({
 	onExportZip,
 	onClear,
 }) {
-	const { Icon } = window.UI;
 	// ZIP download disabled above 50 (pre-empts the server's 400)
 	const canExportZip = selectionSize >= 1 && selectionSize <= 50;
 	const exportZipTitle =
@@ -1822,7 +1814,6 @@ function GroupMembersRowsCD({
 	togglingIds,
 	optimisticStatusOverrides,
 }) {
-	const { TableRow, TableCell, Icon, MachineString } = window.UI;
 	const [memberState, setMemberState] = useStateCD({
 		status: "loading",
 		data: null,
@@ -2062,7 +2053,7 @@ function GroupMembersRowsCD({
 				aria-busy={isPending ? "true" : undefined}
 			>
 				<TableCell view={view} textRole="label" className="doc-checkbox-cell" onClick={(e) => e.stopPropagation()}>
-					<window.UI.Checkbox
+					<Checkbox
 						isRowControl
 						isChecked={isSelectedMulti}
 						onChange={() => onToggleSelection(member.id)}
@@ -2083,7 +2074,7 @@ function GroupMembersRowsCD({
 								isChanging={togglingIds.has(member.id)}
 							/>
 					) : (
-						<window.UI.AbsentValue kind="none" />
+						<AbsentValue kind="none" />
 					)}
 				</TableCell>
 				<TableCell view={view} textRole="meta" label="ID" isNumeric className="fs-meta text-dim">
@@ -2150,7 +2141,6 @@ function ViewerPanelCD({
 	onRetry,
 	showToast,
 }) {
-	const { CardHead, AlertCard } = window.UI;
 	const isReady = state.status === "ready";
 	return (
 		<div className="h-full flex flex-col min-h-0">
@@ -2212,7 +2202,6 @@ function ViewerPanelCD({
 
 // Close in every state · download only when the document is ready (doc null = loading / error).
 function ViewerActionsCD({ doc, onClose, showToast }) {
-	const { Icon } = window.UI;
 	// Icon-only bar — each button carries its name over 2 channels: aria-label (screen reader) + title (mouse tooltip).
 	return (
 		<div className="flex items-center gap-control flex-wrap">
@@ -2233,7 +2222,6 @@ function ViewerActionsCD({ doc, onClose, showToast }) {
 }
 
 function ViewerDownloadCD({ doc, showToast }) {
-	const { Icon } = window.UI;
 	const [isExporting, setIsExporting] = useStateCD(false);
 	// Single-document HTML download — headless chromium has a render wait, so use a fetch→blob flow to get in-flight feedback.
 	//   · A native <a download> can't tell JS when it finishes → mirrors the exportSelectionAsZip blob pattern.
@@ -2253,7 +2241,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 				return;
 			}
 			const filename =
-				window.UI.getAttachmentName(
+				getAttachmentName(
 					res.headers.get("content-disposition"),
 				) || `${doc.title || doc.id}.html`;
 			const blob = await res.blob();
@@ -2487,7 +2475,7 @@ function normalizeMermaidSource(src) {
  */
 function getDiagramMarkupCD(svg) {
 	return window.DOMPurify.sanitize(svg, {
-		...window.UI.SANITIZE_CONFIG,
+		...SANITIZE_CONFIG,
 		WHOLE_DOCUMENT: false,
 		USE_PROFILES: { html: true, svg: true, svgFilters: true },
 		// mermaid.core → DOMPURIFY_TAGS / DOMPURIFY_ATTR: html labels sit in a foreignObject
@@ -2582,13 +2570,13 @@ function ViewerBodyCD({ state, onRetry }) {
 	}, [state.status, state.data?.id, state.data?.content_hash]);
 
 	if (state.status === "idle") {
-		return <window.UI.EmptyState icon="file-text" message="No document selected" hint="Select a document from the list to read it here." />;
+		return <EmptyState icon="file-text" message="No document selected" hint="Select a document from the list to read it here." />;
 	}
 	if (state.status === "loading") {
-		return <window.UI.LoadingPlaceholder label="the document" minHeight={260} className="p-card-pad" />;
+		return <LoadingPlaceholder label="the document" minHeight={260} className="p-card-pad" />;
 	}
 	if (state.status === "error") {
-		return <window.UI.RegionUnavailable source="this document" error={state.error} onRetry={onRetry} className="p-card-pad" />;
+		return <RegionUnavailable source="this document" error={state.error} onRetry={onRetry} className="p-card-pad" />;
 	}
 
 	// Body render — branches (MD primary + 4-format code viewer):
@@ -2658,18 +2646,17 @@ function DocMetaPanelCD({
 	optimisticStatusOverrides,
 	onNavigate,
 }) {
-	const { Badge, Stack } = window.UI;
 	return (
 		<Stack gap="block">
 			<Stack gap="list">
 				{/* ID = a meta item on par with AUTHOR/CREATED → carried by the label row, not the badge row. */}
 				<div className="doc-meta-row grid gap-x-label-inline fs-meta">
 					<span className="doc-meta-label text-faint">ID</span>
-					<window.UI.MachineString className="doc-meta-value text-ink break-words">#{doc.id}</window.UI.MachineString>
+					<MachineString className="doc-meta-value text-ink break-words">#{doc.id}</MachineString>
 				</div>
 				<div className="doc-meta-row grid gap-x-label-inline fs-meta">
 					<span className="doc-meta-label text-faint">Author</span>
-					<window.UI.AgentName name={doc.author} className="doc-meta-value text-ink break-words" />
+					<AgentName name={doc.author} className="doc-meta-value text-ink break-words" />
 				</div>
 				<div className="doc-meta-row grid gap-x-label-inline fs-meta">
 					<span className="doc-meta-label text-faint">Created</span>
@@ -2733,7 +2720,6 @@ function DocMetaPanelCD({
 // Destructive action kept apart from Download/Close — labelled, 2-step confirm.
 //   · armed state = glyph swap + danger class, so severity never rides on colour alone
 function DocDeleteButtonCD({ docId, pendingDelete, onDelete }) {
-	const { Icon } = window.UI;
 	const isPending = Boolean(pendingDelete) && pendingDelete.id === docId;
 	return (
 		<div className="doc-meta-danger">
@@ -2761,7 +2747,6 @@ function DocStageCD({
 	note,
 	isRowControl = false,
 }) {
-	const { Icon, RowActions } = window.UI;
 	const entry = stageEntryCD(docStatus);
 
 	if (!entry) {
@@ -2812,7 +2797,7 @@ const MODEL_CONTEXT_TAG_CD = /\[[^\]]*\]$/;
 // last-status-model → the Status cell tooltip and the viewer rail. The operator's own action is a reserved literal
 // and reads as such; a model id renders through its display name. An unknown actor renders nowhere.
 function formatActorCD(model) {
-	return model === OPERATOR_ACTOR_CD ? "operator" : window.UI.getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
+	return model === OPERATOR_ACTOR_CD ? "operator" : getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
 }
 
 // version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
@@ -2852,7 +2837,7 @@ function PredecessorPanelCD({ predecessorId, onNavigate }) {
 	return (
 		<details className="doc-version-history">
 			<summary className="group disclosure fs-meta">
-				<window.UI.DisclosureChevron />
+				<DisclosureChevron />
 				<span>Version history</span>
 			</summary>
 			<div className="mt-label flex flex-col gap-list">
@@ -2866,7 +2851,7 @@ function PredecessorPanelCD({ predecessorId, onNavigate }) {
 				</div>
 				{/* predecessor — .acked (opacity 0.5) dim. */}
 				{predState.status === "loading" && (
-					<window.UI.LoadingPlaceholder label="the previous revision" />
+					<LoadingPlaceholder label="the previous revision" />
 				)}
 				{predState.status === "error" && (
 					<div
@@ -2883,9 +2868,9 @@ function PredecessorPanelCD({ predecessorId, onNavigate }) {
 				{predState.status === "ready" && predState.data && (
 					<div className="doc-revision-predecessor text-faint flex flex-col gap-stack">
 						<div className="flex items-center gap-control flex-wrap">
-							<window.UI.MachineString className="fs-meta text-dim">
+							<MachineString className="fs-meta text-dim">
 								#{predState.data.id}
-							</window.UI.MachineString>
+							</MachineString>
 							<span
 								className="fs-meta text-faint"
 							>
@@ -2911,7 +2896,7 @@ function PredecessorPanelCD({ predecessorId, onNavigate }) {
 							className="fs-meta tabular-nums text-faint"
 						>
 							{formatDateTimeCD(predState.data.created_at)} ·{" "}
-							<window.UI.AgentName name={predState.data.author} />
+							<AgentName name={predState.data.author} />
 						</div>
 					</div>
 				)}
@@ -2921,7 +2906,6 @@ function PredecessorPanelCD({ predecessorId, onNavigate }) {
 }
 
 function ErrorBannerCD({ title, detail, onRetry }) {
-	const { AlertCard, Icon } = window.UI;
 	const retry = onRetry && (
 		<button type="button" className="btn sm" onClick={onRetry}>
 			<Icon name="refresh" size={12} />
@@ -2939,7 +2923,6 @@ function getFreshnessInputCD(asOf, listState) {
 // spec §5 empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
 //   docStatus is ignored while searching → never echoed as applied
 function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
-	const { EmptyState } = window.UI;
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
 		const hasDocuments = (groupCounts?.total ?? 0) > 0;
 		return hasDocuments ? (
@@ -3087,7 +3070,7 @@ async function fetchJsonCD(url, signal) {
 		if (payload && typeof payload === "object" && payload.error) {
 			throw new Error(describeApiErrorCD(payload, res.status));
 		}
-		throw await window.UI.getFetchError(fallbackRes);
+		throw await getFetchError(fallbackRes);
 	}
 	return res.json();
 }
@@ -3143,12 +3126,12 @@ function describeApiErrorCD(payload, status) {
 }
 
 // Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation removed
-const formatIntCD = window.UI.formatInt;
+const formatIntCD = formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
 // → delegated to the shared display-zone formatters instead of browser-local getHours/getDate, so every screen reads one zone.
-const formatDateCD = window.UI.formatKstDate;
-const formatDateTimeCD = window.UI.formatKstDateTime;
+const formatDateCD = formatKstDate;
+const formatDateTimeCD = formatKstDateTime;
 
 // Converts ts_headline 'StartSel=<mark>, StopSel=</mark>' output into React nodes.
 // Whitelist: only the single <mark> tag — no raw HTML (XSS defense).
@@ -3237,7 +3220,7 @@ function moveRowFocusCD(e) {
 	const controlIndex = controls.indexOf(e.target);
 	if (e.target !== row && controlIndex < 0) return;
 	const rows = Array.from(e.currentTarget.querySelectorAll("tr.doc-row"));
-	const action = window.UI.getRowKeyAction({
+	const action = getRowKeyAction({
 		key: e.key,
 		rowIndex: rows.indexOf(row),
 		rowCount: rows.length,
@@ -3493,7 +3476,7 @@ function htmlToReactCD(htmlString, scopeClass) {
 	if (typeof DOMParser === "undefined") return null;
 
 	try {
-		const sanitized = purifier.sanitize(htmlString, window.UI.SANITIZE_CONFIG);
+		const sanitized = purifier.sanitize(htmlString, SANITIZE_CONFIG);
 		if (typeof sanitized !== "string") return null;
 		const dom = new DOMParser().parseFromString(sanitized, "text/html");
 		if (!dom || !dom.documentElement) return null;
