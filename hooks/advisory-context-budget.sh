@@ -52,11 +52,14 @@ read_latest_context_tokens() {
     printf '0\n'
     return 0
   }
-  SESSION_ID="${sid}" python3 -I -c '
+  SESSION_ID="${sid}" "$(hook_python_bin)" -I -c '
 import os, site, sys
-# -I drops the user site-packages, where the installer puts psycopg (pip --user), and PYTHONPATH: add
-# both back explicitly, absolute PYTHONPATH entries only. The cwd stays off sys.path, which is the point of -I.
-site.addsitedir(site.getusersitepackages())
+# -I drops the user site-packages and PYTHONPATH. The pinned environment carries psycopg in its own
+# site-packages, which -I keeps; an install without one has psycopg in the user site (pip --user), so
+# that is added back only there. PYTHONPATH comes back as its absolute entries only. The cwd stays off
+# sys.path, which is the point of -I.
+if sys.prefix == sys.base_prefix:
+    site.addsitedir(site.getusersitepackages())
 sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(p)]
 try:
     import psycopg

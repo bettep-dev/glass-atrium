@@ -1032,7 +1032,8 @@ print(em.load_base_text("agents/dev-a.md", state_dir="'"${STATE}/update-state"'"
   [ "${op_line}" -lt "${emit_line}" ]
   # Non-comment occurrences only: the header seam list names the env var in prose.
   [ "$(grep -n 'ATRIUM_UPDATE_PG_HELPER' "${SKILL}" | grep -cvE ':[[:space:]]*#')" -eq 1 ]
-  [ "$(grep -cF 'python3 "${helper}"' "${SKILL}")" -eq 1 ]
+  # the pipe starts under the resolved interpreter (the pinned environment, else python3)
+  [ "$(grep -cF '"$(update_get_pkg_python)" "${helper}"' "${SKILL}")" -eq 1 ]
 
   # Leg 3 — observe the write channels on a real INTERACTIVE run. All three anchors
   # of the EDITABLE region differ, so the gap is contested; the dual-write CLI is

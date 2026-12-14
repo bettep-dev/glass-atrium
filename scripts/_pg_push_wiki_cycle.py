@@ -27,6 +27,9 @@ CYCLE_DATE = os.environ.get("CYCLE_DATE", "")
 CYCLE_STARTED_AT = os.environ.get("CYCLE_STARTED_AT", "")
 # Sibling of this module — scripts/ is consumed in place from the store.
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_write_daemon.py")
+# The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
+# cycle wrapper resolved (the install's pinned environment, else python3).
+_PYTHON = sys.executable or "python3"
 
 
 def _aggregate(payload):
@@ -134,7 +137,7 @@ def main():
     for env in (run_env, payload_env):
         try:
             subprocess.run(
-                ["python3", HELPER],
+                [_PYTHON, HELPER],
                 input=json.dumps(env),
                 text=True,
                 timeout=10,

@@ -44,6 +44,11 @@ node_modules
 # `.env` rule above) so the protection is explicit even if the suffix changes.
 /secrets/
 
+# === global: pinned python environment (python-libs install step output) ===
+# built under the runtime root, which is this checkout on a default install;
+# regenerable from the pins in lib/ga-deps.sh
+/venv/
+
 # === global: python caches ===
 __pycache__/
 *.pyc

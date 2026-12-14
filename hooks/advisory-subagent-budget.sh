@@ -137,7 +137,13 @@ print(json.dumps({
 }))
 ' 2>/dev/null || true)"
   [[ -z "${row_json}" ]] && return 0
-  printf '%s' "${row_json}" | "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  # The shipped writer imports psycopg2, so it starts under hook_python_bin (the install's pinned
+  # environment, else python3 — what its own shebang names). An override is executed as given.
+  if [[ "${overage_writer}" == "${DEFAULT_OVERAGE_WRITER}" ]]; then
+    printf '%s' "${row_json}" | "$(hook_python_bin)" "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  else
+    printf '%s' "${row_json}" | "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  fi
 }
 
 # compute_signature — stable sha256 of the call signature (tool_name + canonical tool_input JSON). Two

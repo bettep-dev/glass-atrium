@@ -453,26 +453,124 @@ _node_stub() {
 }
 
 @test "G3(live): the boxed PEP-668 retry AUTO-runs — no bracket, no typed consent" {
-  # DRIVES _preflight_python_libs_boxed with the pip --user step scripted to fail (the PEP-668
-  # shape). A second gate here is a HANG, not a cosmetic regression: the boxed render cannot
-  # show a typed prompt, so a confirm_typed around the retry stalls the installer on a question
-  # the user never sees — the exact defect class D1 was. confirm_typed / preflight_bracket /
-  # enter_run_state are stubbed as RECORDERS, so any of them appearing reds this.
+  # DRIVES _preflight_python_libs_boxed with the environment build and the pip --user step both
+  # scripted to fail (the build failure, then the PEP-668 shape). A second gate here is a HANG,
+  # not a cosmetic regression: the boxed render cannot show a typed prompt, so a confirm_typed
+  # around a fallback stalls the installer on a question the user never sees — the exact defect
+  # class D1 was. confirm_typed / preflight_bracket / enter_run_state are stubbed as RECORDERS, so
+  # any of them appearing reds this.
   ga_detect_python_libs() { printf 'absent\n'; }
+  ga_cmd_python_env() { printf 'ENV_CMD\n'; }
   ga_cmd_python_libs_user() { printf 'USER_CMD\n'; }
   ga_cmd_python_libs_break_system() { printf 'BREAK_CMD\n'; }
   GATED="" STEPS=""
   confirm_typed() { GATED="${GATED}confirm_typed "; return 0; }
   preflight_bracket() { GATED="${GATED}bracket "; "$@"; }
   enter_run_state() { GATED="${GATED}enter_run_state "; }
-  preflight_panel_step() { STEPS="${STEPS}[$1|$3]"; [[ "$3" == "USER_CMD" ]] && return 1; return 0; }
+  preflight_panel_step() { STEPS="${STEPS}[$1|$3]"; [[ "$3" == "BREAK_CMD" ]] && return 0; return 1; }
   extract_launcher_fn _preflight_python_libs_boxed
   local rc=0
   _preflight_python_libs_boxed || rc=$?
   [[ "${rc}" -eq 0 ]] \
-    && [[ "${STEPS}" == *"|USER_CMD]"* ]] \
-    && [[ "${STEPS}" == *"|BREAK_CMD]"* ]] \
+    && [[ "${STEPS}" == "[python libs (pinned environment)|ENV_CMD][python libs (pip --user)|USER_CMD][python libs (--break-system-packages)|BREAK_CMD]" ]] \
     && [[ -z "${GATED}" ]]
+}
+
+# The python-libs step in both render paths, one row per outcome of the environment build:
+#   name | ga_cmd_python_env output | commands that fail | expected command order | expected rc
+PYTHON_STEP_ROWS=(
+  'the environment builds: nothing else runs|ENV_CMD||ENV_CMD|0'
+  'the build fails: the user-site line runs|ENV_CMD|ENV_CMD|ENV_CMD USER_CMD|0'
+  'no environment can be built: the user-site line runs first|||USER_CMD|0'
+  'build and user-site line fail: the override runs|ENV_CMD|ENV_CMD USER_CMD|ENV_CMD USER_CMD BREAK_CMD|0'
+  'every line fails: the last rc is returned|ENV_CMD|ENV_CMD USER_CMD BREAK_CMD|ENV_CMD USER_CMD BREAK_CMD|7'
+)
+
+# Drive one python-libs variant over PYTHON_STEP_ROWS. Args: $1=function under test.
+# The step runners are recorders: RAN gets each command in order, a listed command returns 7.
+run_python_step_rows() {
+  local fn="$1" row name env_out failing want_order want_rc rc
+  ga_detect_python_libs() { printf 'absent\n'; }
+  ga_cmd_python_env() { printf '%s' "${ENV_OUT}"; }
+  ga_cmd_python_libs_user() { printf 'USER_CMD\n'; }
+  ga_cmd_python_libs_break_system() { printf 'BREAK_CMD\n'; }
+  C_ALERT=""
+  c() { printf '%s' "$2"; }
+  preflight_line() { LOGGED="${LOGGED}$1"$'\n'; }
+  record_python_step() {
+    RAN="${RAN:+${RAN} }$1"
+    [[ " ${FAILING} " == *" $1 "* ]] && return 7
+    return 0
+  }
+  preflight_run_cmd() { record_python_step "$2"; }
+  preflight_panel_step() { LOGGED="${LOGGED}$2"$'\n'; record_python_step "$3"; }
+  extract_launcher_fn "${fn}"
+  for row in "${PYTHON_STEP_ROWS[@]}"; do
+    IFS='|' read -r name env_out failing want_order want_rc <<<"${row}"
+    ENV_OUT="${env_out}" FAILING="${failing}" RAN="" LOGGED="" rc=0
+    "${fn}" || rc=$?
+    [[ "${RAN}" == "${want_order}" && "${rc}" -eq "${want_rc}" ]] || {
+      echo "${fn} — ${name}: ran [${RAN}] rc=${rc}, expected [${want_order}] rc=${want_rc}"
+      return 1
+    }
+    # A run that left the environment path says so where the user sees it.
+    if [[ "${want_order}" == *USER_CMD* && "${LOGGED}" != *"pip --user"* ]]; then
+      echo "${fn} — ${name}: the fallback to pip --user was not surfaced: ${LOGGED}"
+      return 1
+    fi
+  done
+}
+
+@test "python libs (scroll): the environment build runs first and every fallback is surfaced" {
+  run_python_step_rows preflight_install_python_libs
+}
+
+@test "python libs (boxed): the environment build runs first and every fallback is surfaced" {
+  run_python_step_rows _preflight_python_libs_boxed
+}
+
+# A run with no terminal continues instead of stopping only when the python-libs line is the whole
+# consent list, every package still imports, and every guide gate is met.
+#   name | consent list is only the python line | packages import | CLT | claude auth | fakechat | expected
+PYTHON_PENDING_ROWS=(
+  'only the environment is pending and the packages import|yes|yes|present|present|present|yes'
+  'a package does not import|yes|no|present|present|present|no'
+  'another install line is pending too|no|yes|present|present|present|no'
+  'the developer tools guide is pending|yes|yes|absent|present|present|no'
+  'the sign-in guide is pending|yes|yes|present|absent|present|no'
+  'the channel plugin is pending|yes|yes|present|present|absent|no'
+)
+
+@test "python libs (no terminal): only a pending environment with importable packages lets the run continue" {
+  local row name only ready clt auth fakechat want got
+  extract_launcher_fn preflight_only_python_env_pending
+  ga_label_python_env() { printf 'PYTHON_LINE\n'; }
+  ga_python_runtime_ready() { printf '%s\n' "${READY}"; }
+  ga_detect_xcode_clt() { printf '%s\n' "${CLT}"; }
+  ga_detect_claude_auth() { printf '%s\n' "${AUTH}"; }
+  ga_detect_fakechat() { printf '%s\n' "${FAKECHAT}"; }
+  for row in "${PYTHON_PENDING_ROWS[@]}"; do
+    IFS='|' read -r name only ready clt auth fakechat want <<<"${row}"
+    READY="${ready}" CLT="${clt}" AUTH="${auth}" FAKECHAT="${fakechat}"
+    # shellcheck disable=SC2034  # read by the extracted function
+    PREFLIGHT_SUMMARY=$'PYTHON_LINE\n'
+    # shellcheck disable=SC2034
+    [[ "${only}" == "yes" ]] || PREFLIGHT_SUMMARY=$'brew install jq\nPYTHON_LINE\n'
+    got="$(preflight_only_python_env_pending)"
+    [[ "${got}" == "${want}" ]] || {
+      echo "${name}: got ${got}, expected ${want}"
+      return 1
+    }
+  done
+}
+
+@test "python libs (no terminal): the continue branch sits before the no-terminal stop and releases the tty" {
+  local body
+  body="$(awk 'index($0, "run_dependency_preflight() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${GA}/lib/ga-tui-preflight.sh")"
+  local before="${body%%FATAL: dependency preflight needs to install/guide*}"
+  [[ "${before}" != "${body}" ]] || return 1
+  [[ "${before}" == *'"$(preflight_only_python_env_pending)" == "yes"'* ]] || return 1
+  [[ "${before##*preflight_only_python_env_pending}" == *"preflight_release_tty"*"return 0"* ]] || return 1
 }
 
 @test "G3(live): the scroll PEP-668 retry AUTO-runs with a VISIBLE override log, no typed consent" {
@@ -480,6 +578,7 @@ _node_stub() {
   # assertion is that a preflight_line names --break-system-packages, not that it carries any
   # particular sentence, so the log can be reworded but never deleted.
   ga_detect_python_libs() { printf 'absent\n'; }
+  ga_cmd_python_env() { printf 'ENV_CMD\n'; }
   ga_cmd_python_libs_user() { printf 'USER_CMD\n'; }
   ga_cmd_python_libs_break_system() { printf 'BREAK_CMD\n'; }
   GATED="" CMDS="" LOGGED=""
@@ -488,7 +587,7 @@ _node_stub() {
   preflight_bracket() { GATED="${GATED}bracket "; "$@"; }
   c() { printf '%s' "$2"; }
   preflight_line() { LOGGED="${LOGGED}$1"$'\n'; }
-  preflight_run_cmd() { CMDS="${CMDS}[$1|$2]"; [[ "$2" == "USER_CMD" ]] && return 1; return 0; }
+  preflight_run_cmd() { CMDS="${CMDS}[$1|$2]"; [[ "$2" == "BREAK_CMD" ]] && return 0; return 1; }
   extract_launcher_fn preflight_install_python_libs
   local rc=0
   preflight_install_python_libs || rc=$?

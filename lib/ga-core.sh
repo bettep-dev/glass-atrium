@@ -95,6 +95,36 @@ remove_node_modules() {
   return 0
 }
 
+# remove_python_venv — uninstall teardown: delete the pinned python environment the python-libs step
+# built (ga_python_venv_dir: <runtime root>/venv). It is regenerable — the install step rebuilds it
+# from the pins — so it is deleted, not moved to the Trash, like node_modules above. Packages a
+# fallback install put in the user site are not GA's to remove and stay. IDEMPOTENT (no environment
+# = quiet skip). Best-effort, never fatal: a refused or failed delete warns and the teardown goes on.
+remove_python_venv() {
+  local venv
+  venv="$(ga_python_venv_dir)"
+  if [[ ! -e "${venv}" && ! -L "${venv}" ]]; then
+    log "uninstall: no python environment to remove (${venv})"
+    return 0
+  fi
+  if "${DRY_RUN}"; then
+    log "dry-run: would delete the python environment (${venv})"
+    return 0
+  fi
+  # A guard refusal counts as a failed removal (else false), so it takes the same warn branch.
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal is a skip, never an abort
+  if ga_guard_path "${venv:-}"; then
+    rm -rf -- "${venv:?}"
+  else
+    false
+  fi || {
+    log "uninstall: warn: could not fully remove the python environment (${venv}) — remove it by hand"
+    return 0
+  }
+  log "uninstall: removed the python environment (${venv}); the install step rebuilds it from the pins"
+  return 0
+}
+
 # remove_rc_lines — uninstall teardown: strip the PATH-export lines install persisted into the user's
 # login-shell rc (inverse of preflight_persist_rc_line). Install tags EVERY line with a trailing
 # ` # glass-atrium` marker; this removes ONLY lines bearing that EXACT marker — never a bare `export PATH`
@@ -644,7 +674,7 @@ run_bootstrap() {
 # uninstall orchestration
 # Parallel to run_install: the default removal path (--verify-clean / --orphan-scan are mutually-exclusive
 # standalone modes the launcher dispatches before here). Order: launchd teardown → DB drop → node_modules
-# removal → manifest-link removal → orphan sweep → empty-dir cleanup → hook un-wire → shell-rc PATH-line
+# removal → python environment removal → manifest-link removal → orphan sweep → empty-dir cleanup → hook un-wire → shell-rc PATH-line
 # removal → (opt-in config purge). launchd teardown runs FIRST so the daemons stop (connections drain)
 # before the DB is dropped and their symlinked files vanish.
 run_uninstall() {
@@ -672,6 +702,8 @@ run_uninstall() {
   drop_databases
   # STEP3 — reclaim disk: remove the regenerable monitor/node_modules.
   remove_node_modules
+  # STEP3b — remove the pinned python environment (regenerable; no daemon is left to run from it).
+  remove_python_venv
   remove_manifest_links
   sweep_orphans
 

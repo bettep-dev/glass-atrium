@@ -553,8 +553,10 @@ GA_APT_CLI_TOOLS=(
 #   sqlite3 — absent only. Debian/Ubuntu build it WITH FTS5; a present sqlite3 lacking FTS5 is not
 #     something a reinstall of the same package fixes, so that case is listed for the user instead
 #     (ga_manual_missing_set).
-#   python3 / python3-pip — python3 when absent; pip only when a python library is missing and
-#     `python3 -m pip` cannot run (the python-libs step installs through pip).
+#   python3 / python3-venv / python3-pip — python3 when absent. While the python-libs step has
+#     work: python3-venv when python3 cannot build a virtual environment (the step installs the
+#     pinned packages into one), and pip when `python3 -m pip` cannot run (the step's user-site
+#     fallback installs through it).
 # NOT here: Node.js 24+ and bun — the stock apt repositories carry neither (ga_manual_missing_set).
 ga_apt_missing_set() {
   local missing="" entry cmd pkg
@@ -574,9 +576,14 @@ ga_apt_missing_set() {
     fi
   done
   if ! command -v python3 >/dev/null 2>&1; then
-    missing="${missing}python3"$'\n'"python3-pip"$'\n'
-  elif [[ "$(ga_detect_python_libs)" != "present" ]] && ! python3 -m pip --version >/dev/null 2>&1; then
-    missing="${missing}python3-pip"$'\n'
+    missing="${missing}python3"$'\n'"python3-venv"$'\n'"python3-pip"$'\n'
+  elif [[ "$(ga_detect_python_libs)" != "present" ]]; then
+    if [[ "$(ga_python_venv_supported)" != "yes" ]]; then
+      missing="${missing}python3-venv"$'\n'
+    fi
+    if ! python3 -m pip --version >/dev/null 2>&1; then
+      missing="${missing}python3-pip"$'\n'
+    fi
   fi
   printf '%s' "${missing}"
 }
@@ -1381,17 +1388,31 @@ ga_cmd_fakechat_install() {
   printf 'ga_fakechat_install\n'
 }
 
-# [9] python libraries (AUTO-WITH-CONSENT, PEP-668 aware)
+# [9] python libraries (AUTO-WITH-CONSENT; pinned virtual environment, user-site fallback)
+
+# The step's two shared scripts/lib files — the interpreter resolver (ga_python_venv_dir,
+# ga_python_bin) and the delete guard — are loaded here when this lib is sourced alone (the
+# launcher's engine has already loaded both).
+if ! declare -F ga_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" ]]; then
+  # shellcheck source=scripts/lib/ga-python.sh
+  source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
+fi
+if ! declare -F ga_guard_path >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/path-guard.sh" ]]; then
+  # shellcheck source=scripts/lib/path-guard.sh
+  source "${BASH_SOURCE[0]%/*}/../scripts/lib/path-guard.sh"
+fi
 
 # GA_PYTHON_IMPORTS — the import-NAME : pip-PACKAGE pairs the python libs step needs.
 # The import name (what `python3 -c "import X"` uses) often differs from the pip
 # package name, so the pair is explicit. psycopg2-binary is paired with the
 # `import psycopg2` probe (hooks/_pg-write.py uses psycopg2); psycopg (v3) is paired
 # with `import psycopg` (the daemons use v3); PyYAML installs the `yaml` module.
-# The pip side carries the exact pin from requirements.txt, so a fresh install gets the versions CI
-# tests against rather than whatever is newest on the index that day; test/python-deps-parity.bats
-# keeps the names and the pins equal to requirements.txt. A module that already imports is never
-# reinstalled (ga_python_missing_set), so an existing install keeps its own versions.
+# The pip side carries the exact pin from requirements.txt; test/python-deps-parity.bats
+# keeps the names and the pins equal to requirements.txt. The step installs every pin into the
+# harness's own virtual environment (ga_python_env_install), so the versions in use are these and
+# not whatever the machine's python3 already imports. Where no environment can be built the step
+# falls back to the user site, and there a module that already imports is never reinstalled
+# (ga_python_missing_set), so that install keeps its own versions.
 # bash 3.2: plain indexed array (NO associative array).
 GA_PYTHON_IMPORTS=(
   "psycopg:psycopg==3.3.4"
@@ -1416,8 +1437,8 @@ ga_python_import_present() {
 }
 
 # ga_python_missing_set — echo (newline-separated) the pip PACKAGE names whose
-# import probe failed. This is the exact set the pip install line targets. A module
-# already importable is NEVER reinstalled (FAIL-SAFE-SKIP).
+# import probe failed under the plain python3. This is the exact set the user-site fallback's pip
+# line targets. A module already importable is NEVER reinstalled there (FAIL-SAFE-SKIP).
 ga_python_missing_set() {
   local missing="" entry mod pkg
   for entry in "${GA_PYTHON_IMPORTS[@]}"; do
@@ -1430,18 +1451,188 @@ ga_python_missing_set() {
   printf '%s' "${missing}"
 }
 
+# ga_python_venv_supported — 'yes' when python3 can build a virtual environment that carries its
+# own pip (the venv and ensurepip modules both import), else 'no'. Debian/Ubuntu ship them in the
+# separate python3-venv package; a python3 without them keeps the user-site install.
+ga_python_venv_supported() {
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
+}
+
+# ga_python_pkg_versions <python> [flag] — one `<pinned package name>==<installed version>` line
+# per GA_PYTHON_IMPORTS entry, as the interpreter $1 reports them (an absent package prints
+# `<name>==`). $2 is one optional interpreter flag. Non-zero when that interpreter does not run.
+ga_python_pkg_versions() {
+  local py="$1" flag="${2:-}" entry names=()
+  for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+    entry="${entry##*:}"
+    names+=("${entry%%==*}")
+  done
+  "${py}" ${flag:+"${flag}"} -c '
+import sys
+from importlib import metadata
+for name in sys.argv[1:]:
+    try:
+        found = metadata.version(name)
+    except Exception:
+        found = ""
+    print(name + "==" + found)
+' "${names[@]}" 2>/dev/null
+}
+
+# ga_python_venv_versions — ga_python_pkg_versions for the environment's own interpreter. Non-zero
+# with no output when the environment has no runnable interpreter.
+# -I: the answer is the environment's own site-packages, never the caller's cwd or PYTHONPATH.
+ga_python_venv_versions() {
+  local py
+  py="$(ga_python_venv_dir)/bin/python3"
+  [[ -f "${py}" && -x "${py}" ]] || return 1
+  ga_python_pkg_versions "${py}" -I
+}
+
+# ga_python_env_state — where the harness's python packages come from, one word:
+#   venv        — the environment exists and holds every pin at exactly its version
+#   venv-stale  — the environment's interpreter runs, but a pinned package is absent or at another version
+#   venv-broken — the environment's directory exists, but it has no interpreter that runs
+#   user-site   — no environment; every module imports under the plain python3
+#   absent      — no environment, and at least one module does not import
+ga_python_env_state() {
+  local venv versions entry
+  venv="$(ga_python_venv_dir)"
+  if [[ -e "${venv}" || -L "${venv}" ]]; then
+    if ! versions="$(ga_python_venv_versions)" || [[ -z "${versions}" ]]; then
+      printf 'venv-broken\n'
+      return 0
+    fi
+    for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+      if ! grep -qxF -- "${entry##*:}" <<<"${versions}"; then
+        printf 'venv-stale\n'
+        return 0
+      fi
+    done
+    printf 'venv\n'
+  elif [[ -z "$(ga_python_missing_set)" ]]; then
+    printf 'user-site\n'
+  else
+    printf 'absent\n'
+  fi
+}
+
+# ga_python_runtime_ready — 'yes' when every GA_PYTHON_IMPORTS module imports under the interpreter
+# the harness starts today (ga_python_bin: the environment's, else python3), whatever its versions;
+# else 'no'. The question "do the hooks and daemons work right now", apart from "is the step done".
+ga_python_runtime_ready() {
+  local py entry
+  py="$(ga_python_bin)"
+  for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+    if ! "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
+      printf 'no\n'
+      return 0
+    fi
+  done
+  printf 'yes\n'
+}
+
 # ga_detect_python_libs — aggregate verdict for the python libs step:
-#   present — every required module imports
-#   absent  — at least one module is missing (install candidate)
+#   present — the environment holds every pin; or there is none, every module imports from the
+#             user site, and this machine cannot build one (no venv module, no apt to add it)
+#   absent  — the step has work: build or re-sync the environment, or install missing modules
 # present-but-down is N/A (no running service); python3 absence still yields
 # 'absent' (its modules cannot import) and the entry point notes python3 is needed.
 ga_detect_python_libs() {
-  local set_list
-  set_list="$(ga_python_missing_set)"
-  if [[ -z "${set_list}" ]]; then
-    printf 'present\n'
+  case "$(ga_python_env_state)" in
+    venv) printf 'present\n' ;;
+    user-site)
+      # A working user-site install moves into an environment wherever one can be built — now, or
+      # once the apt step has added python3-venv (ga_apt_missing_set).
+      if [[ "$(ga_python_venv_supported)" == "yes" || "$(ga_pkg_manager)" == "apt" ]]; then
+        printf 'absent\n'
+      else
+        printf 'present\n'
+      fi
+      ;;
+    *) printf 'absent\n' ;;
+  esac
+}
+
+# ga_python_venv_discard — remove the environment's directory (a build that did not finish), so
+# the interpreter resolver falls back to python3 instead of naming a half-built environment.
+ga_python_venv_discard() {
+  local venv
+  venv="$(ga_python_venv_dir)"
+  if ga_guard_path "${venv:-}"; then rm -rf -- "${venv:?}"; fi
+}
+
+# ga_python_env_install — the step's worker: build the environment when it has no working pip
+# (absent, half-built, or left behind by a replaced base interpreter), then install every pin with
+# the environment's own pip. No --user and no --break-system-packages: an environment is not the
+# externally-managed interpreter PEP 668 protects. Built without --system-site-packages, so the
+# versions in use are the pins and never a copy the machine already has.
+# Returns 0 only when the environment then holds every pin. A build that fails is discarded; a
+# re-sync that fails leaves the environment as it was. Either way the caller falls back.
+ga_python_env_install() {
+  local venv py entry is_new=0 pins=()
+  venv="$(ga_python_venv_dir)"
+  py="${venv}/bin/python3"
+  for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+    pins+=("${entry##*:}")
+  done
+  if [[ "$(ga_python_venv_supported)" != "yes" ]]; then
+    printf 'python3 cannot build a virtual environment here (the venv or ensurepip module is missing)\n' >&2
+    return 1
+  fi
+  if ! "${py}" -m pip --version >/dev/null 2>&1; then
+    is_new=1
+    mkdir -p -- "${venv%/*}" || return 1
+    printf 'Building the python environment at %s (python3 -m venv)\n' "${venv}" >&2
+    if ! python3 -m venv --clear "${venv}"; then
+      ga_python_venv_discard
+      return 1
+    fi
+  fi
+  ga_fetch_note "the pinned python packages (${pins[*]})" "PyPI (pip install into ${venv})"
+  # PIP_USER=0: a pip config or environment that turns --user on would make the environment's pip
+  # refuse the install (the user site is not visible in an environment).
+  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${pins[@]}"; then
+    [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
+    return 1
+  fi
+  if [[ "$(ga_python_env_state)" != "venv" ]]; then
+    printf 'the python environment at %s does not hold the pinned versions after the install\n' "${venv}" >&2
+    [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
+    return 1
+  fi
+  return 0
+}
+
+# ga_cmd_python_env — emit the one-word function token ga_python_env_install for in-process
+# run_step (worker above), or nothing when python3 cannot build an environment (the step then goes
+# straight to the user-site lines below).
+ga_cmd_python_env() {
+  if [[ "$(ga_python_venv_supported)" == "yes" ]]; then
+    printf 'ga_python_env_install\n'
   else
-    printf 'absent\n'
+    printf ''
+  fi
+}
+
+# ga_label_python_env — the consent / missing-set line for the python libs step: what the step
+# will run, in words (the worker token above means nothing in a consent list). Empty when the step
+# has no work. Names the environment build wherever one can be built (now, or after the apt step
+# adds python3-venv), else the user-site pip line.
+ga_label_python_env() {
+  local entry joined=""
+  [[ "$(ga_detect_python_libs)" == "present" ]] && return 0
+  if [[ "$(ga_python_venv_supported)" == "yes" || "$(ga_pkg_manager)" == "apt" ]]; then
+    for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+      joined="${joined} ${entry##*:}"
+    done
+    printf 'python3 -m venv %s, then its pip install%s\n' "$(ga_python_venv_dir)" "${joined}"
+  else
+    ga_cmd_python_libs_user
   fi
 }
 
@@ -1461,10 +1652,11 @@ ${set_list}
 EOF
 }
 
-# ga_cmd_python_libs_user — the PRIMARY pip install line (--user, no system mutation).
-# The package set comes from the GA_PYTHON_IMPORTS array (requirements.txt is the
-# matching declaration set), and the install line targets only the genuinely-missing
-# subset so a re-run is a fast no-op. Empty when nothing is missing.
+# ga_cmd_python_libs_user — the FALLBACK pip install line (--user, no system mutation), run when
+# no environment can be built or its build failed. The package set comes from the
+# GA_PYTHON_IMPORTS array (requirements.txt is the matching declaration set), and the install line
+# targets only the genuinely-missing subset so a re-run is a fast no-op. Empty when nothing is
+# missing.
 ga_cmd_python_libs_user() {
   local pkgs
   pkgs="$(ga_python_packages_joined)"
@@ -1475,7 +1667,7 @@ ga_cmd_python_libs_user() {
   printf 'python3 -m pip install --user %s\n' "${pkgs}"
 }
 
-# ga_cmd_python_libs_break_system — the PEP-668 FALLBACK line. Emitted only after
+# ga_cmd_python_libs_break_system — the fallback's PEP-668 retry line. Emitted only after
 # the --user line failed on an externally-managed-environment (PEP-668) marker AND
 # the user consented to the override. Adds --break-system-packages to the same set.
 ga_cmd_python_libs_break_system() {

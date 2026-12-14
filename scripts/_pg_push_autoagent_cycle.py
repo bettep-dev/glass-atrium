@@ -51,6 +51,9 @@ _FAILURE_CLASS_QUOTA = "quota-limit"
 _STATUS_QUOTA_EXCEEDED = "quota_exceeded"
 # Sibling of this module — scripts/ is consumed in place from the store.
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_write_daemon.py")
+# The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
+# cycle wrapper resolved (the install's pinned environment, else python3).
+_PYTHON = sys.executable or "python3"
 # The PatchResult field the cycle fills, read here under the same name.
 _PREREGISTRATION_KEY = "preregistration_payload"
 
@@ -132,7 +135,7 @@ def _invoke_helper(envelope):
     """
     try:
         result = subprocess.run(
-            ["python3", HELPER],
+            [_PYTHON, HELPER],
             input=json.dumps(envelope),
             text=True,
             timeout=10,

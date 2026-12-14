@@ -136,6 +136,7 @@ AA = SimpleNamespace(
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",
                 "scripts/lib/path-guard.sh",
+                "scripts/lib/ga-python.sh",
             }
         ),
         DIRS=("autoagent/", "agents/"),

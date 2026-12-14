@@ -164,7 +164,7 @@
     - 通過した A/A の結果がなければ検出力の確認を通れず、パッチは一つも生成されません。
     - 新規インストールの最初の A/A は、最初の書き込みサイクル(`--dry-run` ではないサイクル)で自動的に開きます。
     - A/A が閉じた後は、失敗で閉じた場合も含め、`daemon_cycle.py --aa-start` を自分で実行してはじめて次の A/A が開きます。
-      - チェックアウトではなくインストール版(`~/.glass-atrium/autoagent/daemon_cycle.py`)を、定期サイクルが使う Python インタープリター(`autoagent/daemon-cycle.sh` の `AUTOAGENT_PYTHON_BIN`)で一度実行します。
+      - チェックアウトではなくインストール版(`~/.glass-atrium/autoagent/daemon_cycle.py`)を、定期サイクルが使う Python インタープリターで一度実行します。インストールが Python 環境を作っていれば `~/.glass-atrium/venv/bin/python3`、なければ `python3` です(`autoagent/daemon-cycle.sh` の `AUTOAGENT_PYTHON_BIN` はどちらよりも優先されます)。
       - このコマンドは、実行場所がインストール版かどうかを確認しません。
       - 拒否されると、理由を示し、何も記録しないまま 0 以外のコードで終わります。
     - 開いている A/A は、デプロイでインストールのフィンガープリントが変わると次の書き込みサイクルで計測窓を自分でやり直すため、別途やることはありません。
@@ -266,9 +266,10 @@
     - Xcode Command Line Tools のインストールダイアログの承認(macOS)
     - `claude` へのログイン(通らなければインストールはここで止まります)
   - Linux では、Node.js 24 以上と bun を先に自分でインストールしておく必要があります。標準の apt リポジトリにはどちらも無いため、インストーラーは名前を示して停止します。apt の無いディストリビューションでは、手動で入れるものの一覧をすべて表示します。
-- 一度の同意でインストールされ得るもの: `postgresql@18` · `node@24` · `bun` · FTS5 対応の `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · Python ライブラリ(`psycopg`・`psycopg2-binary`・`PyYAML`)
+- 一度の同意でインストールされ得るもの: `postgresql@18` · `node@24` · `bun` · FTS5 対応の `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · バージョンを固定した Python ライブラリ(`psycopg`・`psycopg2-binary`・`PyYAML`)
   - すでにあるものは飛ばされます。
-  - Debian/Ubuntu では同じ一式を apt で入れます(`postgresql`、`sqlite3`、CLI ツール、`python3-pip`)。Node.js と bun は含まれません。
+  - Python ライブラリは、ユーザーやシステムの site-packages ではなく、ハーネス専用の仮想環境(`~/.glass-atrium/venv`、`python3 -m venv` で作成)に入ります。`python3` が仮想環境を作れない場合、インストーラーはその旨を表示して `pip install --user` に切り替えます。どちらをどのバージョンで使っているかは `glass-atrium doctor` が示し、`glass-atrium update` は既存の環境を固定バージョンに合わせます。
+  - Debian/Ubuntu では同じ一式を apt で入れます(`postgresql`、`sqlite3`、CLI ツール、`python3-venv`、`python3-pip`)。Node.js と bun は含まれません。
   - 初回インストールの所要時間は、その大半が パッケージのダウンロードとモニターのビルドに左右されます。
 
 ```sh
@@ -363,6 +364,7 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - 実体ファイルのある `~/.glass-atrium` フォルダも残ります。
 - デーモンが使っていたヘッドレストークンのファイル(`~/.glass-atrium/secrets/claude-auth.env`、Token Setup が作成)は削除します。
   - ファイルを削除してもトークン自体は失効しません。`claude setup-token` が 1 年有効で発行したもので、その期間が終わるまで有効です。
+- インストールが作った Python 環境(`~/.glass-atrium/venv`)は削除され、再インストールで作り直されます。代替のインストールでユーザー site に入った Python ライブラリは残ります。
 - PostgreSQL 本体と、インストール時に同意のうえ導入したパッケージは残ります。
   - サーバーは動き続けます。ほかのソフトウェアが使っている可能性があるため、アンインストールでは停止しません。ほかに使うものがなければご自身で停止してください(macOS は `brew services stop postgresql@<バージョン>`、Linux は `sudo systemctl stop postgresql`)。
 - `~/.claude` が完全に空になるわけでは**ありません**。

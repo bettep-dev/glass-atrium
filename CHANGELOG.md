@@ -172,6 +172,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
   foot of Queue's Sessions, and single-key shortcuts with their key list are
   gone. Enter on a list row, Cmd/Ctrl+Enter to send, Esc and the arrow keys
   stay. System map's open control is an icon button with an accessible label.
+- The Python libraries (`psycopg`, `psycopg2-binary`, `PyYAML`) are installed
+  at their pinned versions into the harness's own virtual environment
+  (`~/.glass-atrium/venv`, built with `python3 -m venv`) instead of the user
+  site, and the hooks, daemons and scripts that import them run under its
+  interpreter. Where `python3` cannot build an environment, or the build
+  fails, the installer says so and falls back to `pip install --user`. On
+  Debian/Ubuntu the apt step adds `python3-venv`. `glass-atrium doctor`
+  reports the interpreter and versions in use and warns when the environment
+  differs from the pins; `glass-atrium update` re-syncs an existing
+  environment when the pins change; `glass-atrium uninstall` deletes it. An
+  install made before this change keeps running from its user-site packages;
+  the next `glass-atrium bootstrap` from a terminal (or **Install** in the
+  menu) offers to build the environment.
 - The one-off `build-glass-atrium.sh` copy script at the repository root is
   removed. It predates the installer, no release bundle carried it, and nothing
   ran it.

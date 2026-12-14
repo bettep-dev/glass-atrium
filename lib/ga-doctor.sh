@@ -1409,9 +1409,10 @@ run_doctor() {
   tools_mirror_tool="${tools_mirror_dir}/sync-registry-tools.sh"
   if [[ -z "${tools_mirror_dir}" || ! -f "${tools_mirror_tool}" ]]; then
     log "  note : registry tools mirror not compared — no sync tool beside this install's lib dir"
-  # ONE probe for BOTH legs: an absent python3 and a python3 without PyYAML are the same condition
-  # for this reader — the tool cannot run — and the tool invokes a bare `python3` itself.
-  elif ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  # ONE probe for BOTH legs: an absent interpreter and one without PyYAML are the same condition
+  # for this reader — the tool cannot run — and the tool starts under the same resolved interpreter
+  # (ga_python_bin: the pinned environment when the install has one, else python3).
+  elif ! "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
     log "  note : registry tools mirror not compared — python3 with PyYAML unavailable (the mirror reader needs both)"
   # The rc IS the verdict: 0 clean, 3 drift, anything else the tool declining to answer. Captured
   # through an `if` so the drift exit code cannot abort run_doctor under the caller's set -e.
@@ -1700,6 +1701,15 @@ run_doctor() {
   #     that would shadow the name. Reads one mcpServers key of the target home's file; never writes.
   _doctor_report_queue_mcp
 
+  # 33. python packages — the interpreter the psycopg / PyYAML starts run under (ga_python_bin) and
+  #     the versions it holds, against the pins of lib/ga-deps.sh GA_PYTHON_IMPORTS. Registration
+  #     kind A, never FAIL: an environment that does not hold the pins, or has no interpreter that
+  #     runs, is a counted warning. An install running from the user site, and one with a package
+  #     missing, are notes (the install step owns both). Read-only.
+  local python_env=0
+  # shellcheck disable=SC2311
+  python_env="$(_doctor_report_python_env)"
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -1707,7 +1717,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1715,7 +1725,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env — see above) =="
     fi
     return 0
   fi
@@ -2287,6 +2297,62 @@ _sha_hex() {
   local out
   out="$("$@")" || return
   printf '%s\n' "${out%% *}"
+}
+
+# §33 body: one row naming where the harness's python packages come from and their versions
+# (stdout = 1 when the pinned environment does not hold the pins or has no interpreter that runs,
+# the doctor's python-env warning term, else 0). The verdicts are lib/ga-deps.sh's
+# (ga_python_env_state); a doctor run without that library loaded says so and counts nothing.
+_doctor_report_python_env() {
+  local state venv versions="" entry pin name want got detail="" found=0
+  if ! declare -F ga_python_env_state >/dev/null 2>&1; then
+    log "  note : python packages unread — the dependency library is not loaded in this run"
+    printf '0\n'
+    return 0
+  fi
+  venv="$(ga_python_venv_dir)"
+  state="$(ga_python_env_state)"
+  case "${state}" in
+    venv | venv-stale) versions="$(ga_python_venv_versions)" || versions="" ;;
+    user-site) versions="$(ga_python_pkg_versions python3)" || versions="" ;;
+    *) ;;
+  esac
+  # `<name> <installed>` per pin; a version that is not the pin carries the pin beside it.
+  for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+    pin="${entry##*:}"
+    name="${pin%%==*}"
+    want="${pin##*==}"
+    got="$(sed -n "s/^${name}==//p" <<<"${versions}")"
+    if [[ "${got}" == "${want}" ]]; then
+      detail="${detail}${detail:+, }${name} ${got}"
+    else
+      detail="${detail}${detail:+, }${name} ${got:-not installed} (pin ${want})"
+    fi
+  done
+  case "${state}" in
+    venv)
+      log "  ok   : python packages — pinned environment ${venv}/bin/python3 holds every pin: ${detail}"
+      ;;
+    venv-stale)
+      found=1
+      log "  warn : python environment ${venv} differs from the pins — ${detail}; run './glass-atrium bootstrap' from a terminal (or 'glass-atrium update') to re-sync it"
+      ;;
+    venv-broken)
+      found=1
+      log "  warn : python environment ${venv} has no interpreter that runs (its base python3 was removed or replaced), so the harness is running 'python3' instead — run './glass-atrium bootstrap' from a terminal to rebuild it"
+      ;;
+    user-site)
+      if [[ "$(ga_python_venv_supported)" == "yes" ]]; then
+        log "  note : python packages — no pinned environment; running 'python3' with the versions that machine already has: ${detail}. Run './glass-atrium bootstrap' from a terminal to build ${venv}"
+      else
+        log "  note : python packages — no pinned environment, and this python3 cannot build one (the venv or ensurepip module is missing); running 'python3' from the user site: ${detail}"
+      fi
+      ;;
+    *)
+      log "  note : python packages — no pinned environment, and 'python3' cannot import every package the hooks and daemons use (psycopg, psycopg2, PyYAML); run './glass-atrium bootstrap' from a terminal to install them"
+      ;;
+  esac
+  printf '%d\n' "${found}"
 }
 
 # §30 body: logs the surplus-file, manifest-anchor and altered/surplus-binding
