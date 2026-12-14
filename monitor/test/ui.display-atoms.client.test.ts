@@ -23,6 +23,13 @@ const getButton = (tree: RenderedNode, name: string) =>
 const press = (button: RenderedNode) => (button.props.onClick as (e: unknown) => void)({});
 
 describe("empty state kinds", () => {
+  const classOf = (n: RenderedNode) => String(n.props.className ?? "");
+  // the atom's own parts, in drawn order: icon · title · description · action
+  const getParts = (tree: RenderedNode) => {
+    const [root] = findNodes(tree, (n) => /(^|\s)placeholder(\s|$)/.test(classOf(n)));
+    return (root.children as RenderedNode[]).filter((child) => typeof child === "object" && child !== null).map((child) => classOf(child));
+  };
+
   test("a first-use state keeps the caller's message and hint and offers no reset", () => {
     const tree = render("EmptyState", { message: "No runs yet", hint: "the wiki compiles nightly at 04:30" });
     const text = collectText(tree);
@@ -31,13 +38,43 @@ describe("empty state kinds", () => {
     assert.equal(getButtons(tree).length, 0);
   });
 
-  test("a no-results state reads the fixed sentence whatever message the caller passed, and its reset calls back", () => {
+  test("every empty state is one structure: a decorative icon, the title, one description, at most one action", () => {
+    const action = React.createElement("button", { type: "button", className: "btn ghost sm" }, "Show all sessions");
+    const full = render("EmptyState", { message: "Nothing in this selection", hint: "Nothing from quartz in the queue.", action });
+    assert.deepEqual(getParts(full), ["placeholder-icon", "placeholder-title", "placeholder-hint", "placeholder-action"]);
+    assert.deepEqual(getParts(render("EmptyState", { message: "No runs yet", hint: "The first cycle has not started." })),
+      ["placeholder-icon", "placeholder-title", "placeholder-hint"]);
+
+    const [icon] = findNodes(full, (n) => classOf(n) === "placeholder-icon");
+    assert.equal(icon.type, "span", "the icon is no div: the title stays the state's first block");
+    assert.equal(icon.props["aria-hidden"], "true", "the icon is decoration, the title says it");
+    assert.equal(findNodes(icon, (n) => n.type === "svg").length, 1, "one glyph");
+    assert.equal(findNodes(icon, (n) => n.type === "svg")[0].props.width, 20);
+    assert.equal(collectText(findNodes(full, (n) => classOf(n) === "placeholder-title")[0]).trim(), "Nothing in this selection");
+    assert.equal(collectText(findNodes(full, (n) => classOf(n) === "placeholder-hint")[0]).trim(), "Nothing from quartz in the queue.");
+    assert.deepEqual(getButtons(full).map((n) => collectText(n).trim()), ["Show all sessions"], "the one action");
+  });
+
+  test("the icon follows the kind unless the caller names one", () => {
+    const iconOf = (props: Record<string, unknown>) => findNodes(render("EmptyState", props), (n) => n.type === "Icon")[0]?.props.name;
+    assert.deepEqual([iconOf({ message: "No runs yet" }), iconOf({ kind: "no-results" }), iconOf({ message: "No device registered", icon: "smartphone" })],
+      ["inbox", "search-x", "smartphone"]);
+  });
+
+  test("a no-results state reads the fixed title and sentence whatever message the caller passed, and its reset calls back", () => {
     const resets: number[] = [];
     const tree = render("EmptyState", { kind: "no-results", message: "Nothing for agent x", onReset: () => resets.push(1) });
-    assert.match(collectText(tree), /No records match these filters\./);
+    assert.match(collectText(tree), /No results\s+No records match these filters\./);
     assert.doesNotMatch(collectText(tree), /Nothing for agent x/);
+    assert.deepEqual(getParts(tree), ["placeholder-icon", "placeholder-title", "placeholder-hint", "placeholder-action"]);
     press(getButton(tree, "Reset filters"));
     assert.equal(resets.length, 1);
+  });
+
+  test("a no-results state takes the caller's sentence in place of the fixed one, never beside it", () => {
+    const tree = render("EmptyState", { kind: "no-results", hint: "No node matches this label." });
+    assert.match(collectText(tree), /No results\s+No node matches this label\./);
+    assert.doesNotMatch(collectText(tree), /No records match/);
   });
 
   test("a no-results state with no reset handler offers no dead button", () => {

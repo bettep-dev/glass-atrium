@@ -2269,15 +2269,15 @@ describe("the drawer's breakage block states Failed, Blocked and Rate once each,
 
 describe("the Agents empty and count lines use the designer's words", () => {
   const ready = (data: unknown) => ({ status: "ready", data, error: null });
-  test("no pair at or below the cut reads as one left-aligned empty line", async () => {
+  test("no pair at or below the cut reads as the empty state: the cut as its title, one sentence under it", async () => {
     const tree = await renderComponent("TopNFailingAgentsBody", { state: ready({ rows: [] }), days: 30, pairs: [], onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => n.props.message), ["No pair at or below 95%."]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No pair at or below 95%", "Every pair is above that rate."]]);
     assert.equal(findAtoms(tree, "Badge").length, 0, "no ok badge");
   });
 
-  test("no review flag rows reads as No review flags.", async () => {
+  test("no review flag rows reads as No review flags over one sentence", async () => {
     const tree = await renderComponent("QualityHealthTimeline", { state: ready({ rows: [] }), onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => n.props.message), ["No review flags."]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No review flags", "No agent is flagged for review."]]);
   });
 
   test("the ledger sub counts agents, never calls the whole fleet active", async () => {
@@ -2608,7 +2608,8 @@ test("a run's rework count reads in the row meta tier, its warn tone on a glyph 
 test("an empty failure-cause window reads as the shared empty state with no tone border", async () => {
   const empty = await renderComponent("MergedBreakageBody", { merged: { total: 0, reasons: [] }, days: 30 });
   const [state] = findAtoms(empty, "EmptyState");
-  assert.match(String(state?.props.message ?? ""), /No failed or blocked tasks in the last 30 days/);
+  assert.equal(state?.props.message, "No failed or blocked tasks");
+  assert.equal(state?.props.hint, "None were recorded in the last 30 days.");
   assert.deepEqual(getTintedNodes(empty), [], "an empty state carries no tone border");
 });
 

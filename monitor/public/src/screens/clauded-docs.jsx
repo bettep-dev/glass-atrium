@@ -2551,7 +2551,7 @@ function ViewerBodyCD({ state, onRetry }) {
 	}, [state.status, state.data?.id, state.data?.content_hash]);
 
 	if (state.status === "idle") {
-		return <window.UI.EmptyState message="Select a document from the list" />;
+		return <window.UI.EmptyState icon="file-text" message="No document selected" hint="Select a document from the list to read it here." />;
 	}
 	if (state.status === "loading") {
 		return <window.UI.LoadingPlaceholder label="the document" minHeight={260} className="p-card-pad" />;
@@ -2912,9 +2912,9 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
 		const hasDocuments = (groupCounts?.total ?? 0) > 0;
 		return hasDocuments ? (
-			<EmptyState role="status" message="No open documents" />
+			<EmptyState role="status" icon="file-text" message="No open documents" hint="No document is in an open stage; the other stages hold the rest." />
 		) : (
-			<EmptyState role="status" message="No documents yet" />
+			<EmptyState role="status" icon="file-text" message="No documents yet" hint="A document appears here once one is saved." />
 		);
 	}
 	const { keyword, docStatusFilter, audienceFilter } = inlineFilterProps;
@@ -2929,7 +2929,7 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (docStatusFilter && !isSearchMode) activeFilters.push(`status: ${statusLabel}`);
 	if (audienceFilter !== "all") activeFilters.push(`audience: ${audienceLabel}`);
 
-	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `Filters: ${activeFilters.join(" · ")}` : undefined} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
+	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : "No document matches these filters."} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
 }
 
 // audience filter — the server's 2 audience values {exposed, hidden}.

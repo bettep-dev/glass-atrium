@@ -758,7 +758,7 @@ function TrendCardI({ state, aggregate, failures, onRetry }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.trend}>
 				<CardHead title="Verified vs rejected" />
-				<window.UI.EmptyState message="Not enough scored cycles to chart yet" />
+				<window.UI.EmptyState icon="chart-line" message="Not enough scored cycles to chart yet" hint="The chart draws once two cycles carry a score." />
 			</div>
 		);
 	}
@@ -1047,7 +1047,8 @@ function KanbanCardI({
 					<LoadingPlaceholder label="suggestions" className="flex-1" />
 				</div>
 			) : isBoardEmpty ? (
-				<window.UI.EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"} />
+				<window.UI.EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"}
+					hint={hasNoCycleI(stats) ? "The first improvement cycle has not run." : "The next improvement cycle adds its suggestions here."} />
 			) : (
 				<div className="flex flex-col gap-block p-card-pad">
 					{awaitingRows.length > 0 ? (
@@ -1119,9 +1120,11 @@ function KanbanColumnI({
 	// both lanes cap at the M slot → their show-all feet line up across the grid
 	const { rows: cappedRows, hiddenCount } = getSlotRows(rows, "M");
 	const shown = isExpanded ? rows : cappedRows;
-	// an empty lane says so in one line (the shared EmptyState atom), no line on what would fill it
+	// an empty lane takes the shared EmptyState structure: what is missing, then what would fill it
 	const emptyMessage =
 		column.key === "applied" ? "Nothing applied yet" : "Nothing rejected";
+	const emptyHint =
+		column.key === "applied" ? "A suggestion moves here once it is applied." : "A rejected suggestion moves here.";
 	return (
 		<div className="flex flex-col min-w-0 gap-label">
 			<div className="flex flex-col gap-stack">
@@ -1145,7 +1148,7 @@ function KanbanColumnI({
 			</div>
 			<div className="flex flex-col gap-list">
 				{rows.length === 0 ? (
-					<EmptyState message={emptyMessage} />
+					<EmptyState message={emptyMessage} hint={emptyHint} />
 				) : isCompact ? (
 					<RejectedCompactListI rows={shown} onRowClick={onRowClick} />
 				) : (
@@ -1878,7 +1881,7 @@ function HeldCauseRowsI({ view, bucket, rows, isHumanCause }) {
 function LedgerPlainRowsI({ rows }) {
 	if (rows.length === 0) {
 		return (
-			<window.UI.EmptyState message="Counted, but no row came back within the read limit" />
+			<window.UI.EmptyState message="No row within the read limit" hint="Counted, but no row came back within the read limit." />
 		);
 	}
 	return (
@@ -2352,7 +2355,7 @@ function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.changeSummary}>
 				<CardHead title="Applied changes" />
-				<window.UI.EmptyState message="No improvement cycles recorded yet" />
+				<window.UI.EmptyState message="No improvement cycles recorded yet" hint="The first recorded cycle lists its applied changes here." />
 			</div>
 		);
 	}
@@ -2554,7 +2557,7 @@ function LedgerLiveSectionI({ rows, maxFreq, onRowClick }) {
 		return (
 			<div>
 				{head}
-				<window.UI.EmptyState message="No candidate patterns in the last 7 days" />
+				<window.UI.EmptyState message="No candidate patterns" hint="None were detected in the last 7 days." />
 			</div>
 		);
 	}

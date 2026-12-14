@@ -184,7 +184,7 @@
 | agent 이름 | `AgentName` | caller `className` (텍스트만) |
 | 수치 | `StatRow` · `StatNotes` · `ToneGlyph` · `HeadStatus` · `Sparkline` · `MiniBars` · `TrendChart` · `Bar` · `BulletBar` | `.stat-row` · `.stat*` · `.tone-glyph` · `.one-line-box` |
 | 표 | `Table` · `TableHead` | `.tbl` |
-| 페이지 | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` (deprecated, §12.5) |
+| 페이지 | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` + `-icon` · `-title` · `-hint` · `-action` (the atom's own, §7.10) |
 | 신선도 | `FreshnessStamp` · `RefreshButton` | `.fs-meta` sans tnum `--faint` (§12.2) · `.btn.ghost.sm` |
 | 로딩 | `LoadingPlaceholder` · `SkeletonRows` | `role="status"` `.fs-meta` `--dim` · inline bar |
 | 오류 · region | `RegionFailure`(→ `RegionUnavailable` / `RegionCovered`) · `PageErrorBanner`(→ `AlertCard`) · `AlertCard` · `AlarmRow` · `RetryButton` | `.stack` · `.fs-meta` · `.alert-card*` · `.alarm-row*` · `.btn.sm` |
@@ -633,9 +633,13 @@
 
 ### 7.10 Empty state — `EmptyState` (`.placeholder`)
 
-- `.placeholder` (deprecated for `EmptyState`): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · 좌측 정렬. Two empty states: §12.5.
+- `.placeholder` (`EmptyState`'s own class, never set by a screen): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · 좌측 정렬. Two empty states: §12.5.
   - inline: host 가 이미 card column 위 (padded card body · fold body) → 0 · flush card 의 직접 body (`.card-body.flush` · body 없이 content 를 담은 `.card`) → `--card-pad`. 어느 쪽이든 message x = card title x.
-- `EmptyState`: message 1줄 (원인) + 선택 hint (다음 단계) + 선택 action (재시도 버튼).
+- `EmptyState` = one structure for every empty screen, list and table state, top to bottom on one column (the shape of Geist's Empty State and shadcn/ui's Empty, kept left-aligned on the card column, §12.5):
+  - **icon** (`.placeholder-icon`): one bare Lucide glyph, 20, `--dim`, `aria-hidden` — `inbox` for first use, `search-x` for no results, or the caller's `icon` for the thing that is missing (`file-text`, `smartphone`, `chart-line`). Never boxed or tiled (§12.3 Icons) and never an illustration. `--gap-label` 8 below it.
+  - **title** (`message`, `.placeholder-title`): what is missing, a few words with no closing period — `--fs-control` 14 / 500 `--ink`. It is the state's first `div`, so its x is the card title's x.
+  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Every call site passes one (`test/ui.empty-state-structure.unit.test.ts`).
+  - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the description. An empty state never holds two.
 - 가짜 SVG 일러스트 · 더미 데이터 금지. 실 자산은 사용자에게 요청.
 
 ### 7.11 레이아웃 — `SplitRow` · `SplitColumn` · 간격 그리드
@@ -1084,14 +1088,15 @@
 ### 12.5 States — empty, loading, error
 
 - Every list, form and control specs empty, loading, error, invalid, disabled and in-progress.
-- Two empty states, both left-aligned on the card column (the card title's x), message 14 ink + hint 13 dim, no border or fill:
-  - **First use**: what is missing + when it fills or the action that creates it ("No runs yet — the wiki compiles nightly at 04:30").
-  - **No results**: `No records match these filters.` + Reset filters (quiet).
+- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · one description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
+  - **First use**: the title says what is missing, the description when it fills or the action that creates it (`No runs yet` over `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events` over `None were recorded in the last 30 days.`).
+  - **No results**: the title `No results` + `No records match these filters.` (or the caller's sentence naming the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
+  - A tile's or a chart slot's own one-line reading of nothing (`No spend recorded`, `No data in range`) is a value, not an empty state, and stays one dim line.
 - Loading: skeleton rows at the real row height under the real header (loading marks: §8).
 - In-card error: the alarm-row geometry (§7.9) — glyph on the card column, cause and next step on the content column after it, Retry at the row end on the right card column, one hairline under it when more follows in the card; no tint, no radius.
 - A card has one head in every state: title, sub and ⓘ do not change with the data — the ⓘ says what the card measures, which still holds at zero.
 - Peer lanes in one card are a CSS grid with `grid-template-rows: subgrid` (header · body · foot), so headers share height and empty bodies share height; a lane header holds one line, secondary breakdowns move into the body or behind ⓘ.
-- An empty card collapses to its head + one empty line; it never keeps a stretched blank body.
+- An empty card collapses to its head + its one empty state; it never keeps a stretched blank body.
 
 ### 12.6 Tables, pagination and drawers
 

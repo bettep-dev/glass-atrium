@@ -125,22 +125,28 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
-// Shared empty-state atom (canonical) — the single SoT for per-screen EmptyState* copies + the board dashed-col idiom.
-//   Reuses the borderless, backgroundless .placeholder (base.css) form → one empty-state notation across the repo.
-//   message = one line of core cause · hint = next step/elaboration (optional) · action = slot (retry button etc., optional).
-//   The atom owns the type — message 14 ink (.placeholder) · hint 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → one fixed sentence + a quiet reset (only when onReset is given) · 'first-use' → caller's message.
+// Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
+//   One structure, top to bottom on the card column: icon · title · one-sentence description · at most one action.
+//   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
+//   hint = the description (when it fills, or the next step) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+const NO_RESULTS_TITLE = 'No results';
 const NO_RESULTS_MESSAGE = 'No records match these filters.';
+const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
+const EMPTY_STATE_ICON_SIZE = 20;
 
-function EmptyState({ kind = 'first-use', message, hint, action, onReset, role, className='' }) {
+function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
-  const text = isNoResults ? NO_RESULTS_MESSAGE : message;
+  const title = isNoResults ? NO_RESULTS_TITLE : message;
+  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <div><DayTokens>{text}</DayTokens></div>
-      {hint && <div className="placeholder-hint"><DayTokens>{hint}</DayTokens></div>}
-      {slot && <div className="mt-2 flex">{slot}</div>}
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
+      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
+      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
 }

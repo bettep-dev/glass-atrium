@@ -944,7 +944,7 @@ function DiagramBody({
 
 	if (diagState.status === "loading") return <MapLoadingAR />;
 	const emptyMessage = getMapEmptyMessageAR(activeDiagram);
-	if (emptyMessage) return <window.UI.EmptyState message={emptyMessage} />;
+	if (emptyMessage) return <window.UI.EmptyState icon="workflow" {...emptyMessage} />;
 	if (!mermaidReady) return <MapLoadingAR />;
 	return (
 		<MermaidCanvas
@@ -964,9 +964,9 @@ function DiagramBody({
 
 // the line an answered read with nothing to draw shows, or null when there is a source to draw
 function getMapEmptyMessageAR(activeDiagram) {
-	if (!activeDiagram) return "No diagrams to show.";
+	if (!activeDiagram) return { message: "No diagrams to show", hint: "The diagram source holds no diagram." };
 	const source = activeDiagram.mermaid_source;
-	if (typeof source !== "string" || source.trim().length === 0) return "This diagram has no source.";
+	if (typeof source !== "string" || source.trim().length === 0) return { message: "This diagram has no source", hint: "Its entry in the diagram source is empty." };
 	return null;
 }
 
@@ -1974,7 +1974,7 @@ function DetailModal({
 
 	let body;
 	if (!info)
-		body = <window.UI.EmptyState message="No node matches this label." />;
+		body = <window.UI.EmptyState kind="no-results" hint="No node matches this label." />;
 	else
 		body = (
 			<NodeDetailBody

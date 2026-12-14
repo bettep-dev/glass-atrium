@@ -778,9 +778,10 @@ function WikiMaintenanceSection({ backlogState, cyclesState, shared, onRetry }) 
 					// flush body → the empty line's host takes the card column, as the loading line's does
 					<div className="px-card-pad">
 						<window.UI.EmptyState
-							message={
+							message={model.proposals ? "No merge proposals waiting" : "No merge proposals reported"}
+							hint={
 								model.proposals
-									? "No merge proposals waiting."
+									? "The next wiki cycle lists any it finds here."
 									: "The last cycle did not report merge proposals."
 							}
 						/>
@@ -956,11 +957,11 @@ function describeNotesStatW(model) {
 function describeRunHistoryEmptyW(summaryState) {
 	const summary = summaryState.status === "ready" ? summaryState.data : null;
 	if (summary && !summary.last_cycle_started_at) {
-		return { message: "No runs yet", hint: null };
+		return { message: "No runs yet", hint: "The first wiki cycle has not started." };
 	}
 	return {
 		message: `No runs in the last ${WIKI_CYCLE_DAYS} days`,
-		hint: summary?.last_run_date ? `Last run ${describeRunDayW(summary.last_run_date)}` : null,
+		hint: summary?.last_run_date ? `Last run ${describeRunDayW(summary.last_run_date)}` : "No run was recorded in this window.",
 	};
 }
 
@@ -1108,7 +1109,7 @@ function WikiNotesByTypeSection({ state, shared, onRetry }) {
 				) : hasTable ? (
 					<WikiNoteTypesTable rows={rows} />
 				) : (
-					<window.UI.EmptyState message="No notes indexed yet." />
+					<window.UI.EmptyState message="No notes indexed yet" hint="Note types appear here once the wiki indexes a note." />
 				)}
 			</window.UI.Card>
 		</div>
@@ -1564,7 +1565,7 @@ function SparseTrendW({ label, series, dates, stat }) {
 				<div className="card-sub">{label}</div>
 			</window.UI.Stack>
 			{sparse ? (
-				<window.UI.EmptyState message="Too few active days to draw a trend." />
+				<window.UI.EmptyState icon="chart-line" message="Too few active days" hint="Too few active days to draw a trend." />
 			) : (
 				<TrendChart
 					label={label}

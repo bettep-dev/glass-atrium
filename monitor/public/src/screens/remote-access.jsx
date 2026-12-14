@@ -545,7 +545,7 @@ function OffCardRA({ setup, foot, error }) {
 	return (
 		<Card foot={foot}>
 			{/* the action slot → under the off line at --gap-label, on its column */}
-			<EmptyState message={getOffLineRA(setup)} action={error && <ActErrorRA error={error} />} />
+			<EmptyState icon="power" message="Remote access is off" hint={getOffLineRA(setup)} action={error && <ActErrorRA error={error} />} />
 		</Card>
 	);
 }
@@ -592,7 +592,7 @@ function isAtLimitRA(setup, devices, progress) {
 function ConnectBodyRA({ setup, devices, progress, onAct, onDevicesRead }) {
 	const { EmptyState } = window.UI;
 	if (isAtLimitRA(setup, devices, progress)) {
-		return <EmptyState message={`${devices.length} of ${setup.deviceLimit} devices registered; remove one to connect another.`} />;
+		return <EmptyState icon="smartphone" message="Device limit reached" hint={`${devices.length} of ${setup.deviceLimit} devices registered; remove one to connect another.`} />;
 	}
 	if (!progress?.device) return <DeviceChoiceRA isReturned={progress?.isReturned === true} onAct={onAct} />;
 	return <ProcedureRA setup={setup} devices={devices} progress={progress} onAct={onAct} onDevicesRead={onDevicesRead} />;
@@ -973,7 +973,7 @@ function DevicesCardRA({ devices, limit, foot, onChanged, onRemoveAll }) {
 		<Card title="Registered devices" sub={`${devices.length} of ${limit}`} right={removeAll} foot={foot} isFlush>
 			{hasTable
 				? <DeviceTableRA devices={devices} pendingId={act.pendingId} onRemove={onRemove} />
-				: <EmptyState message="No device registered" />}
+				: <EmptyState icon="smartphone" message="No device registered" hint="A device appears here once it is registered." />}
 			{act.error && <div className="p-card-pad"><ActErrorRA error={act.error} /></div>}
 		</Card>
 	);

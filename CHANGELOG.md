@@ -102,6 +102,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   ground (`theme-color`). A custom model id and the agent name that confirms a
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
+- Every empty screen, list and table state in the monitor has one structure:
+  an icon, a title that says what is missing, one description sentence (the
+  window that was read, or what fills it) and at most one action. A filtered
+  list that matches nothing reads `No results` over its sentence and keeps its
+  worded Reset filters.
 - Browser tests open every page through one instrumented helper that reports
   pending requests on a timeout.
 - The `ci-pass` gate logs every needed job's result on each run.
