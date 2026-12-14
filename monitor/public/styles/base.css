@@ -3217,7 +3217,7 @@ a.prose-link:hover {
 	text-align: left;
 }
 
-/* pagination — range on the left column, quiet Previous · current · Next on the right */
+/* pagination — range on the left column, the Previous and Next glyph buttons (§7.4) around the current page on the right */
 .pagination {
 	flex: 1 1 auto;
 	display: flex;
@@ -3470,9 +3470,10 @@ a.prose-link:hover {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	/* outside the Queue (its heads are the 44 line themselves): in a card head, a toolbar row, a drawer head or a stacked table row the
-	   44 box overhangs the line's own padding by its two 6 → the 48 head and the 56 row keep their height, the title its centre line */
-	[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .detail-head, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+	/* outside the Queue (its heads are the 44 line themselves): in a card head, a toolbar row, a filter bar, the Models selection bar, a pagination row,
+	   a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head, the 40 foot and the
+	   56 row keep their height, the title its centre line */
+	[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
 		margin-block: calc(-1 * var(--space-1_5));
 	}
 }
@@ -4008,9 +4009,9 @@ a.prose-link:hover {
 	gap: var(--space-2) var(--space-3);
 	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + Clear selection 122 ≈ 608.
+/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + the Clear selection glyph button 32 = 518.
    Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 select + Apply; both lines held in every state → no row moves */
-@container agent-bar (width < 608px) {
+@container agent-bar (width < 518px) {
 	.agent-bar-line {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;

@@ -192,15 +192,18 @@ describe("the selection bar reads its state in words", () => {
     assert.strictEqual(text, "Select agents to set one model for all of them");
     assert.doesNotMatch(html, /<select|<button/);
   });
-  test("ticked → the count, the model choice in order, Apply naming the count and Clear selection", () => {
+  test("ticked → the count, the model choice in order, Apply naming the count and the Clear selection glyph button", () => {
     const { html, text } = barText({ count: 3 });
-    assert.match(text, /^3 selected .*Apply to 3 agents Clear selection$/);
+    assert.match(text, /^3 selected .*Apply to 3 agents$/);
+    const [clear] = [...html.matchAll(/<button[^>]*aria-label="Clear selection"[^>]*>/g)].map((m) => m[0]);
+    assert.match(clear ?? "", /class="btn ghost icon ms-auto"/);
+    assert.match(clear ?? "", /title="Clear selection"/);
     const options = [...html.matchAll(/<option[^>]*value="([^"]*)"/g)].map((m) => m[1]);
     assert.deepStrictEqual(options, ["", OPUS, SONNET, "inherit"]);
     assert.match(html, /<option[^>]*value="inherit"[^>]*>No pin — session model</);
     assert.match(html, /<option[^>]*value=""[^>]*>Choose a model</);
   });
-  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent Clear/));
+  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent$/));
   test("Apply with no model → the alert and the select's crit edge", () => {
     const { html } = barText({ count: 3, isModelMissing: true });
     assert.match(html, /role="alert"[^>]*>(?:<[^>]+>)*✕/);

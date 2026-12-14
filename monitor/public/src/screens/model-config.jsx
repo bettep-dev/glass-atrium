@@ -992,7 +992,7 @@ function UnreadableCellsMC({ view, file }) {
 
 /** The card's selection bar: always laid out; its controls appear only while a row is ticked. */
 function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onModel, onApply, onClear }) {
-	const { QuietButton, Select } = window.UI;
+	const { Icon, Select } = window.UI;
 	if (count === 0) {
 		return (
 			<div className="agent-bar">
@@ -1023,9 +1023,10 @@ function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onM
 						{isApplying ? "Applying…" : `Apply to ${getAgentCountTextMC(count)}`}
 					</button>
 				</div>
-				<QuietButton className="ms-auto" onClick={onClear} disabled={isApplying}>
-					Clear selection
-				</QuietButton>
+				{/* a glyph button (design §7.4), the Documents bulk bar's own: an x named and titled with its words */}
+				<button type="button" className="btn ghost icon ms-auto" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
+					<Icon name="x" size={16} />
+				</button>
 			</div>
 		</div>
 	);

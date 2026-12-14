@@ -774,12 +774,13 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   </div>;
 
   // When nav is given, Prev/Next are promoted to the footer — coexists with an explicit footer.
+  // Glyph buttons (design §7.4): the list runs top to bottom → up / down, as the Queue's item steps; the name and the tooltip carry the words.
   const navFoot = nav ? <div className="detail-nav">
-    <button className="btn ghost sm" onClick={nav.onPrev} disabled={!nav.hasPrev} aria-label="Previous record">
-      <Icon name="arrowU" size={14}/> Previous
+    <button type="button" className="btn ghost icon" onClick={nav.onPrev} disabled={!nav.hasPrev} aria-label="Previous record" title="Previous record">
+      <Icon name="chevron-up" size={16}/>
     </button>
-    <button className="btn ghost sm" onClick={nav.onNext} disabled={!nav.hasNext} aria-label="Next record">
-      Next <Icon name="arrowD" size={14}/>
+    <button type="button" className="btn ghost icon" onClick={nav.onNext} disabled={!nav.hasNext} aria-label="Next record" title="Next record">
+      <Icon name="chevron-down" size={16}/>
     </button>
   </div> : null;
   const foot = (footer || navFoot) ? <div className="detail-foot">{navFoot}{footer}</div> : null;
@@ -1482,7 +1483,7 @@ function FilterGlyphButton({ axis, value, icon, isApplied, triggerProps }) {
 const RESET_HIDDEN_STYLE = Object.freeze({ visibility: 'hidden' });
 
 /**
- * Filter triggers in one bar; the quiet reset shows only while a filter is applied and holds its slot at defaults.
+ * Filter triggers in one bar; the reset glyph button (design §7.4, named and titled Reset filters) shows only while a filter is applied and holds its slot at defaults.
  * A reset moves focus to the bar's first control — the hidden reset would otherwise drop it to the page.
  */
 function FilterBar({ label, isApplied, onReset, children, className = '' }) {
@@ -1494,8 +1495,8 @@ function FilterBar({ label, isApplied, onReset, children, className = '' }) {
 
   return <div ref={barRef} role="group" aria-label={label} className={`filter-bar ${className}`.trim()}>
     {children}
-    <QuietButton className="filter-bar-reset" style={isApplied ? undefined : RESET_HIDDEN_STYLE}
-      onClick={onResetClick}>Reset filters</QuietButton>
+    <button type="button" className="btn ghost icon filter-bar-reset" style={isApplied ? undefined : RESET_HIDDEN_STYLE}
+      aria-label="Reset filters" title="Reset filters" onClick={onResetClick}><Icon name="filter-x" size={16} /></button>
   </div>;
 }
 
@@ -2001,7 +2002,7 @@ function isProseLatin(char) {
 }
 
 /**
- * Pagination bar: the row range left, Previous · current page · Next right; nothing renders for an empty result.
+ * Pagination bar: the row range left, Previous · current page · Next right, the two steps glyph buttons (design §7.4) named and titled with their words; nothing renders for an empty result.
  * An end step stays focusable (aria-disabled + click guard) → pressing Next onto the last page never drops focus to the body.
  * @param page - 0-based page index; caller clamps its own held page to `ceil(total / pageSize) - 1` when total shrinks → the rows it slices match the range shown
  * @param total - matched row count
@@ -2018,9 +2019,11 @@ function Pagination({ page, pageSize, total, onPageChange, label = 'Pages', clas
   return <nav className={`pagination ${className}`.trim()} aria-label={label}>
     <span className="pagination-range">{`${formatInt(current * pageSize + 1)}–${formatInt(last)} of ${formatInt(total)}`}</span>
     <div className="pagination-steps">
-      <QuietButton aria-label="Previous page" aria-disabled={hasPrev ? undefined : 'true'} onClick={getStepHandler(hasPrev, current - 1)}>Previous</QuietButton>
+      <button type="button" className="btn ghost icon" aria-label="Previous page" title="Previous page" aria-disabled={hasPrev ? undefined : 'true'}
+        onClick={getStepHandler(hasPrev, current - 1)}><Icon name="chevron-left" size={16} /></button>
       <span className="pagination-current" aria-current="page"><span className="sr-only">Page </span>{current + 1}<span className="sr-only">{` of ${pageCount}`}</span></span>
-      <QuietButton aria-label="Next page" aria-disabled={hasNext ? undefined : 'true'} onClick={getStepHandler(hasNext, current + 1)}>Next</QuietButton>
+      <button type="button" className="btn ghost icon" aria-label="Next page" title="Next page" aria-disabled={hasNext ? undefined : 'true'}
+        onClick={getStepHandler(hasNext, current + 1)}><Icon name="chevron-right" size={16} /></button>
     </div>
   </nav>;
 }

@@ -68,9 +68,9 @@ test("on a phone a segmented choice and every glyph button outside a stat label 
   assert.deepEqual([seg, glyph], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
 });
 
-test("on a phone a glyph button in a head or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
+test("on a phone a glyph button in a head, a bar, a pagination row, a drawer foot or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
-  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .detail-head, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
+  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
   assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
 });
 

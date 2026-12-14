@@ -215,7 +215,7 @@ describe("filter trigger — menu-button contract", () => {
 describe("filter bar reset", () => {
   test("at defaults the reset is hidden and out of the Tab order", async () => {
     const page = await openFixture("filters");
-    const reset = page.locator("#fixture button", { hasText: "Reset filters" });
+    const reset = page.locator('#fixture button[aria-label="Reset filters"]');
     await resultTrigger(page).focus();
     await page.keyboard.press("Tab");
 
@@ -229,7 +229,7 @@ describe("filter bar reset", () => {
     await openShowMenu(page);
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
-    const reset = page.locator("#fixture button", { hasText: "Reset filters" });
+    const reset = page.locator('#fixture button[aria-label="Reset filters"]');
     const visibility = await reset.evaluate((el) => getComputedStyle(el).visibility);
     await reset.focus();
     await page.keyboard.press("Enter");

@@ -535,7 +535,7 @@
 - base: padding 6px 12px · min-height `--ctl-min-h` 32 · `--radius-control` 6 · `--fs-control` 14 · 500 · `--elev` fill · 1px `--control-edge` · transition 120ms (hover 표준). hover: `--sunken` + border `--faint`. glass 불필요.
 - Tiers (§12.3): primary `.primary` = `--ink` fill + `--surface` text, the one commit action per surface · secondary = base `.btn`, elev fill + 1px `--control-edge` (fill + border is an open decision) · quiet `.ghost` = 투명 · `--dim` → hover `--sunken` + `--ink`, every action inside a bar or header line.
 - Queue screen (`.queue-screen`, its image viewer's bar included; a drawer's own close excluded): a word button carries a 1px edge at rest — the quiet one `--control-edge` too. Hover / pressed walk the edge control edge → `--faint` → `--ink` and the primary's fill `--ink` → `--dim` → `--faint`. Disabled = no fill · `--line` edge · `--faint` label at full opacity. In progress (`aria-busy`) = the rest look at full opacity with the `…ing…` label. Other screens keep the system word button.
-- Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the tooltip reading `Refreshing…` / `Loading…`, the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
+- Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the tooltip reading `Refreshing…` / `Loading…`, the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. Previous / Next (a ledger's pages: `chevron-left` / `chevron-right`; a drawer's records and the Queue's items: `chevron-up` / `chevron-down`) a filter bar's Reset filters (`filter-x`) and a selection bar's Clear selection (`x`) are icon buttons, each named and titled with the words it used to show. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
 - `.danger`: `--crit` fill + `--elev` knock-out text — 6.32.
 - **red-outline destructive** (§4.2 destructive action): `.btn` variant 아닌 screen-local inline style — crit 텍스트 + crit border, fill 없음.
   - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": `.btn` 의 `--elev` 위 6.32 · hover `--sunken` 6.62.
@@ -561,7 +561,7 @@
 - 그룹 행 (`.is-grouped`, `model-config.jsx`): 하단 border 없음.
 - caption: 기본 sr-only, `isCaptionShown` 이면 section-label 스타일.
 - sortable column header (Task results Time): `btn ghost sm tbl-sort` inside the `th` (`aria-sort` on the `th`) · pulled back by the `.sm` inline padding + 1px edge → the label stays on the column's text axis (body cells · card head at an edge column), the 32 box overhangs into the cell padding.
-- ledger pagination (card foot, Task results): "Previous / Next" at `btn ghost sm`, the DetailSurface record nav's variant (§7.8) — one variant per pagination role.
+- ledger pagination (card foot, Task results): Previous / Next are icon buttons `btn ghost icon` (§7.4) — `chevron-left` / `chevron-right`, named and titled `Previous page` / `Next page`, an end step `aria-disabled` and still focusable. The DetailSurface record nav (§7.8) is the same variant with `chevron-up` / `chevron-down` — one variant per pagination role.
 
 ### 7.6 Segmented — `.seg`
 
@@ -595,7 +595,7 @@
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).
 - body 16px 24px · foot 12px 24px `--sunken`.
-- **상호작용 계약**: 닫기 X · Esc · backdrop · focus trap (진입 포커스 + Tab 순환 + 닫힐 때 트리거 복귀) · 배경 `inert` + body scroll-lock · 가장 나중에 열린 surface 가 키보드 소유 (drawer 위 confirm) · `nav` 제공 시 foot 에 "Previous / Next" (`btn ghost sm`) + Arrow 키.
+- **상호작용 계약**: 닫기 X · Esc · backdrop · focus trap (진입 포커스 + Tab 순환 + 닫힐 때 트리거 복귀) · 배경 `inert` + body scroll-lock · 가장 나중에 열린 surface 가 키보드 소유 (drawer 위 confirm) · `nav` 제공 시 foot 에 Previous / Next icon buttons (`btn ghost icon`, `chevron-up` / `chevron-down`, `aria-label` = `title` = `Previous record` / `Next record`) + Arrow 키.
 - **scrim**: 솔리드 `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
 - No `.modal` class remains; every dialog is `DetailSurface`.
 
@@ -758,8 +758,8 @@
 | Tier · members | Height | Padding (block / inline) | Font (size / line / weight) | Outline mechanism |
 |---|---|---|---|---|
 | C32 button · `.btn` | 32 | 6 / 12 | 14 / 18 / 500 | 1px border, width constant, color swaps only; pressed = ink edge + ✓; ghost = transparent border |
-| C32 small · `.btn.sm`, pagination, drawer nav, load-more | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
-| C32 icon-only · `.btn.icon` (close, zoom +/−, Refresh) | 32 x 32 | 0 | glyph 14 · 16 on a `.btn.ghost.icon` act (Refresh, the Queue's) | as C32 button |
+| C32 small · `.btn.sm`, load-more | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
+| C32 icon-only · `.btn.icon` (close, zoom +/−, Refresh, pagination, drawer nav, Reset filters) | 32 x 32 | 0 | glyph 14 · 16 on a `.btn.ghost.icon` act (Refresh, the Queue's) | as C32 button |
 | C32 segment · `.seg` option (page-wide range) | 32 | 6 / 8 | 14 / 18 / 500 in every state | no group ring; selected = raised thumb + inset 1px control edge; focus outline inset −2 |
 | C32 field · `.field`, `.field-select`, `.field-affix` (form inputs) | 32 | 6 / 8; select inline-end = chevron gutter | 14 / 18 / 400 | 1px border resting on the control edge; focus = border color plus global outline |
 | C32 bar search (filter bar or card head) | 32 | 6 / 8; inline-start = icon gutter | 14 / 18 / 400 | no border: sunken fill + leading faint search icon; focus = global outline |
@@ -1047,7 +1047,8 @@
 |---|---|---|
 | Button — primary | the one commit action in a surface (Save, Approve) | ink fill, surface text, h32, radius 6, 14/500 |
 | Button — secondary | any other in-page action outside a bar (Show all) | elev fill + 1px `--control-edge`, h32, radius 6, 14/500 — fill + border is an open decision |
-| Button — quiet | an action inside a bar or header line (Refresh, Previous/Next, Reset filters) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — quiet | an action inside a bar or header line whose act needs its word (Turn off, Show all) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — icon | a familiar act inside a bar or header line (Refresh, Previous / Next, Reset filters, Clear selection, ⓘ, close) | the glyph alone, 16 in a 32 square, no edge or fill at rest; named by `aria-label` and `title`; selection-tint fill on hover (§7.4) |
 | Link | navigation to another page or document ("Task results →") | ink text, trailing →, underline on hover, no box, inline height |
 | Inline link | a document reference inside body text (`ProseText`, §7.13) | `a.prose-link`: ink text, always underlined (1 px, offset 0.2em; 2 px on hover), no arrow — the underline is its non-colour cue |
 | Search (bar) | free-text filter in a filter bar or card head | sunken fill + leading search icon, no border, h32, radius 6; focus ring on focus |
@@ -1065,7 +1066,7 @@
 - Retire: the `.pill` border, `.pill--ctl-h`, the Filters popover, `Badge role="count"` in prose, `Badge role="status"` in table cells, the `.seg` outer ring, the bordered `.field` as a bar search, the `--selected-fill` inversion on toggles.
 - **Filter bar**:
   - Every filter axis is a trigger on the bar showing its value; too many axes for one line → the bar wraps, never one "Filters · N" button.
-  - Reset filters (quiet) shows only while a filter is applied; at defaults it is hidden with its slot kept.
+  - Reset filters is an icon button (`filter-x`, `aria-label` = `title` = `Reset filters`) at the bar's end; it shows only while a filter is applied; at defaults it is hidden with its slot kept.
 - **Menu**: one surface for filter triggers and row-action overflow — inset and item gaps on role tokens, ✓ on chosen values, label-only items.
 - **Card head**: title 16/600 + sub 13 dim on one baseline; right slot = ⓘ icon button + at most one action (Link or quiet); never a badge beside a button at control height.
 - **Page header** (O5): one title line.
@@ -1112,7 +1113,7 @@
 - **Row actions**: visible on every row, two at most, the second an overflow menu (⋯); or the whole row is the click target with no action buttons.
 - **Master–detail desk**: a screen whose rows are pending owner actions (the Queue) opens the pressed row in the list's own pane, with a way back and previous / next; record detail elsewhere still opens in the drawer.
 - **One selection**: on such a desk one tick per row of its rail is the whole selection — the scope of the list, the filter of the side thread and the recipients of the next send; a row is its checkbox's label, and opening, stepping or going back changes no tick.
-- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next quiet. Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
+- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next icon buttons (§7.5). Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
 - **No horizontal scroll** in drawers or cards: width overflow is solved by stacking, not scrolling.
 - Stacked mode: when the measured width of the table's own wrapper falls under the table's threshold, rows become stacked two-line items (primary 15 ink + meta line 13 dim), not a scrolling grid.
 - **Nested ledger** (`Table isNested`): a table inside a padded card body sits on that body's column — caption, first and last cell and stacked rows take no inset of their own; interior 12, row rule and row height stay the house ones, group and clickable rows included.

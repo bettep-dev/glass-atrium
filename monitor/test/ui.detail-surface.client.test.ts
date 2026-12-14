@@ -94,14 +94,17 @@ describe("DetailSurface chrome", () => {
     assert.equal(close.props.title, close.props["aria-label"]);
   });
 
-  test("record nav reads Previous / Next on the ghost-small button", () => {
-    const tree = renderSurface({ title: "Run", nav: { hasPrev: true, hasNext: true, onPrev: () => undefined, onNext: () => undefined } });
-    const rows = [{ label: "Previous record", text: "Previous" }, { label: "Next record", text: "Next" }];
+  test("record nav draws Previous / Next as glyph buttons, each named and titled with its words", () => {
+    const tree = renderSurface({ title: "Run", nav: { hasPrev: true, hasNext: false, onPrev: () => undefined, onNext: () => undefined } });
+    const rows = [{ label: "Previous record", glyph: "chevron-up", isDisabled: false }, { label: "Next record", glyph: "chevron-down", isDisabled: true }];
 
     for (const row of rows) {
       const button = getButton(tree, row.label);
-      assert.equal(collectText(button).trim(), row.text);
-      for (const name of ["btn", "ghost", "sm"]) assert.ok(classesOf(button).includes(name), `${row.label} lacks .${name}: ${button.props.className}`);
+      assert.equal(collectText(button).trim(), "", `${row.label} draws no word`);
+      assert.deepEqual([button.props["aria-label"], button.props.title, button.props.type], [row.label, row.label, "button"]);
+      assert.deepEqual(classesOf(button), ["btn", "ghost", "icon"]);
+      assert.deepEqual(findNodes(button, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [[row.glyph, 16]]);
+      assert.equal(Boolean(button.props.disabled), row.isDisabled, `${row.label} is unavailable only at its end`);
     }
   });
 });

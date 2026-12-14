@@ -82,6 +82,28 @@ describe("empty state kinds", () => {
   });
 });
 
+describe("a filter bar's reset", () => {
+  const renderBar = (isApplied: boolean, onReset = () => {}) =>
+    render("FilterBar", { label: "Run filters", isApplied, onReset, children: React.createElement("button", { type: "button", "aria-haspopup": "menu" }, "Show") });
+
+  test("is a glyph button named and titled Reset filters, at the bar's end", () => {
+    const reset = getButton(renderBar(true), "Reset filters");
+    assert.deepEqual([reset.props["aria-label"], reset.props.title, reset.props.type], ["Reset filters", "Reset filters", "button"]);
+    assert.deepEqual(String(reset.props.className).split(/\s+/), ["btn", "ghost", "icon", "filter-bar-reset"]);
+    assert.equal(collectText(reset).trim(), "", "no word in the square");
+    assert.deepEqual(findNodes(reset, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [["filter-x", 16]]);
+    assert.equal(reset.props.style, undefined, "shown while a filter is applied");
+  });
+
+  test("keeps its slot and its name while hidden at defaults, and calls back when pressed", () => {
+    const resets: number[] = [];
+    const reset = getButton(renderBar(false, () => resets.push(1)), "Reset filters");
+    assert.equal((reset.props.style as { visibility?: string }).visibility, "hidden");
+    press(getButton(renderBar(true, () => resets.push(1)), "Reset filters"));
+    assert.equal(resets.length, 1);
+  });
+});
+
 describe("page header slots", () => {
   test("back link, title and status read before the right group, and the primary is the last control", () => {
     const tree = render("PageHeader", {
@@ -128,6 +150,18 @@ describe("pagination", () => {
     assert.equal(getButton(first, "Previous page").props["aria-disabled"], "true");
     assert.equal(getButton(last, "Next page").props["aria-disabled"], "true");
     assert.equal(getButton(first, "Previous page").props.disabled, undefined);
+  });
+
+  test("Previous and Next are glyph buttons, each named and titled with the words it used to show", () => {
+    const tree = render("Pagination", { page: 1, pageSize: 20, total: 50, onPageChange: () => {} });
+    const rows = [{ label: "Previous page", glyph: "chevron-left" }, { label: "Next page", glyph: "chevron-right" }];
+    for (const row of rows) {
+      const button = getButton(tree, row.label);
+      assert.deepEqual([button.props["aria-label"], button.props.title, button.props.type, button.props.className], [row.label, row.label, "button", "btn ghost icon"]);
+      assert.equal(collectText(button).trim(), "", `${row.label} draws no word`);
+      assert.deepEqual(findNodes(button, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [[row.glyph, 16]]);
+    }
+    assert.deepEqual(getButtons(tree).map((n) => n.props["aria-label"]), ["Previous page", "Next page"], "the two steps are the bar's only buttons");
   });
 
   test("a page past the end steps from the last page: Next is inert and Previous lands one before it", () => {
