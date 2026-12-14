@@ -3,6 +3,7 @@ import {
   Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
   installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
+import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 import { ScreenDashboard } from "./screens/dashboard.js";
 import { ScreenCost } from "./screens/cost.js";
 import { ScreenModelConfig } from "./screens/model-config.js";
@@ -427,7 +428,7 @@ class ScreenBoundary extends React.Component {
 
 function App() {
 	// tweaks → sync --accent / data-density
-	const [tweaks, setTweak] = window.useTweaks(TWEAK_DEFAULTS);
+	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
 	const [isMenuOpen, setMenuOpen] = useS(false);
@@ -614,9 +615,8 @@ function App() {
 	);
 }
 
-// Two sections: theme (accent colour) + layout (density). null when TweaksPanel is not loaded
+// Two sections: theme (accent colour) + layout (density). null when a test loads this file without the panel
 function TweaksUI({ tweaks, setTweak }) {
-	const { TweaksPanel, TweakSection, TweakRadio, TweakColor } = window;
 	if (!TweaksPanel) return null;
 	return (
 		<TweaksPanel title="Tweaks">
