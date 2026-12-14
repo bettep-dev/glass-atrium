@@ -1380,20 +1380,6 @@ function getThreadEntriesQ(items) {
 	return getFoldedRowsQ(items).reverse();
 }
 
-/**
- * One owner read into a region: the request stamp, then the picked data or the failure.
- * @param getData - the region's data from the answer body; null → the answer is a failure
- */
-async function getRegionReadQ(setRegion, path, getData) {
-	const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
-	const request = {};
-	setRegion((state) => putRegionRequest(state, path, request));
-	const answer = await sendOwnerRequestQ(path);
-	const data = isOkAnswerQ(answer) ? getData(answer.data) : null;
-	if (data !== null) return setRegion((state) => putRegionData(state, request, data));
-	setRegion((state) => putRegionFailure(state, request, answer.status === 0 ? answer.error : new Error(getAnswerDetailQ(answer))));
-}
-
 function useFilterQ() {
 	const [filter, setFilter] = useStateQ(getFilterFromHashQ);
 	useEffectQ(() => { setFilterHashQ(filter); }, [filter]);

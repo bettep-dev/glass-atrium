@@ -1999,7 +1999,7 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
 }
 
 // 5. Recent activity — the latest per-agent outcomes fetched when the drawer opens (result dual-encoded).
-function AgentRecentActivitySection({ recentState, days, onRetry }) {
+function AgentRecentActivitySection({ recentState, onRetry }) {
   const view = window.UI.getRegionView(recentState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="recent activity"/>;
