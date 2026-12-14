@@ -4,6 +4,18 @@
 // Visual alignment: dual-encoding · WCAG AA · Skim-Scan-Read · prefers-reduced-motion.
 // public/ is outside the tsconfig include → TS const imports are impossible.
 // The greenfield comparison identifier is used only via the STYLE_REF_GREENFIELD symbolic reference.
+import {
+  AbsentValue, AgentName, AlertCard, Badge, Bar, CARD_SLOTS, Card, CardHead, CardInfo, DayTokens, DetailField,
+  DetailSurface, DisclosureChevron, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp, HeadStatus, INITIAL_REGION_STATE,
+  Icon, Link, LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton,
+  REVIEW_FLAG_REASON_ORDER, RefreshButton, RegionFailure, SplitColumn, SplitRow, Stack, StatRow, TONE_GLYPH, TONE_ICON,
+  Table, TableCell, TableRow, Tabs, ToneGlyph, TrendChart, TypeScaleStyle, formatInt, formatKstDateTime, formatKstDay,
+  formatKstFull, formatPct, formatUsd, getDisplayName, getFetchError, getFreshnessVerdict, getNoticePointer,
+  getRegionSummary, getRegionView, getRowFocusProps, getSlotRows, getSourceFailures, getTabPanelProps, getViewState,
+  hasFieldValue, isLowSample, putCardFocus, putRegionData, putRegionFailure, putRegionRequest, reviewFlagReasons,
+  setViewState, titleOf, watchViewState,
+} from "../ui.js";
+
 const {
 	useState: useSI,
 	useEffect: useEI,
@@ -41,7 +53,7 @@ const TREND_REJECT_RESULTS = new Set([
 	"reject-streak-snooze",
 ]);
 // Needs-review KPI reason segments (F12) — consumes outcomes /search directly; the classification SoT =
-// window.UI.reviewFlagReasons (forces the same buckets as the outcomes row badges).
+// reviewFlagReasons from ui.jsx (forces the same buckets as the outcomes row badges).
 // Same population as the KPI (review_flag_last_7d): days=7 + review_flag=true · poisoned rows are
 // excluded client-side (search is designed to expose poisoned rows with a badge — no server filter).
 const REVIEW_REASON_ROWS_URL =
@@ -116,7 +128,6 @@ const SYMBOL_ICON_I = {
 // The tone colour is inherited via className (currentColor) · align-middle aligns vertically in both text flow and flex.
 // Map miss → falls back to a span with the original glyph (regression-safe — unregistered symbols do not break either).
 function SymI({ s, size = 13, className = "" }) {
-	const { Icon } = window.UI;
 	const name = SYMBOL_ICON_I[s];
 	if (!name)
 		return (
@@ -134,18 +145,17 @@ function SymI({ s, size = 13, className = "" }) {
 }
 
 function ScreenImprovement({ onNav }) {
-	const { PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner } = window.UI;
 
-	const [listState, setListState] = useSI(window.UI.INITIAL_REGION_STATE);
-	const [statsState, setStatsState] = useSI(window.UI.INITIAL_REGION_STATE);
-	const [learningLogState, setLearningLogState] = useSI(window.UI.INITIAL_REGION_STATE);
+	const [listState, setListState] = useSI(INITIAL_REGION_STATE);
+	const [statsState, setStatsState] = useSI(INITIAL_REGION_STATE);
+	const [learningLogState, setLearningLogState] = useSI(INITIAL_REGION_STATE);
 	// review-reason rows — failure drops the segment row only; the KPI keeps its plain count
-	const [reviewReasonState, setReviewReasonState] = useSI(window.UI.INITIAL_REGION_STATE);
-	const [loopEventsState, setLoopEventsState] = useSI(window.UI.INITIAL_REGION_STATE);
-	const [correctionState, setCorrectionState] = useSI(window.UI.INITIAL_REGION_STATE);
-	const [corpusAuditState, setCorpusAuditState] = useSI(window.UI.INITIAL_REGION_STATE);
+	const [reviewReasonState, setReviewReasonState] = useSI(INITIAL_REGION_STATE);
+	const [loopEventsState, setLoopEventsState] = useSI(INITIAL_REGION_STATE);
+	const [correctionState, setCorrectionState] = useSI(INITIAL_REGION_STATE);
+	const [corpusAuditState, setCorpusAuditState] = useSI(INITIAL_REGION_STATE);
 	// newest cycle report — feeds the spend row alone, which states its own failed read → outside the page's region list below
-	const [cycleReportState, setCycleReportState] = useSI(window.UI.INITIAL_REGION_STATE);
+	const [cycleReportState, setCycleReportState] = useSI(INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
 	// id of the approve/reject in-flight card (scalar — card actions are serial, one at a time · no Set needed).
@@ -154,9 +164,9 @@ function ScreenImprovement({ onNav }) {
 	const [refreshTick, setRefreshTick] = useSI(0);
 	// Operating view ↔ instrumentation view — a toggle inside the screen, not a nav item. Both views share the same fetch-state,
 	// so toggling itself triggers no refetch.
-	const [view, setView] = useSI(() => window.UI.getViewState(VIEW_STATE_I).view);
-	useEI(() => { window.UI.setViewState(VIEW_STATE_I, { view }); }, [view]);
-	useEI(() => window.UI.watchViewState(VIEW_STATE_I, (next) => setView(next.view)), []);
+	const [view, setView] = useSI(() => getViewState(VIEW_STATE_I).view);
+	useEI(() => { setViewState(VIEW_STATE_I, { view }); }, [view]);
+	useEI(() => watchViewState(VIEW_STATE_I, (next) => setView(next.view)), []);
 	// Data as-of — moves only when a payload lands. Stamping it at the moment refresh is pressed
 	// would make a failed refresh look like fresh data.
 	const [asOf, setAsOf] = useSI(null);
@@ -256,7 +266,7 @@ function ScreenImprovement({ onNav }) {
 	// a shared outage owns the one Retry → cards drop theirs
 	const regionRetry = pageFailure ? undefined : triggerRefresh;
 	const regionStates = regions.map(({ state }) => state);
-	const { isBusy } = window.UI.getRegionSummary(regionStates);
+	const { isBusy } = getRegionSummary(regionStates);
 
 	const columnRows = useMI(() => {
 		if (listState.status !== "ready" || !listState.data)
@@ -337,13 +347,13 @@ function ScreenImprovement({ onNav }) {
 		const rows = fetchedRows.filter((r) => r.poisoned_window !== true);
 		const byKey = new Map();
 		for (const row of rows) {
-			const first = window.UI.reviewFlagReasons(row)[0];
+			const first = reviewFlagReasons(row)[0];
 			if (!first) continue;
 			const entry = byKey.get(first.key) || { ...first, count: 0 };
 			entry.count += 1;
 			byKey.set(first.key, entry);
 		}
-		const items = window.UI.REVIEW_FLAG_REASON_ORDER.map((key) =>
+		const items = REVIEW_FLAG_REASON_ORDER.map((key) =>
 			byKey.get(key),
 		).filter(Boolean);
 		// When truncated at the limit=200 cap the sample is partial → the segment notes it is sample-based.
@@ -374,7 +384,7 @@ function ScreenImprovement({ onNav }) {
         @media (prefers-reduced-motion: reduce) { .i-tile-hover { transition:none; } }
         /* board row — one line on the 32 control tier in every state; clipped text keeps its ellipsis, the full text rides in title and the drawer */
         .i-board-row { min-height:var(--ctl-min-h); }
-        /* Card meta badges — all moved to the canonical window.UI.Badge (.pill family) (screen-local badge CSS retired).
+        /* Card meta badges — all moved to the canonical Badge (.pill family) (screen-local badge CSS retired).
            Tone is carried by the status Badge's inner Icon (text-{tone}) · the shell is always neutral (no loud fill · keeps dual encoding). */
         /* Signature cell — 2-line clamp + minimum cell width (prevents crushing) + minimum row height (blocks the 1↔2 line jump). */
         /* line-clamp-2 = webkit box · word-break wraps even long single tokens → prevents horizontal overflow. */
@@ -433,7 +443,7 @@ function ScreenImprovement({ onNav }) {
 						onRetry={triggerRefresh}
 					/>
 				) : null}
-				<div className="space-y-section" {...window.UI.getTabPanelProps(VIEW_TABS_ID_I, view)}>
+				<div className="space-y-section" {...getTabPanelProps(VIEW_TABS_ID_I, view)}>
 				{view === "instrumentation" ? (
 					<InstrumentationViewI
 						listState={listState}
@@ -524,7 +534,6 @@ const sumCountsI = (list) =>
 
 // Loop status — only the counts that change the next action, one stat row; the alarm itself lives in the card that owns the rows (spec 44084 §3.1).
 function StatusBandI({ asOf, statsState, listState, learningLogState, suppression, awaiting, failures, styleRef, corpusAuditState, onOpenInstrumentation }) {
-	const { Card, StatRow } = window.UI;
 	const chips = getDeviationChipsI({ styleRef, corpusAuditState, at: asOf });
 	return (
 		<section id={ANCHOR_ID_I.status} className="flex flex-col gap-list" aria-label="Loop status">
@@ -567,7 +576,7 @@ function getAppliedContextI(held, stats) {
 	return (
 		<>
 			{getHeldTextI(held, `of ${getCycleCountTextI(total)} · last `)}
-			<window.UI.NoWrap>{formatCycleStampI(stats.latest_cycle_started_at)}</window.UI.NoWrap>
+			<NoWrap>{formatCycleStampI(stats.latest_cycle_started_at)}</NoWrap>
 		</>
 	);
 }
@@ -580,29 +589,29 @@ function getHeldTextI(held, text) {
 const BAND_ABSENT_CONTEXT_I = {
 	unavailable: () => "Not measured — this payload carried no value for it",
 	// the value already reads Not loaded → the line is the pointer alone, to whichever surface states the cause
-	announced: (owner, isCovered) => window.UI.getNoticePointer(null, isCovered ? undefined : `the ${owner} below`),
+	announced: (owner, isCovered) => getNoticePointer(null, isCovered ? undefined : `the ${owner} below`),
 };
 
 function buildBandStatI({ key, label, owner, isCovered, status, value, context }) {
 	if (status === "ready") return { key, label, value, context };
 	if (status === "loading") return { key, label, isLoading: true };
 	const cause = BAND_ABSENT_CONTEXT_I[status](owner, isCovered);
-	return { key, label, value: <window.UI.AbsentValue kind="not-loaded" title={cause} />, context: cause };
+	return { key, label, value: <AbsentValue kind="not-loaded" title={cause} />, context: cause };
 }
 
 // in-page jump → scroll and focus the target, never a hash change (the app routes on the hash)
 function JumpLinkI({ targetId, children }) {
 	const onClick = (event) => {
 		event.preventDefault();
-		window.UI.putCardFocus(targetId);
+		putCardFocus(targetId);
 	};
-	return <window.UI.Link href={`#${targetId}`} onClick={onClick}>{children}</window.UI.Link>;
+	return <Link href={`#${targetId}`} onClick={onClick}>{children}</Link>;
 }
 
 // held count under a failed or aged read → its Last known label, null while fresh (shared verdict rule)
 function getHeldLabelI(at, state) {
 	if (!at) return null;
-	const verdict = window.UI.getFreshnessVerdict({ tone: "ok", at, regions: [state] });
+	const verdict = getFreshnessVerdict({ tone: "ok", at, regions: [state] });
 	return verdict.tone === "ok" ? null : verdict.label;
 }
 
@@ -635,7 +644,7 @@ function getInstrumentationChipsI(verdicts, styleRef, corpusAuditState, at) {
 // A held reading under a failed or aged read takes the shared verdict: Last known, ok → neutral, warn/crit kept.
 function getHeldChipI(chip, state, at) {
 	if (!at) return chip;
-	const verdict = window.UI.getFreshnessVerdict({ tone: toneKeyI(chip.tone), label: chip.label, at, regions: [state] });
+	const verdict = getFreshnessVerdict({ tone: toneKeyI(chip.tone), label: chip.label, at, regions: [state] });
 	if (verdict.label === chip.label) return chip;
 
 	return verdict.tone === "neutral"
@@ -672,7 +681,7 @@ function InstrumentationStripI({ chips, onOpen }) {
 				const sentence = DEVIATION_SENTENCE_I[chip.key]?.[tone] ?? `${chip.name} ${chip.label}`;
 				return (
 					<span key={chip.key} title={chip.hint}>
-						<window.UI.HeadStatus tone={tone}>{chip.isLastKnown ? `Last known: ${sentence}` : sentence}</window.UI.HeadStatus>
+						<HeadStatus tone={tone}>{chip.isLastKnown ? `Last known: ${sentence}` : sentence}</HeadStatus>
 					</span>
 				);
 			})}
@@ -699,8 +708,8 @@ function getBandStatStatusI(state, value) {
 
 // Last cycle time (MM-DD HH:mm, display tz) — no value gives the shared None. Never replaced by 0 or a stale stamp.
 function formatCycleStampI(iso) {
-	if (!iso || Number.isNaN(new Date(iso).getTime())) return <window.UI.AbsentValue kind="none" title="No cycle recorded" />;
-	return window.UI.formatKstDateTime(iso);
+	if (!iso || Number.isNaN(new Date(iso).getTime())) return <AbsentValue kind="none" title="No cycle recorded" />;
+	return formatKstDateTime(iso);
 }
 
 function getCycleCountTextI(count) {
@@ -721,7 +730,7 @@ function ViewTabsI({ view, onChange }) {
 		{ key: "operator", label: "Operator" },
 		{ key: "instrumentation", label: "Instrumentation" },
 	];
-	return <window.UI.Tabs id={VIEW_TABS_ID_I} label="Learning view" tabs={tabs} value={view} onChange={onChange} className="mt-header mb-section" />;
+	return <Tabs id={VIEW_TABS_ID_I} label="Learning view" tabs={tabs} value={view} onChange={onChange} className="mt-header mb-section" />;
 }
 
 // ----- Rolling trend card (T-IMP-4) ------------------------------------------
@@ -732,7 +741,6 @@ function ViewTabsI({ view, onChange }) {
 // header. A card with a different basis states its own (CTM/EPM = whole period).
 // reporting health is a link, not a card — this screen does not host that figure.
 function TrendCardI({ state, aggregate, failures, onRetry }) {
-	const { CardHead, TrendChart, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
 		return (
 			<div className="card" id={ANCHOR_ID_I.trend}>
@@ -766,7 +774,7 @@ function TrendCardI({ state, aggregate, failures, onRetry }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.trend}>
 				<CardHead title="Verified vs rejected" />
-				<window.UI.EmptyState icon="chart-line" message="Not enough scored cycles to chart yet" hint="The chart draws once two cycles carry a score." />
+				<EmptyState icon="chart-line" message="Not enough scored cycles to chart yet" hint="The chart draws once two cycles carry a score." />
 			</div>
 		);
 	}
@@ -789,7 +797,7 @@ function TrendCardI({ state, aggregate, failures, onRetry }) {
 						h={112}
 						yScale
 						maxTicks={5}
-						formatValue={(v) => window.UI.formatPct(v * 100)}
+						formatValue={(v) => formatPct(v * 100)}
 						points={points}
 					/>
 				),
@@ -810,9 +818,9 @@ function getRejectRatePhraseI(before, after) {
 // the recent count leads, the earlier half on a dim line under it
 function RejectRateHeadlineI({ before, after }) {
 	const { recent, earlier } = getRejectRatePhraseI(before, after);
-	const isMuted = window.UI.isLowSample(after?.total);
+	const isMuted = isLowSample(after?.total);
 	return (
-		<span className="flex flex-col fs-meta" title={window.UI.titleOf(getTrendHintI(before, after))}>
+		<span className="flex flex-col fs-meta" title={titleOf(getTrendHintI(before, after))}>
 			<span className={isMuted ? "text-faint" : "text-ink"}>{recent}</span>
 			{earlier ? <span className="text-dim">{earlier}</span> : null}
 		</span>
@@ -830,7 +838,6 @@ function LoopOutputGroupI({
 	onRetry,
 	failures,
 }) {
-	const { CardHead, Icon, getRegionView } = window.UI;
 	// the page notice speaks for loop stats → its one mark sits in the cycle row, the only part that read feeds
 	const isStatsCovered = (failures?.banner?.sources ?? []).includes("loop stats");
 	return (
@@ -866,7 +873,7 @@ function LoopOutputGroupI({
 			<CycleCostRowI state={cycleReportState} />
 			{/* The three cards are three answers to one question, so side by side in one row — stacking them would make the group header's basis
           read as attached to the first card only (wireframe Tier 4 = 3-col). */}
-			<window.UI.SplitRow layout="aligned" className="i-loop-grid">
+			<SplitRow layout="aligned" className="i-loop-grid">
 				<ChangeSummaryCardI
 					state={loopEventsState}
 					aggregate={loopAggregate}
@@ -875,7 +882,7 @@ function LoopOutputGroupI({
 				/>
 				<TrendCardI state={loopEventsState} aggregate={loopAggregate} failures={failures} onRetry={onRetry} />
 				<BucketRowI state={listState} buckets={buckets} failures={failures} onRetry={onRetry} />
-			</window.UI.SplitRow>
+			</SplitRow>
 		</section>
 	);
 }
@@ -884,7 +891,6 @@ function LoopOutputGroupI({
 // The three counts partition cycle_total_7d exactly (server partition guarantee).
 // stats null → the read failed: the row keeps its label and reads Not loaded in place of the chips
 function CycleDecompositionRowI({ stats }) {
-	const { AbsentValue, Badge } = window.UI;
 	const chips = stats ? [
 		["Suggested and applied", Number(stats.cycles_generated_applied_7d ?? 0)],
 		["Suggested, not applied", Number(stats.cycles_generated_not_applied_7d ?? 0)],
@@ -955,13 +961,13 @@ function getCycleCostPartsI(cost) {
 	const waiting = cost.budgetHeld + (cost.capHeld ?? 0);
 	return {
 		label: cost.runDate ? `${CYCLE_COST_LABEL_I}, ${formatDateI(cost.runDate)}` : CYCLE_COST_LABEL_I,
-		spend: `At most ${window.UI.formatUsd(cost.chargedUsd)} for ${formatIntI(cost.calls)} ${cost.calls === 1 ? "call" : "calls"}`,
+		spend: `At most ${formatUsd(cost.chargedUsd)} for ${formatIntI(cost.calls)} ${cost.calls === 1 ? "call" : "calls"}`,
 		counts: [
 			...(cost.agentsStarted === null ? [] : [["Agents started", cost.agentsStarted]]),
 			...(waiting > 0 ? [["Agents left for the next cycle", waiting]] : []),
 		],
 		limits: [
-			["Cycle budget", cost.budgetUsd === null ? null : window.UI.formatUsd(cost.budgetUsd)],
+			["Cycle budget", cost.budgetUsd === null ? null : formatUsd(cost.budgetUsd)],
 			["Agent cap", cost.agentCap === null ? null : formatIntI(cost.agentCap)],
 		],
 	};
@@ -971,7 +977,6 @@ function getCycleCostPartsI(cost) {
 // still loading, no stored report, or a report without the ledger → no row: a blank is not a zero
 // the read failed → the row keeps its label and reads Not loaded, with the reason on hover
 function CycleCostRowI({ state }) {
-	const { AbsentValue, Badge, getRegionView } = window.UI;
 	const view = getRegionView(state);
 	if (view === "error") {
 		return (
@@ -1021,7 +1026,6 @@ function KanbanCardI({
 	onRetry,
 	failures,
 }) {
-	const { CardHead, LoadingPlaceholder, getRegionView } = window.UI;
 	const isLoading = state.status === "loading";
 	const isError = getRegionView(state) === "error";
 	const rejectBuckets = state.data?.reject_bucket_summary || null;
@@ -1055,7 +1059,7 @@ function KanbanCardI({
 					<LoadingPlaceholder label="suggestions" className="flex-1" />
 				</div>
 			) : isBoardEmpty ? (
-				<window.UI.EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"}
+				<EmptyState message={hasNoCycleI(stats) ? "No suggestions yet" : "No suggestions waiting"}
 					hint={hasNoCycleI(stats) ? "The first improvement cycle has not run." : "The next improvement cycle adds its suggestions here."} />
 			) : (
 				<div className="flex flex-col gap-block p-card-pad">
@@ -1090,7 +1094,7 @@ function HeadStatusI({ count, words }) {
 	return (
 		<span role="status" aria-live="polite" className="inline-flex">
 			{count > 0 ? (
-				<window.UI.HeadStatus tone="warn">{`${formatIntI(count)} ${words}`}</window.UI.HeadStatus>
+				<HeadStatus tone="warn">{`${formatIntI(count)} ${words}`}</HeadStatus>
 			) : null}
 		</span>
 	);
@@ -1099,7 +1103,7 @@ function HeadStatusI({ count, words }) {
 // Awaiting suggestions — the only lane asking for an action, so it leads the board
 function AwaitingListI({ rows, onRowClick, onAction, pendingActionId }) {
 	return (
-		<window.UI.Stack gap="block">
+		<Stack gap="block">
 			{rows.map((row) => (
 				<ProposalCardI
 					key={row.id}
@@ -1109,7 +1113,7 @@ function AwaitingListI({ rows, onRowClick, onAction, pendingActionId }) {
 					pendingActionId={pendingActionId}
 				/>
 			))}
-		</window.UI.Stack>
+		</Stack>
 	);
 }
 
@@ -1122,7 +1126,6 @@ function KanbanColumnI({
 	rejectBuckets,
 	onRowClick,
 }) {
-	const { EmptyState, getSlotRows } = window.UI;
 	const [isExpanded, setExpanded] = useSI(false);
 	const isCompact = column.variant === "compact";
 	// both lanes cap at the M slot → their show-all feet line up across the grid
@@ -1185,9 +1188,9 @@ function KanbanColumnI({
 function LaneMoreToggleI({ hiddenCount, isExpanded, noun, onToggle }) {
 	const label = isExpanded ? "Show fewer" : `Show ${formatIntI(hiddenCount)} more`;
 	return (
-		<window.UI.QuietButton className="self-start" onClick={onToggle} aria-expanded={isExpanded} aria-label={`${label} ${noun} suggestions`}>
+		<QuietButton className="self-start" onClick={onToggle} aria-expanded={isExpanded} aria-label={`${label} ${noun} suggestions`}>
 			{label}
-		</window.UI.QuietButton>
+		</QuietButton>
 	);
 }
 
@@ -1202,17 +1205,17 @@ function AppliedHistoryRowI({ row, onClick }) {
 			ariaLabel={`View applied suggestion ${row.id} details`}
 			lead={
 				<>
-					<window.UI.AgentName
+					<AgentName
 						name={row.target_agent}
 						className="text-dim truncate shrink-0 max-w-[10rem]"
 					/>
 					<span className="text-faint tnum shrink-0">
-						{row.cycle_date ? formatDateI(row.cycle_date) : <window.UI.AbsentValue kind="none" title="No cycle date recorded" />}
+						{row.cycle_date ? formatDateI(row.cycle_date) : <AbsentValue kind="none" title="No cycle date recorded" />}
 					</span>
 				</>
 			}
 			text={label}
-			trail={<window.UI.MachineString className="text-faint shrink-0">{`#${row.id}`}</window.UI.MachineString>}
+			trail={<MachineString className="text-faint shrink-0">{`#${row.id}`}</MachineString>}
 		/>
 	);
 }
@@ -1261,9 +1264,9 @@ function RejectedHeaderI({ rowCount, summary, label, symbol }) {
 				{basis}
 			</span>
 			{hasWindow ? (
-				<window.UI.CardInfo label="How the rejected count is counted">
+				<CardInfo label="How the rejected count is counted">
 					{`${formatIntI(windowTotal)} rejected in the last ${formatIntI(windowDays)} days — the window the cause split counts. The lane lists the rejected rows among the latest ${formatIntI(BOARD_RECENT_LIMIT)} suggestions.`}
-				</window.UI.CardInfo>
+				</CardInfo>
 			) : null}
 		</div>
 	);
@@ -1440,7 +1443,7 @@ function CompactProposalCardI({ row, onClick }) {
 			text={primary}
 			trail={
 				<>
-					<window.UI.MachineString className="text-faint shrink-0">#{row.id}</window.UI.MachineString>
+					<MachineString className="text-faint shrink-0">#{row.id}</MachineString>
 					{row.cycle_date && (
 						<span className="text-faint tnum shrink-0">
 							{formatDateI(row.cycle_date)}
@@ -1453,7 +1456,6 @@ function CompactProposalCardI({ row, onClick }) {
 }
 
 function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
-	const { Icon, Badge } = window.UI;
 	const isSafety = (row.approval_tier || "auto") !== "auto";
 	const title = row.pattern_label || `Proposal #${row.id}`;
 	const preVerify = preVerifyBadgeI(
@@ -1475,7 +1477,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 				className="i-row-card i-tile-hover text-left w-full block"
 				aria-label={`View suggestion ${row.id} details`}
 			>
-				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical window.UI.Badge (.pill family).
+				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical Badge (.pill family).
             Order [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. Tone is carried by the status Badge's
             inner Icon (text-{tone}) · the shell is always neutral (no loud green fill · keeps dual encoding).
             Neutral descriptive badges (agent·#id·date·snoozed) = metadata role, tone badges (pre-check·confidence) = status role. */}
@@ -1486,7 +1488,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 							className="min-w-0 max-w-[10rem]"
 							title={`Target agent: ${row.target_agent}`}
 						>
-							<window.UI.AgentName name={row.target_agent} className="truncate min-w-0" />
+							<AgentName name={row.target_agent} className="truncate min-w-0" />
 						</Badge>
 					)}
 					<Badge
@@ -1595,7 +1597,6 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 // Rendered as the canonical status Badge (.pill) — the band tone is carried by the leading Icon (TONE_ICON[tone]), the shell is neutral.
 // not measured → no chip (spec 44084 §2.2 has no n/a word) · the "Confidence " label prefix removed (percent only).
 function ConfidenceBadgeI({ value }) {
-	const { Badge } = window.UI;
 	if (!isConfidenceMeasuredI(value)) return null;
 	const badge = confidenceBadgeMetaI(value);
 	const short = badge.label.replace("Confidence ", "");
@@ -1615,7 +1616,6 @@ function ConfidenceBadgeI({ value }) {
 // confidence_observed → canonical 4-badge dual-encoded mapping.
 // NULL/undefined → ℹ "n/a" — the instrumentation view's uncomputed average (the proposal card omits the chip entirely). `tone` = text class.
 function confidenceBadgeMetaI(value) {
-	const { TONE_GLYPH, TONE_ICON } = window.UI;
 	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local tone/symbol map removed.
 	const build = (tone, label, titleHint) => ({
 		tone: `text-${tone}`,
@@ -1626,7 +1626,7 @@ function confidenceBadgeMetaI(value) {
 	});
 	if (!isConfidenceMeasuredI(value)) return build("info", "n/a", "Not measured for this suggestion");
 	const v = Number(value);
-	const pct = window.UI.formatPct(v * 100);
+	const pct = formatPct(v * 100);
 	if (v >= 0.7) return build("ok", `Confidence ${pct}`, `${v.toFixed(4)} (high)`);
 	if (v >= 0.4) return build("warn", `Confidence ${pct}`, `${v.toFixed(4)} (medium)`);
 	return build("crit", `Confidence ${pct}`, `${v.toFixed(4)} (low)`);
@@ -1641,7 +1641,6 @@ function isConfidenceMeasuredI(value) {
 // `kind` = stable identifier (for logic branching — so changing the display string never breaks logic)
 //   · `label` = user-facing label · `titleHint` = the original status (diagnostic value verbatim) — null when the label already says that word.
 function preVerifyBadgeI(status, passed) {
-	const { TONE_GLYPH, TONE_ICON } = window.UI;
 	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local symbol map + hardcoded Tailwind fill removed
 	// (same fold as the sibling confidenceBadgeMetaI/learningStatusBadgeI). Only kind/label/titleHint are mapped locally.
 	const build = (kind, tone, label, status) => ({
@@ -1667,7 +1666,6 @@ function preVerifyBadgeI(status, passed) {
 // ----- Bucket row (Read-bridge) — visualises CTM/EPM + outcome_summary + join_meta. ---
 
 function BucketRowI({ state, buckets, failures, onRetry }) {
-	const { CardHead, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
 		return (
 			<div className="card" id={ANCHOR_ID_I.learningMemory}>
@@ -1756,7 +1754,6 @@ function ParkedLoopBannerI({ applyCap }) {
 	const capped = Number(applyCap.capped_patterns ?? 0);
 	if (capped <= 0) return null;
 	const agents = Number(applyCap.capped_agents ?? 0);
-	const { AlertCard } = window.UI;
 	// the hint stays in the wrapping body — a "do not do this" warning cannot hide behind a clamp or a hover
 	return (
 		<AlertCard
@@ -1816,7 +1813,6 @@ const HELD_COLUMNS_I = [
 ];
 
 function HeldCauseTableI({ buckets, rows }) {
-	const { Table, TableRow, TableCell } = window.UI;
 	const groups = HELD_GROUPS_I.map((group) => ({
 		...group,
 		buckets: buckets.filter((b) => isHumanCauseI(b) === group.isHumanCause),
@@ -1845,7 +1841,6 @@ function HeldCauseTableI({ buckets, rows }) {
 // One cause: its name opens its rows (the house ledger expander) · its remedy is the line under the name
 function HeldCauseRowsI({ view, bucket, rows, isHumanCause }) {
 	const [isOpen, setOpen] = useSI(false);
-	const { DisclosureChevron, TableRow, TableCell, ToneGlyph } = window.UI;
 	const listId = `${ANCHOR_ID_I.heldPatterns}-${bucket.cause}`;
 	return (
 		<TableRow view={view}>
@@ -1889,7 +1884,7 @@ function HeldCauseRowsI({ view, bucket, rows, isHumanCause }) {
 function LedgerPlainRowsI({ rows }) {
 	if (rows.length === 0) {
 		return (
-			<window.UI.EmptyState message="No row within the read limit" hint="Counted, but no row came back within the read limit." />
+			<EmptyState message="No row within the read limit" hint="Counted, but no row came back within the read limit." />
 		);
 	}
 	return (
@@ -1902,7 +1897,7 @@ function LedgerPlainRowsI({ rows }) {
 					>
 						{truncateI(patternNameI(r.pattern_signature, r.agent), 120)}
 					</span>
-					<window.UI.AgentName name={r.agent} className="text-dim whitespace-nowrap" />
+					<AgentName name={r.agent} className="text-dim whitespace-nowrap" />
 					<span className="fs-meta text-faint shrink-0 tnum">
 						{formatDateFullI(r.discovered_date)}
 					</span>
@@ -1916,7 +1911,7 @@ function LedgerPlainRowsI({ rows }) {
 function LedgerSectionHeadI({ label, basis, count, title }) {
 	return (
 		<div className="fs-meta text-dim mb-stack" title={title}>
-			{label} · <window.UI.DayTokens>{basis}</window.UI.DayTokens>
+			{label} · <DayTokens>{basis}</DayTokens>
 			{count === undefined ? null : <span className="tnum">{` (${formatIntI(count)})`}</span>}
 		</div>
 	);
@@ -1935,7 +1930,7 @@ function LedgerInertSectionI({ rows }) {
 	return (
 		<details>
 			<summary className="group disclosure select-none">
-				<window.UI.DisclosureChevron />
+				<DisclosureChevron />
 				<LedgerSectionHeadI label="Inert" basis="last 7 days" count={rows.length} />
 			</summary>
 			<InertLabelRowsI groups={getPatternGroupsI(rows)} />
@@ -1957,7 +1952,7 @@ function InertLabelRowsI({ groups }) {
 							{entries.length > 1 ? <span className="text-dim tnum">{` ${formatIntI(entries.length)} rows`}</span> : null}
 						</span>
 						{agents.length === 1 ? (
-							<window.UI.AgentName name={agents[0]} className="text-dim whitespace-nowrap" />
+							<AgentName name={agents[0]} className="text-dim whitespace-nowrap" />
 						) : (
 							<span className="text-dim whitespace-nowrap tnum" title={agents.join(", ")}>{`${formatIntI(agents.length)} agents`}</span>
 						)}
@@ -1999,7 +1994,6 @@ const RECURRENCE_COLUMNS_I = [
 ];
 
 function RecurrenceRowsI({ buckets, windowCycles }) {
-	const { Table, TableRow, TableCell } = window.UI;
 	const rows = (view) => buckets.map((b) => (
 		<TableRow key={b.cause} view={view}>
 			<TableCell view={view} className="text-ink" title={b.hint}>{b.label}</TableCell>
@@ -2071,7 +2065,6 @@ function LedgerNotesI({ suppression, declined }) {
 // learning-aggregator status → dual-encoded badge (canonical 4-badge palette).
 //   applied/proposed = in progress · identified = early · rejected = rejected · anything else fallback ℹ.
 function learningStatusBadgeI(status) {
-	const { TONE_GLYPH } = window.UI;
 	// symbol has a single source in the registry (TONE_GLYPH) — local tone→symbol map removed. Only status → tone/label is mapped locally.
 	const map = {
 		applied: { tone: "ok", label: "Applied" },
@@ -2079,7 +2072,7 @@ function learningStatusBadgeI(status) {
 		rejected: { tone: "crit", label: "Declined" },
 		identified: { tone: "info", label: "Spotted" },
 	};
-	const meta = map[status] || { tone: "info", label: status || window.UI.EMPTY_VALUE_TEXT };
+	const meta = map[status] || { tone: "info", label: status || EMPTY_VALUE_TEXT };
 	return { tone: `text-${meta.tone}`, severity: meta.tone, symbol: TONE_GLYPH[meta.tone], label: meta.label };
 }
 
@@ -2088,7 +2081,6 @@ function learningStatusBadgeI(status) {
 // state (row) and content (DetailBodyI) are owned by this screen. The shared delegation inherits the focus-trap +
 // scroll-lock overlay contract from a single SoT (no per-screen reimplementation).
 function DetailDrawerI({ row, onClose }) {
-	const { DetailSurface } = window.UI;
 
 	// defensive guard — aligned with the sister modals (architecture/outcomes DetailModal).
 	if (!row) return null;
@@ -2108,18 +2100,18 @@ function DetailBodyI({ fields, sections, preVerify }) {
 	const labelCls = "fs-meta text-dim font-medium";
 	return (
 		<div className="flex flex-col gap-block">
-			<window.UI.Stack gap="list">
-				{fields.filter(([, v]) => window.UI.hasFieldValue(v)).map(([k, v, mono]) => (
-					<window.UI.DetailField key={k} label={k} value={typeof v === "object" ? v : String(v)} mono={mono} />
+			<Stack gap="list">
+				{fields.filter(([, v]) => hasFieldValue(v)).map(([k, v, mono]) => (
+					<DetailField key={k} label={k} value={typeof v === "object" ? v : String(v)} mono={mono} />
 				))}
-			</window.UI.Stack>
+			</Stack>
 			{sections
 				.filter(([, v]) => v)
 				.map(([label, value, mono]) => (
 					<div key={label}>
 						<div className={`${labelCls} mb-stack`}>{label}</div>
 						{mono ? (
-							<window.UI.MachineString isBlock className="text-dim">{value}</window.UI.MachineString>
+							<MachineString isBlock className="text-dim">{value}</MachineString>
 						) : (
 							<div className="fs-body text-ink whitespace-pre-wrap break-words">
 								{value}
@@ -2135,7 +2127,6 @@ function DetailBodyI({ fields, sections, preVerify }) {
 // Pre-verify drawer block — badge header + rationale + keyed axis rows (P10 · replaces raw JSON).
 // axis value boolean → Passed/Failed state (glyph + word) · anything else → string.
 function PreVerifyDetailI({ badge, rationale, axes, labelCls }) {
-	const { HeadStatus, Stack } = window.UI;
 	return (
 		<Stack gap="list">
 			<div className={labelCls}>Pre-verify</div>
@@ -2251,14 +2242,13 @@ function buildDetailPropsI(row) {
 // a UTC instant in a drawer → Day + time on the face, the full stamp on hover
 function buildKstDateTimeI(iso) {
 	return (
-		<span className="tnum" title={window.UI.formatKstFull(iso)}>
-			{window.UI.formatKstDateTime(iso)}
+		<span className="tnum" title={formatKstFull(iso)}>
+			{formatKstDateTime(iso)}
 		</span>
 	);
 }
 
 function getTierWordsI(tier) {
-	const { HeadStatus } = window.UI;
 	return tier === "auto"
 		? <HeadStatus tone="ok">Applies automatically</HeadStatus>
 		: <HeadStatus tone="warn">{`Needs your approval (${tier})`}</HeadStatus>;
@@ -2279,14 +2269,14 @@ const DETAIL_WORDS_I = {
 
 // an unmapped key still prints as words, never as the raw snake/kebab key
 function getDetailWordsI(kind, value) {
-	if (!window.UI.hasFieldValue(value)) return null;
+	if (!hasFieldValue(value)) return null;
 	const key = String(value).trim();
-	return DETAIL_WORDS_I[kind][key] ?? window.UI.getDisplayName("pattern", key);
+	return DETAIL_WORDS_I[kind][key] ?? getDisplayName("pattern", key);
 }
 
 // "<verdict>:<detail>" (skipped:quota-limit) → "Skipped — quota limit"
 function getModelCheckWordsI(status) {
-	if (!window.UI.hasFieldValue(status)) return null;
+	if (!hasFieldValue(status)) return null;
 	const [verdict, ...rest] = String(status).trim().split(":");
 	const detail = rest.join(":").replace(/[-_]+/g, " ").trim();
 	const head = getDetailWordsI("modelCheck", verdict);
@@ -2341,7 +2331,6 @@ function composePreVerifyI(badge, rationale, axes) {
 // first/second half via formatPctWithDenominator — denominator 0 → '—' (blocks a fake 0%).
 
 function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
-	const { CardHead, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
 		return (
 			<div className="card" id={ANCHOR_ID_I.changeSummary}>
@@ -2376,7 +2365,7 @@ function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
 		return (
 			<div className="card" id={ANCHOR_ID_I.changeSummary}>
 				<CardHead title="Applied changes" />
-				<window.UI.EmptyState message="No improvement cycles recorded yet" hint="The first recorded cycle lists its applied changes here." />
+				<EmptyState message="No improvement cycles recorded yet" hint="The first recorded cycle lists its applied changes here." />
 			</div>
 		);
 	}
@@ -2425,7 +2414,6 @@ const LOOP_METRIC_CLASS_I = "i-loop-metric px-card-pad mt-label gap-y-stack gap-
 // One loop-card anatomy → metric, visual and foot start at the same offsets in all three cards; the foot keeps its day tokens whole.
 // visual = a plot, in a plot-height slot · no plot → no slot, the card ends at its content
 function getLoopSlotsI({ metric, visual, foot }) {
-	const { CARD_SLOTS } = window.UI;
 	return (
 		<>
 			<div className={LOOP_METRIC_CLASS_I}>{metric}</div>
@@ -2435,7 +2423,7 @@ function getLoopSlotsI({ metric, visual, foot }) {
 				</div>
 			) : null}
 			<div className="card-foot">
-				<window.UI.DayTokens>{foot}</window.UI.DayTokens>
+				<DayTokens>{foot}</DayTokens>
 			</div>
 		</>
 	);
@@ -2445,7 +2433,7 @@ function getLoopSlotsI({ metric, visual, foot }) {
 function getLoopLoadingSlotI(label) {
 	return (
 		<div className={LOOP_METRIC_CLASS_I}>
-			<window.UI.LoadingPlaceholder label={label} />
+			<LoadingPlaceholder label={label} />
 		</div>
 	);
 }
@@ -2479,7 +2467,6 @@ function getTrendHintI(before, after) {
 // would get read, and the suppressed rows would always be the unread ones. Merged per row into three
 // sections live / inert / held, each leaving its own gate in the footer.
 function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures }) {
-	const { CardHead, LoadingPlaceholder, SplitRow, SplitColumn, getRegionView } = window.UI;
 	if (getRegionView(state) === "error") {
 		return (
 			<section className="card" aria-label="Pattern ledger" id={ANCHOR_ID_I.patternLedger}>
@@ -2558,7 +2545,7 @@ function PatternLedgerCardI({ state, suppression, onRowClick, onRetry, failures 
 						<SplitColumn>{candidates}</SplitColumn>
 					</SplitRow>
 				) : (
-					<window.UI.Stack gap="block">{candidates}</window.UI.Stack>
+					<Stack gap="block">{candidates}</Stack>
 				)}
 			</div>
 			<LedgerFooterI total={total} />
@@ -2573,7 +2560,7 @@ function LedgerLiveSectionI({ rows, maxFreq, onRowClick }) {
 		return (
 			<div>
 				{head}
-				<window.UI.EmptyState message="No candidate patterns" hint="None were detected in the last 7 days." />
+				<EmptyState message="No candidate patterns" hint="None were detected in the last 7 days." />
 			</div>
 		);
 	}
@@ -2605,7 +2592,6 @@ const CANDIDATE_COLUMNS_I = [
 
 // one body, each title a group row over its agents · roving index = the row's place in that body, not its rank
 function CandidateTableI({ rows, maxFreq, onRowClick }) {
-	const { Table, getRowFocusProps } = window.UI;
 	const [activeIndex, setActiveIndex] = useSI(0);
 	const groups = getPatternGroupsI(rows);
 	const entries = groups.flatMap((group) => group.entries);
@@ -2621,7 +2607,6 @@ function CandidateTableI({ rows, maxFreq, onRowClick }) {
 
 // one title's group row, then a row per agent under it
 function getCandidateGroupRowsI({ view, group, maxFreq, getRowProps }) {
-	const { TableRow, TableCell } = window.UI;
 	return [
 		<TableRow key={`title-${group.title}`} view={view}>
 			<TableCell view={view} kind="group-header" title={group.title}>{truncateI(group.title, 120)}</TableCell>
@@ -2634,7 +2619,6 @@ function getCandidateGroupRowsI({ view, group, maxFreq, getRowProps }) {
 
 // every live row reads Spotted → a status word prints only where it differs · bar length and ×N carry the frequency, no severity
 function CandidateRowI({ view, rank, pattern, maxFreq, focusProps, onClick }) {
-	const { Bar, AgentName, TableRow, TableCell } = window.UI;
 	const freq = Number(pattern.frequency ?? 0);
 	const statusWord = pattern.status && pattern.status !== "identified" ? learningStatusBadgeI(pattern.status).label : null;
 	const name = [`Candidate ${rank}: ${patternNameI(pattern.pattern_signature, pattern.agent)}`, pattern.agent, `seen ${freq} times`, statusWord];
@@ -2658,7 +2642,6 @@ function CandidateRowI({ view, rank, pattern, maxFreq, focusProps, onClick }) {
 // ----- Shared chrome --------------------------------------------------------
 
 function ToastI({ tone, message }) {
-	const { TONE_GLYPH } = window.UI;
 	return (
 		<div role="status" aria-live="polite" className={`doc-toast ${tone}`}>
 			<span className="doc-toast-glyph" aria-hidden="true">{TONE_GLYPH[tone] || TONE_GLYPH.info}</span>
@@ -2669,7 +2652,6 @@ function ToastI({ tone, message }) {
 
 // per-region failure: covered note when the page banner or an earlier slot speaks for this source, else its own card + Retry
 function ErrorBannerI({ source, region, error, onRetry, isBusy, failures, focusTargetId, className }) {
-	const { RegionFailure } = window.UI;
 	return (
 		<RegionFailure
 			className={className}
@@ -2772,19 +2754,19 @@ const latestRequestI = new WeakMap();
 function loadRegionI(url, setState, onData) {
 	const request = new AbortController();
 	latestRequestI.set(setState, request);
-	setState((state) => window.UI.putRegionRequest(state, url, request));
+	setState((state) => putRegionRequest(state, url, request));
 	fetch(url, { signal: request.signal, headers: { Accept: "application/json" } })
 		.then(async (res) => {
-			if (!res.ok) throw await window.UI.getFetchError(res);
+			if (!res.ok) throw await getFetchError(res);
 			return res.json();
 		})
 		.then((data) => {
 			if (request.signal.aborted || latestRequestI.get(setState) !== request) return;
-			setState((state) => window.UI.putRegionData(state, request, data));
+			setState((state) => putRegionData(state, request, data));
 			if (onData) onData();
 		})
 		.catch((err) =>
-			setState((state) => window.UI.putRegionFailure(state, request, err)),
+			setState((state) => putRegionFailure(state, request, err)),
 		);
 	return request;
 }
@@ -2804,7 +2786,7 @@ function getPageFailuresI(regions, view) {
 	const errors = new Map(regions.map(({ source, state }) => [source, state.error || null]));
 	const slots = view === "instrumentation" ? [] : BOARD_FAILURE_SLOTS_I;
 	const slotted = new Set(slots.map(([source]) => source));
-	return window.UI.getSourceFailures([
+	return getSourceFailures([
 		...slots.map(([source, region]) => ({ source, region, error: errors.get(source) ?? null })),
 		...regions
 			.filter(({ source }) => !slotted.has(source))
@@ -2837,14 +2819,14 @@ function groupByColumnI(proposals) {
 }
 
 // Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
-const formatIntI = window.UI.formatInt;
+const formatIntI = formatInt;
 // Only for date-only "YYYY-MM-DD" strings (cycle_date · discovered_date · window_start/end ·
 // latest_window_end — serialised by the server's formatDateOnly). Only the day key goes to formatKstDay → MM-DD with no zone shift
 // (interpreting a UTC-midnight string in the browser's local zone shifts it to the previous day at negative offsets).
 function formatDateI(iso) {
 	const s = String(iso ?? "");
 	const m = s.match(/^\d{4}-\d{2}-\d{2}/);
-	return m ? window.UI.formatKstDay(m[0]) : s;
+	return m ? formatKstDay(m[0]) : s;
 }
 // Same tz-safe string extraction as formatDateI — including the year (YYYY-MM-DD, formatKstDate form).
 // Only where the year must be identifiable (First seen column · drawer Cycle date).
@@ -2870,7 +2852,7 @@ const PLAIN_PATTERN_NAMES_I = Object.freeze({
 function patternNameI(signature, agent) {
 	const label = patternLabelI(signature, agent);
 	if (Object.hasOwn(PLAIN_PATTERN_NAMES_I, label)) return PLAIN_PATTERN_NAMES_I[label];
-	return window.UI.getDisplayName("pattern", label) || "";
+	return getDisplayName("pattern", label) || "";
 }
 
 function truncateI(s, n) {
