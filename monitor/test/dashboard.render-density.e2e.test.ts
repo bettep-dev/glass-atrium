@@ -16,6 +16,7 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
+import { setDisplayZone } from "../src/server/display-zone.js";
 import { openPage } from "./lib/page-open.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
 
@@ -46,6 +47,8 @@ let serverUrl: string;
 
 before(async () => {
   app = Fastify({ logger: false });
+  // as the monitor does: the shell brings the zone /api/health reports
+  setDisplayZone(app, (PAYLOADS["/api/health"] as { timezone: string }).timezone);
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
   for (const [path, payload] of Object.entries(PAYLOADS)) app.get(path, async () => overrides[path] ?? payload);
   // endpoints no Dashboard region owns → quiet empty payloads, never a 404 banner

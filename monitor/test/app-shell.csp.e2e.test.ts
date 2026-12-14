@@ -16,6 +16,7 @@ import fastifyStatic from "@fastify/static";
 import type { Browser, BrowserContext, Page, Request } from "playwright";
 import { chromium } from "playwright";
 
+import { setDisplayZone } from "../src/server/display-zone.js";
 import { openPage, printPendingRequests } from "./lib/page-open.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -74,6 +75,8 @@ function getPayloads(file: string): Record<string, unknown> {
 
 before(async () => {
   app = Fastify({ logger: false });
+  // as the monitor does: the shell brings the zone /api/health reports
+  setDisplayZone(app, (PAYLOADS["/api/health"] as { timezone: string }).timezone);
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
   for (const [path, payload] of Object.entries(PAYLOADS)) app.get(path, async () => payload);
   app.get("/api/*", async () => ({ rows: [] }));

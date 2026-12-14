@@ -34,8 +34,9 @@ async function transformScript(srcPath: string): Promise<string> {
   return output.text;
 }
 
-export async function buildUiSandbox<T>(): Promise<T> {
-  const ctx = await runSandbox([]);
+/** @param cookie - what `document.cookie` reads while ui.jsx loads; omitted = a document with none */
+export async function buildUiSandbox<T>(cookie?: string): Promise<T> {
+  const ctx = await runSandbox([], cookie);
   return (ctx.window as { UI: T }).UI;
 }
 
@@ -47,7 +48,7 @@ export async function buildScreenSandbox<T>(srcPath: string): Promise<T> {
 // top-level consts must stay out of the shared vm global — a screen redeclaring `formatUsd`
 // at top level would otherwise be a SyntaxError rather than a test.
 // The screen scripts stay unwrapped, because their top-level fn decls ARE the test surface.
-async function runSandbox(screenCodes: string[]): Promise<Record<string, unknown>> {
+async function runSandbox(screenCodes: string[], cookie?: string): Promise<Record<string, unknown>> {
   const uiCode = `(function(){\n${await transformScript(UI_SRC)}\n})();`;
 
   // Every hook returns a benign default — only the (uninvoked) component bodies touch
@@ -70,7 +71,7 @@ async function runSandbox(screenCodes: string[]): Promise<Record<string, unknown
   const ctx: Record<string, unknown> = {
     window: {},
     React: reactStub,
-    document: { documentElement: {} },
+    document: { documentElement: {}, ...(cookie === undefined ? {} : { cookie }) },
     Intl,
     console,
     fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),

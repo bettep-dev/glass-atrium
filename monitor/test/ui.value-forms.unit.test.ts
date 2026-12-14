@@ -97,6 +97,21 @@ describe("the display zone before and after it is seeded", () => {
     );
   });
 
+  test("a page whose shell brought the server's zone reads in it from the start", async () => {
+    const fresh = await buildUiSandbox<UiSurface>("ga_owner_1=x; ga_zone=Asia%2FSeoul; theme=dark");
+    assert.deepEqual(
+      [fresh.getDisplayTimezone(), fresh.tzShortLabel(), fresh.formatKstFull(iso)],
+      ["Asia/Seoul", "KST", "2026-11-15 00:20:05 KST"],
+    );
+  });
+
+  test("a shell zone that is unknown, mangled or under another name leaves the page on UTC", async () => {
+    for (const cookie of ["ga_zone=Not%2FA_Zone", "ga_zone=%E0%A4%A", "ga_zone=", "xga_zone=Asia%2FSeoul", ""]) {
+      const fresh = await buildUiSandbox<UiSurface>(cookie);
+      assert.equal(fresh.getDisplayTimezone(), "UTC", JSON.stringify(cookie));
+    }
+  });
+
   test("a missing or unknown zone keeps the zone in use; Asia/Seoul still reads KST", async () => {
     const fresh = await buildUiSandbox<UiSurface>();
     fresh.setDisplayTimezone("");

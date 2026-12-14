@@ -2244,11 +2244,27 @@ function formatRelativeTime(iso, now = Date.now()) {
   return past ? `${label} ago` : `in ${label}`;
 }
 
-// The API provides UTC ISO (Z) → the display tz is seeded from the server /api/health timezone (config [meta].timezone)
-// — independent of the browser's local tz. Default UTC = what every time reads until the first health read arrives, and
-// what it keeps reading when that read fails or carries no valid zone (the same last resort as the server's timezone.ts).
+// The API provides UTC ISO (Z) → the display tz is the server's (config [meta].timezone) — independent of the browser's
+// local tz. The server sends it twice: with the shell document (the ga_zone cookie, src/server/display-zone.ts), so the
+// first render is already in it, and as /api/health timezone, which seeds it again on every read.
+// Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
+// last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
 // The Kst in formatKst* names is historical — the actual conversion tz is DISPLAY_TIMEZONE.
-let DISPLAY_TIMEZONE = 'UTC';
+function readShellZone() {
+  try {
+    const sent = /(?:^|;\s*)ga_zone=([^;]*)/.exec(document.cookie ?? '');
+    if (!sent) return null;
+    const tz = decodeURIComponent(sent[1]);
+    // the Intl constructor throwing is the validity check, as in setDisplayTimezone
+    new Intl.DateTimeFormat('ko-KR', { timeZone: tz });
+    return tz;
+  } catch (_e) {
+    // no document, a mangled value or an unknown zone → the default
+    return null;
+  }
+}
+
+let DISPLAY_TIMEZONE = readShellZone() ?? 'UTC';
 
 // Seeded at boot from the server response timezone. An invalid IANA name → default kept
 // (the Intl constructor throwing is the validity check — keeps a wrong tz from breaking every screen's formatters).
