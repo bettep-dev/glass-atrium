@@ -54,6 +54,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- With `[hooks] dispatch = true`, the dispatcher parses a tool call's payload
+  once and the hooks it starts read their fields from that parse instead of
+  starting an interpreter each (one Bash call: 15 `python3` starts down to 5).
+  A hook started by itself parses as before, and dispatch stays off by default:
+  on a Linux host it is faster for calls with six or more hooks and slower for
+  calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
 - The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
   that room drops below 500 units or when a README states a different size.

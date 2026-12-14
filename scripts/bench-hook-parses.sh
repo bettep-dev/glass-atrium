@@ -6,6 +6,12 @@
 # inside a throwaway HOME / GA_DATA_ROOT. python3 and jq are wrapped by shims that count each start,
 # so the table shows how many interpreter cold starts a single tool call costs and how long it takes.
 #
+# After a tool's per-hook rows come the same events run through the per-event dispatchers
+# (hooks/dispatch-pretooluse.sh, hooks/dispatch-posttooluse.sh): one row per event and a DISPATCHED
+# total, so the two wirings can be read side by side. The dispatcher parses the payload once and its
+# hooks read their fields from that parse, so its rows count that parse, the programs the hooks run
+# for their own logic, and the fold of several printing hooks.
+#
 # Read-only for the repo and the real home: every hook runs with HOME and GA_DATA_ROOT pointed at a
 # temp dir that is removed on exit. Verdicts (exit codes) are printed so a change can be checked for
 # "same verdict, fewer starts".
@@ -20,7 +26,7 @@ TOOLS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --runs) RUNS="${2:?--runs needs a number}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) TOOLS+=("$1"); shift ;;
   esac
 done
@@ -76,6 +82,24 @@ matches() { # $1=matcher $2=tool
 
 now_ms() { python3 -I -c 'import time; print(int(time.time()*1000))'; }
 
+# Runs script $1 RUNS times with payload $2 on stdin; sets py, jqn (starts per run), rc and ms (mean).
+measure() {
+  local script="$1" input="$2" t0 t1 ms_sum=0
+  : >"${COUNT_LOG}"
+  rc=0
+  for _ in $(seq "${RUNS}"); do
+    t0="$(now_ms)"
+    ( cd "${TMP}/proj" && printf '%s' "${input}" | \
+      env PATH="${TMP}/bin:${PATH}" HOME="${TMP}/home" GA_DATA_ROOT="${TMP}/data" \
+          CLAUDE_PROJECT_DIR="${TMP}/proj" bash "${script}" >/dev/null 2>&1 ); rc=$?
+    t1="$(now_ms)"
+    ms_sum=$(( ms_sum + t1 - t0 ))
+  done
+  py=$(( $(grep -c '^python3$' "${COUNT_LOG}" || true) / RUNS ))
+  jqn=$(( $(grep -c '^jq$' "${COUNT_LOG}" || true) / RUNS ))
+  ms=$(( ms_sum / RUNS ))
+}
+
 printf '%-6s %-12s %-38s %5s %5s %4s %8s\n' TOOL EVENT HOOK py3 jq rc ms
 for tool in "${TOOLS[@]}"; do
   tot_py=0; tot_jq=0; tot_ms=0; n=0
@@ -85,22 +109,19 @@ for tool in "${TOOLS[@]}"; do
     matches "${matcher}" "${tool}" || continue
     script="${ROOT}/hooks/${hook}"
     [ -f "${script}" ] || continue
-    input="$(payload_for "${event}" "${tool}")"
-    : >"${COUNT_LOG}"
-    rc=0; ms_sum=0
-    for _ in $(seq "${RUNS}"); do
-      t0="$(now_ms)"
-      ( cd "${TMP}/proj" && printf '%s' "${input}" | \
-        env PATH="${TMP}/bin:${PATH}" HOME="${TMP}/home" GA_DATA_ROOT="${TMP}/data" \
-            CLAUDE_PROJECT_DIR="${TMP}/proj" bash "${script}" >/dev/null 2>&1 ); rc=$?
-      t1="$(now_ms)"
-      ms_sum=$(( ms_sum + t1 - t0 ))
-    done
-    py=$(( $(grep -c '^python3$' "${COUNT_LOG}" || true) / RUNS ))
-    jqn=$(( $(grep -c '^jq$' "${COUNT_LOG}" || true) / RUNS ))
-    ms=$(( ms_sum / RUNS ))
+    measure "${script}" "$(payload_for "${event}" "${tool}")"
     printf '%-6s %-12s %-38s %5d %5d %4d %8d\n' "${tool}" "${event}" "${hook}" "${py}" "${jqn}" "${rc}" "${ms}"
     tot_py=$(( tot_py + py )); tot_jq=$(( tot_jq + jqn )); tot_ms=$(( tot_ms + ms )); n=$(( n + 1 ))
   done
   printf '%-6s %-12s %-38s %5d %5d %4s %8d\n' "${tool}" TOTAL "(${n} hooks)" "${tot_py}" "${tot_jq}" '' "${tot_ms}"
+  tot_py=0; tot_jq=0; tot_ms=0
+  for event in PreToolUse PostToolUse; do
+    hook=dispatch-pretooluse.sh
+    [ "${event}" = PreToolUse ] || hook=dispatch-posttooluse.sh
+    [ -f "${ROOT}/hooks/${hook}" ] || continue
+    measure "${ROOT}/hooks/${hook}" "$(payload_for "${event}" "${tool}")"
+    printf '%-6s %-12s %-38s %5d %5d %4d %8d\n' "${tool}" "${event}" "${hook}" "${py}" "${jqn}" "${rc}" "${ms}"
+    tot_py=$(( tot_py + py )); tot_jq=$(( tot_jq + jqn )); tot_ms=$(( tot_ms + ms ))
+  done
+  printf '%-6s %-12s %-38s %5d %5d %4s %8d\n' "${tool}" DISPATCHED "(${n} hooks, in parallel)" "${tot_py}" "${tot_jq}" '' "${tot_ms}"
 done
