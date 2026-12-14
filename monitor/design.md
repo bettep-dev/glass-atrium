@@ -1220,6 +1220,17 @@
 - Heat ramp and row-state ladder (composited on `--elev`): `--heat-1` 3.25, each step ≥ 1.44 over the one below · lowest row-state pairs (`--tint-row-3`) empty pip 3.06 · faint 5.28 · crit glyph 5.31 — full tables §4.1.
 - Regression: `test/tokens.contrast.unit.test.ts` (base-look pairs on every surface, ring on surface, the tints and badge fills on every ground they stand on, `--data`, the heat ramp, the row-state ladder).
 
+### 12.13 View state in the address
+
+- **What goes in**: what the person typed or picked on that screen — filters, search text, sort, the selected tab, the time range and the page number — as a query after the screen id: `#outcomes?q=timeout&result=fail&page=3`. Never a token or server data. A record id an older link carries (`doc`, `item`, `to`) stays where it is; the helper does not write it.
+- **One helper** (`window.UI.getViewState` · `setViewState` · `watchViewState` · `getViewHash`): a screen declares its keys once, each a choice from an allowed set, a whole number in a range or free text up to 200 characters.
+- **Defaults are omitted**: a key at its default leaves the address, so an untouched screen stays a bare `#screen` and Reset filters clears the query.
+- **Reading never fails**: an unknown key, a value outside the allowed set or range and text that does not decode all read as the default. Values are written with `encodeURIComponent`.
+- **Replace, never push**: every view-state write — a keystroke in a search field, a filter, sort, tab or range pick, a page step — replaces the current history entry; none adds one. Moving to another screen drops the previous screen's query.
+- **The address leads**: Back, Forward and a hand edit (`hashchange`) update the screen's state. The page number counts from 1 and returns to 1 when a filter changes.
+- **Keys**: `days` (Task results, Cost, Agents, Wiki run table) · `q` (Task results, Documents) · `sort` (Task results, Agents) · `page`, `agent`, `task_type`, `result`, `confidence`, `metric_pass`, `review_flag`, `attribution_source`, `scope` (Task results) · `view` (Learning) · `show`, `audience` (Documents) · `profile` (Queue).
+- Regression: `test/ui.view-state.client.unit.test.ts` · `test/screens.view-state.client.test.ts`.
+
 ---
 
 ### Research references (synthesized)
