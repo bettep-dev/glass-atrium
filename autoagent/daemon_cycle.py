@@ -528,6 +528,15 @@ from daemon_cycle_parts.trial_sql import (  # noqa: E402 — hooks dir pinned ab
     _DECIDED_TRIAL_SQL,
     LIVE_TRIAL,
 )
+from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinned above
+    _TERMINAL_NEGATIVE_STATUSES,
+    CYCLE_VERDICT,
+    _CYCLE_VERDICTS_MIGRATION,
+    _ALL_REJECT_HORIZON_DATES,
+    _get_streak_from_verdicts,
+    _get_horizon_reports,
+    _is_iso_date as _is_iso_date,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -4535,11 +4544,6 @@ def emit_loop_events(report: CycleReport) -> int:
 
 # -- cycle-level all-reject alert --------------------------------------------
 
-# Terminal non-output statuses every all-reject discriminator reads. Named once
-# so the in-memory and the persisted walk cannot drift apart on the set.
-# 'unadjudicated' only reaches _is_non_adjudication_reject here, never counts.
-_TERMINAL_NEGATIVE_STATUSES = frozenset({"rejected", "reverted", "unadjudicated"})
-
 
 def _is_non_adjudication_reject(status: str, rationale: str | None) -> bool:
     """A terminal row that was never genuinely adjudicated.
@@ -4565,17 +4569,6 @@ def _is_non_adjudication_reject(status: str, rationale: str | None) -> bool:
     )
 
 
-CYCLE_VERDICT = SimpleNamespace(
-    # core."CycleVerdict" labels — one cycle date's state in the all-reject walk
-    EXTENDS="extends",
-    NEUTRAL="neutral",
-    BREAKS="breaks",
-)
-_CYCLE_VERDICTS_MIGRATION = "20261008000000_add_trial_ledger_and_cycle_verdicts"
-# Walk horizon in DISTINCT DATES; the backfill reads the same horizon of reports
-_ALL_REJECT_HORIZON_DATES = 400
-
-
 def _get_date_verdict(rows: Iterable[tuple[str, str | None]]) -> str:
     """One cycle date's (status, rationale) rows → its CYCLE_VERDICT label.
 
@@ -4590,17 +4583,6 @@ def _get_date_verdict(rows: Iterable[tuple[str, str | None]]) -> str:
         if not _is_non_adjudication_reject(status, rationale):
             verdict = CYCLE_VERDICT.EXTENDS
     return verdict
-
-
-def _get_streak_from_verdicts(verdicts: Iterable[str]) -> int:
-    """Leading run of extending dates over verdicts newest-first; neutral skips, breaks stops."""
-    streak = 0
-    for verdict in verdicts:
-        if verdict == CYCLE_VERDICT.BREAKS:
-            return streak
-        if verdict == CYCLE_VERDICT.EXTENDS:
-            streak += 1
-    return streak
 
 
 def _all_reject_streak_from_rows(rows: list[tuple[object, str, str | None]]) -> int:
@@ -4749,19 +4731,6 @@ def _get_report_backfill(
     return backfill
 
 
-def _get_horizon_reports(reports_dir: Path, current_cycle_date: str) -> list[tuple[str, Path]]:
-    """(date, path) of the horizon's report dates before the current one, newest first."""
-    report_paths = {
-        path.name.removeprefix("autoagent-").removesuffix(".json"): path
-        for path in reports_dir.glob("autoagent-*.json")
-    }
-    horizon = sorted(
-        (day for day in report_paths if _is_iso_date(day) and day < current_cycle_date),
-        reverse=True,
-    )[:_ALL_REJECT_HORIZON_DATES]
-    return [(day, report_paths[day]) for day in horizon]
-
-
 def _get_readable_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
     """_get_report_rows of one report; None, named on stderr, when it is unreadable or malformed."""
     try:
@@ -4793,13 +4762,6 @@ def _get_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
             raise ValueError("a patch status or rationale is not a string")
         rows.append((status, rationale))
     return rows if all(status for status, _ in rows) else None
-
-
-def _is_iso_date(text: str) -> bool:
-    try:
-        return date.fromisoformat(text).isoformat() == text
-    except ValueError:
-        return False
 
 
 def _days_since_last_applied(current_cycle_date: str | None) -> int:
