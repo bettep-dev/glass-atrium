@@ -1045,21 +1045,34 @@ _preflight_fakechat_boxed() {
   return "${rc}"
 }
 
-# preflight_install_python_libs — AUTO-WITH-CONSENT (install ORDER step 8), PEP-668
-# aware. PRIMARY: pip install --user the missing set. On an externally-managed
-# (PEP-668) failure, AUTO-retry with --break-system-packages (no second typed gate):
-# the grouped consent already covered installing the python libs, and the retry is
-# `pip install --user --break-system-packages` — USER site-packages, not system, the
-# low-risk PEP-668 escape hatch — so the override auto-proceeds, logged VISIBLY (a
-# system-policy override, no longer a blocking prompt). requirements.txt declares the
-# package set and GA_PYTHON_IMPORTS executes it; the command builders target only the
-# genuinely-missing subset for a fast re-run.
-# Returns 0 on success; on a retry FAILURE it returns that rc so the caller warns and
+# preflight_install_python_libs — AUTO-WITH-CONSENT (install ORDER step 8).
+# PRIMARY: build the harness's own virtual environment under the runtime root and install the
+# exact pins into it with its own pip (ga_python_env_install) — no --user, no
+# --break-system-packages. FALLBACK, so the step never does less than it did before the
+# environment existed: when python3 cannot build one (no venv/ensurepip module) or the build
+# fails, say so VISIBLY and install the missing set with pip --user; on an externally-managed
+# (PEP-668) failure of that line, AUTO-retry with --break-system-packages (no second typed gate:
+# the grouped consent already covered installing the python libs, and the retry still targets the
+# USER site-packages). requirements.txt declares the package set and GA_PYTHON_IMPORTS executes it.
+# Returns 0 on success; on a fallback FAILURE it returns that rc so the caller warns and
 # continues (non-fatal — a manual install path exists).
 preflight_install_python_libs() {
   [[ "$(ga_detect_python_libs)" == "present" ]] && return 0
 
-  local user_cmd rc=0
+  local env_cmd user_cmd rc=0
+  env_cmd="$(ga_cmd_python_env)"
+  if [[ -n "${env_cmd}" ]]; then
+    preflight_run_cmd "python libs (pinned environment)" "${env_cmd}" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      return 0
+    fi
+    preflight_line ""
+    preflight_line "$(c "${C_ALERT}" "the pinned python environment was not built — falling back to pip --user (packages in the user site).")"
+  else
+    preflight_line "$(c "${C_ALERT}" "python3 cannot build a virtual environment here (venv or ensurepip is missing) — installing with pip --user instead.")"
+  fi
+
+  rc=0
   user_cmd="$(ga_cmd_python_libs_user)"
   [[ -n "${user_cmd}" ]] || return 0
   preflight_run_cmd "python libs (pip --user)" "${user_cmd}" || rc=$?
@@ -1080,20 +1093,31 @@ preflight_install_python_libs() {
   return "${rc}"
 }
 
-# _preflight_python_libs_boxed — MENU render of preflight_install_python_libs: the pip --user attempt
-# stays FRAMED as a 1/1 panel step (G3), and ONLY on its PEP-668 failure the --break-system-packages
-# retry AUTO-runs as another framed panel step — no alt-screen bracket, no typed consent. The grouped
-# consent already covered the python-libs install and the override targets USER site-packages, so it
-# auto-proceeds; the override is surfaced VISIBLY via the retry step's ACTIVE label (the panel frame
-# stays intact — no bracket to clear, hence no enter_run_state re-engage). Same builders + detect
-# guards as the scroll variant. Returns 0 on success; on a retry FAILURE it returns that rc so the
-# caller warns and continues (non-fatal).
+# _preflight_python_libs_boxed — MENU render of preflight_install_python_libs: the environment
+# build is the FRAMED, counted panel step (G3). Only when no environment can be built, or its build
+# fails, the pip --user fallback runs as another framed panel step, and ONLY on that line's PEP-668
+# failure the --break-system-packages retry AUTO-runs as a third — no alt-screen bracket, no typed
+# consent (the grouped consent already covered the python-libs install and the override targets
+# USER site-packages). Each fallback is surfaced VISIBLY via its step's ACTIVE label (the panel
+# frame stays intact — no bracket to clear, hence no enter_run_state re-engage); the extra steps are
+# uncounted and absorbed by the shared counter's clamp. Same builders + detect guards as the scroll
+# variant. Returns 0 on success; on a fallback FAILURE it returns that rc so the caller warns and
+# continues (non-fatal).
 _preflight_python_libs_boxed() {
   [[ "$(ga_detect_python_libs)" == "present" ]] && return 0
-  local user_cmd rc=0
+  local env_cmd user_cmd user_active="" rc=0
+  env_cmd="$(ga_cmd_python_env)"
+  if [[ -n "${env_cmd}" ]]; then
+    preflight_panel_step "python libs (pinned environment)" "" "${env_cmd}" || rc=$?
+    [[ "${rc}" -eq 0 ]] && return 0
+    user_active="environment not built — falling back to pip --user…"
+  else
+    user_active="python3 cannot build a virtual environment — installing with pip --user…"
+  fi
+  rc=0
   user_cmd="$(ga_cmd_python_libs_user)"
   [[ -n "${user_cmd}" ]] || return 0
-  preflight_panel_step "python libs (pip --user)" "" "${user_cmd}" || rc=$?
+  preflight_panel_step "python libs (pip --user)" "${user_active}" "${user_cmd}" || rc=$?
   [[ "${rc}" -eq 0 ]] && return 0
   # --user failed (likely PEP-668) → AUTO-retry with the override as a framed panel step. The ACTIVE
   # label documents the override so the user SEES --break-system-packages was used (visible, not a
@@ -1141,8 +1165,9 @@ preflight_build_summary() {
   # token the builder emits (meaningless in the consent / missing-set print).
   [[ "$(ga_detect_claude_cli)" == "absent" ]] \
     && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_label_claude_cli_install)"$'\n'
-  # (8) python libs
-  cmd="$(ga_cmd_python_libs_user)"
+  # (8) python libs — a human-readable line (the environment build + its pins, or the user-site
+  # pip line where no environment can be built), NOT the worker's function token.
+  cmd="$(ga_label_python_env)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
   # explicit success: a trailing false `[[ ]] &&` would otherwise leak non-zero as the
   # return, tripping the caller's set -e.
@@ -1179,6 +1204,23 @@ preflight_all_present() {
     return 0
   }
   printf 'yes\n'
+}
+
+# preflight_only_python_env_pending — 'yes' when the python-libs line is the WHOLE consent summary,
+# every package still imports under the interpreter the harness starts (ga_python_runtime_ready: a
+# user-site install with no environment yet, or an environment at other versions than the pins) and
+# every guide gate is satisfied: the one case where an un-consented run loses nothing by continuing.
+preflight_only_python_env_pending() {
+  local label
+  label="$(ga_label_python_env)"
+  if [[ -n "${label}" && "${PREFLIGHT_SUMMARY}" == "${label}"$'\n' &&
+    "$(ga_python_runtime_ready)" == "yes" &&
+    "$(ga_detect_xcode_clt)" == "present" && "$(ga_detect_claude_auth)" == "present" &&
+    "$(ga_detect_fakechat)" == "present" ]]; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
 }
 
 # preflight_report_manual_set — name what the selected package manager cannot install ($1 = the
@@ -1229,6 +1271,16 @@ run_dependency_preflight() {
 
   # something needs attention — acquire a TTY for the prompts.
   preflight_ensure_tty
+
+  # NON-INTERACTIVE, and the ONLY pending item is building or re-syncing the pinned python
+  # environment while every package still imports: every consumer keeps working, so this is not an
+  # unmet entry condition — say what is pending and continue, as the same machine did before the
+  # environment existed. Anything else missing takes the loud-fail below.
+  if [[ "${PREFLIGHT_NONINTERACTIVE}" == "true" && "$(preflight_only_python_env_pending)" == "yes" ]]; then
+    log "== dependency preflight: every python package imports, but the pinned environment is not built or not at the pinned versions yet (run './glass-atrium bootstrap' from an interactive terminal to finish it) — continuing =="
+    preflight_release_tty
+    return 0
+  fi
 
   # NON-INTERACTIVE with missing deps: cannot consent — loud-fail (no silent
   # absorption of an unmet entry condition; Precondition Loud-Fail principle).
@@ -1424,8 +1476,8 @@ EOF
     preflight_line "$(c "${C_ALERT}" "[warn]") fakechat install did not complete — continuing (non-fatal)."
   fi
 
-  # (8) python libs — AUTO-WITH-CONSENT (covered by the grouped consent), PEP-668
-  # fallback behind its own consent. A skip here is non-fatal (manual path exists).
+  # (8) python libs — AUTO-WITH-CONSENT (covered by the grouped consent): the pinned environment,
+  # else the surfaced pip --user fallback. A skip here is non-fatal (manual path exists).
   if [[ "$(ga_detect_python_libs)" != "present" ]]; then
     if ! preflight_install_python_libs; then
       preflight_line "$(c "${C_ALERT}" "[warn]") python libs not installed — continuing (install manually)."
@@ -1510,7 +1562,7 @@ preflight_count_and_gate() {
 }
 
 # _run_dependency_preflight_boxed — the MENU render path: the SAME install-order flow, but the
-# INTERACTIVE gates (Xcode CLT, grouped consent, claude auth/token, python --break) drop to a
+# INTERACTIVE gates (Xcode CLT, grouped consent, claude auth/token) drop to a
 # cooked-scrollback alt-screen bracket (preflight_bracket, mirroring _confirm_pregate), and the two
 # contiguous NON-interactive install groups render INSIDE the work box as 1/1 panel steps
 # (enter_run_state + STEP scaffolding + RENDER_MODE=panel run_step, mirroring
@@ -1690,7 +1742,8 @@ EOF
   # (7) fakechat — AUTO-NO-CONSENT (marketplace-add prereq THEN plugin install). Non-fatal: a failure
   # is warn-and-continue in the scroll path, so here it just leaves its last box frame and proceeds.
   _preflight_fakechat_boxed || true
-  # (8) python libs — AUTO-WITH-CONSENT (--user framed; --break consent bracketed). Also non-fatal.
+  # (8) python libs — AUTO-WITH-CONSENT (the environment build framed; each fallback a further
+  # framed step). Also non-fatal.
   if [[ "$(ga_detect_python_libs)" != "present" ]]; then
     _preflight_python_libs_boxed || true
   fi
