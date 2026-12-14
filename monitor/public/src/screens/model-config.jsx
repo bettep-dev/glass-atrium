@@ -3,6 +3,14 @@
 // DB (saved target) = UI SoT · actual = measured at the consumption point — a gap shows as a drift warning glyph + word.
 // Budget = per-call HARD CAP (claude -p --max-budget-usd), not a monthly billing cap under the OAuth subscription → stops a single runaway call.
 // Hooks MC-suffix aliased → no window-scope collision.
+import {
+  AgentName, AlarmRow, AlertCard, Badge, Card, Checkbox, DetailSurface, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp,
+  INITIAL_REGION_STATE, Icon, Link, MachineString, NOT_LOADED_TEXT, PageHeader, RefreshButton, RegionUnavailable,
+  SectionLabel, Select, SkeletonRows, SplitColumn, SplitRow, Stack, TONE_GLYPH, Table, TableCell, TableRow,
+  TypeScaleStyle, formatKstTime, getAgentDisplayName, getDisplayName, getErrorCopy, getFetchError, getFreshnessVerdict,
+  getRowFocusProps, putRegionData, putRegionFailure, putRegionRequest,
+} from "../ui.js";
+
 const {
 	useState: useStateMC,
 	useEffect: useEffectMC,
@@ -193,21 +201,6 @@ const FORM_GROUP_ROWS_MC = { models: "domains", budgets: "budgets", tiers: "tier
 const FORM_GROUPS_MC = Object.keys(FORM_GROUP_ROWS_MC);
 
 function ScreenModelConfig() {
-	const {
-		PageHeader,
-		TypeScaleStyle,
-		FreshnessStamp,
-		RefreshButton,
-		RegionUnavailable,
-		INITIAL_REGION_STATE,
-		putRegionRequest,
-		putRegionData,
-		putRegionFailure,
-		SplitRow,
-		SplitColumn,
-		formatKstTime,
-		TONE_GLYPH,
-	} = window.UI;
 
 	const [configState, setConfigState] = useStateMC(INITIAL_REGION_STATE);
 	// form = edit buffer { models, budgets, tiers }, each keyed by GET domain → mirrors GET desired.
@@ -571,7 +564,6 @@ function ScreenModelConfig() {
 // Header sync token — answers "is what I saved what runs?" once per screen, never per row.
 // Tone rides the glyph, text stays plain.
 function SyncTokenMC({ state, sync, freshness }) {
-	const { Icon, getFreshnessVerdict } = window.UI;
 
 	// the Refresh glyph already turns (its tooltip reads Loading…) · agreement is silence · an empty roster → its cards say so
 	if (state === "loading" || sync === "ok" || sync === "empty") return null;
@@ -615,7 +607,7 @@ function getReadAnnouncementMC(state, asOfAt, refreshTick) {
 
 	if (state.error != null) return state.data != null ? "" : "Couldn't read model config.";
 
-	const time = asOfAt !== null ? window.UI.formatKstTime(asOfAt) : null;
+	const time = asOfAt !== null ? formatKstTime(asOfAt) : null;
 	return state.key === "config" && time ? `Model config reloaded — as of ${time}.` : "";
 }
 
@@ -623,7 +615,6 @@ const SETTINGS_INFO_LABEL_MC = "About settings";
 
 // About settings drawer — the card's timing caveat, an optional lead line, then its glossary.
 function SettingsInfoMC({ caveat, lead, title, rows }) {
-	const { Stack } = window.UI;
 	return (
 		<Stack gap="block" className="fs-body">
 			{caveat && <p>{caveat}</p>}
@@ -679,7 +670,6 @@ const AGENT_REASON_WORDS_MC = {
  * Apply is its own immediate PUT, apart from the buffered daemon Save; nothing on it is optimistic.
  */
 function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgentsRead, showToast }) {
-	const { Card, Link } = window.UI;
 	const cardRef = useRefMC(null);
 	const apply = useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef });
 	const items = getAgentListMC(agents || [], unreadable || []);
@@ -780,7 +770,6 @@ async function putAgentApplyMC({ model, agents, ticked, setIsApplying, setOutcom
 }
 
 function AgentBodyMC({ state, items, isEmpty, knownModels, apply }) {
-	const { AlarmRow, EmptyState, MachineString } = window.UI;
 	if (state === "unavailable") return <SectionUnavailableMC message="Not available — the agent list could not be read." />;
 	if (isEmpty) {
 		return (
@@ -801,7 +790,6 @@ function AgentBodyMC({ state, items, isEmpty, knownModels, apply }) {
 }
 
 function AgentTableMC({ state, items, knownModels, apply }) {
-	const { Checkbox, SkeletonRows, Table, getRowFocusProps } = window.UI;
 	const [activeIndex, setActiveIndex] = useStateMC(0);
 	const names = items.filter((item) => item.agent).map((item) => item.agent.name);
 	const tickedCount = names.filter((name) => apply.ticked.has(name)).length;
@@ -859,7 +847,6 @@ function getAgentColumnsMC(master) {
  * A failure reason rides a detail row under it, after the tick and agent columns, on the row's own fill.
  */
 function AgentRowMC({ view, item, isTicked = false, isApplying = false, reason, knownModels, focusProps, onToggle }) {
-	const { TableCell, TableRow } = window.UI;
 	const isPressable = Boolean(item.agent) && !isApplying;
 
 	return (
@@ -898,7 +885,6 @@ function stopRowPressMC(event) {
 }
 
 function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle }) {
-	const { AgentName, Checkbox, TableCell } = window.UI;
 	const id = `mc-agent-${agent.name}`;
 	const role = <AgentRoleCellMC view={view} role={agent.role} />;
 
@@ -928,7 +914,6 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 
 // stacked → the role is the row's second line, from the name's x to the row end
 function AgentRoleCellMC({ view, role }) {
-	const { EMPTY_VALUE_TEXT, TableCell } = window.UI;
 	const size = view?.isStacked ? "fs-meta" : "fs-body tbl-first-line";
 	return (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub min-w-0" : "min-w-0"}>
@@ -945,7 +930,6 @@ function AgentRoleCellMC({ view, role }) {
 
 // pinned vs default is told by words: a model name, or "No pin"; a pin outside the roster shows its id and the fallback-rate note
 function AgentModelCellMC({ pin, knownModels }) {
-	const { MachineString } = window.UI;
 	if (pin === null) return <span className="fs-body text-dim tbl-first-line">{AGENT_NO_PIN_LABEL_MC}</span>;
 	if (knownModels.includes(pin)) {
 		return (
@@ -966,7 +950,6 @@ function AgentModelCellMC({ pin, knownModels }) {
 
 // a .md the list could not read: shown, never hidden — no box, the reason in the role column
 function UnreadableCellsMC({ view, file }) {
-	const { MachineString, NOT_LOADED_TEXT, TableCell } = window.UI;
 	const reason = (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub" : undefined}>
 			<span className={`text-dim ${view?.isStacked ? "fs-meta" : "fs-body tbl-first-line"}`}>{file.reason}</span>
@@ -991,7 +974,6 @@ function UnreadableCellsMC({ view, file }) {
 
 /** The card's selection bar: always laid out; its controls appear only while a row is ticked. */
 function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onModel, onApply, onClear }) {
-	const { Icon, Select } = window.UI;
 	if (count === 0) {
 		return (
 			<div className="agent-bar">
@@ -1056,7 +1038,6 @@ function getAgentModelOptionsMC(knownModels) {
 }
 
 function AgentInfoMC() {
-	const { Stack } = window.UI;
 	return (
 		<Stack gap="block" className="fs-body">
 			<p>{AGENT_TIMING_MC.caveat}</p>
@@ -1111,7 +1092,7 @@ function getAgentApplyOutcomeMC(results, model) {
 
 // one line: the count agrees in number; a retried file's row names its cause, a gone file has no row → named here
 function getAgentFailedLineMC(failedCount, total, retry, gone) {
-	const namesOf = (results) => results.map((result) => window.UI.getAgentDisplayName(result.name)).join(", ");
+	const namesOf = (results) => results.map((result) => getAgentDisplayName(result.name)).join(", ");
 	const causes = [
 		retry.length > 0 && (retry.length === 1 ? "reason on its row" : "reasons on their rows"),
 		gone.length > 0 && `${namesOf(gone)} — ${gone.length === 1 ? "its file is" : "their files are"} no longer in the folder`,
@@ -1191,7 +1172,6 @@ function DomainsSectionMC({
 	errors,
 	onModelChange,
 }) {
-	const { Card, SkeletonRows, Table } = window.UI;
 	const rows = sortDomainsMC(domains || []);
 	const timing = getApplyTimingMC(rows);
 
@@ -1253,7 +1233,6 @@ function DomainsSectionMC({
 
 // Empty roster — states zero rows explicitly, so it never reads as a failed load.
 function EmptyRowMC({ view, message }) {
-	const { TableCell, TableRow } = window.UI;
 	return (
 		<TableRow view={view}>
 			<TableCell view={view} kind="span">
@@ -1271,7 +1250,6 @@ function RowHintMC({ hint }) {
 
 // Full descriptions in one labelled list per section — a note per row repeats one affordance N times.
 function TierNotesMC({ title, rows }) {
-	const { MachineString, SectionLabel } = window.UI;
 	const notes = rows.filter((meta) => meta && (meta.desc || meta.savedId));
 	if (notes.length === 0) return null;
 
@@ -1297,7 +1275,6 @@ function TierNotesMC({ title, rows }) {
 function getDescNodesMC({ desc, machine }) {
 	const at = machine ? desc.indexOf(machine) : -1;
 	if (at === -1) return desc;
-	const { MachineString } = window.UI;
 
 	return (
 		<>
@@ -1358,7 +1335,6 @@ function AlertLineMC({ id, detail, children }) {
 
 // one line: the glyph and words name the state, the value is cut with its title; the line's title says what to do
 function InEffectLineMC({ value, title }) {
-	const { Icon } = window.UI;
 	return (
 		<div className="flex items-center gap-label-inline min-w-0" style={SAVED_LINE_STYLE_MC} title={title}>
 			<Icon name="warn" size={12} className="text-warn flex-shrink-0" />
@@ -1408,7 +1384,6 @@ function DomainRowMC({
 	// Server editable=false wins — if it disagrees with the UI meta, conservatively read-only.
 	const editable = d.editable !== false && meta.editable !== false;
 	const id = `mc-model-${d.domain}`;
-	const { TableCell, TableRow } = window.UI;
 
 	return (
 		<TableRow view={view} className="is-top-aligned">
@@ -1462,7 +1437,6 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 		onChange(opt);
 	};
 
-	const { Select } = window.UI;
 	const selectOptions = [
 		...knownModels.map((opt) => ({ key: opt, label: getModelOptionLabelMC(opt), title: getModelOptionTitleMC(opt) })),
 		{ key: CUSTOM_OPTION_MC, label: "custom…" },
@@ -1503,7 +1477,7 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 
 // The select shows the friendly name, so its column never clips an id mid-word; an id outside the naming pattern shows itself.
 function getModelOptionLabelMC(model) {
-	return window.UI.getDisplayName("model", model) ?? model;
+	return getDisplayName("model", model) ?? model;
 }
 
 // The full id leads the option tooltip, then the capability line.
@@ -1513,7 +1487,6 @@ function getModelOptionTitleMC(model) {
 
 // Unpriced tier only — the section header carries the one Cost & usage link.
 function PricingNoteMC({ pricingKnown }) {
-	const { TONE_GLYPH } = window.UI;
 	if (pricingKnown !== false) return null;
 
 	return (
@@ -1559,7 +1532,6 @@ function BudgetsSectionMC({
 	errors,
 	onBudgetChange,
 }) {
-	const { Card, Link, SkeletonRows, Table } = window.UI;
 	const rows = sortBudgetsMC(budgets || []);
 	const timing = getApplyTimingMC(rows);
 
@@ -1638,7 +1610,6 @@ function budgetPlaceholderMC() {
  */
 function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, onChange }) {
 	const id = `mc-budget-${b.domain}`;
-	const { TableCell, TableRow } = window.UI;
 	const meta = BUDGET_META_MC[b.domain] || { label: b.domain };
 	// Save banner points at "the highlighted fields" → the field is marked the moment it is invalid.
 	const showError = Boolean(error);
@@ -1691,7 +1662,6 @@ function TiersSectionMC({
 	errors,
 	onTierChange,
 }) {
-	const { Card, SkeletonRows, Table } = window.UI;
 	// server order = TIER_DOMAINS order; an unknown knob renders with fallback meta (never dropped)
 	const rows = tiers || [];
 	const timing = getApplyTimingMC(rows);
@@ -1768,7 +1738,6 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 	// absent key = the unset state, not an unread one — unless the file itself was not read
 	const live = t.actual ?? (isFileRead ? unsetLabel : null);
 	const labelOf = (v) => (v === "inherit" ? unsetLabel : v);
-	const { Select, TableCell, TableRow } = window.UI;
 	const id = `mc-tier-${t.domain}`;
 
 	return (
@@ -1824,7 +1793,6 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 
 // Disclosure of the daemon-config.json result on Save — only for saves that did not write cleanly (no silent skip).
 function SurfaceResultCardMC({ result, onDismiss }) {
-	const { Card, Icon } = window.UI;
 
 	return (
 		<Card
@@ -1852,7 +1820,6 @@ const SURFACE_STATUS_MC = {
 
 // Words for the status, mono for the surface id alone — a missing reason is left out, never dashed.
 function SurfaceResultRowMC({ result: r }) {
-	const { Badge, MachineString } = window.UI;
 	const status = SURFACE_STATUS_MC[r.status];
 
 	return (
@@ -1871,7 +1838,6 @@ function SurfaceResultRowMC({ result: r }) {
 // Config drift banner — one remedy, carried here only: file mismatch or any drifted row raises it.
 // warn-tone: structural consistency signal (info-tone is architecture-screen only).
 function DriftBannerMC({ sync, onResync, saving }) {
-	const { AlertCard } = window.UI;
 	// Remedies differ — Save fixes drift/file-missing/file-invalid, db-setup fixes pending-migration.
 	const pendingMigration = sync === "pending-migration";
 	const { title, body } = getDriftCopyMC(sync);
@@ -1900,7 +1866,6 @@ function getDriftCopyMC(sync) {
 }
 
 function getMigrationCopyMC() {
-	const { MachineString } = window.UI;
 	return {
 		title: "Config rows still carry their pre-rename names",
 		body: (
@@ -1916,7 +1881,6 @@ function getMigrationCopyMC() {
 // Discard confirmation dialog (T-MDL-5) — DetailSurface confirm variant. Explicit consequence text +
 // red-OUTLINE confirm button (not a filled .btn.danger — destructive emphasis via outline) + secondary cancel.
 function DiscardConfirmMC({ onConfirm, onCancel }) {
-	const { DetailSurface } = window.UI;
 
 	const footer = (
 		<>
@@ -1963,7 +1927,6 @@ function DiscardConfirmMC({ onConfirm, onCancel }) {
 
 // Shared chrome
 function ErrorBannerMC({ title, detail, onRetry }) {
-	const { AlertCard, getErrorCopy } = window.UI;
 	const copy = getErrorCopy(detail, "");
 	const retry = (
 		<button className="btn sm" onClick={onRetry} aria-label="Retry">
@@ -1990,7 +1953,6 @@ function UnreadMarkMC({ rows, metaOf }) {
 
 // One warn glyph + words in a card head — said once per card, never per row.
 function HeadMarkMC({ text }) {
-	const { Icon } = window.UI;
 	return (
 		<span className="fs-meta text-dim flex items-center gap-label-inline">
 			<Icon name="warn" size={12} className="text-warn" />
@@ -2154,7 +2116,7 @@ async function fetchJsonMC(url, signal) {
 		signal,
 		headers: { Accept: "application/json" },
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res);
+	if (!res.ok) throw await getFetchError(res);
 	return res.json();
 }
 
@@ -2164,7 +2126,7 @@ async function putJsonMC(url, payload) {
 		headers: { "content-type": "application/json", Accept: "application/json" },
 		body: JSON.stringify(payload),
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res, SAVE_ERROR_BODY_MAX_MC);
+	if (!res.ok) throw await getFetchError(res, SAVE_ERROR_BODY_MAX_MC);
 	return res.json();
 }
 
