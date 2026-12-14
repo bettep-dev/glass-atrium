@@ -3258,3 +3258,4 @@ function buildCrosstabO(cells) {
 }
 
 window.ScreenOutcomes = ScreenOutcomes;
+export { ScreenOutcomes };

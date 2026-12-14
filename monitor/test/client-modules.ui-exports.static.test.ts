@@ -52,6 +52,19 @@ describe("client modules · ui.jsx names", () => {
     });
   }
 
+  test("app.jsx takes every screen by import, and each of those screens exports its component", () => {
+    const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
+    const imports = [...app.matchAll(/import \{ (Screen\w+) \} from "\.\/screens\/([\w-]+)\.js";/g)];
+
+    assert.ok(imports.length > 0, "app.jsx imports no screen — the check would be vacuous");
+    assert.doesNotMatch(app, /window\.Screen[A-Z]/);
+    for (const [, name, file] of imports) {
+      const screen = readFileSync(resolve(SRC_ROOT, "screens", `${file}.jsx`), "utf8");
+
+      assert.ok(screen.includes(`export { ${name} };`), `${file}.jsx exports ${name}`);
+    }
+  });
+
   test("every moved screen is a screen file", () => {
     const files = readdirSync(resolve(SRC_ROOT, "screens"));
 

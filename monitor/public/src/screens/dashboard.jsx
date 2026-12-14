@@ -1284,3 +1284,4 @@ function runFetch(url, setter, request) {
 }
 
 window.ScreenDashboard = ScreenDashboard;
+export { ScreenDashboard };

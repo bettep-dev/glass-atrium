@@ -2131,3 +2131,4 @@ async function putJsonMC(url, payload) {
 }
 
 window.ScreenModelConfig = ScreenModelConfig;
+export { ScreenModelConfig };

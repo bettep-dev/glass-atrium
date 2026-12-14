@@ -4233,3 +4233,4 @@ if (
 }
 
 window.ScreenClaudedDocs = ScreenClaudedDocs;
+export { ScreenClaudedDocs };

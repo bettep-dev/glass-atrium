@@ -2892,3 +2892,4 @@ window.ImprovementShared = {
 };
 
 window.ScreenImprovement = ScreenImprovement;
+export { ScreenImprovement };

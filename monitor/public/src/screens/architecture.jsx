@@ -3636,6 +3636,7 @@ function extractMermaidNodeLabelAR(nodeEl) {
 }
 
 window.ScreenArchitecture = ScreenArchitecture;
+export { ScreenArchitecture };
 window.ARCH_SELECTORS = ARCH_SELECTORS;
 // the font-parity harness renders its baseline with the same override the canvas measured with
 window.ARCH_MAP_LABEL_DIRECTIVE = MAP_LABEL.directive;

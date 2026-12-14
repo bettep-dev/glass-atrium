@@ -3497,3 +3497,4 @@ function getFailedRateAg(failure) {
 }
 
 window.ScreenAgents = ScreenAgents;
+export { ScreenAgents };
