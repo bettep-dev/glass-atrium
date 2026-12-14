@@ -65,6 +65,25 @@ describe("client modules · ui.jsx names", () => {
     }
   });
 
+  // each file is built alone, so the build never looks inside ui.jsx — this is the check that a name exists there
+  test("every name a client file imports from ui.js is a name ui.jsx exports", () => {
+    const exported = new Set(getNames(uiSource, "export {"));
+    const screens = readdirSync(resolve(SRC_ROOT, "screens")).filter((file) => file.endsWith(".jsx"));
+    let importCount = 0;
+
+    for (const file of [...MOVED_SHELL_FILES, ...screens.map((screen) => `screens/${screen}`)]) {
+      const source = readFileSync(resolve(SRC_ROOT, file), "utf8");
+      for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\.?\/ui\.js";/g)) {
+        const names = (match[1] ?? "").split(",").map((name) => name.trim().split(/\s+as\s+/)[0] ?? "").filter((name) => name !== "");
+
+        importCount += names.length;
+        assert.deepEqual(names.filter((name) => !exported.has(name)), [], `${file} imports a name ui.jsx does not export`);
+      }
+    }
+
+    assert.ok(importCount > 0, "no import from ui.js was found — the check would be vacuous");
+  });
+
   test("every moved screen is a screen file", () => {
     const files = readdirSync(resolve(SRC_ROOT, "screens"));
 
