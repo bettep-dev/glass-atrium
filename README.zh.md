@@ -361,6 +361,10 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - 远程访问密钥与已注册设备记录（各设备上已信任的 CA 需自行删除）
 - 用户自有文件不会被改动。
   - 存放真实文件的 `~/.glass-atrium` 文件夹同样会保留。
+- 守护进程使用的无头令牌文件（`~/.glass-atrium/secrets/claude-auth.env`，由 Token Setup 写入）会被删除。
+  - 删除文件并不会吊销令牌本身。它由 `claude setup-token` 签发，有效期一年，在到期之前一直有效。
+- PostgreSQL 本身以及安装时经你同意装上的软件包会保留。
+  - 服务器会继续运行；其他软件可能正在使用它，所以卸载不会停止它。如果没有其他用途，请自行停止（macOS 为 `brew services stop postgresql@<版本>`，Linux 为 `sudo systemctl stop postgresql`）。
 - `~/.claude` 并**不会**被彻底清空。
   - 更新基线（`~/.claude/data/update/baseline-manifest.json`）与 base@install 的智能体原文保管处（`~/.claude/data/update/base-agents/`）默认会保留下来。
   - 因为重新安装时，正是靠这些基准点才能通过三锚点合并接续你对智能体所做的编辑。
