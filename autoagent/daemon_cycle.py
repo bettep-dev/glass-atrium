@@ -240,6 +240,11 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
     _parse_pre_verify_response,
+    RULE_EXCERPT_CHAR_CAP,
+    TARGET_AGENT_EXCERPT_CHAR_CAP,
+    STORED_DIFF_CHAR_LIMIT,
+    SCOPE_UNRESOLVED_SIGNAL,
+    TARGET_UNRESOLVED_SIGNAL,
 )
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
@@ -1019,33 +1024,6 @@ DEFAULT_RULES_DIR = HOME / ".claude" / "rules" / "glass-atrium"
 COMPLIANCE_MATRIX_FILE = DEFAULT_RULES_DIR / "core-compliance-matrix.md"
 GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 
-# Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
-# caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
-# corpus size blinds the verifier to every block past it (the canonical Turn
-# Budget section of GLOBAL_RULES.md sits well past 6000 chars). Sized above the
-# generator-view headroom floor — twice the 51,401-char maximum
-# first-editable-region-to-end span over the registry agent corpus — so no live
-# body reaches it.
-RULE_EXCERPT_CHAR_CAP = 120_000
-TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
-
-# Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
-# EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
-# can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
-# byte-identical and the verifier is never handed a fragment of one. It also
-# retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
-# cut there are no removals past it to misread as prose-only-add.
-#
-# Past this bound the diff is REFUSED, never truncated. The former storage entry
-# was a bare `diff[:4000]` character slice applied AFTER the F2 validation gate,
-# which voided that gate's own contract ("never store a diff that fails git apply
-# --check") and reproduced the measured excerpt incident one layer down: a partial
-# diff is indistinguishable from a real one, so a reader cannot tell a genuine
-# add-only patch from the surviving head of one that removed lines past the cut.
-# Refusal is the only disposition that keeps the two distinguishable. A bound
-# still remains -- an unbounded stored diff is forbidden (LLM10).
-STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
 # Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
 # - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
 # - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
@@ -1085,13 +1063,6 @@ _AGENT_SCOPE_MAP: dict[str, str] = {
 }
 
 
-# Named signal for an unresolvable C3 scope file, carried on BOTH the stderr
-# channel and the prompt body. A neutral "(file not available)" excerpt reads to
-# the verifier as an axis it inspected and cleared, so the miss needs a name the
-# log side and the verifier can each key on (Precondition Loud-Fail).
-SCOPE_UNRESOLVED_SIGNAL = "SCOPE-FILE-UNRESOLVED"
-
-
 def _get_scoped_dir() -> Path:
     """Resolve the live scope-*.md store (``<base>/scoped``).
 
@@ -1128,11 +1099,6 @@ def _scope_file_for_agent(agent: str) -> Path | None:
         )
         return None
     return candidate
-
-
-# Named signal for an unresolvable C4 target file, carried on BOTH channels for
-# the same reason C3 carries one.
-TARGET_UNRESOLVED_SIGNAL = "TARGET-FILE-UNRESOLVED"
 
 
 def _get_target_path(target_file: str) -> Path | None:
