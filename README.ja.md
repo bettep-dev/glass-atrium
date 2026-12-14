@@ -361,6 +361,10 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - リモートアクセスの鍵と登録済み端末の記録(各端末で信頼した CA はご自身で削除してください)
 - ユーザー所有のファイルには手を触れません。
   - 実体ファイルのある `~/.glass-atrium` フォルダも残ります。
+- デーモンが使っていたヘッドレストークンのファイル(`~/.glass-atrium/secrets/claude-auth.env`、Token Setup が作成)は削除します。
+  - ファイルを削除してもトークン自体は失効しません。`claude setup-token` が 1 年有効で発行したもので、その期間が終わるまで有効です。
+- PostgreSQL 本体と、インストール時に同意のうえ導入したパッケージは残ります。
+  - サーバーは動き続けます。ほかのソフトウェアが使っている可能性があるため、アンインストールでは停止しません。ほかに使うものがなければご自身で停止してください(macOS は `brew services stop postgresql@<バージョン>`、Linux は `sudo systemctl stop postgresql`)。
 - `~/.claude` が完全に空になるわけでは**ありません**。
   - アップデートの基準線(`~/.claude/data/update/baseline-manifest.json`)と base@install のエージェント原本の保管庫(`~/.claude/data/update/base-agents/`)は、デフォルトで残ります。
   - 再インストールしたときに、ユーザーが手を入れたエージェントの編集内容を 3 アンカーのマージで引き継ぐための基準点だからです。

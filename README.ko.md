@@ -361,6 +361,10 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/i
   - 원격 접속 키와 등록 기기 기록(각 기기에서 신뢰한 CA 는 직접 지워야 합니다)
 - 사용자 소유 파일은 그대로 둡니다.
   - 실제 파일이 있는 `~/.glass-atrium` 폴더도 남습니다.
+- 데몬이 쓰던 헤드리스 토큰 파일(`~/.glass-atrium/secrets/claude-auth.env`, Token Setup 이 만든 파일)은 삭제합니다.
+  - 파일을 지워도 토큰 자체가 철회되지는 않습니다. `claude setup-token` 이 1년짜리로 발급한 토큰이라 그 기간이 끝날 때까지 유효합니다.
+- PostgreSQL 자체와, 설치 때 동의를 받아 깐 패키지는 남습니다.
+  - 서버는 계속 돌아갑니다. 다른 소프트웨어가 쓰고 있을 수 있어 제거 과정에서 멈추지 않습니다. 쓰는 곳이 없다면 직접 멈추세요(macOS 는 `brew services stop postgresql@<버전>`, Linux 는 `sudo systemctl stop postgresql`).
 - `~/.claude` 가 완전히 비지는 **않습니다**.
   - 업데이트 기준선(`~/.claude/data/update/baseline-manifest.json`)과 base@install 에이전트 원본 보관소(`~/.claude/data/update/base-agents/`)는 기본적으로 남습니다.
   - 재설치했을 때 사용자가 손댄 에이전트 편집 내용을 3-앵커 병합으로 이어 가기 위한 기준점이기 때문입니다.
