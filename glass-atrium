@@ -934,7 +934,7 @@ passthrough() {
         # pregate is the consent for the TUI path — this gate guards ONLY the headless
         # passthrough, and does NOT refuse the drop (the auto-drop is intended).
         if ! "${DRY_RUN}" && ! "${ASSUME_YES}"; then
-          die "uninstall: destructive (drops glass_atrium + shadow DBs, deletes monitor/node_modules). Re-run with --yes, or use the interactive menu."
+          die "uninstall: destructive (drops glass_atrium + shadow DBs, deletes monitor/node_modules and the python environment). Re-run with --yes, or use the interactive menu."
         fi
         run_uninstall
       fi

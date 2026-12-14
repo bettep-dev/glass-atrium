@@ -2,7 +2,8 @@
 # shellcheck disable=SC2016  # stub bodies and child snippets are literal on purpose
 # The harness's pinned python environment (<runtime root>/venv): the interpreter resolver every
 # psycopg / PyYAML start goes through, the python-libs step that builds the environment and
-# installs the pins with its own pip, and the user-site fallback.
+# installs the pins with its own pip, the user-site fallback, the doctor row, the uninstall step
+# and the update re-sync.
 #
 # Hermetic: every case runs in a child bash whose HOME is a throwaway directory (its runtime root
 # derived from that HOME, never the run-wide one) and whose PATH puts a recording `python3` stub
@@ -145,6 +146,21 @@ deps() {
   run --separate-stderr env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:/usr/bin:/bin" HOME="${HOME_DIR}" \
     GA_PKG_MANAGER="${PKG_MANAGER:-brew}" \
     bash -c 'source "$1/lib/ga-deps.sh"; eval "$2"' _ "${GA}" "$1" </dev/null
+}
+
+# engine SNIPPET — the same, with the engine loaded and initialised (log, DRY_RUN, the doctor).
+engine() {
+  run --separate-stderr env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:${PATH}" HOME="${HOME_DIR}" \
+    GA_PKG_MANAGER="${PKG_MANAGER:-brew}" GA_TARGET_HOME="${SANDBOX}/target" \
+    EBATS_DRY="${EBATS_DRY:-false}" \
+    bash -c '
+      set -Eeuo pipefail
+      source "$1/lib/ga-core.sh"
+      source "$1/lib/ga-deps.sh"
+      ga_init_env "$1"
+      DRY_RUN="${EBATS_DRY}"
+      eval "$2"
+    ' _ "${GA}" "$1" </dev/null
 }
 
 calls() { cat "${CALLS}"; }
@@ -427,4 +443,154 @@ STEP_FAILURE_ROWS=(
   plant_env
   deps ga_label_python_env
   [[ -z "${output}" ]] || fail_with "a finished step still asks for consent"
+}
+
+# --- doctor --------------------------------------------------------------------------------------
+
+# doctor_row — the doctor's python row: ${stderr} is the row (bats drops its leading indent),
+# ${output} its warning count.
+doctor_row() { engine _doctor_report_python_env; }
+
+@test "doctor: an environment holding the pins is ok, with the interpreter and every version named" {
+  plant_env
+  doctor_row
+  [[ "${status}" -eq 0 && "${output}" == "0" ]] || fail_with "expected no warning"
+  [[ "${stderr}" == *"ok   : python packages — pinned environment ${VENV}/bin/python3 holds every pin: psycopg 3.3.4, psycopg2-binary 2.9.12, PyYAML 6.0.3"* ]] \
+    || fail_with "unexpected row"
+}
+
+@test "doctor: an environment at another version is a counted warning naming the version and its pin" {
+  plant_env "${PINS/PyYAML==6.0.3/PyYAML==5.0}"
+  doctor_row
+  [[ "${output}" == "1" ]] || fail_with "expected one warning"
+  [[ "${stderr}" == *"warn : python environment ${VENV} differs from the pins"*"psycopg 3.3.4"*"PyYAML 5.0 (pin 6.0.3)"* ]] \
+    || fail_with "unexpected row"
+  plant_env "${PINS/ PyYAML==6.0.3/}"
+  doctor_row
+  [[ "${output}" == "1" && "${stderr}" == *"PyYAML not installed (pin 6.0.3)"* ]] || fail_with "a missing package was not named"
+}
+
+@test "doctor: an environment with no interpreter that runs is a counted warning that says python3 is in use" {
+  mkdir -p "${VENV}"
+  doctor_row
+  [[ "${output}" == "1" ]] || fail_with "expected one warning"
+  [[ "${stderr}" == *"warn : python environment ${VENV} has no interpreter that runs"*"running 'python3' instead"* ]] \
+    || fail_with "unexpected row"
+}
+
+@test "doctor: a user-site install is a note with its own versions and the way to build the environment" {
+  user_site_install
+  can_build_env
+  doctor_row
+  [[ "${output}" == "0" ]] || fail_with "a note must not count"
+  [[ "${stderr}" == *"note : python packages — no pinned environment; running 'python3'"*"psycopg 3.2.0 (pin 3.3.4)"*"PyYAML 6.0.1 (pin 6.0.3)"*"bootstrap"* ]] \
+    || fail_with "unexpected row"
+}
+
+@test "doctor: a user-site install on a python3 that cannot build an environment says the fallback is in use" {
+  user_site_install
+  doctor_row
+  [[ "${output}" == "0" ]] || fail_with "a note must not count"
+  [[ "${stderr}" == *"note : python packages — no pinned environment, and this python3 cannot build one"*"from the user site"* ]] \
+    || fail_with "unexpected row"
+}
+
+@test "doctor: no environment and a module that does not import is a note naming the install step" {
+  doctor_row
+  [[ "${output}" == "0" && "${stderr}" == *"note : python packages — no pinned environment, and 'python3' cannot import every package"* ]] \
+    || fail_with "unexpected row"
+}
+
+@test "doctor: the row's warning is part of the run's total and of the PASS breakdown" {
+  local body
+  body="$(sed -n '/^run_doctor() {/,/^}/p' "${GA}/lib/ga-doctor.sh")"
+  [[ "${body}" == *'python_env="$(_doctor_report_python_env)"'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+  [[ "${body}" == *'+ pg_exposure + python_env))'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+  [[ "${body}" == *'+ ${python_env} python-env — see above)'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+}
+
+# --- uninstall -----------------------------------------------------------------------------------
+
+@test "uninstall: removes the environment and nothing beside it" {
+  plant_env
+  mkdir -p "${HOME_DIR}/.glass-atrium/data"
+  : >"${HOME_DIR}/.glass-atrium/data/keep"
+  engine remove_python_venv
+  [[ "${status}" -eq 0 ]] || fail_with "the step failed"
+  [[ ! -e "${VENV}" ]] || fail_with "the environment is still there"
+  [[ -f "${HOME_DIR}/.glass-atrium/data/keep" ]] || fail_with "a sibling was removed"
+  [[ "${stderr}" == *"removed the python environment (${VENV})"* ]] || fail_with "no log line"
+}
+
+@test "uninstall: a dry run only previews, and no environment is a quiet no-op" {
+  plant_env
+  EBATS_DRY=true engine remove_python_venv
+  [[ "${status}" -eq 0 && -x "${VENV}/bin/python3" ]] || fail_with "a dry run deleted the environment"
+  [[ "${stderr}" == *"dry-run: would delete the python environment"* ]] || fail_with "no preview line"
+  discard "${VENV}"
+  engine remove_python_venv
+  [[ "${status}" -eq 0 && "${stderr}" == *"no python environment to remove"* ]] || fail_with "expected a quiet no-op"
+}
+
+@test "uninstall: the engine and the menu's plan both carry the step, after node_modules" {
+  local engine_body
+  engine_body="$(sed -n '/^run_uninstall() {/,/^}/p' "${GA}/lib/ga-core.sh")"
+  [[ "${engine_body}" == *$'\n  remove_node_modules\n'*$'  remove_python_venv\n  remove_manifest_links\n'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+  grep -q '"remove_python_venv"' "${GA}/lib/ga-tui-run.sh"
+  grep -q '"Remove Python environment"' "${GA}/lib/ga-tui-run.sh"
+  # the delete is the guarded form (scripts/audit-rm.sh judges the whole tree; this pins this one)
+  sed -n '/^remove_python_venv() {/,/^}/p' "${GA}/lib/ga-core.sh" | grep -qF 'if ga_guard_path "${venv:-}"; then'
+}
+
+# --- update --------------------------------------------------------------------------------------
+
+# update_step — update_sync_python_env against this checkout's libraries and the sandbox HOME.
+update_step() {
+  run env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:/usr/bin:/bin" HOME="${HOME_DIR}" GA_ROOT="${GA}" \
+    GA_PKG_MANAGER=brew ATRIUM_UPDATE_DB=off \
+    bash -c 'source "$1/scripts/update.sh"; trap - ERR; update_sync_python_env' _ "${GA}" </dev/null
+}
+
+@test "update: an install with no environment is left as it is — nothing probed, nothing built" {
+  user_site_install
+  can_build_env
+  update_step
+  [[ "${status}" -eq 0 ]] || fail_with "the step failed"
+  [[ ! -e "${VENV}" ]] || fail_with "update built an environment nobody consented to"
+  [[ ! -s "${CALLS}" ]] || fail_with "python3 was started for an install with no environment"
+}
+
+@test "update: an environment already at the pins is not touched" {
+  can_build_env
+  plant_env
+  update_step
+  [[ "${status}" -eq 0 ]] || fail_with "the step failed"
+  run grep -F -- 'pip install' "${CALLS}"
+  [[ "${status}" -ne 0 ]] || fail_with "pip ran for an environment at the pins"
+}
+
+@test "update: an environment at the previous release's versions is re-synced to the pins" {
+  can_build_env
+  plant_env "${PINS/psycopg==3.3.4/psycopg==3.2.0}"
+  update_step
+  [[ "${status}" -eq 0 ]] || fail_with "the step failed"
+  grep -qxF "envpy -m pip install --disable-pip-version-check --no-input ${PINS}" "${CALLS}" || fail_with "the pins were not installed"
+  grep -qxF 'psycopg==3.3.4' "${VENV}/versions" || fail_with "the environment does not hold the new pin"
+  [[ "${output}" == *"python environment: re-synced to the release's pins"* ]] || fail_with "no result line"
+}
+
+@test "update: a re-sync that fails is reported with its remedy and never fails the update" {
+  can_build_env
+  plant_env "${PINS/psycopg==3.3.4/psycopg==3.2.0}"
+  : >"${STATE}/pip_fails"
+  update_step
+  [[ "${status}" -eq 0 ]] || fail_with "a failed re-sync failed the update"
+  [[ "${output}" == *"python environment: WARN — the re-sync did not complete"*"glass-atrium bootstrap"* ]] || fail_with "no remedy line"
+  grep -qxF 'psycopg==3.2.0' "${VENV}/versions" || fail_with "the old versions were not kept"
+}
+
+@test "update: the re-sync runs after the files are applied and before the daemons restart" {
+  local body
+  body="$(cat "${GA}/scripts/update.sh")"
+  [[ "${body}" == *$'\n  update_install_monitor_deps\n'*$'  update_sync_python_env\n'*$'  update_migrate_deploy_post_apply\n'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
 }
