@@ -315,6 +315,9 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
     _added_content_lines,
     _stored_diff_already_applied,
     _pattern_has_out_of_region_modify,
+    _GIT_FILE_NOT_FOUND_RE,
+    _FORBIDDEN_DIFF_HEADER_PREFIXES,
+    _FORBIDDEN_SUMMARY_PREFIXES,
 )
 from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
     PowerUnits,
@@ -2973,20 +2976,6 @@ def _resolve_in_region_anchor(
     )
 
 
-# git apply --check rc=1 stderr fragments that mean "header path did not
-# resolve to a real file" (the GA-monorepo prefix-mismatch class), as opposed
-# to a genuine "patch content conflicts with the on-disk file" rejection.
-# Matching the apply stage's GIT_ROOT + --directory keeps these distinguishable:
-# a path miss is a HARD reject (the diff can NEVER apply), whereas a content
-# conflict is still a parseable diff the downstream gate may repair/rebuild.
-_GIT_FILE_NOT_FOUND_RE = re.compile(
-    r"no such file or directory"
-    r"|does not exist in index"
-    r"|new file .* depends on old contents",
-    re.IGNORECASE,
-)
-
-
 def _resolve_apply_git_scope(agents_dir: Path) -> tuple[str, str]:
     """Mirror daemon-apply.sh's GIT_ROOT + --directory resolution.
 
@@ -3086,37 +3075,6 @@ def _validate_unified_diff(
             os.unlink(tmp_path)
         except OSError:
             pass
-
-
-# Git extended-header lines a single-agent-body text edit never carries. Each one
-# makes `git apply` do something the textual gates below cannot see: replace a
-# file wholesale from a binary blob, rename or copy another file over a target,
-# create a new file, or change modes. Matched at column 0 only: inside a hunk
-# every line starts with ' ', '+', '-' or '\\', so body text cannot trip it.
-_FORBIDDEN_DIFF_HEADER_PREFIXES: tuple[str, ...] = (
-    "GIT binary patch",
-    "Binary files ",
-    "literal ",
-    "delta ",
-    "rename from",
-    "rename to",
-    "rename old",
-    "rename new",
-    "copy from",
-    "copy to",
-    "new file mode",
-    "deleted file mode",
-    "old mode",
-    "new mode",
-    "similarity index",
-    "dissimilarity index",
-)
-
-# `git apply --summary` lines that announce a structural change (create, delete,
-# rename, copy, mode change). A plain content edit prints none.
-_FORBIDDEN_SUMMARY_PREFIXES: tuple[str, ...] = (
-    "create mode", "delete mode", "rename ", "copy ", "mode change",
-)
 
 
 def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
