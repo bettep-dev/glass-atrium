@@ -15,7 +15,7 @@ const uiSource = readFileSync(resolve(SRC_ROOT, "ui.jsx"), "utf8");
 // the names between an opener and the first `};` after it, comments dropped
 function getNames(source: string, opener: string): string[] {
   const start = source.indexOf(opener);
-  assert.notEqual(start, -1, `ui.jsx has no "${opener}"`);
+  assert.notEqual(start, -1, `the source has no "${opener}"`);
   const body = source.slice(start + opener.length, source.indexOf("};", start));
 
   return body.replace(/\/\/[^\n]*/g, "").split(",").map((name) => name.trim()).filter((name) => name !== "");
@@ -51,6 +51,20 @@ describe("client modules · ui.jsx names", () => {
       assert.doesNotMatch(source, /window\.UI\b/);
     });
   }
+
+  test("app.jsx takes the tweaks panel by import, and tweaks-panel.jsx exports each name it takes", () => {
+    const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
+    const panel = readFileSync(resolve(SRC_ROOT, "tweaks-panel.jsx"), "utf8");
+    const exported = new Set(getNames(panel, "export {"));
+    const taken = /import\s*\{([^}]*)\}\s*from\s*"\.\/tweaks-panel\.js";/.exec(app);
+
+    assert.ok(taken, "app.jsx imports from ./tweaks-panel.js");
+    const names = (taken[1] ?? "").split(",").map((name) => name.trim()).filter((name) => name !== "");
+    assert.ok(names.length > 0, "the import names at least one thing");
+    assert.deepEqual(names.filter((name) => !exported.has(name)), [], "every name app.jsx takes is one tweaks-panel.jsx exports");
+    assert.doesNotMatch(app, /window\.useTweaks\b/);
+    assert.doesNotMatch(app, /\}\s*=\s*window;/, "no name is unpacked from window");
+  });
 
   test("app.jsx takes every screen by import, and each of those screens exports its component", () => {
     const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
