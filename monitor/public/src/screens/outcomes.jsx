@@ -396,9 +396,9 @@ function ScreenOutcomes({ onNav }) {
   } = window.UI;
 
   // Filter state — initialised from the URL hash → restores bookmarks / direct links.
-  const [filter, setFilter] = useStateO(() => readFilterFromHashO());
-  const [page,   setPage]   = useStateO(0);
-  const [sort,   setSort]   = useStateO(() => readSortFromHashO());
+  const [filter, setFilter] = useStateO(() => readViewFromHashO().filter);
+  const [page,   setPage]   = useStateO(() => readViewFromHashO().page);
+  const [sort,   setSort]   = useStateO(() => readViewFromHashO().sort);
 
   // Keyword input is separate from filter → can be debounced (avoids request thrashing).
   const [keywordInput, setKeywordInput] = useStateO(filter.q || '');
@@ -439,7 +439,7 @@ function ScreenOutcomes({ onNav }) {
   const [canonicalAgentsState, setCanonicalAgentsState] = useStateO(INITIAL_REGION_STATE);
 
   // T7 (O2) — forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
-  const [includeAll, setIncludeAll] = useStateO(false);
+  const [includeAll, setIncludeAll] = useStateO(() => readViewFromHashO().includeAll);
 
   // DWC close toggle state — reflected immediately before the server responds (optimistic) + blocks duplicate in-flight PATCHes.
   const [closureState, setClosureState] = useStateO(CLOSURE_STATE_EMPTY);
@@ -476,10 +476,20 @@ function ScreenOutcomes({ onNav }) {
     return () => clearTimeout(id);
   }, [keywordInput]);
 
-  // URL hash sync — page is deliberately excluded from the share URL.
+  // URL hash sync — filters, scope, sort and page (design.md §12.13).
   useEffectO(() => {
-    writeFilterToHashO(filter, sort);
-  }, [filter, sort]);
+    writeViewToHashO({ filter, sort, page, includeAll });
+  }, [filter, sort, page, includeAll]);
+
+  // Back / Forward / a hand-edited address → the screen follows the address.
+  useEffectO(() => window.UI.watchViewState(VIEW_STATE_O, (view) => {
+    const next = getViewPartsO(view);
+    setFilter(next.filter);
+    setKeywordInput(next.filter.q);
+    setSort(next.sort);
+    setPage(next.page);
+    setIncludeAll(next.includeAll);
+  }), []);
 
   const triggerRefresh = useCallbackO(() => setRefreshTick((t) => t + 1), []);
 
@@ -2963,12 +2973,6 @@ function BlockedBannerO({ detail }) {
 
 // ----- Pure helpers ---------------------------------------------------------
 
-// Restores days from the URL hash — keeps the 'all' string (the full-period view survives bookmarks/refresh).
-function normalizeDaysFromHashO(raw, fallback) {
-  if (raw === OUTCOME_ALL_PERIOD) return OUTCOME_ALL_PERIOD;
-  return Number(raw) || fallback;
-}
-
 function defaultFilterO() {
   return {
     days: 30,
@@ -2988,41 +2992,41 @@ function isFilterAppliedO(filter, includeAll) {
   return includeAll || Boolean(filter.agent || filter.q) || FILTER_AXES_O.some(({ axis }) => filter[axis]);
 }
 
-// URL hash format: #outcomes?days=30&agent=glass-atrium-dev-react&q=phase&sort=record_ts:desc
-// The 'outcomes' prefix is owned by app.jsx routing; only what follows '?' is parsed. ':' is safe inside an RFC 3986 fragment.
-function getHashSearchParams() {
-  try {
-    const hash = window.location.hash.slice(1);
-    const qIdx = hash.indexOf('?');
-    return qIdx < 0 ? null : new URLSearchParams(hash.slice(qIdx + 1));
-  } catch (_e) {
-    return null;
-  }
+// URL hash format: #outcomes?days=7&agent=glass-atrium-dev-react&q=phase&sort=record_ts%3Aasc&page=3
+// The 'outcomes' prefix is owned by app.jsx routing; the query is read and written through window.UI's view-state helper (design.md §12.13).
+// days keeps 'all' (the full-period view survives bookmarks/refresh); agent and attribution_source are open sets → free text.
+const getAxisValuesO = (options) => options.map((option) => option.value);
+const VIEW_PAGE_MAX_O = 100000;
+const VIEW_STATE_O = {
+  screen: 'outcomes',
+  keys: {
+    days:        { kind: 'choice', values: [...getAxisValuesO(ANALYTICS_PERIOD_OPTIONS), OUTCOME_ALL_PERIOD], fallback: 30 },
+    agent:       { kind: 'text', fallback: '' },
+    task_type:   { kind: 'choice', values: getAxisValuesO(TASK_TYPE_OPTIONS), fallback: '' },
+    result:      { kind: 'choice', values: getAxisValuesO(RESULT_OPTIONS), fallback: '' },
+    confidence:  { kind: 'choice', values: getAxisValuesO(CONFIDENCE_OPTIONS), fallback: '' },
+    metric_pass: { kind: 'choice', values: getAxisValuesO(METRIC_PASS_OPTIONS), fallback: '' },
+    review_flag: { kind: 'choice', values: getAxisValuesO(REVIEW_FLAG_OPTIONS), fallback: '' },
+    attribution_source: { kind: 'text', fallback: '' },
+    q:           { kind: 'text', fallback: '' },
+    scope:       { kind: 'choice', values: getAxisValuesO(SCOPE_OPTIONS_O), fallback: 'registry' },
+    sort:        { kind: 'choice', values: getAxisValuesO(SORT_OPTIONS), fallback: 'record_ts:desc' },
+    page:        { kind: 'int', min: 1, max: VIEW_PAGE_MAX_O, fallback: 1 },
+  },
+};
+
+// address view state → the screen's four pieces of state; the address counts pages from 1, the screen from 0
+function getViewPartsO(view) {
+  const { scope, sort, page, ...filter } = view;
+  return { filter, sort, page: page - 1, includeAll: scope === 'all' };
 }
 
-function readFilterFromHashO() {
-  const def = defaultFilterO();
-  const params = getHashSearchParams();
-  if (!params) return def;
-  return {
-    days:        normalizeDaysFromHashO(params.get('days'), def.days),
-    agent:       params.get('agent')       || '',
-    task_type:   params.get('task_type')   || '',
-    result:      params.get('result')      || '',
-    confidence:  params.get('confidence')  || '',
-    metric_pass: params.get('metric_pass') || '',
-    review_flag: params.get('review_flag') || '',
-    attribution_source: params.get('attribution_source') || '',
-    q:           params.get('q')           || '',
-  };
+function readViewFromHashO() {
+  return getViewPartsO(window.UI.getViewState(VIEW_STATE_O));
 }
 
-function readSortFromHashO() {
-  const fallback = 'record_ts:desc';
-  const params = getHashSearchParams();
-  if (!params) return fallback;
-  const sort = params.get('sort');
-  return SORT_OPTIONS.some((o) => o.value === sort) ? sort : fallback;
+function writeViewToHashO({ filter, sort, page, includeAll }) {
+  window.UI.setViewState(VIEW_STATE_O, { ...filter, sort, page: page + 1, scope: includeAll ? 'all' : 'registry' });
 }
 
 // List of shared optional axes set on URLSearchParams after dropping empty values from the filter object.
@@ -3032,26 +3036,6 @@ function setOptionalAxesO(params, filter) {
   for (const axis of OPTIONAL_FILTER_AXES) {
     if (filter[axis]) params.set(axis, filter[axis]);
   }
-}
-
-function writeFilterToHashO(filter, sort) {
-  try {
-    const def = defaultFilterO();
-    const params = new URLSearchParams();
-    if (filter.days && filter.days !== def.days) params.set('days', String(filter.days));
-    setOptionalAxesO(params, filter);
-    if (sort && sort !== 'record_ts:desc') params.set('sort', sort);
-
-    const hash = window.location.hash.slice(1);
-    const qIdx = hash.indexOf('?');
-    const screenId = qIdx < 0 ? hash : hash.slice(0, qIdx);
-    const search = params.toString();
-    const newHash = search ? `${screenId}?${search}` : screenId;
-    if (window.location.hash.slice(1) !== newHash) {
-      // replaceState → avoids piling up history entries on every filter adjustment.
-      window.history.replaceState(null, '', `#${newHash}`);
-    }
-  } catch (_e) { /* hash sync best-effort */ }
 }
 
 // T7 (O2) forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole

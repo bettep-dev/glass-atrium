@@ -63,6 +63,10 @@ const SHIPPED_ATOMS = {
   Table: shippedUi.Table,
   TableRow: shippedUi.TableRow,
   TableCell: shippedUi.TableCell,
+  // the filters open from the address through the shipped view-state helper (no query here → the entry view)
+  getViewState: shippedUi.getViewState,
+  setViewState: shippedUi.setViewState,
+  watchViewState: shippedUi.watchViewState,
 };
 
 // in-memory Storage → the screen's group-expand hydrate reads an empty store instead of failing
