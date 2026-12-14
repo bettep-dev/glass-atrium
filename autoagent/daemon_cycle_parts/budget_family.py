@@ -1,7 +1,8 @@
 """Which proposals belong to the turn-budget family: the signature core a pattern label carries,
 the site patterns a target file or a diff header path matches, and the two-leg match over them.
-Text in, the matching leg out: reading and attaching the injected turn-budget text stays in
-daemon_cycle.py.
+Text in, the matching leg out. Also the literals of the injected turn-budget text: its marker
+pairs, source names, receiving rosters and named signals. Reading and attaching that text stays
+in daemon_cycle.py.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
@@ -11,6 +12,7 @@ patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from daemon_cycle_parts.diff_text import _get_diff_header_paths
 
@@ -66,3 +68,45 @@ def match_budget_family(pattern_label: str, target_file: str, diff: str) -> str 
             return f"label:{core}"
     site = match_turn_budget_site(target_file, diff)
     return f"site:{site}" if site else None
+
+
+# Marker literals — verbatim copies of BUDGET_DEV_MARKER_START/END and
+# BUDGET_ANALYSIS_MARKER_START/END in hooks/inject-scope-rules.sh, which
+# daemon_cycle.py cannot source (shell). Same keep-in-sync convention as the
+# learning-aggregator label literals above; drift fails OPEN — an extraction that
+# matches nothing is loud and attaches no block, never a wrong one.
+BUDGET_BLOCK_MARKERS: tuple[tuple[str, str, str], ...] = (
+    (
+        "BUDGET-DEV",
+        "<!-- AGENT-INJECT:BUDGET-DEV:START -->",
+        "<!-- AGENT-INJECT:BUDGET-DEV:END -->",
+    ),
+    (
+        "BUDGET-ANALYSIS",
+        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:START -->",
+        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:END -->",
+    ),
+)
+TURN_BUDGET_SRC_NAME = "shared-turn-budget.md"
+
+# Receiving roster of each marker block, by the hook's declaration NAME. Members are
+# read from that declaration at assembly time — the hook arrays are the only
+# runtime source of who receives a block, and the registry carries no budget field.
+BUDGET_BLOCK_ROSTERS: dict[str, str] = {
+    "BUDGET-DEV": "BUDGET_DEV_AGENTS",
+    "BUDGET-ANALYSIS": "BUDGET_ANALYSIS_AGENTS",
+}
+TURN_BUDGET_ROSTER_SRC = Path("hooks") / "inject-scope-rules.sh"
+TURN_BUDGET_NOT_INJECTED_SIGNAL = "TURN-BUDGET-NOT-INJECTED"
+TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL = "TURN-BUDGET-DELIVERY-UNVERIFIED"
+
+# Named signal for an unreadable injected-text source, carried on BOTH channels —
+# the reason C3/C4 each carry one: a silently empty slot reads to the verifier as
+# "nothing is injected", which is the misjudgement this source exists to prevent.
+TURN_BUDGET_UNREADABLE_SIGNAL = "TURN-BUDGET-TEXT-UNREADABLE"
+
+# Attached to every non-budget-family prompt, so the slot always states whether
+# the harness looked rather than leaving an unexplained empty block.
+TURN_BUDGET_NOT_APPLICABLE = (
+    "(not a budget-family patch — no injected turn-budget text is attached for it)"
+)
