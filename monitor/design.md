@@ -801,56 +801,56 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 
 ---
 
-## 8. 모션 (Motion — 절제된 라이브 마이크로 인터랙션)
+## 8. Motion — Restrained Live Micro-interactions
 
 - **No ambient loop** — a status mark never blinks or pulses (§12.9).
-- **로딩 표시** (로딩 중에만 돈다, 모두 reduced-motion 게이트 필수 §8.4):
-  - skeleton pulse 1.4s ease-in-out — 화면 `<style>` class 로만 (inline `animation` 은 reduce 블록이 덮지 못해 금지): `.skel-pulse-c`(cost).
+- **Loading marks** (they run only while loading; every one requires the reduced-motion gate, §8.4):
+  - skeleton pulse 1.4s ease-in-out — only through a class in a screen `<style>` (an inline `animation` is forbidden because the reduce block cannot override it): `.skel-pulse-c` (cost).
   - spinner: `.ga-spin` 0.9s (dashboard) · `.doc-action-spinner` 900ms (clauded-docs) · `.i-act-spin` 0.7s (improvement) · `RefreshButton` · `LoadingPlaceholder` icon `motion-safe:animate-spin` (Tailwind 1s).
-  - 정적 skeleton: `SkeletonRows` — 애니메이션 없음 (§3.3).
-  - 새 로딩 표시는 `LoadingPlaceholder` (region) · `SkeletonRows` (표) atom 으로. screen-local skeleton keyframe 신설 금지.
+  - static skeleton: `SkeletonRows` — no animation (§3.3).
+  - A new loading mark uses the `LoadingPlaceholder` (region) · `SkeletonRows` (table) atoms. Never add a screen-local skeleton keyframe.
 
 ### 8.1 Motion hierarchy
 
-- **primary — overlay 진입** (퇴장 모션 없음 — 즉시 닫힘):
+- **primary — overlay entry** (no exit motion — it closes at once):
   - drawer: `detailDrawerSlide` translateX 100%→0, 240ms `cubic-bezier(0.16, 1, 0.3, 1)`.
   - fullscreen: `detailFade` opacity, 180ms ease-out · confirm: `detailPop` opacity + scale 0.97→1, 180ms ease-out.
   - alert-card: `detailFade` 150ms `cubic-bezier(0.2, 0, 0, 1)` (effects-fast).
-- **secondary — hover 깊이 · 상태**: `border-color` + `box-shadow` (+ `background`) 120ms — `.btn` · `.field` · 화면 행 `.doc-row` · `.outcome-row` (background) · improvement 타일 `.i-tile-hover` (box-shadow, transform lift 없음). Tailwind 유틸은 `motion-safe:` + `duration-[120ms]`.
+- **secondary — hover depth · state**: `border-color` + `box-shadow` (+ `background`) 120ms — `.btn` · `.field` · the screen rows `.doc-row` · `.outcome-row` (background) · the improvement tile `.i-tile-hover` (box-shadow, no transform lift). Tailwind utilities take `motion-safe:` + `duration-[120ms]`.
 - **ambient**: none.
-- **즉시** (transition 없음): disclosure chevron 회전 · checkbox toggle (`.ctl-checkbox`) · Recharts `Tooltip` 추종 (`isAnimationActive={false}`, series 와 동일).
+- **instant** (no transition): disclosure chevron rotation · checkbox toggle (`.ctl-checkbox`) · Recharts `Tooltip` following (`isAnimationActive={false}`, the same as the series).
 
-### 8.2 데이터 변경 신호
+### 8.2 Data-change signal
 
-- 데이터 변경은 애니메이션하지 않는다 — 새 값은 제자리에서 다시 렌더. 리스트 reorder transition · sparkline draw 도 없다.
+- A data change is never animated — the new value re-renders in place. There is no list reorder transition or sparkline draw either.
 
-### 8.3 타이밍 표준
+### 8.3 Timing standard
 
-- hover/state-change 120ms · alert 진입 150ms · fullscreen/confirm 진입 180ms · drawer 진입 240ms · skeleton 1.4s · spinner 0.7–1s.
-- informational 요소의 `animation: infinite` 는 로딩 표시 외 금지.
-- toast 는 진입 모션 없음. 화면 배너는 AlertCard 진입(150ms)을 물려받는다 — screen-local 진입 keyframe 금지.
-- dev-only `.twk-panel` thumb · toggle 150ms 는 product chrome 밖 (§3.5), reduce 게이트 있음.
+- hover/state-change 120ms · alert entry 150ms · fullscreen/confirm entry 180ms · drawer entry 240ms · skeleton 1.4s · spinner 0.7–1s.
+- `animation: infinite` on an informational element is forbidden except for a loading mark.
+- A toast has no entry motion. A screen banner inherits the AlertCard entry (150ms) — no screen-local entry keyframe.
+- The 150ms of the dev-only `.twk-panel` thumb · toggle is outside product chrome (§3.5) and has the reduce gate.
 
-### 8.4 prefers-reduced-motion 계약 (필수)
+### 8.4 prefers-reduced-motion contract (required)
 
-- 모든 모션은 `@media (prefers-reduced-motion: reduce)` 게이트를 갖는다. reduce 범위:
-  - `base.css` (파일 순서): `DetailSurface` 3 variant 진입 (`.detail-drawer` · `.detail-fullscreen` · `.detail-confirm` 의 `.detail-panel`) `animation-duration: 0.01ms !important` · `.alert-card` 애니메이션 정지 · `.btn` transition 제거 · `.field` · `.field-affix` transition 제거.
-  - 화면별 `<style>`: `.ga-spin` · `.skel-pulse-c` · `.outcome-row` · `.doc-action-spinner` · `.doc-row` · `.tbl.doc-ledger-busy` · `.i-act-spin` (`animation-duration: 0.01ms`) · `.i-tile-hover` · architecture 노드 · dev-only `.twk-seg-thumb` · `.twk-toggle` (`__TWEAKS_STYLE`).
-  - Tailwind 유틸: `motion-safe:` prefix 가 게이트 (`animate-spin` · `transition-colors` · `transition-opacity`).
-- **finder** (merged tree 에서 허용 hit 만):
-  - CSS: `grep -rnE "@keyframes|animation *:|transition *:|translateY" public/src public/styles` — hit 마다 같은 selector 의 reduce 블록이 있어야 한다. 허용 hit: 위 reduce 범위의 rule 과 그 keyframe · 정적 `translateY(-50%)` ×2 · 주석.
-  - Tailwind (게이트 prefix 없는 유틸): `grep -rnE "(^|[^:a-z_-])(transition|transition-[a-z]+|animate-[a-z]+)([^a-z_:-]|$)" public/src` — 허용 hit: 주석 · prose 문자열뿐.
-  - grep 밖: Recharts `Tooltip` 기본값 `isAnimationActive` (wrapper `transition: transform 400ms`) — 모든 `<Tooltip>` 에 `isAnimationActive={false}` 가 있는지 눈으로 확인.
+- Every motion has the `@media (prefers-reduced-motion: reduce)` gate. What reduce covers:
+  - `base.css` (in file order): the entry of the 3 `DetailSurface` variants (the `.detail-panel` of `.detail-drawer` · `.detail-fullscreen` · `.detail-confirm`) `animation-duration: 0.01ms !important` · `.alert-card` animation stopped · `.btn` transition removed · `.field` · `.field-affix` transition removed.
+  - per-screen `<style>`: `.ga-spin` · `.skel-pulse-c` · `.outcome-row` · `.doc-action-spinner` · `.doc-row` · `.tbl.doc-ledger-busy` · `.i-act-spin` (`animation-duration: 0.01ms`) · `.i-tile-hover` · architecture nodes · dev-only `.twk-seg-thumb` · `.twk-toggle` (`__TWEAKS_STYLE`).
+  - Tailwind utilities: the `motion-safe:` prefix is the gate (`animate-spin` · `transition-colors` · `transition-opacity`).
+- **finder** (allowed hits only on the merged tree):
+  - CSS: `grep -rnE "@keyframes|animation *:|transition *:|translateY" public/src public/styles` — every hit must have a reduce block for the same selector. Allowed hits: the rules covered by reduce above and their keyframes · static `translateY(-50%)` ×2 · comments.
+  - Tailwind (a utility with no gate prefix): `grep -rnE "(^|[^:a-z_-])(transition|transition-[a-z]+|animate-[a-z]+)([^a-z_:-]|$)" public/src` — allowed hits: comments and prose strings only.
+  - Outside grep: the Recharts `Tooltip` default `isAnimationActive` (wrapper `transition: transform 400ms`) — check by eye that every `<Tooltip>` carries `isAnimationActive={false}`.
 
 ---
 
-## 9. 접근성 & 성능 가드레일 (A11y & Performance)
+## 9. Accessibility & Performance Guardrails
 
-### 9.1 WCAG (검증 가능 항목)
+### 9.1 WCAG (verifiable items)
 
-- 본문 텍스트 ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI · glyph ≥ 3:1 · AAA (7:1) 권장. 모든 면(`--elev-2` 포함)에서 — §4.1 표. `cat-2` / `cat-4` 는 text 색 금지.
-- 투명 표면 위 텍스트는 렌더된 합성(glass + 실배경) 기준, 가장 불리한 배경에서 측정 · scrim `rgb(var(--elev) / ≥0.85)`.
-- **hit target**: 인터랙티브 atom 최소 높이 `--ctl-min-h` 32px. 절대 하한 = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · ≤ 640px drawer head 버튼 ≥ 24).
+- Body text ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI and glyphs ≥ 3:1 · AAA (7:1) recommended. On every surface (`--elev-2` included) — §4.1 table. `cat-2` / `cat-4` are never a text colour.
+- Text on a transparent surface is judged on the rendered composite (glass + the real background), measured over the least favourable background · scrim `rgb(var(--elev) / ≥0.85)`.
+- **hit target**: minimum height of an interactive atom `--ctl-min-h` 32px. Absolute floor = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · drawer head buttons at ≤ 640px ≥ 24).
   - **Phone (≤ 640px)**: a tap target is 44 = `--ctl-min-h` + two `--space-1_5`. Every icon button, a segmented choice, a menu's item and the navigation's rows are 44 boxes; a stat label's ⓘ keeps its one-line box and takes the 44 through its hit area, on both axes.
   - A 44 icon button never changes the height of the line that holds it: in a card head, a card bar (a bulk-action bar included), a toolbar row, a filter bar, a pagination row, a drawer head or foot and a stacked table row it overhangs the line's own padding by the 12 it grew. A plain table row with a row-menu glyph is the one line that grows (40 → 52), so the targets of two neighbouring rows never overlap.
 - **Touch**: every control (`a` · `button` · `input` · `select` · `textarea` · `label` · `summary` · the control roles · a focusable `tabindex`) is `touch-action: manipulation` → a press acts at once, the page still pans and pinches. The press flash is `--tint-select` (`-webkit-tap-highlight-color` on `html`). A drawer's `.detail-body` is `overscroll-behavior: contain`. The sign-in page carries the same two rules in its own sheet.
@@ -858,24 +858,24 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   - A machine string field (a custom model id, the agent name that confirms a delete) is typed as written: `autoComplete="off"` · `autoCapitalize="none"` · `autoCorrect="off"` · `spellCheck={false}`.
   - `BarSearch`: `autoComplete="off"` · `spellCheck={false}` · `enterKeyHint="search"` (the list filters as the text changes).
 - **Browser bars**: `<meta name="theme-color">` = `--surface` as hex (`#0c0a09`) on `index.html` and `sign-in.html`.
-- **One focus rule**: the ring shows iff `:focus-visible` matches, operable or not = `outline` `--focus-ring-width` solid `--focus-ring` + `--focus-ring-offset`. box-shadow ring 금지.
+- **One focus rule**: the ring shows iff `:focus-visible` matches, operable or not = `outline` `--focus-ring-width` solid `--focus-ring` + `--focus-ring-offset`. No box-shadow ring.
   - Programmatic focus follows the input that caused it: after a keyboard action it rings, after a mouse click it does not (route h1 · Retry hand-off). No marker attribute forces a ring; no `[tabindex="-1"]:focus { outline: none }` override.
   - First load moves no focus (`app.jsx` → `focusedRoute` guard).
-  - `.seg` 버튼은 inset ring (`outline-offset` = −`--focus-ring-width`) · `.field-affix` 는 `:has(:focus-visible)` 로 wrapper outline · `outline: none` 은 대체 표시가 있을 때만.
+  - A `.seg` button takes an inset ring (`outline-offset` = −`--focus-ring-width`) · `.field-affix` outlines its wrapper through `:has(:focus-visible)` · `outline: none` only where a replacement indicator exists.
   - Panel ring: a panel over a scrim (drawer · fullscreen · confirm) rings inset, on its own fill; a floating panel with no scrim (popover) keeps the outer 2px gap ring.
     - Why: an outer ring on a scrim-backed panel lands on the scrim or off the viewport edge.
     - Pinned: `app.focus-ring.e2e` — every surface ≥3:1 against the colours under its ring.
-- skip link = 첫 Tab stop → `#main-content`.
-- ⓘ 정의는 버튼 + `aria-describedby`, hover-only 금지. tone glyph 는 aria-hidden, 단어는 sr-only (`StatusDot` · nav badge).
-- 키보드: overlay 는 focus trap + 트리거 복귀 (§7.8) · 테이블 행 · chip 은 roving focus 헬퍼 (`getRovingIndex` · `getRowFocusProps`).
+- skip link = the first Tab stop → `#main-content`.
+- An ⓘ definition is a button + `aria-describedby`, never hover-only. A tone glyph is aria-hidden, its word sr-only (`StatusDot` · nav badge).
+- Keyboard: an overlay has a focus trap + return to the trigger (§7.8) · table rows and chips use the roving focus helpers (`getRovingIndex` · `getRowFocusProps`).
 
-### 9.2 backdrop-filter 성능 예산
+### 9.2 backdrop-filter performance budget
 
 - **Product surfaces: no backdrop-filter** — the overlay scrim is solid (§12.9). The budget below binds only the dev-only tweaks panel (§3.5).
-- blur radius ≤ 12px · 뷰포트당 ≤ 2 · 스크롤 리스트 아이템 금지.
-- 각 backdrop-filter = 새 GPU 컴포지팅 레이어 + 스크롤마다 repaint → 상시 표면 금지.
+- blur radius ≤ 12px · ≤ 2 per viewport · never on a scrolling list item.
+- Each backdrop-filter = a new GPU compositing layer + a repaint on every scroll → never on a persistent surface.
 
-### 9.3 prefers-reduced-transparency 계약
+### 9.3 prefers-reduced-transparency contract
 
 - Product overlays are solid only; a glass declaration (dev-only `.twk-panel`) keeps a solid reduced-transparency fallback.
 
@@ -885,90 +885,90 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 
 ---
 
-## 10. 일관성 체크리스트 (Consistency Checklist)
+## 10. Consistency Checklist
 
-모든 monitor 디자인/구현 작업은 아래를 만족한다.
+Every monitor design or implementation task satisfies the items below.
 
-**토큰**
-- [ ] 새 hue 없음 — 신규 색은 warm-stone 에서 도출한 kind A triplet, alpha 는 사용처 합성. 토큰 변경은 `tokens.css` 와 §3 블록을 같은 변경에서.
-- [ ] spacing 은 `--gap-*` role token · role key 만 (§12.1) — 화면에 ladder step · numeric Tailwind spacing · px 리터럴 없음.
-- [ ] font-size 는 `--fs-*` 만 (px 리터럴 없음) · radius 는 role 토큰 · shadow 는 `--shadow-*` 만 (하드코딩 금지, §3.4 finder 허용 hit 만).
+**Tokens**
+- [ ] No new hue — a new colour is a kind A triplet derived from warm-stone, with alpha composed at the point of use. A token change updates `tokens.css` and the §3 blocks in the same change.
+- [ ] Spacing uses only the `--gap-*` role tokens and role keys (§12.1) — no ladder step, numeric Tailwind spacing or px literal in a screen.
+- [ ] font-size is `--fs-*` only (no px literal) · radius uses the role tokens · shadow is `--shadow-*` only (nothing hardcoded; only the allowed hits of the §3.4 finder).
 
-**타이포 · 카피**
-- [ ] 렌더 텍스트 ≥ 13px (map default view · tweaks 패널 포함) · six steps (§12.2) · 수치는 sans tnum, mono 는 machine string 만 · sentence case · italic 없음 · unit 은 value 한 step 아래.
-- [ ] copy cap: card title ≤ 24 · header meta ≤ 32 · stat label 줄바꿈 (자르지 않음) · stat context 1줄 · footnote ≤ 90 (카드당 1). 초과 설명은 ⓘ drawer — hover-only `title` 아님.
-- [ ] 데이터 텍스트는 clamp, 고쳐 쓰지 않음. 전체가 읽혀야 하는 header meta 는 텍스트 1.1배에서도 들어가고, 긴 형태는 caller span 의 `title`.
+**Type · copy**
+- [ ] Rendered text ≥ 13px (the map default view and the tweaks panel included) · six steps (§12.2) · numbers are sans tnum, mono is for machine strings only · sentence case · no italics · a unit is one step below its value.
+- [ ] copy caps: card title ≤ 24 · header meta ≤ 32 · a stat label wraps (never truncates) · stat context 1 line · footnote ≤ 90 (1 per card). An explanation over its cap goes in the ⓘ drawer — not a hover-only `title`.
+- [ ] Data text is clamped, never rewritten. Header meta that must be read whole fits at 1.1 times its text too, and the long form is the `title` of the caller's span.
 
-**레이아웃 · 카드**
-- [ ] card head 는 한 줄 48px, 긴 설명은 ⓘ · 아이콘은 `Icon`(Lucide) 으로만, bare (circle · tile 금지) · menu · tab 은 label 만.
-- [ ] O1–O5 (§12.3 · §12.1 · §12.6): bar control 무테 · filter trigger = dim axis + ink value, colon 없음 · current page = sunken square, ink 500 · bar 마다 같은 `--card-pad` inline column · page header 한 줄, sub-line 없음.
-- [ ] taxonomy (§12.3): 정보에는 edge · control 높이 · pointer 없음 · 상단 수치는 stat row (§12.8) · record detail 은 drawer, modal 은 destructive confirm 만.
-- [ ] `SplitRow` 는 `1:1`/`2:1` · layout `equal` 기본, rail/non-peer 는 `content`.
-- [ ] peer 행 stretch 는 ≥ 75% 일 때만 — 아니면 row budget → condensed S → re-pair, filler 금지.
-- [ ] 목록은 S/M/L slot 의 row budget + `Show all N` foot, stretched 행 안 중첩 스크롤 없음.
+**Layout · cards**
+- [ ] A card head is one 48px line, and a long explanation goes behind ⓘ · icons only through `Icon` (Lucide), bare (no circle or tile) · menus and tabs are label-only.
+- [ ] O1–O5 (§12.3 · §12.1 · §12.6): bar controls have no border · filter trigger = dim axis + ink value, no colon · current page = sunken square, ink 500 · the same `--card-pad` inline column on every bar · the page header is one line, no sub-line.
+- [ ] taxonomy (§12.3): information has no edge, control height or pointer · top-line numbers are a stat row (§12.8) · record detail opens in a drawer, a modal only for a destructive confirm.
+- [ ] `SplitRow` is `1:1`/`2:1` · layout `equal` by default, `content` for a rail or non-peers.
+- [ ] A peer row stretches only at ≥ 75% — otherwise row budget → condensed S → re-pair, never filler.
+- [ ] A list takes the row budget of its S/M/L slot + a `Show all N` foot; no nested scroll inside a stretched row.
 
-**색 · severity**
-- [ ] severity = glyph + 색 + 단어. tone 은 glyph 에만 — shell · stripe · fill · border 아님 (예외는 §4.2 의 허용 예외 · finder 허용 hit 목록 그대로). §4.2 finder 1 · 1b · 2 · 3 은 허용 hit 만.
-- [ ] accent 는 링크 · focus ring 에만, selected · current mark 는 ink (§12.4) · 한 view 에 한 fact 한 자리 (§12.7).
-- [ ] severity 요소를 glass/blur 위에 올리지 않음 · `--cat-*` 는 분류(차트)에만, cat-2/4 text 금지 · focus 는 `--focus-ring` (`--accent` 아님).
+**Colour · severity**
+- [ ] severity = glyph + colour + word. Tone goes on the glyph only — not on a shell, stripe, fill or border (the exceptions are exactly the §4.2 allowed exceptions and the finders' allowed-hit lists). The §4.2 finders 1 · 1b · 2 · 3 return allowed hits only.
+- [ ] Accent goes only on links and the focus ring; selected and current marks are ink (§12.4) · one fact, one place per view (§12.7).
+- [ ] No severity element on glass/blur · `--cat-*` only for categories (charts), cat-2/4 never as text · focus is `--focus-ring` (not `--accent`).
 
-**유리 · 깊이**
-- [ ] product 표면에 backdrop-filter 없음 — scrim solid 0.42 · card = one hairline, shadow · inset 없음 (§12.9); dev-only tweaks 패널만 예외 (§3.5).
-- [ ] raised = border 만, shadow 는 raised-2 · overlay 부터 · 떠오름은 휘도 step.
-- [ ] glass 표면에 scrim + border + dark 보상 + reduced-transparency fallback.
+**Glass · depth**
+- [ ] No backdrop-filter on a product surface — scrim solid 0.42 · card = one hairline, no shadow or inset (§12.9); the dev-only tweaks panel is the only exception (§3.5).
+- [ ] raised = border only; shadows start at raised-2 and overlay · lift comes from the luminance step.
+- [ ] A glass surface has scrim + border + dark compensation + reduced-transparency fallback.
 
-**모션**
-- [ ] ambient 루프 없음 (status mark 의 blink · pulse 금지), 로딩 표시는 로딩 중에만 · 타이밍 hover 120 · alert 150 · fullscreen/confirm 180 · drawer 240ms.
-- [ ] 모든 모션에 `prefers-reduced-motion: reduce` 게이트 — CSS 는 reduce 블록, Tailwind 유틸은 `motion-safe:`, inline `animation` 금지. §8.4 finder 2개는 허용 hit 만 · Recharts `Tooltip` 은 `isAnimationActive={false}`.
+**Motion**
+- [ ] No ambient loop (a status mark never blinks or pulses); loading marks run only while loading · timing hover 120 · alert 150 · fullscreen/confirm 180 · drawer 240ms.
+- [ ] Every motion has the `prefers-reduced-motion: reduce` gate — a reduce block for CSS, `motion-safe:` for Tailwind utilities, no inline `animation`. The 2 §8.4 finders return allowed hits only · a Recharts `Tooltip` has `isAnimationActive={false}`.
 
-**접근성 · 성능**
-- [ ] 본문 텍스트 ≥ 4.5:1, UI · glyph ≥ 3:1 — 모든 면에서. glass/투명 표면 위 텍스트는 합성 대비를 가장 불리한 배경에서 실측해 기록 (토큰 self-attestation 아님).
-- [ ] 인터랙티브 atom 높이 ≥ `--ctl-min-h` 32, 절대 하한 24×24 · 보이는 focus outline 하나, ring iff `:focus-visible` (§9.1), `outline: none` 은 대체 표시와 함께만.
+**Accessibility · performance**
+- [ ] Body text ≥ 4.5:1, UI and glyphs ≥ 3:1 — on every surface. For text on a glass/transparent surface, measure the composite contrast over the least favourable background and record it (not a token self-attestation).
+- [ ] Interactive atom height ≥ `--ctl-min-h` 32, absolute floor 24×24 · one visible focus outline, ring iff `:focus-visible` (§9.1), `outline: none` only together with a replacement indicator.
 
-**슬롭 금지**
-- [ ] 더미 섹션 · 발명 통계 · lorem 채움 · 가짜 SVG 일러스트 없음 (빈자리는 `EmptyState` 또는 레이아웃).
-- [ ] aggressive 그라데이션 · beige/peach 캔버스 기본값 · 순백(#fff) dark 텍스트 없음.
+**No slop**
+- [ ] No dummy sections, invented statistics, lorem filler or fake SVG illustrations (an empty spot takes `EmptyState` or the layout).
+- [ ] No aggressive gradients, beige/peach canvas defaults or pure-white (#fff) dark-theme text.
 
 ---
 
-## 11. AI Model Guidelines (MCP / Codegen 소비 규칙)
+## 11. AI Model Guidelines (MCP / Codegen Consumption Rules)
 
-- Figma Make · MCP-fed coding agent 가 이 문서를 소비할 때의 규칙. 자동 생성 레이아웃은 §1 철학과 §10 체크리스트로 검토한 뒤 머지한다.
-- **스택 사실 (코드 생성 전 필수)**:
-  - Tailwind 3.4 정적 빌드 + `public/tailwind-config.js` 테마 객체. Tailwind v4 `@theme` / Oxide / OKLCH 가 **아니다** → `@theme` 자동 토큰 · `text-[var(…)]` 색 파싱 가정 불가.
-  - JSX 는 esbuild 로 precompile — `public/src` 의 `.jsx` 를 고치면 `npm run build:jsx` (`public/src/data/*.js` 는 빌드 없이 로드).
-    - 새 `.jsx` 파일은 `package.json` → `build:jsx` 진입점 목록과 `index.html` 의 `dist/` script 태그에 함께 추가 — 목록 밖 파일은 빌드 · 로드되지 않는다.
-  - UI 는 `window.UI` atom 으로 생성 (`Card` · `CardHead` · `SplitRow` · `DetailSurface` · `Badge` · `Table` · `StatRow` · `EmptyState` · `AgentName`).
-  - 로딩 · 오류 · 신선도 상태도 atom 으로: `LoadingPlaceholder` · `SkeletonRows` · `RegionFailure` · `PageErrorBanner` · `AlertCard` · `RetryButton` · `FreshnessStamp` · `RefreshButton` (§3.3).
+- The rules for when Figma Make or an MCP-fed coding agent consumes this document. An auto-generated layout is reviewed against the §1 philosophy and the §10 checklist before it is merged.
+- **Stack facts (required before generating code)**:
+  - Tailwind 3.4 static build + the `public/tailwind-config.js` theme object. It is **not** Tailwind v4 `@theme` / Oxide / OKLCH → never assume `@theme` automatic tokens or `text-[var(…)]` colour parsing.
+  - JSX is precompiled by esbuild — after editing a `.jsx` in `public/src`, run `npm run build:jsx` (`public/src/data/*.js` loads without a build).
+    - A new `.jsx` file is added to both the `package.json` → `build:jsx` entry-point list and the `dist/` script tags in `index.html` — a file outside the list is neither built nor loaded.
+  - Generate UI from the `window.UI` atoms (`Card` · `CardHead` · `SplitRow` · `DetailSurface` · `Badge` · `Table` · `StatRow` · `EmptyState` · `AgentName`).
+  - Loading, error and freshness states come from atoms too: `LoadingPlaceholder` · `SkeletonRows` · `RegionFailure` · `PageErrorBanner` · `AlertCard` · `RetryButton` · `FreshnessStamp` · `RefreshButton` (§3.3).
 
 **Non-negotiable**
 
-- warm-stone 팔레트 + `tokens.css` 토큰, 새 hue 금지, 새 색 토큰은 kind A triplet.
-- type 은 `--fs-*` 만 · 13px floor · px 리터럴 금지. copy cap (title 24 · meta 32 · stat label 줄바꿈 · stat context 1줄 · footnote 90), 초과분은 ⓘ drawer.
-- `SplitRow` ratio 는 `1:1` / `2:1` 만.
+- The warm-stone palette + the `tokens.css` tokens, no new hue, a new colour token is a kind A triplet.
+- Type is `--fs-*` only · 13px floor · no px literal. Copy caps (title 24 · meta 32 · a stat label wraps · stat context 1 line · footnote 90); the excess goes in the ⓘ drawer.
+- The `SplitRow` ratio is `1:1` / `2:1` only.
 - spacing = `--gap-*` role tokens / role keys only (§12.1) · numbers sans tnum, mono only for machine strings, sentence case, no italics (§12.2) · one look per taxonomy row under the O1 law (§12.3).
-- severity = glyph + 색 + 단어, tone 은 glyph 에만 — shell · stripe · fill · border 금지 (§4.2 허용 예외만).
-- focus 는 `--focus-ring` outline (`--accent` 아님), ring iff `:focus-visible` · 인터랙티브 atom 높이 `--ctl-min-h`.
-- 모든 product 표면 불투명, scrim solid, card = one hairline (§12.9).
-- raised = border 만 · raised-2 = `--elev-2`.
-- 모든 glass 에 reduced-transparency fallback, 모든 모션에 reduced-motion 게이트.
+- severity = glyph + colour + word, tone on the glyph only — never a shell, stripe, fill or border (only the §4.2 allowed exceptions).
+- Focus is a `--focus-ring` outline (not `--accent`), ring iff `:focus-visible` · interactive atom height `--ctl-min-h`.
+- Every product surface is opaque, the scrim solid, card = one hairline (§12.9).
+- raised = border only · raised-2 = `--elev-2`.
+- Every glass has a reduced-transparency fallback, every motion a reduced-motion gate.
 
 **Flexible**
 
-- dev-only glass blur (8–12px) · glass fill 불투명도 0.8–0.85.
-- 카드 slot 선택 (S/M/L) · `SplitRow layout` 선택 (근거: peer 여부).
-- overlay 진입 easing (effects 계열, overshoot 없음).
+- dev-only glass blur (8–12px) · glass fill opacity 0.8–0.85.
+- The card slot choice (S/M/L) · the `SplitRow layout` choice (basis: whether the cards are peers).
+- The overlay entry easing (the effects family, no overshoot).
 
-**Bad examples (생성 금지 앵커)**
+**Bad examples (anchors for what never to generate)**
 
-- ✕ `.card { backdrop-filter: blur(16px); }` — 상시 카드 그리드 일괄 blur (AP-1 · 성능 · 뭉개짐).
-- ✕ `.alarm-row[data-tone="crit"] { background: rgb(var(--crit) / 0.12); backdrop-filter: blur(10px); }` — tone 을 행 fill 에 칠하고 severity 위 blur (AP-6).
-- ✕ `<span className="pill" style={{ background: 'rgb(var(--warn) / 0.15)' }}>` — tone 을 배지 shell 에 칠함. `Badge role="status" tone="warn"` 로.
-- ✕ `.card-sub { font-size: 12px; }` — floor 아래 px 리터럴.
+- ✕ `.card { backdrop-filter: blur(16px); }` — a blanket blur on the persistent card grid (AP-1 · performance · smearing).
+- ✕ `.alarm-row[data-tone="crit"] { background: rgb(var(--crit) / 0.12); backdrop-filter: blur(10px); }` — paints the tone on the row fill and blurs over a severity element (AP-6).
+- ✕ `<span className="pill" style={{ background: 'rgb(var(--warn) / 0.15)' }}>` — paints the tone on the badge shell. Use `Badge role="status" tone="warn"`.
+- ✕ `.card-sub { font-size: 12px; }` — a px literal under the floor.
 - ✕ `<input className="field" type="search">` in a filter bar — a bordered bar search (O1); the bar search is sunken fill + icon (§12.3).
 - ✕ `<h3 className="uppercase tracking-wider">` — an eyebrow label; sentence case (§12.2).
 - ✕ `className="p-3 mb-4 gap-1.5"` in a screen — raw ladder steps; take a role key (§12.1).
-- ✕ 빈 카드를 발명 통계("99% faster") · 더미 차트로 채우기 (슬롭).
+- ✕ Filling an empty card with invented statistics ("99% faster") or a dummy chart (slop).
 
 ## 12. Admin-console system — Quiet Instrument
 
@@ -1224,14 +1224,14 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 
 ### Research references (synthesized)
 
-- Axess Lab — *Glassmorphism Meets Accessibility* (blur-on-dynamic-bg · 4.5:1 실패 · reduced-transparency fallback).
-- Microsoft Learn (Fluent) — *Materials in Windows apps* (Acrylic transient / Mica 불투명 / Solid 상시 — §6.3 근거).
+- Axess Lab — *Glassmorphism Meets Accessibility* (blur-on-dynamic-bg · 4.5:1 failure · reduced-transparency fallback).
+- Microsoft Learn (Fluent) — *Materials in Windows apps* (Acrylic transient / Mica opaque / Solid persistent — the basis for §6.3).
 - Create with Swift — *Legibility & contrast in visionOS*.
-- Infinum — *iOS 26 Liquid Glass* (1.5:1 실측 · severity desaturation 경고).
+- Infinum — *iOS 26 Liquid Glass* (1.5:1 measured · severity desaturation warning).
 - Orizon — *Glassmorphism in 2026* ("never body text on raw glass" · ≤ 2 blur layers).
-- Design Systems Surf · Atlassian Elevation · Muzli (dark 는 그림자 대신 surface color step · 4단계 elevation).
-- Matuzo — *prefers-reduced-transparency* (fallback 패턴).
+- Design Systems Surf · Atlassian Elevation · Muzli (dark uses a surface color step instead of a shadow · 4-level elevation).
+- Matuzo — *prefers-reduced-transparency* (fallback pattern).
 - Smashing — *UX for Real-Time Dashboards* (≤ 5 focal/zone).
 - Feature-Sliced Design — *Design Token Architecture* (primitive → semantic → component).
 - Payload 3 admin · Strapi 5 content manager · PatternFly card sizing (Quiet Ledger referent · S/M/L slot).
-- Atrium (architecture) — glass-roofed central void · diffuse top-light · layered galleries (movement 근거).
+- Atrium (architecture) — glass-roofed central void · diffuse top-light · layered galleries (the basis for the movement).
