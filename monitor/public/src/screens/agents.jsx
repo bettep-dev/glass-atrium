@@ -1,6 +1,19 @@
 // Agent performance screen (live data via /api/agents/*) — RED method 6 cards.
 // A single global period toggle → every fetch's days stays in sync (one AbortController per wave) · only G4 failure-reasons runs a separate wave when selectedAgent changes.
 // Hooks aliased with Ag suffix — avoids window-scope collisions.
+import {
+  AbsentValue, AgentName, AlertCard, Badge, Bar, BulletBar, CARD_SLOTS, Card, CardInfo, Cluster, DayTokens, DetailField,
+  DetailSurface, Disclosure, DisclosureButton, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp, HeadStatus,
+  INITIAL_REGION_STATE, Icon, LOW_N_MIN, LoadingPlaceholder, LowSampleMark, MachineString, MiniBars, NoWrap,
+  OUTCOME_BREAKAGE_CRIT_SHARE, PageErrorBanner, PageHeader, RefreshButton, RegionFailure, RegionUnavailable,
+  SectionLabel, SplitRow, Stack, StatNotes, StatRow, StatusDot, TONE_ICON, Table, TableCell, TableRow, TrendChart,
+  TypeScaleStyle, formatDecimal, formatDuration, formatInt, formatKstDateTime, formatKstDay, formatKstFull, formatPct,
+  formatPctWithDenominator, formatRelativeTime, getAgentDisplayName, getChartImageProps, getChartXAxisProps,
+  getErrorCopy, getFetchError, getReadFailureCause, getRegionSummary, getRegionView, getRowFocusProps, getSlotRows,
+  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  setViewState, watchViewState,
+} from "../ui.js";
+
 const {
   useState: useStateAg,
   useEffect: useEffectAg,
@@ -157,33 +170,29 @@ const AGENTS_INLINE_CSS = ''
   + 'tr[data-roving-row]:focus-visible { outline-offset: calc(var(--focus-ring-width) * -1); }';
 
 function ScreenAgents() {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner,
-    getRegionSummary,
-  } = window.UI;
 
-  const [days, setDays] = useStateAg(() => window.UI.getViewState(VIEW_STATE_AG).days);
+  const [days, setDays] = useStateAg(() => getViewState(VIEW_STATE_AG).days);
   const [refreshTick, setRefreshTick] = useStateAg(0);
 
   // Per-panel fetch state — independent so one failure doesn't blank the page.
   // failureState → client-side merge into the Summary fail_count column (absorbs failure-patterns).
   // revisionState + reviewState → inputs to the drawer Quality section and the Instrumentation timeline.
-  const [summaryState,   setSummaryState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [summaryState,   setSummaryState]   = useStateAg(INITIAL_REGION_STATE);
   const [summaryAsOfAt,  setSummaryAsOfAt]  = useStateAg(null);
-  const [latencyState,   setLatencyState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [successState,   setSuccessState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [revisionState,  setRevisionState]  = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [reviewState,    setReviewState]    = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [latencyState,   setLatencyState]   = useStateAg(INITIAL_REGION_STATE);
+  const [successState,   setSuccessState]   = useStateAg(INITIAL_REGION_STATE);
+  const [revisionState,  setRevisionState]  = useStateAg(INITIAL_REGION_STATE);
+  const [reviewState,    setReviewState]    = useStateAg(INITIAL_REGION_STATE);
   // reviewByAgentState → Health Index review_flag component (per-agent ratio · CF1 P0).
   // reviewState (date-only) stays separate, for the timeline chart only.
-  const [reviewByAgentState, setReviewByAgentState] = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [failureState,   setFailureState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [reviewByAgentState, setReviewByAgentState] = useStateAg(INITIAL_REGION_STATE);
+  const [failureState,   setFailureState]   = useStateAg(INITIAL_REGION_STATE);
   // lifecycleState → start/stop/completed gap (orphan spawn) + duration distribution panel.
-  const [lifecycleState,  setLifecycleState]  = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [lifecycleState,  setLifecycleState]  = useStateAg(INITIAL_REGION_STATE);
   // overageState → budget_overages (P95 bar crossing marker). On 404/503 (table not deployed) → error → marker not rendered.
-  const [overageState,    setOverageState]    = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [overageState,    setOverageState]    = useStateAg(INITIAL_REGION_STATE);
   // summary only — its totals span the whole window whatever the row limit
-  const [activationState, setActivationState] = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [activationState, setActivationState] = useStateAg(INITIAL_REGION_STATE);
 
   // selectedAgent = keyboard/row highlight (drill entry point) · independent of the drawer being open — highlight via click/focus,
   // drawer via click/Enter only (separate open trigger).
@@ -192,10 +201,10 @@ function ScreenAgents() {
   const [drawerAgent, setDrawerAgent] = useStateAg(null);
   // P2-B — fail/blocked fetched separately. blocked is the dominant failure type (fail 0 + many blocked is common).
   // Drawer Failures section data → fires when drawerAgent changes (in sync with the drawer opening).
-  const [detailState, setDetailState] = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [blockedState, setBlockedState] = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [detailState, setDetailState] = useStateAg(INITIAL_REGION_STATE);
+  const [blockedState, setBlockedState] = useStateAg(INITIAL_REGION_STATE);
   // Recent activity section — fetches per-agent outcomes newest first when the drawer opens (the only new request).
-  const [recentState, setRecentState] = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [recentState, setRecentState] = useStateAg(INITIAL_REGION_STATE);
 
   const abortRef = useRefAg(null);
   const detailAbortRef = useRefAg(null);
@@ -232,8 +241,8 @@ function ScreenAgents() {
   // fail/blocked fetched together — aborted together via a single AbortController. Drawer Failures section data.
   useEffectAg(() => {
     if (!drawerAgent) {
-      setDetailState(window.UI.INITIAL_REGION_STATE);
-      setBlockedState(window.UI.INITIAL_REGION_STATE);
+      setDetailState(INITIAL_REGION_STATE);
+      setBlockedState(INITIAL_REGION_STATE);
       return undefined;
     }
     const ctrl = new AbortController();
@@ -260,7 +269,7 @@ function ScreenAgents() {
   // agent filter axis = agent NAME (outcomes/search contract). drawerAgent==agent_id==agent_name (current cycle convention).
   useEffectAg(() => {
     if (!drawerAgent) {
-      setRecentState(window.UI.INITIAL_REGION_STATE);
+      setRecentState(INITIAL_REGION_STATE);
       return undefined;
     }
     const ctrl = new AbortController();
@@ -317,9 +326,9 @@ function ScreenAgents() {
 
   // Sort state promoted to screen level — the table and the drawer Prev/Next nav share the same sort order (AC3).
   // Riskiest agents first — the ledger opens on breakages, not the alphabet.
-  const [sortBy, setSortBy] = useStateAg(() => window.UI.getViewState(VIEW_STATE_AG).sort);
-  useEffectAg(() => { window.UI.setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
-  useEffectAg(() => window.UI.watchViewState(VIEW_STATE_AG, (view) => {
+  const [sortBy, setSortBy] = useStateAg(() => getViewState(VIEW_STATE_AG).sort);
+  useEffectAg(() => { setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
+  useEffectAg(() => watchViewState(VIEW_STATE_AG, (view) => {
     setDays(view.days);
     setSortBy(view.sort);
   }), []);
@@ -408,10 +417,10 @@ function ScreenAgents() {
       <AgentStatusBand failures={sourceFailures} tiles={statusTiles} onRetry={triggerRefresh}/>
 
       {/* Both "which agent is broken" lists side by side at xl, stacked below it. */}
-      <window.UI.SplitRow ratio="1:1" layout="equal">
+      <SplitRow ratio="1:1" layout="equal">
         <TopNFailingAgentsCard failures={sourceFailures} state={successState} days={days} onRetry={triggerRefresh} failureByAgent={failureByAgent}/>
         <LifecycleStatsCard failures={sourceFailures} state={lifecycleState} days={days} onSelect={setSelectedAgent} onRetry={triggerRefresh}/>
-      </window.UI.SplitRow>
+      </SplitRow>
 
       {/* decision entry point — row click → right slide-in drawer */}
         <AgentSummaryCard
@@ -470,7 +479,6 @@ function ScreenAgents() {
 
 // Ledger head: crit rows and agents past the fleet cut as counts, names on the rows; a clear fleet stays silent
 function HealthMarkAg({ agents, failureByAgent, revisionState, reviewByAgentState }) {
-  const { Icon, Cluster, TONE_ICON } = window.UI;
   const marks = getAgentMarksAg(agents, failureByAgent, revisionState, reviewByAgentState);
   const critCount = marks.filter((entry) => entry.mark === 'crit').length;
   const watchCount = marks.filter((entry) => entry.mark === 'warn').length;
@@ -524,12 +532,12 @@ function formatAgentCountAg(count) {
 // Status fold — open by default; the head carries both shares, the body the chart alone.
 function InstrumentationFold({ failures, reviewState, activationState, onRetry }) {
   return (
-    <window.UI.Disclosure kind="status" title="Instrumentation" sub={getInstrumentationSub(reviewState, activationState)}>
+    <Disclosure kind="status" title="Instrumentation" sub={getInstrumentationSub(reviewState, activationState)}>
       {/* id'd wrapper → the region failure's focus target */}
       <div id={IDS.REGION_CARD.reviewFlags} className="min-w-0">
         <QualityHealthTimeline failures={failures} state={reviewState} onRetry={onRetry}/>
       </div>
-    </window.UI.Disclosure>
+    </Disclosure>
   );
 }
 
@@ -565,9 +573,9 @@ function getReviewFlagTotalsAg(rows) {
 // Flush body → the matrix edge cells and the inset blocks share one card-pad column.
 function TaskTypeFold({ failures, state, days, onRetry }) {
   return (
-    <window.UI.Disclosure kind="detail" isFlush title="By task type" sub={`Success rate · last ${days} days`}>
+    <Disclosure kind="detail" isFlush title="By task type" sub={`Success rate · last ${days} days`}>
       <SuccessRateMatrixRegion failures={failures} state={state} days={days} onRetry={onRetry}/>
-    </window.UI.Disclosure>
+    </Disclosure>
   );
 }
 
@@ -587,8 +595,7 @@ function getOffTargetRowsAg(matrix) {
 // is clear. An unreadable state dir renders unavailable; it is never a zero.
 // A failed read renders nothing: the Unsafe to route stat reads the same source and speaks for it.
 function AgentAlarmLane({ state }) {
-  const { Badge, Card, Cluster, Stack } = window.UI;
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
 
   if (view === 'loading') {
     return (
@@ -628,11 +635,10 @@ function AgentAlarmLane({ state }) {
 }
 
 function AgentAlarmRow({ alarm }) {
-  const { Badge, AgentName } = window.UI;
   const nextStep = getAlarmNextStepAg(alarm);
 
   return (
-    <window.UI.Cluster>
+    <Cluster>
       <Badge role="status" tone={getBreakerTone(alarm)}>{getBreakerLabel(alarm)}</Badge>
       <AgentName name={alarm.agent}/>
       <span className="text-faint fs-meta">
@@ -640,7 +646,7 @@ function AgentAlarmRow({ alarm }) {
         {alarm.suspended_at && <> · since <SuspendedStampAg iso={alarm.suspended_at}/></>}
       </span>
       {nextStep && <span className="text-faint fs-meta">{nextStep}</span>}
-    </window.UI.Cluster>
+    </Cluster>
   );
 }
 
@@ -660,7 +666,7 @@ function getAgentSourceFailures(regionEntries) {
   const slotRows = FAILURE_SLOTS.map(([source, region]) => ({ source, region, error: errorBySource.get(source) }));
   // drawer-only reads (latency, revision counts…) have no page slot, so they speak only through the banner
   const readRows = regionEntries.map(([source, state]) => ({ source, error: state.error }));
-  return window.UI.getSourceFailures([...slotRows, ...readRows]);
+  return getSourceFailures([...slotRows, ...readRows]);
 }
 
 // Status band — the four fleet questions the first screenful answers, one stat row.
@@ -670,9 +676,9 @@ function AgentStatusBand({ failures, tiles, onRetry }) {
   const notes = tiles.filter((tile) => tile.info).map((tile) => ({ key: tile.key, label: tile.label, info: tile.info }));
   return (
     <div id={cardId} className="min-w-0">
-      <window.UI.Card title="Status" info={<window.UI.StatNotes stats={notes}/>} infoLabel="How the status counts work">
-        <window.UI.StatRow stats={tiles.map((tile) => buildStatusStatAg({ ...tile, failures, cardId, onRetry }))}/>
-      </window.UI.Card>
+      <Card title="Status" info={<StatNotes stats={notes}/>} infoLabel="How the status counts work">
+        <StatRow stats={tiles.map((tile) => buildStatusStatAg({ ...tile, failures, cardId, onRetry }))}/>
+      </Card>
     </div>
   );
 }
@@ -692,7 +698,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
     : null;
   const needsContextCount = summaryState.status === 'ready' ? sumAgentFieldAg(summary, 'needs_context_count') : null;
   const totalRuns = summaryState.status === 'ready' ? sumAgentFieldAg(summary, 'runs') : 0;
-  const summaryView = window.UI.getRegionView(summaryState);
+  const summaryView = getRegionView(summaryState);
 
   return [
     {
@@ -716,7 +722,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
         ? `${formatIntAg(blocked.runs)} blocked runs in ${formatAgentCountAg(blocked.agents)}`
         : 'agents with a failed run',
       info: 'Agents with at least one failed run. Blocked runs are a compliant halt, not a defect. The ledger counts them under Failed or blocked.',
-      status: window.UI.getRegionView(failureState),
+      status: getRegionView(failureState),
       busy: failureState.busy,
       value: failedAgents ? failedAgents.length : null,
       tone: failedAgents?.length ? 'crit' : 'ok',
@@ -728,7 +734,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
       label: 'Over tool-use cap',
       sub: getRunRateTextAg(overCapCount, totalRuns),
       info: 'Runs over their tool-use budget, as a share of all runs.',
-      status: window.UI.getRegionView(overageState),
+      status: getRegionView(overageState),
       busy: overageState.busy,
       value: overCapCount,
       tone: getRunRateToneAg(overCapCount, totalRuns),
@@ -763,7 +769,7 @@ const KPI_RATE_WARN_SHARE = 0.05;
 
 function getRunRateToneAg(count, runs) {
   if (!count) return 'ok';
-  return window.UI.outcomeShareTone(count, runs, KPI_RATE_WARN_SHARE, 'warn');
+  return outcomeShareTone(count, runs, KPI_RATE_WARN_SHARE, 'warn');
 }
 
 function getRunRateTextAg(count, runs) {
@@ -778,7 +784,7 @@ function joinSubAg(parts) {
 // tile model → one StatRow stat; the counting rules ride the card head's one ⓘ
 function buildStatusStatAg({ key, label, sub, info, unavailableSub, status, failures, cardId, onRetry, ...state }) {
   const isCovered = status === 'error' && isStatCoveredAg(failures, state.feeder, label.toLowerCase());
-  const cause = isCovered ? window.UI.getReadFailureCause(state.error) : null;
+  const cause = isCovered ? getReadFailureCause(state.error) : null;
   return {
     key,
     label,
@@ -797,13 +803,12 @@ function isStatCoveredAg(failures, source, region) {
 // Calm is silence → only a crit or warn count carries a glyph, its word for screen readers.
 // A covered failed read → the faint Not loaded word; the banner's Retry still lands on this card
 function StatusStatValueAg({ label, status, isCovered, feeder, value, tone, error, busy, failures, cardId, onRetry }) {
-  const { Badge, Icon, TONE_ICON } = window.UI;
   if (status === 'loading') return <span className="text-faint" aria-busy="true">…</span>;
   if (status === 'error' && isCovered) {
     return <span data-covered-card-id={failures?.banner?.sources?.includes(feeder) ? cardId : undefined}>{getUnreadValueAg({ error }, feeder)}</span>;
   }
   if (status === 'error') {
-    return <window.UI.RegionFailure source={feeder} region={label.toLowerCase()} error={error} isBusy={busy} failures={failures} focusTargetId={cardId} onRetry={onRetry}/>;
+    return <RegionFailure source={feeder} region={label.toLowerCase()} error={error} isBusy={busy} failures={failures} focusTargetId={cardId} onRetry={onRetry}/>;
   }
   if (status === 'unavailable') return <Badge role="status" tone="warn">unavailable</Badge>;
   const count = typeof value === 'number' ? formatIntAg(value) : value;
@@ -841,12 +846,11 @@ const MINIBAR_WIDTH = 50;
 const MINIBAR_HEIGHT = 20;
 
 function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const { Card } = window.UI;
   const data = readyData(state);
   const totalAgents = data?.meta?.total_agents ?? 0;
   const subText = data
     ? formatAgentCountAg(totalAgents)
-    : (window.UI.getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
+    : (getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
 
   // the sort lives on the column heads → the head's right cluster keeps only the fallback-order note, while there are rows to order
   const hasRows = (data?.agents ?? []).length > 0;
@@ -855,20 +859,20 @@ function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, 
     <div id={IDS.REGION_CARD.summary} className="min-w-0">
       <Card
         className="[&>.card-body]:max-h-none [&>.card-body]:overflow-y-visible"
-        isFlush={window.UI.hasRegionRows(state, data?.agents ?? [])}
+        isFlush={hasRegionRows(state, data?.agents ?? [])}
         title="Performance by agent"
         sub={subText}
         info={NOTE.NO_RECORD}
         infoLabel="How No record is counted"
         right={hasRows && (
-          <window.UI.Cluster gap="control-group">
+          <Cluster gap="control-group">
             <HealthMarkAg
               agents={getActionableAgentsAg(data?.agents)}
               failureByAgent={failureStatus === 'ready' ? failureByAgent : null}
               revisionState={revisionState}
               reviewByAgentState={reviewByAgentState}/>
             <SummarySortNoteAg note={getSummarySortNoteAg(sortBy, failureStatus)}/>
-          </window.UI.Cluster>
+          </Cluster>
         )}>
       <AgentSummaryBody
         failures={failures}
@@ -907,7 +911,6 @@ function getSummarySortKeyAg(sortBy, failureStatus) {
 
 // A sortable head's label is its sort button: the sorted column draws its arrow, the others the two-way icon.
 function SummarySortButtonAg({ label, isActive, direction, onClick }) {
-  const { Icon } = window.UI;
   const icon = !isActive ? 'arrow-up-down' : direction === 'ascending' ? 'arrow-up' : 'arrow-down';
   return (
     <button type="button" className="btn ghost sm tbl-sort" onClick={onClick}>
@@ -918,16 +921,16 @@ function SummarySortButtonAg({ label, isActive, direction, onClick }) {
 }
 
 function AgentSummaryBody({ failures, state, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="agent performance" minHeight={240}/>;
+    return <LoadingPlaceholder label="agent performance" minHeight={240}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.summary} region="agent performance" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.summary} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.summary} region="agent performance" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.summary} onRetry={onRetry}/>;
   }
   const agents = readyData(state)?.agents ?? [];
   if (agents.length === 0) {
-    return <window.UI.EmptyState message="No agent activity" hint={`None were recorded in the last ${days} days.`}/>;
+    return <EmptyState message="No agent activity" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   // pseudo-agents (subagent_stop_missing / unknown) are not sorted → split off into a collapsed footer at the bottom.
@@ -977,7 +980,6 @@ function getSummaryColumnsAg(sortKey, onSortChange) {
 }
 
 function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', onSortChange = () => {}, selectedAgent, onSelect, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const { Table, TableRow, TableCell } = window.UI;
   const [showPseudo, setShowPseudo] = useStateAg(false);
   const [activeIndex, setActiveIndex] = useStateAg(0);
   const [activePseudoIndex, setActivePseudoIndex] = useStateAg(0);
@@ -989,7 +991,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
     <AgentSummaryRow
       key={a.agent_id}
       view={view}
-      focusProps={window.UI.getRowFocusProps({
+      focusProps={getRowFocusProps({
         index,
         activeIndex: rowSet === agents ? activeIndex : activePseudoIndex,
         count: rowSet.length,
@@ -1015,7 +1017,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
       <>
         <TableRow view={view}>
           <TableCell view={view} kind="span">
-            <window.UI.DisclosureButton
+            <DisclosureButton
               isOpen={showPseudo}
               onToggle={() => setShowPseudo((v) => !v)}
               className="w-full text-left fs-meta"
@@ -1035,7 +1037,6 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
 }
 
 function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, trend, failure, overage, p95Scale = { cutSec: P95_AGENT.FLOOR, maxSec: null }, failureStatus = 'ready', trendStatus = 'ready' }) {
-  const { MiniBars, Bar, LOW_N_MIN, Icon, TONE_ICON, AgentName, TableRow, TableCell } = window.UI;
   // The non-actionable group splits in two — the synthetic sentinel is not 'legacy/deprecated' (CF6).
   const isSyntheticAgent = agent.agent_id === SYNTHETIC_SENTINEL_AGENT_ID;
   const isUnknownAgent = isNonActionableAgentAg(agent.agent_id);
@@ -1098,7 +1099,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view} isNumeric>{formatIntAg(runs)}</TableCell>
       <TableCell view={view} isNumeric title={`${noRecord.title} · ${formatInvocationsTitle(invocations, days)}`}>
-        {noRecord.count == null ? <window.UI.AbsentValue kind="none"/> : formatIntAg(noRecord.count)}
+        {noRecord.count == null ? <AbsentValue kind="none"/> : formatIntAg(noRecord.count)}
       </TableCell>
       <TableCell view={view} isNumeric title={successTitle}>
         <span className="inline-flex items-center justify-end gap-label-inline">
@@ -1109,7 +1110,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view} isNumeric title={failTitle}>
         {!isFailureRead ? (
-          <window.UI.AbsentValue kind="not-loaded" title={failTitle}/>
+          <AbsentValue kind="not-loaded" title={failTitle}/>
         ) : breakage.count > 0 ? (
           <span className="inline-flex items-baseline justify-end gap-label-inline">
             <FailShareGlyph tone={failTone} label={getFailShareLabel('failed')}/>
@@ -1117,7 +1118,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
             {blockedCount > 0 && <span className="fs-meta text-faint">{formatIntAg(blockedCount)} blocked</span>}
           </span>
         ) : (
-          <window.UI.AbsentValue kind="none"/>
+          <AbsentValue kind="none"/>
         )}
       </TableCell>
       <TableCell view={view}
@@ -1131,7 +1132,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
               <span className="sr-only">Too slow</span>
             </>
           )}
-          {p95Sec != null ? <span>{formatDurationSecAg(p95Sec)}</span> : <window.UI.AbsentValue kind="none"/>}
+          {p95Sec != null ? <span>{formatDurationSecAg(p95Sec)}</span> : <AbsentValue kind="none"/>}
         </span>
         {p95Sec != null && (
           <Bar
@@ -1143,11 +1144,11 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view}>
         {!isTrendRead ? (
-          <window.UI.AbsentValue kind="not-loaded" title={getNotLoadedTitleAg('7-day trend', trendStatus)}/>
+          <AbsentValue kind="not-loaded" title={getNotLoadedTitleAg('7-day trend', trendStatus)}/>
         ) : hasTrend ? (
           <MiniBars data={trend} w={MINIBAR_WIDTH} h={MINIBAR_HEIGHT} color="rgb(var(--data))" label={`${agent.agent_name} runs per day, last 7 days`}/>
         ) : (
-          <window.UI.AbsentValue kind="none" title="no 7-day daily success-rate breakdown"/>
+          <AbsentValue kind="none" title="no 7-day daily success-rate breakdown"/>
         )}
       </TableCell>
     </TableRow>
@@ -1179,7 +1180,6 @@ function getActivityWordAg(status) {
 
 // an error adds the table's 13px crit glyph before the same faint word
 function ActivityMark({ status, lastRunAt }) {
-  const { Icon, TONE_ICON } = window.UI;
   const word = getActivityWordAg(status);
   if (!word) return null;
   const title = lastRunAt ? `Last run ${formatRelativeTimeAg(lastRunAt)}` : undefined;
@@ -1213,7 +1213,7 @@ function LatencyBars({ agents }) {
         return (
           <div key={a.agent_id} className="fs-body">
             <div className="flex items-center gap-label mb-stack">
-              <window.UI.AgentName name={a.agent_name} className="flex-1 truncate"/>
+              <AgentName name={a.agent_name} className="flex-1 truncate"/>
               <span className="text-faint fs-meta tnum">P95 {formatDurationMsAg(p95)}</span>
             </div>
             <div
@@ -1254,7 +1254,6 @@ function AgentDetailDrawer({
   detailState, blockedState, recentState, trendByAgent, trendDates, failureByAgent,
   overageState, overageByAgent, days, onClose, onNav, onRetry, onDeleted,
 }) {
-  const { DetailSurface } = window.UI;
 
   // Derive the selected agent from the summary row — the primary source of every section. If not found, the header shows the id alone.
   const agent = (readyData(summaryState)?.agents ?? []).find((a) => a.agent_id === drawerAgent) || null;
@@ -1285,7 +1284,7 @@ function AgentDetailDrawer({
     [revisionState, reviewByAgentState],
   );
   const headerHealthEntry = healthRanking.find((a) => a.agent === drawerAgent) || null;
-  const headerHasSignal = !!headerHealthEntry && headerHealthEntry.totalRevisions >= window.UI.LOW_N_MIN;
+  const headerHasSignal = !!headerHealthEntry && headerHealthEntry.totalRevisions >= LOW_N_MIN;
 
   // DetailSurface names the dialog by this whole node → sr-only commas keep name, activity and health apart
   const title = (
@@ -1377,7 +1376,7 @@ function AgentDetailDrawer({
           onChange={setConfirmText}
         />
       ) : (
-        <window.UI.Stack gap="block">
+        <Stack gap="block">
           <AgentDrawerSection id={IDS.DRAWER_SECTION.overview} title="Overview">
             <AgentCircuitBreakerLine agent={agent} summaryState={summaryState}/>
             <AgentOverviewSection
@@ -1426,7 +1425,7 @@ function AgentDetailDrawer({
           <AgentDrawerSection id={IDS.DRAWER_SECTION.recent} title="Recent">
             <AgentRecentActivitySection recentState={recentState} days={days} onRetry={onRetry}/>
           </AgentDrawerSection>
-        </window.UI.Stack>
+        </Stack>
       )}
     </DetailSurface>
   );
@@ -1434,10 +1433,10 @@ function AgentDetailDrawer({
 
 // the dialog takes its name from the title → hyphens read out one by one, so the spoken form splits them into words
 function AgentDrawerNameAg({ name }) {
-  const words = window.UI.getAgentDisplayName(name).split('-').filter(Boolean).join(' ');
+  const words = getAgentDisplayName(name).split('-').filter(Boolean).join(' ');
   return (
     <span>
-      <span aria-hidden="true"><window.UI.AgentName name={name}/></span>
+      <span aria-hidden="true"><AgentName name={name}/></span>
       <span className="sr-only">{words}</span>
     </span>
   );
@@ -1446,7 +1445,6 @@ function AgentDrawerNameAg({ name }) {
 // Typed-name delete confirmation panel — a substate of the drawer body.
 // The footer commit button is enabled only on an exact full-name match (the footer owns the irreversible-action gate · input + disclosure here).
 function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange }) {
-  const { AlertCard, MachineString } = window.UI;
   const matches = value === agentName;
   return (
     <div className="space-y-block">
@@ -1488,10 +1486,9 @@ function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange
 // rendered as unavailable, never as "not suspended". A summary still loading or
 // failed is neither: the overview section below carries its skeleton / retry banner.
 function AgentCircuitBreakerLine({ agent, summaryState }) {
-  const { Badge } = window.UI;
   const breaker = agent ? agent.circuit_breaker : null;
 
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <div className="text-faint fs-meta" aria-busy="true">Checking circuit-breaker state…</div>;
   }
@@ -1520,7 +1517,6 @@ function AgentCircuitBreakerLine({ agent, summaryState }) {
 
 // the breaker marker's raw server stamp → the shared Day + time form, the full stamp on hover
 function SuspendedStampAg({ iso }) {
-  const { formatKstDateTime, formatKstFull } = window.UI;
   return <span title={formatKstFull(iso)}>{formatKstDateTime(iso)}</span>;
 }
 
@@ -1539,12 +1535,11 @@ function getBreakerLabel(breaker) {
 
 // an alarm read without its count → Not loaded, never a printed `undefined`
 function formatConsecutiveFails(count) {
-  if (!Number.isFinite(count)) return <window.UI.AbsentValue kind="not-loaded" title="The breaker reading carries no fail count"/>;
+  if (!Number.isFinite(count)) return <AbsentValue kind="not-loaded" title="The breaker reading carries no fail count"/>;
   return `${count} consecutive ${count === 1 ? 'fail' : 'fails'}`;
 }
 
 function AgentDrawerSection({ id, title, children }) {
-  const { SectionLabel, Stack } = window.UI;
   return (
     <section id={id}>
       <SectionLabel level={2}>{title}</SectionLabel>
@@ -1557,14 +1552,13 @@ function AgentDrawerSection({ id, title, children }) {
 // Called per section based on status, applied independently so one failed section does not blank another.
 
 function DrawerSectionSkeleton({ rows = 2, label }) {
-  const { LoadingPlaceholder } = window.UI;
   return <LoadingPlaceholder label={label} minHeight={rows * DRAWER_SKELETON_ROW_PX}/>;
 }
 
 function DrawerSectionEmpty({ message }) {
   return (
     <p className="fs-meta text-faint">
-      <window.UI.DayTokens>{message}</window.UI.DayTokens>
+      <DayTokens>{message}</DayTokens>
     </p>
   );
 }
@@ -1574,7 +1568,6 @@ function DrawerSectionEmpty({ message }) {
 // Shared by both badge sites (Overview hero · drawer header name-row) → single SoT for the verdict wording.
 //   shape/tone are owned by the shared Badge (role=status) — this wrapper only produces the verdict label+driver+index.
 function QualityHealthVerdictPill({ entry, hasSignal, failure, watchCut }) {
-  const { Badge } = window.UI;
   const verdict = getDrawerHealthVerdictAg(entry, hasSignal, failure, watchCut);
   return (
     <Badge role="status" tone={verdict.tone}>
@@ -1616,20 +1609,19 @@ function DrawerInfoRow({ label, value, title }) {
 // 1. Overview (hero) — identity + a single success-rate hero number (design #46399 §4.3).
 // The success rate appears only once in the whole panel (Performance's duplicate box retired) · the cost/model disclaimer moves to the section's end.
 function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
-  const { formatPctWithDenominator, Badge } = window.UI;
 
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="overview"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="overview" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.overview} onRetry={onRetry}/>;
+    return <RegionUnavailable source="overview" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.overview} onRetry={onRetry}/>;
   }
   if (!agent) {
     return <DrawerSectionEmpty message={`No summary row for ${drawerAgent} in this window.`}/>;
   }
 
-  const lastRun = agent.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <window.UI.AbsentValue kind="none"/>;
+  const lastRun = agent.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <AbsentValue kind="none"/>;
   const phaseLabel = agent.dual_phase ? 'dual-phase' : 'single-phase';
 
   // Single success-rate hero — same denominator formula as Performance (needs_context excluded).
@@ -1662,7 +1654,7 @@ function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
         )}
       </div>
 
-      <window.UI.DetailField label="Requires" value={agent.compatibility}/>
+      <DetailField label="Requires" value={agent.compatibility}/>
 
       {/* One config line — dual-phase + origin pill · an absent origin uses the dashed muted variant → quieter than present data */}
       <div className="flex items-center gap-list flex-wrap">
@@ -1689,7 +1681,7 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
     [revisionState, reviewByAgentState],
   );
 
-  const views = [revisionState, reviewByAgentState].map((state) => window.UI.getRegionView(state));
+  const views = [revisionState, reviewByAgentState].map((state) => getRegionView(state));
   const bothLoading = views.every((view) => view === 'loading');
   const bothError = views.every((view) => view === 'error');
   if (bothLoading) {
@@ -1697,7 +1689,7 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
   }
   if (bothError) {
     return (
-      <window.UI.RegionUnavailable
+      <RegionUnavailable
         source="quality signals"
         error={revisionState.error || reviewByAgentState.error}
         isBusy={Boolean(revisionState.busy || reviewByAgentState.busy)}
@@ -1712,7 +1704,6 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
     return <DrawerSectionEmpty message="No revision/review_flag signal for this agent."/>;
   }
 
-  const { Bar } = window.UI;
   const flagRatio = entry.reviewFlagRatio;
   const flagPct = formatPctAg(flagRatio * 100);
   // high-when-bad metric — a low ratio is neutral (no green needed), higher goes warn→crit.
@@ -1746,13 +1737,12 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
 // 2. Performance — RED-method single-agent view. The hero owns the success rate → the duplicate box here is retired.
 // runs/launches/needs-info/P95 2-col + latency p50/p95/p99 (the one allowed 3-up exception) + 7-day trend.
 function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyState, trendByAgent, trendDates, overageState, overageByAgent, onRetry }) {
-  const { TrendChart } = window.UI;
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="performance"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="performance" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
+    return <RegionUnavailable source="performance" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
   }
   if (!agent) {
     return <DrawerSectionEmpty message="No performance data for this agent in the window."/>;
@@ -1766,7 +1756,7 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
   const p95Sec = latency?.p95_ms != null ? Number(latency.p95_ms) / 1000 : null;
   // no P95 in a read latency payload → None; an unread payload → its loading look or Not loaded
   const p95Display = readyData(latencyState)
-    ? (p95Sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(p95Sec))
+    ? (p95Sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(p95Sec))
     : getUnreadValueAg(latencyState, 'response-time');
   const trend = trendByAgent ? trendByAgent.get(drawerAgent) : null;
   const hasTrend = Array.isArray(trend) && trend.length > 0;
@@ -1777,7 +1767,7 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
       {/* Single 2-col rhythm — success-rate box removed (owned by the hero). */}
       <div className="grid grid-cols-2 gap-block">
         <DetailMetric label="Total runs" value={formatIntAg(agent.runs)}/>
-        <DetailMetric label="Launches" value={invocations == null ? <window.UI.AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>
+        <DetailMetric label="Launches" value={invocations == null ? <AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>
         <DetailMetric label="Needs info" value={formatIntAg(needsContextCount)}/>
         <DetailMetric label="P95" value={p95Display}/>
         <DetailMetric label="Budget crossings" value={crossing.count}/>
@@ -1788,7 +1778,7 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
 
       {/* 7-day success-based trend — not rendered without data (no injected estimates). */}
       <div>
-        <div className="fs-meta text-faint mb-label">Runs per day · last <window.UI.NoWrap>7 days</window.UI.NoWrap></div>
+        <div className="fs-meta text-faint mb-label">Runs per day · last <NoWrap>7 days</NoWrap></div>
         {hasTrend ? (
           <TrendChart
             label={`${agent.agent_name || drawerAgent} runs per day`}
@@ -1812,12 +1802,11 @@ function getCrossingMetricsAg(overageState, overageByAgent, agentId) {
   }
   const overage = overageByAgent?.get(agentId);
   const count = overage ? overage.overage_count : 0;
-  return { count: formatIntAg(count), peak: count > 0 ? `${formatPctAg(overage.max_crossed_pct)} of budget` : <window.UI.AbsentValue kind="none"/> };
+  return { count: formatIntAg(count), peak: count > 0 ? `${formatPctAg(overage.max_crossed_pct)} of budget` : <AbsentValue kind="none"/> };
 }
 
 // a drawer value whose read has not landed: in flight → the loading look; failed → Not loaded, its cause on hover
 function getUnreadValueAg(state, source) {
-  const { getRegionView, getErrorCopy, LoadingPlaceholder, AbsentValue } = window.UI;
   if (getRegionView(state) === 'loading') return <LoadingPlaceholder label={source} className="justify-start"/>;
   const { sentence, detail } = getErrorCopy(state?.error, `the ${source} read`);
   return <AbsentValue kind="not-loaded" title={`${sentence} ${detail}`}/>;
@@ -1825,17 +1814,17 @@ function getUnreadValueAg(state, source) {
 
 // One latency p50/p95/p99 line — inline empty when unpaired (independent degrade inside Performance).
 function AgentLatencyRow({ latency, state, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={1} label="latency"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="latency" error={state.error} isBusy={state.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
+    return <RegionUnavailable source="latency" error={state.error} isBusy={state.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
   }
   if (!latency || (latency.p50_ms == null && latency.p95_ms == null && latency.p99_ms == null)) {
     return <DrawerSectionEmpty message="No paired response-time data (no Start↔Stop events)."/>;
   }
-  const fmt = (ms) => ms == null ? <window.UI.AbsentValue kind="none"/> : formatDurationMsAg(ms);
+  const fmt = (ms) => ms == null ? <AbsentValue kind="none"/> : formatDurationMsAg(ms);
   return (
     <div className="space-y-block">
       <div className="grid grid-cols-3 gap-block">
@@ -1877,12 +1866,12 @@ function AgentReliabilitySection({ agent, drawerAgent, failureByAgent, failureSt
 
 // (a) Breakages — failure-patterns (filtered) summary + reuses the existing MergedBreakageSection (fail/blocked keyword categories).
 function AgentReliabilityBreakages({ drawerAgent, failureByAgent, failureState, detailState, blockedState, days, onRetry }) {
-  const view = window.UI.getRegionView(failureState);
+  const view = getRegionView(failureState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={2} label="failures"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="failure patterns" error={failureState.error} isBusy={failureState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
+    return <RegionUnavailable source="failure patterns" error={failureState.error} isBusy={failureState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
   }
 
   const failure = failureByAgent ? failureByAgent.get(drawerAgent) : null;
@@ -1909,7 +1898,7 @@ function AgentReliabilityBreakages({ drawerAgent, failureByAgent, failureState, 
             </div>
             <DrawerInfoRow
               label="last breakage"
-              value={failure.last_breakage_at ? formatRelativeTimeAg(failure.last_breakage_at) : <window.UI.AbsentValue kind="none"/>}
+              value={failure.last_breakage_at ? formatRelativeTimeAg(failure.last_breakage_at) : <AbsentValue kind="none"/>}
               title={failure.last_breakage_at || undefined}
             />
             {topConcerns.length > 0 && (
@@ -1946,17 +1935,17 @@ function getConcernTextAg(raw) {
 
 // (b) Lifecycle — lifecycle-stats (agent_type filter) start/completed gap + duration distribution (collapsed into 1 mono line).
 function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry }) {
-  const view = window.UI.getRegionView(lifecycleState);
+  const view = getRegionView(lifecycleState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={2} label="lifecycle"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="lifecycle stats" error={lifecycleState.error} isBusy={lifecycleState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
+    return <RegionUnavailable source="lifecycle stats" error={lifecycleState.error} isBusy={lifecycleState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
   }
 
   // agent_type == agent_id == drawerAgent (current cycle convention).
   const row = (readyData(lifecycleState)?.rows ?? []).find((r) => r.agent_type === drawerAgent) || null;
-  const lastRun = agent?.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <window.UI.AbsentValue kind="none"/>;
+  const lastRun = agent?.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <AbsentValue kind="none"/>;
 
   if (!row) {
     return (
@@ -1970,7 +1959,6 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
     );
   }
 
-  const { BulletBar, Badge } = window.UI;
   const startCount = Number(row.start_count) || 0;
   const completedCount = Number(row.completed_count) || 0;
   const orphans = Math.max(0, startCount - completedCount);
@@ -1980,7 +1968,7 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
   // finished/started ratio — reuses orphanTone (leak severity) as the fill tone, adding shape to the BulletBar.
   const finishedRatio = startCount > 0 ? completedCount / startCount : 0;
 
-  const fmtDur = (sec) => sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(sec);
+  const fmtDur = (sec) => sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(sec);
 
   return (
     <div>
@@ -2014,12 +2002,12 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
 
 // 5. Recent activity — the latest per-agent outcomes fetched when the drawer opens (result dual-encoded).
 function AgentRecentActivitySection({ recentState, onRetry }) {
-  const view = window.UI.getRegionView(recentState);
+  const view = getRegionView(recentState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="recent activity"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="recent activity" error={recentState.error} isBusy={recentState.busy} focusTargetId={IDS.DRAWER_SECTION.recent} onRetry={onRetry}/>;
+    return <RegionUnavailable source="recent activity" error={recentState.error} isBusy={recentState.busy} focusTargetId={IDS.DRAWER_SECTION.recent} onRetry={onRetry}/>;
   }
   const rows = readyData(recentState)?.rows ?? [];
   if (rows.length === 0) {
@@ -2045,7 +2033,6 @@ function resultToneAg(result) {
 }
 
 function RecentActivityRow({ row }) {
-  const { Badge, Icon, TONE_ICON, MachineString } = window.UI;
   const revision = Number(row.revision_count) || 0;
   return (
     <div className="flex items-center justify-between gap-label min-h-[var(--row-h)] fs-body">
@@ -2070,14 +2057,13 @@ function RecentActivityRow({ row }) {
 // Combined fail/blocked sub-section — client merge of the 2 fail/blocked fetches by category.
 // Ratio denominator = fail+blocked summed (per-fetch pct is meaningless after summing → recomputed from counts).
 function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
-  const { Icon } = window.UI;
   const merged = useMemoAg(
     () => mergeBreakageReasons(readyData(detailState), readyData(blockedState)),
     [detailState, blockedState],
   );
 
-  const isLoading = [detailState, blockedState].some((s) => window.UI.getRegionView(s) === 'loading');
-  const firstError = [detailState, blockedState].find((s) => window.UI.getRegionView(s) === 'error');
+  const isLoading = [detailState, blockedState].some((s) => getRegionView(s) === 'loading');
+  const firstError = [detailState, blockedState].find((s) => getRegionView(s) === 'error');
 
   return (
     <div>
@@ -2090,7 +2076,7 @@ function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
       {isLoading ? (
         <DrawerSectionSkeleton rows={3} label="failure causes"/>
       ) : firstError ? (
-        <window.UI.RegionUnavailable source="failure causes" error={firstError.error} isBusy={firstError.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>
+        <RegionUnavailable source="failure causes" error={firstError.error} isBusy={firstError.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>
       ) : (
         <MergedBreakageBody merged={merged} days={days}/>
       )}
@@ -2099,7 +2085,6 @@ function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
 }
 
 function MergedBreakageBody({ merged, days }) {
-  const { EmptyState, MachineString } = window.UI;
   if (!merged || merged.total === 0) {
     return <EmptyState message="No failed or blocked tasks" hint={`None were recorded in the last ${days} days.`}/>;
   }
@@ -2175,12 +2160,11 @@ function SuccessRateMatrixRegion({ failures, state, days, onRetry }) {
 
 // non-table blocks of the flush fold → the card-pad inset the table's edge cells carry
 function MatrixInsetAg({ children }) {
-  return <div className="px-card-pad pb-card-pad"><window.UI.Stack gap="block">{children}</window.UI.Stack></div>;
+  return <div className="px-card-pad pb-card-pad"><Stack gap="block">{children}</Stack></div>;
 }
 
 // server SUCCESS_RATE_LIMIT saturated → rows cut, matrix incomplete · status = glyph + word, tone on the glyph only
 function MatrixRowLimitNote() {
-  const { Icon, TONE_ICON } = window.UI;
 
   return (
     <p className="inline-flex items-center gap-label-inline fs-meta text-dim" title="Server row limit hit — matrix incomplete. Shorten the time range for complete data.">
@@ -2197,17 +2181,17 @@ function SuccessRateMatrixBody({ failures, state, days, onRetry }) {
     [state],
   );
 
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <MatrixInsetAg><window.UI.LoadingPlaceholder label="success matrix" minHeight={280}/></MatrixInsetAg>;
+    return <MatrixInsetAg><LoadingPlaceholder label="success matrix" minHeight={280}/></MatrixInsetAg>;
   }
   if (view === 'error') {
-    return <MatrixInsetAg><window.UI.RegionFailure source={REGION_FEEDERS.success} region="success rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.successRates} onRetry={onRetry}/></MatrixInsetAg>;
+    return <MatrixInsetAg><RegionFailure source={REGION_FEEDERS.success} region="success rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.successRates} onRetry={onRetry}/></MatrixInsetAg>;
   }
 
   const notice = readyData(state)?.truncated === true && <MatrixRowLimitNote/>;
   if (matrix.agents.length === 0) {
-    return <MatrixInsetAg>{notice}<window.UI.EmptyState message="No success-rate events" hint={`None were recorded in the last ${days} days.`}/></MatrixInsetAg>;
+    return <MatrixInsetAg>{notice}<EmptyState message="No success-rate events" hint={`None were recorded in the last ${days} days.`}/></MatrixInsetAg>;
   }
   return <SuccessRateMatrixPanel matrix={matrix} notice={notice}/>;
 }
@@ -2224,16 +2208,16 @@ function SuccessRateMatrixPanel({ matrix, notice }) {
       <MatrixInsetAg>
         {notice}
         <SuccessRateOffTargetList rows={getOffTargetRowsAg(matrix)}/>
-        <window.UI.Cluster gap="control-group" className="items-center">
-          <window.UI.DisclosureButton
+        <Cluster gap="control-group" className="items-center">
+          <DisclosureButton
             isOpen={isOpen}
             onToggle={() => setOpen((v) => !v)}
             controls={MATRIX_FULL_ID}
             className="fs-meta"
             label={`Full matrix — ${agentCount} ${agentCount === 1 ? 'agent' : 'agents'} × ${TASK_TYPE_COLUMNS.length} task types`}
           />
-          <window.UI.CardInfo label="How the task-type matrix is counted"><SuccessRateLegend/></window.UI.CardInfo>
-        </window.UI.Cluster>
+          <CardInfo label="How the task-type matrix is counted"><SuccessRateLegend/></CardInfo>
+        </Cluster>
       </MatrixInsetAg>
       <div id={MATRIX_FULL_ID} hidden={!isOpen}>
         {isOpen && <SuccessRateMatrixTable matrix={matrix}/>}
@@ -2262,7 +2246,7 @@ function SuccessRateOffTargetRow({ agent, pairs }) {
       <span className="text-ink min-w-0 truncate" title={isUnknownAgent ? UNKNOWN_AGENT_TITLE : agent}>
         {isUnknownAgent
           ? <span className="text-dim">{UNKNOWN_AGENT_LABEL}</span>
-          : <window.UI.AgentName name={agent}/>}
+          : <AgentName name={agent}/>}
       </span>
       <ul aria-label={`${agent} off-target task types`} className="flex flex-wrap gap-control">
         {pairs.map(({ taskType, cell }) => <SuccessRateOffTargetPair key={taskType} taskType={taskType} cell={cell}/>)}
@@ -2299,7 +2283,7 @@ const MATRIX_STACK_BELOW_PX = MATRIX_AGENT_NAME_PX
 
 function SuccessRateMatrixTable({ matrix }) {
   return (
-    <window.UI.Table
+    <Table
       caption="Success rate per agent and task type"
       columns={MATRIX_COLUMNS}
       isHeadSticky
@@ -2309,7 +2293,6 @@ function SuccessRateMatrixTable({ matrix }) {
 }
 
 function SuccessRateMatrixRow({ view, agent, cells }) {
-  const { TableRow, TableCell } = window.UI;
   const isUnknownAgent = agent === UNKNOWN_AGENT_ID;
 
   return (
@@ -2317,7 +2300,7 @@ function SuccessRateMatrixRow({ view, agent, cells }) {
       <TableCell view={view} kind="row-header" title={isUnknownAgent ? UNKNOWN_AGENT_TITLE : agent}>
         {isUnknownAgent
           ? <span className="text-dim">{UNKNOWN_AGENT_LABEL}</span>
-          : <window.UI.AgentName name={agent}/>}
+          : <AgentName name={agent}/>}
       </TableCell>
       {TASK_TYPE_COLUMNS.map((c) => (
         <SuccessRateCell key={c.key} view={view} agent={agent} taskType={c.label} cell={cells[`${agent}|${c.key}`]}/>
@@ -2329,14 +2312,14 @@ function SuccessRateMatrixRow({ view, agent, cells }) {
 // ⓘ body of the task-type fold → glyph legend + counting method off the page
 function SuccessRateLegend() {
   return (
-    <window.UI.Stack gap="label" className="fs-meta text-dim">
-      <window.UI.Cluster gap="control-group" className="items-center">
+    <Stack gap="label" className="fs-meta text-dim">
+      <Cluster gap="control-group" className="items-center">
         <span className="text-faint">Legend</span>
         <LegendSwatch colorVar="--crit"  label={getFailShareLabel()}/>
-        <LegendSwatch colorVar="--data"  label={`below that, or n < ${window.UI.LOW_N_MIN}`}/>
-      </window.UI.Cluster>
+        <LegendSwatch colorVar="--data"  label={`below that, or n < ${LOW_N_MIN}`}/>
+      </Cluster>
       <p>n = passed + failed; reconstructed records and other results are left out, so it can sit below the ledger's count</p>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -2351,7 +2334,7 @@ function LegendSwatch({ colorVar, label }) {
 
 // rateDenominator = success + failure with reconstructed rows removed — never totalCount · low sample → no tone.
 function getCellFailShareTone(cell) {
-  if (!cell || cell.pooledRate === null || cell.rateDenominator < window.UI.LOW_N_MIN) return null;
+  if (!cell || cell.pooledRate === null || cell.rateDenominator < LOW_N_MIN) return null;
   return getFailShareTone(cell.failureCount, cell.rateDenominator);
 }
 
@@ -2359,18 +2342,18 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
   const cellProps = { view, textRole: 'meta', label: taskType, isNumeric: true };
 
   if (!cell || cell.totalCount === 0) {
-    return <window.UI.TableCell {...cellProps} title={`${agent} · ${taskType} — no data`}><window.UI.AbsentValue kind="none"/></window.UI.TableCell>;
+    return <TableCell {...cellProps} title={`${agent} · ${taskType} — no data`}><AbsentValue kind="none"/></TableCell>;
   }
   // denominator 0 (only non-success/fail results) → rate undefined — None, never a fabricated 0%
   if (cell.pooledRate === null) {
     return (
-      <window.UI.TableCell {...cellProps} title={`${agent} · ${taskType} — nothing conclusive to rate (no success/fail · ${cell.totalCount} total)`}>
-        <window.UI.AbsentValue kind="none"/> <span className="text-dim">· {cell.totalCount}</span>
-      </window.UI.TableCell>
+      <TableCell {...cellProps} title={`${agent} · ${taskType} — nothing conclusive to rate (no success/fail · ${cell.totalCount} total)`}>
+        <AbsentValue kind="none"/> <span className="text-dim">· {cell.totalCount}</span>
+      </TableCell>
     );
   }
 
-  const isLowSample = cell.rateDenominator < window.UI.LOW_N_MIN;
+  const isLowSample = cell.rateDenominator < LOW_N_MIN;
   const failShareTone = getCellFailShareTone(cell);
   const isCrit = failShareTone === 'crit';
   const isStacked = view?.isStacked ?? false;
@@ -2381,8 +2364,8 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
     (isCrit ? ` (${getFailShareLabel()} — check this pair)` : '');
 
   return (
-    <window.UI.TableCell {...cellProps}
-      title={`${agent} · ${taskType}\npooled ${formatPctAg(cell.pooledRate * 100)} (${cell.successCount}/${cell.rateDenominator})${isLowSample ? ` · small sample (n=${cell.rateDenominator} < ${window.UI.LOW_N_MIN})` : ''} · ${cell.totalCount} total${cell.reconstructed > 0 ? ` · ${cell.reconstructed} reconstructed excluded` : ''}`}
+    <TableCell {...cellProps}
+      title={`${agent} · ${taskType}\npooled ${formatPctAg(cell.pooledRate * 100)} (${cell.successCount}/${cell.rateDenominator})${isLowSample ? ` · small sample (n=${cell.rateDenominator} < ${LOW_N_MIN})` : ''} · ${cell.totalCount} total${cell.reconstructed > 0 ? ` · ${cell.reconstructed} reconstructed excluded` : ''}`}
       aria-label={ariaLabel}>
       {/* wide: sparkline over rate over sample, each unbroken → a column is as wide as its longest line · stacked: one inline fact, no sparkline */}
       <div className={isStacked ? 'inline-flex items-center gap-label-inline' : 'flex flex-col items-end gap-stack'}>
@@ -2392,10 +2375,10 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
           <span className="font-semibold">{formatPctAg(cell.pooledRate * 100, 0)}</span>
         </div>
         <div className="text-dim whitespace-nowrap">
-          {isLowSample ? <window.UI.LowSampleMark n={cell.rateDenominator}/> : `n=${cell.rateDenominator}`}
+          {isLowSample ? <LowSampleMark n={cell.rateDenominator}/> : `n=${cell.rateDenominator}`}
         </div>
       </div>
-    </window.UI.TableCell>
+    </TableCell>
   );
 }
 
@@ -2436,21 +2419,21 @@ function TopNFailingAgentsCard({ failures, state, days, onRetry, failureByAgent 
     () => buildTopNFailing(readyData(state)?.rows ?? [], Number.POSITIVE_INFINITY),
     [state],
   );
-  const { rows, hiddenCount } = window.UI.getSlotRows(failingPairs, PAIRED_CARD_SIZE);
+  const { rows, hiddenCount } = getSlotRows(failingPairs, PAIRED_CARD_SIZE);
 
   // Denominator = the agent × task-type pairs actually measured in the window.
   return (
     <div id={IDS.REGION_CARD.failingPairs} className="min-w-0">
-      <window.UI.Card
+      <Card
         size={PAIRED_CARD_SIZE}
         title="Most-failing pairs"
         sub={getFailingPairsSub(state.status, failingTotal, measuredPairs, days)}
-        isFlush={window.UI.hasRegionRows(state, failingPairs)}
+        isFlush={hasRegionRows(state, failingPairs)}
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={failingPairs.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
         )}>
         <TopNFailingAgentsBody failures={failures} state={state} days={days} onRetry={onRetry} pairs={isShowingAll ? failingPairs : rows} failureByAgent={failureByAgent}/>
-      </window.UI.Card>
+      </Card>
     </div>
   );
 }
@@ -2470,21 +2453,21 @@ function getFailingPairsSub(status, failingTotal, measuredCount, days) {
 function PairedCardFootAg({ total, isShowingAll, onToggle }) {
   return (
     <button type="button" className="btn ghost sm ml-auto shrink-0" aria-expanded={isShowingAll} onClick={onToggle}>
-      {isShowingAll ? `Show top ${window.UI.CARD_SLOTS[PAIRED_CARD_SIZE].rowCount}` : `Show all ${total}`}
+      {isShowingAll ? `Show top ${CARD_SLOTS[PAIRED_CARD_SIZE].rowCount}` : `Show all ${total}`}
     </button>
   );
 }
 
 function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureByAgent }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="most-failing pairs" minHeight={200}/>;
+    return <LoadingPlaceholder label="most-failing pairs" minHeight={200}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
   }
   if (pairs.length === 0) {
-    return <window.UI.EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`} hint="Every pair is above that rate."/>;
+    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`} hint="Every pair is above that rate."/>;
   }
 
   return <TopNFailingAgentsTable pairs={pairs} failureByAgent={failureByAgent} days={days}/>;
@@ -2499,12 +2482,12 @@ function getPairOutcomesHref(pair, days) {
 function resolveLastBreakage(pair, failureByAgent) {
   const serverTs = failureByAgent?.get(pair.agent)?.last_breakage_at;
   if (serverTs) {
-    return { text: formatRelativeTimeAg(serverTs), title: `Last failure (fail+blocked) ${window.UI.formatKstFull(serverTs)}`, fromServer: true };
+    return { text: formatRelativeTimeAg(serverTs), title: `Last failure (fail+blocked) ${formatKstFull(serverTs)}`, fromServer: true };
   }
   if (pair.lastFailureDate) {
-    return { text: window.UI.formatKstDay(pair.lastFailureDate), title: `Last fail event_date (client-derived · blocked not included) ${pair.lastFailureDate}`, fromServer: false };
+    return { text: formatKstDay(pair.lastFailureDate), title: `Last fail event_date (client-derived · blocked not included) ${pair.lastFailureDate}`, fromServer: false };
   }
-  return { text: window.UI.EMPTY_VALUE_TEXT, title: 'no failure data', fromServer: false };
+  return { text: EMPTY_VALUE_TEXT, title: 'no failure data', fromServer: false };
 }
 
 // thead column driver — only alignment / width / label differ; the sticky style is shared.
@@ -2517,8 +2500,7 @@ const TOPN_FAILING_COLUMNS = [
 ];
 
 function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
-  const { Table, TableRow, TableCell } = window.UI;
-  const lowN = window.UI.LOW_N_MIN;
+  const lowN = LOW_N_MIN;
   const solidPairs = pairs.filter((p) => p.rateDenominator >= lowN);
   const lowPairs = pairs.filter((p) => p.rateDenominator < lowN);
 
@@ -2529,7 +2511,7 @@ function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
       <TableRow view={view} key={`${p.agent}|${p.task_type}`}>
         <TableCell view={view} className="text-ink truncate" style={{ maxWidth: 160 }} title={`Open ${p.agent} · ${p.task_type} in Task results`}>
           <a className="inline-target max-w-full underline decoration-dotted" href={getPairOutcomesHref(p, days)}>
-            <window.UI.AgentName name={p.agent} className="truncate"/>
+            <AgentName name={p.agent} className="truncate"/>
           </a>
         </TableCell>
         <TableCell view={view} textRole="meta" className="text-dim">
@@ -2538,8 +2520,8 @@ function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
         <TableCell view={view}
           isNumeric
           title={`pooled passed ${p.successCount} / (passed+failed) ${p.rateDenominator} · ${p.totalCount} total${isLowSample ? ` · small sample (n=${p.rateDenominator} < ${lowN})` : ''}`}>
-          {window.UI.formatPctWithDenominator(p.successCount, p.rateDenominator)}
-          {isLowSample && <window.UI.LowSampleMark n={p.rateDenominator}/>}
+          {formatPctWithDenominator(p.successCount, p.rateDenominator)}
+          {isLowSample && <LowSampleMark n={p.rateDenominator}/>}
         </TableCell>
         <TableCell view={view}
           isNumeric
@@ -2613,16 +2595,16 @@ const QH_TIMELINE = Object.freeze({
 });
 
 function QualityHealthTimeline({ failures, state, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="review_flag timeline" minHeight={260}/>;
+    return <LoadingPlaceholder label="review_flag timeline" minHeight={260}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.review} region="review_flag data" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.reviewFlags} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.review} region="review_flag data" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.reviewFlags} onRetry={onRetry}/>;
   }
   const rows = readyData(state)?.rows ?? [];
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No review flags" hint="No agent is flagged for review."/>;
+    return <EmptyState message="No review flags" hint="No agent is flagged for review."/>;
   }
 
   const chartRows = rows.map((r) => ({
@@ -2654,13 +2636,13 @@ function QualityHealthTimelineChart({ rows }) {
   const ratePoints = rows.map((r) => ({ label: r.fullDate, value: r.review_flag_ratio_pct }));
 
   return (
-    <div style={REVIEW_FLAG_CHART_STYLE} {...window.UI.getChartImageProps('Daily flagged rate', ratePoints, formatPctAg)}>
+    <div style={REVIEW_FLAG_CHART_STYLE} {...getChartImageProps('Daily flagged rate', ratePoints, formatPctAg)}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={rows} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="rgb(var(--line))" strokeDasharray="3 3" vertical={false}/>
           <XAxis
             dataKey="date"
-            {...window.UI.getChartXAxisProps(rows.map((row) => row.date))}
+            {...getChartXAxisProps(rows.map((row) => row.date))}
             axisLine={{ stroke: 'rgb(var(--line))' }}
             tickLine={false}
           />
@@ -2783,22 +2765,22 @@ function LifecycleStatsCard({ failures, state, days, onSelect, onRetry }) {
     ? getOrphanTotalAg(readyRows)
     : 0;
   const lifecycleRows = useMemoAg(() => getLifecycleRowsAg(readyRows), [state]);
-  const { rows, hiddenCount } = window.UI.getSlotRows(lifecycleRows, PAIRED_CARD_SIZE);
+  const { rows, hiddenCount } = getSlotRows(lifecycleRows, PAIRED_CARD_SIZE);
 
   return (
     <div id={IDS.REGION_CARD.lifecycle} className="min-w-0">
-      <window.UI.Card
+      <Card
         size={PAIRED_CARD_SIZE}
         title="No completion record"
-        sub={totalOrphans > 0 && <window.UI.HeadStatus tone="warn">{formatIntAg(totalOrphans)} unfinished</window.UI.HeadStatus>}
-        isFlush={window.UI.hasRegionRows(state, lifecycleRows)}
+        sub={totalOrphans > 0 && <HeadStatus tone="warn">{formatIntAg(totalOrphans)} unfinished</HeadStatus>}
+        isFlush={hasRegionRows(state, lifecycleRows)}
         info={NOTE.UNFINISHED}
         infoLabel="How Unfinished is counted"
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={lifecycleRows.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
         )}>
         <LifecycleStatsBody failures={failures} state={state} days={days} rows={isShowingAll ? lifecycleRows : rows} onSelect={onSelect} onRetry={onRetry}/>
-      </window.UI.Card>
+      </Card>
     </div>
   );
 }
@@ -2811,15 +2793,15 @@ function getLifecycleRowsAg(rows) {
 }
 
 function LifecycleStatsBody({ failures, state, days, rows, onSelect, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="lifecycle stats" minHeight={260}/>;
+    return <LoadingPlaceholder label="lifecycle stats" minHeight={260}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.lifecycle} region="lifecycle stats" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.lifecycle} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.lifecycle} region="lifecycle stats" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.lifecycle} onRetry={onRetry}/>;
   }
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No lifecycle events" hint={`None were recorded in the last ${days} days.`}/>;
+    return <EmptyState message="No lifecycle events" hint={`None were recorded in the last ${days} days.`}/>;
   }
   return <LifecycleStatsTable rows={rows} onSelect={onSelect}/>;
 }
@@ -2834,7 +2816,6 @@ const LIFECYCLE_COLUMNS = [
 ];
 
 function LifecycleStatsTable({ rows, onSelect }) {
-  const { Table } = window.UI;
   const [activeIndex, setActiveIndex] = useStateAg(0);
   // a row with no completion has nothing for the drawer to show → out of the roving order
   const openable = rows.filter((r) => (Number(r.completed_count) || 0) > 0);
@@ -2847,7 +2828,7 @@ function LifecycleStatsTable({ rows, onSelect }) {
         view={view}
         row={r}
         onSelect={index < 0 ? null : onSelect}
-        focusProps={index < 0 ? null : window.UI.getRowFocusProps({
+        focusProps={index < 0 ? null : getRowFocusProps({
           index, activeIndex, count: openable.length, onActivate: () => onSelect(r.agent_type), onActiveChange: setActiveIndex,
         })}
       />
@@ -2864,7 +2845,6 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
   const orphanRatio = startCount > 0 ? orphanCount / startCount : 0;
   const orphanTone = orphanRatioTone(orphanRatio);
   const p95Sec = row.p95_duration_sec == null ? null : Number(row.p95_duration_sec);
-  const { StatusDot, TableRow, TableCell } = window.UI;
 
   const handleClick = onSelect ? () => onSelect(row.agent_type) : undefined;
 
@@ -2877,7 +2857,7 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
       title={`${row.agent_type} — start ${startCount} · stop ${formatIntAg(row.stop_count)} · completed ${completedCount} · orphan ${orphanCount} (${formatPctAg(orphanRatio * 100)})`}>
       <TableCell view={view} className="text-ink truncate" style={{ maxWidth: 160 }}>
         <span className="flex items-center gap-label-inline">
-          <window.UI.AgentName name={row.agent_type} className="truncate"/>
+          <AgentName name={row.agent_type} className="truncate"/>
         </span>
       </TableCell>
       <TableCell view={view} isNumeric textRole="meta" className="text-dim">{formatIntAg(startCount)}</TableCell>
@@ -2887,7 +2867,7 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
         {orphanCount > 0 ? `${formatIntAg(orphanCount)} · ${formatPctAg(orphanRatio * 100, 0)}` : '0'}
       </TableCell>
       <TableCell view={view} isNumeric textRole="meta" className="text-dim">
-        {p95Sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(p95Sec)}
+        {p95Sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(p95Sec)}
       </TableCell>
     </TableRow>
   );
@@ -2910,7 +2890,7 @@ const tooltip = {
 
 async function fetchJsonAg(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
@@ -2954,7 +2934,6 @@ function formatDeleteFailureAg(data) {
 
 // the controller doubles as the request identity the region atoms settle on — one per region per wave
 function runFetchAg(url, request, setter) {
-  const { putRegionData, putRegionFailure } = window.UI;
   setter((state) => putRegionRequestAg(state, url, request));
   return fetchJsonAg(url, request.signal)
     .then((data) => setter((state) => putRegionData(state, request, data)))
@@ -2963,7 +2942,6 @@ function runFetchAg(url, request, setter) {
 
 // a new key (period or agent change) drops the held payload; a refresh of the same key keeps it on screen
 function putRegionRequestAg(state, key, request) {
-  const { INITIAL_REGION_STATE, putRegionRequest } = window.UI;
   return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
@@ -3110,7 +3088,7 @@ function buildTopNFailing(rows, limit) {
   }
 
   // solid samples rank first → the limit never drops a real signal for a worse small sample
-  const lowN = window.UI.LOW_N_MIN;
+  const lowN = LOW_N_MIN;
   failingPairs.sort((a, b) => (Number(a.rateDenominator < lowN) - Number(b.rateDenominator < lowN)) || (a.pooledRate - b.pooledRate));
   return { failingPairs: failingPairs.slice(0, limit), failingTotal: failingPairs.length, measuredPairs };
 }
@@ -3243,8 +3221,8 @@ function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
   }
   // low-N floor (DF-29) — agents with an outcome sample (total occurrences) < LOW_N_MIN have an unreliable ratio → excluded from ranking
   // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate ·
-  // falls back to 3 under test isolation (window.UI undefined).
-  const lowNMin = Number(window.UI && window.UI.LOW_N_MIN) || 3;
+  // falls back to 3 under test isolation (no LOW_N_MIN on the ui.jsx object a test hands in).
+  const lowNMin = Number(LOW_N_MIN) || 3;
   const ranked = agentMetrics.filter((m) => m.totalRevisions >= lowNMin);
   ranked.sort((a, b) => a.healthIndex - b.healthIndex);
 
@@ -3299,24 +3277,23 @@ function nullableNumber(value) {
 }
 
 // Delegates to the shared formatter (ui.jsx SoT) — local reimplementation dropped
-const formatIntAg = window.UI.formatInt;
-const formatPctAg = window.UI.formatPct;
-const formatDecimalAg = window.UI.formatDecimal;
-const formatRelativeTimeAg = window.UI.formatRelativeTime;
+const formatIntAg = formatInt;
+const formatPctAg = formatPct;
+const formatDecimalAg = formatDecimal;
+const formatRelativeTimeAg = formatRelativeTime;
 
 // Tone / formatting helpers
 
 // One Agents rate scale — the shared breakage crit step over a surface's own failed count; steady state stays neutral.
 // Low-N guard stays at each call site.
 function getFailShareTone(failedCount, denominator) {
-  const { outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   return outcomeShareTone(failedCount, denominator, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit');
 }
 
 // a rate alone — its passed ÷ denominator fraction stays in the cell's tooltip
 function formatRateAg(numerator, denominator) {
   const den = Number(denominator);
-  if (!Number.isFinite(den) || den <= 0) return window.UI.EMPTY_VALUE_TEXT;
+  if (!Number.isFinite(den) || den <= 0) return EMPTY_VALUE_TEXT;
   return formatPctAg(((Number(numerator) || 0) / den) * 100, 1);
 }
 
@@ -3326,24 +3303,23 @@ function getSummaryRateAg(agent) {
   const needsContextCount = Number(agent.needs_context_count) || 0;
   const denominator = Math.max(0, (Number(agent.runs) || 0) - needsContextCount);
   const numerator = Math.round((successPct / 100) * denominator);
-  const isLowSample = denominator > 0 && denominator < window.UI.LOW_N_MIN;
+  const isLowSample = denominator > 0 && denominator < LOW_N_MIN;
   const tone = denominator === 0 || isLowSample ? null : getFailShareTone(denominator - numerator, denominator);
   return { successPct, needsContextCount, denominator, numerator, isLowSample, tone };
 }
 
 // success side of the same crit step → the rate Most-failing pairs names, so its copy and the matrix glyph share one boundary
 function getOffTargetRateLabelAg() {
-  return formatPctAg((1 - window.UI.OUTCOME_BREAKAGE_CRIT_SHARE) * 100);
+  return formatPctAg((1 - OUTCOME_BREAKAGE_CRIT_SHARE) * 100);
 }
 
 function getFailShareLabel(outcome = 'failed or blocked') {
-  return `${outcome} ≥ ${formatPctAg(window.UI.OUTCOME_BREAKAGE_CRIT_SHARE * 100)}`;
+  return `${outcome} ≥ ${formatPctAg(OUTCOME_BREAKAGE_CRIT_SHARE * 100)}`;
 }
 
 // Tone rides a glyph beside the success numeral, never the numeral itself.
 function FailShareGlyph({ tone, label = getFailShareLabel() }) {
   if (tone !== 'crit') return null;
-  const { Icon, TONE_ICON } = window.UI;
 
   return (
     <span className="text-crit inline-flex items-center" title={label}>
@@ -3389,7 +3365,7 @@ function getP95ScaleAg(agents) {
 // Failed-or-blocked share → tone KEY for its glyph and bar — the one Agents rate scale over the agent's outcomes (population = count ÷ rate).
 function failureTone(count, rate) {
   const population = count > 0 && rate > 0 ? Math.round(count / rate) : 0;
-  if (population < window.UI.LOW_N_MIN) return 'neutral';
+  if (population < LOW_N_MIN) return 'neutral';
   return getFailShareTone(count, population) === 'crit' ? 'crit' : 'neutral';
 }
 
@@ -3432,10 +3408,10 @@ function orphanRatioTone(ratio) {
 }
 
 // duration_sec → humanised (≥60s "Mm Ss") — delegates to the shared formatDuration (ui.jsx SoT), lifecycle p95 display.
-const formatDurationSecAg = (sec) => window.UI.formatDuration(sec);
+const formatDurationSecAg = (sec) => formatDuration(sec);
 
 // latency_ms → humanised (<1s "NNNms" · ≥60s "Mm Ss") — delegates to the shared formatDuration('ms'), p50/p95/p99 display.
-const formatDurationMsAg = (ms) => window.UI.formatDuration(ms, 'ms');
+const formatDurationMsAg = (ms) => formatDuration(ms, 'ms');
 
 // Last seven reported dates, oldest first — shared by the series map and the drawer's day labels.
 function getTrendDates(rows) {
