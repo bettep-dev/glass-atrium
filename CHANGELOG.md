@@ -44,9 +44,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `scripts/bench-hook-dispatch.sh` times both wirings on the machine it runs on.
 - `ATRIUM_QUEUE_CHECK_BUDGET_S` sets the queue turn-end check's time budget
   (1 to 30 seconds, default 3) for heavily loaded hosts.
-- `[hooks] scope_rules = "reference"` in `config.toml` gives a spawned agent an
-  index of its rule documents (path, purpose, when to read) plus each document's
-  core sections instead of the full text; the default `inline` is unchanged.
+- `[hooks] scope_rules` in `config.toml` chooses how a spawned agent receives
+  its rule documents: `"reference"` (an index with each document's path, purpose
+  and when to read it, plus each document's core sections) or `"inline"` (the
+  full text). `glass-atrium doctor` names the mode in force and where it is set.
 - `glass-atrium update` refuses, before any file changes (exit 20), a release
   whose migration drops or renames what the running monitor reads, unless that
   migration is the contract half of an expand → contract pair whose expand half
@@ -54,6 +55,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- A spawned agent receives its scope rules by reference by default: about
+  14,000 UTF-16 units for an implementation agent in place of about 80,000. It
+  applies at the next spawn after `glass-atrium update`, with no re-wire and no
+  new session, to every `config.toml` that has no `scope_rules` key. The updater
+  leaves the key as it finds it, so a file that already carries
+  `scope_rules = "inline"` under `[hooks]` (written by a development build that
+  shipped that line, or by you) keeps the full text: change the line to
+  `scope_rules = "reference"` or delete it to switch. A value that is neither
+  mode delivers the full text and is reported by `glass-atrium doctor`.
 - The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
   that room drops below 500 units or when a README states a different size.
