@@ -49,12 +49,16 @@ before(async () => {
   await page.addScriptTag({ content: dompurifyBundle });
   await page.addScriptTag({ content: mermaidBundle });
   // the shipped sink and its config, evaluated in the page's global scope
-  await page.evaluate(({ config, sink, sanitize }) => {
+  const sink = String(viewer.getDiagramMarkupCD);
+  // the screen imports its config from ui.js, and the loader compiles that import to reads of one object →
+  // the page has no module loader, so the sink gets that object under the name its compiled text reads
+  const uiName = /\b(\w+)\.SANITIZE_CONFIG\b/.exec(sink)?.[1];
+  assert.ok(uiName !== undefined, "getDiagramMarkupCD no longer reads SANITIZE_CONFIG from ui.js");
+  await page.evaluate(({ config, sink, sanitize, uiName }) => {
     const g = globalThis as unknown as Record<string, unknown> & { mermaid: { initialize: (c: unknown) => void } };
     g.mermaid.initialize({ ...config, layout: "dagre" });
-    g.UI = { SANITIZE_CONFIG: sanitize };
-    g.getDiagramMarkupCD = (0, eval)(`(${sink})`);
-  }, { config: evaluateMermaidConfig(), sink: String(viewer.getDiagramMarkupCD), sanitize: (ui.UI as { SANITIZE_CONFIG: unknown }).SANITIZE_CONFIG });
+    g.getDiagramMarkupCD = new Function(uiName, `return (${sink});`)({ SANITIZE_CONFIG: sanitize });
+  }, { config: evaluateMermaidConfig(), sink, sanitize: (ui.UI as { SANITIZE_CONFIG: unknown }).SANITIZE_CONFIG, uiName });
 });
 
 after(async () => {
