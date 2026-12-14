@@ -14,6 +14,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -167,7 +168,8 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   outCtx.globalThis = outCtx;
   vm.createContext(outCtx);
-  vm.runInContext(await transform(OUTCOMES_SRC, "esm"), outCtx);
+  // the screen imports from ui.js → the shared helper answers that import with window.UI and keeps top-level names
+  vm.runInContext(await transformClientScript(OUTCOMES_SRC), outCtx);
   return outCtx as unknown as OutcomesHelpers;
 }
 
