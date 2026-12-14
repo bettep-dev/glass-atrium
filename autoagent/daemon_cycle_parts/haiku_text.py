@@ -273,7 +273,7 @@ def flatten_log_field(value: object, *, default: str = "") -> str:
 
 # Transient-infra detection patterns. A non-zero CLI exit (or a timeout) whose
 # output exhibits a TRANSIENT signature — Overloaded / HTTP 529 / connection reset
-# / temporary unavailability — is an ephemeral infra blip (the fixed 04:30 KST run
+# / temporary unavailability — is an ephemeral infra blip (the fixed 04:30 run
 # coincides with a backend overload window). Unlike quota / budget-too-low (which
 # are FUTILE to retry — the cap is real), a transient failure is recoverable by a
 # short bounded backoff retry → parse_mode='transient-overload' on exhaustion →

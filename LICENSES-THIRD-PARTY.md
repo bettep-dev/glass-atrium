@@ -2,7 +2,7 @@
 
 Glass Atrium is licensed under the [MIT License](LICENSE). This document records the
 license of every production dependency and its compatibility verdict against MIT
-distribution (roadmap task T51). Audit date: 2026-11-26.
+distribution. Audit date: 2026-11-26.
 
 ## Verdict
 

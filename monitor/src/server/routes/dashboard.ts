@@ -175,7 +175,7 @@ async function handleKpi(
       last_1h_fail_count: bigintToNumber(fail.last_1h_fail_count),
       fail_count_24h: bigintToNumber(fail.fail_count_24h),
       blocked_count_24h: bigintToNumber(fail.blocked_count_24h),
-      // True UTC instant (KST wall-clock converted in SQL) — client renders via formatKst*.
+      // True UTC instant (bucket-zone wall-clock converted in SQL) — client renders via formatKst*.
       last_etl_at: cost.last_etl_at === null ? null : cost.last_etl_at.toISOString(),
       today_session_count: bigintToNumber(cost.today_session_count),
       yesterday_session_count: bigintToNumber(cost.yesterday_session_count),

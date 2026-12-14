@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared PG dual-write helper for Claude Code hooks (Phase 1 migration).
+"""Shared PG dual-write helper for Claude Code hooks.
 
 Used by cost-tracker.sh and agent-tracker.sh to perform the PG INSERT step
 of the dual-write pattern. The jsonl append remains the responsibility of

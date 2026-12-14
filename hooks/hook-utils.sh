@@ -65,10 +65,123 @@ hook_read_input() {
   fi
 }
 
+# Field snapshot — the per-event dispatcher (hooks/lib/hook-dispatch.sh → hook_dispatch_write_snapshot)
+# parses the payload once and leaves, in a private directory named by GA_HOOK_FIELD_SNAPSHOT, what the
+# extractors below would print for it. A hook the dispatcher started then gets its fields with shell
+# builtins, no interpreter start. Directory layout:
+#   payload   the payload text the dispatcher parsed (what `$(cat)` yields: no NUL, no trailing newline)
+#   env       LC_ALL, LC_CTYPE, LANG and PATH of the parse: the locale sets the interpreter's stdio
+#             encoding and error mode, PATH says which python3 it is (_hook_snapshot_env)
+#   meta      "1 <d|n> <0|1>": layout version · tool_input is an object (d) or not (n) · tool_name is a
+#             string or absent (1); then the top-level and the tool_input key lists, space-padded
+#   f.<key>   one top-level value; t.<key> one tool_input value. Line 1 is "<flag> <count>": flag 1 =
+#             every extractor prints these bytes, 2 = hook_get_input_fields prints something else
+#             (a character its plain stdout cannot encode), 0 = the value is not stored (a NUL inside,
+#             or str() failed); count = trailing newlines cut from the value, which follows as written
+#             with errors="backslashreplace". An upper-case letter in <key> is stored as "-<letter>",
+#             so two keys that differ only in case stay two files on a case-insensitive file system.
+#   ready     empty; written last
+# Only keys of 1-64 characters from [A-Za-z0-9_] are stored or looked up, and no snapshot exists for
+# a payload that is not a JSON object. Anything the snapshot cannot answer exactly — an unset variable,
+# a directory that is missing, not this user's or not ready, another locale or PATH, a payload that
+# differs by one byte, another key shape, a flag-0 value — is answered by the extractor's own parse,
+# as before.
+
+# Sets _HOOK_SNAP_ENV to the settings an extractor's own interpreter run depends on, one per line.
+_hook_snapshot_env() {
+  _HOOK_SNAP_ENV="${LC_ALL:-}"$'\n'"${LC_CTYPE:-}"$'\n'"${LANG:-}"$'\n'"${PATH:-}"
+}
+
+# Returns 0 when the snapshot answers for payload text $1, with _HOOK_SNAP_DIR, _HOOK_SNAP_TI (d|n),
+# _HOOK_SNAP_TOOL (0|1) and the two key lists set. `[ = ]`, not `[[ == ]]`: the caller's nocasematch
+# must not make two payloads equal.
+_hook_snapshot_open() {
+  local dir="${GA_HOOK_FIELD_SNAPSHOT:-}" ver="" kind="" tool="" rest="" top="" sub="" sig="" stored=""
+  [[ -n "${dir}" && -d "${dir}" && -O "${dir}" && -f "${dir}/ready" ]] || return 1
+  [[ -r "${dir}/meta" && -r "${dir}/env" && -r "${dir}/payload" ]] || return 1
+  {
+    IFS=' ' read -r ver kind tool rest || return 1
+    IFS= read -r top || return 1
+    IFS= read -r sub || return 1
+  } 2>/dev/null <"${dir}/meta"
+  [[ "${ver}" == "1" && -z "${rest}" ]] || return 1
+  [[ "${kind}" == "d" || "${kind}" == "n" ]] || return 1
+  [[ "${tool}" == "0" || "${tool}" == "1" ]] || return 1
+  IFS= read -r -d '' sig 2>/dev/null <"${dir}/env" || true
+  _hook_snapshot_env
+  # shellcheck disable=SC2292  # byte-exact on purpose, see above
+  [ "${sig}" = "${_HOOK_SNAP_ENV}" ] || return 1
+  IFS= read -r -d '' stored 2>/dev/null <"${dir}/payload" || true
+  # shellcheck disable=SC2292
+  [ "${stored}" = "${1}" ] || return 1
+  _HOOK_SNAP_DIR="${dir}"
+  _HOOK_SNAP_TI="${kind}"
+  _HOOK_SNAP_TOOL="${tool}"
+  _HOOK_SNAP_TOP="${top}"
+  _HOOK_SNAP_SUB="${sub}"
+  return 0
+}
+
+# Looks key $2 up in scope $1 (f = top level, t = tool_input) of the snapshot _hook_snapshot_open
+# accepted. Returns 0 with _HOOK_SNAP_FLAG (1, 2, or "-" for a key the payload does not hold),
+# _HOOK_SNAP_VAL (the value without its trailing newlines) and _HOOK_SNAP_NL (how many were cut);
+# 1 when the snapshot cannot answer for this key. Characters are checked by code point, so neither
+# the locale's collation nor nocasematch widens the accepted set.
+_hook_snapshot_lookup() {
+  local scope="${1}" key="${2}" name="" c="" n=0 i keys flag="" nl="" rest="" val=""
+  ((${#key} >= 1 && ${#key} <= 64)) || return 1
+  for ((i = 0; i < ${#key}; i++)); do
+    c="${key:i:1}"
+    printf -v n '%d' "'${c}" 2>/dev/null || return 1
+    if ((n >= 97 && n <= 122)) || ((n >= 48 && n <= 57)) || ((n == 95)); then
+      name+="${c}"
+    elif ((n >= 65 && n <= 90)); then
+      name+="-${c}"
+    else
+      return 1
+    fi
+  done
+  _HOOK_SNAP_FLAG="-"
+  _HOOK_SNAP_VAL=""
+  _HOOK_SNAP_NL=0
+  if [[ "${scope}" == "t" ]]; then
+    [[ "${_HOOK_SNAP_TI}" == "d" ]] || return 0
+    keys="${_HOOK_SNAP_SUB}"
+  else
+    keys="${_HOOK_SNAP_TOP}"
+  fi
+  # not listed (under nocasematch: not listed in any case) → the payload has no such key
+  [[ "${keys}" == *" ${key} "* ]] || return 0
+  {
+    IFS=' ' read -r flag nl rest || return 1
+    IFS= read -r -d '' val || true
+  } 2>/dev/null <"${_HOOK_SNAP_DIR}/${scope}.${name}"
+  [[ "${flag}" == "1" || "${flag}" == "2" ]] || return 1
+  [[ "${nl}" =~ ^[0-9]{1,2}$ && -z "${rest}" ]] || return 1
+  _HOOK_SNAP_FLAG="${flag}"
+  _HOOK_SNAP_VAL="${val}"
+  _HOOK_SNAP_NL="${nl}"
+  return 0
+}
+
+# Prints the looked-up value the way print() wrote it: its trailing newlines back, then one more.
+_hook_snapshot_print_line() {
+  local out="${_HOOK_SNAP_VAL}" i
+  for ((i = 0; i <= 10#${_HOOK_SNAP_NL}; i++)); do
+    out+=$'\n'
+  done
+  printf '%s' "${out}"
+}
+
 # Extract a top-level field from JSON input.
 # Args: $1=json_input $2=field_name
 hook_get_field() {
   local input="${1}" field="${2}"
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${input}" && _hook_snapshot_lookup f "${field}"; then
+    _hook_snapshot_print_line
+    return 0
+  fi
   printf '%s\n' "${input}" \
     | python3 -I -S -c "
 import sys, json
@@ -84,6 +197,11 @@ print(d.get(sys.argv[1], ''))
 # Args: $1=json_input $2=field_name
 hook_get_tool_input() {
   local input="${1}" field="${2}"
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${input}" && _hook_snapshot_lookup t "${field}"; then
+    _hook_snapshot_print_line
+    return 0
+  fi
   printf '%s\n' "${input}" \
     | python3 -I -S -c "
 import sys, json
@@ -113,6 +231,17 @@ print(d.get('tool_input', {}).get(sys.argv[1], ''))
 #   { IFS= read -r -d '' state; IFS= read -r -d '' value; } < <(hook_probe_tool_input "${in}" f)
 hook_probe_tool_input() {
   local input="${1}" field="${2}"
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${input}" && _hook_snapshot_lookup t "${field}"; then
+    if [[ "${_HOOK_SNAP_TI}" != "d" ]]; then
+      printf 'unrecognized\0\0'
+    elif [[ -n "${_HOOK_SNAP_VAL}" ]]; then
+      printf 'present\0%s\0' "${_HOOK_SNAP_VAL}"
+    else
+      printf 'empty\0\0'
+    fi
+    return 0
+  fi
   printf '%s\n' "${input}" \
     | python3 -I -S -c '
 import sys, json
@@ -150,9 +279,22 @@ out.write("\0")
 #   { IFS= read -r -d '' a; IFS= read -r -d '' b; } < <(hook_get_fields "${input}" a b)
 hook_get_fields() {
   local input="${1}" _f
+  local -a _vals=()
   shift
   if [[ "$#" -eq 0 ]]; then
     return 0
+  fi
+  # all fields from the snapshot or none: a partial answer would misalign the records
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${input}"; then
+    for _f in "$@"; do
+      _hook_snapshot_lookup f "${_f}" || break
+      _vals+=("${_HOOK_SNAP_VAL}")
+    done
+    if [[ "${#_vals[@]}" -eq "$#" ]]; then
+      printf '%s\0' "${_vals[@]}"
+      return 0
+    fi
   fi
   printf '%s\n' "${input}" \
     | python3 -I -S -c '
@@ -193,9 +335,28 @@ for f in sys.argv[1:]:
 #   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } < <(hook_get_input_fields "${in}" tool_name tool_input.command)
 hook_get_input_fields() {
   local input="${1}" _f
+  local -a _vals=()
   shift
   if [[ "$#" -eq 0 ]]; then
     return 0
+  fi
+  # all fields from the snapshot or none; a flag-2 value is one this extractor prints differently
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${input}"; then
+    for _f in "$@"; do
+      # shellcheck disable=SC2292  # byte-exact prefix test, whatever nocasematch says
+      if [ "${_f:0:11}" = "tool_input." ]; then
+        _hook_snapshot_lookup t "${_f:11}" || break
+      else
+        _hook_snapshot_lookup f "${_f}" || break
+      fi
+      [[ "${_HOOK_SNAP_FLAG}" != "2" ]] || break
+      _vals+=("${_HOOK_SNAP_VAL}")
+    done
+    if [[ "${#_vals[@]}" -eq "$#" ]]; then
+      printf '%s\0' "${_vals[@]}"
+      return 0
+    fi
   fi
   printf '%s\n' "${input}" \
     | python3 -I -S -c '
@@ -329,6 +490,11 @@ hook_log() {
 # Returns: 1 only when a readable object's agent_id is absent or empty (main session), else 0
 hook_is_subagent() {
   local origin
+  # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${1}" && _hook_snapshot_lookup f agent_id; then
+    [[ -n "${_HOOK_SNAP_VAL}" ]]
+    return
+  fi
   # `|| true` inside the $() → a failed read never reaches a caller's inherited ERR trap (set -E).
   origin="$(printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json
@@ -344,6 +510,11 @@ print("subagent" if str(d.get("agent_id", "")).rstrip("\n").replace("\x00", "") 
 # into an empty value, which a pattern gate would read as "no command" and allow.
 # Args: $1=json_input
 hook_input_parses() {
+  # a snapshot is written only for a payload that parsed as an object
+  # shellcheck disable=SC2310  # predicate: status 1 is the parse-it-here branch
+  if _hook_snapshot_open "${1}"; then
+    return 0
+  fi
   printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json
 try:

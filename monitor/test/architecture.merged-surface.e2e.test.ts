@@ -1278,7 +1278,7 @@ test("P0-2 the canvas logs no layout fallback, and this harness would catch one"
 // (wrapped and confirmed 0 calls), so the one drawing is the embedded copy. The only reason it is quiet on the production path is ordering:
 // that chunk is evaluated during the first ELK layout, and the document's only natural load passes before that. So the test below
 // measures the production lifecycle as is, without firing artificial events.
-// Once Phase 1 makes this bundle lazy-loaded, the copy itself disappears on diagram-free paths — that is the structural
+// Once this bundle is lazy-loaded, the copy itself disappears on diagram-free paths — that is the structural
 // guarantee; until then this observation is the only evidence.
 test("P0-2 the embedded second mermaid runtime owns no global and renders nothing", async () => {
 	await openMap(getLiveFixture());

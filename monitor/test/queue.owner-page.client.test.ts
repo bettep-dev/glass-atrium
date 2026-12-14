@@ -23,6 +23,8 @@ const QUEUE_SRC = resolve(__dirname, "../public/src/screens/queue.jsx");
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
 const realUiModule = (await loadScreenModule(UI_SRC)) as { UI: Record<string, unknown>; React: { createElement: (t: unknown, p: unknown) => unknown } };
 const realUi = realUiModule.UI;
+// every expected clock time and day band below is written in Asia/Seoul → seed it, as a health read from a machine there would
+(realUi.setDisplayTimezone as (zone: string) => void)("Asia/Seoul");
 const realUiReact = realUiModule.React;
 
 // the rail's box is read as the input assistive technology meets → the shared Checkbox renders for real
@@ -412,6 +414,24 @@ describe("sheet state lines", () => {
       assert.equal(findNodes(tree, (node) => /\btext-warn\b/.test(String(node.props?.className ?? ""))).length, row.isFlagged ? 1 : 0, text);
     });
   }
+
+  test("a dated time carries the display zone's own label, and KST only in Asia/Seoul", () => {
+    const setZone = realUi.setDisplayTimezone as (zone: string) => void;
+    const zoneBefore = (realUi.getDisplayTimezone as () => string)();
+    const rows = [
+      { zone: "Asia/Seoul", text: "2026-11-12 13:05 KST" },
+      { zone: "America/New_York", text: "2026-11-11 23:05 EST" },
+      { zone: "UTC", text: "2026-11-12 04:05 UTC" },
+    ];
+    try {
+      for (const row of rows) {
+        setZone(row.zone);
+        assert.equal(call<string>("getDatedTimeQ", ANSWERED_AT), row.text, row.zone);
+      }
+    } finally {
+      setZone(zoneBefore);
+    }
+  });
 
   test("an item with no answer carries no answer record line", () => {
     const text = collectText(render("CardStateQ", { item: buildItem({ answerRecord: null, isAnsweredOutside: false }) }));

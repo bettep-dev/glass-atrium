@@ -23,7 +23,7 @@
 # suffix would collide only on same-second concurrent runs — acceptable since launchd
 # dispatches this at 02:30 daily, never concurrently.
 #
-# Invoked by: launchd (com.glass-atrium.monitor-log-rotate.plist) daily at 02:30 KST.
+# Invoked by: launchd (com.glass-atrium.monitor-log-rotate.plist) daily at 02:30 on the system clock.
 # Manual invocation: bash monitor-log-rotate.sh
 #
 # Exit codes:

@@ -13172,12 +13172,12 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--skip-pre-verify",
         action="store_true",
-        help="Skip Phase 3 pre-verify (test/preflight). Implied by --skip-haiku/--dry-run.",
+        help="Skip the pre-verify step (test/preflight). Implied by --skip-haiku/--dry-run.",
     )
     parser.add_argument(
         "--skip-loop-emit",
         action="store_true",
-        help="Skip Phase 5 PG loop-event UPSERT (test/preflight). Implied by --dry-run.",
+        help="Skip the PG loop-event UPSERT at cycle end (test/preflight). Implied by --dry-run.",
     )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--log-path", type=Path, default=DEFAULT_LEARNING_LOG)
