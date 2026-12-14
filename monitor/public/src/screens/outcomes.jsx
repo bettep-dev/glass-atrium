@@ -340,6 +340,7 @@ const NON_ACTIONABLE_AGENT_IDS_O = new Set([UNKNOWN_AGENT_ID_O, SYNTHETIC_SENTIN
 // never matches canonical agents, so it marks "only truly non-actionable sentinels".
 // Pure: agent id + visual set → whether non-actionable. Centralises the inline `.has` so both screens (mirrored in agents.jsx)
 // apply the same gate uniformly (removes uneven cross-screen application).
+// eslint-disable-next-line no-unused-vars -- no caller on this screen; test/outcomes.client.unit.test.ts reads the guard by name
 function isNonActionableAgentO(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS_O) {
   return visualSet.has(agentId);
 }
@@ -389,7 +390,7 @@ const SCREEN_OUTCOMES_CSS = `
 }
 `;
 
-function ScreenOutcomes({ onNav }) {
+function ScreenOutcomes() {
   const {
     PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner,
     INITIAL_REGION_STATE, getRegionSummary, getSharedFailure,

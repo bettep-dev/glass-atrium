@@ -1444,20 +1444,6 @@ function WikiReportsBody({ state, shared, onRetry }) {
 
 	const sortedDesc = sortRunsNewestFirstW(reports);
 
-	// deadlinks/dedup = unresolved backlog snapshot (re-stamped with the same value every run, not a per-cycle delta) → show only the latest one to avoid double-counting over the period.
-	const latestReport = sortedDesc[0];
-	const latestDeadlinks = latestReport?.deadlinks_count ?? 0;
-	const latestDedup = latestReport?.dedup_count ?? 0;
-
-	// Per-cycle backlog trend series — run_date asc (oldest→newest, newest on the right) · unrecorded rows are 0 (supports the MiniBars dual encoding).
-	const ascReports = [...sortedDesc].reverse();
-	const deadSeries = ascReports.map((r) =>
-		typeof r.deadlinks_count === "number" ? r.deadlinks_count : 0,
-	);
-	const dedupSeries = ascReports.map((r) =>
-		typeof r.dedup_count === "number" ? r.dedup_count : 0,
-	);
-
 	// deadlinks/dedup = cumulative backlog snapshot → fixed info tone (a static value as a permanent warn = diluted signal).
 	return (
 		<div>

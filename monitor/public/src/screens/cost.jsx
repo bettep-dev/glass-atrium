@@ -447,7 +447,7 @@ function getDayHoursLeft(fetchedAt, timeZone) {
   try {
     parts = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
       .formatToParts(new Date(ms));
-  } catch (err) {
+  } catch {
     return null; // unknown zone → RangeError → the pace clause drops rather than guessing a zone
   }
   const hour = Number(parts.find((p) => p.type === 'hour')?.value);
@@ -1289,9 +1289,6 @@ function ModelCostCard({ state, days, failures, onRetry }) {
   const [isShowingAll, setShowingAll] = useStateC(false);
 
   const rows = state.status === 'ready' ? (state.data?.rows ?? []) : [];
-  // Separate pill counts — N real models + 1 unattributed legacy bucket are not summed into one figure.
-  const unattributedCount = rows.reduce((s, r) => s + (isUnattributedModel(r.model) ? 1 : 0), 0);
-  const realModelCount = rows.length - unattributedCount;
   // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level (F28).
   // getTokenRate = exact + family-prefix → date-suffixed ids resolve to the family price, so only real misses count.
   const fallbackCount = rows.reduce(

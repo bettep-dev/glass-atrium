@@ -189,8 +189,6 @@ const GROUP_MIN_MEMBERS_CD = 2;
 function ScreenClaudedDocs(/* { onNav } */) {
 	const {
 		PageHeader,
-		Icon,
-		Badge,
 		TypeScaleStyle,
 		DetailSurface,
 		INITIAL_REGION_STATE,
@@ -1775,7 +1773,6 @@ function GroupActionBarCD({
 function GroupMembersRowsCD({
 	folderId,
 	representativeId,
-	memberCount,
 	isSearchMode,
 	commonFormat,
 	commonAudience,
@@ -2789,7 +2786,7 @@ function formatActorCD(model) {
 //   · predecessor fetch + 1-hop navigation (F34) — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
 //   · onNavigate(setSelectedId) = open the predecessor — the successor direction is handled by the ViewerPanelCD top banner.
-function PredecessorPanelCD({ predecessorId, currentDoc, onNavigate }) {
+function PredecessorPanelCD({ predecessorId, onNavigate }) {
 	const [predState, setPredState] = useStateCD({
 		status: "loading",
 		data: null,
@@ -3613,7 +3610,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 						? e.currentTarget.closest(`.${scopeClass}`)
 						: null;
 				if (!scopeEl) return;
-				let targetEl = null;
+				let targetEl;
 				try {
 					const selector =
 						"#" +
@@ -3818,7 +3815,6 @@ function scopeCssRulesCD(cssSource, scopeClass) {
 			if (innerEnd < 0) {
 				// Unmatched brace — safely append the original as is + stop.
 				out.push(src.slice(start));
-				i = len;
 				break;
 			}
 			out.push(prelude);
@@ -3873,7 +3869,6 @@ function scopeCssRulesCD(cssSource, scopeClass) {
 		const blockEnd = findMatchingBraceCD(src, braceAt);
 		if (blockEnd < 0) {
 			out.push(src.slice(selStart));
-			i = len;
 			break;
 		}
 		const declarations = src.slice(braceAt + 1, blockEnd);
@@ -4193,15 +4188,12 @@ function runClaudedDocsViewerTestsCD() {
 	if (before !== undefined) window.XSS_FIRED = before;
 	else delete window.XSS_FIRED;
 
-	// eslint-disable-next-line no-console
 	console.group("[clauded-docs viewer R6 self-tests]");
 	for (const r of results) {
-		// eslint-disable-next-line no-console
 		console.log(
 			`${r.pass ? "✓" : "✗"} ${r.name}${r.detail ? ` — ${r.detail}` : ""}`,
 		);
 	}
-	// eslint-disable-next-line no-console
 	console.groupEnd();
 	return results;
 }
@@ -4218,7 +4210,6 @@ if (
 		try {
 			window.__claudedDocsTestResults = runClaudedDocsViewerTestsCD();
 		} catch (e) {
-			// eslint-disable-next-line no-console
 			console.error("[clauded-docs viewer R6 self-tests] runner failed", e);
 		}
 	}, 0);
