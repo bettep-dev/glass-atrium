@@ -131,7 +131,8 @@ port = 16146
 [hooks]
 # One host process per PreToolUse / PostToolUse call instead of one per hook: true binds
 # hooks/dispatch-pretooluse.sh and hooks/dispatch-posttooluse.sh in place of the per-hook rows, and each
-# runs the rows it replaces and returns their combined result. Absent key or false → per-hook rows.
+# runs the rows it replaces and returns their combined result. It parses the call's payload once and
+# its hooks read their fields from that parse. Absent key or false → per-hook rows.
 # Applied by `glass-atrium wire-hooks` (install and update run it too), which rewires
 # ~/.claude/settings.json; start a new Claude Code session afterwards. Each mode leaves the host's
 # decision and the model-facing notes the same (hooks/test/hook-dispatch.bats);
