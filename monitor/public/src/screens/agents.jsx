@@ -162,7 +162,7 @@ function ScreenAgents() {
     getRegionSummary,
   } = window.UI;
 
-  const [days, setDays] = useStateAg(30);
+  const [days, setDays] = useStateAg(() => window.UI.getViewState(VIEW_STATE_AG).days);
   const [refreshTick, setRefreshTick] = useStateAg(0);
 
   // Per-panel fetch state — independent so one failure doesn't blank the page.
@@ -317,7 +317,12 @@ function ScreenAgents() {
 
   // Sort state promoted to screen level — the table and the drawer Prev/Next nav share the same sort order (AC3).
   // Riskiest agents first — the ledger opens on breakages, not the alphabet.
-  const [sortBy, setSortBy] = useStateAg('failures');
+  const [sortBy, setSortBy] = useStateAg(() => window.UI.getViewState(VIEW_STATE_AG).sort);
+  useEffectAg(() => { window.UI.setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
+  useEffectAg(() => window.UI.watchViewState(VIEW_STATE_AG, (view) => {
+    setDays(view.days);
+    setSortBy(view.sort);
+  }), []);
 
   // The currently sorted agent rows the drawer nav walks — mirrors the pattern where DetailModal derives idx over rows.
   const sortedAgents = useMemoAg(
@@ -821,6 +826,15 @@ const SUMMARY_SORT_DIR = {
   success: 'descending',
   failures: 'descending',
   p95: 'descending',
+};
+
+// View state in the address (design.md §12.13): #agents?days=7&sort=runs
+const VIEW_STATE_AG = {
+  screen: 'agents',
+  keys: {
+    days: { kind: 'choice', values: AGENT_PERIODS.map((p) => p.value), fallback: 30 },
+    sort: { kind: 'choice', values: Object.keys(SUMMARY_SORT_DIR), fallback: 'failures' },
+  },
 };
 
 const MINIBAR_WIDTH = 50;

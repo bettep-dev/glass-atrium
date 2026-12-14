@@ -89,6 +89,14 @@ const lastUrl = (urls: string[], path: string, where: (url: string) => boolean =
   assert.ok(found, `a request to ${path}: ${urls.join(" ")}`);
   return found;
 };
+const pressed = (tree: RenderedNode): string[] =>
+  findNodes(tree, (node) => node.type === "button" && node.props["aria-pressed"] === true).map((node) => String(node.props["aria-label"]));
+const press = (tree: RenderedNode, label: string) => {
+  const [button] = findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === label);
+  assert.ok(button, `a button named ${label}`);
+  (button.props.onClick as () => void)();
+};
+
 describe("Task results", () => {
   const SEARCH = "/api/outcomes/search?";
   // the ledger's own read — the Needs-you reads share the route and always start at the first row
@@ -153,6 +161,79 @@ describe("Task results", () => {
   });
 });
 
+describe("Agents", () => {
+  test("a hash with a query renders that time range and sort", async () => {
+    const screen = await mount("agents.jsx", "ScreenAgents", "#agents?days=7&sort=runs");
+    const tree = screen.render();
+
+    assert.deepEqual(pressed(tree), ["Last 7d"]);
+    assert.equal(one(tree, "AgentSummaryCard").props.sortBy, "runs");
+    assert.match(lastUrl(screen.urls, "/api/agents/summary"), /days=7\b/);
+  });
+
+  test("picking a time range and a sort column rewrites the hash in place", async () => {
+    const screen = await mount("agents.jsx", "ScreenAgents", "#agents");
+    const first = screen.render();
+    assert.deepEqual(pressed(first), ["Last 30d"]);
+    press(first, "Last 90d");
+    (one(first, "AgentSummaryCard").props.onSortChange as (key: string) => void)("p95");
+    const tree = screen.render();
+
+    assert.equal(screen.win.location.hash, "#agents?days=90&sort=p95");
+    assert.deepEqual(screen.win.pushed, []);
+    assert.deepEqual(pressed(tree), ["Last 90d"]);
+  });
+
+  test("picking the defaults again returns to the bare address", async () => {
+    const screen = await mount("agents.jsx", "ScreenAgents", "#agents?days=90&sort=p95");
+    const first = screen.render();
+    press(first, "Last 30d");
+    (one(first, "AgentSummaryCard").props.onSortChange as (key: string) => void)("failures");
+    screen.render();
+
+    assert.equal(screen.win.location.hash, "#agents");
+  });
+
+  test("a time range and a sort the screen does not offer render the defaults", async () => {
+    const screen = await mount("agents.jsx", "ScreenAgents", "#agents?days=14&sort=cost");
+    const tree = screen.render();
+
+    assert.deepEqual(pressed(tree), ["Last 30d"]);
+    assert.equal(one(tree, "AgentSummaryCard").props.sortBy, "failures");
+    assert.equal(screen.win.location.hash, "#agents");
+  });
+});
+
+describe("Learning", () => {
+  test("a hash with a query opens the Instrumentation tab", async () => {
+    const screen = await mount("improvement.jsx", "ScreenImprovement", "#improvement?view=instrumentation");
+    assert.equal(one(screen.render(), "Tabs").props.value, "instrumentation");
+  });
+
+  test("picking a tab rewrites the hash in place, and the default tab leaves it bare", async () => {
+    const screen = await mount("improvement.jsx", "ScreenImprovement", "#improvement");
+    const first = one(screen.render(), "Tabs");
+    assert.equal(first.props.value, "operator");
+
+    (first.props.onChange as (key: string) => void)("instrumentation");
+    const second = one(screen.render(), "Tabs");
+    assert.equal(screen.win.location.hash, "#improvement?view=instrumentation");
+    assert.equal(second.props.value, "instrumentation");
+
+    (second.props.onChange as (key: string) => void)("operator");
+    screen.render();
+    assert.equal(screen.win.location.hash, "#improvement");
+    assert.deepEqual(screen.win.pushed, []);
+  });
+
+  test("Back to the bare address returns to the Operator tab", async () => {
+    const screen = await mount("improvement.jsx", "ScreenImprovement", "#improvement?view=instrumentation");
+    screen.render();
+    screen.win.go("#improvement");
+    assert.equal(one(screen.render(), "Tabs").props.value, "operator");
+  });
+});
+
 describe("Documents", () => {
   test("a hash with a query renders the search text and both filters, and keeps the document id", async () => {
     const screen = await mount("clauded-docs.jsx", "ScreenClaudedDocs", "#clauded-docs?doc=12&q=plan&show=all&audience=agent-only");
@@ -191,6 +272,47 @@ describe("Documents", () => {
   });
 });
 
+describe("single time-range screens", () => {
+  const rows = [
+    { name: "Cost", file: "cost.jsx", component: "ScreenCost", id: "cost", api: "/api/cost/by-model" },
+    { name: "Wiki", file: "wiki.jsx", component: "ScreenWiki", id: "wiki", api: "/api/health/wiki-reports" },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: a hash with a query asks for that range, and one outside the offered set asks for the default`, async () => {
+      const picked = await mount(row.file, row.component, `#${row.id}?days=90`);
+      picked.render();
+      assert.match(lastUrl(picked.urls, row.api), /days=90\b/);
+      assert.equal(picked.win.location.hash, `#${row.id}?days=90`);
+
+      const refused = await mount(row.file, row.component, `#${row.id}?days=365`);
+      refused.render();
+      assert.match(lastUrl(refused.urls, row.api), /days=30\b/);
+      assert.equal(refused.win.location.hash, `#${row.id}`);
+    });
+  }
+
+  test("Cost: picking a time range rewrites the hash in place", async () => {
+    const screen = await mount("cost.jsx", "ScreenCost", "#cost");
+    press(screen.render(), "Last 7d");
+    const tree = screen.render();
+
+    assert.equal(screen.win.location.hash, "#cost?days=7");
+    assert.deepEqual(screen.win.pushed, []);
+    assert.deepEqual(pressed(tree), ["Last 7d"]);
+  });
+
+  test("Wiki: picking the run table's range rewrites the hash in place", async () => {
+    const screen = await mount("wiki.jsx", "ScreenWiki", "#wiki");
+    const segmented = one(screen.render(), "Segmented");
+    assert.equal(segmented.props.value, 30);
+    (segmented.props.onChange as (key: number) => void)(7);
+    const tree = screen.render();
+
+    assert.equal(screen.win.location.hash, "#wiki?days=7");
+    assert.equal(one(tree, "Segmented").props.value, 7);
+  });
+});
+
 describe("Queue", () => {
   type Filter = [{ profile: string }, unknown];
 
@@ -206,4 +328,12 @@ describe("Queue", () => {
     assert.deepEqual(profiles, ["work", "personal", ""]);
     assert.deepEqual(screen.win.pushed, []);
   });
+});
+
+test("a screen opened from another screen's address reads none of that query", async () => {
+  const screen = await mount("cost.jsx", "ScreenCost", "#agents?days=7&sort=runs");
+  screen.render();
+
+  assert.match(lastUrl(screen.urls, "/api/cost/by-model"), /days=30\b/);
+  assert.equal(screen.win.location.hash, "#agents?days=7&sort=runs", "a screen writes only under its own id");
 });

@@ -154,7 +154,9 @@ function ScreenImprovement({ onNav }) {
 	const [refreshTick, setRefreshTick] = useSI(0);
 	// Operating view ↔ instrumentation view — a toggle inside the screen, not a nav item. Both views share the same fetch-state,
 	// so toggling itself triggers no refetch.
-	const [view, setView] = useSI("operator");
+	const [view, setView] = useSI(() => window.UI.getViewState(VIEW_STATE_I).view);
+	useEI(() => { window.UI.setViewState(VIEW_STATE_I, { view }); }, [view]);
+	useEI(() => window.UI.watchViewState(VIEW_STATE_I, (next) => setView(next.view)), []);
 	// Data as-of — moves only when a payload lands. Stamping it at the moment refresh is pressed
 	// would make a failed refresh look like fresh data.
 	const [asOf, setAsOf] = useSI(null);
@@ -706,6 +708,12 @@ function getCycleCountTextI(count) {
 }
 
 const VIEW_TABS_ID_I = "improvement-view";
+
+// View state in the address (design.md §12.13): #improvement?view=instrumentation
+const VIEW_STATE_I = {
+	screen: "improvement",
+	keys: { view: { kind: "choice", values: ["operator", "instrumentation"], fallback: "operator" } },
+};
 
 // the view switch is a label-only tab row under the header → the segmented control in the head slot stays the range control on every screen
 function ViewTabsI({ view, onChange }) {
