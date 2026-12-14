@@ -377,6 +377,41 @@ export function collectText(node: RenderedNode | string | null): string {
 
 // import path → the window global the imported file publishes: ui.js → window.UI,
 // data/health-model.js → window.HealthModel, every other file → window itself (it assigns its names there).
+// The same answer as loadScreenModule's require, carried in the script itself: a vm context a test builds by
+// hand needs no wiring of its own to load a source that imports a neighbour.
+const IMPORT_ANSWER = [
+  "var require = globalThis.require ?? ((specifier) =>",
+  "  /(^|\\/)ui\\.js$/.test(specifier) ? window.UI : /(^|\\/)data\\/health-model\\.js$/.test(specifier) ? window.HealthModel : window);",
+  "",
+].join("\n");
+
+/**
+ * One client source as a plain vm script — written as an ES module or as a plain script.
+ * An import becomes a require() answered with the window global that file publishes; an export is dropped;
+ * every top-level declaration stays, used or not, and lands on the vm context.
+ * @param srcPath - absolute path of a file under public/src
+ */
+export async function transformClientScript(srcPath: string): Promise<string> {
+  const built = await esbuild.build({
+    entryPoints: [srcPath],
+    bundle: false,
+    write: false,
+    loader: { ".jsx": "jsx" },
+    jsx: "transform",
+    jsxFactory: "React.createElement",
+    jsxFragment: "React.Fragment",
+    target: "es2022",
+    format: "iife",
+    treeShaking: false,
+  });
+  const output = built.outputFiles[0];
+  if (output === undefined) {
+    throw new Error(`esbuild produced no output for ${srcPath}`);
+  }
+
+  return IMPORT_ANSWER + unwrapIife(output.text);
+}
+
 function getImported(specifier: string, win: Record<string, unknown>): unknown {
   const imported = /(^|\/)ui\.js$/.test(specifier)
     ? win.UI

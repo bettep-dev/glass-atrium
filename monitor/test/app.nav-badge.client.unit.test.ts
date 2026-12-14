@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 import { readFile } from "node:fs/promises";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -63,18 +63,7 @@ interface AppSurface extends AppHelpers {
 }
 
 async function transform(srcPath: string): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [srcPath],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format: "esm",
-  });
-  return built.outputFiles[0].text;
+  return transformClientScript(srcPath);
 }
 
 async function loadApp(): Promise<AppSurface> {

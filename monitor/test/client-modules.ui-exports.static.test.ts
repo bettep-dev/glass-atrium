@@ -1,0 +1,49 @@
+// Client modules — ui.jsx hands its names out twice while screens move to imports: as exports and on window.UI.
+// Runner: npx tsx --test test/client-modules.ui-exports.static.test.ts
+//
+// Browserless: source text only. A name on one list and not the other would work for half the screens.
+
+import test, { describe } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SRC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
+const uiSource = readFileSync(resolve(SRC_ROOT, "ui.jsx"), "utf8");
+
+// the names between an opener and the first `};` after it, comments dropped
+function getNames(source: string, opener: string): string[] {
+  const start = source.indexOf(opener);
+  assert.notEqual(start, -1, `ui.jsx has no "${opener}"`);
+  const body = source.slice(start + opener.length, source.indexOf("};", start));
+
+  return body.replace(/\/\/[^\n]*/g, "").split(",").map((name) => name.trim()).filter((name) => name !== "");
+}
+
+// a screen that has moved reads ui.jsx by import only
+const MOVED_SCREENS = ["cost.jsx"];
+
+describe("client modules · ui.jsx names", () => {
+  test("every name on window.UI is exported, and nothing else is", () => {
+    const published = getNames(uiSource, "window.UI = {");
+
+    assert.ok(published.length > 0, "window.UI publishes no name — the check would be vacuous");
+    assert.deepEqual(getNames(uiSource, "export {"), published);
+  });
+
+  for (const file of MOVED_SCREENS) {
+    test(`${file} reads ui.jsx by import, not through window.UI`, () => {
+      const source = readFileSync(resolve(SRC_ROOT, "screens", file), "utf8").replace(/\/\/[^\n]*/g, "");
+
+      assert.match(source, /from "\.\.\/ui\.js";/, "imports the built file name, the path the browser resolves");
+      assert.doesNotMatch(source, /window\.UI\b/);
+    });
+  }
+
+  test("every moved screen is a screen file", () => {
+    const files = readdirSync(resolve(SRC_ROOT, "screens"));
+
+    assert.deepEqual(MOVED_SCREENS.filter((file) => !files.includes(file)), []);
+  });
+});

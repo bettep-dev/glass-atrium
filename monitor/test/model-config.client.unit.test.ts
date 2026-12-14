@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 import { buildUiSandbox } from "./client-sandbox.js";
 
@@ -68,22 +68,7 @@ interface McHelpers {
 let mcCodeCache: string | null = null;
 async function buildMcCode(): Promise<string> {
   if (mcCodeCache !== null) return mcCodeCache;
-  const built = await esbuild.build({
-    entryPoints: [MC_SRC],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // esm/plain script (the module has no import/export) → top-level fn decls
-    // become context-global properties, reachable for direct unit assertions.
-    format: "esm",
-  });
-  const output = built.outputFiles[0];
-  assert.ok(output, "esbuild emitted output for model-config.jsx");
-  mcCodeCache = output.text;
+  mcCodeCache = await transformClientScript(MC_SRC);
   return mcCodeCache;
 }
 

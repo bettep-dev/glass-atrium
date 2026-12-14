@@ -168,7 +168,7 @@ export default [
 		linterOptions: { reportUnusedDisableDirectives: "error" },
 		languageOptions: {
 			ecmaVersion: 2022,
-			sourceType: "script",
+			sourceType: "module",
 			parserOptions: { ecmaFeatures: { jsx: true } },
 			// React and ReactDOM are the UMD builds index.html loads before every dist script; nothing else is read bare
 			globals: { ...globals.browser, React: "readonly", ReactDOM: "readonly" },
