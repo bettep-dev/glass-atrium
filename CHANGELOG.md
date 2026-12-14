@@ -129,6 +129,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   foot of Queue's Sessions, and single-key shortcuts with their key list are
   gone. Enter on a list row, Cmd/Ctrl+Enter to send, Esc and the arrow keys
   stay. System map's open control is an icon button with an accessible label.
+- The one-off `build-glass-atrium.sh` copy script at the repository root is
+  removed. It predates the installer, no release bundle carried it, and nothing
+  ran it.
 
 ### Fixed
 

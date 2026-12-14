@@ -159,12 +159,12 @@ classify_cols() {
 
 # --- baseline scratch cleanup ----------------------------------------------
 
-# Throwaway repo with one file per build_surface root: the live install ships neither
-# install.sh nor build-glass-atrium.sh, so baseline cannot run against the real root there.
+# Throwaway repo with one file per build_surface root: the live install does not ship
+# install.sh, so baseline cannot run against the real root there.
 make_baseline_repo() {
   local repo="$1" rel
   for rel in lib/ga-x.sh hooks/x.sh hooks/lib/x.sh scripts/x.sh scripts/lib/x.sh \
-    monitor/scripts/oss-db-setup.sh build-glass-atrium.sh install.sh \
+    monitor/scripts/oss-db-setup.sh install.sh \
     hooks/test/x.bats scripts/test/x.bats monitor/src/server/x.ts; do
     mkdir -p -- "$(dirname -- "${repo}/${rel}")"
     printf '# c\n:\n' >"${repo}/${rel}"
