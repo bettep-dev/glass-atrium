@@ -16,6 +16,7 @@
     "build": "tsc && npm run build:assets && npm run build:client && scripts/prune-dist.sh",
     "start": "node dist/server/main.js",
     "postinstall": "playwright install chromium",
+    "lint": "eslint --max-warnings 0 public/src",
     "typecheck": "tsc --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "pretest": "npm run build:client && node --eval \"require('node:fs').mkdirSync(require('node:path').dirname(process.env.JUNIT_OUT||'test-results/monitor-unit.xml'),{recursive:true})\"",
