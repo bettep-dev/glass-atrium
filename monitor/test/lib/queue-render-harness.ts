@@ -765,6 +765,24 @@ export async function openShellPage(harness: Harness, viewport: Viewport, hash: 
   return page;
 }
 
+/** The zone the fixtures' clock times are written in (FIXTURE_NOW is 15:00 there). */
+const FIXTURE_TIMEZONE = "Asia/Seoul";
+
+// The harness answers no health read with a zone, so the page would keep its UTC default. ui.js assigns window.UI once →
+// the zone is seeded at that assignment, before the shell's first render reads it: no later re-key, no second read.
+const DISPLAY_ZONE_SEED = `{
+  let ui;
+  Object.defineProperty(window, "UI", {
+    configurable: true,
+    enumerable: true,
+    get: () => ui,
+    set: (value) => {
+      ui = value;
+      value.setDisplayTimezone(${JSON.stringify(FIXTURE_TIMEZONE)});
+    },
+  });
+}`;
+
 /**
  * A fresh page whose CDN reads replay the harness's first fetch of each URL.
  * Each page is its own browser context with an empty HTTP cache → unreplayed, every one of the file's pages re-downloads
@@ -772,6 +790,7 @@ export async function openShellPage(harness: Harness, viewport: Viewport, hash: 
  */
 async function createPage(harness: Harness, options: Parameters<Browser["newPage"]>[0]): Promise<Page> {
   const page = await harness.browser.newPage(options);
+  await page.addInitScript(DISPLAY_ZONE_SEED);
   await page.route(/^https:\/\//, async (route) => {
     const url = route.request().url();
     const response = harness.responseByUrl.get(url) ?? getResponse(route, harness.responseByUrl);

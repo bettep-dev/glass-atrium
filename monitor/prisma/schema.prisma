@@ -425,7 +425,7 @@ model Outcome {
   // (do NOT wire) — a standalone Stop/SubagentStop variant sharing that same matcher,
   // superseded by this persisted column.
   styleRefVerified  Boolean?      @map("style_ref_verified")
-  // Phase 1 P1.3.2 (2026-05-24): 3-Tier Eval Grader rollout marker (plan doc 1779).
+  // 3-Tier Eval Grader rollout marker (2026-05-24).
   // TRUE = row predates 3-Tier wire-in AND metric_pass=NULL (legacy EMPTY backfill,
   // 1223 author-side rows · agent NOT IN orchestrator/subagent_stop_missing/unknown).
   // NULL = post-wire-in row OR infra-attribution agent (out-of-scope per ADR-4 / AC-3).
@@ -661,7 +661,7 @@ model AutoagentProposal {
   learningPattern   LearningLog? @relation(fields: [learningPatternId], references: [id], onDelete: SetNull, map: "autoagent_proposals_learning_pattern_id_fkey")
   indexedAt       DateTime               @default(now()) @map("indexed_at") @db.Timestamptz(6)
 
-  // Phase 3 (2026-05-02 ADR R2 step 1) — pre-verify 4-axis verdict snapshot.
+  // Pre-verify 4-axis verdict snapshot (added 2026-05-02).
   // Mirrors PreVerifyResult fields in autoagent/daemon_cycle.py (C1=compliance-matrix,
   // C2=GLOBAL_RULES, C3=scope-*, C4=self-consistency). All nullable: existing rows
   // backfill to NULL; rows older than 2026-05-02 cycle were never pre-verified.
@@ -672,7 +672,7 @@ model AutoagentProposal {
   preVerifyRationale String?  @map("pre_verify_rationale")
   preVerifyAxes      Json?    @map("pre_verify_axes") @db.JsonB
 
-  // Phase 2 (plan doc 1782 ADR-6) — confidence-weighted instinct learning loop.
+  // Confidence-weighted instinct learning loop.
   // Per-pattern AGGREGATE columns (not per-event → NOT on core.outcomes).
   // All nullable: written by the daemon cycle's upsert, existing rows NULL.
   //   confidenceObserved — float 0.0-1.0 with no producer, always NULL;
@@ -705,7 +705,7 @@ model AutoagentProposal {
   // Partial index: pending review only
   @@index([status, approvalTier], map: "autoagent_proposals_status_tier_idx")
   @@index([targetAgent, cycleDate], map: "autoagent_proposals_agent_cycle_idx")
-  // Phase 2 partial index autoagent_proposals_confidence_idx ON (confidence_observed)
+  // Partial index autoagent_proposals_confidence_idx ON (confidence_observed)
   // WHERE confidence_observed IS NOT NULL (migration 20260524133000 raw SQL only —
   // Prisma 7 schema cannot declare partial-index predicates; plain @@index would make
   // migrate diff drop the partial predicate and regenerate a full mostly-NULL index).
@@ -1127,9 +1127,9 @@ model ClaudedDoc {
   audience      String?   @db.VarChar(16)
   // Row insert time — separate from created_at (agent authoring date ≠ DB load date is possible)
   insertedAt    DateTime  @default(now()) @map("inserted_at") @db.Timestamptz(6)
-  // Phase 1b (plan doc#1789 rev2 ADR-4 R1): ID of the previous version this document superseded.
+  // ID of the previous version this document superseded.
   //   - NULL = chain root (no predecessor — a newly written piece or the first version)
-  //   - value present = this row is the successor version of the row supersedes_id points to (transition at adoption time in Phase 2)
+  //   - value present = this row is the successor version of the row supersedes_id points to (transition at adoption time)
   //   - Wave 3-2a follow-up — after retiring the DocType.superseded enum, transition target = doc_status='done'
   supersedesId  BigInt?   @map("supersedes_id")
   // Document work stage — DocStatus 5 stages · NOT NULL DEFAULT doc_review (new document = Doc review).
@@ -1175,7 +1175,7 @@ model ClaudedDoc {
   // Author facet
   @@index([author, createdAt(sort: Desc)], map: "monitor_documents_author_created_idx")
   // Wave 3C — monitor_documents_type_created_idx DROP (cascade dependent on removing the docType column)
-  // Phase 1b partial index — revision chain lookup (mostly NULL → partial saves storage + write cost,
+  // Partial index — revision chain lookup (mostly NULL → partial saves storage + write cost,
   // same pattern as the outcomes_style_ref_agent_ts_idx precedent).
   // Note: the Prisma DSL doesn't support partial indexes with WHERE clauses → defined only in migration SQL
   // (declaring a plain @@index makes migrate diff drop the partial predicate and recreate a full index).

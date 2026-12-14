@@ -235,7 +235,7 @@ atrium_get_node_timezone() {
 # Host-tz detection cascade shared by both atrium_resolve_timezone branches:
 # /etc/localtime symlink (TZ-immune primary) → Node Intl (secondary). Echoes the
 # detected zone, empty on a full miss — NO last-resort here (the auto path
-# appends Asia/Seoul, the explicit path uses the detected value only to warn).
+# appends UTC, the explicit path uses the detected value only to warn).
 _atrium_detect_host_tz() {
   local host_tz
   host_tz="$(atrium_get_host_timezone)"
@@ -248,7 +248,8 @@ _atrium_detect_host_tz() {
 # literal 'auto' — downstream renders (.env, launchd plists) need a concrete zone
 # (the monitor feeds it to Intl/PG, where 'auto' is invalid).
 # Auto-path cascade: /etc/localtime symlink (TZ-immune primary) → Node Intl
-# (secondary) → Asia/Seoul (last-resort, backward-compat); never hard-fails.
+# (secondary) → UTC (last-resort: a host whose zone cannot be read gets UTC
+# days and timestamps, never another region's); never hard-fails.
 # An EXPLICIT value diverging from the detected host zone emits a one-line stderr
 # WARNING (loud), then uses the explicit value; the auto path never warns.
 # Args: $1 = configured value ('auto' | '' | explicit IANA name).
@@ -256,7 +257,7 @@ atrium_resolve_timezone() {
   local configured="${1:-}" host_tz
   if [[ -z "${configured}" || "${configured}" == "auto" ]]; then
     host_tz="$(_atrium_detect_host_tz)"
-    [[ -n "${host_tz}" ]] || host_tz="Asia/Seoul"
+    [[ -n "${host_tz}" ]] || host_tz="UTC"
     printf '%s\n' "${host_tz}"
     return 0
   fi
@@ -274,7 +275,7 @@ atrium_resolve_timezone() {
 # verbatim, else resolve [meta].timezone (default 'auto') to a concrete host zone.
 # WHY concrete: the REPL prints quota reset times in the HOST tz, so detection
 # keys on the resolved zone — literal 'auto' never matches the quota greps, and a
-# hardcoded Asia/Seoul silently breaks detection on non-KST deploys.
+# hardcoded zone silently breaks detection on every host outside it.
 atrium_load_timezone() {
   printf '%s\n' "${ATRIUM_TIMEZONE:-$(atrium_resolve_timezone "$(atrium_config_get '[meta]' 'timezone' 'auto')")}"
 }
