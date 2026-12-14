@@ -427,6 +427,14 @@ from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinne
     _TURN_BUDGET_SITE_PATTERNS as _TURN_BUDGET_SITE_PATTERNS,
     match_turn_budget_site as match_turn_budget_site,
     match_budget_family,
+    BUDGET_BLOCK_MARKERS,
+    TURN_BUDGET_SRC_NAME,
+    BUDGET_BLOCK_ROSTERS,
+    TURN_BUDGET_ROSTER_SRC,
+    TURN_BUDGET_NOT_INJECTED_SIGNAL,
+    TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL,
+    TURN_BUDGET_UNREADABLE_SIGNAL,
+    TURN_BUDGET_NOT_APPLICABLE,
 )
 from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pinned above
     _group_patterns_by_agent,
@@ -1134,47 +1142,6 @@ def _get_target_path(target_file: str) -> Path | None:
 # ones" — a clean PASS. This section attaches that text, budget-family only, so a
 # non-budget prompt pays none of its tokens, and labels each block with whether the
 # hook rosters actually inject it into the target agent.
-
-# Marker literals — verbatim copies of BUDGET_DEV_MARKER_START/END and
-# BUDGET_ANALYSIS_MARKER_START/END in hooks/inject-scope-rules.sh, which
-# daemon_cycle.py cannot source (shell). Same keep-in-sync convention as the
-# learning-aggregator label literals above; drift fails OPEN — an extraction that
-# matches nothing is loud and attaches no block, never a wrong one.
-BUDGET_BLOCK_MARKERS: tuple[tuple[str, str, str], ...] = (
-    (
-        "BUDGET-DEV",
-        "<!-- AGENT-INJECT:BUDGET-DEV:START -->",
-        "<!-- AGENT-INJECT:BUDGET-DEV:END -->",
-    ),
-    (
-        "BUDGET-ANALYSIS",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:START -->",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:END -->",
-    ),
-)
-TURN_BUDGET_SRC_NAME = "shared-turn-budget.md"
-
-# Receiving roster of each marker block, by the hook's declaration NAME. Members are
-# read from that declaration at assembly time — the hook arrays are the only
-# runtime source of who receives a block, and the registry carries no budget field.
-BUDGET_BLOCK_ROSTERS: dict[str, str] = {
-    "BUDGET-DEV": "BUDGET_DEV_AGENTS",
-    "BUDGET-ANALYSIS": "BUDGET_ANALYSIS_AGENTS",
-}
-TURN_BUDGET_ROSTER_SRC = Path("hooks") / "inject-scope-rules.sh"
-TURN_BUDGET_NOT_INJECTED_SIGNAL = "TURN-BUDGET-NOT-INJECTED"
-TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL = "TURN-BUDGET-DELIVERY-UNVERIFIED"
-
-# Named signal for an unreadable injected-text source, carried on BOTH channels —
-# the reason C3/C4 each carry one: a silently empty slot reads to the verifier as
-# "nothing is injected", which is the misjudgement this source exists to prevent.
-TURN_BUDGET_UNREADABLE_SIGNAL = "TURN-BUDGET-TEXT-UNREADABLE"
-
-# Attached to every non-budget-family prompt, so the slot always states whether
-# the harness looked rather than leaving an unexplained empty block.
-TURN_BUDGET_NOT_APPLICABLE = (
-    "(not a budget-family patch — no injected turn-budget text is attached for it)"
-)
 
 def _get_turn_budget_src() -> Path:
     """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
