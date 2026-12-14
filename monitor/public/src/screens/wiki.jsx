@@ -1618,3 +1618,4 @@ function wikiStatusLabelW(status) {
 }
 
 window.ScreenWiki = ScreenWiki;
+export { ScreenWiki };

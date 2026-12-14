@@ -1071,3 +1071,4 @@ function ConfirmRA({ title, commit, isDestructive = false, isBusy, error, onComm
 }
 
 window.ScreenRemoteAccess = ScreenRemoteAccess;
+export { ScreenRemoteAccess };

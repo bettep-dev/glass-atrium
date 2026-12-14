@@ -3,6 +3,17 @@ import {
   Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
   installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
+import { ScreenDashboard } from "./screens/dashboard.js";
+import { ScreenCost } from "./screens/cost.js";
+import { ScreenModelConfig } from "./screens/model-config.js";
+import { ScreenAgents } from "./screens/agents.js";
+import { ScreenOutcomes } from "./screens/outcomes.js";
+import { ScreenImprovement } from "./screens/improvement.js";
+import { ScreenWiki } from "./screens/wiki.js";
+import { ScreenArchitecture } from "./screens/architecture.js";
+import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
+import { ScreenQueue } from "./screens/queue.js";
+import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
 
@@ -28,19 +39,19 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
-// id → screen component mapping — each screens/*.jsx self-registers on window
+// id → screen component mapping — each screens/*.jsx exports its component
 const Screens = {
-	dashboard: window.ScreenDashboard,
-	cost: window.ScreenCost,
-	"model-config": window.ScreenModelConfig,
-	agents: window.ScreenAgents,
-	outcomes: window.ScreenOutcomes,
-	improvement: window.ScreenImprovement,
-	wiki: window.ScreenWiki,
-	architecture: window.ScreenArchitecture,
-	"clauded-docs": window.ScreenClaudedDocs,
-	queue: window.ScreenQueue,
-	"remote-access": window.ScreenRemoteAccess,
+	dashboard: ScreenDashboard,
+	cost: ScreenCost,
+	"model-config": ScreenModelConfig,
+	agents: ScreenAgents,
+	outcomes: ScreenOutcomes,
+	improvement: ScreenImprovement,
+	wiki: ScreenWiki,
+	architecture: ScreenArchitecture,
+	"clauded-docs": ScreenClaudedDocs,
+	queue: ScreenQueue,
+	"remote-access": ScreenRemoteAccess,
 };
 
 const NAV_BADGE_POLL_MS = 60_000;

@@ -2467,3 +2467,4 @@ function computeSparkDeltaC(series) {
 }
 
 window.ScreenCost = ScreenCost;
+export { ScreenCost };
