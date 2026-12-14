@@ -1194,7 +1194,7 @@ function DocListCardCD({
 	const [focusRowId, setFocusRowId] = useStateCD(null);
 	// load-more keeps its own button spinner → only a first-page read dims the held rows
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
-	// the header Refresh already says Refreshing… → only a search, which it never names, speaks here
+	// the header Refresh glyph already turns (its tooltip reads Refreshing…) → only a search, which it never names, speaks here
 	const busyText = isHeldBusy && isSearchMode ? "Searching…" : null;
 	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount, F40) ·
 	// search mode uses row units ("matched") + a dual "shown/total" label when some are hidden.

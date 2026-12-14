@@ -30,9 +30,23 @@ function splitMedia(css: string, query: RegExp): { inside: string; outside: stri
   return { inside: inside.join("\n"), outside: outside + css.slice(from) };
 }
 
+// a selector list cut at its top-level commas — a comma inside :is() / :not() belongs to its selector
+function splitSelectors(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < list.length; i++) {
+    depth += list[i] === "(" ? 1 : list[i] === ")" ? -1 : 0;
+    if (list[i] !== "," || depth > 0) continue;
+    parts.push(list.slice(from, i));
+    from = i + 1;
+  }
+  return [...parts, list.slice(from)].map((part) => part.trim());
+}
+
 // the declarations of every flat rule whose selector list names `selector` exactly
 function getBodies(css: string, selector: string): string[] {
-  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1]!.split(",").some((s) => s.trim() === selector)).map((m) => m[2]!);
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => splitSelectors(m[1]!).includes(selector)).map((m) => m[2]!);
 }
 
 const getDecl = (body: string, prop: string) => body.match(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`))?.[1]!.trim();
@@ -47,11 +61,39 @@ describe("a touch screen keeps its native scrollbar; a mouse gets the styled one
   }
 });
 
-test("on a phone a segmented choice and a System map part row's open glyph reach the 44 tap target", () => {
+test("on a phone a segmented choice and every glyph button outside a stat label reach the 44 tap target", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
   const seg = getBodies(phone, ".seg button").map((body) => getDecl(body, "min-height"));
-  const open = getBodies(phone, ".arch-part-row > .btn.icon").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
-  assert.deepEqual([seg, open], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
+  const glyph = getBodies(phone, ".btn.icon:not(.stat-label > .btn.icon)").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
+  assert.deepEqual([seg, glyph], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
+});
+
+test("on a phone a glyph button in a head or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
+  const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
+  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .control-row, .detail-head, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
+  assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
+});
+
+describe("a glyph button's states are one rule on every screen", () => {
+  const LIVE = ':not(:disabled, [aria-disabled="true"], .detail-head .btn)';
+  const OFF = ':is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn)';
+  const rows = [
+    { name: "hover takes the selection tint and the ink glyph", selector: `.btn.ghost.icon${LIVE}:hover`, decls: { background: "var(--tint-select)", color: "rgb(var(--ink))" } },
+    { name: "held takes the tag fill, one step stronger", selector: `.btn.ghost.icon${LIVE}:active`, decls: { background: "var(--tint-fill)", color: "rgb(var(--ink))" } },
+    { name: "disabled and not in progress is the faint glyph at full strength on no fill", selector: `.btn.ghost.icon${OFF}`,
+      decls: { opacity: "1", background: "transparent", color: "rgb(var(--faint))" } },
+  ] as const;
+  for (const row of rows) {
+    test(row.name, () => {
+      const bodies = getBodies(BASE_CSS, row.selector);
+      assert.equal(bodies.length, 1, `one rule names ${row.selector}`);
+      for (const [prop, value] of Object.entries(row.decls)) assert.equal(getDecl(bodies[0]!, prop), value, prop);
+    });
+  }
+
+  test("no Queue-scoped copy of the hover and held fills is left beside the shared rule", () => {
+    assert.doesNotMatch(BASE_CSS, /\.queue-screen \.btn\.ghost\.icon[^{]*:(?:hover|active)\s*\{/);
+  });
 });
 
 test("the shared overlay's scrim zeroes any margin a parent's stack rule would give it, so it starts at the viewport's top edge", () => {
