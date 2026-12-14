@@ -15,7 +15,7 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## Delivery
 
-- The part slots pack this file: `python3 hooks/lib/inject_chunk.py --audit`, run with `GA_CHUNK_RULES_ROOT` set to the tree under test, must report `events=none`.
+- The part slots deliver this file, as one index line by default and packed whole under `[hooks] scope_rules = "inline"`: `python3 hooks/lib/inject_chunk.py --audit --mode inline`, run with `GA_CHUNK_RULES_ROOT` set to the tree under test, must report `events=none`.
 
 ## Readers and coupled tests
 

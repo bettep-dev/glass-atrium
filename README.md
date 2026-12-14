@@ -120,7 +120,7 @@
 1. **You ask the orchestrator** (the main session) for something — fix a bug, plan a feature, write a report.
 2. **The orchestrator investigates and decomposes** the request, then consults the capability registry to assemble a team of specialist agents and an execution order.
 3. **It delegates each sub-task** — every delegation clears the PreToolUse hooks (dangerous-command blocking, secret scanning, scope-drift flagging, plan-verification gate) *before* the action actually runs.
-4. **The specialist agent does the work** — within its own scope rules, injected by the SubagentStart hook.
+4. **The specialist agent does the work** — within its own scope rules, delivered by the SubagentStart hook: by default an index of the rule documents plus each document's core sections, and the full text with `[hooks] scope_rules = "inline"`.
    - The turn budget is a hard cap applied at spawn time; the tool budget is an advisory meter that only warns.
    - A long task writing down its progress and stopping in a resumable state before it reaches the limit is designed discipline, not a mechanical guarantee.
    - Where the discipline does not hold, the hard cap cuts the work off mid-flight.

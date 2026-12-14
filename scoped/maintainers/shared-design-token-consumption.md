@@ -59,4 +59,4 @@ Maintainer-facing material for that rule file. Nothing here binds an agent.
 - Its path is pinned in `RULE_FILES` and in the manifest.
   - `scripts/test/test_agent_lifecycle_overhaul.py` pins it by exact equality: absent from the DEV defaults, appended by the per-agent shared-rule add case.
 - `scoped/maintainers/scope-dev.md` → `### glass-atrium-dev-front exposed-doc HTML participation = EXTEND, not creation` cites the file by name to say it does not gate a self-contained Tailwind-CDN exposed document; the citation resolves.
-- Growth check: the rule file is delivered whole to every UI DEV row, so re-run `python3 hooks/lib/inject_chunk.py --audit` after growing it and expect `events=none`.
+- Growth check: under `[hooks] scope_rules = "inline"` the rule file is delivered whole to every UI DEV row (by default, as one index line), so re-run `python3 hooks/lib/inject_chunk.py --audit --mode inline` after growing it and expect `events=none`.

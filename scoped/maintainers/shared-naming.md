@@ -22,13 +22,13 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## The delta-core — edit rules
 
-- **Delivery**: the whole rule file reaches every member through the part slots (`hooks/lib/inject_chunk.py`, selected by `rules.shared`), packed at heading boundaries.
+- **Delivery**: the rule file reaches every member through the part slots (`hooks/lib/inject_chunk.py`, selected by `rules.shared`) — by default `## Agent Injection Core` and `## Core rules outside the delta-core` in print plus an index line for the rest; under `[hooks] scope_rules = "inline"` the whole file, packed at heading boundaries.
   - It carries no `AGENT-INJECT` marker: `rules/glass-atrium/core-compliance-matrix.md` → **Slot 1 MUST carry no scope-file text**.
 - **Admission test**: the delta-core and `## Core rules outside the delta-core` hold only rules an agent gets wrong without them — a divergence from the model's default, or a closed vocabulary it cannot guess.
   - Model-inferable rules stay out: padding verbs and the noise nouns Data/Info/Manager.
   - Lookup tables stay in the skill (`## On-demand detail`).
   - The delta-core carries each rule, one Bad → Good pair and the exclusions a DEV agent needs to write a compliant name.
-- **Edge-case verdicts**: every other verdict that shapes a name lives once in the `## Edge-case verdicts —` sections, which DEV agents and the reviewer both receive.
+- **Edge-case verdicts**: every other verdict that shapes a name lives once in the `## Edge-case verdicts —` sections, which DEV agents and the reviewer both receive — named in the index line by default, in print under inline delivery.
   - A shape the rule text already settles word for word gets no row (a plain generic-terminal, bound-qualifier or `user`/`newUser` case); add a row only where two readers could split.
   - The reviewer keeps review mechanics only, in `agents/glass-atrium-qa-code-reviewer.md` → `### Naming Checks`: which identifiers it judges, the severity, and the **Naming edge cases** lead.
   - Rename `### Naming Checks` or the **Naming edge cases** lead and fix this note in the same pass.

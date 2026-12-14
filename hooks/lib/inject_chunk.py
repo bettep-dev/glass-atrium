@@ -26,7 +26,7 @@ import time
 # transcript carries the member chunks in full.
 #
 # W9 OPERATOR NOTE — START WITH THE dev-* AGENTS WHOSE scope-dev.md SET IS LARGEST. Across the 161
-# parts of the 24 agents (measured 2026-12-12 on this corpus, after the part envelope was shortened)
+# inline-mode parts of the 24 agents (measured 2026-12-12, after the part envelope was shortened)
 # six agents have a largest part over 10,000 BYTES: dev-animator 10,015, dev-angular and dev-android
 # 10,014, dev-front and dev-react 10,012, dev-gsap 10,011, each at 9,917 to 9,921 units; every other
 # agent stays at or under 9,985 bytes. Those six are the agents for which the cap's unit-ness is
