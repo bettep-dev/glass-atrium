@@ -148,6 +148,26 @@ const NOTE = {
     + 'No record (agent ledger) counts launches minus runs from the agent summary, so the two can differ.',
 };
 
+// What a column head means is the same in every state of its table → the card's ⓘ, one `label — sentence` paragraph per
+// head (StatNotes), never a hover-only title on the head (design.md §5.3 · §12.8).
+// No record and Unfinished keep their head hover as well: it repeats their ⓘ paragraph, so nothing is hover-only.
+const SUMMARY_TERMS = [
+  { label: 'Runs', info: 'Times the agent finished and reported a result (outcome records)' },
+  { label: 'No record', info: NOTE.NO_RECORD },
+  { label: 'Failed or blocked', info: 'Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)' },
+  { label: 'P95', info: 'p95 of paired Start→Stop durations — the response-time card folded into this column' },
+];
+const FAILING_PAIRS_TERMS = [
+  {
+    label: 'Last failure',
+    info: 'Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)',
+  },
+];
+const LIFECYCLE_TERMS = [
+  { label: 'Finished', info: 'completed outcome count (finished normally)' },
+  { label: 'Unfinished', info: NOTE.UNFINISHED },
+];
+
 // 'unknown' / 'subagent_stop_missing' — the non-actionable agent ID group (visually separated in radar / rows).
 const NON_ACTIONABLE_AGENT_IDS = new Set([UNKNOWN_AGENT_ID, SYNTHETIC_SENTINEL_AGENT_ID]);
 
@@ -861,8 +881,7 @@ function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, 
         isFlush={hasRegionRows(state, data?.agents ?? [])}
         title="Performance by agent"
         sub={subText}
-        info={NOTE.NO_RECORD}
-        infoLabel="How No record is counted"
+        info={<StatNotes stats={SUMMARY_TERMS}/>}
         right={hasRows && (
           <Cluster gap="control-group">
             <HealthMarkAg
@@ -958,11 +977,11 @@ function AgentSummaryBody({ failures, state, days, sortBy, onSortChange, selecte
 
 const SUMMARY_COLUMNS = [
   { key: 'agent', sortKey: 'name', label: 'Agent' },
-  { key: 'runs', sortKey: 'runs', isNumeric: true, label: <span title="Times the agent finished and reported a result (outcome records)">Runs</span> },
+  { key: 'runs', sortKey: 'runs', isNumeric: true, label: 'Runs' },
   { key: 'noRecord', isNumeric: true, label: <span title={NOTE.NO_RECORD}>No record</span> },
   { key: 'success', sortKey: 'success', isNumeric: true, label: 'Success rate' },
-  { key: 'failed', sortKey: 'failures', isNumeric: true, label: <span title="Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)">Failed or blocked</span> },
-  { key: 'p95', sortKey: 'p95', isNumeric: true, label: <span title="p95 of paired Start→Stop durations — the response-time card folded into this column">P95</span> },
+  { key: 'failed', sortKey: 'failures', isNumeric: true, label: 'Failed or blocked' },
+  { key: 'p95', sortKey: 'p95', isNumeric: true, label: 'P95' },
   { key: 'trend', label: 'Runs, 7d' },
 ];
 
@@ -2427,6 +2446,7 @@ function TopNFailingAgentsCard({ failures, state, days, onRetry, failureByAgent 
         size={PAIRED_CARD_SIZE}
         title="Most-failing pairs"
         sub={getFailingPairsSub(state.status, failingTotal, measuredPairs, days)}
+        info={<StatNotes stats={FAILING_PAIRS_TERMS}/>}
         isFlush={hasRegionRows(state, failingPairs)}
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={failingPairs.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
@@ -2494,8 +2514,8 @@ const TOPN_FAILING_COLUMNS = [
   { key: 'agent',   label: 'Agent',   align: 'left',  width: 'auto', title: undefined },
   { key: 'task',    label: 'Task',    align: 'left',  width: 'auto', title: undefined },
   { key: 'success', label: 'Success', align: 'right', width: '7rem', title: undefined },
-  // failure-patterns last_breakage_at (server MAX(record_ts) · blocked included) adopted first.
-  { key: 'last',    label: 'Last failure', align: 'right', width: '6rem', title: 'Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)' },
+  // failure-patterns last_breakage_at (server MAX(record_ts) · blocked included) adopted first — what the column reads is in the card's ⓘ (FAILING_PAIRS_TERMS).
+  { key: 'last',    label: 'Last failure', align: 'right', width: '6rem', title: undefined },
 ];
 
 function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
@@ -2773,8 +2793,7 @@ function LifecycleStatsCard({ failures, state, days, onSelect, onRetry }) {
         title="No completion record"
         sub={totalOrphans > 0 && <HeadStatus tone="warn">{formatIntAg(totalOrphans)} unfinished</HeadStatus>}
         isFlush={hasRegionRows(state, lifecycleRows)}
-        info={NOTE.UNFINISHED}
-        infoLabel="How Unfinished is counted"
+        info={<StatNotes stats={LIFECYCLE_TERMS}/>}
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={lifecycleRows.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
         )}>
@@ -2809,7 +2828,7 @@ function LifecycleStatsBody({ failures, state, days, rows, onSelect, onRetry }) 
 const LIFECYCLE_COLUMNS = [
   { key: 'agent',     label: 'Agent',     align: 'left',  title: undefined },
   { key: 'start',     label: 'Started',     align: 'right', title: undefined },
-  { key: 'completed', label: 'Finished', align: 'right', title: 'completed outcome count (finished normally)' },
+  { key: 'completed', label: 'Finished', align: 'right', title: undefined },
   { key: 'orphan',    label: 'Unfinished',    align: 'right', title: NOTE.UNFINISHED },
   { key: 'p95',       label: 'P95',       align: 'right', title: undefined },
 ];
