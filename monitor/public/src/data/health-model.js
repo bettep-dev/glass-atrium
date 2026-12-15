@@ -1,6 +1,8 @@
 // Pure health card/KPI model (no React/JSX dependency) — shared by the architecture.jsx display layer and monitor/test.
 // Card tone and KPI bucket are decided from a single source → guarantees the invariant 'healthy N/M' denominator == rendered card count (F02).
 // window.UI is referenced at call time — node tests load it after injecting a window.UI stub before import.
+// app.jsx and architecture.jsx import the names at the foot; window.HealthModel carries the same list for the node tests
+// and the browser suites that read the model off the page.
 
 // Component card definitions — PG / browser / daemon×2 / hook. KPI denominator = number of ready cards in this list.
 // Deliberately not frozen — a fixture must be able to shrink this exported-by-reference array with splice and restore it
@@ -176,6 +178,17 @@ function resolveFoldStatus(checkedCount, cardStates) {
 }
 
 window.HealthModel = {
+  HEALTH_CARD_DEFS,
+  isDaemonStale,
+  resolveDaemonDisplayMeta,
+  resolveCardFacts,
+  humanizePayloadKey,
+  formatPayloadValue,
+  toPayloadRows,
+  foldHarness,
+};
+
+export {
   HEALTH_CARD_DEFS,
   isDaemonStale,
   resolveDaemonDisplayMeta,

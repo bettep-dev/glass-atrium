@@ -1,8 +1,9 @@
 // Display-only mirror of token prices ($ / 1M tokens) — the price SoT is hooks/pricing.json; this table is a copy.
 // Consumed by cost.jsx · no magic-number copies in JSX · when a SoT row changes this table must change too, or it drifts.
+// cost.jsx imports the names below; the same four also sit on window, where test/client.df24-df25-df29.unit.test.ts reads them.
 // Sources https://www.anthropic.com/pricing · https://docs.anthropic.com/en/docs/about-claude/models/all-models
 
-window.TOKEN_RATES = {
+const TOKEN_RATES = {
   // claude-fable-5 family — matches the verified DB cost vector (F28)
   // 5-2: vendor-quoted on all four fields
   // 5-1 is the value the litellm overlay brought in · not a vendor quote — cache_read is the only field that differs from the fable-5 family price (1.00)
@@ -51,9 +52,9 @@ window.TOKEN_RATES = {
 // Exact key first, otherwise family-prefix matching — resolves a date-suffixed id (e.g. claude-opus-4-8-20260101)
 // to the family stem (claude-opus-4-8) to prevent a silent rate-miss (rate=1 COUNT fallback).
 // Boundary matching ('-' separator) picks the longest prefix so claude-opus-4 does not wrongly capture claude-opus-4-8.
-window.getTokenRate = function (model) {
+function getTokenRate(model) {
   if (!model) return null;
-  const rates = window.TOKEN_RATES || {};
+  const rates = TOKEN_RATES;
   if (rates[model]) return rates[model];
 
   // context-variant suffixes such as '[1m]' are routing markers · price unchanged — prefix-scanning with them attached
@@ -67,16 +68,28 @@ window.getTokenRate = function (model) {
     }
   }
   return best === null ? null : rates[best];
-};
+}
 
-// Reference mid-tier model — public global for future per-model rate consumers (cost calculation uses the API cost_usd)
-window.TOKEN_RATES_DEFAULT_MODEL = 'claude-sonnet-4-5';
+// Reference mid-tier model — kept for future per-model rate consumers (cost calculation uses the API cost_usd)
+const TOKEN_RATES_DEFAULT_MODEL = 'claude-sonnet-4-5';
 
 // Token category meta — 1:1 with cost.jsx TOKEN_CATEGORIES + the ModelCostChart mapping · rendered in row order
 // a single --cat-1~4 set so the TokenCategory / TokenStacked / ModelCost cards use the same colour for the same category
-window.TOKEN_CATEGORY_RATES = [
+const TOKEN_CATEGORY_RATES = [
   { key: 'input_tokens',          rateKey: 'input',          label: 'Input',       colorVar: '--cat-3' },
   { key: 'output_tokens',         rateKey: 'output',         label: 'Output',      colorVar: '--cat-4' },
   { key: 'cache_read_tokens',     rateKey: 'cache_read',     label: 'Cache read',  colorVar: '--cat-2' },
   { key: 'cache_creation_tokens', rateKey: 'cache_creation', label: 'Cache write', colorVar: '--cat-1' },
 ];
+
+window.TOKEN_RATES = TOKEN_RATES;
+window.getTokenRate = getTokenRate;
+window.TOKEN_RATES_DEFAULT_MODEL = TOKEN_RATES_DEFAULT_MODEL;
+window.TOKEN_CATEGORY_RATES = TOKEN_CATEGORY_RATES;
+
+export {
+  TOKEN_RATES,
+  getTokenRate,
+  TOKEN_RATES_DEFAULT_MODEL,
+  TOKEN_CATEGORY_RATES,
+};
