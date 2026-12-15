@@ -41,6 +41,7 @@ interface LoopSandbox {
   TrendCardI: (props: Record<string, unknown>) => RecordedElement;
   BucketRowI: (props: Record<string, unknown>) => RecordedElement;
   LoopOutputGroupI: (props: Record<string, unknown>) => RecordedElement;
+  LoopOutputNotesI: () => RecordedElement;
   RejectRateHeadlineI: (props: Record<string, unknown>) => RecordedElement;
   LineCountI: (props: Record<string, unknown>) => RecordedElement;
   getRejectRatePhraseI: (
@@ -760,15 +761,33 @@ test("the loop group hands the spend row its own read, apart from the loop stats
 
 const padOf = (el: RecordedElement | null) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 
-test("the spend row sits on the chip row's text column and says on hover that its amount is a bound", () => {
+test("the spend row sits on the chip row's text column and carries no hover-only definition", () => {
   const row = sandbox.CycleCostRowI({ state: REPORT_READY });
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
   assert.ok(row, "the row renders");
   assert.deepEqual(padOf(row), padOf(chipRow));
   const spend = collectElements(row, []).find((el) => el.props.children === "At most $60.00 for 6 calls");
-  assert.match(String(spend?.props.title), /no more than this/);
+  assert.ok(spend, "the spend amount renders");
+  assert.equal(spend.props.title, undefined);
   assert.match(getPrintedText(row), /^Last cycle spend, 11-30 At most \$60\.00 for 6 calls /);
+});
+
+// design.md §5.3 / §12.8: a definition opens from the head's focusable ⓘ, never from a hover-only title
+test("the loop group's head ⓘ says the spend amount is a bound", () => {
+  const head = collectElements(
+    sandbox.LoopOutputGroupI({ statsState: { status: "loading" }, cycleReportState: REPORT_READY, loopEventsState: READY, listState: READY }),
+    [],
+  ).find((el) => el.type === CardHead);
+
+  assert.ok(head, "the group head renders");
+  const info = head.props.info as RecordedElement | undefined;
+  assert.equal(info?.type, sandbox.LoopOutputNotesI);
+  // one `label — sentence` paragraph: the row's own label in the emphasis span, then the definition
+  const [line] = collectElements(sandbox.LoopOutputNotesI(), []).filter((el) => el.type === "p");
+  const [label, dash, sentence] = line?.props.children as [RecordedElement, string, string];
+  assert.equal(label.props.children, "Last cycle spend");
+  assert.equal(`${dash}${sentence}`, " — Each call counts at its per-call budget cap, so the cycle spent no more than this");
 });
 
 test("a limit that was not in force reads None in the shared absent atom, a limit in force as its value", () => {

@@ -792,6 +792,17 @@ function RejectRateHeadlineI({ before, after }) {
 	);
 }
 
+// "How this is counted" drawer of the Loop output head — what the cycle spend row's amount means.
+function LoopOutputNotesI() {
+	return (
+		<div className="flex flex-col gap-list fs-body">
+			<p>
+				<span className="text-ink font-semibold">{CYCLE_COST_LABEL_I}</span> — {CYCLE_COST_BOUND_NOTE_I}
+			</p>
+		</div>
+	);
+}
+
 function LoopOutputGroupI({
 	statsState,
 	cycleReportState,
@@ -809,6 +820,7 @@ function LoopOutputGroupI({
 		<section className="space-y-group-below" aria-label="Loop output" id={ANCHOR_ID_I.loopOutput}>
 			<CardHead
 				title="Loop output"
+				info={<LoopOutputNotesI />}
 				right={
 					<button
 						className="btn ghost sm"
@@ -884,7 +896,8 @@ const UNLIMITED_AGENT_CAP_I = 1_000_000;
 // a USD amount as the cycle report writes it: digits with at most two decimals
 const CYCLE_USD_PATTERN_I = /^\d{1,9}(\.\d{1,2})?$/;
 // The amount is a bound, not a bill: the loop counts each call at its per-call budget cap and never reads a metered cost.
-const CYCLE_COST_BOUND_TITLE_I = "Each call counts at its per-call budget cap, so the cycle spent no more than this";
+// What the bound means is the same in every state → the group head's ⓘ (LoopOutputNotesI), never a hover on the figure.
+const CYCLE_COST_BOUND_NOTE_I = "Each call counts at its per-call budget cap, so the cycle spent no more than this";
 const CYCLE_COST_LABEL_I = "Last cycle spend";
 
 function readCycleCountI(value) {
@@ -957,7 +970,7 @@ function CycleCostRowI({ state }) {
 	return (
 		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
 			<span className="fs-meta text-dim font-medium">{parts.label}</span>
-			<span className="fs-meta text-ink tnum" title={CYCLE_COST_BOUND_TITLE_I}>{parts.spend}</span>
+			<span className="fs-meta text-ink tnum">{parts.spend}</span>
 			{parts.counts.map(([label, count]) => (
 				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
 					<span>{label}</span>
@@ -1004,7 +1017,7 @@ function KanbanCardI({
 				<CardHead
 					title="Suggestion board"
 					sub={<HeadStatusI count={isLoading || isError ? 0 : awaitingRows.length} words="awaiting" />}
-					info={`Applied and rejected lanes read the latest ${BOARD_RECENT_LIMIT} suggestions. Awaiting shows every open one.`}
+					info={<BoardNotesI />}
 				/>
 			</div>
 			{isError ? (
@@ -1051,6 +1064,21 @@ function KanbanCardI({
 				</div>
 			)}
 		</section>
+	);
+}
+
+// "How this is counted" drawer of the board head — the window the lanes read, then what each rejected cause and
+// the rejected lane's "Not judged" word mean. The same in every state of the board → here, never a hover on the face.
+function BoardNotesI() {
+	return (
+		<div className="flex flex-col gap-list fs-body">
+			<p>{`Applied and rejected lanes read the latest ${BOARD_RECENT_LIMIT} suggestions. Awaiting shows every open one.`}</p>
+			{[...REJECT_CAUSES_I, NOT_JUDGED_TERM_I].map((term) => (
+				<p key={term.label}>
+					<span className="text-ink font-semibold">{term.label}</span> — {term.desc}
+				</p>
+			))}
+		</div>
 	);
 }
 
@@ -1237,6 +1265,28 @@ function RejectedHeaderI({ rowCount, summary, label, symbol }) {
 	);
 }
 
+// The rejected lane's three causes: the chip's label, the summary field holding its count, and what the cause means (board ⓘ).
+// Only quality is a substantive rejection — infra/lifecycle never even reached a quality verdict.
+const REJECT_CAUSES_I = [
+	{
+		label: "Quality",
+		field: "quality_count",
+		desc: "A diff existed and was rejected on substance — the only bucket a reject rate may be read from",
+	},
+	{
+		label: "Infra",
+		field: "infra_count",
+		desc: "Never judged — the model call yielded no usable diff (quota / transient / auth), or the loop closed the row without a verdict",
+	},
+	{
+		label: "Lifecycle",
+		field: "lifecycle_count",
+		desc: "Superseded by a fresher same-agent proposal — terminated by the cycle, never judged",
+	},
+];
+// a rejected-lane row the loop closed with no gate verdict: the word it leads with, and what that word means (board ⓘ)
+const NOT_JUDGED_TERM_I = { label: "Not judged", desc: "Closed by the loop without a verdict — not a rejection" };
+
 // T7 — REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
 // No client re-aggregation/re-filtering — the row population differs from the server window, so the figures would disagree.
 // summary absent (old payload) → null = renders as today · chrome neutral (--crit is header-only, T7 colour reservation).
@@ -1244,24 +1294,7 @@ function RejectBucketSplitI({ summary, trend }) {
 	// no summary (older payload) or nothing rejected in the window → no split to show
 	if (!summary || !(Number(summary.total) > 0)) return null;
 
-	// Only quality is a substantive rejection — infra/lifecycle never even reached a quality verdict.
-	const cells = [
-		[
-			"Quality",
-			summary.quality_count,
-			"A diff existed and was rejected on substance — the only bucket a reject rate may be read from",
-		],
-		[
-			"Infra",
-			summary.infra_count,
-			"Never judged — the model call yielded no usable diff (quota / transient / auth), or the loop closed the row without a verdict",
-		],
-		[
-			"Lifecycle",
-			summary.lifecycle_count,
-			"Superseded by a fresher same-agent proposal — terminated by the cycle, never judged",
-		],
-	];
+	const cells = REJECT_CAUSES_I.map((cause) => [cause.label, summary[cause.field]]);
 	// a flat line plots nothing
 	const hasSpark = Array.isArray(trend) && trend.length >= 2 && trend.some((d) => Number(d.reject) > 0);
 	// the header above counts the lane's rows → the split names its own day window, with its daily trend
@@ -1269,11 +1302,10 @@ function RejectBucketSplitI({ summary, trend }) {
 		<div className="flex flex-wrap items-baseline gap-x-list gap-y-stack fs-meta">
 			{[
 				<span key="basis" className="text-faint">{`By cause, last ${formatIntI(Number(summary.window_days))} days`}</span>,
-				...cells.map(([label, count, hint]) => (
+				...cells.map(([label, count]) => (
 				<span
 					key={label}
-					className="inline-flex items-baseline gap-label-inline"
-					title={hint}>
+					className="inline-flex items-baseline gap-label-inline">
 					<span className="text-dim font-medium">{label}</span>
 					<span className="text-ink tnum">{formatIntI(Number(count ?? 0))}</span>
 				</span>
@@ -1398,10 +1430,8 @@ function CompactProposalCardI({ row, onClick }) {
 			}
 			lead={
 				isJudged ? null : (
-					<span
-						className="text-dim font-medium shrink-0"
-						title="Closed by the loop without a verdict — not a rejection">
-						Not judged
+					<span className="text-dim font-medium shrink-0">
+						{NOT_JUDGED_TERM_I.label}
 					</span>
 				)
 			}
@@ -1850,9 +1880,9 @@ function LedgerPlainRowsI({ rows }) {
 }
 
 // Ledger section header — <Name> · <window> (<count>); no number stands without its own population (period).
-function LedgerSectionHeadI({ label, basis, count, title }) {
+function LedgerSectionHeadI({ label, basis, count }) {
 	return (
-		<div className="fs-meta text-dim mb-stack" title={title}>
+		<div className="fs-meta text-dim mb-stack">
 			{label} · <DayTokens>{basis}</DayTokens>
 			{count === undefined ? null : <span className="tnum">{` (${formatIntI(count)})`}</span>}
 		</div>
@@ -1906,6 +1936,12 @@ function InertLabelRowsI({ groups }) {
 	);
 }
 
+// what the recurrence section counts — the same in every state it is drawn in → the card's ⓘ (LedgerNotesI), never a hover on its head
+const RECURRENCE_TERM_I = {
+	label: "Recurrence rates",
+	desc: "Recurrences, not distinct patterns — these mechanisms write no lifecycle transition, so the same row is re-suppressed on every cycle.",
+};
+
 // Recurrence rate, kept open under held — stalling on the same cause every cycle is a loop-health signal.
 function LedgerRecurrenceSectionI({ suppression }) {
 	const buckets = getSuppressionListI(suppression, "per_cycle");
@@ -1914,11 +1950,7 @@ function LedgerRecurrenceSectionI({ suppression }) {
 	const windowCycles = Number(suppression.per_cycle_window_cycles ?? 0);
 	return (
 		<div>
-			<LedgerSectionHeadI
-				label="Recurrence rates"
-				basis={`last ${formatIntI(windowDays)} days`}
-				title="Recurrences, not distinct patterns — these mechanisms write no lifecycle transition, so the same row is re-suppressed on every cycle."
-			/>
+			<LedgerSectionHeadI label={RECURRENCE_TERM_I.label} basis={`last ${formatIntI(windowDays)} days`} />
 			{windowCycles < windowDays ? (
 				<LedgerHeadLineI>{`Cycles ran on ${formatIntI(windowCycles)} of the ${formatIntI(windowDays)} days.`}</LedgerHeadLineI>
 			) : null}
@@ -1961,8 +1993,8 @@ const LEDGER_TERMS_I = [
 	{ label: "×N", desc: "Times seen, all time." },
 ];
 
-// "How this is counted" drawer — the sections' and the count column's meaning, each recurring cause's remedy,
-// the declined count and the figures' gates.
+// "How this is counted" drawer — the sections' and the count column's meaning, what the recurrence section counts
+// and each recurring cause's remedy (both only while that section is drawn), the declined count and the figures' gates.
 // declined = every rejected pattern row — wider than the Held head (rejected rows with a transition cause)
 function LedgerNotesI({ suppression, declined }) {
 	// held remedies sit under their names on the face → only the recurring causes' remedies live here
@@ -1977,6 +2009,11 @@ function LedgerNotesI({ suppression, declined }) {
 					<span className="text-ink font-semibold">{term.label}</span> — {term.desc}
 				</p>
 			))}
+			{causes.size > 0 ? (
+				<p>
+					<span className="text-ink font-semibold">{RECURRENCE_TERM_I.label}</span> — {RECURRENCE_TERM_I.desc}
+				</p>
+			) : null}
 			{[...causes.values()].map((b) => (
 				<p key={b.cause}>
 					<span className="text-ink font-semibold">{b.label}</span> — {b.hint}

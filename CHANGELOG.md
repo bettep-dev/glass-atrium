@@ -161,6 +161,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   foot line on how the model families differ. Both read the same in every
   state and open from the card's ⓘ; lines that report this window's data,
   warnings and errors stay on the card.
+- The Learning page's definitions that only a mouse hover showed open from
+  each card's ⓘ instead: what the `Quality`, `Infra` and `Lifecycle` reject
+  causes and the `Not judged` lead mean (Suggestion board), what
+  `Recurrence rates` counts (Pattern ledger), and that the last cycle's spend
+  is an upper bound (Loop output, whose head gains an ⓘ). The wording is
+  unchanged and those six tooltips are gone, so the definitions reach keyboard
+  and touch users too.
 - The README's Uninstall section (all four languages) says what an uninstall
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
