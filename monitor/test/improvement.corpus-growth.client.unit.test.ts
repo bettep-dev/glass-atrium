@@ -52,16 +52,15 @@ interface ImprovementHelpers {
   getCorpusFactLinesI: (latest: Record<string, unknown>) => Array<Array<[string, unknown]>>;
   window: {
     ImprovementInstrumentationVerdicts?: Record<string, unknown>;
-    ImprovementShared?: Record<string, unknown>;
+    SymI?: unknown;
     UI: Record<string, unknown>;
   };
 }
 
-const helpers = await buildScreenSandbox<ImprovementHelpers>(INSTRUMENTATION_SRC);
-const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
-const improvement = await buildScreenSandbox<{ window: { ImprovementShared: Record<string, unknown> } }>(IMPROVEMENT_SRC);
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
+const helpers = await buildScreenSandbox<ImprovementHelpers>(INSTRUMENTATION_SRC, [SHARED_SRC]);
 const GlyphMarker = () => null;
-helpers.window.ImprovementShared = { ...improvement.window.ImprovementShared, SymI: GlyphMarker };
+helpers.window.SymI = GlyphMarker;
 helpers.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },

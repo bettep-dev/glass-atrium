@@ -19,6 +19,7 @@ const INSTRUMENTATION_SRC = resolve(
   "../public/src/screens/improvement-instrumentation.jsx",
 );
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -27,7 +28,7 @@ interface RecordedElement {
 
 interface ViewSandbox {
   React: { createElement: unknown };
-  window: { UI: Record<string, unknown>; ImprovementShared?: Record<string, unknown> };
+  window: { UI: Record<string, unknown> };
   ImprovementInstrumentationViewI: (props: Record<string, unknown>) => RecordedElement;
   [card: string]: unknown;
 }
@@ -41,7 +42,6 @@ function isElement(value: unknown): value is RecordedElement {
 const sandbox = await buildScreenSandbox<ViewSandbox>(INSTRUMENTATION_SRC);
 const BannerMarker = () => null;
 sandbox.window.UI.RegionFailure = BannerMarker;
-sandbox.window.ImprovementShared = {};
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
@@ -150,7 +150,7 @@ interface PageSandbox {
   ) => { banner: { sources: string[]; error: string } | null };
 }
 
-const page = await buildScreenSandbox<PageSandbox>(IMPROVEMENT_SRC);
+const page = await buildScreenSandbox<PageSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 page.React.createElement = sandbox.React.createElement;
 
 test("a failed region renders the shared unavailable card with its own source, never the raw answer as copy", () => {

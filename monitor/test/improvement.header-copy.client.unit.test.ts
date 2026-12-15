@@ -16,6 +16,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SRC = {
   IMPROVEMENT: resolve(__dirname, "../public/src/screens/improvement.jsx"),
   INSTRUMENTATION: resolve(__dirname, "../public/src/screens/improvement-instrumentation.jsx"),
+  SHARED: resolve(__dirname, "../public/src/screens/improvement-shared.jsx"),
 } as const;
 
 const CAP = { TITLE: 24, META: 32 } as const;
@@ -36,7 +37,7 @@ interface HeadRow {
 
 interface ScreenSandbox {
   React: { createElement: unknown };
-  window: { UI: Record<string, unknown>; ImprovementShared?: Record<string, unknown> };
+  window: { UI: Record<string, unknown> };
   [card: string]: unknown;
 }
 
@@ -68,11 +69,10 @@ function getHeads(sandbox: ScreenSandbox, node: unknown, out: RecordedElement[] 
   return out;
 }
 
-const page = await buildScreenSandbox<ScreenSandbox>(SRC.IMPROVEMENT);
+const page = await buildScreenSandbox<ScreenSandbox>(SRC.IMPROVEMENT, [SRC.SHARED]);
 recordElements(page);
-const gauges = await buildScreenSandbox<ScreenSandbox>(SRC.INSTRUMENTATION);
+const gauges = await buildScreenSandbox<ScreenSandbox>(SRC.INSTRUMENTATION, [SRC.SHARED]);
 recordElements(gauges);
-gauges.window.ImprovementShared = page.window.ImprovementShared;
 
 const FAILED = { status: "error", data: null, error: "HTTP 500" };
 const LOADING = { status: "loading", data: null, error: null };

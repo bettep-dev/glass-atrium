@@ -13,6 +13,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface Toast {
   tone: string;
@@ -31,7 +32,7 @@ interface ToastSandbox {
   window: { UI: { TONE_GLYPH: Record<string, string> } };
 }
 
-const sandbox = await buildScreenSandbox<ToastSandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<ToastSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 
 const RECORD_REASON = "apply record not written (cause=insert_failed) — the JSONL applied row holds it";
 

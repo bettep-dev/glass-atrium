@@ -56,10 +56,10 @@ sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | n
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
 });
-// the screen-shared atoms improvement.jsx publishes; the badge only names a mark, which these pins do not read
-(sandbox.window as unknown as Record<string, unknown>).ImprovementShared = {
+// the shared atoms the view imports from improvement-shared.js; the badge only names a mark, which these pins do not read
+Object.assign(sandbox.window as unknown as Record<string, unknown>, {
   SymI: () => null, confidenceBadgeMetaI: () => ({ symbol: "✓", tone: "text-ok" }),
-};
+});
 const slotRowCount = sandbox.window.UI.CARD_SLOTS.S.rowCount;
 
 // a wide two-column view → the rows the card hands its Table
