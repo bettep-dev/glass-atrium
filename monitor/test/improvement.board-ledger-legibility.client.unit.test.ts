@@ -17,6 +17,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -99,7 +100,7 @@ function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },

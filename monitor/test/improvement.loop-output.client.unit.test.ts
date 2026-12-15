@@ -13,6 +13,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -98,7 +99,7 @@ function getEvents(days: string[], perDay: number): LoopEvent[] {
   );
 }
 
-const sandbox = await buildScreenSandbox<LoopSandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<LoopSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },

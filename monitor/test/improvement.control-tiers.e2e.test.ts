@@ -20,16 +20,16 @@ const STYLES = resolve(HERE, "..", "public", "styles");
 
 type Component = (props: unknown) => unknown;
 const ui = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"));
+const SHARED_SRC = resolve(HERE, "../public/src/screens/improvement-shared.jsx");
 const learningScreen = await loadScreenModule(resolve(HERE, "../public/src/screens/improvement.jsx"), {
   UI: ui.UI,
   React: createReactStub(),
   localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-});
+}, [SHARED_SRC]);
 const instrumentationScreen = await loadScreenModule(resolve(HERE, "../public/src/screens/improvement-instrumentation.jsx"), {
   UI: ui.UI,
   React: createReactStub(),
-  ImprovementShared: learningScreen.ImprovementShared,
-});
+}, [SHARED_SRC]);
 const getMarkup = (component: string, props: Record<string, unknown>, screen = learningScreen): string =>
   getHtml(renderScreen((screen[component] as Component)(props)) as RenderedNode);
 // the screen's style block carries the .fs-* type scale too (TypeScaleStyle renders inside it)

@@ -15,6 +15,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RegionState {
   status: string;
@@ -52,7 +53,7 @@ interface PendingFetch {
   reject: (err: Error) => void;
 }
 
-const sandbox = await buildScreenSandbox<RefreshSandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<RefreshSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.AbortController = AbortController;
 
 // Each fetch stays open until the test settles it — the order of answers is the variable under test.

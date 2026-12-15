@@ -10,7 +10,7 @@
 import vm from "node:vm";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { transformClientScript } from "./lib/render-screen.js";
+import { runNeighbours, transformClientScript } from "./lib/render-screen.js";
 
 const UI_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src/ui.jsx");
 
@@ -24,8 +24,16 @@ export async function buildUiSandbox<T>(cookie?: string): Promise<T> {
   return (ctx.window as { UI: T }).UI;
 }
 
-export async function buildScreenSandbox<T>(srcPath: string): Promise<T> {
-  return (await runSandbox([await transformScript(srcPath)])) as unknown as T;
+/**
+ * @param neighbours - files beside the screen that it imports and the test wants real (not ui.js or a data file):
+ *   each runs first, and its exported names go on window, where the screen's import of it is answered
+ */
+export async function buildScreenSandbox<T>(srcPath: string, neighbours: string[] = []): Promise<T> {
+  const ctx = await runSandbox([]);
+  await runNeighbours(ctx, ctx.window as Record<string, unknown>, neighbours);
+  vm.runInContext(await transformScript(srcPath), ctx);
+
+  return ctx as unknown as T;
 }
 
 // ui.jsx is evaluated FIRST and wrapped in an IIFE: it exports only `window.UI`, so its

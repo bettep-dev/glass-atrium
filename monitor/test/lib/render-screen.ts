@@ -239,9 +239,12 @@ export function createFakeDocument(): FakeDocument {
 
 // Evaluates the shipped screen module in a sandbox and returns its top-level
 // bindings (functions and consts), the same shape the existing client tests read.
+// neighbours: files beside the screen that it imports (not ui.js or a data file) and the test wants real — each
+// runs first in the same context, so the screen's import of it reads the neighbour's own names (runNeighbours).
 export async function loadScreenModule(
   src: string,
   globals: Record<string, unknown> = {},
+  neighbours: string[] = [],
 ): Promise<Record<string, unknown>> {
   const built = await esbuild.build({
     entryPoints: [src],
@@ -269,6 +272,7 @@ export async function loadScreenModule(
   // that file publishes, which is where a test already puts its stubs.
   context.require = context.require ?? ((specifier: string) => getImported(specifier, context.window as Record<string, unknown>));
   vm.createContext(context);
+  await runNeighbours(context, context.window as Record<string, unknown>, neighbours);
   // esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
   // wrapper itself, so the module's top-level declarations land on the context
   // (a line-anchored regex misses the leading directive and cuts only the tail).
@@ -410,6 +414,41 @@ export async function transformClientScript(srcPath: string): Promise<string> {
   }
 
   return IMPORT_ANSWER + unwrapIife(output.text);
+}
+
+/**
+ * Runs each neighbour file in the context, then puts every name it exports on `win`, where a screen's import of
+ * that file is answered. A neighbour exports its names as declared (`export { A }`, never `export { A as B }`).
+ * @param context - the vm context the screen will run in
+ * @param win - the object the context answers non-ui imports with (its window)
+ * @param neighbours - absolute paths of files under public/src
+ */
+export async function runNeighbours(context: Record<string, unknown>, win: Record<string, unknown>, neighbours: string[]): Promise<void> {
+  for (const neighbour of neighbours) {
+    vm.runInContext(await transformClientScript(neighbour), context);
+    for (const name of await getExportNames(neighbour)) {
+      win[name] = vm.runInContext(name, context);
+    }
+  }
+}
+
+async function getExportNames(srcPath: string): Promise<string[]> {
+  const built = await esbuild.build({
+    entryPoints: [srcPath],
+    bundle: false,
+    write: false,
+    metafile: true,
+    loader: { ".jsx": "jsx" },
+    jsx: "transform",
+    format: "esm",
+    outdir: "neighbour-exports",
+  });
+  const [output] = Object.values(built.metafile.outputs);
+  if (output === undefined || output.exports.length === 0) {
+    throw new Error(`${srcPath} exports nothing — it is no neighbour to import from`);
+  }
+
+  return output.exports;
 }
 
 function getImported(specifier: string, win: Record<string, unknown>): unknown {

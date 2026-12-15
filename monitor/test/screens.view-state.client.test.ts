@@ -40,6 +40,8 @@ async function mount(screenFile: string, component: string, hash: string): Promi
   win.fetch = fetch;
   win.localStorage = { getItem: () => null, setItem: () => undefined };
   win.Recharts = new Proxy({}, { get: (_target, name: string) => (props: Record<string, unknown>) => ({ __element: true, type: `recharts-${name}`, props }) });
+  // the Learning screen imports the pieces it shares with its instrumentation view
+  const neighbours = screenFile === "improvement.jsx" ? [resolve(SRC, "screens", "improvement-shared.jsx")] : [];
   const mod = await loadScreenModule(resolve(SRC, "screens", screenFile), {
     window: win,
     React: stateful.react,
@@ -53,7 +55,7 @@ async function mount(screenFile: string, component: string, hash: string): Promi
     clearTimeout: (id: number) => { timers[id - 1] = () => undefined; },
     setInterval: () => 0,
     clearInterval: () => undefined,
-  });
+  }, neighbours);
   const create = stateful.react.createElement;
   const render = () => {
     stateful.resetCursor();

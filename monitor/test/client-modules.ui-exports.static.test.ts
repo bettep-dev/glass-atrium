@@ -22,7 +22,7 @@ function getNames(source: string, opener: string): string[] {
 }
 
 // a screen that has moved reads ui.jsx by import only
-const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx", "outcomes.jsx", "agents.jsx"];
+const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx", "improvement-shared.jsx", "outcomes.jsx", "agents.jsx"];
 // the files beside ui.jsx that have moved read it from their own folder
 const MOVED_SHELL_FILES = ["tweaks-panel.jsx", "app.jsx"];
 
@@ -111,5 +111,45 @@ describe("client modules · ui.jsx names", () => {
     const files = readdirSync(resolve(SRC_ROOT, "screens"));
 
     assert.deepEqual(MOVED_SCREENS.filter((file) => !files.includes(file)), []);
+  });
+});
+
+describe("client modules · imports between screen files", () => {
+  const screens = readdirSync(resolve(SRC_ROOT, "screens")).filter((file) => file.endsWith(".jsx"));
+  // file → [neighbour file, names imported from it]
+  const imports = new Map(
+    screens.map((file) => {
+      const source = readFileSync(resolve(SRC_ROOT, "screens", file), "utf8");
+      const found = [...source.matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/([\w-]+)\.js";/g)].map((match): [string, string[]] => [
+        `${match[2]}.jsx`,
+        (match[1] ?? "").split(",").map((name) => name.trim().split(/\s+as\s+/)[0] ?? "").filter((name) => name !== ""),
+      ]);
+      return [file, found] as const;
+    }),
+  );
+
+  // each file is built alone and the test sandboxes answer such an import through window → a misspelt name shows only here
+  test("every name a screen file imports from another is a name that file exports", () => {
+    let importCount = 0;
+    for (const [file, found] of imports) {
+      for (const [neighbour, names] of found) {
+        const source = readFileSync(resolve(SRC_ROOT, "screens", neighbour), "utf8");
+        const exported = new Set(getNames(source, "export {").map((name) => name.split(/\s+as\s+/).pop() ?? ""));
+
+        importCount += names.length;
+        assert.deepEqual(names.filter((name) => !exported.has(name)), [], `screens/${file} imports a name screens/${neighbour} does not export`);
+      }
+    }
+
+    assert.ok(importCount > 0, "no import between screen files was found — the check would be vacuous");
+  });
+
+  test("no two screen files import each other", () => {
+    for (const [file, found] of imports) {
+      for (const [neighbour] of found) {
+        const back = (imports.get(neighbour) ?? []).map(([name]) => name);
+        assert.ok(!back.includes(file), `screens/${file} and screens/${neighbour} import each other`);
+      }
+    }
   });
 });

@@ -13,7 +13,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
 const PROBE = PROBE_MARKUP_LINES.join("\n");
 
 const ui = (await loadScreenModule(resolve(SRC, "ui.jsx"))).UI;
-const improvement = await loadScreenModule(resolve(SRC, "screens/improvement.jsx"), { UI: ui });
+const improvement = await loadScreenModule(resolve(SRC, "screens/improvement.jsx"), { UI: ui }, [resolve(SRC, "screens/improvement-shared.jsx")]);
 const React = improvement.React as { createElement: (type: unknown, props: unknown) => unknown };
 const buildDetailProps = improvement.buildDetailPropsI as (row: Record<string, unknown>) => Record<string, unknown>;
 

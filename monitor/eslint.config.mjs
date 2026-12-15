@@ -36,9 +36,7 @@ const WINDOW_GLOBALS = {
 	TOKEN_CATEGORY_RATES: PRICING,
 	getTokenRate: PRICING,
 	UI: ["ui.jsx"],
-	// improvement.jsx ⇄ improvement-instrumentation.jsx read each other at render time
-	ImprovementShared: ["screens/improvement.jsx"],
-	ImprovementInstrumentationView: ["screens/improvement-instrumentation.jsx"],
+	// read by test/improvement.corpus-growth.client.unit.test.ts (improvement.jsx imports the same object)
 	ImprovementInstrumentationVerdicts: ["screens/improvement-instrumentation.jsx"],
 	// read by the node tests of the map (test/architecture.*.test.ts)
 	ARCH_SELECTORS: ["screens/architecture.jsx"],
