@@ -8,17 +8,9 @@ import {
   RegionFailure, Sparkline, SplitColumn, SplitRow, Stack, StatRow, Table, TableCell, TableRow, formatInt, formatKstDay,
   getRegionView, getSlotRows,
 } from "../ui.js";
+import { SymI, confidenceBadgeMetaI } from "./improvement-shared.js";
 
 const formatIntI = formatInt;
-
-// Screen-shared atoms that improvement.jsx exposes as window.ImprovementShared. Resolving them at render time
-// avoids binding to the bundle load order — badge/symbol verdicts live in one original place only.
-function SymI(props) {
-	return React.createElement(window.ImprovementShared.SymI, props);
-}
-
-const confidenceBadgeMetaI = (value) =>
-	window.ImprovementShared.confidenceBadgeMetaI(value);
 
 // Slot wrappers outlive the error ↔ card swap → a Retry unmounting on recovery hands focus to its own slot
 const PAYLOAD_SLOT_ID_I = Object.freeze({
@@ -1019,9 +1011,12 @@ function getCorpusGrowthVerdictI(latest) {
 	};
 }
 
-window.ImprovementInstrumentationView = ImprovementInstrumentationViewI;
-// Per-gauge verdicts, read by improvement.jsx at render time instead of copying the rules.
-window.ImprovementInstrumentationVerdicts = Object.freeze({
+// Per-gauge verdicts — improvement.jsx imports them for its status band instead of copying the rules.
+const ImprovementInstrumentationVerdicts = Object.freeze({
 	styleRefGradeBadgeI,
 	getCorpusGrowthVerdictI,
 });
+// Still published on window: test/improvement.corpus-growth.client.unit.test.ts checks that it holds these very helpers.
+window.ImprovementInstrumentationVerdicts = ImprovementInstrumentationVerdicts;
+
+export { ImprovementInstrumentationViewI as ImprovementInstrumentationView, ImprovementInstrumentationVerdicts };
