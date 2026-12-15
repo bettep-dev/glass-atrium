@@ -53,6 +53,7 @@ interface Sandbox {
   HeldCauseTableI: (props: { buckets: unknown; rows: unknown }) => RecordedElement;
   HeldCauseRowsI: unknown;
   LedgerRecurrenceSectionI: unknown;
+  LedgerSectionHeadI: unknown;
   LedgerFooterI: (props: Record<string, unknown>) => RecordedElement;
 }
 
@@ -591,6 +592,24 @@ describe("the recurrence head says on how many days cycles ran only when fewer t
       assert.doesNotMatch(text, /cycle days ·|· \d+ cycle days/, "the cycle-day count leaves the head");
     });
   }
+});
+
+// design.md §5.3 / §12.8: what the section counts opens from the card's focusable ⓘ, never from a hover-only title
+test("what the recurrence rates count is in the card's ⓘ, not on the section head's hover", () => {
+  const section = (sandbox.LedgerRecurrenceSectionI as (props: { suppression: unknown }) => RecordedElement | null)({
+    suppression: SUPPRESSION,
+  });
+  const head = findByType(section, sandbox.LedgerSectionHeadI);
+  assert.ok(head, "the section head renders");
+  assert.equal(head.props.label, "Recurrence rates");
+  assert.equal(head.props.title, undefined);
+  const drawn = (sandbox.LedgerSectionHeadI as (props: Record<string, unknown>) => RecordedElement)(head.props);
+  assert.equal(drawn.props.title, undefined);
+  assert.doesNotMatch(textOf(section), /not distinct patterns/);
+
+  const definition = /Recurrence rates — Recurrences, not distinct patterns — these mechanisms write no lifecycle transition, so the same row is re-suppressed on every cycle\./;
+  assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), definition);
+  assert.doesNotMatch(ledgerNotes({ ...SUPPRESSION, per_cycle: [] }).replace(/\s+/g, " "), /Recurrence rates/);
 });
 
 test("the inert fold holds its head and its rows; what inert means is in the card's ⓘ", () => {

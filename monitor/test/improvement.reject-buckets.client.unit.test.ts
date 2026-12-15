@@ -114,6 +114,20 @@ test("each bucket renders the server count it was given", () => {
 
 // The discriminating case for a falsy guard: a measured zero is a real count, and
 // dropping it hides that a bucket was empty rather than absent.
+// design.md §5.3 / §12.8: each cause's definition opens from the board head's ⓘ, never from a hover-only title
+test("a cause chip carries no hover-only definition", () => {
+  const titled: string[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isElement(node)) return;
+    if (typeof node.props.title === "string") titled.push(node.props.title);
+    walk(node.props.children);
+  };
+  walk(sandbox.RejectBucketSplitI({ summary: MIXED }));
+
+  assert.deepEqual(titled.filter((title) => /rejected on substance|Never judged|Superseded/.test(title)), []);
+});
+
 test("a measured zero bucket still renders as zero", () => {
   const counts = readCounts(
     sandbox.RejectBucketSplitI({
