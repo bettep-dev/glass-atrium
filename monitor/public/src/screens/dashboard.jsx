@@ -170,7 +170,6 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
       <div className="flex-shrink-0">
         <PageHeader
           title="Dashboard"
-          sub={<span className="fs-meta">Triage</span>}
           freshness={
             <>
               {version && <MachineString className="fs-meta text-dim">{version}</MachineString>}

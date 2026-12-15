@@ -379,7 +379,6 @@ function ScreenImprovement({ onNav }) {
 
 			<div className="flex-shrink-0">
 				<PageHeader
-					sub="Self-improvement loop"
 					title="Learning"
 					freshness={<FreshnessStamp at={asOf} regions={regionStates} />}
 					refresh={

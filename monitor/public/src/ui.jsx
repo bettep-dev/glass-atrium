@@ -2187,7 +2187,7 @@ function DetailField({ label, value, mono = false, isStacked = false }) {
 }
 
 /**
- * Page title row: the h1 (callers pass the nav label) and its sub-line, then the right-anchored cluster.
+ * Page title row: the h1 (callers pass the nav label), then the right-anchored cluster.
  * Cluster, left → right: actions · 24 · freshness · range · refresh, gap 12 — Refresh is always right-most.
  * @param freshness - the status group: the FreshnessStamp and any status token read beside it
  * @param range - the time-range control · @param refresh - the RefreshButton

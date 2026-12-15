@@ -2,9 +2,8 @@
 // screen modules:
 //   - public/src/screens/outcomes.jsx — buildAgentFacetOptionsO (T13 registry-sourced
 //     facet), extractCanonicalAgentIdsO (T13 /summary → agent-id list),
-//     setIncludeAllParamO + buildSearchUrlO (T7/O2 include_all param), and
-//     isNonActionableAgentO (T14 double-filter guard).
-//   - public/src/screens/agents.jsx — isNonActionableAgentAg (T14 mirror guard).
+//     and setIncludeAllParamO + buildSearchUrlO (T7/O2 include_all param).
+//   - public/src/screens/agents.jsx — isNonActionableAgentAg (T14 double-filter guard).
 //
 // Runner: npx tsx --test test/outcomes.client.unit.test.ts
 //
@@ -53,7 +52,6 @@ interface OutcomesHelpers {
     limit: number,
     includeAll?: boolean,
   ) => string;
-  isNonActionableAgentO: (agentId: string, visualSet?: Set<string>) => boolean;
   buildLiteralOmissionBreakdownO: (
     breakdown: unknown,
   ) => { budget: number; truncated: number; missing: number } | null;
@@ -248,25 +246,7 @@ test("buildSearchUrlO: carries the base pagination + sort params regardless of t
 
 // --- T14: double-filter guard — canonical agents never hidden; sentinels still flagged ---
 
-test("isNonActionableAgentO: every canonical agent → false (no residual client double-filter)", () => {
-  for (const canon of CANONICAL_KEYS) {
-    assert.strictEqual(outcomes.isNonActionableAgentO(canon), false, `canonical '${canon}' not hidden`);
-  }
-});
-
-test("isNonActionableAgentO: a legitimately-appearing sentinel is still flagged (forensic view)", () => {
-  assert.strictEqual(outcomes.isNonActionableAgentO("subagent_stop_missing"), true);
-  assert.strictEqual(outcomes.isNonActionableAgentO("unknown"), true);
-});
-
-test("isNonActionableAgentO: honors a caller-supplied visual set", () => {
-  const empty = new Set<string>();
-  assert.strictEqual(outcomes.isNonActionableAgentO("subagent_stop_missing", empty), false);
-  const custom = new Set(["cron:daily"]);
-  assert.strictEqual(outcomes.isNonActionableAgentO("cron:daily", custom), true);
-});
-
-test("isNonActionableAgentAg (agents.jsx mirror): same verdicts as the outcomes guard", () => {
+test("isNonActionableAgentAg: canonical agents are never hidden, sentinels are still flagged", () => {
   for (const canon of CANONICAL_KEYS) {
     assert.strictEqual(agents.isNonActionableAgentAg(canon), false, `canonical '${canon}' not hidden`);
   }
