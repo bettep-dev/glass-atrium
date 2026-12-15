@@ -416,6 +416,8 @@ describe("healthy live fixture", () => {
 		// the harness leaves three health stores unrouted (404) — a 404 diagrams read joins that same outage
 		await withDiagramsHeld(ctx, async () => {
 			await ctx.page.getByRole("alert").first().waitFor({ timeout: 10_000 });
+			// the banner is announced first; its Retry reads "Retrying…" (or is not there yet) until the reads still in flight settle
+			await ctx.page.getByRole("button", { name: "Retry", exact: true }).first().waitFor({ timeout: 10_000 });
 			const probe = await ctx.page.evaluate(() => ({
 				retries: [...document.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Retry").length,
 				alerts: document.querySelectorAll('[role="alert"]').length,
