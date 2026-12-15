@@ -13,6 +13,8 @@ import {
   getRegionSummary, getRegionView, getRovingIndex, getRowFocusProps, getSourceFailures, getViewState, hasFieldValue,
   hasRegionRows, putRegionData, putRegionFailure, putRegionRequest, setViewState, watchViewState,
 } from "../ui.js";
+// a data file ships unbuilt from src/data, so this path names the same file from src/screens and from dist/screens
+import { TOKEN_CATEGORY_RATES, getTokenRate } from "../../src/data/pricing.js";
 
 // Hooks C-suffix aliased — prevents window-scope collisions.
 const {
@@ -1226,7 +1228,7 @@ function TokenTooltipC({ active, payload }) {
  * under-report output. A model with no catalog price falls back to that count ratio.
  */
 function computeCategoryCostRows(modelCostRows) {
-  const categoryRates = window.TOKEN_CATEGORY_RATES || [];
+  const categoryRates = TOKEN_CATEGORY_RATES || [];
   const acc = new Map(categoryRates.map((cat) => [cat.key, { tokens: 0, cost: 0 }]));
 
   for (const m of modelCostRows) {
@@ -1296,7 +1298,7 @@ function ModelCostCard({ state, days, failures, onRetry }) {
   // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level (F28).
   // getTokenRate = exact + family-prefix → date-suffixed ids resolve to the family price, so only real misses count.
   const fallbackCount = rows.reduce(
-    (s, r) => s + (!isUnattributedModel(r.model) && !window.getTokenRate(r.model) ? 1 : 0), 0);
+    (s, r) => s + (!isUnattributedModel(r.model) && !getTokenRate(r.model) ? 1 : 0), 0);
   const modelRows = buildModelCostRows(rows);
   const { other } = rollupModelRows(modelRows, getListBudgetC(CARD_SIZE.MODEL));
   const fallbackNote = fallbackCount > 0
@@ -1499,7 +1501,7 @@ function buildModelCostRows(rows) {
     const cost    = Number(r.cost_usd) || 0;
     const unattributed = isUnattributedModel(r.model);
     // getTokenRate = exact + family-prefix — date-suffixed ids also resolve to the family price.
-    const rates = window.getTokenRate(r.model);
+    const rates = getTokenRate(r.model);
     const rateFallback = !rates;
     const rateOf = (key) => (rates ? (Number(rates[key]) || 0) : 1);
     const weights = {

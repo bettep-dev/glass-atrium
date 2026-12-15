@@ -4,6 +4,8 @@ import {
   installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
 import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
+// a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
+import { foldHarness } from "../src/data/health-model.js";
 import { ScreenDashboard } from "./screens/dashboard.js";
 import { ScreenCost } from "./screens/cost.js";
 import { ScreenModelConfig } from "./screens/model-config.js";
@@ -246,7 +248,7 @@ async function readHarnessSources(read = fetchJson) {
  * @returns the harness fold, widened with the failed stores' labels and the first failure as the shared-outage cause
  */
 function getHarness(stores) {
-	const fold = window.HealthModel.foldHarness(stores);
+	const fold = foldHarness(stores);
 	const failedKeys = Object.keys(HARNESS_SOURCES).filter((key) => stores[key]?.error != null);
 	return {
 		...fold,

@@ -17,7 +17,6 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { transformClientScript } from "./lib/render-screen.js";
-import { readFile } from "node:fs/promises";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_SRC = resolve(__dirname, "../public/src/app.jsx");
@@ -105,7 +104,7 @@ async function loadApp(): Promise<AppSurface> {
   vm.createContext(ctx);
   // Script order mirrors index.html: ui.js → health-model.js → app.js.
   vm.runInContext(uiCode, ctx);
-  vm.runInContext(await readFile(HEALTH_MODEL_SRC, "utf8"), ctx);
+  vm.runInContext(await transform(HEALTH_MODEL_SRC), ctx);
   vm.runInContext(code, ctx);
 
   const h = ctx as unknown as AppHelpers;

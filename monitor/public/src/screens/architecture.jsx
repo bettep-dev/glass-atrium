@@ -7,6 +7,8 @@ import {
   daemonStatusTone, formatKstDay, formatKstFull, formatRelativeTime, getDisplayName, getFetchError, getFreshnessVerdict,
   getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionRequest, resolveBadge,
 } from "../ui.js";
+// a data file ships unbuilt from src/data, so this path names the same file from src/screens and from dist/screens
+import { HEALTH_CARD_DEFS, resolveCardFacts } from "../../src/data/health-model.js";
 
 const {
 	useState: useStateAR,
@@ -187,7 +189,7 @@ const RING_TONE_RANK = { ok: 1, info: 2, warn: 3, crit: 4 };
 
 // ── Absorbing the health responses (ADR-B1 R2) ────────────────────────────────────────────
 // The map reads the five responses health.jsx used to read as-is — server contract unchanged, only the request site moved.
-// The card/KPI model (window.HealthModel) is loaded by index.html regardless of screen,
+// The card/KPI model (data/health-model.js) is imported at the top of this file,
 // so it does not become an orphan now that the health screen is gone.
 
 // error-copy source names — the banner, the region card and the lane row name one outage alike
@@ -3139,16 +3141,21 @@ function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) 
 	return rows.sort((a, b) => ALARM_TONE_RANK[a.tone] - ALARM_TONE_RANK[b.tone]);
 }
 
+// Whether the imported health model carries its resolver. In the page the import always does; a test sandbox answers
+// the import with whatever model it put in place, and one with none must read as 'no part judged', not as a crash.
+function hasHealthModelAR() {
+	return typeof resolveCardFacts === "function";
+}
+
 // Table row list — one part roster entry = one row (ADR-5). The daemon response does not decide the row count, so daemons missing
 // from the response keep their own rows, and when the roster shrinks the rows shrink by the same number.
 //   The verdict (tone·sentence) comes from the health card model and the node list from /live's part_bindings — neither is
 //   re-measured here. A row that received no verdict carries no tone at all: not-received and healthy are different facts.
 function getHealthPartRows(cardStates, partBindings, liveDaemons) {
-	const model = window.HealthModel;
-	if (!model || typeof model.resolveCardFacts !== "function") return [];
+	if (!hasHealthModelAR()) return [];
 
-	return (model.HEALTH_CARD_DEFS || []).map((def) => {
-		const facts = model.resolveCardFacts(def, cardStates);
+	return (HEALTH_CARD_DEFS || []).map((def) => {
+		const facts = resolveCardFacts(def, cardStates);
 		const isReady = facts.status === "ready";
 		// Only daemon rows carry a drill-down name — the other rows have no daemon to call.
 		const daemonName = def.kind === "daemon" ? def.daemonName : null;
@@ -3207,11 +3214,10 @@ function buildRingToneByNodeId(daemonsByNodeId, partBindings, cardStates, health
 				putTone(nodeId, daemonStatusTone(d?.effective_status));
 		}
 
-	const model = window.HealthModel;
-	if (!model || typeof model.resolveCardFacts !== "function") return byNodeId;
+	if (!hasHealthModelAR()) return byNodeId;
 
-	for (const def of model.HEALTH_CARD_DEFS || []) {
-		const facts = model.resolveCardFacts(def, cardStates);
+	for (const def of HEALTH_CARD_DEFS || []) {
+		const facts = resolveCardFacts(def, cardStates);
 		if (facts.status !== "ready") continue;
 
 		for (const nodeId of partBindings?.[def.id] || []) putTone(nodeId, facts.tone);
@@ -3248,14 +3254,13 @@ function buildUnverifiedNodeIds(partBindings, cardStates) {
 	const ids = new Set();
 
 	// no health model → no part is judged, so every bound node is unverified.
-	const model = window.HealthModel;
-	if (!model || typeof model.resolveCardFacts !== "function") {
+	if (!hasHealthModelAR()) {
 		for (const nodeIds of Object.values(partBindings)) for (const nodeId of nodeIds || []) ids.add(nodeId);
 		return ids;
 	}
 
-	for (const def of model.HEALTH_CARD_DEFS || []) {
-		const facts = model.resolveCardFacts(def, cardStates);
+	for (const def of HEALTH_CARD_DEFS || []) {
+		const facts = resolveCardFacts(def, cardStates);
 		if (facts.status === "ready") continue;
 
 		for (const nodeId of partBindings?.[def.id] || []) ids.add(nodeId);

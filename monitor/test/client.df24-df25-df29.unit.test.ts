@@ -88,9 +88,9 @@ interface PricingMirror {
   TOKEN_RATES: Record<string, Rates>;
 }
 
-// pricing.js is a plain script that assigns window.* — run it verbatim in a vm.
-function loadPricing(): PricingMirror {
-  const code = readFileSync(PRICING_SRC, "utf8");
+// pricing.js assigns window.* and exports the same names — run the shipped file in a vm, its exports dropped.
+async function loadPricing(): Promise<PricingMirror> {
+  const code = await transformClientScript(PRICING_SRC);
   const ctx: Record<string, unknown> = { window: {} };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -116,7 +116,7 @@ const REAL_UI = ((await loadScreen(UI_SRC)).window as { UI: Record<string, unkno
 // only the shipped crit step the failing-pairs rule reads → the rest of window.UI stays empty, as these helpers were written against
 const CRIT_STEP_UI = { outcomeShareTone: REAL_UI.outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE: REAL_UI.OUTCOME_BREAKAGE_CRIT_SHARE };
 const agents = (await loadScreen(AGENTS_SRC, CRIT_STEP_UI)) as unknown as AgentsHelpers;
-const pricing = loadPricing();
+const pricing = await loadPricing();
 
 // --- DF-25: getTokenRate family-prefix ---
 

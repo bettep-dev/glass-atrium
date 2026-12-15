@@ -1396,6 +1396,8 @@ describe("the nav offers remote access only on the Mac's loopback page", () => {
     test(row.name, async () => {
       const app = await loadScreenModule(resolve(SRC, "app.jsx"), {
         UI: { ...ui, installRemoteFetch: () => undefined },
+        // the shell imports the health model; the nav list read here needs none of its names
+        HealthModel: {},
         ReactDOM: { createRoot: () => ({ render: () => undefined }) },
         location: { protocol: row.protocol, hash: "" },
         document: { getElementById: () => null, querySelector: () => null },

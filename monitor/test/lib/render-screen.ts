@@ -383,9 +383,13 @@ export function collectText(node: RenderedNode | string | null): string {
 // data/health-model.js → window.HealthModel, every other file → window itself (it assigns its names there).
 // The same answer as loadScreenModule's require, carried in the script itself: a vm context a test builds by
 // hand needs no wiring of its own to load a source that imports a neighbour.
+// The health model is read name by name when the screen uses it, not when the screen loads: a hand-built context may
+// run the model after the screen, or never — 'no model on the page' is a state the map's tests measure.
 const IMPORT_ANSWER = [
   "var require = globalThis.require ?? ((specifier) =>",
-  "  /(^|\\/)ui\\.js$/.test(specifier) ? window.UI : /(^|\\/)data\\/health-model\\.js$/.test(specifier) ? window.HealthModel : window);",
+  "  /(^|\\/)ui\\.js$/.test(specifier) ? window.UI",
+  "  : /(^|\\/)data\\/health-model\\.js$/.test(specifier) ? new Proxy({}, { get: (_target, name) => window.HealthModel?.[name] })",
+  "  : window);",
   "",
 ].join("\n");
 

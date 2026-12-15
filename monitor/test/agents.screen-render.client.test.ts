@@ -421,8 +421,9 @@ test("every in-screen hash link resolves to a hash-router screen id", async () =
   const { readFile } = await import("node:fs/promises");
   const screenSource = await readFile(AGENTS_SRC, "utf8");
   const app = await loadScreenModule(resolve(__dirname, "../public/src/app.jsx"), {
-    // the shell imports from ui.js; this read needs none of its names, so an empty object answers the import
+    // the shell imports from ui.js and the health model; this read needs none of their names, so an empty object answers each import
     UI: {},
+    HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },
     document: { getElementById: () => null, querySelector: () => null },
