@@ -870,7 +870,7 @@ function callInCtx<T>(ctx: Record<string, unknown>, name: string, ...args: unkno
 // The context every clause below runs in — the shipped model first, the screen after (loadArch).
 const archCtx = arch as unknown as Record<string, unknown>;
 
-test("AC-B2-6a a store that failed is named from its own response", () => {
+test("a store that failed is named from its own response", () => {
   const reasons = callInCtx<string[]>(archCtx, "getHealthStoreErrorsAR", healthStoreStates());
   assert.strictEqual(
     reasons.length,
@@ -907,7 +907,7 @@ test("39731-S2 the drill-down store's failure is not a headline health fact", ()
   assert.deepStrictEqual([...named], ["PostgreSQL"], "a headline store that failed must still be named");
 });
 
-test("AC-B2-6a no failure names nothing — the alert is not a permanent fixture", () => {
+test("no failure names nothing — the alert is not a permanent fixture", () => {
   const quiet = callInCtx<string[]>(
     archCtx,
     "getHealthStoreErrorsAR",

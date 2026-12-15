@@ -607,9 +607,7 @@ ID_TITLE test AC-B2-4e the Chromium export entry's tone follows the launch probe
 ID_TITLE test AC-B2-5a the hook part detail carries the configuration and the failure log together
 ID_TITLE test AC-B2-5b an empty window still names when the last failure was
 ID_TITLE test AC-B2-5c the hook detail exists only inside the node panel
-ID_TITLE test AC-B2-6a a store that failed is still named when the health model never loaded
 ID_TITLE test AC-B2-6a no always-on fact strip stands between the page top and the map
-ID_TITLE test AC-B2-6a no model and no failure names nothing — the alert is not a permanent fixture
 ID_TITLE test AC-B2-6b a health store that failed is named by an alert standing on the page
 ID_TITLE test AC-B2-6c the map requests neither self-improvement store
 ID_TITLE test AC-B2-6f a daemon part with no response carries no verdict, never a fabricated one
@@ -677,7 +675,6 @@ ID_TITLE test M1 a 'No data' part keeps its tone on the node, and it outranks an
 ID_TITLE test M1 a live-overlay failure is named in the lane and names its own reason
 ID_TITLE test M1 cutting a store can only add unverified nodes, never remove one
 ID_TITLE test M1 the lane stands the worse fact first whatever order it was assembled in
-ID_TITLE test M3 a health model that never loaded leaves every bound node unverified
 ID_TITLE test P0-2 every canvas edge is axis-aligned while the dagre control is not
 ID_TITLE test P0-2 no YAML frontmatter fence survives in the drawn source
 ID_TITLE test P0-2 the canvas logs no layout fallback, and this harness would catch one
