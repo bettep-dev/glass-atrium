@@ -2891,5 +2891,4 @@ window.ImprovementShared = {
 	confidenceBadgeMetaI,
 };
 
-window.ScreenImprovement = ScreenImprovement;
 export { ScreenImprovement };

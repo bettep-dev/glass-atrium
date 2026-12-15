@@ -4431,9 +4431,7 @@ function getRelayOutcomeQ(copy) {
 	return null;
 }
 
-window.ScreenQueue = ScreenQueue;
 export { ScreenQueue };
 // shell reads the nav slot
 const QueueNav = { getQueueNavBadge, getQueueTitle, getPhoneViewport };
-window.QueueNav = QueueNav;
 export { QueueNav };

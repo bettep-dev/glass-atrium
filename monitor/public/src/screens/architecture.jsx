@@ -1,4 +1,4 @@
-// Architecture blueprint screen (Mermaid native rendering) — registers window.ScreenArchitecture.
+// Architecture blueprint screen (Mermaid native rendering) — exports ScreenArchitecture.
 // Data: /api/architecture/diagrams · Live: /api/architecture/live (fetched once on mount/Refresh) · diagram-dominant single-column layout.
 import {
   AbsentValue, AlertCard, DetailField, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState, FreshnessStamp,
@@ -3635,7 +3635,6 @@ function extractMermaidNodeLabelAR(nodeEl) {
 	return (nodeEl.textContent || "").trim();
 }
 
-window.ScreenArchitecture = ScreenArchitecture;
 export { ScreenArchitecture };
 window.ARCH_SELECTORS = ARCH_SELECTORS;
 // the font-parity harness renders its baseline with the same override the canvas measured with
