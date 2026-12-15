@@ -21,8 +21,8 @@ function isStatusHost(node: { type: string }): boolean {
   return node.type === "span" || node.type === "ui-atom";
 }
 
-// the map imports the health model; these renders judge no part, so a model with no names answers the import
-const NO_HEALTH_MODEL = {};
+// the map imports the health model; these renders judge no part, so a model with an empty parts roster answers the import
+const NO_HEALTH_MODEL = { HEALTH_CARD_DEFS: [] };
 
 // window.UI stub — components resolve to transparent host elements; state helpers and constants stay real.
 function uiStub(overrides: Record<string, unknown>): unknown {

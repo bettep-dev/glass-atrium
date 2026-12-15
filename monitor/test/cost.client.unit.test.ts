@@ -11,10 +11,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectText, createReactStub, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createReactStub, findNodes, loadDataGlobals, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const COST_SRC = resolve(__dirname, "../public/src/screens/cost.jsx");
+const PRICING_SRC = resolve(__dirname, "../public/src/data/pricing.js");
 
 type PanelStatus = "loading" | "error" | "empty" | "unavailable" | "ready";
 
@@ -196,6 +197,14 @@ const cost = await buildScreenSandbox<CostHelpers>(COST_SRC);
 // loads from its own script and the sandbox does not. Flat rates keep the split a pure
 // token-share computation, so the cache-share relationship stays the thing under test.
 cost.window.getTokenRate = () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 });
+
+// The renders that price rows keep that flat lookup and take the shipped category list beside it, as the page's
+// import of pricing.js does — the By token type split reads the list, not the lookup.
+const { TOKEN_CATEGORY_RATES } = await loadDataGlobals(PRICING_SRC);
+const FLAT_PRICING = {
+  getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+  TOKEN_CATEGORY_RATES,
+};
 
 // vm-realm arrays carry the sandbox's own Array.prototype, so a host-side deep compare
 // fails on the prototype alone — copy into a host array before comparing.
@@ -1511,7 +1520,7 @@ test("the window stat's ⓘ states the cut its change line compares at, and only
 test("every stat hint fits the 40-character one-line cap at the widest realistic figures", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const kpi = {
     // a calm day (under the cut, no pace) → the Today stat keeps its hint; a firing stat leaves it to the row
@@ -1535,7 +1544,7 @@ test("every stat hint fits the 40-character one-line cap at the widest realistic
 test("the cache stat's list-price note keeps its window (\"30 days\") whole as one DateRange token", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const kpi = getKpiAtRatio(1, 1);
   const modelRows = [{
@@ -1791,7 +1800,7 @@ describe("the decision lists keep to their slot's row budget and roll the rest i
   const getCard = async (name: string, data: unknown): Promise<RenderedNode> => {
     const mod = (await loadScreenModule(COST_SRC, {
       UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-      getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+      ...FLAT_PRICING,
     })) as RenderModule;
     const tree = renderIn(mod, name, { state: ready(data), days: 30, onRetry: () => {} });
     const [card] = findNodes(tree, (n) => n.props.atom === "Card");
@@ -2163,7 +2172,7 @@ describe("a money set with any amount under $100 keeps cents on every amount of 
 test("the ledger Total row's count cell reads Not summed and keeps the reason on its title", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const rows = [{ model: "claude-opus-4", cost_usd: 120, session_count: 3, input_tokens: 1e6, output_tokens: 1e6, cache_read_tokens: 1e7, cache_creation_tokens: 1e6 }];
   const tree = renderIn(mod, "ModelCostBody", { state: ready({ rows }), days: 30, onRetry: () => {} });
