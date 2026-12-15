@@ -174,6 +174,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `Finished` (No completion record). The wording is unchanged and those five
   tooltips are gone. The two drawers that held one note now list several
   terms, so they are named `How this is counted` like the others.
+- The Task results ledger's three Why words that only a mouse hover defined
+  (`Caveat open`, `Quarantined`, `Budget-killed`) open from the Results card's
+  ⓘ instead, whose head gains the button. The wording is unchanged. A Why
+  cell's tooltip still lists every reason that applies to the row, a review
+  flag with its note; a cell that already reads its whole reason has none.
 - The README's Uninstall section (all four languages) says what an uninstall
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
