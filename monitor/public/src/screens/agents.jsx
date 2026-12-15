@@ -151,10 +151,9 @@ const NOTE = {
 // 'unknown' / 'subagent_stop_missing' — the non-actionable agent ID group (visually separated in radar / rows).
 const NON_ACTIONABLE_AGENT_IDS = new Set([UNKNOWN_AGENT_ID, SYNTHETIC_SENTINEL_AGENT_ID]);
 
-// T14 double-filter guard (mirrors outcomes.jsx isNonActionableAgentO) — /api/agents/* is
-// now registry-gated by the server, so this client visual set matches only truly non-actionable
-// sentinels (empty-registry fail-open). Pure: agent id + set → whether non-actionable.
-// Centralises the inline `.has` so both screens apply the set uniformly (removes uneven cross-screen application).
+// T14 double-filter guard — /api/agents/* is now registry-gated by the server, so this client
+// visual set matches only truly non-actionable sentinels (empty-registry fail-open).
+// Pure: agent id + set → whether non-actionable. Centralises the inline `.has` for this screen.
 function isNonActionableAgentAg(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS) {
   return visualSet.has(agentId);
 }

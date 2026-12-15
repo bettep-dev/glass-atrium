@@ -339,23 +339,6 @@ function loopResultMetaO(result) {
   return { tone: 'info', symbol: 'ℹ', icon: 'info', label: result || EMPTY_VALUE_TEXT };
 }
 
-// Non-actionable pseudo-agent IDs — attribution-fallback buckets (not real agents).
-// Same set as agents.jsx NON_ACTIONABLE_AGENT_IDS (named-token alignment, T14).
-// The server registry-gates (T7), so canonical agents are never in this set → the set applies
-// only when sentinels surface in the O2 include_all forensic view + empty-registry fail-open.
-const UNKNOWN_AGENT_ID_O = 'unknown';
-const SYNTHETIC_SENTINEL_AGENT_ID_O = 'subagent_stop_missing';
-const NON_ACTIONABLE_AGENT_IDS_O = new Set([UNKNOWN_AGENT_ID_O, SYNTHETIC_SENTINEL_AGENT_ID_O]);
-
-// T14 double-filter guard — after the server registry gate (T7), this client visual set
-// never matches canonical agents, so it marks "only truly non-actionable sentinels".
-// Pure: agent id + visual set → whether non-actionable. Centralises the inline `.has` so both screens (mirrored in agents.jsx)
-// apply the same gate uniformly (removes uneven cross-screen application).
-// eslint-disable-next-line no-unused-vars -- no caller on this screen; test/outcomes.client.unit.test.ts reads the guard by name
-function isNonActionableAgentO(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS_O) {
-  return visualSet.has(agentId);
-}
-
 // Polar-mismatch cross-tab constants — /api/outcomes/cross-analysis cells[] (rows = confidence × columns = metric_pass, the server computes is_polar_mismatch).
 // polar mismatch (overconfidence high+fail · underconfidence low+pass) = core-outcome-record.md Mismatch Review Trigger → ⚠ symbol marker.
 const CROSSTAB_CONFIDENCE_ROWS = ['high', 'medium', 'low', 'null'];
@@ -675,7 +658,6 @@ function ScreenOutcomes() {
       <div className="flex-shrink-0">
         <PageHeader
           title="Task results"
-          sub="Agent task outcomes"
           freshness={<FreshnessStamp {...getFreshnessInputO(asOfAt, stampRegions)}/>}
           range={<WindowSeg value={filter.days} onChange={setWindowDays}/>}
           refresh={
