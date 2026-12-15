@@ -247,6 +247,20 @@ describe("the card states", () => {
     assert.match(text, /How a spawn picks its model/);
     assert.match(text, /Where a pin lives/);
   });
+  // design.md §5.3 → a column's definition opens from the card's ⓘ, never from a hover-only title on its head
+  test("the Model column's definition is a term in the card's ⓘ, worded as it was, and no title on the card carries it", () => {
+    const sentence = "Read from each agent file's model line";
+    const info = render("AgentInfoMC", {});
+    const terms = findNodes(info, (n) => n.type === "dt").map((n) => collectText(n).trim());
+    assert.ok(terms.includes("Model"), `the ⓘ lists Model among its terms: ${terms.join(" | ")}`);
+    assert.match(getHtml(info), new RegExp(`<dt[^>]*>Model</dt>\\s*<dd[^>]*>${sentence}</dd>`), "Model reads its sentence unchanged");
+
+    const card = section({});
+    const heads = findNodes(card, (n) => n.type === "th").map((n) => collectText(n).trim());
+    assert.ok(heads.includes("Model"), `the table still heads the column Model: ${heads.join(" | ")}`);
+    assert.strictEqual(findNodes(card, (n) => String(n.props.title ?? "").includes("model line")).length, 0, "no hover title holds the definition");
+    assert.ok(!getHtml(card).includes(sentence), "the sentence sits behind the ⓘ, not on the card face");
+  });
   test("loading holds twelve skeleton rows under the header", () => {
     const tree = section({ state: "loading", agents: undefined });
     const skeleton = findNodes(tree, (node) => node.type === "tr" && node.props["aria-hidden"] === "true");

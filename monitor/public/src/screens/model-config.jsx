@@ -643,7 +643,10 @@ const AGENT_SPAWN_ORDER_MC = [
 	{ label: "2 · The agent's pin", desc: "The model line of the agent's file" },
 	{ label: "3 · No pin", desc: "The model of the conversation that starts it, unless CLAUDE_CODE_SUBAGENT_MODEL is set" },
 ];
+// the Model column's own definition opens from the card's ⓘ, never a hover-only title on its head (design.md §5.3 · §12.8)
+const AGENT_MODEL_COLUMN_MC = { label: "Model", desc: "Read from each agent file's model line" };
 const AGENT_PIN_HOME_MC = [
+	AGENT_MODEL_COLUMN_MC,
 	{ label: "Model line", desc: "The model line of each file in ~/.glass-atrium/agents. Updates keep it." },
 	{ label: "Not registered", desc: NOT_REGISTERED_TITLE_MC },
 ];
@@ -838,7 +841,8 @@ function getAgentColumnsMC(master) {
 		{ key: "tick", label: master },
 		{ key: "agent", label: "Agent" },
 		{ key: "role", label: <span className="agent-head-role">Role</span> },
-		{ key: "model", label: <span title="Read from each agent file's model line">Model</span> },
+		// the span stays → the stacked head ends on its text, over the model cell
+		{ key: "model", label: <span>{AGENT_MODEL_COLUMN_MC.label}</span> },
 	];
 }
 

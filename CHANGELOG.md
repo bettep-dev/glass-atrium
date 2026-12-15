@@ -179,6 +179,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   ⓘ instead, whose head gains the button. The wording is unchanged. A Why
   cell's tooltip still lists every reason that applies to the row, a review
   flag with its note; a cell that already reads its whole reason has none.
+- The Models page's `Model` column head no longer defines itself by mouse hover
+  only: its sentence opens from the Agent models card's ⓘ, as the `Model` term
+  under "Where a pin lives". The wording is unchanged and that tooltip is gone.
 - The README's Uninstall section (all four languages) says what an uninstall
   deletes and what it leaves: the daemons' token file is deleted but the token
   itself is not revoked, and PostgreSQL and the packages the install added stay,
