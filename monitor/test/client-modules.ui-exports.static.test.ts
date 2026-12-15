@@ -1,4 +1,5 @@
-// Client modules — ui.jsx hands its names out twice while screens move to imports: as exports and on window.UI.
+// Client modules — ui.jsx and the two data files hand their names out twice: as exports, which the shell and the
+// screens import, and on window (window.UI, window.HealthModel, the pricing names), which tests and pages still read.
 // Runner: npx tsx --test test/client-modules.ui-exports.static.test.ts
 //
 // Browserless: source text only. A name on one list and not the other would work for half the screens.
@@ -150,6 +151,66 @@ describe("client modules · imports between screen files", () => {
         const back = (imports.get(neighbour) ?? []).map(([name]) => name);
         assert.ok(!back.includes(file), `screens/${file} and screens/${neighbour} import each other`);
       }
+    }
+  });
+});
+
+describe("client modules · the two data files", () => {
+  const healthSource = readFileSync(resolve(SRC_ROOT, "data/health-model.js"), "utf8");
+  const pricingSource = readFileSync(resolve(SRC_ROOT, "data/pricing.js"), "utf8");
+  const exportedBy = new Map([
+    ["health-model", new Set(getNames(healthSource, "export {"))],
+    ["pricing", new Set(getNames(pricingSource, "export {"))],
+  ]);
+  // every client file that can import a data file, with the path from its built copy in dist/ back to src/data/
+  const clientFiles: Array<[string, string]> = [
+    ...MOVED_SHELL_FILES.map((file): [string, string] => [file, "../src/data/"]),
+    ...readdirSync(resolve(SRC_ROOT, "screens")).filter((file) => file.endsWith(".jsx")).map((file): [string, string] => [`screens/${file}`, "../../src/data/"]),
+  ];
+
+  test("every name on window.HealthModel is exported, and nothing else is", () => {
+    const published = getNames(healthSource, "window.HealthModel = {");
+
+    assert.ok(published.length > 0, "window.HealthModel publishes no name — the check would be vacuous");
+    assert.deepEqual(getNames(healthSource, "export {"), published);
+  });
+
+  test("every pricing name put on window is exported, and nothing else is", () => {
+    const published = [...pricingSource.matchAll(/^window\.(\w+) = (\w+);$/gm)].map((match) => {
+      assert.equal(match[1], match[2], "window carries a name under the name it is declared with");
+      return match[1] ?? "";
+    });
+
+    assert.ok(published.length > 0, "pricing.js puts no name on window — the check would be vacuous");
+    assert.deepEqual(getNames(pricingSource, "export {"), published);
+  });
+
+  // the data files ship unbuilt from src/, so a built file in dist/ reaches them through its own depth —
+  // a path that is right for the source tree would be a 404 on the page
+  test("a client file imports a data file by the path its built copy resolves, and only names that file exports", () => {
+    let importCount = 0;
+
+    for (const [file, prefix] of clientFiles) {
+      const source = readFileSync(resolve(SRC_ROOT, file), "utf8").replace(/\/\/[^\n]*/g, "");
+      for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]*data\/(health-model|pricing)\.js)";/g)) {
+        const names = (match[1] ?? "").split(",").map((name) => name.trim().split(/\s+as\s+/)[0] ?? "").filter((name) => name !== "");
+        const exported = exportedBy.get(match[3] ?? "") ?? new Set<string>();
+
+        importCount += names.length;
+        assert.equal(match[2], `${prefix}${match[3]}.js`, `${file} reaches the data file from dist/`);
+        assert.deepEqual(names.filter((name) => !exported.has(name)), [], `${file} imports a name data/${match[3]}.js does not export`);
+      }
+    }
+
+    assert.ok(importCount > 0, "no import from a data file was found — the check would be vacuous");
+  });
+
+  test("no client file reads a data file's names through window", () => {
+    for (const [file] of clientFiles) {
+      const source = readFileSync(resolve(SRC_ROOT, file), "utf8").replace(/\/\/[^\n]*/g, "");
+
+      assert.doesNotMatch(source, /window\.HealthModel\b/, `${file} reads the health model through window`);
+      assert.doesNotMatch(source, /window\.(TOKEN_\w+|getTokenRate)\b/, `${file} reads a pricing name through window`);
     }
   });
 });

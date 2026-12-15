@@ -28,8 +28,8 @@ import { contrastRatio, type Rgba } from "./lib/wcag-contrast.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ARCH_SRC = resolve(__dirname, "../public/src/screens/architecture.jsx");
-// SoT of the KPI denominator — the pure model index.html:106 loads before architecture.js(:116).
-// Loaded in the same order in the sandbox so the window.HealthModel the map actually reads is the real module.
+// SoT of the KPI denominator — the pure model architecture.js imports (index.html also loads it, ahead of the screens).
+// Loaded first in the sandbox so the model the map's import is answered with is the real module.
 const HEALTH_MODEL_SRC = resolve(__dirname, "../public/src/data/health-model.js");
 
 interface DaemonLiveStatus {
@@ -162,7 +162,8 @@ function createArchContext(): Record<string, unknown> {
   return ctx;
 }
 
-// Context without health-model.js loaded — the state with index.html:103's single <script> missing.
+// Context without health-model.js loaded — no model on window, so the map's import of it answers no name.
+// (The page itself cannot reach this state any more: architecture.js imports the model file directly.)
 // The screen script uses the same already-built source: the only difference between the two contexts must be that absence.
 function loadArchWithoutHealthModel(code: string): Record<string, unknown> {
   const ctx = createArchContext();
@@ -188,7 +189,7 @@ async function loadArch(): Promise<{
   const ctx = createArchContext();
   // Reproduce index.html's load order as is — model first, screen after.
   // The shipped original, not a copy, must be loaded so the definition lists are shared as real references.
-  vm.runInContext(readFileSync(HEALTH_MODEL_SRC, "utf8"), ctx);
+  vm.runInContext(await transformClientScript(HEALTH_MODEL_SRC), ctx);
   vm.runInContext(code, ctx);
 
   const h = ctx as unknown as ArchHelpers;
@@ -850,8 +851,8 @@ test("T9c a response still in flight folds to null and an empty roster folds to 
 });
 
 // --- AC-B2-6a: the surface naming 'unreadable' must not sit under the parts-roster guard -----------
-// The parts roster comes from window.HealthModel — a <script> index.html:103 loads separately from architecture.js, so
-// missing just that one tag empties the parts list entirely. If the alert sat under that guard,
+// The parts roster comes from the health model the map imports — a model that answers no name
+// empties the parts list entirely. If the alert sat under that guard,
 // a screen where all five stores fail to read would look the same as 'nothing wrong'.
 //
 // With the table gone the alert moved up to the screen (ScreenArchitecture), so there's no longer a place to call and draw a component

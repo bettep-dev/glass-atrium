@@ -21,6 +21,9 @@ function isStatusHost(node: { type: string }): boolean {
   return node.type === "span" || node.type === "ui-atom";
 }
 
+// the map imports the health model; these renders judge no part, so a model with no names answers the import
+const NO_HEALTH_MODEL = {};
+
 // window.UI stub — components resolve to transparent host elements; state helpers and constants stay real.
 function uiStub(overrides: Record<string, unknown>): unknown {
   return new Proxy(
@@ -53,6 +56,7 @@ function getColdRetryState(): RegionState {
 test("the page alert shows its Retry in flight and hands focus to the verdict, which outlives recovery", async () => {
   const retrying = getColdRetryState();
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: retrying }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -69,6 +73,7 @@ test("the page alert shows its Retry in flight and hands focus to the verdict, w
 
 test("a cold map Retry keeps the map's failure card in place with a focus target that outlives recovery", async () => {
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: getColdRetryState() }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -164,6 +169,7 @@ test("a cold map read the page alert speaks for keeps a quiet placeholder in the
   const initial = realUi.INITIAL_REGION_STATE as Record<string, unknown>;
   const down = { ...initial, status: "error", data: null, error: "HTTP 503 Service Unavailable — down", busy: false };
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: down }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -178,7 +184,7 @@ test("a cold map read the page alert speaks for keeps a quiet placeholder in the
 });
 
 test("the node drawer names each of its sections with a heading element", async () => {
-  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub() })) as {
+  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as {
     React: { createElement: (t: unknown, p: unknown) => unknown };
     NodeDetailBody: Component;
   };
@@ -200,7 +206,7 @@ test("the node drawer names each of its sections with a heading element", async 
 });
 
 test("the node drawer stacks the prose Description above its label's edge and keeps the file path on one row", async () => {
-  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub() })) as {
+  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as {
     React: { createElement: (t: unknown, p: unknown) => unknown };
     NodeDetailBody: Component;
   };
@@ -247,7 +253,7 @@ test("the node drawer titles its sections at the title step in sans and writes i
 });
 
 async function loadArch(overrides: Record<string, unknown> = {}): Promise<ArchModule> {
-  return (await loadScreenModule(ARCH_SRC, { UI: uiStub(overrides), React: createReactStub() })) as ArchModule;
+  return (await loadScreenModule(ARCH_SRC, { UI: uiStub(overrides), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as ArchModule;
 }
 
 function getMapSlot(tree: ReturnType<typeof renderScreen>): { region: { props: Record<string, unknown> }; placeholder: { props: Record<string, unknown> } } {

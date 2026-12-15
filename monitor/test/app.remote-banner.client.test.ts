@@ -31,6 +31,8 @@ async function loadApp(status: number) {
     React: react,
     ReactDOM: { createRoot: () => ({ render: () => undefined }) },
     UI: ui,
+    // the shell imports the health model; the banner under test reads none of its names
+    HealthModel: {},
     location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "", replace: (url: string) => replaced.push(url) },
     document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } } },
     fetch: async (url: string, init: RequestInit = {}) => {
@@ -96,6 +98,7 @@ describe("the banner's device label", () => {
       React: react,
       ReactDOM: { createRoot: () => ({ render: () => undefined }) },
       UI: ui,
+      HealthModel: {},
       location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "", replace: () => undefined },
       document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } } },
       addEventListener: (type: string) => listeners.push(type),

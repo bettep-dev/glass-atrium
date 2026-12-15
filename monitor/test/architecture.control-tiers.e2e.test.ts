@@ -24,6 +24,8 @@ const isRenderState = (initial: unknown) => typeof initial === "object" && initi
 const ui = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"));
 const archScreen = await loadScreenModule(resolve(HERE, "../public/src/screens/architecture.jsx"), {
   UI: ui.UI,
+  // the map imports the health model; the controls measured here judge no part, so a model with no names answers it
+  HealthModel: {},
   React: {
     ...stubReact,
     useState: (initial: unknown) =>

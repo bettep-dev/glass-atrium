@@ -5,8 +5,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import vm from "node:vm";
 
-import { loadScreenModule } from "./lib/render-screen.js";
+import { loadScreenModule, transformClientScript } from "./lib/render-screen.js";
 
 const MODULE_SCREEN = `
 import { Card, fmtCount } from "../ui.js";
@@ -84,5 +85,32 @@ describe("render harness · a screen written as an ES module", () => {
     );
 
     assert.equal((context.getLabel as (count: number) => string)(4), "4!");
+  });
+});
+
+// a context a test builds by hand runs the files in its own order — the model may land after the screen, or never
+describe("render harness · a hand-built context and the health model", () => {
+  const MODEL_READER = `
+import { getState } from "../../src/data/health-model.js";
+
+function hasModel() {
+  return typeof getState === "function";
+}
+
+function readState(key) {
+  return getState(key);
+}
+`;
+
+  it("answers a health-model import with the model on window when the name is used, not when the file loads", async () => {
+    const window: Record<string, unknown> = {};
+    const context = vm.createContext({ window });
+    vm.runInContext(await transformClientScript(writeScreen(MODEL_READER)), context);
+
+    assert.equal(vm.runInContext("hasModel()", context), false, "no model on window yet — the name answers undefined");
+
+    window.HealthModel = { getState: (key: string) => `state:${key}` };
+    assert.equal(vm.runInContext("hasModel()", context), true);
+    assert.equal(vm.runInContext('readState("ok")', context), "state:ok");
   });
 });

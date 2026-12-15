@@ -17,8 +17,9 @@ interface ElementLike { type?: unknown; props?: { children?: unknown } }
 
 async function getNavEntries(): Promise<Array<{ id: string; label: string }>> {
   const app = await loadScreenModule(resolve(SRC, "app.jsx"), {
-    // the shell imports from ui.js; this read needs none of its names, so an empty object answers the import
+    // the shell imports from ui.js and the health model; this read needs none of their names, so an empty object answers each import
     UI: {},
+    HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },
     document: { getElementById: () => null, querySelector: () => null },
@@ -43,6 +44,8 @@ async function getScreenHeader(id: string): Promise<Record<string, unknown>> {
   // browser globals a screen reads on mount: storage, and the hash its filters persist in
   const screen = await loadScreenModule(path, {
     UI: getUiStub(),
+    // the map imports the health model; a first, unread pass judges no part, so a model with no names answers it
+    HealthModel: {},
     React: createReactStub(),
     localStorage: { getItem: () => null, setItem: () => {} },
     location: { hash: `#${id}` },
