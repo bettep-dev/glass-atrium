@@ -44,8 +44,8 @@ async function getScreenHeader(id: string): Promise<Record<string, unknown>> {
   // browser globals a screen reads on mount: storage, and the hash its filters persist in
   const screen = await loadScreenModule(path, {
     UI: getUiStub(),
-    // the map imports the health model; a first, unread pass judges no part, so a model with no names answers it
-    HealthModel: {},
+    // the map imports the health model; a first, unread pass judges no part, so a model with an empty parts roster answers it
+    HealthModel: { HEALTH_CARD_DEFS: [] },
     React: createReactStub(),
     localStorage: { getItem: () => null, setItem: () => {} },
     location: { hash: `#${id}` },

@@ -1228,19 +1228,18 @@ function TokenTooltipC({ active, payload }) {
  * under-report output. A model with no catalog price falls back to that count ratio.
  */
 function computeCategoryCostRows(modelCostRows) {
-  const categoryRates = TOKEN_CATEGORY_RATES || [];
-  const acc = new Map(categoryRates.map((cat) => [cat.key, { tokens: 0, cost: 0 }]));
+  const acc = new Map(TOKEN_CATEGORY_RATES.map((cat) => [cat.key, { tokens: 0, cost: 0 }]));
 
   for (const m of modelCostRows) {
-    for (const cat of categoryRates) {
+    for (const cat of TOKEN_CATEGORY_RATES) {
       const bucket = acc.get(cat.key);
       bucket.tokens += m[cat.key];
       bucket.cost += m[`cost_${cat.rateKey}`];
     }
   }
 
-  const totalCost = categoryRates.reduce((s, cat) => s + acc.get(cat.key).cost, 0);
-  return categoryRates.map((cat) => ({
+  const totalCost = TOKEN_CATEGORY_RATES.reduce((s, cat) => s + acc.get(cat.key).cost, 0);
+  return TOKEN_CATEGORY_RATES.map((cat) => ({
     key: cat.key,
     label: cat.label,
     colorVar: cat.colorVar,

@@ -384,7 +384,7 @@ export function collectText(node: RenderedNode | string | null): string {
 // The same answer as loadScreenModule's require, carried in the script itself: a vm context a test builds by
 // hand needs no wiring of its own to load a source that imports a neighbour.
 // The health model is read name by name when the screen uses it, not when the screen loads: a hand-built context may
-// run the model after the screen, or never — 'no model on the page' is a state the map's tests measure.
+// run the model after the screen, or never, when the test calls nothing that reads it.
 const IMPORT_ANSWER = [
   "var require = globalThis.require ?? ((specifier) =>",
   "  /(^|\\/)ui\\.js$/.test(specifier) ? window.UI",
@@ -418,6 +418,21 @@ export async function transformClientScript(srcPath: string): Promise<string> {
   }
 
   return IMPORT_ANSWER + unwrapIife(output.text);
+}
+
+/**
+ * Runs one shipped data file (public/src/data) in a vm of its own and returns the window it put its names on.
+ * For a test that stubs part of a data file and takes the rest as shipped.
+ * @param srcPath - absolute path of a file under public/src/data
+ */
+export async function loadDataGlobals(srcPath: string): Promise<Record<string, unknown>> {
+  const window: Record<string, unknown> = {};
+  const context: Record<string, unknown> = { window };
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(await transformClientScript(srcPath), context);
+
+  return window;
 }
 
 /**

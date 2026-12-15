@@ -116,8 +116,7 @@ const DAEMON_STATUS_TONE: Record<string, { tone: string; label: string }> = {
   quota_exceeded: { tone: "warn", label: "Usage limit" },
 };
 
-// Sandbox globals — an empty context with only React/window.UI stubs. What to load is up to the caller:
-// health-model.js's absence is one of the facts this file measures, so the load order must not be fixed.
+// Sandbox globals — an empty context with only React/window.UI stubs. What to load is up to the caller.
 function createArchContext(): Record<string, unknown> {
   // React stub — every hook returns a benign default; the (uninvoked) component
   // bodies touch React, so the stubs never actually drive a render.
@@ -159,20 +158,6 @@ function createArchContext(): Record<string, unknown> {
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  return ctx;
-}
-
-// Context without health-model.js loaded — no model on window, so the map's import of it answers no name.
-// (The page itself cannot reach this state any more: architecture.js imports the model file directly.)
-// The screen script uses the same already-built source: the only difference between the two contexts must be that absence.
-function loadArchWithoutHealthModel(code: string): Record<string, unknown> {
-  const ctx = createArchContext();
-  vm.runInContext(code, ctx);
-  assert.strictEqual(
-    (ctx.window as { HealthModel?: unknown }).HealthModel,
-    undefined,
-    "fixture precondition: the health model must be absent from this context",
-  );
   return ctx;
 }
 
@@ -239,7 +224,7 @@ async function loadArch(): Promise<{
   return { helpers: h, code, rowDetails };
 }
 
-const { helpers: arch, code: archCode, rowDetails } = await loadArch();
+const { helpers: arch, rowDetails } = await loadArch();
 
 // The default is the shape the server produces below threshold — the verdict equals the last status.
 // The over-threshold range overrides by specifying `effective_status`.
@@ -850,15 +835,15 @@ test("T9c a response still in flight folds to null and an empty roster folds to 
   assert.deepStrictEqual(empty, [], "a ready response with no entries must fold to an empty list");
 });
 
-// --- AC-B2-6a: the surface naming 'unreadable' must not sit under the parts-roster guard -----------
-// The parts roster comes from the health model the map imports — a model that answers no name
-// empties the parts list entirely. If the alert sat under that guard,
-// a screen where all five stores fail to read would look the same as 'nothing wrong'.
+// --- AC-B2-6a: the surface naming 'unreadable' must not depend on the parts roster -----------
+// The parts roster comes from the health model the map imports; the store reasons come from the five responses alone.
+// If the alert were folded from the roster's rows, a screen where a store fails to read could look the same as
+// 'nothing wrong' whenever no row carried a verdict.
 //
 // With the table gone the alert moved up to the screen (ScreenArchitecture), so there's no longer a place to call and draw a component
-// — instead the two pure functions that raise that alert are measured directly in the same context: without the roster
-// the parts list is empty, but the store reasons still name names. Where the drawn alert sits (the page, not
-// the panel) is measured by merged-surface e2e's AC-B2-6b.
+// — instead the pure function that raises that alert is measured directly: the store reasons name names from the
+// responses, whatever the rows say. Where the drawn alert sits (the page, not the panel) is measured by
+// merged-surface e2e's AC-B2-6b.
 
 // The five health responses the screen absorbed — cut only PG and let the rest answer.
 // Cutting four together would only show that an alert appeared, not 'who was cut'.
@@ -882,21 +867,11 @@ function callInCtx<T>(ctx: Record<string, unknown>, name: string, ...args: unkno
   return fn(...args);
 }
 
-test("AC-B2-6a a store that failed is still named when the health model never loaded", () => {
-  const ctx = loadArchWithoutHealthModel(archCode);
-  const states = healthStoreStates();
+// The context every clause below runs in — the shipped model first, the screen after (loadArch).
+const archCtx = arch as unknown as Record<string, unknown>;
 
-  // Without the roster the parts list must be empty — without this clause, it can't be told whether the reason list below came
-  // from 'the roster being alive'.
-  // Arrays produced by the vm context don't have this realm's prototype — spread them for comparison like the file's other clauses
-  // (without spreading, deepStrictEqual splits on the prototype even when values match).
-  assert.deepStrictEqual(
-    [...callInCtx<unknown[]>(ctx, "getHealthPartRows", states, undefined)],
-    [],
-    "without the model no part can stand — the store reasons are then the only thing that can speak",
-  );
-
-  const reasons = callInCtx<string[]>(ctx, "getHealthStoreErrorsAR", states);
+test("a store that failed is named from its own response", () => {
+  const reasons = callInCtx<string[]>(archCtx, "getHealthStoreErrorsAR", healthStoreStates());
   assert.strictEqual(
     reasons.length,
     1,
@@ -911,9 +886,8 @@ test("AC-B2-6a a store that failed is still named when the health model never lo
 // The header's scope (39731 S2) — the drilldown response is a fact after opening one node, so it doesn't stand in the lane.
 // If it did, the whole map would drop to 'health unreadable' just because one row was expanded.
 test("39731-S2 the drill-down store's failure is not a headline health fact", () => {
-  const ctx = loadArchWithoutHealthModel(archCode);
   const reasons = callInCtx<string[]>(
-    ctx,
+    archCtx,
     "getHealthStoreErrorsAR",
     healthStoreStates({
       pgState: { status: "ready", data: { status: "ok" }, error: null },
@@ -929,14 +903,13 @@ test("39731-S2 the drill-down store's failure is not a headline health fact", ()
 
   // Control — cutting one header makes the same call name it. Without it, the empty read above could be
   // the product of 'a function that stays quiet whatever is cut'.
-  const named = callInCtx<string[]>(ctx, "getHealthStoreErrorsAR", healthStoreStates());
+  const named = callInCtx<string[]>(archCtx, "getHealthStoreErrorsAR", healthStoreStates());
   assert.deepStrictEqual([...named], ["PostgreSQL"], "a headline store that failed must still be named");
 });
 
-test("AC-B2-6a no model and no failure names nothing — the alert is not a permanent fixture", () => {
-  const ctx = loadArchWithoutHealthModel(archCode);
+test("no failure names nothing — the alert is not a permanent fixture", () => {
   const quiet = callInCtx<string[]>(
-    ctx,
+    archCtx,
     "getHealthStoreErrorsAR",
     healthStoreStates({ pgState: { status: "ready", data: { status: "ok" }, error: null } }),
   );
@@ -951,7 +924,6 @@ test("AC-B2-6a no model and no failure names nothing — the alert is not a perm
 // --- M1 (39731 S3·S4·S5): clauses for the three pure functions that changed behaviour --------------------
 // The header sentence · lane ordering · the dashed-ring population are the screen's only harness health facts,
 // yet none had a clause. All three are pure functions that don't read window/React, so they're measured directly in the context above.
-const archCtx = arch as unknown as Record<string, unknown>;
 // Reading values — callInCtx only calls. Tables (ALARM_TONE_RANK etc.) aren't functions.
 const readInCtx = <T,>(name: string): T => vm.runInContext(name, archCtx) as T;
 
@@ -1100,13 +1072,6 @@ test("a daemon part carries the cadence /live serves for its daemon, and no othe
     const index = daemonDefs.findIndex((d) => d.id === row.id);
     assert.strictEqual(row.cadenceMinutes, index === -1 ? null : 15 * (index + 1), `cadence of part "${row.id}"`);
   }
-});
-
-test("M3 a health model that never loaded leaves every bound node unverified", () => {
-  const ctx = loadArchWithoutHealthModel(archCode);
-  const ids = callInCtx<Set<string>>(ctx, "buildUnverifiedNodeIds", { a: ["n1"], b: ["n2", "n3"] }, healthStoreStates());
-
-  assert.deepStrictEqual([...ids].sort(), ["n1", "n2", "n3"]);
 });
 
 test("V2 a zone member's connections include the arrows drawn onto its zone", () => {

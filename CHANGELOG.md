@@ -65,7 +65,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   take each other's names by import, and take the health model and the price
   table from the two data files the same way; `window.UI`,
   `window.HealthModel` and the pricing names stay on `window` for the pages
-  and tests that read them there.
+  and tests that read them there. The map and the cost screen no
+  longer carry a fallback for a missing data file, since the import always
+  provides it.
 - The monitor sends its display time zone with the page itself, so the first
   screen is drawn in that zone at once instead of starting in UTC and loading
   a second time when the first health read arrives.
