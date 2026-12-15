@@ -9,7 +9,7 @@ import {
   INITIAL_REGION_STATE, Icon, LOW_N_MIN, LoadingPlaceholder, LowSampleMark, MachineString, OUTCOME_BREAKAGE_CRIT_SHARE,
   OUTCOME_MISSING_REPORT_WARN_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE, PageErrorBanner, PageHeader, Pagination,
   QuietButton, ROW_CONTROL_PROPS, RefreshButton, RegionFailure, RegionUnavailable, RowActions, SANITIZE_CONFIG,
-  SectionLabel, SkeletonRows, SplitRow, Stack, StatRow, StatusDot, Table, TableCell, TableRow, TypeScaleStyle,
+  SectionLabel, SkeletonRows, SplitRow, Stack, StatNotes, StatRow, StatusDot, Table, TableCell, TableRow, TypeScaleStyle,
   formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
   getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
   getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
@@ -2231,6 +2231,7 @@ function ResultTableCard({
         className="[&>.card-body]:max-h-none [&>.card-body]:overflow-y-visible"
         isFlush
         title="Results"
+        info={<StatNotes stats={WHY_TERMS_O}/>}
         sub={state.status === 'ready'
           ? `${formatIntO(totalMatched)} matched`
           : state.status === 'loading' ? 'Loading…' : 'Records unavailable'}
@@ -2544,7 +2545,7 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
           )}
         </span>
       </TableCell>
-      <TableCell view={view} textRole="meta" label={isWhyBlank ? undefined : 'Why'} className="text-ink whitespace-nowrap" title={why?.note}>
+      <TableCell view={view} textRole="meta" label={isWhyBlank ? undefined : 'Why'} className="text-ink whitespace-nowrap" title={getWhyTitleO(why)}>
         {isWhyBlank ? <span className="sr-only">{EMPTY_VALUE_TEXT}</span> : (why?.label ?? <AbsentValue kind="none"/>)}
       </TableCell>
       {/* width 100% + max-width 0 → the column takes only the width left in the scroller, so the ellipsis stays inside the card */}
@@ -2574,11 +2575,19 @@ function CloseCaveatActionO({ rowId, isClosing, onClose }) {
 
 const SUMMARY_WIDE_STYLE_O = Object.freeze({ width: '100%', maxWidth: 0 });
 
-const WHY_CAVEAT_OPEN_O = Object.freeze({ label: 'Caveat open', note: 'Caveat open: done, with a caveat not yet closed' });
-const WHY_QUARANTINED_O = Object.freeze({ label: 'Quarantined', note: 'Quarantined: left out of analysis stats' });
-const WHY_BUDGET_KILLED_O = Object.freeze({ label: 'Budget-killed', note: 'Budget-killed: hit its budget before reporting' });
+// The Why column's own words: each definition opens from the Results head's ⓘ, never a hover-only title (design.md §5.3 · §12.8).
+const WHY_CAVEAT_OPEN_O = Object.freeze({ label: 'Caveat open', info: 'done, with a caveat not yet closed' });
+const WHY_QUARANTINED_O = Object.freeze({ label: 'Quarantined', info: 'left out of analysis stats' });
+const WHY_BUDGET_KILLED_O = Object.freeze({ label: 'Budget-killed', info: 'hit its budget before reporting' });
+const WHY_TERMS_O = Object.freeze([WHY_CAVEAT_OPEN_O, WHY_QUARANTINED_O, WHY_BUDGET_KILLED_O]);
 
-// Why a row needs a look → the first reason that applies + every reason's note; null when none applies (a broken row's Result cell says it)
+// the hover lists every reason that applies; a cell that already reads the whole note takes none
+function getWhyTitleO(why) {
+  return why && why.note !== why.label ? why.note : undefined;
+}
+
+// Why a row needs a look → the first reason that applies + every reason behind it (a flag with its recorder note, a Why word by name);
+// null when none applies (a broken row's Result cell says it)
 function getNeedsYouReasonO(row, closedAt) {
   const flags = reviewFlagReasons(row);
   const whys = [
@@ -2591,7 +2600,7 @@ function getNeedsYouReasonO(row, closedAt) {
     row.attribution_source === ATTRIBUTION_SOURCE_BUDGET_TRUNCATION && WHY_BUDGET_KILLED_O,
   ].filter(Boolean);
   if (whys.length === 0) return null;
-  return { label: whys[0].label, note: whys.map((why) => why.note).join(' · ') };
+  return { label: whys[0].label, note: whys.map((why) => why.note ?? why.label).join(' · ') };
 }
 
 // ----- Detail Modal (body_md preview + nav) ----------------------------------

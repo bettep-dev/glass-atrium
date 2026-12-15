@@ -328,7 +328,8 @@ describe("the Results filter bar drives the ledger fetch", () => {
         ["Agent", "All"], ["Result", "All"], ["Flagged", "All"], ["Task type", "All"], ["Confidence", "All"],
         ["Self-check", "All"], ["Attribution", "All"], ["Scope", "Registry agents"], ["Sort", "Newest first"],
       ]);
-      assert.equal(await page.locator('#outcomes-ledger [aria-haspopup="dialog"]').count(), 0, "Filters popover trigger");
+      // the card head's ⓘ opens a drawer of its own → the claim is about the bar
+      assert.equal(await page.locator(`${BAR} [aria-haspopup="dialog"]`).count(), 0, "Filters popover trigger");
     } finally {
       await page.close();
     }
