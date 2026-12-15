@@ -3141,20 +3141,12 @@ function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) 
 	return rows.sort((a, b) => ALARM_TONE_RANK[a.tone] - ALARM_TONE_RANK[b.tone]);
 }
 
-// Whether the imported health model carries its resolver. In the page the import always does; a test sandbox answers
-// the import with whatever model it put in place, and one with none must read as 'no part judged', not as a crash.
-function hasHealthModelAR() {
-	return typeof resolveCardFacts === "function";
-}
-
 // Table row list — one part roster entry = one row (ADR-5). The daemon response does not decide the row count, so daemons missing
 // from the response keep their own rows, and when the roster shrinks the rows shrink by the same number.
 //   The verdict (tone·sentence) comes from the health card model and the node list from /live's part_bindings — neither is
 //   re-measured here. A row that received no verdict carries no tone at all: not-received and healthy are different facts.
 function getHealthPartRows(cardStates, partBindings, liveDaemons) {
-	if (!hasHealthModelAR()) return [];
-
-	return (HEALTH_CARD_DEFS || []).map((def) => {
+	return HEALTH_CARD_DEFS.map((def) => {
 		const facts = resolveCardFacts(def, cardStates);
 		const isReady = facts.status === "ready";
 		// Only daemon rows carry a drill-down name — the other rows have no daemon to call.
@@ -3214,9 +3206,7 @@ function buildRingToneByNodeId(daemonsByNodeId, partBindings, cardStates, health
 				putTone(nodeId, daemonStatusTone(d?.effective_status));
 		}
 
-	if (!hasHealthModelAR()) return byNodeId;
-
-	for (const def of HEALTH_CARD_DEFS || []) {
+	for (const def of HEALTH_CARD_DEFS) {
 		const facts = resolveCardFacts(def, cardStates);
 		if (facts.status !== "ready") continue;
 
@@ -3253,13 +3243,7 @@ function buildUnverifiedNodeIds(partBindings, cardStates) {
 
 	const ids = new Set();
 
-	// no health model → no part is judged, so every bound node is unverified.
-	if (!hasHealthModelAR()) {
-		for (const nodeIds of Object.values(partBindings)) for (const nodeId of nodeIds || []) ids.add(nodeId);
-		return ids;
-	}
-
-	for (const def of HEALTH_CARD_DEFS || []) {
+	for (const def of HEALTH_CARD_DEFS) {
 		const facts = resolveCardFacts(def, cardStates);
 		if (facts.status === "ready") continue;
 
