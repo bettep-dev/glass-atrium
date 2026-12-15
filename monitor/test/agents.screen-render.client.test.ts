@@ -2351,12 +2351,20 @@ test("the day tooltip heads its reasons with how many runs have one, the two rea
   assert.match(text, /9 of 20 have a recorded reason/, "a run with no self-check cannot also mismatch its confidence, so the reasons add up");
 });
 
-test("the No record and Unfinished definitions ride each card's info button alone, never a line on the page", async () => {
+// the shared StatNotes atom draws one `label — sentence` paragraph per stat → the stats are the drawer's terms, in order
+function getInfoTerms(card: RenderedNode | undefined): Array<{ label: string; info: string }> {
+  const [notes] = findAtoms(renderScreen(card?.props.info as never), "StatNotes");
+  // copied out of the screen's sandbox realm → the terms compare by value with arrays written here
+  return Array.from((notes?.props.stats ?? []) as Array<{ label: string; info: string }>, ({ label, info }) => ({ label, info }));
+}
+
+test("the No record and Unfinished definitions ride each card's info button, never a line on the page", async () => {
   const rows = [
     {
       name: "the ledger's No record",
       component: "AgentSummaryCard",
       props: { state: { status: "ready", data: { agents: [], meta: { total_agents: 0 } }, error: null }, days: 30, onRetry: () => undefined },
+      label: "No record",
       info: /Launches minus runs, from the agent summary/,
     },
     {
@@ -2366,6 +2374,7 @@ test("the No record and Unfinished definitions ride each card's info button alon
         state: { status: "ready", data: { rows: [{ agent_type: "glass-atrium-dev-shell", start_count: 4, stop_count: 3, completed_count: 3 }] }, error: null },
         days: 30, onSelect: () => undefined, onRetry: () => undefined,
       },
+      label: "Unfinished",
       info: /SubagentStart events minus completed outcomes/,
     },
   ];
@@ -2374,7 +2383,87 @@ test("the No record and Unfinished definitions ride each card's info button alon
     const [card] = findAtoms(tree, "Card");
     assert.equal(card?.props.foot || null, null, `${row.name}: no foot line`);
     assert.doesNotMatch(collectText(tree), /No record =|Unfinished =/, `${row.name}: no definition on the page`);
-    assert.match(String(card?.props.info), row.info, `${row.name}: the full definition in the card's info drawer`);
+    const term = getInfoTerms(card).find((t) => t.label === row.label);
+    assert.match(String(term?.info), row.info, `${row.name}: the full definition in the card's info drawer`);
+  }
+});
+
+// design.md §5.3 / §12.8: what a column head means opens from the card's focusable ⓘ, never from a hover-only title
+describe("a column head's definition sits in its card's info drawer, the head carrying no hover-only title", () => {
+  const lifecycleRow = { agent_type: "glass-atrium-dev-shell", start_count: 4, stop_count: 3, completed_count: 3 };
+  type HeadTermCase = {
+    name: string;
+    component: string;
+    props: Record<string, unknown>;
+    terms: Array<{ label: string; info: string | RegExp }>;
+    repeated: string[];
+  };
+  const rows: HeadTermCase[] = [
+    {
+      name: "Performance by agent",
+      component: "AgentSummaryCard",
+      props: {
+        state: { status: "ready", data: { agents: LEDGER_AGENTS, meta: { total_agents: LEDGER_AGENTS.length } }, error: null },
+        days: 30, sortBy: "failures", onSortChange: () => undefined, selectedAgent: null, onSelect: () => undefined, onRetry: () => undefined,
+        trendByAgent: new Map(), failureByAgent: new Map(), overageByAgent: new Map(), failureStatus: "ready", trendStatus: "ready",
+        revisionState: LOADING_STATE, reviewByAgentState: LOADING_STATE,
+      },
+      terms: [
+        { label: "Runs", info: "Times the agent finished and reported a result (outcome records)" },
+        { label: "No record", info: /^Launches minus runs, from the agent summary/ },
+        { label: "Failed or blocked", info: "Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)" },
+        { label: "P95", info: "p95 of paired Start→Stop durations — the response-time card folded into this column" },
+      ],
+      // the repeated definition: its hover says what the drawer says, so it is not hover-only
+      repeated: ["No record"],
+    },
+    {
+      name: "Most-failing pairs",
+      component: "TopNFailingAgentsCard",
+      props: { state: { status: "ready", data: { rows: getFailingRows(3) }, error: null }, days: 30, onRetry: () => undefined, failureByAgent: new Map() },
+      terms: [
+        { label: "Last failure", info: "Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)" },
+      ],
+      repeated: [],
+    },
+    {
+      name: "No completion record",
+      component: "LifecycleStatsCard",
+      props: { state: { status: "ready", data: { rows: [lifecycleRow] }, error: null }, days: 30, onSelect: () => undefined, onRetry: () => undefined },
+      terms: [
+        { label: "Finished", info: "completed outcome count (finished normally)" },
+        { label: "Unfinished", info: /^SubagentStart events minus completed outcomes/ },
+      ],
+      repeated: ["Unfinished"],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const tree = await renderComponent(row.component, row.props) as RenderedNode;
+      const [card] = findAtoms(tree, "Card");
+      assert.equal(card?.props.infoLabel, undefined, "the drawer takes the shared name, holding more than one term");
+
+      const terms = getInfoTerms(card);
+      assert.deepEqual(terms.map((t) => t.label), row.terms.map((t) => t.label), "one paragraph per defined head, in column order");
+      for (const [i, expected] of row.terms.entries()) {
+        if (typeof expected.info === "string") assert.equal(terms[i].info, expected.info, `${expected.label}: the sentence as it was`);
+        else assert.match(terms[i].info, expected.info, `${expected.label}: the shared note`);
+      }
+
+      const heads = findColumnHeads(tree);
+      assert.ok(heads.length > 0, "the table draws its heads");
+      for (const term of row.terms) {
+        const head = heads.find((th) => collectText(th).trim().startsWith(term.label));
+        assert.ok(head, `${term.label}: the head renders`);
+        const titled = findNodes(head, (n) => typeof n.props?.title === "string" && n.props.title !== "");
+        if (row.repeated.includes(term.label)) {
+          const info = terms.find((t) => t.label === term.label)?.info;
+          assert.deepEqual(titled.map((n) => n.props.title), [info], `${term.label}: the hover repeats the drawer's paragraph`);
+        } else {
+          assert.equal(titled.length, 0, `${term.label}: no hover-only definition on the head`);
+        }
+      }
+    });
   }
 });
 
