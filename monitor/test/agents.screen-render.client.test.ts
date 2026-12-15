@@ -2354,7 +2354,8 @@ test("the day tooltip heads its reasons with how many runs have one, the two rea
 // the shared StatNotes atom draws one `label — sentence` paragraph per stat → the stats are the drawer's terms, in order
 function getInfoTerms(card: RenderedNode | undefined): Array<{ label: string; info: string }> {
   const [notes] = findAtoms(renderScreen(card?.props.info as never), "StatNotes");
-  return ((notes?.props.stats ?? []) as Array<{ label: string; info: string }>).map(({ label, info }) => ({ label, info }));
+  // copied out of the screen's sandbox realm → the terms compare by value with arrays written here
+  return Array.from((notes?.props.stats ?? []) as Array<{ label: string; info: string }>, ({ label, info }) => ({ label, info }));
 }
 
 test("the No record and Unfinished definitions ride each card's info button, never a line on the page", async () => {
