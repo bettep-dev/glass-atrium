@@ -151,10 +151,10 @@
 - **Fleet of specialist agents** — routed by a capability registry (`agent-registry.json`) rather than by keyword (developers per stack, plus QA, planning · research · reporting, design, security, wiki, and meta).
 - **Layered rule system** — a global charter (`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), core cross-cutting rules (`rules/`), and per-scope rules (`scoped/`), bound together by an explicit compliance matrix.
   - The rules loaded in every session hold only the sentences every session needs; the detail lives in reference files read on demand.
-    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 79,104 UTF-16 units
+    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 79,126 UTF-16 units
       - The largest share is the always-loaded rule `rules/glass-atrium/orchestrator-role.md` (66,061 → 775 units) — its body moved to the on-demand `skills/glass-atrium-ops-orchestrator-role.md`, leaving only a stub.
     - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,297 units), added by the SessionStart hook.
-    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,557 bytes
+    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,582 bytes
   - A CI test (`scripts/test/startup-budget.bats`) keeps the always-loaded set under 145,000 UTF-16 units.
 - **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that check secrets, dangerous commands, budgets, and outcome records at every tool boundary. The dangerous-command filter is a heuristic safety net, not a security boundary.
 - **Self-improvement loop** — the autoagent daemon (`autoagent/`) is designed to turn accumulated outcome records and correction signals into agent-instruction patches.
