@@ -1,7 +1,7 @@
-// PostgreSQL value converters shared by the agents screen queries: COUNT/SUM
+// PostgreSQL value converters shared by the server's query modules: COUNT/SUM
 // arrive as bigint, numeric as Prisma.Decimal, DATE as a midnight-UTC Date.
 
-import type { Prisma } from "../../generated/prisma/client.js";
+import type { Prisma } from "../generated/prisma/client.js";
 
 export function bigintToNumber(value: bigint): number {
   // PG SUM/COUNT returns bigint; values realistic for this app fit in safe-int range.

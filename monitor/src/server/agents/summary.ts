@@ -14,7 +14,7 @@ import type {
   AgentSummaryStatus,
 } from "../types/agents.js";
 import { loadAgentCircuitBreakerSnapshot } from "./circuit-breaker.js";
-import { bigintToNumber, decimalToNumber } from "./db-values.js";
+import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { loadAgentRegistry } from "./registry.js";
 
 // Status-bucket cutoffs in ms.

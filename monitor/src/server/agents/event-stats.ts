@@ -12,7 +12,7 @@ import type {
   AgentLatencyItem,
   AgentLifecycleStatsRow,
 } from "../types/agents.js";
-import { bigintToNumber, decimalToNumber } from "./db-values.js";
+import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { buildAgentMembershipFilter, loadCanonicalAgentKeys } from "./registry.js";
 
 // DB row shapes

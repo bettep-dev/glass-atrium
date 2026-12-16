@@ -4,20 +4,23 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
-import {
-  BUDGET_TRUNCATION_SOURCE,
-  COMPLETION_SYNTHESIZED_SOURCE,
-  buildReconstructedRowFilter,
-  STRUCTUREDOUTPUT_COMPLETION_SOURCE,
-  STRUCTUREDOUTPUT_DERIVED_SOURCE,
-} from "../attribution-sources.js";
+import { buildReconstructedRowFilter } from "../attribution-sources.js";
 import {
   buildAgentMembershipFilter,
   buildAgentMembershipFragment,
   loadCanonicalAgentKeys,
 } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
+import { bigintToNumber } from "../db-values.js";
 import { getMonitorPort } from "../monitor-port.js";
+import { loadAttributionDaily } from "../outcomes/attribution-daily.js";
+import {
+  CHANNEL_ELIGIBILITY_DAILY_FLOOR,
+  CHANNEL_ELIGIBILITY_RECENCY_DAYS,
+  CHANNEL_SILENCE_HOURS,
+  loadChannelLiveness,
+} from "../outcomes/channel-liveness.js";
+import { ratioOrNull } from "../outcomes/ratio.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { respondDbFailure } from "../db-failure.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
@@ -30,15 +33,10 @@ import {
 } from "../timezone.js";
 import { TASK_TYPES } from "../task-types.js";
 import type {
-  AttributionDailyDevScope,
-  AttributionDailyPoint,
   AttributionDailyResponse,
   AttributionDailyWindowDays,
-  BudgetTruncationAgentCount,
-  ChannelLivenessChannel,
   ChannelLivenessResponse,
   ChannelLivenessWindowDays,
-  LiteralOmissionBreakdown,
   OutcomeConfidenceLiteral,
   OutcomeCrossAnalysisByAgent,
   OutcomeCrossAnalysisByAgentResult,
@@ -137,155 +135,11 @@ const ALLOWED_HEATMAP_RESULTS: ReadonlySet<OutcomeHeatmapResultFilter> = new Set
 // a bounded window. Out-of-set → 400. Blocks arbitrary INTERVAL injection.
 const ATTRIBUTION_DAILY_DAYS_DEFAULT = 30;
 
-// /channel-liveness: recording-channel watchdog thresholds — the SINGLE definition,
-// echoed to every consumer in the response so the dashboard card and doctor §16 read
-// a verdict rather than re-deriving one.
-//
-// Calibrated against the false-positive population, not against the incident alone.
-// Replaying the rule hourly over a month of this machine's own outcomes, a window that
-// contains the outage which motivated the watchdog, separates the two candidate shapes:
-//
-//   peak-over-window eligibility + 6h bound   many alerting spans, one real → low precision, often alerting
-//   recency-gated eligibility  + 24h bound    one alerting span, the real one → full precision, rarely alerting
-//
-// Two findings drove the shape, and neither is visible from the incident:
-//
-//   1. The bound alone cannot separate them. Routine whole-day idleness came within a
-//      few hours of the outage's own length, so the flat band that catches one and not
-//      the other is narrow and a single longer day off closes it; a bound past the
-//      outage's length stops alerting on the outage itself. Deriving the bound from each
-//      channel's own recent maximum gap scores well and is disqualified for a worse
-//      reason — the outage enters its own history and lifts the bar above its own length
-//      for the days after it, so the instrument mutes itself exactly once it fires.
-//   2. The false positives were not long silences but channels that had STOPPED BEING
-//      USED. Peak-over-the-window asks "was this channel busy at some point in 7
-//      days", which stays true for a week after a channel legitimately winds down —
-//      completion-synthesized bursts well past the floor and then goes quiet for days by
-//      design. Gating the floor on RECENT volume asks the question that makes silence
-//      news: is the channel busy NOW and yet silent?
-//
-// With the eligibility question fixed, the bound is insensitive across a wide band
-// around one day (every bound in it catches the outage and nothing else over the same
-// replay), so 24h is chosen for a reason outside the sample: a silence of a full day
-// has covered every hour of the clock, so it can never be explained away by when the
-// machine happens to be idle.
-//
-// Accepted cost, stated rather than hidden: coverage is intermittent. While a channel
-// is itself running below the floor, its silence is not watched at all — on a quiet
-// week structuredoutput-completion drops to a recent peak below the floor and stops
-// being eligible. That is the floor's original premise (a channel not carrying volume is
-// not news) made CURRENT instead of week-stale, and it is the price of the precision above.
-const CHANNEL_ELIGIBILITY_DAILY_FLOOR = 100;
-// COUPLED to the bound below, and strictly greater than it (pinned by a test): an
-// outage suppresses the very rows that keep its channel eligible, so a recency window
-// that closed first would switch the alert off partway through the outage it exists to
-// report. Measured — at 1 day the incident stops alerting at every bound above 12h.
-//
-// DELAYED, NOT PREVENTED — the residual this ordering buys time against rather than
-// closing, stated so the alert is not read as latching: the recency window is measured
-// in whole UTC days, so once the last qualifying day falls behind
-// date_trunc('day', NOW() - 2 days) the channel goes ineligible and the alert clears
-// while the outage continues. Replayed against this SQL, a 30h silence alerts and an
-// 80h silence does not; the crossing lands anywhere in ~48-72h depending on the hour
-// of day the query runs. Downstream the muted channel renders as "Below floor" (info)
-// and doctor §16 reports none alerting, so a long outage reads as a wound-down channel.
-// This is a DIFFERENT case from the accepted cost above, which covers a channel RUNNING
-// below the floor. Latching alerting for a once-eligible channel would close it, at the
-// cost of a channel that legitimately wound down alerting forever.
-const CHANNEL_ELIGIBILITY_RECENCY_DAYS = 2;
-const CHANNEL_SILENCE_HOURS = 24;
-// 7d default (not /attribution-daily's 30d). The recency gate above, not the window
+// 7d default (not /attribution-daily's 30d). The recency gate (outcomes/channel-liveness.ts), not the window
 // width, is now what stops an old burst from qualifying a channel — so what the window
 // still decides is the DISPLAYED peak each channel is read against, and 7d keeps that
 // comparison recent enough to mean something.
 const CHANNEL_LIVENESS_DAYS_DEFAULT = 7;
-const MS_PER_HOUR = 3_600_000;
-
-// ±window (minutes) for matching a `subagent-stop-missing` outcome to a backing
-// core.agent_events 'SubagentStop'. The outcome's record_ts (record write time)
-// and the agent_event's event_ts (hook fire time) are co-located within seconds
-// on a genuine lifecycle; 5 min is a generous bound that tolerates clock skew /
-// hook lag without admitting unrelated Stops. Generous-but-bounded by design:
-// false negatives (genuine loss missed) cost more than a handful of false
-// positives, and genuine loss is ~0 anyway (the honest expected value).
-const ATTRIBUTION_LOSS_AGENT_EVENT_WINDOW_MINUTES = 5;
-
-// Attribution-source → semantic-category map. Folds all 11 CHECK-canonical
-// values into 4 sum-complete categories. Any value NOT listed here (incl. a
-// future canonical addition) falls through to 'synthesized' via the
-// categorize() else-branch, so it can never silently drop from `total`.
-// Writer-emitted attribution values → the 'healthy' category. hook-input is the happy path;
-// structuredoutput-completion is the schema-mode sibling where a VALID [COMPLETION] block was
-// recovered from the terminal StructuredOutput input (writer fields intact) — NOT a synthesis
-// artifact, so it lands healthy alongside hook-input (its synthesized twin structuredoutput-derived
-// stays in SYNTHESIZED_SOURCES). Literal imported from attribution-sources.ts.
-const HEALTHY_SOURCES: ReadonlySet<string> = new Set<string>([
-  "hook-input",
-  STRUCTUREDOUTPUT_COMPLETION_SOURCE,
-]);
-// Raw sentinel for SubagentStop-without-completion. NOT genuine attribution loss
-// by itself — qualified at query time against a real core.agent_events backing
-// (see handleAttributionDaily). Only the query-qualified subset reaches the
-// 'attribution_loss' category; the unbacked majority is rewritten to
-// ATTRIBUTION_LOSS_PHANTOM_SOURCE and folds to 'synthesized'.
-const ATTRIBUTION_LOSS_SOURCE = "subagent-stop-missing";
-// Query-only derived sentinel (never persisted): a `subagent-stop-missing` row
-// with NO backing real SubagentStop agent_event = harness phantom / mislabeled
-// main-session Stop noise, not real loss → mapped to 'synthesized'.
-const ATTRIBUTION_LOSS_PHANTOM_SOURCE = "subagent-stop-phantom";
-// Sentinel agent_type values that are NOT real subagents (synthetic fallback
-// buckets). A SubagentStop agent_event carrying one of these does NOT evidence a
-// genuine subagent lifecycle, so it must not qualify a `subagent-stop-missing`
-// outcome as real loss. Mirrors improvement.ts TIER_BREAKDOWN_INFRA_AGENTS +
-// agents.jsx SYNTHETIC_SENTINEL_AGENT_ID.
-const SENTINEL_AGENT_TYPES: readonly string[] = [
-  "subagent_stop_missing",
-  "agent_id_missing",
-  "unknown",
-];
-// budget-truncation buckets with truncated_completion here (NOT the 'synthesized'
-// catch-all) to stay distinguishable + countable rather than folding into
-// completion-synthesized noise. Literal imported from attribution-sources.ts.
-const LITERAL_OMISSION_SOURCES: ReadonlySet<string> = new Set<string>([
-  "truncated_completion",
-  "completion-missing",
-  BUDGET_TRUNCATION_SOURCE,
-]);
-// Raw literal_omission attribution_source → breakdown-field key. The set of keys
-// here MUST equal LITERAL_OMISSION_SOURCES so the breakdown sub-counts sum to the
-// literal_omission total. Raw literals use hyphens; DTO fields use underscores.
-const LITERAL_OMISSION_BREAKDOWN_KEYS: ReadonlyMap<string, keyof LiteralOmissionBreakdown> =
-  new Map<string, keyof LiteralOmissionBreakdown>([
-    ["truncated_completion", "truncated_completion"],
-    ["completion-missing", "completion_missing"],
-    [BUDGET_TRUNCATION_SOURCE, "budget_truncation"],
-  ]);
-// completion-synthesized (recovery artifact) + conversation-only + cron-derived
-// + agent-id-missing + structuredoutput-derived (schema-mode recovery artifact)
-// + subagent-stop-phantom (query-derived noise sentinel) are explicit
-// synthesized members; the else-branch catch-all covers any future value
-// identically. The two synthesis literals are imported from attribution-sources.ts.
-const SYNTHESIZED_SOURCES: ReadonlySet<string> = new Set<string>([
-  COMPLETION_SYNTHESIZED_SOURCE,
-  "conversation-only",
-  "cron-derived",
-  "agent-id-missing",
-  STRUCTUREDOUTPUT_DERIVED_SOURCE,
-  ATTRIBUTION_LOSS_PHANTOM_SOURCE,
-]);
-
-// DEV membership discriminator for the /attribution-daily dev_scope subset. The
-// registry has no `scope` field — the 'glass-atrium-dev-' name prefix is the DEV
-// marker (core-compliance-matrix Scope Legend), mirroring the DEV_AGENT_PREFIX in
-// routes/improvement.ts. loadCanonicalAgentKeys() dual-matches every prefixed key
-// with its de-prefixed legacy alias ('glass-atrium-dev-shell' → 'dev-shell'), so
-// both forms are selected here to keep pre-rename outcome rows in the subset.
-const DEV_AGENT_KEY_PREFIXES: readonly string[] = ["glass-atrium-dev-", "dev-"];
-function filterDevAgentKeys(canonicalKeys: readonly string[]): string[] {
-  return canonicalKeys.filter((name) =>
-    DEV_AGENT_KEY_PREFIXES.some((prefix) => name.startsWith(prefix)),
-  );
-}
 
 // DB row shapes
 
@@ -445,26 +299,6 @@ interface HeatmapDbRow {
   dow: number;
   hour: number;
   cell_count: bigint;
-}
-
-// /channel-liveness row shape: one row per attribution_source in the window,
-// carrying its peak single-day volume and its most recent record.
-interface ChannelLivenessDbRow {
-  attribution_source: string;
-  peak_daily_count: bigint;
-  // NULL when no day inside the recency window carried a row for this channel — the
-  // aggregate has nothing to take a MAX over, which is itself the "wound down" state.
-  recent_peak_daily_count: bigint | null;
-  last_record_ts: Date;
-}
-
-// /attribution-daily row shape: one (day, attribution_source) group. `day` is
-// emitted as 'YYYY-MM-DD' text via to_char(date_trunc(...)) so no client-side
-// date math is needed. value-set-agnostic — the pivot happens in the handler.
-interface AttributionDailyDbRow {
-  day: string;
-  attribution_source: string;
-  cnt: bigint;
 }
 
 // query-string types
@@ -1471,109 +1305,7 @@ async function handleAttributionDaily(
 
   const prisma = getPrisma();
   try {
-    // Host-default-timezone unification — KEEP-AS-IS, surfaced not changed:
-    // this daily-trend series buckets days with `date_trunc('day', o.record_ts)`,
-    // a 2-arg date_trunc that operates in the PG SESSION timezone — pinned to UTC
-    // in db.ts (POOL_STARTUP_OPTIONS + assertSessionTimezoneIsUtc) — so the trend
-    // buckets in UTC. The SAME screen's heatmap (handleHeatmap above) buckets via
-    // EXTRACT(DOW/HOUR FROM record_ts AT TIME ZONE ${DAY_BUCKET_TIMEZONE}), which
-    // follows the RESOLVED day-bucket tz. On a non-Seoul deploy these two diverge
-    // (UTC trend vs resolved-tz heatmap) — an INTENTIONAL, documented
-    // inconsistency, out of scope for the timezone-unification change. Unifying the
-    // trend onto AT TIME ZONE is a separate future decision, not a bug to fix here.
-    //
-    // Value-set-agnostic aggregate: COUNT(*) per (day, effective_source).
-    // WHERE attribution_source IS NOT NULL excludes legacy NULL rows from every
-    // total/ratio. record_ts predicate uses outcomes_ts_idx; the
-    // attribution_source seq-scan is sub-1ms at current scale (partial index
-    // deferred to a >50K-row future migration). `days` is parameter-bound (clean int).
-    //
-    // Registry-membership scope on the OUTER query only — appended to
-    // `o.attribution_source`'s WHERE below. Deliberately NOT applied inside the
-    // internal EXISTS sub-select (the ae.agent_type sentinel check a few lines
-    // down): that check is a genuine-vs-phantom-loss VALIDATION query, not an
-    // agent-dimensioned display field, so it is out of scope for this gate.
-    const canonicalKeys = await loadCanonicalAgentKeys();
-    const agentMembership = buildAgentMembershipFilter(canonicalKeys, Prisma.sql`o.agent`);
-    // The raw `subagent-stop-missing` sentinel is NOT genuine loss — its
-    // population is mostly harness phantom + mislabeled main-session Stops, with
-    // near-zero real subagent failures. A GENUINE attribution loss requires a
-    // real subagent to have actually terminated — i.e. a core.agent_events
-    // 'SubagentStop' row with a real, non-sentinel agent_type — for which no real
-    // outcome was recorded. So a `subagent-stop-missing` row is kept as genuine
-    // loss ONLY when a backing SubagentStop agent_event exists within
-    // ±${ATTRIBUTION_LOSS_AGENT_EVENT_WINDOW_MINUTES} min of record_ts; otherwise
-    // it is rewritten to the `subagent-stop-phantom` sentinel and folds into
-    // 'synthesized' (the noise catch-all). The EXISTS sub-select uses
-    // agent_events_type_ts_idx (agent_type, event_ts). All other sources pass
-    // through unchanged. Honest series is expected to flat-line near 0 — correct.
-    // Reuse the EXACT categorized-series SQL for both the all-agent view and the
-    // DEV-scoped subset (dev_scope below) — the membership fragment is the only
-    // difference, so the two window aggregations can never drift apart.
-    const queryAttributionRows = (membership: Prisma.Sql) =>
-      prisma.$queryRaw<AttributionDailyDbRow[]>`
-      SELECT
-        to_char(date_trunc('day', o.record_ts), 'YYYY-MM-DD') AS day,
-        CASE
-          WHEN o.attribution_source = ${ATTRIBUTION_LOSS_SOURCE}
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM core.agent_events ae
-                 WHERE ae.event_name = 'SubagentStop'
-                   AND ae.agent_type IS NOT NULL
-                   AND ae.agent_type NOT IN (${Prisma.join(SENTINEL_AGENT_TYPES)})
-                   AND ae.event_ts BETWEEN
-                         o.record_ts - (${ATTRIBUTION_LOSS_AGENT_EVENT_WINDOW_MINUTES}::int * INTERVAL '1 minute')
-                     AND o.record_ts + (${ATTRIBUTION_LOSS_AGENT_EVENT_WINDOW_MINUTES}::int * INTERVAL '1 minute')
-               )
-          THEN ${ATTRIBUTION_LOSS_PHANTOM_SOURCE}
-          ELSE o.attribution_source
-        END                                                   AS attribution_source,
-        COUNT(*)::bigint                                      AS cnt
-      FROM core.outcomes o
-      WHERE o.attribution_source IS NOT NULL
-        AND o.record_ts > NOW() - (${days}::int * INTERVAL '1 day')
-        ${membership}
-      GROUP BY date_trunc('day', o.record_ts), 2
-      ORDER BY date_trunc('day', o.record_ts) ASC
-    `;
-
-    const rows = await queryAttributionRows(agentMembership);
-    const { series, totals, breakdown } = pivotAttributionDaily(rows);
-
-    // budget-truncation rows grouped by agent over the SAME window + membership
-    // scope as the main series, so the by-agent counts reconcile with the
-    // breakdown.budget_truncation sub-count. count DESC, agent ASC tiebreak.
-    const byAgentRows = await prisma.$queryRaw<ByAgentDbRow[]>`
-      SELECT o.agent AS agent, COUNT(*)::bigint AS count
-      FROM core.outcomes o
-      WHERE o.attribution_source = ${BUDGET_TRUNCATION_SOURCE}
-        AND o.record_ts > NOW() - (${days}::int * INTERVAL '1 day')
-        ${agentMembership}
-      GROUP BY o.agent
-      ORDER BY COUNT(*) DESC, o.agent ASC
-    `;
-    const budgetTruncationByAgent: BudgetTruncationAgentCount[] = byAgentRows.map((r) => ({
-      agent: r.agent,
-      count: bigintToNumber(r.count),
-    }));
-
-    // DEV-scoped subset — same window + categorization, filtered to registry DEV
-    // agents. Empty DEV set → zeros (an empty subset is empty; do NOT fail open to
-    // all agents the way the all-agent gate does on an empty registry). Reuses the
-    // shared query closure + pivot, so the DEV rates track the parent aggregation.
-    const devAgentKeys = filterDevAgentKeys(canonicalKeys);
-    const devRows =
-      devAgentKeys.length === 0
-        ? []
-        : await queryAttributionRows(
-            buildAgentMembershipFilter(devAgentKeys, Prisma.sql`o.agent`),
-          );
-    const devPivot = pivotAttributionDaily(devRows);
-    const devScope = buildDevScopeSummary(devPivot.totals, devPivot.breakdown);
-
-    const totalAttributed =
-      totals.healthy + totals.attribution_loss + totals.literal_omission + totals.synthesized;
+    const { series, totalAttributed, windowSummary } = await loadAttributionDaily(prisma, days);
 
     request.log.info(
       {
@@ -1590,16 +1322,7 @@ async function handleAttributionDaily(
       fetched_at: new Date().toISOString(),
       days,
       days_series: series,
-      window_summary: {
-        healthy_rate: ratioOrNull(totals.healthy, totalAttributed),
-        attribution_loss_rate: ratioOrNull(totals.attribution_loss, totalAttributed),
-        literal_omission_rate: ratioOrNull(totals.literal_omission, totalAttributed),
-        synthesized_rate: ratioOrNull(totals.synthesized, totalAttributed),
-        total_attributed: totalAttributed,
-        literal_omission_breakdown: breakdown,
-        budget_truncation_by_agent: budgetTruncationByAgent,
-        dev_scope: devScope,
-      },
+      window_summary: windowSummary,
     };
   } catch (error) {
     return failWithDb(request, reply, "/api/outcomes/attribution-daily", error);
@@ -1646,64 +1369,7 @@ async function handleChannelLiveness(
 
   const prisma = getPrisma();
   try {
-    // Two-level aggregate in one scan: day buckets first, then the per-channel peaks
-    // over them — the window-wide peak for display and, from the same buckets, the
-    // peak restricted to the recency window, which is the one eligibility reads. The
-    // FILTER costs no extra scan.
-    //
-    // Measured plan (EXPLAIN ANALYZE, 7d window): Index Scan using outcomes_ts_idx on
-    // the record_ts predicate, then two HashAggregates. Row count and timing move with
-    // the table and the cache, so none is recorded here. The STRUCTURAL claim is the
-    // durable one: attribution_source is NOT indexed (no such index exists on
-    // core.outcomes), so it rides as a Filter on the time-bounded scan, which is why the
-    // window predicate is what has to stay index-covered here.
-    //
-    // date_trunc('day', …) buckets in the PG session timezone, pinned to UTC in
-    // db.ts — same convention as the /attribution-daily series.
-    const rows = await prisma.$queryRaw<ChannelLivenessDbRow[]>`
-      WITH daily AS (
-        SELECT
-          attribution_source              AS source,
-          date_trunc('day', record_ts)    AS day,
-          COUNT(*)::bigint                AS cnt,
-          MAX(record_ts)                  AS last_ts
-        FROM core.outcomes
-        WHERE attribution_source IS NOT NULL
-          AND record_ts > NOW() - (${days}::int * INTERVAL '1 day')
-        GROUP BY 1, 2
-      )
-      SELECT
-        source        AS attribution_source,
-        MAX(cnt)      AS peak_daily_count,
-        MAX(cnt) FILTER (
-          WHERE day >= date_trunc('day', NOW() - (${CHANNEL_ELIGIBILITY_RECENCY_DAYS}::int * INTERVAL '1 day'))
-        )             AS recent_peak_daily_count,
-        MAX(last_ts)  AS last_record_ts
-      FROM daily
-      GROUP BY source
-      ORDER BY source ASC
-    `;
-
-    const now = Date.now();
-    const channels: ChannelLivenessChannel[] = rows.map((row) => {
-      const peakDailyCount = bigintToNumber(row.peak_daily_count);
-      // NULL = no day in the recency window carried a row, which reads as zero recent
-      // volume — the channel wound down, so its silence is not news.
-      const recentPeakDailyCount =
-        row.recent_peak_daily_count === null ? 0 : bigintToNumber(row.recent_peak_daily_count);
-      const silentHours = (now - row.last_record_ts.getTime()) / MS_PER_HOUR;
-      const eligible = recentPeakDailyCount > CHANNEL_ELIGIBILITY_DAILY_FLOOR;
-      return {
-        attribution_source: row.attribution_source,
-        peak_daily_count: peakDailyCount,
-        recent_peak_daily_count: recentPeakDailyCount,
-        last_record_ts: row.last_record_ts.toISOString(),
-        silent_hours: silentHours,
-        eligible,
-        alerting: eligible && silentHours > CHANNEL_SILENCE_HOURS,
-      };
-    });
-    const alerting = channels.filter((c) => c.alerting).map((c) => c.attribution_source);
+    const { channels, alerting } = await loadChannelLiveness(prisma, days);
 
     request.log.info(
       {
@@ -1744,131 +1410,6 @@ function parseChannelLivenessDaysParam(raw: string | undefined): ChannelLiveness
     return null;
   }
   return parsed as ChannelLivenessWindowDays;
-}
-
-// Per-category running totals over the window.
-interface AttributionCategoryTotals {
-  healthy: number;
-  attribution_loss: number;
-  literal_omission: number;
-  synthesized: number;
-}
-
-// Pivot (day, attribution_source) DB rows into the per-day category series +
-// window totals. Sum-complete by construction: every source maps to exactly one
-// of the 4 categories (unknown → synthesized), so the per-day `total` always
-// equals healthy+attribution_loss+literal_omission+synthesized.
-//
-// Exported for the literal_omission_breakdown unit test — the budget-truncation
-// split cannot be route-seeded (outcomes_attribution_source_check rejects the
-// value on INSERT), so its breakdown increment is verified at the pure-fn level.
-export function pivotAttributionDaily(rows: AttributionDailyDbRow[]): {
-  series: AttributionDailyPoint[];
-  totals: AttributionCategoryTotals;
-  breakdown: LiteralOmissionBreakdown;
-} {
-  // Map keyed by day → accumulating point. Insertion order preserves the ASC
-  // day ordering from the SQL ORDER BY (Map iterates in insertion order).
-  const byDay = new Map<string, AttributionDailyPoint>();
-  const totals: AttributionCategoryTotals = {
-    healthy: 0,
-    attribution_loss: 0,
-    literal_omission: 0,
-    synthesized: 0,
-  };
-  // Sub-counts of the literal_omission total, keyed off the RAW literal (not
-  // categorizeAttributionSource) so they sum exactly to totals.literal_omission.
-  const breakdown: LiteralOmissionBreakdown = {
-    truncated_completion: 0,
-    completion_missing: 0,
-    budget_truncation: 0,
-  };
-
-  for (const row of rows) {
-    const count = bigintToNumber(row.cnt);
-    const category = categorizeAttributionSource(row.attribution_source);
-
-    let point = byDay.get(row.day);
-    if (point === undefined) {
-      point = {
-        day: row.day,
-        healthy: 0,
-        attribution_loss: 0,
-        literal_omission: 0,
-        synthesized: 0,
-        total: 0,
-      };
-      byDay.set(row.day, point);
-    }
-    point[category] += count;
-    point.total += count;
-    totals[category] += count;
-
-    // Raw-literal split of literal_omission. The breakdown key map shares its
-    // key set with LITERAL_OMISSION_SOURCES, so every row that lands in the
-    // literal_omission category increments exactly one breakdown field.
-    const breakdownKey = LITERAL_OMISSION_BREAKDOWN_KEYS.get(row.attribution_source);
-    if (breakdownKey !== undefined) {
-      breakdown[breakdownKey] += count;
-    }
-  }
-
-  return { series: Array.from(byDay.values()), totals, breakdown };
-}
-
-// Map an attribution_source value to its semantic category. The else-branch
-// folds any unlisted value (incl. future canonical additions) into 'synthesized'
-// so no value can silently drop from the sum-complete total.
-//
-// `source` here is the QUERY-EFFECTIVE source, not the raw persisted column: the
-// handleAttributionDaily SQL has already rewritten unbacked `subagent-stop-missing`
-// rows to ATTRIBUTION_LOSS_PHANTOM_SOURCE. So a value reaching this fn equal to
-// ATTRIBUTION_LOSS_SOURCE is the genuine-loss subset (real agent_events backing);
-// the phantom/mislabeled majority arrives as ATTRIBUTION_LOSS_PHANTOM_SOURCE and
-// is classified 'synthesized' via SYNTHESIZED_SOURCES.
-export function categorizeAttributionSource(
-  source: string,
-): keyof AttributionCategoryTotals {
-  if (HEALTHY_SOURCES.has(source)) return "healthy";
-  if (source === ATTRIBUTION_LOSS_SOURCE) return "attribution_loss";
-  if (LITERAL_OMISSION_SOURCES.has(source)) return "literal_omission";
-  // SYNTHESIZED_SOURCES explicit members OR else→catch-all (any future canonical
-  // value) — both fold to 'synthesized'. The membership check is a no-op for
-  // correctness but pins the documented intent so an audit can tell an explicit
-  // synthesized source from an unrecognized fall-through.
-  if (SYNTHESIZED_SOURCES.has(source)) return "synthesized";
-  return "synthesized";
-}
-
-// Fraction of total, or null when the denominator is 0 (no attributed rows in
-// window → a rate is undefined, not 0). 6-dp rounding avoids float noise.
-function ratioOrNull(numerator: number, denominator: number): number | null {
-  if (denominator === 0) return null;
-  return Math.round((numerator / denominator) * 1_000_000) / 1_000_000;
-}
-
-// Assemble the DEV-scoped summary from the DEV-filtered window pivot. total is the
-// same sum-complete denominator as the parent (healthy + attribution_loss +
-// literal_omission + synthesized); budget_truncation_count is the DEV-agent
-// no-[COMPLETION]/budget-kill failure count (breakdown sub-count), and its rate is
-// the rolling baseline the dashboard tracks. All rates null on an empty DEV window.
-//
-// Exported for the pure-fn test: budget-truncation cannot be route-seeded
-// (outcomes_attribution_source_check rejects it on INSERT), so its rate path is
-// verified at this level, mirroring the pivotAttributionDaily breakdown test.
-export function buildDevScopeSummary(
-  totals: AttributionCategoryTotals,
-  breakdown: LiteralOmissionBreakdown,
-): AttributionDailyDevScope {
-  const total =
-    totals.healthy + totals.attribution_loss + totals.literal_omission + totals.synthesized;
-  return {
-    total_attributed: total,
-    synthesized_rate: ratioOrNull(totals.synthesized, total),
-    literal_omission_rate: ratioOrNull(totals.literal_omission, total),
-    budget_truncation_count: breakdown.budget_truncation,
-    budget_truncation_rate: ratioOrNull(breakdown.budget_truncation, total),
-  };
 }
 
 // grader_verdict normalization + artifact-vs-quality breakdown
@@ -2439,15 +1980,6 @@ function emptyFilters(): ParsedFilters {
     cid: null,
     needs_attention: false,
   };
-}
-
-function bigintToNumber(value: bigint): number {
-  // PG SUM/COUNT and bigint columns return bigint; values realistic for this
-  // app fit in safe-int range. Surface a clear error rather than silent truncation.
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`bigint ${value} exceeds Number.MAX_SAFE_INTEGER`);
-  }
-  return Number(value);
 }
 
 function truncateLesson(lesson: string | null): string | null {

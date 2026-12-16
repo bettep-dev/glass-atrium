@@ -49,8 +49,8 @@ import {
   buildDevScopeSummary,
   categorizeAttributionSource,
   pivotAttributionDaily,
-  registerOutcomesRoutes,
-} from "../src/server/routes/outcomes.js";
+} from "../src/server/outcomes/attribution-daily.js";
+import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
 import type {
   AttributionDailyResponse,
   OutcomesErrorBody,
