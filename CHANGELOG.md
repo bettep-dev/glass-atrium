@@ -182,6 +182,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   says what each review flag on the row means (`Overconfident`, `Outside
   declared scope` and the rest). The wording is unchanged, and the flag badges
   in the drawer no longer carry it as a tooltip.
+- More monitor notes moved out of hover tooltips. Learning: the Loop output ⓘ
+  says what the reject headline's two lines cover, an awaiting suggestion's
+  badge reads `Pre-check passed`, `Pre-check failed`, `Budget hit` or
+  `Pending`, and the Suggestion board ⓘ says what a pre-check is. Task results:
+  the Record attribution ⓘ explains the Missing report split line and the
+  Confident but failed ⓘ says what ⚠ marks. Cost: the stop-reason table is
+  captioned `Stop reasons` and the Turn statistics card gains an ⓘ for its
+  Sessions column. Queue: a withdrawn item's row name and end line say
+  `Withdrawn by the session` or `Withdrawn by the monitor`. Documents: one ⓘ on
+  the list bar explains the `+N revisions` pill.
 - The Task results ledger's three Why words that only a mouse hover defined
   (`Caveat open`, `Quarantined`, `Budget-killed`) open from the Results card's
   ⓘ instead, whose head gains the button. The wording is unchanged. A Why

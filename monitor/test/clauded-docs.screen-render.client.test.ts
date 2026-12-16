@@ -1926,3 +1926,28 @@ describe("a #clauded-docs?doc=<id> link opens that document in the viewer", () =
     });
   }
 });
+
+// design.md §5.3 / §12.8: what the +N revisions pill counts opens from one focusable ⓘ on the list bar, never from a hover on each pill
+describe("a search row's +N revisions pill is defined once, in the list bar's ⓘ", () => {
+  const infoOf = (tree: ReturnType<typeof renderScreen>) => findNodes(tree as RenderedNode, (n) => n.type === "CardInfo");
+
+  test("a list with a collapsed revision draws the pill with no hover and one ⓘ in the bar", async () => {
+    const screen = await loadDocsScreen();
+    const base = listCardProps(() => undefined);
+    const rows = (base.rows as Record<string, unknown>[]).map((row, index) => (index === 0 ? { ...row, revision_count: 2 } : row));
+    const tree = renderListCard(screen, { rows, isSearchMode: true });
+    const [pill] = findNodes(tree, (n) => String(n.props.className).includes("doc-revision-count"));
+
+    assert.deepEqual([collectText(pill), pill?.props.title], ["+2 revisions", undefined]);
+    assert.deepEqual(infoOf(tree).map((n) => n.props.label), ["How this is counted"]);
+    const [notes] = findNodes(infoOf(tree)[0], (n) => n.type === "StatNotes");
+    assert.deepEqual(JSON.parse(JSON.stringify(notes?.props.stats)), [
+      { label: "+N revisions", info: "older revisions of the document that match this search. Open the document's version history to reach them." },
+    ]);
+  });
+
+  test("a list with no collapsed revision draws no ⓘ", async () => {
+    const screen = await loadDocsScreen();
+    assert.deepEqual(infoOf(renderListCard(screen, {})), []);
+  });
+});

@@ -1250,7 +1250,7 @@ describe("done items in the one list", () => {
     { name: "an answer outside the page reads Answered with where", item: doneDecision({ status: "answered", answer: { code: null, text: null }, answerRecord: null, isAnsweredOutside: true }), end: { text: "Answered", title: "Answered outside the Queue page." }, kind: "Decision" },
     { name: "a report replied to reads Replied", item: doneReport({ status: "delivered", answerRecord: record("reply"), ...answered }), end: { text: "Replied" }, kind: "Report" },
     { name: "a report marked read reads Read", item: doneReport(), end: { text: "Read" }, kind: "Report" },
-    { name: "a withdrawn report says the session withdrew it", item: doneReport({ status: "withdrawn" }), end: { text: "Withdrawn", title: "The session withdrew it." }, kind: "Report" },
+    { name: "a withdrawn report says the session withdrew it", item: doneReport({ status: "withdrawn" }), end: { text: "Withdrawn", word: "Withdrawn by the session" }, kind: "Report" },
   ];
   for (const row of ends) {
     test(`how it ended: ${row.name}`, () => {
@@ -1261,7 +1261,7 @@ describe("done items in the one list", () => {
     });
   }
 
-  test("a done row draws how it ended as plain text in the tag cell, titled where, its kind in the fact cell, ages from its end, and its name says how it ended once", () => {
+  test("a done row draws how it ended as plain text in the tag cell with no hover, its kind in the fact cell, ages from its end, and its name says who withdrew it once", () => {
     const item = doneReport({ status: "withdrawn", askedAt: "2026-11-10T06:12:43.518Z" });
     const tree = render("QueueRowQ", { row: { id: item.id, item, copies: [item], isDone: true }, isSelected: false, cols: ["tag", "fact"], view: { isNameShown: true, isAccountShown: false, tabStopId: item.id }, onSelect: () => undefined, onOrder: () => undefined });
     const [row] = findNodes(tree, (node) => node.props?.role === "option");
@@ -1271,9 +1271,9 @@ describe("done items in the one list", () => {
     const label = String(row?.props["aria-label"]);
     assert.deepEqual(
       [collectText(tag as RenderedNode), findNodes(tag as RenderedNode, (node) => node.props?.atom === "Badge").length, byClass(tag as RenderedNode, "queue-row-kind")[0]?.props.title, collectText(fact as RenderedNode), fact?.props.title, age?.props.title],
-      ["Withdrawn", 0, "The session withdrew it.", "Report", undefined, "11-19 14:30"],
+      ["Withdrawn", 0, undefined, "Report", undefined, "11-19 14:30"],
     );
-    assert.match(label, new RegExp(`^#${item.id}, Report from atrium \\(self-named\\): Deploy 65 finished, Withdrawn, ended \\S+ ago$`));
+    assert.match(label, new RegExp(`^#${item.id}, Report from atrium \\(self-named\\): Deploy 65 finished, Withdrawn by the session, ended \\S+ ago$`));
   });
 
   test("the done read asks the history read for kind item, scoped by the ticks and the account", async () => {
@@ -1445,7 +1445,7 @@ describe("done items in the one list", () => {
   const sheets = [
     { name: "an answered decision shows its answer, its foot the answer and its end", item: doneDecision(), kind: "Decision", foot: "Answer R1 · Nov 19 14:30", hasAnswer: true },
     { name: "a read report shows its text, its foot Read and its end", item: doneReport(), kind: "Report", foot: "Read · Nov 19 14:30", hasAnswer: false },
-    { name: "a decision withdrawn before any answer shows its question, no answer, its foot Withdrawn and its end", item: doneDecision({ status: "withdrawn", answer: null, answeredAt: null, answerRecord: null }), kind: "Decision", foot: "Withdrawn · Nov 19 14:30", hasAnswer: false },
+    { name: "a decision withdrawn before any answer shows its question, no answer, its foot who withdrew it and its end", item: doneDecision({ status: "withdrawn", answer: null, answeredAt: null, answerRecord: null }), kind: "Decision", foot: "Withdrawn by the session · Nov 19 14:30", hasAnswer: false },
   ];
   for (const row of sheets) {
     test(`the done sheet: ${row.name}`, () => {
@@ -5062,15 +5062,19 @@ describe("the secret-approval card", () => {
     for (const entry of rows) test(entry.name, () => assert.deepEqual(row(entry.item, entry.isDone), entry.expected));
   });
 
-  test("a monitor-withdrawn approval's Done row and foot line say, word for word, that nothing was approved or declined, and show no request fact", () => {
+  // design.md §5.3 / §12.8: who withdrew it is written out, never left to a hover; the fixed words stay on the sheet's end line
+  test("a monitor-withdrawn approval's Done row reads Withdrawn, its foot line and name say the monitor withdrew it, no hover carries it, and no request fact shows", () => {
     const item = monitorWithdrawn();
     const tree = render("QueueRowQ", { row: { id: item.id, item, copies: [item], isDone: true }, isSelected: false, cols: ["tag", "fact"], view: { isNameShown: true, isAccountShown: false, tabStopId: item.id }, onSelect: () => undefined, onOrder: () => undefined });
     const [tag] = byClass(tree, "queue-row-tag");
     const [foot] = findNodes(render("EndLineQ", { item }), (node) => node.type === "p");
     assert.deepEqual(
       [textOf(tag), byClass(tag as RenderedNode, "queue-row-kind")[0]?.props.title, textOf(foot), foot?.props.title, byClass(renderCard(item), "scan-facts").length],
-      ["Withdrawn", MONITOR_WITHDRAWN, `Withdrawn · ${call<string>("getEndTimeQ", "2026-11-19T05:30:00.000Z")}`, MONITOR_WITHDRAWN, 0],
+      ["Withdrawn", undefined, `Withdrawn by the monitor · ${call<string>("getEndTimeQ", "2026-11-19T05:30:00.000Z")}`, undefined, 0],
     );
+    const [row] = findNodes(tree, (node) => node.props?.role === "option");
+    assert.match(String(row?.props["aria-label"]), /, Withdrawn by the monitor, ended /);
+    assert.equal(call("getScanEndLineQ", "withdrawn_by_monitor", ""), MONITOR_WITHDRAWN);
   });
 
   test("the sheet reads the captured lines once, from the owner read route, only while the request is pending", async () => {

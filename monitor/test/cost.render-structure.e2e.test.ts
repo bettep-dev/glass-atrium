@@ -234,7 +234,9 @@ async function closeRenderContext(ctx: RenderContext | undefined): Promise<void>
 }
 
 // Plain card titles + Disclosure header titles — coupled to the Disclosure atom's markup (ui.jsx)
-const CARD_TITLE_SELECTOR = ".cost-screen .card-title, .cost-screen .cost-inst > h3 .font-medium";
+// A fold with an ⓘ wraps its heading and the ⓘ in one header row, so the heading sits one level deeper there.
+const CARD_TITLE_SELECTOR =
+  ".cost-screen .card-title, .cost-screen .cost-inst > h3 .font-medium, .cost-screen .cost-inst > div > h3 .font-medium";
 
 // Card titles in document order — the screen's rendered tier sequence.
 function getCardTitles(page: Page): Promise<string[]> {

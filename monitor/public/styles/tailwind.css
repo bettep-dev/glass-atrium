@@ -1499,6 +1499,10 @@ video {
   padding-left: 1.5rem;
 }
 
+.pr-4 {
+  padding-right: 1rem;
+}
+
 .pt-card-pad {
   padding-top: var(--card-pad);
 }

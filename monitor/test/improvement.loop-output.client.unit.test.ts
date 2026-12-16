@@ -43,6 +43,8 @@ interface LoopSandbox {
   LoopOutputGroupI: (props: Record<string, unknown>) => RecordedElement;
   LoopOutputNotesI: () => RecordedElement;
   RejectRateHeadlineI: (props: Record<string, unknown>) => RecordedElement;
+  BoardNotesI: () => RecordedElement;
+  ProposalCardI: (props: Record<string, unknown>) => RecordedElement;
   LineCountI: (props: Record<string, unknown>) => RecordedElement;
   getRejectRatePhraseI: (
     before: { count: number; total: number },
@@ -817,4 +819,43 @@ test("a failed cycle-report read keeps the row's label and reads Not loaded, nev
     collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })),
     [{ kind: "not-loaded", title: "HTTP 503" }],
   );
+});
+
+// design.md §5.3 / §12.8: what a figure or a badge means opens from the head's focusable ⓘ, never from a hover-only title
+describe("the reject headline and the pre-check badge say their meaning in the head ⓘ, with no hover", () => {
+  const paragraphsOf = (notes: RecordedElement) =>
+    collectElements(notes, []).filter((el) => el.type === "p").map((el) => {
+      const [label, dash, sentence] = el.props.children as [RecordedElement, string, string];
+      return typeof label === "string" ? label : `${String(label.props.children)}${dash}${sentence}`;
+    });
+
+  test("the reject headline carries no hover title", () => {
+    const tree = collectElements(sandbox.RejectRateHeadlineI({ before: { count: 4, total: 8, days: 2 }, after: { count: 1, total: 8, days: 2 } }), []);
+    assert.deepEqual(tree.filter((el) => el.props.title !== undefined), []);
+  });
+
+  test("the loop group's ⓘ says what the headline's two lines cover", () => {
+    assert.equal(
+      paragraphsOf(sandbox.LoopOutputNotesI())[1],
+      "Verified vs rejected — rejected cycles out of scored cycles. The first line covers the newer half of the cycle days, the line under it the older half.",
+    );
+  });
+
+  const badges = [
+    { name: "a passed pre-check", row: { pre_verify_status: "passed", pre_verify_passed: true }, text: "Pre-check passed" },
+    { name: "a failed pre-check", row: { pre_verify_status: "failed", pre_verify_passed: false }, text: "Pre-check failed" },
+    { name: "a budget stop", row: { pre_verify_status: "error: budget wall", pre_verify_passed: null }, text: "Budget hit" },
+    { name: "no pre-check yet", row: { pre_verify_status: null, pre_verify_passed: null }, text: "Pending" },
+  ];
+  for (const entry of badges) {
+    test(`an awaiting card's badge states ${entry.name} in words, with no hover`, () => {
+      const card = sandbox.ProposalCardI({ row: { id: 7, status: "pending", ...entry.row }, onClick: () => undefined, onAction: () => undefined, pendingActionId: null });
+      const [badge] = collectElements(card, []).filter((el) => el.type === sandbox.window.UI.Badge && el.props.role === "status");
+      assert.deepEqual([badge?.props.children, badge?.props.title], [entry.text, undefined]);
+    });
+  }
+
+  test("the board's ⓘ says what a pre-check is", () => {
+    assert.ok(paragraphsOf(sandbox.BoardNotesI()).includes("Pre-check — a dry run of the suggestion before it is applied."));
+  });
 });

@@ -214,6 +214,7 @@ function ScreenCost() {
         {/* both cards fit the 920px lg column at 2:1 → split from lg (a 1:1 half overlaps the stop-reason table); the decision pair's session table does not, so it keeps xl */}
         <SplitRow ratio="2:1" layout="equal" className="lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Disclosure kind="status" level={3} title="Turn statistics" sub="Stop reasons and turn counts"
+            info={<StatNotes stats={TURN_STAT_TERMS_C}/>}
             isFlush={hasRegionRows(turnState, turnState.data?.stop_reasons ?? [])} className="cost-inst">
             <RefreshingRegionC id={COST_REGION_IDS.turns} states={[turnState]}>
               <TurnStatsBody state={turnState} days={days} onRetry={triggerRefresh} failures={sourceFailures}/>
@@ -2356,7 +2357,7 @@ function getStopReasonSessionShare(sessionCount, population) {
 function TurnStopReasonTable({ rows, totalEvents, sessionPopulation }) {
 
   return (
-    <Table caption="Counted once per stop reason" isCaptionShown columns={STOP_REASON_COLUMNS}>
+    <Table caption="Stop reasons" isCaptionShown columns={STOP_REASON_COLUMNS}>
       {(view) => rows.map((r) => {
         const meta = turnStopReasonMeta(r.stop_reason);
         const events = Number(r.event_count) || 0;
@@ -2387,6 +2388,11 @@ function TurnStopReasonTable({ rows, totalEvents, sessionPopulation }) {
     </Table>
   );
 }
+
+// what the Sessions column counts → the Turn statistics head's ⓘ, never the table's caption
+const TURN_STAT_TERMS_C = Object.freeze([
+  { label: 'Sessions', info: 'a session counts once under each stop reason it logged, so the column is not a total.' },
+]);
 
 const STOP_REASON_COLUMNS = Object.freeze([
   { key: 'reason', label: 'Stop reason' },
