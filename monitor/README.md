@@ -110,6 +110,7 @@ monitor/
 │   │   ├── row.ts              # monitor.documents row shape + the one selected column list
 │   │   ├── row-reads.ts        # single-row reads: by id, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
 │   │   ├── row-delete.ts       # the delete of one row (returns the row as it was)
+│   │   ├── list-reads.ts       # the two list reads: flat page (or one group's members), page of groups with its counts, row → response-row mapping
 │   │   ├── group-writes.ts     # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend
