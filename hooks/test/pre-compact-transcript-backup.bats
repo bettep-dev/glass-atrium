@@ -98,6 +98,25 @@ PY
     echo "a copy of a cut line was kept"
     return 1
   }
+  [[ "${output}" == *"kept no copy"* ]] || {
+    echo "no warning for the missing copy: ${output}"
+    return 1
+  }
+}
+
+@test "retention never deletes the newest copy of a kind, whatever its size" {
+  local tr="${PC_TMP}/t.jsonl"
+  make_transcript "${tr}" 3 100
+
+  run_hook "${tr}" 10
+  [ "${status}" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+  [ -n "$(find "${BACKUPS}" -maxdepth 1 -name '*_sesBK_survival.md' -size +50c -print)" ] || {
+    echo "the newest survival packet, larger than five caps, was pruned"
+    return 1
+  }
 }
 
 @test "retention keeps at most five copies and drops older copies past five caps of total size" {

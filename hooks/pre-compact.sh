@@ -76,6 +76,10 @@ if [[ -n "${TRANSCRIPT}" && -f "${TRANSCRIPT}" ]]; then
     if ga_guard_path "${BACKUP_PATH}"; then
       rm -f -- "${BACKUP_PATH:?}"
     fi
+    emit_error "DATA-191" "warn" \
+      "pre-compact transcript backup kept no copy: the newest line is longer than ${BACKUP_TAIL_BYTES} bytes" \
+      "Raise PRECOMPACT_BACKUP_TAIL_BYTES to keep a copy of this transcript" \
+      "{\"session_id\":\"${SESSION_ID}\"}"
   fi
 fi
 
@@ -320,18 +324,19 @@ if ! mv -f -- "${SURVIVAL_TMP}" "${SURVIVAL_PATH}" 2>/dev/null; then
 fi
 
 # 4. Retention prune — per kind, newest first, keep while within BACKUP_KEEP copies AND a running
-# total of BACKUP_KEEP × BACKUP_TAIL_BYTES → an oversized older copy leaves at the next compaction
-# (backups are regenerable cache → rm allowed).
+# total of BACKUP_KEEP × BACKUP_TAIL_BYTES → an oversized older copy leaves at the next compaction;
+# the newest copy stays whatever its size (backups are regenerable cache → rm allowed).
+# xargs -r: GNU xargs runs stat once on empty input, and its missing-operand exit fails the pipeline.
 # find + stat (not `ls -t | tail`, SC2012) handles non-alphanumeric filenames safely; errors swallowed.
 prune_old_backups() {
   local pattern="${1}"
   find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${pattern}" -print0 2>/dev/null \
-    | xargs -0 stat "${_GA_STAT_MSP[@]}" 2>/dev/null \
+    | xargs -0 -r stat "${_GA_STAT_MSP[@]}" 2>/dev/null \
     | sort -rn \
     | awk -v keep="${BACKUP_KEEP}" -v budget="$((BACKUP_KEEP * BACKUP_TAIL_BYTES))" '
         {
           total += $2
-          if (NR > keep || total > budget) {
+          if (NR > keep || (NR > 1 && total > budget)) {
             path = $0
             sub(/^[0-9]+ [0-9]+ /, "", path)
             print path
