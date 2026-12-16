@@ -19,7 +19,7 @@ from daemon_cycle_parts.pattern_labels import _covers_pattern_label
 ROSTER = SimpleNamespace(
     # canonical roster stems carry this prefix (agents/glass-atrium-<bare>.md)
     STEM_PREFIX="glass-atrium-",
-    # opening literal the monitor's dormant-reason bucket matches (routes/improvement.ts)
+    # opening literal the monitor's dormant-reason bucket matches (improvement/suppression-causes.ts)
     MISMATCH_REASON="roster-mismatch",
 )
 
