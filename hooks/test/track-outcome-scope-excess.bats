@@ -60,16 +60,17 @@ teardown() {
 
 # $1 = record-0 delegation prompt, $2 = the completion block text,
 # $3 = optional child-authored text placed between them.
+# Texts reach jq on stdin: one argument over Linux's 128 KiB per-argument limit fails exec.
 write_transcript() {
   local tfile="${TRANSCRIPT_DIR}/agent-${AGENT_ID}.jsonl"
-  jq -nc --arg t "${1}" '{type:"user", message:{role:"user", content:$t}}' >"${tfile}"
+  printf '%s' "${1}" | jq -Rsc '{type:"user", message:{role:"user", content:.}}' >"${tfile}"
   jq -nc '{type:"assistant", message:{role:"assistant", content:[{type:"tool_use", id:"toolu_se1", name:"Edit", input:{}}]}}' \
     >>"${tfile}"
   if [[ -n "${3:-}" ]]; then
-    jq -nc --arg t "${3}" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:$t}]}}' \
+    printf '%s' "${3}" | jq -Rsc '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:.}]}}' \
       >>"${tfile}"
   fi
-  jq -nc --arg t "${2}" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:$t}]}}' \
+  printf '%s' "${2}" | jq -Rsc '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:.}]}}' \
     >>"${tfile}"
 }
 
