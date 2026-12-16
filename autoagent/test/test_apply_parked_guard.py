@@ -51,8 +51,8 @@ def setUpModule() -> None:
     _SEALS.extend(
         [
             mock.patch.object(dc, "_invoke_pg_helper", _refuse),
-            mock.patch.object(dc, "_pg_connect", _refuse, create=True),
-            mock.patch.object(dc, "_pg_read_coverage_patterns", _refuse, create=True),
+            mock.patch.object(dc.pg_access, "_pg_connect", _refuse, create=True),
+            mock.patch.object(dc.pg_access, "_pg_read_coverage_patterns", _refuse, create=True),
         ]
     )
     for seal in _SEALS:
@@ -231,7 +231,7 @@ class GuardedRejectWriteTest(unittest.TestCase):
         # has no psycopg; the helper is loaded for its text, never connected.
         with stub.load_helper(Path(os.devnull)) as helper:
             fragment = helper.PROPOSAL_STATUS_SQL
-        status = mock.patch.object(dc, "_PG_PROPOSAL_STATUS_SQL", fragment, create=True)
+        status = mock.patch.object(dc.pg_access, "_PG_PROPOSAL_STATUS_SQL", fragment, create=True)
         status.start()
         self.addCleanup(status.stop)
 
@@ -255,8 +255,8 @@ class GuardedRejectWriteTest(unittest.TestCase):
             },
         ]
         with (
-            mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True),
-            mock.patch.object(dc, "_pg_connect", connect, create=True),
+            mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True),
+            mock.patch.object(dc.pg_access, "_pg_connect", connect, create=True),
         ):
             rejected = dc.update_parked_proposal_status(parked)
 
@@ -286,8 +286,8 @@ class GuardedRejectWriteTest(unittest.TestCase):
         connect.return_value.__enter__.return_value = conn
 
         with (
-            mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True),
-            mock.patch.object(dc, "_pg_connect", connect, create=True),
+            mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True),
+            mock.patch.object(dc.pg_access, "_pg_connect", connect, create=True),
         ):
             dc.update_parked_proposal_status(
                 [{"proposal_id": 8215, "rows": [{"id": 5120, "status": "rejected"}]}]
@@ -301,7 +301,7 @@ class GuardedRejectWriteTest(unittest.TestCase):
         self.assertEqual(params[-1], 8215)
 
     def test_should_raise_when_the_proposal_write_helper_is_absent(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False), self.assertRaises(RuntimeError):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False), self.assertRaises(RuntimeError):
             dc.update_parked_proposal_status(
                 [{"proposal_id": 8215, "rows": [{"id": 5120, "status": "rejected"}]}]
             )

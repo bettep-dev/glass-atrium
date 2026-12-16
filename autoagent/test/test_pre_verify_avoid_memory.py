@@ -77,11 +77,11 @@ class TestFetchPreVerifyFailures(unittest.TestCase):
     """Helper fail-OPEN discipline (test a)."""
 
     def test_when_pg_off_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
             self.assertIsNone(dc._fetch_pre_verify_failures("dev-python"))
 
     def test_when_agent_empty_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
             self.assertIsNone(dc._fetch_pre_verify_failures(""))
 
 
@@ -142,8 +142,8 @@ class TestFetchPreVerifyFailuresAdjudicatedOnly(unittest.TestCase):
         # Sealed first: every other PG seam refuses, and on the import-succeeded
         # leg a renamed _pg_connect fails here instead of staying live.
         pg_reach = seal_pg_reach(self)
-        armed = mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True)
-        seam = mock.patch.object(dc, "_pg_connect", lambda: stub.create_connection(self.db))
+        armed = mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True)
+        seam = mock.patch.object(dc.pg_access, "_pg_connect", lambda: stub.create_connection(self.db))
         with armed, seam:
             rows = dc._fetch_pre_verify_failures(_MEMORY_AGENT, limit)
         self.assertEqual(pg_reach, [])

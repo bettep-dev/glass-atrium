@@ -57,6 +57,7 @@ from _outcome_signal import SpawnFacts, WindowStarts, get_pair_windows, is_floor
 from _pg_seal import (
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     seal_pg_reach,
     set_install_tree,
 )
@@ -717,19 +718,19 @@ class _ShadowFixture(unittest.TestCase):
         ):
             self._patch(name, value)
         self._patch(
-            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         # armed loop flag → the trial decision step reads the fragment, unbound without psycopg
         self._patch(
             "_PG_PROPOSAL_STATUS_SQL",
             stub.get_proposal_status_sql(),
-            create=not hasattr(dc, "_PG_PROPOSAL_STATUS_SQL"),
+            create=not hasattr(dc.pg_access, "_PG_PROPOSAL_STATUS_SQL"),
         )
         # the stored key's shape here, as _LIVE_KEY has it
         self._patch(
             "get_live_trial_key",
             lambda proposal_id: f"{proposal_id:064x}",
-            create=not hasattr(dc, "get_live_trial_key"),
+            create=not hasattr(dc.pg_access, "get_live_trial_key"),
         )
         # every trial here is trusted and every win verified: the owner approval, the sealed
         # rows and the graduation provenance check are held by TrialTrustTest
@@ -740,7 +741,7 @@ class _ShadowFixture(unittest.TestCase):
         )
 
     def _patch(self, name: str, value: object, *, create: bool = False) -> None:
-        patcher = mock.patch.object(dc, name, value, create=create)
+        patcher = mock.patch.object(get_seam_owner(name), name, value, create=create)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1831,7 +1832,7 @@ class LookTest(_ShadowFixture):
         self.history += _get_spawns_after(_NOW, math.ceil(_MILESTONES[0]))
         self.patterns = []  # no power check read → the look's is the cycle's only spawn read
         fault = ConnectionError("PG unreachable")
-        with mock.patch.object(dc, "_pg_read_spawn_facts", side_effect=fault):
+        with mock.patch.object(dc.pg_access, "_pg_read_spawn_facts", side_effect=fault):
             stderr = self._cycle(_NEXT_NOW)
         self.assertIn("WARN: shadow stage — trial spawns unreadable: ConnectionError", stderr)
         self.assertEqual(self._get_looks(), [])
@@ -2116,7 +2117,7 @@ class LookDecisionTest(_ShadowFixture):
                 raise ConnectionError("PG unreachable")
             return write(event, *args, **kwargs)
 
-        with mock.patch.object(dc, "_pg_write_trial_ledger_row", _refuse_decision):
+        with mock.patch.object(dc.pg_access, "_pg_write_trial_ledger_row", _refuse_decision):
             self._decide_at_look_one((100, 100), tenths=(1, 9))
             [look] = self._get_looks()
             self.assertTrue(look.payload["harm"]["primary"]["is_crossed"])
@@ -2146,7 +2147,7 @@ class LookDecisionTest(_ShadowFixture):
                 raise ConnectionError("PG unreachable")
             return write(event, *args, **kwargs)
 
-        with mock.patch.object(dc, "_pg_write_trial_ledger_row", _refuse_decision):
+        with mock.patch.object(dc.pg_access, "_pg_write_trial_ledger_row", _refuse_decision):
             self._decide_at_look_one((100, 100), tenths=(1, 9))
         [look] = self._get_looks()
         self.assertTrue(look.payload["harm"]["primary"]["is_crossed"])
@@ -2917,7 +2918,7 @@ class LedgerFaultTest(_ShadowFixture):
 
         with (
             self.subTest("the writer faults"),
-            mock.patch.object(dc, "_pg_write_trial_ledger_row", _fail),
+            mock.patch.object(dc.pg_access, "_pg_write_trial_ledger_row", _fail),
         ):
             stderr_text = self._cycle(_NOW)
             self.assertIn("WARN: shadow stage — power-pass-count", stderr_text)
@@ -3361,7 +3362,7 @@ class TrialDecisionTerminalizationLivePgTest(_LivePgFixture):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             dc._write_look_time_decision(canary, self._HARM, "look 1")
-            with mock.patch.object(dc, "_pg_connect", _refuse):
+            with mock.patch.object(dc.pg_access, "_pg_connect", _refuse):
                 faulted = dc.update_decided_trial_proposals()
         self.assertEqual((faulted, self._get_row(proposal_id)[0]), ([], "pending"))
         self.assertIn("WARN: trial decision step", stderr.getvalue())
@@ -3389,7 +3390,7 @@ class SealTest(_ShadowFixture):
 
 def get_guarded_pg_names() -> dict[str, frozenset[str]]:
     """Import-exception attribute → the names its guarded ``_pg_*`` import binds and its except branch does not."""
-    tree = ast.parse(Path(dc.__file__).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(dc.pg_access.__file__).read_text(encoding="utf-8"))
     guarded: dict[str, frozenset[str]] = {}
     for node in tree.body:
         if not isinstance(node, ast.Try):
@@ -3425,14 +3426,14 @@ def degrade_pg_imports(testcase: unittest.TestCase) -> list[str]:
     """The psycopg-free install on any interpreter: each guarded import failed, its names unbound, then sealed."""
     for exc_name, names in get_guarded_pg_names().items():
         patcher = mock.patch.object(
-            dc, exc_name, ImportError("No module named 'psycopg'")
+            dc.pg_access, exc_name, ImportError("No module named 'psycopg'")
         )
         patcher.start()
         testcase.addCleanup(patcher.stop)
         for name in names:
-            if hasattr(dc, name):
-                testcase.addCleanup(setattr, dc, name, getattr(dc, name))
-                delattr(dc, name)
+            if hasattr(dc.pg_access, name):
+                testcase.addCleanup(setattr, dc.pg_access, name, getattr(dc.pg_access, name))
+                delattr(dc.pg_access, name)
     return seal_pg_reach(testcase)
 
 
@@ -3469,7 +3470,7 @@ class DegradedImportTest(unittest.TestCase):
             set(guarded), {"_PG_OUTCOME_IMPORT_EXC", "_PG_LOOP_IMPORT_EXC"}
         )
         self.assertIn("TRIAL_LEDGER", guarded["_PG_LOOP_IMPORT_EXC"])
-        self.assertFalse(hasattr(dc, "TRIAL_LEDGER"))
+        self.assertFalse(hasattr(dc.pg_access, "TRIAL_LEDGER"))
 
     def test_the_stage_warns_by_name_and_reaches_no_ledger(self) -> None:
         stderr = io.StringIO()

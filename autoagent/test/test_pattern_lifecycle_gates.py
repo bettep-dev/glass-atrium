@@ -59,7 +59,7 @@ if str(_AUTOAGENT_DIR) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _pg_seal import get_ephemeral_connection, seal_pg_reach
+from _pg_seal import get_ephemeral_connection, get_seam_owner, seal_pg_reach
 
 try:
     import _pg_learning_dualwrite as pgdw
@@ -240,7 +240,7 @@ class _GateFixture(unittest.TestCase):
             ("_invoke_pg_helper", _record_event),
             ("_pg_reject_learning_pattern", _record_transition),
         ):
-            patcher = mock.patch.object(dc, target, repl)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -407,7 +407,7 @@ class TestApplyCapNamingBoundary(_GateFixture):
         super().setUp()
         self.discharges: list[tuple[int, str]] = []
         patcher = mock.patch.object(
-            dc,
+            dc.pg_access,
             "_pg_discharge_learning_pattern",
             lambda pattern_id, reason: self.discharges.append((pattern_id, reason)),
         )
@@ -460,7 +460,7 @@ class TestDropPairFailingPatterns(_GateFixture):
             ("_pg_read_pattern_floors", _read_floors),
             ("_get_utc_now", lambda: _NOW),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         stderr = io.StringIO()

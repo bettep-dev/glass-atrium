@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import fcntl
-import io
 import json
 import math
 import os
@@ -92,7 +91,7 @@ from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the loop
 )
 
 # Pair-window and floor-verdict SoT. UNGUARDED unlike the _pg_learning_dualwrite import
-# below: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
+# in daemon_cycle_parts/pg_access.py: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
 # path and writes no stderr — the silent bare-CLI-import contract holds without a
 # try/except, and its functions stay defined on the psycopg-absent path.
 from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop above
@@ -620,58 +619,6 @@ from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pi
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
 # after the .claude→.glass-atrium data migration.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
-# Optional-dependency import degradation is CAPTURED here, NOT written to stderr
-# at import time: a bare CLI import of this module (autoagent/lib/sensitive_patterns.py
-# imports it purely to reach the compiled refusal patterns) MUST stay silent —
-# the CliExitContract clean path asserts stderr == "". The PG helper
-# itself writes a JSON `import_error` line to stderr AND re-raises on missing
-# psycopg, so the redirect_stderr below swallows THAT import-time line too; it is
-# scoped to this single import (stderr is restored on block exit — never globally
-# silenced). The daemon re-surfaces the degradation LOUDLY at runtime instead
-# (run_cycle() start + read_user_pending_patterns pattern-intake WARN), so a real
-# daemon is never silently broken (shared-self-improve-hygiene Precondition Loud-Fail).
-_PG_OUTCOME_IMPORT_EXC: Exception | None = None
-try:
-    with contextlib.redirect_stderr(io.StringIO()):
-        from _pg_learning_dualwrite import (
-            read_outcomes_since as _pg_read_outcomes_since,
-            read_pending_learning_patterns as _pg_read_pending_patterns,
-            read_coverage_learning_patterns as _pg_read_coverage_patterns,
-            reject_learning_pattern as _pg_reject_learning_pattern,
-            discharge_learning_pattern as _pg_discharge_learning_pattern,
-            put_learning_pattern_status as _pg_put_learning_pattern_status,
-            is_negative_signal_outcome as _pg_is_negative_signal_outcome,
-            read_pattern_floors as _pg_read_pattern_floors,
-            # the spawn read behind read_pattern_floors; the power check needs its rows
-            _read_spawn_facts as _pg_read_spawn_facts,
-            read_pattern_evidence as _pg_read_pattern_evidence,
-            DischargeResult,
-            DISCHARGE_APPLIED,
-            DISCHARGE_NOT_MATCHED,
-            DISCHARGE_FAILED,
-            TRANSITION_FAILED,
-        )
-    HAS_PG_OUTCOME_READ = True
-    HAS_PG_PATTERN_READ = True
-except Exception as _pg_import_exc:  # noqa: BLE001 — psycopg or helper itself
-    HAS_PG_OUTCOME_READ = False
-    HAS_PG_PATTERN_READ = False
-    _PG_OUTCOME_IMPORT_EXC = _pg_import_exc
-
-    # Discharge vocabulary must exist even on the degraded path — the stage
-    # below names these outcomes in its report, and a NameError there would
-    # convert a driver-absent environment into a crash.
-    class DischargeResult(NamedTuple):  # type: ignore[no-redef]
-        outcome: str
-        row_id: int | None
-
-    DISCHARGE_APPLIED = "applied"
-    DISCHARGE_NOT_MATCHED = "not_matched"
-    DISCHARGE_FAILED = "failed"
-    TRANSITION_FAILED = "failed"
-
-    def _pg_discharge_learning_pattern(pattern_id: int, reason: str) -> DischargeResult:
-        return DischargeResult(DISCHARGE_FAILED, None)
 
 if TYPE_CHECKING:
     from _outcome_signal import PatternEvidence, TriggeringSpawn
@@ -690,8 +637,8 @@ PG_HELPER_TIMEOUT_SEC = 10
 # eval_result varchar(32) schema column-length limit.
 EVAL_RESULT_MAX_LEN = 32
 
-# Module import — same pattern as the _pg_learning_dualwrite peer. Missing psycopg /
-# helper import failure → HAS_PG_LOOP_WRITE=False → automatic subprocess fallback.
+# Scripts dir pinned for pg_access's import of _pg_dual_write_daemon. Missing psycopg /
+# helper import failure → pg_access.HAS_PG_LOOP_WRITE=False → automatic subprocess fallback.
 _PG_SCRIPTS_DIR = HOME / ".claude" / "scripts"
 # Repo-relative scripts dir — same self-location rationale as the hooks dir above.
 # Lets _pg_dual_write_daemon resolve in a CI checkout (no ~/.claude) so the
@@ -704,32 +651,11 @@ _REPO_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 for _scripts_dir in (_PG_SCRIPTS_DIR, _REPO_SCRIPTS_DIR):
     if str(_scripts_dir) not in sys.path:
         sys.path.insert(0, str(_scripts_dir))
-# Same optional-dependency policy as the _pg_learning_dualwrite peer above: this
-# helper ALSO writes a JSON `import_error` line to stderr and re-raises on missing
-# psycopg, so redirect_stderr swallows that import-time line (scoped to this one
-# import — stderr restored on block exit, never globally silenced). Stay SILENT at
-# import time (CLI clean-path contract); surface the degradation LOUDLY at daemon
-# runtime — run_cycle() start plus the emit_loop_events path=subprocess marker
-# (Precondition Loud-Fail).
-_PG_LOOP_IMPORT_EXC: Exception | None = None
-try:
-    with contextlib.redirect_stderr(io.StringIO()):
-        from _pg_dual_write_daemon import (
-            _connect as _pg_connect,
-            PROPOSAL_STATUS_SQL as _PG_PROPOSAL_STATUS_SQL,
-            write_autoagent_loop_event as _pg_write_loop_event,
-            write_autoagent_corpus_audit as _pg_write_corpus_audit,
-            get_proposal_status_label_state,
-            write_spawn_manifest_rows as _pg_write_spawn_manifest,
-            get_spawn_manifest_row_count as _pg_count_spawn_manifest,
-            TRIAL_LEDGER,
-            write_trial_ledger_row as _pg_write_trial_ledger_row,
-            get_live_trial_key,
-        )
-    HAS_PG_LOOP_WRITE = True
-except Exception as _pg_loop_import_exc:  # noqa: BLE001 — psycopg or helper itself
-    HAS_PG_LOOP_WRITE = False
-    _PG_LOOP_IMPORT_EXC = _pg_loop_import_exc
+# The two PG helper modules are imported in one place, daemon_cycle_parts/pg_access.py, and
+# read here by attribute (`pg_access._pg_connect`, `pg_access.HAS_PG_LOOP_WRITE`) at call time.
+# It is imported here, after the hooks and scripts directories are pinned above, because
+# its own imports resolve through them.
+from daemon_cycle_parts import pg_access  # noqa: E402 — hooks and scripts dirs pinned above
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
@@ -1638,14 +1564,14 @@ def read_user_pending_patterns(
 
     Returns at most `limit` entries, tier-normalized to 'user-pending'.
     """
-    if not HAS_PG_PATTERN_READ:
+    if not pg_access.HAS_PG_PATTERN_READ:
         sys.stderr.write(
             "[daemon-cycle] WARN: PG pattern intake unavailable (helper import "
             "failed) — 0 patterns this cycle; learning-log.md is not a fallback\n"
         )
         return []
 
-    rows = _pg_read_pending_patterns()
+    rows = pg_access._pg_read_pending_patterns()
     # Roster for intake-side agent validation. Empty set (glob failure) →
     # validation skipped (fail-open, no legitimate drop).
     roster = _agent_roster(agents_dir)
@@ -1752,8 +1678,8 @@ def _put_roster_dormant(pattern_id: int, *, live: bool) -> None:
             f"id={pattern_id} would move to dormant\n"
         )
         return
-    result = _pg_put_learning_pattern_status(pattern_id, "dormant", ROSTER.MISMATCH_REASON)
-    if result.outcome == TRANSITION_FAILED:
+    result = pg_access._pg_put_learning_pattern_status(pattern_id, "dormant", ROSTER.MISMATCH_REASON)
+    if result.outcome == pg_access.TRANSITION_FAILED:
         sys.stderr.write(
             f"[daemon-cycle] WARN: roster mismatch — learning_log id={pattern_id} not "
             "moved to dormant: the call never completed, retried next cycle\n"
@@ -2596,11 +2522,11 @@ def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
     Fail-open like the pre-verify memory: intake already failed closed on the floor, and
     a missing evidence read only thins the prompt.
     """
-    if not HAS_PG_PATTERN_READ:
+    if not pg_access.HAS_PG_PATTERN_READ:
         return None
     windows = get_pair_windows(_get_utc_now())
     # judged at the day anchor, the instant the intake re-check judged the floor at
-    return _pg_read_pattern_evidence(agent, windows, windows.end)
+    return pg_access._pg_read_pattern_evidence(agent, windows, windows.end)
 
 
 def _render_pattern_evidence(
@@ -3442,13 +3368,13 @@ def emit_corpus_audit(signal: dict[str, object], cycle_date: str) -> bool:
     Returns True when the row was written. A sink outage returns False after
     recording the degradation — never raises into the cycle.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         record_sink_degradation(
             "corpus_size_audit", RuntimeError("PG helper import unavailable")
         )
         return False
     try:
-        _pg_write_corpus_audit(
+        pg_access._pg_write_corpus_audit(
             cycle_date=cycle_date,
             word_count=signal["word_count"],
             token_estimate=signal["token_estimate"],
@@ -4202,7 +4128,7 @@ def _invoke_pg_helper(envelope: dict[str, object]) -> bool:
       - the helper records PG failures in hook_failures itself, so returncode is
         not a success signal → True means only that the call itself completed.
     """
-    if HAS_PG_LOOP_WRITE:
+    if pg_access.HAS_PG_LOOP_WRITE:
         return _invoke_pg_helper_module(envelope)
     return _invoke_pg_helper_subprocess(envelope)
 
@@ -4227,7 +4153,7 @@ def _invoke_pg_helper_module(envelope: dict[str, object]) -> bool:
         )
         return False
     try:
-        _pg_write_loop_event(**args)
+        pg_access._pg_write_loop_event(**args)
         return True
     except Exception as exc:  # noqa: BLE001 — fail-loud-and-skip
         # Never abort the cycle — daemon status reporting must not break.
@@ -4278,7 +4204,7 @@ def emit_loop_events(report: CycleReport) -> int:
     envelopes = _aggregate_loop_events(report)
     if not envelopes:
         return 0
-    if not HAS_PG_LOOP_WRITE and not PG_DUAL_WRITE_HELPER.exists():
+    if not pg_access.HAS_PG_LOOP_WRITE and not PG_DUAL_WRITE_HELPER.exists():
         sys.stderr.write(
             f"[daemon-cycle] WARN: PG helper missing AND module unavailable — "
             f"skip loop emit: {PG_DUAL_WRITE_HELPER}\n"
@@ -4291,7 +4217,7 @@ def emit_loop_events(report: CycleReport) -> int:
     sys.stderr.write(
         f"[daemon-cycle] loop_events emitted={succeeded}/{len(envelopes)} "
         f"event_ts={report.generated_at} "
-        f"path={'module' if HAS_PG_LOOP_WRITE else 'subprocess'}\n"
+        f"path={'module' if pg_access.HAS_PG_LOOP_WRITE else 'subprocess'}\n"
     )
     return succeeded
 
@@ -4368,10 +4294,10 @@ def _prior_all_reject_cycle_count(current_cycle_date: str) -> int:
     migration. PG unavailable / read error → 0 (fail-open: a read failure must
     never fabricate an alert).
     """
-    if not HAS_PG_LOOP_WRITE or not current_cycle_date:
+    if not pg_access.HAS_PG_LOOP_WRITE or not current_cycle_date:
         return 0
     try:
-        with _pg_connect() as conn, conn.cursor() as cur:
+        with pg_access._pg_connect() as conn, conn.cursor() as cur:
             if _has_cycle_verdicts_table(cur):
                 return _get_stored_verdict_streak(cur, current_cycle_date)
             rows = _get_proposal_streak_rows(cur, current_cycle_date)
@@ -4430,9 +4356,9 @@ def create_cycle_verdicts(report: CycleReport, *, reports_dir: Path = DEFAULT_RE
     absent. A schema without the table skips with a line naming the migration.
     Raises on any other PG fault — the caller logs and skips.
     """
-    if not HAS_PG_LOOP_WRITE or not report.cycle_date:
+    if not pg_access.HAS_PG_LOOP_WRITE or not report.cycle_date:
         return 0
-    with _pg_connect() as conn:
+    with pg_access._pg_connect() as conn:
         with conn.cursor() as cur:
             if not _has_cycle_verdicts_table(cur):
                 sys.stderr.write(
@@ -4530,7 +4456,7 @@ def _days_since_last_applied(current_cycle_date: str | None) -> int:
     / read error / no current date → 0 (same fail-open contract as
     _prior_all_reject_cycle_count).
     """
-    if not HAS_PG_LOOP_WRITE or not current_cycle_date:
+    if not pg_access.HAS_PG_LOOP_WRITE or not current_cycle_date:
         return 0
 
     last_applied = _get_last_applied_date(current_cycle_date)
@@ -4558,7 +4484,7 @@ def _get_last_applied_date(current_cycle_date: str) -> date | str | None:
         f"WHERE status::text = 'applied' AND {landed_on} <= %s::date"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (current_cycle_date,))
                 row = cur.fetchone()
@@ -4727,7 +4653,7 @@ def _is_soft_negative_outcome(row: dict) -> bool:
     hard-failure keying is dead. Reachable only under HAS_PG_OUTCOME_READ (the
     alert gate), where the imported alias is bound.
     """
-    return _pg_is_negative_signal_outcome(row)
+    return pg_access._pg_is_negative_signal_outcome(row)
 
 
 def _smoothed_soft_negative_rate(rows: list[dict]) -> float:
@@ -4750,7 +4676,7 @@ def _fetch_applied_proposals() -> list[tuple] | None:
     LIMIT 50 mirroring _fetch_proposal_history. PG off / read error → None
     (fail-OPEN: a read failure must never fabricate a regression alert).
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
 
     select_sql = (
@@ -4763,7 +4689,7 @@ def _fetch_applied_proposals() -> list[tuple] | None:
         "LIMIT 50"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (PG_OUTCOME_LOOKBACK_DAYS,))
                 return cur.fetchall()
@@ -4864,7 +4790,7 @@ def alert_post_apply_regression() -> None:
     _fetch_applied_proposals' status='applied' predicate drops the row, so the
     WARN stops re-firing.
     """
-    if not HAS_PG_LOOP_WRITE or not HAS_PG_OUTCOME_READ or not HAS_CONFIDENCE_LIB:
+    if not pg_access.HAS_PG_LOOP_WRITE or not pg_access.HAS_PG_OUTCOME_READ or not HAS_CONFIDENCE_LIB:
         return
 
     applied_rows = _fetch_applied_proposals()
@@ -4877,7 +4803,7 @@ def alert_post_apply_regression() -> None:
             continue
         if _is_applied_edit_gone(diff, target_file):
             continue
-        window_rows = _pg_read_outcomes_since(
+        window_rows = pg_access._pg_read_outcomes_since(
             applied_ts.timestamp() - lookback_seconds, agent=agent
         )
         pre_rows, post_rows = _split_outcome_windows(window_rows, applied_ts)
@@ -5127,7 +5053,7 @@ def regenerate_stale_proposals(
         {"regenerated", "skipped-fresh", "skipped-unrecoverable", "skipped-in-trial",
         "dry-run"}.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         # _pg_connect import rides on the same try-block as the loop-write helper.
         sys.stderr.write(
             "[daemon-cycle] FU-3: PG unavailable (psycopg/helper import failed) "
@@ -5147,9 +5073,9 @@ def regenerate_stale_proposals(
 
     results: list[dict[str, object]] = []
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(select_sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
+                cur.execute(select_sql, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
                 rows = cur.fetchall()
             for row in rows:
                 proposal_id, target_file_str, stored_diff = row[0], row[1], row[2]
@@ -5266,7 +5192,7 @@ def backfill_auth_mislabeled_proposals(
         )
         return []
 
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] P2c: PG unavailable (psycopg/helper import failed) "
             "— cannot backfill auth-mislabeled proposals\n"
@@ -5290,7 +5216,7 @@ def backfill_auth_mislabeled_proposals(
 
     results: list[dict[str, object]] = []
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     select_sql,
@@ -5391,8 +5317,8 @@ def backfill_unadjudicated_proposals(reports_dir: Path) -> int:
     if deferral is not None:
         return deferral
     try:
-        with _pg_connect() as conn:
-            label_state = get_proposal_status_label_state(conn)
+        with pg_access._pg_connect() as conn:
+            label_state = pg_access.get_proposal_status_label_state(conn)
             if label_state != "present":
                 _write_backfill_line(f"deferred — 'unadjudicated' label {label_state}")
                 return ExitCode.BACKFILL_DEFERRED
@@ -5413,8 +5339,8 @@ def _get_backfill_deferral(reports_dir: Path) -> int | None:
     process_deferral = _get_process_deferral(reports_dir)
     if process_deferral is not None:
         return process_deferral
-    if not HAS_PG_LOOP_WRITE:
-        _write_backfill_line(f"aborted — PG helper import failed: {_PG_LOOP_IMPORT_EXC!r}")
+    if not pg_access.HAS_PG_LOOP_WRITE:
+        _write_backfill_line(f"aborted — PG helper import failed: {pg_access._PG_LOOP_IMPORT_EXC!r}")
         return ExitCode.BACKFILL_PG
     return None
 
@@ -5460,7 +5386,7 @@ def _get_process_listing() -> dict[int, tuple[int, str]] | None:
 def _relabel_unadjudicated_rows(conn: object) -> int:
     """Keyset-page the 'rejected' rows by id and relabel the targets; returns the count."""
     update_sql = (
-        f"UPDATE core.autoagent_proposals SET status = {_PG_PROPOSAL_STATUS_SQL} "
+        f"UPDATE core.autoagent_proposals SET status = {pg_access._PG_PROPOSAL_STATUS_SQL} "
         "WHERE id = ANY(%s) AND status = 'rejected'"
     )
     relabeled, after_id = 0, 0
@@ -5642,7 +5568,7 @@ def regenerate_single_proposal(
     Returns:
         SingleRegenResult — .to_payload() is the stdout JSON.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] FU-3 single: PG unavailable (psycopg/helper import "
             f"failed) — cannot regenerate proposal {proposal_id}\n"
@@ -5662,10 +5588,10 @@ def regenerate_single_proposal(
         # Short read-tx — fetch the row, then RELEASE the connection before the
         # ~90s LLM subprocess so the conn never sits idle-in-transaction holding
         # the SELECT's ACCESS SHARE lock / pinning the snapshot horizon.
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    select_sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, proposal_id)
+                    select_sql, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, proposal_id)
                 )
                 row = cur.fetchone()
 
@@ -5725,7 +5651,7 @@ def regenerate_single_proposal(
 
         if result.action == "regenerated" and not dry_run:
             # Short write-tx — reopen for the UPDATE only.
-            with _pg_connect() as conn:
+            with pg_access._pg_connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(update_sql, (result.new_diff, proposal_id))
                 conn.commit()
@@ -5820,7 +5746,7 @@ def supersede_prior_pending_for_agent(
     Returns:
         count of other pending rows terminated.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] supersede: PG unavailable (psycopg/helper import "
             f"failed) — skipped for agent={target_agent}\n"
@@ -5843,7 +5769,7 @@ def supersede_prior_pending_for_agent(
     # will update, so it must survive its own supersede.
     update_sql = (
         "UPDATE core.autoagent_proposals "
-        f"SET status = {_PG_PROPOSAL_STATUS_SQL}, "
+        f"SET status = {pg_access._PG_PROPOSAL_STATUS_SQL}, "
         "rationale = CASE WHEN cycle_date = %s::date THEN %s ELSE %s END, "
         "reviewed_by = %s "
         "WHERE status = 'pending' "
@@ -5865,10 +5791,10 @@ def supersede_prior_pending_for_agent(
         cycle_date,
         pattern_label,
         target_file,
-        TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(update_sql, update_params)
                 superseded_ids = [row[0] for row in cur.fetchall()]
@@ -5926,7 +5852,7 @@ def update_decided_trial_proposals() -> list[int]:
     landed decision stays reported as recorded, and the next writing cycle moves the row.
     PG unavailable → named stderr line, no connection.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] trial decision step: PG unavailable (psycopg/helper import failed) "
             "— skipped\n"
@@ -5952,10 +5878,10 @@ def _pg_update_decided_trials() -> list[tuple]:
         _TRIAL_DECISION.REASON,
         _TRIAL_DECISION.ACTOR,
         LIVE_TRIAL.AA_INVALIDATED_REASON,
-        TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
-        TRIAL_LEDGER.EVENT.AA_INVALIDATION,
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
     )
-    with _pg_connect() as conn:
+    with pg_access._pg_connect() as conn:
         with conn.cursor() as cur:
             cur.execute(_get_decided_trial_update_sql(), update_params)
             moved = cur.fetchall()
@@ -5967,7 +5893,7 @@ def _get_decided_trial_update_sql() -> str:
     # built at call time → the status fragment is read only where the PG helper imported
     return (
         "UPDATE core.autoagent_proposals AS w "
-        f"SET status = CASE WHEN d.outcome IN ('void', 'win') THEN {_PG_PROPOSAL_STATUS_SQL} "
+        f"SET status = CASE WHEN d.outcome IN ('void', 'win') THEN {pg_access._PG_PROPOSAL_STATUS_SQL} "
         "ELSE 'rejected' END, "
         "rationale = CASE WHEN d.outcome IN ('void', 'win') THEN %s::text ELSE %s::text END "
         "|| ': ' || d.outcome || ' (' || COALESCE(d.reason, 'no reason') || ')' "
@@ -6059,7 +5985,7 @@ def read_backoff_state(target_file: str) -> BackoffState:
     empty = BackoffState(
         streak=0, held_cycles=0, superseded_skipped=0, probe_due=False
     )
-    if not HAS_PG_LOOP_WRITE or not target_file:
+    if not pg_access.HAS_PG_LOOP_WRITE or not target_file:
         return empty
 
     # Bounded window — only the recent history matters for a back-off decision;
@@ -6071,7 +5997,7 @@ def read_backoff_state(target_file: str) -> BackoffState:
         "LIMIT 50"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (target_file,))
                 rows = cur.fetchall()
@@ -6155,7 +6081,7 @@ def _terminalize_pattern(
     log_label / eval_result strings — this tail MUST stay in lockstep, so it lives
     once. A failed transition (PG write error) still drops for this cycle.
     """
-    transitioned = _pg_reject_learning_pattern(pattern.row_id, reason)
+    transitioned = pg_access._pg_reject_learning_pattern(pattern.row_id, reason)
     if transitioned is None:
         sys.stderr.write(
             f"[daemon-cycle] {log_label}: learning_log id={pattern.row_id} "
@@ -6441,7 +6367,7 @@ def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Patt
     windows = get_pair_windows(_get_utc_now())
     evaluated_at = windows.end
     floors = (
-        _pg_read_pattern_floors([agent], windows, evaluated_at) if HAS_PG_PATTERN_READ else None
+        pg_access._pg_read_pattern_floors([agent], windows, evaluated_at) if pg_access.HAS_PG_PATTERN_READ else None
     )
     event_ts = evaluated_at.strftime("%Y-%m-%dT00:00:00.000Z")
     kept: list[Pattern] = []
@@ -6665,11 +6591,11 @@ def _read_power_history(
     """Provenance start + each agent's spawns over the pair windows; None (WARN) when unusable."""
     if _TRIAL_DESIGN_IMPORT_EXC is not None:
         cause = f"trial_design import failed: {_describe_fault(_TRIAL_DESIGN_IMPORT_EXC)}"
-    elif not HAS_PG_PATTERN_READ:
+    elif not pg_access.HAS_PG_PATTERN_READ:
         cause = "PG pattern reads unavailable (helper import failed)"
     else:
         try:
-            return _pg_read_spawn_facts(agents, windows)
+            return pg_access._pg_read_spawn_facts(agents, windows)
         except Exception as exc:  # noqa: BLE001 — any read failure is an outage → fail closed
             cause = f"spawn history unreadable: {_describe_fault(exc)}"
     _warn_power_unchecked(cause, "every keyed intake pattern")
@@ -6691,12 +6617,12 @@ def _read_power_design_effects(
     (design-unmeasured). A read fault — the table absent on a migrate-failed schema included —
     fails every pair closed.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         cause = "trial ledger unreadable: PG helper import failed"
     else:
         try:
-            with _pg_connect() as conn, conn.cursor() as cur:
-                event = TRIAL_LEDGER.EVENT
+            with pg_access._pg_connect() as conn, conn.cursor() as cur:
+                event = pg_access.TRIAL_LEDGER.EVENT
                 cur.execute(
                     POWER.DESIGN_EFFECT_SQL,
                     (
@@ -6771,7 +6697,7 @@ def _get_stored_design_effect(payload: dict) -> float:
 
     A near-1 estimate below 1 by noise then sizes as independent spawns, never as more power.
     """
-    keys = TRIAL_LEDGER.PAYLOAD_KEYS[TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT]
+    keys = pg_access.TRIAL_LEDGER.PAYLOAD_KEYS[pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT]
     if set(payload) != set(keys):
         raise ValueError(f"stored keys {sorted(payload)} are not {', '.join(keys)}")
     value = float(payload["value"])
@@ -6846,8 +6772,8 @@ def _pg_read_held_trials() -> dict[str, list[int]]:
 
 
 def _pg_read_trials(sql: str) -> dict[str, list[int]]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
         rows = cur.fetchall()
     trials: dict[str, list[int]] = defaultdict(list)
     for agent, proposal_id in rows:
@@ -6901,7 +6827,7 @@ def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozens
     - ledger or spawn read fault: named WARN, never a failed cycle; a faulted spawn read takes
       no look and no horizon retire this cycle · --dry-run: the caller skips the stage
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         _warn_shadow("trial ledger unwritable: PG helper import failed", "no shadow row this cycle")
         return
     _write_power_pass_count(power, cycle_date)
@@ -6919,8 +6845,8 @@ def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozens
 def _write_power_pass_count(power: PowerResult, cycle_date: str) -> None:
     _write_shadow_row(
         ShadowRow(
-            TRIAL_LEDGER.EVENT.POWER_PASS_COUNT,
-            TRIAL_LEDGER.ACTOR.SHADOW,
+            pg_access.TRIAL_LEDGER.EVENT.POWER_PASS_COUNT,
+            pg_access.TRIAL_LEDGER.ACTOR.SHADOW,
             power.counts,
             dedupe_key=f"power-pass-count:{cycle_date}",
         )
@@ -6954,8 +6880,8 @@ def _read_recorded_looks(canary: TrialCanary) -> dict[int, dict] | None:
 
 
 def _read_look_payloads(trial_key: str) -> dict[int, dict]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.LOOK_SQL, (TRIAL_LEDGER.EVENT.LIVE_LOOK, trial_key))
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(LIVE_TRIAL.LOOK_SQL, (pg_access.TRIAL_LEDGER.EVENT.LIVE_LOOK, trial_key))
         rows = cur.fetchall()
     return {payload["look"]: payload for (payload,) in rows}
 
@@ -7077,7 +7003,7 @@ class RosterSpawnRead:
         return self._spawns
 
     def _read_spawns(self) -> RosterSpawns | None:
-        if not HAS_PG_PATTERN_READ:
+        if not pg_access.HAS_PG_PATTERN_READ:
             cause = "PG pattern reads unavailable (helper import failed)"
         else:
             roster = _agent_roster(self._agents_dir)
@@ -7468,7 +7394,7 @@ def _read_look_spawns(
     else:
         agents = sorted({trial.canary.agent for trial in trials})
         try:
-            return _pg_read_spawn_facts(agents, windows)[1]
+            return pg_access._pg_read_spawn_facts(agents, windows)[1]
         except Exception as exc:  # noqa: BLE001 — a spawn read fault never fails the cycle
             cause = f"trial spawns unreadable: {_describe_fault(exc)}"
     _warn_shadow(cause, "no look this cycle")
@@ -7509,8 +7435,8 @@ def _write_shadow_looks(
 
 def _get_live_look_row(canary: TrialCanary, look: Look, payload: dict) -> ShadowRow:
     return ShadowRow(
-        TRIAL_LEDGER.EVENT.LIVE_LOOK,
-        TRIAL_LEDGER.ACTOR.LIVE,
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_LOOK,
+        pg_access.TRIAL_LEDGER.ACTOR.LIVE,
         payload,
         dedupe_key=f"{canary.key}:look:{look.number}",
     )
@@ -7703,7 +7629,7 @@ def _get_look_z(
 def _write_shadow_row(row: ShadowRow, trial: TrialCanary | None = None) -> int | None:
     """Rows landed (0 = dedupe key taken or ledger absent); None after a WARNed fault."""
     try:
-        return _pg_write_trial_ledger_row(
+        return pg_access._pg_write_trial_ledger_row(
             row.event,
             row.actor,
             row.payload,
@@ -7804,7 +7730,7 @@ def _get_open_trial_canaries() -> OpenTrials | None:
 
 def _get_trial_canaries() -> list[TrialCanary] | None:
     """The open live trials as read; None after a WARN naming the unreadable read."""
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         _warn_trial(
             "open live trials unreadable: PG helper import failed", "no trial canary written"
         )
@@ -7836,8 +7762,8 @@ def _get_split_open_trials(trials: list[TrialCanary]) -> OpenTrials | None:
 
 
 def _read_trial_canaries() -> list[TrialCanary]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.CANARY_SQL, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(LIVE_TRIAL.CANARY_SQL, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
         rows = cur.fetchall()
     return [TrialCanary(*row) for row in rows]
 
@@ -7854,9 +7780,9 @@ def _get_invalidated_trial_keys(area: str, scope: str) -> frozenset[str] | None:
 
 def _read_invalidated_trial_keys() -> frozenset[str]:
     """The held live trials sized on an invalidated A/A start → their keys; raises on a fault."""
-    event = TRIAL_LEDGER.EVENT
+    event = pg_access.TRIAL_LEDGER.EVENT
     params = (event.LIVE_PREREGISTRATION, event.AA_INVALIDATION, event.LIVE_PREREGISTRATION)
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(LIVE_TRIAL.INVALIDATED_SQL, params)
         return frozenset(key for (key,) in cur.fetchall())
 
@@ -8050,9 +7976,9 @@ def _write_live_decision(
 ) -> int:
     """The trial's one <live trial key>:decision row → rows landed (0 = already decided or the
     ledger absent); raises on a PG fault."""
-    return _pg_write_trial_ledger_row(
-        TRIAL_LEDGER.EVENT.LIVE_DECISION,
-        TRIAL_LEDGER.ACTOR.LIVE,
+    return pg_access._pg_write_trial_ledger_row(
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_DECISION,
+        pg_access.TRIAL_LEDGER.ACTOR.LIVE,
         payload,
         trial_key=trial_key,
         agent=agent,
@@ -8102,9 +8028,9 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
         "text_sha256": trial.payload["canary"]["text_sha256"],
     }
     try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.LIVE_START,
-            TRIAL_LEDGER.ACTOR.LIVE,
+        landed = pg_access._pg_write_trial_ledger_row(
+            pg_access.TRIAL_LEDGER.EVENT.LIVE_START,
+            pg_access.TRIAL_LEDGER.ACTOR.LIVE,
             payload,
             trial_key=trial.key,
             agent=trial.agent,
@@ -8173,14 +8099,14 @@ class AaSource(NamedTuple):
 def _read_latest_aa_start() -> AaStart | None:
     """The latest aa-start row → AaStart; None when no A/A was ever started. Raises on a PG fault."""
     params = {
-        "start": TRIAL_LEDGER.EVENT.AA_START,
-        "result": TRIAL_LEDGER.EVENT.AA_RESULT,
-        "result_prefix": f"{TRIAL_LEDGER.EVENT.AA_RESULT}:",
-        "invalidation": TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-        "invalidation_prefix": f"{TRIAL_LEDGER.EVENT.AA_INVALIDATION}:",
-        "fingerprinted": [TRIAL_LEDGER.EVENT.AA_START, TRIAL_LEDGER.EVENT.AA_RESTART],
+        "start": pg_access.TRIAL_LEDGER.EVENT.AA_START,
+        "result": pg_access.TRIAL_LEDGER.EVENT.AA_RESULT,
+        "result_prefix": f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:",
+        "invalidation": pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
+        "invalidation_prefix": f"{pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION}:",
+        "fingerprinted": [pg_access.TRIAL_LEDGER.EVENT.AA_START, pg_access.TRIAL_LEDGER.EVENT.AA_RESTART],
     }
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.LATEST_START, params)
         row = cur.fetchone()
     return None if row is None else AaStart(*row)
@@ -8189,7 +8115,7 @@ def _read_latest_aa_start() -> AaStart | None:
 def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
     """--aa-start: open an A/A on the installed fingerprint and write each roster agent its
     canary → 0; refused with a named reason and nothing written → ExitCode.AA_START_REFUSED."""
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return _refuse_aa_start(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
     try:
         fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
@@ -8227,16 +8153,16 @@ def _start_aa_canaries(roster: frozenset[str]) -> None:
 def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str, str] | None:
     """Write the aa-start row → None; refused → (AA.REFUSAL reason, detail), nothing written."""
     # keyed on the start it follows → of two racing starts only one lands
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
     payload = {
         "fingerprint": fingerprint,
         "started_at": _get_utc_now().isoformat(),
         "duration": AA.DURATION,
     }
     try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.AA_START,
-            TRIAL_LEDGER.ACTOR.AA,
+        landed = pg_access._pg_write_trial_ledger_row(
+            pg_access.TRIAL_LEDGER.EVENT.AA_START,
+            pg_access.TRIAL_LEDGER.ACTOR.AA,
             payload,
             dedupe_key=dedupe_key,
         )
@@ -8290,7 +8216,7 @@ def invalidate_aa(start_id: int, cause: str, *, is_confirmed: bool = False) -> i
     cause = cause.strip()
     if not cause:
         return _refuse_aa_invalidation(AA.REFUSAL.CAUSE_MISSING, "--cause names the defect")
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
     try:
         is_started, _ = _read_aa_invalidation(start_id)
@@ -8317,9 +8243,9 @@ def _refuse_unconfirmed_aa_invalidation(start_id: int) -> int:
 
 def _write_aa_invalidation(start_id: int, cause: str, *, is_open: bool) -> int:
     try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-            TRIAL_LEDGER.ACTOR.AA,
+        landed = pg_access._pg_write_trial_ledger_row(
+            pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
+            pg_access.TRIAL_LEDGER.ACTOR.AA,
             {"start_id": start_id, "cause": cause},
             dedupe_key=_get_aa_invalidation_key(start_id),
         )
@@ -8359,19 +8285,19 @@ def _report_aa_invalidation(start_id: int) -> int:
 def _read_aa_invalidation(start_id: int) -> tuple[bool, str | None]:
     """(an aa-start row carries the id, its invalidation's cause | None). Raises on a PG fault."""
     params = {
-        "start": TRIAL_LEDGER.EVENT.AA_START,
+        "start": pg_access.TRIAL_LEDGER.EVENT.AA_START,
         "start_id": start_id,
-        "event": TRIAL_LEDGER.EVENT.AA_INVALIDATION,
+        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
         "dedupe_key": _get_aa_invalidation_key(start_id),
     }
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.INVALIDATION, params)
         is_started, cause = cur.fetchone()
     return bool(is_started), cause
 
 
 def _get_aa_invalidation_key(start_id: int) -> str:
-    return f"{TRIAL_LEDGER.EVENT.AA_INVALIDATION}:{start_id}"
+    return f"{pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION}:{start_id}"
 
 
 def _refuse_aa_invalidation(reason: str, detail: str) -> int:
@@ -8469,7 +8395,7 @@ def _delete_aa_canaries(reason: str) -> None:
 def _read_aa_state() -> AaStart | None:
     """The latest A/A, open or closed; None when the ledger holds no aa-start row. Raises
     AaStateUnreadable on a ledger read fault."""
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         raise AaStateUnreadable("PG helper import failed")
     try:
         return _read_latest_aa_start()
@@ -8689,10 +8615,10 @@ def _void_aa(latest: AaStart, agent: str, text_sha256: str | None) -> None:
 def _write_aa_void(void: AaVoid) -> bool:
     """The void aa-result row → True when it landed; a void the ledger did not take WARNs."""
     label = void.text_sha256 or "(unreadable)"
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESULT}:{void.start_id}"
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:{void.start_id}"
     detail = {"reason": CANARY.VOID_REASON, "agent": void.agent, "text_sha256": void.text_sha256}
     payload = {"overall": AA.VERDICT.VOID, "void": detail}
-    if _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key) == 1:
+    if _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key) == 1:
         sys.stderr.write(
             f"[daemon-cycle] WARN: A/A {void.start_id} voided — {void.agent}'s canary text "
             f"{label} is not the A/A's ({dedupe_key})\n"
@@ -8823,9 +8749,9 @@ def _get_aa_restart(latest: AaStart) -> AaRestart | None:
 
 
 def _write_aa_restart(start_id: int, restart: AaRestart, cycle_date: str) -> None:
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
     payload = {"start_id": start_id, **restart._asdict()}
-    _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESTART, payload, dedupe_key)
+    _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESTART, payload, dedupe_key)
 
 
 def _evaluate_aa(latest: AaStart, source: AaSource) -> bool:
@@ -8849,7 +8775,7 @@ def _read_aa_evidence(
     """The ended window with its roster spawns and join counts; None while it runs. Raises on a fault."""
     if now < latest.window_start + timedelta(days=latest.duration["days"]):
         return None
-    if not HAS_PG_PATTERN_READ or _TRIAL_DESIGN_IMPORT_EXC is not None:
+    if not pg_access.HAS_PG_PATTERN_READ or _TRIAL_DESIGN_IMPORT_EXC is not None:
         raise AaEvidenceUnreadable(
             "PG pattern reads or trial_design unavailable (import failed)"
         )
@@ -8879,10 +8805,10 @@ def _read_aa_evidence(
 def _read_aa_extension(latest: AaStart) -> bool:
     """Whether the window was extended at its duration end. Raises on a PG fault."""
     params = {
-        "event": TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
+        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
         "dedupe_key": _get_aa_extension_key(latest),
     }
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.EXTENSION, params)
         (is_extended,) = cur.fetchone()
     return is_extended
@@ -8892,22 +8818,22 @@ def _read_aa_verdict_days(start_id: int) -> int | None:
     """The window days the start's instrument verdict landed at; None before it lands. Raises on a
     PG fault."""
     params = {
-        "event": TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
+        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
         "dedupe_key": _get_aa_verdict_key(start_id),
     }
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.VERDICT_DAYS, params)
         row = cur.fetchone()
     return None if row is None else row[0]
 
 
 def _get_aa_verdict_key(start_id: int) -> str:
-    return f"{TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT}:{start_id}"
+    return f"{pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT}:{start_id}"
 
 
 def _get_aa_extension_key(latest: AaStart) -> str:
     """Keyed on the window's salt: a restart opens a window that may extend again."""
-    event = TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
+    event = pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
     return f"{event}:{latest.id}:{INSTRUMENT.VERDICT.EXTEND}:{latest.salt_id}"
 
 
@@ -8915,7 +8841,7 @@ def _read_aa_spawns(
     roster: frozenset[str], names: list[str], start: datetime, now: datetime
 ) -> dict[str, list[SpawnFacts]]:
     """Each roster stem's spawns started in [start, now), MANIFEST aliases folded onto the stem."""
-    _, spawns_by_type = _pg_read_spawn_facts(
+    _, spawns_by_type = pg_access._pg_read_spawn_facts(
         names, PairWindows(WindowStarts(start, start, start), now)
     )
     spawns: dict[str, list[SpawnFacts]] = defaultdict(list)
@@ -8935,7 +8861,7 @@ def _read_aa_spawns(
 def _read_aa_join_counts(names: list[str], window: AaWindow) -> tuple[int, int]:
     """(roster outcomes recorded in the window, those that join their spawn). Raises on a PG fault."""
     params = {"agents": names, "start": window.start, "end": window.end}
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.JOIN_COVERAGE, params)
         outcomes, joined = cur.fetchone()
     return outcomes, joined
@@ -8948,7 +8874,7 @@ def _read_aa_spool_closes(
     without the count columns. Raises on any other PG fault."""
     params = {"event": MANIFEST_SPOOL_CLOSED_EVAL_RESULT, "start": start}
     try:
-        with _pg_connect() as conn, conn.cursor() as cur:
+        with pg_access._pg_connect() as conn, conn.cursor() as cur:
             cur.execute(AA.SQL.SPOOL_CLOSES, params)
             rows = cur.fetchall()
     except Exception as exc:
@@ -8981,8 +8907,8 @@ def _write_aa_result(
         ),
     }
     payload = _get_aa_result_payload(evidence.window, criteria)
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESULT}:{start_id}"
-    landed = _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key)
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:{start_id}"
+    landed = _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key)
     if landed is not None:
         sys.stderr.write(
             f"[daemon-cycle] INFO: A/A {start_id} result {payload['overall']} ({dedupe_key})\n"
@@ -9037,7 +8963,7 @@ def _write_aa_design_effects(
     start_id: int, effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect]
 ) -> bool:
     """One row per agent and row key (a taken key = written earlier); False after a WARNed fault."""
-    event = TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
+    event = pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
     is_complete = True
     for (agent, row_key), reading in effects.items():
         landed = _write_aa_row(
@@ -9160,7 +9086,7 @@ def _write_aa_extension(latest: AaStart, payload: dict) -> None:
     """Durable, so later cycles read the extension instead of recomputing the verdict at a later
     now, where it could flip and close the window early. A write fault WARNs; the next cycle retries."""
     dedupe_key = _get_aa_extension_key(latest)
-    landed = _write_aa_row(TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT, payload, dedupe_key)
+    landed = _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT, payload, dedupe_key)
     if landed is not None:
         sys.stderr.write(
             f"[daemon-cycle] INFO: A/A {latest.id} straddles at {payload['window_days']} days;"
@@ -9171,7 +9097,7 @@ def _write_aa_extension(latest: AaStart, payload: dict) -> None:
 def _write_instrument_verdict(start_id: int, payload: dict) -> bool:
     """The D1 verdict row (a taken key = written earlier); False after a WARNed fault, the result
     deferred."""
-    event = TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
+    event = pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
     if _write_aa_row(event, payload, _get_aa_verdict_key(start_id)) is None:
         _warn_aa(
             f"A/A {start_id} instrument verdict not written",
@@ -9191,7 +9117,7 @@ def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, 
         return {}
     windows = get_pair_windows(now)
     inputs = PowerInputs(
-        *_pg_read_spawn_facts(agents, windows),
+        *pg_access._pg_read_spawn_facts(agents, windows),
         dict.fromkeys(((agent, INSTRUMENT.METRIC_KEY) for agent in agents), 1.0),
         frozenset(),
         {},
@@ -9376,8 +9302,8 @@ def _write_aa_row(
 ) -> int | None:
     """Rows landed (0 = key taken or ledger absent); None after a WARNed fault."""
     try:
-        return _pg_write_trial_ledger_row(
-            event, TRIAL_LEDGER.ACTOR.AA, payload, agent=agent, dedupe_key=dedupe_key
+        return pg_access._pg_write_trial_ledger_row(
+            event, pg_access.TRIAL_LEDGER.ACTOR.AA, payload, agent=agent, dedupe_key=dedupe_key
         )
     except Exception as exc:  # noqa: BLE001 — a ledger write fault never fails the cycle
         _warn_aa(
@@ -9575,10 +9501,10 @@ def _fetch_proposal_rows(
     read error → ``None`` (a read failure must never snooze or terminalize a
     healthy pattern).
     """
-    if not HAS_PG_LOOP_WRITE or not target_agent:
+    if not pg_access.HAS_PG_LOOP_WRITE or not target_agent:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, params)
                 return cur.fetchall()
@@ -9686,7 +9612,7 @@ def _fetch_pre_verify_failures(
         ``[(pre_verify_axes_dict, rationale), ...]`` newest-first (≤ ``limit``),
         ``[]`` when PG holds no failed rows, ``None`` on PG-off / read error.
     """
-    if not HAS_PG_LOOP_WRITE or not target_agent:
+    if not pg_access.HAS_PG_LOOP_WRITE or not target_agent:
         return None
 
     select_sql = (
@@ -9699,7 +9625,7 @@ def _fetch_pre_verify_failures(
         "LIMIT %s"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (target_agent, "error:%", "skipped:%", limit))
                 return [
@@ -9735,7 +9661,7 @@ def _fetch_landed_proposals(
         ``[(proposal_id, pattern_label, proposed_diff), ...]`` newest-first
         (≤ ``limit``), ``[]`` when PG holds no such rows, ``None`` on PG-off / read error.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     select_sql = (
         "SELECT id, pattern_label, proposed_diff "
@@ -9747,7 +9673,7 @@ def _fetch_landed_proposals(
         "ORDER BY cycle_date DESC, id DESC "
         "LIMIT %s"
     )
-    params = (target_agent, TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, limit)
+    params = (target_agent, pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, limit)
     rows = _fetch_proposal_rows(target_agent, select_sql, params, "landed-history")
     if rows is None:
         return None
@@ -9763,9 +9689,9 @@ def _fetch_prior_attempts(
     Joined by the proposal id the live pre-registration payload carries. Fail-OPEN as
     the sibling readers: PG off / read error → ``None``.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
-    event = TRIAL_LEDGER.EVENT
+    event = pg_access.TRIAL_LEDGER.EVENT
     params = (event.LIVE_LOOK, event.LIVE_PREREGISTRATION, target_agent, limit)
     rows = _fetch_proposal_rows(target_agent, PRIOR_ATTEMPTS.SQL, params, "prior-attempts")
     if rows is None:
@@ -9874,9 +9800,9 @@ def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
     ERROR degrades upstream to [] (the intake module's own fail-open), so the
     applied-proposal read — which does return None — is the outage canary.
     """
-    if not HAS_PG_PATTERN_READ:
+    if not pg_access.HAS_PG_PATTERN_READ:
         return None
-    rows = _pg_read_pending_patterns()
+    rows = pg_access._pg_read_pending_patterns()
     if rows is None:
         return None
     return _index_rows_by_agent(rows)
@@ -9890,9 +9816,9 @@ def get_coverage_rows_by_agent() -> dict[str, list[dict]] | None:
     Helper import absent or read failure → None, never an empty index, so an
     outage cannot read as "no stored row".
     """
-    if not HAS_PG_PATTERN_READ:
+    if not pg_access.HAS_PG_PATTERN_READ:
         return None
-    rows = _pg_read_coverage_patterns()
+    rows = pg_access._pg_read_coverage_patterns()
     if rows is None:
         return None
     return _index_rows_by_agent(rows)
@@ -9908,10 +9834,10 @@ def _fetch_applied_for_discharge() -> list[tuple] | None:
     PG off / read error → None, which the caller reports as an OUTAGE, never as
     "nothing to discharge".
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_APPLIED_FOR_DISCHARGE_SELECT_SQL, (DISCHARGE_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -9984,12 +9910,12 @@ def discharge_applied_patterns(
 
 def _discharge_linked_row(proposal_id: int, pattern_id: int, report: DischargeReport) -> None:
     """One transition; a not-matched answer (row went terminal since the read) lands nowhere."""
-    result = _pg_discharge_learning_pattern(
+    result = pg_access._pg_discharge_learning_pattern(
         pattern_id, f"discharged by applied proposal id={proposal_id}"
     )
-    if result.outcome == DISCHARGE_APPLIED:
+    if result.outcome == pg_access.DISCHARGE_APPLIED:
         report.discharged.append(pattern_id)
-    elif result.outcome == DISCHARGE_FAILED:
+    elif result.outcome == pg_access.DISCHARGE_FAILED:
         report.failed.append(pattern_id)
         sys.stderr.write(
             f"[daemon-cycle] WARN: discharge transition failed — "
@@ -10074,16 +10000,16 @@ def update_parked_proposal_status(parked: list[dict]) -> list[int]:
     """
     if not parked:
         return []
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         raise RuntimeError("proposal write helper unavailable (psycopg/helper import failed)")
     update_sql = (
         "UPDATE core.autoagent_proposals "
-        f"SET status = {_PG_PROPOSAL_STATUS_SQL}, rationale = %s, reviewed_by = %s "
+        f"SET status = {pg_access._PG_PROPOSAL_STATUS_SQL}, rationale = %s, reviewed_by = %s "
         "WHERE status IN ('pending', 'snoozed') AND id = %s "
         "RETURNING id"
     )
     rejected: list[int] = []
-    with _pg_connect() as conn:
+    with pg_access._pg_connect() as conn:
         with conn.cursor() as cur:
             for entry in parked:
                 rows = _build_row_status_text(entry["rows"])
@@ -10116,7 +10042,7 @@ def _emit_parked_pattern_guard(stdin_text: str, *, reject_parked: bool) -> int:
             f"[daemon-cycle] parked-pattern guard FAILED: {type(exc).__name__}: "
             f"{str(exc)[:200]} (interpreter={sys.executable} "
             f"python {sys.version.split()[0]}, pattern read import ok="
-            f"{HAS_PG_PATTERN_READ}) — nothing applies this run\n"
+            f"{pg_access.HAS_PG_PATTERN_READ}) — nothing applies this run\n"
         )
         return ExitCode.PARKED_GUARD_FAILURE
     for entry in parked:
@@ -10234,10 +10160,10 @@ def _fetch_regression_warnings() -> list[tuple] | None:
 
     PG off / read error → None, reported by the caller as INDETERMINATE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     _REGRESSION_WARNINGS_SELECT_SQL,
@@ -10259,10 +10185,10 @@ def _fetch_proposals_for_regression_gate() -> list[tuple] | None:
     90-day outcome-read horizon, so a truncated read would silently un-block.
     PG off / read error → None, reported by the caller as INDETERMINATE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     _REGRESSION_PROPOSALS_SELECT_SQL, (REGRESSION_LIVENESS_DAYS,)
@@ -10447,10 +10373,10 @@ def _fetch_applied_for_confound() -> list[tuple] | None:
     which agents actually received a patch. PG off / read error → None, reported
     by the caller as an OUTAGE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_APPLIED_FOR_CONFOUND_SELECT_SQL, (CONFOUND_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -10468,10 +10394,10 @@ def _fetch_overage_rows() -> list[tuple] | None:
     2x the window: an apply at the far edge still needs a full pre-window behind
     it. PG off / read error → None, reported by the caller as an OUTAGE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_OVERAGE_ROWS_SELECT_SQL, (2 * CONFOUND_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -10489,7 +10415,7 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
     Verdict on the row, both rates on the log line — the sibling detector's
     convention, and the only split the event table's columns can hold.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return
 
     applied_rows = _fetch_applied_for_confound()
@@ -10556,14 +10482,14 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
     equal the raw core.outcomes tracking query's percentage. It is a relative /
     absolute breakout watch, not a reproduction of that band.
     """
-    if not HAS_PG_LOOP_WRITE or not HAS_PG_OUTCOME_READ:
+    if not pg_access.HAS_PG_LOOP_WRITE or not pg_access.HAS_PG_OUTCOME_READ:
         return
 
     reference = now or datetime.now(timezone.utc)
     # Trailing window + the partial current week, plus one bucket of slack.
     span_days = (DWC_SHARE_TRAILING_WEEKS + 2) * 7
     try:
-        rows = _pg_read_outcomes_since(reference.timestamp() - span_days * 86400)
+        rows = pg_access._pg_read_outcomes_since(reference.timestamp() - span_days * 86400)
     except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not alert
         sys.stderr.write(
             f"[daemon-cycle] WARN: DWC-share watch SKIPPED — outcome read failed "
@@ -10617,14 +10543,14 @@ def _pg_import_degradation_lines() -> list[str]:
     removed import-time stderr writes used to surface.
     """
     lines: list[str] = []
-    if _PG_OUTCOME_IMPORT_EXC is not None:
-        exc = _PG_OUTCOME_IMPORT_EXC
+    if pg_access._PG_OUTCOME_IMPORT_EXC is not None:
+        exc = pg_access._PG_OUTCOME_IMPORT_EXC
         lines.append(
             "[daemon-cycle] WARN: PG outcome/pattern read disabled (optional "
             f"dependency import failed): {type(exc).__name__}: {exc}\n"
         )
-    if _PG_LOOP_IMPORT_EXC is not None:
-        exc = _PG_LOOP_IMPORT_EXC
+    if pg_access._PG_LOOP_IMPORT_EXC is not None:
+        exc = pg_access._PG_LOOP_IMPORT_EXC
         lines.append(
             "[daemon-cycle] WARN: PG loop-event write disabled (optional "
             "dependency import failed; falling back to subprocess): "
@@ -10665,7 +10591,7 @@ def ingest_manifest_log(
     refusal = _get_install_refusal(_INSTALL_ROOT)
     if refusal is not None:
         return _skip_manifest_ingest(refusal)
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return _skip_manifest_ingest("PG write layer unavailable")
     if not live_log.parent.is_dir():
         return ManifestIngest(status="skipped:no log root")
@@ -10674,7 +10600,7 @@ def ingest_manifest_log(
     )
     # Probe before the lock file is created → an unreachable install's log root stays untouched.
     try:
-        name_rows = _pg_count_spawn_manifest(new_spool.name)
+        name_rows = pg_access._pg_count_spawn_manifest(new_spool.name)
     except Exception as exc:  # noqa: BLE001 — psycopg and schema faults vary; named WARN below
         return _skip_manifest_ingest(
             f"PG unreachable or core.spawn_manifest absent: {_describe_fault(exc)}"
@@ -10742,7 +10668,7 @@ def _ingest_manifest_under_lock(
     ingest.rotated_to = new_spool.name
     try:
         rows, _ = _get_manifest_rows(new_spool.read_bytes(), is_final=False)
-        _pg_write_spawn_manifest(new_spool.name, rows)
+        pg_access._pg_write_spawn_manifest(new_spool.name, rows)
     except Exception as exc:  # noqa: BLE001 — the next cycle's re-read retries it; named WARN
         ingest.status = f"skipped:spool {new_spool.name} kept"
         sys.stderr.write(
@@ -10762,7 +10688,7 @@ def _close_manifest_spool(
     rows-present record."""
     rows, lines_read = _get_manifest_rows(spool.read_bytes(), is_final=True)
     unstored = _get_unstored_deliveries(spool.name, rows)
-    rows_present = _pg_write_spawn_manifest(spool.name, rows)
+    rows_present = pg_access._pg_write_spawn_manifest(spool.name, rows)
     bind_manifest_deliveries(spool.name, unstored, binding)
     spool.unlink()
     close = ManifestSpoolClose(spool=spool.name, lines_read=lines_read, rows_present=rows_present)
@@ -10869,8 +10795,8 @@ def _read_binding_state(binding: DeliveryBinding) -> None:
 def _read_trial_bindings() -> dict[str, TrialBinding]:
     """Agent (hook_path_safe_key form) → its open live trial, the latest when several; raises on a
     PG fault."""
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.BINDING_SQL, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(LIVE_TRIAL.BINDING_SQL, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
         rows = cur.fetchall()
     return _get_trial_bindings(
         TrialBinding(
@@ -10977,7 +10903,7 @@ def _write_trial_void(void: TrialVoid, area: str) -> None:
 def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
     """The ledger row the doctor reads for a delivery bound to no trial; keyed by its spool line,
     so a re-read adds none."""
-    event = TRIAL_LEDGER.EVENT.CANARY_UNBOUND_DELIVERY
+    event = pg_access.TRIAL_LEDGER.EVENT.CANARY_UNBOUND_DELIVERY
     payload = {
         "agent": row.agent_type,
         "spool": spool,
@@ -10990,7 +10916,7 @@ def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
 
 def _read_stored_manifest_offsets(spool: str) -> frozenset[int]:
     """The line offsets core.spawn_manifest already holds for one spool. Raises on a PG fault."""
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(MANIFEST.STORED_OFFSETS_SQL, {"spool": spool})
         return frozenset(offset for (offset,) in cur.fetchall())
 
@@ -11001,12 +10927,12 @@ def _read_salt_rows(salt_ids: frozenset[int]) -> SaltRows:
     fault."""
     if not salt_ids:
         return SaltRows(frozenset(), {})
-    events = TRIAL_LEDGER.EVENT
+    events = pg_access.TRIAL_LEDGER.EVENT
     params = {
         "events": [events.AA_START, events.AA_RESTART, events.LIVE_PREREGISTRATION],
         "ids": sorted(salt_ids),
     }
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(AA.SQL.SALT_ROWS, params)
         rows = cur.fetchall()
     aa_ids = frozenset(row_id for row_id, event, *_ in rows if event != events.LIVE_PREREGISTRATION)
@@ -11032,7 +10958,7 @@ def _read_other_hash_rows(trials: Mapping[str, TrialBinding]) -> list[StoredMani
         "hashes": [trials[agent].text_sha256 for agent in agents],
     }
     try:
-        with _pg_connect() as conn, conn.cursor() as cur:
+        with pg_access._pg_connect() as conn, conn.cursor() as cur:
             cur.execute(MANIFEST.OTHER_HASH_ROWS_SQL, params)
             rows = cur.fetchall()
     except Exception as exc:
@@ -11444,7 +11370,7 @@ def _drop_trial_held_agents(
     cycle. A read fault holds every agent this cycle (named WARN; the cycle continues). No PG
     layer → nothing readable, so no hold.
     """
-    if not agent_groups or not HAS_PG_LOOP_WRITE:
+    if not agent_groups or not pg_access.HAS_PG_LOOP_WRITE:
         return agent_groups
     try:
         held_trials = _pg_read_held_trials()
@@ -11507,7 +11433,7 @@ def run_graduation_stage() -> frozenset[str]:
         if proposal_id in outcomes:
             _warn_stage(
                 STAGE_AREA.GRADUATION,
-                f"trial {get_live_trial_key(proposal_id)}: proposal {proposal_id} still pending "
+                f"trial {pg_access.get_live_trial_key(proposal_id)}: proposal {proposal_id} still pending "
                 f"after its apply call ({outcomes[proposal_id]})",
                 "the next writing cycle calls again",
             )
@@ -11523,7 +11449,7 @@ def _get_graduating_agents(won_agents: dict[int, str] | None) -> dict[int, str] 
     if invalidated is None:
         return None
     for proposal_id in won_agents:
-        if (key := get_live_trial_key(proposal_id)) in invalidated:
+        if (key := pg_access.get_live_trial_key(proposal_id)) in invalidated:
             _warn_stage(
                 STAGE_AREA.GRADUATION,
                 f"trial {key}: proposal {proposal_id} won on an A/A start invalidated since",
@@ -11532,7 +11458,7 @@ def _get_graduating_agents(won_agents: dict[int, str] | None) -> dict[int, str] 
     return {
         proposal_id: agent
         for proposal_id, agent in won_agents.items()
-        if get_live_trial_key(proposal_id) not in invalidated
+        if pg_access.get_live_trial_key(proposal_id) not in invalidated
     }
 
 
@@ -11543,7 +11469,7 @@ def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
     follows the held one, so a trial decided between them is not taken for a won one only while
     the cycle is the sole decider.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return {}
     try:
         held_trials = _pg_read_held_trials()
@@ -11577,10 +11503,10 @@ _GRADUATION_EVIDENCE_SQL = (
 
 def _read_graduation_evidence(proposal_ids: Sequence[int]) -> list[GraduationEvidence]:
     """The won proposals' rows as stored; raises on a PG fault."""
-    with _pg_connect() as conn, conn.cursor() as cur:
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
         cur.execute(
             _GRADUATION_EVIDENCE_SQL,
-            (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, list(proposal_ids)),
+            (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, list(proposal_ids)),
         )
         rows = cur.fetchall()
     return [GraduationEvidence(*row) for row in rows]
@@ -11606,7 +11532,7 @@ def _get_graduation_expectations(won_agents: Mapping[int, str]) -> dict[int, Gra
     expectations: dict[int, GraduationExpectation] = {}
     for proposal_id in sorted(won_agents):
         rows = by_proposal.get(proposal_id, [])
-        key = get_live_trial_key(proposal_id)
+        key = pg_access.get_live_trial_key(proposal_id)
         if len(rows) != 1:
             verdict: GraduationExpectation | str = (
                 f"{len(rows)} pre-registrations with a decision name it, not one"

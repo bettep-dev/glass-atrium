@@ -63,6 +63,7 @@ from _outcome_signal import SpawnFacts, is_floor_half
 from _pg_seal import (
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     put_install_config,
     seal_pg_reach,
 )
@@ -365,13 +366,13 @@ class _AaFixture(unittest.TestCase):
         ):
             self._patch(name, value)
         self._patch(
-            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         # armed loop flag → the trial decision step reads the fragment, unbound without psycopg
         self._patch(
             "_PG_PROPOSAL_STATUS_SQL",
             stub.get_proposal_status_sql(),
-            create=not hasattr(dc, "_PG_PROPOSAL_STATUS_SQL"),
+            create=not hasattr(dc.pg_access, "_PG_PROPOSAL_STATUS_SQL"),
         )
 
     def _put_reference(self, body: str | dict[str, float]) -> None:
@@ -381,7 +382,7 @@ class _AaFixture(unittest.TestCase):
         self.reference_path.write_text(text, encoding="utf-8")
 
     def _patch(self, name: str, value: object, *, create: bool = False) -> None:
-        patcher = mock.patch.object(dc, name, value, create=create)
+        patcher = mock.patch.object(get_seam_owner(name), name, value, create=create)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1050,7 +1051,7 @@ class AaSandboxDefaultTest(_AaFixture):
         connect = mock.Mock(wraps=self.ledger.connect)
         with (
             mock.patch.object(dc, "_INSTALL_ROOT", install_root),
-            mock.patch.object(dc, "_pg_connect", connect),
+            mock.patch.object(dc.pg_access, "_pg_connect", connect),
             contextlib.redirect_stderr(io.StringIO()),
         ):
             dc.run_aa_stage(_CYCLE_DATE, agents_dir=self.agents_dir)
@@ -2850,7 +2851,7 @@ class AaCanaryTest(_AaResultFixture):
             ),
             (
                 "the PG helper import failed",
-                lambda: mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False),
+                lambda: mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False),
                 "open state unreadable: PG helper import failed",
             ),
         )

@@ -49,7 +49,7 @@ except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
-from _pg_seal import seal_pg_reach
+from _pg_seal import get_seam_owner, seal_pg_reach
 
 _AGENT = "glass-atrium-dev-python"
 _BUDGET_LABEL = "budget-overage concentration"
@@ -92,9 +92,9 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
             agents_dir = Path(d)
             (agents_dir / f"{_AGENT}.md").write_text("probe", encoding="utf-8")
             patchers = (
-                mock.patch.object(dc, "HAS_PG_PATTERN_READ", True),
+                mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True),
                 mock.patch.object(
-                    dc, "_pg_read_pending_patterns", lambda: rows, create=True
+                    dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
                     dc,
@@ -243,7 +243,7 @@ class TestKeylessRowNeverReachesGeneration(unittest.TestCase):
             ("_get_pattern_power_verdict", _pass_power),
             ("_run_generation_loop", run_generation),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 

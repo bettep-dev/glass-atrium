@@ -46,6 +46,7 @@ import _pg_stub_backend as stub  # noqa: E402 — stub dir anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     create_live_trial,
     create_trial_ledger_table,
+    get_seam_owner,
     seal_pg_reach,
 )
 
@@ -470,11 +471,11 @@ class _RegenStoreFixture(unittest.TestCase):
             ("_rederive_diff_against_file", lambda *_args: _DIFF.REDERIVED),
             ("_gate_validated_diff", lambda diff, *_args: diff),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = mock.patch.object(
-            dc, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            dc.pg_access, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         patcher.start()
         self.addCleanup(patcher.stop)

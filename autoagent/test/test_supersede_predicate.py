@@ -111,17 +111,17 @@ def _run_supersede(
     with stub.load_helper(db_path) as helper:
         fragment = helper.PROPOSAL_STATUS_SQL
     quiet = contextlib.redirect_stderr(io.StringIO())
-    armed = mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True)
-    seam = mock.patch.object(dc, "_pg_connect", lambda: stub.create_connection(db_path))
+    armed = mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True)
+    seam = mock.patch.object(dc.pg_access, "_pg_connect", lambda: stub.create_connection(db_path))
     # The fragment is unbound only when the helper import failed.
     status = mock.patch.object(
-        dc,
+        dc.pg_access,
         "_PG_PROPOSAL_STATUS_SQL",
         fragment,
-        create=dc._PG_LOOP_IMPORT_EXC is not None,
+        create=dc.pg_access._PG_LOOP_IMPORT_EXC is not None,
     )
     ledger = mock.patch.object(
-        dc, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+        dc.pg_access, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
     )
     with quiet, armed, seam, status, ledger:
         dc.supersede_prior_pending_for_agent(

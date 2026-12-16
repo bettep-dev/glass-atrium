@@ -417,13 +417,13 @@ class SinkOutageTest(unittest.TestCase):
 
     def test_missing_pg_helper_is_a_degradation_not_a_crash(self) -> None:
         signal = {column: 0 for column in _MEASUREMENT_COLUMNS}
-        original = dc.HAS_PG_LOOP_WRITE
-        dc.HAS_PG_LOOP_WRITE = False
+        original = dc.pg_access.HAS_PG_LOOP_WRITE
+        dc.pg_access.HAS_PG_LOOP_WRITE = False
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertFalse(dc.emit_corpus_audit(signal, "2026-08-16"))
         finally:
-            dc.HAS_PG_LOOP_WRITE = original
+            dc.pg_access.HAS_PG_LOOP_WRITE = original
         self.assertEqual(len(dc.get_sink_degradations()), 1)
 
 
@@ -433,18 +433,18 @@ _SENTINEL = object()
 @contextlib.contextmanager
 def _patched_writer(fake):
     """Swap the daemon's bound writer — absent when psycopg did not import."""
-    original = getattr(dc, "_pg_write_corpus_audit", _SENTINEL)
-    had_pg = dc.HAS_PG_LOOP_WRITE
-    dc._pg_write_corpus_audit = fake
-    dc.HAS_PG_LOOP_WRITE = True
+    original = getattr(dc.pg_access, "_pg_write_corpus_audit", _SENTINEL)
+    had_pg = dc.pg_access.HAS_PG_LOOP_WRITE
+    dc.pg_access._pg_write_corpus_audit = fake
+    dc.pg_access.HAS_PG_LOOP_WRITE = True
     try:
         yield
     finally:
-        dc.HAS_PG_LOOP_WRITE = had_pg
+        dc.pg_access.HAS_PG_LOOP_WRITE = had_pg
         if original is _SENTINEL:
-            del dc._pg_write_corpus_audit
+            del dc.pg_access._pg_write_corpus_audit
         else:
-            dc._pg_write_corpus_audit = original
+            dc.pg_access._pg_write_corpus_audit = original
 
 
 @contextlib.contextmanager

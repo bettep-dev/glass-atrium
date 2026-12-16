@@ -47,7 +47,7 @@ except Exception as exc:  # noqa: BLE001 — any import failure → skip, named 
     _IMPORT_ERROR = exc
 
 import _outcome_signal as sig  # noqa: E402 — anchored by the sys.path loop above
-from _pg_seal import seal_pg_reach
+from _pg_seal import get_seam_owner, seal_pg_reach
 
 try:
     import _pg_learning_dualwrite as pgdw
@@ -468,7 +468,7 @@ class TestEvidenceFieldsRendered(unittest.TestCase):
             ("HAS_PG_PATTERN_READ", True),
             ("_pg_read_pattern_evidence", _read),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -504,7 +504,7 @@ class TestEvidenceFieldsRendered(unittest.TestCase):
             ("_get_utc_now", lambda: _NOW),
             ("_pg_read_pattern_floors", _read_floors),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         self.assertEqual(len(dc.drop_pair_failing_patterns(_AGENT, [_pattern()])), 1)

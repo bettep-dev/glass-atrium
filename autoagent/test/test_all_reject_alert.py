@@ -48,6 +48,7 @@ import _pg_stub_backend as stub  # noqa: E402 — stdlib-only, anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     seal_pg_reach,
     set_install_tree,
 )
@@ -277,13 +278,13 @@ class TestAllRejectedThisCycleClassification(unittest.TestCase):
                 self.assertFalse(dc._all_rejected_this_cycle(_cycle_report([unadjudicated])))
 
 
-# daemon_cycle imports cleanly without psycopg (HAS_PG_LOOP_WRITE=False) but then
-# leaves _pg_connect unbound — patch.object on it would ERROR, so skip instead.
+# daemon_cycle imports cleanly without psycopg (pg_access.HAS_PG_LOOP_WRITE=False) but then
+# pg_access leaves _pg_connect unbound — patch.object on it would ERROR, so skip instead.
 @unittest.skipIf(
-    dc is None or not dc.HAS_PG_LOOP_WRITE,
+    dc is None or not dc.pg_access.HAS_PG_LOOP_WRITE,
     f"import failed: {_IMPORT_ERROR}"
     if dc is None
-    else "psycopg absent: _pg_connect unbound in daemon_cycle",
+    else "psycopg absent: _pg_connect unbound in daemon_cycle.pg_access",
 )
 class TestPriorAllRejectCycleCount(unittest.TestCase):
     """Wiring + fail-open contract of the persisted read.
@@ -302,8 +303,8 @@ class TestPriorAllRejectCycleCount(unittest.TestCase):
         self, rows: list[tuple[str, ...]], *, has_verdicts_table: bool = False
     ) -> int:
         connect = _mock_pg_connect(rows, has_verdicts_table=has_verdicts_table)
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", connect
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", connect
         ):
             return dc._prior_all_reject_cycle_count(_CYCLE_DATE)
 
@@ -344,8 +345,8 @@ class TestPriorAllRejectCycleCount(unittest.TestCase):
     def test_when_read_raises_then_fail_open_zero(self) -> None:
         connect = mock.MagicMock(side_effect=RuntimeError("boom"))
         stderr = io.StringIO()
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", connect
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", connect
         ), contextlib.redirect_stderr(stderr):
             self.assertEqual(dc._prior_all_reject_cycle_count(_CYCLE_DATE), 0)
         self.assertIn("fail-open", stderr.getvalue())
@@ -468,8 +469,8 @@ class TestPriorAllRejectCycleCountOnEngine(unittest.TestCase):
                 [(day, f"label {i}", s, r) for i, (day, s, r) in enumerate(rows)],
             )
             db.commit()
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", lambda: stub.create_connection(self.db), create=True
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", lambda: stub.create_connection(self.db), create=True
         ), mock.patch.object(
             dc, "_has_cycle_verdicts_table", return_value=False
         ), contextlib.redirect_stderr(io.StringIO()):
@@ -576,7 +577,7 @@ class TestCycleVerdictsLivePg(unittest.TestCase):
         self._run_admin(f'CREATE DATABASE "{self.dbname}" TEMPLATE "{template}"')
         self.addCleanup(self._run_admin, f'DROP DATABASE "{self.dbname}" WITH (FORCE)')
         for name, value in (("HAS_PG_LOOP_WRITE", True), ("_pg_connect", self._connect)):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 

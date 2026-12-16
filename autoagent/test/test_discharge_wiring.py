@@ -53,7 +53,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import daemon_cycle as dc  # noqa: E402 — autoagent dir pinned above
-from _pg_seal import seal_pg_reach, set_install_tree
+from _pg_seal import get_seam_owner, seal_pg_reach, set_install_tree
 from daemon_config import TierKnobs
 
 # The writer owns the cause-token→class map; the gate-invariance case compares the
@@ -228,11 +228,11 @@ def _index(rows: tuple[dict, ...] = STORED_ROWS) -> dict:
     # Two-part PG-less pattern (mirrors test_pg_pattern_intake): flip the
     # HAS_PG_PATTERN_READ gate — get_pattern_rows_by_agent returns None without it
     # — AND patch the reader with create=True, since _pg_read_pending_patterns is a
-    # CONDITIONAL import (daemon_cycle try-block alias, unbound when psycopg is
+    # CONDITIONAL import (pg_access try-block alias, unbound when psycopg is
     # absent, the CI condition). Every patch of it here is pure-mock and opens no
     # cursor, so this keeps the tests RUNNING PG-less rather than skipping.
-    with mock.patch.object(dc, "HAS_PG_PATTERN_READ", True), mock.patch.object(
-        dc, "_pg_read_pending_patterns", return_value=list(rows), create=True
+    with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), mock.patch.object(
+        dc.pg_access, "_pg_read_pending_patterns", return_value=list(rows), create=True
     ):
         return dc.get_pattern_rows_by_agent()
 
@@ -367,9 +367,9 @@ class CoverageResolutionTest(unittest.TestCase):
         # prefixed one; narrowing on the raw string would silently drop them.
         bare_rows = [_row(999, "dev-react", _BUDGET_CORE)]
         with mock.patch.object(
-            dc, "HAS_PG_PATTERN_READ", True
+            dc.pg_access, "HAS_PG_PATTERN_READ", True
         ), mock.patch.object(
-            dc, "_pg_read_pending_patterns", return_value=bare_rows, create=True
+            dc.pg_access, "_pg_read_pending_patterns", return_value=bare_rows, create=True
         ):
             idx = dc.get_pattern_rows_by_agent()
         covered = dc.find_covered_pattern_rows(
@@ -393,9 +393,9 @@ class DischargeStageTest(unittest.TestCase):
 
         def _fake_discharge(row_id: int, reason: str):
             self.calls.append((row_id, reason))
-            outcome = self.outcomes.get(row_id, dc.DISCHARGE_APPLIED)
-            return dc.DischargeResult(
-                outcome, row_id if outcome == dc.DISCHARGE_APPLIED else None
+            outcome = self.outcomes.get(row_id, dc.pg_access.DISCHARGE_APPLIED)
+            return dc.pg_access.DischargeResult(
+                outcome, row_id if outcome == dc.pg_access.DISCHARGE_APPLIED else None
             )
 
         _EMITTED.clear()
@@ -412,7 +412,7 @@ class DischargeStageTest(unittest.TestCase):
                 ),
             ),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -512,7 +512,7 @@ class DischargeStageTest(unittest.TestCase):
         self.assertEqual(empty.would_discharge, [])
 
     def test_when_transition_call_fails_then_it_is_reported_as_failed(self):
-        self.outcomes = {103: dc.DISCHARGE_FAILED}
+        self.outcomes = {103: dc.pg_access.DISCHARGE_FAILED}
         report, err = self._run([(11, 103), (14, 101)])
         self.assertEqual(report.failed, [103])
         self.assertEqual(report.discharged, [101])
@@ -521,7 +521,7 @@ class DischargeStageTest(unittest.TestCase):
     def test_when_row_turns_terminal_between_read_and_update_then_not_matched_not_failed(self):
         # The SQL terminal guard's race answer — distinct from a row the intake
         # read already dropped, which never reaches the update.
-        self.outcomes = {103: dc.DISCHARGE_NOT_MATCHED}
+        self.outcomes = {103: dc.pg_access.DISCHARGE_NOT_MATCHED}
         report, _ = self._run([(11, 103)])
         self.assertEqual(report.failed, [])
         self.assertEqual(report.discharged, [])
@@ -559,7 +559,7 @@ class DischargeCycleWiringTest(unittest.TestCase):
             ("_fetch_applied_for_discharge", lambda: [(11, 103), (12, None)]),
             ("_pg_discharge_learning_pattern", self._record_discharge),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         # Knobs load at import from this install's daemon-config.json → pin all unset.
@@ -575,7 +575,7 @@ class DischargeCycleWiringTest(unittest.TestCase):
 
     def _record_discharge(self, row_id: int, reason: str):
         self.discharged.append(row_id)
-        return dc.DischargeResult(dc.DISCHARGE_APPLIED, row_id)
+        return dc.pg_access.DischargeResult(dc.pg_access.DISCHARGE_APPLIED, row_id)
 
     def test_when_a_writing_cycle_runs_then_the_linked_row_discharges(self):
         with _capture_stderr():

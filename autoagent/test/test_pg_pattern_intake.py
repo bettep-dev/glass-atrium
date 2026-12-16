@@ -58,7 +58,7 @@ if str(_AUTOAGENT_DIR) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _pg_seal import get_ephemeral_connection, seal_pg_reach, set_install_tree
+from _pg_seal import get_ephemeral_connection, get_seam_owner, seal_pg_reach, set_install_tree
 
 _IMPORT_ERROR = SimpleNamespace(pgdw=None, dc=None)
 try:
@@ -380,9 +380,9 @@ class TestIntakeRosterAlias(unittest.TestCase):
             for stem in stems:
                 (agents_dir / f"{stem}.md").write_text("probe", encoding="utf-8")
             patchers = (
-                mock.patch.object(dc, "HAS_PG_PATTERN_READ", True),
+                mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True),
                 mock.patch.object(
-                    dc, "_pg_read_pending_patterns", lambda: rows, create=True
+                    dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
                     dc,
@@ -466,7 +466,7 @@ class _RosterDropHarness(unittest.TestCase):
             ("_invoke_pg_helper", lambda _envelope: True),
             ("_pg_put_learning_pattern_status", self._record_move),
         ):
-            patcher = mock.patch.object(dc, name, value, create=True)
+            patcher = mock.patch.object(get_seam_owner(name), name, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -512,7 +512,7 @@ class TestRosterMismatchMovesRowDormant(_RosterDropHarness):
 
     def test_when_the_move_never_completes_then_it_is_reported_loudly(self) -> None:
         self.rows = [_intake_row("bug-fix", row_id=950021)]
-        self.move_outcome = dc.TRANSITION_FAILED
+        self.move_outcome = dc.pg_access.TRANSITION_FAILED
         stderr_text = self._read(("glass-atrium-dev-python",), live=True)
         self.assertIn("WARN: roster mismatch", stderr_text)
         self.assertIn("learning_log id=950021", stderr_text)
