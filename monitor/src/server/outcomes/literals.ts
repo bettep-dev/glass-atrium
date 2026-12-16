@@ -2,10 +2,13 @@
 // surface reads, and the normalizers that coerce a ::text-cast column value to
 // them.
 
+import { TASK_TYPES } from "../task-types.js";
 import type {
+  OutcomeConfidenceLiteral,
   OutcomeDowngradeOrigin,
   OutcomeGraderVerdict,
   OutcomeResultLiteral,
+  OutcomeTaskType,
 } from "../types/outcomes.js";
 
 export const ALLOWED_RESULTS: ReadonlySet<OutcomeResultLiteral> = new Set<OutcomeResultLiteral>([
@@ -15,6 +18,12 @@ export const ALLOWED_RESULTS: ReadonlySet<OutcomeResultLiteral> = new Set<Outcom
   "needs_context",
   "fail",
 ]);
+
+// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
+export const ALLOWED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>(TASK_TYPES);
+
+export const ALLOWED_CONFIDENCES: ReadonlySet<OutcomeConfidenceLiteral> =
+  new Set<OutcomeConfidenceLiteral>(["high", "medium", "low"]);
 
 // the only result with a close marker defined — because it is the bucket that means open items.
 export const CLOSABLE_RESULT: OutcomeResultLiteral = "done_with_concerns";
