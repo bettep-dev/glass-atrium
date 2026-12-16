@@ -15,7 +15,7 @@ interface CountRow {
 }
 
 // Search hit + its revision lineage → the FE collapses revisions of one document into one row.
-// ponytail: route-local until SearchClaudedDocHit in types/clauded-docs.ts carries both fields.
+// ponytail: kept in this module until SearchClaudedDocHit in types/clauded-docs.ts carries both fields.
 export interface SearchClaudedDocChainHit extends SearchClaudedDocHit {
   supersedes_id: number | null;
   chain_root_id: number;
