@@ -159,6 +159,10 @@ monitor/
 │   │   ├── parse-errors.ts     # daily turn-parse error ratio (gap-filled days)
 │   │   ├── turn-stats.ts       # stop_reason distribution + num_turns aggregates
 │   │   └── kpi.ts              # top KPI band figures
+│   ├── telemetry/              # activation telemetry backend
+│   │   ├── activation-insert.ts # the INSERT of one core.skill_activations row
+│   │   ├── activation-list.ts  # list read: page of rows, summary counts, false-positive distribution
+│   │   └── values.ts           # the two converters of these rows (not the shared db-values ones)
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
