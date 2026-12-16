@@ -238,3 +238,26 @@ PY
     return 1
   }
 }
+
+@test "a turn start beyond the cap still records each subagent file's row" {
+  make_two_turns "${CT_TMP}/turns.jsonl"
+  mkdir -p "${CT_TMP}/turns/subagents"
+  jq -nc '{type: "assistant", message: {role: "assistant", id: "m-sub", model: "claude-opus-4-8",
+    usage: {input_tokens: 300, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0}}}' \
+    >"${CT_TMP}/turns/subagents/agent-x.jsonl"
+
+  run_parser "${CT_TMP}/turns.jsonl" 200
+  [ "${status}" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  [ "$(main_field parse_error)" = "True" ] || {
+    echo "${output}"
+    return 1
+  }
+  printf '%s\n' "${output}" | jq -e 'select(.kind == "subagent" and .dedup_key == "x" and .input_tokens == 300)' >/dev/null || {
+    echo "${output}"
+    return 1
+  }
+}

@@ -346,11 +346,6 @@ except OSError as exc:
 if reader.size == 0:
     fail("empty transcript", "empty transcript: %s" % xpath)
     sys.exit(0)
-if reader.capped:
-    # Sum so far covers only part of the turn → no row may carry it as the turn total.
-    fail("turn start beyond read cap", "turn_start_beyond_read_cap:%d" % read_cap)
-    sys.exit(0)
-
 main_count = acc[4]
 last_model = acc[5]
 last_stop_reason = acc[6]
@@ -369,7 +364,11 @@ if not turn_uuid:
 # clean zero-row (parse_error=false) so the row still fires for session-presence
 # tracking but reports no fake cost. Keyed by the boundary uuid so a multi-fire
 # on the same no-LLM turn UPSERTs one row instead of inserting duplicates.
-if main_count == 0:
+# A capped read covers only part of the turn → a parse_error note instead, no
+# row carrying a partial sum; the subagent scan below still runs (whole files).
+if reader.capped:
+    fail("turn start beyond read cap", "turn_start_beyond_read_cap:%d" % read_cap)
+elif main_count == 0:
     emit({
         "date": date_v,
         "time": time_v,
