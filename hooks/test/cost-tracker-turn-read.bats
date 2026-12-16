@@ -76,7 +76,7 @@ teardown() {
 # Run the sliced parser. $1=transcript $2=read cap bytes (empty → the default cap).
 run_parser() {
   local body
-  body="$(sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" | sed -n "/python3 -c '/,/^' 2>/p" | sed '1d;$d')"
+  body="$(sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" | sed -n "/python3 -I -S -c '/,/^' 2>/p" | sed '1d;$d')"
   : >"${READ_LOG}"
   run env DATE="2026-12-16" TIME="01:00:00" SESSION_ID="sess-turn-read" \
     TRANSCRIPT_PATH="${1}" COST_TRACKER_TODAY="2026-12-16" COST_TRACKER_READ_CAP_BYTES="${2}" \
