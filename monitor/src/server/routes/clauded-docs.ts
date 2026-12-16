@@ -99,7 +99,7 @@ import {
   toDocGroups,
   toDocSummaries,
 } from "../clauded-docs/list-reads.js";
-import { BIGM_PROBE_SQL, buildSearchSql } from "../clauded-docs/search-sql.js";
+import { isBigmInstalled, loadSearchPage, toSearchHits } from "../clauded-docs/search-reads.js";
 import {
   assertPathInsideRoot,
   computeHtmlPath,
@@ -144,7 +144,6 @@ import type {
   MoveGroupResponse,
   ReorderGroupBody,
   ReorderGroupResponse,
-  SearchClaudedDocHit,
   SearchClaudedDocsQuery,
   SearchClaudedDocsResponse,
   UngroupClaudedDocsBody,
@@ -173,38 +172,6 @@ const DEPRECATION_NOTICE_INCLUDE_ARCHIVED =
 // Slug-collision retry cap. With 1000 distinct documents sharing a 80-char
 // slug stem the entropy is exhausted; we surface 500 to ops.
 const SLUG_COLLISION_MAX_TRIES = 1000;
-
-// DB row shape
-
-interface CountRow {
-  total: bigint;
-}
-
-// Search hit + its revision lineage → the FE collapses revisions of one document into one row.
-// ponytail: route-local until SearchClaudedDocHit in types/clauded-docs.ts carries both fields.
-interface SearchClaudedDocChainHit extends SearchClaudedDocHit {
-  supersedes_id: number | null;
-  chain_root_id: number;
-}
-
-interface SearchHitDbRow {
-  id: bigint;
-  title: string;
-  author: string;
-  created_at: Date;
-  // list-row parity fields — same derivation as the handleList SELECT (drift guard):
-  //   - doc_status : ::text cast then DocStatusLiteral narrow
-  //   - audience   : raw nullable → computeResponseAudience(audience, formatFromPath(html_path))
-  //   - html_path  : extension → formatFromPath → DocFormatToken
-  doc_status: string;
-  audience: string | null;
-  html_path: string;
-  // ts_rank_cd weighted (title=A, author=B, body=D), normalization mode 32 (length-divided).
-  lexical_rank: number;
-  // pg_bigm bigm_similarity(indexable_text, q) — 0::float8 fallback when extension absent.
-  bigm_rank: number;
-  snippet: string;
-}
 
 // pg_bigm availability — detected once at startup, then immutable; detect before
 // route registration. null = not yet detected · true/false = detection result.
@@ -252,8 +219,7 @@ async function detectBigmExtensionOnce(app: FastifyInstance): Promise<void> {
 
   const prisma = getPrisma();
   try {
-    const rows = await prisma.$queryRaw<Array<{ present: number }>>(BIGM_PROBE_SQL);
-    const present = rows.length > 0;
+    const present = await isBigmInstalled(prisma);
     bigmEnabledState = present;
     if (present) {
       app.log.info(
@@ -1737,56 +1703,22 @@ async function handleSearch(
   const includeArchived = parseBooleanParam(request.query.include_archived);
   const excludeArchived = !includeArchived;
 
-  // Assemble the SQL bundle — buildSearchSql encapsulates the weight expression + pg_bigm branch.
   // bigmEnabled is the startup one-time detection result — same value every request.
   const bigmEnabled = isBigmEnabled();
-  const { rowsSql, countSql } = buildSearchSql({
-    q,
-    limit,
-    offset,
-    bigmEnabled,
-    excludeArchived,
-  });
 
   const prisma = getPrisma();
   try {
-    const [hits, countRows] = await Promise.all([
-      prisma.$queryRaw<SearchHitDbRow[]>(rowsSql),
-      prisma.$queryRaw<CountRow[]>(countSql),
-    ]);
-
-    const totalRow = countRows[0];
-    if (totalRow === undefined) {
-      throw new Error("count query returned no row");
-    }
-    const total = bigintToNumber(totalRow.total);
-    const chainLinks = await getChainLinks(prisma, hits.map((hit) => hit.id));
-
-    const rows: SearchClaudedDocChainHit[] = hits.flatMap((hit) => {
-      const id = bigintToNumber(hit.id);
-      const link = chainLinks.get(id);
-      // Response `rank` = lexical + bigm sum — FE uses it as the sort key. Both
-      // components being 0 (no match) is unreachable (already filtered by WHERE).
-      const combinedRank = hit.lexical_rank + hit.bigm_rank;
-      return [
-        {
-          id,
-          title: hit.title,
-          author: hit.author,
-          created_at: hit.created_at.toISOString(),
-          rank: combinedRank,
-          // a hit whose lineage walk found no root (deleted mid-read) stands alone
-          supersedes_id: link?.supersedesId ?? null,
-          chain_root_id: link?.rootId ?? id,
-          snippet: hit.snippet,
-          // list-row parity fields — same derivation as the handleList SELECT, so
-          // status toggle · agent badge · audience filter all work in search mode too.
-          doc_status: normalizeStoredStage(hit.doc_status) ?? INITIAL_DOC_STAGE,
-          audience: computeResponseAudience(hit.audience, formatFromPath(hit.html_path)),
-          format: formatFromPath(hit.html_path),
-        },
-      ];
+    const page = await loadSearchPage(prisma, {
+      q,
+      limit,
+      offset,
+      bigmEnabled,
+      excludeArchived,
     });
+    const total = bigintToNumber(page.total);
+    const chainLinks = await getChainLinks(prisma, page.hits.map((hit) => hit.id));
+
+    const rows = toSearchHits(page.hits, chainLinks);
 
     request.log.info(
       {

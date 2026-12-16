@@ -12,7 +12,7 @@
 //
 // Safety:
 //   - All user input is bound via Prisma.sql tagged templates — no string concatenation (LLM05 defense)
-//   - This module only assembles Prisma.Sql instances — execution is the route layer's job
+//   - This module only assembles Prisma.Sql instances — execution is the job of search-reads.ts
 
 import { Prisma } from "../../generated/prisma/client.js";
 
