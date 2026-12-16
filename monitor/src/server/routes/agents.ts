@@ -1,18 +1,14 @@
-// Agents API: read-only endpoints feeding the agent-performance detail screen
-// over core.outcomes + core.agent_events. All queries via $queryRaw template-tag
-// (Prisma parameter binding → no injection). Result/task_type columns are cast
-// ::text so IN-list literals skip server-side enum binding (query stays portable).
+// Agents API: the endpoints feeding the agent-performance detail screen, plus the
+// DEV-agent DELETE. This file registers the routes and holds the request
+// handlers: query-param parsing, the day window, the log line, the HTTP status
+// and the response envelope. The queries over core.outcomes + core.agent_events
+// and their row mapping live in ../agents/ (outcome-stats, event-stats, summary,
+// failure-reasons); the DELETE child-process side in lifecycle-cli and
+// delete-request.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma } from "../../generated/prisma/client.js";
-import {
-  buildAgentMembershipFilter,
-  invalidateAgentRegistryCache,
-  loadAgentRegistry,
-  loadCanonicalAgentKeys,
-} from "../agents/registry.js";
-import { loadAgentCircuitBreakerSnapshot } from "../agents/circuit-breaker.js";
-import { bigintToNumber, decimalToNumber, formatDateOnly } from "../agents/db-values.js";
+import { buildAgentMembershipFilter, invalidateAgentRegistryCache } from "../agents/registry.js";
+import { formatDateOnly } from "../agents/db-values.js";
 import {
   buildDeleteCommitArgv,
   buildDeletePreviewArgv,
@@ -23,6 +19,8 @@ import {
   RECONCILE_SKILL,
   validateDeleteRequest,
 } from "../agents/delete-request.js";
+import { loadBudgetOverages, loadLatency, loadLifecycleStats } from "../agents/event-stats.js";
+import { loadFailureReasons } from "../agents/failure-reasons.js";
 import {
   CLI_EXIT_HALT,
   CLI_EXIT_OK,
@@ -42,12 +40,13 @@ import {
   loadRevisionDistribution,
   loadSuccessRate,
 } from "../agents/outcome-stats.js";
+import { loadSummary } from "../agents/summary.js";
 import { getPrisma } from "../db.js";
 import type { AuditChangeCarrier } from "../middleware/audit-log.js";
 import { respondDbFailure } from "../db-failure.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
-import { buildDayWindow, buildWindowFilter, computeBucketTzToday } from "../timezone.js";
+import { buildDayWindow, computeBucketTzToday } from "../timezone.js";
 import type {
   AgentMutationErrorBody,
   AgentMutationInternalBody,
@@ -56,27 +55,20 @@ import type {
   DeleteAgentResponse,
 } from "../types/agents.js";
 import type {
-  AgentBudgetOverageRow,
   AgentBudgetOveragesResponse,
   AgentFailurePatternsResponse,
-  AgentFailureReasonCategory,
   AgentFailureReasonResultType,
-  AgentFailureReasonRow,
   AgentFailureReasonsResponse,
-  AgentLatencyItem,
   AgentLatencyResponse,
   AgentLifecycleStatsResponse,
-  AgentLifecycleStatsRow,
   AgentReviewFlagByAgentResponse,
   AgentReviewFlagTimeseriesResponse,
   AgentRevisionDistributionResponse,
   AgentsErrorBody,
   AgentsWindowDays,
   AgentSuccessRateResponse,
-  AgentSummaryItem,
   AgentSummaryResponse,
   AgentSummarySortKey,
-  AgentSummaryStatus,
 } from "../types/agents.js";
 
 // Why fixed allowlist: prevents arbitrary INTERVAL injection through query param.
@@ -124,89 +116,6 @@ const FAILURE_REASONS_RESULT_DEFAULT: AgentFailureReasonResultType = "fail";
 const ALLOWED_FAILURE_RESULT_TYPES: ReadonlySet<AgentFailureReasonResultType> =
   new Set<AgentFailureReasonResultType>(["fail", "blocked"]);
 
-// Status-bucket cutoffs in ms.
-const STATUS_ACTIVE_MS = 24 * 3_600_000; // 24h
-const STATUS_IDLE_MS = 7 * 24 * 3_600_000; // 7d
-
-// Keyword-classification table — first-match-wins by array order, so most-specific
-// failure modes come first (a hint with both "context" and "timeout" → context_overflow).
-// Unmatched → implicit 'other'. Hard-coded because the keyword catalog IS the policy.
-const FAILURE_KEYWORDS: ReadonlyArray<{
-  category: Exclude<AgentFailureReasonCategory, "other">;
-  keywords: ReadonlyArray<string>;
-}> = [
-  { category: "context_overflow", keywords: ["context", "token limit", "초과", "context window"] },
-  { category: "rate_limit", keywords: ["rate limit", "429", "quota"] },
-  { category: "api_timeout", keywords: ["timeout", "타임아웃", "504", "deadline exceeded"] },
-  { category: "parse_error", keywords: ["parse", "json", "구문", "syntax"] },
-  { category: "tool_failure", keywords: ["tool", "mcp", "exec", "execfile"] },
-];
-
-// DB row shapes
-
-interface LifecycleStatsDbRow {
-  agent_type: string;
-  start_count: bigint;
-  stop_count: bigint;
-  completed_count: bigint;
-  avg_duration_sec: Prisma.Decimal | null;
-  p95_duration_sec: Prisma.Decimal | null;
-  max_duration_sec: Prisma.Decimal | null;
-}
-
-// /budget-overages: per-agent_type tool_use-budget crossing rollup over the
-// raw-SQL core.budget_overages table (outside schema.prisma). max_crossed_pct is
-// already an integer column; COUNT casts to bigint.
-interface BudgetOverageDbRow {
-  agent_type: string;
-  overage_count: bigint;
-  max_crossed_pct: number;
-  latest_ts: Date;
-}
-
-// /summary: per-agent runs / success / last_run_at / last_result.
-// denom_count = done+dwc+blocked+fail (matrix semantics — needs_context excluded).
-interface SummaryOutcomeDbRow {
-  agent: string;
-  runs: bigint;
-  success_count: bigint;
-  denom_count: bigint;
-  needs_context_count: bigint;
-  last_run_at: Date;
-  last_result: string;
-}
-
-// /summary: per-agent_type p95_ms via Start↔Stop pairing on agent_events.
-interface SummaryLatencyDbRow {
-  agent_type: string;
-  p95_ms: Prisma.Decimal | null;
-}
-
-// Per-agent_type SubagentStart count — spawn frequency, distinct from the
-// outcomes-derived `runs` (spawn vs outcome emit).
-interface SummaryInvocationsDbRow {
-  agent_type: string;
-  invocations: bigint;
-}
-
-// /latency: per-agent_type P50/P95/P99 via Start↔Stop pairing.
-interface LatencyDbRow {
-  agent_type: string;
-  p50_ms: Prisma.Decimal | null;
-  p95_ms: Prisma.Decimal | null;
-  p99_ms: Prisma.Decimal | null;
-}
-
-// /failure-reasons: per-breakage classification signals. concerns[] + summary
-// carry the populated cause text (directive_hint is near-always NULL on breakage
-// rows — classifying on it alone left the breakdown 100% 'other'). Pulled raw
-// (one row per breakage) because the keyword table is JS-side.
-interface FailureReasonDbRow {
-  directive_hint: string | null;
-  concerns: string[] | null;
-  summary: string;
-}
-
 export async function registerAgentsRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/agents/success-rate", handleSuccessRate);
   app.get("/api/agents/revision-distribution", handleRevisionDistribution);
@@ -248,24 +157,10 @@ async function handleBudgetOverages(
   const dayWindow = buildDayWindow(computeBucketTzToday(new Date()), days);
   const prisma = getPrisma();
   try {
-    // NULL agent_type rows (sidecar recovery miss) can't map to a summary row →
-    // excluded. Grouped per agent_type so the FE keys the badge by agent_id
-    // (agent_type == agent_id == agent_name in the current convention).
-    const rows = await prisma.$queryRaw<BudgetOverageDbRow[]>`
-      SELECT
-        agent_type,
-        COUNT(*)::bigint    AS overage_count,
-        MAX(crossed_pct)    AS max_crossed_pct,
-        MAX(ts)             AS latest_ts
-      FROM core.budget_overages
-      WHERE ${buildWindowFilter(Prisma.sql`ts`, dayWindow)}
-        AND agent_type IS NOT NULL
-      GROUP BY agent_type
-      ORDER BY overage_count DESC
-    `;
+    const rows = await loadBudgetOverages(prisma, dayWindow);
 
     const payload: AgentBudgetOveragesResponse = {
-      rows: rows.map(mapBudgetOverageRow),
+      rows,
       days,
       fetched_at: new Date().toISOString(),
     };
@@ -278,15 +173,6 @@ async function handleBudgetOverages(
   } catch (error) {
     return failWithDb(request, reply, "/api/agents/budget-overages", error);
   }
-}
-
-function mapBudgetOverageRow(row: BudgetOverageDbRow): AgentBudgetOverageRow {
-  return {
-    agent_type: row.agent_type,
-    overage_count: bigintToNumber(row.overage_count),
-    max_crossed_pct: Number(row.max_crossed_pct),
-    latest_ts: row.latest_ts.toISOString(),
-  };
 }
 
 // GET /api/agents/success-rate?days={7|30|90}
@@ -467,90 +353,7 @@ async function handleLifecycleStats(
   const dayWindow = buildDayWindow(computeBucketTzToday(new Date()), days);
   const prisma = getPrisma();
   try {
-    // CTE strategy:
-    //   per_agent_id: pair MIN(Start) ↔ MAX(Stop) per agent_id, keeping rows that
-    //                 have both events (HAVING). Orphan starts (no matching Stop)
-    //                 are excluded from duration math but counted in start_count.
-    //   per_type: aggregate Start/Stop/completed counts per agent_type independently
-    //             of the pairing CTE, so orphan starts still increment start_count.
-    //   Final SELECT joins the two for per-agent_type roll-up.
-    // PERCENTILE_CONT(0.95) returns double precision; cast to numeric for the
-    // shared decimalToNumber helper.
-    // Canonical-membership gate (registry SoT) — applied to BOTH source CTEs that
-    // read raw core.agent_events (per_agent_id feeds the duration percentiles,
-    // per_type_counts feeds start_count/stop_count) so start_count cannot diverge
-    // from the duration stats. The derived per_type_durations inherits the gate
-    // (reads FROM per_agent_id) and the final `LEFT JOIN per_type_durations d ON
-    // d.agent_type = c.agent_type` stays ungated (a safe roll-up — a predicate in
-    // that ON clause is not needed). columnRef = agent_type; fail-opens on an
-    // empty registry.
-    const agentMembershipFilter = buildAgentMembershipFilter(
-      await loadCanonicalAgentKeys(),
-      Prisma.sql`agent_type`,
-    );
-    const rows = await prisma.$queryRaw<LifecycleStatsDbRow[]>`
-      WITH per_agent_id AS (
-        SELECT
-          agent_type,
-          agent_id,
-          EXTRACT(EPOCH FROM (
-            MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop')
-            - MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart')
-          )) AS duration_sec
-        FROM core.agent_events
-        WHERE ${buildWindowFilter(Prisma.sql`event_ts`, dayWindow)}
-          ${agentMembershipFilter}
-        GROUP BY agent_type, agent_id
-        HAVING
-          MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart') IS NOT NULL
-          AND MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop') IS NOT NULL
-      ),
-      per_type_counts AS (
-        SELECT
-          agent_type,
-          COUNT(*) FILTER (WHERE event_name = 'SubagentStart')::bigint AS start_count,
-          COUNT(*) FILTER (WHERE event_name = 'SubagentStop')::bigint  AS stop_count
-        FROM core.agent_events
-        WHERE ${buildWindowFilter(Prisma.sql`event_ts`, dayWindow)}
-          ${agentMembershipFilter}
-        GROUP BY agent_type
-      ),
-      per_type_durations AS (
-        SELECT
-          agent_type,
-          COUNT(*)::bigint                                                       AS completed_count,
-          AVG(duration_sec)::numeric(12,3)                                       AS avg_duration_sec,
-          PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_sec)::numeric(12,3) AS p95_duration_sec,
-          MAX(duration_sec)::numeric(12,3)                                       AS max_duration_sec
-        FROM per_agent_id
-        WHERE duration_sec IS NOT NULL AND duration_sec >= 0
-        GROUP BY agent_type
-      )
-      SELECT
-        c.agent_type,
-        c.start_count,
-        c.stop_count,
-        COALESCE(d.completed_count, 0)::bigint AS completed_count,
-        d.avg_duration_sec,
-        d.p95_duration_sec,
-        d.max_duration_sec
-      FROM per_type_counts c
-      LEFT JOIN per_type_durations d ON d.agent_type = c.agent_type
-      ORDER BY c.start_count DESC, c.agent_type ASC
-    `;
-
-    const mapped: AgentLifecycleStatsRow[] = rows.map((row) => ({
-      agent_type: row.agent_type,
-      start_count: bigintToNumber(row.start_count),
-      stop_count: bigintToNumber(row.stop_count),
-      completed_count: bigintToNumber(row.completed_count),
-      avg_duration_sec:
-        row.avg_duration_sec === null ? null : decimalToNumber(row.avg_duration_sec),
-      p95_duration_sec:
-        row.p95_duration_sec === null ? null : decimalToNumber(row.p95_duration_sec),
-      max_duration_sec:
-        row.max_duration_sec === null ? null : decimalToNumber(row.max_duration_sec),
-    }));
+    const mapped = await loadLifecycleStats(prisma, dayWindow);
 
     request.log.info(
       {
@@ -610,138 +413,12 @@ async function handleSummary(
   const dayWindow = buildDayWindow(computeBucketTzToday(new Date()), days);
   const prisma = getPrisma();
   try {
-    // 4-way parallel (independent fetches) — outcomes-side aggregates +
-    // agent_events latency + agent_events invocation count + registry.
-    // The outcome side drives the agent set (agent NAME column); latency +
-    // invocations join by agent_type back to that name (existing lifecycle-stats
-    // convention). DISTINCT ON yields the latest outcome per agent for
-    // last_result/last_run_at. Registry maps agent name → compatibility metadata;
-    // a missing/corrupt registry yields an empty Map → all agents get
-    // compatibility = null (backwards-compat).
-    const [outcomeRows, latencyRows, invocationsRows, registryEntries] = await Promise.all([
-      prisma.$queryRaw<SummaryOutcomeDbRow[]>`
-        WITH last_per_agent AS (
-          SELECT DISTINCT ON (agent)
-            agent,
-            record_ts AS last_run_at,
-            result::text AS last_result
-          FROM core.outcomes
-          WHERE ${buildWindowFilter(Prisma.sql`record_ts`, dayWindow)}
-          ORDER BY agent, record_ts DESC
-        ),
-        rollup AS (
-          SELECT
-            agent,
-            COUNT(*)::bigint                                              AS runs,
-            COUNT(*) FILTER (
-              WHERE result::text IN ('done', 'done_with_concerns')
-            )::bigint                                                     AS success_count,
-            COUNT(*) FILTER (
-              WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
-            )::bigint                                                     AS denom_count,
-            COUNT(*) FILTER (
-              WHERE result::text = 'needs_context'
-            )::bigint                                                     AS needs_context_count
-          FROM core.outcomes
-          WHERE ${buildWindowFilter(Prisma.sql`record_ts`, dayWindow)}
-          GROUP BY agent
-        )
-        SELECT
-          r.agent,
-          r.runs,
-          r.success_count,
-          r.denom_count,
-          r.needs_context_count,
-          l.last_run_at,
-          l.last_result
-        FROM rollup r
-        JOIN last_per_agent l ON l.agent = r.agent
-      `,
-      prisma.$queryRaw<SummaryLatencyDbRow[]>`
-        WITH paired AS (
-          SELECT
-            agent_type,
-            EXTRACT(EPOCH FROM (
-              MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop')
-              - MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart')
-            )) * 1000.0 AS duration_ms
-          FROM core.agent_events
-          WHERE ${buildWindowFilter(Prisma.sql`event_ts`, dayWindow)}
-          GROUP BY agent_type, agent_id
-          HAVING
-            MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart') IS NOT NULL
-            AND MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop') IS NOT NULL
-        )
-        SELECT
-          agent_type,
-          PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms)::numeric(14,3) AS p95_ms
-        FROM paired
-        WHERE duration_ms IS NOT NULL AND duration_ms >= 0
-        GROUP BY agent_type
-      `,
-      // SubagentStart count = spawn frequency — a signal distinct from the
-      // outcomes-derived `runs` (outcome emit frequency). Feeds low-utilization
-      // agent triage. Index: agent_events_type_ts_idx (agent_type, event_ts).
-      // Orphan Stops excluded (Start only) — matches the invocation-count definition.
-      prisma.$queryRaw<SummaryInvocationsDbRow[]>`
-        SELECT
-          agent_type,
-          COUNT(*)::bigint AS invocations
-        FROM core.agent_events
-        WHERE ${buildWindowFilter(Prisma.sql`event_ts`, dayWindow)}
-          AND event_name = 'SubagentStart'
-        GROUP BY agent_type
-      `,
-      loadAgentRegistry(),
-    ]);
-
-    // Looked up FORWARD from registry names — the on-disk key is a lossy
-    // transform of the agent name, so a listing cannot be reversed into names.
-    const circuitBreaker = await loadAgentCircuitBreakerSnapshot(
-      Array.from(registryEntries.keys()),
-    );
-
-    // Index latency by agent_type (matches outcomes.agent semantically — both
-    // hold the agent NAME string).
-    const p95ByAgent = new Map<string, number | null>();
-    for (const row of latencyRows) {
-      p95ByAgent.set(
-        row.agent_type,
-        row.p95_ms === null ? null : Math.round(decimalToNumber(row.p95_ms)),
-      );
-    }
-
-    // agent_type → SubagentStart count lookup.
-    // Map miss = outcomes-only agent (e.g., orchestrator emits outcomes but
-    // is not a SubagentStart target) → null per type contract (informational).
-    const invocationsByAgent = buildInvocationsMap(invocationsRows);
-
-    const now = Date.now();
-    const items: AgentSummaryItem[] = outcomeRows.map((row) => ({
-      ...rowToSummaryItem(row, {
-        now,
-        p95ByAgent,
-        invocationsByAgent,
-        compatibility: registryEntries.get(row.agent)?.compatibility ?? null,
-        description: registryEntries.get(row.agent)?.description ?? null,
-        dualPhase: registryEntries.get(row.agent)?.dual_phase ?? false,
-        origin: registryEntries.get(row.agent)?.origin ?? null,
-      }),
-      circuit_breaker: circuitBreaker.states.get(row.agent) ?? null,
-    }));
-
-    // Canonical-membership filter — show only Atrium-system agents (registry SoT).
-    // Applied BEFORE sort+slice so LIMIT operates on canonical rows. Fail-soft:
-    // an empty registry (read/parse failure) skips the predicate (fail-open).
-    const canonicalItems =
-      registryEntries.size === 0
-        ? items
-        : items.filter((item) => registryEntries.has(item.agent_name));
-
-    // Sort + limit per `order` allowlist. Tiebreaker on agent_name keeps output
-    // deterministic across pagination (FE depends on stable order for diff highlighting).
-    const sorted = sortSummaryItems(canonicalItems, order);
-    const limited = sorted.slice(0, limit);
+    const {
+      agents: limited,
+      totalAgents,
+      circuitBreaker,
+      asOfMs: now,
+    } = await loadSummary(prisma, dayWindow, order, limit);
 
     const periodEnd = formatDateOnly(new Date(now));
     const periodStart = formatDateOnly(new Date(now - days * 86_400_000));
@@ -752,7 +429,7 @@ async function handleSummary(
         days,
         order,
         limit,
-        totalAgents: canonicalItems.length,
+        totalAgents,
         returned: limited.length,
         durationMs: Date.now() - start,
       },
@@ -762,134 +439,18 @@ async function handleSummary(
       agents: limited,
       meta: {
         days,
-        total_agents: canonicalItems.length,
+        total_agents: totalAgents,
         period_start: periodStart,
         period_end: periodEnd,
         // honesty flag — cost attribution is unavailable (see handler note above).
         cost_attribution: "unavailable",
-        circuit_breaker: circuitBreaker.summary,
+        circuit_breaker: circuitBreaker,
       },
       fetched_at: new Date().toISOString(),
     };
   } catch (error) {
     return failWithDb(request, reply, "/api/agents/summary", error);
   }
-}
-
-function classifySummaryStatus(
-  lastRunAtMs: number,
-  lastResult: string,
-  nowMs: number,
-): AgentSummaryStatus {
-  const ageMs = nowMs - lastRunAtMs;
-  // status semantics: 24h → active, 24h-7d → idle, > 7d → inactive,
-  // most-recent fail → error overrides above.
-  if (lastResult === "fail") {
-    return "error";
-  }
-  if (ageMs <= STATUS_ACTIVE_MS) {
-    return "active";
-  }
-  if (ageMs <= STATUS_IDLE_MS) {
-    return "idle";
-  }
-  return "inactive";
-}
-
-// Test-visible — invocation count lookup builder.
-// Map miss = outcomes-only agent (orchestrator etc.) → caller emits null.
-export function buildInvocationsMap(
-  rows: ReadonlyArray<SummaryInvocationsDbRow>,
-): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const row of rows) {
-    map.set(row.agent_type, bigintToNumber(row.invocations));
-  }
-  return map;
-}
-
-// Per-row projection — context bag avoids 6-param signature. Test-visible export.
-interface SummaryItemContext {
-  now: number;
-  p95ByAgent: ReadonlyMap<string, number | null>;
-  invocationsByAgent: ReadonlyMap<string, number>;
-  compatibility: string | null;
-  description: string | null;
-  dualPhase: boolean;
-  origin: string | null;
-}
-
-export function rowToSummaryItem(
-  row: SummaryOutcomeDbRow,
-  ctx: SummaryItemContext,
-): Omit<AgentSummaryItem, "circuit_breaker"> {
-  const runs = bigintToNumber(row.runs);
-  const successCount = bigintToNumber(row.success_count);
-  const denomCount = bigintToNumber(row.denom_count);
-  // Matrix semantics — success/(done+dwc+blocked+fail); needs_context excluded
-  // from the denominator and surfaced as its own count.
-  const successPct = denomCount === 0 ? 0 : (successCount / denomCount) * 100;
-  // p95 lookup — null when agent has no Start/Stop pair in window.
-  const p95 = ctx.p95ByAgent.has(row.agent) ? (ctx.p95ByAgent.get(row.agent) ?? null) : null;
-  // invocations — Map miss = null (outcomes-only agent · informational).
-  const invocations = ctx.invocationsByAgent.has(row.agent)
-    ? (ctx.invocationsByAgent.get(row.agent) ?? null)
-    : null;
-  return {
-    // agent_id == agent_name in current cycle (outcomes uses NAME column).
-    // Schema migration with stable id will widen this contract.
-    agent_id: row.agent,
-    agent_name: row.agent,
-    runs,
-    // Round to 2 dp for stable JSON output.
-    success_pct: Math.round(successPct * 100) / 100,
-    needs_context_count: bigintToNumber(row.needs_context_count),
-    // cost attribution unavailable — always null (see handleSummary note).
-    cost: null,
-    p95_ms: p95,
-    status: classifySummaryStatus(row.last_run_at.getTime(), row.last_result, ctx.now),
-    last_run_at: row.last_run_at.toISOString(),
-    compatibility: ctx.compatibility,
-    description: ctx.description,
-    dual_phase: ctx.dualPhase,
-    origin: ctx.origin,
-    invocations,
-    invocations_30d: invocations,
-  };
-}
-
-function sortSummaryItems(
-  items: ReadonlyArray<AgentSummaryItem>,
-  order: AgentSummarySortKey,
-): AgentSummaryItem[] {
-  // Sort key allowlist: order is one of {name, runs, success, p95}. Ascending
-  // localeCompare for name; descending for runs/success (higher = more
-  // interesting); ascending for p95 (lower = faster). Null p95 sinks regardless.
-  const copy = [...items];
-  switch (order) {
-    case "name":
-      copy.sort((a, b) => a.agent_name.localeCompare(b.agent_name));
-      break;
-    case "runs":
-      copy.sort((a, b) => b.runs - a.runs || a.agent_name.localeCompare(b.agent_name));
-      break;
-    case "success":
-      copy.sort(
-        (a, b) => b.success_pct - a.success_pct || a.agent_name.localeCompare(b.agent_name),
-      );
-      break;
-    case "p95":
-      copy.sort((a, b) => {
-        const aP = a.p95_ms;
-        const bP = b.p95_ms;
-        if (aP === null && bP === null) return a.agent_name.localeCompare(b.agent_name);
-        if (aP === null) return 1; // nulls sink
-        if (bP === null) return -1;
-        return aP - bP || a.agent_name.localeCompare(b.agent_name);
-      });
-      break;
-  }
-  return copy;
 }
 
 // GET /api/agents/latency?days={1-30} — P50/P95/P99 via Start↔Stop pairing.
@@ -911,55 +472,7 @@ async function handleLatency(
   const dayWindow = buildDayWindow(computeBucketTzToday(new Date()), days);
   const prisma = getPrisma();
   try {
-    // Canonical-membership gate (registry SoT) — filter raw core.agent_events by
-    // agent_type BEFORE the Start↔Stop pairing so non-registry spawn noise
-    // (general-purpose, Explore, plugin agents, sentinels) cannot skew the
-    // percentile buckets. Single gate point — the outer SELECT ... FROM paired
-    // needs no predicate. columnRef = agent_type; fail-opens on an empty registry.
-    const agentMembershipFilter = buildAgentMembershipFilter(
-      await loadCanonicalAgentKeys(),
-      Prisma.sql`agent_type`,
-    );
-    // Pairing CTE same as lifecycle-stats — but now compute three percentiles
-    // in one pass. duration_ms is float (epoch * 1000); cast to numeric so the
-    // shared decimalToNumber helper applies without precision loss.
-    const rows = await prisma.$queryRaw<LatencyDbRow[]>`
-      WITH paired AS (
-        SELECT
-          agent_type,
-          EXTRACT(EPOCH FROM (
-            MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop')
-            - MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart')
-          )) * 1000.0 AS duration_ms
-        FROM core.agent_events
-        WHERE ${buildWindowFilter(Prisma.sql`event_ts`, dayWindow)}
-          ${agentMembershipFilter}
-        GROUP BY agent_type, agent_id
-        HAVING
-          MIN(event_ts) FILTER (WHERE event_name = 'SubagentStart') IS NOT NULL
-          AND MAX(event_ts) FILTER (WHERE event_name = 'SubagentStop') IS NOT NULL
-      )
-      SELECT
-        agent_type,
-        PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY duration_ms)::numeric(14,3) AS p50_ms,
-        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms)::numeric(14,3) AS p95_ms,
-        PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY duration_ms)::numeric(14,3) AS p99_ms
-      FROM paired
-      WHERE duration_ms IS NOT NULL AND duration_ms >= 0
-      GROUP BY agent_type
-      ORDER BY agent_type ASC
-    `;
-
-    const items: AgentLatencyItem[] = rows.map((row) => ({
-      // agent_id == agent_name (same convention as /summary).
-      agent_id: row.agent_type,
-      agent_name: row.agent_type,
-      // when pairing absent, percentile_cont returns NULL; emit null rather than
-      // substituting a default (default-value injection is banned).
-      p50_ms: row.p50_ms === null ? null : Math.round(decimalToNumber(row.p50_ms)),
-      p95_ms: row.p95_ms === null ? null : Math.round(decimalToNumber(row.p95_ms)),
-      p99_ms: row.p99_ms === null ? null : Math.round(decimalToNumber(row.p99_ms)),
-    }));
+    const items = await loadLatency(prisma, dayWindow);
 
     const now = Date.now();
     const periodEnd = formatDateOnly(new Date(now));
@@ -1037,50 +550,12 @@ async function handleFailureReasons(
   const dayWindow = buildDayWindow(computeBucketTzToday(new Date()), days);
   const prisma = getPrisma();
   try {
-    // Canonical-membership gate (registry SoT) — a non-registry `agent` query
-    // param yields an empty breakdown, so the cause analysis is registry-only.
-    // columnRef = default `agent`; fail-opens on an empty registry.
-    const agentMembershipFilter = buildAgentMembershipFilter(
-      await loadCanonicalAgentKeys(),
+    const { reasons, totalBreakages } = await loadFailureReasons(
+      prisma,
+      dayWindow,
+      agent,
+      resultType,
     );
-    // Pull the classification-signal columns — classification is JS-side because
-    // the keyword catalog lives there. result filter is parameterized to the
-    // allowlist-validated resultType (fail | blocked) — Prisma binds it as a
-    // value, so no result literal is interpolated into the SQL text.
-    const rows = await prisma.$queryRaw<FailureReasonDbRow[]>`
-      SELECT directive_hint, concerns, summary
-      FROM core.outcomes
-      WHERE ${buildWindowFilter(Prisma.sql`record_ts`, dayWindow)}
-        AND result::text = ${resultType}
-        AND agent = ${agent}
-        ${agentMembershipFilter}
-    `;
-
-    // Breakage count for the requested result-type — denominator for pct.
-    const totalBreakages = rows.length;
-    // Bucket counts initialized to 0; classified rows increment one bucket.
-    // Rows with no signal in any source column go to 'other'.
-    const counts = new Map<AgentFailureReasonCategory, number>();
-    for (const row of rows) {
-      const category = classifyFailureReason(buildFailureReasonHaystack(row));
-      counts.set(category, (counts.get(category) ?? 0) + 1);
-    }
-
-    // emit only categories with count > 0; pct sums to 100.
-    // Stable ordering: deterministic by keyword-table order, then 'other'.
-    const allCategories: ReadonlyArray<AgentFailureReasonCategory> = [
-      ...FAILURE_KEYWORDS.map((k) => k.category),
-      "other",
-    ];
-    const reasons: AgentFailureReasonRow[] = [];
-    for (const category of allCategories) {
-      const count = counts.get(category) ?? 0;
-      if (count === 0) continue;
-      // Round to 1 dp; final row absorbs rounding drift so sum = 100 exactly.
-      const pctRaw = totalBreakages === 0 ? 0 : (count / totalBreakages) * 100;
-      reasons.push({ category, count, pct: Math.round(pctRaw * 10) / 10 });
-    }
-    rebalancePctSum(reasons);
 
     request.log.info(
       {
@@ -1109,44 +584,6 @@ async function handleFailureReasons(
     };
   } catch (error) {
     return failWithDb(request, reply, "/api/agents/failure-reasons", error);
-  }
-}
-
-// Concatenated cause text per breakage row — concerns[] first (most specific),
-// then summary, then directive_hint (legacy, near-always NULL).
-function buildFailureReasonHaystack(row: FailureReasonDbRow): string {
-  return [...(row.concerns ?? []), row.summary, row.directive_hint ?? ""]
-    .join(" ")
-    .trim();
-}
-
-function classifyFailureReason(signalText: string | null): AgentFailureReasonCategory {
-  // No signal to classify against → bucket as 'other'.
-  if (signalText === null || signalText.length === 0) {
-    return "other";
-  }
-  const haystack = signalText.toLowerCase();
-  for (const entry of FAILURE_KEYWORDS) {
-    for (const keyword of entry.keywords) {
-      if (haystack.includes(keyword)) {
-        return entry.category;
-      }
-    }
-  }
-  return "other";
-}
-
-function rebalancePctSum(reasons: AgentFailureReasonRow[]): void {
-  // After per-row Math.round to 1 dp, the sum can drift by ±0.1 across rows.
-  // Absorb the drift in the LAST row so the `pct sum = 100` invariant holds
-  // exactly. Mutates in place.
-  if (reasons.length === 0) return;
-  const total = reasons.reduce((acc, r) => acc + r.pct, 0);
-  const drift = Math.round((100 - total) * 10) / 10;
-  if (drift === 0) return;
-  const last = reasons[reasons.length - 1];
-  if (last !== undefined) {
-    last.pct = Math.round((last.pct + drift) * 10) / 10;
   }
 }
 

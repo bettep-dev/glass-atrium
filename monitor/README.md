@@ -113,6 +113,9 @@ monitor/
 │   │   ├── registry.ts         # agent-registry join + canonical-membership gate
 │   │   ├── circuit-breaker.ts  # per-agent circuit-breaker snapshot
 │   │   ├── outcome-stats.ts    # core.outcomes aggregations (queries + row mapping)
+│   │   ├── event-stats.ts      # agent_events lifecycle / latency + budget-overage rollups
+│   │   ├── summary.ts          # summary list: queries, status buckets, sort + limit
+│   │   ├── failure-reasons.ts  # breakage rows + keyword classification
 │   │   ├── db-values.ts        # bigint / Decimal / DATE converters
 │   │   ├── lifecycle-cli.ts    # agent_lifecycle CLI runner + exit codes
 │   │   └── delete-request.ts   # DELETE validation, argv, dry-run report parser

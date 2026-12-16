@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { mapSuccessRateRows } from "../src/server/agents/outcome-stats.js";
-import { buildInvocationsMap, rowToSummaryItem } from "../src/server/routes/agents.js";
+import { buildInvocationsMap, rowToSummaryItem } from "../src/server/agents/summary.js";
 import { TASK_TYPES } from "../src/server/task-types.js";
 
 // SummaryOutcomeDbRow shape factory (the interface is module-private → cast at the boundary).
