@@ -9,11 +9,6 @@
 // tier_distribution is process-cached for STATS_CACHE_TTL_MS (monotonic clock);
 // main /api/improvement re-computes per-request.
 
-import { execFile, spawn } from "node:child_process";
-import { homedir } from "node:os";
-import path from "node:path";
-import { promisify } from "node:util";
-
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
 import {
@@ -25,7 +20,37 @@ import { APPROVE_TOKEN_ENV, type ApproveToken, issueApproveToken } from "../appr
 import { STRUCTUREDOUTPUT_COMPLETION_SOURCE } from "../attribution-sources.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
-import { errnoCode } from "../errno.js";
+import {
+  APPLY_EXIT_ALREADY_APPLIED,
+  APPLY_EXIT_APPLIED,
+  APPLY_EXIT_APPLIED_AFTER_REGEN,
+  APPLY_EXIT_FAILED,
+  APPLY_EXIT_GENERATION_NOT_OK,
+  APPLY_EXIT_LIVE_TRIAL,
+  APPLY_EXIT_NOOP,
+  APPLY_EXIT_NOT_FOUND,
+  APPLY_EXIT_PARKED_PATTERN,
+  APPLY_EXIT_QUERY_FAILED,
+  APPLY_EXIT_RECORD_NOT_WRITTEN,
+  APPLY_EXIT_RECORD_TABLE_UNCONFIRMED,
+  APPLY_EXIT_REGEN_FAILED,
+  APPLY_EXIT_REGEN_INVALID,
+  APPLY_EXIT_REGEN_UNRECOVERABLE,
+  APPLY_EXIT_ROW_UNREADABLE,
+  APPLY_EXIT_TIER_NOT_AUTO,
+  type ApplyRun,
+  getApplyRecordCause,
+  getApplyTimeoutMs,
+  parseGenerationOutcome,
+  parseParkedRows,
+  parsePreVerifyAxes,
+  runApplyScript,
+} from "../improvement/apply-script.js";
+import {
+  RESTORE_EXIT_FAILED,
+  RESTORE_EXIT_OK,
+  runRestoreScript,
+} from "../improvement/restore-script.js";
 import { parseIdParam } from "../route-params.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
@@ -67,11 +92,8 @@ import type {
   ImprovementTier,
   ImprovementTierBreakdown,
   ImprovementTierDistribution,
-  PreVerifyAxes,
   RejectProposalResponse,
 } from "../types/improvement.js";
-
-const execFileAsync = promisify(execFile);
 
 const ALLOWED_TIERS: ReadonlySet<ImprovementTier> = new Set(["auto", "safety"]);
 
@@ -1836,140 +1858,12 @@ function rowToCorrectionSignal(row: CorrectionSignalDbRow): CorrectionSignalRow 
 
 // POST /api/improvement/:id/approve
 
-// Resolves the daemon-apply.sh path. The script flips status itself (single SoT
-// — the route does NOT double-write on apply). Path defaults to the fixed
-// `~/.glass-atrium/autoagent` dir (the GA data-separation root — the daemon
-// installs there, not under the CLI-owned ~/.claude) — never taken from request
-// input, so this execFile is not a shell-injection / SSRF surface. The
-// AUTOAGENT_APPLY_SCRIPT env override is a server-startup testing seam —
-// process-env, never request-derived. Exported for the path-resolution unit test
-// (pure string build — reads no filesystem).
-export function resolveApplyScript(): string {
-  const override = process.env.AUTOAGENT_APPLY_SCRIPT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium", "autoagent", "daemon-apply.sh");
-}
-
-const APPLY_TIMEOUT_MS = 10 * 60 * 1000; // --auto-regen runs a model regen + pre-verify → minutes, never unbounded
-const APPLY_STDERR_MAX_CHARS = 64 * 1024;
-
-// AUTOAGENT_APPLY_TIMEOUT_MS: server-startup test seam (process-env, never request-derived).
-function getApplyTimeoutMs(): number {
-  const override = Number.parseInt(process.env.AUTOAGENT_APPLY_TIMEOUT_MS ?? "", 10);
-  return Number.isInteger(override) && override > 0 ? override : APPLY_TIMEOUT_MS;
-}
-
-interface ApplyRun {
-  exitCode: number;
-  stderr: string;
-  isTimedOut: boolean;
-}
-
-// Own process group → the timeout ends the script's python / git children too, which would otherwise hold its pipes open.
-// `env` is added to the server's own environment for this one child.
-async function runApplyScript(args: string[], env: Record<string, string>): Promise<ApplyRun> {
-  const child = spawn(resolveApplyScript(), args, { detached: true, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } });
-  let stderr = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    if (stderr.length < APPLY_STDERR_MAX_CHARS) stderr += chunk;
-  });
-  let isTimedOut = false;
-  const timer = setTimeout(() => {
-    isTimedOut = true;
-    killProcessGroup(child.pid);
-  }, getApplyTimeoutMs());
-  try {
-    const exitCode = await new Promise<number>((resolve) => {
-      child.once("error", (error) => {
-        stderr ||= error.message;
-        resolve(-1);
-      });
-      child.once("close", (code) => resolve(code ?? -1));
-    });
-    return { exitCode, stderr, isTimedOut };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function killProcessGroup(pid: number | undefined): void {
-  if (pid === undefined) return;
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch (error) {
-    if (errnoCode(error) !== "ESRCH") throw error;
-  }
-}
-
 // Who an approval through this route files the row under. One member of the closed
 // actor set declared at monitor/prisma/schema.prisma -> AutoagentProposal, and the
 // same literal handleReject stamps: both routes are the same operator, so both name
 // one actor. daemon-apply.sh defaults to its own machine token, which would file an
 // operator's decision as the daemon's — hence the explicit hand-off.
 const REVIEW_ACTOR_OPERATOR = "monitor-user";
-
-// daemon-apply.sh --proposal-id --auto-regen exit-code contract:
-//   0  = applied (direct — diff landed, no regen needed; status flipped by script)
-//   8  = no-op, already terminal (status applied/rejected/approved/reverted/unadjudicated)
-//   9  = apply failed without auto-regen (won't occur on this route — we always
-//        pass --auto-regen — but kept as a defensive fallback branch)
-//   10 = applied-after-regen (stale diff → regenerated + pre-verify passed →
-//        re-applied + committed; status flipped by script)
-//   11 = regen-still-failed (regenerated but the NEW diff still would not land;
-//        row left pending)
-//   12 = already-applied (change already present in the file → row marked
-//        applied, no new commit)
-//   13 = regen-invalid (regenerated but 4-axis pre-verify failed; row left
-//        pending; failing axes on stderr — "axes: C1=..,C2=..,C3=..,C4=..")
-//   14 = regen-unrecoverable (no landable diff could be produced; row left pending)
-//   18 = parked-pattern refusal (every covering pattern row is terminal; nothing
-//        applied, row untouched; stderr names the rows — Reject is the way out)
-//   19 = not found (no proposal with that id; no-op)
-//   20 = generation-outcome refusal (stored haiku_status not ok-prefixed; nothing
-//        applied, row untouched; stderr names the outcome — Reject is the way out)
-//   21 = proposal DB query failed (the lookup errored; nothing applied) — infra,
-//        answered 503 rather than the generic 500, and a retry can succeed
-//   23 = proposal row unreadable (the lookup answered but the row did not reassemble
-//        or answered for another id; nothing applied) — stored data, so a retry reads
-//        the same bytes; stderr names the row — Reject is the way out
-//   24 = unknown --actor token — unreachable from here (the actor above is a fixed
-//        literal, not request input), so it falls to the generic apply_error 500
-//   25 = apply-record table unconfirmed (core.autoagent_apply_records absent — the
-//        monitor migration has not run, or the probe failed); checked before the first
-//        apply, so nothing applied — 503, a retry after the migration succeeds
-//   26 = apply record not written (insert failed, or a digest or the landed diff could
-//        not be computed) AFTER the bytes landed and the row flipped applied — answered
-//        200 applied + record_missing; the JSONL applied row holds the record and stderr
-//        names the cause token
-//   27 = live-trial refusal (a live trial pre-registered the proposal; its decision state,
-//        not the click, picks the actor; nothing applied, row untouched) — 409. Its
-//        unread-state leg prints no REFUSED line → a failed read, answered as infra
-//   28 = approval-tier refusal (tier not auto for a non-click actor, or unreadable;
-//        nothing applied, row untouched) — 409
-//   30 = approve record not taken (none for the value in AUTOAGENT_APPROVE_TOKEN, too old,
-//        or naming another proposal; nothing applied) — not expected from here, the route
-//        writes the record right before it starts the script, so it falls to the generic 500
-//   2 = bad arg · 3 = no psql · 6 = DB update failed · 17 = parked-pattern guard gave
-//       no verdict (infra-class failures)
-const APPLY_EXIT_APPLIED = 0;
-const APPLY_EXIT_NOOP = 8;
-const APPLY_EXIT_FAILED = 9;
-const APPLY_EXIT_APPLIED_AFTER_REGEN = 10;
-const APPLY_EXIT_REGEN_FAILED = 11;
-const APPLY_EXIT_ALREADY_APPLIED = 12;
-const APPLY_EXIT_REGEN_INVALID = 13;
-const APPLY_EXIT_REGEN_UNRECOVERABLE = 14;
-const APPLY_EXIT_PARKED_PATTERN = 18;
-const APPLY_EXIT_NOT_FOUND = 19;
-const APPLY_EXIT_GENERATION_NOT_OK = 20;
-const APPLY_EXIT_QUERY_FAILED = 21;
-const APPLY_EXIT_ROW_UNREADABLE = 23;
-const APPLY_EXIT_RECORD_TABLE_UNCONFIRMED = 25;
-const APPLY_EXIT_RECORD_NOT_WRITTEN = 26;
-const APPLY_EXIT_LIVE_TRIAL = 27;
-const APPLY_EXIT_TIER_NOT_AUTO = 28;
 
 // Approve-only exit-18 refusal — route-local like RestoreErrorBody
 interface ApproveRefusalBody {
@@ -2284,27 +2178,6 @@ async function handleReject(
 
 // POST /api/improvement/:id/restore
 
-// Resolves scripts/update.sh — git-free recovery entry. --restore-agents <cycle-id> rolls
-// every file the cycle holds a before-image for back to it and acquires the shared
-// .apply-lock itself, so this route does NOT double-lock. Fixed home-dir path, never
-// request-derived → not a shell-injection / SSRF surface. ATRIUM_UPDATE_SCRIPT is a
-// server-startup test seam (process-env, never request-derived).
-function resolveRestoreScript(): string {
-  const override = process.env.ATRIUM_UPDATE_SCRIPT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium", "scripts", "update.sh");
-}
-
-// scripts/update.sh --restore-agents <cycle-id> exit-code contract:
-//   0  = restored (agent .md files rolled back from the before-image)
-//   10 = restore failed — no agents-bak snapshot (pruned past the 14-day window, or the
-//        proposal never landed, or a per-file write failure); update.sh loud-fails the reason.
-//   2 / other (bad arg / lock held / no python3 / spawn ENOENT) → infra-class default 500.
-const RESTORE_EXIT_OK = 0;
-const RESTORE_EXIT_FAILED = 10;
-
 // Restore (200) — applied proposal's agent .md files rolled back from its agents-bak
 // before-image (git-free recovery; see the SECURITY note above handleApprove).
 interface RestoreProposalResponse {
@@ -2421,20 +2294,7 @@ async function handleRestore(
   }
 
   const cycleId = row.cycle_id;
-  let exitCode: number;
-  let stderr: string;
-  try {
-    // execFile (not exec) — argv array, no shell interpolation. cycleId is a
-    // server-derived <date>_p<int> token; update.sh independently rejects path
-    // separators in it (defense-in-depth atop the int + DB-date derivation).
-    await execFileAsync(resolveRestoreScript(), ["--restore-agents", cycleId]);
-    exitCode = RESTORE_EXIT_OK;
-    stderr = "";
-  } catch (error) {
-    const parsed = parseExecFileError(error);
-    exitCode = parsed.code;
-    stderr = parsed.stderr;
-  }
+  const { exitCode, stderr } = await runRestoreScript(cycleId);
 
   if (exitCode === RESTORE_EXIT_OK) {
     request.log.info({ ...logBase, cycleId }, "proposal restored from agents-bak before-image");
@@ -3142,89 +3002,11 @@ function bigintToNumber(value: bigint): number {
   return Number(value);
 }
 
-// Result of inspecting a rejected execFileAsync promise. `code` is the child
-// process exit code; -1 sentinel when the failure was a spawn error (e.g. ENOENT
-// — script missing) with no numeric exit code, which we treat as an infra-class
-// failure (500) rather than a daemon exit-code branch.
-interface ExecFileFailure {
-  code: number;
-  stderr: string;
-}
-
-// Type-safe extraction (unknown + guards, no `any`) of the exit code + stderr
-// from a rejected promisified execFile. The rejection reason is an Error
-// augmented by child_process with optional `code` (number | string) and
-// `stderr` (string | Buffer) fields — neither is on the base Error type, so we
-// narrow defensively.
-function parseExecFileError(error: unknown): ExecFileFailure {
-  if (typeof error !== "object" || error === null) {
-    return { code: -1, stderr: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-
-  let code = -1;
-  const rawCode = record.code;
-  if (typeof rawCode === "number") {
-    code = rawCode;
-  } else if (typeof rawCode === "string") {
-    // Spawn errors surface a string code (e.g. 'ENOENT'); leave numeric code as
-    // the -1 infra sentinel and fold the string into stderr for the log.
-    code = -1;
-  }
-
-  let stderr = "";
-  const rawStderr = record.stderr;
-  if (typeof rawStderr === "string") {
-    stderr = rawStderr;
-  } else if (rawStderr instanceof Buffer) {
-    stderr = rawStderr.toString("utf8");
-  } else if (typeof record.message === "string") {
-    stderr = record.message;
-  }
-  if (typeof rawCode === "string" && stderr.length === 0) {
-    stderr = rawCode;
-  }
-
-  return { code, stderr };
-}
-
 // Clamp stderr in the user-facing reason so a multi-KB daemon dump does not
 // bloat the JSON body. Single-line, trailing whitespace trimmed.
 function truncateStderr(stderr: string): string {
   const oneLine = stderr.replace(/\s+/g, " ").trim();
   return oneLine.length > 200 ? `${oneLine.slice(0, 199)}…` : oneLine;
-}
-
-// Exit-13 axis extraction. daemon-apply.sh emits a loud-fail stderr line
-// `... (axes: C1=true,C2=true,C3=false,C4=true)` — parse the C1-C4 booleans out
-// of it. Tolerant of casing (jq path → 'true'/'false'; python fallback →
-// 'True'/'False') and of any subset of axes being present. Returns undefined
-// when no axes pair is found, so the caller omits the `axes` field gracefully.
-function parsePreVerifyAxes(stderr: string): PreVerifyAxes | undefined {
-  const axes: PreVerifyAxes = {};
-  // Match each Cn=<bool> token independently — does not assume all 4 are present
-  // or contiguous, so a partial/garbled daemon line still yields what it can.
-  const axisPattern = /\bC([1-4])\s*=\s*(true|false)\b/gi;
-  for (const match of stderr.matchAll(axisPattern)) {
-    const key = `C${match[1]}` as keyof PreVerifyAxes;
-    axes[key] = match[2].toLowerCase() === "true";
-  }
-  return Object.keys(axes).length > 0 ? axes : undefined;
-}
-
-/**
- * Exit-18 parked rows from daemon-apply.sh's `REFUSED proposal id=N … (rows 5120:rejected, 7:applied)` line.
- * Only id:status tokens pass — no other stderr text reaches the reason; undefined when none.
- */
-function parseParkedRows(stderr: string): string | undefined {
-  const match = /guard REFUSED proposal id=\d+[^\n]*?\(rows (\d+:[a-z]+(?:, \d+:[a-z]+)*)\)/.exec(stderr);
-  return match?.[1];
-}
-
-// Exit-20 outcome token — value charset only, so no free stderr text rides into the reason
-function parseGenerationOutcome(stderr: string): string | undefined {
-  const match = /use Reject — proposal id=\d+ generation outcome haiku_status=([\w:.<>-]{1,32}) is not ok-prefixed/.exec(stderr);
-  return match?.[1];
 }
 
 type PolicyRefusalBody = Extract<ImprovementMutationErrorBody, { status: "live_trial" | "tier_not_auto" }>;
@@ -3244,12 +3026,6 @@ function getPolicyRefusal(exitCode: number, stderr: string, id: number): PolicyR
   const isUnread = stderr.includes("approval tier could not be read");
   const leg = isUnread ? "approval tier could not be read" : "approval tier is not auto";
   return { status: "tier_not_auto", id, reason: `nothing applied — ${leg}` };
-}
-
-// Exit-26 cause token — value charset only, so no free stderr text rides into the reason
-function getApplyRecordCause(stderr: string): string | undefined {
-  const match = /apply record NOT written cause=([a-z_]{1,32})(?=\s)/.exec(stderr);
-  return match?.[1];
 }
 
 // Mutation-side DB failure → 500 with the discriminated mutation-error envelope

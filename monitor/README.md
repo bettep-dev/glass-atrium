@@ -124,6 +124,9 @@ monitor/
 │   │   ├── channel-liveness.ts # recording-channel watchdog: thresholds, query, verdict
 │   │   ├── heatmap.ts          # DOW × Hour activity grid: query, grid fill, window dates
 │   │   └── ratio.ts            # shared rate helper
+│   ├── improvement/            # improvement screen backend
+│   │   ├── apply-script.ts     # daemon-apply.sh runner, exit codes, stderr readers
+│   │   └── restore-script.ts   # update.sh --restore-agents runner + exit codes
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)

@@ -17,7 +17,7 @@ const execFileAsync = promisify(execFile);
 // startup. `python -m agent_lifecycle` resolves the package only when cwd is the
 // `scripts/` dir that contains it, so cwd is part of the contract — not an
 // argv element a request could influence. Env overrides are process-env test
-// seams (mirrors improvement.ts resolveApplyScript + model-config.ts path seams).
+// seams (mirrors improvement/apply-script.ts resolveApplyScript + model-config.ts path seams).
 function resolvePythonBin(): string {
   const override = process.env.AGENT_LIFECYCLE_PYTHON;
   if (typeof override === "string" && override.length > 0) {
@@ -85,7 +85,7 @@ export async function runCli(
 }
 
 // Type-safe extraction of exit code + stdout + stderr from a rejected
-// promisified execFile (mirrors improvement.ts parseExecFileError). -1 sentinel
+// promisified execFile (mirrors improvement/restore-script.ts parseExecFileError). -1 sentinel
 // = spawn error (ENOENT — python missing / cwd wrong), treated as infra 500.
 function parseCliError(error: unknown): CliInvocation {
   if (typeof error !== "object" || error === null) {
