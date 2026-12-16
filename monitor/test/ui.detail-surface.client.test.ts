@@ -3,7 +3,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { collectText, createEffectReact, createFakeDocument, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createEffectReact, createFakeDocument, createReactStub, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -106,6 +106,79 @@ describe("DetailSurface chrome", () => {
       assert.deepEqual(findNodes(button, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [[row.glyph, 16]]);
       assert.equal(Boolean(button.props.disabled), row.isDisabled, `${row.label} is unavailable only at its end`);
     }
+  });
+
+  // design.md §5.3: a definition opens from a focusable ⓘ → a surface's own terms ride an ⓘ in its head
+  describe("the info button", () => {
+    const NOTE = "what each figure counts";
+    const getHeadButtons = (tree: RenderedNode): RenderedNode[] => {
+      const [head] = findNodes(tree, (n: RenderedNode) => n.props.className === "detail-head");
+      assert.ok(head, "the surface draws its head");
+      return findNodes(head, (n: RenderedNode) => n.type === "button");
+    };
+    const getLabels = (buttons: RenderedNode[]): unknown[] => buttons.map((button) => button.props["aria-label"]);
+
+    const rows = [
+      { name: "a string title", props: { title: "Session cost" }, title: "Session cost" },
+      { name: "an element title", props: { title: elementTitle() }, title: "Agent alpha" },
+    ];
+    for (const row of rows) {
+      test(`${row.name}: the ⓘ sits before Close, the card's icon-only control, named by the shared label and described by the title`, () => {
+        const tree = renderSurface({ ...row.props, info: NOTE });
+        const buttons = getHeadButtons(tree);
+        assert.deepEqual(getLabels(buttons), ["How this is counted", "Close details"]);
+
+        const [info] = buttons;
+        assert.deepEqual(classesOf(info), ["btn", "ghost", "sm", "icon"]);
+        assert.deepEqual(
+          [info.props.type, info.props["aria-haspopup"], info.props["aria-expanded"], info.props.title],
+          ["button", "dialog", false, undefined],
+        );
+        assert.deepEqual(findNodes(info, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [["info", 16]]);
+
+        const describedBy = info.props["aria-describedby"];
+        assert.equal(typeof describedBy, "string", "the ⓘ points at the surface's title");
+        const titles = findNodes(tree, (n: RenderedNode) => n.props.id === describedBy);
+        assert.deepEqual(titles.map((n) => collectText(n).replace(/\s+/g, " ").trim()), [row.title]);
+        assert.equal(getAccessibleName(tree), row.title, "the dialog keeps its own name");
+        assert.doesNotMatch(collectText(tree), new RegExp(NOTE), "closed: the note is not on the surface");
+      });
+    }
+
+    test("a caller's label names the ⓘ in place of the shared one", () => {
+      const [info] = getHeadButtons(renderSurface({ title: "Session cost", info: NOTE, infoLabel: "About this agent" }));
+
+      assert.equal(info.props["aria-label"], "About this agent");
+    });
+
+    test("a surface given no note draws Close alone, and its string title takes no id", () => {
+      const tree = renderSurface({ title: "Session cost" });
+      const [title] = findNodes(tree, (n: RenderedNode) => n.props.className === "detail-title");
+
+      assert.deepEqual(getLabels(getHeadButtons(tree)), ["Close details"]);
+      assert.equal(title?.props.id, undefined);
+    });
+
+    test("a bare surface draws no head, so no ⓘ", () => {
+      const tree = renderSurface({ title: "Doc viewer", bare: true, variant: "fullscreen", info: NOTE });
+
+      assert.deepEqual(findNodes(tree, (n: RenderedNode) => n.type === "button"), []);
+    });
+
+    test("opened, the ⓘ stacks a drawer over the surface, titled by the label and holding the note", async () => {
+      // the ⓘ's open flag is the only boolean state under a surface → the stub seats it open
+      const react = { ...createReactStub(), useState: (initial: unknown) => [initial === false ? true : initial, () => undefined] };
+      const opened = await loadScreenModule(UI_SRC, { React: react });
+      const createElement = (opened.React as { createElement: CreateElement }).createElement;
+      const tree = renderScreen(createElement(opened.DetailSurface as Component, { open: true, onClose: () => undefined, title: "Session cost", info: NOTE }, "body"));
+      assert.ok(tree && typeof tree !== "string", "DetailSurface rendered");
+      const dialogs = findNodes(tree, (n: RenderedNode) => n.props.role === "dialog");
+
+      assert.deepEqual(dialogs.map((dialog) => dialog.props["aria-label"]), ["Session cost", "How this is counted"]);
+      assert.equal(getHeadButtons(tree)[0].props["aria-expanded"], true);
+      assert.match(collectText(dialogs[1]), new RegExp(NOTE));
+      assert.deepEqual(getLabels(findNodes(dialogs[1], (n: RenderedNode) => n.type === "button")), ["Close details"], "the note's own drawer carries no ⓘ");
+    });
   });
 });
 

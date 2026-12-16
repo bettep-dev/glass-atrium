@@ -411,6 +411,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - **Search placeholder**: every search or filter text field (`BarSearch`) shows a placeholder that ends with an ellipsis `…` (one character, never three dots) — `Search…`, or the fields it reads: `Search summary, lesson, concerns…`. The atom's default is `Search…`; the accessible name stays on `aria-label`, never on the placeholder. An example value in a form field (`model id (lowercase)`) is not a search prompt and takes no ellipsis.
 - **An explanation over its cap** → goes in the drawer opened by the focusable ⓘ (`CardInfo`) in the card header. **Never hide a definition in a hover-only `title`.**
   - Drawer title = `infoLabel`: default "How this is counted" · the settings glossary "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). The ⓘ's `aria-describedby` = the card title.
+  - A record drawer has no card header → its own terms go behind the same ⓘ in the drawer's head (`DetailSurface` `info`, §7.8).
 - **Clamp data, never rewrite it**: a summary or a document title = one line with an ellipsis + `title` (Tailwind `truncate` or `-webkit-line-clamp: 1`) · a reason or a suggestion = two lines (`-webkit-line-clamp: 2`), the full text in the row drawer.
 - **header-meta slack**: header meta that must be read whole has to fit even when its text is drawn 1.1 times wider (`improvement.loop-output.e2e` → `TEXT_SCALE`, `test/lib/painted-text.ts`).
   - The long form goes on the caller's `<span title>` — `CardHead` sets no title on node meta (e.g. `improvement.jsx` → `getLoopBasisI` = `{ text, title }`).
@@ -594,6 +595,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - head = card-head: min-height `--card-head-h` 48 including its 1px rule · padding-block (48 − `--ctl-min-h` − 1) / 2 = 7.5 · inline 24 · top-aligned, so a one-line head is exactly 48.
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).
+  - ⓘ (`info`, optional): `CardInfo` before close, the card ⓘ's class, name (`infoLabel`, default "How this is counted") and drawer (§5.3) · `aria-describedby` = the head title · a `bare` surface draws no head, so no ⓘ.
 - body 16px 24px · foot 12px 24px `--sunken`.
 - **Interaction contract**: close X · Esc · backdrop · focus trap (focus on entry + Tab cycling + return to the trigger on close) · background `inert` + body scroll-lock · the surface opened last owns the keyboard (a confirm over a drawer) · when `nav` is given, Previous / Next icon buttons in the foot (`btn ghost icon`, `chevron-up` / `chevron-down`, `aria-label` = `title` = `Previous record` / `Next record`) + the Arrow keys.
 - **scrim**: solid `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
