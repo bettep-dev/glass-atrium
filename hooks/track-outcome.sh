@@ -2025,13 +2025,14 @@ fi
 # review-flag reason and its own user_correction_detected column. T9_CORRECTION_DETECTION=false
 # disables the whole pipeline.
 #
-# Cost: the bounded transcript tail read (T9_TAIL_WINDOW_BYTES, 64 KiB default) now runs on every
-# recorded stop rather than only in the no-emit window. This hook writes no block decision and has no
+# Cost: the newest-first transcript scan, bounded by T9_TAIL_WINDOW_BYTES (default: CAP_BYTES in
+# lib/transcript_tail.py), runs on every recorded stop. This hook writes no block decision and has no
 # deliberate `exit 2` (a non-zero exit comes only from an unhandled failure under set -Eeuo pipefail),
 # so the added cost is latency, not a new block path.
 T9_CORRECTION_DETECTION="${T9_CORRECTION_DETECTION:-true}"
 # Always-run verdict: 1 = matched, 0 = evaluated with no match, EMPTY = no verdict (flag off,
-# transcript absent/unreadable, or the scan skipped before the regex ran). Empty is NOT a negative
+# transcript absent/unreadable, the read cap reached before a user message, or the scan skipped
+# before the regex ran). Empty is NOT a negative
 # verdict — only a real 0 enters the disagreement comparison, so a skipped scan cannot manufacture a
 # flag on an agent whose transcript was simply unavailable.
 T9_DETECTOR_VERDICT=""
@@ -2050,15 +2051,16 @@ TRANSCRIPT = os.environ.get('T9_TRANSCRIPT', '')
 TASK_TYPE_ENV = os.environ.get('T9_TASK_TYPE', '')
 SESSION_ID_ENV = os.environ.get('T9_SESSION_ID', '')
 
-# Bounded reverse tail-read window (bytes). The last (most recent) user message sits
-# near EOF, so a bounded tail avoids a full read of a large parent transcript. Env-
-# overridable so the test suite can shrink it to force the window-miss fallback path.
+sys.path.insert(0, os.environ.get('T9_LIB_DIR', ''))
+import transcript_tail
+
+# Read cap (bytes) for the newest-first scan; env-overridable so the suite can force the cap.
 try:
-    _TAIL_WINDOW_BYTES = int(os.environ.get('T9_TAIL_WINDOW_BYTES', '') or '65536')
+    _TAIL_WINDOW_BYTES = int(os.environ.get('T9_TAIL_WINDOW_BYTES', '') or transcript_tail.CAP_BYTES)
 except ValueError:
-    _TAIL_WINDOW_BYTES = 65536
+    _TAIL_WINDOW_BYTES = transcript_tail.CAP_BYTES
 if _TAIL_WINDOW_BYTES < 1:
-    _TAIL_WINDOW_BYTES = 65536
+    _TAIL_WINDOW_BYTES = transcript_tail.CAP_BYTES
 
 # Stage 1 regex — 80-char leading window over Korean/English correction-intent phrases.
 # Precision contract: the token `다시` ("again") alone is NOT a correction — it counts
@@ -2084,11 +2086,9 @@ def out(k, v):
     sys.stdout.write(f"@@{k}@@{s}\n")
 
 def _scan_lines_for_last_user(lines):
-    """Reverse-scan JSONL lines; return (text, ts_iso) of the last non-isMeta,
-    non-command user message, or (None, None). The ONE selection path shared by the
-    bounded tail-read and the full-read fallback, so both resolve byte-identically
-    (identical filtering / reversed-order semantics to the prior full-read loop)."""
-    for line in reversed(lines):
+    """Scan newest-first JSONL lines; return (text, ts_iso) of the first non-isMeta,
+    non-command user message, or (None, None)."""
+    for line in lines:
         line = line.strip()
         if not line:
             continue
@@ -2118,64 +2118,18 @@ def _scan_lines_for_last_user(lines):
     return (None, None)
 
 
-def _read_tail_lines(transcript_path, window_bytes):
-    """Read the last `window_bytes` of the transcript. Returns (lines, whole_file):
-    whole_file is True when the window covered the ENTIRE file (a scan miss is then
-    authoritative, no fallback needed). When only a tail was read the first fragment
-    starts mid-line (window boundary) and is dropped — it can never be the most-recent
-    user message (that sits at EOF). Returns (None, False) on OSError."""
-    try:
-        with open(transcript_path, 'rb') as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            if size <= window_bytes:
-                f.seek(0)
-                whole_file = True
-            else:
-                f.seek(size - window_bytes)
-                whole_file = False
-            data = f.read()
-    except (OSError, IOError):
-        return (None, False)
-    lines = data.decode('utf-8', errors='replace').split('\n')
-    if not whole_file and lines:
-        lines = lines[1:]
-    return (lines, whole_file)
-
-
-def _read_full_lines(transcript_path):
-    """Full read (single .read(), split) — the correctness fallback when the bounded
-    tail window held no qualifying user message. Text mode matches the prior
-    readlines() universal-newline handling. Returns list of lines, None on OSError."""
-    try:
-        with open(transcript_path, 'r', encoding='utf-8', errors='replace') as f:
-            return f.read().split('\n')
-    except (OSError, IOError):
-        return None
-
-
 def find_last_user_message(transcript_path):
-    """Return (text, ts_iso) of the last non-isMeta user message, or (None, None).
-    Perf: scan a bounded reverse tail window first (avoids a full read of a large
-    transcript). CORRECTNESS: if the window did NOT cover the whole file AND yielded no
-    qualifying user message (rare — a long assistant/tool tail after the last user turn),
-    fall back to the full read; the resolved message is thus byte-identical to the
-    full-read baseline in every case."""
+    """Return (text, ts_iso, capped) for the last non-isMeta user message within the
+    read cap. capped=True → the cap ended the scan first (no verdict possible);
+    (None, None, False) → the file holds no such message or cannot be read."""
     if not transcript_path or not os.path.isfile(transcript_path):
-        return (None, None)
-    lines, whole_file = _read_tail_lines(transcript_path, _TAIL_WINDOW_BYTES)
-    if lines is not None:
-        text, ts = _scan_lines_for_last_user(lines)
-        if text is not None:
-            return (text, ts)
-        if whole_file:
-            # Window covered the entire file → the miss is authoritative, no fallback.
-            return (None, None)
-    # Tail-read OSError, OR the bounded window held no user message → full read.
-    full = _read_full_lines(transcript_path)
-    if full is None:
-        return (None, None)
-    return _scan_lines_for_last_user(full)
+        return (None, None, False)
+    reader = transcript_tail.ReversedLines(transcript_path, _TAIL_WINDOW_BYTES)
+    try:
+        text, ts = _scan_lines_for_last_user(reader)
+    except (OSError, IOError):
+        return (None, None, False)
+    return (text, ts, reader.capped)
 
 
 def _cache_path(session_id):
@@ -2195,7 +2149,7 @@ def resolve_last_user_message(transcript_path, session_id):
     resolve — the cache only ever stores a value the live path already produced, so the
     correction verdict is identical whether served from cache or resolved fresh."""
     if not transcript_path or not os.path.isfile(transcript_path):
-        return (None, None)
+        return (None, None, False)
     try:
         st = os.stat(transcript_path)
         fp_size, fp_mtime = st.st_size, st.st_mtime
@@ -2209,20 +2163,20 @@ def resolve_last_user_message(transcript_path, session_id):
             if (c.get('path') == transcript_path
                     and c.get('size') == fp_size
                     and c.get('mtime') == fp_mtime):
-                return (c.get('text'), c.get('ts') or '')
+                return (c.get('text'), c.get('ts') or '', bool(c.get('capped')))
         except (OSError, IOError, ValueError):
             pass  # stale/corrupt cache → fail-open to live resolve
-    text, ts = find_last_user_message(transcript_path)
+    text, ts, capped = find_last_user_message(transcript_path)
     if cpath:
         try:
             tmp = cpath + '.' + str(os.getpid()) + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as cf:
-                json.dump({'path': transcript_path, 'size': fp_size,
-                           'mtime': fp_mtime, 'text': text, 'ts': ts}, cf)
+                json.dump({'path': transcript_path, 'size': fp_size, 'mtime': fp_mtime,
+                           'text': text, 'ts': ts, 'capped': capped}, cf)
             os.replace(tmp, cpath)  # atomic same-dir swap
         except (OSError, IOError):
             pass  # cache write is best-effort
-    return (text, ts)
+    return (text, ts, capped)
 
 def is_message_too_old(ts_iso, hours=2):
     """True if ts_iso is older than `hours`. On parse failure → False
@@ -2255,7 +2209,12 @@ def find_prior_revision_count(task_type, max_age_secs=3600):
     return 0
 
 # --- main pipeline ---
-last_user_text, last_user_ts = resolve_last_user_message(TRANSCRIPT, SESSION_ID_ENV)
+last_user_text, last_user_ts, read_capped = resolve_last_user_message(TRANSCRIPT, SESSION_ID_ENV)
+
+if read_capped:
+    out('stage1_matched', '0')
+    out('skip_reason', 'read_cap_reached')
+    sys.exit(0)
 
 if not last_user_text:
     out('stage1_matched', '0')
@@ -2296,7 +2255,7 @@ out('prior_revision_count', str(prior_count))
 out('new_revision_count', str(new_count))
 PYEOF
 
-    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" python3 "$T9_PY_FILE" 2>/dev/null || true)
+    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" T9_LIB_DIR="${BASH_SOURCE%/*}/lib" python3 "$T9_PY_FILE" 2>/dev/null || true)
 
     t9_extract() {
       printf '%s\n' "$T9_RESULT" | sed -n "s/^@@${1}@@//p" | drain_after head -1
