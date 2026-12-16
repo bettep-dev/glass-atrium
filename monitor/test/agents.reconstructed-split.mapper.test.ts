@@ -22,7 +22,7 @@ import {
   mapFailurePatternRows,
   mapReviewFlagByAgentRows,
   mapSuccessRateRows,
-} from "../src/server/routes/agents.js";
+} from "../src/server/agents/outcome-stats.js";
 import {
   BUDGET_TRUNCATION_SOURCE,
   COMPLETION_SYNTHESIZED_SOURCE,

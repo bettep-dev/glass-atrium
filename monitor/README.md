@@ -112,6 +112,8 @@ monitor/
 │   ├── agents/                 # agents screen backend
 │   │   ├── registry.ts         # agent-registry join + canonical-membership gate
 │   │   ├── circuit-breaker.ts  # per-agent circuit-breaker snapshot
+│   │   ├── outcome-stats.ts    # core.outcomes aggregations (queries + row mapping)
+│   │   ├── db-values.ts        # bigint / Decimal / DATE converters
 │   │   ├── lifecycle-cli.ts    # agent_lifecycle CLI runner + exit codes
 │   │   └── delete-request.ts   # DELETE validation, argv, dry-run report parser
 │   ├── middleware/             # Fastify middleware

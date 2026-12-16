@@ -19,7 +19,8 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { PINNED_BUCKET_TIMEZONE } from "./lib/pin-bucket-timezone.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
-import { computeCompositeUtility, registerAgentsRoutes } from "../src/server/routes/agents.js";
+import { computeCompositeUtility } from "../src/server/agents/outcome-stats.js";
+import { registerAgentsRoutes } from "../src/server/routes/agents.js";
 import { computeBucketTzToday, DAY_BUCKET_TIMEZONE, shiftIsoDay } from "../src/server/timezone.js";
 import type {
   AgentBudgetOveragesResponse,

@@ -8,10 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  computeCompositeUtility,
-  mapSuccessRateRows,
-} from "../src/server/routes/agents.js";
+import { computeCompositeUtility, mapSuccessRateRows } from "../src/server/agents/outcome-stats.js";
 
 // SuccessRateDbRow factory (interface is module-private → cast at the boundary).
 // success_rate is a Prisma.Decimal | null; decimalToNumber only calls .toString(),
