@@ -120,6 +120,7 @@ if not _pricing_lib_dir:
     sys.exit(1)
 sys.path.insert(0, _pricing_lib_dir)
 import pricing_loader
+import transcript_tail
 
 date_v = os.environ["DATE"]
 time_v = os.environ["TIME"]
@@ -306,17 +307,12 @@ if not os.path.isfile(xpath):
     fail("transcript not found", "transcript_not_found:%s" % xpath)
     sys.exit(0)
 
-# 2. Read transcript line-by-line. Typical size < 15 MB so readlines is fine.
+# 2. Newest-first bounded read: memory holds one block plus the current line.
 try:
-    with open(xpath, "r", encoding="utf-8", errors="replace") as fh:
-        lines = fh.readlines()
-except OSError as exc:
-    fail("transcript read failed", "transcript_read_error:%s" % exc)
-    sys.exit(0)
-
-if not lines:
-    fail("empty transcript", "empty transcript: %s" % xpath)
-    sys.exit(0)
+    read_cap = int(os.environ.get("COST_TRACKER_READ_CAP_BYTES") or transcript_tail.CAP_BYTES)
+except ValueError:
+    read_cap = transcript_tail.CAP_BYTES
+reader = transcript_tail.ReversedLines(xpath, read_cap)
 
 # 3. CURRENT-TURN aggregation. Walk BACKWARDS from EOF; accumulate every
 # assistant message with usage (msg.id dedup); STOP at the first REAL-user
@@ -331,20 +327,32 @@ if not lines:
 acc = [0, 0, 0, 0, 0, None, None, set(), []]
 turn_uuid = None
 turn_seen = set()
-for record_line in reversed(lines):
-    record_line = record_line.strip()
-    if not record_line:
-        continue
-    try:
-        record = json.loads(record_line)
-    except (ValueError, json.JSONDecodeError):
-        # Broken jsonl line — skip silently and continue scanning.
-        continue
-    if is_real_user(record):
-        # Boundary reached: start of the current turn. Its uuid keys the row.
-        turn_uuid = record.get("uuid")
-        break
-    accumulate_usage(record, turn_seen, acc)
+try:
+    for record_line in reader:
+        record_line = record_line.strip()
+        if not record_line:
+            continue
+        try:
+            record = json.loads(record_line)
+        except (ValueError, json.JSONDecodeError):
+            # Broken jsonl line — skip silently and continue scanning.
+            continue
+        if is_real_user(record):
+            # Boundary reached: start of the current turn. Its uuid keys the row.
+            turn_uuid = record.get("uuid")
+            break
+        accumulate_usage(record, turn_seen, acc)
+except OSError as exc:
+    fail("transcript read failed", "transcript_read_error:%s" % exc)
+    sys.exit(0)
+
+if reader.size == 0:
+    fail("empty transcript", "empty transcript: %s" % xpath)
+    sys.exit(0)
+if reader.capped:
+    # Sum so far covers only part of the turn → no row may carry it as the turn total.
+    fail("turn start beyond read cap", "turn_start_beyond_read_cap:%d" % read_cap)
+    sys.exit(0)
 
 main_count = acc[4]
 last_model = acc[5]
