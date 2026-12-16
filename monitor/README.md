@@ -104,6 +104,8 @@ monitor/
 │   │   ├── sanitize.ts         # DOMPurify HTML sanitize
 │   │   ├── storage.ts          # HTML primary FS storage
 │   │   ├── pdf-export.ts       # Playwright headless PDF
+│   │   ├── format.ts           # body format tokens + file-extension mapping
+│   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend
 │   │   ├── diagrams-source.ts  # Mermaid diagram SoT
