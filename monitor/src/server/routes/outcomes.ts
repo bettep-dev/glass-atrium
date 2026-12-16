@@ -3,32 +3,27 @@
 // Performance note: a `q` keyword /search without agent/task_type/review_flag is a seq scan (no full-text index on summary/lesson) — fine at ~4K rows, pg_trgm/GIN recommended past 50K.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { loadCanonicalAgentKeys } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
-import { bigintToNumber } from "../db-values.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { loadAttributionDaily } from "../outcomes/attribution-daily.js";
+import { closeOutcome, closeOutcomesByCid } from "../outcomes/close.js";
 import { buildCrossAnalysisScope, loadCrossAnalysis } from "../outcomes/cross-analysis.js";
+import { loadDetail } from "../outcomes/detail.js";
 import {
   CHANNEL_ELIGIBILITY_DAILY_FLOOR,
   CHANNEL_ELIGIBILITY_RECENCY_DAYS,
   CHANNEL_SILENCE_HOURS,
   loadChannelLiveness,
 } from "../outcomes/channel-liveness.js";
-import { buildWhereClause, getPriorPeriod, getRowCount, type ParsedFilters } from "../outcomes/filters.js";
+import { buildWhereClause, type ParsedFilters } from "../outcomes/filters.js";
 import { loadHeatmap } from "../outcomes/heatmap.js";
-import {
-  ALLOWED_RESULTS,
-  CLOSABLE_RESULT,
-  normalizeDowngradeOrigin,
-  normalizeGraderVerdict,
-} from "../outcomes/literals.js";
+import { ALLOWED_CONFIDENCES, ALLOWED_RESULTS, ALLOWED_TASK_TYPES } from "../outcomes/literals.js";
+import { getSortFragment, loadSearch } from "../outcomes/search.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { respondDbFailure } from "../db-failure.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
 import { DAY_BUCKET_TIMEZONE } from "../timezone.js";
-import { TASK_TYPES } from "../task-types.js";
 import type {
   AttributionDailyResponse,
   AttributionDailyWindowDays,
@@ -36,7 +31,6 @@ import type {
   ChannelLivenessWindowDays,
   OutcomeConfidenceLiteral,
   OutcomeCrossAnalysisFilterEcho,
-  OutcomeSearchPriorWindow,
   OutcomeCloseByCidResponse,
   OutcomeCloseResponse,
   OutcomeCrossAnalysisResponse,
@@ -46,7 +40,6 @@ import type {
   OutcomeResultLiteral,
   OutcomeSearchFilterEcho,
   OutcomeSearchResponse,
-  OutcomeSearchRow,
   OutcomeSortToken,
   OutcomesErrorBody,
   OutcomesWindowDays,
@@ -58,16 +51,10 @@ import type {
 // fixed allowlist — blocks arbitrary INTERVAL injection through the query parameter · 'all' is a sentinel (the day-window clause becomes Prisma.empty, no filter).
 const ALLOWED_DAYS_NUMERIC: ReadonlySet<number> = new Set<number>([7, 30, 90]);
 
-// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
-const ALLOWED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>(TASK_TYPES);
-
 const PRIOR_WINDOW_INVALID: OutcomesErrorBody = { error: "invalid_param", param: "prior_window", allowed: [7, 30, 90] };
 
 const CLOSE_ROUTE = "/api/outcomes/:id/close";
 const CLOSE_BY_CID_ROUTE = "/api/outcomes/close-by-cid";
-
-const ALLOWED_CONFIDENCES: ReadonlySet<OutcomeConfidenceLiteral> =
-  new Set<OutcomeConfidenceLiteral>(["high", "medium", "low"]);
 
 // Sort token allowlist: column + direction baked into a single literal so a
 // substring match cannot synthesize a new token. Maps the validated token to
@@ -82,9 +69,6 @@ const ALLOWED_SORTS: ReadonlySet<OutcomeSortToken> = new Set<OutcomeSortToken>([
 const SEARCH_LIMIT_MAX = 200;
 const SEARCH_LIMIT_DEFAULT = 50;
 const Q_MAX_LENGTH = 200; // Truncate longer queries silently per delegation spec.
-const LESSON_TRUNCATE_LENGTH = 200;
-const CONCERNS_PREVIEW_LIMIT = 5;
-const FILES_PREVIEW_LIMIT = 5;
 
 // /heatmap: integer-range days param (1-90, default 30). Diverges from the
 // {7|30|90} allowlist used by /search — the FE renders the DOW×Hour grid for
@@ -109,81 +93,6 @@ const ATTRIBUTION_DAILY_DAYS_DEFAULT = 30;
 const CHANNEL_LIVENESS_DAYS_DEFAULT = 7;
 
 // DB row shapes
-
-interface OutcomeSearchDbRow {
-  id: bigint;
-  record_ts: Date;
-  agent: string;
-  task_type: string;
-  result: string;
-  confidence: string | null;
-  metric_pass: boolean | null;
-  // ::text-cast enum columns — null for legacy un-graded rows.
-  grader_verdict: string | null;
-  downgrade_origin: string | null;
-  revision_count: number;
-  review_flag: boolean;
-  // TEXT[] NOT NULL DEFAULT '{}' — legacy rows read as the empty array, never null.
-  review_flag_reasons: string[];
-  summary: string;
-  lesson: string | null;
-  concerns: string[];
-  files_modified: string[];
-  cid: string | null;
-  has_body_md: boolean;
-  poisoned_window: boolean;
-  // Raw attribution_source, selected verbatim (no ::text cast — column is text).
-  attribution_source: string | null;
-  // Raw qa_score text (shape cov=N,ins=N,instr=N,clar=N); NULL for non-QA rows.
-  qa_score: string | null;
-  // NULL = open row (legacy included).
-  closed_at: Date | null;
-}
-
-interface OutcomeDetailDbRow {
-  id: bigint;
-  record_ts: Date;
-  agent: string;
-  task_type: string;
-  result: string;
-  confidence: string | null;
-  metric_pass: boolean | null;
-  // ::text-cast enum columns — null for legacy un-graded rows.
-  grader_verdict: string | null;
-  downgrade_origin: string | null;
-  metric_type: string | null;
-  revision_count: number;
-  evaluative_signal: number | null;
-  directive_hint: string | null;
-  lesson: string | null;
-  concerns: string[];
-  files_modified: string[];
-  correlation_id: string | null;
-  cid: string | null;
-  summary: string;
-  review_flag: boolean;
-  // TEXT[] NOT NULL DEFAULT '{}' — legacy rows read as the empty array, never null.
-  review_flag_reasons: string[];
-  // Raw qa_score text (shape cov=N,ins=N,instr=N,clar=N); NULL for non-QA rows.
-  qa_score: string | null;
-  body_md: string | null;
-  // NULL = open row (legacy included).
-  closed_at: Date | null;
-  inserted_at: Date;
-}
-
-// RETURNING row — closed_at is non-null since it was just stamped.
-interface OutcomeClosedDbRow {
-  id: bigint;
-  closed_at: Date;
-}
-
-// classification read that tells apart the three causes of a 0-row UPDATE (missing / non-DWC / already closed).
-interface OutcomeCloseProbeDbRow {
-  id: bigint;
-  result: string;
-  closed_at: Date | null;
-}
 
 
 // query-string types
@@ -299,80 +208,14 @@ async function handleSearch(
 
   const prisma = getPrisma();
   try {
-    // Parallel queries: paginated rows + total count for pagination disclosure (+ opt-in prior-window count).
-    const [rows, total, priorWindow] = await Promise.all([
-      prisma.$queryRaw<OutcomeSearchDbRow[]>`
-        SELECT
-          id,
-          record_ts,
-          agent,
-          task_type::text                AS task_type,
-          result::text                   AS result,
-          confidence::text               AS confidence,
-          metric_pass,
-          grader_verdict::text           AS grader_verdict,
-          downgrade_origin::text         AS downgrade_origin,
-          revision_count,
-          review_flag,
-          review_flag_reasons,
-          summary,
-          lesson,
-          concerns,
-          files_modified,
-          cid,
-          (body_md IS NOT NULL)          AS has_body_md,
-          poisoned_window,
-          attribution_source,
-          qa_score,
-          closed_at
-        FROM core.outcomes
-        ${whereClause}
-        ${sortFragment}
-        LIMIT ${limit}
-        OFFSET ${offset}
-      `,
-      getRowCount(prisma, whereClause),
-      hasPriorWindow && filters.days !== "all"
-        ? getSearchPriorWindow(prisma, { ...filters, days: filters.days }, scopeAgentKeys)
-        : Promise.resolve(undefined),
-    ]);
-
-    // Defensive: skip rows whose enum text drifted off the registered surface.
-    // Should never happen given PG enum constraint, but a future migration could
-    // add a value the FE doesn't know about.
-    const mapped: OutcomeSearchRow[] = rows.flatMap((row) => {
-      if (!ALLOWED_TASK_TYPES.has(row.task_type as OutcomeTaskType)) return [];
-      if (!ALLOWED_RESULTS.has(row.result as OutcomeResultLiteral)) return [];
-      const confidence = row.confidence;
-      if (confidence !== null && !ALLOWED_CONFIDENCES.has(confidence as OutcomeConfidenceLiteral)) {
-        return [];
-      }
-      return [
-        {
-          id: bigintToNumber(row.id),
-          record_ts: row.record_ts.toISOString(),
-          agent: row.agent,
-          task_type: row.task_type as OutcomeTaskType,
-          result: row.result as OutcomeResultLiteral,
-          confidence: confidence === null ? null : (confidence as OutcomeConfidenceLiteral),
-          metric_pass: row.metric_pass,
-          grader_verdict: normalizeGraderVerdict(row.grader_verdict),
-          downgrade_origin: normalizeDowngradeOrigin(row.downgrade_origin),
-          revision_count: row.revision_count,
-          review_flag: row.review_flag,
-          review_flag_reasons: row.review_flag_reasons,
-          summary: row.summary,
-          lesson: truncateLesson(row.lesson),
-          concerns: row.concerns.slice(0, CONCERNS_PREVIEW_LIMIT),
-          files_modified: row.files_modified.slice(0, FILES_PREVIEW_LIMIT),
-          cid: row.cid,
-          has_body_md: row.has_body_md,
-          poisoned_window: row.poisoned_window,
-          attribution_source: row.attribution_source,
-          qa_score: row.qa_score,
-          closed_at: row.closed_at === null ? null : row.closed_at.toISOString(),
-        },
-      ];
+    const { rows: mapped, total, priorWindow } = await loadSearch(prisma, {
+      filters,
+      whereClause,
+      sortFragment,
+      limit,
+      offset,
+      hasPriorWindow,
+      scopeAgentKeys,
     });
 
     const filterEcho = toSearchFilterEcho(filters, sort, limit, offset);
@@ -409,58 +252,13 @@ async function handleDetail(
   if (idNumeric === null) {
     return reply.code(400).send(invalidParam("id"));
   }
-  // BigInt because core.outcomes.id is bigint (the Prisma model column type);
-  // ids above Number.MAX_SAFE_INTEGER are already rejected by parseIdParam.
-  const idBigint = BigInt(idNumeric);
 
   const prisma = getPrisma();
   try {
-    const rows = await prisma.$queryRaw<OutcomeDetailDbRow[]>`
-      SELECT
-        id,
-        record_ts,
-        agent,
-        task_type::text       AS task_type,
-        result::text          AS result,
-        confidence::text      AS confidence,
-        metric_pass,
-        grader_verdict::text  AS grader_verdict,
-        downgrade_origin::text AS downgrade_origin,
-        metric_type,
-        revision_count,
-        evaluative_signal,
-        directive_hint,
-        lesson,
-        concerns,
-        files_modified,
-        correlation_id,
-        cid,
-        summary,
-        review_flag,
-        review_flag_reasons,
-        qa_score,
-        body_md,
-        closed_at,
-        inserted_at
-      FROM core.outcomes
-      WHERE id = ${idBigint}
-      LIMIT 1
-    `;
-
-    const row = rows[0];
-    if (row === undefined) {
+    const detail = await loadDetail(prisma, idNumeric);
+    if (detail === undefined) {
       reply.code(404);
       return { error: "not_found", id: idNumeric };
-    }
-
-    // Drop rows with unrecognized enum text (defensive; see /search).
-    if (
-      !ALLOWED_TASK_TYPES.has(row.task_type as OutcomeTaskType) ||
-      !ALLOWED_RESULTS.has(row.result as OutcomeResultLiteral) ||
-      (row.confidence !== null &&
-        !ALLOWED_CONFIDENCES.has(row.confidence as OutcomeConfidenceLiteral))
-    ) {
-      throw new Error(`outcome ${idNumeric} has unrecognized enum value`);
     }
 
     request.log.info(
@@ -472,34 +270,7 @@ async function handleDetail(
       "outcome detail query complete",
     );
 
-    const confidence = row.confidence;
-    return {
-      id: bigintToNumber(row.id),
-      record_ts: row.record_ts.toISOString(),
-      agent: row.agent,
-      task_type: row.task_type as OutcomeTaskType,
-      result: row.result as OutcomeResultLiteral,
-      confidence: confidence === null ? null : (confidence as OutcomeConfidenceLiteral),
-      metric_pass: row.metric_pass,
-      grader_verdict: normalizeGraderVerdict(row.grader_verdict),
-      downgrade_origin: normalizeDowngradeOrigin(row.downgrade_origin),
-      metric_type: row.metric_type,
-      revision_count: row.revision_count,
-      evaluative_signal: row.evaluative_signal,
-      directive_hint: row.directive_hint,
-      lesson: row.lesson,
-      summary: row.summary,
-      concerns: row.concerns,
-      files_modified: row.files_modified,
-      correlation_id: row.correlation_id,
-      cid: row.cid,
-      review_flag: row.review_flag,
-      review_flag_reasons: row.review_flag_reasons,
-      qa_score: row.qa_score,
-      body_md: row.body_md,
-      closed_at: row.closed_at === null ? null : row.closed_at.toISOString(),
-      inserted_at: row.inserted_at.toISOString(),
-    };
+    return detail;
   } catch (error) {
     return failWithDb(request, reply, "/api/outcomes/:id", error);
   }
@@ -516,67 +287,26 @@ async function handleClose(
   if (idNumeric === null) {
     return reply.code(400).send(invalidParam("id"));
   }
-  const idBigint = BigInt(idNumeric);
 
   const prisma = getPrisma();
   try {
-    // Why RETURNING: an affected-count of 0 from a bare UPDATE cannot tell missing / non-DWC / already-closed
-    // apart. 1 row confirms the first close; 0 rows go to the classification read below to find the cause.
-    const closedRows = await prisma.$queryRaw<OutcomeClosedDbRow[]>`
-      UPDATE core.outcomes
-      SET closed_at = now()
-      WHERE id = ${idBigint}
-        AND result::text = ${CLOSABLE_RESULT}
-        AND closed_at IS NULL
-      RETURNING id, closed_at
-    `;
-
-    const stamped = closedRows[0];
-    if (stamped !== undefined) {
-      request.log.info(
-        { route: CLOSE_ROUTE, id: idNumeric, repeat: false, durationMs: Date.now() - start },
-        "outcome closed",
-      );
-      return {
-        id: bigintToNumber(stamped.id),
-        closed: true,
-        closed_at: stamped.closed_at.toISOString(),
-      };
-    }
-
-    const probeRows = await prisma.$queryRaw<OutcomeCloseProbeDbRow[]>`
-      SELECT id, result::text AS result, closed_at
-      FROM core.outcomes
-      WHERE id = ${idBigint}
-      LIMIT 1
-    `;
-    const probe = probeRows[0];
-    if (probe === undefined) {
+    const outcome = await closeOutcome(prisma, idNumeric);
+    if (outcome.status === "not_found") {
       reply.code(404);
       return { error: "not_found", id: idNumeric };
     }
-    if (probe.result !== CLOSABLE_RESULT) {
-      // enum text outside the registered surface is defensively an exception (same convention as the query handlers).
-      if (!ALLOWED_RESULTS.has(probe.result as OutcomeResultLiteral)) {
-        throw new Error(`outcome ${idNumeric} has unrecognized result value`);
-      }
+    if (outcome.status === "invalid_result") {
       reply.code(400);
-      return { error: "invalid_result", id: idNumeric, result: probe.result as OutcomeResultLiteral };
+      return { error: "invalid_result", id: idNumeric, result: outcome.result };
     }
-    if (probe.closed_at === null) {
-      // DWC + not closed yet the UPDATE missed it = only when a concurrent session just closed it and cleared it again.
-      throw new Error(`outcome ${idNumeric} close did not converge`);
-    }
-
-    // repeat call — echoes the stored timestamp as is, no re-stamp (idempotent).
     request.log.info(
-      { route: CLOSE_ROUTE, id: idNumeric, repeat: true, durationMs: Date.now() - start },
-      "outcome already closed",
+      { route: CLOSE_ROUTE, id: idNumeric, repeat: outcome.isRepeat, durationMs: Date.now() - start },
+      outcome.isRepeat ? "outcome already closed" : "outcome closed",
     );
     return {
-      id: bigintToNumber(probe.id),
+      id: outcome.id,
       closed: true,
-      closed_at: probe.closed_at.toISOString(),
+      closed_at: outcome.closedAt.toISOString(),
     };
   } catch (error) {
     return failWithDb(request, reply, CLOSE_ROUTE, error);
@@ -599,17 +329,7 @@ async function handleCloseByCid(
 
   const prisma = getPrisma();
   try {
-    // RETURNING collects only the ids this call actually stamped — rows already closed drop out in WHERE, so
-    // the list is exactly the set of rows closed this time.
-    const closedRows = await prisma.$queryRaw<{ id: bigint }[]>`
-      UPDATE core.outcomes
-      SET closed_at = now()
-      WHERE cid = ${cid}
-        AND result::text = ${CLOSABLE_RESULT}
-        AND closed_at IS NULL
-      RETURNING id
-    `;
-    const closedIds = closedRows.map((row) => bigintToNumber(row.id));
+    const closedIds = await closeOutcomesByCid(prisma, cid);
     request.log.info(
       { route: CLOSE_BY_CID_ROUTE, cid, closed: closedIds.length, durationMs: Date.now() - start },
       "outcomes closed by cid",
@@ -689,17 +409,6 @@ async function handleCrossAnalysis(
   } catch (error) {
     return failWithDb(request, reply, "/api/outcomes/cross-analysis", error);
   }
-}
-
-/** Matching-row count for the `days` window just before the current one, under /search's own filters and scope. */
-async function getSearchPriorWindow(
-  prisma: PrismaClient,
-  filters: ParsedFilters & { days: number },
-  scopeAgentKeys: string[] | undefined,
-): Promise<OutcomeSearchPriorWindow> {
-  const priorWhere = buildWhereClause(filters, { scopeAgentKeys, isPriorWindow: true });
-  const total = await getRowCount(prisma, priorWhere);
-  return { ...getPriorPeriod(filters.days), total };
 }
 
 /** `true` on '1'/'true', `false` when absent or any other value, `null` when requested on the unbounded days=all window. */
@@ -1104,20 +813,6 @@ function parseFilters(query: SearchQuerystring | CrossAnalysisQuerystring): Filt
   return { filters, error: null };
 }
 
-function getSortFragment(sort: OutcomeSortToken): Prisma.Sql {
-  // Each branch hard-codes the validated literal — no user input reaches the
-  // raw fragment. The id tiebreaker ensures pagination stability when the
-  // primary sort key has duplicates.
-  switch (sort) {
-    case "record_ts:desc":
-      return Prisma.raw("ORDER BY record_ts DESC, id DESC");
-    case "record_ts:asc":
-      return Prisma.raw("ORDER BY record_ts ASC, id ASC");
-    case "revision_count:desc":
-      return Prisma.raw("ORDER BY revision_count DESC, record_ts DESC, id DESC");
-  }
-}
-
 // query-param parsers
 
 function parseDaysParam(raw: string | undefined): OutcomesWindowDays | null {
@@ -1230,13 +925,6 @@ function emptyFilters(): ParsedFilters {
     cid: null,
     needs_attention: false,
   };
-}
-
-function truncateLesson(lesson: string | null): string | null {
-  if (lesson === null) return null;
-  if (lesson.length <= LESSON_TRUNCATE_LENGTH) return lesson;
-  // Append ellipsis sentinel so the FE can render "show full" affordance.
-  return `${lesson.slice(0, LESSON_TRUNCATE_LENGTH)}…`;
 }
 
 function failWithDb(

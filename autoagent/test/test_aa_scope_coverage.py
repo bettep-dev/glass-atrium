@@ -58,7 +58,7 @@ _ROOTS = {
 }
 # a writer touching only columns no criterion reads stays unscoped, pinned to those columns
 _COLUMN_ONLY_WRITERS = {
-    "monitor/src/server/routes/outcomes.ts": {"outcomes": frozenset({"closed_at"})},
+    "monitor/src/server/outcomes/close.ts": {"outcomes": frozenset({"closed_at"})},
 }
 # the A/A read and evaluate path: the daemon, the cycle entry that runs it, the named evidence files
 _READERS = (
