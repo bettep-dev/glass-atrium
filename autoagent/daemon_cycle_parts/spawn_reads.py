@@ -1,7 +1,8 @@
 """Small pure reads over the spawn facts and window counts of hooks/_outcome_signal.py: the
-baseline's covered start, coverage and rates, the pair-skip line, the spawns a trial or an A/A
-counts with their recomputed arms, and the A/A's event tests. No PG access, no file I/O and no
-clock read lives here; every function answers from its arguments.
+baseline's covered start, coverage and rates, the guardrail readings' members and baselines, the
+pair-skip line, the spawns a trial or an A/A counts with their recomputed arms, the A/A's event
+tests, and a candidate's lead power pass. No PG access, no file I/O and no clock read lives here;
+every function answers from its arguments.
 
 Split out of daemon_cycle.py, which re-exports every name here. Like signal_records.py, this
 imports from hooks/: `_outcome_signal` is stdlib-only by contract, and daemon_cycle.py puts the
@@ -13,7 +14,7 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from _outcome_signal import (
@@ -30,13 +31,29 @@ from _outcome_signal import (
     WindowStarts,
     get_floor_verdict,
     get_follow_up_counts,
+    is_floor_half,
     is_metric_event,
     is_task_overrun,
 )
 
-from daemon_cycle_parts.signal_records import ArmedSpawn, CountInputs, PowerInputs, PowerSubject
-from daemon_cycle_parts.trial_math import get_spawn_arm
-from daemon_cycle_parts.trial_records import ArmCount, StartedTrial, ToolUseBaseline, TrialArms
+from daemon_cycle_parts.models import Pattern
+from daemon_cycle_parts.signal_records import (
+    ArmedSpawn,
+    CountInputs,
+    PowerInputs,
+    PowerPass,
+    PowerResult,
+    PowerSubject,
+)
+from daemon_cycle_parts.trial_math import _get_share, get_spawn_arm
+from daemon_cycle_parts.trial_records import (
+    ArmCount,
+    FollowUpBaseline,
+    GuardrailBaseline,
+    StartedTrial,
+    ToolUseBaseline,
+    TrialArms,
+)
 
 
 def _get_pair_skip_reason(
@@ -106,6 +123,90 @@ def _get_tool_use_baseline(spawns: list[SpawnFacts]) -> ToolUseBaseline:
         statistics.fmean(tool_uses) if tool_uses else None,
         statistics.stdev(tool_uses) if len(tool_uses) > 1 else None,
     )
+
+
+def _get_follow_up_baseline(
+    spawns_by_type: Mapping[str, list[SpawnFacts]],
+    power_pass: PowerPass,
+    windows: PairWindows,
+    *,
+    redelegation_window: timedelta,
+) -> FollowUpBaseline:
+    """Computed once, for the row and the count's rise: the guardrail readings' floor-half
+    members that `get_follow_up_counts` counts at W evaluated at D, their follow-ups from every
+    same-type spawn, whichever half."""
+    detection_start = windows.start.detection
+    member_ids = _get_member_ids(power_pass, detection_start)
+    counts = [
+        count
+        for spawn, count in get_follow_up_counts(
+            spawns_by_type,
+            power_pass.pattern.agent,
+            Window(windows.start.baseline, detection_start),
+            redelegation_window=redelegation_window,
+            evaluated_at=windows.end,
+        )
+        if spawn.agent_id in member_ids
+    ]
+    return FollowUpBaseline(
+        len(counts),
+        statistics.fmean(counts) if counts else None,
+        statistics.stdev(counts) if len(counts) > 1 else None,
+    )
+
+
+def _get_member_ids(power_pass: PowerPass, detection_start: datetime) -> set[str | None]:
+    """The guardrail readings' floor-half members, by agent id."""
+    return {
+        spawn.agent_id
+        for spawn in _get_guardrail_members(
+            power_pass.spawns, detection_start, power_pass.provenance_start
+        )
+    }
+
+
+def get_guardrail_baseline(
+    spawns: Iterable[SpawnFacts],
+    detection_start: datetime,
+    provenance_start: datetime | None,
+) -> GuardrailBaseline:
+    """Readings over the floor half of the provenance-covered baseline: the spawns the primary counts.
+
+    verified_fail counts only outcome rows with a non-None grader_verdict: a row the grader
+    has not reached sits in neither count, and none graded leaves it unread (None), never a
+    measured zero.
+    """
+    members = _get_guardrail_members(spawns, detection_start, provenance_start)
+    graded = [
+        row
+        for spawn in members
+        for row in spawn.outcomes
+        if row.get("grader_verdict") is not None
+    ]
+    return GuardrailBaseline(
+        _get_share(sum(not spawn.has_subagent_stop for spawn in members), len(members)),
+        _get_share(
+            sum(row["grader_verdict"] == GRADER_VERDICT_FAIL for row in graded),
+            len(graded),
+        ),
+        _get_tool_use_baseline(members),
+    )
+
+
+def _get_guardrail_members(
+    spawns: Iterable[SpawnFacts],
+    detection_start: datetime,
+    provenance_start: datetime | None,
+) -> list[SpawnFacts]:
+    """The floor half of the provenance-covered baseline."""
+    start = _get_covered_start(detection_start, provenance_start)
+    return [
+        spawn
+        for spawn in spawns
+        if spawn.agent_id is not None
+        and start <= spawn.started_at < detection_start
+        and is_floor_half(spawn.agent_id)
+    ]
 
 
 def _get_verified_fail(spawn: SpawnFacts) -> bool | None:
@@ -191,3 +292,13 @@ def _get_aa_arms(
         for arm in (0, 1)
     )
     return TrialArms(control, treatment)
+
+
+def _get_lead_pass(power: PowerResult, lead_pattern: Pattern) -> PowerPass | None:
+    """The cycle's power pass of the candidate's own lead pattern; None when it has none."""
+    lead_key = (lead_pattern.agent, lead_pattern.row_id, lead_pattern.metric_key)
+    for power_pass in power.passes:
+        pattern = power_pass.pattern
+        if (pattern.agent, pattern.row_id, pattern.metric_key) == lead_key:
+            return power_pass
+    return None
