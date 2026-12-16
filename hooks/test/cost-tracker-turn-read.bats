@@ -80,7 +80,7 @@ run_parser() {
   : >"${READ_LOG}"
   run env DATE="2026-12-16" TIME="01:00:00" SESSION_ID="sess-turn-read" \
     TRANSCRIPT_PATH="${1}" COST_TRACKER_TODAY="2026-12-16" COST_TRACKER_READ_CAP_BYTES="${2}" \
-    PRICING_LIB_DIR="${HOOKS_DIR}/lib" PRICING_REMOTE_DISABLE=1 HOME="${CT_TMP}" \
+    PRICING_LIB_DIR="${HOOKS_DIR}/lib" PRICING_REMOTE_DISABLE=1 HOME="${CT_TMP}" GA_DATA_ROOT="${CT_TMP}/.glass-atrium" \
     PYTHONPATH="${SHIM_DIR}" READ_TARGET="${1##*/}" READ_BYTES_FILE="${READ_LOG}" \
     python3 -c "${body}"
 }

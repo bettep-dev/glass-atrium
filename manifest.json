@@ -1422,7 +1422,7 @@
     "hooks/test/corpus/verdict/block-upstream.js": "08ccde705716a5407191b3168264ff5545cb04d8b558bb7c81a9f4ec95e9cdcf",
     "hooks/test/cost-tracker-dualwrite.bats": "58be75465355984743fb045f1118c1fd848f6e6025395272ab4c63038f6a6283",
     "hooks/test/cost-tracker-pricing-advisory.bats": "4908ac355460ca633d63da6026b79ea61e6bb23dcfb3c7557ade9c32c260fe35",
-    "hooks/test/cost-tracker-turn-read.bats": "d4583de69fb391bf7ceea0dd6c34887ffdc7cdd5f9a21ea2a3ce9044c45783a6",
+    "hooks/test/cost-tracker-turn-read.bats": "2e3ad427f83c0624ff10e572a93b67b82b84e3b5a7a333ca6ce19066438e91a5",
     "hooks/test/data-root-seam-gaps.bats": "a60475ec25faca25d1025c1791ffd547afc45a1f677d1b3d230ae7fa87cbd8bf",
     "hooks/test/data-root-seam-t3b.bats": "e4a8cbd2c4e2f1b1cd290c0ad24ab04d0e449bbb28d074f020b45f7d3181d2cc",
     "hooks/test/data-root-seam.bats": "6028f875a417f1d94d9bb26e14d4d11004771764b56a506c4ad9f72ee9eb7470",
