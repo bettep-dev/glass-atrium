@@ -699,12 +699,20 @@ let unlockedOverflow = null;
 // background node → how many open modal surfaces hold it inert; a node leaves inert only when its last holder closes
 const inertHolds = new Map();
 
+// an ⓘ's name and its drawer's title, wherever the ⓘ sits (a card head, a detail surface's head) — design.md §5.3
+const DEFAULT_INFO_LABEL = 'How this is counted';
+
 // the panel mounts only while open → a closed surface (a page at rest) never locks, traps or registers
 function DetailSurface({ open, ...props }) {
   return open ? <DetailSurfacePanel {...props}/> : null;
 }
 
-function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '' }) {
+/**
+ * The open surface: head (title, ⓘ, close), scrolling body, foot.
+ * @param info - what the surface's own terms mean; opens from an ⓘ in the head, before Close (a bare surface draws no head → no ⓘ)
+ * @param infoLabel - the ⓘ's name and its drawer's title
+ */
+function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
   const titleIdRef = useRef(null);
@@ -765,11 +773,14 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
   const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
+  // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
+  const headTitleId = titleId || (info ? titleIdRef.current : undefined);
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
-      <div id={titleId} className="detail-title">{title}</div>
+      <div id={headTitleId} className="detail-title">{title}</div>
       {sub && <div className="detail-sub">{sub}</div>}
     </div>
+    {info && <CardInfo label={infoLabel} describedBy={headTitleId}>{info}</CardInfo>}
     {closeBtn}
   </div>;
 
@@ -981,7 +992,7 @@ let cardTitleSeq = 0;
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = 'How this is counted', infoTitle, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, infoTitle, right, isCompact = false }) {
   const titleIdRef = useRef(null);
   if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
 
@@ -998,7 +1009,7 @@ function CardHead({ title, sub, mark, info, infoLabel = 'How this is counted', i
   </div>;
 }
 
-// ⓘ trigger: a real button (click + keyboard), named by `label`, described by the card title → opens the detail drawer.
+// ⓘ trigger: a real button (click + keyboard), named by `label`, described by the title of the card or surface it sits in → opens the detail drawer.
 function CardInfo({ label, title, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 

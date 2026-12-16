@@ -174,6 +174,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `Finished` (No completion record). The wording is unchanged and those five
   tooltips are gone. The two drawers that held one note now list several
   terms, so they are named `How this is counted` like the others.
+- The agent detail drawer on the Agents page gains an ⓘ in its head for the
+  four definitions that only a mouse hover showed: `Why tasks failed`, the
+  Lifecycle `avg · p95 · max` line, `reworks` and `review_flag rate`. The
+  wording is unchanged and those four tooltips are gone.
 - The Task results ledger's three Why words that only a mouse hover defined
   (`Caveat open`, `Quarantined`, `Budget-killed`) open from the Results card's
   ⓘ instead, whose head gains the button. The wording is unchanged. A Why
