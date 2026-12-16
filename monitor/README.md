@@ -122,6 +122,7 @@ monitor/
 │   ├── outcomes/               # outcomes screen backend
 │   │   ├── attribution-daily.ts # attribution_source daily series: category map, queries, pivots
 │   │   ├── channel-liveness.ts # recording-channel watchdog: thresholds, query, verdict
+│   │   ├── heatmap.ts          # DOW × Hour activity grid: query, grid fill, window dates
 │   │   └── ratio.ts            # shared rate helper
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
