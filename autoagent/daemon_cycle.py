@@ -51,7 +51,7 @@ from enum import IntEnum
 from fractions import Fraction
 from itertools import groupby
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
 
 # -- Constants --------------------------------------------------------------
@@ -489,6 +489,17 @@ from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pi
     _get_declared_removals as _get_declared_removals,
     _get_protected_kind as _get_protected_kind,
     verify_removal_evidence,
+)
+from daemon_cycle_parts.signal_records import (  # noqa: E402 — hooks dir pinned above
+    PowerPass,
+    PowerResult,
+    PowerInputs,
+    PowerSubject,
+    CheckedSubject,
+    CountInputs,
+    RosterSpawns,
+    AaEvidence,
+    ArmedSpawn,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _MD_HEADING_RE as _MD_HEADING_RE,
@@ -6517,48 +6528,6 @@ POWER = SimpleNamespace(
 )
 
 
-class PowerPass(NamedTuple):
-    """One power-passing pattern with the evidence a bound candidate's live trial is sized on."""
-
-    pattern: Pattern
-    baseline: WindowCount
-    design_effect: float
-    required: float  # both arms' units at design_effect
-    spawns: list[SpawnFacts]
-    provenance_start: datetime | None  # the floor's; None covers nothing
-    aa_start_id: int | None  # the A/A start design_effect came from
-    guardrail_design_effects: GuardrailDesignEffects = GuardrailDesignEffects(None, None)
-
-
-class PowerResult(NamedTuple):
-    counts: dict[str, int]  # verdict → count, every verdict present
-    passes: list[PowerPass]
-    windows: PairWindows | None  # None = no keyed pattern, nothing judged
-
-
-class PowerInputs(NamedTuple):
-    provenance_start: datetime | None
-    spawns: dict[str, list[SpawnFacts]]
-    # (agent, metric key) → its latest passed A/A design effect; an absent pair is unmeasured
-    design_effects: dict[tuple[str, str], float]
-    # design effect unusable: every pair on a ledger fault, one pair on an invalid stored row
-    unchecked_keys: frozenset[tuple[str, str]]
-    # (agent, metric key) → the A/A start its design effect came from
-    aa_start_ids: dict[tuple[str, str], int]
-    # agent → its union-event row's design effect; never read by the power check
-    proxy_design_effects: Mapping[str, float] = MappingProxyType({})
-
-
-class PowerSubject(NamedTuple):
-    key: tuple[str, str]  # (agent, metric key) in the power inputs
-    floor: FloorResult
-
-
-class CheckedSubject(NamedTuple):
-    subject: PowerSubject
-    check: PowerCheck
-
-
 def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> PowerResult:
     """Intake power check: each floor-passing keyed pattern → one counted verdict.
 
@@ -6931,14 +6900,6 @@ def _pg_read_trials(sql: str) -> dict[str, list[int]]:
     return dict(trials)
 
 
-class CountInputs(NamedTuple):
-    """What the re-delegation count reads at one cycle's looks of a trial."""
-
-    spawns: Sequence[SpawnFacts]  # the trial agent's: every follow-up's source
-    evaluated_at: datetime  # the pair windows' end → a window closed at or before it is counted
-    recorded: Mapping[int, dict]  # the trial's recorded look payloads, by look number
-
-
 def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozenset[str]) -> None:
     """Shadow engine: count power verdicts, record reached looks of live trials, take their
     look-time decisions.
@@ -7137,13 +7098,6 @@ def _get_follow_up_rise(sd: float | None, per_arm: int | None) -> dict:
         **{f"design_effect_{value}": get_rise(value) for value in HARM_CHECK.DESIGN_EFFECTS},
         "labels": list(REDELEGATION_ROW.RISE_LABELS),
     }
-
-
-class RosterSpawns(NamedTuple):
-    """The installed roster's spawns from the baseline start, MANIFEST aliases folded onto stems."""
-
-    by_type: dict[str, list[SpawnFacts]]
-    tool_budget: int  # the one-spawn budget a gap's spawn is judged overran at
 
 
 class RosterSpawnRead:
@@ -8502,21 +8456,6 @@ class AaSource(NamedTuple):
 
     manifest_ingest: ManifestIngest | None
     agents_dir: Path
-
-
-class AaEvidence(NamedTuple):
-    window: AaWindow
-    # roster stem → its spawns started in the window
-    spawns: dict[str, list[SpawnFacts]]
-    joins: tuple[int, int]  # (roster outcomes, joined ones)
-    # spool → (lines read, lines without a row), NULL on a pre-column row; None = no count columns
-    closes: dict[str, tuple[int | None, int | None]] | None
-    is_decided: bool  # the start's instrument verdict row landed → read back, never decided again
-
-
-class ArmedSpawn(NamedTuple):
-    spawn: SpawnFacts
-    arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
 
 
 def _read_latest_aa_start() -> AaStart | None:
