@@ -15,17 +15,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  cascadeUpdateDocStatus,
+  updateClaudedDocRow,
+  type UpdateClaudedDocArgs,
+} from "../src/server/clauded-docs/row-writes.js";
+import {
   buildFsFailReason,
   cascadeAfterRowUpdate,
-  cascadeUpdateDocStatus,
   checkUpdateHashUniqueness,
   fsErrnoCode,
   prefixedFsReason,
   replyUpdateCasConflict,
   restoreHtmlBody,
-  updateClaudedDocRow,
   type HtmlRestoreArgs,
-  type UpdateClaudedDocArgs,
 } from "../src/server/routes/clauded-docs.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 
