@@ -152,6 +152,13 @@ monitor/
 │   │   ├── suppression-causes.ts # suppression reason openers, event tokens, operator copy
 │   │   ├── tier-breakdown.ts   # main view: 3-Tier baseline cohort split
 │   │   └── tier-distribution.ts # DB approval tiers folded into the two public tiers
+│   ├── cost/                   # cost screen backend
+│   │   ├── by-model.ts         # per-model token + cost totals
+│   │   ├── cache-hit.ts        # daily cache-hit rate (gap-filled days)
+│   │   ├── session-distribution.ts # top sessions by cost + session counts
+│   │   ├── parse-errors.ts     # daily turn-parse error ratio (gap-filled days)
+│   │   ├── turn-stats.ts       # stop_reason distribution + num_turns aggregates
+│   │   └── kpi.ts              # top KPI band figures
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
