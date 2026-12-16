@@ -128,6 +128,7 @@ AA = SimpleNamespace(
                 "hooks/lib/hook-utils.sh",
                 "hooks/lib/worktree-lock.sh",
                 "hooks/lib/style_ref_match.py",
+                "hooks/lib/transcript_tail.py",
                 "hooks/_learning_log_limits.py",
                 "hooks/_pg_connect.py",
                 "hooks/ga_paths.py",

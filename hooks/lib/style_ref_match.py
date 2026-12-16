@@ -19,7 +19,8 @@
 # prefix, and the [consumed, EOF) tail is scanned fresh every fire. A bounded
 # TAIL-read accessor is deliberately NOT used: it would drop early-session tool_uses
 # and produce FALSE Gaming-the-Judge WARNs. Any cache miss / fingerprint mismatch /
-# truncation / cache-layer error falls open to a full scan.
+# truncation / cache-layer error falls open to a full scan. Every scan reads one line
+# at a time → memory holds the longest line, never the transcript.
 #
 # Tool-filter: the scanner selects tool_use entries by a NAME-SET (default {"Read"}
 # for style_ref verification; {"Write","Edit"} for the grader's write-history
@@ -136,15 +137,22 @@ def _srm_fingerprint_offset(prev, st, header_fp, filter_tag):
     return consumed
 
 
-def _srm_split_committed(chunk):
-    """Split raw bytes at the LAST newline → (committed_bytes, tail_bytes).
-    committed = complete lines safe to cache + advance past; tail = the trailing
-    newline-less segment, parsed fresh each fire but never advanced past (a later
-    append completing it is re-read without loss)."""
-    nl = chunk.rfind(b"\n")
-    if nl == -1:
-        return b"", chunk
-    return chunk[: nl + 1], chunk[nl + 1:]
+def _srm_scan_lines(fh, name_set):
+    """Scan a binary handle from its position, one line at a time → (committed_paths,
+    committed_bytes, tail_paths). Memory holds one line, never the file. committed =
+    complete lines, safe to cache + advance past; tail = a trailing newline-less line,
+    parsed fresh each fire but never advanced past (a later append completing it is
+    re-read without loss)."""
+    committed = []
+    committed_bytes = 0
+    tail = []
+    for raw in fh:
+        if raw.endswith(b"\n"):
+            committed.extend(_srm_read_paths_from_bytes(raw, name_set))
+            committed_bytes += len(raw)
+        else:
+            tail = _srm_read_paths_from_bytes(raw, name_set)
+    return committed, committed_bytes, tail
 
 
 def _srm_read_paths_from_bytes(chunk, name_set):
@@ -223,11 +231,8 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
                     base_paths = prior
 
         fh.seek(consumed)
-        chunk = fh.read()
-
-    committed, tail = _srm_split_committed(chunk)
-    all_committed = base_paths + _srm_read_paths_from_bytes(committed, name_set)
-    tail_paths = _srm_read_paths_from_bytes(tail, name_set)
+        committed_paths, committed_bytes, tail_paths = _srm_scan_lines(fh, name_set)
+    all_committed = base_paths + committed_paths
 
     _srm_store_cache(
         cache_file,
@@ -237,7 +242,7 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
             "path": transcript_path,
             "dev": st.st_dev,
             "ino": st.st_ino,
-            "consumed": consumed + len(committed),
+            "consumed": consumed + committed_bytes,
             "header_fp": header_fp,
             "paths": all_committed,
         },
@@ -272,8 +277,8 @@ def collect_read_paths(transcript_path, tool_names=("Read",)):
 
     # Cache disabled/unavailable → plain full scan (may raise OSError/IOError).
     with open(transcript_path, "rb") as fh:
-        data = fh.read()
-    return _srm_read_paths_from_bytes(data, name_set)
+        committed_paths, _, tail_paths = _srm_scan_lines(fh, name_set)
+    return committed_paths + tail_paths
 
 
 def collect_write_paths(transcript_path):

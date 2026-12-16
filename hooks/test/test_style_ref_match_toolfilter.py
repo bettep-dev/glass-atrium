@@ -130,5 +130,119 @@ class ToolFilterTest(unittest.TestCase):
         )
 
 
+class PartialLastLineTest(unittest.TestCase):
+    """A newline-less last line (a write still in flight) is counted on every fire but never
+    cached as consumed → its completion is re-read, so no Read is lost."""
+
+    def setUp(self):
+        self._prev_env = {
+            k: os.environ.get(k)
+            for k in ("STYLE_REF_READCACHE_DIR", "STYLE_REF_READCACHE_OFF")
+        }
+        self.tmp = tempfile.mkdtemp(prefix="srm-partial.")
+
+    def tearDown(self):
+        for k, v in self._prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _cached_consumed(cache_dir):
+        # None when no cache file was written; else the single file's consumed offset
+        names = os.listdir(cache_dir) if os.path.isdir(cache_dir) else []
+        if not names:
+            return None
+        assert len(names) == 1, names
+        with open(os.path.join(cache_dir, names[0]), encoding="utf-8") as fh:
+            return json.load(fh)["consumed"]
+
+    def test_partial_last_line_is_counted_not_consumed_and_kept_after_completion(self):
+        committed = _tool_line("Read", READ_PATH) + "\n"
+        partial = _tool_line("Read", "/repo/src/in-flight.ts")
+        late = _tool_line("Read", "/repo/src/late.ts") + "\n"
+        # Row: name | READCACHE_OFF value | consumed expected after the first fire
+        rows = [
+            ("cache off", "1", None),
+            ("cache on", "", len(committed.encode("utf-8"))),
+        ]
+        for name, cache_off, consumed in rows:
+            with self.subTest(name):
+                cache_dir = os.path.join(self.tmp, name.replace(" ", "-"), "cache")
+                transcript = os.path.join(self.tmp, name.replace(" ", "-"), "agent.jsonl")
+                os.makedirs(os.path.dirname(transcript))
+                os.environ["STYLE_REF_READCACHE_OFF"] = cache_off
+                os.environ["STYLE_REF_READCACHE_DIR"] = cache_dir
+                with open(transcript, "w", encoding="utf-8") as fh:
+                    fh.write(committed + partial)
+                self.assertEqual(
+                    srm.collect_read_paths(transcript),
+                    [READ_PATH, "/repo/src/in-flight.ts"], name,
+                )
+                self.assertEqual(self._cached_consumed(cache_dir), consumed, name)
+                with open(transcript, "a", encoding="utf-8") as fh:
+                    fh.write("\n" + late)
+                self.assertEqual(
+                    srm.collect_read_paths(transcript),
+                    [READ_PATH, "/repo/src/in-flight.ts", "/repo/src/late.ts"], name,
+                )
+
+
+# One subprocess collection → "<peak traced bytes> <path count>", traced from the scan's start.
+# Peak of the scan's own allocations: a process high-water mark (ru_maxrss) also counts what a
+# Linux child inherits from its parent at exec, so it measures the test runner, not the scan.
+_PEAK_PROBE = """
+import importlib.util, sys, tracemalloc
+spec = importlib.util.spec_from_file_location("style_ref_match", sys.argv[1])
+srm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srm)
+tracemalloc.start()
+paths = srm.collect_read_paths(sys.argv[2])
+peak = tracemalloc.get_traced_memory()[1]
+print(peak, len(paths))
+"""
+
+
+class CollectMemoryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="srm-memory.")
+        self.transcript = os.path.join(self.tmp, "agent.jsonl")
+        result = json.dumps({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "line of output\n" * 1300}]}})
+        self.reads = 2000
+        with open(self.transcript, "w", encoding="utf-8") as fh:
+            for i in range(self.reads):
+                fh.write(_tool_line("Read", "/repo/src/f%d.ts" % i) + "\n")
+                fh.write(result + "\n")
+        self.size = os.path.getsize(self.transcript)
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_peak_memory_stays_below_the_transcript_size_with_every_path_returned(self):
+        import subprocess
+        import sys
+
+        rows = [
+            ("cache off", {"STYLE_REF_READCACHE_OFF": "1"}),
+            ("first fire with the cache on", {"STYLE_REF_READCACHE_OFF": "",
+                                              "STYLE_REF_READCACHE_DIR": os.path.join(self.tmp, "cache")}),
+        ]
+        for name, env in rows:
+            proc = subprocess.run(
+                [sys.executable, "-c", _PEAK_PROBE, str(_LIB), self.transcript],
+                env={**os.environ, **env}, capture_output=True, text=True, check=True,
+            )
+            peak, count = (int(v) for v in proc.stdout.split())
+            self.assertEqual(count, self.reads, name)
+            self.assertLess(peak, self.size, "%s: peak %d bytes, transcript %d" % (name, peak, self.size))
+
+
 if __name__ == "__main__":
     unittest.main()

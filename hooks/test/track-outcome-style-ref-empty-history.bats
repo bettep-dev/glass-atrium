@@ -11,6 +11,7 @@
 #   * EMPTY Read history + a real style_ref path  → null   (unverifiable, the fix)
 #   * NON-EMPTY Read history missing that path     → false  (the real negative, preserved)
 #   * Read history containing that path            → true   (regression pin)
+#   * PARENT holds the Read, own transcript absent or no agent_id → null (the parent is never read)
 #
 # Isolation: the sibling recorder harness verbatim (track-outcome-scope-excess.bats) — HOME
 # sandboxed, dual-write stubbed by a PATH python3 shim, spooled envelope as the assertion
@@ -109,6 +110,17 @@ verified_state() {
   jq -r '.outcome.style_ref_verified | if . == null then "null" else tostring end' "${f}"
 }
 
+# style_ref_verified|effort of the spooled envelope — both read from the transcript the hook scans.
+spooled_fields() {
+  local f
+  f="$(find "${SPOOL_DIR}" -type f 2>/dev/null | head -1)"
+  [[ -n "${f}" ]] || {
+    echo "no spooled envelope"
+    return 1
+  }
+  jq -r '.outcome | [(.style_ref_verified, .effort) | if . == null then "null" else tostring end] | join("|")' "${f}"
+}
+
 emit_row() {
   completion_block 'result: done' 'task_type: bug-fix' 'metric_pass: true' 'confidence: high' \
     'files: hooks/a.sh' 'style_ref: hooks/a.sh' 'summary: fixed a'
@@ -133,4 +145,34 @@ emit_row() {
   run_hook
   [[ "$(verified_state)" == "true" ]] \
     || { echo "a corroborated path must stay true, got: $(verified_state)" >&2; return 1; }
+}
+
+@test "the payload transcript (the PARENT on SubagentStop) is never read, with or without an agent_id" {
+  local parent="${SR_TMP}/parent.jsonl" rows row name aid got
+  jq -nc '{type:"assistant", effort:"max", message:{role:"assistant",
+    content:[{type:"tool_use", id:"toolu_p1", name:"Read", input:{file_path:"/repo/hooks/a.sh"}}]}}' >"${parent}"
+  # Row: name | agent_id in the payload ('' → the key is absent).
+  rows=(
+    "agent_id present, its own transcript absent|${AGENT_ID}"
+    "agent_id absent|"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name aid <<<"${row}"
+    if ga_guard_path "${SPOOL_DIR}"; then rm -rf -- "${SPOOL_DIR:?}"; fi
+    jq -nc --arg aid "${aid}" --arg agent "${AGENT_TYPE}" --arg sess "${SESSION_ID}" \
+      --arg tp "${parent}" --arg m "$(emit_row)" '{
+      hook_event_name: "SubagentStop", agent_type: $agent, session_id: $sess,
+      transcript_path: $tp, last_assistant_message: $m
+    } + (if $aid == "" then {} else {agent_id: $aid} end)' >"${PAYLOAD_FILE}"
+    run_hook
+    got="$(spooled_fields)" || {
+      echo "${name}: ${got} ${output}"
+      return 1
+    }
+    [[ "${got}" == "null|null" ]] || {
+      echo "${name}: style_ref_verified|effort must be null|null (parent unread), got: ${got}"
+      echo "${output}"
+      return 1
+    }
+  done
 }

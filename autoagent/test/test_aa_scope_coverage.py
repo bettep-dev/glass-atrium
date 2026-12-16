@@ -208,6 +208,13 @@ _BINDINGS = (
         "hooks/_pg-write.py",
         "the env override is a test seam; the default is the sibling _pg-write.py",
     ),
+    Binding(
+        "hooks/track-outcome.sh",
+        "tail_lib_path",
+        "os.environ.get('TRANSCRIPT_TAIL_LIB', '')",
+        "hooks/lib/transcript_tail.py",
+        "both inline programs read the reader path the hook hands them as TRANSCRIPT_TAIL_LIB",
+    ),
 )
 _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
     DeclaredEdge(
