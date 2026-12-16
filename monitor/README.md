@@ -106,6 +106,7 @@ monitor/
 │   │   ├── pdf-export.ts       # Playwright headless PDF
 │   │   ├── format.ts           # body format tokens + file-extension mapping
 │   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
+│   │   ├── stages.ts           # work-stage vocabulary: stage list, write/read sets, stage SQL fragments, move + cascade predicates
 │   │   ├── row.ts              # monitor.documents row shape + the one selected column list
 │   │   ├── row-reads.ts        # single-row reads: by id, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
 │   │   ├── row-delete.ts       # the delete of one row (returns the row as it was)

@@ -41,7 +41,7 @@ if [[ -n "${_envelope}" && -r "${_REPLY_POINTER}" ]]; then
 fi
 
 # Open-plan list — every plan past doc_review and not yet done, from ONE monitor GET
-#   · stages restate monitor/src/server/routes/clauded-docs.ts -> DOC_STAGES
+#   · stages restate monitor/src/server/clauded-docs/stages.ts -> DOC_STAGES
 #   · any failure prints the unavailable line, never an empty list → absence never reads as "nothing open"
 #   · an echoed filter missing a stage = a page the monitor did not filter → treated as unreadable
 #   · curl --max-time 0.5 keeps the leg inside the ~1 s hook budget when the monitor hangs

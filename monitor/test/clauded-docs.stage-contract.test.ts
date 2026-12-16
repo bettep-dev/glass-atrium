@@ -17,8 +17,8 @@ import {
   isCascadeTransition,
   isStatusAction,
   normalizeStoredStage,
-  parseEnumListParam,
-} from "../src/server/routes/clauded-docs.js";
+} from "../src/server/clauded-docs/stages.js";
+import { parseEnumListParam } from "../src/server/routes/clauded-docs.js";
 
 const RETIRED_ALIAS: DocStatusLiteral = "progress";
 const TERMINAL_STAGE = "done" as const;

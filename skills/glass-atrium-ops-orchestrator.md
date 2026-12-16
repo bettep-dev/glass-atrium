@@ -1038,7 +1038,7 @@ The orchestrator handles monitor-managed clauded-docs deletion directly — no s
 The orchestrator records the stages of a document a DEV spawn builds from, from the first DEV spawn through its close at the delivery point.
 
 - **Target store and scope**: every `monitor.ClaudedDoc` managed doc (monitor-internal root); supersede and completion key on topic + `id`.
-- **Stages** — `doc_status` takes one of these values (`monitor/src/server/routes/clauded-docs.ts` → `DOC_STAGES`); a POST without it stores `doc_review`:
+- **Stages** — `doc_status` takes one of these values (`monitor/src/server/clauded-docs/stages.ts` → `DOC_STAGES`); a POST without it stores `doc_review`:
 
 | Stage | Holds | Written by |
 |---|---|---|
