@@ -120,9 +120,9 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     get_tasks,
     get_tool_budget,
     is_floor_half,
-    is_metric_event,
+    is_metric_event as is_metric_event,
     is_pending,
-    is_task_overrun,
+    is_task_overrun as is_task_overrun,
 )
 
 # Areas split out of this file (autoagent/daemon_cycle_parts/). Each name is re-bound here, so
@@ -319,7 +319,7 @@ from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinne
     PowerUnits,
     PowerCheck,
     GuardrailDesignEffects,
-    ArmCount,
+    ArmCount as ArmCount,
     TrialArms,
     ShadowRow,
     Look,
@@ -500,6 +500,23 @@ from daemon_cycle_parts.signal_records import (  # noqa: E402 — hooks dir pinn
     RosterSpawns,
     AaEvidence,
     ArmedSpawn,
+)
+from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned above
+    get_aa_armed_spawns,
+    _get_aa_arms,
+    _get_aa_days,
+    _get_aa_event_test,
+    _get_baseline_coverage,
+    _get_counted_spawns,
+    _get_covered_start,
+    _get_follow_up_clusters,
+    _get_method_b_baseline,
+    _get_pair_skip_reason,
+    _get_primary_rate,
+    _get_spawns_before,
+    _get_tool_use_baseline,
+    _get_verified_fail,
+    _is_aa_emit_failure,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _MD_HEADING_RE as _MD_HEADING_RE,
@@ -6477,20 +6494,6 @@ def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Patt
     return kept
 
 
-def _get_pair_skip_reason(
-    metric_key: str | None, floor: FloorResult | None, detection_start: datetime
-) -> str:
-    pair = f"{metric_key} pair from {detection_start:%Y-%m-%d}"
-    if floor is None:
-        return f"{pair}: floor unreadable — no verdict, skipped (fail closed); status unchanged"
-    confirmation, baseline = floor.confirmation, floor.baseline
-    return (
-        f"{pair}: {floor.verdict} — confirmation {confirmation.events}/{confirmation.spawns} "
-        f"vs floor-half baseline {baseline.events}/{baseline.spawns}, event sessions "
-        f"{floor.detection.sessions}/{confirmation.sessions}; status unchanged"
-    )
-
-
 POWER = SimpleNamespace(
     VERDICT=SimpleNamespace(
         PASSING="passing",
@@ -6823,17 +6826,6 @@ def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> 
     if maximum is None:
         return None
     return trial_design.get_grown_sample_size(rate, maximum, guardrail_count=guardrail_count)
-
-
-def _get_method_b_baseline(
-    subject: PowerSubject, inputs: PowerInputs, windows: PairWindows
-) -> WindowCount:
-    """Method-B baseline, information only: floor read over the agent's session-mapped spawns."""
-    agent, metric_key = subject.key
-    mapped = [spawn for spawn in inputs.spawns.get(agent, []) if spawn.session_id is not None]
-    return get_floor_verdict(
-        mapped, metric_key, windows, inputs.provenance_start, windows.end
-    ).baseline
 
 
 def _get_pattern_power_detail(
@@ -7178,15 +7170,6 @@ def get_redelegation_row(
     }
 
 
-def _get_spawns_before(
-    spawns_by_type: Mapping[str, list[SpawnFacts]], end: datetime
-) -> dict[str, list[SpawnFacts]]:
-    return {
-        agent_type: [spawn for spawn in agent_spawns if spawn.started_at < end]
-        for agent_type, agent_spawns in spawns_by_type.items()
-    }
-
-
 def _get_follow_up_baseline(
     spawns_by_type: Mapping[str, list[SpawnFacts]],
     power_pass: PowerPass,
@@ -7233,25 +7216,6 @@ def _get_redelegation_margin(baseline: WindowCount) -> float | None:
     if primary_rate is None:
         return None
     return trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
-
-
-def _get_primary_rate(baseline: WindowCount) -> float | None:
-    return baseline.events / baseline.spawns if baseline.spawns else None
-
-
-def _get_baseline_coverage(start: WindowStarts, covered_start: datetime) -> dict:
-    """The baseline window and its covered part: the covered start, its days beside the span's."""
-    return {
-        "coverage": {
-            "start": covered_start.isoformat(),
-            "days": (start.detection - covered_start) / timedelta(days=1),
-            "span_days": BASELINE.SPAN.days,
-        },
-        "baseline_window": {
-            "start": start.baseline.isoformat(),
-            "end": start.detection.isoformat(),
-        },
-    }
 
 
 def _get_looks(required: float, boundaries: Sequence[float]) -> list[dict]:
@@ -7374,22 +7338,6 @@ def _get_guardrail_members(
         and start <= spawn.started_at < detection_start
         and is_floor_half(spawn.agent_id)
     ]
-
-
-def _get_covered_start(detection_start: datetime, provenance_start: datetime | None) -> datetime:
-    """The baseline's provenance-covered start; no provenance start covers nothing."""
-    covered_start = detection_start if provenance_start is None else provenance_start
-    return max(detection_start - BASELINE.SPAN, covered_start)
-
-
-def _get_tool_use_baseline(spawns: list[SpawnFacts]) -> ToolUseBaseline:
-    tool_uses = [
-        spawn.tool_use_actual for spawn in spawns if spawn.tool_use_actual is not None
-    ]
-    return ToolUseBaseline(
-        statistics.fmean(tool_uses) if tool_uses else None,
-        statistics.stdev(tool_uses) if len(tool_uses) > 1 else None,
-    )
 
 
 def get_harm_checks(
@@ -7717,14 +7665,6 @@ def _get_harm_rises(
     return {name: None if z is None else -z for name, z in reductions.items()}
 
 
-def _get_verified_fail(spawn: SpawnFacts) -> bool | None:
-    """Whether a graded outcome row of the spawn failed verification; None = none graded, as
-    the baseline leaves an ungraded row in neither count."""
-    verdicts = [row.get("grader_verdict") for row in spawn.outcomes]
-    graded = [verdict for verdict in verdicts if verdict is not None]
-    return GRADER_VERDICT_FAIL in graded if graded else None
-
-
 def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> dict:
     """Per harm check the pre-registration states, this look's verdict: its rise beside the
     O'Brien-Fleming-type boundary of the check's per-side alpha over the registered looks,
@@ -7778,27 +7718,6 @@ def _get_look_count(
         "reference": test["redraws"] + 1,
         **_get_crossing_payload(judged),
     }
-
-
-def _get_follow_up_clusters(
-    trial: StartedTrial, inputs: CountInputs
-) -> list[list[tuple[str, int, float]]]:
-    """Per parent session, each closed-window spawn from the start record's second with its
-    recomputed arm and its follow-ups at the pre-registered W; an `unknown` id is in no arm."""
-    canary = trial.canary
-    counts = get_follow_up_counts(
-        {canary.agent: inputs.spawns},
-        canary.agent,
-        Window(trial.started_at.replace(microsecond=0), inputs.evaluated_at),
-        redelegation_window=timedelta(minutes=canary.payload["redelegation"]["minutes"]),
-        evaluated_at=inputs.evaluated_at,
-    )
-    clusters: dict[str | None, list[tuple[str, int, float]]] = defaultdict(list)
-    for spawn, follow_ups in counts:
-        if spawn.agent_id is not None:
-            arm = get_spawn_arm(canary.salt_id, spawn.agent_id)
-            clusters[spawn.session_id].append((spawn.agent_id, arm, float(follow_ups)))
-    return list(clusters.values())
 
 
 def _get_carried_crossings(canary: TrialCanary, recorded: Mapping[int, dict]) -> list[int] | None:
@@ -7904,20 +7823,6 @@ def _write_look_time_decision(canary: TrialCanary, payload: dict, occasion: str)
             [path], f"trial {canary.key}: {outcome} decided", STAGE_AREA.SHADOW
         )
     return True
-
-
-def _get_counted_spawns(
-    trial: StartedTrial, spawns: list[SpawnFacts], window_end: datetime
-) -> list[ArmedSpawn]:
-    """The trial agent's spawns counted from the start record, each under its recomputed arm."""
-    # started_at is whole seconds → floored start keeps a first-second spawn, as _bind_to_open_aa
-    start = trial.started_at.replace(microsecond=0)
-    salt_id = trial.canary.salt_id
-    return [
-        ArmedSpawn(spawn, get_spawn_arm(salt_id, spawn.agent_id))
-        for spawn in spawns
-        if spawn.agent_id is not None and start <= spawn.started_at < window_end
-    ]
 
 
 def _get_look_accrual(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> LookAccrual:
@@ -9248,32 +9153,6 @@ def _get_aa_window(
     return AaWindow(latest.window_start, end, days) if now >= end else None
 
 
-def _get_aa_days(
-    latest: AaStart,
-    roster: frozenset[str],
-    spawns: Mapping[str, list[SpawnFacts]],
-    *,
-    is_extended: bool,
-) -> int:
-    rule = latest.duration
-    cutoff = latest.window_start + timedelta(days=rule["days"])
-    counts = sorted(
-        (
-            sum(spawn.started_at < cutoff for spawn in spawns.get(stem, ()))
-            for stem in roster
-        ),
-        reverse=True,
-    )[: rule["busiest_agents"]]
-    # fewer roster agents than the rule counts → the missing ones are short too
-    if (
-        is_extended
-        or len(counts) < rule["busiest_agents"]
-        or min(counts) < rule["minimum_spawns"]
-    ):
-        return rule["extended_days"]
-    return rule["days"]
-
-
 def _read_aa_join_counts(names: list[str], window: AaWindow) -> tuple[int, int]:
     """(roster outcomes recorded in the window, those that join their spawn). Raises on a PG fault."""
     params = {"agents": names, "start": window.start, "end": window.end}
@@ -9351,21 +9230,6 @@ def _get_aa_design_effects(
         if not any(key[0] == agent for key in effects):
             undefined.append(agent)
     return effects, undefined
-
-
-def _get_aa_event_test(metric_key: str, tool_budget: int) -> Callable[[SpawnFacts], bool]:
-    """The A/A's event per metric key: budget_overage per spawn with the tool_use half, as the engine scores it."""
-    if metric_key == METRIC_BUDGET_OVERAGE:
-        return lambda spawn: is_task_overrun((spawn,), tool_budget)
-    return lambda spawn: is_metric_event(spawn, metric_key)
-
-
-def _is_aa_emit_failure(spawn: SpawnFacts) -> bool:
-    """The engine's emit-failure harm-stop event: the pre-split union of both legs, so the A/A's
-    criteria do not move with the split."""
-    return is_metric_event(spawn, METRIC_EMIT_FAILURE) or is_metric_event(
-        spawn, METRIC_NO_SUBAGENT_STOP
-    )
 
 
 def _get_arm_design_effect(
@@ -9636,20 +9500,6 @@ def _get_aa_arm_criteria(
     }
 
 
-def get_aa_armed_spawns(
-    spawns: Mapping[str, Sequence[SpawnFacts]], salt_id: int
-) -> dict[str, list[ArmedSpawn]]:
-    """Each agent's spawns under the recomputed arm, whatever the hook recorded; `unknown` ids excluded."""
-    return {
-        agent: [
-            ArmedSpawn(spawn, get_spawn_arm(salt_id, spawn.agent_id))
-            for spawn in agent_spawns
-            if spawn.agent_id is not None
-        ]
-        for agent, agent_spawns in spawns.items()
-    }
-
-
 def get_aa_balance_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
     """Balance: every agent from BALANCE.MINIMUM_SPAWNS spawns keeps a sample-ratio p of at least
     BALANCE.ALPHA against a 1:1 split; no agent that large fails."""
@@ -9738,19 +9588,6 @@ def _get_aa_look(items: Sequence[ArmedSpawn], tool_budget: int) -> AaLook:
         {METRIC_EMIT_FAILURE: _get_aa_arms(items, _is_aa_emit_failure)},
         get_tool_use_reading(items, is_overage_primary=True),
     )
-
-
-def _get_aa_arms(
-    items: Sequence[ArmedSpawn], is_event: Callable[[SpawnFacts], bool]
-) -> TrialArms:
-    control, treatment = (
-        ArmCount(
-            sum(is_event(item.spawn) for item in items if item.arm == arm),
-            sum(item.arm == arm for item in items),
-        )
-        for arm in (0, 1)
-    )
-    return TrialArms(control, treatment)
 
 
 def get_tool_use_reading(
