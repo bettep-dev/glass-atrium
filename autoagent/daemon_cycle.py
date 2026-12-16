@@ -37,7 +37,6 @@ import random
 import re
 import signal
 import stat
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -113,13 +112,13 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     WindowCount,
     WindowStarts,
     get_floor_verdict,
-    get_follow_up_counts,
+    get_follow_up_counts as get_follow_up_counts,
     get_overran_gaps,
     get_pair_windows,
     get_redelegation_window,
     get_tasks,
     get_tool_budget,
-    is_floor_half,
+    is_floor_half as is_floor_half,
     is_metric_event as is_metric_event,
     is_pending,
     is_task_overrun as is_task_overrun,
@@ -327,7 +326,7 @@ from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinne
     StartedTrial,
     LookReadings,
     PreregistrationInputs,
-    FollowUpBaseline,
+    FollowUpBaseline as FollowUpBaseline,
     GuardrailBaseline,
     ToolUseBaseline,
     HarmSizing,
@@ -368,7 +367,7 @@ from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pi
 )
 from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned above
     get_trial_key as get_trial_key,
-    _get_share,
+    _get_share as _get_share,
     _get_stage,
     get_look_payload,
     _get_pooled_z,
@@ -508,12 +507,17 @@ from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned 
     _get_baseline_coverage,
     _get_counted_spawns,
     _get_covered_start,
+    _get_follow_up_baseline,
     _get_follow_up_clusters,
+    get_guardrail_baseline,
+    _get_guardrail_members as _get_guardrail_members,
+    _get_lead_pass,
+    _get_member_ids as _get_member_ids,
     _get_method_b_baseline,
     _get_pair_skip_reason,
     _get_primary_rate,
     _get_spawns_before,
-    _get_tool_use_baseline,
+    _get_tool_use_baseline as _get_tool_use_baseline,
     _get_verified_fail,
     _is_aa_emit_failure as _is_aa_emit_failure,
 )
@@ -527,6 +531,11 @@ from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned 
     _get_aa_look,
     get_tool_use_reading as get_tool_use_reading,
     _get_validity_void,
+)
+from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
+    _get_carried_crossings,
+    _get_stage_binding,
+    _get_trial_canary_text,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _MD_HEADING_RE as _MD_HEADING_RE,
@@ -7180,46 +7189,6 @@ def get_redelegation_row(
     }
 
 
-def _get_follow_up_baseline(
-    spawns_by_type: Mapping[str, list[SpawnFacts]],
-    power_pass: PowerPass,
-    windows: PairWindows,
-    *,
-    redelegation_window: timedelta,
-) -> FollowUpBaseline:
-    """Computed once, for the row and the count's rise: the guardrail readings' floor-half
-    members that `get_follow_up_counts` counts at W evaluated at D, their follow-ups from every
-    same-type spawn, whichever half."""
-    detection_start = windows.start.detection
-    member_ids = _get_member_ids(power_pass, detection_start)
-    counts = [
-        count
-        for spawn, count in get_follow_up_counts(
-            spawns_by_type,
-            power_pass.pattern.agent,
-            Window(windows.start.baseline, detection_start),
-            redelegation_window=redelegation_window,
-            evaluated_at=windows.end,
-        )
-        if spawn.agent_id in member_ids
-    ]
-    return FollowUpBaseline(
-        len(counts),
-        statistics.fmean(counts) if counts else None,
-        statistics.stdev(counts) if len(counts) > 1 else None,
-    )
-
-
-def _get_member_ids(power_pass: PowerPass, detection_start: datetime) -> set[str | None]:
-    """The guardrail readings' floor-half members, by agent id."""
-    return {
-        spawn.agent_id
-        for spawn in _get_guardrail_members(
-            power_pass.spawns, detection_start, power_pass.provenance_start
-        )
-    }
-
-
 def _get_redelegation_margin(baseline: WindowCount) -> float | None:
     """D6's: the trial's absolute primary effect, read as follow-ups per spawn."""
     primary_rate = _get_primary_rate(baseline)
@@ -7304,50 +7273,6 @@ def get_guardrail_count(agent: str) -> int:
     if scope_file is not None and scope_file != _DEV_SCOPE_FILE:
         return HARM_CHECK.GUARDRAIL_COUNT.OTHER
     return HARM_CHECK.GUARDRAIL_COUNT.CODE
-
-
-def get_guardrail_baseline(
-    spawns: Iterable[SpawnFacts],
-    detection_start: datetime,
-    provenance_start: datetime | None,
-) -> GuardrailBaseline:
-    """Readings over the floor half of the provenance-covered baseline: the spawns the primary counts.
-
-    verified_fail counts only outcome rows with a non-None grader_verdict: a row the grader
-    has not reached sits in neither count, and none graded leaves it unread (None), never a
-    measured zero.
-    """
-    members = _get_guardrail_members(spawns, detection_start, provenance_start)
-    graded = [
-        row
-        for spawn in members
-        for row in spawn.outcomes
-        if row.get("grader_verdict") is not None
-    ]
-    return GuardrailBaseline(
-        _get_share(sum(not spawn.has_subagent_stop for spawn in members), len(members)),
-        _get_share(
-            sum(row["grader_verdict"] == GRADER_VERDICT_FAIL for row in graded),
-            len(graded),
-        ),
-        _get_tool_use_baseline(members),
-    )
-
-
-def _get_guardrail_members(
-    spawns: Iterable[SpawnFacts],
-    detection_start: datetime,
-    provenance_start: datetime | None,
-) -> list[SpawnFacts]:
-    """The floor half of the provenance-covered baseline."""
-    start = _get_covered_start(detection_start, provenance_start)
-    return [
-        spawn
-        for spawn in spawns
-        if spawn.agent_id is not None
-        and start <= spawn.started_at < detection_start
-        and is_floor_half(spawn.agent_id)
-    ]
 
 
 def get_harm_checks(
@@ -7730,23 +7655,6 @@ def _get_look_count(
     }
 
 
-def _get_carried_crossings(canary: TrialCanary, recorded: Mapping[int, dict]) -> list[int] | None:
-    """The reference members crossed at or before the latest recorded look, as its row holds
-    them; no look recorded → none; None (WARN) when that row holds no readable set."""
-    if not recorded:
-        return []
-    latest = max(recorded)
-    count = recorded[latest].get("redelegation")
-    crossed = count.get("crossed") if isinstance(count, dict) else None
-    if isinstance(crossed, list) and all(type(member) is int for member in crossed):
-        return crossed
-    _warn_shadow(
-        f"trial {canary.key}: look {latest}'s row holds no readable crossings",
-        "no re-delegation crossing at this look",
-    )
-    return None
-
-
 def _get_crossing_payload(look: trial_design.RandomizationLook | None) -> dict:
     """The count's verdict as the look row carries it; None = the carried crossings were
     unreadable → no crossing, and none carried on."""
@@ -8060,21 +7968,6 @@ def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
     return _judge_other_hash_rows(stored, binding)
 
 
-def _get_stage_binding(trial: TrialCanary) -> TrialBinding:
-    """The open trial as the ingest's rule reads it: its canary hash when a text, its commit
-    instant, no start instant — the stage files no row."""
-    canary = trial.payload.get("canary") if isinstance(trial.payload, dict) else None
-    text_sha256 = canary.get("text_sha256") if isinstance(canary, dict) else None
-    return TrialBinding(
-        trial.agent,
-        trial.key,
-        trial.pattern_id,
-        text_sha256 if isinstance(text_sha256, str) else None,
-        trial.recorded_at,
-        None,
-    )
-
-
 def _judge_other_hash_rows(
     stored: list[StoredManifestRow], binding: DeliveryBinding
 ) -> StageJudgment:
@@ -8241,29 +8134,6 @@ def _create_trial_canary(trial: TrialCanary, text: str, path: Path) -> None:
         "removal attempted on its canary file; the next writing cycle retries",
     )
     _delete_canaries([path], f"trial {trial.key} start not recorded", STAGE_AREA.TRIAL)
-
-
-def _get_trial_canary_text(trial: TrialCanary) -> str | None:
-    """The pre-registered text when its sha256 is the pre-registered hash; else WARN, None."""
-    canary = trial.payload.get("canary") if isinstance(trial.payload, dict) else None
-    text = canary.get("text") if isinstance(canary, dict) else None
-    if not isinstance(text, str):
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s pre-registration carries no canary text",
-            "no canary file written",
-        )
-        return None
-    expected = canary.get("text_sha256")
-    # surrogatepass: a text no UTF-8 encodes hashes apart from every pre-registered hash
-    actual = _get_foreign_text_sha256(text)
-    if actual != expected:
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s canary text hashes to {actual}, not the "
-            f"pre-registered {expected}",
-            "no canary file written",
-        )
-        return None
-    return text
 
 
 def _put_trial_file(trial: TrialCanary, text: str, now: datetime) -> bool:
@@ -12432,16 +12302,6 @@ def approve_trial(
         return refuse(f"approval not stored ({_describe_fault(exc)})")
     stdout.write(f"approved — recorded at {path}; the next writing cycle writes its canary\n")
     return 0
-
-
-def _get_lead_pass(power: PowerResult, lead_pattern: Pattern) -> PowerPass | None:
-    """The cycle's power pass of the candidate's own lead pattern; None when it has none."""
-    lead_key = (lead_pattern.agent, lead_pattern.row_id, lead_pattern.metric_key)
-    for power_pass in power.passes:
-        pattern = power_pass.pattern
-        if (pattern.agent, pattern.row_id, pattern.metric_key) == lead_key:
-            return power_pass
-    return None
 
 
 def _get_trialable_canary_text(diff: str, pattern: Pattern, target: Path) -> str | None:
