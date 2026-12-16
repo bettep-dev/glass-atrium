@@ -143,7 +143,7 @@ export async function loadAttributionDaily(
   // this daily-trend series buckets days with `date_trunc('day', o.record_ts)`,
   // a 2-arg date_trunc that operates in the PG SESSION timezone — pinned to UTC
   // in db.ts (POOL_STARTUP_OPTIONS + assertSessionTimezoneIsUtc) — so the trend
-  // buckets in UTC. The SAME screen's heatmap (handleHeatmap in routes/outcomes.ts) buckets via
+  // buckets in UTC. The SAME screen's heatmap (loadHeatmap in ./heatmap.ts) buckets via
   // EXTRACT(DOW/HOUR FROM record_ts AT TIME ZONE ${DAY_BUCKET_TIMEZONE}), which
   // follows the RESOLVED day-bucket tz. On a non-Seoul deploy these two diverge
   // (UTC trend vs resolved-tz heatmap) — an INTENTIONAL, documented

@@ -18,7 +18,8 @@ import Fastify, { type FastifyInstance } from "fastify";
 import "./lib/pin-bucket-timezone.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
-import { getHeatmapBucketDates, registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
+import { getHeatmapBucketDates } from "../src/server/outcomes/heatmap.js";
+import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
 import { computeBucketTzToday, DAY_BUCKET_TIMEZONE, shiftIsoDay } from "../src/server/timezone.js";
 import type { OutcomeHeatmapResponse } from "../src/server/types/outcomes.js";
 
