@@ -5,7 +5,7 @@ merged, what is open, which rules the work follows and what comes next. Whoever
 picks the work up reads this file first and updates it through a pull request,
 like any other change.
 
-Last updated: 2026-12-16 12:10 UTC.
+Last updated: 2026-12-16 17:50 UTC.
 
 ## Working rules
 
@@ -32,11 +32,24 @@ Last updated: 2026-12-16 12:10 UTC.
 - `ci.yml` cancels a run in progress when a new one starts on the same ref.
   Before merging into `develop`, wait until the current run on `develop` has
   finished, or the merge cancels it.
-- The job "test: install path (local bundle seam, macos-latest)" is cancelled
-  by GitHub after 15 minutes in the queue when no macOS runner is assigned to
-  it (the job shows no runner and no step). That makes `ci-pass (required)`
-  fail although no code ran. The practice so far: re-run the failed jobs of a
-  run once at most, and only for a failure that is not the pull request's own.
+- The job "test: install path (local bundle seam, macos-latest)" runs on a
+  GitHub-hosted macOS runner. GitHub cancels it after 15 minutes in the queue
+  when no runner is assigned to it (the job shows no runner and no step). That
+  makes `ci-pass (required)` fail although no code ran. On 2026-12-16 each such
+  cancel carried GitHub's own annotations: "The job was not acquired by Runner
+  of type hosted even after multiple attempts" and a notice about capacity
+  constraints for macOS arm64 runners. Up to 08:00 UTC that day none of 28
+  macOS jobs was cancelled this way; from then until 13:09 UTC, 8 of 46 were,
+  and 8 more waited 5 or 10 minutes. Nine more were cancelled between 13:55
+  and 17:38 UTC. The 15 minutes are not a setting of this repository
+  (`timeout-minutes` counts run time only).
+- A monitor test shard can fail at the step "Install Playwright chromium with
+  system deps" when `apt-get update` gets a 403 from a package repository that
+  the runner image lists. This happened three times on 2026-12-16 and passed
+  on a re-run each time.
+- The practice for both: re-run the failed jobs of a run once at most, only
+  after the run has completed, and only for a failure that is not the pull
+  request's own. More re-runs need the maintainer's word.
 - To keep the macOS queue short, a new branch is pushed only after the previous
   pull request's run has finished.
 
@@ -90,26 +103,31 @@ How a unit is done:
 | #608 | Move the learning-log read and the suppression vocabulary out of the improvement routes file |
 | #609 | Move the stats read and the tier fold out of the improvement routes file |
 | #610 | Move the main view read out of the improvement routes file |
+| #611 | Move the reject and restore queries out of the improvement routes file |
+| #612 | Move the format and audience helpers out of the documents routes file |
+| #613 | Move the document row shape and the by-id reads out of the documents routes file |
+| #614 | Move the group statements out of the documents routes file |
+| #615 | Move the content-hash probes and the row delete out of the documents routes file |
+| #616 | Move the stage vocabulary out of the documents routes file |
+| #617 | Move the two list reads out of the documents routes file |
+| #618 | Move the row writes out of the documents routes file |
+| #619 | Move the six cost reads out of the cost routes file |
+| #620 | Add the work handoff record under docs |
+| #621 | Move the two telemetry statements out of the telemetry routes file |
 
 ### Open pull requests (as of the time above)
 
-`develop` is at the merge of #610, with all checks passed.
+None from this work, apart from the pull request that carries this update
+(#469, a Dependabot bump against `main`, is not part of it). `develop` is at
+the merge of #618, with all checks passed.
 
-| PR | What it does | State |
-| --- | --- | --- |
-| #611 | Move the reject and restore queries out of the improvement routes file | Blocked: the macOS install-path job was cancelled twice for lack of a runner, so `ci-pass (required)` reads failed. The one re-run is used. A comment on the pull request says so. |
-| #612 | Move the format and audience helpers out of the documents routes file | All checks passed. Sits on #611. |
-| #613 | Move the document row shape and the by-id reads out of the documents routes file | All checks passed. Sits on #612. |
-| #614 | Move the group statements out of the documents routes file | All checks passed. Sits on #613. |
-| #615 | Move the content-hash probes and the row delete out of the documents routes file | All checks passed. Sits on #614. |
-| #616 | Move the stage vocabulary out of the documents routes file | All checks passed. Sits on #615. |
-| #617 | Move the two list reads out of the documents routes file | All checks passed. Sits on #616. |
-| #618 | Move the row writes out of the documents routes file | All checks passed. Sits on #617. |
-| #619 | Move the six cost reads out of the cost routes file | Checks running. Starts from `develop`; does not depend on the others. |
-
-#611 to #618 are stacked: each branch sits on the one before, so they merge in
-that order, one at a time, each after the run on `develop` has finished. Until
-#611 is merged, the diff of a later one shows the earlier commits too.
+#611 was opened at 10:15 UTC and merged at 14:01 UTC: its macOS install-path
+job was cancelled four times for lack of a runner and passed on the fifth
+attempt. #612 to #618 were stacked on it and were merged after it, one at a
+time, each after the run on `develop` had finished with all checks passed.
+On `develop` the same job was cancelled for lack of a runner once after the
+merge of #611, twice after #614, three times after #616 and twice after #618;
+each time a later attempt passed.
 
 ### What is left in the routes files
 
@@ -118,12 +136,13 @@ Routes files that still run database statements themselves:
 - `clauded-docs.ts`: the search execution and the bigm probe. Moving the search
   execution would make comments in other files stale (see the open questions),
   so it waits for an answer.
-- `telemetry.ts`: the insert and the list read. In progress locally, not yet
-  pushed.
 - `dashboard.ts`, `health-detail.ts`, `model-config.ts`, `wiki.ts`: not
   started. Comments and test headers elsewhere name these files as the place of
   shared helpers, so each needs the pointer question answered first.
-- `outcomes.ts` and `health.ts`: one statement each.
+- `health.ts`: the `SELECT 1` liveness probe only.
+
+Done on the server side: `agents.ts`, `outcomes.ts`, `improvement.ts`,
+`cost.ts` and `telemetry.ts` run no database statement themselves any more.
 
 After the server side: the screen files under `monitor/public/src/screens/`.
 How to split them is a design decision that has not been made.
@@ -149,12 +168,26 @@ remains:
   the move. In #616 this covers the path only, in the five places that name the
   stage list. Other wording stays as it is.
 - This record is kept on `develop` and updated through pull requests.
+- #611: the macOS install-path job may be re-run beyond the one re-run, up to
+  four more times, with the workflow left as it is. This covered #611 only; the
+  second of the four passed.
+- Merges of #615 to #618: when the macOS install-path job of a run on
+  `develop` was cancelled only for lack of a runner, it may be re-run up to
+  four times per run, with the workflow left as it is. This covered those
+  merges only.
 
 ## Open questions for the maintainer
 
-- #611: may the macOS install-path job be re-run more than once when GitHub
-  cancelled it only because no runner was assigned? Everything stacked on #611
-  waits for this.
+- macOS install-path job: on a day with short runner capacity a run fails
+  without any code having run, and someone has to re-run it by hand. One way
+  to handle this in the repository is a small workflow that re-runs, a bounded
+  number of times, only the jobs that were never assigned a runner. It would
+  need the `actions: write` permission, and a workflow triggered by
+  `workflow_run` runs from the default branch, so it would work only once it
+  is on `main`. Wanted? Nothing in `ci.yml` was changed for this.
+- Playwright install step: should the 403 from the runner image's package
+  repository be handled in `ci.yml` (for example a retry of the step), or is a
+  manual re-run enough?
 - Documents search: when the search execution moves out of
   `routes/clauded-docs.ts`, should the pointers be fixed in the same pull
   request? They are the header of `clauded-docs/search-sql.ts` ("execution is
@@ -162,7 +195,7 @@ remains:
   the header of `test/clauded-docs.optimistic-lock.test.ts`.
 - Should a pointer that only names a path be fixed together with a move from
   now on, without asking each time?
-- #619 leaves two comments that name `cost.ts` as the place of a pattern
+- #619 left two comments that name `cost.ts` as the place of a pattern
   (`types/outcomes.ts`, `agents/outcome-stats.ts`). Fix them?
 - Several routes files and folders carry their own copy of `bigintToNumber`;
   the telemetry copy has no safe-integer guard. Unify them on
@@ -174,7 +207,7 @@ remains:
 - `mypy.ini` sets `follow_imports = silent` for several modules; the findings
   it hides have not been looked at.
 - Smaller items are listed in the pull request bodies under "Open questions
-  for the maintainer" (#604 to #619).
+  for the maintainer" (#604 to #621).
 
 ## Earlier history
 
