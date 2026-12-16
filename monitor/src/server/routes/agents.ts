@@ -3,11 +3,6 @@
 // (Prisma parameter binding → no injection). Result/task_type columns are cast
 // ::text so IN-list literals skip server-side enum binding (query stays portable).
 
-import { execFile } from "node:child_process";
-import { homedir } from "node:os";
-import path from "node:path";
-import { promisify } from "node:util";
-
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
 import { buildReconstructedRowFilter } from "../attribution-sources.js";
@@ -18,10 +13,31 @@ import {
   loadCanonicalAgentKeys,
 } from "../agents/registry.js";
 import { loadAgentCircuitBreakerSnapshot } from "../agents/circuit-breaker.js";
+import {
+  buildDeleteCommitArgv,
+  buildDeletePreviewArgv,
+  COMMIT_TIMEOUT_MS,
+  parseDeleteDryRun,
+  PREVIEW_TIMEOUT_MS,
+  RECONCILE_HINT,
+  RECONCILE_SKILL,
+  validateDeleteRequest,
+} from "../agents/delete-request.js";
+import {
+  CLI_EXIT_HALT,
+  CLI_EXIT_OK,
+  CLI_EXIT_ROLLBACK_FAILED,
+  CLI_EXIT_TX_FAILED,
+  CLI_EXIT_USAGE,
+  type CliInvocation,
+  parseRecoveryMarker,
+  runCli,
+  splitReasons,
+  truncateCli,
+} from "../agents/lifecycle-cli.js";
 import { getPrisma } from "../db.js";
 import type { AuditChangeCarrier } from "../middleware/audit-log.js";
 import { respondDbFailure } from "../db-failure.js";
-import { putChildStdin } from "../child-stdin.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { TASK_TYPES } from "../task-types.js";
@@ -1826,242 +1842,6 @@ function invalidRangeParam(name: string, min: number, max: number): AgentsErrorB
 // DELETE /api/agents/:name — writable DEV-agent DELETE via the agent_lifecycle
 // CLI. The CLI owns the registry-mutation lock (single owner); this route only
 // invokes it and maps the named exit codes to HTTP states.
-
-const execFileAsync = promisify(execFile);
-
-// server-startup seams (NEVER request-derived)
-
-// Python interpreter + the agent_lifecycle package cwd are pinned at server
-// startup. `python -m agent_lifecycle` resolves the package only when cwd is the
-// `scripts/` dir that contains it, so cwd is part of the contract — not an
-// argv element a request could influence. Env overrides are process-env test
-// seams (mirrors improvement.ts resolveApplyScript + model-config.ts path seams).
-function resolvePythonBin(): string {
-  const override = process.env.AGENT_LIFECYCLE_PYTHON;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return "python3";
-}
-
-function resolveAgentLifecycleCwd(): string {
-  const override = process.env.AGENT_LIFECYCLE_CWD;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  // The package lives under ~/.glass-atrium/scripts/agent_lifecycle — cwd is its
-  // parent so `-m agent_lifecycle` imports it. Pinned home-dir constant.
-  return path.join(homedir(), ".glass-atrium", "scripts");
-}
-
-// timeout + exit-code contract
-
-// Generous ceiling for the long commit path — manifest regenerate + symlink
-// swap dominate and can run several seconds on a cold farm. Well above the
-// preview round-trip (gate+preflight only) so a slow commit is not killed
-// mid-symlink-swap, which would itself need recovery.
-const COMMIT_TIMEOUT_MS = 120_000;
-const PREVIEW_TIMEOUT_MS = 20_000;
-
-// agent_lifecycle CLI named exit codes (cli.py:46-50) → API result states.
-//   0 EXIT_OK             committed
-//   2 EXIT_USAGE          argv bug (post-validation) → 500 internal, NOT a client 400
-//   4 EXIT_HALT           gate / pre-flight refusal, zero writes → 409
-//   5 EXIT_TX_FAILED      forward step failed, rolled back cleanly → 500
-//   6 EXIT_ROLLBACK_FAILED rollback failed, recovery marker written → 500
-const CLI_EXIT_OK = 0;
-const CLI_EXIT_USAGE = 2;
-const CLI_EXIT_HALT = 4;
-const CLI_EXIT_TX_FAILED = 5;
-const CLI_EXIT_ROLLBACK_FAILED = 6;
-
-// Agent-name charset — defense-in-depth alongside the CLI re-validation.
-// Lowercase-slug shape; the DELETE :name param + --confirm token are gated on it.
-// Leading char MUST be alphanumeric: a leading hyphen (e.g. "--dry-run") would be
-// parsed by argparse as a CLI flag once passed positionally to agent_lifecycle.
-const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
-
-// Reconcile of the three inject-scope-rules.sh arrays is now executable: the
-// named skill drives the tested CLI sync-inject verb (transactional .bak +
-// atomic write + rollback), replacing the former manual hand-edit instruction.
-const RECONCILE_SKILL = "glass-atrium-ops-reconcile-inject";
-const RECONCILE_HINT = "run: python -m agent_lifecycle orphan-scan --mode reconcile";
-
-// execFile invocation + exit-code → state mapping
-
-interface CliInvocation {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-// Run the CLI / preview snippet. cwd is pinned at server startup; env (PATH +
-// PYTHONUNBUFFERED) is inherited. stdin carries the preview JSON (commit passes
-// no stdin). Resolves with {code:0,...} on success; a non-zero exit rejects and
-// is normalized by parseCliError into the same shape.
-export async function runCli(
-  args: string[],
-  opts: { timeoutMs: number; stdin?: string },
-): Promise<CliInvocation> {
-  try {
-    const child = execFileAsync(resolvePythonBin(), args, {
-      cwd: resolveAgentLifecycleCwd(),
-      timeout: opts.timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    // exit code and stdout still decide the result
-    putChildStdin(child.child, opts.stdin, {
-      fields: { file: child.child.spawnfile, args },
-      message: "lifecycle CLI stdin not written: child closed its input",
-    });
-    const { stdout, stderr } = await child;
-    return { code: CLI_EXIT_OK, stdout, stderr };
-  } catch (error) {
-    return parseCliError(error);
-  }
-}
-
-// Type-safe extraction of exit code + stdout + stderr from a rejected
-// promisified execFile (mirrors improvement.ts parseExecFileError). -1 sentinel
-// = spawn error (ENOENT — python missing / cwd wrong), treated as infra 500.
-function parseCliError(error: unknown): CliInvocation {
-  if (typeof error !== "object" || error === null) {
-    return { code: -1, stdout: "", stderr: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-
-  let code = -1;
-  if (typeof record.code === "number") {
-    code = record.code;
-  }
-  const stdout = readStream(record.stdout);
-  let stderr = readStream(record.stderr);
-  if (stderr.length === 0 && typeof record.message === "string") {
-    stderr = record.message;
-  }
-  if (typeof record.code === "string" && stderr.length === 0) {
-    stderr = record.code; // spawn error string code (ENOENT)
-  }
-  return { code, stdout, stderr };
-}
-
-function readStream(raw: unknown): string {
-  if (typeof raw === "string") {
-    return raw;
-  }
-  if (raw instanceof Buffer) {
-    return raw.toString("utf8");
-  }
-  return "";
-}
-
-// CLI HALT stderr carries one or more "HALT: ..." lines (gate reasons joined by
-// "; "). Split into discrete reason strings for the client; fall back to the
-// trimmed whole on no recognizable structure.
-function splitReasons(stderr: string): string[] {
-  const cleaned = stderr.replace(/^HALT:\s*/im, "").trim();
-  if (cleaned.length === 0) {
-    return ["gate refused (no reason text emitted)"];
-  }
-  return cleaned
-    .split(";")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-}
-
-// Recovery marker is printed by cli.py as `  recovery marker: <path>` on stderr
-// (exit 6). Extract the path; empty string when not parseable.
-function parseRecoveryMarker(stderr: string): string {
-  const match = /recovery marker:\s*(.+)\s*$/im.exec(stderr);
-  return match === null ? "" : match[1].trim();
-}
-
-// Single-line, length-clamped CLI output for user-facing bodies + logs.
-function truncateCli(text: string): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
-  return oneLine.length > 400 ? `${oneLine.slice(0, 399)}…` : oneLine;
-}
-
-// T2 — DELETE /api/agents/:name — gated DEV-agent DELETE via the CLI `delete`.
-
-// The delete dry-run report (delete.py render_dry_run) carries `-> ALLOWED` or
-// `-> REFUSED` on its first line, the reason on the `reason:` line, and the
-// numbered target lines after `targets (nothing mutated):`. Parsed read-only;
-// nothing in the report is a write.
-function parseDeleteDryRun(stdout: string): DeleteAgentPreviewResult | null {
-  const trimmed = stdout.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-  const lines = trimmed.split("\n");
-  const header = lines[0] ?? "";
-  // First line: `delete dry-run: <name> -> ALLOWED|REFUSED`.
-  const headerMatch = /delete dry-run:\s*(\S+)\s*->\s*(ALLOWED|REFUSED)/.exec(header);
-  if (headerMatch === null) {
-    return null;
-  }
-  const name = headerMatch[1] ?? "";
-  const allowed = headerMatch[2] === "ALLOWED";
-  // `  reason: ...` line — the single authorization explanation.
-  const reasonLine = lines.find((l) => /^\s*reason:/.test(l));
-  const reason =
-    reasonLine === undefined ? "" : reasonLine.replace(/^\s*reason:\s*/, "").trim();
-  // The numbered `N. ...` target lines between the `targets ...:` marker and the
-  // trailing `(dry-run: ...)` notice.
-  const targets = lines
-    .filter((l) => /^\s*\d+\.\s/.test(l))
-    .map((l) => l.trim());
-  return { result: "preview", name, allowed, reason, targets };
-}
-
-// Build the delete preview argv (`delete <name> --dry-run`). `name` is the sole
-// positional; --dry-run forces the pure-read path (exit 0 even when REFUSED).
-function buildDeletePreviewArgv(name: string): string[] {
-  return ["-m", "agent_lifecycle", "delete", name, "--dry-run"];
-}
-
-// Build the delete commit argv (`delete <name> --confirm <confirm>`). Both are
-// discrete execFile elements; the CLI re-checks `confirm === name` (hard gate),
-// so a mismatch returns exit 4 (refused), never a silent delete.
-export function buildDeleteCommitArgv(name: string, confirm: string): string[] {
-  return ["-m", "agent_lifecycle", "delete", name, "--confirm", confirm];
-}
-
-export type DeleteBodyValidation =
-  | { kind: "preview"; name: string }
-  | { kind: "commit"; name: string; confirm: string }
-  | { kind: "error"; body: AgentMutationErrorBody };
-
-// Validate the :name route param + body BEFORE any child-process spawn. `name`
-// is charset-gated (the CLI re-validates as the chokepoint — defense-in-depth).
-export function validateDeleteRequest(rawName: string, rawBody: unknown): DeleteBodyValidation {
-  if (typeof rawName !== "string" || !NAME_RE.test(rawName)) {
-    return { kind: "error", body: invalidMutationBody("name", "must match ^[a-z0-9][a-z0-9-]*$") };
-  }
-  if (rawBody === null || typeof rawBody !== "object" || Array.isArray(rawBody)) {
-    return { kind: "error", body: invalidMutationBody("body", "must be a JSON object") };
-  }
-  const body = rawBody as Record<string, unknown>;
-  const mode = body.mode;
-  if (mode === "preview") {
-    return { kind: "preview", name: rawName };
-  }
-  if (mode === "commit") {
-    const confirm = body.confirm;
-    if (typeof confirm !== "string" || !NAME_RE.test(confirm)) {
-      return {
-        kind: "error",
-        body: invalidMutationBody("confirm", "must match ^[a-z0-9][a-z0-9-]*$ (the typed agent name)"),
-      };
-    }
-    return { kind: "commit", name: rawName, confirm };
-  }
-  return { kind: "error", body: invalidMutationBody("mode", "must be 'preview' or 'commit'") };
-}
-
-function invalidMutationBody(field: string, reason: string): AgentMutationErrorBody {
-  return { error: "invalid_body", field, reason };
-}
 
 async function handleDeleteAgent(
   request: FastifyRequest<{ Params: { name: string }; Body: unknown }>,
