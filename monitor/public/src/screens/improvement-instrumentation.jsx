@@ -551,7 +551,7 @@ function isProseOnlyAddEmptyI(summary) {
 //   - overall rollup → indicator that the MANDATORY graduation condition is met
 //
 // The headline is the mechanism's name, not "Loop parked". The cap is one of five suppression paths and
-// the rarest by measurement (ratios in the routes/improvement.ts header). Writing that one as "the loop stopped"
+// the rarest by measurement (ratios in the improvement/suppression-causes.ts header). Writing that one as "the loop stopped"
 // leaves the banner already in a warning state while the other four suppress silently, so nobody looks again at the whole.
 
 const STYLE_REF_INFO_I =

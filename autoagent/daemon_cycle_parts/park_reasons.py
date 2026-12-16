@@ -89,7 +89,7 @@ APPLY_CAP_REASON_TEMPLATE = (
     "or scope that apply evidence; until then leave the status alone."
 )
 # Loop-event token for the intake pair re-check's skip; the monitor's suppression board
-# buckets this literal (improvement.ts → SUPPRESSION_EVAL_RESULTS).
+# buckets this literal (improvement/suppression-causes.ts → SUPPRESSION_EVAL_RESULTS).
 PAIR_FAIL_EVAL = "stale-pattern-skip"
 
 # Intake eligibility is the primary metric key: a row without one is a discovery

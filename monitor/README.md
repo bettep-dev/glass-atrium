@@ -134,9 +134,11 @@ monitor/
 │   │   ├── apply-script.ts     # daemon-apply.sh runner, exit codes, stderr readers
 │   │   ├── corpus-audits.ts    # /corpus-audits: series rows + count + newest cycle date
 │   │   ├── correction-signals.ts # /correction-signals: agreement counts + recent rows
+│   │   ├── learning-log.ts     # /learning-log: patterns, parked + dormant rows, suppression buckets
 │   │   ├── loop-events.ts      # /loop-events: recent events + result distribution
 │   │   ├── membership-where.ts # WHERE wrapper for the registry-membership fragment
-│   │   └── restore-script.ts   # update.sh --restore-agents runner + exit codes
+│   │   ├── restore-script.ts   # update.sh --restore-agents runner + exit codes
+│   │   └── suppression-causes.ts # suppression reason openers, event tokens, operator copy
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
