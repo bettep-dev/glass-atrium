@@ -122,7 +122,10 @@ monitor/
 │   ├── outcomes/               # outcomes screen backend
 │   │   ├── attribution-daily.ts # attribution_source daily series: category map, queries, pivots
 │   │   ├── channel-liveness.ts # recording-channel watchdog: thresholds, query, verdict
+│   │   ├── cross-analysis.ts   # cross-analysis aggregates: queries, row shapes, pivots
+│   │   ├── filters.ts          # shared filter set: WHERE builder, row count, prior-window bounds
 │   │   ├── heatmap.ts          # DOW × Hour activity grid: query, grid fill, window dates
+│   │   ├── literals.ts         # closed literal sets of core.outcomes columns + normalizers
 │   │   └── ratio.ts            # shared rate helper
 │   ├── improvement/            # improvement screen backend
 │   │   ├── apply-script.ts     # daemon-apply.sh runner, exit codes, stderr readers

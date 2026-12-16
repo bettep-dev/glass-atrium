@@ -158,4 +158,4 @@ The columns the rule file's template marks "writer does not fill": `grader_verdi
   - Keeping them sends Tier-1 readers into a maintainer note.
 - Monitor comments not retargeted — each still resolves to a `### Field Input Guide` row in the rule file, while the semantics it cites live here:
   - `monitor/prisma/schema.prisma` → the doc comments above `enum GraderVerdict` and `enum DowngradeOrigin`;
-  - `monitor/src/server/routes/outcomes.ts` → the comment above `BY_DESIGN_UNVERIFIED_TASK_TYPES`.
+  - `monitor/src/server/outcomes/cross-analysis.ts` → the comment above `BY_DESIGN_UNVERIFIED_TASK_TYPES`.

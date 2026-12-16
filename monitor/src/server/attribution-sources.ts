@@ -1,8 +1,8 @@
 // Single SoT for the synthesis-branch attribution_source literals and the
 // reconstructed-row discriminator shared by the /cross-analysis by_result split
-// (routes/outcomes.ts) and every per-agent aggregation (routes/agents.ts). The
-// raw literal values stay byte-identical with track-outcome.sh — a rename there
-// must land here too.
+// (outcomes/cross-analysis.ts) and every per-agent aggregation
+// (agents/outcome-stats.ts). The raw literal values stay byte-identical with
+// track-outcome.sh — a rename there must land here too.
 
 import { Prisma } from "../generated/prisma/client.js";
 
