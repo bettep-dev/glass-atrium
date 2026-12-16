@@ -2079,9 +2079,15 @@ function getEndQ(item) {
 	if (item.isAnsweredOutside) return { text: "Answered", title: "Answered outside the Queue page." };
 	if (item.answeredAt && item.kind === "report") return { text: "Replied" };
 	if (item.answeredAt) return { text: item.answer?.code ? `Answer ${item.answer.code}` : "Answered", title: ANSWER_ROUTE_LABEL_Q[item.answerRecord?.route] };
-	if (item.status === "withdrawn") return { text: "Withdrawn", title: "The session withdrew it." };
+	if (item.status === "withdrawn") return WITHDRAWN_END_Q.session;
 	return { text: "Read" };
 }
+
+// who withdrew it, in words: `text` fits the 80 tag cell, `word` is the row's accessible name and the sheet's end line — no hover carries it
+const WITHDRAWN_END_Q = Object.freeze({
+	session: Object.freeze({ text: "Withdrawn", word: "Withdrawn by the session" }),
+	monitor: Object.freeze({ text: "Withdrawn", word: "Withdrawn by the monitor" }),
+});
 
 // how a Done relay ended (layout §1), said in lower case in its accessible name (`word`)
 function getRelayEndTagQ(copies) {
@@ -2281,7 +2287,7 @@ function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isD
 // `Read · Nov 19 14:30` — one line, nothing to act on; the day in a Done band's form
 function EndLineQ({ item }) {
 	const end = getEndQ(item);
-	return <div className="queue-composer"><p className="fs-meta text-dim" title={end.title}>{`${end.text} · ${getEndTimeQ(item.closedAt)}`}</p></div>;
+	return <div className="queue-composer"><p className="fs-meta text-dim" title={end.title}>{`${end.word ?? end.text} · ${getEndTimeQ(item.closedAt)}`}</p></div>;
 }
 
 // a Done band's day form → `Nov 19 14:30`
@@ -2510,11 +2516,11 @@ function getScanEndFactQ(item) {
 	return state === "expired" || state === "gone" ? getScanFactQ(item) : undefined;
 }
 
-// a done request's tag `{ text, title? }`: the monitor's withdrawal titled with its fixed words
+// a done request's tag `{ text, word? }`: a withdrawal names who withdrew it; the monitor's fixed words stay on the sheet (getScanEndLineQ)
 function getScanEndTagQ(state) {
 	if (state === "declined") return { text: "Declined" };
-	if (state === "withdrawn_by_monitor") return { text: "Withdrawn", title: SCAN_Q.MONITOR_WITHDRAWN };
-	return { text: state === "withdrawn" ? "Withdrawn" : "Approved" };
+	if (state === "withdrawn_by_monitor") return WITHDRAWN_END_Q.monitor;
+	return state === "withdrawn" ? WITHDRAWN_END_Q.session : { text: "Approved" };
 }
 
 // Approve opens only on a waiting request whose lines are on screen

@@ -8,9 +8,9 @@
 //   - audience (exposed/hidden) — legacy rows may arrive with ops/public/agent-only values, so normalize on read.
 //   - html_path  — monitor-internal FS path (no direct user access — goes through the viewer).
 import {
-  AbsentValue, AgentName, AlertCard, Badge, BarSearch, Card, CardHead, Checkbox, DetailSurface, DisclosureChevron,
+  AbsentValue, AgentName, AlertCard, Badge, BarSearch, Card, CardHead, CardInfo, Checkbox, DetailSurface, DisclosureChevron,
   EmptyState, FilterBar, FilterTrigger, FreshnessStamp, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
-  PageHeader, ROW_CONTROL_PROPS, RefreshButton, RegionUnavailable, RowActions, SANITIZE_CONFIG, Stack, TONE_GLYPH,
+  PageHeader, ROW_CONTROL_PROPS, RefreshButton, RegionUnavailable, RowActions, SANITIZE_CONFIG, Stack, StatNotes, TONE_GLYPH,
   TONE_ICON, Table, TableCell, TableRow, TypeScaleStyle, formatInt, formatKstDate, formatKstDateTime, getAttachmentName,
   getDisplayName, getFetchError, getRegionView, getRowKeyAction, getViewState, putRegionData, putRegionFailure,
   putRegionRequest, setViewState, watchViewState,
@@ -1185,6 +1185,14 @@ function DocAuthorCellCD({ view, author }) {
 // the list card takes focus when a recovered read unmounts the Retry that held it
 const DOC_LIST_CARD_ID_CD = "docs-list";
 
+// what the `+N revisions` pill of a search row counts → the list bar's ⓘ
+const REVISION_PILL_TERMS_CD = Object.freeze([
+	{
+		label: "+N revisions",
+		info: "older revisions of the document that match this search. Open the document's version history to reach them.",
+	},
+]);
+
 // Center list card — toolbar (search + facets + count) + ledger · ledger scroll = page scroll
 function DocListCardCD({
 	state,
@@ -1295,12 +1303,14 @@ function DocListCardCD({
 		);
 	};
 
+	const hasRevisionPill = orderedRows.some((row) => row.revision_count > 0);
+
 	const bar = (
 		<>
 			{/* one control row — the filter bar (search · Show · Audience · reset) · the count meta at the row's right end */}
 			<div className="control-row">
 				<DocFilterBarCD isSearchMode={isSearchMode} groupCounts={groupCounts} inlineFilterProps={inlineFilterProps} />
-				{(busyText || totalLabel) && (
+				{(busyText || totalLabel || hasRevisionPill) && (
 					<div className="doc-list-meta ml-auto flex flex-wrap justify-end items-center gap-x-list">
 						{busyText && (
 							<span className="doc-list-busy fs-meta text-dim" role="status">
@@ -1317,6 +1327,8 @@ function DocListCardCD({
 								{hasTagsColumn ? `${sharedTagsLabel} unless tagged` : `all ${sharedTagsLabel}`}
 							</span>
 						)}
+						{/* what a row's +N revisions pill counts → one focusable ⓘ on the row the list is read from, never a hover on each pill */}
+						{hasRevisionPill && <CardInfo label="How this is counted"><StatNotes stats={REVISION_PILL_TERMS_CD} /></CardInfo>}
 					</div>
 				)}
 			</div>
@@ -1544,7 +1556,7 @@ function DocListCardCD({
 															</button>
 														)}
 														{row.revision_count > 0 && (
-															<span className="doc-revision-count pill pill--count" title="Older revisions matching this search, open the document's version history to reach them">
+															<span className="doc-revision-count pill pill--count">
 																{`+${row.revision_count} revision${row.revision_count === 1 ? "" : "s"}`}
 															</span>
 														)}

@@ -1201,8 +1201,9 @@ function getDisclosureOpen(kind, tone) {
  * A detail fold opens itself when `tone` escalates to warn/crit; a later recovery never force-closes it.
  * @param isFlush - unpadded body, for a table whose edge cells carry the card padding; other content insets itself
  * @param isInline - a fold nested in a card body: trigger row + body on the host's inset, no card box of its own
+ * @param info - definitions of the fold's own terms: a focusable ⓘ beside the trigger (never inside it) → the detail drawer
  */
-function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, children, className = '' }) {
+function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
   const idRef = useRef(null);
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
@@ -1212,12 +1213,21 @@ function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = fa
   if (idRef.current === null) idRef.current = `disclosure-${++disclosureSeq}`;
   useEffect(() => { if (isAlerting) setOpen(true); }, [isAlerting]);
 
+  const titleId = `${idRef.current}-title`;
+  const heading = <Heading className={`m-0 py-1 fs-body font-normal ${isInline ? '' : 'px-4'} ${info ? 'flex-1 min-w-0' : ''}`.replace(/\s+/g, ' ').trim()}>
+    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? idRef.current : undefined}
+      className="w-full text-left gap-2"
+      label={<><span id={titleId} className="font-medium text-ink">{title}</span>{sub && <span className="text-faint fs-meta ml-2">{sub}</span>}</>} />
+  </Heading>;
+
   return <div className={`${box} ${className}`.replace(/\s+/g, ' ').trim() || undefined}>
-    <Heading className={`m-0 py-1 fs-body font-normal ${isInline ? '' : 'px-4'}`.trim()}>
-      <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? idRef.current : undefined}
-        className="w-full text-left gap-2"
-        label={<><span className="font-medium text-ink">{title}</span>{sub && <span className="text-faint fs-meta ml-2">{sub}</span>}</>} />
-    </Heading>
+    {/* the ⓘ is the trigger's sibling: a button never nests in the fold's own button */}
+    {info ? <div className="flex items-center">
+      {heading}
+      <div className={`shrink-0 ${isInline ? '' : 'pr-4'}`.trim()}>
+        <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>
+      </div>
+    </div> : heading}
     {isOpen && <div id={idRef.current} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
   </div>;
 }

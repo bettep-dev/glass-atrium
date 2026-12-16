@@ -797,9 +797,11 @@ describe("a crosstab cell is its count alone, never a bar under it", () => {
     });
   }
 
-  test("a polar cell names the disagreement in plain words on hover, with no internal term", () => {
+  // design.md §5.3 / §12.8: what ⚠ means sits behind the block's ⓘ (CrosstabBlock info), never in a hover-only title
+  test("a polar cell names the disagreement in its read-aloud name, its hover the count alone, with no internal term", () => {
     const [cell] = flattenO(chart.CrosstabCell({ cell: { count: 20, isPolar: true }, rowLabel: "high", colLabel: "fail" }));
-    assert.match(String(cell.props.title), /confidence and check disagree/);
+    assert.equal(cell.props.title, "high × fail: 20");
+    assert.match(String(cell.props["aria-label"]), /confidence and check disagree/);
     assert.doesNotMatch(`${String(cell.props.title)} ${String(cell.props["aria-label"])}`, /polar/);
   });
 });

@@ -829,3 +829,48 @@ describe("By task type names a failing type in words, never by colour alone", as
     assert.equal(getSub(rows.slice(1)), null);
   });
 });
+
+// design.md §5.3 / §12.8: a definition opens from the block head's focusable ⓘ, never from a hover-only title
+describe("the cross table and the record attribution block say their marks in the head ⓘ", () => {
+  const infoTextOf = (tree: RenderedNode): string | null => {
+    const [block] = findNodes(tree, (n) => n.type === "FoldBlockO");
+    // text runs join with a space each → one space between words
+    return block?.props.info ? collectText(renderScreen(block.props.info) as RenderedNode).replace(/\s+/g, " ").trim() : null;
+  };
+  const load = async () => {
+    const mod = await loadScreenModule(OUTCOMES_SRC, { UI: ui.UI, location: { hash: "" }, URLSearchParams });
+    const create = (mod.React as { createElement: (t: unknown, p: unknown) => unknown }).createElement;
+    return (name: string, props: Record<string, unknown>) => renderScreen(create(mod[name] as Component, props)) as RenderedNode;
+  };
+  const attribution = (breakdown: Record<string, number> | null) => ({
+    status: "ready", busy: false, error: null,
+    data: { window_summary: { total_attributed: 40, literal_omission_rate: 0.1, literal_omission_breakdown: breakdown }, days_series: [] },
+  });
+
+  test("the cross table's ⓘ says what ⚠ marks", async () => {
+    const render = await load();
+    const state = { status: "ready", busy: false, error: null, data: { crosstab: { total: 40, polarTotal: 4, byCell: { "high|false": { count: 4, isPolar: true } } } } };
+    assert.match(
+      String(infoTextOf(render("CrosstabBlock", { state, onRetry: () => undefined }))),
+      /⚠ marks a cell where confidence and check disagree: high confidence with a failed check, or low confidence with a passed one\./,
+    );
+  });
+
+  test("the attribution block's ⓘ says what the split line adds up to, and the line carries no hover", async () => {
+    const render = await load();
+    const tree = render("AttributionHealthBlock", { state: attribution({ budget_truncation: 2, truncated_completion: 1, completion_missing: 1 }), period: 30, onRetry: () => undefined, shared: {} });
+    assert.equal(
+      infoTextOf(tree),
+      "Missing report — the line under it splits the count into budget kill, truncated completion and completion missing. The three sum to the count; the rate is unchanged.",
+    );
+    const [line] = findNodes(tree, (n) => n.type === "div" && String(n.props.className).includes("leading-relaxed"));
+    assert.match(collectText(line).replace(/\s+/g, " "), /budget-kill 2 · truncated 1 · missing 1/);
+    assert.ok(line, "the split line renders");
+    assert.deepEqual(findNodes(line, (n) => n.props.title !== undefined), []);
+  });
+
+  test("with no split line the attribution block draws no ⓘ", async () => {
+    const render = await load();
+    assert.equal(infoTextOf(render("AttributionHealthBlock", { state: attribution(null), period: 30, onRetry: () => undefined, shared: {} })), null);
+  });
+});

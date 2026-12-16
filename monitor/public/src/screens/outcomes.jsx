@@ -1309,14 +1309,24 @@ function FoldBlockO({ id, title, status, info, isFlush = false, foot, children }
   );
 }
 
+// what the split line under the 'Missing report' stat adds up to → the block head's ⓘ, never a hover on the line
+const OMISSION_BREAKDOWN_TERM_O = Object.freeze({
+  label: 'Missing report',
+  info: 'the line under it splits the count into budget kill, truncated completion and completion missing. The three sum to the count; the rate is unchanged.',
+});
+
 function AttributionHealthBlock({ state, period, onRetry, shared }) {
   const badge = getAttributionHeadBadgeO(state, period);
+  // the ⓘ names the split line, so it shows only when that line does
+  const summary = getRegionView(state) === 'ready' ? state.data?.window_summary : null;
+  const hasBreakdown = Number(summary?.total_attributed) > 0 && buildLiteralOmissionBreakdownO(summary?.literal_omission_breakdown) != null;
 
   // one inline span → the flex gap sits after the glyph only, never between the sentence's own runs
   return (
     <FoldBlockO
       id={REGION_CARD_IDS.attribution}
       title="Record attribution"
+      info={hasBreakdown ? <StatNotes stats={[OMISSION_BREAKDOWN_TERM_O]}/> : null}
       status={badge && (
         <BlockStatusO tone={badge.colorVar && toneFromColorVarO(badge.colorVar)}>
           <span>Missing reports {badge.text}</span>
@@ -1408,9 +1418,7 @@ function AttributionSummaryRow({ summary, totalAttributed }) {
     <Stack gap="label">
       <StatRow stats={stats}/>
       {omissionBreakdown && (
-        <div
-          className="fs-meta text-dim leading-relaxed"
-          title={`Missing report breakdown — budget kill ${formatIntO(omissionBreakdown.budget)}, truncated completion ${formatIntO(omissionBreakdown.truncated)}, completion missing ${formatIntO(omissionBreakdown.missing)} (sums to the Missing report count; the rate is unchanged)`}>
+        <div className="fs-meta text-dim leading-relaxed">
           {/* glyph + label as one unbreakable unit → the × never wraps onto a line of its own */}
           <span className="inline-flex items-center gap-label-inline whitespace-nowrap mr-label-inline">
             <span style={{ color: `rgb(var(${omissionMeta.colorVar}))` }} aria-hidden="true"><GlyphO name={omissionMeta.icon}/></span>
@@ -1957,7 +1965,12 @@ function CrosstabBlock({ state, onRetry, shared }) {
             : <AbsentValue kind="none"/>)}
         </span>
       )}
-      info={<p className="fs-body">Records whose writer reported high confidence while the record's own check failed. Empty rows are hidden.</p>}
+      info={(
+        <div className="flex flex-col gap-list fs-body">
+          <p>Records whose writer reported high confidence while the record's own check failed. Empty rows are hidden.</p>
+          <p>{POLAR_CELL_INFO_O}</p>
+        </div>
+      )}
       // the table's edge cells carry the card padding → the head takes the same inset; loading, error and empty keep none
       isFlush={hasTable}>
       <CrosstabBody state={state} onRetry={onRetry} shared={shared}/>
@@ -2014,8 +2027,9 @@ function CrosstabRow({ view, rowKey, byCell }) {
   );
 }
 
-// high confidence with a failed check, or low confidence with a passed one
+// high confidence with a failed check, or low confidence with a passed one · the cell's read-aloud name carries the note; what ⚠ means → the block head's ⓘ
 const POLAR_CELL_NOTE_O = 'confidence and check disagree';
+const POLAR_CELL_INFO_O = `⚠ marks a cell where ${POLAR_CELL_NOTE_O}: high confidence with a failed check, or low confidence with a passed one.`;
 
 function CrosstabCell({ view, cell, rowLabel, colLabel }) {
   const count = cell.count || 0;
@@ -2024,7 +2038,7 @@ function CrosstabCell({ view, cell, rowLabel, colLabel }) {
     <TableCell
       view={view}
       isNumeric
-      title={`${rowLabel} × ${colLabel}: ${formatIntO(count)}${cell.isPolar ? ` · ${POLAR_CELL_NOTE_O}` : ''}`}
+      title={`${rowLabel} × ${colLabel}: ${formatIntO(count)}`}
       aria-label={`confidence ${rowLabel} metric ${colLabel} ${count}${cell.isPolar ? `, ${POLAR_CELL_NOTE_O}` : ''}`}>
       <span className="inline-flex items-center gap-label-inline justify-end">
         {cell.isPolar && count > 0 && <span aria-hidden="true" style={{ color: 'rgb(var(--warn))' }}><GlyphO name="warn"/></span>}

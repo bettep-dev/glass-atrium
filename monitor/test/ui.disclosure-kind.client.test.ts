@@ -148,3 +148,28 @@ test("a fold opened on alert stays open when the tone recovers", () => {
   render({ kind: "detail", tone: "crit", title: "History" });
   assert.equal(triggerOf(render({ kind: "detail", tone: "ok", title: "History" })).props["aria-expanded"], true);
 });
+
+// design.md §5.3 / §12.8: a fold's own terms open from a focusable ⓘ beside its trigger, never from a hover-only title
+describe("a fold's info opens from one ⓘ button beside its trigger", () => {
+  const infoOf = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "button" && n.props["aria-haspopup"] === "dialog");
+
+  test("a fold with no info draws its trigger alone", () => {
+    const tree = mountDisclosure()({ kind: "status", title: "Turn statistics" });
+    assert.equal(findNodes(tree, (n) => n.type === "button").length, 1);
+  });
+
+  for (const isInline of [false, true]) {
+    test(`a fold with info draws the ⓘ outside the trigger, described by the fold's title (inline ${isInline})`, () => {
+      const tree = mountDisclosure()({ kind: "status", title: "Turn statistics", info: "Sessions — counted once.", isInline });
+      const trigger = triggerOf(tree);
+      const [info] = infoOf(tree);
+
+      assert.ok(info, "the ⓘ renders");
+      assert.equal(info.props["aria-label"], "How this is counted");
+      assert.deepEqual(infoOf(trigger), [], "a button never nests in the fold's own button");
+      const [title] = findNodes(trigger, (n) => n.props.id === info.props["aria-describedby"]);
+      assert.equal(collectText(title), "Turn statistics");
+      assert.equal(trigger.props["aria-expanded"], true, "the fold's own open rule is unchanged");
+    });
+  }
+});

@@ -412,6 +412,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - **An explanation over its cap** → goes in the drawer opened by the focusable ⓘ (`CardInfo`) in the card header. **Never hide a definition in a hover-only `title`.**
   - Drawer title = `infoLabel`: default "How this is counted" · the settings glossary "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). The ⓘ's `aria-describedby` = the card title.
   - A record drawer has no card header → its own terms go behind the same ⓘ in the drawer's head (`DetailSurface` `info`, §7.8).
+  - A fold card takes the same ⓘ in its header (`Disclosure` `info`, §7.12).
 - **Clamp data, never rewrite it**: a summary or a document title = one line with an ellipsis + `title` (Tailwind `truncate` or `-webkit-line-clamp: 1`) · a reason or a suggestion = two lines (`-webkit-line-clamp: 2`), the full text in the row drawer.
 - **header-meta slack**: header meta that must be read whole has to fit even when its text is drawn 1.1 times wider (`improvement.loop-output.e2e` → `TEXT_SCALE`, `test/lib/painted-text.ts`).
   - The long form goes on the caller's `<span title>` — `CardHead` sets no title on node meta (e.g. `improvement.jsx` → `getLoopBasisI` = `{ text, title }`).
@@ -685,7 +686,8 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   - A fold whose summary is its full-width head row (label left, count at the far end — the Wiki folds) sets that `summary` to block flex screen-locally; the 32 height, the gap and the states stay the atom's.
   - A `.tbl` cell holding one takes the control-cell step, so the row stays 40.
   - `.disclosure-body`: what the trigger opens starts on its label — start inset 18 = chevron 14 (`DISCLOSURE_CHEVRON_PX`) + the gap 4.
-- **`Disclosure({ kind, title, sub, tone, isInline })`**: a fold on a `.card`. header = `DisclosureButton` — title 500 `--ink` + sub `--fs-meta` `--faint`. Open rule: §1 item 4).
+- **`Disclosure({ kind, title, sub, tone, isInline, info })`**: a fold on a `.card`. header = `DisclosureButton` — title 500 `--ink` + sub `--fs-meta` `--faint`. Open rule: §1 item 4).
+  - `info` → the fold's own terms behind an ⓘ (`CardInfo`, §5.3) at the header's right end, beside the trigger and never inside it; `aria-describedby` = the fold's title.
   - `isInline`: a fold nested in a card body — the trigger row and its body on the host's inset, no `.card` box; same open rule.
 - **`Popover({ label, title })`** (ⓘ and info panels only — a filter axis is a trigger on the bar, §12.3): trigger = `btn ghost sm` (`aria-haspopup="dialog"` · `aria-expanded`) · panel `role="dialog"`.
   - non-modal: no inert, scroll-lock or trap. Esc or an outside press closes it and focus returns to the trigger. Dimensions §6.5.

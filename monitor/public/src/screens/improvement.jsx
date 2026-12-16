@@ -13,7 +13,7 @@ import {
   formatKstFull, formatPct, formatUsd, getDisplayName, getFetchError, getFreshnessVerdict, getNoticePointer,
   getRegionSummary, getRegionView, getRowFocusProps, getSlotRows, getSourceFailures, getTabPanelProps, getViewState,
   hasFieldValue, isLowSample, putCardFocus, putRegionData, putRegionFailure, putRegionRequest, reviewFlagReasons,
-  setViewState, titleOf, watchViewState,
+  setViewState, watchViewState,
 } from "../ui.js";
 import { ImprovementInstrumentationVerdicts, ImprovementInstrumentationView } from "./improvement-instrumentation.js";
 import { SymI, confidenceBadgeMetaI, isConfidenceMeasuredI } from "./improvement-shared.js";
@@ -780,24 +780,27 @@ function getRejectRatePhraseI(before, after) {
 	return { recent, earlier: `${formatIntI(before.count)} of ${formatIntI(before.total)} in the ${formatIntI(before.days)} before` };
 }
 
-// the recent count leads, the earlier half on a dim line under it
+// the recent count leads, the earlier half on a dim line under it · what the two lines cover → the group head's ⓘ (LoopOutputNotesI)
 function RejectRateHeadlineI({ before, after }) {
 	const { recent, earlier } = getRejectRatePhraseI(before, after);
 	const isMuted = isLowSample(after?.total);
 	return (
-		<span className="flex flex-col fs-meta" title={titleOf(getTrendHintI(before, after))}>
+		<span className="flex flex-col fs-meta">
 			<span className={isMuted ? "text-faint" : "text-ink"}>{recent}</span>
 			{earlier ? <span className="text-dim">{earlier}</span> : null}
 		</span>
 	);
 }
 
-// "How this is counted" drawer of the Loop output head — what the cycle spend row's amount means.
+// "How this is counted" drawer of the Loop output head — what the cycle spend row's amount means, then the reject headline's two lines.
 function LoopOutputNotesI() {
 	return (
 		<div className="flex flex-col gap-list fs-body">
 			<p>
 				<span className="text-ink font-semibold">{CYCLE_COST_LABEL_I}</span> — {CYCLE_COST_BOUND_NOTE_I}
+			</p>
+			<p>
+				<span className="text-ink font-semibold">{REJECT_RATE_LABEL_I}</span> — {REJECT_RATE_NOTE_I}
 			</p>
 		</div>
 	);
@@ -899,6 +902,10 @@ const CYCLE_USD_PATTERN_I = /^\d{1,9}(\.\d{1,2})?$/;
 // What the bound means is the same in every state → the group head's ⓘ (LoopOutputNotesI), never a hover on the figure.
 const CYCLE_COST_BOUND_NOTE_I = "Each call counts at its per-call budget cap, so the cycle spent no more than this";
 const CYCLE_COST_LABEL_I = "Last cycle spend";
+// the trend card's title and what its headline's two lines cover → the group head's ⓘ, never a hover on the headline
+const REJECT_RATE_LABEL_I = "Verified vs rejected";
+const REJECT_RATE_NOTE_I =
+	"rejected cycles out of scored cycles. The first line covers the newer half of the cycle days, the line under it the older half.";
 
 function readCycleCountI(value) {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -1069,10 +1076,16 @@ function KanbanCardI({
 
 // "How this is counted" drawer of the board head — the window the lanes read, then what each rejected cause and
 // the rejected lane's "Not judged" word mean. The same in every state of the board → here, never a hover on the face.
+// the awaiting card's badge states the pre-check's result in words; what a pre-check is → the board head's ⓘ
+const PRE_CHECK_TERM_I = Object.freeze({ label: "Pre-check", desc: "a dry run of the suggestion before it is applied." });
+
 function BoardNotesI() {
 	return (
 		<div className="flex flex-col gap-list fs-body">
 			<p>{`Applied and rejected lanes read the latest ${BOARD_RECENT_LIMIT} suggestions. Awaiting shows every open one.`}</p>
+			<p>
+				<span className="text-ink font-semibold">{PRE_CHECK_TERM_I.label}</span> — {PRE_CHECK_TERM_I.desc}
+			</p>
 			{[...REJECT_CAUSES_I, NOT_JUDGED_TERM_I].map((term) => (
 				<p key={term.label}>
 					<span className="text-ink font-semibold">{term.label}</span> — {term.desc}
@@ -1491,9 +1504,8 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						tone={toneKeyI(preVerify.tone)}
 						icon
 						className="shrink-0"
-						title={`Pre-check (dry-run before applying): ${[preVerify.label, preVerify.titleHint].filter(Boolean).join(" · ")}`}
 					>
-						Pre-check
+						{preVerify.label}
 					</Badge>
 					{/* confidence_observed (NN%) — not measured → no chip · the band colour only on the status Badge's inner Icon tone. */}
 					<ConfidenceBadgeI value={row.confidence_observed} />
@@ -2426,16 +2438,6 @@ function LineCountI({ symbol, tone, count, word, title }) {
 			<span className="fs-meta text-dim">{word}</span>
 		</span>
 	);
-}
-
-// before→after reject share direction, for the headline's hover (lower is better)
-function getTrendHintI(before, after) {
-	if (!before.total || !after.total) return "Rejected ÷ scored cycles (newer half) — not enough to compare";
-	const bRate = before.count / before.total;
-	const aRate = after.count / after.total;
-	if (aRate < bRate) return "Rejected ÷ scored cycles (newer half) — reject rate fell";
-	if (aRate > bRate) return "Rejected ÷ scored cycles (newer half) — reject rate rose";
-	return "Rejected ÷ scored cycles (newer half) — unchanged";
 }
 
 // ----- Pattern ledger -------------------------------------------------------

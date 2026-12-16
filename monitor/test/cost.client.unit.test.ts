@@ -2212,3 +2212,23 @@ test("the Normal range toggle is the quiet toggle and reports its pressed state"
   assert.match(String(toggle.props.className), /^btn ghost sm$/);
   assert.equal(toggle.props["aria-pressed"], false);
 });
+
+// design.md §5.3 / §12.8: what a column counts opens from the card head's focusable ⓘ, never from the table's caption or a hover
+describe("the stop-reason table is named for what it lists, and its Sessions column is defined in the Turn statistics ⓘ", () => {
+  test("the table's caption reads Stop reasons", async () => {
+    const mod = await loadCostRender();
+    const rows = [{ stop_reason: "end_turn", event_count: 8, session_count: 4 }];
+    const tree = renderIn(mod, "TurnStopReasonTable", { rows, totalEvents: 8, sessionPopulation: 4 });
+    assert.deepEqual(findNodes(tree, (n) => n.type === "caption").map((n) => collectText(n)), ["Stop reasons"]);
+  });
+
+  test("the Sessions column is defined once, as not a total", async () => {
+    const mod = await loadCostRender();
+    const [fold] = findNodes(renderIn(mod, "ScreenCost", {}), (n) => n.props.title === "Turn statistics" && n.props.info !== undefined);
+    assert.ok(fold, "the Turn statistics fold carries an info slot");
+    const [notes] = findNodes(renderScreen(fold.props.info) as RenderedNode, (n) => Array.isArray(n.props.stats));
+    assert.deepEqual(JSON.parse(JSON.stringify(notes?.props.stats)), [
+      { label: "Sessions", info: "a session counts once under each stop reason it logged, so the column is not a total." },
+    ]);
+  });
+});
