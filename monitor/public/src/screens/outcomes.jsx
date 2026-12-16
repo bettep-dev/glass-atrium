@@ -2617,6 +2617,13 @@ function getNeedsYouReasonO(row, closedAt) {
   return { label: whys[0].label, note: whys.map((why) => why.note ?? why.label).join(' · ') };
 }
 
+// What each review flag on the row means → the ⓘ in the row drawer's head, one `label — sentence` paragraph per badge the row
+// shows, in badge order (design.md §5.3 · §7.8); the badge itself carries no hover-only title. An unflagged row shows no
+// badge → no terms. Unknown reasons share one label → the index keeps their keys apart.
+function getReviewFlagTermsO(row) {
+  return reviewFlagReasons(row).map((reason, i) => ({ key: `${reason.key}#${i}`, label: reason.label, info: reason.title }));
+}
+
 // ----- Detail Modal (body_md preview + nav) ----------------------------------
 
 function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
@@ -2632,6 +2639,7 @@ function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
 
   // identity only — result and time are facts in the body, so the title never restates the ledger row
   const titleParts = [detailRow?.agent, detailRow?.task_type].filter(Boolean);
+  const flagTerms = getReviewFlagTermsO(detailRow);
 
   // An extra footer coexisting with the nav footer — in-page position indicator + primary Close button.
   const extraFoot = (
@@ -2652,6 +2660,7 @@ function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
       variant="drawer"
       title={titleParts.join(' · ')}
       nav={{ onPrev: () => onNav('prev'), onNext: () => onNav('next'), hasPrev, hasNext }}
+      info={flagTerms.length > 0 ? <StatNotes stats={flagTerms}/> : undefined}
       footer={extraFoot}>
       {/* body order: identity (title) → facts → narrative → references */}
       <Stack gap="block">
@@ -2733,7 +2742,7 @@ function ReviewFlagFactO({ row }) {
       {row.review_flag ? 'Yes' : 'No'}
       {/* unknown reasons fold several tokens into one bucket key → index mixed into the React key to avoid collisions */}
       {row.review_flag === true && reviewFlagReasons(row).map((r, i) => (
-        <Badge key={`${r.key}#${i}`} role="status" tone="warn" icon title={r.title}>{r.label}</Badge>
+        <Badge key={`${r.key}#${i}`} role="status" tone="warn" icon>{r.label}</Badge>
       ))}
     </span>
   );

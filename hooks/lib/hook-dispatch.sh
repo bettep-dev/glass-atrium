@@ -37,6 +37,9 @@
 #     systemMessage, the notice the host would have shown, and changes no decision; a rewrite
 #     (updatedInput, updatedToolOutput) is taken from the first hook that returns one — no bound hook
 #     returns one today, and the host documents no rule for two.
+# A result file that is gone when the hooks are done (the work dir removed under the dispatcher) is not
+# read as a silent hook: the call ends like one whose hooks could not be picked, PreToolUse blocked and
+# PostToolUse a failed hook, with a "[hook-dispatch]" line that names the hook.
 # Known difference: the host caps each additionalContext string at 10,000 characters per hook; joined
 # notes are measured as one string, so notes that each fit could together spill to a file preview.
 #
@@ -275,8 +278,9 @@ sys.stdout.write("" if v is None else str(v))
   return 1
 }
 
-# The dispatcher cannot tell which hooks to run. PreToolUse blocks (the gates it would have run include
-# blocking ones), PostToolUse reports a failed hook. Args: $1=event $2=message.
+# The dispatcher cannot tell which hooks to run, or cannot read back what they decided. PreToolUse blocks
+# (the gates it would have run include blocking ones), PostToolUse reports a failed hook.
+# Args: $1=event $2=message.
 _hook_dispatch_fail() {
   (printf '[hook-dispatch] %s\n' "$2") >&2 || true
   if [[ "$1" == "PreToolUse" ]]; then
@@ -408,7 +412,7 @@ if result:
 # GA_HOOK_DISPATCH_BINDINGS overrides the file read for EXPECTED_HOOK_BINDINGS (tests).
 hook_dispatch_main() {
   local event="$1" hooks_dir="$2" sot work tool text known=0 i n rc sig=0 only=-1 all_block=1 base limit
-  local -a names pids
+  local -a names pids rcs
   sot="${GA_HOOK_DISPATCH_BINDINGS:-${hooks_dir}/../lib/ga-env.sh}"
   # never pass on a snapshot this call did not write
   unset GA_HOOK_FIELD_SNAPSHOT
@@ -469,6 +473,7 @@ hook_dispatch_main() {
   _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 &
   HOOK_DISPATCH_WATCH="$!"
   trap '_hook_dispatch_cleanup' EXIT
+  rcs=()
   for ((i = 0; i < n; i++)); do
     rc=0
     # 2>/dev/null: the shell's own "Terminated" line for a child the watcher stopped
@@ -479,7 +484,10 @@ hook_dispatch_main() {
       : >"${work}/${i}.out"
       printf 'timed out after %s s\n' "${limit}" >>"${work}/${i}.err"
     fi
-    printf '%s\n' "${rc}" >"${work}/${i}.rc"
+    # the status stays in memory for the exits below; the file is the fold's copy. 2>/dev/null: a
+    # work dir that is gone is reported once, by the check after this loop
+    rcs+=("${rc}")
+    { printf '%s\n' "${rc}" >"${work}/${i}.rc"; } 2>/dev/null || true
     if ((rc != 0)) || [[ -s "${work}/${i}.out" ]]; then
       sig=$((sig + 1))
       only=${i}
@@ -491,12 +499,20 @@ hook_dispatch_main() {
   HOOK_DISPATCH_PIDS=""
   _hook_dispatch_unwatch
 
+  # Every hook's stdout, stderr and status file must still be there. Without them the dispatcher cannot
+  # tell what a hook decided (an empty stdout reads as "said nothing"), so the call ends the way it does
+  # when the hooks could not be picked, with the dispatcher's own message.
+  for ((i = 0; i < n; i++)); do
+    [[ -f "${work}/${i}.out" && -f "${work}/${i}.err" && -f "${work}/${i}.rc" ]] && continue
+    _hook_dispatch_fail "${event}" "the result files of ${names[i]} are gone from ${work}; no ${event} hook result could be used"
+  done
+
   if ((sig == 0)); then
     _hook_dispatch_cat_stderr "${work}" "${n}"
     exit 0
   fi
   if ((sig == 1)); then
-    rc="$(<"${work}/${only}.rc")"
+    rc="${rcs[only]}"
     cat -- "${work}/${only}.out" 2>/dev/null || true
     if ((rc == 0)); then
       _hook_dispatch_cat_stderr "${work}" "${n}"
@@ -508,7 +524,7 @@ hook_dispatch_main() {
   if ((all_block == 1)); then
     local joined="" part
     for ((i = 0; i < n; i++)); do
-      [[ "$(<"${work}/${i}.rc")" == "2" ]] || continue
+      [[ "${rcs[i]}" == "2" ]] || continue
       part="$(<"${work}/${i}.err")"
       joined+="${joined:+$'\n'}${part}"
     done
@@ -528,7 +544,7 @@ hook_dispatch_main() {
   # each failed or printing hook's stderr; their structured output cannot be merged without a parser.
   local joined2="" blocked=0 part2
   for ((i = 0; i < n; i++)); do
-    if [[ "$(<"${work}/${i}.rc")" == "2" ]]; then
+    if [[ "${rcs[i]}" == "2" ]]; then
       blocked=1
       part2="$(<"${work}/${i}.err")"
       joined2+="${joined2:+$'\n'}${part2}"

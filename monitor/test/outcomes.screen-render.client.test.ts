@@ -874,3 +874,73 @@ describe("the cross table and the record attribution block say their marks in th
     assert.equal(infoTextOf(render("AttributionHealthBlock", { state: attribution(null), period: 30, onRetry: () => undefined, shared: {} })), null);
   });
 });
+
+// design.md §5.3 / §7.8: a record drawer has no card head → what each review flag means opens from the ⓘ in the drawer's head
+describe("the record drawer defines the row's review flags behind the info button in its head, the badges carrying no hover-only title", async () => {
+  const mod = await loadScreenModule(OUTCOMES_SRC, { UI: ui.UI, location: { hash: "" }, URLSearchParams });
+  const create = (mod.React as { createElement: (t: unknown, p: unknown) => unknown }).createElement;
+  const reasonMeta = (ui.UI as unknown as { REVIEW_FLAG_REASON_META: Record<string, { label: string; title: string }> }).REVIEW_FLAG_REASON_META;
+  const rowOf = (extra: Record<string, unknown>) => ({
+    id: 7, agent: "glass-atrium-dev-react", task_type: "feature", result: "done", record_ts: "2026-09-01T10:00:00.000Z", summary: "A row", ...extra,
+  });
+  const renderDrawer = (row: Record<string, unknown>): RenderedNode => renderScreen(create(mod.DetailModal as Component, {
+    detailRow: row, detailState: { status: "loading", data: null, error: null }, rows: [row], onClose: () => undefined, onNav: () => undefined,
+  })) as RenderedNode;
+  // the ⓘ draws its note only once opened → read the paragraphs the surface was handed, each `label — sentence`
+  const getTerms = (tree: RenderedNode): string[] => {
+    const [panel] = findNodes(tree, (n) => n.type === "DetailSurfacePanel");
+    assert.ok(panel, "the drawer is a DetailSurface");
+    return findNodes(renderScreen(panel.props.info), (n) => n.type === "p").map((p) => collectText(p).replace(/\s+/g, " ").trim());
+  };
+  const getInfoButtons = (tree: RenderedNode): RenderedNode[] => {
+    const [head] = findNodes(tree, (n) => n.props.className === "detail-head");
+    return findNodes(head, (n) => n.type === "button" && n.props["aria-haspopup"] === "dialog");
+  };
+  const getFlagBadges = (tree: RenderedNode): RenderedNode[] => findNodes(tree, (n) => n.type === "ReviewFlagFactO").flatMap((fact) => findNodes(fact, (n) => n.type === "Badge"));
+
+  test("a flagged row: one paragraph per badge in badge order, each sentence as it was, under the shared drawer name", () => {
+    const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: ["scope-excess", "overconfidence"] }));
+    const badges = getFlagBadges(tree);
+
+    assert.deepEqual(badges.map((badge) => collectText(badge).trim()), ["Overconfident", "Outside declared scope"]);
+    assert.deepEqual(badges.map((badge) => badge.props.title), [undefined, undefined], "no hover-only definition on a badge");
+    assert.deepEqual(getTerms(tree), [
+      "Overconfident — Said sure, but the check failed",
+      "Outside declared scope — An edited path fell outside the file list the delegation declared",
+    ]);
+    assert.deepEqual(getInfoButtons(tree).map((button) => button.props["aria-label"]), ["How this is counted"]);
+  });
+
+  test("every recorded reason reads its own label and note", () => {
+    const codes = Object.keys(reasonMeta);
+    assert.ok(codes.length > 0, "the shared vocabulary loads");
+    for (const code of codes) {
+      const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: [code] }));
+      assert.deepEqual(getTerms(tree), [`${reasonMeta[code].label} — ${reasonMeta[code].title}`.replace(/\s+/g, " ")], code);
+    }
+  });
+
+  test("a flag with no recorded reason, and reasons this build does not know, keep their notes", () => {
+    const rows = [
+      { name: "no reason recorded", reasons: [], terms: ["Unclassified — Flagged before reasons were recorded — open the row"] },
+      {
+        name: "two unknown reasons",
+        reasons: ["ghost-a", "ghost-b"],
+        terms: ["Unknown reason — Reason not recognized by this build: ghost-a", "Unknown reason — Reason not recognized by this build: ghost-b"],
+      },
+    ];
+    for (const row of rows) {
+      const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: row.reasons }));
+      assert.deepEqual(getTerms(tree), row.terms, row.name);
+      assert.deepEqual(getFlagBadges(tree).map((badge) => badge.props.title), row.terms.map(() => undefined), `${row.name}: no hover on a badge`);
+    }
+  });
+
+  test("a row that is not flagged shows no badge, so its drawer draws no info button", () => {
+    for (const extra of [{ review_flag: false }, {}]) {
+      const tree = renderDrawer(rowOf(extra));
+      assert.deepEqual(getFlagBadges(tree), []);
+      assert.deepEqual(getInfoButtons(tree), []);
+    }
+  });
+});
