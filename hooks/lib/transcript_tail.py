@@ -2,8 +2,8 @@
 #
 # Memory holds one block plus the line being assembled, never the file; the bytes
 # read from the end are bounded by a cap, so a hook's cost does not grow with the
-# transcript. Loaded by sys.path insert of hooks/lib (cost-tracker.sh, track-outcome.sh,
-# reply_language.py).
+# transcript. Loaded by sys.path insert of hooks/lib (cost-tracker.sh, reply_language.py)
+# or by file path (track-outcome.sh → TRANSCRIPT_TAIL_LIB).
 #
 # Compatibility: Python 3 stdlib only.
 
