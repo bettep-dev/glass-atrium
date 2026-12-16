@@ -8,7 +8,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { buildAgentMembershipFilter, invalidateAgentRegistryCache } from "../agents/registry.js";
-import { formatDateOnly } from "../agents/db-values.js";
+import { formatDateOnly } from "../db-values.js";
 import {
   buildDeleteCommitArgv,
   buildDeletePreviewArgv,

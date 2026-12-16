@@ -84,6 +84,7 @@ monitor/
 ├── src/server/                 # Fastify backend
 │   ├── main.ts                 # entry point (port via ATRIUM_MONITOR_PORT, default 16145, 127.0.0.1)
 │   ├── db.ts                   # Prisma client + driver adapter
+│   ├── db-values.ts            # bigint / Decimal / DATE converters shared by the query modules
 │   ├── logger.ts               # Pino config
 │   ├── routes/                 # API routes
 │   │   ├── index.ts            # route barrel — registerRoutes (12 registrations)
@@ -116,9 +117,12 @@ monitor/
 │   │   ├── event-stats.ts      # agent_events lifecycle / latency + budget-overage rollups
 │   │   ├── summary.ts          # summary list: queries, status buckets, sort + limit
 │   │   ├── failure-reasons.ts  # breakage rows + keyword classification
-│   │   ├── db-values.ts        # bigint / Decimal / DATE converters
 │   │   ├── lifecycle-cli.ts    # agent_lifecycle CLI runner + exit codes
 │   │   └── delete-request.ts   # DELETE validation, argv, dry-run report parser
+│   ├── outcomes/               # outcomes screen backend
+│   │   ├── attribution-daily.ts # attribution_source daily series: category map, queries, pivots
+│   │   ├── channel-liveness.ts # recording-channel watchdog: thresholds, query, verdict
+│   │   └── ratio.ts            # shared rate helper
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
