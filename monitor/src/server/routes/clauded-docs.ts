@@ -49,6 +49,14 @@ import {
   RenderLineError,
   renderSelfContainedHtml,
 } from "../clauded-docs/html-export.js";
+import { CLAUDED_DOC_SELECT_COLUMNS, type ClaudedDocDbRow } from "../clauded-docs/row.js";
+import {
+  findDocId,
+  getChainLinks,
+  loadDocRowById,
+  loadDocRowsByIds,
+  loadLatestSuccessorId,
+} from "../clauded-docs/row-reads.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
 import { stripIllegalControlChars } from "../clauded-docs/control-chars.js";
 import { validateHtmlStructure, type DiagramNotice } from "../clauded-docs/html-validator.js";
@@ -246,85 +254,15 @@ const SLUG_COLLISION_MAX_TRIES = 1000;
 
 // DB row shape
 
-interface ClaudedDocDbRow {
-  id: bigint;
-  title: string;
-  author: string;
-  created_at: Date;
-  content_hash: string;
-  html_path: string;
-  md_copy_path: string | null;
-  last_synced_at: Date | null;
-  // raw exposure bit — exposed/hidden (new) or legacy ops/public/agent-only.
-  // read-side computeResponseAudience normalizes by format (DB column keeps NULL/legacy).
-  audience: string | null;
-  inserted_at: Date;
-  // self-ref FK to predecessor. NULL = chain root · BigInt = predecessor id (ON DELETE SET NULL).
-  supersedes_id: bigint | null;
-  // work stage (NOT NULL DEFAULT 'doc_review'). Terminal-transition cascade target.
-  doc_status: string;
-  // model id behind the last status action · NULL = unknown.
-  last_status_model: string | null;
-  // group folder linkage. NULL = ungrouped · BigInt = root doc id (FK ON DELETE SET NULL).
-  // self-reference allowed (root row where folder_id == id).
-  folder_id: bigint | null;
-  // explicit 0-based position within group. NULL = unset (created_at fallback).
-  display_order: number | null;
-}
-
 interface CountRow {
   total: bigint;
 }
-
-// Single SoT for the column list (SELECT + INSERT/UPDATE/DELETE RETURNING).
-// Updating only this constant keeps every site in sync (drift guard); 1:1 with
-// ClaudedDocDbRow. doc_status surfaces as string via ::text cast (the mapper narrows).
-const CLAUDED_DOC_SELECT_COLUMNS: Prisma.Sql = Prisma.sql`
-  id, title, author, created_at,
-  content_hash, html_path, md_copy_path,
-  last_synced_at, audience, inserted_at, supersedes_id,
-  doc_status::text AS doc_status, last_status_model, folder_id, display_order
-`;
 
 // Search hit + its revision lineage → the FE collapses revisions of one document into one row.
 // ponytail: route-local until SearchClaudedDocHit in types/clauded-docs.ts carries both fields.
 interface SearchClaudedDocChainHit extends SearchClaudedDocHit {
   supersedes_id: number | null;
   chain_root_id: number;
-}
-
-interface ChainLinkDbRow {
-  id: bigint;
-  supersedes_id: bigint | null;
-  root_id: bigint;
-}
-
-const CHAIN_DEPTH_MAX = 1000;
-
-/** Walks each id's supersedes chain to its root in one recursive query (depth-capped against a corrupt cycle). */
-async function getChainLinks(ids: bigint[]): Promise<Map<number, { supersedesId: number | null; rootId: number }>> {
-  const links = new Map<number, { supersedesId: number | null; rootId: number }>();
-  if (ids.length === 0) return links;
-
-  const rows = await getPrisma().$queryRaw<ChainLinkDbRow[]>`
-    WITH RECURSIVE lineage AS (
-      SELECT id AS hit_id, id, supersedes_id, supersedes_id AS hit_supersedes_id, 0 AS depth
-      FROM monitor.documents WHERE id = ANY(${ids}::bigint[])
-      UNION ALL
-      SELECT l.hit_id, d.id, d.supersedes_id, l.hit_supersedes_id, l.depth + 1
-      FROM lineage l JOIN monitor.documents d ON d.id = l.supersedes_id
-      WHERE l.depth < ${CHAIN_DEPTH_MAX}
-    )
-    SELECT hit_id AS id, hit_supersedes_id AS supersedes_id, id AS root_id
-    FROM lineage WHERE supersedes_id IS NULL
-  `;
-  for (const row of rows) {
-    links.set(bigintToNumber(row.id), {
-      supersedesId: row.supersedes_id === null ? null : bigintToNumber(row.supersedes_id),
-      rootId: bigintToNumber(row.root_id),
-    });
-  }
-  return links;
 }
 
 interface SearchHitDbRow {
@@ -492,20 +430,14 @@ async function fetchAndValidatePredecessor(
 ): Promise<bigint | null> {
   const prisma = getPrisma();
   const targetId = BigInt(supersedesIdRaw);
-  let predecessor: { id: bigint } | undefined;
+  let predecessorId: bigint | undefined;
   try {
-    const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id
-      FROM monitor.documents
-      WHERE id = ${targetId}
-      LIMIT 1
-    `;
-    predecessor = rows[0];
+    predecessorId = await findDocId(prisma, targetId);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs (POST supersedes_id probe)", error);
     return null;
   }
-  if (predecessor === undefined) {
+  if (predecessorId === undefined) {
     reply.code(400).send({
       error: "invalid_body",
       reason: `supersedes_id ${supersedesIdRaw} does not reference an existing document`,
@@ -519,7 +451,7 @@ async function fetchAndValidatePredecessor(
     },
     "predecessor validation passed — CTE auto-transition will fire on insert",
   );
-  return predecessor.id;
+  return predecessorId;
 }
 
 /**
@@ -1117,24 +1049,12 @@ async function handleGet(
   try {
     // Successor probe runs alongside the row fetch — latest row pointing here wins
     // (multi-successor is contractually a same-topic revision chain; newest = current).
-    const [rows, successorRows] = await Promise.all([
-      prisma.$queryRaw<ClaudedDocDbRow[]>`
-        SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-        FROM monitor.documents
-        WHERE id = ${BigInt(id)}
-        LIMIT 1
-      `,
-      prisma.$queryRaw<Array<{ id: bigint }>>`
-        SELECT id
-        FROM monitor.documents
-        WHERE supersedes_id = ${BigInt(id)}
-        ORDER BY created_at DESC, id DESC
-        LIMIT 1
-      `,
+    const [fetched, successorId] = await Promise.all([
+      loadDocRowById(prisma, id),
+      loadLatestSuccessorId(prisma, id),
     ]);
-    row = rows[0];
-    const successor = successorRows[0];
-    supersededById = successor === undefined ? null : bigintToNumber(successor.id);
+    row = fetched;
+    supersededById = successorId === undefined ? null : bigintToNumber(successorId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (GET)", error);
   }
@@ -1227,13 +1147,7 @@ async function getDocRowById(
   const prisma = getPrisma();
   let row: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    row = rows[0];
+    row = await loadDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id/html-export", error);
     return null;
@@ -1377,11 +1291,7 @@ async function handleHtmlExportMulti(
   let rows: ClaudedDocDbRow[];
   try {
     const idBigints = ids.map((value) => BigInt(value));
-    rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ANY(${idBigints}::bigint[])
-    `;
+    rows = await loadDocRowsByIds(prisma, idBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/html-export (POST)", error);
   }
@@ -2132,7 +2042,7 @@ async function handleSearch(
       throw new Error("count query returned no row");
     }
     const total = bigintToNumber(totalRow.total);
-    const chainLinks = await getChainLinks(hits.map((hit) => hit.id));
+    const chainLinks = await getChainLinks(prisma, hits.map((hit) => hit.id));
 
     const rows: SearchClaudedDocChainHit[] = hits.flatMap((hit) => {
       const id = bigintToNumber(hit.id);
@@ -2626,13 +2536,7 @@ async function fetchExistingRow(
 ): Promise<ClaudedDocDbRow | null> {
   let existing: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    existing = rows[0];
+    existing = await loadDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id (PUT)", error);
     return null;
@@ -2722,13 +2626,7 @@ async function replyCascadeOnlyUpdate(
   // cascade RETURNs ids only, so a full-column fetch is needed).
   let refreshed: ClaudedDocDbRow;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    const row = rows[0];
+    const row = await loadDocRowById(prisma, id);
     if (row === undefined) {
       reply.code(404);
       return { error: "not_found", id };
@@ -2923,13 +2821,7 @@ export async function replyUpdateCasConflict(
   await restoreHtmlBody(request.log, restoreArgs);
   let fresh: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    fresh = rows[0];
+    fresh = await loadDocRowById(prisma, id);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (PUT CAS re-select)", error);
   }
