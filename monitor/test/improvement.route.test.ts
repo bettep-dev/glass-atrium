@@ -1281,10 +1281,16 @@ test("POST approve: a record that cannot be written → 500 { status: 'apply_err
 });
 
 // Source-contract assertion over the route's own SQL.
-const ROUTE_SRC = readFileSync(
+const ROUTE_SRC_DIR = fileURLToPath(new URL("../src/server/improvement/", import.meta.url));
+const ROUTE_SRC = [
   fileURLToPath(new URL("../src/server/routes/improvement.ts", import.meta.url)),
-  "utf8",
-);
+  ...readdirSync(ROUTE_SRC_DIR)
+    .filter((name) => name.endsWith(".ts"))
+    .sort()
+    .map((name) => path.join(ROUTE_SRC_DIR, name)),
+]
+  .map((file) => readFileSync(file, "utf8"))
+  .join("\n");
 
 // Every SELECT ... FROM core.autoagent_proposals in the route, narrowed to the
 // tightest SELECT preceding each FROM so one projection never swallows its neighbour.

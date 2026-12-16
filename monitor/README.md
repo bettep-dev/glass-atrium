@@ -132,14 +132,25 @@ monitor/
 │   │   └── ratio.ts            # shared rate helper
 │   ├── improvement/            # improvement screen backend
 │   │   ├── apply-script.ts     # daemon-apply.sh runner, exit codes, stderr readers
+│   │   ├── confidence-distribution.ts # main view: confidence_observed per promotion lane
 │   │   ├── corpus-audits.ts    # /corpus-audits: series rows + count + newest cycle date
 │   │   ├── correction-signals.ts # /correction-signals: agreement counts + recent rows
+│   │   ├── filters.ts          # WHERE builders: proposal window, actionable feed, outcome window, daemon provenance
+│   │   ├── grader-crosscheck.ts # main view: grader cross-check state distribution
+│   │   ├── join-meta.ts        # main view: outcome agents linked to proposals, orphan count
 │   │   ├── learning-log.ts     # /learning-log: patterns, parked + dormant rows, suppression buckets
 │   │   ├── loop-events.ts      # /loop-events: recent events + result distribution
 │   │   ├── membership-where.ts # WHERE wrapper for the registry-membership fragment
+│   │   ├── outcome-summary.ts  # main view: outcome aggregate scan + fold
+│   │   ├── overview.ts         # main view loader: query batches, optional-metric fallback, folds
+│   │   ├── proposals.ts        # main view: proposal list, actionable feed, row mapper
+│   │   ├── prose-only-add.ts   # main view: prose-only-add count per agent
+│   │   ├── reject-buckets.ts   # main view: reject lifecycle / infra / quality split
 │   │   ├── restore-script.ts   # update.sh --restore-agents runner + exit codes
 │   │   ├── stats.ts            # /stats: tier distribution, apply / reject counts, cycle counts
+│   │   ├── style-ref.ts        # main view: style_ref telemetry population, counts, summary
 │   │   ├── suppression-causes.ts # suppression reason openers, event tokens, operator copy
+│   │   ├── tier-breakdown.ts   # main view: 3-Tier baseline cohort split
 │   │   └── tier-distribution.ts # DB approval tiers folded into the two public tiers
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types

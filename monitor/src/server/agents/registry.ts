@@ -176,7 +176,7 @@ const CANONICAL_KEY_PREFIX = "glass-atrium-";
  * H6 rename-transition dual-match: every `glass-atrium-*` key is returned ALONGSIDE its de-prefixed legacy
  * alias (`glass-atrium-dev-shell` → `dev-shell`), deduped — pre-rename outcome/cost/dashboard rows carry the
  * bare form, so a prefixed-only IN-list would hide that history. Mirrors the DEV_AGENT_PREFIX dual-match in
- * routes/improvement.ts (style_ref telemetry); remove both together when the transition window closes.
+ * improvement/style-ref.ts (style_ref telemetry); remove both together when the transition window closes.
  */
 export async function loadCanonicalAgentKeys(): Promise<string[]> {
   const entries = await loadAgentRegistry();

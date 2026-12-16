@@ -56,7 +56,7 @@ style_ref_compute_review_flag() {
 
 # Cross-layer SoT — the bash-side single location for the "greenfield" literal. Mirrored in 3 layers:
 #   bash (here) · Python heredoc in ~/.claude/hooks/style-ref-verify.sh · TS const in
-#   ~/.glass-atrium/monitor/src/server/routes/improvement.ts. On value change ALL 3 MUST be edited
+#   ~/.glass-atrium/monitor/src/server/improvement/style-ref.ts. On value change ALL 3 MUST be edited
 #   together — no automatic enforcement (manual sync).
 # shellcheck disable=SC2034
 #   STYLE_REF_GREENFIELD is read by the source-er — an intended export of this declaration-only file.
