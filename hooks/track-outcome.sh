@@ -386,8 +386,8 @@ def _read_transcript_items(tpath):
     # (a partial JSON line the flusher has not finished appending).
     # Bounded read: the newest OUTCOME_TRANSCRIPT_READ_CAP_BYTES (default CAP_BYTES in
     # lib/transcript_tail.py) plus record 0, the delegation prompt → the parsed list does not
-    # grow with the transcript. Past the cap, the whole-run collectors (tool_use count, write
-    # targets, mixed-effort flag) see only that window.
+    # grow with the transcript. Past the cap, the whole-run collectors see only that window —
+    # the cap diag line names the stored figures they feed.
     import os as _os
     if transcript_tail is None:
         return None, False
@@ -409,7 +409,8 @@ def _read_transcript_items(tpath):
                 if tail_partial is None:
                     tail_partial = True
         if reader.capped:
-            diag(f'own transcript read capped at {cap} bytes (record 0 + newest window)')
+            diag(f'own transcript read capped at {cap} bytes (record 0 + newest window) → '
+                 'tool_use_count, synth_files, has_mixed_effort cover that window only')
             with open(tpath, 'rb') as _f:
                 _first = _f.readline(cap)
             try:

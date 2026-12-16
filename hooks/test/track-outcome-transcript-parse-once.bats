@@ -300,6 +300,37 @@ PY
   }
 }
 
+@test "a capped read logs every stored figure that covers only the newest window" {
+  local field cap_line
+  write_payload
+  write_transcript_block
+  python3 - "${TRANSCRIPT}" <<'PY'
+import json
+import sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    lines = f.readlines()
+pad = json.dumps({"type": "user", "message": {"role": "user",
+                  "content": [{"type": "tool_result", "tool_use_id": "toolu_po_bash", "content": "o" * 20000}]}}) + "\n"
+with open(path, "w", encoding="utf-8") as f:
+    f.write(lines[0])
+    f.write(pad * 10)
+    f.writelines(lines[1:])
+PY
+  OUTCOME_TRANSCRIPT_READ_CAP_BYTES=65536 run_hook
+  cap_line="$(printf '%s\n' "${output}" | grep 'own transcript read capped' || true)"
+  [[ -n "${cap_line}" ]] || {
+    echo "the read was not capped: ${output}"
+    return 1
+  }
+  for field in tool_use_count synth_files has_mixed_effort; do
+    [[ "${cap_line}" == *"${field}"* ]] || {
+      echo "${field} not named in: ${cap_line}"
+      return 1
+    }
+  done
+}
+
 @test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
   local hooks_copy="${PO_TMP}/hooks"
   mkdir -p "${hooks_copy}"
