@@ -86,6 +86,11 @@ def counting_open_factory(counter):
                 counter[0] += len(data)
                 return data
 
+            def __iter__(self):
+                for line in self._f:
+                    counter[0] += len(line)
+                    yield line
+
             def __enter__(self):
                 self._f.__enter__()
                 return self

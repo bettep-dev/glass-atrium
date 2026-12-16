@@ -13,8 +13,10 @@ IFS=$'\n\t'
 _GA_OS="$(uname -s 2>/dev/null || printf 'unknown')"
 if [[ "${_GA_OS}" == "Darwin" ]]; then
   _GA_STAT_MP=(-f '%m %N')
+  _GA_STAT_MSP=(-f '%m %z %N')
 else
   _GA_STAT_MP=(-c '%Y %n')
+  _GA_STAT_MSP=(-c '%Y %s %n')
 fi
 
 _HOOK_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -42,12 +44,41 @@ TIMESTAMP="$(date +"%Y-%m-%d_%H-%M-%S")"
 BACKUP_DIR="${HOME}/.claude/compact-backups"
 mkdir -p -- "${BACKUP_DIR}"
 
-# 2. Transcript backup — non-fatal on failure: warn so silent backup loss is visible.
+# 2. Transcript backup — the newest whole lines within BACKUP_TAIL_BYTES, never the whole transcript.
+# Non-fatal on failure: warn so silent backup loss is visible.
+BACKUP_KEEP=5
+BACKUP_TAIL_BYTES="${PRECOMPACT_BACKUP_TAIL_BYTES:-16777216}"
+[[ "${BACKUP_TAIL_BYTES}" =~ ^[0-9]+$ && "${BACKUP_TAIL_BYTES}" -gt 0 ]] || BACKUP_TAIL_BYTES=16777216
+
+# Last cap+1 bytes, cut through the first LF → the copy starts at a whole line.
+copy_transcript_tail() { # src dest
+  local size
+  size="$(wc -c <"${1}")"
+  if ((size <= BACKUP_TAIL_BYTES)); then
+    cp -- "${1}" "${2}"
+  else
+    tail -c "$((BACKUP_TAIL_BYTES + 1))" -- "${1}" | tail -n +2 >"${2}"
+  fi
+}
+
 if [[ -n "${TRANSCRIPT}" && -f "${TRANSCRIPT}" ]]; then
-  if ! cp -- "${TRANSCRIPT}" "${BACKUP_DIR}/${TIMESTAMP}_${SESSION_ID}.jsonl" 2>/dev/null; then
+  BACKUP_PATH="${BACKUP_DIR}/${TIMESTAMP}_${SESSION_ID}.jsonl"
+  # shellcheck disable=SC2310  # failure is the warn branch, not an errexit abort
+  if ! copy_transcript_tail "${TRANSCRIPT}" "${BACKUP_PATH}" 2>/dev/null; then
     emit_error "DATA-191" "warn" \
       "pre-compact transcript backup failed" \
       "Check ${BACKUP_DIR} write permissions and free disk space" \
+      "{\"session_id\":\"${SESSION_ID}\"}"
+  fi
+  # Empty → the window held no whole line (one line longer than the cap): keep no copy.
+  if [[ -f "${BACKUP_PATH}" && ! -s "${BACKUP_PATH}" ]]; then
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    if ga_guard_path "${BACKUP_PATH}"; then
+      rm -f -- "${BACKUP_PATH:?}"
+    fi
+    emit_error "DATA-191" "warn" \
+      "pre-compact transcript backup kept no copy: the newest line is longer than ${BACKUP_TAIL_BYTES} bytes" \
+      "Raise PRECOMPACT_BACKUP_TAIL_BYTES to keep a copy of this transcript" \
       "{\"session_id\":\"${SESSION_ID}\"}"
   fi
 fi
@@ -292,15 +323,25 @@ if ! mv -f -- "${SURVIVAL_TMP}" "${SURVIVAL_PATH}" 2>/dev/null; then
     "{\"session_id\":\"${SESSION_ID}\"}"
 fi
 
-# 4. Retention prune — keep newest 5 of each kind (backups are regenerable cache → rm allowed).
+# 4. Retention prune — per kind, newest first, keep while within BACKUP_KEEP copies AND a running
+# total of BACKUP_KEEP × BACKUP_TAIL_BYTES → an oversized older copy leaves at the next compaction;
+# the newest copy stays whatever its size (backups are regenerable cache → rm allowed).
+# xargs -r: GNU xargs runs stat once on empty input, and its missing-operand exit fails the pipeline.
 # find + stat (not `ls -t | tail`, SC2012) handles non-alphanumeric filenames safely; errors swallowed.
 prune_old_backups() {
   local pattern="${1}"
   find "${BACKUP_DIR}" -maxdepth 1 -type f -name "${pattern}" -print0 2>/dev/null \
-    | xargs -0 stat "${_GA_STAT_MP[@]}" 2>/dev/null \
+    | xargs -0 -r stat "${_GA_STAT_MSP[@]}" 2>/dev/null \
     | sort -rn \
-    | tail -n +6 \
-    | awk '{ $1=""; sub(/^ /, ""); print }' \
+    | awk -v keep="${BACKUP_KEEP}" -v budget="$((BACKUP_KEEP * BACKUP_TAIL_BYTES))" '
+        {
+          total += $2
+          if (NR > keep || (NR > 1 && total > budget)) {
+            path = $0
+            sub(/^[0-9]+ [0-9]+ /, "", path)
+            print path
+          }
+        }' \
     | while IFS= read -r victim; do
       # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
       if ga_guard_path "${victim}"; then

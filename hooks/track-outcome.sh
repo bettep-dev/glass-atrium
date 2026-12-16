@@ -152,6 +152,25 @@ def diag(msg):
     _append_diag_log(line)
 
 
+def _load_transcript_tail():
+    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
+    # sys.path or the cwd. None + a diag line when it cannot load: the own-transcript
+    # collectors then see no transcript rather than a wrong one.
+    import importlib.util
+    import os
+    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+    try:
+        if not os.path.isfile(tail_lib_path):
+            raise ImportError(f'no file at {tail_lib_path!r}')
+        spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as exc:  # any load fault is reported, never raised into the hook
+        diag(f'transcript reader unavailable ({type(exc).__name__}: {exc}); own transcript unread')
+        return None
+
+
 _DIAG_LOG_MAX_BYTES = 1 << 20  # 1 MiB soft cap → truncate-on-exceed (lightweight rotation)
 
 
@@ -179,6 +198,9 @@ def _append_diag_log(line):
     except OSError:
         # Never let debug-logging break the hook (set -Eeuo pipefail / exit 0 contract).
         pass
+
+
+transcript_tail = _load_transcript_tail()
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -307,14 +329,15 @@ _SUBAGENT_TPATH_CACHE = {}
 
 
 def _resolve_subagent_transcript(payload_d):
-    # Resolve the SUBAGENT's OWN transcript. On SubagentStop the payload
-    # transcript_path points at the PARENT, so a subagent's own Read history /
-    # terminal [COMPLETION] never appears there. Mirrors the session_id+agent_id
+    # Resolve the SUBAGENT's OWN transcript — the one source every transcript
+    # collector reads. Never the payload transcript_path: this hook is bound to
+    # SubagentStop only, where that path is the PARENT with or without an agent_id,
+    # so reading it would attribute the parent's tool_use / summary to this row and
+    # scale with the parent's size. Mirrors the session_id+agent_id
     # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
     # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
-    # Returns the first matching per-agent transcript, or '' when none is found
-    # (caller then falls back to the payload transcript_path — the main-session /
-    # non-subagent / pre-existing-row case). glob + isfile do not raise.
+    # Returns the first matching per-agent transcript, or '' when none is found.
+    # glob + isfile do not raise.
     import os as _os
     import glob as _glob
     agent_id_val = payload_d.get('agent_id', '') or ''
@@ -345,32 +368,11 @@ def _resolve_subagent_transcript(payload_d):
     return result
 
 
-def _effective_transcript_path(payload_d):
-    # The subagent's OWN transcript when resolvable, else the payload
-    # transcript_path. Single resolution point reused by the [COMPLETION] parse,
-    # the tool_use count, and the write-target collection so all three read the
-    # same (subagent) source rather than the parent transcript.
-    own = _resolve_subagent_transcript(payload_d)
-    if own:
-        return own
-    # Subagent (agent_id present) whose OWN transcript is unresolvable — e.g. a
-    # workflow-controller/root SubagentStop: on SubagentStop the payload
-    # transcript_path points at the PARENT (see _resolve_subagent_transcript), so
-    # falling back to it would count the PARENT's tool_use / summary against this
-    # spawn, synthesizing a polluted phantom row. Suppress the parent fallback for
-    # that case → the tool_use count degrades to 0 and the row is phantom-dropped
-    # instead of synthesized. Keep the fallback for the main-session / non-subagent
-    # case (no agent_id), where transcript_path IS the correct own transcript.
-    if payload_d.get('agent_id', ''):
-        return ''
-    return payload_d.get('transcript_path', '') or ''
-
-
 # --------------------------------------------------------------------------
 # Single transcript read+parse (perf consolidation). All four collectors below
 # (terminal-text, tool_use count, write-target collection, terminal-SO
 # classification) read the SAME subagent transcript resolved by
-# _effective_transcript_path — so open()+json.loads it ONCE and memoize the
+# _resolve_subagent_transcript — so open()+json.loads it ONCE and memoize the
 # parsed records, sharing them across all four (was up to 4 opens per fire).
 # The StructuredOutput flush-race retry (detect_terminal_structuredoutput)
 # deliberately BYPASSES this cache on attempts >0: the file may still be
@@ -378,29 +380,47 @@ def _effective_transcript_path(payload_d):
 # defeat the retry the schema-mode RACE test pins.
 # --------------------------------------------------------------------------
 def _read_transcript_items(tpath):
-    # Read a JSONL transcript into a list. Returns (items, tail_partial): items is
-    # None on an OS error (caller keeps the old synthesis path); tail_partial is True
-    # when the LAST non-empty physical line failed to parse — the signature of a write
-    # still in flight (a partial JSON line the flusher has not finished appending).
-    items = []
-    tail_partial = False
+    # Read a JSONL transcript into a list, file order. Returns (items, tail_partial): items is
+    # None on an OS error (caller keeps the old synthesis path); tail_partial is True when the
+    # LAST non-empty physical line failed to parse — the signature of a write still in flight
+    # (a partial JSON line the flusher has not finished appending).
+    # Bounded read: the newest OUTCOME_TRANSCRIPT_READ_CAP_BYTES (default CAP_BYTES in
+    # lib/transcript_tail.py) plus record 0, the delegation prompt → the parsed list does not
+    # grow with the transcript. Past the cap, the whole-run collectors see only that window —
+    # the cap diag line names the stored figures they feed.
+    import os as _os
+    if transcript_tail is None:
+        return None, False
+    cap = transcript_tail.get_env_bytes('OUTCOME_TRANSCRIPT_READ_CAP_BYTES')
+    reader = transcript_tail.ReversedLines(tpath, cap)
+    newest_first = []
+    tail_partial = None
     try:
-        with open(tpath, 'r', encoding='utf-8', errors='replace') as _f:
-            for _line in _f:
-                _line = _line.strip()
-                if not _line:
-                    continue
-                try:
-                    items.append(json.loads(_line))
+        for _line in reader:
+            _line = _line.strip()
+            if not _line:
+                continue
+            try:
+                newest_first.append(json.loads(_line))
+                if tail_partial is None:
                     tail_partial = False
-                except (ValueError, json.JSONDecodeError):
-                    # Only the TRAILING unparsable line matters (a later good line
-                    # resets the flag); mid-file junk is pre-existing, not a race.
+            except (ValueError, json.JSONDecodeError):
+                # Only the TRAILING unparsable line matters; mid-file junk is not a race.
+                if tail_partial is None:
                     tail_partial = True
-                    continue
+        if reader.capped:
+            diag(f'own transcript read capped at {cap} bytes (record 0 + newest window) → '
+                 'tool_use_count, synth_files, has_mixed_effort cover that window only')
+            with open(tpath, 'rb') as _f:
+                _first = _f.readline(cap)
+            try:
+                newest_first.append(json.loads(_first.decode('utf-8', 'replace')))
+            except (ValueError, json.JSONDecodeError):
+                pass
     except (OSError, IOError):
         return None, False
-    return items, tail_partial
+    newest_first.reverse()
+    return newest_first, bool(tail_partial)
 
 
 _TRANSCRIPT_CACHE = {}
@@ -599,7 +619,7 @@ msg = d.get('last_assistant_message', '') or ''
 # transcript. Without this, a payload lacking last_assistant_message (CC 2.1.199+) makes
 # EVERY completion fall through to parse_tier=3 → conversation-only skip → 0 records.
 if not msg.strip():
-    _fallback_tpath = _effective_transcript_path(d)
+    _fallback_tpath = _resolve_subagent_transcript(d)
     if _fallback_tpath:
         _recovered_msg = _last_assistant_text_from_transcript(_fallback_tpath)
         if _recovered_msg.strip():
@@ -843,7 +863,7 @@ def count_tool_use_current_turn(d):
     # after-last-user window would undercount a subagent transcript).
     from_transcript = False
     if not items:
-        tpath = _effective_transcript_path(d)
+        tpath = _resolve_subagent_transcript(d)
         if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
             from_transcript = True
             cached, _ = _read_subagent_transcript_once(tpath)
@@ -880,7 +900,7 @@ def collect_write_targets_current_turn(d):
     # drop earlier Write/Edit targets on a subagent transcript).
     from_transcript = False
     if not items:
-        tpath = _effective_transcript_path(d)
+        tpath = _resolve_subagent_transcript(d)
         if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
             from_transcript = True
             cached, _ = _read_subagent_transcript_once(tpath)
@@ -1019,7 +1039,7 @@ def detect_terminal_structuredoutput(d):
     if inline_items:
         verdict, _race, block = _classify_terminal_so(inline_items, from_transcript=False)
         return verdict, block
-    tpath = _effective_transcript_path(d)
+    tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):
         return '0', ''
     # SubagentStop transcript-flush race: the engine appends the StructuredOutput
@@ -1255,10 +1275,9 @@ def _compute_style_ref_verified(completion_d, payload_d):
     if not lib_path or not _os.path.isfile(lib_path):
         return ''
     try:
-        # Cross-check against the SUBAGENT's OWN transcript, not the parent
-        # (payload transcript_path). Fall back to the payload transcript only when
-        # no per-agent transcript is found (main-session / non-subagent / old rows).
-        tpath = _resolve_subagent_transcript(payload_d) or (payload_d.get('transcript_path', '') or '')
+        # Own transcript only — a subagent row with no resolvable own transcript is
+        # unverifiable, never checked against (or a whole-file read of) the parent.
+        tpath = _resolve_subagent_transcript(payload_d)
         if not isinstance(tpath, str) or not tpath or not _os.path.isfile(tpath):
             return ''
         _ns = _load_srm_ns(lib_path)
@@ -1282,7 +1301,7 @@ def _compute_style_ref_verified(completion_d, payload_d):
 out('style_ref_verified', _compute_style_ref_verified(completion, d))
 
 
-# Effective effort tier from the row's OWN transcript (_effective_transcript_path — never the
+# Effective effort tier from the row's OWN transcript (_resolve_subagent_transcript — never the
 # parent). Assistant records only, since no other record type carries the harness tier; a
 # non-token value counts as absent. Returns (tier, 'true'|'false' mixed flag), ('', '') when
 # no assistant record carries a tier. Forward file order, so the last seen is the last written.
@@ -1290,7 +1309,7 @@ _EFFORT_TOKEN_RE = re.compile(r'[a-z]{1,16}')
 
 
 def _compute_effort(payload_d):
-    tpath = _effective_transcript_path(payload_d)
+    tpath = _resolve_subagent_transcript(payload_d)
     if not tpath:
         return '', ''
     items, _ = _read_subagent_transcript_once(tpath)
@@ -1469,8 +1488,10 @@ PYEOF
 # style-ref-verify.sh). The main python block reads it to compute style_ref_verified;
 # fail-open inside the block if absent/unreadable (→ null verdict).
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
+# TRANSCRIPT_TAIL_LIB: the bounded newest-first transcript reader both python blocks load by path
+TRANSCRIPT_TAIL_LIB="${BASH_SOURCE%/*}/lib/transcript_tail.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {
@@ -2025,15 +2046,16 @@ fi
 # review-flag reason and its own user_correction_detected column. T9_CORRECTION_DETECTION=false
 # disables the whole pipeline.
 #
-# Cost: the bounded transcript tail read (T9_TAIL_WINDOW_BYTES, 64 KiB default) now runs on every
-# recorded stop rather than only in the no-emit window. This hook writes no block decision and has no
+# Cost: the newest-first transcript scan, bounded by T9_TAIL_WINDOW_BYTES (default: CAP_BYTES in
+# lib/transcript_tail.py), runs on every recorded stop. This hook writes no block decision and has no
 # deliberate `exit 2` (a non-zero exit comes only from an unhandled failure under set -Eeuo pipefail),
 # so the added cost is latency, not a new block path.
 T9_CORRECTION_DETECTION="${T9_CORRECTION_DETECTION:-true}"
 # Always-run verdict: 1 = matched, 0 = evaluated with no match, EMPTY = no verdict (flag off,
-# transcript absent/unreadable, or the scan skipped before the regex ran). Empty is NOT a negative
-# verdict — only a real 0 enters the disagreement comparison, so a skipped scan cannot manufacture a
-# flag on an agent whose transcript was simply unavailable.
+# transcript absent/unreadable, the read cap reached before a user message, or the scan skipped
+# before the regex ran). Empty is NOT a negative verdict — only a real 0 enters the disagreement
+# comparison, so a skipped scan cannot manufacture a flag on an agent whose transcript was simply
+# unavailable.
 T9_DETECTOR_VERDICT=""
 
 if [ "${T9_CORRECTION_DETECTION}" = "true" ]; then
@@ -2050,15 +2072,6 @@ TRANSCRIPT = os.environ.get('T9_TRANSCRIPT', '')
 TASK_TYPE_ENV = os.environ.get('T9_TASK_TYPE', '')
 SESSION_ID_ENV = os.environ.get('T9_SESSION_ID', '')
 
-# Bounded reverse tail-read window (bytes). The last (most recent) user message sits
-# near EOF, so a bounded tail avoids a full read of a large parent transcript. Env-
-# overridable so the test suite can shrink it to force the window-miss fallback path.
-try:
-    _TAIL_WINDOW_BYTES = int(os.environ.get('T9_TAIL_WINDOW_BYTES', '') or '65536')
-except ValueError:
-    _TAIL_WINDOW_BYTES = 65536
-if _TAIL_WINDOW_BYTES < 1:
-    _TAIL_WINDOW_BYTES = 65536
 
 # Stage 1 regex — 80-char leading window over Korean/English correction-intent phrases.
 # Precision contract: the token `다시` ("again") alone is NOT a correction — it counts
@@ -2083,12 +2096,33 @@ def out(k, v):
     s = s.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
     sys.stdout.write(f"@@{k}@@{s}\n")
 
+def _load_transcript_tail():
+    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
+    # sys.path or the cwd
+    import importlib.util
+    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+    if not os.path.isfile(tail_lib_path):
+        raise ImportError(f'no file at {tail_lib_path!r}')
+    spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+try:
+    transcript_tail = _load_transcript_tail()
+except Exception as exc:  # any load fault → no verdict and a named skip, never a negative
+    out('stage1_matched', '0')
+    out('skip_reason', 'reader_unavailable')
+    out('reader_error', f'{type(exc).__name__}: {exc}')
+    sys.exit(0)
+
+# Read cap (bytes) for the newest-first scan; env-overridable so the suite can force the cap.
+_READ_CAP_BYTES = transcript_tail.get_env_bytes('T9_TAIL_WINDOW_BYTES')
+
 def _scan_lines_for_last_user(lines):
-    """Reverse-scan JSONL lines; return (text, ts_iso) of the last non-isMeta,
-    non-command user message, or (None, None). The ONE selection path shared by the
-    bounded tail-read and the full-read fallback, so both resolve byte-identically
-    (identical filtering / reversed-order semantics to the prior full-read loop)."""
-    for line in reversed(lines):
+    """Scan newest-first JSONL lines; return (text, ts_iso) of the first non-isMeta,
+    non-command user message, or (None, None)."""
+    for line in lines:
         line = line.strip()
         if not line:
             continue
@@ -2118,64 +2152,18 @@ def _scan_lines_for_last_user(lines):
     return (None, None)
 
 
-def _read_tail_lines(transcript_path, window_bytes):
-    """Read the last `window_bytes` of the transcript. Returns (lines, whole_file):
-    whole_file is True when the window covered the ENTIRE file (a scan miss is then
-    authoritative, no fallback needed). When only a tail was read the first fragment
-    starts mid-line (window boundary) and is dropped — it can never be the most-recent
-    user message (that sits at EOF). Returns (None, False) on OSError."""
-    try:
-        with open(transcript_path, 'rb') as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            if size <= window_bytes:
-                f.seek(0)
-                whole_file = True
-            else:
-                f.seek(size - window_bytes)
-                whole_file = False
-            data = f.read()
-    except (OSError, IOError):
-        return (None, False)
-    lines = data.decode('utf-8', errors='replace').split('\n')
-    if not whole_file and lines:
-        lines = lines[1:]
-    return (lines, whole_file)
-
-
-def _read_full_lines(transcript_path):
-    """Full read (single .read(), split) — the correctness fallback when the bounded
-    tail window held no qualifying user message. Text mode matches the prior
-    readlines() universal-newline handling. Returns list of lines, None on OSError."""
-    try:
-        with open(transcript_path, 'r', encoding='utf-8', errors='replace') as f:
-            return f.read().split('\n')
-    except (OSError, IOError):
-        return None
-
-
 def find_last_user_message(transcript_path):
-    """Return (text, ts_iso) of the last non-isMeta user message, or (None, None).
-    Perf: scan a bounded reverse tail window first (avoids a full read of a large
-    transcript). CORRECTNESS: if the window did NOT cover the whole file AND yielded no
-    qualifying user message (rare — a long assistant/tool tail after the last user turn),
-    fall back to the full read; the resolved message is thus byte-identical to the
-    full-read baseline in every case."""
+    """Return (text, ts_iso, capped) for the last non-isMeta user message within the
+    read cap. capped=True → the cap ended the scan first (no verdict possible);
+    (None, None, False) → the file holds no such message or cannot be read."""
     if not transcript_path or not os.path.isfile(transcript_path):
-        return (None, None)
-    lines, whole_file = _read_tail_lines(transcript_path, _TAIL_WINDOW_BYTES)
-    if lines is not None:
-        text, ts = _scan_lines_for_last_user(lines)
-        if text is not None:
-            return (text, ts)
-        if whole_file:
-            # Window covered the entire file → the miss is authoritative, no fallback.
-            return (None, None)
-    # Tail-read OSError, OR the bounded window held no user message → full read.
-    full = _read_full_lines(transcript_path)
-    if full is None:
-        return (None, None)
-    return _scan_lines_for_last_user(full)
+        return (None, None, False)
+    reader = transcript_tail.ReversedLines(transcript_path, _READ_CAP_BYTES)
+    try:
+        text, ts = _scan_lines_for_last_user(reader)
+    except (OSError, IOError):
+        return (None, None, False)
+    return (text, ts, reader.capped)
 
 
 def _cache_path(session_id):
@@ -2195,7 +2183,7 @@ def resolve_last_user_message(transcript_path, session_id):
     resolve — the cache only ever stores a value the live path already produced, so the
     correction verdict is identical whether served from cache or resolved fresh."""
     if not transcript_path or not os.path.isfile(transcript_path):
-        return (None, None)
+        return (None, None, False)
     try:
         st = os.stat(transcript_path)
         fp_size, fp_mtime = st.st_size, st.st_mtime
@@ -2209,20 +2197,20 @@ def resolve_last_user_message(transcript_path, session_id):
             if (c.get('path') == transcript_path
                     and c.get('size') == fp_size
                     and c.get('mtime') == fp_mtime):
-                return (c.get('text'), c.get('ts') or '')
+                return (c.get('text'), c.get('ts') or '', bool(c.get('capped')))
         except (OSError, IOError, ValueError):
             pass  # stale/corrupt cache → fail-open to live resolve
-    text, ts = find_last_user_message(transcript_path)
+    text, ts, capped = find_last_user_message(transcript_path)
     if cpath:
         try:
             tmp = cpath + '.' + str(os.getpid()) + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as cf:
-                json.dump({'path': transcript_path, 'size': fp_size,
-                           'mtime': fp_mtime, 'text': text, 'ts': ts}, cf)
+                json.dump({'path': transcript_path, 'size': fp_size, 'mtime': fp_mtime,
+                           'text': text, 'ts': ts, 'capped': capped}, cf)
             os.replace(tmp, cpath)  # atomic same-dir swap
         except (OSError, IOError):
             pass  # cache write is best-effort
-    return (text, ts)
+    return (text, ts, capped)
 
 def is_message_too_old(ts_iso, hours=2):
     """True if ts_iso is older than `hours`. On parse failure → False
@@ -2255,7 +2243,12 @@ def find_prior_revision_count(task_type, max_age_secs=3600):
     return 0
 
 # --- main pipeline ---
-last_user_text, last_user_ts = resolve_last_user_message(TRANSCRIPT, SESSION_ID_ENV)
+last_user_text, last_user_ts, read_capped = resolve_last_user_message(TRANSCRIPT, SESSION_ID_ENV)
+
+if read_capped:
+    out('stage1_matched', '0')
+    out('skip_reason', 'read_cap_reached')
+    sys.exit(0)
 
 if not last_user_text:
     out('stage1_matched', '0')
@@ -2296,12 +2289,18 @@ out('prior_revision_count', str(prior_count))
 out('new_revision_count', str(new_count))
 PYEOF
 
-    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" python3 "$T9_PY_FILE" 2>/dev/null || true)
+    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 "$T9_PY_FILE" 2>/dev/null || true)
 
     t9_extract() {
       printf '%s\n' "$T9_RESULT" | sed -n "s/^@@${1}@@//p" | drain_after head -1
     }
 
+    T9_SKIP_REASON=$(t9_extract skip_reason)
+    if [[ "${T9_SKIP_REASON}" == "reader_unavailable" ]]; then
+      T9_READER_ERROR=$(t9_extract reader_error)
+      (printf '[outcome-record] DIAG: transcript reader unavailable (%s), correction scan skipped, agent=%s\n' \
+        "${T9_READER_ERROR}" "${AGENT_TYPE}") >&2 || true
+    fi
     T9_DETECTOR_VERDICT=$(t9_extract detector_verdict)
     case "${T9_DETECTOR_VERDICT}" in
       0 | 1) ;;
