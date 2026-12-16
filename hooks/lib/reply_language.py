@@ -15,19 +15,23 @@ import re
 import sys
 from types import SimpleNamespace
 
-# Backward read, window doubled per pass up to the cap — human entry lags ~2.3 MB, transcripts reach ~145 MB
+# -I drops the script dir from sys.path → the shared reader is loaded from it explicitly
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from transcript_tail import ReversedLines  # noqa: E402
+
+# Backward read in fixed blocks up to the cap — human entry lags ~2.3 MB, transcripts reach ~145 MB
 DEFAULT_WINDOW_BYTES = 256 * 1024
 DEFAULT_MAX_BYTES = 8 * 1024 * 1024
-# Byte needles that admit a line to the JSON parse
+# Needles that admit a line to the JSON parse
 MARKER = SimpleNamespace(
-    HUMAN=b'"kind":"human"',
+    HUMAN='"kind":"human"',
     # a turn's start entry, whatever its origin, carries a turnPosition object; tool results, assistant and Stop
     # feedback entries carry none (shared-hook-capability-contract.md → Stop row); a compaction summary carries the
     # position of the turn start it follows
-    TURN=b'"turnPosition":{',
-    TOOL_USE=b'"tool_use"',
+    TURN='"turnPosition":{',
+    TOOL_USE='"tool_use"',
     # a tool result the host marks as an error: the call made nothing (measured on refused queue posts)
-    ERROR=b'"is_error":true',
+    ERROR='"is_error":true',
 )
 # Bounds the output only; the hook cleans and caps the quote the model sees.
 PROSE_EXCERPT_CHARS = 500
@@ -127,16 +131,14 @@ def find_current_turn(path, window, cap):
 def _scan_backward(path, window, cap, result, visit):
     """Lines newest first → `visit(line, result)` until true; adds bytes_read + truncated, reason=unreadable on an
     unreadable transcript."""
-    scan = {"bytes_read": 0, "truncated": False}
+    lines = ReversedLines(path, cap_bytes=cap, block_bytes=window)
     try:
-        with open(path, "rb") as fh:
-            size = fh.seek(0, os.SEEK_END)
-            for line in _get_lines_backward(fh, size, window, cap, scan):
-                if visit(line, result):
-                    break
+        for line in lines:
+            if visit(line, result):
+                break
     except OSError:
         result["reason"] = "unreadable"
-    result.update(scan)
+    result.update(bytes_read=lines.bytes_read, truncated=lines.capped)
     return result
 
 
@@ -180,23 +182,6 @@ def _get_message_content(entry):
     """None when the entry's message is no object."""
     message = entry.get("message")
     return message.get("content") if isinstance(message, dict) else None
-
-
-def _get_lines_backward(fh, size, window, cap, scan):
-    pos, carry = size, b""
-    while pos > 0 and scan["bytes_read"] < cap:
-        step = min(window, pos, cap - scan["bytes_read"])
-        pos -= step
-        fh.seek(pos)
-        lines = (fh.read(step) + carry).split(b"\n")
-        scan["bytes_read"] += step
-        carry = lines[0]  # partial until the read reaches byte 0
-        for line in reversed(lines[1:]):
-            yield line
-        window *= 2
-    scan["truncated"] = pos > 0
-    if pos == 0:
-        yield carry
 
 
 def _get_line_prose(line):

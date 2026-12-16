@@ -130,7 +130,7 @@ assert_rows() {
     'identifiers-only|found|user|hooks/lib/reply_language.py?'
 }
 
-@test "a human entry beyond the first read window is still found by the growing windows" {
+@test "a human entry beyond the first read block is still found by the later blocks" {
   build_drift_transcript "${RL_TMP}/drift.jsonl" 0 200000
   run env REPLY_LANG_WINDOW_BYTES=4096 REPLY_LANG_MAX_BYTES=1048576 \
     python3 "${LIB}" transcript "${RL_TMP}/drift.jsonl"
