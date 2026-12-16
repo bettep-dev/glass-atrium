@@ -1255,10 +1255,9 @@ def _compute_style_ref_verified(completion_d, payload_d):
     if not lib_path or not _os.path.isfile(lib_path):
         return ''
     try:
-        # Cross-check against the SUBAGENT's OWN transcript, not the parent
-        # (payload transcript_path). Fall back to the payload transcript only when
-        # no per-agent transcript is found (main-session / non-subagent / old rows).
-        tpath = _resolve_subagent_transcript(payload_d) or (payload_d.get('transcript_path', '') or '')
+        # Own transcript only — a subagent row with no resolvable own transcript is
+        # unverifiable, never checked against (or a whole-file read of) the parent.
+        tpath = _effective_transcript_path(payload_d)
         if not isinstance(tpath, str) or not tpath or not _os.path.isfile(tpath):
             return ''
         _ns = _load_srm_ns(lib_path)

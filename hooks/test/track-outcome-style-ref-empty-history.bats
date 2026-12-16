@@ -11,6 +11,7 @@
 #   * EMPTY Read history + a real style_ref path  → null   (unverifiable, the fix)
 #   * NON-EMPTY Read history missing that path     → false  (the real negative, preserved)
 #   * Read history containing that path            → true   (regression pin)
+#   * own transcript absent, PARENT holds the Read → null   (the parent is never scanned)
 #
 # Isolation: the sibling recorder harness verbatim (track-outcome-scope-excess.bats) — HOME
 # sandboxed, dual-write stubbed by a PATH python3 shim, spooled envelope as the assertion
@@ -133,4 +134,18 @@ emit_row() {
   run_hook
   [[ "$(verified_state)" == "true" ]] \
     || { echo "a corroborated path must stay true, got: $(verified_state)" >&2; return 1; }
+}
+
+@test "own transcript absent while the PARENT transcript holds the Read → null (the parent is never scanned)" {
+  local parent="${SR_TMP}/parent.jsonl"
+  jq -nc '{type:"assistant", message:{role:"assistant",
+    content:[{type:"tool_use", id:"toolu_p1", name:"Read", input:{file_path:"/repo/hooks/a.sh"}}]}}' >"${parent}"
+  jq -nc --arg aid "${AGENT_ID}" --arg agent "${AGENT_TYPE}" --arg sess "${SESSION_ID}" \
+    --arg tp "${parent}" --arg m "$(emit_row)" '{
+    hook_event_name: "SubagentStop", agent_type: $agent, agent_id: $aid, session_id: $sess,
+    transcript_path: $tp, last_assistant_message: $m
+  }' >"${PAYLOAD_FILE}"
+  run_hook
+  [[ "$(verified_state)" == "null" ]] \
+    || { echo "a subagent row must never be verified against the parent, got: $(verified_state)" >&2; echo "${output}"; return 1; }
 }
