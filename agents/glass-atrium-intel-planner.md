@@ -436,7 +436,7 @@ curl -sf -X POST http://127.0.0.1:16145/api/clauded-docs -H 'content-type: appli
 
 ### Document stages and closing
 
-- **Stages**: `doc_status` is one of `doc_review` · `implementing` · `impl_review` · `impl_done` · `done` (`monitor/src/server/routes/clauded-docs.ts` → `DOC_STAGES`); a POST without it stores `doc_review`.
+- **Stages**: `doc_status` is one of `doc_review` · `implementing` · `impl_review` · `impl_done` · `done` (`monitor/src/server/clauded-docs/stages.ts` → `DOC_STAGES`); a POST without it stores `doc_review`.
 - **Your writes**: `doc_review` · `done` on a document you close · a supersede-POST's inherited stage (`### Document lifecycle duties (delivered copy — the completing agent owns these)` → Supersede vs new). Every other stage is an orchestrator write.
 - **Who closes** — keyed on whether a DEV spawn cites the document as its plan-ref:
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154  # BATS_TEST_DIRNAME / BATS_TEST_TMPDIR are assigned by the bats runtime
 # doc-status-vocabulary-pin.bats — every doc_status literal the harness writes is a stage of the monitor's
-#   DOC_STAGES list (monitor/src/server/routes/clauded-docs.ts, read-only; never WRITE_DOC_STATUSES, which
+#   DOC_STAGES list (monitor/src/server/clauded-docs/stages.ts, read-only; never WRITE_DOC_STATUSES, which
 #   still accepts the retired alias).
 #
 # SLOTS — a token is a status literal only in one of these; free single-word prose is not recognizable at
@@ -15,7 +15,7 @@
 #   purpose, pinning that readers ignore it.
 
 HARNESS_ROOT="${BATS_TEST_DIRNAME}/../.."
-ROUTE_TS="${HARNESS_ROOT}/monitor/src/server/routes/clauded-docs.ts"
+ROUTE_TS="${HARNESS_ROOT}/monitor/src/server/clauded-docs/stages.ts"
 US=$'\x1f'
 
 # read -d '' rather than $(cat <<'PY') — bash 3.2 mis-parses a backtick inside a heredoc inside $().

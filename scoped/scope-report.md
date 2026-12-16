@@ -69,7 +69,7 @@ Canonical in `agents/glass-atrium-intel-reporter.md`: the dark canvas and light 
 
 ### Document Lifecycle — completion + exposure routing
 
-- **Stages**: `doc_status` is one of `doc_review` · `implementing` · `impl_review` · `impl_done` · `done` (`monitor/src/server/routes/clauded-docs.ts` → `DOC_STAGES`); a POST without it stores `doc_review`.
+- **Stages**: `doc_status` is one of `doc_review` · `implementing` · `impl_review` · `impl_done` · `done` (`monitor/src/server/clauded-docs/stages.ts` → `DOC_STAGES`); a POST without it stores `doc_review`.
 - **Author writes**: `doc_review` · `done` on a document you close · a supersede-POST's inherited stage (below). Other stages are orchestrator writes.
 - **Exposure routing**: viewer-exposed only on a `### HTML request test` signal, default-hidden otherwise.
   - An agent-only record follows every rule in this section — exposure is a routing choice, not a lifecycle exemption.
