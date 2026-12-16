@@ -96,13 +96,19 @@ class ReversedLinesTest(unittest.TestCase):
             got.append(line)
         self.assertEqual(got, ["", "old-2", "old-1"])
 
-    def test_stopping_early_leaves_capped_false(self):
-        self.write(b"a\nb\nc\n" * 100)
-        reader = transcript_tail.ReversedLines(self.path, 10, 4)
-        for line in reader:
-            if line:
-                break
-        self.assertFalse(reader.capped)
+    def test_stopping_on_a_line_inside_the_window_leaves_capped_false(self):
+        rows = [
+            ("the newest line", b"a\nb\nc\n" * 100, 10, "c"),
+            ("the line starting at the window floor", b"aaaa\nbbbb\ncccc\n", 10, "bbbb"),
+        ]
+        for name, data, cap, stop_at in rows:
+            self.write(data)
+            reader = transcript_tail.ReversedLines(self.path, cap, 4)
+            for line in reader:
+                if line == stop_at:
+                    break
+            self.assertEqual(line, stop_at, name)
+            self.assertFalse(reader.capped, name)
 
 
 class GetEnvBytesTest(unittest.TestCase):

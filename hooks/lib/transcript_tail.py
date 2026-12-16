@@ -27,7 +27,8 @@ class ReversedLines:
     - size fixed at the first read → bytes appended during iteration are not seen
     - empty file → no lines
     - the cap reached before the file start → the line cut by the window start
-      (a line longer than the cap included) is dropped and `capped` turns True
+      (a line longer than the cap included) is dropped, and `capped` turns True once
+      the iteration passes the window start
 
     `capped` stays False when the caller stops early or the start of the file is reached.
     `bytes_read` counts the bytes taken from the file.
@@ -65,11 +66,13 @@ class ReversedLines:
             if self.size == 0:
                 return
             if floor > 0:
-                self.capped = True
                 fh.seek(floor - 1)
                 if fh.read(1) != b"\n":
+                    self.capped = True
                     return
             yield _decode(b"".join(reversed(pending)))
+            # after the yield → a caller stopping on the floor line saw no cut
+            self.capped = floor > 0
 
 
 def get_env_bytes(name, default=CAP_BYTES):
