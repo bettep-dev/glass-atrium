@@ -23,7 +23,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _SCHEMA_PRISMA = "monitor/prisma/schema.prisma"
 _APPLY_SH = "autoagent/daemon-apply.sh"
 _CYCLE_PY = "autoagent/daemon_cycle.py"
-_ROUTE_TS = "monitor/src/server/routes/improvement.ts"
+_ROUTE_TS = "monitor/src/server/improvement/reject.ts"
 
 TERMINAL = "terminal"
 DRAIN = "drain"
@@ -45,7 +45,9 @@ _SINGLE_PATH = Site(
     "single path", "shell", _APPLY_SH, "select_single_proposal", NOT_TERMINAL
 )
 _APPLY_FLIP = Site("apply flip", "shell", _APPLY_SH, "update_db_status", SELECTED)
-_REJECT_ROUTE = Site("monitor reject route", "ts", _ROUTE_TS, "handleReject", SELECTED)
+_REJECT_ROUTE = Site(
+    "monitor reject route", "ts", _ROUTE_TS, "rejectProposal", SELECTED
+)
 
 STATUS_DISPOSITIONS = {
     "pending": {

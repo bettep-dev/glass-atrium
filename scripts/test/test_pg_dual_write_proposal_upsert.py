@@ -80,7 +80,7 @@ _SCHEMA = _REPO_ROOT / "monitor" / "prisma" / "schema.prisma"
 # never a wrong one, so a literal drifting out of the set passes it unseen.
 _ACTOR_DECLARATIONS = {
     "monitor-user": (
-        _REPO_ROOT / "monitor" / "src" / "server" / "routes" / "improvement.ts",
+        _REPO_ROOT / "monitor" / "src" / "server" / "improvement" / "reject.ts",
         "reviewed_by = 'monitor-user'",
     ),
     "daemon-apply-flip": (_DAEMON_APPLY, "REVIEW_ACTOR_FLIP='daemon-apply-flip'"),

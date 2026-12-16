@@ -50,12 +50,14 @@ import {
   buildImprovementOverviewScope,
   loadImprovementOverview,
 } from "../improvement/overview.js";
+import { rejectProposal } from "../improvement/reject.js";
 import { loadImprovementStats } from "../improvement/stats.js";
 import {
   RESTORE_EXIT_FAILED,
   RESTORE_EXIT_OK,
   runRestoreScript,
 } from "../improvement/restore-script.js";
+import { loadRestoreTarget, type ProposalRestoreRow } from "../improvement/restore-target.js";
 import { parseIdParam } from "../route-params.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
@@ -440,7 +442,8 @@ async function handleCorrectionSignals(
 
 // Who an approval through this route files the row under. One member of the closed
 // actor set declared at monitor/prisma/schema.prisma -> AutoagentProposal, and the
-// same literal handleReject stamps: both routes are the same operator, so both name
+// same literal rejectProposal (improvement/reject.ts) stamps for handleReject: both routes are the same
+// operator, so both name
 // one actor. daemon-apply.sh defaults to its own machine token, which would file an
 // operator's decision as the daemon's — hence the explicit hand-off.
 const REVIEW_ACTOR_OPERATOR = "monitor-user";
@@ -710,32 +713,14 @@ async function handleReject(
   }
 
   const prisma = getPrisma();
-  // UPDATE ... RETURNING — the returned row count IS the idempotency gate:
-  //   - 1 row  → transitioned pending/snoozed → rejected (200).
-  //   - 0 rows → predicate matched nothing = already terminal/approved (409).
-  // reviewed_by 'monitor-user' — one owner on the Mac and every registered device (no per-device rights);
-  // a remote call passes the device gate first and its audit row's actor names the device.
-  interface RejectedRow {
-    id: bigint;
-    reviewed_at: Date;
-  }
-  let rows: RejectedRow[];
+  let reviewedAt: Date | undefined;
   try {
-    rows = await prisma.$queryRaw<RejectedRow[]>`
-      UPDATE core.autoagent_proposals
-      SET status = 'rejected'::core."ProposalStatus",
-          reviewed_at = NOW(),
-          reviewed_by = 'monitor-user'
-      WHERE id = ${BigInt(id)}
-        AND status IN ('pending'::core."ProposalStatus", 'snoozed'::core."ProposalStatus")
-      RETURNING id, reviewed_at
-    `;
+    reviewedAt = await rejectProposal(prisma, id);
   } catch (error) {
     return failWithDbMutation(request, reply, "/api/improvement/:id/reject", id, error);
   }
 
-  const row = rows[0];
-  if (row === undefined) {
+  if (reviewedAt === undefined) {
     // 0 rows — already applied/rejected/approved (terminal) → idempotent no-op.
     request.log.warn(
       { route: "/api/improvement/:id/reject", id, durationMs: Date.now() - start },
@@ -753,7 +738,7 @@ async function handleReject(
     { route: "/api/improvement/:id/reject", id, durationMs: Date.now() - start },
     "proposal rejected (status='rejected' + reviewed_by stamped)",
   );
-  return { id, status: "rejected", reviewed_at: row.reviewed_at.toISOString() };
+  return { id, status: "rejected", reviewed_at: reviewedAt.toISOString() };
 }
 
 // POST /api/improvement/:id/restore
@@ -774,12 +759,6 @@ type RestoreErrorBody =
   | { status: "restore_failed"; id: number; reason: string }
   | { status: "restore_error"; id: number; reason: string };
 
-interface ProposalRestoreRow {
-  status: string;
-  cycle_id: string;
-  pattern_label: string;
-}
-
 // Recovery net for the approve SECURITY note: undo an applied proposal by restoring the
 // agents-bak/<cycle_date>_p<id> before-image. Only an 'applied' proposal has a snapshot, so
 // the route gates on status before shelling out. The cycle-id is built server-side from the
@@ -797,23 +776,13 @@ async function handleRestore(
   }
 
   const prisma = getPrisma();
-  // Derive the agents-bak cycle-id (<cycle_date>_p<id>) directly in SQL, matching
-  // daemon-apply.sh's `${patch_cycle}_p${patch_id}` sink naming. to_char pins the
-  // date text to the psql rendering the daemon used (no JS-side TZ drift).
-  let rows: ProposalRestoreRow[];
+  let row: ProposalRestoreRow | undefined;
   try {
-    rows = await prisma.$queryRaw<ProposalRestoreRow[]>`
-      SELECT status::text AS status,
-             to_char(cycle_date, 'YYYY-MM-DD') || '_p' || id::text AS cycle_id,
-             pattern_label
-      FROM core.autoagent_proposals
-      WHERE id = ${BigInt(id)}
-    `;
+    row = await loadRestoreTarget(prisma, id);
   } catch (error) {
     return failWithDbMutation(request, reply, "/api/improvement/:id/restore", id, error);
   }
 
-  const row = rows[0];
   const logBase = { route: "/api/improvement/:id/restore", id, durationMs: Date.now() - start };
   if (row === undefined) {
     request.log.warn(logBase, "restore no-op (proposal id not found)");
