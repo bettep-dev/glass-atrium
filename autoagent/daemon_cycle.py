@@ -153,7 +153,7 @@ from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned ab
     _find_anchor_line as _find_anchor_line,
     _build_synthetic_diff_at_anchor,
     _editable_spans,
-    _anchor_in_editable_region,
+    _anchor_in_editable_region as _anchor_in_editable_region,
     _is_gfm_table_delimiter as _is_gfm_table_delimiter,
     _gfm_table_line_set as _gfm_table_line_set,
     _splits_gfm_table as _splits_gfm_table,
@@ -476,21 +476,23 @@ from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned
 from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pinned above
     _warn_removal_refusal,
     REMOVAL_LIVE_ENV as REMOVAL_LIVE_ENV,
-    REMOVAL_VERDICT_OK,
-    REMOVAL_VERDICT_NO_REMOVAL,
-    REMOVAL_VERDICT_NO_MATCH,
-    REMOVAL_VERDICT_MULTIPLE_MATCH,
-    REMOVAL_VERDICT_OUT_OF_REGION,
-    REMOVAL_VERDICT_PROTECTED,
-    REMOVAL_VERDICT_AMBIGUOUS,
+    REMOVAL_VERDICT_OK as REMOVAL_VERDICT_OK,
+    REMOVAL_VERDICT_NO_REMOVAL as REMOVAL_VERDICT_NO_REMOVAL,
+    REMOVAL_VERDICT_NO_MATCH as REMOVAL_VERDICT_NO_MATCH,
+    REMOVAL_VERDICT_MULTIPLE_MATCH as REMOVAL_VERDICT_MULTIPLE_MATCH,
+    REMOVAL_VERDICT_OUT_OF_REGION as REMOVAL_VERDICT_OUT_OF_REGION,
+    REMOVAL_VERDICT_PROTECTED as REMOVAL_VERDICT_PROTECTED,
+    REMOVAL_VERDICT_AMBIGUOUS as REMOVAL_VERDICT_AMBIGUOUS,
     REMOVAL_VERDICT_UNREADABLE,
     RemovalEvidence,
     get_removal_live,
-    _get_declared_removals,
+    _get_declared_removals as _get_declared_removals,
+    _get_protected_kind as _get_protected_kind,
+    verify_removal_evidence,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _MD_HEADING_RE as _MD_HEADING_RE,
-    _heading_level,
+    _heading_level as _heading_level,
     _enclosing_heading_index as _enclosing_heading_index,
     _section_end_index as _section_end_index,
     _intended_section_heading_anchor as _intended_section_heading_anchor,
@@ -2757,96 +2759,6 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
         target_lines=target_lines,
         added_lines=added_lines,
     )
-
-
-# -- Removal evidence gate --------------------------------------------------
-# The loop may only delete a line it can POINT AT. Every declared removal must
-# match exactly one line of the target, that line must sit inside an editable
-# region, and it must not be a protected line. Anything else — no match, several
-# matches, out of region, protected — rejects the WHOLE diff: partial application
-# of a replace is the failure this gate exists to design out.
-#
-# An addition defect is visible in the file; a removal defect is an absence
-# nobody reads, on a loop that writes live bodies unattended — so every
-# ambiguous input refuses rather than admits.
-
-
-def _get_protected_kind(line: str) -> str | None:
-    """Name the protected class of a line, or None when it is ordinary content.
-
-    Every member here is structure the body's readers depend on: deleting one is
-    not an edit but a change to what the later guards can still reason about. The
-    blank member is protected because a blank line carries no identity — it can
-    never be evidenced as "exactly one" anything.
-
-    The leading `> ...` header quote block is deliberately NOT a member: every
-    one of its lines sits above the body's first EDITABLE:BEGIN marker, so the
-    region rule below already refuses their removal, and a `> `-prefixed member
-    would over-reach onto the ordinary prose blockquotes bodies use throughout.
-    """
-    body = line.rstrip("\n")
-    if not body.strip():
-        return "blank"
-    if body.strip() == "---":
-        return "frontmatter-delimiter"
-    if "<!-- EDITABLE:BEGIN -->" in body or "<!-- EDITABLE:END -->" in body:
-        return "region-marker"
-    if _heading_level(body) > 0:
-        return "heading"
-    return None
-
-
-def verify_removal_evidence(diff_text: str, target_text: str) -> RemovalEvidence:
-    """Does this diff's removal set satisfy the evidence rule?
-
-    The declared set is derived HERE, from the stored diff about to be applied —
-    never transported from the generation side. One source of truth that cannot
-    desync from what lands, and it covers the majority path: a removal that never
-    entered the repair path at all.
-    """
-    declared, removal_bearing = _get_declared_removals(diff_text)
-    if not removal_bearing:
-        return RemovalEvidence(True, REMOVAL_VERDICT_NO_REMOVAL, (), "")
-    if not declared:
-        return RemovalEvidence(
-            False,
-            REMOVAL_VERDICT_AMBIGUOUS,
-            (),
-            "diff carries removal-shaped lines but declares an empty removal set",
-        )
-    if not target_text:
-        return RemovalEvidence(
-            False, REMOVAL_VERDICT_UNREADABLE, declared, "target body empty or unreadable"
-        )
-
-    target_lines = _get_diff_lines(target_text)
-    spans = _editable_spans(target_lines)
-    for removed in declared:
-        protected = _get_protected_kind(removed)
-        if protected is not None:
-            return RemovalEvidence(
-                False, REMOVAL_VERDICT_PROTECTED, declared, f"{protected}: {removed[:60]}"
-            )
-        hits = [idx for idx, line in enumerate(target_lines, start=1) if line == removed]
-        if not hits:
-            return RemovalEvidence(
-                False, REMOVAL_VERDICT_NO_MATCH, declared, removed[:60]
-            )
-        if len(hits) > 1:
-            return RemovalEvidence(
-                False,
-                REMOVAL_VERDICT_MULTIPLE_MATCH,
-                declared,
-                f"{len(hits)} matches: {removed[:60]}",
-            )
-        if not _anchor_in_editable_region(hits[0], spans):
-            return RemovalEvidence(
-                False,
-                REMOVAL_VERDICT_OUT_OF_REGION,
-                declared,
-                f"line {hits[0]}: {removed[:60]}",
-            )
-    return RemovalEvidence(True, REMOVAL_VERDICT_OK, declared, "")
 
 
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
