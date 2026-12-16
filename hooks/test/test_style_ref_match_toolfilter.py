@@ -130,6 +130,68 @@ class ToolFilterTest(unittest.TestCase):
         )
 
 
+class PartialLastLineTest(unittest.TestCase):
+    """A newline-less last line (a write still in flight) is counted on every fire but never
+    cached as consumed → its completion is re-read, so no Read is lost."""
+
+    def setUp(self):
+        self._prev_env = {
+            k: os.environ.get(k)
+            for k in ("STYLE_REF_READCACHE_DIR", "STYLE_REF_READCACHE_OFF")
+        }
+        self.tmp = tempfile.mkdtemp(prefix="srm-partial.")
+
+    def tearDown(self):
+        for k, v in self._prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _cached_consumed(cache_dir):
+        # None when no cache file was written; else the single file's consumed offset
+        names = os.listdir(cache_dir) if os.path.isdir(cache_dir) else []
+        if not names:
+            return None
+        assert len(names) == 1, names
+        with open(os.path.join(cache_dir, names[0]), encoding="utf-8") as fh:
+            return json.load(fh)["consumed"]
+
+    def test_partial_last_line_is_counted_not_consumed_and_kept_after_completion(self):
+        committed = _tool_line("Read", READ_PATH) + "\n"
+        partial = _tool_line("Read", "/repo/src/in-flight.ts")
+        late = _tool_line("Read", "/repo/src/late.ts") + "\n"
+        # Row: name | READCACHE_OFF value | consumed expected after the first fire
+        rows = [
+            ("cache off", "1", None),
+            ("cache on", "", len(committed.encode("utf-8"))),
+        ]
+        for name, cache_off, consumed in rows:
+            with self.subTest(name):
+                cache_dir = os.path.join(self.tmp, name.replace(" ", "-"), "cache")
+                transcript = os.path.join(self.tmp, name.replace(" ", "-"), "agent.jsonl")
+                os.makedirs(os.path.dirname(transcript))
+                os.environ["STYLE_REF_READCACHE_OFF"] = cache_off
+                os.environ["STYLE_REF_READCACHE_DIR"] = cache_dir
+                with open(transcript, "w", encoding="utf-8") as fh:
+                    fh.write(committed + partial)
+                self.assertEqual(
+                    srm.collect_read_paths(transcript),
+                    [READ_PATH, "/repo/src/in-flight.ts"], name,
+                )
+                self.assertEqual(self._cached_consumed(cache_dir), consumed, name)
+                with open(transcript, "a", encoding="utf-8") as fh:
+                    fh.write("\n" + late)
+                self.assertEqual(
+                    srm.collect_read_paths(transcript),
+                    [READ_PATH, "/repo/src/in-flight.ts", "/repo/src/late.ts"], name,
+                )
+
+
 # One subprocess collection → "<peak traced bytes> <path count>", traced from the scan's start.
 # Peak of the scan's own allocations: a process high-water mark (ru_maxrss) also counts what a
 # Linux child inherits from its parent at exec, so it measures the test runner, not the scan.
