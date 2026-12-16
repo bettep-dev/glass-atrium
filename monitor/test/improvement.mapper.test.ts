@@ -8,15 +8,15 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { foldConfidenceDistribution } from "../src/server/improvement/confidence-distribution.js";
+import { buildGraderCrosscheckSummary } from "../src/server/improvement/grader-crosscheck.js";
+import { rowToProposalSummary } from "../src/server/improvement/proposals.js";
 import {
   buildStyleRefChargeableFilter,
   buildStyleRefEligibleFilter,
   buildStyleRefSummary,
-  buildGraderCrosscheckSummary,
-  foldConfidenceDistribution,
-  foldTierBreakdownRow,
-  rowToProposalSummary,
-} from "../src/server/routes/improvement.js";
+} from "../src/server/improvement/style-ref.js";
+import { foldTierBreakdownRow } from "../src/server/improvement/tier-breakdown.js";
 
 // Cross-layer SoT paths — the bash declarations the route's two literal mirrors track,
 // plus the registry the third condition is derived from rather than copied.
@@ -27,7 +27,7 @@ const STYLEREF_ROSTER_LIB = resolve(REPO_ROOT, "hooks/lib/styleref-roster.sh");
 const AGENT_REGISTRY = resolve(REPO_ROOT, "agent-registry.json");
 
 // Minimal DB row factory — only fields the mapper reads.
-// (matches ProposalListDbRow interface in routes/improvement.ts)
+// (matches ProposalListDbRow interface in improvement/proposals.ts)
 function makeRow(overrides: Record<string, unknown> = {}): Parameters<typeof rowToProposalSummary>[0] {
   return {
     id: 42n,

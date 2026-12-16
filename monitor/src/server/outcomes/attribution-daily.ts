@@ -100,7 +100,7 @@ const SYNTHESIZED_SOURCES: ReadonlySet<string> = new Set<string>([
 // DEV membership discriminator for the /attribution-daily dev_scope subset. The
 // registry has no `scope` field — the 'glass-atrium-dev-' name prefix is the DEV
 // marker (core-compliance-matrix Scope Legend), mirroring the DEV_AGENT_PREFIX in
-// routes/improvement.ts. loadCanonicalAgentKeys() dual-matches every prefixed key
+// improvement/style-ref.ts. loadCanonicalAgentKeys() dual-matches every prefixed key
 // with its de-prefixed legacy alias ('glass-atrium-dev-shell' → 'dev-shell'), so
 // both forms are selected here to keep pre-rename outcome rows in the subset.
 const DEV_AGENT_KEY_PREFIXES: readonly string[] = ["glass-atrium-dev-", "dev-"];

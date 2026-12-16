@@ -72,7 +72,7 @@ from _pg_seal import (  # noqa: E402 — anchors pinned by the loop above
     seal_pg_reach,
 )
 
-_ROUTE = _REPO_ROOT / "monitor" / "src" / "server" / "routes" / "improvement.ts"
+_ROUTE = _REPO_ROOT / "monitor" / "src" / "server" / "improvement" / "reject-buckets.ts"
 _ROUTE_MARKER = re.compile(r'SUPERSEDE_RATIONALE_LIKE\s*=\s*"([^"]*)"')
 
 _AGENT = "supersede-probe-agent"

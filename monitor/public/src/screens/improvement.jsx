@@ -2195,7 +2195,7 @@ function buildDetailPropsI(row) {
 			],
 		};
 	}
-	// Proposal schema — server emits 16 fields (routes/improvement.ts rowToProposalSummary).
+	// Proposal schema — server emits 16 fields (improvement/proposals.ts rowToProposalSummary).
 	// includes the 5 provenance cols (rationale + pre_verify_*).
 	const preVerify = preVerifyBadgeI(
 		row?.pre_verify_status,

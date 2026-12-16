@@ -229,7 +229,7 @@ test("loadCanonicalAgentKeys: returns the key array of the default-path registry
 // H6 rename-transition-window dual-match regression test — pre-rename DB rows carry bare agent names
 // (dev-node etc.), and a prefixed-only IN-list hides that entire history
 // (deployment regression: /api/outcomes/search total 0). Mirror implementation:
-// monitor/src/server/routes/improvement.ts DEV_AGENT_PREFIX dual-match —
+// monitor/src/server/improvement/style-ref.ts DEV_AGENT_PREFIX dual-match —
 // Removed together with the registry.ts side when the transition window ends.
 test("transition dual-match: exactly once on a bare alias collision + non-prefixed key passthrough", async () => {
   await writeDualMatchCollisionFixtures(tmpHome);

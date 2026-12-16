@@ -10,14 +10,8 @@
 // main /api/improvement re-computes per-request.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma } from "../../generated/prisma/client.js";
-import {
-  buildAgentMembershipFilter,
-  buildAgentMembershipFragment,
-  loadCanonicalAgentKeys,
-} from "../agents/registry.js";
+import { loadCanonicalAgentKeys } from "../agents/registry.js";
 import { APPROVE_TOKEN_ENV, type ApproveToken, issueApproveToken } from "../approve-token.js";
-import { STRUCTUREDOUTPUT_COMPLETION_SOURCE } from "../attribution-sources.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import {
@@ -48,10 +42,15 @@ import {
 } from "../improvement/apply-script.js";
 import { loadCorpusAudits } from "../improvement/corpus-audits.js";
 import { loadCorrectionSignals } from "../improvement/correction-signals.js";
+import { UPDATER_WRITTEN_PATTERN_LABELS } from "../improvement/filters.js";
 import { loadLearningLog } from "../improvement/learning-log.js";
 import { loadLoopEvents } from "../improvement/loop-events.js";
+import {
+  type ImprovementOverviewQuery,
+  buildImprovementOverviewScope,
+  loadImprovementOverview,
+} from "../improvement/overview.js";
 import { loadImprovementStats } from "../improvement/stats.js";
-import { type TierCountDbRow, foldTierCounts } from "../improvement/tier-distribution.js";
 import {
   RESTORE_EXIT_FAILED,
   RESTORE_EXIT_OK,
@@ -60,33 +59,18 @@ import {
 import { parseIdParam } from "../route-params.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
-import { TASK_TYPES } from "../task-types.js";
 import type {
   ApproveProposalResponse,
-  ImprovementConfidenceDistribution,
-  ImprovementConfidenceTierBucket,
   ImprovementCorpusAuditsResponse,
   ImprovementCorrectionSignalsResponse,
-  ImprovementCtmEpmBuckets,
   ImprovementErrorBody,
   ImprovementFilterEcho,
-  ImprovementJoinMeta,
   ImprovementLearningLogResponse,
   ImprovementLoopEventsResponse,
   ImprovementMutationErrorBody,
-  ImprovementOutcomeSummary,
-  ImprovementProposalRow,
-  ImprovementProseOnlyAddAgentRow,
-  ImprovementProseOnlyAddSummary,
-  ImprovementRejectBucketSummary,
   ImprovementResponse,
   ImprovementStatsResponse,
-  ImprovementStyleRefAgentRow,
-  ImprovementStyleRefSummary,
-  ImprovementGraderCrosscheckBucket,
-  ImprovementGraderCrosscheckSummary,
   ImprovementTier,
-  ImprovementTierBreakdown,
   RejectProposalResponse,
 } from "../types/improvement.js";
 
@@ -95,10 +79,6 @@ const ALLOWED_TIERS: ReadonlySet<ImprovementTier> = new Set(["auto", "safety"]);
 // Pagination — keep ceilings defensive even though current dataset is small.
 const LIMIT_MAX = 200;
 const LIMIT_DEFAULT = 50;
-
-// Actionable feed cap: fetch (status ∈ pending/snoozed) is decoupled from the user
-// `limit` so action rows aren't truncated by recency; guards a pending backlog blowout.
-const ACTIONABLE_FETCH_CAP = 200;
 
 // Orphan-table read bound: each endpoint returns a bounded recency slice + table-wide
 // rollups, so LIMIT caps the row payload while the summary stays complete.
@@ -109,234 +89,8 @@ const WINDOW_DAYS_DEFAULT = 30;
 const WINDOW_DAYS_MAX = 180;
 const WINDOW_DAYS_MIN = 1;
 
-// Always-present zero-init keys so the FE renders stable skeletons. task_type
-// keys come from the shared 9-type TASK_TYPES SoT (task-types.ts) — a local
-// subset would zero-init only part of the by_metric surface.
-const RESULT_KEYS = ["done", "done_with_concerns", "blocked", "needs_context", "fail"] as const;
-
 // tier_distribution / haiku_skipped_rate cache TTL (30s).
 const STATS_CACHE_TTL_MS = 30_000;
-
-// style_ref telemetry window fixed at 7 days, independent of the `window` query
-// param (which controls the generic outcome/proposal aggregation) so the
-// graduation-evaluation telemetry signal stays stable when users toggle the
-// broader window filter.
-const STYLE_REF_WINDOW_DAYS = 7;
-
-// 3-Tier baseline cohort split window fixed at 30 days, independent of the user
-// `window` param so cohort attribution stays comparable across panel refreshes
-// (post-wire-in cohort needs ~30d to accumulate signal).
-const TIER_BREAKDOWN_WINDOW_DAYS = 30;
-
-// Cross-layer SoT for the greenfield sentinel string, mirrored verbatim in:
-//   - bash:    ~/.glass-atrium/hooks/lib/style-ref-consts.sh   STYLE_REF_GREENFIELD
-//   - python:  ~/.glass-atrium/hooks/_style_ref_consts.py      STYLE_REF_GREENFIELD
-//   - TypeScript: this file (module-private — types/ stays type-only)
-// The JSX consumer (public/src/screens/improvement.jsx) cannot import this const
-// (Babel-standalone in-browser, public/ outside tsconfig include) — it tracks the
-// value via this cross-layer reference comment only.
-const STYLE_REF_GREENFIELD = 'greenfield' as const;
-
-// style_ref telemetry is a DEV-only graduation signal — non-DEV agents do not
-// emit style_ref, so including them corrupts overall_emission_rate (inflates the
-// denominator). DEV membership is derived at RUNTIME from the agent-registry
-// (canonical SoT) via this 'glass-atrium-dev-' name prefix — the registry has no `scope`
-// field, so the prefix is the DEV discriminator per core-compliance-matrix Scope
-// Legend. No hardcoded DEV_AGENTS array.
-const DEV_AGENT_PREFIX = 'glass-atrium-dev-';
-
-// The task_types the probe-omission charging function holds a writer responsible on.
-// Cross-layer mirror of the in-function case-glob in hooks/lib/style-ref-consts.sh
-// (style_ref_compute_review_flag) — that glob is deliberately not an exported bash
-// constant, so this list is a manual-sync mirror, not an import. TASK_TYPES cannot
-// supply it: that SoT is the full 9-type set, and 6 of them carry no probe obligation.
-const STYLE_REF_CHARGEABLE_TASK_TYPES: readonly string[] = [
-  'feature',
-  'bug-fix',
-  'refactor',
-];
-
-// The attribution channels that carry a complete writer [COMPLETION] emission — the
-// only rows a writer-side omission may be charged against. Mirror of
-// WRITER_ATTRIBUTION_SOURCES in hooks/lib/review-flag-reasons.sh; the one member with
-// an existing TS declaration is imported rather than re-spelled. A NULL
-// attribution_source never matches, which is the intended exclusion: a row with no
-// recorded channel has no writer emission to hold responsible.
-const WRITER_ATTRIBUTION_SOURCES: readonly string[] = [
-  'hook-input',
-  'cron-derived',
-  STRUCTUREDOUTPUT_COMPLETION_SOURCE,
-];
-
-interface ProposalListDbRow {
-  id: bigint;
-  cycle_date: Date;
-  pattern_label: string;
-  target_file: string;
-  target_agent: string | null;
-  classification: string;
-  haiku_status: string | null;
-  approval_tier: string;
-  status: string;
-  cost_guard_state: string | null;
-  reviewed_at: Date | null;
-  // Contract + closed token set: monitor/prisma/schema.prisma -> AutoagentProposal.
-  // Nullable independently of reviewed_at above — a machine-drained row carries one
-  // and not the other, so neither column's presence implies the other's.
-  reviewed_by: string | null;
-  // Provenance columns surfacing the pre-verify chain to the UI.
-  rationale: string | null;
-  pre_verify_rationale: string | null;
-  pre_verify_axes: Prisma.JsonValue | null;
-  pre_verify_status: string | null;
-  pre_verify_passed: boolean | null;
-  // confidence_observed (no producer, NULL) + project partition + promotion lane.
-  // REAL → number | null on the Prisma raw mapping.
-  confidence_observed: number | null;
-  project_key: string | null;
-  promotion_tier: string | null;
-}
-
-interface MetricCountDbRow {
-  metric_type: string;
-  count: bigint;
-}
-
-interface ResultCountDbRow {
-  result: string;
-  count: bigint;
-}
-
-// One row of the collapsed outcome aggregate (GROUPING SETS over the identical
-// outcomeWhere window). A single scan yields three granularities in one row set:
-//   - grand-total set ()        → grp_metric=1 AND grp_result=1; carries the four
-//                                 scalar buckets (total/review_flag/ctm/epm) which
-//                                 are valid ONLY on this row.
-//   - per-task_type set (task)  → grp_metric=0; metric_type is the group key.
-//   - per-result set (result)   → grp_result=0; result is the group key.
-// grp_metric/grp_result are GROUPING(col) flags (1 = column folded out of this
-// grouping set, 0 = column is the active group key). The conditional FILTER
-// columns are computed on every set row but read only from the grand-total row.
-interface OutcomeAggDbRow {
-  grp_metric: number;
-  grp_result: number;
-  metric_type: string | null;
-  result: string | null;
-  total: bigint;
-  review_flag_count: bigint;
-  ctm_count: bigint;
-  epm_count: bigint;
-}
-
-interface AgentJoinRow {
-  agent: string;
-}
-
-// Synthetic bucket key for outcome rows whose grader_crosscheck is NULL. Distinct
-// from every recorder state token (na | verified | contradicted | withhold) so an
-// unwritten row can never be read as a recorded not-applicable.
-const GRADER_CROSSCHECK_UNRECORDED = "unrecorded";
-
-// Recorder token for the withheld branch — the subset review_flag_reasons does not encode.
-const GRADER_CROSSCHECK_WITHHOLD = "withhold";
-
-// Recorder token for cross-check inapplicable.
-const GRADER_CROSSCHECK_NA = "na";
-
-// grader_crosscheck distribution row — feeds buildGraderCrosscheckSummary.
-interface GraderCrosscheckDbRow {
-  state: string;
-  row_count: bigint;
-}
-
-// Per-agent style_ref aggregation row shape — feeds rowToStyleRefAgentSummary.
-// All counts are bigint from PG COUNT()/FILTER. `agent` matches
-// core.outcomes.agent (TEXT, free-form — no PG enum).
-//
-// The three verify buckets are each COUNTED under the same eligibility predicate
-// rather than one being derived by subtracting another. Subtraction cannot express
-// a third state: a row the cross-check never adjudicated (style_ref_verified NULL)
-// would land in whichever bucket the subtraction produced, and read as a row the
-// cross-check examined and failed to corroborate.
-interface StyleRefAgentDbRow {
-  agent: string;
-  emission_count: bigint;
-  emission_total: bigint;
-  corroborated_count: bigint;
-  uncorroborated_count: bigint;
-  unverifiable_count: bigint;
-}
-
-// 3-Tier baseline cohort split row — single-row PG result (3 parallel COUNT()
-// FILTER aggregates in one SELECT). Feeds foldTierBreakdownRow →
-// ImprovementTierBreakdown shape.
-interface TierBreakdownDbRow {
-  code_based_pass_30d: bigint;
-  code_based_fail_30d: bigint;
-  pre_3tier_baseline_count: bigint;
-}
-
-// confidence_observed × promotion_tier distribution row — one row per distinct
-// promotion_tier in the window (NULL folded to 'unassigned' via COALESCE in SQL).
-// Feeds foldConfidenceDistribution.
-//
-//   promotion_tier          : COALESCE(promotion_tier, 'unassigned') — TEXT.
-//   proposal_count          : COUNT(*) per lane — bigint.
-//   confidence_observed_avg : AVG(confidence_observed) — NULL when every row in
-//                             the lane has NULL value (PG AVG skips NULLs and
-//                             returns NULL for an all-NULL group). REAL → number
-//                             | null on the Prisma raw mapping.
-interface ConfidenceTierDbRow {
-  promotion_tier: string;
-  proposal_count: bigint;
-  confidence_observed_avg: number | null;
-}
-
-// Per-target-agent prose-only-add count row.
-interface ProseOnlyAddAgentDbRow {
-  target_agent: string | null;
-  count: bigint;
-}
-
-// pre_verify_axes passenger key, daemon_cycle_parts/pre_verify_text.py PROSE_ONLY_ADD_AXIS_KEY.
-const PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add";
-
-// Stated on the payload rather than left to the reader: the verdict is derived from
-// the stored diff, which the daemon caps, so a longer patch whose removals fall past
-// the cut classifies prose-only-add. Every count built on it is a floor.
-const PROSE_ONLY_ADD_TRUNCATION_CAVEAT =
-  "Floor, not a total — the verdict is derived from the stored diff, which is " +
-  "truncated before classification, so a longer patch whose removals fall past the " +
-  "cut is still classified prose-only-add.";
-
-// One reject-lifecycle bucket and the rows in it. Bucket is the SQL CASE label, so the
-// three tokens below are its only possible values.
-interface RejectBucketDbRow {
-  bucket: string;
-  row_count: bigint;
-}
-
-// The three reject-lifecycle bucket labels, shared by the SQL CASE that assigns them and
-// the fold that reads them — one definition, both sides derived from it.
-const REJECT_BUCKET_LIFECYCLE = "lifecycle";
-const REJECT_BUCKET_INFRA = "infra";
-const REJECT_BUCKET_QUALITY = "quality";
-
-// Head of daemon_cycle.py's _SUPERSEDE_REASON, stamped on a prior-cycle pending row that
-// supersede_prior_pending_for_agent terminates. The tail carries the anchoring detail, so
-// the marker is a prefix match. The rationale, never the status, separates a supersede row
-// from other non-verdict rows, whether it carries 'rejected' or 'unadjudicated'.
-const SUPERSEDE_RATIONALE_LIKE = "superseded by fresher per-agent proposal%";
-
-// Head of daemon_cycle.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
-const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
-
-// The daemon's own apply gate (is_apply_eligible_haiku_status / the daemon-apply
-// `haiku_status LIKE 'ok%'` SELECT) reads an ok-prefixed status as "the model produced a
-// usable diff". The quality bucket reuses that reading rather than enumerating skip
-// tokens: a skip reason added upstream then books as infra, which is what it is, instead
-// of silently inflating the quality count.
-const HAIKU_OK_LIKE = "ok%";
 
 export async function registerImprovementRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/improvement", handleImprovement);
@@ -399,399 +153,11 @@ async function handleImprovement(
   // entries. Cached singleton, so the early load adds no cost.
   const canonicalKeys = await loadCanonicalAgentKeys();
 
-  const proposalWhere = buildProposalWhere(windowDays, tier, agent, canonicalKeys);
-  // Actionable feed WHERE — status ∈ pending/snoozed AND safety-tier only (auto-tier is
-  // terminal → no auto actionable). `agent` filter preserved for FE drill-down; recency
-  // window dropped so actionable rows aren't crowded out by the recent-terminal slice.
-  const actionableWhere = buildActionableProposalWhere(agent, canonicalKeys);
-  // Registry-membership scope for outcome_summary + join_meta.linked_agent_count.
-  // buildOutcomeWhere takes canonicalKeys directly (in-builder gate, mirrors
-  // buildProposalWhere/buildActionableProposalWhere).
-  const outcomeWhere = buildOutcomeWhere(windowDays, agent, canonicalKeys);
-  // style_ref telemetry window fixed at 7 days, independent of `windowDays`. Agent filter
-  // still applies (drill-down matches the canonical prefixed key). DEV-subset gate appended
-  // to THIS where var alone, over its OWN buildOutcomeWhere call (not outcomeWhere above).
-  // DEV keys derived at runtime from the 'glass-atrium-dev-' prefix. Fail-soft: an empty DEV
-  // set skips the predicate (Prisma.join([]) is invalid SQL).
-  const devAgents = canonicalKeys.filter((name) =>
-    name.startsWith(DEV_AGENT_PREFIX),
-  );
-  // H6 rename-transition dual-match — pre-rename core.outcomes rows carry the
-  // bare 'dev-*' agent form; the graduation signal keeps that history by
-  // matching each registry DEV key alongside its bare sibling. The in-builder
-  // canonicalKeys gate stays omitted on the DEV branch: the dual-form IN-list
-  // below is derived from registry DEV keys alone, so the T8
-  // registry-as-display-SoT intent holds without it (since the registry.ts H6
-  // dual-match, canonicalKeys itself carries the bare aliases too — the gate
-  // would now be redundant rather than alias-dropping, but omission stays the
-  // simpler contract). GROUP BY agent keeps the two forms as separate rows;
-  // buildStyleRefSummary sums both into the overall rates.
-  // Transition-window cleanup (reciprocal): remove this block TOGETHER with
-  // the loadCanonicalAgentKeys H6 dual-match in ../agents/registry.ts — that
-  // block points back here.
-  const devTelemetryAgents = devAgents.flatMap((name) => [
-    name,
-    `dev-${name.slice(DEV_AGENT_PREFIX.length)}`,
-  ]);
-  // Chargeable-population gate appended to BOTH branches — the fail-soft empty-DEV
-  // branch publishes the same rates, so exempting it would leave one path measuring a
-  // different population from the other.
-  const styleRefChargeable = buildStyleRefChargeableFilter();
-  const styleRefEligible = buildStyleRefEligibleFilter();
-  const styleRefWhere =
-    devAgents.length === 0
-      ? Prisma.sql`${buildOutcomeWhere(STYLE_REF_WINDOW_DAYS, agent, canonicalKeys)} ${styleRefChargeable}`
-      : Prisma.sql`${buildOutcomeWhere(STYLE_REF_WINDOW_DAYS, agent)} AND agent IN (${Prisma.join(devTelemetryAgents)}) ${styleRefChargeable}`;
+  const scope = buildImprovementOverviewScope(parsed.value, canonicalKeys);
 
   const prisma = getPrisma();
   try {
-    const [
-      tierRows,
-      proposalRows,
-      actionableRows,
-      outcomeAggRows,
-      linkedAgentRows,
-      styleRefAgentRows,
-      proseOnlyAddRows,
-      rejectBucketRows,
-    ] = await Promise.all([
-      // tier_distribution — UNFILTERED by `tier` param so the FE chip badges
-      // stay stable when the user toggles a tier filter. `agent` + window apply.
-      prisma.$queryRaw<TierCountDbRow[]>`
-        SELECT approval_tier::text AS approval_tier, COUNT(*)::bigint AS count
-        FROM core.autoagent_proposals
-        ${buildProposalWhere(windowDays, null, agent, canonicalKeys)}
-        GROUP BY approval_tier
-      `,
-      // proposals — limit-bounded paginated rows, including the rationale +
-      // pre_verify_* provenance chain.
-      prisma.$queryRaw<ProposalListDbRow[]>`
-        SELECT
-          id,
-          cycle_date,
-          pattern_label,
-          target_file,
-          target_agent,
-          classification::text AS classification,
-          haiku_status,
-          approval_tier::text AS approval_tier,
-          status::text AS status,
-          cost_guard_state,
-          reviewed_at,
-          reviewed_by,
-          rationale,
-          pre_verify_rationale,
-          pre_verify_axes,
-          pre_verify_status,
-          pre_verify_passed,
-          confidence_observed,
-          project_key,
-          promotion_tier
-        FROM core.autoagent_proposals
-        ${proposalWhere}
-        ORDER BY cycle_date DESC, id DESC
-        LIMIT ${limit}
-      `,
-      // Actionable feed — status ∈ pending/snoozed AND safety-tier, recency-window-
-      // independent (no user LIMIT) so the Kanban "Awaiting approval" column is
-      // never crowded out by the recent-terminal slice. Same column projection +
-      // row shape as `proposals`. Bounded by ACTIONABLE_FETCH_CAP. actionableWhere
-      // supplies the status gate + safety-tier gate + agent filter (auto-
-      // parameterized by Prisma.sql).
-      // Index: autoagent_proposals_status_tier_idx covers the status predicate.
-      prisma.$queryRaw<ProposalListDbRow[]>`
-        SELECT
-          id,
-          cycle_date,
-          pattern_label,
-          target_file,
-          target_agent,
-          classification::text AS classification,
-          haiku_status,
-          approval_tier::text AS approval_tier,
-          status::text AS status,
-          cost_guard_state,
-          reviewed_at,
-          reviewed_by,
-          rationale,
-          pre_verify_rationale,
-          pre_verify_axes,
-          pre_verify_status,
-          pre_verify_passed,
-          confidence_observed,
-          project_key,
-          promotion_tier
-        FROM core.autoagent_proposals
-        ${actionableWhere}
-        ORDER BY cycle_date DESC, id DESC
-        LIMIT ${ACTIONABLE_FETCH_CAP}
-      `,
-      // outcome_summary buckets — collapsed into ONE scan over the identical
-      // outcomeWhere window. GROUP BY GROUPING SETS yields three granularities in
-      // a single row set: grand total (the () set, carrying the scalar
-      // total/review_flag/ctm/epm FILTER counts), per-task_type (by_metric), and
-      // per-result (by_result). The four conditional FILTER columns are evaluated
-      // on every set row but read only from the grand-total row (foldOutcomeAgg),
-      // so each bucket is reassembled byte-identically to the former 6 separate
-      // COUNT/GROUP BY queries. Index: outcomes_ts_idx covers the window predicate.
-      prisma.$queryRaw<OutcomeAggDbRow[]>`
-        SELECT
-          GROUPING(task_type)::int AS grp_metric,
-          GROUPING(result)::int AS grp_result,
-          task_type::text AS metric_type,
-          result::text AS result,
-          COUNT(*)::bigint AS total,
-          COUNT(*) FILTER (WHERE review_flag = TRUE)::bigint AS review_flag_count,
-          COUNT(*) FILTER (
-            WHERE confidence = 'high'::core."Confidence"
-              AND metric_pass = TRUE
-              AND result = 'done'::core."OutcomeResult"
-          )::bigint AS ctm_count,
-          COUNT(*) FILTER (
-            WHERE revision_count >= 2 OR result = 'fail'::core."OutcomeResult"
-          )::bigint AS epm_count
-        FROM core.outcomes
-        ${outcomeWhere}
-        GROUP BY GROUPING SETS ((), (task_type), (result))
-      `,
-      // join_meta.linked_agent_count — DISTINCT outcome agents whose `agent`
-      // appears in proposals.target_agent for the same window. Coarse linkage (no
-      // proposal id → outcome id FK exists in the schema); used as a sanity counter.
-      prisma.$queryRaw<AgentJoinRow[]>`
-        SELECT DISTINCT o.agent
-        FROM core.outcomes o
-        ${outcomeWhere}
-          AND EXISTS (
-            SELECT 1
-            FROM core.autoagent_proposals p
-            ${buildProposalWhere(windowDays, null, null, canonicalKeys)}
-              AND p.target_agent = o.agent
-          )
-      `,
-      // style_ref telemetry — per-agent 7-day rolling aggregation over the CHARGEABLE
-      // population only (styleRefWhere carries buildStyleRefChargeableFilter), so every
-      // figure below shares one population: the rows the probe-omission charging
-      // function could hold a writer responsible on.
-      //   emission_rate = emission_count / emission_total (style_ref IS NOT NULL — path OR 'greenfield')
-      // The remaining three are a COUNTED partition of the verify-eligible rows
-      // (style_ref IS NOT NULL AND <> 'greenfield'), each keyed on style_ref_verified so
-      // the column's three states survive into the published payload:
-      //   corroborated_count   — TRUE  (the path appeared in the session Read history)
-      //   uncorroborated_count — FALSE (a Read history existed and did not carry it)
-      //   unverifiable_count   — NULL  (nothing to adjudicate against; see the
-      //                           withhold-on-empty-history branch in
-      //                           hooks/track-outcome.sh _compute_style_ref_verified)
-      // A greenfield row carries NULL too, so every bucket shares the eligibility
-      // fragment — it is what keeps a greenfield row out of the unverifiable bucket.
-      prisma.$queryRaw<StyleRefAgentDbRow[]>`
-        SELECT
-          agent,
-          COUNT(*) FILTER (WHERE style_ref IS NOT NULL)::bigint AS emission_count,
-          COUNT(*)::bigint AS emission_total,
-          COUNT(*) FILTER (
-            WHERE ${styleRefEligible} AND style_ref_verified = TRUE
-          )::bigint AS corroborated_count,
-          COUNT(*) FILTER (
-            WHERE ${styleRefEligible} AND style_ref_verified = FALSE
-          )::bigint AS uncorroborated_count,
-          COUNT(*) FILTER (
-            WHERE ${styleRefEligible} AND style_ref_verified IS NULL
-          )::bigint AS unverifiable_count
-        FROM core.outcomes
-        ${styleRefWhere}
-        GROUP BY agent
-        ORDER BY agent
-      `,
-      // prose-only-add rolling count, per target agent, over the same user window.
-      // Three predicates, each doing distinct work:
-      //   1. proposalWhere        — window + registry + agent drill-down (tier omitted:
-      //                             the verdict is tier-independent).
-      //   2. provenance filter    — drops updater-written release rows.
-      //   3. `->> = 'true'`       — counts a TRUE verdict only. An absent key reads NULL
-      //                             and a false verdict reads 'false'; neither counts,
-      //                             which is what keeps absence distinct from false.
-      prisma.$queryRaw<ProseOnlyAddAgentDbRow[]>`
-        SELECT target_agent, COUNT(*)::bigint AS count
-        FROM core.autoagent_proposals
-        ${buildProposalWhere(windowDays, null, agent, canonicalKeys)}
-        ${buildDaemonProvenanceFilter()}
-          AND pre_verify_axes->>${PROSE_ONLY_ADD_AXIS_KEY} = 'true'
-        GROUP BY target_agent
-        ORDER BY target_agent
-      `,
-      // Reject lifecycle split. Tier is omitted for the same reason as the prose-only-add
-      // count above — the split is tier-independent.
-      //   - CASE order is the contract: a superseded or parked-pattern row carries
-      //     haiku_status 'ok', so the lifecycle arms must precede the quality arm or the
-      //     mechanical rows book as quality rejects (the defect).
-      //   - COALESCE on both columns keeps the CASE total: a NULL rationale or NULL status
-      //     compares NULL against LIKE and would otherwise fall through untyped.
-      //   - An unadjudicated row reached no verdict: past the lifecycle arms it is infra,
-      //     whatever its model status, so it precedes the quality arm too.
-      //   - status::text, never an enum literal: an install not yet migrated lacks the
-      //     unadjudicated label, and a literal cast to it fails the whole statement.
-      //   - The provenance filter drops updater-written release rows, which are not
-      //     rejections at all — the same guard the prose-only-add count carries.
-      //   - GROUP BY 1 (ordinal): the bucket labels are bind parameters, so a repeated
-      //     textual copy of the CASE would arrive as distinct placeholders (42803).
-      prisma.$queryRaw<RejectBucketDbRow[]>`
-        SELECT
-          CASE
-            WHEN COALESCE(rationale, '') LIKE ${SUPERSEDE_RATIONALE_LIKE}
-              THEN ${REJECT_BUCKET_LIFECYCLE}
-            WHEN COALESCE(rationale, '') LIKE ${PARKED_PATTERN_RATIONALE_LIKE}
-              THEN ${REJECT_BUCKET_LIFECYCLE}
-            WHEN status::text = 'unadjudicated'
-              THEN ${REJECT_BUCKET_INFRA}
-            WHEN COALESCE(haiku_status, '') LIKE ${HAIKU_OK_LIKE}
-              THEN ${REJECT_BUCKET_QUALITY}
-            ELSE ${REJECT_BUCKET_INFRA}
-          END AS bucket,
-          COUNT(*)::bigint AS row_count
-        FROM core.autoagent_proposals
-        ${buildProposalWhere(windowDays, null, agent, canonicalKeys)}
-        ${buildDaemonProvenanceFilter()}
-          AND status::text IN ('rejected', 'unadjudicated')
-        GROUP BY 1
-        ORDER BY 1
-      `,
-    ]);
-
-    // Graceful degradation: tier_breakdown + confidence_distribution are optional metrics —
-    // the only queries touching the late-added baseline_pre_3tier / confidence_observed /
-    // promotion_tier columns. Isolated out of the main Promise.all so a single optional-column
-    // absence (PG 42703 undefined_column) degrades to a zero-init partial instead of a 503 (DB
-    // is up, one column missing); the other queries stay in Promise.all so their failure is
-    // still a genuine DB-down 503 (allSettled never rejects — catch reserved for real infra).
-    // foldTierBreakdownRow([]) zero-init keeps tier_breakdown_30d a non-null object so the FE
-    // renders its no-data indicator instead of crashing on null.
-    const [tierBreakdownResult, confidenceDistResult, graderCrosscheckResult] = await Promise.allSettled([
-      // 3-Tier baseline cohort split — fixed 30d window (TIER_BREAKDOWN_WINDOW_DAYS, independent
-      // of the `windowDays` user filter). 3 COUNT() FILTER aggregates in one SELECT, folded by
-      // foldTierBreakdownRow. Scoped to the positive registry allowlist (agent IN
-      // loadAgentRegistry()), which excludes infra tokens + non-registry noise. Fail-open on an
-      // empty registry (buildAgentMembershipFilter → Prisma.empty → predicate skipped).
-      // poisoned_window rows excluded — metric_pass=false mis-measurements that would inflate
-      // code_based_fail_30d. Index: outcomes_baseline_pre_3tier_idx (partial) + outcomes_ts_idx.
-      prisma.$queryRaw<TierBreakdownDbRow[]>`
-        SELECT
-          COUNT(*) FILTER (WHERE metric_pass = TRUE AND baseline_pre_3tier IS NULL)::bigint AS code_based_pass_30d,
-          COUNT(*) FILTER (WHERE metric_pass = FALSE AND baseline_pre_3tier IS NULL)::bigint AS code_based_fail_30d,
-          COUNT(*) FILTER (WHERE baseline_pre_3tier = TRUE)::bigint AS pre_3tier_baseline_count
-        FROM core.outcomes
-        WHERE record_ts > NOW() - (${TIER_BREAKDOWN_WINDOW_DAYS}::int * INTERVAL '1 day')
-          ${buildAgentMembershipFilter(canonicalKeys)}
-          AND poisoned_window = FALSE
-      `,
-      // confidence_observed × promotion_tier distribution — isolated in the same allSettled batch
-      // as tier_breakdown (only proposal-side aggregate touching the late-added
-      // confidence_observed/promotion_tier columns): a future add/drop degrades to empty buckets,
-      // not a 503. GROUP BY the COALESCE'd lane so NULL promotion_tier surfaces as 'unassigned'
-      // (no silent drop). AVG(confidence_observed) is NULL for an all-NULL lane → null avg ("not
-      // computed"). Window reuses the user `windowDays`. Index: autoagent_proposals_confidence_idx
-      // (partial) + autoagent_proposals_cycle_idx.
-      prisma.$queryRaw<ConfidenceTierDbRow[]>`
-        SELECT
-          COALESCE(promotion_tier, 'unassigned') AS promotion_tier,
-          COUNT(*)::bigint AS proposal_count,
-          AVG(confidence_observed)::double precision AS confidence_observed_avg
-        FROM core.autoagent_proposals
-        WHERE cycle_date >= CURRENT_DATE - (${windowDays}::int * INTERVAL '1 day')
-        GROUP BY COALESCE(promotion_tier, 'unassigned')
-        ORDER BY COALESCE(promotion_tier, 'unassigned')
-      `,
-      // grader_crosscheck distribution — the NAMED consumer of the grader cross-check
-      // state. Grouped over the same outcome window as outcome_summary; NULL folds to
-      // the 'unrecorded' key so a not-yet-written row is never counted as a state.
-      // The column is written only on rows that pass the recorder scan gate, so no
-      // task_type/result predicate is repeated here — the column's own NULL-ness is
-      // the gate. Cast to text keeps the query independent of whether the column
-      // lands as an enum or a plain text token.
-      // GROUP BY 1 (ordinal), not a repeated COALESCE: the fold token is a bind
-      // parameter, so a second textual copy arrives as a DISTINCT placeholder and PG
-      // no longer matches it to the select expression → 42803 at runtime.
-      prisma.$queryRaw<GraderCrosscheckDbRow[]>`
-        SELECT
-          COALESCE(grader_crosscheck::text, ${GRADER_CROSSCHECK_UNRECORDED}) AS state,
-          COUNT(*)::bigint AS row_count
-        FROM core.outcomes
-        ${outcomeWhere}
-        GROUP BY 1
-        ORDER BY 1
-      `,
-    ]);
-
-    // Isolated fold: fulfilled → real rows; rejected (column absent / query
-    // error) → empty-array fold = zero-init partial. Logged warn (not error)
-    // since the endpoint still 200s.
-    let tierBreakdownRows: TierBreakdownDbRow[];
-    if (tierBreakdownResult.status === "fulfilled") {
-      tierBreakdownRows = tierBreakdownResult.value;
-    } else {
-      tierBreakdownRows = [];
-      request.log.warn(
-        { err: tierBreakdownResult.reason, route: "/api/improvement" },
-        "tier_breakdown query failed — degrading to zero-init partial (optional metric)",
-      );
-    }
-
-    // Same isolated-fold contract — fulfilled → real rows; rejected (column gap /
-    // query error) → empty buckets = forward-looking NULL partial.
-    let confidenceDistRows: ConfidenceTierDbRow[];
-    if (confidenceDistResult.status === "fulfilled") {
-      confidenceDistRows = confidenceDistResult.value;
-    } else {
-      confidenceDistRows = [];
-      request.log.warn(
-        { err: confidenceDistResult.reason, route: "/api/improvement" },
-        "confidence_distribution query failed — degrading to empty buckets (optional metric)",
-      );
-    }
-
-    // Same isolated-fold contract. A rejection here is the expected state until the
-    // grader_crosscheck column exists — degrade to empty buckets, never a 503.
-    let graderCrosscheckRows: GraderCrosscheckDbRow[];
-    if (graderCrosscheckResult.status === "fulfilled") {
-      graderCrosscheckRows = graderCrosscheckResult.value;
-    } else {
-      graderCrosscheckRows = [];
-      request.log.warn(
-        { err: graderCrosscheckResult.reason, route: "/api/improvement" },
-        "grader_crosscheck query failed — degrading to empty buckets (optional metric)",
-      );
-    }
-
-    const tierDistribution = foldTierCounts(tierRows);
-    const proposals = proposalRows.map(rowToProposalSummary);
-    // Actionable feed → same compact summary mapper.
-    const actionableProposals = actionableRows.map(rowToProposalSummary);
-    const outcomeAgg = foldOutcomeAgg(outcomeAggRows);
-
-    const outcomeSummary: ImprovementOutcomeSummary = {
-      total_records: outcomeAgg.totalRecords,
-      // Payload-only on this screen by F16 decision: the 9-type distribution
-      // renders on outcomes via /api/outcomes/cross-analysis
-      // task_type_grader_breakdown. Kept under the ADDITIVE-only API contract —
-      // not dead code (drop stays a deferred option only if outcomes un-adopts).
-      by_metric: outcomeAgg.byMetric,
-      by_result: outcomeAgg.byResult,
-      review_flag_count: outcomeAgg.reviewFlagCount,
-    };
-    const buckets: ImprovementCtmEpmBuckets = {
-      ctm_count: outcomeAgg.ctmCount,
-      epm_count: outcomeAgg.epmCount,
-    };
-
-    // orphan_proposals = proposals whose target_agent has zero outcome records
-    // in the window (proposal exists but no observable behavioural trace).
-    const linkedAgents = new Set(linkedAgentRows.map((r) => r.agent));
-    const orphanProposals = proposals.filter(
-      (p) => p.target_agent === null || !linkedAgents.has(p.target_agent),
-    ).length;
-    const joinMeta: ImprovementJoinMeta = {
-      linked_agent_count: linkedAgents.size,
-      orphan_proposals: orphanProposals,
-    };
+    const overview = await loadImprovementOverview(prisma, scope, request.log);
 
     const filterEcho: ImprovementFilterEcho = {
       limit,
@@ -800,27 +166,15 @@ async function handleImprovement(
       agent,
     };
 
-    // Always emitted — empty agents array + null rates during the sparse-emission
-    // phase.
-    const styleRefSummary = buildStyleRefSummary(styleRefAgentRows);
-
-    const tierBreakdown = foldTierBreakdownRow(tierBreakdownRows);
-
-    const confidenceDistribution = foldConfidenceDistribution(confidenceDistRows, windowDays);
-
-    const proseOnlyAddSummary = buildProseOnlyAddSummary(proseOnlyAddRows, windowDays);
-
-    const rejectBucketSummary = buildRejectBucketSummary(rejectBucketRows, windowDays);
-
     request.log.info(
       {
         route: "/api/improvement",
         windowDays,
         tier,
         agent,
-        proposalCount: proposals.length,
-        actionableProposalCount: actionableProposals.length,
-        styleRefAgentCount: styleRefSummary.agents.length,
+        proposalCount: overview.proposals.length,
+        actionableProposalCount: overview.actionableProposals.length,
+        styleRefAgentCount: overview.styleRefSummary.agents.length,
         durationMs: Date.now() - start,
       },
       "improvement query complete",
@@ -830,21 +184,18 @@ async function handleImprovement(
       fetched_at: new Date().toISOString(),
       window_days: windowDays,
       filter: filterEcho,
-      tier_distribution: tierDistribution,
-      outcome_summary: outcomeSummary,
-      ctm_epm_buckets: buckets,
-      proposals,
-      actionable_proposals: actionableProposals,
-      join_meta: joinMeta,
-      style_ref_summary: styleRefSummary,
-      tier_breakdown_30d: tierBreakdown,
-      confidence_distribution: confidenceDistribution,
-      grader_crosscheck_summary: buildGraderCrosscheckSummary(
-        graderCrosscheckRows,
-        windowDays,
-      ),
-      prose_only_add_summary: proseOnlyAddSummary,
-      reject_bucket_summary: rejectBucketSummary,
+      tier_distribution: overview.tierDistribution,
+      outcome_summary: overview.outcomeSummary,
+      ctm_epm_buckets: overview.ctmEpmBuckets,
+      proposals: overview.proposals,
+      actionable_proposals: overview.actionableProposals,
+      join_meta: overview.joinMeta,
+      style_ref_summary: overview.styleRefSummary,
+      tier_breakdown_30d: overview.tierBreakdown,
+      confidence_distribution: overview.confidenceDistribution,
+      grader_crosscheck_summary: overview.graderCrosscheckSummary,
+      prose_only_add_summary: overview.proseOnlyAddSummary,
+      reject_bucket_summary: overview.rejectBucketSummary,
     };
   } catch (error) {
     return failWithDb(request, reply, "/api/improvement", error);
@@ -1429,31 +780,6 @@ interface ProposalRestoreRow {
   pattern_label: string;
 }
 
-// Proposal rows written by scripts/update.sh (editable-region gap accounting), not by
-// daemon-apply.sh. They land status='applied' to report the release outcome, but no
-// agents-bak before-image was ever captured for them — restore can only ever fail.
-const UPDATER_WRITTEN_PATTERN_LABELS: ReadonlySet<string> = new Set([
-  "editable-region-arbiter-resolved",
-  // Historical, and retained for that reason alone: rows written under the label the
-  // updater used before the arbiter verdict are already in the table, so dropping it
-  // would start counting them as daemon activity retroactively.
-  "editable-region-resolved-release",
-]);
-
-// Row-provenance predicate for every aggregate over core.autoagent_proposals that is
-// meant to describe DAEMON activity. Updater-written rows land one per resolved file
-// per update day, so an aggregate without this filter moves on a release day with no
-// daemon cycle at all. The obligation is unconditional: the emitting plan is barred
-// from ever adding the filter on its side, so it can only live here.
-// Fail-open on an empty label set (never emit `NOT IN ()`).
-function buildDaemonProvenanceFilter(): Prisma.Sql {
-  const labels = [...UPDATER_WRITTEN_PATTERN_LABELS];
-  if (labels.length === 0) {
-    return Prisma.empty;
-  }
-  return Prisma.sql`AND pattern_label NOT IN (${Prisma.join(labels)})`;
-}
-
 // Recovery net for the approve SECURITY note: undo an applied proposal by restoring the
 // agents-bak/<cycle_date>_p<id> before-image. Only an 'applied' proposal has a snapshot, so
 // the route gates on status before shelling out. The cycle-id is built server-side from the
@@ -1558,15 +884,8 @@ async function handleRestore(
   };
 }
 
-interface ParsedImprovementQuery {
-  limit: number;
-  windowDays: number;
-  tier: ImprovementTier | null;
-  agent: string | null;
-}
-
 type ParseResult =
-  | { kind: "ok"; value: ParsedImprovementQuery }
+  | { kind: "ok"; value: ImprovementOverviewQuery }
   | { kind: "error"; body: ImprovementErrorBody };
 
 // Object.keys(q) reflects the ACTUAL keys Fastify parsed off the wire,
@@ -1648,490 +967,6 @@ function parseWindow(raw: string | undefined): number | null {
   return parsed;
 }
 
-// Pushes the target_agent registry-membership fragment onto `fragments` only
-// when non-empty (fail-open — an empty registry never contributes a stray
-// predicate). Shared by buildProposalWhere/buildActionableProposalWhere,
-// whose T8 gate was previously duplicated verbatim at each call site.
-function pushMembershipFragment(
-  fragments: Prisma.Sql[],
-  canonicalKeys: ReadonlyArray<string>,
-  columnRef: Prisma.Sql = Prisma.sql`target_agent`,
-): void {
-  const membership = buildAgentMembershipFragment(canonicalKeys, columnRef);
-  if (membership !== Prisma.empty) {
-    fragments.push(membership);
-  }
-}
-
-function buildProposalWhere(
-  windowDays: number,
-  tier: ImprovementTier | null,
-  agent: string | null,
-  canonicalKeys: ReadonlyArray<string>,
-): Prisma.Sql {
-  // PG INTERVAL bind via Prisma — windowDays is integer-validated, so the
-  // multiplication is parameter-safe.
-  const fragments: Prisma.Sql[] = [
-    Prisma.sql`cycle_date >= CURRENT_DATE - (${windowDays}::int * INTERVAL '1 day')`,
-  ];
-  // T8 — registry-membership gate on target_agent. Display SoT is
-  // loadAgentRegistry() (agent-registry.json), NOT the daemon's fail-open
-  // _agent_roster glob; the monitor deliberately uses the registry as the display
-  // source of truth regardless of upstream roster divergence. Bare fragment
-  // (this builder ends in Prisma.join(fragments, " AND ", "WHERE ") — an
-  // AND-prefixed form would inject a stray leading AND). Fail-open: an empty
-  // registry yields Prisma.empty → the predicate is skipped (never emit IN ()).
-  pushMembershipFragment(fragments, canonicalKeys);
-  if (tier === "auto") {
-    fragments.push(Prisma.sql`approval_tier = 'auto'::core."ApprovalTier"`);
-  } else if (tier === "safety") {
-    // 'user' + 'user-pending' + legacy 'llm' fold into the 'safety' public
-    // bucket — filter set MUST match foldTierCounts so a legacy 'llm' row is not
-    // counted in the safety badge yet dropped by the safety filter (orphan).
-    fragments.push(
-      Prisma.sql`approval_tier IN ('user'::core."ApprovalTier", 'user-pending'::core."ApprovalTier", 'llm'::core."ApprovalTier")`,
-    );
-  }
-  if (agent !== null) {
-    fragments.push(Prisma.sql`target_agent = ${agent}`);
-  }
-  return Prisma.join(fragments, " AND ", "WHERE ");
-}
-
-// Actionable feed WHERE — status ∈ {pending, snoozed} AND safety-tier ONLY.
-// Auto-tier is fully terminal by construction: an apply-ineligible auto candidate
-// is rewritten to a terminal reject at generation
-// (daemon_cycle.py resolve_floor_terminalization), so an auto row can never sit
-// pending → the former auto+pending "New suggestions" limbo no longer exists. The
-// feed therefore serves the single human-approval column (Awaiting approval) and
-// is hard-gated to the 3-value safety set so a legacy stuck auto row could never
-// resurface in a feed whose only consumer is the safety column. The `tier` param
-// no longer routes this feed (auto has no actionable surface); only `agent`
-// filters, preserving FE drill-down consistency with `proposals`. No recency
-// window, so actionable rows surface regardless of age.
-function buildActionableProposalWhere(
-  agent: string | null,
-  canonicalKeys: ReadonlyArray<string>,
-): Prisma.Sql {
-  const fragments: Prisma.Sql[] = [
-    Prisma.sql`status IN ('pending'::core."ProposalStatus", 'snoozed'::core."ProposalStatus")`,
-    // 'user' + 'user-pending' + legacy 'llm' fold into the 'safety' public bucket
-    // (mirrors buildProposalWhere + foldTierCounts — same 3-value safety filter set).
-    Prisma.sql`approval_tier IN ('user'::core."ApprovalTier", 'user-pending'::core."ApprovalTier", 'llm'::core."ApprovalTier")`,
-  ];
-  // T8 — same target_agent registry gate as buildProposalWhere (display SoT =
-  // loadAgentRegistry(), not the daemon _agent_roster). Bare fragment, fail-open
-  // on an empty registry.
-  pushMembershipFragment(fragments, canonicalKeys);
-  if (agent !== null) {
-    fragments.push(Prisma.sql`target_agent = ${agent}`);
-  }
-  return Prisma.join(fragments, " AND ", "WHERE ");
-}
-
-function buildOutcomeWhere(
-  windowDays: number,
-  agent: string | null,
-  canonicalKeys: ReadonlyArray<string> = [],
-): Prisma.Sql {
-  const fragments: Prisma.Sql[] = [
-    Prisma.sql`record_ts > NOW() - (${windowDays}::int * INTERVAL '1 day')`,
-    // Rows flagged poisoned_window carry unreliable learning signal — excluded
-    // always-on from every outcome aggregate this builder feeds (same exclusion
-    // contract as the Python read_outcomes_since chokepoint in
-    // hooks/_pg_learning_dualwrite.py).
-    Prisma.sql`poisoned_window = FALSE`,
-  ];
-  // T8/T9/T10 registry-membership gate, brought in-builder (mirrors
-  // buildProposalWhere/buildActionableProposalWhere) — replaces the external
-  // buildAgentMembershipFilter concatenation previously bolted on at the
-  // outcomeWhere call site only, and now applies uniformly to every caller.
-  pushMembershipFragment(fragments, canonicalKeys, Prisma.sql`agent`);
-  if (agent !== null) {
-    fragments.push(Prisma.sql`agent = ${agent}`);
-  }
-  return Prisma.join(fragments, " AND ", "WHERE ");
-}
-
-// Narrows the style_ref telemetry population to the rows the probe-omission charging
-// function (hooks/lib/style-ref-consts.sh style_ref_compute_review_flag) can hold a
-// writer responsible on. Without it the published rates count rows that were never
-// under a probe obligation, so a non-emitting `doc` row or a synthesized row depresses
-// a graduation signal it is not accountable to.
-//
-// Two of the charging function's three conditions live here; its third — agent ∈
-// STYLEREF_AGENTS — is already carried by the caller's registry-derived DEV_AGENT_PREFIX
-// subset, verified name-for-name identical to the bash roster, so re-declaring it would
-// be a second copy of a roster with a live SoT.
-//
-// AND-prefixed for append-after-a-complete-WHERE, matching buildAgentMembershipFilter.
-// Values are bound (LLM05), and the ::text cast avoids a core."TaskType" enum literal.
-export function buildStyleRefChargeableFilter(): Prisma.Sql {
-  return Prisma.sql`AND task_type::text IN (${Prisma.join(STYLE_REF_CHARGEABLE_TASK_TYPES)}) AND attribution_source IN (${Prisma.join(WRITER_ATTRIBUTION_SOURCES)})`;
-}
-
-// Verify-eligibility predicate, shared by all three style_ref verify buckets so they
-// partition ONE population. Held in one fragment rather than repeated per bucket: a
-// greenfield row also carries style_ref_verified NULL, so a bucket that dropped this
-// guard would absorb every greenfield row into `unverifiable` and the three counts
-// would stop summing to the eligible total.
-// The greenfield value is bound (LLM05) and keeps the partial index
-// outcomes_style_ref_agent_ts_idx usable.
-export function buildStyleRefEligibleFilter(): Prisma.Sql {
-  return Prisma.sql`style_ref IS NOT NULL AND style_ref <> ${STYLE_REF_GREENFIELD}`;
-}
-
-function foldMetricCounts(rows: MetricCountDbRow[]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const key of TASK_TYPES) {
-    out[key] = 0;
-  }
-  for (const row of rows) {
-    out[row.metric_type] = bigintToNumber(row.count);
-  }
-  return out;
-}
-
-function foldResultCounts(rows: ResultCountDbRow[]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const key of RESULT_KEYS) {
-    out[key] = 0;
-  }
-  for (const row of rows) {
-    out[row.result] = bigintToNumber(row.count);
-  }
-  return out;
-}
-
-interface FoldedOutcomeAgg {
-  totalRecords: number;
-  byMetric: Record<string, number>;
-  byResult: Record<string, number>;
-  reviewFlagCount: number;
-  ctmCount: number;
-  epmCount: number;
-}
-
-// Demultiplexes the single GROUPING SETS scan back into the six former buckets.
-// Each row carries a GROUPING() flag pair identifying its grouping set:
-//   grp_metric=1 & grp_result=1 → grand-total () row: the only row whose scalar
-//     FILTER columns (total/review_flag/ctm/epm) are meaningful.
-//   grp_metric=0                → per-task_type row → feeds foldMetricCounts.
-//   grp_result=0                → per-result row    → feeds foldResultCounts.
-// foldMetricCounts/foldResultCounts are reused verbatim so the zero-init skeleton
-// + overwrite semantics stay byte-identical to the pre-collapse response. An empty
-// PG result (the GROUPING SETS () set always returns ≥1 row, but the defensive
-// `undefined` path mirrors the former rows[0] guards) folds to all-zero buckets.
-function foldOutcomeAgg(rows: OutcomeAggDbRow[]): FoldedOutcomeAgg {
-  const metricRows: MetricCountDbRow[] = [];
-  const resultRows: ResultCountDbRow[] = [];
-  let grandTotal: OutcomeAggDbRow | undefined;
-
-  for (const row of rows) {
-    if (row.grp_metric === 1 && row.grp_result === 1) {
-      grandTotal = row;
-    } else if (row.grp_metric === 0 && row.metric_type !== null) {
-      metricRows.push({ metric_type: row.metric_type, count: row.total });
-    } else if (row.grp_result === 0 && row.result !== null) {
-      resultRows.push({ result: row.result, count: row.total });
-    }
-  }
-
-  return {
-    totalRecords: grandTotal === undefined ? 0 : bigintToNumber(grandTotal.total),
-    byMetric: foldMetricCounts(metricRows),
-    byResult: foldResultCounts(resultRows),
-    reviewFlagCount: grandTotal === undefined ? 0 : bigintToNumber(grandTotal.review_flag_count),
-    ctmCount: grandTotal === undefined ? 0 : bigintToNumber(grandTotal.ctm_count),
-    epmCount: grandTotal === undefined ? 0 : bigintToNumber(grandTotal.epm_count),
-  };
-}
-
-// 3-Tier baseline cohort folder — single-row DB result → 4-field response shape.
-// Test-visible export (mirrors rowToProposalSummary pattern) for unit testing via
-// node:test.
-//
-// Empty-result fallback: PG always returns 1 row from `SELECT COUNT() FROM ...`
-// even when the FROM has 0 matching rows (PG aggregate produces 0-valued row).
-// Defensive `rows[0] === undefined` check kept for parity with other folders in
-// case the query shape ever changes (DB error, schema mismatch).
-export function foldTierBreakdownRow(rows: TierBreakdownDbRow[]): ImprovementTierBreakdown {
-  const row = rows[0];
-  if (row === undefined) {
-    return {
-      window_days: TIER_BREAKDOWN_WINDOW_DAYS,
-      code_based_pass_30d: 0,
-      code_based_fail_30d: 0,
-      pre_3tier_baseline_count: 0,
-    };
-  }
-  return {
-    window_days: TIER_BREAKDOWN_WINDOW_DAYS,
-    code_based_pass_30d: bigintToNumber(row.code_based_pass_30d),
-    code_based_fail_30d: bigintToNumber(row.code_based_fail_30d),
-    pre_3tier_baseline_count: bigintToNumber(row.pre_3tier_baseline_count),
-  };
-}
-
-// confidence_observed distribution folder — per-lane DB rows → buckets array +
-// cross-lane weighted rollup. Test-visible export (mirrors foldTierBreakdownRow)
-// for unit testing via node:test.
-//
-// Empty-rows path: `[]` (no proposals in window OR F4 column-gap degradation)
-// → empty buckets + null overall avg → FE renders its no-data indicator.
-//
-// Rollup math: cross-lane mean weighted by each lane's row count, computed from
-// per-lane (avg × count) sums so it equals the true row-level mean — NOT a naive
-// mean-of-means (which would over-weight sparse lanes). Lanes with a NULL avg
-// (all-NULL confidence_observed) contribute 0 to both numerator and denominator,
-// so they neither inflate nor deflate the rollup.
-export function foldConfidenceDistribution(
-  rows: ConfidenceTierDbRow[],
-  windowDays: number,
-): ImprovementConfidenceDistribution {
-  const buckets: ImprovementConfidenceTierBucket[] = rows.map((row) => ({
-    promotion_tier: row.promotion_tier,
-    proposal_count: bigintToNumber(row.proposal_count),
-    // PG AVG returns NULL for an all-NULL group — pass through as null.
-    confidence_observed_avg:
-      row.confidence_observed_avg === null
-        ? null
-        : roundRate(row.confidence_observed_avg),
-  }));
-
-  let weightedSum = 0;
-  let weightedCount = 0;
-  for (const bucket of buckets) {
-    if (bucket.confidence_observed_avg === null) continue;
-    weightedSum += bucket.confidence_observed_avg * bucket.proposal_count;
-    weightedCount += bucket.proposal_count;
-  }
-
-  return {
-    window_days: windowDays,
-    buckets,
-    overall_confidence_observed_avg:
-      weightedCount === 0 ? null : roundRate(weightedSum / weightedCount),
-  };
-}
-
-// The named consumer of the grader write/edit cross-check state: folds the grouped counts
-// into the API summary and pulls out the two buckets the state exists to separate.
-// Non-duplication against review_flag_reasons + what these counts cannot distinguish are
-// documented once on the returned contract, ImprovementGraderCrosscheckSummary.
-export function buildGraderCrosscheckSummary(
-  rows: GraderCrosscheckDbRow[],
-  windowDays: number,
-): ImprovementGraderCrosscheckSummary {
-  const buckets: ImprovementGraderCrosscheckBucket[] = rows.map((row) => ({
-    state: row.state,
-    row_count: bigintToNumber(row.row_count),
-  }));
-
-  let recordedTotal = 0;
-  let withheldCount = 0;
-  let notApplicableCount = 0;
-  for (const bucket of buckets) {
-    if (bucket.state === GRADER_CROSSCHECK_UNRECORDED) continue;
-    recordedTotal += bucket.row_count;
-    if (bucket.state === GRADER_CROSSCHECK_WITHHOLD) withheldCount = bucket.row_count;
-    if (bucket.state === GRADER_CROSSCHECK_NA) notApplicableCount = bucket.row_count;
-  }
-
-  return {
-    window_days: windowDays,
-    buckets,
-    recorded_total: recordedTotal,
-    withheld_count: withheldCount,
-    not_applicable_count: notApplicableCount,
-  };
-}
-
-// Test-visible export (mirrors rowToProposalSummary pattern) for unit testing via
-// node:test.
-//
-// NULL target_agent rows are dropped rather than folded into an "unknown" bucket: the
-// count is defined per agent, and an unattributable row answers no per-agent question.
-// Reachable only on the fail-open empty-registry path, where the membership gate is
-// skipped.
-export function buildProseOnlyAddSummary(
-  rows: ProseOnlyAddAgentDbRow[],
-  windowDays: number,
-): ImprovementProseOnlyAddSummary {
-  const agents: ImprovementProseOnlyAddAgentRow[] = [];
-  let total = 0;
-  for (const row of rows) {
-    if (row.target_agent === null) {
-      continue;
-    }
-    const count = bigintToNumber(row.count);
-    agents.push({ agent: row.target_agent, count });
-    total += count;
-  }
-  return {
-    window_days: windowDays,
-    agents,
-    total,
-    truncation_caveat: PROSE_ONLY_ADD_TRUNCATION_CAVEAT,
-  };
-}
-
-// Folds the grouped bucket rows into the payload shape (exported for node:test).
-// `total` sums the buckets rather than carrying its own count, so the partition holds by
-// construction: a label outside the CASE's three cannot land in a bucket and inflate the
-// total behind it.
-export function buildRejectBucketSummary(
-  rows: RejectBucketDbRow[],
-  windowDays: number,
-): ImprovementRejectBucketSummary {
-  let infra = 0;
-  let quality = 0;
-  let lifecycle = 0;
-  for (const row of rows) {
-    const count = bigintToNumber(row.row_count);
-    if (row.bucket === REJECT_BUCKET_LIFECYCLE) {
-      lifecycle += count;
-    } else if (row.bucket === REJECT_BUCKET_QUALITY) {
-      quality += count;
-    } else if (row.bucket === REJECT_BUCKET_INFRA) {
-      infra += count;
-    }
-  }
-  return {
-    window_days: windowDays,
-    infra_count: infra,
-    quality_count: quality,
-    lifecycle_count: lifecycle,
-    total: infra + quality + lifecycle,
-  };
-}
-
-// style_ref summary builder — folds the bigint DB counts into the published payload.
-// Test-visible export for unit testing via node:test.
-//
-// Null-rate semantics (FE renders "—" instead of a fabricated 0):
-//   - emission_rate null            → no chargeable rows for this agent in the 7d window
-//   - overall_uncorroborated_rate null → nothing was adjudicated (every emission is
-//                                     greenfield, or every eligible row is unverifiable)
-export function buildStyleRefSummary(
-  rows: StyleRefAgentDbRow[],
-): ImprovementStyleRefSummary {
-  const agents: ImprovementStyleRefAgentRow[] = rows.map(rowToStyleRefAgentSummary);
-
-  // Cross-agent rollup — sum the per-agent counts then divide. Sum order does
-  // not matter (all bigint → number conversions are individually MAX_SAFE_INTEGER
-  // bounded; row count cap = number of distinct agents in 7d window, ~12 max).
-  let emissionCountTotal = 0;
-  let emissionTotalTotal = 0;
-  let corroboratedTotal = 0;
-  let uncorroboratedTotal = 0;
-  let unverifiableTotal = 0;
-  for (const row of agents) {
-    emissionCountTotal += row.emission_count;
-    emissionTotalTotal += row.emission_total;
-    corroboratedTotal += row.corroborated_count;
-    uncorroboratedTotal += row.uncorroborated_count;
-    unverifiableTotal += row.unverifiable_count;
-  }
-
-  // eligible sums the three buckets rather than carrying its own count, so the
-  // partition holds by construction (same shape as buildRejectBucketSummary): a
-  // verify state outside the SQL's three cannot land in a bucket and inflate the
-  // total behind it. greenfield is then the emitted remainder outside the partition.
-  const eligibleTotal = corroboratedTotal + uncorroboratedTotal + unverifiableTotal;
-  const greenfieldTotal = emissionCountTotal - eligibleTotal;
-
-  return {
-    window_days: STYLE_REF_WINDOW_DAYS,
-    agents,
-    overall_emission_rate: safeRatio(emissionCountTotal, emissionTotalTotal),
-    overall_corroborated_count: corroboratedTotal,
-    overall_uncorroborated_count: uncorroboratedTotal,
-    overall_unverifiable_count: unverifiableTotal,
-    overall_eligible_count: eligibleTotal,
-    overall_greenfield_count: greenfieldTotal,
-    // Denominator is the ADJUDICATED subset (corroborated + uncorroborated), never
-    // the full eligible set. Dividing by eligible would fold the unverifiable rows
-    // into the denominator, so the rate would fall as the cross-check's blind spot
-    // widened — the movement no reader could attribute. Null when nothing was
-    // adjudicated, so an all-blind window reads "—" rather than a clean 0.
-    overall_uncorroborated_rate: safeRatio(
-      uncorroboratedTotal,
-      corroboratedTotal + uncorroboratedTotal,
-    ),
-  };
-}
-
-export function rowToStyleRefAgentSummary(
-  row: StyleRefAgentDbRow,
-): ImprovementStyleRefAgentRow {
-  const emissionCount = bigintToNumber(row.emission_count);
-  const emissionTotal = bigintToNumber(row.emission_total);
-  const corroborated = bigintToNumber(row.corroborated_count);
-  const uncorroborated = bigintToNumber(row.uncorroborated_count);
-  const unverifiable = bigintToNumber(row.unverifiable_count);
-  return {
-    agent: row.agent,
-    emission_count: emissionCount,
-    emission_total: emissionTotal,
-    emission_rate: safeRatio(emissionCount, emissionTotal),
-    corroborated_count: corroborated,
-    uncorroborated_count: uncorroborated,
-    unverifiable_count: unverifiable,
-    eligible_count: corroborated + uncorroborated + unverifiable,
-  };
-}
-
-// Null-safe ratio — null when denominator = 0 (FE skips render of "0/0" → "—").
-function safeRatio(numerator: number, denominator: number): number | null {
-  if (denominator === 0) return null;
-  // 4-decimal precision matches haiku_skipped_rate convention (handleImprovementStats).
-  return Number((numerator / denominator).toFixed(4));
-}
-
-// 4-decimal rounder for already-computed rates (confidence_observed avgs). Same
-// precision convention as safeRatio — kept separate because the value
-// is pre-divided (PG AVG / weighted rollup), not a numerator/denominator pair.
-function roundRate(value: number): number {
-  return Number(value.toFixed(4));
-}
-
-// Test-visible export — provenance mapper unit-tested in
-// test/improvement.mapper.test.ts.
-export function rowToProposalSummary(row: ProposalListDbRow): ImprovementProposalRow {
-  return {
-    id: bigintToNumber(row.id),
-    cycle_date: formatDateOnly(row.cycle_date),
-    approval_tier: row.approval_tier === "auto" ? "auto" : "safety",
-    status: row.status,
-    target_agent: row.target_agent,
-    target_file: row.target_file,
-    pattern_label: row.pattern_label,
-    classification: row.classification,
-    haiku_status: row.haiku_status,
-    reviewed_at: row.reviewed_at === null ? null : row.reviewed_at.toISOString(),
-    cost_guard_state: row.cost_guard_state,
-    // Provenance — snake_case PG → camelCase TS. pre_verify_axes preserved as
-    // Prisma.JsonValue (no JSON.stringify; FE handles render).
-    rationale: row.rationale,
-    pre_verify_rationale: row.pre_verify_rationale,
-    pre_verify_axes: row.pre_verify_axes,
-    pre_verify_status: row.pre_verify_status,
-    pre_verify_passed: row.pre_verify_passed,
-    // confidence_observed (no producer, NULL) + partition + lane — direct pass-through.
-    confidence_observed: row.confidence_observed,
-    project_key: row.project_key,
-    promotion_tier: row.promotion_tier,
-  };
-}
-
-function bigintToNumber(value: bigint): number {
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new Error(`bigint ${value} exceeds Number.MAX_SAFE_INTEGER`);
-  }
-  return Number(value);
-}
-
 // Clamp stderr in the user-facing reason so a multi-KB daemon dump does not
 // bloat the JSON body. Single-line, trailing whitespace trimmed.
 function truncateStderr(stderr: string): string {
@@ -2171,10 +1006,6 @@ function failWithDbMutation(
   request.log.error({ err: error, route, id }, "improvement mutation query failed");
   reply.code(500);
   return { status: "internal", id };
-}
-
-function formatDateOnly(date: Date): string {
-  return date.toISOString().slice(0, 10);
 }
 
 function failWithDb(

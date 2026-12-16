@@ -756,7 +756,7 @@ function styleRefGradeBadgeI(emissionRate, uncorroboratedRate) {
 	}
 	// emission ≥ 50% — evaluate the uncorroborated share.
 	if (uncorroboratedRate === null) {
-		// adjudicated = 0 · every emission is STYLE_REF_GREENFIELD (cross-layer SoT — routes/improvement.ts)
+		// adjudicated = 0 · every emission is STYLE_REF_GREENFIELD (cross-layer SoT — improvement/style-ref.ts)
 		// or all unverifiable → no basis for a verdict · graduation withheld.
 		return {
 			symbol: "ℹ",
