@@ -160,9 +160,9 @@ elif mode == "decide":
         (proposal_id,) = conn.execute(f"SELECT id {select}").fetchone()
     key = helper.get_live_trial_key(proposal_id)
     agent = "glass-atrium-dev-python"
-    daemon_cycle._pg_write_trial_ledger_row(
-        daemon_cycle.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
-        daemon_cycle.TRIAL_LEDGER.ACTOR.LIVE,
+    daemon_cycle.pg_access._pg_write_trial_ledger_row(
+        daemon_cycle.pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        daemon_cycle.pg_access.TRIAL_LEDGER.ACTOR.LIVE,
         {"proposal_id": proposal_id},
         trial_key=key,
         agent=agent,

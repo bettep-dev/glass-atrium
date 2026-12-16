@@ -1,6 +1,7 @@
 """Live-DB seal for autoagent, hooks and scripts tests: no test reaches an install's live database.
 
 ``seal_pg_reach`` serves tests that drive ``daemon_cycle`` without a database;
+``get_seam_owner`` names the module a test patches a ``daemon_cycle`` seam on;
 ``get_ephemeral_connection`` serves classes that need real PostgreSQL, and its bounded-retry
 ``get_connection`` serves their fixtures' own connects on the same cluster, plus the
 ``hooks/test/track-outcome-{schema-mode-completion,so-completion-block,transcript-source}.bats``
@@ -28,10 +29,12 @@ from typing import TYPE_CHECKING
 from unittest import mock
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     import psycopg
 
-# Seam names keyed by the ``daemon_cycle`` import-exception attribute that binds them;
-# ``None`` = defined by ``daemon_cycle`` itself on every leg.
+# Seam names keyed by the ``daemon_cycle.pg_access`` import-exception attribute that binds them
+# there; ``None`` = defined by ``daemon_cycle`` itself on every leg.
 _SEAMS: dict[str | None, tuple[str, ...]] = {
     "_PG_OUTCOME_IMPORT_EXC": (  # ``_pg_learning_dualwrite`` import
         "_pg_read_pending_patterns",
@@ -62,6 +65,18 @@ _AVAILABILITY_FLAGS = ("HAS_PG_LOOP_WRITE", "HAS_PG_PATTERN_READ", "HAS_PG_OUTCO
 CONNECT = SimpleNamespace(ATTEMPTS=3, TIMEOUT_S=10)
 
 
+def get_seam_owner(name: str) -> ModuleType:
+    """The module a test patches ``name`` on: ``daemon_cycle.pg_access`` for a name the guarded
+    PG imports bind there (on either leg), else ``daemon_cycle`` itself.
+
+    A by-name patch helper routes through this, so a PG seam is never patched as a dead
+    attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
+    """
+    dc = sys.modules["daemon_cycle"]
+    owner: ModuleType = dc.pg_access if name in dc.pg_access.__all__ else dc
+    return owner
+
+
 def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
     """Turn every ``daemon_cycle`` PG path off for one test and record any reach.
 
@@ -72,23 +87,27 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
 
     A seam of an import that succeeded must exist — a renamed seam fails here
     instead of being patched as a dead attribute while the real one stays live.
+    The flags and the import seams are patched on ``daemon_cycle.pg_access``, the
+    module ``daemon_cycle`` reads them from; the rest on ``daemon_cycle`` itself.
     """
     dc = sys.modules["daemon_cycle"]
+    pg = dc.pg_access
     reach: list[str] = []
     absent_dir = tempfile.TemporaryDirectory()
     testcase.addCleanup(absent_dir.cleanup)
     _patch(testcase, dc, "PG_DUAL_WRITE_HELPER", Path(absent_dir.name) / "absent-helper.py")
     for flag in _AVAILABILITY_FLAGS:
-        _patch(testcase, dc, flag, False)
+        _patch(testcase, pg, flag, False)
     for import_exc_name, names in _SEAMS.items():
-        is_unbound = import_exc_name is not None and getattr(dc, import_exc_name) is not None
+        owner = dc if import_exc_name is None else pg
+        is_unbound = import_exc_name is not None and getattr(pg, import_exc_name) is not None
         for name in names:
-            if not is_unbound and not hasattr(dc, name):
+            if not is_unbound and not hasattr(owner, name):
                 raise AssertionError(
-                    f"PG seal seam missing on daemon_cycle: {name} — "
+                    f"PG seal seam missing on {owner.__name__}: {name} — "
                     "renamed or removed; update _pg_seal's seam list"
                 )
-            _patch(testcase, dc, name, _get_refusal(reach, name), create=is_unbound)
+            _patch(testcase, owner, name, _get_refusal(reach, name), create=is_unbound)
     return reach
 
 

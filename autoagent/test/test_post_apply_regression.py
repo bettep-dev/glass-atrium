@@ -53,7 +53,7 @@ except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]  # sentinel consumed by skipIf only
     _IMPORT_ERROR = exc
 
-from _pg_seal import seal_pg_reach  # noqa: E402 — test dir anchored above
+from _pg_seal import get_seam_owner, seal_pg_reach  # noqa: E402 — test dir anchored above
 
 _APPLIED_TS = datetime(2026, 7, 1, 12, 0, 0, tzinfo=UTC)
 _PROBE_AGENT = "post-apply-probe-agent"
@@ -89,7 +89,7 @@ def _marker_row() -> tuple[str, str, str]:
 
 # Full watch dependency set — every name the alert touches must be bound.
 _WATCH_READY = dc is not None and all(
-    getattr(dc, flag, False)
+    getattr(get_seam_owner(flag), flag, False)
     for flag in ("HAS_PG_LOOP_WRITE", "HAS_PG_OUTCOME_READ", "HAS_CONFIDENCE_LIB")
 )
 
@@ -144,7 +144,7 @@ def _windows(pre_negatives: int, pre_n: int, post_negatives: int, post_n: int) -
 @unittest.skipIf(
     dc is None
     or not getattr(dc, "HAS_CONFIDENCE_LIB", False)
-    or not getattr(dc, "HAS_PG_OUTCOME_READ", False),
+    or not getattr(dc.pg_access, "HAS_PG_OUTCOME_READ", False),
     f"import failed: {_IMPORT_ERROR}"
     if dc is None
     else "psycopg / confidence lib absent: shared predicate or smoothing unbound",
@@ -309,7 +309,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
             ),
             ("_pg_read_outcomes_since", lambda since_epoch, **kw: self.window_rows),
         ):
-            patcher = mock.patch.object(dc, target, repl)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -602,7 +602,7 @@ class TestDropRevertedPatterns(unittest.TestCase):
             return pattern_id
 
         # create=True: _pg_reject_learning_pattern is a CONDITIONAL import
-        # (daemon_cycle try-block alias — absent when psycopg is missing, the
+        # (pg_access try-block alias — absent when psycopg is missing, the
         # CI condition). This class is pure-mock and must keep running PG-less
         # (unlike test_pattern_lifecycle_gates, which co-imports the PG helper
         # and skips wholesale because its live-PG classes need psycopg anyway);
@@ -612,7 +612,7 @@ class TestDropRevertedPatterns(unittest.TestCase):
             ("_invoke_pg_helper", _record_event),
             ("_pg_reject_learning_pattern", _record_transition),
         ):
-            patcher = mock.patch.object(dc, target, repl, create=True)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 

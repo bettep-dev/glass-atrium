@@ -80,7 +80,7 @@ _REJECTED_DIFF = (
 def _bind_trial_ledger(testcase: unittest.TestCase) -> None:
     # TRIAL_LEDGER binds only with psycopg; a stdlib-only run reads the helper's names
     patcher = mock.patch.object(
-        dc, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+        dc.pg_access, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
     )
     patcher.start()
     testcase.addCleanup(patcher.stop)
@@ -107,11 +107,11 @@ class FetchLandedProposalsTest(unittest.TestCase):
         _bind_trial_ledger(self)
 
     def test_when_pg_off_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
             self.assertIsNone(dc._fetch_landed_proposals(_AGENT))
 
     def test_when_agent_empty_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
             self.assertIsNone(dc._fetch_landed_proposals(""))
 
     def test_when_rows_returned_then_projection_is_applied_only_and_normalized(
@@ -124,7 +124,7 @@ class FetchLandedProposalsTest(unittest.TestCase):
             seen["params"] = params
             return [(7, "label", _LANDED_DIFF), (8, None, None)]
 
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), \
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
              mock.patch.object(dc, "_fetch_proposal_rows", _rows):
             out = dc._fetch_landed_proposals(_AGENT, limit=3)
 
@@ -134,7 +134,7 @@ class FetchLandedProposalsTest(unittest.TestCase):
         self.assertEqual(out, [(7, "label", _LANDED_DIFF), (8, "", "")])
 
     def test_when_read_fails_then_none_propagates(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), \
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
              mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: None):
             self.assertIsNone(dc._fetch_landed_proposals(_AGENT))
 
@@ -192,11 +192,11 @@ class FetchPriorAttemptsTest(unittest.TestCase):
         _bind_trial_ledger(self)
 
     def test_when_pg_off_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
             self.assertIsNone(dc._fetch_prior_attempts(_AGENT))
 
     def test_when_read_fails_then_none_propagates(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), \
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
              mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: None):
             self.assertIsNone(dc._fetch_prior_attempts(_AGENT))
 
@@ -206,7 +206,7 @@ class FetchPriorAttemptsTest(unittest.TestCase):
             (7, "label", "applied", _LANDED_DIFF, look, None),
             (8, None, "rejected", None, "not an object", ["not an object"]),
         ]
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), \
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
              mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: rows):
             out = dc._fetch_prior_attempts(_AGENT)
         self.assertEqual(

@@ -237,8 +237,8 @@ class CoverageIndexContractTest(unittest.TestCase):
         for has_read, answer in ((True, None), (False, [])):
             with self.subTest(has_read=has_read):
                 reader = mock.Mock(return_value=answer)
-                with mock.patch.object(dc, "HAS_PG_PATTERN_READ", has_read), mock.patch.object(
-                    dc, "_pg_read_coverage_patterns", reader, create=True
+                with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", has_read), mock.patch.object(
+                    dc.pg_access, "_pg_read_coverage_patterns", reader, create=True
                 ):
                     self.assertIsNone(dc.get_coverage_rows_by_agent())
 
@@ -248,10 +248,10 @@ class CoverageIndexContractTest(unittest.TestCase):
             {"id": 2, "pattern_signature": "p|glass-atrium-dev-react",
              "agent": "glass-atrium-dev-react", "status": "applied"},
         ]
-        with mock.patch.object(dc, "HAS_PG_PATTERN_READ", True), mock.patch.object(
-            dc, "_pg_read_coverage_patterns", return_value=rows, create=True
+        with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), mock.patch.object(
+            dc.pg_access, "_pg_read_coverage_patterns", return_value=rows, create=True
         ), mock.patch.object(
-            dc, "_pg_read_pending_patterns", return_value=rows, create=True
+            dc.pg_access, "_pg_read_pending_patterns", return_value=rows, create=True
         ):
             coverage = dc.get_coverage_rows_by_agent()
             intake = dc.get_pattern_rows_by_agent()

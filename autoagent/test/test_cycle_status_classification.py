@@ -371,9 +371,9 @@ class ProposalStatusSent(unittest.TestCase):
                     lambda *a, **k: dc.PreVerifyResult(True, "ok", {}, "ok", 0),
                 ),
                 # the roster read at its DB seam: every roster name answered, no spawn
-                mock.patch.object(dc, "HAS_PG_PATTERN_READ", True),
+                mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True),
                 mock.patch.object(
-                    dc,
+                    dc.pg_access,
                     "_pg_read_spawn_facts",
                     lambda names, _windows: (None, {name: [] for name in names}),
                 ),

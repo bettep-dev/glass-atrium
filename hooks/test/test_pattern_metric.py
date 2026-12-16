@@ -1386,8 +1386,8 @@ class TestAggregatorAndIntakeAgree(_AggregatorRun):
                         return read
 
                     self._run(window=[], read_floors=_read_floors, now=instant)
-                    with mock.patch.object(dc, "HAS_PG_PATTERN_READ", True), \
-                            mock.patch.object(dc, "_pg_read_pattern_floors", _read_floors), \
+                    with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), \
+                            mock.patch.object(dc.pg_access, "_pg_read_pattern_floors", _read_floors), \
                             mock.patch.object(dc, "_get_utc_now", lambda at=instant: at), \
                             mock.patch.object(dc, "_invoke_pg_helper", lambda envelope: True), \
                             contextlib.redirect_stderr(io.StringIO()):
@@ -1420,8 +1420,8 @@ class TestAggregatorAndIntakeAgree(_AggregatorRun):
         reach = seal_pg_reach(self)
         with mock.patch.object(pgdw, "_read_spawn_facts", lambda *_args, **_options: fixture), \
                 mock.patch.object(agg, "_pg_put_learning_pattern_status", log.put_status), \
-                mock.patch.object(dc, "HAS_PG_PATTERN_READ", True), \
-                mock.patch.object(dc, "_pg_read_pattern_floors", _read_daemon_floors), \
+                mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), \
+                mock.patch.object(dc.pg_access, "_pg_read_pattern_floors", _read_daemon_floors), \
                 mock.patch.object(dc, "_get_utc_now", lambda: rechecked_at), \
                 mock.patch.object(dc, "_invoke_pg_helper", lambda envelope: True), \
                 contextlib.redirect_stderr(io.StringIO()):

@@ -305,7 +305,7 @@ def connect():
 
 
 # The helper and the daemon name glass_atrium; this table's database is a sibling on the same cluster.
-helper._connect = daemon._pg_connect = connect
+helper._connect = daemon.pg_access._pg_connect = connect
 # the model call sits past the single path's read; the table reads the refusal ahead of it
 daemon._classify_single_regen = lambda **kwargs: daemon.SingleRegenResult(
     proposal_id=kwargs["proposal_id"],
@@ -314,7 +314,7 @@ daemon._classify_single_regen = lambda **kwargs: daemon.SingleRegenResult(
     preverify_axes=None,
     reason="past the held read",
 )
-event, win = daemon.TRIAL_LEDGER.EVENT, {"win": {"look": 1}}
+event, win = daemon.pg_access.TRIAL_LEDGER.EVENT, {"win": {"look": 1}}
 sandbox = Path(os.environ["GA_DATA_ROOT"])
 # id, agent, proposal status, one trial per decision payload (None = no decision row), held
 table = (
@@ -342,9 +342,9 @@ def seed(agent, status, label, decision):
             (label, f"agents/{agent}.md", agent, status),
         ).fetchone()[0]
     key = helper.get_live_trial_key(proposal_id)
-    landed = daemon._pg_write_trial_ledger_row(
+    landed = daemon.pg_access._pg_write_trial_ledger_row(
         event.LIVE_PREREGISTRATION,
-        daemon.TRIAL_LEDGER.ACTOR.LIVE,
+        daemon.pg_access.TRIAL_LEDGER.ACTOR.LIVE,
         {"proposal_id": proposal_id},
         trial_key=key,
         agent=agent,
@@ -436,7 +436,7 @@ def connect():
     return get_connection(os.environ["LF_DB"])
 
 
-helper._connect = daemon._pg_connect = connect
+helper._connect = daemon.pg_access._pg_connect = connect
 agent = "glass-atrium-dev-react"
 key_columns = {
     "cycle_date": "2026-10-10",
@@ -479,9 +479,9 @@ for name, incoming, diff, decision, terminal in table:
     )
     proposal_id = get_row(label)[0]
     trial_key = helper.get_live_trial_key(proposal_id)
-    daemon._pg_write_trial_ledger_row(
-        daemon.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
-        daemon.TRIAL_LEDGER.ACTOR.LIVE,
+    daemon.pg_access._pg_write_trial_ledger_row(
+        daemon.pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        daemon.pg_access.TRIAL_LEDGER.ACTOR.LIVE,
         {"proposal_id": proposal_id},
         trial_key=trial_key,
         agent=agent,
@@ -525,8 +525,8 @@ def connect():
 
 
 # The helper and the daemon name glass_atrium; this table's database is a sibling on the same cluster.
-helper._connect = daemon._pg_connect = connect
-event, agent = daemon.TRIAL_LEDGER.EVENT, "glass-atrium-dev-shell"
+helper._connect = daemon.pg_access._pg_connect = connect
+event, agent = daemon.pg_access.TRIAL_LEDGER.EVENT, "glass-atrium-dev-shell"
 # id, whether a pre-registration names the row, its decision payload (None = no decision row), state
 table = (
     ("open", True, None, "open"),
@@ -547,9 +547,9 @@ for name, is_preregistered, decision, state in table:
     if is_preregistered:
         key = helper.get_live_trial_key(proposal_id)
         text_sha256 = daemon._get_text_sha256(f"canary text of the {name} trial\n")
-        landed = daemon._pg_write_trial_ledger_row(
+        landed = daemon.pg_access._pg_write_trial_ledger_row(
             event.LIVE_PREREGISTRATION,
-            daemon.TRIAL_LEDGER.ACTOR.LIVE,
+            daemon.pg_access.TRIAL_LEDGER.ACTOR.LIVE,
             {"proposal_id": proposal_id, "canary": {"text_sha256": text_sha256}},
             trial_key=key,
             agent=agent,
