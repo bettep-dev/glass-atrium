@@ -79,7 +79,8 @@ dispatch_stubs() {
 dispatch_stubs_tmp() {
   mkdir -p "${WORK}/tmp"
   printf '%s' "$2" >"${WORK}/payload.json"
-  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" bash -c '
+  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_PATH_GUARD="${GA}/scripts/lib/path-guard.sh" \
+    GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" bash -c '
     source "$1/hook-utils.sh"
     source "$1/lib/hook-dispatch.sh"
     hook_dispatch_main "$2" "$3"
@@ -402,7 +403,14 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   # The work dir removed under the dispatcher, as the watcher's inherited trap once did. The hook's
   # status could not be read back, and the dispatcher ended on `exit ""`: the shell's own error line
   # and whatever status that shell gives a non-numeric argument.
-  stub a.sh <<<'cat >/dev/null; rm -rf -- "${TMPDIR:?}"/ga-hook-dispatch.*; exit 3'
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -rf -- "${work:?}"; fi
+done
+exit 3
+STUB
   bindings "PreToolUse|a.sh|Bash"
   dispatch_stubs_tmp PreToolUse "${BASH_PAYLOAD}"
   [[ "${status}" -eq 2 && -z "${output}" ]] || {
@@ -416,7 +424,14 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
 }
 
 @test "run: after the call, result files that are gone make a failed hook, not a block" {
-  stub a.sh <<<'cat >/dev/null; rm -rf -- "${TMPDIR:?}"/ga-hook-dispatch.*; exit 3'
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -rf -- "${work:?}"; fi
+done
+exit 3
+STUB
   bindings "PostToolUse|a.sh|"
   dispatch_stubs_tmp PostToolUse "${POST_PAYLOAD}"
   [[ "${status}" -eq 1 && -z "${output}" ]] || {
@@ -431,8 +446,14 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
 
 @test "run: a hook whose stdout file is gone is not read as a hook that said nothing" {
   # a.sh denies on stdout with exit 0; with its stdout file gone that read as silence and the call passed
-  stub a.sh <<<'cat >/dev/null; rm -f -- "${TMPDIR:?}"/ga-hook-dispatch.*/0.out
-printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no\"}}"'
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -f -- "${work:?}/0.out"; fi
+done
+printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no\"}}"
+STUB
   stub b.sh <<<'cat >/dev/null'
   bindings "PreToolUse|a.sh|Bash" "PreToolUse|b.sh|Bash"
   dispatch_stubs_tmp PreToolUse "${BASH_PAYLOAD}"
