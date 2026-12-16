@@ -131,14 +131,17 @@ class ToolFilterTest(unittest.TestCase):
 
 
 # One subprocess collection → "<peak RSS bytes> <path count>"; a fresh process isolates the peak.
+# Peak of the scan's own allocations: a process high-water mark (ru_maxrss) also counts what a
+# Linux child inherits from its parent at exec, so it measures the test runner, not the scan.
 _PEAK_PROBE = """
-import importlib.util, json, resource, sys
+import importlib.util, sys, tracemalloc
 spec = importlib.util.spec_from_file_location("style_ref_match", sys.argv[1])
 srm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(srm)
+tracemalloc.start()
 paths = srm.collect_read_paths(sys.argv[2])
-peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(peak if sys.platform == "darwin" else peak * 1024, len(paths))
+peak = tracemalloc.get_traced_memory()[1]
+print(peak, len(paths))
 """
 
 
