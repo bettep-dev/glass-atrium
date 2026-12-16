@@ -1504,7 +1504,7 @@
     "hooks/test/test_pg_write.py": "3b8f350465c70d80b615e4b316a873de2d6a3e5cccfe3830a208a5eff566b040",
     "hooks/test/test_signature_residue_normalization.py": "4821cc5a0306d46e9cb5c4582d68df15db1bbc84ac2fd452ef22557e393fea0f",
     "hooks/test/test_size_est_underestimate.py": "5598b1cf3219aaa2702463d6cf12f733fcb23babc647f901858d4488425ad27f",
-    "hooks/test/test_style_ref_match_toolfilter.py": "ef9e20821a6ad34eb25f7b9589c6c11d7095c209f59e859c0707f63b84a7322b",
+    "hooks/test/test_style_ref_match_toolfilter.py": "7ba7f065fa3a3b051bbe6525bfd85a60f5c5951d7e2b2b937e6815eb6da0ff70",
     "hooks/test/test_transcript_tail.py": "94a4e43914b696a8cf69270a6831653c065e2d1e898b04c1268b258c6cfedcb2",
     "hooks/test/track-outcome-agent-identity.bats": "14ceb05ce3893b77a36c1936fe46228e89b88735870aab9ac2b2883cc0d488da",
     "hooks/test/track-outcome-budget-truncation.bats": "9af3834cda864ef9381513143816561988f9c27bcecf21c00c734c140bccd996",

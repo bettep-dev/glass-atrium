@@ -130,7 +130,7 @@ class ToolFilterTest(unittest.TestCase):
         )
 
 
-# One subprocess collection → "<peak RSS bytes> <path count>"; a fresh process isolates the peak.
+# One subprocess collection → "<peak traced bytes> <path count>", traced from the scan's start.
 # Peak of the scan's own allocations: a process high-water mark (ru_maxrss) also counts what a
 # Linux child inherits from its parent at exec, so it measures the test runner, not the scan.
 _PEAK_PROBE = """
