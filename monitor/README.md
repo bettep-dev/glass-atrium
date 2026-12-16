@@ -138,7 +138,9 @@ monitor/
 │   │   ├── loop-events.ts      # /loop-events: recent events + result distribution
 │   │   ├── membership-where.ts # WHERE wrapper for the registry-membership fragment
 │   │   ├── restore-script.ts   # update.sh --restore-agents runner + exit codes
-│   │   └── suppression-causes.ts # suppression reason openers, event tokens, operator copy
+│   │   ├── stats.ts            # /stats: tier distribution, apply / reject counts, cycle counts
+│   │   ├── suppression-causes.ts # suppression reason openers, event tokens, operator copy
+│   │   └── tier-distribution.ts # DB approval tiers folded into the two public tiers
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)

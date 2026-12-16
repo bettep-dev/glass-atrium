@@ -50,7 +50,8 @@ import { loadCorpusAudits } from "../improvement/corpus-audits.js";
 import { loadCorrectionSignals } from "../improvement/correction-signals.js";
 import { loadLearningLog } from "../improvement/learning-log.js";
 import { loadLoopEvents } from "../improvement/loop-events.js";
-import { toBareWhere } from "../improvement/membership-where.js";
+import { loadImprovementStats } from "../improvement/stats.js";
+import { type TierCountDbRow, foldTierCounts } from "../improvement/tier-distribution.js";
 import {
   RESTORE_EXIT_FAILED,
   RESTORE_EXIT_OK,
@@ -86,7 +87,6 @@ import type {
   ImprovementGraderCrosscheckSummary,
   ImprovementTier,
   ImprovementTierBreakdown,
-  ImprovementTierDistribution,
   RejectProposalResponse,
 } from "../types/improvement.js";
 
@@ -168,11 +168,6 @@ const WRITER_ATTRIBUTION_SOURCES: readonly string[] = [
   STRUCTUREDOUTPUT_COMPLETION_SOURCE,
 ];
 
-interface TierCountDbRow {
-  approval_tier: string;
-  count: bigint;
-}
-
 interface ProposalListDbRow {
   id: bigint;
   cycle_date: Date;
@@ -233,34 +228,8 @@ interface OutcomeAggDbRow {
   epm_count: bigint;
 }
 
-interface BigintRow {
-  total: bigint;
-}
-
 interface AgentJoinRow {
   agent: string;
-}
-
-// Latest autoagent cycle start. MAX over an unwindowed scan — null when the table
-// holds no autoagent run at all.
-interface LatestCycleRow {
-  started_at: Date | null;
-}
-
-interface CycleCountRow {
-  total_cycles: bigint;
-  haiku_skipped: bigint;
-  generated_applied: bigint;
-  generated_not_applied: bigint;
-  nothing_generated: bigint;
-}
-
-// No-window lifetime apply volume — surfaces the historical applied burst that the
-// 7d/30d windows structurally hide. Single scan, two FILTER counts so apply_rate
-// = applied/(applied+rejected) carries both numerator and denominator.
-interface LifetimeCountRow {
-  applied_all_time: bigint;
-  rejected_all_time: bigint;
 }
 
 // Synthetic bucket key for outcome rows whose grader_crosscheck is NULL. Distinct
@@ -906,133 +875,22 @@ async function handleImprovementStats(
   const prisma = getPrisma();
   try {
     const canonicalKeys = await loadCanonicalAgentKeys();
-    // Registry allowlist for THIS card's own tier_distribution query — separate
-    // from the main /api/improvement handler's windowed tierRows query (which T9
-    // already gates via buildProposalWhere). Bare fragment because this query
-    // carries NO WHERE at all today (unlike buildProposalWhere/
-    // buildActionableProposalWhere, which always have >=1 predicate to join
-    // against); wrap manually and omit entirely on an empty registry (fail-open —
-    // never emit a bare `WHERE`).
-    const tierDistMembership = buildAgentMembershipFragment(canonicalKeys, Prisma.sql`target_agent`);
-    const tierDistWhere = toBareWhere(tierDistMembership);
-    const last7dWhere = Prisma.sql`WHERE cycle_date >= CURRENT_DATE - INTERVAL '7 days'`;
-    // poisoned_window exclusion matches buildOutcomeWhere — stats and main
-    // endpoint must report the same review_flag population.
-    const last7dOutcomeWhere = Prisma.sql`WHERE record_ts > NOW() - INTERVAL '7 days' AND poisoned_window = FALSE`;
-    const last7dRunsWhere = Prisma.sql`
-      WHERE daemon_name = 'autoagent'
-        AND run_date >= CURRENT_DATE - INTERVAL '7 days'
-    `;
-
-    const [
-      tierRows,
-      appliedRows,
-      rejectedRows,
-      reviewFlagRows,
-      cycleRows,
-      lifetimeRows,
-      latestCycleRows,
-    ] = await Promise.all([
-      // tier_distribution — across all proposals (not windowed) so the card stays
-      // representative of the steady state; registry-scoped via tierDistWhere.
-      prisma.$queryRaw<TierCountDbRow[]>`
-        SELECT approval_tier::text AS approval_tier, COUNT(*)::bigint AS count
-        FROM core.autoagent_proposals
-        ${tierDistWhere}
-        GROUP BY approval_tier
-      `,
-      prisma.$queryRaw<BigintRow[]>`
-        SELECT COUNT(*)::bigint AS total
-        FROM core.autoagent_proposals
-        ${last7dWhere}
-          AND status = 'applied'::core."ProposalStatus"
-      `,
-      prisma.$queryRaw<BigintRow[]>`
-        SELECT COUNT(*)::bigint AS total
-        FROM core.autoagent_proposals
-        ${last7dWhere}
-          AND status = 'rejected'::core."ProposalStatus"
-      `,
-      prisma.$queryRaw<BigintRow[]>`
-        SELECT COUNT(*)::bigint AS total
-        FROM core.outcomes
-        ${last7dOutcomeWhere}
-          AND review_flag = TRUE
-      `,
-      // zero-apply rate = cycles with zero APPLIED patches / total (the old
-      // "generation failure" framing was wrong — generation may have succeeded).
-      // 3-way decomposition: generated⇔patches_count>0, applied⇔patches_apply_count>0;
-      // the three buckets partition total_cycles exactly.
-      prisma.$queryRaw<CycleCountRow[]>`
-        SELECT
-          COUNT(*)::bigint AS total_cycles,
-          SUM(CASE WHEN COALESCE(patches_apply_count, 0) = 0 THEN 1 ELSE 0 END)::bigint AS haiku_skipped,
-          COUNT(*) FILTER (
-            WHERE COALESCE(patches_count, 0) > 0 AND COALESCE(patches_apply_count, 0) > 0
-          )::bigint AS generated_applied,
-          COUNT(*) FILTER (
-            WHERE COALESCE(patches_count, 0) > 0 AND COALESCE(patches_apply_count, 0) = 0
-          )::bigint AS generated_not_applied,
-          COUNT(*) FILTER (
-            WHERE COALESCE(patches_count, 0) = 0
-          )::bigint AS nothing_generated
-        FROM core.daemon_runs
-        ${last7dRunsWhere}
-      `,
-      // No-window lifetime apply volume — the 7d/30d windows hide the historical
-      // applied burst, so a denominator-bearing apply_rate needs both counts here.
-      prisma.$queryRaw<LifetimeCountRow[]>`
-        SELECT
-          COUNT(*) FILTER (WHERE status = 'applied'::core."ProposalStatus")::bigint
-            AS applied_all_time,
-          COUNT(*) FILTER (WHERE status = 'rejected'::core."ProposalStatus")::bigint
-            AS rejected_all_time
-        FROM core.autoagent_proposals
-      `,
-      // Last cycle START, unwindowed. The 7d cycle counts above answer "how did the
-      // recent cycles go"; this answers "did a cycle run at all, and when" — the one
-      // question a window structurally cannot answer, because a loop stopped 8 days
-      // ago empties the window and the counts read as a clean zero.
-      prisma.$queryRaw<LatestCycleRow[]>`
-        SELECT MAX(started_at) AS started_at
-        FROM core.daemon_runs
-        WHERE daemon_name = 'autoagent'
-      `,
-    ]);
-
-    const tierDistribution = foldTierCounts(tierRows);
-    const appliedRow = appliedRows[0];
-    const rejectedRow = rejectedRows[0];
-    const reviewFlagRow = reviewFlagRows[0];
-    const cycleRow = cycleRows[0];
-    const lifetimeRow = lifetimeRows[0];
-    const latestCycleStartedAt = latestCycleRows[0]?.started_at ?? null;
-
-    const totalCycles = cycleRow === undefined ? 0 : bigintToNumber(cycleRow.total_cycles);
-    const haikuSkipped = cycleRow === undefined ? 0 : bigintToNumber(cycleRow.haiku_skipped);
-    const haikuSkippedRate = totalCycles === 0 ? 0 : haikuSkipped / totalCycles;
-
+    const stats = await loadImprovementStats(prisma, canonicalKeys);
     const payload: ImprovementStatsResponse = {
       fetched_at: new Date().toISOString(),
-      tier_distribution: tierDistribution,
-      applied_last_7d: appliedRow === undefined ? 0 : bigintToNumber(appliedRow.total),
-      rejected_last_7d: rejectedRow === undefined ? 0 : bigintToNumber(rejectedRow.total),
-      applied_all_time:
-        lifetimeRow === undefined ? 0 : bigintToNumber(lifetimeRow.applied_all_time),
-      rejected_all_time:
-        lifetimeRow === undefined ? 0 : bigintToNumber(lifetimeRow.rejected_all_time),
-      review_flag_last_7d: reviewFlagRow === undefined ? 0 : bigintToNumber(reviewFlagRow.total),
-      haiku_skipped_rate: Number(haikuSkippedRate.toFixed(4)),
-      zero_apply_cycle_rate: Number(haikuSkippedRate.toFixed(4)),
-      cycle_total_7d: totalCycles,
-      cycles_generated_applied_7d:
-        cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_applied),
-      cycles_generated_not_applied_7d:
-        cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_not_applied),
-      cycles_nothing_generated_7d:
-        cycleRow === undefined ? 0 : bigintToNumber(cycleRow.nothing_generated),
-      latest_cycle_started_at:
-        latestCycleStartedAt === null ? null : latestCycleStartedAt.toISOString(),
+      tier_distribution: stats.tierDistribution,
+      applied_last_7d: stats.appliedLast7d,
+      rejected_last_7d: stats.rejectedLast7d,
+      applied_all_time: stats.appliedAllTime,
+      rejected_all_time: stats.rejectedAllTime,
+      review_flag_last_7d: stats.reviewFlagLast7d,
+      haiku_skipped_rate: stats.haikuSkippedRate,
+      zero_apply_cycle_rate: stats.zeroApplyCycleRate,
+      cycle_total_7d: stats.cycleTotal7d,
+      cycles_generated_applied_7d: stats.cyclesGeneratedApplied7d,
+      cycles_generated_not_applied_7d: stats.cyclesGeneratedNotApplied7d,
+      cycles_nothing_generated_7d: stats.cyclesNothingGenerated7d,
+      latest_cycle_started_at: stats.latestCycleStartedAt,
     };
 
     statsCache = {
@@ -1921,25 +1779,6 @@ export function buildStyleRefChargeableFilter(): Prisma.Sql {
 // outcomes_style_ref_agent_ts_idx usable.
 export function buildStyleRefEligibleFilter(): Prisma.Sql {
   return Prisma.sql`style_ref IS NOT NULL AND style_ref <> ${STYLE_REF_GREENFIELD}`;
-}
-
-// Folds the 4-value DB ApprovalTier into the 2-value public ImprovementTier:
-//   'auto'                          → 'auto'
-//   'user' / 'user-pending' / 'llm' → 'safety'
-// ('llm' is frozen/legacy — see file header. The safety tier filters apply the
-//  same 3-value safety set so count and filter never diverge.)
-function foldTierCounts(rows: TierCountDbRow[]): ImprovementTierDistribution {
-  const out: ImprovementTierDistribution = { auto: 0, safety: 0 };
-  for (const row of rows) {
-    const count = bigintToNumber(row.count);
-    if (row.approval_tier === "auto") {
-      out.auto += count;
-    } else {
-      // user / user-pending / llm — all routed to safety bucket.
-      out.safety += count;
-    }
-  }
-  return out;
 }
 
 function foldMetricCounts(rows: MetricCountDbRow[]): Record<string, number> {
