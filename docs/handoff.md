@@ -188,6 +188,9 @@ remains:
 - Playwright install step: should the 403 from the runner image's package
   repository be handled in `ci.yml` (for example a retry of the step), or is a
   manual re-run enough?
+- `main` has #622 (bounded transcript reads in three hooks, merged at 15:04
+  UTC on 2026-12-16), which `develop` does not have. Bring it into `develop`
+  now through a pull request, or leave it for the next release merge?
 - Documents search: when the search execution moves out of
   `routes/clauded-docs.ts`, should the pointers be fixed in the same pull
   request? They are the header of `clauded-docs/search-sql.ts` ("execution is
