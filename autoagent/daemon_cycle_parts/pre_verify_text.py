@@ -1,6 +1,7 @@
 """Pre-verify text for the daemon cycle: the verifier prompt, the patterns that read its answer
 and the parse over them, the bounded diff excerpt and empty-file directive it is handed, the
-prose-only-add verdict and the axes payload a proposal row stores, and the bound on a stored diff.
+prose-only-add verdict and the axes payload a proposal row stores, the bound on a stored diff, and
+the model family of an id, which the evaluator-independence check compares.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
@@ -350,3 +351,16 @@ def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]
 # Refusal is the only disposition that keeps the two distinguishable. A bound
 # still remains -- an unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
+
+
+def _model_class(model_id: str) -> str:
+    """Extract the model family token from an id — 'claude-haiku-4-5' → 'haiku'.
+
+    Unknown shapes collapse to the lowercased id so a non-matching pair is never
+    falsely reported as evaluator-independent.
+    """
+    lowered = model_id.strip().lower()
+    for family in ("haiku", "sonnet", "opus"):
+        if family in lowered:
+            return family
+    return lowered

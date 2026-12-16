@@ -46,7 +46,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta, timezone
-from enum import IntEnum
 from fractions import Fraction
 from itertools import groupby
 from pathlib import Path, PurePosixPath
@@ -215,6 +214,7 @@ from daemon_cycle_parts.models import (  # noqa: E402 — hooks dir pinned above
     ApprovalTier as ApprovalTier,
     Pattern,
     PatchProposal,
+    _get_skipped_proposal,
     PreVerifyResult,
     PatchResult,
 )
@@ -238,6 +238,7 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     TARGET_EMPTY_SIGNAL,
     _empty_excerpt_directive,
     is_infra_pre_verify_status,
+    _model_class,
     _parse_pre_verify_response,
     STORED_DIFF_CHAR_LIMIT,
 )
@@ -391,6 +392,7 @@ from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinne
     ConfoundSignature,
     GraduationEvidence,
     GraduationExpectation,
+    ExitCode,
 )
 from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned above
     _DECISION_UNLANDED,
@@ -859,38 +861,6 @@ ALL_REJECT_ALERT_THRESHOLD = int(
 DAYS_SINCE_APPLIED_CRIT_THRESHOLD = int(
     os.environ.get("AUTOAGENT_DAYS_SINCE_APPLIED_THRESHOLD", "14") or "14"
 )
-
-
-class ExitCode(IntEnum):
-    """Named non-zero `_main` exit codes, one per loud-fail its caller tells apart."""
-
-    # systemic zero-output regression — the launchd wrapper never sees a clean 0
-    CYCLE_REGRESSION = 6
-    # PG fault in the auth-mislabel backfill — distinct from a generation regression
-    BACKFILL_PG = 7
-    # parked-pattern guard failed (read, input or write) — empty stdout, nothing applies
-    PARKED_GUARD_FAILURE = 8
-    # rejected daemon-config.json tier knob or budget, or an unusable file — the cycle
-    # would otherwise run on defaults the operator did not choose
-    DAEMON_CONFIG_INVALID = 9
-    # unadjudicated backfill deferred: sandbox DB, unreadable ps listing, live cycle, label absent
-    BACKFILL_DEFERRED = 10
-    # unadjudicated backfill caller holds no .apply-lock in the mode's ancestor chain
-    BACKFILL_LOCK_NOT_HELD = 11
-    # credential outage (cost guard 'infra_fault') — wins over CYCLE_REGRESSION, its consequence
-    AUTH_OUTAGE = 12
-    # unadjudicated backfill committed but its completion record or marker removal failed
-    BACKFILL_RECORD_FAILED = 13
-    # --aa-start refused, nothing written — the stderr line names the AA.REFUSAL cause
-    AA_START_REFUSED = 14
-    # writing cycle refused before any stage — the code tree is not its install
-    CYCLE_INSTALL_REFUSED = 15
-    # --aa-invalidate refused, nothing written — the stderr line names the AA.REFUSAL cause
-    AA_INVALIDATION_REFUSED = 16
-    # --aa-invalidate on the open start without --confirm-open-aa, nothing written — irreversible
-    AA_INVALIDATION_UNCONFIRMED = 17
-    # --approve-trial refused, nothing written — the stderr line names why
-    TRIAL_APPROVAL_REFUSED = 18
 
 
 # Intra-cycle Haiku spacing (FIX #5) ----------------------------------------
@@ -2235,19 +2205,6 @@ def generate_consolidated_proposal(
         label_hint=patterns[0].label if patterns else agent,
         claude_bin=claude_bin,
         timeout_sec=timeout_sec,
-    )
-
-
-def _get_skipped_proposal(target_file: Path, rationale: str) -> PatchProposal:
-    """An empty proposal no generator call authored."""
-    return PatchProposal(
-        target_file=str(target_file),
-        rationale=rationale,
-        proposed_diff="",
-        touched_frontmatter=False,
-        estimated_added_lines=0,
-        raw_response="",
-        parse_mode="skipped",
     )
 
 
@@ -3941,19 +3898,6 @@ def _turn_budget_excerpt_for(patch: PatchProposal, pattern: Pattern) -> str:
     if match_budget_family(pattern.label, patch.target_file, patch.proposed_diff) is None:
         return TURN_BUDGET_NOT_APPLICABLE
     return _injected_budget_excerpt(patch.target_file)
-
-
-def _model_class(model_id: str) -> str:
-    """Extract the model family token from an id — 'claude-haiku-4-5' → 'haiku'.
-
-    Unknown shapes collapse to the lowercased id so a non-matching pair is never
-    falsely reported as evaluator-independent.
-    """
-    lowered = model_id.strip().lower()
-    for family in ("haiku", "sonnet", "opus"):
-        if family in lowered:
-            return family
-    return lowered
 
 
 def resolve_verifier_model(
