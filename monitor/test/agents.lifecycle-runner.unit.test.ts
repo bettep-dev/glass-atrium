@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { logger } from "../src/server/logger.js";
-import { runCli } from "../src/server/routes/agents.js";
+import { runCli } from "../src/server/agents/lifecycle-cli.js";
 
 /** Exits at once, reads no stdin → the child is gone before the parent's stdin write lands. */
 const NON_READING_BINARY = "/usr/bin/true";

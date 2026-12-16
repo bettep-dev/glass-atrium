@@ -109,7 +109,11 @@ monitor/
 │   │   ├── parser.ts           # SystemFlowGraph parser
 │   │   ├── flow-extractor.ts
 │   │   └── live-overlay.ts
-│   ├── agents/                 # agent-registry join helpers
+│   ├── agents/                 # agents screen backend
+│   │   ├── registry.ts         # agent-registry join + canonical-membership gate
+│   │   ├── circuit-breaker.ts  # per-agent circuit-breaker snapshot
+│   │   ├── lifecycle-cli.ts    # agent_lifecycle CLI runner + exit codes
+│   │   └── delete-request.ts   # DELETE validation, argv, dry-run report parser
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)

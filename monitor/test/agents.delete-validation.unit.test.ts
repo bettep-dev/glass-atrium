@@ -8,11 +8,8 @@ import assert from "node:assert/strict";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
-import {
-  buildDeleteCommitArgv,
-  registerAgentsRoutes,
-  validateDeleteRequest,
-} from "../src/server/routes/agents.js";
+import { buildDeleteCommitArgv, validateDeleteRequest } from "../src/server/agents/delete-request.js";
+import { registerAgentsRoutes } from "../src/server/routes/agents.js";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
