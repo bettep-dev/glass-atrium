@@ -140,7 +140,7 @@ PY
 }
 
 # Drive the extracted T9 python with a controlled env. $1=transcript $2=read cap bytes (empty → the
-# default cap) $3=session_id.
+# default cap) $3=session_id $4=reader module path (default: the shipped transcript_tail.py).
 # HOME is sandboxed (no real outcome/cache reads), TMPDIR isolates the per-session cache, PGHOST is
 # irrelevant (T9 python has no DB path). READ_TARGET/READ_BYTES_FILE arm the read-byte shim.
 run_t9() {
@@ -156,7 +156,7 @@ run_t9() {
     T9_SESSION_ID="${3}" \
     T9_CWD="${SANDBOX_HOME}" \
     T9_TASK_TYPE="feature" \
-    T9_LIB_DIR="${HOOKS_DIR}/lib" \
+    TRANSCRIPT_TAIL_LIB="${4-${HOOKS_DIR}/lib/transcript_tail.py}" \
     python3 "${T9_PY}"
 }
 
@@ -251,6 +251,25 @@ read_bytes() {
   [ -z "$(t9_field detector_verdict)" ] || { echo "${output}"; return 1; }
   [ "$(t9_field skip_reason)" = "read_cap_reached" ] || { echo "${output}"; return 1; }
   [ "$(read_bytes)" -le 4097 ] || { echo "bytes=$(read_bytes)"; return 1; }
+}
+
+@test "a missing reader gives no verdict and a reader_unavailable skip, never a module from the cwd" {
+  TR="${TR_TMP}/no_reader.jsonl"
+  make_transcript_msg_at_eof "${TR}" 50
+  local planted="${TR_TMP}/cwd"
+  mkdir -p "${planted}"
+  printf 'open(%s, "w").close()\n' "'${TR_TMP}/planted-imported'" >"${planted}/transcript_tail.py"
+  local -a rows=("empty path|" "missing file|${TR_TMP}/absent/transcript_tail.py")
+  local row
+  for row in "${rows[@]}"; do
+    cd "${planted}"
+    run_t9 "${TR}" "" "" "${row#*|}"
+    [ "${status}" -eq 0 ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ "$(t9_field skip_reason)" = "reader_unavailable" ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ -z "$(t9_field detector_verdict)" ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ ! -e "${TR_TMP}/planted-imported" ] || { echo "${row%%|*}: cwd module imported"; return 1; }
+  done
+  cd "${BATS_TEST_DIRNAME}"
 }
 
 @test "a capped result is served from the per-session cache as capped (second fire reads zero bytes)" {

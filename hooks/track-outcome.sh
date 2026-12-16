@@ -152,6 +152,25 @@ def diag(msg):
     _append_diag_log(line)
 
 
+def _load_transcript_tail():
+    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
+    # sys.path or the cwd. None + a diag line when it cannot load: the own-transcript
+    # collectors then see no transcript rather than a wrong one.
+    import importlib.util
+    import os
+    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+    try:
+        if not os.path.isfile(tail_lib_path):
+            raise ImportError(f'no file at {tail_lib_path!r}')
+        spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception as exc:  # any load fault is reported, never raised into the hook
+        diag(f'transcript reader unavailable ({type(exc).__name__}: {exc}); own transcript unread')
+        return None
+
+
 _DIAG_LOG_MAX_BYTES = 1 << 20  # 1 MiB soft cap → truncate-on-exceed (lightweight rotation)
 
 
@@ -179,6 +198,9 @@ def _append_diag_log(line):
     except OSError:
         # Never let debug-logging break the hook (set -Eeuo pipefail / exit 0 contract).
         pass
+
+
+transcript_tail = _load_transcript_tail()
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -367,10 +389,8 @@ def _read_transcript_items(tpath):
     # grow with the transcript. Past the cap, the whole-run collectors (tool_use count, write
     # targets, mixed-effort flag) see only that window.
     import os as _os
-    _lib_dir = _os.environ.get('TRANSCRIPT_LIB_DIR', '')
-    if _lib_dir not in sys.path:
-        sys.path.insert(0, _lib_dir)
-    import transcript_tail
+    if transcript_tail is None:
+        return None, False
     cap = transcript_tail.get_env_bytes('OUTCOME_TRANSCRIPT_READ_CAP_BYTES')
     reader = transcript_tail.ReversedLines(tpath, cap)
     newest_first = []
@@ -1467,8 +1487,10 @@ PYEOF
 # style-ref-verify.sh). The main python block reads it to compute style_ref_verified;
 # fail-open inside the block if absent/unreadable (→ null verdict).
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
+# TRANSCRIPT_TAIL_LIB: the bounded newest-first transcript reader both python blocks load by path
+TRANSCRIPT_TAIL_LIB="${BASH_SOURCE%/*}/lib/transcript_tail.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_LIB_DIR="${BASH_SOURCE%/*}/lib" python3 "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {
@@ -2049,11 +2071,6 @@ TRANSCRIPT = os.environ.get('T9_TRANSCRIPT', '')
 TASK_TYPE_ENV = os.environ.get('T9_TASK_TYPE', '')
 SESSION_ID_ENV = os.environ.get('T9_SESSION_ID', '')
 
-sys.path.insert(0, os.environ.get('T9_LIB_DIR', ''))
-import transcript_tail
-
-# Read cap (bytes) for the newest-first scan; env-overridable so the suite can force the cap.
-_READ_CAP_BYTES = transcript_tail.get_env_bytes('T9_TAIL_WINDOW_BYTES')
 
 # Stage 1 regex — 80-char leading window over Korean/English correction-intent phrases.
 # Precision contract: the token `다시` ("again") alone is NOT a correction — it counts
@@ -2077,6 +2094,29 @@ def out(k, v):
     s = str(v) if v is not None else ''
     s = s.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
     sys.stdout.write(f"@@{k}@@{s}\n")
+
+def _load_transcript_tail():
+    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
+    # sys.path or the cwd
+    import importlib.util
+    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+    if not os.path.isfile(tail_lib_path):
+        raise ImportError(f'no file at {tail_lib_path!r}')
+    spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+try:
+    transcript_tail = _load_transcript_tail()
+except Exception as exc:  # any load fault → no verdict and a named skip, never a negative
+    out('stage1_matched', '0')
+    out('skip_reason', 'reader_unavailable')
+    out('reader_error', f'{type(exc).__name__}: {exc}')
+    sys.exit(0)
+
+# Read cap (bytes) for the newest-first scan; env-overridable so the suite can force the cap.
+_READ_CAP_BYTES = transcript_tail.get_env_bytes('T9_TAIL_WINDOW_BYTES')
 
 def _scan_lines_for_last_user(lines):
     """Scan newest-first JSONL lines; return (text, ts_iso) of the first non-isMeta,
@@ -2248,12 +2288,18 @@ out('prior_revision_count', str(prior_count))
 out('new_revision_count', str(new_count))
 PYEOF
 
-    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" T9_LIB_DIR="${BASH_SOURCE%/*}/lib" python3 "$T9_PY_FILE" 2>/dev/null || true)
+    T9_RESULT=$(T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}" T9_TASK_TYPE="${TASK_TYPE}" T9_SESSION_ID="${SESSION_ID}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 "$T9_PY_FILE" 2>/dev/null || true)
 
     t9_extract() {
       printf '%s\n' "$T9_RESULT" | sed -n "s/^@@${1}@@//p" | drain_after head -1
     }
 
+    T9_SKIP_REASON=$(t9_extract skip_reason)
+    if [[ "${T9_SKIP_REASON}" == "reader_unavailable" ]]; then
+      T9_READER_ERROR=$(t9_extract reader_error)
+      (printf '[outcome-record] DIAG: transcript reader unavailable (%s), correction scan skipped, agent=%s\n' \
+        "${T9_READER_ERROR}" "${AGENT_TYPE}") >&2 || true
+    fi
     T9_DETECTOR_VERDICT=$(t9_extract detector_verdict)
     case "${T9_DETECTOR_VERDICT}" in
       0 | 1) ;;

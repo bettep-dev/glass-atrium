@@ -299,3 +299,22 @@ PY
     return 1
   }
 }
+
+@test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
+  local hooks_copy="${PO_TMP}/hooks"
+  mkdir -p "${hooks_copy}"
+  local entry
+  for entry in "${HOOKS_DIR}"/*; do
+    [[ "${entry##*/}" == test ]] || cp -R "${entry}" "${hooks_copy}/"
+  done
+  mkdir -p "${PO_TMP}/scripts"
+  cp -R "${HOOKS_DIR}/../scripts/lib" "${PO_TMP}/scripts/"
+  mv "${hooks_copy}/lib/transcript_tail.py" "${PO_TMP}/"
+  HOOK_SH="${hooks_copy}/track-outcome.sh"
+  write_transcript_block
+  write_payload
+  run_hook
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"transcript reader unavailable"* ]] || { echo "${output}"; return 1; }
+  [ "$(open_count)" = "0" ] || { echo "opens=$(open_count)"; return 1; }
+}
