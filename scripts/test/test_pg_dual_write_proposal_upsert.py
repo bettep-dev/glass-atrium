@@ -590,7 +590,7 @@ def test_the_exempted_marker_is_the_outcome_the_daemon_writes():
     assert f'"{_MARKER}"' in _DAEMON_CYCLE.read_text(encoding="utf-8")
 
 
-# DB tiers the monitor folds into its safety column (improvement.ts → foldTierCounts).
+# DB tiers the monitor folds into its safety column (improvement/tier-distribution.ts → foldTierCounts).
 _MONITOR_SAFETY_TIERS = ("user", "user-pending", "llm")
 
 
