@@ -34,7 +34,6 @@ from _outcome_signal import (
     is_task_overrun,
 )
 
-from daemon_cycle_parts.aa_records import AaStart
 from daemon_cycle_parts.signal_records import ArmedSpawn, CountInputs, PowerInputs, PowerSubject
 from daemon_cycle_parts.trial_math import get_spawn_arm
 from daemon_cycle_parts.trial_records import ArmCount, StartedTrial, ToolUseBaseline, TrialArms
@@ -150,32 +149,6 @@ def _get_counted_spawns(
         for spawn in spawns
         if spawn.agent_id is not None and start <= spawn.started_at < window_end
     ]
-
-
-def _get_aa_days(
-    latest: AaStart,
-    roster: frozenset[str],
-    spawns: Mapping[str, list[SpawnFacts]],
-    *,
-    is_extended: bool,
-) -> int:
-    rule = latest.duration
-    cutoff = latest.window_start + timedelta(days=rule["days"])
-    counts = sorted(
-        (
-            sum(spawn.started_at < cutoff for spawn in spawns.get(stem, ()))
-            for stem in roster
-        ),
-        reverse=True,
-    )[: rule["busiest_agents"]]
-    # fewer roster agents than the rule counts → the missing ones are short too
-    if (
-        is_extended
-        or len(counts) < rule["busiest_agents"]
-        or min(counts) < rule["minimum_spawns"]
-    ):
-        return rule["extended_days"]
-    return rule["days"]
 
 
 def _get_aa_event_test(metric_key: str, tool_budget: int) -> Callable[[SpawnFacts], bool]:

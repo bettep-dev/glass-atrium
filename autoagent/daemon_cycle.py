@@ -379,7 +379,7 @@ from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned a
     _get_follow_up_arms,
     _is_break_even_map,
     get_spawn_arm,
-    _get_sample_ratio_p,
+    _get_sample_ratio_p as _get_sample_ratio_p,
 )
 from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
     UNLIMITED_AGENTS,
@@ -504,7 +504,6 @@ from daemon_cycle_parts.signal_records import (  # noqa: E402 — hooks dir pinn
 from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned above
     get_aa_armed_spawns,
     _get_aa_arms,
-    _get_aa_days,
     _get_aa_event_test,
     _get_baseline_coverage,
     _get_counted_spawns,
@@ -516,7 +515,18 @@ from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned 
     _get_spawns_before,
     _get_tool_use_baseline,
     _get_verified_fail,
-    _is_aa_emit_failure,
+    _is_aa_emit_failure as _is_aa_emit_failure,
+)
+from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned above
+    _get_roster_names,
+    _get_aa_days as _get_aa_days,
+    _get_aa_window,
+    get_aa_balance_criterion,
+    get_aa_delivery_criterion,
+    _get_arm_mismatches as _get_arm_mismatches,
+    _get_aa_look,
+    get_tool_use_reading as get_tool_use_reading,
+    _get_validity_void,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _MD_HEADING_RE as _MD_HEADING_RE,
@@ -7757,23 +7767,6 @@ def _get_crossing_payload(look: trial_design.RandomizationLook | None) -> dict:
     }
 
 
-def _get_validity_void(canary: TrialCanary, counted: Sequence[ArmedSpawn]) -> dict | None:
-    """The void due ahead of a harm stop, a win or a retire, on the A/A's criteria over the
-    trial's counted spawns: an imbalanced split once BALANCE.MINIMUM_SPAWNS are counted, else
-    delivery under MINIMUM_DELIVERY_PERCENT of the treatment spawns or to a control spawn; no
-    treatment spawn and nothing delivered to control → None."""
-    armed = {canary.agent: counted}
-    delivery = get_aa_delivery_criterion(armed)
-    is_delivery_read = delivery.detail["treatment"] or delivery.detail["control_delivered"]
-    if canary.agent in get_aa_balance_criterion(armed).detail["failed"]:
-        reason = "arm-imbalance"
-    elif delivery.verdict == AA.VERDICT.FAIL and is_delivery_read:
-        reason = "low-delivery"
-    else:
-        return None
-    return {"void": {"reason": reason, "agent": canary.agent}}
-
-
 def _write_horizon_decision(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> None:
     """At the start record + the horizon the pre-registration states: a validity void, else
     its horizon retire; no readable horizon → named WARN, no decision."""
@@ -9104,13 +9097,6 @@ def _get_aa_extension_key(latest: AaStart) -> str:
     return f"{event}:{latest.id}:{INSTRUMENT.VERDICT.EXTEND}:{latest.salt_id}"
 
 
-def _get_roster_names(roster: frozenset[str]) -> list[str]:
-    """Every name the roster read resolves to a stem: the stems and their bare or prefixed aliases."""
-    prefix = ROSTER.STEM_PREFIX
-    bare = {stem[len(prefix) :] for stem in roster if stem.startswith(prefix)}
-    return sorted(roster | bare | {prefix + stem for stem in roster})
-
-
 def _read_aa_spawns(
     roster: frozenset[str], names: list[str], start: datetime, now: datetime
 ) -> dict[str, list[SpawnFacts]]:
@@ -9130,27 +9116,6 @@ def _read_aa_spawns(
                 spawn for spawn in agent_spawns if spawn.started_at >= start
             )
     return spawns
-
-
-def _get_aa_window(
-    latest: AaStart,
-    roster: frozenset[str],
-    spawns: Mapping[str, list[SpawnFacts]],
-    now: datetime,
-    *,
-    is_extended: bool,
-    verdict_days: int | None,
-) -> AaWindow | None:
-    """The window at the days its landed verdict was decided at; before that, at its duration, or
-    at the extended one when the window was extended on a straddle or one of the busiest agents
-    was short of the minimum spawns when the duration ended; None while it runs."""
-    days = (
-        verdict_days
-        if verdict_days is not None
-        else _get_aa_days(latest, roster, spawns, is_extended=is_extended)
-    )
-    end = latest.window_start + timedelta(days=days)
-    return AaWindow(latest.window_start, end, days) if now >= end else None
 
 
 def _read_aa_join_counts(names: list[str], window: AaWindow) -> tuple[int, int]:
@@ -9500,66 +9465,6 @@ def _get_aa_arm_criteria(
     }
 
 
-def get_aa_balance_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
-    """Balance: every agent from BALANCE.MINIMUM_SPAWNS spawns keeps a sample-ratio p of at least
-    BALANCE.ALPHA against a 1:1 split; no agent that large fails."""
-    tested: dict[str, dict] = {}
-    for agent in sorted(armed):
-        treatment = sum(item.arm for item in armed[agent])
-        control = len(armed[agent]) - treatment
-        if control + treatment >= AA.BALANCE.MINIMUM_SPAWNS:
-            p_value = _get_sample_ratio_p(control, treatment)
-            tested[agent] = {"control": control, "treatment": treatment, "p": p_value}
-    failed = [agent for agent, split in tested.items() if split["p"] < AA.BALANCE.ALPHA]
-    return AaCriterion(
-        AA.VERDICT.PASS if tested and not failed else AA.VERDICT.FAIL,
-        {
-            "tested": tested,
-            "failed": failed,
-            "untested": sorted(set(armed) - set(tested)),
-        },
-    )
-
-
-def get_aa_delivery_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
-    """Delivery: at least MINIMUM_DELIVERY_PERCENT of the treatment spawns had every activation
-    delivered with one and the same hash, and no control spawn had any activation marked
-    delivered, hash or not; no treatment spawn fails. Hook arms that differ from the recomputed arm are recorded per agent
-    and decide nothing."""
-    items = [item for agent_items in armed.values() for item in agent_items]
-    treatment = [item for item in items if item.arm == 1]
-    delivered = sum(item.spawn.is_delivered is True for item in treatment)
-    # any activation, not every one: this count is the only check on control contamination
-    control_delivered = sum(
-        item.spawn.is_any_delivered is True for item in items if item.arm == 0
-    )
-    is_met = (
-        bool(treatment)
-        and delivered * 100 >= len(treatment) * AA.MINIMUM_DELIVERY_PERCENT
-        and control_delivered == 0
-    )
-    return AaCriterion(
-        AA.VERDICT.PASS if is_met else AA.VERDICT.FAIL,
-        {
-            "treatment": len(treatment),
-            "delivered": delivered,
-            "control_delivered": control_delivered,
-            "arm_mismatches": _get_arm_mismatches(armed),
-        },
-    )
-
-
-def _get_arm_mismatches(armed: Mapping[str, Sequence[ArmedSpawn]]) -> dict[str, int]:
-    """agent → spawns whose hook-recorded arm differs from the recomputed one; no hook arm is no mismatch."""
-    counts = {
-        agent: sum(
-            item.spawn.arm is not None and item.spawn.arm != item.arm for item in items
-        )
-        for agent, items in sorted(armed.items())
-    }
-    return {agent: count for agent, count in counts.items() if count}
-
-
 def get_aa_looks(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, *, tool_budget: int
 ) -> list[AaLook]:
@@ -9580,40 +9485,6 @@ def get_aa_looks(
         _get_aa_look(settled[: math.ceil(fraction * len(settled))], tool_budget)
         for fraction in trial_design.LOOK_FRACTIONS
     ]
-
-
-def _get_aa_look(items: Sequence[ArmedSpawn], tool_budget: int) -> AaLook:
-    return AaLook(
-        _get_aa_arms(items, _get_aa_event_test(METRIC_BUDGET_OVERAGE, tool_budget)),
-        {METRIC_EMIT_FAILURE: _get_aa_arms(items, _is_aa_emit_failure)},
-        get_tool_use_reading(items, is_overage_primary=True),
-    )
-
-
-def get_tool_use_reading(
-    items: Sequence[ArmedSpawn], *, is_overage_primary: bool
-) -> ToolUseReading | None:
-    """Mean shift and pooled sd over spawns with a recorded tool_use line; None below two per arm."""
-    control, treatment = (
-        [
-            item.spawn.tool_use_actual
-            for item in items
-            if item.arm == arm and item.spawn.tool_use_actual is not None
-        ]
-        for arm in (0, 1)
-    )
-    if min(len(control), len(treatment)) < 2:
-        return None
-    pooled_variance = (
-        (len(control) - 1) * statistics.variance(control)
-        + (len(treatment) - 1) * statistics.variance(treatment)
-    ) / (len(control) + len(treatment) - 2)
-    return ToolUseReading(
-        statistics.fmean(treatment) - statistics.fmean(control),
-        math.sqrt(pooled_variance),
-        min(len(control), len(treatment)),
-        is_overage_primary,
-    )
 
 
 def get_aa_engine_criterion(
