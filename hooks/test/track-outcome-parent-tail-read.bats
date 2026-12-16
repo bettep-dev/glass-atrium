@@ -1,11 +1,11 @@
 #!/usr/bin/env bats
-# track-outcome-parent-tail-read.bats — the T9 block's read of the PARENT transcript for the last
-# user message (find_last_user_message / resolve_last_user_message): a newest-first scan bounded by
-# a byte cap (T9_TAIL_WINDOW_BYTES), never a whole-file read.
+# track-outcome-parent-tail-read.bats — how the correction detector finds the last user message in the
+# parent transcript (find_last_user_message / resolve_last_user_message): a newest-first scan bounded
+# by a byte cap (T9_TAIL_WINDOW_BYTES), never a whole-file read.
 #
-# Method: the REAL T9 python block is extracted from track-outcome.sh at setup and driven directly
+# Method: the detector's own python block is extracted from track-outcome.sh at setup and driven directly
 # with a controlled env. A sitecustomize.py shim on PYTHONPATH wraps builtins.open and tallies the
-# bytes returned by .read() for the transcript basename. The T9 python emits @@key@@value lines on
+# bytes returned by .read() for the transcript basename. The block emits @@key@@value lines on
 # stdout — the resolved message and verdict are read straight off that surface (no DB needed).
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."

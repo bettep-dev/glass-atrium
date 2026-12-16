@@ -1521,7 +1521,7 @@
     "hooks/test/track-outcome-flag-reasons.bats": "0e1ba3dbcaad04baf47fb36c2c482e5446981ec2d9bb186e3b3f82bec41d94a0",
     "hooks/test/track-outcome-matcher-guard-pair.bats": "7d20a08307eaca561802d00f551e573c7ac614e0bebb50b4a1109a30b1b88084",
     "hooks/test/track-outcome-needs-context-streak.bats": "50ba37e515eb707167fd89928cdcefc42e54520519014f8c1e453f7612311638",
-    "hooks/test/track-outcome-parent-tail-read.bats": "cba6d04b4e778cf48a0b822982f8749d396bc7d7abce73bee8f3a701d7ecd9c8",
+    "hooks/test/track-outcome-parent-tail-read.bats": "b4cacb0de5ffdb94334ba3d4b94cb0c9e217b800857a767b506375d6001c2431",
     "hooks/test/track-outcome-provenance-persist.bats": "cc40ed6fc2e709d7c34f17b157bb01f7e1fd97755963cd54687be39873f62f31",
     "hooks/test/track-outcome-qa-score-persist.bats": "ba420e4a6a8535bb8f8fd35ebbfec92d43462923b6853fc8b449a8e29f7d9c36",
     "hooks/test/track-outcome-schema-mode-completion.bats": "35b969a3279eff7635c2e32bbc91abde523b7084010d9afa7f1c8d5c06eb743f",
