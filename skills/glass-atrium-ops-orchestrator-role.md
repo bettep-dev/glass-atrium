@@ -349,7 +349,7 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
   - Unsure of a stage's class → not light.
   - The option sets the model only, never an `effort` tier.
     - In `agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Thinking Budget Policy [ALL]`, "`agent()` option" means the `effort` option: a spawn carrying `model` alone carries none, so **Default tier** and the frontmatter `effort:` key apply unchanged.
-  - Honest backing: honor-system — no hook or lint reads the option.
+  - Honest backing: honor-system for the light or not-light call. One advisory reads the option: the workflow lint notes, without blocking, a review or planning agent type spawned with a `model` option that differs from the model it would otherwise run on.
 - **Where a spawn's model is set**, per spawn path:
 
 | Spawn path | Model surface |
