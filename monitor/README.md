@@ -108,6 +108,7 @@ monitor/
 │   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
 │   │   ├── row.ts              # monitor.documents row shape + the one selected column list
 │   │   ├── row-reads.ts        # by-id reads: one row, a batch, existence probe, newest successor, revision-chain walk
+│   │   ├── group-writes.ts     # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend
 │   │   ├── diagrams-source.ts  # Mermaid diagram SoT
