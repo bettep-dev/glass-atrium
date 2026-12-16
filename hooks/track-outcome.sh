@@ -307,14 +307,15 @@ _SUBAGENT_TPATH_CACHE = {}
 
 
 def _resolve_subagent_transcript(payload_d):
-    # Resolve the SUBAGENT's OWN transcript. On SubagentStop the payload
-    # transcript_path points at the PARENT, so a subagent's own Read history /
-    # terminal [COMPLETION] never appears there. Mirrors the session_id+agent_id
+    # Resolve the SUBAGENT's OWN transcript — the one source every transcript
+    # collector reads. Never the payload transcript_path: this hook is bound to
+    # SubagentStop only, where that path is the PARENT with or without an agent_id,
+    # so reading it would attribute the parent's tool_use / summary to this row and
+    # scale with the parent's size. Mirrors the session_id+agent_id
     # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
     # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
-    # Returns the first matching per-agent transcript, or '' when none is found
-    # (caller then falls back to the payload transcript_path — the main-session /
-    # non-subagent / pre-existing-row case). glob + isfile do not raise.
+    # Returns the first matching per-agent transcript, or '' when none is found.
+    # glob + isfile do not raise.
     import os as _os
     import glob as _glob
     agent_id_val = payload_d.get('agent_id', '') or ''
@@ -345,32 +346,11 @@ def _resolve_subagent_transcript(payload_d):
     return result
 
 
-def _effective_transcript_path(payload_d):
-    # The subagent's OWN transcript when resolvable, else the payload
-    # transcript_path. Single resolution point reused by the [COMPLETION] parse,
-    # the tool_use count, and the write-target collection so all three read the
-    # same (subagent) source rather than the parent transcript.
-    own = _resolve_subagent_transcript(payload_d)
-    if own:
-        return own
-    # Subagent (agent_id present) whose OWN transcript is unresolvable — e.g. a
-    # workflow-controller/root SubagentStop: on SubagentStop the payload
-    # transcript_path points at the PARENT (see _resolve_subagent_transcript), so
-    # falling back to it would count the PARENT's tool_use / summary against this
-    # spawn, synthesizing a polluted phantom row. Suppress the parent fallback for
-    # that case → the tool_use count degrades to 0 and the row is phantom-dropped
-    # instead of synthesized. Keep the fallback for the main-session / non-subagent
-    # case (no agent_id), where transcript_path IS the correct own transcript.
-    if payload_d.get('agent_id', ''):
-        return ''
-    return payload_d.get('transcript_path', '') or ''
-
-
 # --------------------------------------------------------------------------
 # Single transcript read+parse (perf consolidation). All four collectors below
 # (terminal-text, tool_use count, write-target collection, terminal-SO
 # classification) read the SAME subagent transcript resolved by
-# _effective_transcript_path — so open()+json.loads it ONCE and memoize the
+# _resolve_subagent_transcript — so open()+json.loads it ONCE and memoize the
 # parsed records, sharing them across all four (was up to 4 opens per fire).
 # The StructuredOutput flush-race retry (detect_terminal_structuredoutput)
 # deliberately BYPASSES this cache on attempts >0: the file may still be
@@ -599,7 +579,7 @@ msg = d.get('last_assistant_message', '') or ''
 # transcript. Without this, a payload lacking last_assistant_message (CC 2.1.199+) makes
 # EVERY completion fall through to parse_tier=3 → conversation-only skip → 0 records.
 if not msg.strip():
-    _fallback_tpath = _effective_transcript_path(d)
+    _fallback_tpath = _resolve_subagent_transcript(d)
     if _fallback_tpath:
         _recovered_msg = _last_assistant_text_from_transcript(_fallback_tpath)
         if _recovered_msg.strip():
@@ -843,7 +823,7 @@ def count_tool_use_current_turn(d):
     # after-last-user window would undercount a subagent transcript).
     from_transcript = False
     if not items:
-        tpath = _effective_transcript_path(d)
+        tpath = _resolve_subagent_transcript(d)
         if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
             from_transcript = True
             cached, _ = _read_subagent_transcript_once(tpath)
@@ -880,7 +860,7 @@ def collect_write_targets_current_turn(d):
     # drop earlier Write/Edit targets on a subagent transcript).
     from_transcript = False
     if not items:
-        tpath = _effective_transcript_path(d)
+        tpath = _resolve_subagent_transcript(d)
         if isinstance(tpath, str) and tpath and _os.path.isfile(tpath):
             from_transcript = True
             cached, _ = _read_subagent_transcript_once(tpath)
@@ -1019,7 +999,7 @@ def detect_terminal_structuredoutput(d):
     if inline_items:
         verdict, _race, block = _classify_terminal_so(inline_items, from_transcript=False)
         return verdict, block
-    tpath = _effective_transcript_path(d)
+    tpath = _resolve_subagent_transcript(d)
     if not (isinstance(tpath, str) and tpath and _os.path.isfile(tpath)):
         return '0', ''
     # SubagentStop transcript-flush race: the engine appends the StructuredOutput
@@ -1257,7 +1237,7 @@ def _compute_style_ref_verified(completion_d, payload_d):
     try:
         # Own transcript only — a subagent row with no resolvable own transcript is
         # unverifiable, never checked against (or a whole-file read of) the parent.
-        tpath = _effective_transcript_path(payload_d)
+        tpath = _resolve_subagent_transcript(payload_d)
         if not isinstance(tpath, str) or not tpath or not _os.path.isfile(tpath):
             return ''
         _ns = _load_srm_ns(lib_path)
@@ -1281,7 +1261,7 @@ def _compute_style_ref_verified(completion_d, payload_d):
 out('style_ref_verified', _compute_style_ref_verified(completion, d))
 
 
-# Effective effort tier from the row's OWN transcript (_effective_transcript_path — never the
+# Effective effort tier from the row's OWN transcript (_resolve_subagent_transcript — never the
 # parent). Assistant records only, since no other record type carries the harness tier; a
 # non-token value counts as absent. Returns (tier, 'true'|'false' mixed flag), ('', '') when
 # no assistant record carries a tier. Forward file order, so the last seen is the last written.
@@ -1289,7 +1269,7 @@ _EFFORT_TOKEN_RE = re.compile(r'[a-z]{1,16}')
 
 
 def _compute_effort(payload_d):
-    tpath = _effective_transcript_path(payload_d)
+    tpath = _resolve_subagent_transcript(payload_d)
     if not tpath:
         return '', ''
     items, _ = _read_subagent_transcript_once(tpath)
