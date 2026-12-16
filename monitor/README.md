@@ -113,6 +113,7 @@ monitor/
 │   │   ├── row-delete.ts       # the delete of one row (returns the row as it was)
 │   │   ├── list-reads.ts       # the two list reads: flat page (or one group's members), page of groups with its counts, row → response-row mapping
 │   │   ├── group-writes.ts     # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
+│   │   ├── search-reads.ts     # the search reads: pg_bigm probe, page of hits with its count, hit → response-row mapping
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend
 │   │   ├── diagrams-source.ts  # Mermaid diagram SoT
