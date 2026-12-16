@@ -50,8 +50,11 @@ import {
   renderSelfContainedHtml,
 } from "../clauded-docs/html-export.js";
 import { CLAUDED_DOC_SELECT_COLUMNS, type ClaudedDocDbRow } from "../clauded-docs/row.js";
+import { deleteDocRow } from "../clauded-docs/row-delete.js";
 import {
   findDocId,
+  findDocIdByContentHash,
+  findOtherDocIdByContentHash,
   getChainLinks,
   loadDocRowById,
   loadDocRowsByIds,
@@ -1960,12 +1963,7 @@ async function handleDelete(
   // existence; orphan files are recoverable via a sweep).
   let row: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      DELETE FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
-    `;
-    row = rows[0];
+    row = await deleteDocRow(prisma, id);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (DELETE)", error);
   }
@@ -2330,13 +2328,10 @@ async function checkDuplicateContent(
   contentHash: string,
 ): Promise<"ok" | ClaudedDocsErrorBody> {
   try {
-    const existing = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id FROM monitor.documents WHERE content_hash = ${contentHash} LIMIT 1
-    `;
-    const existingRow = existing[0];
-    if (existingRow !== undefined) {
+    const existingId = await findDocIdByContentHash(prisma, contentHash);
+    if (existingId !== undefined) {
       reply.code(409);
-      return { error: "duplicate_content", existing_id: bigintToNumber(existingRow.id) };
+      return { error: "duplicate_content", existing_id: bigintToNumber(existingId) };
     }
     return "ok";
   } catch (error) {
@@ -2678,16 +2673,11 @@ export async function checkUpdateHashUniqueness(
   restoreArgs: HtmlRestoreArgs,
 ): Promise<"ok" | ClaudedDocsErrorBody> {
   try {
-    const dupes = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id FROM monitor.documents
-      WHERE content_hash = ${newContentHash} AND id <> ${BigInt(id)}
-      LIMIT 1
-    `;
-    const dupeRow = dupes[0];
-    if (dupeRow !== undefined) {
+    const dupeId = await findOtherDocIdByContentHash(prisma, id, newContentHash);
+    if (dupeId !== undefined) {
       await restoreHtmlBody(request.log, restoreArgs);
       reply.code(409);
-      return { error: "duplicate_content", existing_id: bigintToNumber(dupeRow.id) };
+      return { error: "duplicate_content", existing_id: bigintToNumber(dupeId) };
     }
     return "ok";
   } catch (error) {

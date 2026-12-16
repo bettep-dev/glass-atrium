@@ -1,5 +1,6 @@
-// By-id reads of monitor.documents: one row, a batch of rows, the existence probe, the
-// newest successor of a row, and the walk of a row's revision chain to its root.
+// Single-row reads of monitor.documents: one row by id, a batch of rows, the existence probe,
+// the two content-hash probes, the newest successor of a row, and the walk of a row's
+// revision chain to its root.
 
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { bigintToNumber } from "../db-values.js";
@@ -31,6 +32,28 @@ export async function findDocId(prisma: PrismaClient, id: bigint): Promise<bigin
     SELECT id
     FROM monitor.documents
     WHERE id = ${id}
+    LIMIT 1
+  `;
+  return rows[0]?.id;
+}
+
+/** The id of a row that already stores this content hash, or undefined when none does. */
+export async function findDocIdByContentHash(prisma: PrismaClient, contentHash: string): Promise<bigint | undefined> {
+  const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
+    SELECT id FROM monitor.documents WHERE content_hash = ${contentHash} LIMIT 1
+  `;
+  return rows[0]?.id;
+}
+
+/** The id of a row other than the given one that stores this content hash, or undefined when none does. */
+export async function findOtherDocIdByContentHash(
+  prisma: PrismaClient,
+  id: number,
+  contentHash: string,
+): Promise<bigint | undefined> {
+  const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
+    SELECT id FROM monitor.documents
+    WHERE content_hash = ${contentHash} AND id <> ${BigInt(id)}
     LIMIT 1
   `;
   return rows[0]?.id;
