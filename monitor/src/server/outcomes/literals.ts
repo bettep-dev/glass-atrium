@@ -1,0 +1,50 @@
+// Closed literal sets of core.outcomes columns that more than one outcomes
+// surface reads, and the normalizers that coerce a ::text-cast column value to
+// them.
+
+import type {
+  OutcomeDowngradeOrigin,
+  OutcomeGraderVerdict,
+  OutcomeResultLiteral,
+} from "../types/outcomes.js";
+
+export const ALLOWED_RESULTS: ReadonlySet<OutcomeResultLiteral> = new Set<OutcomeResultLiteral>([
+  "done",
+  "done_with_concerns",
+  "blocked",
+  "needs_context",
+  "fail",
+]);
+
+// the only result with a close marker defined — because it is the bucket that means open items.
+export const CLOSABLE_RESULT: OutcomeResultLiteral = "done_with_concerns";
+
+// Results that ask for an operator action on sight — the breakage half of the
+// attention population. The caveat half is CLOSABLE_RESULT while it stays unclosed,
+// and the flag half is review_flag; buildWhereClause ORs the three.
+export const ATTENTION_RESULTS: readonly OutcomeResultLiteral[] = ["fail", "blocked"];
+
+// grader_verdict / downgrade_origin normalization
+
+const ALLOWED_GRADER_VERDICTS: ReadonlySet<OutcomeGraderVerdict> =
+  new Set<OutcomeGraderVerdict>(["verified_pass", "unverified", "verified_fail"]);
+
+const ALLOWED_DOWNGRADE_ORIGINS: ReadonlySet<OutcomeDowngradeOrigin> =
+  new Set<OutcomeDowngradeOrigin>(["writer_true_downgraded", "writer_false", "synthesized"]);
+
+// Coerce a ::text-cast enum value to the narrow literal, mapping NULL and any
+// unrecognized value to null (advisory field — a drifted value degrades to "not
+// graded" rather than dropping the whole row, unlike the task_type guard).
+export function normalizeGraderVerdict(value: string | null): OutcomeGraderVerdict | null {
+  if (value === null) return null;
+  return ALLOWED_GRADER_VERDICTS.has(value as OutcomeGraderVerdict)
+    ? (value as OutcomeGraderVerdict)
+    : null;
+}
+
+export function normalizeDowngradeOrigin(value: string | null): OutcomeDowngradeOrigin | null {
+  if (value === null) return null;
+  return ALLOWED_DOWNGRADE_ORIGINS.has(value as OutcomeDowngradeOrigin)
+    ? (value as OutcomeDowngradeOrigin)
+    : null;
+}

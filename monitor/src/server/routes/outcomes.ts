@@ -3,35 +3,31 @@
 // Performance note: a `q` keyword /search without agent/task_type/review_flag is a seq scan (no full-text index on summary/lesson) — fine at ~4K rows, pg_trgm/GIN recommended past 50K.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma } from "../../generated/prisma/client.js";
-import { buildReconstructedRowFilter } from "../attribution-sources.js";
-import {
-  buildAgentMembershipFilter,
-  buildAgentMembershipFragment,
-  loadCanonicalAgentKeys,
-} from "../agents/registry.js";
+import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
+import { loadCanonicalAgentKeys } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
 import { bigintToNumber } from "../db-values.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { loadAttributionDaily } from "../outcomes/attribution-daily.js";
+import { buildCrossAnalysisScope, loadCrossAnalysis } from "../outcomes/cross-analysis.js";
 import {
   CHANNEL_ELIGIBILITY_DAILY_FLOOR,
   CHANNEL_ELIGIBILITY_RECENCY_DAYS,
   CHANNEL_SILENCE_HOURS,
   loadChannelLiveness,
 } from "../outcomes/channel-liveness.js";
+import { buildWhereClause, getPriorPeriod, getRowCount, type ParsedFilters } from "../outcomes/filters.js";
 import { loadHeatmap } from "../outcomes/heatmap.js";
-import { ratioOrNull } from "../outcomes/ratio.js";
+import {
+  ALLOWED_RESULTS,
+  CLOSABLE_RESULT,
+  normalizeDowngradeOrigin,
+  normalizeGraderVerdict,
+} from "../outcomes/literals.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { respondDbFailure } from "../db-failure.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
-import {
-  buildDayWindow,
-  buildWindowFilter,
-  computeBucketTzToday,
-  DAY_BUCKET_TIMEZONE,
-  shiftIsoDay,
-} from "../timezone.js";
+import { DAY_BUCKET_TIMEZONE } from "../timezone.js";
 import { TASK_TYPES } from "../task-types.js";
 import type {
   AttributionDailyResponse,
@@ -39,21 +35,12 @@ import type {
   ChannelLivenessResponse,
   ChannelLivenessWindowDays,
   OutcomeConfidenceLiteral,
-  OutcomeCrossAnalysisByAgent,
-  OutcomeCrossAnalysisByAgentResult,
-  OutcomeCrossAnalysisByResult,
-  OutcomeCrossAnalysisCell,
   OutcomeCrossAnalysisFilterEcho,
-  OutcomeCrossAnalysisPriorWindow,
   OutcomeSearchPriorWindow,
   OutcomeCloseByCidResponse,
   OutcomeCloseResponse,
   OutcomeCrossAnalysisResponse,
   OutcomeDetailResponse,
-  OutcomeDowngradeBreakdown,
-  OutcomeDowngradeOrigin,
-  OutcomeGraderBreakdown,
-  OutcomeGraderVerdict,
   OutcomeHeatmapResponse,
   OutcomeHeatmapResultFilter,
   OutcomeResultLiteral,
@@ -64,7 +51,6 @@ import type {
   OutcomesErrorBody,
   OutcomesWindowDays,
   OutcomeTaskType,
-  OutcomeTaskTypeGraderRow,
 } from "../types/outcomes.js";
 
 // allowlists
@@ -75,26 +61,10 @@ const ALLOWED_DAYS_NUMERIC: ReadonlySet<number> = new Set<number>([7, 30, 90]);
 // 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
 const ALLOWED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>(TASK_TYPES);
 
-// the only result with a close marker defined — because it is the bucket that means open items.
-const CLOSABLE_RESULT: OutcomeResultLiteral = "done_with_concerns";
-
-// Results that ask for an operator action on sight — the breakage half of the
-// attention population. The caveat half is CLOSABLE_RESULT while it stays unclosed,
-// and the flag half is review_flag; buildWhereClause ORs the three.
-const ATTENTION_RESULTS: readonly OutcomeResultLiteral[] = ["fail", "blocked"];
-
 const PRIOR_WINDOW_INVALID: OutcomesErrorBody = { error: "invalid_param", param: "prior_window", allowed: [7, 30, 90] };
 
 const CLOSE_ROUTE = "/api/outcomes/:id/close";
 const CLOSE_BY_CID_ROUTE = "/api/outcomes/close-by-cid";
-
-const ALLOWED_RESULTS: ReadonlySet<OutcomeResultLiteral> = new Set<OutcomeResultLiteral>([
-  "done",
-  "done_with_concerns",
-  "blocked",
-  "needs_context",
-  "fail",
-]);
 
 const ALLOWED_CONFIDENCES: ReadonlySet<OutcomeConfidenceLiteral> =
   new Set<OutcomeConfidenceLiteral>(["high", "medium", "low"]);
@@ -112,7 +82,6 @@ const ALLOWED_SORTS: ReadonlySet<OutcomeSortToken> = new Set<OutcomeSortToken>([
 const SEARCH_LIMIT_MAX = 200;
 const SEARCH_LIMIT_DEFAULT = 50;
 const Q_MAX_LENGTH = 200; // Truncate longer queries silently per delegation spec.
-const TOP_AGENTS_LIMIT = 10;
 const LESSON_TRUNCATE_LENGTH = 200;
 const CONCERNS_PREVIEW_LIMIT = 5;
 const FILES_PREVIEW_LIMIT = 5;
@@ -216,81 +185,6 @@ interface OutcomeCloseProbeDbRow {
   closed_at: Date | null;
 }
 
-interface CountRow {
-  total: bigint;
-}
-
-// Analytics-population count row — carries the synthesized sub-count so the quality
-// denominator (total - reconstructed_total) needs no extra round trip.
-interface AnalyticsCountRow {
-  total: bigint;
-  reconstructed_total: bigint;
-}
-
-interface CrossCellDbRow {
-  confidence: string | null;
-  metric_pass: boolean | null;
-  count: bigint;
-}
-
-interface PeriodBounds {
-  period_start: string;
-  period_end: string;
-}
-
-interface ByResultDbRow {
-  result: string;
-  count: bigint;
-  // FILTER sub-count of `count` — reconstructed (harness-synthesized) rows only.
-  reconstructed_count: bigint;
-  // FILTER sub-count of `count` — already-closed rows (the only closure-aware aggregate).
-  closed_count: bigint;
-  // FILTER sub-count of `count` — writer-emitted AND unclosed (the quality numerator).
-  writer_open_count: bigint;
-}
-
-interface ByAgentDbRow {
-  agent: string;
-  count: bigint;
-  // FILTER sub-count of `count` — reconstructed (harness-synthesized) rows only.
-  reconstructed_count: bigint;
-  // FILTER sub-count of `count` — writer-emitted AND unclosed caveat rows only.
-  writer_open_count: bigint;
-}
-
-// One (grader_verdict-or-NULL, count) group for the artifact-vs-quality
-// breakdown. NULL grader_verdict (legacy un-graded rows) arrives as a distinct
-// group and is folded into `not_measured` — never into a fail bucket.
-interface GraderVerdictDbRow {
-  grader_verdict: string | null;
-  count: bigint;
-}
-
-// One (task_type, grader_verdict-or-NULL, count) group for the 9-type ×
-// grader_verdict crosstab. Same NULL semantics as GraderVerdictDbRow.
-interface TaskTypeGraderDbRow {
-  task_type: string;
-  grader_verdict: string | null;
-  count: bigint;
-}
-
-// One (agent, result, count) group for the stacked-bar single-query SoT. Replaces
-// the client's 4-list per-result stitching — one GROUP BY (agent, result) carries
-// every canonical agent's ALL results so per-agent totals reconcile exactly.
-interface ByAgentResultDbRow {
-  agent: string;
-  result: string;
-  count: bigint;
-  reconstructed_count: bigint;
-}
-
-// One (downgrade_origin-or-NULL, count) group. NULL (legacy rows predating the
-// downgrade_origin column) folds into `not_recorded`, never a disagreement bucket.
-interface DowngradeOriginDbRow {
-  downgrade_origin: string | null;
-  count: bigint;
-}
-
 
 // query-string types
 
@@ -338,32 +232,6 @@ interface CrossAnalysisQuerystring {
   include_all?: string;
   // '1'/'true' adds prior_window — the preceding `days` window; 400 with days=all.
   prior_window?: string;
-}
-
-// Parsed filter set shared by /search and /cross-analysis. metric_pass is a
-// 3-state value: undefined = no filter, null = IS NULL filter, boolean = equality.
-interface ParsedFilters {
-  days: OutcomesWindowDays;
-  agent: string | null;
-  task_type: OutcomeTaskType | null;
-  result: OutcomeResultLiteral | null;
-  // Tri-state, mirroring metric_pass: a literal = equality filter, `null` =
-  // explicit IS-NULL filter (confidence=null in the wire format), `undefined` =
-  // no filter. buildWhereClause reads it idempotently — no side-channel state.
-  confidence: OutcomeConfidenceLiteral | null | undefined;
-  metric_pass: boolean | null | undefined;
-  review_flag: boolean | null;
-  q: string | null;
-  // Exact-match filter on attribution_source; null = no filter. /search-only —
-  // /cross-analysis never supplies the key, so it stays null there (behavior
-  // unchanged for that endpoint).
-  attribution_source: string | null;
-  // Exact-match filter on cid; null = no filter. /search-only — /cross-analysis
-  // never supplies the key, so it stays null there (behavior unchanged).
-  cid: string | null;
-  // Attention filter; false = no filter. /search-only — /cross-analysis never
-  // supplies the key, so it stays false there (behavior unchanged).
-  needs_attention: boolean;
 }
 
 // registration
@@ -463,9 +331,9 @@ async function handleSearch(
         LIMIT ${limit}
         OFFSET ${offset}
       `,
-      getRowCount(whereClause),
+      getRowCount(prisma, whereClause),
       hasPriorWindow && filters.days !== "all"
-        ? getSearchPriorWindow({ ...filters, days: filters.days }, scopeAgentKeys)
+        ? getSearchPriorWindow(prisma, { ...filters, days: filters.days }, scopeAgentKeys)
         : Promise.resolve(undefined),
     ]);
 
@@ -768,211 +636,25 @@ async function handleCrossAnalysis(
   if (hasPriorWindow === null) {
     return reply.code(400).send(PRIOR_WINDOW_INVALID);
   }
-  // Registry-scoped by default (closes the by_result/cross-tab/grader gap — the
-  // original 65/605 `done_with_concerns` cross-analysis miscount included
-  // non-fleet agents like general-purpose/Explore); `include_all=1` lifts the
-  // gate for a forensic all-population view, mirroring /search's `include_all`
-  // (T7) convention. Applied to BOTH whereClause and analyticsWhere so their
-  // delta (excluded_poisoned_count) isolates ONLY the poisoned-window exclusion,
-  // never a mix of poisoned + registry exclusion.
   const includeAll = parseIncludeAll(request.query.include_all);
   const canonicalKeys = await loadCanonicalAgentKeys();
-  const scopeAgentKeys = includeAll ? undefined : canonicalKeys;
-  const whereClause = buildWhereClause(filters, { scopeAgentKeys });
-  // Aggregates run on the poisoned-excluded population; the base-count query
-  // (whereClause) only sizes the exclusion for the on-screen disclosure chip.
-  const analyticsWhere = buildWhereClause(filters, { excludePoisoned: true, scopeAgentKeys });
-
-  // T6 — by-agent-ONLY registry gate, UNCONDITIONAL (independent of the
-  // include_all toggle above — by_agent_top_10 stays registry-scoped even under
-  // a forensic all-population request). Scopes the by_agent_top_10 dimension
-  // (AgentStackedBar + KPI sparkline) to the canonical registry so orchestrator /
-  // cron / sentinel / one-off-cid noise cannot occupy a ranking slot. Applied at
-  // THIS call site (appended to the byAgentRows query below) — redundant-but-
-  // harmless when analyticsWhere already carries scopeAgentKeys, and the ONLY
-  // gate on by_agent_top_10 when include_all lifts analyticsWhere's scope.
-  // analyticsWhere always emits a complete WHERE (excludePoisoned pushes
-  // poisoned_window = FALSE), so the AND-prefixed helper is the correct
-  // connector; Prisma.empty on an empty registry → the tail renders as no-op
-  // (fail-open).
-  const byAgentMembership = buildAgentMembershipFilter(canonicalKeys);
+  const scope = buildCrossAnalysisScope(filters, includeAll, canonicalKeys);
 
   const prisma = getPrisma();
   try {
-    // Parallel queries over the same filtered set: cross-tab cells + per-result
-    // counts + per-agent top-N + grader_verdict distribution + total count. The
-    // PostgreSQL planner reuses buffer cache across them since the predicate set
-    // is identical.
-    const [
-      cellRows,
-      byResultRows,
-      byAgentRows,
-      byAgentResultRows,
-      graderRows,
-      downgradeRows,
-      taskTypeGraderRows,
-      countRows,
-      baseTotal,
+    const {
+      total,
+      reconstructedTotal,
+      excludedPoisonedCount,
+      cells,
+      byResult,
+      byAgentTop10,
+      byAgentResult,
+      graderBreakdown,
+      downgradeBreakdown,
+      taskTypeGraderBreakdown,
       priorWindow,
-    ] =
-      await Promise.all([
-        prisma.$queryRaw<CrossCellDbRow[]>`
-          SELECT
-            confidence::text AS confidence,
-            metric_pass,
-            COUNT(*)::bigint AS count
-          FROM core.outcomes
-          ${analyticsWhere}
-          GROUP BY confidence, metric_pass
-        `,
-        findByResultRows(analyticsWhere),
-        prisma.$queryRaw<ByAgentDbRow[]>`
-          SELECT
-            agent,
-            COUNT(*)::bigint AS count,
-            (COUNT(*) FILTER (
-              WHERE ${buildReconstructedRowFilter()}
-            ))::bigint       AS reconstructed_count,
-            -- Per-agent open-caveat count — same writer-emitted AND unclosed
-            -- predicate as by_result, narrowed to the one closable result (this
-            -- grouping is per agent, so the result term is explicit here).
-            (COUNT(*) FILTER (
-              WHERE NOT COALESCE(${buildReconstructedRowFilter()}, FALSE)
-                AND closed_at IS NULL
-                AND result::text = ${CLOSABLE_RESULT}
-            ))::bigint       AS writer_open_count
-          FROM core.outcomes
-          ${analyticsWhere}
-          ${byAgentMembership}
-          GROUP BY agent
-          ORDER BY count DESC, agent ASC
-          LIMIT ${TOP_AGENTS_LIMIT}
-        `,
-        // Per-(agent, result) exact counts — the stacked-bar single-query SoT.
-        // Registry-scoped identically to by_agent_top_10 (byAgentMembership); the
-        // canonical registry is a small bounded set, so every agent's ALL results
-        // fit without a LIMIT and client-side per-agent totals reconcile exactly
-        // (no #11+ cutoff loss from the former per-result 4-list stitch).
-        prisma.$queryRaw<ByAgentResultDbRow[]>`
-          SELECT
-            agent,
-            result::text     AS result,
-            COUNT(*)::bigint AS count,
-            (COUNT(*) FILTER (
-              WHERE ${buildReconstructedRowFilter()}
-            ))::bigint       AS reconstructed_count
-          FROM core.outcomes
-          ${analyticsWhere}
-          ${byAgentMembership}
-          GROUP BY agent, result
-        `,
-        // Artifact-vs-quality: count per grader_verdict bucket. NULL (legacy
-        // un-graded) arrives as its own group and is folded into `not_measured`
-        // by the pivot below — NEVER into a fail bucket, and NEVER in the ratio
-        // denominator.
-        prisma.$queryRaw<GraderVerdictDbRow[]>`
-          SELECT
-            grader_verdict::text AS grader_verdict,
-            COUNT(*)::bigint     AS count
-          FROM core.outcomes
-          ${analyticsWhere}
-          GROUP BY grader_verdict
-        `,
-        // downgrade_origin distribution — writer/grader disagreement provenance.
-        // NULL (legacy) folds into `not_recorded` by the pivot, never a bucket.
-        prisma.$queryRaw<DowngradeOriginDbRow[]>`
-          SELECT
-            downgrade_origin::text AS downgrade_origin,
-            COUNT(*)::bigint       AS count
-          FROM core.outcomes
-          ${analyticsWhere}
-          GROUP BY downgrade_origin
-        `,
-        // 9-type × grader_verdict crosstab (9-type render support for the Measurement distribution card).
-        prisma.$queryRaw<TaskTypeGraderDbRow[]>`
-          SELECT
-            task_type::text      AS task_type,
-            grader_verdict::text AS grader_verdict,
-            COUNT(*)::bigint     AS count
-          FROM core.outcomes
-          ${analyticsWhere}
-          GROUP BY task_type, grader_verdict
-        `,
-        prisma.$queryRaw<AnalyticsCountRow[]>`
-          SELECT
-            COUNT(*)::bigint AS total,
-            (COUNT(*) FILTER (
-              WHERE ${buildReconstructedRowFilter()}
-            ))::bigint       AS reconstructed_total
-          FROM core.outcomes
-          ${analyticsWhere}
-        `,
-        getRowCount(whereClause),
-        hasPriorWindow && filters.days !== "all"
-          ? getPriorWindow({ ...filters, days: filters.days }, scopeAgentKeys)
-          : Promise.resolve(undefined),
-      ]);
-
-    const totalRow = countRows[0];
-    if (totalRow === undefined) {
-      throw new Error("count query returned no row");
-    }
-    const total = bigintToNumber(totalRow.total);
-    const reconstructedTotal = bigintToNumber(totalRow.reconstructed_total);
-    const excludedPoisonedCount = baseTotal - total;
-
-    const graderBreakdown = buildGraderBreakdown(graderRows);
-    const downgradeBreakdown = buildDowngradeBreakdown(downgradeRows);
-    const taskTypeGraderBreakdown = buildTaskTypeGraderBreakdown(taskTypeGraderRows);
-
-    // Build the 12-cell grid: 4 confidence values (high/medium/low/null) ×
-    // 3 metric_pass values (true/false/null). Lookup observed counts; missing
-    // combinations get count=0 per the API contract.
-    const observed = new Map<string, number>();
-    for (const row of cellRows) {
-      observed.set(cellKey(row.confidence, row.metric_pass), bigintToNumber(row.count));
-    }
-    const cells: OutcomeCrossAnalysisCell[] = [];
-    const confidenceValues: ReadonlyArray<OutcomeConfidenceLiteral | null> = [
-      "high",
-      "medium",
-      "low",
-      null,
-    ];
-    const metricPassValues: ReadonlyArray<boolean | null> = [true, false, null];
-    for (const conf of confidenceValues) {
-      for (const mp of metricPassValues) {
-        cells.push({
-          confidence: conf,
-          metric_pass: mp,
-          count: observed.get(cellKey(conf, mp)) ?? 0,
-          // Polar mismatch per outcome-record.md:
-          //   high + metric_pass=false  → overconfidence
-          //   low  + metric_pass=true   → underconfidence
-          is_polar_mismatch: (conf === "high" && mp === false) || (conf === "low" && mp === true),
-        });
-      }
-    }
-
-    const byResult = toByResult(byResultRows);
-    const byAgentTop10: OutcomeCrossAnalysisByAgent[] = byAgentRows.map((row) => ({
-      agent: row.agent,
-      count: bigintToNumber(row.count),
-      reconstructed_count: bigintToNumber(row.reconstructed_count),
-      writer_open_count: bigintToNumber(row.writer_open_count),
-    }));
-    // Defensive enum filter — drop rows with a drifted result value (mirrors by_result).
-    const byAgentResult: OutcomeCrossAnalysisByAgentResult[] = byAgentResultRows.flatMap((row) => {
-      if (!ALLOWED_RESULTS.has(row.result as OutcomeResultLiteral)) return [];
-      return [
-        {
-          agent: row.agent,
-          result: row.result as OutcomeResultLiteral,
-          count: bigintToNumber(row.count),
-          reconstructed_count: bigintToNumber(row.reconstructed_count),
-        },
-      ];
-    });
+    } = await loadCrossAnalysis(prisma, filters, hasPriorWindow, scope);
 
     const filterEcho = toCrossAnalysisFilterEcho(filters);
 
@@ -1009,95 +691,15 @@ async function handleCrossAnalysis(
   }
 }
 
-function findByResultRows(where: Prisma.Sql): Promise<ByResultDbRow[]> {
-  return getPrisma().$queryRaw<ByResultDbRow[]>`
-    SELECT
-      result::text     AS result,
-      COUNT(*)::bigint AS count,
-      (COUNT(*) FILTER (
-        WHERE ${buildReconstructedRowFilter()}
-      ))::bigint       AS reconstructed_count,
-      (COUNT(*) FILTER (
-        WHERE closed_at IS NOT NULL
-      ))::bigint       AS closed_count,
-      -- COALESCE: the discriminator is NULL (not FALSE) when both provenance
-      -- columns are NULL, and NOT NULL would silently drop a legacy writer row.
-      (COUNT(*) FILTER (
-        WHERE NOT COALESCE(${buildReconstructedRowFilter()}, FALSE)
-          AND closed_at IS NULL
-      ))::bigint       AS writer_open_count
-    FROM core.outcomes
-    ${where}
-    GROUP BY result
-    ORDER BY count DESC, result ASC
-  `;
-}
-
-// Defensive enum filter — drop rows with unrecognized result values.
-function toByResult(rows: readonly ByResultDbRow[]): OutcomeCrossAnalysisByResult[] {
-  return rows.flatMap((row) => {
-    if (!ALLOWED_RESULTS.has(row.result as OutcomeResultLiteral)) return [];
-    return [
-      {
-        result: row.result as OutcomeResultLiteral,
-        count: bigintToNumber(row.count),
-        reconstructed_count: bigintToNumber(row.reconstructed_count),
-        closed_count: bigintToNumber(row.closed_count),
-        writer_open_count: bigintToNumber(row.writer_open_count),
-      },
-    ];
-  });
-}
-
-/**
- * Per-result counts for the `days` window just before the current one, under the
- * current window's filters, poisoned exclusion and agent scope.
- * Totals derive from by_result — result is a DB enum, so the enum filter drops nothing.
- */
-async function getPriorWindow(
-  filters: ParsedFilters & { days: number },
-  scopeAgentKeys: string[] | undefined,
-): Promise<OutcomeCrossAnalysisPriorWindow> {
-  const priorWhere = buildWhereClause(filters, { excludePoisoned: true, scopeAgentKeys, isPriorWindow: true });
-  const baseWhere = buildWhereClause(filters, { scopeAgentKeys, isPriorWindow: true });
-  const [byResultRows, baseTotal] = await Promise.all([findByResultRows(priorWhere), getRowCount(baseWhere)]);
-  const byResult = toByResult(byResultRows);
-  const total = byResult.reduce((sum, row) => sum + row.count, 0);
-  return {
-    ...getPriorPeriod(filters.days),
-    total,
-    reconstructed_total: byResult.reduce((sum, row) => sum + row.reconstructed_count, 0),
-    excluded_poisoned_count: baseTotal - total,
-    by_result: byResult,
-  };
-}
-
 /** Matching-row count for the `days` window just before the current one, under /search's own filters and scope. */
 async function getSearchPriorWindow(
+  prisma: PrismaClient,
   filters: ParsedFilters & { days: number },
   scopeAgentKeys: string[] | undefined,
 ): Promise<OutcomeSearchPriorWindow> {
   const priorWhere = buildWhereClause(filters, { scopeAgentKeys, isPriorWindow: true });
-  const total = await getRowCount(priorWhere);
+  const total = await getRowCount(prisma, priorWhere);
   return { ...getPriorPeriod(filters.days), total };
-}
-
-async function getRowCount(where: Prisma.Sql): Promise<number> {
-  const [row] = await getPrisma().$queryRaw<CountRow[]>`
-    SELECT COUNT(*)::bigint AS total
-    FROM core.outcomes
-    ${where}
-  `;
-  if (row === undefined) {
-    throw new Error("count query returned no row");
-  }
-  return bigintToNumber(row.total);
-}
-
-// YYYY-MM-DD bounds of the prior window in bucket-tz days: start inclusive, end exclusive (= the current window's first day).
-function getPriorPeriod(days: number): PeriodBounds {
-  const today = computeBucketTzToday(new Date());
-  return { period_start: shiftIsoDay(today, -(days * 2 - 1)), period_end: shiftIsoDay(today, -(days - 1)) };
 }
 
 /** `true` on '1'/'true', `false` when absent or any other value, `null` when requested on the unbounded days=all window. */
@@ -1329,161 +931,6 @@ function parseChannelLivenessDaysParam(raw: string | undefined): ChannelLiveness
   return parsed as ChannelLivenessWindowDays;
 }
 
-// grader_verdict normalization + artifact-vs-quality breakdown
-
-const ALLOWED_GRADER_VERDICTS: ReadonlySet<OutcomeGraderVerdict> =
-  new Set<OutcomeGraderVerdict>(["verified_pass", "unverified", "verified_fail"]);
-
-const ALLOWED_DOWNGRADE_ORIGINS: ReadonlySet<OutcomeDowngradeOrigin> =
-  new Set<OutcomeDowngradeOrigin>(["writer_true_downgraded", "writer_false", "synthesized"]);
-
-// Coerce a ::text-cast enum value to the narrow literal, mapping NULL and any
-// unrecognized value to null (advisory field — a drifted value degrades to "not
-// graded" rather than dropping the whole row, unlike the task_type guard).
-function normalizeGraderVerdict(value: string | null): OutcomeGraderVerdict | null {
-  if (value === null) return null;
-  return ALLOWED_GRADER_VERDICTS.has(value as OutcomeGraderVerdict)
-    ? (value as OutcomeGraderVerdict)
-    : null;
-}
-
-function normalizeDowngradeOrigin(value: string | null): OutcomeDowngradeOrigin | null {
-  if (value === null) return null;
-  return ALLOWED_DOWNGRADE_ORIGINS.has(value as OutcomeDowngradeOrigin)
-    ? (value as OutcomeDowngradeOrigin)
-    : null;
-}
-
-// Pivot the (grader_verdict, count) groups into the artifact-vs-quality
-// breakdown. Invariant: legacy un-graded rows (NULL grader_verdict, and any
-// unrecognized drifted value) accumulate into `not_measured` ONLY — they are
-// excluded from `graded_total` and therefore from every ratio denominator, so
-// the ~2424 legacy rows cannot contaminate the pass/fail ratios. Rates are null
-// when graded_total is 0 (a rate over zero graded rows is undefined, not 0).
-function buildGraderBreakdown(rows: GraderVerdictDbRow[]): OutcomeGraderBreakdown {
-  let verifiedPass = 0;
-  let unverified = 0;
-  let verifiedFail = 0;
-  let notMeasured = 0;
-
-  for (const row of rows) {
-    const count = bigintToNumber(row.count);
-    const verdict = normalizeGraderVerdict(row.grader_verdict);
-    switch (verdict) {
-      case "verified_pass":
-        verifiedPass += count;
-        break;
-      case "unverified":
-        unverified += count;
-        break;
-      case "verified_fail":
-        verifiedFail += count;
-        break;
-      case null:
-        // NULL or drifted → not measured; never folded into a fail bucket.
-        notMeasured += count;
-        break;
-    }
-  }
-
-  const gradedTotal = verifiedPass + unverified + verifiedFail;
-  return {
-    verified_pass: verifiedPass,
-    unverified,
-    verified_fail: verifiedFail,
-    not_measured: notMeasured,
-    graded_total: gradedTotal,
-    verified_pass_rate: ratioOrNull(verifiedPass, gradedTotal),
-    unverified_rate: ratioOrNull(unverified, gradedTotal),
-    verified_fail_rate: ratioOrNull(verifiedFail, gradedTotal),
-  };
-}
-
-// Pivot the (downgrade_origin, count) groups into the fixed 4-slot breakdown.
-// NULL and any unrecognized drifted value accumulate into `not_recorded` (legacy
-// rows predate the column) — never a disagreement bucket, mirroring the NULL
-// discipline of buildGraderBreakdown.
-function buildDowngradeBreakdown(rows: DowngradeOriginDbRow[]): OutcomeDowngradeBreakdown {
-  let writerTrueDowngraded = 0;
-  let writerFalse = 0;
-  let synthesized = 0;
-  let notRecorded = 0;
-
-  for (const row of rows) {
-    const count = bigintToNumber(row.count);
-    switch (normalizeDowngradeOrigin(row.downgrade_origin)) {
-      case "writer_true_downgraded":
-        writerTrueDowngraded += count;
-        break;
-      case "writer_false":
-        writerFalse += count;
-        break;
-      case "synthesized":
-        synthesized += count;
-        break;
-      case null:
-        notRecorded += count;
-        break;
-    }
-  }
-
-  return {
-    writer_true_downgraded: writerTrueDowngraded,
-    writer_false: writerFalse,
-    synthesized,
-    not_recorded: notRecorded,
-  };
-}
-
-// The 4 non-code task_types whose grader explicitly skips to `unverified` (no
-// test artifact expected — SoT: rules/core-outcome-record.md grader_verdict).
-// Server-emitted flag so the FE never hardcodes the set.
-const BY_DESIGN_UNVERIFIED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>([
-  "review",
-  "diagnosis",
-  "doc",
-  "cleanup",
-]);
-
-// Pivot the (task_type, grader_verdict, count) groups into the fixed 9-row
-// crosstab (TASK_TYPES order; absent types stay zero-filled). NULL/drifted
-// verdicts accumulate into `not_measured` (buildGraderBreakdown contract);
-// rows with a drifted task_type are dropped (mirrors the search guard).
-function buildTaskTypeGraderBreakdown(rows: TaskTypeGraderDbRow[]): OutcomeTaskTypeGraderRow[] {
-  const out: OutcomeTaskTypeGraderRow[] = TASK_TYPES.map((taskType) => ({
-    task_type: taskType,
-    verified_pass: 0,
-    unverified: 0,
-    verified_fail: 0,
-    not_measured: 0,
-    total: 0,
-    by_design_unverified: BY_DESIGN_UNVERIFIED_TASK_TYPES.has(taskType),
-  }));
-  const byType = new Map<string, OutcomeTaskTypeGraderRow>(out.map((row) => [row.task_type, row]));
-
-  for (const row of rows) {
-    const entry = byType.get(row.task_type);
-    if (entry === undefined) continue;
-    const count = bigintToNumber(row.count);
-    switch (normalizeGraderVerdict(row.grader_verdict)) {
-      case "verified_pass":
-        entry.verified_pass += count;
-        break;
-      case "unverified":
-        entry.unverified += count;
-        break;
-      case "verified_fail":
-        entry.verified_fail += count;
-        break;
-      case null:
-        entry.not_measured += count;
-        break;
-    }
-    entry.total += count;
-  }
-  return out;
-}
-
 interface FiltersParseResult {
   filters: ParsedFilters;
   error: OutcomesErrorBody | null;
@@ -1657,120 +1104,6 @@ function parseFilters(query: SearchQuerystring | CrossAnalysisQuerystring): Filt
   return { filters, error: null };
 }
 
-function buildWhereClause(
-  filters: ParsedFilters,
-  options?: { excludePoisoned?: boolean; scopeAgentKeys?: string[]; isPriorWindow?: boolean },
-): Prisma.Sql {
-  const fragments: Prisma.Sql[] = [];
-
-  // Analytics aggregates exclude poisoned-window rows (matches the
-  // improvement-side buildOutcomeWhere contract); /search keeps them visible
-  // (row badge + filter chip live on the FE).
-  if (options?.excludePoisoned === true) {
-    fragments.push(Prisma.sql`poisoned_window = FALSE`);
-  }
-
-  // Day window — the bucket-tz today and the days-1 before it, as Cost and Agents count it; none when 'all'.
-  // The prior window is the same span ending the day before the current one starts → no gap, no overlap.
-  if (filters.days !== "all") {
-    const today = computeBucketTzToday(new Date());
-    const windowToday = options?.isPriorWindow === true ? shiftIsoDay(today, -filters.days) : today;
-    fragments.push(buildWindowFilter(Prisma.sql`record_ts`, buildDayWindow(windowToday, filters.days)));
-  }
-
-  if (filters.agent !== null) {
-    fragments.push(Prisma.sql`agent = ${filters.agent}`);
-  }
-
-  if (filters.task_type !== null) {
-    // Allowlist-validated; safe to cast in SQL via column::text comparison.
-    fragments.push(Prisma.sql`task_type::text = ${filters.task_type}`);
-  }
-
-  if (filters.result !== null) {
-    fragments.push(Prisma.sql`result::text = ${filters.result}`);
-  }
-
-  // confidence: undefined = no filter; null = IS-NULL filter; literal = equality.
-  // Read-only — safe to call N times on the same ParsedFilters (count + data
-  // queries share one object on /cross-analysis).
-  if (filters.confidence === null) {
-    fragments.push(Prisma.sql`confidence IS NULL`);
-  } else if (filters.confidence !== undefined) {
-    fragments.push(Prisma.sql`confidence::text = ${filters.confidence}`);
-  }
-
-  // metric_pass: undefined = no filter; null = IS-NULL filter; bool = equality.
-  if (filters.metric_pass === null) {
-    fragments.push(Prisma.sql`metric_pass IS NULL`);
-  } else if (filters.metric_pass !== undefined) {
-    fragments.push(Prisma.sql`metric_pass = ${filters.metric_pass}`);
-  }
-
-  if (filters.review_flag !== null) {
-    fragments.push(Prisma.sql`review_flag = ${filters.review_flag}`);
-  }
-
-  // Keyword search: case-insensitive ILIKE across summary, lesson, and
-  // concerns array (via unnest). Parameter binding via ${pattern} — no string
-  // concatenation reaches SQL.
-  if (filters.q !== null) {
-    const pattern = `%${escapeLikePattern(filters.q)}%`;
-    fragments.push(
-      Prisma.sql`(summary ILIKE ${pattern} OR lesson ILIKE ${pattern} OR EXISTS (SELECT 1 FROM unnest(concerns) c WHERE c ILIKE ${pattern}))`,
-    );
-  }
-
-  // Exact-match attribution_source equality — parameter-bound (no cast: column
-  // is text). null = no filter (the /cross-analysis path always lands here).
-  if (filters.attribution_source !== null) {
-    fragments.push(Prisma.sql`attribution_source = ${filters.attribution_source}`);
-  }
-
-  // Exact-match cid equality — parameter-bound (no cast: column is text).
-  // null = no filter (the /cross-analysis path always lands here).
-  if (filters.cid !== null) {
-    fragments.push(Prisma.sql`cid = ${filters.cid}`);
-  }
-
-  // Attention population — flagged for review, broken, or an unclosed caveat. A
-  // closed caveat row is out: it no longer asks for an action. false = no filter
-  // (the /cross-analysis path always lands here).
-  if (filters.needs_attention) {
-    const attentionResults = Prisma.join(
-      ATTENTION_RESULTS.map((literal) => Prisma.sql`${literal}`),
-      ", ",
-    );
-    fragments.push(
-      Prisma.sql`(review_flag = TRUE OR result::text IN (${attentionResults}) OR (result::text = ${CLOSABLE_RESULT} AND closed_at IS NULL))`,
-    );
-  }
-
-  // T7 (O2) — caller-opt-in registry gate. Fires ONLY when a caller supplies a
-  // non-empty scopeAgentKeys (handleSearch does, UNLESS include_all); the two
-  // cross-analysis callers omit it → this builder stays behavior-unchanged for
-  // cross-analysis. BARE fragment (no leading AND) because it joins into the
-  // fragments array via the Prisma.join separator below. Empty keys → skip
-  // (fail-open; never push an empty fragment / never emit IN ()).
-  if (options?.scopeAgentKeys !== undefined && options.scopeAgentKeys.length > 0) {
-    fragments.push(buildAgentMembershipFragment(options.scopeAgentKeys));
-  }
-
-  if (fragments.length === 0) {
-    return Prisma.empty;
-  }
-  // Prisma.join wraps each fragment with the separator; prefix WHERE so the
-  // outer template doesn't need a sentinel `WHERE 1=1`.
-  return Prisma.join(fragments, " AND ", "WHERE ");
-}
-
-// Escape ILIKE wildcards in user input so a literal `%` in the query does NOT
-// match arbitrary content. PG default escape char is backslash; we double the
-// percent/underscore/backslash chars themselves.
-function escapeLikePattern(input: string): string {
-  return input.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
-}
-
 function getSortFragment(sort: OutcomeSortToken): Prisma.Sql {
   // Each branch hard-codes the validated literal — no user input reaches the
   // raw fragment. The id tiebreaker ensures pagination stability when the
@@ -1904,14 +1237,6 @@ function truncateLesson(lesson: string | null): string | null {
   if (lesson.length <= LESSON_TRUNCATE_LENGTH) return lesson;
   // Append ellipsis sentinel so the FE can render "show full" affordance.
   return `${lesson.slice(0, LESSON_TRUNCATE_LENGTH)}…`;
-}
-
-function cellKey(confidence: string | null, metric_pass: boolean | null): string {
-  // Stable composite key for the cross-tab Map lookup. Use distinct tokens for
-  // null vs. boolean values so they cannot collide ('true' vs the string 'true').
-  const conf = confidence === null ? "_null_" : confidence;
-  const mp = metric_pass === null ? "_null_" : metric_pass ? "true" : "false";
-  return `${conf}|${mp}`;
 }
 
 function failWithDb(
