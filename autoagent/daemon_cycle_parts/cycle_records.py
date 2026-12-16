@@ -1,8 +1,8 @@
 """The records the cycle's own steps hand around: the spend ledger of one cycle with its
 unlimited-agents sentinel and ceiling parse, and the result records of the floor
 terminalization, the single-proposal regen, the timeout back-off, the regression gate, the
-confound watch and graduation. Shapes and the ledger's own arithmetic only: the steps that fill
-them stay in daemon_cycle.py.
+confound watch and graduation, and the exit codes `_main` returns. Shapes and the ledger's own
+arithmetic only: the steps that fill them stay in daemon_cycle.py.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
 an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
+from enum import IntEnum
 from typing import Literal, NamedTuple
 
 
@@ -149,3 +150,35 @@ class GraduationExpectation(NamedTuple):
 
     diff_sha256: str
     text_sha256: str
+
+
+class ExitCode(IntEnum):
+    """Named non-zero `_main` exit codes, one per loud-fail its caller tells apart."""
+
+    # systemic zero-output regression — the launchd wrapper never sees a clean 0
+    CYCLE_REGRESSION = 6
+    # PG fault in the auth-mislabel backfill — distinct from a generation regression
+    BACKFILL_PG = 7
+    # parked-pattern guard failed (read, input or write) — empty stdout, nothing applies
+    PARKED_GUARD_FAILURE = 8
+    # rejected daemon-config.json tier knob or budget, or an unusable file — the cycle
+    # would otherwise run on defaults the operator did not choose
+    DAEMON_CONFIG_INVALID = 9
+    # unadjudicated backfill deferred: sandbox DB, unreadable ps listing, live cycle, label absent
+    BACKFILL_DEFERRED = 10
+    # unadjudicated backfill caller holds no .apply-lock in the mode's ancestor chain
+    BACKFILL_LOCK_NOT_HELD = 11
+    # credential outage (cost guard 'infra_fault') — wins over CYCLE_REGRESSION, its consequence
+    AUTH_OUTAGE = 12
+    # unadjudicated backfill committed but its completion record or marker removal failed
+    BACKFILL_RECORD_FAILED = 13
+    # --aa-start refused, nothing written — the stderr line names the AA.REFUSAL cause
+    AA_START_REFUSED = 14
+    # writing cycle refused before any stage — the code tree is not its install
+    CYCLE_INSTALL_REFUSED = 15
+    # --aa-invalidate refused, nothing written — the stderr line names the AA.REFUSAL cause
+    AA_INVALIDATION_REFUSED = 16
+    # --aa-invalidate on the open start without --confirm-open-aa, nothing written — irreversible
+    AA_INVALIDATION_UNCONFIRMED = 17
+    # --approve-trial refused, nothing written — the stderr line names why
+    TRIAL_APPROVAL_REFUSED = 18

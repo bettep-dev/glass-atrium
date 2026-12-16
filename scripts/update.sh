@@ -3170,7 +3170,7 @@ update_backfill_target_override() {
   fi
 }
 
-# One named line per backfill exit code (autoagent/daemon_cycle.py → ExitCode).
+# One named line per backfill exit code (autoagent/daemon_cycle_parts/cycle_records.py → ExitCode).
 update_log_backfill_rc() {
   local rc="$1" retry="the re-arm marker stays and the daemon cycle retries it (update continues)"
   case "${rc}" in

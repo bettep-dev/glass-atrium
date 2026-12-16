@@ -1,5 +1,6 @@
 """The daemon cycle's record types: an intake pattern, a generated proposal, a pre-verify verdict and
-the report row that joins them, with the classification and approval-tier literals.
+the report row that joins them, with the classification and approval-tier literals and the empty
+proposal a skipped generation stands for.
 
 Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
 an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 
@@ -214,3 +216,16 @@ class PatchResult:
     # bound candidate's pre-registration body — plain dicts only (asdict: NamedTuple → array)
     # written by the push with the proposal, one transaction
     preregistration_payload: dict | None = None
+
+
+def _get_skipped_proposal(target_file: Path, rationale: str) -> PatchProposal:
+    """An empty proposal no generator call authored."""
+    return PatchProposal(
+        target_file=str(target_file),
+        rationale=rationale,
+        proposed_diff="",
+        touched_frontmatter=False,
+        estimated_added_lines=0,
+        raw_response="",
+        parse_mode="skipped",
+    )

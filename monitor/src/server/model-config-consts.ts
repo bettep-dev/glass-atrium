@@ -524,7 +524,7 @@ function isTierFileValueAccepted(def: TierDomainDef, raw: string): boolean {
  * A value the PUT accepts, 'inherit' aside → in effect.
  * Anything else → rejected.
  * 'inherit' → rejected too: the PUT removes the key for it → never a valid file value.
- * A rejected knob stops every daemon cycle (autoagent/daemon_cycle.py → ExitCode.DAEMON_CONFIG_INVALID); a rejected cycle ceiling instead fails closed to 0.00, so every agent waits.
+ * A rejected knob stops every daemon cycle (autoagent/daemon_cycle_parts/cycle_records.py → ExitCode.DAEMON_CONFIG_INVALID); a rejected cycle ceiling instead fails closed to 0.00, so every agent waits.
  */
 export function getTierFileValue(def: TierDomainDef, raw: unknown): TierFileValue {
   if (raw === undefined || raw === null || raw === "") {
