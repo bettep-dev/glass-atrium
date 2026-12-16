@@ -132,7 +132,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 
 | Kind | Format | Scope | Consumption |
 |------|------|------|------|
-| **A — RGB-triplet** | `R G B` (no alpha) | every colour and surface in §3.1 (23). Of those, 12 are mapped in Tailwind `theme.extend.colors` (surface · elev · sunken · line · ink · dim · faint · accent · crit · warn · ok · info) | `rgb(var(--ink) / α)` · Tailwind `bg-elev` etc. |
+| **A — RGB-triplet** | `R G B` (no alpha) | every colour and surface in §3.1 (28). Of those, 12 are mapped in Tailwind `theme.extend.colors` (surface · elev · sunken · line · ink · dim · faint · accent · crit · warn · ok · info) | `rgb(var(--ink) / α)` · Tailwind `bg-elev` etc. |
 | **B — complete literal** | length · scalar · box-shadow · z-index | the block below + the shadows in §3.2 | `var(--fs-meta)` as is (no alpha composition) |
 
 ```css
@@ -911,7 +911,7 @@ Every monitor design or implementation task satisfies the items below.
 
 **Colour · severity**
 - [ ] severity = glyph + colour + word. Tone goes on the glyph only — not on a shell, stripe, fill or border (the exceptions are exactly the §4.2 allowed exceptions and the finders' allowed-hit lists). The §4.2 finders 1 · 1b · 2 · 3 return allowed hits only.
-- [ ] Accent goes only on links and the focus ring; selected and current marks are ink (§12.4) · one fact, one place per view (§12.7).
+- [ ] Accent never paints link text or the focus ring (§4.4): links are ink, the ring is `--focus-ring`; selected and current marks are ink (§12.4) · one fact, one place per view (§12.7).
 - [ ] No severity element on glass/blur · `--cat-*` only for categories (charts), cat-2/4 never as text · focus is `--focus-ring` (not `--accent`).
 
 **Glass · depth**
@@ -1088,7 +1088,7 @@ Every monitor design or implementation task satisfies the items below.
   - selected row = sunken fill + checked checkbox (multi-select tables); opened row (drawer open) = sunken fill + `aria-current="true"` + the drawer itself as the cue; a ledger with both states takes the `--tint-row-*` ladder (§7.5); hover stays `--sunken`;
   - nav current item = `--tint-select` + ink + 500 (§7.7); hover `--sunken` + ink;
   - selected segment / tab / current page = §12.3 and §12.6.
-- Accent marks text links and the focus ring only; selected and current marks use strong ink.
+- Accent never paints link text or the focus ring (§4.4): links are ink, the ring is `--focus-ring`. Selected and current marks use strong ink.
 - Status by colour alone is forbidden: a tone always rides a glyph + word; a bare coloured dot is never a status.
 
 ### 12.5 States — empty, loading, error
@@ -1110,7 +1110,7 @@ Every monitor design or implementation task satisfies the items below.
 - `th`: sentence case, 13/500 dim.
 - **Group header** (`TableCell kind="group-header"`, a `role="heading"` cell): 600, 12 above and 4 below — one kind, one look on every screen.
 - **Sort**: the sorted column shows an up/down arrow + `aria-sort`; other sortable columns a two-way icon; a separate "Sort" trigger only where no column carries the key.
-- **Numbers**: right-aligned, sans `tnum`; a unit attaches to its number (`148,203 runs`, Korean `148,203회`).
+- **Numbers**: right-aligned, sans `tnum`; a unit attaches to its number (`148,203 runs`).
 - **Cells**: a status column only where status varies; an empty cell reads `None` in faint ink, never blank.
   - Exception: a cell whose group heading fixes its value for every row in that group stays visually empty, with `None` in sr-only text; a `None` that varies by row stays faint `None`.
 - **Fixtures**: test and screenshot data mix long names, empty values and 1,000+ numbers.
