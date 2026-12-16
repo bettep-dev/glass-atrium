@@ -57,6 +57,23 @@ import {
   loadDocRowsByIds,
   loadLatestSuccessorId,
 } from "../clauded-docs/row-reads.js";
+import {
+  type FolderLinkRow,
+  type GroupMemberRow,
+  type SingleMemberRow,
+  type UpdatedOrderRow,
+  assignDisplayOrder,
+  clearFolder,
+  clearFolderForMembers,
+  findGroupMembers,
+  findSingleMemberGroups,
+  getSourceFolderIds,
+  loadFolderLinks,
+  loadFolderLinksOfPair,
+  loadGroupMemberIds,
+  moveToFolder,
+  setFolderForMembers,
+} from "../clauded-docs/group-writes.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
 import { stripIllegalControlChars } from "../clauded-docs/control-chars.js";
 import { validateHtmlStructure, type DiagramNotice } from "../clauded-docs/html-validator.js";
@@ -3510,12 +3527,7 @@ async function handleGroupCreate(
 
   let updatedRows: Array<{ id: bigint }>;
   try {
-    updatedRows = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      UPDATE monitor.documents
-      SET folder_id = ${rootId}
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-      RETURNING id
-    `;
+    updatedRows = await setFolderForMembers(prisma, rootId, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST)", error);
   }
@@ -3540,26 +3552,6 @@ async function handleGroupCreate(
   };
 }
 
-interface GroupMemberRow {
-  id: bigint;
-  folder_id: bigint | null;
-}
-
-/** The named documents that exist, newest first (created_at DESC, id DESC). */
-async function findGroupMembers(prisma: ReturnType<typeof getPrisma>, memberIds: bigint[]): Promise<GroupMemberRow[]> {
-  return prisma.$queryRaw<GroupMemberRow[]>`
-    SELECT id, folder_id FROM monitor.documents
-    WHERE id = ANY(${memberIds}::bigint[])
-    ORDER BY created_at DESC, id DESC
-  `;
-}
-
-/** Distinct prior groups of the members, the new root's own group excluded. */
-function getSourceFolderIds(members: GroupMemberRow[], rootId: bigint): number[] {
-  const folderIds = members.map((r) => r.folder_id).filter((fid): fid is bigint => fid !== null && fid !== rootId);
-  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
-}
-
 // POST /api/clauded-docs/ungroup
 //
 // NULLs folder_id for member_ids (partial ungroup of a group allowed). 1-member
@@ -3580,17 +3572,10 @@ async function handleUngroup(
   const prisma = getPrisma();
   // Collect source folder_ids (the auto-ungroup trigger's check targets) and
   // verify existence in the same query (404 on any missing id).
-  interface SourceFolderRow {
-    id: bigint;
-    folder_id: bigint | null;
-  }
-  let sourceRows: SourceFolderRow[];
+  let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await prisma.$queryRaw<SourceFolderRow[]>`
-      SELECT id, folder_id FROM monitor.documents
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-    `;
+    sourceRows = await loadFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -3616,18 +3601,10 @@ async function handleUngroup(
   );
 
   // Main UPDATE — NULL the folder_id.
-  interface UpdatedRow {
-    id: bigint;
-  }
-  let updatedRows: UpdatedRow[];
+  let updatedRows: Array<{ id: bigint }>;
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    updatedRows = await prisma.$queryRaw<UpdatedRow[]>`
-      UPDATE monitor.documents
-      SET folder_id = NULL
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-      RETURNING id
-    `;
+    updatedRows = await clearFolderForMembers(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST main-update)", error);
   }
@@ -3689,16 +3666,9 @@ async function handleMoveGroup(
   const prisma = getPrisma();
 
   // Verify both rows (:id source + target destination) exist in one query.
-  interface ProbeRow {
-    id: bigint;
-    folder_id: bigint | null;
-  }
-  let probeRows: ProbeRow[];
+  let probeRows: FolderLinkRow[];
   try {
-    probeRows = await prisma.$queryRaw<ProbeRow[]>`
-      SELECT id, folder_id FROM monitor.documents
-      WHERE id IN (${BigInt(id)}, ${BigInt(targetRootId)})
-    `;
+    probeRows = await loadFolderLinksOfPair(prisma, id, targetRootId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
   }
@@ -3725,11 +3695,7 @@ async function handleMoveGroup(
 
   // Main UPDATE — move the single row's folder_id.
   try {
-    await prisma.$executeRaw`
-      UPDATE monitor.documents
-      SET folder_id = ${BigInt(targetRootId)}
-      WHERE id = ${BigInt(id)}
-    `;
+    await moveToFolder(prisma, id, targetRootId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH update)", error);
   }
@@ -3794,15 +3760,9 @@ async function handleReorderGroup(
   const prisma = getPrisma();
 
   // 1) Fetch the group's actual members (folder_id == rootId).
-  interface MemberRow {
-    id: bigint;
-  }
-  let memberRows: MemberRow[];
+  let memberRows: Array<{ id: bigint }>;
   try {
-    memberRows = await prisma.$queryRaw<MemberRow[]>`
-      SELECT id FROM monitor.documents
-      WHERE folder_id = ${BigInt(rootId)}
-    `;
+    memberRows = await loadGroupMemberIds(prisma, rootId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group/:rootId/reorder (PATCH member-fetch)", error);
   }
@@ -3832,28 +3792,11 @@ async function handleReorderGroup(
     });
   }
 
-  // 3) Single-statement CTE — unnest (id, ordinal), bulk-assign display_order.
-  //    WITH ORDINALITY is 1-based → adjust to 0-based (ord - 1). The
-  //    folder_id = rootId re-check guards against a post-validation race.
+  // 3) Bulk-assign display_order = array index in one statement (assignDisplayOrder).
   const orderedBigints = orderedIds.map((id) => BigInt(id));
-  interface UpdatedOrderRow {
-    id: bigint;
-    display_order: number;
-  }
   let updatedRows: UpdatedOrderRow[];
   try {
-    updatedRows = await prisma.$queryRaw<UpdatedOrderRow[]>`
-      WITH desired AS (
-        SELECT t.id AS member_id, (t.ord - 1)::int AS new_order
-        FROM unnest(${orderedBigints}::bigint[]) WITH ORDINALITY AS t(id, ord)
-      )
-      UPDATE monitor.documents d
-      SET display_order = desired.new_order
-      FROM desired
-      WHERE d.id = desired.member_id
-        AND d.folder_id = ${BigInt(rootId)}
-      RETURNING d.id, d.display_order
-    `;
+    updatedRows = await assignDisplayOrder(prisma, rootId, orderedBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group/:rootId/reorder (PATCH update)", error);
   }
@@ -3897,21 +3840,9 @@ async function applyAutoUngroupForFolders(
 ): Promise<number[]> {
   if (folderIds.length === 0) return [];
   const folderIdBigints = folderIds.map((fid) => BigInt(fid));
-  // Identify 1-member groups (GROUP BY folder_id HAVING COUNT(*) = 1) and pull
-  // each group's sole member id.
-  interface SingleMemberRow {
-    folder_id: bigint;
-    sole_member_id: bigint;
-  }
   let singleMemberRows: SingleMemberRow[];
   try {
-    singleMemberRows = await prisma.$queryRaw<SingleMemberRow[]>`
-      SELECT folder_id, MIN(id) AS sole_member_id
-      FROM monitor.documents
-      WHERE folder_id = ANY(${folderIdBigints}::bigint[])
-      GROUP BY folder_id
-      HAVING COUNT(*) = 1
-    `;
+    singleMemberRows = await findSingleMemberGroups(prisma, folderIdBigints);
   } catch (error) {
     request.log.warn(
       { err: error, folder_ids: folderIds },
@@ -3926,11 +3857,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await prisma.$executeRaw`
-      UPDATE monitor.documents
-      SET folder_id = NULL
-      WHERE id = ANY(${soleMemberBigints}::bigint[])
-    `;
+    await clearFolder(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },
