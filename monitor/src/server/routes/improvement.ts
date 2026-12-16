@@ -46,6 +46,10 @@ import {
   parsePreVerifyAxes,
   runApplyScript,
 } from "../improvement/apply-script.js";
+import { loadCorpusAudits } from "../improvement/corpus-audits.js";
+import { loadCorrectionSignals } from "../improvement/correction-signals.js";
+import { loadLoopEvents } from "../improvement/loop-events.js";
+import { toBareWhere } from "../improvement/membership-where.js";
 import {
   RESTORE_EXIT_FAILED,
   RESTORE_EXIT_OK,
@@ -57,11 +61,8 @@ import { getMonitorPort } from "../monitor-port.js";
 import { TASK_TYPES } from "../task-types.js";
 import type {
   ApproveProposalResponse,
-  CorrectionSignalAgreement,
-  CorrectionSignalRow,
   ImprovementConfidenceDistribution,
   ImprovementConfidenceTierBucket,
-  ImprovementCorpusAuditRow,
   ImprovementCorpusAuditsResponse,
   ImprovementCorrectionSignalsResponse,
   ImprovementCtmEpmBuckets,
@@ -74,8 +75,6 @@ import type {
   ImprovementLearningLogRow,
   ImprovementParkedPatternRow,
   ImprovementLearningLogStatusBucket,
-  ImprovementLoopEventResultBucket,
-  ImprovementLoopEventRow,
   ImprovementLoopEventsResponse,
   ImprovementMutationErrorBody,
   ImprovementOutcomeSummary,
@@ -603,52 +602,6 @@ const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 // tokens: a skip reason added upstream then books as infra, which is what it is, instead
 // of silently inflating the quality count.
 const HAIKU_OK_LIKE = "ok%";
-
-interface LoopEventDbRow {
-  id: bigint;
-  event_ts: Date;
-  agent: string;
-  rice: number | null; // ::float8 cast (NULL preserved)
-  eval_result: string;
-  changes_added: number;
-  changes_removed: number;
-}
-
-interface LoopEventResultDbRow {
-  eval_result: string;
-  count: bigint;
-}
-
-interface LoopEventAggDbRow {
-  total: bigint;
-  latest_event_ts: Date | null;
-}
-
-// cycle_date / latest_cycle_date arrive pre-rendered as text: a DATE carries no
-// timezone, so letting the driver hand back a local-midnight Date would shift the
-// day across the UTC boundary on any non-UTC host.
-interface CorpusAuditDbRow {
-  id: bigint;
-  cycle_date: string;
-  word_count: number;
-  token_estimate: number;
-  file_count: number;
-  seeded_threshold: number;
-  gate_pass_count: number;
-  gate_trip_count: number;
-  gate_total_count: number;
-  trend_delta: number | null;
-  trend_alert: boolean;
-  absolute_alert: boolean;
-  compliance_rate: number | null;
-  override_rate: number | null;
-  indexed_at: Date;
-}
-
-interface CorpusAuditAggDbRow {
-  total: bigint;
-  latest_cycle_date: string | null;
-}
 
 export async function registerImprovementRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/improvement", handleImprovement);
@@ -1626,54 +1579,15 @@ async function handleLoopEvents(
 
   const prisma = getPrisma();
   try {
-    // T10 — registry-membership gate (columnRef default `agent`). All three
-    // loop-events queries are no-WHERE, so the bare fragment is prefixed with its
-    // own WHERE (omitted on an empty registry — fail-open). Gated consistently
-    // (agg + result-distribution + event-list) so the KPI totals agree with the
-    // registry-scoped event list. AutoagentLoopEvent.agent is NOT NULL.
     const canonicalKeys = await loadCanonicalAgentKeys();
-    const agentFragment = buildAgentMembershipFragment(canonicalKeys);
-    const agentWhere = toBareWhere(agentFragment);
-
-    const [aggRows, resultRows, eventRows] = await Promise.all([
-      prisma.$queryRaw<LoopEventAggDbRow[]>`
-        SELECT COUNT(*)::bigint AS total, MAX(event_ts) AS latest_event_ts
-        FROM core.autoagent_loop_events
-        ${agentWhere}
-      `,
-      prisma.$queryRaw<LoopEventResultDbRow[]>`
-        SELECT eval_result, COUNT(*)::bigint AS count
-        FROM core.autoagent_loop_events
-        ${agentWhere}
-        GROUP BY eval_result
-        ORDER BY count DESC
-      `,
-      // rice (Decimal) cast ::float8 → plain number | null on the raw map.
-      // id DESC tie-breaks a shared event_ts — eval_result is part of the census key,
-      // so one agent stamps a row per result at a single cycle instant and event_ts
-      // alone leaves their order to the scan. id, not inserted_at: the migration's `DEFAULT now()`
-      // stamps every pre-existing row with the one migration instant, so
-      // inserted_at carries no ordering for them and id is their only history.
-      prisma.$queryRaw<LoopEventDbRow[]>`
-        SELECT id, event_ts, agent, rice::float8 AS rice, eval_result, changes_added, changes_removed
-        FROM core.autoagent_loop_events
-        ${agentWhere}
-        ORDER BY event_ts DESC, id DESC
-        LIMIT ${limit}
-      `,
-    ]);
-
-    const aggRow = aggRows[0];
-    const events = eventRows.map(rowToLoopEventSummary);
+    const loopEvents = await loadLoopEvents(prisma, limit, canonicalKeys);
     const payload: ImprovementLoopEventsResponse = {
       fetched_at: new Date().toISOString(),
-      total_events: aggRow === undefined ? 0 : bigintToNumber(aggRow.total),
-      returned: events.length,
-      result_distribution: resultRows.map(rowToLoopEventResultBucket),
-      latest_event_ts: aggRow === undefined || aggRow.latest_event_ts === null
-        ? null
-        : aggRow.latest_event_ts.toISOString(),
-      events,
+      total_events: loopEvents.totalEvents,
+      returned: loopEvents.events.length,
+      result_distribution: loopEvents.resultDistribution,
+      latest_event_ts: loopEvents.latestEventTs,
+      events: loopEvents.events,
     };
 
     request.log.info(
@@ -1704,37 +1618,13 @@ async function handleCorpusAudits(
 
   const prisma = getPrisma();
   try {
-    const [aggRows, auditRows] = await Promise.all([
-      prisma.$queryRaw<CorpusAuditAggDbRow[]>`
-        SELECT COUNT(*)::bigint AS total,
-               to_char(MAX(cycle_date), 'YYYY-MM-DD') AS latest_cycle_date
-        FROM core.autoagent_corpus_audits
-      `,
-      // compliance_rate / override_rate are REAL and stay nullable end to end —
-      // a null is insufficient data, never a measured zero.
-      prisma.$queryRaw<CorpusAuditDbRow[]>`
-        SELECT id,
-               to_char(cycle_date, 'YYYY-MM-DD') AS cycle_date,
-               word_count, token_estimate, file_count, seeded_threshold,
-               gate_pass_count, gate_trip_count, gate_total_count,
-               trend_delta, trend_alert, absolute_alert,
-               compliance_rate::float8 AS compliance_rate,
-               override_rate::float8 AS override_rate,
-               indexed_at
-        FROM core.autoagent_corpus_audits
-        ORDER BY cycle_date DESC
-        LIMIT ${limit}
-      `,
-    ]);
-
-    const aggRow = aggRows[0];
-    const audits = auditRows.map(rowToCorpusAudit);
+    const corpusAudits = await loadCorpusAudits(prisma, limit);
     const payload: ImprovementCorpusAuditsResponse = {
       fetched_at: new Date().toISOString(),
-      total_audits: aggRow === undefined ? 0 : bigintToNumber(aggRow.total),
-      returned: audits.length,
-      latest_cycle_date: aggRow === undefined ? null : aggRow.latest_cycle_date,
-      audits,
+      total_audits: corpusAudits.totalAudits,
+      returned: corpusAudits.audits.length,
+      latest_cycle_date: corpusAudits.latestCycleDate,
+      audits: corpusAudits.audits,
     };
 
     request.log.info(
@@ -1745,28 +1635,6 @@ async function handleCorpusAudits(
   } catch (error) {
     return failWithDb(request, reply, "/api/improvement/corpus-audits", error);
   }
-}
-
-interface CorrectionSignalAggDbRow {
-  total: bigint;
-  both_matched: bigint;
-  stage1_only: bigint;
-  stage2_only: bigint;
-  neither_matched: bigint;
-  revision_delta_sum: bigint;
-  // MAX over an integer column → integer; COALESCE(...,0) removes the null.
-  revision_delta_max: number;
-  latest_event_ts: Date | null;
-}
-
-interface CorrectionSignalDbRow {
-  id: bigint;
-  event_ts: Date;
-  task_type: string;
-  stage1_matched: boolean;
-  stage2_matched: boolean;
-  final_detected: boolean;
-  revision_count_delta: number;
 }
 
 // Surfaces core.correction_signals — the orphaned detection-quality table. The
@@ -1786,52 +1654,16 @@ async function handleCorrectionSignals(
 
   const prisma = getPrisma();
   try {
-    const [aggRows, signalRows] = await Promise.all([
-      prisma.$queryRaw<CorrectionSignalAggDbRow[]>`
-        SELECT
-          COUNT(*)::bigint                                                      AS total,
-          COUNT(*) FILTER (WHERE stage1_matched AND stage2_matched)::bigint     AS both_matched,
-          COUNT(*) FILTER (WHERE stage1_matched AND NOT stage2_matched)::bigint AS stage1_only,
-          COUNT(*) FILTER (WHERE NOT stage1_matched AND stage2_matched)::bigint AS stage2_only,
-          COUNT(*) FILTER (WHERE NOT stage1_matched AND NOT stage2_matched)::bigint AS neither_matched,
-          COALESCE(SUM(revision_count_delta), 0)::bigint                        AS revision_delta_sum,
-          COALESCE(MAX(revision_count_delta), 0)::int                           AS revision_delta_max,
-          MAX(event_ts)                                                         AS latest_event_ts
-        FROM core.correction_signals
-      `,
-      prisma.$queryRaw<CorrectionSignalDbRow[]>`
-        SELECT id, event_ts, task_type, stage1_matched, stage2_matched, final_detected, revision_count_delta
-        FROM core.correction_signals
-        ORDER BY event_ts DESC, id DESC
-        LIMIT ${limit}
-      `,
-    ]);
-
-    const agg = aggRows[0];
-    const both = agg === undefined ? 0 : bigintToNumber(agg.both_matched);
-    const neither = agg === undefined ? 0 : bigintToNumber(agg.neither_matched);
-    const agreement: CorrectionSignalAgreement = {
-      both_matched: both,
-      stage1_only: agg === undefined ? 0 : bigintToNumber(agg.stage1_only),
-      stage2_only: agg === undefined ? 0 : bigintToNumber(agg.stage2_only),
-      neither_matched: neither,
-      agreement_count: both + neither,
-      total: agg === undefined ? 0 : bigintToNumber(agg.total),
-    };
-
-    const signals = signalRows.map(rowToCorrectionSignal);
+    const correctionSignals = await loadCorrectionSignals(prisma, limit);
     const payload: ImprovementCorrectionSignalsResponse = {
       fetched_at: new Date().toISOString(),
-      total_signals: agreement.total,
-      agreement,
-      revision_delta_sum: agg === undefined ? 0 : bigintToNumber(agg.revision_delta_sum),
-      revision_delta_max: agg === undefined ? 0 : agg.revision_delta_max,
-      latest_event_ts:
-        agg === undefined || agg.latest_event_ts === null
-          ? null
-          : agg.latest_event_ts.toISOString(),
-      returned: signals.length,
-      signals,
+      total_signals: correctionSignals.agreement.total,
+      agreement: correctionSignals.agreement,
+      revision_delta_sum: correctionSignals.revisionDeltaSum,
+      revision_delta_max: correctionSignals.revisionDeltaMax,
+      latest_event_ts: correctionSignals.latestEventTs,
+      returned: correctionSignals.signals.length,
+      signals: correctionSignals.signals,
     };
 
     request.log.info(
@@ -1842,18 +1674,6 @@ async function handleCorrectionSignals(
   } catch (error) {
     return failWithDb(request, reply, "/api/improvement/correction-signals", error);
   }
-}
-
-function rowToCorrectionSignal(row: CorrectionSignalDbRow): CorrectionSignalRow {
-  return {
-    id: bigintToNumber(row.id),
-    event_ts: row.event_ts.toISOString(),
-    task_type: row.task_type,
-    stage1_matched: row.stage1_matched,
-    stage2_matched: row.stage2_matched,
-    final_detected: row.final_detected,
-    revision_count_delta: row.revision_count_delta,
-  };
 }
 
 // POST /api/improvement/:id/approve
@@ -2434,15 +2254,6 @@ function pushMembershipFragment(
   }
 }
 
-// Turns a bare membership fragment into a full WHERE clause, or a no-op when
-// the fragment is empty (fail-open on an empty registry — never emit a bare
-// `WHERE`). Shared by the no-WHERE-base queries (handleImprovementStats,
-// handleLearningLog, handleLoopEvents), whose ternary was previously
-// duplicated verbatim at each call site.
-function toBareWhere(fragment: Prisma.Sql): Prisma.Sql {
-  return fragment === Prisma.empty ? Prisma.empty : Prisma.sql`WHERE ${fragment}`;
-}
-
 function buildProposalWhere(
   windowDays: number,
   tier: ImprovementTier | null,
@@ -2950,47 +2761,6 @@ function rowToLearningLogStatusBucket(
   return {
     status: row.status,
     approval_tier: row.approval_tier,
-    count: bigintToNumber(row.count),
-  };
-}
-
-function rowToLoopEventSummary(row: LoopEventDbRow): ImprovementLoopEventRow {
-  return {
-    id: bigintToNumber(row.id),
-    event_ts: row.event_ts.toISOString(),
-    agent: row.agent,
-    rice: row.rice,
-    eval_result: row.eval_result,
-    changes_added: row.changes_added,
-    changes_removed: row.changes_removed,
-  };
-}
-
-function rowToCorpusAudit(row: CorpusAuditDbRow): ImprovementCorpusAuditRow {
-  return {
-    id: bigintToNumber(row.id),
-    cycle_date: row.cycle_date,
-    word_count: row.word_count,
-    token_estimate: row.token_estimate,
-    file_count: row.file_count,
-    seeded_threshold: row.seeded_threshold,
-    gate_pass_count: row.gate_pass_count,
-    gate_trip_count: row.gate_trip_count,
-    gate_total_count: row.gate_total_count,
-    trend_delta: row.trend_delta,
-    trend_alert: row.trend_alert,
-    absolute_alert: row.absolute_alert,
-    compliance_rate: row.compliance_rate,
-    override_rate: row.override_rate,
-    indexed_at: row.indexed_at.toISOString(),
-  };
-}
-
-function rowToLoopEventResultBucket(
-  row: LoopEventResultDbRow,
-): ImprovementLoopEventResultBucket {
-  return {
-    eval_result: row.eval_result,
     count: bigintToNumber(row.count),
   };
 }
