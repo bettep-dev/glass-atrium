@@ -34,6 +34,14 @@ import { getMonitorPort } from "../monitor-port.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
+import {
+  ALLOWED_AUDIENCES,
+  HIDDEN_AUDIENCE_SQL,
+  computeResponseAudience,
+  exposureForFormat,
+  normalizeAudience,
+} from "../clauded-docs/audience.js";
+import { ALLOWED_FORMATS, formatFromPath, plainExtensionFor } from "../clauded-docs/format.js";
 import { extractIndexableText } from "../clauded-docs/indexable-text.js";
 import {
   type ExportFormatToken,
@@ -53,7 +61,6 @@ import {
   getHtmlRoot,
   isTargetExistsError,
   pathExists,
-  type PlainExtensionToken,
   readFileUtf8,
   removeFileIfExists,
   sha256Hex,
@@ -99,12 +106,6 @@ import type {
   UngroupClaudedDocsResponse,
   UpdateClaudedDocBody,
 } from "../types/clauded-docs.js";
-
-// format derives directly from which body field is provided; audience is a 2-value exposure bit.
-
-const ALLOWED_FORMATS: ReadonlySet<DocFormatToken> = new Set<DocFormatToken>([
-  "html", "md", "yaml", "json", "txt",
-]);
 
 // Work stages in screen order. The last one is terminal — the only transition that cascades.
 export const DOC_STAGES: readonly DocStageLiteral[] = [
@@ -222,56 +223,6 @@ export function getLastStatusModel(
   if (!isStatusAction(parsed.doc_status, existing)) return existing.last_status_model;
   return parsed.last_status_model ?? null;
 }
-
-// SQL mirror of computeResponseAudience + formatFromPath — hidden/agent-only explicit, or a
-// plain-format body with no exposing value. One copy: a divergent second one miscounts silently.
-const HIDDEN_AUDIENCE_SQL: Prisma.Sql = Prisma.sql`(
-  audience IN ('hidden', 'agent-only')
-  OR (
-    (audience IS NULL OR audience NOT IN ('exposed', 'public', 'ops'))
-    AND (html_path LIKE '%.md' OR html_path LIKE '%.yaml' OR html_path LIKE '%.yml'
-         OR html_path LIKE '%.json' OR html_path LIKE '%.txt')
-  )
-)`;
-
-/**
- * Body-kind-based default for the exposure bit.
- *   - html → 'exposed' (shown in monitor UI)
- *   - plain (md/yaml/json/txt) → 'hidden' (agent-only record)
- * An explicit caller-provided audience wins; this only supplies the default.
- */
-function exposureForFormat(format: DocFormatToken): AudienceLiteral {
-  return format === "html" ? "exposed" : "hidden";
-}
-
-/**
- * file extension → DocFormatToken, the single SoT (no `format` DB column).
- * `.yml` also reads as yaml; new writes use `.yaml`. Unknown extension →
- * 'html' fallback (legacy-row defensive).
- */
-function formatFromPath(path: string): DocFormatToken {
-  if (path.endsWith(".html")) return "html";
-  if (path.endsWith(".md")) return "md";
-  if (path.endsWith(".yaml") || path.endsWith(".yml")) return "yaml";
-  if (path.endsWith(".json")) return "json";
-  if (path.endsWith(".txt")) return "txt";
-  return "html";
-}
-
-/**
- * DocFormatToken → file extension (no leading dot). html is excluded from the
- * input because computeHtmlPath handles it; callers branch before calling.
- */
-function plainExtensionFor(format: Exclude<DocFormatToken, "html">): PlainExtensionToken {
-  return format;
-}
-
-// Allowed exposure-bit values. Invalid value → 400 (no silent fallback). Legacy
-// DB values (ops/public/agent-only) are absorbed read-side by normalizeAudience.
-const ALLOWED_AUDIENCES: ReadonlySet<AudienceLiteral> = new Set<AudienceLiteral>([
-  "exposed",
-  "hidden",
-]);
 
 // Pagination caps.
 const LIST_LIMIT_MAX = 200;
@@ -3333,39 +3284,6 @@ function extractMdIndexableText(mdBody: string): string {
     .replace(/`{1,3}/g, "")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-/**
- * Normalize a DB string | null to AudienceLiteral | null.
- * - null → null (HTML primary or legacy row)
- * - not in ALLOWED_AUDIENCES → null (defensive — absorbs future schema drift)
- * - valid value → AudienceLiteral
- */
-function normalizeAudience(raw: string | null): AudienceLiteral | null {
-  if (raw === null) return null;
-  if (!ALLOWED_AUDIENCES.has(raw as AudienceLiteral)) return null;
-  return raw as AudienceLiteral;
-}
-
-/**
- * Read-side exposure (audience) bit normalize. The DB column mixes new
- * (exposed/hidden), legacy (ops/public/agent-only), and NULL; the response
- * collapses everything to a 2-value bit:
- *   - 'exposed' | 'hidden'   → pass through
- *   - 'agent-only'           → 'hidden' (UI hidden)
- *   - 'public' | 'ops'       → 'exposed' (UI shown)
- *   - NULL / unknown         → exposureForFormat(format) (html→exposed · plain→hidden)
- *
- * Always non-null — every branch converges on exposed/hidden.
- */
-function computeResponseAudience(
-  rawAudience: string | null,
-  format: DocFormatToken,
-): AudienceLiteral {
-  if (rawAudience === "exposed" || rawAudience === "hidden") return rawAudience;
-  if (rawAudience === "agent-only") return "hidden";
-  if (rawAudience === "public" || rawAudience === "ops") return "exposed";
-  return exposureForFormat(format);
 }
 
 /**
