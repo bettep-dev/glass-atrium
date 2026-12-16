@@ -74,6 +74,19 @@ dispatch_stubs() {
   ' _ "${HOOKS}" "$1" "${STUBS}" <"${WORK}/payload.json"
 }
 
+# dispatch_stubs with the dispatcher's temp dir under ${WORK}/tmp, where a stub hook can reach its
+# result files (<TMPDIR>/ga-hook-dispatch.*/<i>.out, .err, .rc).
+dispatch_stubs_tmp() {
+  mkdir -p "${WORK}/tmp"
+  printf '%s' "$2" >"${WORK}/payload.json"
+  run --separate-stderr env TMPDIR="${WORK}/tmp" GA_PATH_GUARD="${GA}/scripts/lib/path-guard.sh" \
+    GA_HOOK_DISPATCH_BINDINGS="${WORK}/bindings.sh" bash -c '
+    source "$1/hook-utils.sh"
+    source "$1/lib/hook-dispatch.sh"
+    hook_dispatch_main "$2" "$3"
+  ' _ "${HOOKS}" "$1" "${STUBS}" <"${WORK}/payload.json"
+}
+
 BASH_PAYLOAD='{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
 POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"x"}}'
 
@@ -383,6 +396,76 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
     return 1
   }
   # the dispatcher's own trap is back in place afterwards
+  [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
+}
+
+@test "run: a lone failed hook whose result files are gone ends with the dispatcher's own message" {
+  # The work dir removed under the dispatcher, as the watcher's inherited trap once did. The hook's
+  # status could not be read back, and the dispatcher ended on `exit ""`: the shell's own error line
+  # and whatever status that shell gives a non-numeric argument.
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -rf -- "${work:?}"; fi
+done
+exit 3
+STUB
+  bindings "PreToolUse|a.sh|Bash"
+  dispatch_stubs_tmp PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "[hook-dispatch] the result files of a.sh are gone from "*"; no PreToolUse hook result could be used" ]] || {
+    echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "run: after the call, result files that are gone make a failed hook, not a block" {
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -rf -- "${work:?}"; fi
+done
+exit 3
+STUB
+  bindings "PostToolUse|a.sh|"
+  dispatch_stubs_tmp PostToolUse "${POST_PAYLOAD}"
+  [[ "${status}" -eq 1 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "[hook-dispatch] the result files of a.sh are gone from "*"; no PostToolUse hook result could be used" ]] || {
+    echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "run: a hook whose stdout file is gone is not read as a hook that said nothing" {
+  # a.sh denies on stdout with exit 0; with its stdout file gone that read as silence and the call passed
+  stub a.sh <<'STUB'
+cat >/dev/null
+source "${GA_PATH_GUARD}"
+for work in "${TMPDIR:?}"/ga-hook-dispatch.*; do
+  if ga_guard_path "${work}"; then rm -f -- "${work:?}/0.out"; fi
+done
+printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"no\"}}"
+STUB
+  stub b.sh <<<'cat >/dev/null'
+  bindings "PreToolUse|a.sh|Bash" "PreToolUse|b.sh|Bash"
+  dispatch_stubs_tmp PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "[hook-dispatch] the result files of a.sh are gone from "* ]] || {
+    echo "stderr: ${stderr}"
+    return 1
+  }
+  # the dispatcher still clears its work dir
   [[ -z "$(ls -A "${WORK}/tmp")" ]] || return 1
 }
 
