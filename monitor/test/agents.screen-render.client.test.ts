@@ -2467,6 +2467,75 @@ describe("a column head's definition sits in its card's info drawer, the head ca
   }
 });
 
+// the agent drawer has no card head → its own terms open from the ⓘ in the drawer's head (design.md §5.3 / §12.8)
+describe("the agent drawer's definitions sit behind the info button in its head, their lines carrying no hover-only title", () => {
+  const agentId = "glass-atrium-dev-react";
+  const idle = { status: "idle", data: null, error: null };
+  const ready = (rows: unknown[]) => ({ status: "ready", data: { rows }, error: null });
+  const TERMS = [
+    { label: "Why tasks failed", info: "Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)" },
+    { label: "Lifecycle avg · p95 · max", info: "avg takes in the slowest runs beyond p95, so a long tail can lift it above p95" },
+    { label: "reworks", info: "sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework" },
+    { label: "review_flag rate", info: "share of outcomes auto-flagged for review" },
+  ];
+
+  test("the drawer hands the surface its four terms, top to bottom, each sentence as it was", async () => {
+    const agent = { agent_id: agentId, agent_name: agentId, status: "active", origin: "system" };
+    const tree = await renderComponent("AgentDetailDrawer", {
+      drawerAgent: agentId, sortedAgents: [agent], summaryState: { status: "ready", data: { agents: [agent] }, error: null },
+      revisionState: idle, reviewByAgentState: idle, latencyState: idle, failureState: idle, lifecycleState: idle,
+      detailState: idle, blockedState: idle, recentState: idle, trendByAgent: null, trendDates: [], failureByAgent: null, days: 30,
+      onClose: () => undefined, onNav: () => undefined, onRetry: () => undefined, onDeleted: () => undefined,
+    });
+    const [surface] = findAtoms(tree, "DetailSurface");
+    assert.equal(surface?.props.infoLabel, undefined, "the drawer takes the shared name, holding more than one term");
+    assert.deepEqual(getInfoTerms(surface), TERMS);
+  });
+
+  const rows = [
+    {
+      name: "Why tasks failed",
+      component: "MergedBreakageSection",
+      props: { detailState: idle, blockedState: idle, days: 30, onRetry: () => undefined },
+      lines: [/Why tasks failed/],
+    },
+    {
+      name: "the lifecycle duration line",
+      component: "AgentReliabilityLifecycle",
+      props: {
+        agent: null, drawerAgent: agentId, onRetry: () => undefined,
+        lifecycleState: ready([{ agent_type: agentId, start_count: 10, completed_count: 9, avg_duration_sec: 30, p95_duration_sec: 60, max_duration_sec: 90 }]),
+      },
+      lines: [/avg .*p95 .*max/],
+    },
+    {
+      name: "reworks and review_flag rate",
+      component: "AgentQualitySignalsSection",
+      props: {
+        drawerAgent: agentId, onRetry: () => undefined,
+        revisionState: ready([{ agent: agentId, revision_bucket: "0", occurrence_count: 40 }, { agent: agentId, revision_bucket: "1", occurrence_count: 5 }]),
+        reviewByAgentState: ready([{ agent: agentId, review_flagged_count: 10, total_count: 40 }]),
+      },
+      lines: [/reworks/, /review_flag rate/],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const tree = await renderComponent(row.component, row.props);
+      for (const line of row.lines) {
+        // every node that draws the line, from the block down to the line itself
+        const drawn = findNodes(tree, (n) => line.test(collectText(n).replace(/\s+/g, " ")));
+        assert.ok(drawn.length > 0, `${line}: the line renders`);
+        const titled = drawn.filter((n) => typeof n.props?.title === "string" && n.props.title !== "");
+        assert.deepEqual(titled.map((n) => n.props.title), [], `${line}: no hover-only definition on the line`);
+      }
+      const sentences = TERMS.map((term) => term.info);
+      const moved = findNodes(tree, (n) => sentences.includes(String(n.props?.title)));
+      assert.equal(moved.length, 0, "no moved sentence is left on a hover");
+    });
+  }
+});
+
 // More rows than the S slot holds, so each paired card has a remainder for its foot.
 function getLifecycleRows(count: number): Record<string, unknown>[] {
   return Array.from({ length: count }, (_, i) => ({ agent_type: `glass-atrium-dev-${i}`, start_count: 40 - i, stop_count: 4, completed_count: 3, p95_duration_sec: 60 }));

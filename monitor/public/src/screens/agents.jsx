@@ -167,6 +167,20 @@ const LIFECYCLE_TERMS = [
   { label: 'Finished', info: 'completed outcome count (finished normally)' },
   { label: 'Unfinished', info: NOTE.UNFINISHED },
 ];
+// The agent drawer's own terms, top to bottom (Reliability, then Quality) → the ⓘ in the drawer's head, the lines they
+// explain carrying no hover-only title.
+const AGENT_DRAWER_TERMS = [
+  {
+    label: 'Why tasks failed',
+    info: "Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)",
+  },
+  { label: 'Lifecycle avg · p95 · max', info: 'avg takes in the slowest runs beyond p95, so a long tail can lift it above p95' },
+  {
+    label: 'reworks',
+    info: 'sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework',
+  },
+  { label: 'review_flag rate', info: 'share of outcomes auto-flagged for review' },
+];
 
 // 'unknown' / 'subagent_stop_missing' — the non-actionable agent ID group (visually separated in radar / rows).
 const NON_ACTIONABLE_AGENT_IDS = new Set([UNKNOWN_AGENT_ID, SYNTHETIC_SENTINEL_AGENT_ID]);
@@ -1384,6 +1398,7 @@ function AgentDetailDrawer({
       title={title}
       sub={sub}
       nav={confirming ? undefined : { onPrev: () => onNav('prev'), onNext: () => onNav('next'), hasPrev, hasNext }}
+      info={confirming ? undefined : <StatNotes stats={AGENT_DRAWER_TERMS}/>}
       footer={footer}>
       {confirming ? (
         <AgentDeleteConfirmPanel
@@ -1733,13 +1748,8 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
         <DrawerInfoRow
           label="reworks"
           value={`${formatIntAg(entry.buckets.weightedRevisions)} in ${formatIntAg(entry.totalRevisions)} runs (avg ${formatDecimalAg(entry.avgRevision)})`}
-          title="sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework"
         />
-        <DrawerInfoRow
-          label="review_flag rate"
-          value={flagPct}
-          title="share of outcomes auto-flagged for review"
-        />
+        <DrawerInfoRow label="review_flag rate" value={flagPct}/>
         {/* review_flag-rate proportional bar — adds a % shape while keeping the text above (Track B driver). */}
         <Bar
           value={flagRatio}
@@ -2010,7 +2020,7 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
           <DetailMetric label="Finished" value={formatIntAg(completedCount)}/>
         </div>
         {/* duration triplet on one line — tnum digit alignment */}
-        <div className="fs-meta text-dim tnum" title="avg takes in the slowest runs beyond p95, so a long tail can lift it above p95">
+        <div className="fs-meta text-dim tnum">
           avg {fmtDur(row.avg_duration_sec)} · p95 {fmtDur(row.p95_duration_sec)} · max {fmtDur(row.max_duration_sec)}
         </div>
       </div>
@@ -2085,9 +2095,7 @@ function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
 
   return (
     <div>
-      <div
-        className="fs-meta text-faint mb-label flex items-center gap-label-inline"
-        title="Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)">
+      <div className="fs-meta text-faint mb-label flex items-center gap-label-inline">
         <Icon name="x" size={12}/>
         Why tasks failed · fail+blocked ({days}d)
       </div>
