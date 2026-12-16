@@ -178,6 +178,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   four definitions that only a mouse hover showed: `Why tasks failed`, the
   Lifecycle `avg · p95 · max` line, `reworks` and `review_flag rate`. The
   wording is unchanged and those four tooltips are gone.
+- A flagged row's detail drawer on Task results gains an ⓘ in its head that
+  says what each review flag on the row means (`Overconfident`, `Outside
+  declared scope` and the rest). The wording is unchanged, and the flag badges
+  in the drawer no longer carry it as a tooltip.
 - The Task results ledger's three Why words that only a mouse hover defined
   (`Caveat open`, `Quarantined`, `Budget-killed`) open from the Results card's
   ⓘ instead, whose head gains the button. The wording is unchanged. A Why
