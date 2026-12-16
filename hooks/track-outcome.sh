@@ -358,29 +358,48 @@ def _resolve_subagent_transcript(payload_d):
 # defeat the retry the schema-mode RACE test pins.
 # --------------------------------------------------------------------------
 def _read_transcript_items(tpath):
-    # Read a JSONL transcript into a list. Returns (items, tail_partial): items is
-    # None on an OS error (caller keeps the old synthesis path); tail_partial is True
-    # when the LAST non-empty physical line failed to parse — the signature of a write
-    # still in flight (a partial JSON line the flusher has not finished appending).
-    items = []
-    tail_partial = False
+    # Read a JSONL transcript into a list, file order. Returns (items, tail_partial): items is
+    # None on an OS error (caller keeps the old synthesis path); tail_partial is True when the
+    # LAST non-empty physical line failed to parse — the signature of a write still in flight
+    # (a partial JSON line the flusher has not finished appending).
+    # Bounded read: the newest OUTCOME_TRANSCRIPT_READ_CAP_BYTES (default CAP_BYTES in
+    # lib/transcript_tail.py) plus record 0, the delegation prompt → the parsed list does not
+    # grow with the transcript. Past the cap, the whole-run collectors (tool_use count, write
+    # targets, mixed-effort flag) see only that window.
+    import os as _os
+    _lib_dir = _os.environ.get('TRANSCRIPT_LIB_DIR', '')
+    if _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+    import transcript_tail
+    cap = transcript_tail.get_env_bytes('OUTCOME_TRANSCRIPT_READ_CAP_BYTES')
+    reader = transcript_tail.ReversedLines(tpath, cap)
+    newest_first = []
+    tail_partial = None
     try:
-        with open(tpath, 'r', encoding='utf-8', errors='replace') as _f:
-            for _line in _f:
-                _line = _line.strip()
-                if not _line:
-                    continue
-                try:
-                    items.append(json.loads(_line))
+        for _line in reader:
+            _line = _line.strip()
+            if not _line:
+                continue
+            try:
+                newest_first.append(json.loads(_line))
+                if tail_partial is None:
                     tail_partial = False
-                except (ValueError, json.JSONDecodeError):
-                    # Only the TRAILING unparsable line matters (a later good line
-                    # resets the flag); mid-file junk is pre-existing, not a race.
+            except (ValueError, json.JSONDecodeError):
+                # Only the TRAILING unparsable line matters; mid-file junk is not a race.
+                if tail_partial is None:
                     tail_partial = True
-                    continue
+        if reader.capped:
+            diag(f'own transcript read capped at {cap} bytes (record 0 + newest window)')
+            with open(tpath, 'rb') as _f:
+                _first = _f.readline(cap)
+            try:
+                newest_first.append(json.loads(_first.decode('utf-8', 'replace')))
+            except (ValueError, json.JSONDecodeError):
+                pass
     except (OSError, IOError):
         return None, False
-    return items, tail_partial
+    newest_first.reverse()
+    return newest_first, bool(tail_partial)
 
 
 _TRANSCRIPT_CACHE = {}
@@ -1449,7 +1468,7 @@ PYEOF
 # fail-open inside the block if absent/unreadable (→ null verdict).
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_LIB_DIR="${BASH_SOURCE%/*}/lib" python3 "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {

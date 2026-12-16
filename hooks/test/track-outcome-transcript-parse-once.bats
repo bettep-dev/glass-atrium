@@ -73,7 +73,44 @@ def _counting_open(file, *a, **k):
     return _real_open(file, *a, **k)
 
 
-builtins.open = _counting_open
+class _ByteCounting:
+    # Tallies the bytes read() / readline() return; set only when READ_BYTES_FILE is.
+    def __init__(self, f):
+        self._f = f
+
+    def _tally(self, data):
+        with _real_open(os.environ["READ_BYTES_FILE"], "a", encoding="utf-8") as _bf:
+            _bf.write("%d\n" % len(data))
+        return data
+
+    def read(self, *a):
+        return self._tally(self._f.read(*a))
+
+    def readline(self, *a):
+        return self._tally(self._f.readline(*a))
+
+    def __iter__(self):
+        return (self._tally(line) for line in self._f)
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+    def __enter__(self):
+        self._f.__enter__()
+        return self
+
+    def __exit__(self, *a):
+        return self._f.__exit__(*a)
+
+
+def _open(file, *a, **k):
+    f = _counting_open(file, *a, **k)
+    if os.environ.get("READ_BYTES_FILE") and _target and isinstance(file, str) and file.endswith(_target):
+        return _ByteCounting(f)
+    return f
+
+
+builtins.open = _open
 PY
 }
 
@@ -210,4 +247,55 @@ open_count() {
   # non-SO tool_use, tail not partial) ⇒ no re-read. The pre-consolidation form opened 4x here.
   run open_count
   [ "${output}" = "1" ] || return 1
+}
+
+# Sum of the bytes the hook read from the subagent transcript.
+read_bytes() {
+  local sum=0 n
+  while IFS= read -r n; do
+    sum=$((sum + n))
+  done <"${PO_TMP}/read_bytes.log"
+  printf '%s\n' "${sum}"
+}
+
+@test "bytes read from the subagent transcript stop growing with it past the read cap, the newest [COMPLETION] still parsed" {
+  local cap=65536 rows row name pad_mb got
+  local -a bytes=()
+  # Row: name | MB of padding between record 0 and the terminal [COMPLETION].
+  rows=("1 MB padding|1" "3 MB padding|3")
+  write_payload
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name pad_mb <<<"${row}"
+    write_transcript_block
+    python3 - "${TRANSCRIPT}" "${pad_mb}" <<'PY'
+import json
+import sys
+path, megabytes = sys.argv[1], int(sys.argv[2])
+with open(path, encoding="utf-8") as f:
+    lines = f.readlines()
+pad = json.dumps({"type": "user", "message": {"role": "user",
+                  "content": [{"type": "tool_result", "tool_use_id": "toolu_po_bash", "content": "o" * 20000}]}}) + "\n"
+with open(path, "w", encoding="utf-8") as f:
+    f.write(lines[0])
+    f.write(pad * (megabytes * 1000000 // len(pad)))
+    f.writelines(lines[1:])
+PY
+    : >"${PO_TMP}/read_bytes.log"
+    READ_BYTES_FILE="${PO_TMP}/read_bytes.log" OUTCOME_TRANSCRIPT_READ_CAP_BYTES="${cap}" run_hook
+    [[ "${status}" -eq 0 && "${output}" == *"parse_tier=1"* ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+    got="$(read_bytes)"
+    bytes+=("${got}")
+    # cap + record 0 ("run the work", well under 100 bytes)
+    ((got <= cap + 100)) || {
+      echo "${name}: read ${got} bytes, cap ${cap}"
+      return 1
+    }
+  done
+  [[ "${bytes[0]}" -eq "${bytes[1]}" ]] || {
+    echo "bytes read grew with the transcript: ${bytes[*]}"
+    return 1
+  }
 }

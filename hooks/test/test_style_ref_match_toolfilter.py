@@ -130,5 +130,54 @@ class ToolFilterTest(unittest.TestCase):
         )
 
 
+# One subprocess collection → "<peak RSS bytes> <path count>"; a fresh process isolates the peak.
+_PEAK_PROBE = """
+import importlib.util, json, resource, sys
+spec = importlib.util.spec_from_file_location("style_ref_match", sys.argv[1])
+srm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(srm)
+paths = srm.collect_read_paths(sys.argv[2])
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(peak if sys.platform == "darwin" else peak * 1024, len(paths))
+"""
+
+
+class CollectMemoryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="srm-memory.")
+        self.transcript = os.path.join(self.tmp, "agent.jsonl")
+        result = json.dumps({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": "line of output\n" * 1300}]}})
+        self.reads = 2000
+        with open(self.transcript, "w", encoding="utf-8") as fh:
+            for i in range(self.reads):
+                fh.write(_tool_line("Read", "/repo/src/f%d.ts" % i) + "\n")
+                fh.write(result + "\n")
+        self.size = os.path.getsize(self.transcript)
+
+    def tearDown(self):
+        import shutil
+
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_peak_memory_stays_below_the_transcript_size_with_every_path_returned(self):
+        import subprocess
+        import sys
+
+        rows = [
+            ("cache off", {"STYLE_REF_READCACHE_OFF": "1"}),
+            ("first fire with the cache on", {"STYLE_REF_READCACHE_OFF": "",
+                                              "STYLE_REF_READCACHE_DIR": os.path.join(self.tmp, "cache")}),
+        ]
+        for name, env in rows:
+            proc = subprocess.run(
+                [sys.executable, "-c", _PEAK_PROBE, str(_LIB), self.transcript],
+                env={**os.environ, **env}, capture_output=True, text=True, check=True,
+            )
+            peak, count = (int(v) for v in proc.stdout.split())
+            self.assertEqual(count, self.reads, name)
+            self.assertLess(peak, self.size, "%s: peak %d bytes, transcript %d" % (name, peak, self.size))
+
+
 if __name__ == "__main__":
     unittest.main()

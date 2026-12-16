@@ -255,3 +255,21 @@ spooled_field() {
     }
   done
 }
+
+@test "record-0 declaration still compared when the transcript passes the read cap" {
+  local filler
+  filler="$(head -c 200000 /dev/zero | tr '\0' x)"
+  write_transcript '[SCOPE] files=hooks/a.sh · deliverable=fix · out=none' \
+    "$(completion_block 'result: done' 'task_type: bug-fix' 'metric_pass: true' 'confidence: high' \
+      'files: hooks/a.sh, hooks/undeclared.sh' 'style_ref: hooks/a.sh' 'summary: fixed a')" \
+    "${filler}"
+  OUTCOME_TRANSCRIPT_READ_CAP_BYTES=65536 run_hook
+  [[ "${output}" == *"own transcript read capped"* ]] || {
+    echo "the read was not capped: ${output}"
+    return 1
+  }
+  [[ "$(spooled_field review_flag_reasons)" == *"scope-excess"* ]] || {
+    echo "record-0 declaration lost past the cap: $(spooled_field review_flag_reasons)"
+    return 1
+  }
+}
