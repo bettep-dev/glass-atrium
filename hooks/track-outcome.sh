@@ -2031,9 +2031,9 @@ fi
 T9_CORRECTION_DETECTION="${T9_CORRECTION_DETECTION:-true}"
 # Always-run verdict: 1 = matched, 0 = evaluated with no match, EMPTY = no verdict (flag off,
 # transcript absent/unreadable, the read cap reached before a user message, or the scan skipped
-# before the regex ran). Empty is NOT a negative
-# verdict — only a real 0 enters the disagreement comparison, so a skipped scan cannot manufacture a
-# flag on an agent whose transcript was simply unavailable.
+# before the regex ran). Empty is NOT a negative verdict — only a real 0 enters the disagreement
+# comparison, so a skipped scan cannot manufacture a flag on an agent whose transcript was simply
+# unavailable.
 T9_DETECTOR_VERDICT=""
 
 if [ "${T9_CORRECTION_DETECTION}" = "true" ]; then
@@ -2054,12 +2054,7 @@ sys.path.insert(0, os.environ.get('T9_LIB_DIR', ''))
 import transcript_tail
 
 # Read cap (bytes) for the newest-first scan; env-overridable so the suite can force the cap.
-try:
-    _TAIL_WINDOW_BYTES = int(os.environ.get('T9_TAIL_WINDOW_BYTES', '') or transcript_tail.CAP_BYTES)
-except ValueError:
-    _TAIL_WINDOW_BYTES = transcript_tail.CAP_BYTES
-if _TAIL_WINDOW_BYTES < 1:
-    _TAIL_WINDOW_BYTES = transcript_tail.CAP_BYTES
+_READ_CAP_BYTES = transcript_tail.get_env_bytes('T9_TAIL_WINDOW_BYTES')
 
 # Stage 1 regex — 80-char leading window over Korean/English correction-intent phrases.
 # Precision contract: the token `다시` ("again") alone is NOT a correction — it counts
@@ -2123,7 +2118,7 @@ def find_last_user_message(transcript_path):
     (None, None, False) → the file holds no such message or cannot be read."""
     if not transcript_path or not os.path.isfile(transcript_path):
         return (None, None, False)
-    reader = transcript_tail.ReversedLines(transcript_path, _TAIL_WINDOW_BYTES)
+    reader = transcript_tail.ReversedLines(transcript_path, _READ_CAP_BYTES)
     try:
         text, ts = _scan_lines_for_last_user(reader)
     except (OSError, IOError):

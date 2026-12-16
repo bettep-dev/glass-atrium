@@ -308,10 +308,7 @@ if not os.path.isfile(xpath):
     sys.exit(0)
 
 # 2. Newest-first bounded read: memory holds one block plus the current line.
-try:
-    read_cap = int(os.environ.get("COST_TRACKER_READ_CAP_BYTES") or transcript_tail.CAP_BYTES)
-except ValueError:
-    read_cap = transcript_tail.CAP_BYTES
+read_cap = transcript_tail.get_env_bytes("COST_TRACKER_READ_CAP_BYTES")
 reader = transcript_tail.ReversedLines(xpath, read_cap)
 
 # 3. CURRENT-TURN aggregation. Walk BACKWARDS from EOF; accumulate every

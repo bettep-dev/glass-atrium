@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 # -I drops the script dir from sys.path → the shared reader is loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from transcript_tail import ReversedLines  # noqa: E402
+from transcript_tail import ReversedLines, get_env_bytes  # noqa: E402
 
 # Backward read in fixed blocks up to the cap — human entry lags ~2.3 MB, transcripts reach ~145 MB
 DEFAULT_WINDOW_BYTES = 256 * 1024
@@ -47,8 +47,8 @@ _NON_PROSE = (
 
 def main(argv=None):
     args = _build_parser().parse_args(argv)
-    window = _get_env_bytes("REPLY_LANG_WINDOW_BYTES", DEFAULT_WINDOW_BYTES)
-    cap = _get_env_bytes("REPLY_LANG_MAX_BYTES", DEFAULT_MAX_BYTES)
+    window = get_env_bytes("REPLY_LANG_WINDOW_BYTES", DEFAULT_WINDOW_BYTES)
+    cap = get_env_bytes("REPLY_LANG_MAX_BYTES", DEFAULT_MAX_BYTES)
     find = find_current_turn if args.command == "turn" else find_newest_human_prose
     json.dump(find(args.path, window, cap), sys.stdout)
     sys.stdout.write("\n")
@@ -240,14 +240,6 @@ def _strip_non_prose(text):
     for pattern in _NON_PROSE:
         text = pattern.sub(" ", text)
     return text
-
-
-def _get_env_bytes(name, default):
-    try:
-        value = int(os.environ.get(name, ""))
-    except ValueError:
-        return default
-    return value if value > 0 else default
 
 
 if __name__ == "__main__":

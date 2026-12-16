@@ -72,6 +72,15 @@ class ReversedLines:
             yield _decode(b"".join(reversed(pending)))
 
 
+def get_env_bytes(name, default=CAP_BYTES):
+    """Byte setting from env var `name` → a positive integer, else `default`."""
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def _decode(raw):
     if raw.endswith(b"\r"):
         raw = raw[:-1]

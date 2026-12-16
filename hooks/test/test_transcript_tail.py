@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Line results of lib/transcript_tail.py ReversedLines — the bounded newest-first
-transcript reader cost-tracker.sh and track-outcome.sh share.
+"""lib/transcript_tail.py — ReversedLines line results and the read-cap setting.
 
     python3 -m unittest discover -s hooks/test -p 'test_transcript_tail.py' -v
 """
@@ -9,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -104,6 +104,24 @@ class ReversedLinesTest(unittest.TestCase):
                 break
         self.assertFalse(reader.capped)
 
+
+class GetEnvBytesTest(unittest.TestCase):
+    def test_only_a_positive_integer_overrides_the_default(self):
+        rows = [
+            ("unset", None, 77),
+            ("empty", "", 77),
+            ("zero", "0", 77),
+            ("negative", "-5", 77),
+            ("not an integer", "16M", 77),
+            ("positive integer", "4096", 4096),
+        ]
+        name = "TRANSCRIPT_TAIL_TEST_BYTES"
+        for label, value, expected in rows:
+            env = {} if value is None else {name: value}
+            with unittest.mock.patch.dict(os.environ, env, clear=False):
+                if value is None:
+                    os.environ.pop(name, None)
+                self.assertEqual(transcript_tail.get_env_bytes(name, 77), expected, label)
 
 if __name__ == "__main__":
     unittest.main()
