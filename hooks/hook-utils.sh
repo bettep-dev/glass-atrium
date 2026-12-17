@@ -90,9 +90,9 @@ hook_read_input() {
 #             encoding and error mode, PATH says which python3 it is (_hook_snapshot_env)
 #   meta      "1 <d|n> <0|1>": layout version · tool_input is an object (d) or not (n) · tool_name is a
 #             string or absent (1); then the top-level and the tool_input key lists, space-padded
-#   f.<key>   one top-level value; t.<key> one tool_input value. Line 1 is "<flag> <count>": flag 1 =
-#             every extractor prints these bytes, 2 = hook_get_input_fields prints something else
-#             (a character its plain stdout cannot encode), 0 = the value is not stored (a NUL inside,
+#   f.<key>   one top-level value; t.<key> one tool_input value. Line 1 is "<flag> <count>": flag 1 or
+#             2 = every extractor prints these bytes (2 marks a character a plain stdout cannot
+#             encode, stored in its backslash form), 0 = the value is not stored (a NUL inside,
 #             or str() failed); count = trailing newlines cut from the value, which follows as written
 #             with errors="backslashreplace". An upper-case letter in <key> is stored as "-<letter>",
 #             so two keys that differ only in case stay two files on a case-insensitive file system.
@@ -342,10 +342,11 @@ for f in sys.argv[1:]:
 #   tool_input → hook_get_tool_input:  str(value), missing key or tool_input absent → empty,
 #                                      tool_input present but not an object → empty
 # Trailing newlines and NUL bytes are stripped (mirrors the $() capture), then each value is
-# NUL-terminated in argument order. Each field is written under its own try, so one value that
-# cannot be encoded yields an empty value for THAT field only — exactly what its separate call
-# would have printed — and the remaining fields keep their values and alignment. Fail-open:
-# python3 absent / malformed JSON / non-object root → every field empty.
+# NUL-terminated in argument order. stdout writes with errors="backslashreplace", like the separate
+# calls: a character it cannot encode (a lone surrogate) keeps its backslash form instead of turning
+# the value into "", which a pattern gate would read as allow. Each field is read under its own try,
+# so one value that cannot be read is empty for THAT field only and the remaining fields keep their
+# values and alignment. Fail-open: python3 absent / malformed JSON / non-object root → every field empty.
 # Args: $1=json_input; $2..=field names.
 # Consume with one `IFS= read -r -d '' var` per field, e.g.:
 #   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } < <(hook_get_input_fields "${in}" tool_name tool_input.command)
@@ -356,7 +357,7 @@ hook_get_input_fields() {
   if [[ "$#" -eq 0 ]]; then
     return 0
   fi
-  # all fields from the snapshot or none; a flag-2 value is one this extractor prints differently
+  # all fields from the snapshot or none
   # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
   if _hook_snapshot_open "${input}"; then
     for _f in "$@"; do
@@ -366,7 +367,6 @@ hook_get_input_fields() {
       else
         _hook_snapshot_lookup f "${_f}" || break
       fi
-      [[ "${_HOOK_SNAP_FLAG}" != "2" ]] || break
       _vals+=("${_HOOK_SNAP_VAL}")
     done
     if [[ "${#_vals[@]}" -eq "$#" ]]; then
@@ -384,6 +384,7 @@ try:
 except Exception:
     d = {}
 out = sys.stdout
+out.reconfigure(errors="backslashreplace")
 for f in sys.argv[1:]:
     try:
         if f.startswith("tool_input."):
@@ -392,7 +393,6 @@ for f in sys.argv[1:]:
         else:
             v = d.get(f, "")
         s = str(v).rstrip("\n").replace("\x00", "")
-        s.encode(out.encoding or "utf-8", out.errors or "strict")
     except Exception:
         s = ""
     out.write(s)
@@ -702,13 +702,19 @@ HOOK_DEFAULT_MONITOR_PORT=16145
 # The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
 # that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
 HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
+# True when $1 is a regular file, not a link, that this user owns and group and others cannot write:
+# the only shape a trust file is read in. Args: $1=path.
+hook_owner_only_file() {
+  local mode=""
+  [[ -f "${1}" && ! -L "${1}" && -O "${1}" ]] || return 1
+  mode="$(stat -c '%a' -- "${1}" 2>/dev/null || stat -f '%Lp' -- "${1}" 2>/dev/null || true)"
+  [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]
+}
 hook_approval_port() {
-  local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
-  if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then
-    mode="$(stat -c '%a' -- "${pin}" 2>/dev/null || stat -f '%Lp' -- "${pin}" 2>/dev/null || true)"
-    if [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]; then
-      IFS= read -r val <"${pin}" || true
-    fi
+  local pin="${HOOK_MONITOR_PORT_PIN}" val=""
+  # shellcheck disable=SC2310  # predicate: status 1 is the default-port branch
+  if hook_owner_only_file "${pin}"; then
+    IFS= read -r val <"${pin}" || true
   fi
   if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
     printf '%s\n' "$((10#${val}))"
@@ -721,14 +727,18 @@ hook_approval_port() {
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
 # every project; otherwise the project's physical root must be listed, one absolute path per
-# line, in HOOK_PROJECT_TOOLS_TRUST. Args: $1=project root · returns 0 when trusted.
+# line, in HOOK_PROJECT_TOOLS_TRUST. The list is read under the port pin's conditions (a regular file
+# this user owns that group and others cannot write); the delegation gate refuses agent writes to it
+# and block-owner-impersonation.sh refuses shell commands that name it.
+# Args: $1=project root · returns 0 when trusted.
 HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
 hook_project_tools_trusted() {
   local root="${1:-}" phys line
   [[ -n "${root}" && -d "${root}" ]] || return 1
   [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
   phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
-  [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  # shellcheck disable=SC2310  # predicate: status 1 is the not-trusted answer
+  hook_owner_only_file "${HOOK_PROJECT_TOOLS_TRUST}" && [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
   done <"${HOOK_PROJECT_TOOLS_TRUST}"
