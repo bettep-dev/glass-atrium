@@ -1549,7 +1549,7 @@
     "docs/assets/bulldog-braille.txt": "af01b543354cb7dbd5e547043f24c2ebeed3b9d2c3a30683044779c01882ebcb",
     "glass-atrium": "509499943d32c6f21d7f5a6d3134f67a7975eb75f3a5d195700803348ed37ca5",
     "hooks/_learning_log_limits.py": "0eb7ef9c3a647962ca65349d929fbf7f5a8babe7a61fabedc31ce081ce389892",
-    "hooks/_outcome_signal.py": "f714c1d04636c3aa80e9b615f7db8fd00c09721afbbbba10ab12d4bbb15d354d",
+    "hooks/_outcome_signal.py": "2ed036907cf4d7ad6fe4e59bf915690111b10b4edd764ad51aea78c8720505a0",
     "hooks/_pg-write.py": "8dcb7f8c2bc3b1e1d7063e50244cd34848de044718df4eca766dcd82e25d90fc",
     "hooks/_pg_connect.py": "ec6a0d2644baac07bbb777c7f85909aa9bc57591d365b862efa431768157f1fe",
     "hooks/_pg_dual_write.py": "bdc062544c1b8994102def9fbaf55a98ec0d5529c683c49ec30651e461d90902",
