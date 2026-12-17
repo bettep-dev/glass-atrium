@@ -60,3 +60,37 @@ make_local_tsc() {
   run_stop GA_HOOK_PROJECT_TOOLS=0
   [ -e "${WORK}/tsc-ran" ]
 }
+
+
+@test "a trust file that is a link, or that group or others can write, trusts nothing" {
+  local list="${WORK}/data/data/trusted-project-tools"
+  make_local_tsc
+  # a Stop uses up the edit record, so each Stop below gets its own
+  # a link to a list that names this root
+  printf '%s\n' "${REPO}" >"${WORK}/elsewhere"
+  ln -s "${WORK}/elsewhere" "${list}"
+  record_edit
+  run_stop GA_HOOK_PROJECT_TOOLS=0
+  [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* ]] || {
+    echo "a linked trust file was read: ${output}" >&2
+    return 1
+  }
+  mv "${list}" "${WORK}/old-link"
+  # the same list as a real file, writable by group, then by others
+  local mode
+  for mode in 664 646; do
+    printf '%s\n' "${REPO}" >"${list}"
+    chmod "${mode}" "${list}"
+    record_edit
+    run_stop GA_HOOK_PROJECT_TOOLS=0
+    [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* ]] || {
+      echo "a mode-${mode} trust file was read: ${output}" >&2
+      return 1
+    }
+  done
+  # and with the owner as its only writer it is read
+  chmod 644 "${list}"
+  record_edit
+  run_stop GA_HOOK_PROJECT_TOOLS=0
+  [[ -e "${WORK}/tsc-ran" ]] || return 1
+}

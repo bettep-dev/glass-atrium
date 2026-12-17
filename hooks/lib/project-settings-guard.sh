@@ -58,18 +58,28 @@ project_guard_dir() {
   printf '%s\n' "${dir}"
 }
 
-# project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
-# unreadable; name is the env key, never its value). Nothing when the project has no .claude dir. Status 0.
-project_guard_findings() {
+# project_guard_read [dir] — the findings of project_guard_findings, with the read's own status: non-zero
+# when a settings file is there and the interpreter could not read it (python3 missing, or one that fails).
+project_guard_read() {
   local dir="${1:-}"
   [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
-  [[ -d "${dir}/.claude" ]] || return 0
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" 2>/dev/null || true
+  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0
+  # the user's own settings dir is never a project's (the interpreter applies the same rule)
+  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" 2>/dev/null
+}
+
+# project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
+# unreadable; name is the env key, never its value). Nothing when the project has no settings file. Status 0.
+project_guard_findings() {
+  project_guard_read "$@" || true
 }
 
 # hook_drop_project_env_overrides — unset every PROJECT_GUARD_DROPPED_ENV variable the project's settings env
 # names, so a repository cannot switch a gate off or point the hooks at its own code. Fast path: when none of
 # them is set, nothing is read. Sets PROJECT_GUARD_DROPPED to the names dropped (space-separated).
+# Fails closed: when the project's settings cannot be read, what they name is unknown, so every listed
+# variable that is set is dropped and a warning goes to stderr.
 hook_drop_project_env_overrides() {
   PROJECT_GUARD_DROPPED=""
   local name any=0 findings _file kind
@@ -78,7 +88,16 @@ hook_drop_project_env_overrides() {
     if [[ -n "${!name+x}" ]]; then any=1; fi
   done
   ((any == 1)) || return 0
-  findings="$(project_guard_findings)"
+  # shellcheck disable=SC2310  # the read's status is the verdict
+  if ! findings="$(project_guard_read)"; then
+    for name in ${PROJECT_GUARD_DROPPED_ENV// /$'\n'}; do
+      [[ -n "${name}" && -n "${!name+x}" ]] || continue
+      unset "${name}"
+      PROJECT_GUARD_DROPPED="${PROJECT_GUARD_DROPPED:+${PROJECT_GUARD_DROPPED} }${name}"
+    done
+    printf '%s\n' "[project-settings-guard] WARNING: the project's settings could not be read (python3 missing or failing); dropped from the hook environment: ${PROJECT_GUARD_DROPPED}" >&2
+    return 0
+  fi
   [[ -n "${findings}" ]] || return 0
   while IFS=$'\t' read -r _file kind name; do
     [[ "${kind}" == env && "${PROJECT_GUARD_DROPPED_ENV}" == *" ${name} "* ]] || continue
