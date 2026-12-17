@@ -4,39 +4,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, relative, resolve } from "node:path";
+import { listJsx, readOpeningTag } from "./lib/jsx-source.js";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
 // the scan must see the buttons this suite exists for — a floor well under today's count, so a broken scan fails instead of passing empty
 const MIN_GLYPH_BUTTONS = 15;
-
-function listJsx(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = resolve(dir, entry.name);
-    if (entry.isDirectory()) return listJsx(path);
-    return entry.name.endsWith(".jsx") ? [path] : [];
-  });
-}
-
-// the opening tag that starts at `from` — up to the first `>` outside a {…} expression and outside a quoted string
-function readOpeningTag(source: string, from: number): string {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let i = from; i < source.length; i++) {
-    const char = source[i]!;
-    if (quote) {
-      if (char === quote && source[i - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (char === '"' || char === "'" || char === "`") quote = char;
-    else if (char === "{") depth += 1;
-    else if (char === "}") depth -= 1;
-    else if (char === ">" && depth === 0) return source.slice(from, i + 1);
-  }
-  throw new Error(`unterminated tag at offset ${from}`);
-}
 
 // true when a quoted class list in the tag's className carries both tokens — a conditional className counts by any of its branches
 function isGlyphButton(tag: string): boolean {
