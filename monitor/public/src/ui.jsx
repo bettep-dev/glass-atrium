@@ -126,26 +126,34 @@ function getBadgeCount(value) {
 }
 
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title (+ an ⓘ when there is a description) · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
-//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) — never a line on the face:
+//     it sits behind the ⓘ beside the title (hover reads it, a press opens it in the detail drawer) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const NO_RESULTS_MESSAGE = 'No records match these filters.';
 const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
 const EMPTY_STATE_ICON_SIZE = 20;
+const EMPTY_STATE_INFO_LABEL = 'More information';
+// id sequence for the title the ⓘ is described by — works without useId (render-harness React stub).
+let emptyTitleSeq = 0;
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
   const title = isNoResults ? NO_RESULTS_TITLE : message;
-  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
+  const titleIdRef = useRef(null);
+
+  if (titleIdRef.current === null) titleIdRef.current = `empty-title-${++emptyTitleSeq}`;
+
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
       <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
-      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
-      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      <div className="placeholder-title">
+        <span id={titleIdRef.current}><DayTokens>{title}</DayTokens></span>
+        {hint && <CardInfo label={EMPTY_STATE_INFO_LABEL} title={typeof hint === 'string' ? hint : undefined} describedBy={titleIdRef.current}><DayTokens>{hint}</DayTokens></CardInfo>}
+      </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
