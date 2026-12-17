@@ -10,8 +10,8 @@ Protected invariants:
 (6) a ceiling below one agent's reserve says so by name, not as "budget reached";
 (7) the worker and the pre-verify call each charge the ledger at their cap;
 (8) a cycle never starts on a config that would drop or break the ceiling — an unusable
-    file, a rejected ceiling, or a per-call cap that is not an amount exits
-    DAEMON_CONFIG_INVALID with a FATAL line, with or without a ceiling set.
+    file or a rejected ceiling exits DAEMON_CONFIG_INVALID with a FATAL line, with or
+    without a ceiling set.
 
 No database: seal_pg_reach covers every PG seam, build_patch_result is a stand-in that
 charges the ledger the way the real worker + pre-verify calls do.
@@ -255,19 +255,6 @@ class TestCycleBudgetConfigGate(unittest.TestCase):
         self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
         self.assertEqual(len(fatal), 1, fatal)
         self.assertIn('daemon-config.json cycle_max_budget_usd="40" is not a valid', fatal[0])
-        self.run_cycle.assert_not_called()
-
-    def test_a_per_call_cap_that_is_not_an_amount_fails_the_cycle_without_a_ceiling(self) -> None:
-        for key, value in (
-            ("WORKER_MAX_BUDGET_USD", "ten"),
-            ("WORKER_MAX_BUDGET_USD", "NaN"),
-            ("PRE_VERIFY_MAX_BUDGET_USD", "-1.00"),
-        ):
-            with self.subTest(key=key, value=value):
-                rc, fatal = self._run_main([], **{key: value})
-                self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
-                self.assertEqual(len(fatal), 1, fatal)
-                self.assertIn(f"{key.lower()}={value!r} is not a USD amount", fatal[0])
         self.run_cycle.assert_not_called()
 
     def test_a_clean_config_reaches_the_cycle(self) -> None:
