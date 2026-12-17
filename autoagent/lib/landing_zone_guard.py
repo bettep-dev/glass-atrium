@@ -171,7 +171,13 @@ def _get_dry_run(diff_text, target_path):
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return ("dry_run_error", b"", b"")
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        if _is_delete_target(workdir):
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _is_delete_target(path):
+    """The recursive delete's path guard: False for an empty, relative or filesystem-root path."""
+    return bool(path) and os.path.isabs(path) and os.path.normpath(path).strip(os.sep) != ""
 
 
 def _run_git(args):
