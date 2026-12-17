@@ -1195,7 +1195,7 @@ print_sentinel_owners() {
   [[ -e "${SANDBOX}/initdb-argv" ]]
   run cat "${SANDBOX}/initdb-argv"
   [[ "${output}" == "-D ${PGSTUB_PREFIX}/var/postgresql@18 --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256" ]]
-  # I2-1: the fresh cluster's conf turns TCP off and makes the socket owner-only
+  # the fresh cluster's conf turns TCP off and makes the socket owner-only
   grep -qx "listen_addresses = ''" "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
   grep -qx 'unix_socket_permissions = 0700' "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
 }

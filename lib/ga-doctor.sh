@@ -1329,7 +1329,7 @@ run_doctor() {
     fi
   fi
 
-  # 21b. PostgreSQL exposure (I2-1). GA's apps log in only over the Unix socket as the OS user, so a trust
+  # 21b. PostgreSQL exposure. GA's apps log in only over the Unix socket as the OS user, so a trust
   #      rule another local user can reach (TCP while listening, or a socket others may open) hands any
   #      local process the database for nothing. WARN with the remedy; the probe is lib/ga-deps.sh's
   #      (sourced by the launcher), so a doctor run without it skips the check with a note.

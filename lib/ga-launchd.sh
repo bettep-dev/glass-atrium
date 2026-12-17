@@ -30,13 +30,20 @@ repoint_launchd() {
   log "launchd repoint done"
 }
 
+# get_launchd_log_dir — the log dir both renderers write into their jobs (DATA_LOG_DIR in
+# scripts/render-launchd-plists.sh and scripts/render-systemd-units.sh).
+get_launchd_log_dir() {
+  printf '%s\n' "${HOME}/.glass-atrium/logs"
+}
+
 # ensure_launchd_log_dir — make the owner-only log dir the rendered plists point StandardOutPath and
 # StandardErrorPath at (scripts/render-launchd-plists.sh -> DATA_LOG_DIR), and the rendered systemd units their
 # StandardOutput and StandardError (scripts/render-systemd-units.sh). launchd and systemd open those paths themselves
 # and create no parent dir, so the dir must exist before a job loads. 0700, owned by this user, never a
 # symlink: a dir anyone else can write or swap would take the daemons' output. Dies on a dir it cannot trust.
 ensure_launchd_log_dir() {
-  local dir="${GA_LAUNCHD_LOG_DIR:-${HOME}/.glass-atrium/logs}"
+  local dir
+  dir="$(get_launchd_log_dir)"
   if [[ -L "${dir}" ]]; then
     die "launchd log dir ${dir} is a symlink — refusing to point daemon logs through it; remove it and re-run"
   fi
