@@ -165,5 +165,31 @@ class ChildEnvTest(unittest.TestCase):
         )
 
 
+@unittest.skipIf(_IMPORT_ERROR is not None, f"module import failed: {_IMPORT_ERROR}")
+class SandboxCwdDeleteGuardTest(unittest.TestCase):
+    def test_the_guard_refuses_an_empty_relative_or_root_path(self) -> None:
+        for path in ("", "call.x", "./call.x", "/", "//", "/.", "/.."):
+            self.assertFalse(sb._is_delete_target(path), path)
+        self.assertTrue(sb._is_delete_target("/tmp/call.x"))
+
+    def test_a_relative_sandbox_dir_is_never_deleted_recursively(self) -> None:
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(
+            sb, "_get_sandbox_root", return_value=Path(root)
+        ), mock.patch.object(sb.tempfile, "mkdtemp", return_value="call.relative"), mock.patch.object(
+            sb.os, "chmod"
+        ), mock.patch.object(sb.shutil, "rmtree") as rmtree:
+            with sb.sandbox_cwd() as path:
+                self.assertEqual(path, "call.relative")
+        rmtree.assert_not_called()
+
+    def test_a_fresh_sandbox_dir_is_still_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(
+            sb, "_get_sandbox_root", return_value=Path(root)
+        ):
+            with sb.sandbox_cwd() as path:
+                self.assertTrue(os.path.isdir(path))
+            self.assertFalse(os.path.exists(path))
+
+
 if __name__ == "__main__":
     unittest.main()

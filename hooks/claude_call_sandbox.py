@@ -94,6 +94,11 @@ def _get_sandbox_root() -> Path:
     return root
 
 
+def _is_delete_target(path: str) -> bool:
+    """The recursive delete's path guard: False for an empty, relative or filesystem-root path."""
+    return bool(path) and os.path.isabs(path) and os.path.normpath(path).strip(os.sep) != ""
+
+
 @contextlib.contextmanager
 def sandbox_cwd() -> Iterator[str]:
     """Yield a fresh empty mode-700 directory to run one call in, then remove it."""
@@ -102,4 +107,5 @@ def sandbox_cwd() -> Iterator[str]:
         os.chmod(path, 0o700)
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        if _is_delete_target(path):
+            shutil.rmtree(path, ignore_errors=True)

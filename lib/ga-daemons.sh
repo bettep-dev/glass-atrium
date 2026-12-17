@@ -176,6 +176,13 @@ stop_detached_daemons() {
   return 0
 }
 
+# The interpreter resolver (ga_python_bin) is loaded here when this lib is sourced alone (the launcher's
+# engine has already loaded it through lib/ga-env.sh).
+if ! declare -F ga_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" ]]; then
+  # shellcheck source=scripts/lib/ga-python.sh
+  source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
+fi
+
 # ga_approve_trial_is_terminal — both ends of this shell a terminal (the test seam for ga_approve_trial)
 ga_approve_trial_is_terminal() { [[ -t 0 && -t 1 ]]; }
 
@@ -186,10 +193,12 @@ ga_approve_trial_is_terminal() { [[ -t 0 && -t 1 ]]; }
 # back. Until then the daemon writes no canary for that trial. The daemon module enforces every rule
 # itself (agent-session env refused, both ends a terminal, open trial, sealed pre-registration, hash
 # match); the checks here only fail early with the CLI's own usage line, and its exit code passes
-# through (18 = refused, nothing written). Python: AUTOAGENT_PYTHON_BIN, else python3 — the
-# interpreter daemon-cycle.sh runs the module with. Returns 2 on a usage error.
+# through (18 = refused, nothing written). Python: AUTOAGENT_PYTHON_BIN, else ga_python_bin (the
+# install's pinned environment when it has one, else python3) — the interpreter daemon-cycle.sh runs
+# the module with. Returns 2 on a usage error.
 ga_approve_trial() {
-  local key="${1:-}" python_bin="${AUTOAGENT_PYTHON_BIN:-python3}"
+  local key="${1:-}" python_bin="${AUTOAGENT_PYTHON_BIN:-}"
+  [[ -n "${python_bin}" ]] || python_bin="$(ga_python_bin)"
   local module="${GA_ROOT}/autoagent/daemon_cycle.py"
   if [[ $# -ne 1 || ! "${key}" =~ ^[0-9a-f]{64}$ ]]; then
     printf '%s\n' 'usage: glass-atrium approve-trial <trial key>   (64 lowercase hex characters, as the daemon'"'"'s warning names it)' >&2
