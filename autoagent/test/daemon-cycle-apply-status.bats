@@ -798,7 +798,9 @@ assert push["args"]["out"].endswith("/cycle.json"), push
 PY
 }
 
-@test "the held auth token reaches the cycle stage alone, never the push or the apply" {
+# make_token_recorders — the cycle stage, the apply script and the report push each record the auth
+# token they were handed: the cycle stage in cycle-env.txt, the other two in CALL_LOG.
+make_token_recorders() {
   make_helper 0
   make_nonce_cycle_stub
   cat >"${WORK}/real/autoagent/daemon-apply.sh" <<EOF
@@ -809,10 +811,35 @@ EOF
 import os
 open("${CALL_LOG}", "a").write("push %s\n" % os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "<unset>"))
 EOF
-  run env -u AUTOAGENT_CLAUDE_BIN CLAUDE_CODE_OAUTH_TOKEN=oauth-fixture \
+}
+
+# run_full_cycle_with_env_token — a full cycle whose environment carries oauth-env-fixture.
+run_full_cycle_with_env_token() {
+  run env -u AUTOAGENT_CLAUDE_BIN -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN=oauth-env-fixture \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${BACKFILL_REPORTS}" AUTOAGENT_PYTHON_BIN=python3 \
     PATH="${WORK}/bin:${PATH}" bash "${DRIVER}" --out "${OUT_JSON}" --full-cycle
-  [[ "$(cat "${WORK}/cycle-env.txt")" == "oauth-fixture" ]] || { echo "${output}" >&2; return 1; }
+}
+
+# assert_token_reached_cycle_alone TOKEN — the cycle stage got TOKEN, the push ran with none, and no
+# fixture token is in CALL_LOG.
+assert_token_reached_cycle_alone() {
+  [[ "$(cat "${WORK}/cycle-env.txt")" == "${1}" ]] || { echo "${output}" >&2; return 1; }
   grep -qx 'push <unset>' "${CALL_LOG}" || { cat "${CALL_LOG}" >&2; return 1; }
-  if grep -q 'oauth-fixture' "${CALL_LOG}"; then cat "${CALL_LOG}" >&2; return 1; fi
+  if grep -q 'oauth-' "${CALL_LOG}"; then cat "${CALL_LOG}" >&2; return 1; fi
+}
+
+@test "no auth lib: a token the environment carries reaches the cycle stage alone, never the push or the apply" {
+  make_token_recorders
+  run_full_cycle_with_env_token
+  assert_token_reached_cycle_alone oauth-env-fixture
+}
+
+@test "auth lib installed: the secrets-file token reaches the cycle stage alone, never the push or the apply" {
+  make_token_recorders
+  mkdir -p -- "${FAKE_HOME}/.glass-atrium/scripts/lib" "${FAKE_HOME}/.glass-atrium/secrets"
+  cp -- "${GA}/scripts/lib/claude-auth-env.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/claude-auth-env.sh"
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' oauth-file-fixture >"${FAKE_HOME}/.glass-atrium/secrets/claude-auth.env"
+  chmod 600 "${FAKE_HOME}/.glass-atrium/secrets/claude-auth.env"
+  run_full_cycle_with_env_token
+  assert_token_reached_cycle_alone oauth-file-fixture
 }
