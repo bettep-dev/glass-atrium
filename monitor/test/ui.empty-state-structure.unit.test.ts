@@ -1,5 +1,6 @@
 // Every empty screen, list and table state is the shared EmptyState atom with its whole structure (design.md §7.10 · §12.5):
-// a title and one description sentence at every call site, the icon by the atom, at most one action. Source scan, no browser.
+// a title at every call site, a description sentence only where it adds something the title does not, the icon by the atom,
+// at most one action. Source scan, no browser.
 // Runner: npx tsx --test test/ui.empty-state-structure.unit.test.ts
 
 import test from "node:test";
@@ -41,12 +42,6 @@ test("the scan sees the empty states it exists for", () => {
 test("every empty state names what is missing: a title, or the no-results kind that carries the fixed one", () => {
   const untitled = sites.filter(({ tag }) => !hasProp(tag, "message") && !/kind="no-results"/.test(tag) && !hasSpread(tag));
   assert.deepEqual(untitled.map(({ at }) => at), []);
-});
-
-test("every empty state carries its one description sentence", () => {
-  // the no-results kind falls back to the atom's fixed sentence; the instrumentation card form defaults to its window sentence
-  const bare = sites.filter(({ name, tag }) => !hasProp(tag, "hint") && !/kind="no-results"/.test(tag) && !hasSpread(tag) && name !== "EmptyCardI");
-  assert.deepEqual(bare.map(({ at }) => at), []);
 });
 
 test("an empty state offers at most one action", () => {

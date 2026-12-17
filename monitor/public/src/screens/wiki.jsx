@@ -1543,7 +1543,7 @@ function SparseTrendW({ label, series, dates, stat }) {
 				<div className="card-sub">{label}</div>
 			</Stack>
 			{sparse ? (
-				<EmptyState icon="chart-line" message="Too few active days" hint="Too few active days to draw a trend." />
+				<EmptyState icon="chart-line" message="Too few active days" />
 			) : (
 				<TrendChart
 					label={label}

@@ -1209,7 +1209,7 @@ function AgentFailureBodyO({ state, onRetry, shared }) {
 
   const rows = buildAgentFailureRowsO(state.data?.agentStack, state.data?.overall?.by_agent_top_10);
   if (rows.length === 0) {
-    return <EmptyState message="No failed or blocked agent" hint="No registry agent failed or blocked in this window."/>;
+    return <EmptyState message="No failed or blocked agent"/>;
   }
 
   // the table's .tbl-wrap clips sideways and never scrolls → the sticky head reaches the 70vh card body, the scroller that does
@@ -1371,7 +1371,7 @@ function AttributionHealthBody({ state, onRetry, shared }) {
 
   // 0 attributed runs recorded (empty window) → notice indicator.
   if (totalAttributed === 0) {
-    return <EmptyState message="No attributed runs" hint="None were recorded in this period."/>;
+    return <EmptyState message="No attributed runs"/>;
   }
 
   return (
@@ -1388,7 +1388,7 @@ function AttributionBreakdownO({ state }) {
   if (state.status !== 'ready' || !summary) return null;
 
   if (!(Number(summary.total_attributed) > 0)) {
-    return <EmptyState message="No daily breakdown" hint="No day in this period has a record."/>;
+    return <EmptyState message="No daily breakdown"/>;
   }
 
   // backend sends active days only → 0-fill into the last ATTRIBUTION_GRID_BARS days.
@@ -1693,7 +1693,7 @@ function ChannelLivenessBody({ state, onRetry, shared }) {
 
   const channels = getChannelsO(state);
   if (channels.length === 0) {
-    return <EmptyState message="No channel activity" hint="No recording channel wrote in this window."/>;
+    return <EmptyState message="No channel activity"/>;
   }
 
   // Silenced channels first — so rows that need action are not pushed below the scroll.
@@ -1778,7 +1778,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
 
   const breakdown = state.data?.overall?.grader_breakdown;
   if (!breakdown) {
-    return <EmptyState message="No check data" hint="None was recorded in this period."/>;
+    return <EmptyState message="No check data"/>;
   }
 
   const gradedTotal = Number(breakdown.graded_total) || 0;
@@ -1989,7 +1989,7 @@ function CrosstabBody({ state, onRetry, shared }) {
 
   const crosstab = state.data?.crosstab;
   if (!crosstab || crosstab.total === 0) {
-    return <EmptyState message="No confidence-vs-self-check records" hint="None were recorded in this period."/>;
+    return <EmptyState message="No confidence-vs-self-check records"/>;
   }
 
   // the page's own-face table class: the .tbl cell geometry and the ledger's column-header face, no clickable-row hover (these rows open nothing)
