@@ -255,7 +255,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 
 ### `## Harness Path Protection`
 
-- No hook stands behind the section: Rule 1 is honor-system, and no write in its scope is blocked.
+- No hook verifies Rule 1: it is honor-system. Of the writes in its scope, `hooks/enforce-delegation.sh` blocks the `DEL-005` targets (**Honest backing**); no other write there is blocked.
 - The detection statement is single-sited at `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity**.
   - The section (its `### Write routes` included), `scoped/orchestrator-core.md` → `## Harness path protection`, `skills/glass-atrium-ops-orchestrator.md` and `references/deploy-safety-idiom.md` each point there; none restates the compared kinds.
 

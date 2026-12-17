@@ -86,7 +86,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   shipped that line, or by you) keeps the full text: change the line to
   `scope_rules = "reference"` or delete it to switch. A value that is neither
   mode delivers the full text and is reported by `glass-atrium doctor`.
-- The SessionStart orchestrator core is shorter (7,297 UTF-16 units), leaving
+- The SessionStart orchestrator core is shorter (7,323 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
   that room drops below 500 units or when a README states a different size.
 - The monitor checks a queue post's title, body and option text against the

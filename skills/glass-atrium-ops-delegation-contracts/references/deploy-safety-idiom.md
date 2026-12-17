@@ -4,7 +4,8 @@
 
 ## Reach the destination through a sanctioned flow FIRST
 
-- No hook blocks a direct write into the live harness surface, so a delegation that just `cp`s there lands.
+- No hook reads a Bash copy into the live harness surface, so a delegation that just `cp`s there lands.
+  - The Write and Edit tools are gated for part of the surface (`hooks/enforce-delegation.sh`, `DEL-005`): `settings.json` for every caller, `~/.glass-atrium/{hooks,scripts}/` and `~/.claude/hooks/` for a direct orchestrator write.
   - Live harness surface: `~/.glass-atrium/{hooks,agents,autoagent,scripts,skills}/`, `~/.claude/{hooks,agents}/`, `settings.json`, the `com.*.plist` files.
   - Reported afterwards only where the integrity comparison looks: `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity**.
     - A deployed `com.*.plist` is outside it: the doctor's launchd deploy-drift check (`lib/ga-doctor.sh` → `launchd_deploy_drift`) compares those.

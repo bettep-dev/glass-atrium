@@ -94,7 +94,8 @@
   - It *decomposes* your intent into sub-tasks, *delegates* each one to a specialist, and *synthesizes* the results.
   - It holds the full context alone and keeps control at every delegation boundary.
 - The only work it does itself is a tiny fix where handing it off would cost more than the work, and it first tells you why in one line.
-  - Targets a hook blocks, so they are always delegated: sensitive files such as `.env`, credentials, and keys, judged on the path as written and on its physical path
+  - Targets a hook blocks, so they are always delegated: sensitive files such as `.env`, credentials, and keys, and the harness's own hooks, rules, and scripts, each judged on the path as written and on its physical path
+  - Claude Code settings files are blocked for every agent, subagents included, because they decide which hooks run; you make those changes yourself.
   - If the hook cannot judge a target path, the edit is blocked (fail closed).
 - The opposite model, the **Handoff Pattern** (agents transferring control directly among themselves), is **deliberately not supported** — and that is precisely the point.
 - **Delegation and recovery**
@@ -153,7 +154,7 @@
   - The rules loaded in every session hold only the sentences every session needs; the detail lives in reference files read on demand.
     - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 79,126 UTF-16 units
       - The largest share is the always-loaded rule `rules/glass-atrium/orchestrator-role.md` (66,061 → 775 units) — its body moved to the on-demand `skills/glass-atrium-ops-orchestrator-role.md`, leaving only a stub.
-    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,297 units), added by the SessionStart hook.
+    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,323 units), added by the SessionStart hook.
     - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,582 bytes
   - A CI test (`scripts/test/startup-budget.bats`) keeps the always-loaded set under 145,000 UTF-16 units.
 - **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that check secrets, dangerous commands, budgets, and outcome records at every tool boundary. The dangerous-command filter is a heuristic safety net, not a security boundary.
