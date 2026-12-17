@@ -9,14 +9,17 @@
 #                     switch off hooks the user's own settings define is not verified on a live host);
 #   env             — sets variables for the session and its hooks: the harness's own switches
 #                     (GA_ALLOW_HARNESS_WRITES, GA_HOOK_PROJECT_TOOLS, SYNTAX_GATE_OFF), the roots the hooks read
-#                     code and trust files from (GA_ROOT, GA_DATA_ROOT, WIKI_ROOT), the monitor port, and the
-#                     shell and interpreter search paths (PATH, BASH_ENV, ENV, PYTHON*).
+#                     code and trust files from (GA_ROOT, GA_DATA_ROOT, WIKI_ROOT), what the scope-rule slots
+#                     read, run and log to (GA_CHUNK_RULES_ROOT, GA_CHUNK_INDEX, GA_CHUNK_REGISTRY,
+#                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, and the shell and interpreter search
+#                     paths (PATH, BASH_ENV, ENV, PYTHON*).
 # The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
 # otherwise have the user's own choices reported, or dropped, as a repository's.
 
 # Variables a project file may not set for the hooks: hook_drop_project_env_overrides unsets each one the
 # project's settings env names, before any hook reads it. A space-padded list, matched whole.
-PROJECT_GUARD_DROPPED_ENV=" GA_ALLOW_HARNESS_WRITES GA_HOOK_PROJECT_TOOLS SYNTAX_GATE_OFF GA_ROOT GA_DATA_ROOT WIKI_ROOT ATRIUM_MONITOR_PORT "
+PROJECT_GUARD_DROPPED_ENV=" GA_ALLOW_HARNESS_WRITES GA_HOOK_PROJECT_TOOLS SYNTAX_GATE_OFF GA_ROOT GA_DATA_ROOT WIKI_ROOT"
+PROJECT_GUARD_DROPPED_ENV+=" GA_CHUNK_RULES_ROOT GA_CHUNK_INDEX GA_CHUNK_REGISTRY GA_CHUNK_CORE GA_CHUNK_SINK ATRIUM_MONITOR_PORT "
 
 # shellcheck disable=SC2016  # Python source, not shell expansion
 PROJECT_GUARD_PY='

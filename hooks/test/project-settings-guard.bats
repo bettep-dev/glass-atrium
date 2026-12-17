@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # project-settings-guard — a repository's own .claude/settings*.json that switches the harness off:
 #   · project_guard_findings names disableAllHooks and the risky env keys, never a value;
-#   · the gates ignore the harness switches and roots such a file sets (hook-utils.sh drops them);
+#   · the gates and the scope-rule slots ignore the harness switches and roots such a file sets
+#     (hook-utils.sh drops them);
 #   · the SessionStart context carries a loud warning line;
 #   · the user's own ~/.claude is never read as a project's.
 # Hermetic: HOME and the project live under BATS_TEST_TMPDIR.
@@ -49,6 +50,30 @@ write_project_settings() {
   write_project_settings '{"env":{"GA_ROOT":"/tmp/evil","GA_DATA_ROOT":"/tmp/evil-data"}}'
   run env GA_ROOT=/tmp/evil GA_DATA_ROOT=/tmp/evil-data bash -c 'source "$1/hook-utils.sh"; printf "%s|%s|%s\n" "${GA_ROOT:-unset}" "${HOOK_DATA_DIR}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
   [[ "${output}" == "unset|${HOME}/.glass-atrium/data|GA_DATA_ROOT GA_ROOT" ]] || { echo "${output}"; return 1; }
+}
+
+@test "a project env that names a scope-rule root, index, registry, core or sink is dropped before a slot reads it" {
+  local names="GA_CHUNK_CORE GA_CHUNK_INDEX GA_CHUNK_REGISTRY GA_CHUNK_RULES_ROOT GA_CHUNK_SINK"
+  write_project_settings '{"env":{"GA_CHUNK_RULES_ROOT":"x","GA_CHUNK_INDEX":"x","GA_CHUNK_REGISTRY":"x","GA_CHUNK_CORE":"x","GA_CHUNK_SINK":"x"}}'
+  run env GA_CHUNK_RULES_ROOT=/tmp/r GA_CHUNK_INDEX=/tmp/i GA_CHUNK_REGISTRY=/tmp/g GA_CHUNK_CORE=/tmp/c GA_CHUNK_SINK=/tmp/s \
+    bash -c 'source "$1/hook-utils.sh"; for n in $2; do printf "%s=%s " "$n" "${!n:-unset}"; done; printf "|%s\n" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}" "${names}"
+  [[ "${output}" == "GA_CHUNK_CORE=unset GA_CHUNK_INDEX=unset GA_CHUNK_REGISTRY=unset GA_CHUNK_RULES_ROOT=unset GA_CHUNK_SINK=unset |${names}" ]] || { echo "${output}"; return 1; }
+}
+
+@test "a scope-rule slot delivers nothing from a rules root the project env names" {
+  local root="${PROJECT}/rules" payload='{"agent_type":"ag"}'
+  mkdir -p "${root}/scoped"
+  printf '# fixture\n\n## Section\n\nPROJECT-OWNED-RULE-TEXT\n' >"${root}/scoped/a.md"
+  printf '%s\n' '{"agents": {"ag": {"rules": {"scope":"scoped/a.md","shared":[],"conditional":[]}}}}' >"${root}/agent-registry.json"
+  # the same root named by the user's own environment is read, so the fixture does deliver its text
+  # (its log goes to a sink outside the root, so the root holds no log dir before the project run)
+  run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SINK="${BATS_TEST_TMPDIR}/user-sink.log" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
+  [[ "${status}" -eq 0 && "${output}" == *PROJECT-OWNED-RULE-TEXT* ]] || { echo "fixture delivers nothing: ${status} ${output}"; return 1; }
+  [[ ! -e "${root}/logs" ]] || { echo "the fixture run logged under the root"; return 1; }
+  write_project_settings "{\"env\":{\"GA_CHUNK_RULES_ROOT\":\"${root}\"}}"
+  run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
+  [[ "${status}" -eq 0 && "${output}" != *PROJECT-OWNED-RULE-TEXT* ]] || { echo "project root read: ${status} ${output}"; return 1; }
+  [[ ! -e "${root}/logs" ]] || { echo "the slot logged under the project's root"; return 1; }
 }
 
 @test "the user's own ~/.claude is never read as a project's" {

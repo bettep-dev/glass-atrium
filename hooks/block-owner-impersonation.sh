@@ -3,9 +3,8 @@
 #
 # The owner acts through two doors an agent must not open for itself:
 #   1. the monitor's owner routes (queue owner reads and answers, improvement approve/reject, model-config
-#      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export). The monitor
-#      tells the page from a script only by the page's own origin headers (Sec-Fetch-Site / Origin /
-#      Referer), which any local process can write itself;
+#      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export), which the
+#      monitor's own page calls for the owner;
 #   2. autoagent/daemon-apply.sh run with the operator actor (`--actor monitor-user`), which bypasses the
 #      auto-tier gate because it is meant to be the owner's click.
 # The human owner path never passes through this hook: the browser page calls the monitor itself and the
@@ -14,7 +13,7 @@
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
 #   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
-#                   the monitor's page signal, forged
+#                   headers the monitor's page sends, written by a command
 #   owner-route   — a path that only the monitor page calls
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, and the
@@ -23,8 +22,7 @@
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
-# variable, is not read here. The durable fix is an owner secret no agent can read; until the monitor has
-# one, this keeps the plain spellings out of an agent's reach.
+# variable, is not read here. It keeps the plain spellings out of an agent's reach.
 set -Eeuo pipefail
 IFS=$'\n\t'
 

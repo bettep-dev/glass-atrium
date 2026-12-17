@@ -355,7 +355,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   project the user trusts: set `GA_HOOK_PROJECT_TOOLS=1`, or list the project
   root in `data/trusted-project-tools` under the data root.
 - A repository's own `.claude/settings*.json` can no longer switch the harness
-  gates off; session start warns when one tries.
+  gates off or point the scope-rule slots at its own files; session start warns
+  when one tries.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
