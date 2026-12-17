@@ -45,8 +45,10 @@ teardown() {
 }
 
 @test "approve-trial rejects a missing, extra or malformed key with usage (2) and runs nothing" {
-  local args
-  for args in "" "${KEY} extra" "${KEY^^}" "${KEY:0:63}" "--approve-trial"; do
+  local args upper_key
+  # tr, not ${KEY^^}: bats runs under /bin/bash 3.2 on macOS, which has no case-conversion expansion
+  upper_key="$(tr '[:lower:]' '[:upper:]' <<<"${KEY}")"
+  for args in "" "${KEY} extra" "${upper_key}" "${KEY:0:63}" "--approve-trial"; do
     # shellcheck disable=SC2086  # word-split on purpose: each row is an argv
     run ga_approve_trial ${args}
     [ "${status}" -eq 2 ]
