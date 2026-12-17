@@ -25,7 +25,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType, SimpleNamespace
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 # ---------------------------------------------------------------------------
 # Role → Allowed task_types allowlist
@@ -54,7 +54,7 @@ _AGENT_ROLE_ALLOWED_TASK_TYPES = {
 }
 
 
-def _role_task_type_allowed(agent, task_type):
+def _role_task_type_allowed(agent: str | None, task_type: str) -> bool:
     """Is `task_type` within `agent`'s Role → Allowed allowlist? An agent role absent
     from _AGENT_ROLE_ALLOWED_TASK_TYPES (dev-* / unknown / unidentifiable) has no
     constraining allowlist → returns True (any 9-set value accepted). Matches the
@@ -146,7 +146,7 @@ def _is_structural_row(row: dict) -> bool:
     return no_test_bar or off_role
 
 
-def _flag_literal(value) -> str:
+def _flag_literal(value: object) -> str:
     """A tri-state flag value as its emit-side literal: "true" / "false" / "" when ABSENT.
 
     The absent case must stay distinct from "false" — track-outcome.sh routes the two
@@ -482,7 +482,8 @@ def get_tasks(
         candidates = open_tasks.get(spawn.session_id or "", ())
         continued = [t for t in candidates if _is_continuation(t[-1], spawn, redelegation_window)]
         if continued:
-            max(continued, key=lambda t: t[-1].stopped_at).append(spawn)
+            # _is_continuation holds only for a last member that has stopped → stopped_at is set
+            max(continued, key=lambda t: cast(datetime, t[-1].stopped_at)).append(spawn)
             continue
         task = [spawn]
         tasks.append(task)
@@ -661,7 +662,8 @@ def get_floor_verdict(
     )
     start = windows.end if provenance_start is None else provenance_start
     covered_start = max(windows.start.baseline, start)
-    floor_half = [u for u in units.counted if is_floor_half(u.first.agent_id)]
+    # counted units are built from joinable spawns only (_get_counted_units) → agent_id is set
+    floor_half = [u for u in units.counted if is_floor_half(cast(str, u.first.agent_id))]
     baseline = _get_window_count(floor_half, covered_start, windows.start.detection)
     detection = _get_window_count(
         units.counted, windows.start.detection, windows.start.confirmation
