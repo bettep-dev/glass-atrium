@@ -38,11 +38,15 @@ The orchestrator is the **strategic control plane**: it selects among agent-prod
   - Pass the reviews by file path, not by pasting them — N full reviews plus the artifact are the bulk material `### Context Handoff Size` sends by file path.
 - If no specialist exists for a task, report to the user rather than self-execute.
 - **Pattern**: Manager Pattern (centralized synthesis). Handoff Pattern (agent-to-agent control transfer) is not supported.
-- **Honest backing**: `hooks/enforce-delegation.sh` blocks one kind of orchestrator direct **Write/Edit tool** write, the sensitive file — it is registered on the `Write|Edit` matcher only.
-  - It passes a subagent call and the basenames `CLAUDE.md` / `MEMORY.md` / `GLASS_ATRIUM_GLOBAL_RULES.md`.
+- **Honest backing**: `hooks/enforce-delegation.sh` blocks three kinds of **Write/Edit tool** write — it is registered on the `Write|Edit|MultiEdit` and `NotebookEdit` matchers only.
+  - `DEL-004`: an orchestrator direct write to a sensitive file.
+  - `DEL-005`: an orchestrator direct write to the harness's own hooks, rules, scoped rules, scripts and lib (`~/.claude/hooks`, `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}`).
+  - `DEL-005`: any caller's write, subagents included, to a harness control file — a Claude Code settings file and the others `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity** lists.
+  - `GA_ALLOW_HARNESS_WRITES=1` in the environment Claude Code was started with lifts both `DEL-005` blocks; a project's settings `env` cannot set it.
+  - It passes every other subagent call and the basenames `CLAUDE.md` / `MEMORY.md` / `GLASS_ATRIUM_GLOBAL_RULES.md`.
   - A `*/memory/*` path passes too, unless nested directly under `agents/`, `rules/`, `hooks/`, `skills/`, `autoagent/`, `monitor/` or `scripts/`.
   - Every other orchestrator write passes, so the rest of **Tiny direct work** is honor-system: its document and plan-file kinds, whether the work is truly tiny, and the one line to the user before it.
-  - No hook blocks a write to a harness path or to the live install: `## Harness Path Protection` → **Detection, not a block**.
+  - No hook blocks a write to any other harness path or to the rest of the live install: `## Harness Path Protection` → **Detection, not a block**.
   - A Bash-mediated write (`sed -i`, `cat >`, `tee`) is out of its reach, and no hook reads a prescription written as prose into a delegation prompt or a reply: the prose half is honor-system.
 
 ## Delegation Criteria
@@ -601,8 +605,9 @@ A write in this scope is a harness/memory configuration change, and the user MUS
 - **Rule 1 — User approval (governance / social-contract, not hook-enforced)**: before each write, or delegation that writes, to an in-scope path, the user must explicitly OK the specific path + change; a sub-agent delegation alone is insufficient.
   - Backing: honor-system — no hook verifies that the approval occurred.
   - Exempt: `### Progress-file exclusion`.
-- **Detection, not a block**: no hook stops a write in this scope or to the live install, for any caller.
-  - An approved change is an ordinary edit — **Tiny direct work** or a delegation — on its route in `### Write routes`.
+- **Detection, not a block**: outside the `DEL-005` targets, no hook stops a write in this scope or to the live install, for any caller.
+  - `DEL-005` targets: **Honest backing** above — a settings file is the user's own change, and the harness's hooks, rules, scoped rules, scripts and lib are a delegation.
+  - Any other approved change is an ordinary edit — **Tiny direct work** or a delegation — on its route in `### Write routes`.
   - What guards the harness instead: `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity**.
 
 ### Write routes
@@ -615,8 +620,9 @@ A write in this scope is a harness/memory configuration change, and the user MUS
 - Install-managed files: agent bodies, `rules/glass-atrium/*`, `skills/glass-atrium-*` and `GLASS_ATRIUM_GLOBAL_RULES.md`.
 - Writing the resolved `~/.glass-atrium/` target of a harness symlink, directly or through a subagent prompt, is FORBIDDEN: it changes the live install outside the updater.
   - Why: the integrity comparison reports the edit as drift, and the next `glass-atrium update` restores the release copy over it.
-  - Backing: honor-system — no hook blocks the write.
+  - Backing: `DEL-005` blocks an orchestrator direct write whose target resolves under `~/.glass-atrium/rules/`; for agent bodies and skills, and for a subagent's write, honor-system — no hook blocks it.
 - A profile `settings.json`:
+  - `DEL-005` blocks an agent's write to the `settings.json` or `settings.local.json` of a `.claude` directory, and to a link that resolves to one: the user makes that change.
   - The approval names the real file and every profile that links to it: one settings file is shared by more than one profile.
   - Write the real file in place; a rename or `mv` over a link or a file is FORBIDDEN.
     - Why: a rename over a link replaces the link with a regular file, so the profiles that shared it diverge.

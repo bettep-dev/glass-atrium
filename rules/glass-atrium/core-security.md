@@ -44,7 +44,13 @@ Applies to all agents, alongside each agent's own security rules.
 
 - **PRIMARY enforcement = spawn-time frontmatter freeze**: the harness freezes each agent's frontmatter `tools:` allowlist at spawn time, and a subagent cannot invoke a tool outside it — the enforced LLM06 boundary, per agent.
 - **Mid-task runtime per-agent allowlist check is NOT implemented**: no hook adds a per-agent tool-grant check on top of the spawn-time freeze.
-- **Harness integrity**: detected and restored, never blocked — no hook stops a write to the live install, a profile's settings or an agent body, for any caller.
+- **Harness integrity**: blocked for the files that decide what runs, detected and restored for the rest.
+  - Blocked — `hooks/enforce-delegation.sh` (`DEL-005`), on a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` call, the target judged on the path as written and on its physical path:
+    - every caller, subagents included: the `settings.json` and `settings.local.json` of a `.claude` directory (the user's or a project's), the project-tools trust file, the approval-lookup port pin and the integrity verdict directory;
+    - a direct orchestrator write: `~/.claude/hooks/` and `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}/` — a subagent may maintain them;
+    - override: `GA_ALLOW_HARNESS_WRITES=1` in the environment Claude Code was started with lifts both, and a project's settings `env` cannot set it.
+  - Blocked — `hooks/block-owner-impersonation.sh`, on an agent's Bash call that speaks as the owner: a call to the monitor's owner routes, a command that names the port pin or the integrity verdict, and `autoagent/daemon-apply.sh` run with the operator actor.
+  - Not blocked, for any caller: every other install path (agent bodies, skills, `autoagent/`, `monitor/`) and any other write made through Bash.
   - Not being blocked authorizes nothing: the approval rules above bind every caller.
   - Detector: `lib/ga-doctor.sh` → `get_integrity_drift` compares the install with its release.
     - Compared: install files · the vendor-owned part of merged files (agent frontmatter {name, tools, scope}, text outside preserved regions) · unlisted agent and hook files · the Atrium hook bindings in the target `settings.json`.
@@ -52,7 +58,9 @@ Applies to all agents, alongside each agent's own security rules.
   - Reported by `glass-atrium doctor`, by the `[INTEGRITY]` session-start line (the last recorded verdict) and in the update log.
   - Restored by `glass-atrium update`.
   - Detection follows the write, so a change acts until the next comparison.
-  - The live canary directory is outside the comparison: the daemon cycle voids a foreign trial text after delivery.
+  - The live canary directory is outside the comparison and has no write guard.
+    - Before delivery: `hooks/inject-scope-rules.sh` → `is_canary_sealed` delivers a canary only when the daemon's seal verifies over its exact bytes.
+    - After delivery: the daemon cycle voids a trial whose logged delivered text is not the one it registered.
 
 ## LLM-Specific Security
 
