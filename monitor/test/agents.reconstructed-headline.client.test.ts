@@ -51,7 +51,8 @@ async function loadScreen(src: string, extraCtx: Record<string, unknown> = {}): 
     { get: (t: Record<string, unknown>, p: string) => (p in t ? t[p] : () => ({})) },
   );
   const ctx: Record<string, unknown> = {
-    window: { UI: {} },
+    // the ranking's sample floor; agent-a's 10 revision rows below sit at it
+    window: { UI: { LOW_N_MIN: 10 } },
     React: reactStub,
     document: { documentElement: {} },
     Intl,

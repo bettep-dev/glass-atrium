@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { LOOPBACK_PAGE_UI } from "./lib/app-shell-names.js";
 import {
   collectText,
   createReactStub,
@@ -421,8 +422,8 @@ test("every in-screen hash link resolves to a hash-router screen id", async () =
   const { readFile } = await import("node:fs/promises");
   const screenSource = await readFile(AGENTS_SRC, "utf8");
   const app = await loadScreenModule(resolve(__dirname, "../public/src/app.jsx"), {
-    // the shell imports from ui.js and the health model; this read needs none of their names, so an empty object answers each import
-    UI: {},
+    // the shell imports from ui.js and the health model; this read needs only the three ui.js calls it makes at load
+    UI: LOOPBACK_PAGE_UI,
     HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },

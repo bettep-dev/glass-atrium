@@ -6,6 +6,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { LOOPBACK_PAGE_UI } from "./lib/app-shell-names.js";
 import { collectText, createReactStub, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -17,8 +18,8 @@ interface ElementLike { type?: unknown; props?: { children?: unknown } }
 
 async function getNavEntries(): Promise<Array<{ id: string; label: string }>> {
   const app = await loadScreenModule(resolve(SRC, "app.jsx"), {
-    // the shell imports from ui.js and the health model; this read needs none of their names, so an empty object answers each import
-    UI: {},
+    // the shell imports from ui.js and the health model; this read needs only the three ui.js calls it makes at load
+    UI: LOOPBACK_PAGE_UI,
     HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },

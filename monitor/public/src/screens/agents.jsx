@@ -3246,10 +3246,8 @@ function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
       : { kind: 'flag', value: m.reviewFlagRatio };
   }
   // low-N floor (DF-29) — agents with an outcome sample (total occurrences) < LOW_N_MIN have an unreliable ratio → excluded from ranking
-  // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate ·
-  // falls back to 3 under test isolation (no LOW_N_MIN on the ui.jsx object a test hands in).
-  const lowNMin = Number(LOW_N_MIN) || 3;
-  const ranked = agentMetrics.filter((m) => m.totalRevisions >= lowNMin);
+  // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate.
+  const ranked = agentMetrics.filter((m) => m.totalRevisions >= LOW_N_MIN);
   ranked.sort((a, b) => a.healthIndex - b.healthIndex);
 
   return ranked.slice(0, topN);
