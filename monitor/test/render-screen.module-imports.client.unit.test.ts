@@ -71,11 +71,15 @@ describe("render harness · a screen written as an ES module", () => {
     assert.ok(asked.includes("fmtCount"), "the import reads the stub at call time");
   });
 
-  it("names the import when the test put no global in place for it", async () => {
-    await assert.rejects(
-      loadScreenModule(writeScreen(MODULE_SCREEN), { window: { UI: {} } }),
-      /"\.\.\/data\/health-model\.js" is imported, but the test put no window global in place for it/,
-    );
+  it("loads with no global in place for an import, and reads the name when the screen uses it", async () => {
+    const window: Record<string, unknown> = { UI: { fmtCount: (count: number) => `${count} rows` }, getTokenRate: () => "r" };
+    const context = await loadScreenModule(writeScreen(MODULE_SCREEN), { window });
+    const getTitle = context.getTitle as (count: number) => string;
+
+    assert.throws(() => getTitle(1), /getState\) is not a function/, "no model on window yet — the call fails where the name is used");
+
+    window.HealthModel = { getState: (key: string) => `state:${key}` };
+    assert.equal(getTitle(1), "1 rows · state:ok · r");
   });
 
   it("still reads a screen written as a plain script", async () => {
