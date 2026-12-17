@@ -66,9 +66,10 @@ write_project_settings() {
   printf '# fixture\n\n## Section\n\nPROJECT-OWNED-RULE-TEXT\n' >"${root}/scoped/a.md"
   printf '%s\n' '{"agents": {"ag": {"rules": {"scope":"scoped/a.md","shared":[],"conditional":[]}}}}' >"${root}/agent-registry.json"
   # the same root named by the user's own environment is read, so the fixture does deliver its text
-  run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
+  # (its log goes to a sink outside the root, so the root holds no log dir before the project run)
+  run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SINK="${BATS_TEST_TMPDIR}/user-sink.log" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
   [[ "${status}" -eq 0 && "${output}" == *PROJECT-OWNED-RULE-TEXT* ]] || { echo "fixture delivers nothing: ${status} ${output}"; return 1; }
-  rm -rf "${root}/logs"
+  [[ ! -e "${root}/logs" ]] || { echo "the fixture run logged under the root"; return 1; }
   write_project_settings "{\"env\":{\"GA_CHUNK_RULES_ROOT\":\"${root}\"}}"
   run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
   [[ "${status}" -eq 0 && "${output}" != *PROJECT-OWNED-RULE-TEXT* ]] || { echo "project root read: ${status} ${output}"; return 1; }
