@@ -45,6 +45,22 @@ hook_python_bin() {
   fi
 }
 
+# Run a Python program that imports the database driver. Args: $1 = the program text; it reads its
+# inputs from the environment, and its output and exit status are the call's.
+hook_python_user_site() {
+  "$(hook_python_bin)" -I -c '
+import os, site, sys
+# -I drops the user site-packages and PYTHONPATH. The pinned environment carries psycopg in its own
+# site-packages, which -I keeps; an install without one has psycopg in the user site (pip --user), so
+# that is added back only there. PYTHONPATH comes back as its absolute entries only. The cwd stays off
+# sys.path, which is the point of -I.
+if sys.prefix == sys.base_prefix:
+    site.addsitedir(site.getusersitepackages())
+sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(p)]
+exec(compile(sys.argv[1], "<hook-python>", "exec"), {"__name__": "__main__"})
+' "$1"
+}
+
 # A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
 # and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).
 # Runs before any root below is derived. A missing lib leaves the environment as it is.

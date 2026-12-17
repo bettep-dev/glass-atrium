@@ -22,14 +22,14 @@ REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 # the install's pinned environment (its site-packages load through site) or, on an install without
 # one, in the user site. Each starts under the shared resolver (hook_python_bin → scripts/lib/
 # ga-python.sh). One `<file>|<fixed substring of the line>` per start; each needs a reason here.
-#   - advisory-context-budget.sh / advisory-spawn-cost.sh: inline psycopg read; the program drops
-#     the cwd entry itself before importing (asserted by its own row below).
+#   - hook-utils.sh → hook_python_user_site: the start behind the inline psycopg reads of
+#     advisory-context-budget.sh and advisory-spawn-cost.sh; -I keeps the cwd off sys.path
+#     (asserted by its own row below).
 #   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh, advisory-subagent-
 #     budget.sh: the _pg_*.py writers and reader, started by file path from the hooks directory
 #     (their sys.path[0] is that directory, never the cwd or TMPDIR).
 USER_SITE_STARTS=(
-  'hooks/advisory-context-budget.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
-  'hooks/advisory-spawn-cost.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
+  'hooks/hook-utils.sh|"$(hook_python_bin)" -I -c'
   'hooks/advisory-subagent-budget.sh|"$(hook_python_bin)" "${overage_writer}"'
   'hooks/agent-tracker.sh|"$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py"'
   'hooks/cost-tracker.sh|[os.environ.get("PG_PYTHON") or "python3", helper]'
