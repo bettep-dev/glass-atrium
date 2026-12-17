@@ -97,6 +97,10 @@ passed() {
   blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
 }
 
+@test "a shell write to the project-tools trust list is refused" {
+  blocked 'pwd >> ~/.glass-atrium/data/trusted-project-tools' owner-trust
+}
+
 @test "a shell write to the approval-lookup port pin is refused" {
   blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
 }
