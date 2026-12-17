@@ -333,6 +333,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   actor only when the call passes `--expect-diff-sha256` and
   `--expect-text-sha256`, as the cycle's graduation does (exit 29 otherwise);
   before, a call with neither flag applied the row unchecked.
+- On apt hosts the installer creates the PostgreSQL role for the OS user as
+  `LOGIN CREATEDB NOSUPERUSER`, as it does elsewhere; before, it created a
+  superuser role there. A role that already exists is left as it is.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,

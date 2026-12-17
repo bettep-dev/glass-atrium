@@ -171,7 +171,7 @@ no_leak() {
   }
   [[ "${output}" == *"sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib tmux"* ]]
   [[ "${output}" == *"start the PostgreSQL service if it is not running (sudo systemctl start postgresql)"* ]]
-  [[ "${output}" == *"create the PostgreSQL superuser role "*" if it is missing (as the postgres system user)"* ]]
+  [[ "${output}" == *"create the PostgreSQL role "*" if it is missing (as the postgres system user)"* ]]
   [[ "${output}" != *"brew"* ]]
   no_leak
 }
