@@ -43,7 +43,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 from itertools import groupby
@@ -1875,8 +1875,8 @@ def _get_budget_config_errors() -> list[str]:
 
     The loader already fell back for each (defaults, or a "0.00" ceiling); _main still
     exits DAEMON_CONFIG_INVALID, so a mistyped file never runs a cycle without the
-    ceiling the operator meant to set, and a per-call cap the ledger cannot add up is
-    named instead of raising mid-cycle.
+    ceiling the operator meant to set. A rejected per-call cap is not one of them: the
+    loader replaced it with its default and named it in VALUE_ERRORS, which _main WARNs.
     """
     errors: list[str] = []
     if CONFIG_FILE_ERROR:
@@ -1888,16 +1888,6 @@ def _get_budget_config_errors() -> list[str]:
         errors.append(f"cycle_max_budget_usd={CYCLE_BUDGET_ERROR}")
     if CYCLE_AGENTS_ERROR:
         errors.append(f"cycle_max_agents={CYCLE_AGENTS_ERROR}")
-    for key, value in (
-        ("worker_max_budget_usd", WORKER_MAX_BUDGET_USD),
-        ("pre_verify_max_budget_usd", PRE_VERIFY_MAX_BUDGET_USD),
-    ):
-        try:
-            amount: Decimal | None = Decimal(value)
-        except (InvalidOperation, TypeError, ValueError):
-            amount = None
-        if amount is None or not amount.is_finite() or amount < 0:
-            errors.append(f"{key}={value!r} is not a USD amount such as '10.00'")
     return errors
 
 
