@@ -65,7 +65,7 @@ write_project_settings() {
     return 1
   }
   # no project settings file, or the user's own settings dir: nothing to read, the user's value stays
-  rm -f "${PROJECT}/.claude/settings.json"
+  mv "${PROJECT}/.claude/settings.json" "${PROJECT}/.claude/settings.json.off"
   run env GA_ALLOW_HARNESS_WRITES=1 PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
   [[ "${output}" == "1|" ]] || { echo "no settings file: ${output}"; return 1; }
   printf '%s\n' '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}' >"${HOME}/.claude/settings.json"
