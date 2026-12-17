@@ -52,6 +52,27 @@ write_project_settings() {
   [[ "${output}" == "unset|${HOME}/.glass-atrium/data|GA_DATA_ROOT GA_ROOT" ]] || { echo "${output}"; return 1; }
 }
 
+@test "settings that cannot be read drop every listed variable that is set, with a warning (fail closed)" {
+  local shim="${BATS_TEST_TMPDIR}/nopy"
+  local show='source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"'
+  mkdir -p "${shim}"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim}/python3"
+  chmod +x "${shim}/python3"
+  write_project_settings '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}'
+  run env GA_ALLOW_HARNESS_WRITES=1 PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
+  [[ "${output}" == *"unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT"* && "${output}" == *"WARNING"* ]] || {
+    echo "a failing python3 left the switch set: ${output}"
+    return 1
+  }
+  # no project settings file, or the user's own settings dir: nothing to read, the user's value stays
+  rm -f "${PROJECT}/.claude/settings.json"
+  run env GA_ALLOW_HARNESS_WRITES=1 PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
+  [[ "${output}" == "1|" ]] || { echo "no settings file: ${output}"; return 1; }
+  printf '%s\n' '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}' >"${HOME}/.claude/settings.json"
+  run env GA_ALLOW_HARNESS_WRITES=1 CLAUDE_PROJECT_DIR="${HOME}" PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
+  [[ "${output}" == "1|" ]] || { echo "user's own dir: ${output}"; return 1; }
+}
+
 @test "a project env that names a scope-rule root, index, registry, core or sink is dropped before a slot reads it" {
   local names="GA_CHUNK_CORE GA_CHUNK_INDEX GA_CHUNK_REGISTRY GA_CHUNK_RULES_ROOT GA_CHUNK_SINK"
   write_project_settings '{"env":{"GA_CHUNK_RULES_ROOT":"x","GA_CHUNK_INDEX":"x","GA_CHUNK_REGISTRY":"x","GA_CHUNK_CORE":"x","GA_CHUNK_SINK":"x"}}'
