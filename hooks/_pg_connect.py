@@ -3,9 +3,12 @@
 # Beside the writers rather than in one of them: each writer imports its own driver at
 # module scope and exits without it, so a driver-free reader (a test) needs the numbers here.
 
+from __future__ import annotations
+
 import os
 import stat
 import sys
+from collections.abc import MutableMapping, Sequence
 
 # slow backend start ↔ hook stall; hung-postmaster worst case = 2 write connects + backoff + failure-record connect
 CONNECT_TIMEOUT_SEC = 3
@@ -27,7 +30,11 @@ LINUX_SOCKET_CANDIDATES = ("/var/run/postgresql", "/tmp")
 _SOCKET_FILE = ".s.PGSQL.5432"
 
 
-def get_socket_dir(environ=None, platform=None, candidates=LINUX_SOCKET_CANDIDATES):
+def get_socket_dir(
+    environ: MutableMapping[str, str] | None = None,
+    platform: str | None = None,
+    candidates: Sequence[str] = LINUX_SOCKET_CANDIDATES,
+) -> str | None:
     """Return the socket directory to hand to libpq, or None to leave the driver default in force."""
     env = os.environ if environ is None else environ
     explicit = env.get(SOCKET_DIR_ENV)
@@ -45,7 +52,11 @@ def get_socket_dir(environ=None, platform=None, candidates=LINUX_SOCKET_CANDIDAT
     return None
 
 
-def apply_socket_dir(environ=None, platform=None, candidates=LINUX_SOCKET_CANDIDATES):
+def apply_socket_dir(
+    environ: MutableMapping[str, str] | None = None,
+    platform: str | None = None,
+    candidates: Sequence[str] = LINUX_SOCKET_CANDIDATES,
+) -> None:
     """Set PGHOST to the resolved socket directory unless the process already carries a PGHOST."""
     env = os.environ if environ is None else environ
     if env.get("PGHOST"):

@@ -1551,7 +1551,7 @@
     "hooks/_learning_log_limits.py": "0eb7ef9c3a647962ca65349d929fbf7f5a8babe7a61fabedc31ce081ce389892",
     "hooks/_outcome_signal.py": "f714c1d04636c3aa80e9b615f7db8fd00c09721afbbbba10ab12d4bbb15d354d",
     "hooks/_pg-write.py": "8dcb7f8c2bc3b1e1d7063e50244cd34848de044718df4eca766dcd82e25d90fc",
-    "hooks/_pg_connect.py": "a54f40bb662e165d54bd3c2290d72103719e2860fa97a257b8ed78a0775bd05c",
+    "hooks/_pg_connect.py": "ec6a0d2644baac07bbb777c7f85909aa9bc57591d365b862efa431768157f1fe",
     "hooks/_pg_dual_write.py": "bdc062544c1b8994102def9fbaf55a98ec0d5529c683c49ec30651e461d90902",
     "hooks/_pg_learning_dualwrite.py": "aa9b302f7dbe3b8c30f7068e003ea6bd750cc099c944915b55129a82465a13db",
     "hooks/_pg_outcome_dualwrite.py": "8c8726cbd210f2e8be43420d37473cc63492d06198dde9dcc6e20a50245e3a6e",
