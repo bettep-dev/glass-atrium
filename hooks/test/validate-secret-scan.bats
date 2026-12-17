@@ -791,8 +791,7 @@ get_edit_envelope() {
   local file="${BATS_TEST_TMPDIR}/app.ts" head="${AWS_FIXTURE:0:10}" tail="${AWS_FIXTURE:10}" i
   local names=() bodies=() olds=() news=() alls=() wants=() pad
   # longer than the reach the hook follows a line to either side of a replacement
-  printf -v pad '%*s' 70000 ''
-  pad="${pad// /a}"
+  pad="$(printf '%*s' 70000 '' | tr ' ' 'a')"
   names+=("a key completed in the middle of one very long line") bodies+=("${pad} k = ${head}@@ ${pad}"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
   names+=("a second edit appends the rest of a key") bodies+=("const k = ${head}@@"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
   names+=("a removed line break joins two halves") bodies+=("k = ${head}"$'\n'"${tail}"$'\n') olds+=("${head:6}"$'\n') news+=("${head:6}") alls+=(false) wants+=(2)

@@ -3,8 +3,8 @@
 #
 # A repository's node_modules/.bin/tsc, and the plugins its tsconfig names, are code
 # that repository ships. The Stop-time typecheck therefore runs only with
-# GA_HOOK_PROJECT_TOOLS=1 or the project root listed in the trust file; the npx
-# fallback is split into a real argv and never downloads (--no-install).
+# GA_HOOK_PROJECT_TOOLS=1 or the project root listed in the trust file. The npx
+# fallback for a project with no local tsc is covered by post-edit-typecheck-fallback.bats.
 #
 # Run via: bats hooks/test/post-edit-typecheck-trust.bats
 
@@ -59,21 +59,4 @@ make_local_tsc() {
   record_edit
   run_stop GA_HOOK_PROJECT_TOOLS=0
   [ -e "${WORK}/tsc-ran" ]
-}
-
-@test "no local tsc: the npx fallback is one argv with --no-install" {
-  record_edit
-  run_stop GA_HOOK_PROJECT_TOOLS=1 TYPECHECK_DRY_RUN=1
-  [ "${status}" -eq 0 ]
-  [[ "${output}" == *"DRY-RUN: npx --no-install tsc --noEmit -p tsconfig.json"* ]]
-}
-
-@test "no local tsc: the fallback really execs npx (the argv is split, not one word)" {
-  mkdir -p "${WORK}/mockbin"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >"%s/npx-args"\n' "${WORK}" >"${WORK}/mockbin/npx"
-  chmod +x "${WORK}/mockbin/npx"
-  record_edit
-  run_stop GA_HOOK_PROJECT_TOOLS=1 PATH="${WORK}/mockbin:${PATH}"
-  [ -f "${WORK}/npx-args" ]
-  grep -q -- '^--no-install tsc --noEmit -p ' "${WORK}/npx-args"
 }

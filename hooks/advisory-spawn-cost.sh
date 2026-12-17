@@ -42,15 +42,8 @@ read_session_tokens() {
     printf '0\n'
     return 0
   }
-  SESSION_ID="${sid}" "$(hook_python_bin)" -I -c '
-import os, site, sys
-# -I drops the user site-packages and PYTHONPATH. The pinned environment carries psycopg in its own
-# site-packages, which -I keeps; an install without one has psycopg in the user site (pip --user), so
-# that is added back only there. PYTHONPATH comes back as its absolute entries only. The cwd stays off
-# sys.path, which is the point of -I.
-if sys.prefix == sys.base_prefix:
-    site.addsitedir(site.getusersitepackages())
-sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(p)]
+  SESSION_ID="${sid}" hook_python_user_site '
+import os, sys
 try:
     import psycopg
 except Exception:
