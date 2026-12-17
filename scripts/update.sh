@@ -3847,7 +3847,7 @@ update_run_ga_lib() (
   "${@:2}"
 )
 
-# I2-1 migration for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
+# Owner-only PostgreSQL logins for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
 # when it holds only GA databases (anything else gets the manual steps), keeping the old pg_hba.conf beside
 # the new one. GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 skips it. Never fails the update: a refusal or a failed
 # restart is logged with its remedy ('glass-atrium pg-harden', 'glass-atrium doctor').
@@ -5076,7 +5076,7 @@ update_run() {
   # the applied files in place — see update_migrate_deploy_post_apply.
   update_migrate_deploy_post_apply
 
-  # Step 9.2 — I2-1: restrict an existing install's PostgreSQL cluster to this user (peer socket only,
+  # Step 9.2 — restrict an existing install's PostgreSQL cluster to this user (peer socket only,
   # TCP off, socket 0700). Report-only on failure: the files are applied and the database works as before.
   update_pg_harden
 

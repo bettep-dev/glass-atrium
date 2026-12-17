@@ -351,7 +351,7 @@ ga_detect_postgres_role() {
   fi
   local osuser exists
   osuser="$(id -un)"
-  # a login role that can create databases (superuser not required, I2-1); rolname must equal the OS
+  # a login role that can create databases (superuser not required); rolname must equal the OS
   # user for peer auth.
   # SECURITY: bind the name via a psql VARIABLE (-v) + the :'rolename' quoted-substitution
   # form (safely single-quotes the value, so an apostrophe in the name never breaks out of
@@ -887,7 +887,7 @@ ga_pg_initdb() {
     printf 'ga_pg_initdb: %s already initialized (PG_VERSION present) — skipping\n' "${dir}" >&2
     return 0
   fi
-  # I2-1: peer for the Unix socket (the OS user reaches only its own role), scram for TCP (no role has a
+  # peer for the Unix socket (the OS user reaches only its own role), scram for TCP (no role has a
   # password, so a TCP login fails), and a conf block that turns TCP off and makes the socket owner-only.
   initdb -D "${dir}" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256 || return 1
   ga_pg_conf_block >>"${dir}/postgresql.conf"
@@ -897,7 +897,7 @@ ga_pg_initdb() {
 # the Unix socket as the OS user (monitor DATABASE_URL host=/tmp, psycopg "dbname=glass_atrium"), so TCP is
 # off and the socket file admits its owner alone (the socket dir stays /tmp, where every client looks).
 ga_pg_conf_block() {
-  printf '%s\n' '' '# Glass Atrium (I2-1): Unix socket only, and only its owner may open it.' \
+  printf '%s\n' '' '# Glass Atrium: Unix socket only, and only its owner may open it.' \
     "listen_addresses = ''" 'unix_socket_permissions = 0700'
 }
 
@@ -905,7 +905,8 @@ ga_pg_conf_block() {
 # TCP logins only with a password (scram), replication the same.
 ga_pg_hba_body() {
   cat <<'HBA'
-# Written by Glass Atrium (I2-1). The previous file is kept beside this one as pg_hba.conf.ga-backup-<epoch>.
+# Written by Glass Atrium: socket logins by peer, TCP logins only with a password.
+# The previous file is kept beside this one as pg_hba.conf.ga-backup-<epoch>.
 # TYPE  DATABASE     USER  ADDRESS        METHOD
 local   all          all                  peer
 local   replication  all                  peer
@@ -983,7 +984,7 @@ ga_pg_wait_ready() {
 # then \gexec runs the generated CREATE ROLE only when the SELECT yields a row (role ABSENT). format('%I',…)
 # server-side quote-idents the name (injection-safe; name = `id -un` for peer-auth OS-user mapping).
 # ON_ERROR_STOP=1 makes a genuine psql/SQL error a real non-zero (loud-fail).
-# I2-1: the role it creates is LOGIN CREATEDB, never SUPERUSER — it owns the databases it creates (the
+# The role it creates is LOGIN CREATEDB, never SUPERUSER — it owns the databases it creates (the
 # monitor's migrations need only trusted extensions; pg_bigm is optional and skipped when refused). On a
 # Homebrew cluster the OS user is already initdb's bootstrap superuser, so nothing is created there.
 ga_pg_ensure_role() {
@@ -1044,7 +1045,7 @@ ga_pg_harden_guide() {
   printf '      localhost with passwords) and unix_socket_permissions = 0700; then restart the server.\n' >&2
 }
 
-# ga_pg_harden — restrict GA's own Homebrew cluster to the owner (I2-1), for fresh and existing installs:
+# ga_pg_harden — restrict GA's own Homebrew cluster to the owner, for fresh and existing installs:
 # pg_hba.conf → ga_pg_hba_body (the old file kept as pg_hba.conf.ga-backup-<epoch>, mode 600),
 # ALTER SYSTEM listen_addresses='' and unix_socket_permissions=0700, then a restart and a re-check.
 # Changes only a cluster that (a) is the brew postgresql@N keg's data dir GA manages, and (b) holds no

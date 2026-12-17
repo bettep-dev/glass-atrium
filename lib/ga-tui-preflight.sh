@@ -1430,7 +1430,7 @@ EOF
     if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
       preflight_run_or_bail_framed "postgres: create database role" "$(ga_cmd_pg_create_role)" || return $?
     fi
-    # (4b) I2-1 — a cluster another local user can log in to without a password (trust over TCP, or over
+    # (4b) a cluster another local user can log in to without a password (trust over TCP, or over
     # a socket others may open) is restricted to this user: peer socket only, TCP off, socket 0700.
     # ga_pg_harden changes only the brew cluster GA manages holding only GA databases, else it prints the
     # steps; UNCOUNTED extra step like initdb (clamp-absorbed).
@@ -1701,7 +1701,7 @@ EOF
     if [[ "${pg_role_verdict}" != "present" ]]; then
       preflight_panel_step_or_bail "postgres: create database role" "" "$(ga_cmd_pg_create_role)" || return $?
     fi
-    # (4b) I2-1 — owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
+    # (4b) owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
     local pg_exposure_verdict
     STEP_INDEX="${STEP_INDEX:-0}"
     STEP_BAR_CUR="$(build_run_bar)"
