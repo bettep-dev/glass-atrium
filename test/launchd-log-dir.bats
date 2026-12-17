@@ -22,14 +22,20 @@ setup() {
 
 # run_installer [HOME] — ensure_launchd_log_dir as the installer reaches it: the lib loaded, the env set up.
 run_installer() {
-  run env HOME="${1:-${TEST_HOME}}" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" \
+  local home="${1:-${TEST_HOME}}"
+  run env HOME="${home}" GA_DATA_ROOT="${home}/.glass-atrium" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" \
     bash -c 'source "$1/lib/ga-core.sh" && ga_init_env "$1" && ensure_launchd_log_dir' _ "${GA}"
 }
 
-# run_updater [HOME] — update_launchd_log_dir with this tree as the install root, so it loads this tree's lib/.
-run_updater() {
-  run env HOME="${1:-${TEST_HOME}}" GA_ROOT="${GA}" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" \
+# run_updater_at ROOT HOME — update_launchd_log_dir with ROOT as the install root, so it loads ROOT's lib/.
+run_updater_at() {
+  run env HOME="${2}" GA_DATA_ROOT="${2}/.glass-atrium" GA_ROOT="${1}" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" \
     bash -c 'source "$1/scripts/update.sh" && update_launchd_log_dir' _ "${GA}"
+}
+
+# run_updater [HOME] — the updater with this tree as the install root.
+run_updater() {
+  run_updater_at "${GA}" "${1:-${TEST_HOME}}"
 }
 
 @test "the installer tightens its log dir under a chmod that takes every word after the mode as a file" {
@@ -73,8 +79,7 @@ run_updater() {
   local root="${BATS_TEST_TMPDIR}/older-install"
   mkdir -p -- "${root}/lib"
   printf 'ga_init_env() { :; }\n' >"${root}/lib/ga-core.sh"
-  run env HOME="${TEST_HOME}" GA_ROOT="${root}" PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" \
-    bash -c 'source "$1/scripts/update.sh" && update_launchd_log_dir' _ "${GA}"
+  run_updater_at "${root}" "${TEST_HOME}"
   [[ "${status}" -eq 1 && -z "${output}" ]] || {
     echo "exit ${status}: ${output}"
     return 1

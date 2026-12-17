@@ -2621,7 +2621,7 @@
     "test/install-prune.bats": "0fecdbe8b873e62646a3b8da6ebf47deae62585648b3fbc056486bde45ba40d9",
     "test/install-step-counter-grand-total.bats": "06158c6f132efac7f4afe2f3d308cb993dc0a84dff12eee86f821d9fa121a311",
     "test/install-update-state.bats": "f5d4b76cf108e45ed32d89d5f61f9301dcb6b8b5ee67ac4e7895616eda871c90",
-    "test/launchd-log-dir.bats": "37a22df6d7e36ca43afad1bf1b7a2f23c67f662dc9ddc48bbc7b55c6bfb47a83",
+    "test/launchd-log-dir.bats": "b120c36ca5e4d335e567c47d12376579f881071d012ed93d284b44a1ca06da5d",
     "test/lib/bats-db-seal-client.bash": "0576e2b72b2bac2221ff46aa56648aeb99fff5c540055c8fa4b7f52bc88b30a5",
     "test/lib/bats-db-seal.bash": "5f5bffd0278b2a75c29caebf89869610217c407ca7c0f2fe242de178257a1117",
     "test/lib/bats-hermetic-env.bash": "00992d1fc3827ddde246c12f87472842c4bca40d6c165f0216cd968f3d27a928",
