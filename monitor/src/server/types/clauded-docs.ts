@@ -307,8 +307,8 @@ export interface DeleteClaudedDocResponse {
 
 // User-driven grouping UX endpoints — all 3 use a single-statement CTE (no multi-row
 // $transaction). 1-member auto-ungroup: when a source group's member_count drops to 1
-// after ungroup/move-group, that lone member's folder_id is also nulled — via an
-// application-layer follow-up UPDATE (avoids CTE branch bloat; audit via `auto_ungrouped_id`).
+// after ungroup, that lone member's folder_id is also nulled — via an
+// application-layer follow-up UPDATE (avoids CTE branch bloat; audit via `auto_ungrouped_ids`).
 
 // POST /api/clauded-docs/group — bind member_ids into one group. root =
 // MAX(updated_at) member, its id becoming the shared folder_id. member_ids:
@@ -328,7 +328,7 @@ export interface GroupClaudedDocsResponse {
 
 // POST /api/clauded-docs/ungroup — set folder_id to NULL for member_ids.
 // member_ids: length ≥ 1 · positive integers · all exist in DB. Partial ungroup
-// allowed — a group left with 1 member is auto-ungrouped here (auto_ungrouped_id).
+// allowed — a group left with 1 member is auto-ungrouped here (auto_ungrouped_ids).
 export interface UngroupClaudedDocsBody {
   member_ids: number[];
 }
@@ -343,26 +343,6 @@ export interface UngroupClaudedDocsResponse {
    * member (their folder_id also nulled). Empty array when none occurred.
    */
   auto_ungrouped_ids: number[];
-}
-
-// PATCH /api/clauded-docs/:id/move-group — move a doc's folder_id to
-// target_group_root_id (positive int · exists in DB · differs from :id). If the
-// source group drops to 1 member after the move, that member is auto-ungrouped.
-export interface MoveGroupBody {
-  target_group_root_id: number;
-}
-
-export interface MoveGroupResponse {
-  moved_id: number;
-  /** folder_id before the move (null = previously ungrouped). */
-  from_folder_id: number | null;
-  /** folder_id after the move (= request.target_group_root_id). */
-  to_folder_id: number;
-  /**
-   * 1-member auto-ungroup trigger result — id of the source group left with 1
-   * member (folder_id nulled). null when none occurred.
-   */
-  auto_ungrouped_id: number | null;
 }
 
 // PATCH /api/clauded-docs/group/:rootId/reorder — persist drag-and-drop order. rootId =

@@ -157,8 +157,6 @@ monitor/
 │   │   ├── prose-only-add.ts   # main view: prose-only-add count per agent
 │   │   ├── reject-buckets.ts   # main view: reject lifecycle / infra / quality split
 │   │   ├── reject.ts           # reject write: pending / snoozed proposal → rejected
-│   │   ├── restore-script.ts   # update.sh --restore-agents runner + exit codes
-│   │   ├── restore-target.ts   # restore read: status, agents-bak cycle-id, pattern label of one proposal
 │   │   ├── stats.ts            # /stats: tier distribution, apply / reject counts, cycle counts
 │   │   ├── style-ref.ts        # main view: style_ref telemetry population, counts, summary
 │   │   ├── suppression-causes.ts # suppression reason openers, event tokens, operator copy

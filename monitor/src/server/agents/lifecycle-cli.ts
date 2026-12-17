@@ -85,7 +85,7 @@ export async function runCli(
 }
 
 // Type-safe extraction of exit code + stdout + stderr from a rejected
-// promisified execFile (mirrors improvement/restore-script.ts parseExecFileError). -1 sentinel
+// promisified execFile. -1 sentinel
 // = spawn error (ENOENT — python missing / cwd wrong), treated as infra 500.
 function parseCliError(error: unknown): CliInvocation {
   if (typeof error !== "object" || error === null) {

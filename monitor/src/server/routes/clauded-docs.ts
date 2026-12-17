@@ -85,9 +85,7 @@ import {
   findSingleMemberGroups,
   getSourceFolderIds,
   loadFolderLinks,
-  loadFolderLinksOfPair,
   loadGroupMemberIds,
-  moveToFolder,
   setFolderForMembers,
 } from "../clauded-docs/group-writes.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
@@ -140,8 +138,6 @@ import type {
   ListClaudedDocsGroupsResponse,
   ListClaudedDocsQuery,
   ListClaudedDocsResponse,
-  MoveGroupBody,
-  MoveGroupResponse,
   ReorderGroupBody,
   ReorderGroupResponse,
   SearchClaudedDocsQuery,
@@ -195,7 +191,6 @@ export async function registerClaudedDocsRoutes(app: FastifyInstance): Promise<v
   app.post("/api/clauded-docs/ungroup", pageOnly, handleUngroup);
   // /group prefix + literal "reorder" suffix distinguishes from /:id radix.
   app.patch<{ Params: { rootId: string }; Body: unknown }>("/api/clauded-docs/group/:rootId/reorder", pageOnly, handleReorderGroup);
-  app.patch("/api/clauded-docs/:id/move-group", handleMoveGroup);
   app.post("/api/clauded-docs/html-export", pageOnly, handleHtmlExportMulti);
   app.get("/api/clauded-docs", handleList);
   app.post("/api/clauded-docs", handleCreate);
@@ -2863,7 +2858,7 @@ function applyHtmlBodyCspHeader(reply: FastifyReply): void {
 // Every endpoint uses a single-statement CTE (no multi-row $transaction — a
 // PostgreSQL single statement is one snapshot; row-level atomicity suffices).
 //
-// 1-member auto-ungroup trigger: after ungroup / move-group, if the source
+// 1-member auto-ungroup trigger: after ungroup, if the source
 // group's member_count == 1, an application-layer follow-up UPDATE NULLs that
 // member's folder_id (keeps the CTE simple + surfaces an explicit audit log).
 
@@ -3012,99 +3007,6 @@ async function handleUngroup(
   };
 }
 
-// PATCH /api/clauded-docs/:id/move-group
-//
-// Moves one doc's folder_id to target_group_root_id. 400 if it equals :id
-// (self-move) · 404 if the target is missing. If the source group then has
-// member_count == 1, that lone member is auto-ungrouped.
-async function handleMoveGroup(
-  request: FastifyRequest<{ Params: { id: string }; Body: unknown }>,
-  reply: FastifyReply,
-): Promise<MoveGroupResponse | ClaudedDocsErrorBody> {
-  const start = Date.now();
-  const id = parseIdParam(request.params.id);
-  if (id === null) {
-    return reply.code(400).send({ error: "invalid_param", param: "id" });
-  }
-  const parsed = parseMoveGroupBody(request.body);
-  if (typeof parsed === "string") {
-    return reply.code(400).send({ error: "invalid_body", reason: parsed });
-  }
-  const targetRootId = parsed.target_group_root_id;
-
-  if (targetRootId === id) {
-    return reply.code(400).send({
-      error: "invalid_body",
-      reason: "target_group_root_id must differ from :id (self-move forbidden)",
-    });
-  }
-
-  const prisma = getPrisma();
-
-  // Verify both rows (:id source + target destination) exist in one query.
-  let probeRows: FolderLinkRow[];
-  try {
-    probeRows = await loadFolderLinksOfPair(prisma, id, targetRootId);
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
-  }
-
-  const probeIds = new Set(probeRows.map((r) => bigintToNumber(r.id)));
-  const missing: number[] = [];
-  if (!probeIds.has(id)) missing.push(id);
-  if (!probeIds.has(targetRootId)) missing.push(targetRootId);
-  if (missing.length > 0) {
-    return reply.code(404).send({
-      error: "members_not_found",
-      missing_ids: missing,
-    });
-  }
-
-  const sourceRow = probeRows.find((r) => bigintToNumber(r.id) === id);
-  // Unreachable (probeIds.has(id) already passed) — defensive guard only.
-  if (sourceRow === undefined) {
-    return reply.code(500).send({ error: "internal" });
-  }
-  const fromFolderId = sourceRow.folder_id === null
-    ? null
-    : bigintToNumber(sourceRow.folder_id);
-
-  // Main UPDATE — move the single row's folder_id.
-  try {
-    await moveToFolder(prisma, id, targetRootId);
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH update)", error);
-  }
-
-  // 1-member auto-ungroup trigger — check only fromFolderId (the prior source
-  // group); a null fromFolderId (was already ungrouped) is not a target.
-  let autoUngroupedId: number | null = null;
-  if (fromFolderId !== null) {
-    const autoIds = await applyAutoUngroupForFolders(request, prisma, [fromFolderId]);
-    // Single-folder call → length ≤ 1.
-    autoUngroupedId = autoIds[0] ?? null;
-  }
-
-  request.log.info(
-    {
-      route: "/api/clauded-docs/:id/move-group", method: "PATCH",
-      moved_id: id,
-      from_folder_id: fromFolderId,
-      to_folder_id: targetRootId,
-      auto_ungrouped_id: autoUngroupedId,
-      durationMs: Date.now() - start,
-    },
-    "doc moved between groups",
-  );
-
-  return {
-    moved_id: id,
-    from_folder_id: fromFolderId,
-    to_folder_id: targetRootId,
-    auto_ungrouped_id: autoUngroupedId,
-  };
-}
-
 // PATCH /api/clauded-docs/group/:rootId/reorder
 //
 // Persists drag-and-drop member order. body.ordered_ids = all member ids of the
@@ -3199,8 +3101,8 @@ async function handleReorderGroup(
 }
 
 /**
- * 1-member auto-ungroup follow-up helper. Fired by handleUngroup /
- * handleMoveGroup after the main UPDATE succeeds, given the folder_ids to check.
+ * 1-member auto-ungroup follow-up helper. Fired by handleUngroup after the main
+ * UPDATE succeeds, given the folder_ids to check.
  *   - count == 1 group → NULL that lone member's folder_id + collect its id
  *   - count == 0 / ≥ 2 → no-op
  * Returns the auto-ungrouped member ids (for the response).
@@ -3285,29 +3187,6 @@ function parseUngroupBody(raw: unknown): UngroupClaudedDocsBody | string {
     return "member_ids must contain at least 1 positive integer";
   }
   return { member_ids: normalized };
-}
-
-/**
- * Validate PATCH /api/clauded-docs/:id/move-group body.
- * Success → { target_group_root_id: number }.
- */
-function parseMoveGroupBody(raw: unknown): MoveGroupBody | string {
-  if (raw === null || typeof raw !== "object") {
-    return "body must be a JSON object";
-  }
-  const body = raw as Record<string, unknown>;
-  const targetRaw = body.target_group_root_id;
-  if (typeof targetRaw !== "number" && typeof targetRaw !== "bigint") {
-    return "target_group_root_id is required and must be a positive integer";
-  }
-  const numeric = typeof targetRaw === "bigint" ? Number(targetRaw) : targetRaw;
-  if (!Number.isInteger(numeric) || numeric <= 0) {
-    return "target_group_root_id must be a positive integer (got " + String(targetRaw) + ")";
-  }
-  if (numeric > Number.MAX_SAFE_INTEGER) {
-    return "target_group_root_id exceeds Number.MAX_SAFE_INTEGER";
-  }
-  return { target_group_root_id: numeric };
 }
 
 /**

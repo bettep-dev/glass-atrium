@@ -113,8 +113,9 @@ export function buildOutcomeWhere(
 
 // Proposal rows written by scripts/update.sh (editable-region gap accounting), not by
 // daemon-apply.sh. They land status='applied' to report the release outcome, but no
-// agents-bak before-image was ever captured for them — restore can only ever fail.
-export const UPDATER_WRITTEN_PATTERN_LABELS: ReadonlySet<string> = new Set([
+// agents-bak before-image was ever captured for them, so `update --restore-agents` has
+// nothing to roll back for one.
+const UPDATER_WRITTEN_PATTERN_LABELS: ReadonlySet<string> = new Set([
   "editable-region-arbiter-resolved",
   // Historical, and retained for that reason alone: rows written under the label the
   // updater used before the arbiter verdict are already in the table, so dropping it
