@@ -329,6 +329,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `daemon-apply.sh --proposal-id` refuses an auto-tier proposal that no live
   trial pre-registered (exit 27) unless the monitor's Approve calls it; before,
   the daemon's default actor applied it without a won trial.
+- `daemon-apply.sh --proposal-id` applies a won trial's proposal for the daemon's
+  actor only when the call passes `--expect-diff-sha256` and
+  `--expect-text-sha256`, as the cycle's graduation does (exit 29 otherwise);
+  before, a call with neither flag applied the row unchecked.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,

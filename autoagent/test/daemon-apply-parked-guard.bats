@@ -16,6 +16,8 @@ REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 source "${GA}/scripts/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=approve-token.bash
 source "${GA}/autoagent/test/approve-token.bash"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 NO_GUARD='{"guarded": [], "rejected": []}'
 
@@ -67,16 +69,16 @@ teardown() {
 # below read both) and returns one id; the record-table probe answers present and the record
 # INSERT returns one id. The Nth single lookup answers from single.rows.N when scripted (a
 # single.rows.N.rc file scripts a query failure instead), else from single.rows. The live-trial read
-# answers a won trial unless STUB_TRIAL says otherwise.
+# answers STUB_TRIAL: a won trial's state line, or none.
 install_psql_stub() {
   cat >"${STUB}/psql" <<'STUB'
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
-  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) — the
-  # machine actor applies no other auto row. STUB_TRIAL=none: no trial names it, the operator's row.
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row. STUB_TRIAL=none: no trial names it, the operator's row.
   *"core.autoagent_trial_ledger"*)
-    [[ "${STUB_TRIAL:-won|}" == none ]] || printf '%s\n' "${STUB_TRIAL:-won|}"
+    [[ "${STUB_TRIAL:?}" == none ]] || printf '%s\n' "${STUB_TRIAL}"
     ;;
   *"'applied'::core"*)
     printf 'flip: %s\n' "$*" >>"${STUB_PSQL_LOG:?}"
@@ -203,13 +205,22 @@ guarded_verdict() {
     "$1" "$2"
 }
 
+# run_apply ARGS... — the real script over the stubbed tree. A call that names no actor is the
+# machine actor's, graduation's call: the live-trial read answers the won trial that pre-registered
+# the stored diff, and the call names that diff and the trial's text hash.
 run_apply() {
+  local trial="${STUB_TRIAL:-won|}" expect=()
+  if [[ " $* " != *" --actor "* ]]; then
+    set_graduation_expectation "$(head -n 1 "${WORK}/single.rows" | cut -d'|' -f6)"
+    trial="${GRADUATION_TRIAL}"
+    expect=("${GRADUATION_ARGS[@]}")
+  fi
   run env -u AUTOAGENT_ALLOW_UNVERIFIED PATH="${STUB}:${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_DAEMON_CYCLE_PY="${CYCLE_STUB}" \
-    STUB_PSQL_LOG="${PSQL_LOG}" \
+    STUB_PSQL_LOG="${PSQL_LOG}" STUB_TRIAL="${trial}" \
     STUB_SINGLE_ROW="${WORK}/single.rows" STUB_CYCLE_CALLS="${CALLS}" STUB_GUARD_DIR="${GUARD_DIR}" \
-    bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --report "${WORK}/report.json" "$@"
+    bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --report "${WORK}/report.json" "$@" ${expect[@]+"${expect[@]}"}
 }
 
 # count_calls NEEDLE... — seam calls whose record carries every needle. Needles travel through
@@ -417,7 +428,9 @@ dump_state() {
   single_row 301 probe-a "$(landing_diff probe-a)" pending 'skipped:transient' >"${WORK}/single.rows.2"
   answer_guard 1 0 "${NO_GUARD}"
   answer_guard 2 0 "${NO_GUARD}"
-  run_apply --proposal-id 301 --auto-regen
+  # the operator's row: a regenerate stores another diff, which no graduation call names
+  AUTOAGENT_APPROVE_TOKEN="$(issue_approve_token "${WORK}/home/.glass-atrium" 301)" \
+    STUB_TRIAL=none run_apply --proposal-id 301 --auto-regen --actor monitor-user
 
   [[ "${status}" -eq 20 && "$(count_calls --regenerate-stale)" -eq 1 \
     && "$(count_calls --parked-pattern-guard)" -eq 2 ]] || {

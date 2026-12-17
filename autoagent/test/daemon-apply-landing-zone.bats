@@ -60,6 +60,8 @@ REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 PROPOSAL_ID=401
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # build_psql_masked_stub — symlink every real command into $1 EXCEPT psql. The
 # whole-PATH mirror (vs a hand-maintained allowlist) is deliberate: the git-free
@@ -118,7 +120,8 @@ EOF
 }
 
 # install_psql_stub — the PG stand-in for the single path: the id lookup answers
-# the per-test row file; the live-trial read answers a won trial; the status flip,
+# the per-test row file; the live-trial read answers the won trial that pre-registered the row's
+# diff (STUB_TRIAL); the status flip,
 # record-table probe, record insert and stale-drain step each answer as a healthy
 # database would.
 install_psql_stub() {
@@ -126,9 +129,9 @@ install_psql_stub() {
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
-  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
-  # the machine actor applies no other auto row
-  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"'applied'::core"*) printf '1\n' ;;
   *"to_regclass('core.autoagent_apply_records')"*) printf 't\n' ;;
   *"INSERT INTO core.autoagent_apply_records"*) printf '1\n' ;;
@@ -211,8 +214,9 @@ b64() {
 }
 
 # write_proposal_row — the stored pending proposal the single lookup returns for
-# the given target + label + diff, in the lookup's nine fields. The diff gains a
-# trailing newline to mirror the PG-sourced proposed_diff convention.
+# the given target + label + diff, in the lookup's nine fields, and the expectation
+# graduation would pass for it. The diff gains a trailing newline to mirror the
+# PG-sourced proposed_diff convention.
 write_proposal_row() {
   local target="$1" label="$2" diff="$3" label_b64 agent_b64 target_b64 diff_b64
   label_b64="$(b64 "${label}")"
@@ -221,6 +225,7 @@ write_proposal_row() {
   diff_b64="$(b64 "${diff}"$'\n')"
   printf '%s|2026-06-26|%s|%s|%s|%s|pending|auto|ok\n' "${PROPOSAL_ID}" "${label_b64}" \
     "${agent_b64}" "${target_b64}" "${diff_b64}" >"${WORK}/proposal.row"
+  set_graduation_expectation "${diff_b64}"
 }
 
 # run_apply — apply the stored proposal through --proposal-id with the stub PATH,
@@ -232,8 +237,9 @@ write_proposal_row() {
 run_apply() {
   run env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
-    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}"
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" \
+    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
+    "${GRADUATION_ARGS[@]}"
 }
 
 # applied_log_path — today's applied JSONL.
@@ -664,8 +670,9 @@ applied_log_path() {
   env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     LZ_GIT_APPLY_READY="${ready}" LZ_GIT_APPLY_RESUME="${resume}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" \
     bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
+    "${GRADUATION_ARGS[@]}" \
     </dev/null >"${WORK}/daemon.log" 2>&1 3>&- &
   DAEMON_PID=$!
 
