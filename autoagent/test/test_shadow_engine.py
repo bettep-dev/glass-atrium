@@ -58,6 +58,7 @@ from _pg_seal import (
     get_connection,
     get_ephemeral_connection,
     get_seam_owner,
+    read_canary,
     seal_pg_reach,
     set_install_tree,
 )
@@ -3579,15 +3580,10 @@ class _TrialCanaryFixture(_ShadowFixture):
         return judged
 
     def _get_canary(self) -> dict | None:
-        """The file's body with its daemon seal checked and dropped; a bad seal shows as a key."""
+        """The trial's canary file as ``read_canary`` gives it; None when no file exists."""
         if not self.canary_path.exists():
             return None
-        body = json.loads(self.canary_path.read_text(encoding="utf-8"))
-        if isinstance(body, dict) and "mac" in body:
-            if not daemon_signing.verify_canary_file(self.canary_path, self.canary_path.stem):
-                body["mac_unverified"] = True
-            del body["mac"]
-        return body
+        return read_canary(self.canary_path)
 
     def _get_starts(self) -> list[_LedgerRow]:
         return self.ledger.get_rows(stub.get_trial_ledger().EVENT.LIVE_START)
