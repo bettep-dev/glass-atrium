@@ -37,6 +37,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # build_full_stub — symlink every real command into $1 EXCEPT psql. The whole-PATH
 # mirror (vs a hand-maintained allowlist) keeps the fixture robust as the git-free
@@ -133,9 +135,9 @@ b64() {
 }
 
 case "${sql}" in
-  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
-  # the machine actor applies no other auto row
-  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"translate(encode(convert_to"*)
     # single lookup — the backlog's 6 fields (free text base64-encoded, as the SELECT does), then
     # status, approval_tier (auto) and haiku_status (unset → ok, empty = NULL). STUB_RAW_ROW replaces
@@ -195,12 +197,15 @@ oor_diff_b64() {
 
 # run_single — invoke daemon-apply in single mode with the stub PATH + STUB_*
 # row fixture. Extra args ($2..) are forwarded (e.g. --dry-run, --auto-regen).
+# The call names the stored diff and its won trial's text hash, as graduation's does.
 # $1 = haiku_status the stub reports for the row. AUTOAGENT_PREFLIGHT_ACTIVE=1: this
 # suite exercises the stale-drain guard, not the green-suite gate, and the default
 # machine actor would otherwise shell the full suite from inside it.
 run_single() {
-  local haiku="$1"
+  local haiku="$1" diff_b64
   shift
+  diff_b64="$(oor_diff_b64)"
+  set_graduation_expectation "${diff_b64}"
   run env PATH="${STUB}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
@@ -210,7 +215,8 @@ run_single() {
     STUB_LABEL="${LABEL:-probe-stale}" \
     STUB_AGENT="probe" \
     STUB_TARGET="${AGENTS}/probe.md" \
-    STUB_DIFF_B64="$(oor_diff_b64)" \
+    STUB_DIFF_B64="${diff_b64}" \
+    STUB_TRIAL="${GRADUATION_TRIAL}" \
     STUB_HAIKU="${haiku}" \
     AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
     ${STUB_STALE_VERDICT:+STUB_STALE_VERDICT="${STUB_STALE_VERDICT}"} \
@@ -219,7 +225,7 @@ run_single() {
     ${STUB_SINGLE_RC:+STUB_SINGLE_RC="${STUB_SINGLE_RC}"} \
     ${STUB_RAW_ROW:+STUB_RAW_ROW="${STUB_RAW_ROW}"} \
     ${ALLOW:+AUTOAGENT_ALLOW_HAIKU_SKIP="${ALLOW}"} \
-    bash "${REAL_SCRIPT}" --proposal-id 7301 --agents-dir "${AGENTS}" "$@"
+    bash "${REAL_SCRIPT}" --proposal-id 7301 --agents-dir "${AGENTS}" "$@" "${GRADUATION_ARGS[@]}"
 }
 
 applied_log_path() {

@@ -46,6 +46,8 @@ REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 ABORT_PIN_SUITE="${GA}/test/doctor-apply-abort-rows.bats"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # mirror_path — symlink every real-PATH executable into $1 except the names in $2.. (whole-PATH
 # mirror per build_psql_masked_stub: an allowlist that misses one coreutil makes the daemon exit 127
@@ -121,7 +123,8 @@ SH
 
 # make_recording_psql — a psql that logs every call (argv + SQL) to STUB_PSQL_LOG and answers by
 # statement. The backlog SELECT answers per STUB_BACKLOG: `empty`, `fail` (an unreachable server), or
-# N eligible rows; the single lookup answers proposal 401, whose live trial is won; the flip, record
+# N eligible rows; the single lookup answers proposal 401, whose live trial is the won one
+# STUB_TRIAL names; the flip, record
 # probe and record insert answer healthy. Every row targets STUB_TARGET with the diff STUB_DIFF_B64.
 make_recording_psql() {
   local dir="$1"
@@ -141,9 +144,9 @@ row() {
     "$(b64 "${STUB_TARGET:?}")" "${STUB_DIFF_B64:?}"
 }
 case "${sql}" in
-  # live-trial decision-state read: a won trial names the row (no pre-registered text hash) —
-  # the machine actor applies no other auto row
-  *"core.autoagent_trial_ledger"*) printf 'won|\n' ;;
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"id::text = :'pid'"*) printf '%s|pending|auto|ok\n' "$(row 401)" ;;
   *"ORDER BY cycle_date ASC, id ASC"*)
     case "${STUB_BACKLOG:-empty}" in
@@ -391,7 +394,9 @@ print(json.dumps({"patches": rows}))
 
 @test "AC4: a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat" {
   write_probe
-  run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401
+  # the machine actor's single apply is graduation's call: it names the stored diff and its trial
+  set_graduation_expectation "$(probe_diff | base64 | tr -d '\n')"
+  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1

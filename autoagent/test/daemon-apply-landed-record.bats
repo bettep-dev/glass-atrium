@@ -20,6 +20,8 @@ source "${GA}/scripts/lib/path-guard.sh"
 source "${GA}/hooks/test/lib/forced-write.bash"
 # shellcheck source-path=SCRIPTDIR source=approve-token.bash
 source "${GA}/autoagent/test/approve-token.bash"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 BEGIN_MARK='<!-- EDITABLE:BEGIN -->'
 END_MARK='<!-- EDITABLE:END -->'
@@ -30,9 +32,6 @@ ADDED_LINE='record probe insertion'
 # The pre-registered text hash the decision-state stand-in answers beside a trial's state: the
 # probe insertion's own canary text (its added line, newline-ended), so a won offset_diff lands.
 TRIAL_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(f"{sys.argv[1]}\n".encode()).hexdigest())' "${ADDED_LINE}")"
-# The decision-state answer of a won trial whose pre-registration holds no text hash: what lets the
-# machine actor apply a row here whose landed text is not the row's subject (those rows pass TRIAL_SHA).
-WON_TRIAL='won|'
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
@@ -228,6 +227,14 @@ run_apply() {
     "${REAL_SCRIPT}" --agents-dir "${AGENTS}" "$@"
 }
 
+# run_graduation DIFF_FN [ARGS...] — run_apply as the cycle's graduation calls it: the live-trial read
+# answers the won trial that pre-registered the stored diff, and the call names that diff and the
+# trial's text hash. The actor is the script's default, the machine actor, unless ARGS name it.
+run_graduation() {
+  set_graduation_expectation "$("$1" | base64 | tr -d '\n')"
+  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "$@" "${GRADUATION_ARGS[@]}"
+}
+
 applied_log_path() {
   printf '%s/autoagent-applied-%s.jsonl' "${REPORTS}" "$(date -u +%Y-%m-%d)"
 }
@@ -286,7 +293,7 @@ has_abort_row() {
 }
 
 @test "a landed apply records the before-to-after diff and both whole-file digests in the applied row and the database record" {
-  STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
+  run_graduation offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
     return 1
@@ -325,7 +332,7 @@ has_abort_row() {
 }
 
 @test "the record statement carries no value: every value reaches psql as a -v binding" {
-  STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
+  run_graduation offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
     return 1
@@ -354,7 +361,7 @@ has_abort_row() {
     name="${row%%|*}"
     diff_fn="${row#*|}"
     cp -p -- "${BEFORE}" "${PROBE}"
-    STUB_TRIAL="${WON_TRIAL}" run_apply "${diff_fn}" --proposal-id "${ROW_ID}"
+    run_apply "${diff_fn}" --proposal-id "${ROW_ID}" --actor monitor-user
     [[ "${status}" -eq 9 ]] || {
       echo "${name}: ${output}"
       return 1
@@ -371,7 +378,7 @@ has_abort_row() {
 }
 
 @test "the already-applied regen arm flips the row and writes no record" {
-  STUB_TRIAL="${WON_TRIAL}" run_apply stale_diff --proposal-id "${ROW_ID}" --auto-regen
+  run_apply stale_diff --proposal-id "${ROW_ID}" --auto-regen --actor monitor-user
   [[ "${status}" -eq 12 ]] || {
     echo "${output}"
     return 1
@@ -425,7 +432,7 @@ has_abort_row() {
 @test "a dry run never probes the record table" {
   : >"${PG}/psql.log"
   # absent table → a probe that ran ends the dry run with exit 25
-  STUB_PROBE=f STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}" --dry-run
+  STUB_PROBE=f run_graduation offset_diff --proposal-id "${ROW_ID}" --dry-run
   [[ "${status}" -eq 0 && "${output}" == *"processed=1"* ]] || {
     echo "the dry run failed or reached no row: ${output}"
     return 1
@@ -438,7 +445,7 @@ has_abort_row() {
 }
 
 @test "a failed record insert keeps the row applied and the JSONL record, and exits 26" {
-  STUB_INSERT=error STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
+  STUB_INSERT=error run_graduation offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 26 ]] || {
     echo "${output}"
     return 1
@@ -472,7 +479,7 @@ has_abort_row() {
     # shellcheck disable=SC2016  # $0 expands inside the written stub, not here
     printf '#!/usr/bin/env bash\n%s\n' 'case "$0" in *shasum) echo "deadbeef  -" ;; *) exit 2 ;; esac' >"${stub_tool}"
     chmod +x "${stub_tool}"
-    STUB_TRIAL="${WON_TRIAL}" run_apply offset_diff --proposal-id "${ROW_ID}"
+    run_graduation offset_diff --proposal-id "${ROW_ID}"
     if ga_guard_path "${stub_tool}"; then rm -f -- "${stub_tool:?}"; fi
     [[ "${status}" -eq 26 ]] || {
       echo "${name}: ${output}"
@@ -505,16 +512,19 @@ has_abort_row() {
     "no pre-registration, the machine actor|none|daemon-apply-flip|27|pending|0|no live trial pre-registered it"
     "no pre-registration, the operator|none|monitor-user|0|applied|1|"
   )
-  local row name state actor code row_status records leg answer changed
+  local row name state actor code row_status records leg answer changed runner
   for row in "${rows[@]}"; do
     IFS='|' read -r name state actor code row_status records leg <<<"${row}"
     answer="none"
     [[ "${state}" == "none" ]] || answer="${state}|${TRIAL_SHA}"
+    # the machine actor's call on a won trial is graduation's, which names the row it verified
+    runner=run_apply
+    [[ "${state}|${actor}" != "won|daemon-apply-flip" ]] || runner=run_graduation
     cp -p -- "${BEFORE}" "${PROBE}"
     printf 'pending' >"${PG}/row-status"
     : >"${PG}/inserts"
     : >"$(applied_log_path)"
-    STUB_TRIAL="${answer}" run_apply offset_diff --proposal-id "${ROW_ID}" --actor "${actor}"
+    STUB_TRIAL="${answer}" "${runner}" offset_diff --proposal-id "${ROW_ID}" --actor "${actor}"
     [[ "${status}" -eq "${code}" && "${output}" == *"${leg}"* ]] || {
       echo "${name}: exit ${status}: ${output}"
       return 1
@@ -693,7 +703,7 @@ has_abort_row() {
 }
 
 @test "a graduation call on a won row still pending binds the machine actor onto the flip and writes one record" {
-  STUB_TRIAL="won|${TRIAL_SHA}" run_apply offset_diff --proposal-id "${ROW_ID}" --actor daemon-apply-flip
+  run_graduation offset_diff --proposal-id "${ROW_ID}" --actor daemon-apply-flip
   [[ "${status}" -eq 0 ]] || {
     echo "${output}"
     return 1
@@ -702,6 +712,43 @@ has_abort_row() {
     echo "flip actor $(cat "${PG}/flip/actor"), records $(insert_count): ${output}"
     return 1
   }
+}
+
+# Graduation names the row it verified. The decision-state read answers any ledger row, so a won
+# answer alone never lands a proposal: the machine actor's call has to name the diff and text hash.
+@test "a machine-actor call on a won trial that names no verified row is refused on every single-path flag" {
+  # name | flags
+  local rows=(
+    "the default actor|"
+    "the machine actor named|--actor daemon-apply-flip"
+    "the default actor, a dry run|--dry-run"
+    "the default actor, the regenerating path|--auto-regen"
+  )
+  local row name flags args
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name flags <<<"${row}"
+    : >"${PG}/psql.log"
+    : >"$(applied_log_path)"
+    args=()
+    IFS=' ' read -r -a args <<<"${flags}"
+    STUB_TRIAL="won|${TRIAL_SHA}" run_apply offset_diff --proposal-id "${ROW_ID}" ${args[@]+"${args[@]}"}
+    [[ "${status}" -eq 29 && "${output}" == *"REFUSED proposal id=${ROW_ID} actor=daemon-apply-flip — its live trial is won and the call names no verified row"*"; nothing applied, row left as it was"* ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    if grep -q -e "'applied'::core" -e 'stale_attempt_count' -e 'INSERT INTO core.autoagent_apply_records' "${PG}/psql.log"; then
+      echo "${name}: a writing statement reached psql: $(cat "${PG}/psql.log")"
+      return 1
+    fi
+    cmp -s "${PROBE}" "${BEFORE}" && [[ ! -s "$(applied_log_path)" ]] || {
+      echo "${name}: the target changed or the applied log holds a row: ${output}"
+      return 1
+    }
+    [[ "$(cat "${PG}/row-status")" == "pending" && "$(insert_count)" -eq 0 ]] || {
+      echo "${name}: row $(cat "${PG}/row-status"), records $(insert_count): ${output}"
+      return 1
+    }
+  done
 }
 
 @test "a graduation whose landed lines are not its pre-registered text applies nothing and counts one stale attempt" {
@@ -719,7 +766,7 @@ has_abort_row() {
     : >"${PG}/psql.log"
     : >"${FAKE_HOME}/.gitconfig"
     "${body_fn}"
-    STUB_TRIAL="won|${TRIAL_SHA}" run_apply "${diff_fn}" --proposal-id "${ROW_ID}" --actor daemon-apply-flip
+    run_graduation "${diff_fn}" --proposal-id "${ROW_ID}" --actor daemon-apply-flip
     [[ "${status}" -eq 9 && "${output}" == *"trialled_text_mismatch"* ]] || {
       echo "${name}: exit ${status}: ${output}"
       return 1

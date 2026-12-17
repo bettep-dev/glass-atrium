@@ -262,7 +262,8 @@
 # --auto-regen re-select included):
 #     27 — --proposal-id: REFUSED on the decision state of the live trial that pre-registered the
 #          proposal, the leg named on stderr. open (no decision row) and decided without a win refuse
-#          every actor; won refuses every actor but the machine one, the cycle's graduation. No live
+#          every actor; won refuses every actor but the machine one, the cycle's graduation, whose
+#          call has to name the row it verified (29). No live
 #          pre-registration at all: an `auto` row is refused to every actor but monitor-user (the
 #          machine actor applies a won trial's row only); monitor-user applies it as its click, and
 #          a non-auto row is left to the tier gate (28). A state read that fails or answers anything
@@ -284,7 +285,9 @@
 # graduation passes after verifying the trial's sealed rows):
 #     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
 #          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
-#          names it now. Nothing applied, row left as it was. Does NOT collide with 0/2-28.
+#          names it now. A machine-actor call on a won trial that passes no expectation is refused
+#          here too: a won answer alone lands nothing. Nothing applied, row left as it was.
+#          Does NOT collide with 0/2-28.
 #
 # Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
 #     30 — --actor monitor-user: REFUSED because the run is not backed by the monitor's one-use
@@ -530,6 +533,7 @@ fi
 # the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
 # Set → the single proposal is applied only when the row read here still holds that diff and its
 # trial that hash (exit 29 otherwise), so a row rewritten after the cycle verified it never lands.
+# Unset → the machine actor applies no won trial's row (exit 29): the operator's click sets neither.
 EXPECT_DIFF_SHA256=""
 EXPECT_TEXT_SHA256=""
 
@@ -1466,7 +1470,8 @@ select_single_proposal() {
 
 # assert_trial_decision_state TIER — exit 27 unless the live trial that pre-registered PROPOSAL_ID lets
 # REVIEW_ACTOR apply it: won → the machine actor alone, the cycle's graduation, carrying the
-# pre-registered hash its landing must match (TRIAL_TEXT_SHA256) · open or decided without a win →
+# pre-registered hash its landing must match (TRIAL_TEXT_SHA256) and refused with exit 29 unless
+# the call names the row graduation verified (EXPECT_TEXT_SHA256) · open or decided without a win →
 # nobody · no such trial, TIER auto → monitor-user alone · no such trial, any other TIER → not
 # judged here, the tier gate's (assert_approval_tier, exit 28).
 # Why the machine actor needs the trial: the cycle stores an `auto` row pending only with its
@@ -1499,8 +1504,12 @@ assert_trial_decision_state() {
             ;;
         won)
             if [[ "${REVIEW_ACTOR}" == "${REVIEW_ACTOR_FLIP}" ]]; then
+                # graduation names the row it verified: a machine-actor call without it is not graduation's
+                if [[ -z "${EXPECT_TEXT_SHA256}" ]]; then
+                    refuse_unexpected_row 'its live trial is won and the call names no verified row (--expect-diff-sha256 with --expect-text-sha256)'
+                fi
                 TRIAL_TEXT_SHA256="${answer#*|}"
-                if [[ -n "${EXPECT_TEXT_SHA256}" && "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
+                if [[ "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
                     refuse_unexpected_row "its trial's canary text hash is not the verified ${EXPECT_TEXT_SHA256}"
                 fi
                 return 0
