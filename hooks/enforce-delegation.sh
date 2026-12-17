@@ -6,9 +6,9 @@
 #           judged on the path as written AND on its physical path, every symlink hop followed (a link
 #           chain cannot launder it) — both with its `..` segments collapsed and as the kernel reads
 #           them; a relative path is judged joined to the payload cwd, and one outside memory/ and
-#           the allowed names, one with no payload cwd to anchor it, a chain that cannot be resolved
-#           or passes 40 hops, or an internal error past the subagent check cannot be judged and
-#           blocks under DEL-004 too
+#           the allowed names, one with no payload cwd to anchor it, or a chain that cannot be
+#           resolved or passes 40 hops cannot be judged and blocks under DEL-004 too; so does an
+#           internal error from step 2 on, for every caller
 #   DEL-005 harness control — Claude Code settings files and the project-tools trust file (blocked for
 #           every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
 #           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
@@ -81,6 +81,14 @@ case "${STATE}" in
     ;;
   *) exit 0 ;; # empty (legit-empty field OR python3-absent fail-open) — today's silent allow
 esac
+
+# Any unexpected failure from here on blocks, whoever the caller is: an exit 1 would read as allow,
+# and steps 3a and 3b decide the harness-settings block that holds for a subagent too.
+# The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+# guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
+# caller's real one. A subshell failure still exits that subshell, and its caller answers it.
+# The record is best effort (|| true): the exit 2 is what blocks.
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Retry the edit; if it blocks again, ask the user to check the hook environment" "{}" || true; exit 2; fi' ERR
 
 # 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
 #    allowance is honoured in step 5a, once the physical path is known, and only when that physical
@@ -288,11 +296,9 @@ if hook_is_subagent "${INPUT}"; then
 fi
 
 # 5. Orchestrator write → block a sensitive target; anything else is direct work.
-#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
-#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
-#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
-#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
+#    The fail-closed trap set before step 2 keeps acting; the caller is known to be the orchestrator
+#    from here, so the record's suggestion names delegation.
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}" || true; exit 2; fi' ERR
 
 # 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
 #    may not write them directly.
