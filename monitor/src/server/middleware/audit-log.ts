@@ -34,10 +34,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/clauded-docs/group", "clauded-docs-group"],
   ["/api/clauded-docs/ungroup", "clauded-docs-group"],
   ["/api/clauded-docs/group/:rootId/reorder", "clauded-docs-group"],
-  ["/api/clauded-docs/:id/move-group", "clauded-docs-group"],
   ["/api/improvement/:id/approve", "improvement"],
   ["/api/improvement/:id/reject", "improvement"],
-  ["/api/improvement/:id/restore", "improvement"],
   ["/api/model-config", "model-config"],
   // Agent model pins: the row names each agent and its old → new pin, never the request body
   ["/api/model-config/agents", "model-config"],
@@ -110,7 +108,7 @@ export function getSessionActor(sessionId: string | undefined): string {
   return `session:${sessionId ?? UNKNOWN_SESSION}`.slice(0, ACTOR_MAX_LENGTH);
 }
 
-// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'move-group') is a
+// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'reorder') is a
 // more specific verb when present and takes precedence (see deriveActionKind).
 const METHOD_VERB: Readonly<Record<string, string>> = {
   POST: "create",
@@ -163,7 +161,7 @@ export function deriveResultCode(statusCode: number): AuditResultCode {
 
 /**
  * Derive action_kind as '<resource>.<verb>'.
- * The route's trailing literal segment (approve / reject / ungroup / move-group / reorder)
+ * The route's trailing literal segment (approve / reject / ungroup / reorder)
  * is a more meaningful verb than the bare HTTP method, so it wins when the last path segment
  * is a non-parameter literal; otherwise the method verb (create/update/delete) is used.
  */

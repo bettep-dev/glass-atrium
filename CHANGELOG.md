@@ -92,11 +92,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
-- The monitor's restore route for an applied proposal
-  (`POST /api/improvement/:id/restore`) answers only its own page, like approve
-  and reject; a call without the page's headers gets 403 `not_page_origin`.
-  From a shell, `glass-atrium update --restore-agents <cycle-id>` restores the
-  same before-image.
+- The monitor no longer serves two routes that nothing called: the restore
+  route for an applied proposal (`POST /api/improvement/:id/restore`) and the
+  document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
+  a shell, `glass-atrium update --restore-agents <cycle-id>` restores the same
+  before-image the restore route did.
 - The monitor's owner routes also ask for a page session: the shell document
   sets a cookie that lasts for one monitor start, and a page request without it
   gets 403 `owner_session`. The page renews the cookie by itself and sends the

@@ -42,7 +42,6 @@ import {
 } from "../improvement/apply-script.js";
 import { loadCorpusAudits } from "../improvement/corpus-audits.js";
 import { loadCorrectionSignals } from "../improvement/correction-signals.js";
-import { UPDATER_WRITTEN_PATTERN_LABELS } from "../improvement/filters.js";
 import { loadLearningLog } from "../improvement/learning-log.js";
 import { loadLoopEvents } from "../improvement/loop-events.js";
 import {
@@ -52,12 +51,6 @@ import {
 } from "../improvement/overview.js";
 import { rejectProposal } from "../improvement/reject.js";
 import { loadImprovementStats } from "../improvement/stats.js";
-import {
-  RESTORE_EXIT_FAILED,
-  RESTORE_EXIT_OK,
-  runRestoreScript,
-} from "../improvement/restore-script.js";
-import { loadRestoreTarget, type ProposalRestoreRow } from "../improvement/restore-target.js";
 import { parseIdParam } from "../route-params.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
@@ -104,20 +97,14 @@ export async function registerImprovementRoutes(app: FastifyInstance): Promise<v
   app.get("/api/improvement/corpus-audits", handleCorpusAudits);
   app.get("/api/improvement/correction-signals", handleCorrectionSignals);
   // Interactive approval writers. approve shells to daemon-apply.sh (high-impact; an
-  // unwanted apply is recoverable via the agents-bak before-image restore below). reject
-  // is a status-only, low-risk transition to 'rejected'.
-  // Owner-only: like the other high-impact page acts, approve, reject and restore need the
-  // monitor page's own origin signal, so a header-less local client (a curl, a hook, a
-  // prompt-injected agent) can neither apply a proposal nor roll one back.
+  // unwanted apply is recoverable from a shell via the agents-bak before-image restore,
+  // `glass-atrium update --restore-agents`). reject is a status-only, low-risk transition to
+  // 'rejected'.
+  // Owner-only: like the other high-impact page acts, approve and reject need the monitor
+  // page's own origin signal, so a header-less local client (a curl, a hook, a
+  // prompt-injected agent) can neither apply a proposal nor reject one.
   app.post<{ Params: { id: string } }>("/api/improvement/:id/approve", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleApprove);
   app.post<{ Params: { id: string } }>("/api/improvement/:id/reject", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleReject);
-  // Git-free recovery for an applied proposal: rolls the touched agent .md files back from
-  // the agents-bak before-image (handleRestore → scripts/update.sh --restore-agents). The
-  // git-free daemon keeps no in-repo history, so there is no VCS rollback path.
-  // No page, script or hook calls it yet; from a shell the owner runs the same step as
-  // `glass-atrium update --restore-agents <cycle_date>_p<id>`. Its route class stays agent
-  // (remote/route-classes.ts) until the page calls it, so no registered device reaches it.
-  app.post<{ Params: { id: string } }>("/api/improvement/:id/restore", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleRestore);
 }
 
 // GET /api/improvement
@@ -448,7 +435,7 @@ async function handleCorrectionSignals(
 // operator's decision as the daemon's — hence the explicit hand-off.
 const REVIEW_ACTOR_OPERATOR = "monitor-user";
 
-// Approve-only exit-18 refusal — route-local like RestoreErrorBody
+// Approve-only exit-18 refusal — route-local
 interface ApproveRefusalBody {
   status: "parked_pattern";
   id: number;
@@ -463,9 +450,10 @@ interface ApproveRefusalBody {
 // these identifies a human — a local non-browser client still reaches this handler, so treat
 // the request as authenticated by machine locality, not by a person's decision.
 // (4) Recoverable — daemon-apply is git-free, so it first captures a per-proposal before-image
-// under agents-bak/<cycle_date>_p<id>, restored via POST :id/restore within the 14-day
-// window. The DB holds only the forward proposedDiff, so agents-bak is the SOLE recovery
-// anchor (no VCS rollback). Bypasses auto-tier + pre_verify because the request was approved.
+// under agents-bak/<cycle_date>_p<id>, restored from a shell with
+// `glass-atrium update --restore-agents <cycle_date>_p<id>` within the 14-day window. The DB
+// holds only the forward proposedDiff, so agents-bak is the SOLE recovery anchor (no VCS
+// rollback). Bypasses auto-tier + pre_verify because the request was approved.
 // `id` is validated positive-int and the script path is a fixed home-dir constant — no
 // request-derived shell input.
 async function handleApprove(
@@ -739,118 +727,6 @@ async function handleReject(
     "proposal rejected (status='rejected' + reviewed_by stamped)",
   );
   return { id, status: "rejected", reviewed_at: reviewedAt.toISOString() };
-}
-
-// POST /api/improvement/:id/restore
-
-// Restore (200) — applied proposal's agent .md files rolled back from its agents-bak
-// before-image (git-free recovery; see the SECURITY note above handleApprove).
-interface RestoreProposalResponse {
-  id: number;
-  status: "restored";
-  cycle_id: string; // the agents-bak <cycle_date>_p<id> snapshot restored from
-}
-
-// Restore-specific mutation errors. invalid_param (400) + internal (500) reuse the shared
-// ImprovementMutationErrorBody; the rest stay local rather than widening the shared union.
-type RestoreErrorBody =
-  | { status: "not_found"; id: number }
-  | { status: "not_restorable"; id: number; reason: string }
-  | { status: "restore_failed"; id: number; reason: string }
-  | { status: "restore_error"; id: number; reason: string };
-
-// Recovery net for the approve SECURITY note: undo an applied proposal by restoring the
-// agents-bak/<cycle_date>_p<id> before-image. Only an 'applied' proposal has a snapshot, so
-// the route gates on status before shelling out. The cycle-id is built server-side from the
-// validated int id + the row's DB cycle_date (never request text) and passed as a discrete
-// execFile argv element — no shell, no request-derived path.
-async function handleRestore(
-  request: FastifyRequest<{ Params: { id: string } }>,
-  reply: FastifyReply,
-): Promise<RestoreProposalResponse | ImprovementMutationErrorBody | RestoreErrorBody> {
-  const start = Date.now();
-  const id = parseIdParam(request.params.id);
-  if (id === null) {
-    reply.code(400);
-    return { status: "invalid_param", param: "id" };
-  }
-
-  const prisma = getPrisma();
-  let row: ProposalRestoreRow | undefined;
-  try {
-    row = await loadRestoreTarget(prisma, id);
-  } catch (error) {
-    return failWithDbMutation(request, reply, "/api/improvement/:id/restore", id, error);
-  }
-
-  const logBase = { route: "/api/improvement/:id/restore", id, durationMs: Date.now() - start };
-  if (row === undefined) {
-    request.log.warn(logBase, "restore no-op (proposal id not found)");
-    reply.code(404);
-    return { status: "not_found", id };
-  }
-  if (row.status !== "applied") {
-    // Only an applied proposal has a captured before-image: pending/snoozed never
-    // touched a file, rejected/approved never landed a diff → nothing to roll back.
-    request.log.warn(
-      { ...logBase, status: row.status },
-      "restore no-op (proposal not applied — no before-image)",
-    );
-    reply.code(409);
-    return {
-      status: "not_restorable",
-      id,
-      reason: `proposal status '${row.status}' has no agents-bak before-image (only 'applied' is restorable)`,
-    };
-  }
-
-  if (UPDATER_WRITTEN_PATTERN_LABELS.has(row.pattern_label)) {
-    request.log.warn(
-      { ...logBase, patternLabel: row.pattern_label },
-      "restore no-op (updater-written row — no before-image was ever captured)",
-    );
-    reply.code(409);
-    return {
-      status: "not_restorable",
-      id,
-      reason: `proposal pattern '${row.pattern_label}' is an updater-written release record, not a daemon-applied patch — no agents-bak before-image exists`,
-    };
-  }
-
-  const cycleId = row.cycle_id;
-  const { exitCode, stderr } = await runRestoreScript(cycleId);
-
-  if (exitCode === RESTORE_EXIT_OK) {
-    request.log.info({ ...logBase, cycleId }, "proposal restored from agents-bak before-image");
-    return { id, status: "restored", cycle_id: cycleId };
-  }
-  if (exitCode === RESTORE_EXIT_FAILED) {
-    // No snapshot (pruned past retention / never applied via the txn) OR a per-file
-    // write failure — update.sh already loud-failed the specific reason to stderr.
-    request.log.warn(
-      { ...logBase, cycleId, stderr },
-      "restore failed (no before-image snapshot or write failure)",
-    );
-    reply.code(422);
-    return {
-      status: "restore_failed",
-      id,
-      reason: `no restorable before-image for cycle-id ${cycleId}: ${truncateStderr(stderr)}`,
-    };
-  }
-
-  // Infra-class failure (exit 2 bad-arg / lock held / missing python3 / spawn
-  // ENOENT). Nothing was restored — surface the cause and let the user retry.
-  request.log.error(
-    { ...logBase, cycleId, exitCode, stderr },
-    "restore failed — update.sh infra error (nothing restored)",
-  );
-  reply.code(500);
-  return {
-    status: "restore_error",
-    id,
-    reason: `update.sh --restore-agents exited ${exitCode}: ${truncateStderr(stderr)}`,
-  };
 }
 
 type ParseResult =

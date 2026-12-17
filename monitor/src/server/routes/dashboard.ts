@@ -686,8 +686,7 @@ function resolveAtriumRoot(): string {
 }
 
 // scripts/update.sh — the P3-T2 headless entry point. ATRIUM_UPDATE_SCRIPT is a
-// server-startup test seam (process-env, never request-derived), mirroring
-// improvement/restore-script.ts resolveRestoreScript.
+// server-startup test seam (process-env, never request-derived).
 function resolveUpdateScript(): string {
   const override = process.env.ATRIUM_UPDATE_SCRIPT;
   if (typeof override === "string" && override.length > 0) {
@@ -819,7 +818,7 @@ async function isExecutable(candidate: string): Promise<boolean> {
   }
 }
 
-// execFile output normalization (stdout/stderr — like improvement/restore-script.ts / agents/lifecycle-cli.ts,
+// execFile output normalization (stdout/stderr — like agents/lifecycle-cli.ts,
 // minus the exit-code field this update path never branches on)
 
 function parseExecErr(error: unknown): { stdout: string; stderr: string } {
