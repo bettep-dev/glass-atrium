@@ -333,7 +333,9 @@ make_hook_layout() {
 @test "hook blocks on every scanner outcome but clean" {
   local names=() bodies=() codes=() i hook envelope
   names=("scanner missing" "scanner exits 1" "scanner killed" "match code with no reply" "scanner clean")
-  bodies=("" "exit 1" 'kill -TERM $$' "exit ${SCAN_MATCH}" "exit ${SCAN_CLEAN}")
+  # The clean stand-in reads its text to EOF as the scanner does; one that exits unread can end before the
+  # hook's feed has written, and the feed's SIGPIPE then makes the pipeline, and the row, fail.
+  bodies=("" "exit 1" 'kill -TERM $$' "exit ${SCAN_MATCH}" "cat >/dev/null; exit ${SCAN_CLEAN}")
   codes=(SEC-017 SEC-017 SEC-017 SEC-017 "")
   envelope="$(get_write_envelope "export const answer = 42")"
   for i in "${!names[@]}"; do
