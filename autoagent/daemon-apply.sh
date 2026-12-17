@@ -3595,7 +3595,7 @@ BACKFILL_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
 BACKFILL_LOG="${BACKFILL_LOG_DIR}/autoagent-status-backfill.log"
 if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
     (umask 077 && mkdir -p -- "${BACKFILL_LOG_DIR}") || true # GA-ABSORB[benign]: the backfill is non-fatal reconciliation — an unwritable log dir surfaces as the WARN below, never an apply failure
-    chmod 700 -- "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
+    chmod -- 700 "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
     if [[ -L "${BACKFILL_LOG}" ]]; then
         printf '[daemon-apply] WARN status backfill log %s is a symlink — writing to stderr instead\n' \
             "${BACKFILL_LOG}" >&2

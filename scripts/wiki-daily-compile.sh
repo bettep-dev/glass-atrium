@@ -38,8 +38,9 @@
 #
 # Inline bounds: each raw is inlined up to WIKI_RAW_INLINE_MAX_BYTES (cut loudly, at a line end
 # where possible), and one batch stops adding raws once the prompt would pass
-# WIKI_PROMPT_MAX_BYTES (macOS caps a whole argv + env near 1 MiB). A raw left out of a batch
-# stays unprocessed and is picked up by the next run.
+# WIKI_PROMPT_MAX_BYTES. A raw left out of a batch stays unprocessed and is picked up by the next
+# run. The prompt reaches the CLI on stdin, never as an argument: Linux caps one argv string at
+# 128 KiB and macOS a whole argv + env near 1 MiB, and a full batch is larger than the first.
 #
 # Promotion secret scan: every returned note body runs through scripts/lib/secret-scan.sh (the
 # install's one secret-pattern table) before it is promoted. A match — or a scanner that cannot
@@ -841,7 +842,7 @@ TOTAL=${#UNPROCESSED[@]}
 # Untrusted-Data Contract; the --system-prompt below already delivers the curator body's
 # "## Untrusted Raw Content [LLM01]" mirror of it to this same call, so the data-never-instructions
 # and refuse-embedded-instructions sentences are redundant HERE and survive only because
-# scripts/test/wiki-daily-compile-hook-load.bats AC7 pins their DELIVERY on the argv dump.
+# scripts/test/wiki-daily-compile-hook-load.bats AC7 pins their DELIVERY on the prompt the stub read.
 # The envelope-sentinel sentence is NOT redundant and must not be folded away: it defends the
 # per-run GA-WIKI-NOTE nonce grammar below, which exists only in this invocation and is named in
 # neither the rule file nor the curator body.
@@ -894,6 +895,11 @@ SYSTEM_PROMPT_CONTENT="$(cat "$HOME/.claude/agents/glass-atrium-wiki-curator.md"
 # Derive the log label from the actual model var (no hardcoded-model drift).
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude -p batch call (budget=\$${BUDGET}, model=${WORKER_MODEL})" >>"$LOG_FILE"
 cd -- "$RUN_DIR"
+# The prompt is the CLI's stdin, read from a file in the owner-only run dir (see Inline bounds).
+PROMPT_FILE="${RUN_DIR}/prompt.txt"
+if ! printf '%s' "$PROMPT" >"$PROMPT_FILE"; then
+  _envelope_fail "envelope-precondition" 7 "cannot write the batch prompt"
+fi
 # stdout is the envelope (the model's only return channel) so it is captured for the parser;
 # stderr still appends to LOG_FILE, keeping the CLI's own diagnostics where they always were.
 claude_auth_run "$CLAUDE" -p \
@@ -905,8 +911,7 @@ claude_auth_run "$CLAUDE" -p \
   --permission-mode dontAsk \
   --max-budget-usd "$BUDGET" \
   --output-format text \
-  "$PROMPT" \
-  >"$ENVELOPE_FILE" 2>>"$LOG_FILE" || CLAUDE_EXIT=$?
+  <"$PROMPT_FILE" >"$ENVELOPE_FILE" 2>>"$LOG_FILE" || CLAUDE_EXIT=$?
 if [ "$CLAUDE_EXIT" -ne 0 ]; then
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude -p exited ${CLAUDE_EXIT}" >>"$LOG_FILE"
   # Fold the captured stdout back into LOG_FILE BEFORE the 5.4/5.5 token scans below, so budget

@@ -3555,7 +3555,7 @@ update_launchd_log_dir() {
   [[ ! -L "${dir}" ]] || return 1
   (umask 077 && mkdir -p -- "${dir}") || return 1
   [[ -O "${dir}" ]] || return 1
-  chmod 700 -- "${dir}" || return 1
+  chmod -- 700 "${dir}" || return 1
   printf '%s\n' "${dir}"
 }
 

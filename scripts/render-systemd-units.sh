@@ -126,6 +126,11 @@ exec_line() {
   printf '%s\n' "${out}"
 }
 
+# One shell word inside a `bash -c` command string (bash's own %q): systemd hands the string to bash as one
+# argument and bash then splits it, so a path with a space or a shell metacharacter is quoted here to stay one
+# word. A plain path is unchanged.
+sh_quote() { printf '%q' "$1"; }
+
 # One Environment= line per KEY=value argument, the whole assignment double-quoted.
 env_lines() {
   local kv s out=""
@@ -194,20 +199,20 @@ render_job() {
       err_log="${DATA_LOG_DIR}/monitor-log-rotate.err.log"
       ;;
     pg-backup)
-      exec_start="$(exec_line /bin/bash -c "${ROOT_PATH}/scripts/pg-backup.sh")"
+      exec_start="$(exec_line /bin/bash -c "$(sh_quote "${ROOT_PATH}/scripts/pg-backup.sh")")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}")"
       out_log="${DATA_LOG_DIR}/pg-backup.log"
       err_log="${DATA_LOG_DIR}/pg-backup.log"
       ;;
     autoagent-cycle)
-      exec_start="$(exec_line /bin/bash -l -c "bash ${ROOT_PATH}/autoagent/daemon-cycle.sh")"
+      exec_start="$(exec_line /bin/bash -l -c "bash $(sh_quote "${ROOT_PATH}/autoagent/daemon-cycle.sh")")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "TZ=${TIMEZONE}")"
       out_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
       err_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
       # the daemon-cycle append is opened by the shell, not systemd, so the command makes the dir itself
-      exec_start="$(exec_line /bin/bash -lc "${ROOT_PATH}/scripts/wiki-daily-compile.sh; (umask 077 && mkdir -p '${DATA_LOG_DIR}'); ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
+      exec_start="$(exec_line /bin/bash -lc "$(sh_quote "${ROOT_PATH}/scripts/wiki-daily-compile.sh"); (umask 077 && mkdir -p '${DATA_LOG_DIR}'); $(sh_quote "${ROOT_PATH}/scripts/wiki-daemon-cycle.sh") >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "WIKI_ROOT=${WIKI_ROOT}")"
       out_log="${DATA_LOG_DIR}/wiki-compile.log"
       err_log="${DATA_LOG_DIR}/wiki-compile.log"

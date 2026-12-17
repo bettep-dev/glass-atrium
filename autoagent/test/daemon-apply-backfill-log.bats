@@ -30,6 +30,19 @@ setup() {
   ! grep -q '/tmp/autoagent-status-backfill.log' "${SCRIPT}"
 }
 
+@test "a log dir that is already there is tightened by a chmod that takes every word after the mode as a file" {
+  load '../../test/lib/stat-mode'
+  load '../../test/lib/bsd-chmod-stub'
+  make_bsd_chmod "${BATS_TEST_TMPDIR}/bin"
+  local dir="${FAKE_HOME}/ga-data/logs"
+  mkdir -p "${dir}"
+  chmod -- 755 "${dir}"
+  run env PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/ga-data" bash "${BLOCK}"
+  [ "${status}" -eq 0 ]
+  [ "$(mode_of "${dir}")" = "700" ]
+  [ "$(cat "${BSD_CHMOD_OPERANDS}")" = "${dir}" ]
+}
+
 @test "a symlink planted at the backfill log path is not written through" {
   local dir="${FAKE_HOME}/ga-data/logs"
   mkdir -p "${dir}"

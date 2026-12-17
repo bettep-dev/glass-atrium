@@ -42,7 +42,7 @@ ensure_launchd_log_dir() {
   fi
   (umask 077 && mkdir -p -- "${dir}") || die "cannot create launchd log dir ${dir}"
   [[ -O "${dir}" ]] || die "launchd log dir ${dir} is not owned by $(id -un) — refusing to write daemon logs there"
-  chmod 700 -- "${dir}" || die "cannot set 0700 on launchd log dir ${dir}"
+  chmod -- 700 "${dir}" || die "cannot set 0700 on launchd log dir ${dir}"
 }
 
 # launchd plist render (file-write only — NEVER touches launchctl). Renders the active-roster

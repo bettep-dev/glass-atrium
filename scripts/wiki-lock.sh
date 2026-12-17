@@ -87,7 +87,7 @@ ensure_lock_root() {
     printf 'wiki-lock: FATAL: lock root %s is not owned by this user\n' "${LOCK_ROOT}" >&2
     exit 3
   fi
-  chmod 700 -- "${LOCK_ROOT}" 2>/dev/null || true
+  chmod -- 700 "${LOCK_ROOT}" 2>/dev/null || true
 }
 
 # 0 when a legacy /tmp lock owned by this user is held by a live pid (keep waiting).
