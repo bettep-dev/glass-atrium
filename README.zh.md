@@ -152,11 +152,10 @@
 - **专业智能体队伍** — 按能力注册表（`agent-registry.json`）而非关键字进行路由（涵盖按技术栈划分的开发者、QA、企划/研究/报告、设计、安全、wiki、元层）。
 - **分层规则系统** — 用一份明确的合规矩阵，把全局宪章（`agents/GLASS_ATRIUM_GLOBAL_RULES.md`）、核心横切规则（`rules/`）与按范围划分的规则（`scoped/`）绑在一起。
   - 每次会话都常驻加载的规则里只放每次会话都需要的语句，细节则放在按需读取的参考文件中。
-    - 常驻加载集（全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`，共 8 个文件）：156,912 → 79,126 UTF-16 单位
-      - 占比最大的是常驻加载规则 `rules/glass-atrium/orchestrator-role.md`（66,061 → 775 单位）——其正文已移至按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`，只留下一个存根。
-    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`，7,323 单位）。
-    - 按需读取的编排器技能（`skills/glass-atrium-ops-orchestrator.md`）：142,358 → 101,582 字节
-  - CI 测试（`scripts/test/startup-budget.bats`）把常驻加载集守在 145,000 UTF-16 单位以下。
+    - 常驻加载集：全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`。
+      - `rules/glass-atrium/orchestrator-role.md` 在这里只是一个存根——其正文位于按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`。
+    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`）。
+  - 常驻加载集在每次会话开始时都会加载，因此设有上限：CI 测试（`scripts/test/startup-budget.bats`）把它守在 145,000 UTF-16 单位以内。启动加载总量的目标是低于 150,000 字符，其间的差额留给测试看不到的文本（用户的记忆索引、用户的 `CLAUDE.md`）。
 - **生命周期钩子流水线** — 一组钩子脚本（`hooks/`），在每一个工具边界上检查密钥、危险命令、预算与结果记录。危险命令过滤器是启发式的安全网，而不是安全边界。
 - **自我改进循环** — autoagent 守护进程（`autoagent/`）被设计为把累积的结果记录与纠正信号转化为智能体指令补丁。
   - 只自动应用安全的补丁；应用前先保存原文，验证失败时便回滚。
