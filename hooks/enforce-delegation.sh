@@ -246,6 +246,9 @@ is_sensitive_target() {
 #     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir. The harness's own code and rule trees
 #     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
 #     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
+#     The directory CLAUDE_CONFIG_DIR names is the active profile's config root, whatever it is
+#     called: its settings.json and settings.local.json count as settings files and its hooks/ as
+#     harness code.
 #     Judged on the path as written and on both physical readings (step 3a), lowercased. GA_ALLOW_HARNESS_WRITES=1 in
 #     the environment Claude Code was started with lifts both blocks for a session the user means it.
 is_harness_settings() {
@@ -253,6 +256,12 @@ is_harness_settings() {
     */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
     *) : ;;
   esac
+  local config_dir
+  for config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
+    if [[ "${1}" == "${config_dir}/settings.json" || "${1}" == "${config_dir}/settings.local.json" ]]; then
+      return 0
+    fi
+  done
   [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
@@ -272,6 +281,17 @@ HARNESS_HOMES=("$(lowercase "${HOME%/}")")
 if HARNESS_HOME_PHYSICAL="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P)"; then
   HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
 fi
+# Both readings of the profile's config root: as written (absolute only) and physical (when it exists).
+HARNESS_CONFIG_DIRS=()
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+  HARNESS_CONFIG_DIR="$(hook_normalize_path "${CLAUDE_CONFIG_DIR}")"
+  if [[ "${HARNESS_CONFIG_DIR}" == /* ]]; then
+    HARNESS_CONFIG_DIRS+=("$(lowercase "${HARNESS_CONFIG_DIR%/}")")
+  fi
+  if HARNESS_CONFIG_DIR="$(cd -P -- "${CLAUDE_CONFIG_DIR}" 2>/dev/null && pwd -P)"; then
+    HARNESS_CONFIG_DIRS+=("$(lowercase "${HARNESS_CONFIG_DIR%/}")")
+  fi
+fi
 HARNESS_CODE=0
 if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
   for harness_path in "${HARNESS_PATHS[@]}"; do
@@ -284,6 +304,9 @@ if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
     for harness_home in "${HARNESS_HOMES[@]}"; do
       # shellcheck disable=SC2310
       if is_harness_code "${harness_path}" "${harness_home}"; then HARNESS_CODE=1; fi
+    done
+    for harness_config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
+      if [[ "${harness_path}" == "${harness_config_dir}"/hooks/* ]]; then HARNESS_CODE=1; fi
     done
   done
 fi
