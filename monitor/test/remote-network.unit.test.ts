@@ -193,7 +193,7 @@ test("only the three private IPv4 ranges count as private", () => {
     { address: "172.31.255.254", expected: true },
     { address: "172.32.0.1", expected: false },
     { address: "172.15.255.255", expected: false },
-    { address: "192.168.45.94", expected: true },
+    { address: "192.168.0.12", expected: true },
     { address: "192.169.0.1", expected: false },
     { address: "127.0.0.1", expected: false },
     { address: "169.254.10.1", expected: false },
@@ -209,7 +209,7 @@ test("only the three private IPv4 ranges count as private", () => {
 
 test("the listener opens only when on, trusted, readable and private", () => {
   const trusted = [{ gateway: "192.168.45.1", hardwareAddress: "50:0E:A5:07:1C:F2" }];
-  const open = { enabled: true, identity: HOME, trusted, address: "192.168.45.94" };
+  const open = { enabled: true, identity: HOME, trusted, address: "192.168.0.12" };
   const rows = [
     { name: "all four hold", input: open, expected: { open: true, reason: "trusted" } },
     { name: "feature off", input: { ...open, enabled: false }, expected: { open: false, reason: "disabled" } },

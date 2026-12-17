@@ -10,7 +10,7 @@ import { isPageRead } from "../src/server/request-guards.js";
 
 const MONITOR_PORT = 16145;
 const LOOPBACK_HOST = `127.0.0.1:${MONITOR_PORT}`;
-const REMOTE_HOST = "bettepui-macmini.local:16146";
+const REMOTE_HOST = "owner-mac.local:16146";
 const READ_URLS = [
   "/api/queue/owner/items",
   "/api/queue/owner/items/7",
