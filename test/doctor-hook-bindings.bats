@@ -165,7 +165,8 @@ run_doctor_sandbox() {
 # symlink chain back to its origin (a symlinked entry would re-resolve to the repo).
 # The hook files are stubs: the check stats the mode, never the content.
 make_ga_sandbox() {
-  GA_SANDBOX="$(mktemp -d -t ga-doctor-bats-root.XXXXXX)"
+  # Resolved: the copied entry point prints GA_ROOT through `pwd -P`, and a temp dir can sit behind a symlink.
+  GA_SANDBOX="$(cd "$(mktemp -d -t ga-doctor-bats-root.XXXXXX)" && pwd -P)"
   mkdir -p "${GA_SANDBOX}/hooks"
   cp "${REAL_GA}" "${GA_SANDBOX}/glass-atrium"
   chmod 755 "${GA_SANDBOX}/glass-atrium"
