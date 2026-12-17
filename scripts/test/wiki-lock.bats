@@ -35,6 +35,18 @@ seed_dead_holder_lock() {
   [ "$(cat "${LOCK_DIR}/pid")" != "${DEAD_PID}" ]
 }
 
+@test "the lock root is tightened by a chmod that takes every word after the mode as a file" {
+  load '../../test/lib/stat-mode'
+  load '../../test/lib/bsd-chmod-stub'
+  make_bsd_chmod "${BATS_TEST_TMPDIR}/bin"
+  mkdir -p -- "${WIKI_LOCK_ROOT}"
+  chmod -- 755 "${WIKI_LOCK_ROOT}"
+  run env PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- true
+  [ "${status}" -eq 0 ]
+  [ "$(mode_of "${WIKI_LOCK_ROOT}")" = "700" ]
+  [ "$(sort -u "${BSD_CHMOD_OPERANDS}")" = "${WIKI_LOCK_ROOT}" ]
+}
+
 @test "the with form holds the lock for the command and removes it once the command returns" {
   run bash "${SCRIPT}" with "${LOCK_NAME}" 0 -- test -d "${LOCK_DIR}"
   [ "${status}" -eq 0 ]

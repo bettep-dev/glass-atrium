@@ -196,7 +196,7 @@ teardown() {
   # Restore traversable perms across the tree first: the read_error test chmod
   # 000's a target's PARENT dir to force the guard's open() to fail, and `rm -rf`
   # cannot recurse into a 000 dir. u+rwX is a no-op for the other tests.
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 

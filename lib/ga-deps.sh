@@ -1091,7 +1091,7 @@ ga_pg_harden() {
     return 0
   fi
   backup="${hba}.ga-backup-$(date +%s)"
-  cp -p -- "${hba}" "${backup}" && chmod 600 -- "${backup}" || return 1
+  cp -p -- "${hba}" "${backup}" && chmod -- 600 "${backup}" || return 1
   hba_new="${hba}.ga-new"
   if ! (umask 077 && ga_pg_hba_body >"${hba_new}" && mv -f -- "${hba_new}" "${hba}"); then
     if ga_guard_path "${hba_new}"; then rm -f -- "${hba_new:?}"; fi

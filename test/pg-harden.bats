@@ -59,6 +59,20 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   [[ "${status}" -eq 0 && -z "${output}" ]]
 }
 
+@test "harden keeps an owner-only pg_hba.conf backup under a chmod that takes every word after the mode as a file" {
+  load 'lib/stat-mode'
+  load 'lib/bsd-chmod-stub'
+  start_trust_cluster
+  q 'CREATE DATABASE glass_atrium'
+  make_bsd_chmod "${T}/bin"
+  local PATH="${T}/bin:${PATH}" backup
+  run ga_pg_harden
+  [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
+  backup="$(ls "${DATA}"/pg_hba.conf.ga-backup-*)"
+  [[ "$(mode_of "${backup}")" == "600" ]]
+  [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${backup}" ]]
+}
+
 @test "a cluster that also holds another program's database is left as it is, with the steps printed" {
   start_trust_cluster
   q 'CREATE DATABASE otherapp'
