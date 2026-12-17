@@ -422,7 +422,6 @@
     "hooks/test/pre-compact-transcript-backup.bats",
     "hooks/test/project-settings-guard.bats",
     "hooks/test/prune-mtime-portable.bats",
-    "hooks/test/python-isolated-mode.bats",
     "hooks/test/python-isolation.bats",
     "hooks/test/queue-listener.bats",
     "hooks/test/queue-session.bats",
@@ -1762,8 +1761,7 @@
     "hooks/test/pre-compact-transcript-backup.bats": "2ae6e38fac5a6e2e76602fc8da811a25ddc51de171d5f30ff2e10bf39810f042",
     "hooks/test/project-settings-guard.bats": "e8ebd7c23ac683d7e36e954b0becf6a4ed88172ca60f14e4b7c483f07f74cfc0",
     "hooks/test/prune-mtime-portable.bats": "841da9c99d3a03a6671ea51ddbeb9af52c25515bbb21bcfd913326c4bfe24e80",
-    "hooks/test/python-isolated-mode.bats": "6f1127da1d16c2dd5425c2cad65e4a8847b66a2a6363ebc6d7cbc929c3394dcb",
-    "hooks/test/python-isolation.bats": "feeed281e19dc7972aad3dd64c69c7a5efb9ffdb856116166b208917c5ea5578",
+    "hooks/test/python-isolation.bats": "a29990358fb58cdad857e95840ed0f047d33d1727a4d167d11d2a31f3e612283",
     "hooks/test/queue-listener.bats": "1c59e01d7d4656c55e873a9907b17a13114668b7d29c7eb868803625ae8a9fb1",
     "hooks/test/queue-session.bats": "d041b2903cca52487920be1540eeefdfee1a3b6def284320962d1ff454e5cf3f",
     "hooks/test/queue-turn-end-check.bats": "1bde09452af17600f0bebaf22ab95d138ba6f11b63a0664e4cc23da2f27ba467",
@@ -2319,7 +2317,7 @@
     "scripts/generate-manifest.sh": "90e1c9cdc873621d3828bf749e2ee1a4c505126df893121ffc196baaeaa3c649",
     "scripts/init-test-repos.sh": "01042b12ec3ef320a108a7dc38b8f8d17b3df6f7e35574e9e93369c002e1aa03",
     "scripts/lib/apply-lock.sh": "bd02953017d1649fc86e8667f46c4676e28b83447ef32514ead01d8954fd259d",
-    "scripts/lib/apply-spine.sh": "aa588a835557376b3c3a8e09593fd7aab86ce21c48b83949552609643f9293fa",
+    "scripts/lib/apply-spine.sh": "31b1315954fed4d9bd44f9dd6bcd7c50d3e2461f66541e4ba15c5b139325cae0",
     "scripts/lib/atrium-config.sh": "e7d383875bb3788132313db36996d5cb9eef5f5a20a0dc35f793fc76080f2a3c",
     "scripts/lib/audit-cli.sh": "032915b72a883ec0d68d44b1d9e1d12493b0684d6440f04603469aa258b3d251",
     "scripts/lib/claude-auth-env.sh": "9ae894dcbea0142973ea9d1ea7110ab888dd24efded595451046aae193c47c56",
@@ -3102,7 +3100,6 @@
     "hooks/test/pre-compact-transcript-backup.bats": "644",
     "hooks/test/project-settings-guard.bats": "644",
     "hooks/test/prune-mtime-portable.bats": "644",
-    "hooks/test/python-isolated-mode.bats": "644",
     "hooks/test/python-isolation.bats": "644",
     "hooks/test/queue-listener.bats": "644",
     "hooks/test/queue-session.bats": "644",
@@ -4092,6 +4089,9 @@
     ],
     "hooks/test/inject-scope-rules-lessons.bats": [
       "539ebab0b5ab517b20b34833c47b03bba0d5a93a1a3c144f43a2bbaab6eb2e75"
+    ],
+    "hooks/test/python-isolated-mode.bats": [
+      "6f1127da1d16c2dd5425c2cad65e4a8847b66a2a6363ebc6d7cbc929c3394dcb"
     ],
     "hooks/test/test_ctm_admission_polarity.py": [
       "a81223bbfeb2e4f8b8c9f244084950fc127b885343d1050a2686647071d8b4b6"
