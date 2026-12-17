@@ -9,7 +9,9 @@ row reads and writes on each file's own cluster;
 ``set_install_tree`` gives a test a temp code tree that is its own install;
 ``create_trial_ledger_table`` / ``create_live_trial`` seed the trial ledger on the
 stdlib stand-in (``scripts/test/_pg_stub_backend.py``, anchored by the caller);
-``put_install_config`` writes the rendered config that names a tree's install root.
+``put_install_config`` writes the rendered config that names a tree's install root;
+``read_canary`` reads a canary file with its daemon seal checked (the caller anchors
+``autoagent/lib``).
 Not a test module (no ``test_`` prefix): consumers anchor this directory on
 ``sys.path``; ``seal_pg_reach`` callers import ``daemon_cycle`` first.
 """
@@ -169,6 +171,18 @@ def create_live_trial(
 def put_install_config(root: Path, declared: Path) -> None:
     """The install's rendered config.toml in `root`, declaring `declared` as its [paths].root."""
     (root / "config.toml").write_text(f'[paths]\nroot = "{declared}"\n', encoding="utf-8")
+
+
+def read_canary(path: Path) -> object:
+    """A canary file's body with its daemon seal checked and dropped; a bad seal shows as a key."""
+    import daemon_signing
+
+    body = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(body, dict) and "mac" in body:
+        if not daemon_signing.verify_canary_file(path, path.stem):
+            body["mac_unverified"] = True
+        del body["mac"]
+    return body
 
 
 def _patch(
