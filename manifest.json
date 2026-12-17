@@ -1742,7 +1742,7 @@
     "hooks/test/inject-scope-rules-nodrop.bats": "649a0641c6d5cd87994e1b0846a5aba967d7e0d1c2413cad39fee5eaec3821ff",
     "hooks/test/inject-scope-rules.bats": "14ec16b14e3fcc38e114dba42cd8b36684ef24a3dd2703d1194442ad433881f8",
     "hooks/test/inject-scope-single-delivery.bats": "bfd3cf78f03192fb6b514925acade4f3c02ce8e8a789cdd092f9d4554363ab23",
-    "hooks/test/inject-session-context.bats": "bd1b91d144ad44f1ebe358ac960ae5763db45304cb50ccf0ba37f01729d98657",
+    "hooks/test/inject-session-context.bats": "57942b405ee8cfea8af3764a219edfd00a540583cf2afbbb40b11f0cf4a2d375",
     "hooks/test/injector-roster-docs-closed-set.bats": "0f7517e87b06f8f041c6b49f1f1344260ee3b5877a6ec677715210ade126530b",
     "hooks/test/learning-pattern-label-fallback.bats": "f4443604cdc4ae754008966d659adfd77f61915da440a4593cb8fe2456d6c68f",
     "hooks/test/lib/ephemeral-pg.bash": "dc76eb1ce82d5390177e6b4f1290e149c8b68010a76a3216bf0b7873feb6c8e2",
