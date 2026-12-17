@@ -335,11 +335,11 @@ ga_detect_postgres() {
   printf 'present\n'
 }
 
-# ga_detect_postgres_role — superuser peer-auth ROLE verdict, a SEPARATE probe from the
-# server one (a live server can still lack the OS-user superuser role the monitor's
+# ga_detect_postgres_role — peer-auth ROLE verdict, a SEPARATE probe from the
+# server one (a live server can still lack the OS-user role the monitor's
 # createdb path needs):
-#   present          — a superuser role named `id -un` exists
-#   absent           — server live but the OS-user superuser role is missing
+#   present          — a login role named `id -un` that can create databases exists
+#   absent           — server live but that OS-user role is missing
 #   present-but-down — server not answering (cannot evaluate the role yet)
 # Gated on a live server; reads catalog membership only, never credentials.
 ga_detect_postgres_role() {
@@ -616,11 +616,11 @@ ga_manual_missing_set() {
 
   verdict="$(ga_detect_postgres)"
   if [[ "${verdict}" == "absent" ]]; then
-    missing="${missing}PostgreSQL 14 or newer — server and client tools (psql, createdb, pg_dump, pg_isready), running, with a superuser role named $(id -un)"$'\n'
+    missing="${missing}PostgreSQL 14 or newer — server and client tools (psql, createdb, pg_dump, pg_isready), running, with a login role named $(id -un) that can create databases"$'\n'
   elif [[ "${verdict}" == "present-but-down" ]]; then
-    missing="${missing}a running PostgreSQL server reachable through ${PG_SOCKET}, with a superuser role named $(id -un) (set GA_PG_SOCKET when its socket directory is elsewhere)"$'\n'
+    missing="${missing}a running PostgreSQL server reachable through ${PG_SOCKET}, with a login role named $(id -un) that can create databases (set GA_PG_SOCKET when its socket directory is elsewhere)"$'\n'
   elif [[ "${verdict}" == "present" && "$(ga_detect_postgres_role)" == "absent" ]]; then
-    missing="${missing}a PostgreSQL superuser role named $(id -un)"$'\n'
+    missing="${missing}a PostgreSQL login role named $(id -un) that can create databases"$'\n'
   fi
   for entry in "${GA_APT_CLI_TOOLS[@]}"; do
     cmd="${entry%%:*}"
@@ -675,9 +675,9 @@ EOF
   pg_verdict="$(ga_detect_postgres)"
   if [[ "${pg_verdict}" == "absent" || "${pg_verdict}" == "present-but-down" ]]; then
     printf 'start the PostgreSQL service if it is not running (%ssystemctl start postgresql)\n' "${sudo_prefix}"
-    printf 'create the PostgreSQL superuser role %s if it is missing (as the postgres system user)\n' "$(id -un)"
+    printf 'create the PostgreSQL role %s if it is missing (as the postgres system user)\n' "$(id -un)"
   elif [[ "$(ga_detect_postgres_role)" == "absent" ]]; then
-    printf 'create the PostgreSQL superuser role %s (as the postgres system user)\n' "$(id -un)"
+    printf 'create the PostgreSQL role %s (as the postgres system user)\n' "$(id -un)"
   fi
 }
 
@@ -715,19 +715,6 @@ ga_apt_pg_start() {
   return 1
 }
 
-# ga_apt_pg_ensure_role — IDEMPOTENT create of the OS-user superuser peer-auth role on a packaged
-# cluster. Same SQL as ga_pg_ensure_role; run AS the postgres system user, because a fresh Debian/
-# Ubuntu cluster has no other role yet (the invoking user cannot connect to create its own).
-ga_apt_pg_ensure_role() {
-  local osuser
-  osuser="$(id -un)"
-  ga_as_postgres psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -v rolename="${osuser}" -q <<'SQL'
-SELECT format('CREATE ROLE %I LOGIN SUPERUSER', :'rolename')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rolename')
-\gexec
-SQL
-}
-
 # ga_apt_bootstrap — the apt backend's ONE consented step, IN-PROCESS (a guarded multi-statement
 # sequence cannot be a word-split argv; same token pattern as ga_homebrew_install): install the
 # missing packages, start PostgreSQL when it is not accepting connections, create the peer-auth
@@ -763,7 +750,9 @@ EOF
     fi
   fi
   if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
-    ga_apt_pg_ensure_role || return 1
+    # as the postgres system user: a fresh Debian/Ubuntu cluster has no other role yet, so the
+    # invoking user cannot connect to create its own
+    ga_pg_ensure_role ga_as_postgres || return 1
   fi
 }
 
@@ -986,8 +975,10 @@ ga_pg_wait_ready() {
   return 1
 }
 
-# ga_pg_ensure_role — IDEMPOTENT create of the OS-user peer-auth role (createuser exits 1
+# ga_pg_ensure_role [RUNNER…] — IDEMPOTENT create of the OS-user peer-auth role (createuser exits 1
 # on an existing role — no --if-not-exists — which would block the install; this is a clean no-op).
+# RUNNER is the command the psql call runs under: none → psql as the invoking user; ga_as_postgres →
+# psql as the postgres system user. Both paths create the same role.
 # Mechanism: a stdin-fed query interpolates :'rolename' (the -c path does NOT — see ga_detect_postgres_role),
 # then \gexec runs the generated CREATE ROLE only when the SELECT yields a row (role ABSENT). format('%I',…)
 # server-side quote-idents the name (injection-safe; name = `id -un` for peer-auth OS-user mapping).
@@ -999,7 +990,7 @@ ga_pg_ensure_role() {
   local osuser
   osuser="$(id -un)"
   # -h ${PG_SOCKET}: the same peer-auth socket dir the detect probes (single SoT).
-  psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -v rolename="${osuser}" -q <<'SQL'
+  ${1+"$@"} psql -h "${PG_SOCKET}" -d postgres -v ON_ERROR_STOP=1 -v rolename="${osuser}" -q <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER', :'rolename')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'rolename')
 \gexec

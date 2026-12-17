@@ -7,7 +7,7 @@
 # Hermetic: the lib is sourced in a child bash whose PATH holds ONLY this suite's stubs plus a
 # handful of symlinked coreutils, so no real apt-get, dpkg-query, sudo, systemctl, service, runuser
 # or psql can resolve — every one of those is a recording stub. The stubs keep a tiny host model in
-# ${STATE}: `pg_up` (the server accepts connections) and `role` (the invoking user's superuser role
+# ${STATE}: `pg_up` (the server accepts connections) and `role` (the invoking user's role
 # exists); the apt-get stub "installs" a package by copying its staged commands onto PATH.
 #
 # Run via: bats test/deps-apt-backend.bats
@@ -85,8 +85,8 @@ stub_psql() {
     [[ -e "${STATE}/pg_up" ]] || exit 2
     case "${sql}" in
       *"CREATE ROLE"*)
-        [[ "${who}" == "postgres" ]] || exit 2
         printf "%s\n" "${sql}" >"${STATE}/role_sql"
+        [[ "${who}" == "postgres" ]] || exit 2
         touch "${STATE}/role"
         exit 0
         ;;
@@ -322,7 +322,7 @@ calls() { cat "${CALLS}"; }
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == *"Node.js 24 or newer"* && "${output}" == *"bun "* ]]
   [[ "${output}" == *"sqlite3 built with the FTS5 extension"* ]]
-  [[ "${output}" == *"PostgreSQL 14 or newer"*"superuser role named tester"* ]]
+  [[ "${output}" == *"PostgreSQL 14 or newer"*"login role named tester that can create databases"* ]]
   [[ "${output}" == *$'\ntmux\njq\ngit\ncurl\nlsof\nrsync\n'* ]]
   [[ "${output}" == *"python3 with pip"* ]]
 }
@@ -357,7 +357,7 @@ calls() { cat "${CALLS}"; }
   }
   [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
   [[ "${lines[1]}" == *"(sudo systemctl start postgresql)" ]]
-  [[ "${lines[2]}" == "create the PostgreSQL superuser role tester if it is missing (as the postgres system user)" ]]
+  [[ "${lines[2]}" == "create the PostgreSQL role tester if it is missing (as the postgres system user)" ]]
 }
 
 @test "label: root gets no sudo prefix" {
@@ -376,7 +376,7 @@ calls() { cat "${CALLS}"; }
   rm "${STATE}/role"
   # the invoking user cannot connect without a role, so the server probe is run as a user who can.
   deps 'ga_detect_postgres() { printf "present\n"; }; ga_detect_postgres_role() { printf "absent\n"; }; ga_label_apt_bootstrap'
-  [[ "${output}" == "create the PostgreSQL superuser role tester (as the postgres system user)" ]] || {
+  [[ "${output}" == "create the PostgreSQL role tester (as the postgres system user)" ]] || {
     echo "${output}"
     return 1
   }
@@ -408,8 +408,23 @@ stage_postgresql() {
   [[ "${output}" == *"sudo systemctl start postgresql"* ]]
   [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -v rolename=tester -q"* ]]
   [[ -e "${STATE}/role" ]]
-  grep -q "CREATE ROLE %I LOGIN SUPERUSER" "${STATE}/role_sql"
+  grep -q "CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER" "${STATE}/role_sql"
+  if grep -q "LOGIN SUPERUSER" "${STATE}/role_sql"; then return 1; fi
   grep -q "WHERE NOT EXISTS" "${STATE}/role_sql"
+}
+
+@test "step: the role statement run with no runner is the same one, as the invoking user" {
+  stub_uname Linux
+  stub_apt_host
+  stub_psql "${STUB_BIN}"
+  touch "${STATE}/pg_up"
+  deps ga_pg_ensure_role
+  # the host model lets only the postgres user create a role, so this call is refused after it is recorded
+  [[ "${status}" -eq 2 ]] || { echo "status=${status}: ${output}"; return 1; }
+  run calls
+  [[ "${output}" == "psql[user] -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -v rolename=tester -q" ]] || { echo "${output}"; return 1; }
+  grep -q "CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER" "${STATE}/role_sql"
+  [[ ! -e "${STATE}/role" ]]
 }
 
 @test "step: a failed apt-get update stops before any install" {
