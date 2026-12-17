@@ -133,7 +133,7 @@ test("a series with too few active days states the gap through the shared empty 
 
   const empty = findNodes(tree, (n) => n.props.atom === "EmptyState");
   assert.equal(empty.length, 1, "the shared empty-state atom carries the sparse note");
-  assert.deepEqual([empty[0].props.message, empty[0].props.hint], ["Too few active days", "Too few active days to draw a trend."]);
+  assert.deepEqual([empty[0].props.message, empty[0].props.hint], ["Too few active days", undefined]);
   assert.equal(findNodes(tree, (n) => n.props.atom === "TrendChart").length, 0, "no chart is drawn for a sparse series");
   assert.equal(findNodes(tree, (n) => /\bplaceholder\b/.test(classOf(n))).length, 0, "the screen sets no placeholder class of its own");
 });

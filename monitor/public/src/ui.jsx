@@ -126,9 +126,9 @@ function getBadgeCount(value) {
 }
 
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step) · action = one slot (a quiet button).
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
 //   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
 //   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';

@@ -135,8 +135,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
 - Every empty screen, list and table state in the monitor has one structure:
-  an icon, a title that says what is missing, one description sentence (the
-  window that was read, or what fills it) and at most one action. A filtered
+  an icon, a title that says what is missing, a description sentence where it
+  adds something the title does not (the window that was read, or what fills
+  it) and at most one action. A filtered
   list that matches nothing reads `No results` over its sentence and keeps its
   worded Reset filters.
 - Every monitor search field's placeholder ends with an ellipsis: Task results

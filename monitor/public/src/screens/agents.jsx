@@ -2494,7 +2494,7 @@ function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureB
     return <RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
   }
   if (pairs.length === 0) {
-    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`} hint="Every pair is above that rate."/>;
+    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`}/>;
   }
 
   return <TopNFailingAgentsTable pairs={pairs} failureByAgent={failureByAgent} days={days}/>;
@@ -2631,7 +2631,7 @@ function QualityHealthTimeline({ failures, state, onRetry }) {
   }
   const rows = readyData(state)?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyState message="No review flags" hint="No agent is flagged for review."/>;
+    return <EmptyState message="No review flags"/>;
   }
 
   const chartRows = rows.map((r) => ({
