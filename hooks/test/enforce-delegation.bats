@@ -457,6 +457,36 @@ write_as_subagent_capturing() {
   done
 }
 
+@test "the settings files and hooks/ of the directory CLAUDE_CONFIG_DIR names are harness controls" {
+  setup_work
+  # A profile's config root need not be named .claude; the host reads its settings and hooks all the same.
+  local profile="${WORK}/profiles/Work"
+  mkdir -p "${profile}/hooks"
+  ln -s "${profile}" "${WORK}/profile-link"
+  local path
+  # Not the active profile: nothing marks the directory as a config root.
+  write_as_subagent_capturing "${profile}/settings.json"
+  [[ "${status}" -eq 0 ]] || { echo "no CLAUDE_CONFIG_DIR: exit ${status}: ${output}"; return 1; }
+  # Named through a link, so the directory is known as written and by its physical path.
+  export CLAUDE_CONFIG_DIR="${WORK}/profile-link"
+  for path in "${profile}/settings.json" "${profile}/settings.local.json" \
+    "${WORK}/profile-link/settings.json" "${WORK}/profile-link/Settings.Local.JSON"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+  for path in "${profile}/hooks/enforce-delegation.sh" "${WORK}/profile-link/hooks/new-hook.sh"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+  # Other files of the profile stay writable.
+  write_capturing "${profile}/notes.md"
+  [[ "${status}" -eq 0 ]] || { echo "profile notes: exit ${status}: ${output}"; return 1; }
+}
+
 @test "GA_ALLOW_HARNESS_WRITES=1 lifts the harness-control blocks" {
   setup_work
   run bash -c '
