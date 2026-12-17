@@ -3,6 +3,8 @@
 The one copy of the guard: daemon-apply.sh runs this file (diff on stdin, target path as
 argv[1], verdict on stdout) and daemon_cycle imports get_verdict, so the trial gate and the
 apply never diverge. Verdict contract: daemon-apply.sh → assert_diff_in_editable_region.
+A second form, `--outside-region BEFORE AFTER`, prints get_outside_region_verdict for two
+files on disk: daemon-apply.sh → verify_patched asks it after the real write.
 Stdlib only, on the install's python3 3.9 floor.
 
 Two layers, both must pass:
@@ -379,7 +381,18 @@ def _has_bounded_insert(new_side):
     return False
 
 
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 if __name__ == "__main__":
-    # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff writes
-    # (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still fails loudly.
-    sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))
+    if len(sys.argv) == 4 and sys.argv[1] == "--outside-region":
+        sys.stdout.write(
+            get_outside_region_verdict(_read_bytes(sys.argv[2]), _read_bytes(sys.argv[3]))
+        )
+    else:
+        # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff
+        # writes (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still
+        # fails loudly.
+        sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))
