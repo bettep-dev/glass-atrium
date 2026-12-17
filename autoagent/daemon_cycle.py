@@ -122,64 +122,39 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     is_task_overrun as is_task_overrun,
 )
 
-# Areas split out of this file (autoagent/daemon_cycle_parts/). Each name is re-bound here, so
-# `daemon_cycle.X` reads and patches keep working for the code that stays in this module.
+# Areas split out of this file (autoagent/daemon_cycle_parts/). A plain import is a name this
+# module calls. `X as X` re-binds a name only because a test or script reads it as
+# `daemon_cycle.X`; test_daemon_cycle_reexports.py fails on one nothing reads. A patch on
+# `daemon_cycle.X` reaches the calls in this module, never the part that defines the name.
 from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned above
-    DiffLineKind as DiffLineKind,
     _get_diff_lines,
     _get_diff_line_kinds,
-    _is_diff_header_line as _is_diff_header_line,
-    _GIT_QUOTE_ESCAPES as _GIT_QUOTE_ESCAPES,
-    _GIT_OCTAL_ESCAPE_RE as _GIT_OCTAL_ESCAPE_RE,
     _get_diff_header_paths as _get_diff_header_paths,
     _get_diff_header_pairs,
-    _get_header_path as _get_header_path,
-    _get_unquoted_git_path as _get_unquoted_git_path,
-    _FENCE_OPEN_RE as _FENCE_OPEN_RE,
-    _FENCE_CLOSE_RE as _FENCE_CLOSE_RE,
-    _UNIFIED_HEADER_RE as _UNIFIED_HEADER_RE,
-    _UNIFIED_HUNK_RE as _UNIFIED_HUNK_RE,
     _UNIFIED_HUNK_CAPTURE_RE as _UNIFIED_HUNK_CAPTURE_RE,
     _strip_markdown_fences,
     _has_unified_diff_headers,
     _recount_hunk_header,
-    _stamp_implied_lengths as _stamp_implied_lengths,
     _unified_diff_counts_valid,
     _split_fragment_lines,
     _diff_is_replace_shape,
-    _find_anchor_line as _find_anchor_line,
     _build_synthetic_diff_at_anchor,
     _editable_spans,
-    _anchor_in_editable_region as _anchor_in_editable_region,
-    _is_gfm_table_delimiter as _is_gfm_table_delimiter,
-    _gfm_table_line_set as _gfm_table_line_set,
-    _splits_gfm_table as _splits_gfm_table,
-    _safe_reanchor_candidate as _safe_reanchor_candidate,
-    _find_last_editable_end as _find_last_editable_end,
     _build_difflib_append_diff,
     _diff_header_target_basename as _diff_header_target_basename,
     _get_foreign_header_basename,
     _diff_deletes_file,
-    _count_kind_lines as _count_kind_lines,
     _count_added_lines,
     _count_removed_lines,
 )
 from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned above
-    HAIKU_PROBE_HOST as HAIKU_PROBE_HOST,
-    HAIKU_PROBE_PORT as HAIKU_PROBE_PORT,
-    HAIKU_PROBE_TIMEOUT_SEC as HAIKU_PROBE_TIMEOUT_SEC,
     _PROMPT_TEMPLATE,
     _CONSOLIDATED_PROMPT_TEMPLATE,
     _IANA_TZ_REGIONS,
-    _BUDGET_TOO_LOW_PATTERN as _BUDGET_TOO_LOW_PATTERN,
     _detect_budget_too_low,
-    _HAIKU_AUTH_PATTERNS as _HAIKU_AUTH_PATTERNS,
     _detect_auth_failure,
-    _SECRET_PATTERNS as _SECRET_PATTERNS,
-    _SECRET_PLACEHOLDER as _SECRET_PLACEHOLDER,
     redact_secrets,
     flatten_log_field,
-    _TRANSIENT_OVERLOAD_PATTERNS as _TRANSIENT_OVERLOAD_PATTERNS,
     _detect_transient_overload,
     MAX_TRANSIENT_RETRIES,
     _TRANSIENT_BACKOFF_BASE_SEC,
@@ -191,26 +166,17 @@ from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned a
     _HAIKU_RATIONALE_RE,
     _HAIKU_TOUCHES_RE,
     _HAIKU_DIFF_RE,
-    _HAIKU_RATIONALE_FUZZY_RE as _HAIKU_RATIONALE_FUZZY_RE,
-    _HAIKU_DIFF_FUZZY_HEADER_RE as _HAIKU_DIFF_FUZZY_HEADER_RE,
-    _HAIKU_DIFF_FUZZY_ANCHOR_RE as _HAIKU_DIFF_FUZZY_ANCHOR_RE,
     _try_fuzzy_parse,
 )
 from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pinned above
     DWC_SHARE_ALARM_EVAL_RESULT,
-    DWC_SHARE_WRITER_CHANNELS as DWC_SHARE_WRITER_CHANNELS,
     DWC_SHARE_TRAILING_WEEKS,
     DWC_SHARE_RELATIVE_MULTIPLE,
     DWC_SHARE_ABSOLUTE_FLOOR,
-    DWC_SHARE_MIN_WEEK_OBSERVATIONS as DWC_SHARE_MIN_WEEK_OBSERVATIONS,
-    DWC_SHARE_RELATIVE_MIN_BASELINE as DWC_SHARE_RELATIVE_MIN_BASELINE,
-    DwcShareAlarm as DwcShareAlarm,
-    _week_start as _week_start,
     find_dwc_share_alarms,
 )
 from daemon_cycle_parts.models import (  # noqa: E402 — hooks dir pinned above
     Classification,
-    ApprovalTier as ApprovalTier,
     Pattern,
     PatchProposal,
     _get_skipped_proposal,
@@ -223,12 +189,8 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     DIFF_EXCERPT_CHAR_CAP,
     classify_prose_only_add,
     _compose_pre_verify_axes,
-    _HOOK_PATH_RE as _HOOK_PATH_RE,
     _diff_touches_hook_file as _diff_touches_hook_file,
     _PRE_VERIFY_PROMPT_TEMPLATE,
-    _PRE_VERIFY_AXIS_RE as _PRE_VERIFY_AXIS_RE,
-    _PRE_VERIFY_VERDICT_RE as _PRE_VERIFY_VERDICT_RE,
-    _PRE_VERIFY_RATIONALE_RE as _PRE_VERIFY_RATIONALE_RE,
     DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
     DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
     DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
@@ -246,29 +208,17 @@ from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinne
     PRE_VERIFY_FAILURES_LIMIT,
     LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
     LANDED_HISTORY_LIMIT,
-    LANDED_HISTORY_ENTRY_CHAR_CAP as LANDED_HISTORY_ENTRY_CHAR_CAP,
     _neutralize_field,
     _render_pre_verify_failures_block,
-    _get_added_text as _get_added_text,
     _render_landed_history_block,
     PRIOR_ATTEMPTS,
     _get_prior_attempts_block,
     _render_prior_attempts_block as _render_prior_attempts_block,
-    _get_effect_text as _get_effect_text,
-    _get_effect_fields as _get_effect_fields,
 )
 from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinned above
-    _PATTERN_NUMERIC_RE as _PATTERN_NUMERIC_RE,
     PATTERN1_FAIL_LABEL_EN as PATTERN1_FAIL_LABEL_EN,
     PATTERN1_FAIL_LABEL_KO as PATTERN1_FAIL_LABEL_KO,
-    _FAIL_COUNT_LABEL_PREFIXES as _FAIL_COUNT_LABEL_PREFIXES,
     PATTERN1_SOFT_LABEL_EN as PATTERN1_SOFT_LABEL_EN,
-    PATTERN1_SOFT_LABEL_KO as PATTERN1_SOFT_LABEL_KO,
-    _DISPLAY_SOFT_MAP as _DISPLAY_SOFT_MAP,
-    _COVERS_CANON_MAP as _COVERS_CANON_MAP,
-    _apply_label_map as _apply_label_map,
-    _remap_display_label as _remap_display_label,
-    _canon_cover_label as _canon_cover_label,
     covering_apply_count,
     _covers_pattern_label,
 )
@@ -285,7 +235,6 @@ from daemon_cycle_parts.discharge_match import (  # noqa: E402 — hooks dir pin
     _canon_agent_key,
     _index_rows_by_agent,
     find_covered_pattern_rows,
-    _get_uncovered_cause as _get_uncovered_cause,
     find_parked_proposals,
 )
 from daemon_cycle_parts.auth_backfill import (  # noqa: E402 — hooks dir pinned above
@@ -293,9 +242,6 @@ from daemon_cycle_parts.auth_backfill import (  # noqa: E402 — hooks dir pinne
     _GENERIC_NONZERO_RATIONALE_PREFIX,
     _BACKFILL_AUTH_HAIKU_STATUS,
     _BACKFILL_AUTH_COST_GUARD,
-    _LOG_META_RE as _LOG_META_RE,
-    _LOG_RC_RE as _LOG_RC_RE,
-    _parse_haiku_failure_log_meta as _parse_haiku_failure_log_meta,
     _collect_auth_failure_evidence,
     _auth_backfill_decision,
     _build_auth_backfill_rationale,
@@ -306,7 +252,6 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
     _iter_added_reference_lines,
     _diff_context_lines,
     _diff_modifies_out_of_region as _diff_modifies_out_of_region,
-    _REGEN_BLANK_ADDED_RE as _REGEN_BLANK_ADDED_RE,
     _added_content_lines,
     _stored_diff_already_applied,
     _pattern_has_out_of_region_modify,
@@ -326,7 +271,6 @@ from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinne
     StartedTrial,
     LookReadings,
     PreregistrationInputs,
-    FollowUpBaseline as FollowUpBaseline,
     GuardrailBaseline,
     ToolUseBaseline,
     HarmSizing,
@@ -354,7 +298,6 @@ from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned a
     CanaryRemoval,
 )
 from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pinned above
-    ManifestExposure as ManifestExposure,
     ManifestRow,
     StoredManifestRow,
     ManifestSpoolClose,
@@ -367,18 +310,15 @@ from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pi
 )
 from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned above
     get_trial_key as get_trial_key,
-    _get_share as _get_share,
     _get_stage,
     get_look_payload,
     _get_pooled_z,
     _get_reached_looks,
     _get_look_decision,
-    _get_harm_stop as _get_harm_stop,
     _get_recorded_harm_stop,
     _get_follow_up_arms,
     _is_break_even_map,
     get_spawn_arm,
-    _get_sample_ratio_p as _get_sample_ratio_p,
 )
 from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
     UNLIMITED_AGENTS,
@@ -423,7 +363,6 @@ from daemon_cycle_parts.redelegation_reference import (  # noqa: E402 — hooks 
 )
 from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinned above
     BUDGET_FAMILY_SIGNATURE_CORES as BUDGET_FAMILY_SIGNATURE_CORES,
-    _TURN_BUDGET_SITE_PATTERNS as _TURN_BUDGET_SITE_PATTERNS,
     match_turn_budget_site as match_turn_budget_site,
     match_budget_family,
     BUDGET_BLOCK_MARKERS,
@@ -441,7 +380,6 @@ from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pi
 )
 from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pinned above
     HAIKU_TIMEOUT_RATIONALE_PREFIX,
-    _RECORDED_CEILING_RE as _RECORDED_CEILING_RE,
     TIMEOUT_BACKOFF_RATIONALE_PREFIX,
     TIMEOUT_BACKOFF_RATIONALE_TEMPLATE,
     FAILURE_CLASS_QUALITY,
@@ -487,7 +425,6 @@ from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pi
     RemovalEvidence,
     get_removal_live,
     _get_declared_removals as _get_declared_removals,
-    _get_protected_kind as _get_protected_kind,
     verify_removal_evidence,
 )
 from daemon_cycle_parts.signal_records import (  # noqa: E402 — hooks dir pinned above
@@ -511,26 +448,19 @@ from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned 
     _get_follow_up_baseline,
     _get_follow_up_clusters,
     get_guardrail_baseline,
-    _get_guardrail_members as _get_guardrail_members,
     _get_lead_pass,
-    _get_member_ids as _get_member_ids,
     _get_method_b_baseline,
     _get_pair_skip_reason,
     _get_primary_rate,
     _get_spawns_before,
-    _get_tool_use_baseline as _get_tool_use_baseline,
     _get_verified_fail,
-    _is_aa_emit_failure as _is_aa_emit_failure,
 )
 from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned above
     _get_roster_names,
-    _get_aa_days as _get_aa_days,
     _get_aa_window,
     get_aa_balance_criterion,
     get_aa_delivery_criterion,
-    _get_arm_mismatches as _get_arm_mismatches,
     _get_aa_look,
-    get_tool_use_reading as get_tool_use_reading,
     _get_validity_void,
 )
 from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
@@ -539,12 +469,6 @@ from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned 
     _get_trial_canary_text,
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
-    _MD_HEADING_RE as _MD_HEADING_RE,
-    _heading_level as _heading_level,
-    _enclosing_heading_index as _enclosing_heading_index,
-    _section_end_index as _section_end_index,
-    _intended_section_heading_anchor as _intended_section_heading_anchor,
-    _reanchor_index as _reanchor_index,
     _resolve_in_region_anchor,
     _split_heading_blocks,
 )
@@ -562,28 +486,18 @@ from daemon_cycle_parts.manifest_lines import (  # noqa: E402 — hooks dir pinn
     _is_trial_hash,
     _get_manifest_rows,
     _get_manifest_row as _get_manifest_row,
-    _is_manifest_row_insertable as _is_manifest_row_insertable,
-    _get_manifest_id as _get_manifest_id,
-    _get_manifest_exposure as _get_manifest_exposure,
-    _get_manifest_number as _get_manifest_number,
 )
 from daemon_cycle_parts.aa_contract import (  # noqa: E402 — hooks dir pinned above
     AA,
     get_aa_fingerprint,
     _is_aa_scoped as _is_aa_scoped,
     _get_install_refusal,
-    _is_install_tree as _is_install_tree,
-    _get_config_root as _get_config_root,
     _get_aa_result_payload,
     get_aa_join_criterion,
     _get_aa_sink_criterion,
     get_aa_overall as get_aa_overall,
 )
 from daemon_cycle_parts.trial_sql import (  # noqa: E402 — hooks dir pinned above
-    _OPEN_LIVE_TRIAL_FROM as _OPEN_LIVE_TRIAL_FROM,
-    _AA_INVALIDATED_TRIAL_SQL as _AA_INVALIDATED_TRIAL_SQL,
-    _OPEN_LIVE_TRIAL_SQL as _OPEN_LIVE_TRIAL_SQL,
-    _HELD_LIVE_TRIAL_SQL as _HELD_LIVE_TRIAL_SQL,
     _DECIDED_TRIAL_SQL,
     LIVE_TRIAL,
 )
@@ -594,11 +508,8 @@ from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinn
     _ALL_REJECT_HORIZON_DATES,
     _get_streak_from_verdicts,
     _get_horizon_reports,
-    _is_iso_date as _is_iso_date,
 )
 from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pinned above
-    _UNADJUDICATED_BACKFILL_LOG as _UNADJUDICATED_BACKFILL_LOG,
-    _CYCLE_PROCESS_PATHS as _CYCLE_PROCESS_PATHS,
     _parse_process_listing,
     _get_ancestor_pids,
     _get_lock_holder_pid,
