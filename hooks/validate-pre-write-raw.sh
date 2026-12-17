@@ -33,24 +33,25 @@ else
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CONTENT FILE_PATH PARENT_DIR PHYS_FILE FM SRC_LINE BODY ENV_OPEN ENV_CLOSE input ctx
+export -n INPUT TARGET CONTENT FILE_PATH PARENT_DIR PHYS_FILE FM SRC_LINE BODY ENV_OPEN ENV_CLOSE input ctx
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
-
-TOOL_NAME=$(hook_get_field "${INPUT}" "tool_name")
-case "${TOOL_NAME}" in
-  Write | Edit | MultiEdit) ;;
-  *) exit 0 ;;
-esac
 
 # One tool_input string on stdout, read without jq: the trigger decision and the content checks must
 # not hang on a tool whose failure (a broken ~/.jq, jq off PATH) would end this script with jq's own
 # status — any exit other than 2 reads as allow. Bytes are written directly, so the locale's stdout
 # encoding cannot fail the read either. rc≠0 = the envelope could not be read.
+# Each further argument names a top-level string, written first on a line of its own (anything that
+# is not a one-line string reads as empty).
 # shellcheck disable=SC2016  # Python source, not shell expansion
 readonly RAW_FIELD_PY='
 import json, sys
 d = json.load(sys.stdin)
+for key in sys.argv[2:]:
+    name = d.get(key) if isinstance(d, dict) else None
+    if not isinstance(name, str) or "\n" in name:
+        name = ""
+    sys.stdout.buffer.write((name + "\n").encode("utf-8", "replace"))
 ti = d.get("tool_input") if isinstance(d, dict) else None
 v = ti.get(sys.argv[1]) if isinstance(ti, dict) else None
 if v is None or v is False:
@@ -60,9 +61,9 @@ elif not isinstance(v, str):
 sys.stdout.buffer.write(v.encode("utf-8", "replace"))
 '
 
-# Args: $1=tool_input field name.
+# Args: $1=tool_input field name, $2..=top-level names to write first (optional).
 get_raw_field() {
-  printf '%s' "${INPUT}" | python3 -I -S -c "${RAW_FIELD_PY}" "${1}" 2>/dev/null
+  printf '%s' "${INPUT}" | python3 -I -S -c "${RAW_FIELD_PY}" "$@" 2>/dev/null
 }
 
 # Block on a failure of the gate itself. Args: $1=what failed.
@@ -74,10 +75,20 @@ block_internal() {
   exit 2
 }
 
-# The tool name parsed a moment ago, so a failed path read is the gate's own fault, not an absent
-# field (that reads as empty): without the path the raw store cannot be ruled out → block.
+# The tool name and the path come from one read whose failure is visible. This hook is registered
+# for Write, Edit and MultiEdit only, so a failed read is the gate's own fault, not an absent field
+# (that reads as empty): without the name and the path the raw store cannot be ruled out → block.
 # shellcheck disable=SC2310  # the reader's status is the verdict
-FILE_PATH=$(get_raw_field "file_path") || block_internal "the write's file_path could not be read"
+TARGET=$(get_raw_field "file_path" "tool_name") \
+  || block_internal "the write's tool name and file_path could not be read"
+TOOL_NAME="${TARGET%%$'\n'*}"
+case "${TOOL_NAME}" in
+  Write | Edit | MultiEdit) ;;
+  *) exit 0 ;;
+esac
+# No line break left = $( ) cut it: the path is empty.
+[[ "${TARGET}" == *$'\n'* ]] || exit 0
+FILE_PATH="${TARGET#*$'\n'}"
 [[ -z "${FILE_PATH}" ]] && exit 0
 
 # Physical path of ${1}, which need not exist yet: canonicalize the deepest EXISTING ancestor, re-append the missing tail.
