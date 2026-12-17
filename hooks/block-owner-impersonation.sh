@@ -41,6 +41,16 @@ else
   }
 fi
 
+# Any unexpected failure from here on blocks: an exit 1 would read as allow.
+# The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+# failure is answered by the caller. The record is best effort (|| true): the exit 2 is what blocks.
+block_on_internal_error() {
+  emit_error "SEC-020" "block" "Owner-route gate internal error — blocking (fail closed)" \
+    "Retry the command; if it blocks again, ask the user to check the hook environment" "{}" || true
+  exit 2
+}
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
+
 export -n INPUT CMD
 INPUT=$(hook_read_input)
 
@@ -80,11 +90,24 @@ readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|
 # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
 # keeps its parts on the same match line.
 FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
+
+# Match one pattern against the flattened command. rc 0 = match, 1 = no match. Any other status is a
+# check that did not run (a grep that cannot start, a pattern it refuses): it blocks, because reading
+# it as "no match" would let the call through.
+matches_flat() {
+  local rc=0
+  printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${1}" || rc=$?
+  if [[ "${rc}" -gt 1 ]]; then block_on_internal_error; fi
+  return "${rc}"
+}
+
 SPEAKS_HTTP=0
-if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+# shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
   case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
-  if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${row#*=}"; then
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  if matches_flat "${row#*=}"; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
       "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \

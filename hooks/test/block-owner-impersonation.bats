@@ -100,3 +100,28 @@ passed() {
 @test "a shell write to the approval-lookup port pin is refused" {
   blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
 }
+
+# Run the hook with one tool replaced by a shim that cannot do its work. Args: $1 = tool name,
+# $2 = the shim's exit status, $3 = command text.
+run_cmd_with_broken() {
+  local shim="${BATS_TEST_TMPDIR}/broken-${1}"
+  mkdir -p "${shim}"
+  printf '#!/bin/sh\nexit %s\n' "${2}" >"${shim}/${1}"
+  chmod +x "${shim}/${1}"
+  run env PATH="${shim}:${PATH}" bash "${HOOK_SH}" \
+    <<<"$(jq -cn --arg c "${3}" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+@test "a check that cannot run blocks: a grep failure is not read as no match" {
+  # grep status 2 is an error, not "no match"; read as no match, every row passes and the call goes through.
+  run_cmd_with_broken grep 2 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
+  [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
+}
+
+@test "an internal failure blocks (fail closed)" {
+  # A tr that cannot run fails the flattening of the command text; any exit other than 2 reads as allow.
+  run_cmd_with_broken tr 3 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
+  [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
+}
