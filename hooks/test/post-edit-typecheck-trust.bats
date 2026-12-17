@@ -75,7 +75,7 @@ make_local_tsc() {
     echo "a linked trust file was read: ${output}" >&2
     return 1
   }
-  rm -f "${list}"
+  mv "${list}" "${WORK}/old-link"
   # the same list as a real file, writable by group, then by others
   local mode
   for mode in 664 646; do
