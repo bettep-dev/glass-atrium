@@ -1,10 +1,10 @@
 // ELK layout preparation function — pulls in the 5 MB vendor bundle once, "right before drawing the first diagram".
 //
-// Why a separate file: this script replaces index.html's <script src="assets/vendor/…">.
-// That tag fetched 5,079,669 B synchronously even on routes with no diagram at all (#dashboard etc.),
-// delaying first paint by as much. The bundle itself is unchanged (no rebuild); only the fetch time moved.
+// Why a separate file: a <script src="assets/vendor/…"> tag in index.html would fetch 5,079,669 B
+// synchronously even on routes with no diagram at all (#dashboard etc.), delaying first paint by as much.
+// The bundle is the vendor file as shipped (no rebuild); this file only decides when it is fetched.
 //
-// The integrity discipline is the same as the tag it replaces — it is a local file the repo ships, so the
+// The integrity discipline is that of a vendor script tag — it is a local file the repo ships, so the
 // bytes are pinned by the sha256 in the sidecar (assets/vendor/mermaid-layout-elk.provenance.json), not by integrity/crossorigin attributes,
 // and test/mermaid-elk.vendor-pin.unit.test.ts checks the bytes on disk against the sidecar.
 // So what must be pinned here is the path string "the one file the sidecar names".
@@ -40,9 +40,9 @@
 				resolve();
 			});
 			el.addEventListener("error", function () {
-				// No rejection here: the inline registration this replaces also passed an empty list via `?? []`
-				// so the diagram itself still drew, with dagre if need be. Keep that stance, but leave
-				// one line so it does not fall back silently (mermaid's own fallback warning comes separately at logLevel 3).
+				// No rejection here: registration passes an empty list via `?? []`, so the diagram
+				// itself still draws, with dagre if need be. One line is left
+				// so it does not fall back silently (mermaid's own fallback warning comes separately at logLevel 3).
 				console.warn(
 					"[mermaid-elk-loader] " + VENDOR_SRC + " did not load — diagrams will fall back to dagre",
 				);
@@ -54,7 +54,7 @@
 
 	function register() {
 		// Without the mermaid global there is nothing to register — it cannot render either, so pass through instead of breaking here.
-		// `?? []` carries over the meaning of the replaced inline registration (the register call holds even with no bundle).
+		// `?? []`: the register call holds even with no bundle.
 		if (window.mermaid && typeof window.mermaid.registerLayoutLoaders === "function") {
 			window.mermaid.registerLayoutLoaders(
 				(window.mermaidLayoutElk && window.mermaidLayoutElk.default) || [],

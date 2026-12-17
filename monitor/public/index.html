@@ -29,7 +29,7 @@
 <link rel="stylesheet" href="styles/fonts.css" />
 <link rel="stylesheet" href="styles/tokens.css?v=18" />
 <link rel="stylesheet" href="styles/base.css?v=83" />
-<!-- Tailwind utilities, precompiled from public/src by `npm run build:css` (theme: tailwind-config.js) — after base.css, where the runtime's <style> used to land, so the cascade is unchanged -->
+<!-- Tailwind utilities, precompiled from public/src by `npm run build:css` (theme: tailwind-config.js) — after base.css, so a utility wins over a base rule of the same weight -->
 <link rel="stylesheet" href="styles/tailwind.css" />
 <!-- Tailwind runtime on demand — the document viewer starts it only for a stored body that carries its own utility classes (window.ensureDocTailwind) -->
 <script src="tailwind-runtime-loader.js"></script>
@@ -37,7 +37,7 @@
 <style>html, body { background: rgb(var(--surface)); }</style>
 <!-- Mermaid 11.15.0 — native flowchart rendering with built-in dagre layout. The backend (/api/architecture/diagrams.mermaid_source) passes the mermaid blocks of Obsidian's system-diagrams.md through as-is; the frontend turns them into SVG with mermaid.render(). The file is a repository copy byte-identical to the package.json dependency (node_modules/mermaid/dist/mermaid.min.js) — the export's injected bundle and the viewer engine are one, so the same source lays out at the same width (cross-check: test/mermaid-config.parity.test.ts). -->
 <script src="assets/vendor/npm/mermaid@11.15.0/mermaid.min.js" integrity="sha384-yQ4mmBBT+vhTAwjFH0toJXNYJ6O4usWnt6EPIdWwrRvx2V/n5lXuDZQwQFeSFydF"></script>
-<!-- ELK layout preparation function — pulls in the vendor IIFE (0.2.3) once, right before the first diagram. The plugin is ESM-only and a live update does not run npm install, so the repo file ships as-is (source and hash in the provenance sidecar). Replaces the <script src> that fetched 5 MB synchronously on every route — the vendor path and the registerLayoutLoaders call now live in mermaid-elk-loader.js, and the render path awaits window.ensureElkLayout(). -->
+<!-- ELK layout preparation function — pulls in the vendor IIFE (0.2.3) once, right before the first diagram. The plugin is ESM-only and a live update does not run npm install, so the repo file ships as-is (source and hash in the provenance sidecar). The 5 MB bundle is fetched on demand, never on a route with no diagram — the vendor path and the registerLayoutLoaders call live in mermaid-elk-loader.js, and the render path awaits window.ensureElkLayout(). -->
 <script src="mermaid-elk-loader.js"></script>
 <!-- Mermaid runtime config — the single source read by both the viewer and the HTML export. Values live only in mermaid-config.js. -->
 <script src="mermaid-config.js"></script>
@@ -57,13 +57,13 @@
 <!-- React 18.3.1 production builds — the development builds are ~11x larger and run extra checks on every render; integrity = sha384 of the umd/*.production.min.js bytes in the npm tarballs -->
 <script src="assets/vendor/npm/react@18.3.1/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script>
 <script src="assets/vendor/npm/react-dom@18.3.1/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script>
-<!-- Babel standalone (in-browser JSX transform) retired — switched to the esbuild precompile path (npm run build:jsx). public/dist/*.js is the build output. -->
+<!-- JSX is precompiled by esbuild (npm run build:jsx), never transformed in the browser. public/dist/*.js is the build output. -->
 <!-- prop-types is a peer dep of recharts UMD; without it window.Recharts fails to register. -->
 <script src="assets/vendor/npm/prop-types@15.8.1/prop-types.min.js" integrity="sha384-/AfDwVDXNopzPvhxMPQ11y1OCpR6mVkWx47qzSwIiquvxkcMkZddEzDNtIOtfCpk"></script>
 <!-- recharts 2.15.4 — the 2.13.0 release migrated XAxis/YAxis off React.defaultProps to JS default params (resolves the function-component deprecation, issue #3615). 2.15.4 = last 2.x patch (before 3.0), no API change (LineChart/AreaChart/BarChart/ComposedChart/* identical). React 18.3.1 compatible — no react-is override needed (required only for R19). -->
 <script src="assets/vendor/npm/recharts@2.15.4/Recharts.js" integrity="sha384-8WLbYxXTeAFm5KD1lWOhUghb4T1QP+Y15d4aEGIFc6zzN2BMObhTK1u7mXiLbp8p"></script>
-<!-- highlight.js 11 — syntax highlighting for agent-only YAML/JSON bodies (Wave 48 4-format viewer · screen 11 clauded-docs). -->
-<!-- TXT needs no highlighting (plain monospace). MD primary is handled by marked. github-dark theme — matches the Wave 44 dark base. -->
+<!-- highlight.js 11 — syntax highlighting for agent-only YAML/JSON bodies (the 4-format viewer · screen 11 clauded-docs). -->
+<!-- TXT needs no highlighting (plain monospace). MD primary is handled by marked. github-dark theme — matches the dark base. -->
 <!-- Uses the browser build from @highlightjs/cdn-assets (the same bytes cdnjs served) — the highlight.js package's lib/*.min.js is pure CommonJS (`module.exports`) and throws ReferenceError in the browser. -->
 <!--   · highlight.min.js — registers window.hljs after the UMD guard (`typeof exports/module`) -->
 <!--   · languages/*.min.js — IIFE that calls hljs.registerLanguage directly (no module reference) -->
@@ -81,9 +81,9 @@
 <!-- Each one loads as a module: its top-level names stay its own, and modules run in this order once the document is parsed — after every plain script on the page, the vendored ones included. -->
 <script type="module" src="dist/tweaks-panel.js"></script>
 <script type="module" src="dist/ui.js"></script>
-<!-- Static token unit-price catalog (TOKEN_RATES) — plan §B ADR-4 G5. MUST load before cost.jsx; exposes window.TOKEN_RATES / TOKEN_CATEGORY_RATES. Plain JS, no Babel. -->
+<!-- Static token unit-price catalog (TOKEN_RATES). MUST load before cost.jsx; exposes window.TOKEN_RATES / TOKEN_CATEGORY_RATES. Plain JS, no Babel. -->
 <script type="module" src="src/data/pricing.js"></script>
-<!-- Pure health-card verdict model (window.HealthModel) — where the architecture screen's parts table and node rings read the same roster and verdict (only screen consumer: dashboard.jsx references it 0 times). Loaded regardless of screen (the map still consumes it after T13b removed the health screen). Loads after ui.js, before screens. Plain JS, no Babel. -->
+<!-- Pure health-card verdict model (window.HealthModel) — where the architecture screen's parts table and node rings read the same roster and verdict (only screen consumer: dashboard.jsx references it 0 times). Loaded regardless of screen (the map consumes it). Loads after ui.js, before screens. Plain JS, no Babel. -->
 <script type="module" src="src/data/health-model.js"></script>
 <script type="module" src="dist/screens/dashboard.js"></script>
 <script type="module" src="dist/screens/cost.js"></script>
@@ -91,12 +91,11 @@
 <script type="module" src="dist/screens/outcomes.js"></script>
 <!-- The pieces both Learning views draw with (status glyph, confidence verdict); the two improvement files import them. -->
 <script type="module" src="dist/screens/improvement-shared.js"></script>
-<!-- Wave 42 — legacy learning/autoagent removed (stable since Wave 35 after Wave 32 ADR-11 R1 was adopted). #improvement is the single source of truth. -->
+<!-- #improvement is the single screen for learning and autoagent. -->
 <script type="module" src="dist/screens/improvement.js"></script>
 <!-- Instrument view — the second view toggled inside the improvement screen (not a separate nav). -->
 <script type="module" src="dist/screens/improvement-instrumentation.js"></script>
 <script type="module" src="dist/screens/wiki.js"></script>
-<!-- 2026-05-19 alert subsystem removed — screens/alerts.jsx retired. -->
 <script type="module" src="dist/screens/architecture.js"></script>
 <script type="module" src="dist/screens/clauded-docs.js"></script>
 <script type="module" src="dist/screens/model-config.js"></script>
