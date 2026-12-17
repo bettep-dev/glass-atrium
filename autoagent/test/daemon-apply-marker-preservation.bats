@@ -60,6 +60,8 @@ setup() {
   awk '/^verify_patched\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${REAL_SCRIPT}" >"${SNIPPET}"
   [[ -s "${SNIPPET}" ]] || skip "could not extract verify_patched from daemon-apply.sh"
+  # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+  export LANDING_ZONE_GUARD_PY="${GA}/autoagent/lib/landing_zone_guard.py"
 }
 
 teardown() {

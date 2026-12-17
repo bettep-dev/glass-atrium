@@ -215,11 +215,14 @@ class TestVerifyPatchedOutsideRegion(unittest.TestCase):
         self.snippet.write_text(_extract_verify_patched(), encoding="utf-8")
         self.assertIn("verify_patched() {", self.snippet.read_text(encoding="utf-8"))
 
-    def verify(self, before: str, after: str) -> subprocess.CompletedProcess[str]:
+    def verify(
+        self, before: str, after: str, guard: Path = _LIB_DIR / "landing_zone_guard.py"
+    ) -> subprocess.CompletedProcess[str]:
         (self.work / "before.md").write_text(before, encoding="utf-8")
         (self.work / "after.md").write_text(after, encoding="utf-8")
         script = (
             f"source '{self.snippet}'\n"
+            f"LANDING_ZONE_GUARD_PY='{guard}'\n"
             f"VERIFY_BEFORE_IMAGE='{self.work}/before.md'\n"
             'TRIAL_TEXT_SHA256=""\n'
             f"verify_patched '{self.work}/after.md'\n"
@@ -244,6 +247,12 @@ class TestVerifyPatchedOutsideRegion(unittest.TestCase):
         after = _BODY.replace("- keep the notes short\n", "- keep the notes short\n- cite it\n")
         proc = self.verify(_BODY, after)
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+    def test_when_guard_gives_no_verdict_then_verify_fails(self) -> None:
+        after = _BODY.replace("- keep the notes short\n", "- keep the notes short\n- cite it\n")
+        proc = self.verify(_BODY, after, guard=self.work / "no-such-guard.py")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("outside_region_unchecked", proc.stderr)
 
     def test_when_before_image_never_had_a_region_then_not_penalised(self) -> None:
         before = "# Agent Global Rules\na rules file that never carried markers\nbody\n"

@@ -2120,41 +2120,28 @@ verify_patched() {
     done
 
     # Outside-region bytes: a before-image that carried editable regions may differ
-    # from the result ONLY inside them (rationale in the header). Inline and
-    # stdlib-only so the predicate stays self-contained; the pairing mirrors
-    # lib/landing_zone_guard.py get_outside_region_verdict, which asks the same
-    # question of a scratch copy before the apply.
-    local _py_outside_region='
-import sys
-
-BEGIN, END = b"<!-- EDITABLE:BEGIN -->", b"<!-- EDITABLE:END -->"
-
-
-def get_outside_spans(path):
-    with open(path, "rb") as fh:
-        data = fh.read().replace(b"\r\n", b"\n")
-    spans, pos = [], 0
-    while True:
-        b = data.find(BEGIN, pos)
-        if b == -1:
-            break
-        e = data.find(END, b + len(BEGIN))
-        if e == -1:
-            break
-        spans.append(data[pos : b + len(BEGIN)])
-        pos = e
-    spans.append(data[pos:])
-    return spans, (data.count(BEGIN), data.count(END))
-
-
-before, after = get_outside_spans(sys.argv[1]), get_outside_spans(sys.argv[2])
-sys.exit(0 if len(before[0]) == 1 or before == after else 1)
-'
-    if ! python3 -c "${_py_outside_region}" "${before}" "${target}"; then
-        printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
-            "${target}" >&2
-        return 1
+    # from the result ONLY inside them (rationale in the header). The verdict is
+    # lib/landing_zone_guard.py get_outside_region_verdict, the function that asks the
+    # same question of a scratch copy before the apply: no_marker (the before-image
+    # holds no region) and ok pass. Loud read like the guard call above: no 2>/dev/null,
+    # and a guard that exits non-zero or prints nothing fails the verify.
+    local outside_verdict=""
+    if ! outside_verdict="$(python3 "${LANDING_ZONE_GUARD_PY}" --outside-region "${before}" "${target}")"; then
+        outside_verdict=""
     fi
+    case "${outside_verdict}" in
+        ok | no_marker) ;;
+        marker_changed | outside_region_changed)
+            printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
+                "${target}" >&2
+            return 1
+            ;;
+        *)
+            printf '[daemon-apply] WARN verify_patched outside_region_unchecked target=%s — %s gave no verdict; failing verify\n' \
+                "${target}" "${LANDING_ZONE_GUARD_PY}" >&2
+            return 1
+            ;;
+    esac
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch

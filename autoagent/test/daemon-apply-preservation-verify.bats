@@ -67,6 +67,8 @@ setup() {
   awk '/^verify_patched\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${DAEMON_APPLY}" >"${SNIPPET}"
   [[ -s "${SNIPPET}" ]] || skip "could not extract verify_patched from daemon-apply.sh"
+  # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+  export LANDING_ZONE_GUARD_PY="${GA}/autoagent/lib/landing_zone_guard.py"
 
   # Before-image fixtures.
   BEFORE_FM="${WORK}/before_fm.md"       # frontmatter + heading + body
