@@ -1780,7 +1780,7 @@
     "hooks/test/telemetry-activation.bats": "c8e9e29957175c8df9699f1ef6477241fe8c179d080d22b7bf3dcfd95fb4ca3a",
     "hooks/test/test_budget_overage_clustering.py": "b7fcd6955aa484495b2f0b32a056a34f6d1085809ec6c21dac9babfafe6ce4c8",
     "hooks/test/test_cost_pricing.py": "eb53afce222f7a66872006c30ea30f888533254195d6bdee6f1aeb15682ee103",
-    "hooks/test/test_daemon_config_loader.py": "d36bcbcebe3e1324a4e3c5b8ba415a384cf3918e007d8945a8333e4ad85b39a6",
+    "hooks/test/test_daemon_config_loader.py": "d28f97f7f8a0b70d685d2bf0cca4ec2a17aa292af8068d65a05ed7a0d0f0adf9",
     "hooks/test/test_ga_paths.py": "8f037528b3d3c57f52c5929a9ece15ce44406546f26a6060075a37c21201d0f6",
     "hooks/test/test_learning_liveness_observation.py": "c052ee9da6202f41afd9e56cd261862044ebf2089f59151a75c390445122f46d",
     "hooks/test/test_learning_pattern_discharge.py": "4115146f5d7357d16a24f2d284dc698a4b99c26a1d2a5fd42cb7373577972046",
