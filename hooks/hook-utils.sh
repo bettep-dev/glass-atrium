@@ -702,13 +702,19 @@ HOOK_DEFAULT_MONITOR_PORT=16145
 # The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
 # that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
 HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
+# True when $1 is a regular file, not a link, that this user owns and group and others cannot write:
+# the only shape a trust file is read in. Args: $1=path.
+hook_owner_only_file() {
+  local mode=""
+  [[ -f "${1}" && ! -L "${1}" && -O "${1}" ]] || return 1
+  mode="$(stat -c '%a' -- "${1}" 2>/dev/null || stat -f '%Lp' -- "${1}" 2>/dev/null || true)"
+  [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]
+}
 hook_approval_port() {
-  local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
-  if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then
-    mode="$(stat -c '%a' -- "${pin}" 2>/dev/null || stat -f '%Lp' -- "${pin}" 2>/dev/null || true)"
-    if [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]; then
-      IFS= read -r val <"${pin}" || true
-    fi
+  local pin="${HOOK_MONITOR_PORT_PIN}" val=""
+  # shellcheck disable=SC2310  # predicate: status 1 is the default-port branch
+  if hook_owner_only_file "${pin}"; then
+    IFS= read -r val <"${pin}" || true
   fi
   if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
     printf '%s\n' "$((10#${val}))"
@@ -721,14 +727,18 @@ hook_approval_port() {
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
 # every project; otherwise the project's physical root must be listed, one absolute path per
-# line, in HOOK_PROJECT_TOOLS_TRUST. Args: $1=project root · returns 0 when trusted.
+# line, in HOOK_PROJECT_TOOLS_TRUST. The list is read under the port pin's conditions (a regular file
+# this user owns that group and others cannot write); the delegation gate refuses agent writes to it
+# and block-owner-impersonation.sh refuses shell commands that name it.
+# Args: $1=project root · returns 0 when trusted.
 HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
 hook_project_tools_trusted() {
   local root="${1:-}" phys line
   [[ -n "${root}" && -d "${root}" ]] || return 1
   [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
   phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
-  [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  # shellcheck disable=SC2310  # predicate: status 1 is the not-trusted answer
+  hook_owner_only_file "${HOOK_PROJECT_TOOLS_TRUST}" && [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
   done <"${HOOK_PROJECT_TOOLS_TRUST}"

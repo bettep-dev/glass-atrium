@@ -16,8 +16,9 @@
 #                   headers the monitor's page sends, written by a command
 #   owner-route   — a path that only the monitor page calls
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
-#   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, and the
-#                   integrity verdict the session-start [INTEGRITY] line compares with
+#   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
+#                   integrity verdict the session-start [INTEGRITY] line compares with, and the
+#                   project-tools trust list the formatter and typecheck hooks read
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
@@ -79,6 +80,7 @@ OWNER_ROWS=(
   'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
+  'owner-trust=trusted-project-tools'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
 )
