@@ -1830,7 +1830,7 @@
     "hooks/test/validate-scope-drift-cache.bats": "597e87fda4aa88688905c1a7384c9d267810142a1a917b96ff8545f39120bbd5",
     "hooks/test/validate-scope-drift-decl.bats": "090e664dd8f96a4b0959b018938c55278a0cd8e1552b84e2fafb4eeae2c6c12c",
     "hooks/test/validate-scope-drift-sysdir.bats": "972b72c4fa36bdd5a783b15e4fe47697c81f8f2ee84f46fe7c2562ccb19ba7eb",
-    "hooks/test/validate-secret-scan.bats": "107b27ed099f14576a66d6585d9a434662874d40dd360993b978d67887a8b6ef",
+    "hooks/test/validate-secret-scan.bats": "1fbfb9cf8855d1d553850281dd7196b4d134b36e9201788b588de94519a38b6b",
     "hooks/test/validate-tool-response-parity.bats": "77a0dbca04ce26d51a599416c4f56ded5d39624569a09170b305c46770ea68cc",
     "hooks/test/wiring-only-smoke.bats": "edcf070dba45c700251a920551a42bb1334d200af30b6d94d79d38eb642830ba",
     "hooks/test/workflow-gate-advisory-trace.bats": "5bf0174d105dd9dc98f3bc3c24e23bc16c4f7803f3932134076a04712f1b47dd",
