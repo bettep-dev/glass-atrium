@@ -5,9 +5,8 @@
 # Root cause (verified by direct read): an ultracode/workflow controller/root SubagentStop
 # carries agent_id but no agent_type and has no leaf sidecar → recover_agent_type_from_sidecar
 # returns None → agent_type='subagent_stop_missing'. Its OWN transcript (agent-<id>.jsonl) is
-# unresolvable, so _resolve_subagent_transcript returns '' and _effective_transcript_path FALLS
-# BACK to the PARENT workflow transcript. count_tool_use_current_turn then counts the PARENT's
-# tool_uses (high) → parse_tier=3 + tool_use>=1 defeats the conversation-only skip; and the
+# unresolvable, so _resolve_subagent_transcript returns ''. A fallback to the PARENT workflow
+# transcript would make count_tool_use_current_turn count the PARENT's tool_uses (high) → parse_tier=3 + tool_use>=1 defeats the conversation-only skip; and the
 # real_agent phantom-drop gate does NOT drop it because _pred_transcript reads the readable
 # PARENT transcript_path → a polluted completion-synthesized / done_with_concerns row is
 # synthesized under a phantom agent.

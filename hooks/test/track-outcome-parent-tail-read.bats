@@ -1,26 +1,12 @@
 #!/usr/bin/env bats
-# track-outcome-parent-tail-read.bats — PERF-INVARIANT + CORRECTNESS for the bounded reverse
-# tail-read of the PARENT transcript on the regex correction-fallback path (T9 block,
-# find_last_user_message / resolve_last_user_message).
+# track-outcome-parent-tail-read.bats — how the correction detector finds the last user message in the
+# parent transcript (find_last_user_message / resolve_last_user_message): a newest-first scan bounded
+# by a byte cap (T9_TAIL_WINDOW_BYTES), never a whole-file read.
 #
-# WAS: find_last_user_message() did a full readlines() of the parent transcript to locate the
-# LAST (most recent) user message that drives the correction verdict. NOW: the last user message
-# sits near EOF, so a bounded reverse tail window is scanned first (no full read of a large
-# transcript). CORRECTNESS: a window that does not cover the whole file AND yields no user message
-# falls back to the full read — so the resolved message (and thus the evaluative_signal/-1 +
-# revision_count + directive_hint correction verdict) is byte-identical to the full-read baseline.
-#
-# Method: the REAL T9 python block is extracted from the live track-outcome.sh at setup (so this
-# tests production code, not a copy) and driven directly with a controlled env. A sitecustomize.py
-# shim on PYTHONPATH wraps builtins.open and tallies the bytes returned by .read() for the parent
-# transcript basename, so a full read (bytes ~= file size) is distinguishable from a bounded tail
-# read (bytes <= window). The T9 python emits @@stage1_matched@@ / @@last_user_text@@ on stdout —
-# the resolved message + correction verdict are read straight off that surface (no DB needed).
-#
-# Assertions: (1) tail read resolves identically to the full-read baseline (correction near EOF);
-# (2) window-MISS falls back to the full read (correction before the window) — still resolved;
-# (3) the common path does NOT fully read the parent transcript (bounded read); (4) the per-session
-# cache reuses a prior resolve (second fire reads ZERO transcript bytes).
+# Method: the detector's own python block is extracted from track-outcome.sh at setup and driven directly
+# with a controlled env. A sitecustomize.py shim on PYTHONPATH wraps builtins.open and tallies the
+# bytes returned by .read() for the transcript basename. The block emits @@key@@value lines on
+# stdout — the resolved message and verdict are read straight off that surface (no DB needed).
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/track-outcome.sh"
@@ -137,7 +123,24 @@ with open(path, "w", encoding="utf-8") as f:
 PY
 }
 
-# Drive the extracted T9 python with a controlled env. $1=transcript $2=window_bytes $3=session_id.
+# Build a transcript of about $2 MB whose only user message (a correction) is the first line,
+# followed by 2.7 MB assistant lines — the shape of a long autonomous turn.
+make_transcript_large_tail() {
+  python3 - "$1" "$2" <<'PY'
+import json
+import sys
+path, megabytes = sys.argv[1], int(sys.argv[2])
+line = json.dumps({"type": "assistant", "message": {"role": "assistant",
+                   "content": [{"type": "text", "text": "t" * 2700000}]}}) + "\n"
+with open(path, "w", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "redo this please"}}) + "\n")
+    for _ in range(megabytes * 1000000 // len(line)):
+        f.write(line)
+PY
+}
+
+# Drive the extracted T9 python with a controlled env. $1=transcript $2=read cap bytes (empty → the
+# default cap) $3=session_id $4=reader module path (default: the shipped transcript_tail.py).
 # HOME is sandboxed (no real outcome/cache reads), TMPDIR isolates the per-session cache, PGHOST is
 # irrelevant (T9 python has no DB path). READ_TARGET/READ_BYTES_FILE arm the read-byte shim.
 run_t9() {
@@ -153,6 +156,7 @@ run_t9() {
     T9_SESSION_ID="${3}" \
     T9_CWD="${SANDBOX_HOME}" \
     T9_TASK_TYPE="feature" \
+    TRANSCRIPT_TAIL_LIB="${4-${HOOKS_DIR}/lib/transcript_tail.py}" \
     python3 "${T9_PY}"
 }
 
@@ -189,7 +193,7 @@ read_bytes() {
   tail_stage1=$(t9_field stage1_matched)
   tail_text=$(t9_field last_user_text)
 
-  # Full-read baseline: an oversized window forces whole_file=True (the prior readlines() behavior).
+  # Baseline: a cap larger than the file reads it in full.
   run_t9 "${TR}" 100000000 ""
   [ "${status}" -eq 0 ] || return 1
   local base_stage1 base_text
@@ -203,26 +207,84 @@ read_bytes() {
   [[ "${tail_text}" == *"다시 해줘 please redo this"* ]] || return 1
 }
 
-@test "bounded-window MISS falls back to the full read (correction before the window)" {
+@test "a user message farther back than one block resolves within the cap without a whole-file reread" {
   TR="${TR_TMP}/before_window.jsonl"
   make_transcript_msg_before_window "${TR}" 4000
   local fsize
   fsize=$(wc -c <"${TR}")
-  [ "${fsize}" -gt 300000 ] || return 1 # padding after the last user message exceeds the tiny window
+  [ "${fsize}" -gt 800000 ] || return 1
 
-  # Tiny 4KB window → the tail holds only padding (no user message) → fallback to full read.
-  run_t9 "${TR}" 4096 ""
-  [ "${status}" -eq 0 ] || return 1
-  local stage1 text bytes
-  stage1=$(t9_field stage1_matched)
-  text=$(t9_field last_user_text)
+  run_t9 "${TR}" "$((fsize + 1))" ""
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  local bytes
   bytes=$(read_bytes)
 
-  # Correctness: the correction is STILL resolved despite the window miss.
-  [ "${stage1}" = "1" ] || return 1
-  [[ "${text}" == *"try again redo this approach"* ]] || return 1
-  # Fallback proof: both the bounded window read AND the full read ran, so bytes read exceed file size.
-  [ "${bytes}" -gt "${fsize}" ] || return 1
+  [ "$(t9_field stage1_matched)" = "1" ] || { echo "${output}"; return 1; }
+  [[ "$(t9_field last_user_text)" == *"try again redo this approach"* ]] || { echo "${output}"; return 1; }
+  [ "${bytes}" -le "${fsize}" ] || { echo "bytes=${bytes} fsize=${fsize}"; return 1; }
+}
+
+@test "bytes read for the last user message do not grow with the transcript beyond the default cap" {
+  local small="${TR_TMP}/large20.jsonl" big="${TR_TMP}/large60.jsonl"
+  make_transcript_large_tail "${small}" 20
+  make_transcript_large_tail "${big}" 60
+
+  run_t9 "${small}" "" ""
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  local small_bytes big_bytes
+  small_bytes=$(read_bytes)
+  run_t9 "${big}" "" ""
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  big_bytes=$(read_bytes)
+
+  [ "${big_bytes}" -eq "${small_bytes}" ] || { echo "20MB=${small_bytes} 60MB=${big_bytes}"; return 1; }
+  [ "${big_bytes}" -lt "$(wc -c <"${small}")" ] || { echo "bytes=${big_bytes}"; return 1; }
+}
+
+@test "the cap reached before any user message gives no verdict, never a negative one" {
+  TR="${TR_TMP}/capped.jsonl"
+  make_transcript_msg_before_window "${TR}" 4000
+
+  run_t9 "${TR}" 4096 ""
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+
+  [ -z "$(t9_field detector_verdict)" ] || { echo "${output}"; return 1; }
+  [ "$(t9_field skip_reason)" = "read_cap_reached" ] || { echo "${output}"; return 1; }
+  [ "$(read_bytes)" -le 4097 ] || { echo "bytes=$(read_bytes)"; return 1; }
+}
+
+@test "a missing reader gives no verdict and a reader_unavailable skip, never a module from the cwd" {
+  TR="${TR_TMP}/no_reader.jsonl"
+  make_transcript_msg_at_eof "${TR}" 50
+  local planted="${TR_TMP}/cwd"
+  mkdir -p "${planted}"
+  printf 'open(%s, "w").close()\n' "'${TR_TMP}/planted-imported'" >"${planted}/transcript_tail.py"
+  local -a rows=("empty path|" "missing file|${TR_TMP}/absent/transcript_tail.py")
+  local row
+  for row in "${rows[@]}"; do
+    cd "${planted}"
+    run_t9 "${TR}" "" "" "${row#*|}"
+    [ "${status}" -eq 0 ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ "$(t9_field skip_reason)" = "reader_unavailable" ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ -z "$(t9_field detector_verdict)" ] || { echo "${row%%|*}: ${output}"; return 1; }
+    [ ! -e "${TR_TMP}/planted-imported" ] || { echo "${row%%|*}: cwd module imported"; return 1; }
+  done
+  cd "${BATS_TEST_DIRNAME}"
+}
+
+@test "a capped result is served from the per-session cache as capped (second fire reads zero bytes)" {
+  TR="${TR_TMP}/capped_cached.jsonl"
+  make_transcript_msg_before_window "${TR}" 4000
+  local sess="sess-capped-$$"
+
+  run_t9 "${TR}" 4096 "${sess}"
+  [ "$(t9_field skip_reason)" = "read_cap_reached" ] || { echo "${output}"; return 1; }
+  run_t9 "${TR}" 4096 "${sess}"
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+
+  [ "$(t9_field skip_reason)" = "read_cap_reached" ] || { echo "${output}"; return 1; }
+  [ -z "$(t9_field detector_verdict)" ] || { echo "${output}"; return 1; }
+  [ "$(read_bytes)" -eq 0 ] || { echo "bytes=$(read_bytes)"; return 1; }
 }
 
 @test "common path does NOT fully read the parent transcript (bounded read)" {

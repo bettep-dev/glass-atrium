@@ -208,6 +208,13 @@ _BINDINGS = (
         "hooks/_pg-write.py",
         "the env override is a test seam; the default is the sibling _pg-write.py",
     ),
+    Binding(
+        "hooks/track-outcome.sh",
+        "tail_lib_path",
+        "os.environ.get('TRANSCRIPT_TAIL_LIB', '')",
+        "hooks/lib/transcript_tail.py",
+        "both inline programs read the reader path the hook hands them as TRANSCRIPT_TAIL_LIB",
+    ),
 )
 _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
     DeclaredEdge(
@@ -1018,7 +1025,7 @@ def _is_inline_python(scope: _ShellScope, heredoc: Heredoc) -> bool:
     ref = re.compile(r'"?\$\{?' + name + r'\}?"?')
     return any(
         word in _INTERPRETERS
-        and any(ref.fullmatch(operand) for operand in words[index + 1 : index + 3])
+        and any(ref.fullmatch(operand) for operand in _get_past_mode_flags(words[index + 1 :])[:2])
         for words in scope.commands
         for index, word in enumerate(words)
     )
@@ -1246,11 +1253,16 @@ def _get_command_words(words: list[str]) -> list[str]:
 _INTERPRETER_MODE_FLAGS = frozenset({"-I", "-S", "-P", "-s", "-E", "-B", "-u"})
 
 
-def _get_interpreter_edges(scope: _ShellScope, words: list[str], inline: set[str]) -> list[Edge]:
-    first = 1
+def _get_past_mode_flags(words: list[str]) -> list[str]:
+    """The words after an interpreter, without the start-up mode flags that lead them."""
+    first = 0
     while first < len(words) and words[first] in _INTERPRETER_MODE_FLAGS:
         first += 1
-    words = words[:1] + words[first:]
+    return words[first:]
+
+
+def _get_interpreter_edges(scope: _ShellScope, words: list[str], inline: set[str]) -> list[Edge]:
+    words = words[:1] + _get_past_mode_flags(words[1:])
     if "-c" in words[1:2] and len(words) > 2:
         return _get_inline_code_edges(scope, words[2], inline)
     operands = [word for word in words[1:] if not word.startswith("-")]
@@ -2098,6 +2110,20 @@ class ResolverStartTest(unittest.TestCase):
     def test_the_resolver_is_scoped_and_walked(self) -> None:
         self.assertIn("scripts/lib/ga-python.sh", dc.AA.SCOPE.FILES)
         self.assertIn("scripts/lib/ga-python.sh", _get_closure().walked)
+
+    def test_a_heredoc_program_started_behind_mode_flags_is_scanned_as_python(self) -> None:
+        rows = (
+            ("no mode flag", 'python3 "${PROGRAM}"'),
+            ("isolated and without site", 'python3 -I -S "${PROGRAM}"'),
+        )
+        for name, start in rows:
+            with self.subTest(name):
+                text = f"cat >\"${{PROGRAM}}\" <<'PYEOF'\nimport json\nPYEOF\n{start}\n"
+                scope = _ShellScope("hooks/fixture.sh", text)
+
+                self.assertEqual(
+                    [_is_inline_python(scope, heredoc) for heredoc in scope.heredocs], [True]
+                )
 
 
 # -- the retire stop's reason ------------------------------------------------------------------

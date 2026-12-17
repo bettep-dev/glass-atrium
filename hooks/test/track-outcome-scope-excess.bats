@@ -60,16 +60,17 @@ teardown() {
 
 # $1 = record-0 delegation prompt, $2 = the completion block text,
 # $3 = optional child-authored text placed between them.
+# Texts reach jq on stdin: one argument over Linux's 128 KiB per-argument limit fails exec.
 write_transcript() {
   local tfile="${TRANSCRIPT_DIR}/agent-${AGENT_ID}.jsonl"
-  jq -nc --arg t "${1}" '{type:"user", message:{role:"user", content:$t}}' >"${tfile}"
+  printf '%s' "${1}" | jq -Rsc '{type:"user", message:{role:"user", content:.}}' >"${tfile}"
   jq -nc '{type:"assistant", message:{role:"assistant", content:[{type:"tool_use", id:"toolu_se1", name:"Edit", input:{}}]}}' \
     >>"${tfile}"
   if [[ -n "${3:-}" ]]; then
-    jq -nc --arg t "${3}" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:$t}]}}' \
+    printf '%s' "${3}" | jq -Rsc '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:.}]}}' \
       >>"${tfile}"
   fi
-  jq -nc --arg t "${2}" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:$t}]}}' \
+  printf '%s' "${2}" | jq -Rsc '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:.}]}}' \
     >>"${tfile}"
 }
 
@@ -254,4 +255,22 @@ spooled_field() {
       return 1
     }
   done
+}
+
+@test "record-0 declaration still compared when the transcript passes the read cap" {
+  local filler
+  filler="$(head -c 200000 /dev/zero | tr '\0' x)"
+  write_transcript '[SCOPE] files=hooks/a.sh · deliverable=fix · out=none' \
+    "$(completion_block 'result: done' 'task_type: bug-fix' 'metric_pass: true' 'confidence: high' \
+      'files: hooks/a.sh, hooks/undeclared.sh' 'style_ref: hooks/a.sh' 'summary: fixed a')" \
+    "${filler}"
+  OUTCOME_TRANSCRIPT_READ_CAP_BYTES=65536 run_hook
+  [[ "${output}" == *"own transcript read capped"* ]] || {
+    echo "the read was not capped: ${output}"
+    return 1
+  }
+  [[ "$(spooled_field review_flag_reasons)" == *"scope-excess"* ]] || {
+    echo "record-0 declaration lost past the cap: $(spooled_field review_flag_reasons)"
+    return 1
+  }
 }
