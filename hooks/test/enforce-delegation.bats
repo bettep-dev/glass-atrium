@@ -403,6 +403,31 @@ write_as_subagent_capturing() {
   done
 }
 
+@test "an internal failure while the target is judged blocks every caller (fail closed)" {
+  # A tr that cannot run fails the lowercasing in the harness-settings step. Any exit other than 2
+  # there reads as allow, so the settings block would be lost for the orchestrator and a subagent.
+  # bash 5 fails the array assignment and the trap answers (DEL-004). A shell that lets that
+  # assignment pass compares two empty strings and reaches the settings block (DEL-005). Both block.
+  local shim="${BATS_TEST_TMPDIR}/broken-tr"
+  mkdir -p "${shim}"
+  printf '#!/bin/sh\nexit 3\n' >"${shim}/tr"
+  chmod +x "${shim}/tr"
+  local rows=(
+    'orchestrator|{"tool_name":"Write","tool_input":{"file_path":"/Users/x/.claude/settings.json"}}'
+    'subagent|{"tool_name":"Write","agent_id":"a1","tool_input":{"file_path":"/Users/x/.claude/settings.json"}}'
+  )
+  local row name payload
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name payload <<<"${row}"
+    # SC2016: inner $1/$2 are the child bash's own positionals.
+    # shellcheck disable=SC2016
+    run env PATH="${shim}:${PATH}" bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+    [[ "${status}" -eq 2 ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"DEL-004"*"internal error"* || "${output}" == *"DEL-005"* ]] \
+      || { echo "${name}: no block record: ${output}"; return 1; }
+  done
+}
+
 @test "a symlink into the settings file is blocked by its physical path" {
   setup_work
   mkdir -p "${WORK}/home/.claude"
