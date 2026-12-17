@@ -328,20 +328,24 @@ describe("the content below a page header", () => {
 });
 
 describe("an empty state", () => {
-  test("first use and no results both read a dim glyph, a 14 ink title and a 13 dim description, top to bottom, left-aligned, with no border or fill", async () => {
+  test("first use and no results both read a dim glyph over a 14 ink title that ends in a named ⓘ, left-aligned, with no border or fill", async () => {
     const looks = await page.$$eval("#empties > div > *", (states) => states.map((state) => {
       const parts = [...state.children] as HTMLElement[];
-      const [icon, message, hint] = parts.map((el) => getComputedStyle(el));
+      const [icon, message] = parts.map((el) => getComputedStyle(el));
       const box = getComputedStyle(state);
       const tops = parts.map((el) => el.getBoundingClientRect().top);
       const lefts = parts.map((el) => Math.round(el.getBoundingClientRect().left));
+      const named = parts[1].querySelector("span[id]");
+      const info = parts[1].querySelector("button");
       return {
         parts: parts.map((el) => el.className),
         icon: { color: icon.color, glyphs: parts[0].querySelectorAll("svg").length, hidden: parts[0].getAttribute("aria-hidden") },
-        isStacked: tops[0] < tops[1] && tops[1] < tops[2],
+        isStacked: tops[0] < tops[1],
         isOneColumn: lefts.every((left) => left === lefts[0]),
         message: { size: message.fontSize, color: message.color },
-        hint: { size: hint.fontSize, color: hint.color },
+        info: { name: info?.getAttribute("aria-label"), hasSentence: (info?.getAttribute("title") ?? "").length > 0,
+          isDescribedByTitle: info?.getAttribute("aria-describedby") === named?.id,
+          isAfterTitle: (info?.getBoundingClientRect().left ?? 0) >= (named?.getBoundingClientRect().right ?? Infinity) },
         box: { align: box.textAlign, border: box.borderTopWidth, background: box.backgroundColor },
       };
     }));
@@ -356,14 +360,19 @@ describe("an empty state", () => {
 
     assert.equal(looks.length, 2);
     for (const look of looks) assert.deepEqual(look, {
-      parts: ["placeholder-icon", "placeholder-title", "placeholder-hint"],
+      parts: ["placeholder-icon", "placeholder-title"],
       icon: { color: tone.dim, glyphs: 1, hidden: "true" },
       isStacked: true,
       isOneColumn: true,
       message: { size: "14px", color: tone.ink },
-      hint: { size: "13px", color: tone.dim },
+      info: { name: "More information", hasSentence: true, isDescribedByTitle: true, isAfterTitle: true },
       box: { align: "left", border: "0px", background: "rgba(0, 0, 0, 0)" },
     });
+  });
+
+  test("the ⓘ adds no height to the title line", async () => {
+    const [withInfo, plain] = await Promise.all([boxOf("#empties .placeholder-title"), boxOf(".empty-padded .placeholder-title")]);
+    assert.equal(withInfo.bottom - withInfo.top, plain.bottom - plain.top);
   });
 });
 

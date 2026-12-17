@@ -61,10 +61,10 @@ describe("a touch screen keeps its native scrollbar; a mouse gets the styled one
   }
 });
 
-test("on a phone a segmented choice and every glyph button outside a stat label reach the 44 tap target", () => {
+test("on a phone a segmented choice and every glyph button outside a stat label or an empty state's title reach the 44 tap target", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
   const seg = getBodies(phone, ".seg button").map((body) => getDecl(body, "min-height"));
-  const glyph = getBodies(phone, ".btn.icon:not(.stat-label > .btn.icon)").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
+  const glyph = getBodies(phone, ".btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon)").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
   assert.deepEqual([seg, glyph], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
 });
 
@@ -73,15 +73,22 @@ test("on a phone a menu's items are 44 rows, the height of every other tap targe
   assert.deepEqual(getBodies(phone, ".menu-item").map((body) => getDecl(body, "min-height")), [PHONE_TARGET]);
 });
 
-test("a stat label's ⓘ keeps its one-line box and reaches a 24 target, 44 on a phone, through a hit area that adds no height", () => {
-  const { inside: phone, outside: desk } = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/);
-  const box = getBodies(desk, ".stat-label > .btn.icon");
-  assert.deepEqual(box.map((body) => [getDecl(body, "height"), getDecl(body, "min-height")]), [["1lh", "0"]], "one label line tall");
-  assert.deepEqual(getBodies(phone, ".stat-label > .btn.icon"), [], "no phone rule resizes the box itself");
-  assert.deepEqual(getBodies(desk, ".stat-label > .btn.icon::after").map((body) => [getDecl(body, "position"), getDecl(body, "inset")]),
-    [["absolute", "calc((100% - 24px) / 2) 0"]]);
-  assert.deepEqual(getBodies(phone, ".stat-label > .btn.icon::after").map((body) => getDecl(body, "inset")),
-    ["calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2)"], "44 on both axes, centred on the glyph");
+for (const host of [".stat-label", ".placeholder-title"]) {
+  test(`the ⓘ in ${host} keeps its one-line box and reaches a 24 target, 44 on a phone, through a hit area that adds no height`, () => {
+    const { inside: phone, outside: desk } = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/);
+    const box = getBodies(desk, `${host} > .btn.icon`).filter((body) => getDecl(body, "height") !== undefined);
+    assert.deepEqual(box.map((body) => [getDecl(body, "height"), getDecl(body, "min-height")]), [["1lh", "0"]], "one text line tall");
+    assert.deepEqual(getBodies(phone, `${host} > .btn.icon`), [], "no phone rule resizes the box itself");
+    assert.deepEqual(getBodies(desk, `${host} > .btn.icon::after`).map((body) => [getDecl(body, "position"), getDecl(body, "inset")]),
+      [["absolute", "calc((100% - 24px) / 2) 0"]]);
+    assert.deepEqual(getBodies(phone, `${host} > .btn.icon::after`).map((body) => getDecl(body, "inset")),
+      ["calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2)"], "44 on both axes, centred on the glyph");
+  });
+}
+
+test("an empty state's ⓘ sits the inline label gap after its title", () => {
+  const gaps = getBodies(BASE_CSS, ".placeholder-title > .btn.icon").map((body) => getDecl(body, "margin-inline-start")).filter(Boolean);
+  assert.deepEqual(gaps, ["var(--gap-label-inline)"]);
 });
 
 test("the Refresh square's in-flight word hangs under it out of flow, so no state moves the header's line", () => {
@@ -95,7 +102,7 @@ test("the Refresh square's in-flight word hangs under it out of flow, so no stat
 
 test("on a phone a glyph button in a head, a card bar, a toolbar, a pagination row, a drawer foot or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
-  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon)';
+  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon)';
   assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
 });
 

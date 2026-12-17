@@ -224,7 +224,9 @@ describe("the card states", () => {
     const tree = section({ agents: [], unreadable: [] });
     const text = collectText(tree);
     assert.match(text, /No agent files in\s*~\/\.glass-atrium\/agents/);
-    assert.match(text, /An agent appears here once its file is in that folder — then press Refresh\./);
+    assert.doesNotMatch(text, /An agent appears here/, "the how-to sits behind the ⓘ, not on the face");
+    assert.deepEqual(findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "More information").map((n) => n.props.title),
+      ["An agent appears here once its file is in that folder — then press Refresh."]);
     assert.doesNotMatch(text, /Select agents to set/);
     assert.doesNotMatch(text, /Fable and Opus/);
   });

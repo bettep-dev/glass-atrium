@@ -31,7 +31,9 @@ for (const fold of folds) {
   test(`${fold.name} shows markup from a note as its tags and words, never as a control, a request attribute or a style element`, () => {
     const backlogState = { status: "ready", error: null, data: { backlog: { run_date: "2026-09-24", ...fold.backlog } } };
     const tree = renderScreen(React.createElement(wiki.WikiMaintenanceSection as Component, { backlogState, onRetry: () => {} })) as RenderedNode;
-    const reached = findNodes(tree, (node) => PROBE_TAGS.has(node.type) || PROBE_PROPS.some((prop) => node.props[prop] !== undefined));
+    // the empty state's own ⓘ is the screen's control, named by the atom; a note's markup can name no element
+    const isAtomInfo = (node: RenderedNode) => node.type === "button" && node.props["aria-label"] === "More information";
+    const reached = findNodes(tree, (node) => !isAtomInfo(node) && (PROBE_TAGS.has(node.type) || PROBE_PROPS.some((prop) => node.props[prop] !== undefined)));
     const text = collectText(tree);
 
     assert.deepEqual(reached.map((node) => node.type), []);

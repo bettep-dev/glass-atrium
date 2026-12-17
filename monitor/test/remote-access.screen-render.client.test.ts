@@ -127,6 +127,11 @@ function getButtonNames(tree: RenderedNode): string[] {
   return findNodes(tree, (node) => node.type === "button").map((node) => collectText(node).trim());
 }
 
+// the sentence each empty state holds behind its ⓘ
+function getInfoSentences(tree: RenderedNode): unknown[] {
+  return findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "More information").map((node) => node.props.title);
+}
+
 // the pane foot's Back: a glyph alone, named twice
 function getBackButtons(tree: RenderedNode): RenderedNode[] {
   return findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "Back");
@@ -139,7 +144,8 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "off, never turned off by a device, before any trust",
       read: ready(SETUP_OFF),
-      present: ["Off", "Turn on", "Turn on to use this monitor from a phone on your network."],
+      present: ["Off", "Turn on"],
+      info: "Turn on to use this monitor from a phone on your network.",
       absent: ["Turn it on to see the steps", "Turn off", "Connect a device", "Registered devices", "Trusted networks"],
     },
     {
@@ -157,13 +163,15 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "off by a device says a device turned it off and every device was removed",
       read: ready(SETUP_OFF_BY_DEVICE),
-      present: ["Off", "Turn on", "A registered device turned this off; every device was removed.", "Trusted networks: 1 · this Mac's network is one of them"],
+      info: "A registered device turned this off; every device was removed.",
+      present: ["Off", "Turn on", "Trusted networks: 1 · this Mac's network is one of them"],
       absent: ["Turn off", "Not answering", "Connect a device", "Turn on to use this monitor"],
     },
     {
       name: "off with no router read offers no turn-on and says to join a network",
       read: ready({ ...SETUP_OFF, hasRouter: false, trustedCount: 1 }),
-      present: ["Off", "Connect this Mac to your network to turn this on.", "Trusted networks: 1"],
+      present: ["Off", "Trusted networks: 1"],
+      info: "Connect this Mac to your network to turn this on.",
       absent: ["Turn on", "is one of them", "is not one of them"],
     },
     {
@@ -226,6 +234,12 @@ describe("each state shows its own words, and the on/off act sits on the title l
       for (const word of row.present) assert.ok(text.includes(word), `${row.name}: shows "${word}"`);
       for (const word of row.absent) assert.ok(!text.includes(word), `${row.name}: never "${word}"`);
       for (const pattern of NEVER_ON_PAGE) assert.doesNotMatch(text, pattern, row.name);
+      // the off line sits behind the ⓘ after "Remote access is off": off the face, read from the ⓘ
+      const { info } = row as { info?: string };
+      if (info !== undefined) {
+        assert.ok(!text.includes(info), `${row.name}: the off line is not on the face`);
+        assert.deepEqual(getInfoSentences(tree), [info], `${row.name}: the off line behind the ⓘ`);
+      }
     });
   }
 
@@ -463,8 +477,9 @@ describe("the connect card is a procedure: one device, one open step, done steps
   test("at the device limit the card holds the limit as its one empty state, with no button", async () => {
     const card = await driveConnect({ devices: Array.from({ length: 10 }, (_, i) => ({ ...DEVICES[0], id: String(i) })) }, null);
 
-    assert.equal(card.text().trim().replace(/\s+/g, " "), "Device limit reached 10 of 10 devices registered; remove one to connect another.");
-    assert.deepEqual(getButtonNames(card.view()), []);
+    assert.equal(card.text().trim().replace(/\s+/g, " "), "Device limit reached");
+    assert.deepEqual(getInfoSentences(card.view()), ["10 of 10 devices registered; remove one to connect another."]);
+    assert.deepEqual(getButtonNames(card.view()).filter(Boolean), [], "no worded button");
   });
 });
 

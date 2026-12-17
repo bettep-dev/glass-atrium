@@ -2955,7 +2955,7 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (docStatusFilter && !isSearchMode) activeFilters.push(`status: ${statusLabel}`);
 	if (audienceFilter !== "all") activeFilters.push(`audience: ${audienceLabel}`);
 
-	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : "No document matches these filters."} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
+	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : undefined} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
 }
 
 // audience filter — the server's 2 audience values {exposed, hidden}.
