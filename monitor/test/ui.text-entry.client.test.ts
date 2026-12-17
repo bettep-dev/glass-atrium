@@ -4,11 +4,12 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 import { getRootBlock, getTripletOrFail } from "./lib/css-source.js";
+import { listJsx } from "./lib/jsx-source.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = resolve(HERE, "../public");
@@ -49,11 +50,6 @@ test("a bar's search field offers no earlier entry over the rows, flags no word,
 
 describe("a search field's placeholder ends with an ellipsis", () => {
   const SRC = resolve(PUBLIC, "src");
-  const listJsx = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = resolve(dir, entry.name);
-    if (entry.isDirectory()) return listJsx(path);
-    return entry.name.endsWith(".jsx") ? [path] : [];
-  });
 
   test("the atom's own placeholder is Search… when the caller names none", () => {
     assert.equal(getField((UI.BarSearch as Component)({ label: "Search runs", value: "", onChange: noop })).placeholder, "Search…");
