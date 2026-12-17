@@ -148,6 +148,34 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
     "${GA_SYSTEMD_OUT}/glass-atrium-monitor-log-rotate.service" || { cat "${GA_SYSTEMD_OUT}/glass-atrium-monitor-log-rotate.service"; return 1; }
 }
 
+# The `bash -c` command string of unit $1 as bash receives it: the last ExecStart= word with systemd's quoting undone.
+shell_string_of() {
+  local line
+  line="$(grep -m1 '^ExecStart=' "$1")"
+  line="${line%\"}"
+  line="${line##*\" \"}"
+  line="$(printf '%s\n' "${line}" | sed -e 's/\\\(.\)/\1/g')"
+  line="${line//\$\$/\$}"
+  printf '%s\n' "${line//%%/%}"
+}
+
+@test "a root path with a space reaches each shell-run job as one word" {
+  local root="${SANDBOX}/ga root" ran="${SANDBOX}/ran" script job
+  mkdir -p "${root}/scripts" "${root}/autoagent"
+  for script in scripts/pg-backup.sh autoagent/daemon-cycle.sh scripts/wiki-daily-compile.sh scripts/wiki-daemon-cycle.sh; do
+    printf '#!/bin/bash\nprintf "%%s\\n" "${0##*/}" >>"%s"\n' "${ran}" >"${root}/${script}"
+    chmod +x "${root}/${script}"
+  done
+  sed -i.bak -e "s|^root = .*|root = \"${root}\"|" "${GA_CONFIG_TOML}"
+  run bash "${RENDERER}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  for job in pg-backup autoagent-cycle wiki-compile; do
+    run bash -c "$(shell_string_of "${GA_SYSTEMD_OUT}/glass-atrium-${job}.service")"
+    [[ "${status}" -eq 0 ]] || { echo "${job}: ${status} ${output}"; cat "${GA_SYSTEMD_OUT}/glass-atrium-${job}.service"; return 1; }
+  done
+  [[ "$(cat "${ran}")" == $'pg-backup.sh\ndaemon-cycle.sh\nwiki-daily-compile.sh\nwiki-daemon-cycle.sh' ]] || { cat "${ran}"; return 1; }
+}
+
 @test "a job with neither keepalive nor a valid time fails the render with exit 4" {
   sed -i.bak -e 's|^time = "04:30"|time = "25:00"|' "${GA_CONFIG_TOML}"
   run bash "${RENDERER}"
