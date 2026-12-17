@@ -152,11 +152,10 @@
 - **전문 에이전트 부대** — 키워드가 아니라 역량 레지스트리(`agent-registry.json`)로 라우팅됩니다(스택별 개발자에 QA, 기획·리서치·리포트, 디자인, 보안, 위키, 메타까지).
 - **계층화된 규칙 시스템** — 전역 헌장(`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), 핵심 횡단 규칙(`rules/`), 범위별 규칙(`scoped/`)을 명시적인 컴플라이언스 매트릭스로 묶습니다.
   - 매 세션 상시 로드되는 규칙에는 매 세션 필요한 문장만 두고, 세부는 필요할 때 읽는 참조 파일에 둡니다.
-    - 상시 로드 세트(전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`, 8개 파일): 156,912 → 79,126 UTF-16 단위
-      - 가장 큰 몫은 상시 로드 규칙 `rules/glass-atrium/orchestrator-role.md`(66,061 → 775 단위)입니다 — 본문을 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 로 옮기고 스텁만 남겼습니다.
-    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`, 7,323 단위)를 더 받습니다.
-    - 필요할 때 읽는 오케스트레이터 스킬(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,582 바이트
-  - CI 테스트(`scripts/test/startup-budget.bats`)가 상시 로드 세트를 145,000 UTF-16 단위 아래로 지킵니다.
+    - 상시 로드 세트: 전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`.
+      - `rules/glass-atrium/orchestrator-role.md` 는 여기에 스텁만 있습니다 — 본문은 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 에 있습니다.
+    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`)를 더 받습니다.
+  - 상시 로드 세트는 모든 세션이 시작할 때 싣기 때문에 상한을 둡니다: CI 테스트(`scripts/test/startup-budget.bats`)가 이 세트를 145,000 UTF-16 단위 이내로 지킵니다. 시작 시 로드 전체의 목표는 150,000자 미만이고, 그 차이는 테스트가 볼 수 없는 텍스트(사용자 메모리 인덱스, 사용자 `CLAUDE.md`)를 위한 여유입니다.
 - **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 검사하는 훅 스크립트 모음(`hooks/`). 위험 명령 필터는 휴리스틱 안전망이며 보안 경계가 아닙니다.
 - **자기개선 루프** — autoagent 데몬(`autoagent/`)이 쌓인 결과 기록과 교정 신호를 에이전트 지침 패치로 바꾸도록 설계되었습니다.
   - 안전한 패치만 자동 적용하고, 적용 전 원본을 보관해 두었다가 검증에 실패하면 되돌립니다.

@@ -88,7 +88,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mode delivers the full text and is reported by `glass-atrium doctor`.
 - The SessionStart orchestrator core is shorter (7,323 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
-  that room drops below 500 units or when a README states a different size.
+  that room drops below 500 units.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.

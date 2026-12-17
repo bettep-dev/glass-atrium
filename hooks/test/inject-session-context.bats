@@ -293,28 +293,6 @@ seed_full_context() {
   }
 }
 
-@test "every README states the orchestrator core's measured size" {
-  command -v iconv >/dev/null 2>&1 || skip "iconv required"
-  local root="${BATS_TEST_DIRNAME}/../.." units want readme stated
-  # Whole file, trailing newline included, in UTF-16 units — the hook-cap unit; printed with a thousands comma.
-  units="$(iconv -f UTF-8 -t UTF-16LE "${CORE_SRC}" | wc -c)"
-  units=$((${units//[[:space:]]/} / 2))
-  want="$(printf '%d,%03d' $((units / 1000)) $((units % 1000)))"
-  ((units >= 1000)) || want="${units}"
-  for readme in README.md README.ko.md README.ja.md README.zh.md; do
-    [[ -f "${root}/${readme}" ]] || {
-      echo "${readme}: missing"
-      return 1
-    }
-    # The number right after the core's path: `scoped/orchestrator-core.md`, 7,429 units (or the 、 / ， separator).
-    stated="$(grep -Eo 'scoped/orchestrator-core\.md`(,|、|，) *[0-9][0-9,]*[0-9]' "${root}/${readme}" | sed -E 's/^[^`]*`(,|、|，) *//')"
-    [[ "${stated}" == "${want}" ]] || {
-      echo "${readme} states the orchestrator core as '${stated}' units; scoped/orchestrator-core.md measures ${want}"
-      return 1
-    }
-  done
-}
-
 @test "open plans past the row cap show the eight most recently updated and one line counting the rest" {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   local rows=(
