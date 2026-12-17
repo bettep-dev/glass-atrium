@@ -13,6 +13,24 @@
 # atrium_monitor_port (ADR-1 precedence, loud on a configured invalid) and
 # atrium_backup_dir (ADR-6 existence/population adoption, loud fallback).
 
+# The owner-only directory the daemons' log files live in: the launchd and systemd jobs' output,
+# the logs the daemons append themselves, and what the log rotation walks. It is `logs` under a
+# runtime root, and it has two readers:
+#   atrium_daemon_log_dir                  — under this process's runtime root (GA_DATA_ROOT honoured).
+#   atrium_daemon_log_dir_of_home HOME_DIR — under that home's default runtime root, which is what a
+#     rendered job sees at run time (the jobs set no GA_DATA_ROOT).
+_atrium_log_dir_under() {
+  printf '%s\n' "${1}/logs"
+}
+
+atrium_daemon_log_dir() {
+  _atrium_log_dir_under "${GA_DATA_ROOT:-${HOME}/.glass-atrium}"
+}
+
+atrium_daemon_log_dir_of_home() {
+  _atrium_log_dir_under "${1}/.glass-atrium"
+}
+
 # Resolved config.toml path (may not exist — accessors degrade to defaults).
 atrium_config_file() {
   printf '%s\n' "${ATRIUM_CONFIG_TOML:-${GA_ROOT:-${HOME}/.glass-atrium}/config.toml}"

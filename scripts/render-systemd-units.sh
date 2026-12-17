@@ -105,7 +105,8 @@ readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 # Data-root log dir, the same one render-launchd-plists.sh uses (DATA_LOG_DIR): the units set no GA_DATA_ROOT,
 # so at run time the data root is the target HOME's .glass-atrium.
-readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
+DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
+readonly DATA_LOG_DIR
 
 # Specifier escaping: systemd expands %X in every value below, so a literal % is written %%.
 esc_spec() { printf '%s\n' "${1//%/%%}"; }
