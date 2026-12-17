@@ -74,12 +74,12 @@ compare_all() {
 @test "a lone surrogate in tool_input.command keeps its backslash form, never an empty value" {
   # shellcheck source=../hook-utils.sh
   source "${REAL_LIB}"
-  local j='{"tool_name":"Bash","tool_input":{"command":"rm -rf \ud800 /x"}}' tool cmd
+  local j='{"tool_name":"Bash","tool_input":{"command":"cat \ud800 /x"}}' tool cmd
   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } \
     < <(hook_get_input_fields "${j}" tool_name tool_input.command)
   [[ "${tool}" == "Bash" ]] || return 1
   # An empty command is what a pattern gate reads as allow.
-  [[ "${cmd}" == 'rm -rf \ud800 /x' ]] || {
+  [[ "${cmd}" == 'cat \ud800 /x' ]] || {
     printf 'command read as [%q]\n' "${cmd}" >&2
     return 1
   }
