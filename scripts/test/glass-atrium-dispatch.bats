@@ -20,7 +20,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${BIN}" ]] || skip "glass-atrium binary not found: ${BIN}"
-  WORK="$(cd -- "$(mktemp -d -t ga-dispatch-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-dispatch-bats.XXXXXX)"
 }
 
 teardown() {

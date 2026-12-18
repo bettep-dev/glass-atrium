@@ -116,7 +116,7 @@ setup() {
   [[ -f "${SKILL}" ]] || skip "update.sh not found: ${SKILL}"
   command -v jq >/dev/null 2>&1 || skip "jq required"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
-  WORK="$(cd -- "$(mktemp -d -t ga-update-reset.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-update-reset.XXXXXX)"
   INSTALL="${WORK}/install"
   NEWSRC="${WORK}/newsrc"
   STATE="${WORK}/state/update-state"

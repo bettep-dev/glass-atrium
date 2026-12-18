@@ -23,7 +23,7 @@ ROW_ID=4242
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the script's realpath checks see one spelling.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-approve-token.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-approve-token.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   DATA_ROOT="${FAKE_HOME}/.glass-atrium"
   TOKENS="${DATA_ROOT}/data/approve-tokens"

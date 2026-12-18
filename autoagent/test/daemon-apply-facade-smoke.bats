@@ -39,7 +39,7 @@ setup() {
   [[ -f "${GA}/autoagent/daemon-apply.sh" ]] || skip "daemon-apply.sh not found: ${GA}/autoagent/daemon-apply.sh"
   [[ -f "${GA}/scripts/lib/apply-lock.sh" ]] || skip "apply-lock.sh not found: ${GA}/scripts/lib/apply-lock.sh"
   # pwd -P resolves /var -> /private/var so realpath comparisons stay canonical.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-facade-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-facade-bats.XXXXXX)"
 
   # Sandbox REAL tree — copies (not symlinks) of the live repo subset, so the
   # realpath of a facade symlink terminates INSIDE the sandbox and the run can

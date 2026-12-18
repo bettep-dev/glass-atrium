@@ -75,7 +75,7 @@ setup() {
   load '../../test/lib/bats-db-seal'
   ga_bats_db_seal
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-apply-status.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-apply-status.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   ENVELOPE_LOG="${WORK}/envelopes.jsonl"
   CALL_LOG="${WORK}/calls.log"

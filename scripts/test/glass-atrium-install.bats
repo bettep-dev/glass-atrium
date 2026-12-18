@@ -50,7 +50,7 @@ setup() {
   [[ -f "${REAL_FARM}" ]] || skip "mirror-farm.sh not found: ${REAL_FARM}"
   # pwd -P resolves /var -> /private/var so paths the test computes match the
   # paths install.sh derives (same idiom as generate-manifest.bats).
-  WORK="$(cd -- "$(mktemp -d -t ga-install-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-install-bats.XXXXXX)"
   FAKE_HOME="${WORK}/home" # belt-and-suspenders: nothing may deref the real HOME
   TARGET="${WORK}/target"  # the GA_DIR under test — never the real ~/.glass-atrium
   SRC="${WORK}/src"        # synthetic minimal release source tree

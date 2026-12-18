@@ -38,7 +38,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
   command -v git >/dev/null 2>&1 || skip "git not on PATH"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-path-pin.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-path-pin.XXXXXX)"
 
   SNIPPET="${WORK}/apply_diff.sh"
   # apply_diff calls the shape gate first, so both functions are lifted.

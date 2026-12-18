@@ -28,7 +28,7 @@ setup() {
     || skip "Repo-only: .github/workflows is a manifest non-member, absent from a consumer install"
   [[ -f "${CI_YML}" && -f "${RELEASE_YML}" ]] || skip "workflow files absent"
   command -v jq >/dev/null 2>&1 || skip "jq required"
-  WORK="$(cd -- "$(mktemp -d -t ci-manifest-release.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ci-manifest-release.XXXXXX)"
   REPO="${WORK}/repo"
   mkdir -p "${REPO}/scripts/lib" "${REPO}/agents" "${REPO}/rules" "${WORK}/bin" "${WORK}/runner"
   cp "${GA}/scripts/generate-manifest.sh" "${REPO}/scripts/"

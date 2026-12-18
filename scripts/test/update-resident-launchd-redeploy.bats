@@ -32,7 +32,7 @@ setup() {
   # without it the reader falls back to ${HOME}/.glass-atrium (absent on CI → empty roster →
   # nothing redeployed). The rendered/deployed plist dirs stay redirected by the env seams below.
   export GA_ROOT="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
-  WORK="$(cd -- "$(mktemp -d -t ga-resident-launchd.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-resident-launchd.XXXXXX)"
   RENDERED="${WORK}/rendered/launchd"
   AGENTS="${WORK}/LaunchAgents"
   mkdir -p -- "${RENDERED}" "${AGENTS}"

@@ -25,7 +25,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${LIB}" ]] || skip "apply-lock.sh not found: ${LIB}"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
-  WORK="$(cd -- "$(mktemp -d -t apply-lock-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t apply-lock-bats.XXXXXX)"
   REPORTS="${WORK}/reports" # the .apply-lock parent (mirrors daemon-reports)
   LOCK="${REPORTS}/.apply-lock"
   mkdir -p "${REPORTS}" # parent exists; the lock dir itself is created by acquire

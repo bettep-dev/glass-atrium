@@ -19,7 +19,7 @@ MARKER=".unadjudicated-backfill-pending"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-backfill-stage.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-backfill-stage.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent/archive" "${WORK}/bin"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"

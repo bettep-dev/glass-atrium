@@ -17,7 +17,7 @@ RETIRE_CALL="entry retire-launchd-jobs"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-retire-stage.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-retire-stage.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   REPORTS="${WORK}/reports"
   CALL_LOG="${WORK}/calls.log"
