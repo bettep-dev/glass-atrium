@@ -455,6 +455,9 @@ hook_dispatch_main() {
   fi
   n=${#names[@]}
   ((n > 0)) || exit 0
+  # the watcher's timer (_hook_dispatch_watch), made before any hook starts
+  mkfifo "${work}/timer" 2>/dev/null \
+    || _hook_dispatch_fail "${event}" "could not create the timer in ${work}; no ${event} hook ran"
 
   pids=()
   for ((i = 0; i < n; i++)); do
@@ -470,7 +473,7 @@ hook_dispatch_main() {
   # the dir behind rather than a wrong result.
   trap - EXIT
   # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
-  _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 &
+  _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 9<>"${work}/timer" &
   HOOK_DISPATCH_WATCH="$!"
   trap '_hook_dispatch_cleanup' EXIT
   rcs=()
@@ -574,14 +577,16 @@ _hook_dispatch_cat_stderr() {
 # The time limit (see the header). Runs as a background subshell. Args: $1=seconds $2=work dir; then
 # the child pids in binding order. At the limit every child still running gets <work>/<i>.late and
 # SIGTERM, and SIGKILL two seconds later if it is still there. _hook_dispatch_unwatch ends it early.
+# The clock is `read -t` on fd 9, which the caller opens read-write on <work>/timer, a FIFO nobody
+# writes to. The watcher starts no process and sets no trap, so the SIGTERM that ends it early takes
+# effect at once, wherever it stands, and leaves nothing behind. A `sleep` child did not give that: a
+# stop that landed as the sleep was started ended the watcher and left the sleep running to its end,
+# holding whatever the dispatcher's caller had left open.
 _hook_dispatch_watch() {
-  local limit="$1" work="$2" pid i=0 late="" naps
-  local IFS=$' \t\n' # the pid lists below are split on spaces and newlines
+  local limit="$1" work="$2" pid i=0 late=""
+  local IFS=$' \t\n' # the pid list below is split on spaces
   shift 2
-  # jobs -p, not $!: a stop that lands between a sleep's start and the next line still finds it
-  trap 'naps="$(jobs -p)"; [[ -z "${naps}" ]] || kill ${naps} 2>/dev/null; exit 0' TERM
-  sleep "${limit}" &
-  wait "$!" || true
+  read -r -t "${limit}" -u 9 || true
   for pid in "$@"; do
     if kill -0 "${pid}" 2>/dev/null; then
       : >"${work}/${i}.late"
@@ -591,15 +596,14 @@ _hook_dispatch_watch() {
     i=$((i + 1))
   done
   [[ -n "${late}" ]] || exit 0
-  sleep 2 &
-  wait "$!" || true
+  read -r -t 2 -u 9 || true
   for pid in ${late}; do
     kill -KILL "${pid}" 2>/dev/null || true
   done
   exit 0
 }
 
-# Ends the watcher and its sleep. Safe to call twice and with none started.
+# Ends the watcher. Safe to call twice and with none started.
 _hook_dispatch_unwatch() {
   local pid="${HOOK_DISPATCH_WATCH:-}"
   HOOK_DISPATCH_WATCH=""
