@@ -8,6 +8,8 @@
 # review_flag_finalize_reasons— final guard: flag false ⇒ carrier empty.
 # agent_registry_has          — registry membership, fail-open.
 
+# An inherited _REVIEW_FLAG_REASONS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _REVIEW_FLAG_REASONS_LOADED 2>/dev/null || true
 # Double-source guard.
 if [[ -n "${_REVIEW_FLAG_REASONS_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

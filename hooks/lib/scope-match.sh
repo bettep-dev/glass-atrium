@@ -12,6 +12,8 @@
 #                              selector of every reader (drift advisory, recorder, verification gate).
 # scope_decl_from_record0    — that declaration, read from a subagent transcript's record 0.
 
+# An inherited _SCOPE_MATCH_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _SCOPE_MATCH_LOADED 2>/dev/null || true
 # shellcheck disable=SC2317  # source-context-unaware false positive on this double-source guard
 if [[ -n "${_SCOPE_MATCH_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

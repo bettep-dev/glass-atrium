@@ -3,6 +3,8 @@
 # Usage: source "${BASH_SOURCE%/*}/hook-utils.sh"
 # Dependencies: python3 (macOS system default) · Compatibility: Bash 3.2+ (macOS stock).
 
+# An inherited _HOOK_UTILS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _HOOK_UTILS_LOADED 2>/dev/null || true
 # Guard against double-sourcing
 if [[ -n "${_HOOK_UTILS_LOADED:-}" ]]; then
   # shellcheck disable=SC2317  # reached only when the file is executed, not sourced

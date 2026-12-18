@@ -636,14 +636,15 @@ exit ${SCAN_MATCH}")"
 
 # The bounded wait stands in as a step that wrote a well-formed pass line before its deadline came.
 @test "a step that ends at the deadline refuses the write even when its output already holds a pass line" {
+  local hook
   use_monitor_stub
-  eval "run_with_deadline() {
-    printf 'pass\t%s\t%s\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'
-    return 124
-  }"
-  export -f run_with_deadline
-  export _BOUNDED_WAIT_LOADED=1 DEADLINE_STATUS=124
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  # the stand-in is the layout's own library file: a mark or a function from the environment replaces nothing
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install-deadline" "")"
+  cp "${SCANNER}" "${hook%/hooks/*}/scripts/lib/"
+  printf '%s\n' 'DEADLINE_STATUS=124' 'run_with_deadline() {' \
+    "  printf 'pass\\t%s\\t%s\\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'" \
+    '  return 124' '}' >"${hook%/*}/lib/bounded-wait.sh"
+  run bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
   check_cause_refusal "a pass line printed before the deadline" "deadline" || return 1
 }
 

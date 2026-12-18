@@ -25,6 +25,8 @@
 # costs the agent its parts is recorded on the core's own sink as well as stderr (see
 # ga_chunk_warn), because the engine discards this channel's stderr.
 
+# An inherited _GA_CHUNK_LIB_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _GA_CHUNK_LIB_LOADED 2>/dev/null || true
 # Double-source guard.
 # shellcheck disable=SC2317
 #   SC2317-unreachable is a source-context-unaware false-positive on this return-after-||-true guard.

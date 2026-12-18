@@ -40,6 +40,8 @@
 # NotebookEdit carries notebook_path rather than file_path, and the TTL window bounds — never
 # excludes — a crashed holder. This is a protection floor, never total containment.
 
+# An inherited _WORKTREE_LOCK_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _WORKTREE_LOCK_LOADED 2>/dev/null || true
 if [[ -n "${_WORKTREE_LOCK_LOADED:-}" ]]; then
   return 0
 fi

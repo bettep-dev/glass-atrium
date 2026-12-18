@@ -7,6 +7,8 @@
 # Arguments are values only: each reaches jq as a --arg value, and every id is shape-checked before any numeric use.
 # Sourced, not executable.
 
+# An inherited _QUEUE_OPS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _QUEUE_OPS_LOADED 2>/dev/null || true
 # shellcheck disable=SC2312  # each result pipes through the escape filter; the caller's pipefail carries every stage's status
 if [[ -n "${_QUEUE_OPS_LOADED:-}" ]]; then
   return 0
