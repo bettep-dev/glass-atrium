@@ -31,9 +31,11 @@ repoint_launchd() {
 }
 
 # get_launchd_log_dir — the log dir both renderers write into their jobs (DATA_LOG_DIR in
-# scripts/render-launchd-plists.sh and scripts/render-systemd-units.sh).
+# scripts/render-launchd-plists.sh and scripts/render-systemd-units.sh): this user's, from the same
+# function the renderers call (scripts/lib/atrium-config.sh → atrium_daemon_log_dir_of_home, loaded by
+# ga_init_env).
 get_launchd_log_dir() {
-  printf '%s\n' "${HOME}/.glass-atrium/logs"
+  atrium_daemon_log_dir_of_home "${HOME}"
 }
 
 # ensure_launchd_log_dir — make the owner-only log dir the rendered plists point StandardOutPath and
