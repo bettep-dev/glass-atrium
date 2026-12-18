@@ -31,7 +31,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-jf-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-jf-bats.XXXXXX)"
   FN_FILE="${WORK}/fn.sh"
   REPORT="${WORK}/report.json"
   # Extract ONLY extract_body_auto_patches and its override helper into a sourceable file.

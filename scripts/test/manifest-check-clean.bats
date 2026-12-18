@@ -34,7 +34,7 @@ teardown() {
 # Sandbox repo with a COPY of the generator, so its BASH_SOURCE-derived GA_ROOT
 # resolves inside the sandbox and never touches the live tree.
 make_sandbox() {
-  WORK="$(cd -- "$(mktemp -d -t manifest-check-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t manifest-check-bats.XXXXXX)"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/agents"
   cp "${REAL_SCRIPT}" "${WORK}/scripts/generate-manifest.sh"
   cp "${REAL_SPINE}" "${WORK}/scripts/lib/apply-spine.sh"

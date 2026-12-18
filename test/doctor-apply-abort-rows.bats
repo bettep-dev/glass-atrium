@@ -61,7 +61,7 @@ setup() {
   [[ -f "${APPLY_SH}" ]] || skip "daemon-apply.sh not found: ${APPLY_SH}"
   TARGET="$(mktemp -d -t ga-doctor-abort-target.XXXXXX)"
   DATA_ROOT="$(mktemp -d -t ga-doctor-abort-data.XXXXXX)"
-  WORK="$(cd -- "$(mktemp -d -t ga-doctor-abort-work.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-doctor-abort-work.XXXXXX)"
   REPORTS="${DATA_ROOT}/data/daemon-reports"
   mkdir -p "${TARGET}/bin" "${REPORTS}" "${WORK}/agents" "${WORK}/home" "${WORK}/ga-root"
   make_remote_stub_root "${WORK}/ga-root" "${GA}"

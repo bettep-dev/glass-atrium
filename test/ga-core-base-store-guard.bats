@@ -33,7 +33,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${GA_CORE_SH}" ]] || skip "ga-core.sh not found: ${GA_CORE_SH}"
-  SANDBOX="$(cd -- "$(mktemp -d -t ga-basestore.XXXXXX)" && pwd -P)"
+  SANDBOX="$(ga_mktemp_dir_resolved -t ga-basestore.XXXXXX)"
   FAKE_ROOT="${SANDBOX}/ga-root"
   FAKE_STATE="${SANDBOX}/state"
   STORE="${FAKE_STATE}/base-agents"

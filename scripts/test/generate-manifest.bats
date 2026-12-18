@@ -34,7 +34,7 @@ setup() {
   [[ -f "${REAL_SPINE}" ]] || skip "apply-spine.sh not found: ${REAL_SPINE}"
   # pwd -P resolves /var -> /private/var so GA_ROOT (pwd -P inside the script)
   # matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t genman-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t genman-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/generate-manifest.sh"
   MANIFEST="${WORK}/manifest.json"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/agents" "${WORK}/rules"

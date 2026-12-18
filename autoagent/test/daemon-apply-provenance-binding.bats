@@ -41,7 +41,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-provenance.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-provenance.XXXXXX)"
 
   # Extract each helper (header line through the first column-0 close brace) — daemon-apply.sh runs
   # top-level code and is NOT sourceable. Precedent: daemon-apply-preservation-verify.bats.

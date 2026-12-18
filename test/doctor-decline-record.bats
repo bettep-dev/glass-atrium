@@ -51,7 +51,7 @@ setup() {
   [[ -f "${REAL_GA}" ]] || skip "glass-atrium not found: ${REAL_GA}"
   TARGET="$(mktemp -d -t ga-doctor-decline-target.XXXXXX)"
   DATA_ROOT="$(mktemp -d -t ga-doctor-decline-data.XXXXXX)"
-  WORK="$(cd -- "$(mktemp -d -t ga-doctor-decline-work.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-doctor-decline-work.XXXXXX)"
   BACKUP_DIR="${WORK}/agents-bak"
   STATE_DIR="${WORK}/update-state" # update state seam → no case reads the real ~/.claude/data/update
   DECLINE_LOG="${WORK}/update-declines/conflict-declines.log"
