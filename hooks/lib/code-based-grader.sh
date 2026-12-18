@@ -6,6 +6,8 @@
 #   (verified_pass | unverified | verified_fail) — advisory: never overwrites the writer
 #   self-reported metric_pass (core-outcome-record.md T1).
 
+# An inherited _CODE_BASED_GRADER_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _CODE_BASED_GRADER_LOADED 2>/dev/null || true
 # Double-source guard.
 # shellcheck disable=SC2317
 #   SC2317-unreachable is a source-context-unaware false-positive on this return-after-||-true guard.

@@ -4,6 +4,8 @@
 # check, the monitor reply framing, the item status sets and read, the awaiting marks, the turn record and the
 # wait-lock reader. Sourced, not executable; never reads the messaging token, and sends a pid, never a start time.
 
+# An inherited _QUEUE_SESSION_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _QUEUE_SESSION_LOADED 2>/dev/null || true
 if [[ -n "${_QUEUE_SESSION_LOADED:-}" ]]; then
   return 0
 fi
