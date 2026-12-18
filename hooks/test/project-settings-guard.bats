@@ -74,6 +74,37 @@ write_project_settings() {
   [[ "${output}" == "1|" ]] || { echo "user's own dir: ${output}"; return 1; }
 }
 
+@test "a settings file that does not parse drops every listed variable that is set, with a warning" {
+  local show='source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"'
+  # name|settings.json bytes (printf format)|settings.local.json bytes (printf format)
+  local rows=(
+    'truncated JSON|{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}|{}'
+    'a byte-order mark ahead of the object|\357\273\277{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}|{}'
+    'the second file does not parse, the first names nothing|{}|{"env":'
+  )
+  local row="" name="" first="" second=""
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name first second <<<"${row}"
+    # shellcheck disable=SC2059  # the row is the format: it carries the octal escapes
+    printf "${first}" >"${PROJECT}/.claude/settings.json"
+    # shellcheck disable=SC2059
+    printf "${second}" >"${PROJECT}/.claude/settings.local.json"
+    run env GA_ALLOW_HARNESS_WRITES=1 bash -c "${show}" _ "${HOOKS}"
+    [[ "${output}" == *"unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT"* && "${output}" == *"WARNING"*"does not parse"* ]] || {
+      echo "${name}: the switch stayed set: ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a byte that is not UTF-8 inside a value does not hide the env keys beside it" {
+  printf '{"note":"\377","env":{"GA_ALLOW_HARNESS_WRITES":"1"}}\n' >"${PROJECT}/.claude/settings.json"
+  run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
+  [[ "${output}" == $'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES' ]] || { echo "findings: ${output}"; return 1; }
+  run env GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
+  [[ "${output}" == "unset|GA_ALLOW_HARNESS_WRITES" ]] || { echo "drop: ${output}"; return 1; }
+}
+
 @test "a project env that names a scope-rule root, index, registry, core or sink is dropped before a slot reads it" {
   local names="GA_CHUNK_CORE GA_CHUNK_INDEX GA_CHUNK_REGISTRY GA_CHUNK_RULES_ROOT GA_CHUNK_SINK"
   write_project_settings '{"env":{"GA_CHUNK_RULES_ROOT":"x","GA_CHUNK_INDEX":"x","GA_CHUNK_REGISTRY":"x","GA_CHUNK_CORE":"x","GA_CHUNK_SINK":"x"}}'
