@@ -73,8 +73,15 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any, Optional, TypeVar, Union
+
+# Annotations here are evaluated when the module loads, so they keep to what the 3.9 floor and a
+# stand-in driver (scripts/test/_pg_stub_backend.py: no Connection, no Cursor) can evaluate:
+# Optional/Union, and the driver's types in quotes. `from __future__ import annotations` is not an
+# option: the tests load this file outside sys.modules, where a dataclass cannot resolve them.
 
 # The socket-directory setting (GA_PG_SOCKET / the Linux default) reaches libpq as PGHOST when the
 # hook writers' _pg_connect is imported; it lives under hooks/, so pin that directory first. A
@@ -109,7 +116,7 @@ except ImportError as exc:
 
 
 # Map psycopg exception class -> core."HookErrorKind" enum value
-def _classify_error(exc):
+def _classify_error(exc: Optional[Exception]) -> str:
     if isinstance(exc, pg_errors.IntegrityError):
         return "constraint_violation"
     if isinstance(exc, psycopg.OperationalError):
@@ -124,14 +131,32 @@ def _classify_error(exc):
     return "unknown"
 
 
-def _connect():
+def _connect() -> "psycopg.Connection[tuple[Any, ...]]":
     # Unix socket only — dbname=glass_atrium has no host/port.
     return psycopg.connect("dbname=glass_atrium", connect_timeout=1)
 
 
+def _fetch_first_column(cur: "psycopg.Cursor[Any]") -> Any:
+    """First column of the row the last statement returned. The statements read this way (a
+    count) always return one row; none at all is raised, not read as a value."""
+    row = cur.fetchone()
+    if row is None:
+        raise LookupError("the statement returned no row")
+    return row[0]
+
+
 # --- Operations ------------------------------------------------------------
 
-def write_wiki_note(path, title, tags, type_, source_url, content, mtime, indexed_at=None):
+def write_wiki_note(
+    path: str,
+    title: str,
+    tags: str,
+    type_: str,
+    source_url: str,
+    content: str,
+    mtime: int,
+    indexed_at: Optional[int] = None,
+) -> int:
     """UPSERT wiki.notes keyed by path. Returns elapsed_ms.
 
     The `ts` tsvector column is GENERATED ALWAYS — do not write it. The trigram
@@ -167,7 +192,7 @@ def write_wiki_note(path, title, tags, type_, source_url, content, mtime, indexe
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def bump_wiki_dirty():
+def bump_wiki_dirty() -> int:
     """UPDATE wiki.dirty_flag SET dirty=true, last_dirty=now() WHERE id=1.
 
     Mirrors SQLite's notes_ai/ad/au triggers (UPDATE dirty_flag SET dirty=1).
@@ -189,7 +214,7 @@ def bump_wiki_dirty():
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def clear_wiki_dirty():
+def clear_wiki_dirty() -> int:
     """UPDATE wiki.dirty_flag SET dirty=false (mirrors SQLite end-of-cycle clear)."""
     start_ns = time.monotonic_ns()
     sql = """
@@ -207,7 +232,9 @@ def clear_wiki_dirty():
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stats):
+def write_daemon_run(
+    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+) -> int:
     """UPSERT core.daemon_runs PK (run_date, daemon_name). Returns elapsed_ms.
 
     Optional stats kwargs map directly to per-daemon columns:
@@ -223,7 +250,9 @@ def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stat
     )
 
 
-def ensure_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stats):
+def ensure_daemon_run(
+    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+) -> int:
     """INSERT the core.daemon_runs row for (run_date, daemon_name) only when the date has none;
     an existing row is left exactly as it is (ON CONFLICT DO NOTHING). Returns elapsed_ms.
 
@@ -237,7 +266,16 @@ def ensure_daemon_run(daemon_name, run_date, started_at, ended_at, status, **sta
     )
 
 
-def _put_daemon_run(daemon_name, run_date, started_at, ended_at, status, stats, *, should_replace):
+def _put_daemon_run(
+    daemon_name: str,
+    run_date: str,
+    started_at: str,
+    ended_at: str,
+    status: str,
+    stats: dict[str, Any],
+    *,
+    should_replace: bool,
+) -> int:
     start_ns = time.monotonic_ns()
     cols = ["run_date", "daemon_name", "started_at", "ended_at", "status"]
     vals = [run_date, daemon_name, started_at, ended_at, status]
@@ -313,7 +351,7 @@ DECLINED_PREFIX = "declined:"
 # Provenance the compose statement reported this process, handed to main() for the stdout
 # trailer. Every op returns elapsed_ms and nothing else, so the CASE arm the database
 # actually took has no other way back to the driver.
-_COMPOSE_PROVENANCE = None
+_COMPOSE_PROVENANCE: Optional[str] = None
 
 # Migrations a DEGRADED notice names, so one stderr line tells an operator exactly what to
 # apply — the same shape the driver's enum probe uses when a core."DaemonStatus" label is missing.
@@ -328,7 +366,7 @@ MIGRATION = SimpleNamespace(
 )
 
 
-def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
+def compose_daemon_run_apply_status(daemon_name: str, run_date: str, apply_status: str) -> int:
     """Compose apply-stage health INTO an existing core.daemon_runs row's status.
 
     The run row is written before the apply stage runs and its status derives
@@ -480,7 +518,7 @@ def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def write_daemon_run_payload(run_date, daemon_name, payload):
+def write_daemon_run_payload(run_date: str, daemon_name: str, payload: dict[str, Any]) -> int:
     """UPSERT core.daemon_run_payload PK (run_date, daemon_name). FK 1:1 with daemon_runs.
 
     payload: dict (json-serializable). Parameter name matches the schema column
@@ -530,7 +568,7 @@ _APPROVAL_TIER_TO_ENUM = {
 }
 
 
-def _coerce_classification(raw):
+def _coerce_classification(raw: object) -> tuple[str, str]:
     """Return (classification_enum, approval_tier_enum) from daemon-emitted label.
 
     Unknown label -> ('reject', 'auto') (defensive — never raise; daemon must
@@ -608,7 +646,7 @@ _PROPOSAL_LINK = _LinkSql(
 )
 
 
-def _get_proposal_upsert_sql(has_link_columns):
+def _get_proposal_upsert_sql(has_link_columns: bool) -> str:
     """The proposal UPSERT, with or without the two pattern-evidence columns."""
     link = _PROPOSAL_LINK if has_link_columns else _LinkSql()
     return f"""
@@ -694,7 +732,7 @@ def _get_proposal_upsert_sql(has_link_columns):
     """
 
 
-def get_proposal_status_label_state(conn):
+def get_proposal_status_label_state(conn: "psycopg.Connection[Any]") -> str:
     """Whether core."ProposalStatus" carries the 'unadjudicated' label on `conn`.
 
     Returns "present" or "absent" when the catalog answers, "unknown" when the query
@@ -722,31 +760,31 @@ def get_proposal_status_label_state(conn):
 
 
 def write_autoagent_proposal(
-    cycle_date,
-    pattern_label,
-    target_file,
-    target_agent,
-    classification,
-    rationale,
-    haiku_status,
-    approval_tier,
-    status,
-    proposed_diff,
-    cost_guard_state,
-    source_file,
-    source_file_mtime,
-    indexed_at=None,
-    pre_verify_passed=None,
-    pre_verify_status="",
-    pre_verify_rationale="",
-    pre_verify_axes=None,
-    confidence_observed=None,
-    project_key="",
-    promotion_tier="",
-    reviewed_by="",
-    learning_pattern_id=None,
-    generator_input_version=None,
-):
+    cycle_date: str,
+    pattern_label: str,
+    target_file: str,
+    target_agent: Optional[str],
+    classification: Optional[str],
+    rationale: Optional[str],
+    haiku_status: Optional[str],
+    approval_tier: str,
+    status: str,
+    proposed_diff: Optional[str],
+    cost_guard_state: str,
+    source_file: str,
+    source_file_mtime: int,
+    indexed_at: Optional[str] = None,
+    pre_verify_passed: Optional[bool] = None,
+    pre_verify_status: str = "",
+    pre_verify_rationale: str = "",
+    pre_verify_axes: Optional[dict[str, Any]] = None,
+    confidence_observed: Optional[float] = None,
+    project_key: str = "",
+    promotion_tier: str = "",
+    reviewed_by: str = "",
+    learning_pattern_id: Optional[int] = None,
+    generator_input_version: Optional[str] = None,
+) -> int:
     """UPSERT core.autoagent_proposals on (cycle_date, pattern_label, target_file).
 
     Returns elapsed_ms. Parameter names mirror the SQL column names 1:1 and
@@ -789,31 +827,31 @@ def write_autoagent_proposal(
 
 
 def _get_proposal_params(
-    cycle_date,
-    pattern_label,
-    target_file,
-    target_agent,
-    classification,
-    rationale,
-    haiku_status,
-    approval_tier,
-    status,
-    proposed_diff,
-    cost_guard_state,
-    source_file,
-    source_file_mtime,
-    indexed_at=None,
-    pre_verify_passed=None,
-    pre_verify_status="",
-    pre_verify_rationale="",
-    pre_verify_axes=None,
-    confidence_observed=None,
-    project_key="",
-    promotion_tier="",
-    reviewed_by="",
-    learning_pattern_id=None,
-    generator_input_version=None,
-):
+    cycle_date: str,
+    pattern_label: str,
+    target_file: str,
+    target_agent: Optional[str],
+    classification: Optional[str],
+    rationale: Optional[str],
+    haiku_status: Optional[str],
+    approval_tier: str,
+    status: str,
+    proposed_diff: Optional[str],
+    cost_guard_state: str,
+    source_file: str,
+    source_file_mtime: int,
+    indexed_at: Optional[str] = None,
+    pre_verify_passed: Optional[bool] = None,
+    pre_verify_status: str = "",
+    pre_verify_rationale: str = "",
+    pre_verify_axes: Optional[dict[str, Any]] = None,
+    confidence_observed: Optional[float] = None,
+    project_key: str = "",
+    promotion_tier: str = "",
+    reviewed_by: str = "",
+    learning_pattern_id: Optional[int] = None,
+    generator_input_version: Optional[str] = None,
+) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """write_autoagent_proposal's arguments → (the UPSERT's base params, its link params).
 
     Mirrors that keyword list rather than taking one object: the combined op's
@@ -873,7 +911,9 @@ def _get_proposal_params(
     return params, (learning_pattern_id or None, generator_input_version or None)
 
 
-def _upsert_proposal(conn, params, link_params):
+def _upsert_proposal(
+    conn: "psycopg.Connection[Any]", params: tuple[Any, ...], link_params: tuple[Any, ...]
+) -> tuple[Optional[tuple[Any, ...]], bool]:
     """The proposal UPSERT on `conn`, uncommitted → (RETURNING row, None for a frozen row; degraded)."""
     return _run_with_column_fallback(
         conn,
@@ -882,7 +922,7 @@ def _upsert_proposal(conn, params, link_params):
     )
 
 
-def _warn_proposal_degraded(op, cycle_date, pattern_label):
+def _warn_proposal_degraded(op: str, cycle_date: str, pattern_label: str) -> None:
     sys.stderr.write(
         "[autoagent-daemon] op=%s DEGRADED "
         "columns=learning_pattern_id,generator_input_version absent "
@@ -892,7 +932,12 @@ def _warn_proposal_degraded(op, cycle_date, pattern_label):
     )
 
 
-def _run_with_column_fallback(conn, run, *, fallback):
+_T = TypeVar("_T")
+
+
+def _run_with_column_fallback(
+    conn: "psycopg.Connection[Any]", run: Callable[[], _T], *, fallback: Callable[[], _T]
+) -> tuple[_T, bool]:
     """run() → (its result, False); on SQLSTATE 42703 (by class, as in
     compose_daemon_run_apply_status) roll back and run fallback() → (its result, True).
     A 42703 from fallback() propagates."""
@@ -903,7 +948,9 @@ def _run_with_column_fallback(conn, run, *, fallback):
         return fallback(), True
 
 
-def _execute_upsert(conn, sql, params):
+def _execute_upsert(
+    conn: "psycopg.Connection[Any]", sql: str, params: tuple[Any, ...]
+) -> Optional[tuple[Any, ...]]:
     with conn.cursor() as cur:
         cur.execute(sql, params)
         return cur.fetchone()  # None when a conflict arm's WHERE skips the update
@@ -950,7 +997,7 @@ _LOOP_EVENT = SimpleNamespace(
 )
 
 
-def _check_loop_event_class(eval_result, subject):
+def _check_loop_event_class(eval_result: str, subject: Optional[str]) -> None:
     """Refuse a row whose cause token and its subject disagree about the class.
 
     The token set NAMES the class, so the subject agrees with it in BOTH
@@ -976,7 +1023,7 @@ def _check_loop_event_class(eval_result, subject):
         )
 
 
-def _get_loop_event_upsert_sql(eval_result, has_counts):
+def _get_loop_event_upsert_sql(eval_result: str, has_counts: bool) -> str:
     """The INSERT … ON CONFLICT for one row class, with the count columns when the row has counts."""
     columns = (
         "event_ts",
@@ -994,12 +1041,13 @@ def _get_loop_event_upsert_sql(eval_result, has_counts):
     )
 
 
-def _get_loop_event_conflict_arm(eval_result, has_counts):
+def _get_loop_event_conflict_arm(eval_result: str, has_counts: bool) -> str:
     """The ON CONFLICT arm for one row class, named by the cause token.
 
     Each arm carries the predicate of the partial unique index it targets: both
     uniques are predicate-bearing, so a bare column-list target infers neither.
     """
+    updated: tuple[str, ...]
     if eval_result in LOOP_EVENT_VERDICT_CAUSES:
         key = ("event_ts", "agent", _LOOP_EVENT_SUBJECT_COLUMN)
         predicate = _LOOP_EVENT_VERDICT_PREDICATE
@@ -1018,16 +1066,16 @@ def _get_loop_event_conflict_arm(eval_result, has_counts):
 
 
 def write_autoagent_loop_event(
-    event_ts,
-    agent,
-    eval_result,
-    changes_added,
-    changes_removed,
-    rice=None,
-    subject=None,
-    lines_read=None,
-    lines_without_row=None,
-):
+    event_ts: str,
+    agent: str,
+    eval_result: str,
+    changes_added: int,
+    changes_removed: int,
+    rice: Optional[float] = None,
+    subject: Optional[str] = None,
+    lines_read: Optional[int] = None,
+    lines_without_row: Optional[int] = None,
+) -> int:
     """UPSERT core.autoagent_loop_events under the identity class `subject` selects.
 
     Returns elapsed_ms. Two row classes share the table, so there is no one
@@ -1090,20 +1138,20 @@ def write_autoagent_loop_event(
 
 
 def write_autoagent_corpus_audit(
-    cycle_date,
-    word_count,
-    token_estimate,
-    file_count,
-    trend_alert,
-    trend_delta,
-    absolute_alert,
-    seeded_threshold,
-    compliance_rate,
-    override_rate,
-    gate_pass_count,
-    gate_trip_count,
-    gate_total_count,
-):
+    cycle_date: str,
+    word_count: int,
+    token_estimate: int,
+    file_count: int,
+    trend_alert: bool,
+    trend_delta: Optional[int],
+    absolute_alert: bool,
+    seeded_threshold: int,
+    compliance_rate: Optional[float],
+    override_rate: Optional[float],
+    gate_pass_count: int,
+    gate_trip_count: int,
+    gate_total_count: int,
+) -> int:
     """UPSERT core.autoagent_corpus_audits on cycle_date.
 
     Returns elapsed_ms. One corpus-size audit per cycle, so cycle_date is the
@@ -1189,7 +1237,7 @@ _SPAWN_MANIFEST_SQL = SimpleNamespace(
 )
 
 
-def write_spawn_manifest_rows(spool, rows):
+def write_spawn_manifest_rows(spool: str, rows: Sequence[Sequence[Any]]) -> int:
     """INSERT one spool's MANIFEST lines in one transaction → the rows the spool now has.
 
     rows: (line_offset, agent_id, agent_type, session_id, started_at, ctx_bytes,
@@ -1208,7 +1256,7 @@ def write_spawn_manifest_rows(spool, rows):
         )
         with conn.cursor() as cur:
             cur.execute(_SPAWN_MANIFEST_SQL.COUNT, (spool,))
-            rows_present = cur.fetchone()[0]
+            rows_present: int = _fetch_first_column(cur)
         conn.commit()
     if is_degraded:
         sys.stderr.write(
@@ -1220,7 +1268,9 @@ def write_spawn_manifest_rows(spool, rows):
     return rows_present
 
 
-def _insert_spawn_manifest_rows(conn, spool, rows, *, has_exposure):
+def _insert_spawn_manifest_rows(
+    conn: "psycopg.Connection[Any]", spool: str, rows: Sequence[Sequence[Any]], *, has_exposure: bool
+) -> None:
     if not rows:
         return
     if has_exposure:
@@ -1232,12 +1282,13 @@ def _insert_spawn_manifest_rows(conn, spool, rows, *, has_exposure):
         cur.executemany(sql, params)
 
 
-def get_spawn_manifest_row_count(spool):
+def get_spawn_manifest_row_count(spool: str) -> int:
     """Rows stored for one spool; raises on any PG fault, a schema without the table included."""
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(_SPAWN_MANIFEST_SQL.COUNT, (spool,))
-            return cur.fetchone()[0]
+            count: int = _fetch_first_column(cur)
+            return count
 
 
 class TrialLedgerValueUndeclared(CallerContractViolation):
@@ -1324,7 +1375,7 @@ TRIAL_LEDGER = SimpleNamespace(
 )
 
 
-def _check_trial_ledger_values(event, actor, payload):
+def _check_trial_ledger_values(event: str, actor: str, payload: object) -> None:
     """Refuse a row outside the declared sets, before any connection."""
     if event not in vars(TRIAL_LEDGER.EVENT).values():
         raise TrialLedgerValueUndeclared(
@@ -1355,15 +1406,15 @@ _TRIAL_LEDGER_INSERT_SQL = """
 
 
 def write_trial_ledger_row(
-    event,
-    actor,
-    payload,
+    event: str,
+    actor: str,
+    payload: object,
     *,
-    trial_key=None,
-    agent=None,
-    learning_pattern_id=None,
-    dedupe_key=None,
-):
+    trial_key: Optional[str] = None,
+    agent: Optional[str] = None,
+    learning_pattern_id: Optional[int] = None,
+    dedupe_key: Optional[str] = None,
+) -> int:
     """INSERT one append-only ledger row → 1 when it landed, 0 when it did not.
 
     dedupe_key: a once-only event's identity — a taken key adds no row and raises
@@ -1393,7 +1444,9 @@ def write_trial_ledger_row(
     return inserted
 
 
-def write_autoagent_proposal_preregistration(preregistration_payload, **proposal):
+def write_autoagent_proposal_preregistration(
+    preregistration_payload: dict[str, Any], **proposal: Any
+) -> int:
     """UPSERT a proposal and INSERT its live pre-registration in one transaction → elapsed_ms.
 
     proposal: write_autoagent_proposal's arguments. The ledger row's trial and dedupe key is
@@ -1418,7 +1471,7 @@ def write_autoagent_proposal_preregistration(preregistration_payload, **proposal
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def _check_preregistration_payload(payload):
+def _check_preregistration_payload(payload: object) -> None:
     """Refuse a body that is no object or outside TRIAL_LEDGER, before any connection."""
     if not isinstance(payload, dict):
         raise PreregistrationPayloadNotObject(
@@ -1432,12 +1485,14 @@ def _check_preregistration_payload(payload):
     )
 
 
-def get_live_trial_key(proposal_id):
+def get_live_trial_key(proposal_id: int) -> str:
     """64-hex sha256 of the proposal id — the ledger's trial_key shape, apart from every shadow pair key."""
     return hashlib.sha256(f"live-trial\x1f{proposal_id}".encode()).hexdigest()
 
 
-def _get_live_preregistration_row(proposal_id, proposal, payload):
+def _get_live_preregistration_row(
+    proposal_id: int, proposal: dict[str, Any], payload: dict[str, Any]
+) -> tuple[Any, ...]:
     key = get_live_trial_key(proposal_id)
     return (
         key,
@@ -1450,7 +1505,7 @@ def _get_live_preregistration_row(proposal_id, proposal, payload):
     )
 
 
-def _insert_live_preregistration(conn, row):
+def _insert_live_preregistration(conn: "psycopg.Connection[Any]", row: tuple[Any, ...]) -> None:
     try:
         with conn.cursor() as cur:
             cur.execute(_TRIAL_LEDGER_INSERT_SQL, row)
@@ -1461,7 +1516,9 @@ def _insert_live_preregistration(conn, row):
         ) from exc
 
 
-def _report_preregistration_push(proposal, is_degraded, *, is_frozen):
+def _report_preregistration_push(
+    proposal: dict[str, Any], is_degraded: bool, *, is_frozen: bool
+) -> None:
     op = "write_autoagent_proposal_preregistration"
     if is_degraded:
         _warn_proposal_degraded(op, proposal["cycle_date"], proposal["pattern_label"])
@@ -1473,7 +1530,7 @@ def _report_preregistration_push(proposal, is_degraded, *, is_frozen):
         )
 
 
-def _warn_trial_ledger_absent(event, dedupe_key):
+def _warn_trial_ledger_absent(event: str, dedupe_key: Optional[str]) -> None:
     sys.stderr.write(
         "[autoagent-daemon] op=write_trial_ledger_row WARN table=core.autoagent_trial_ledger "
         f"absent (event={event}, dedupe_key={dedupe_key}) — nothing recorded; "
@@ -1483,7 +1540,9 @@ def _warn_trial_ledger_absent(event, dedupe_key):
 
 # --- Failure observability -------------------------------------------------
 
-def _record_hook_failure(hook_name, target_table, error_kind, payload_ref, retry_attempted):
+def _record_hook_failure(
+    hook_name: str, target_table: str, error_kind: str, payload_ref: str, retry_attempted: bool
+) -> None:
     # Best-effort INSERT into core.hook_failures. ANY exception swallowed.
     try:
         with _connect() as conn:
@@ -1501,7 +1560,7 @@ def _record_hook_failure(hook_name, target_table, error_kind, payload_ref, retry
 
 # --- CLI dispatcher --------------------------------------------------------
 
-OP_TABLE = {
+OP_TABLE: dict[str, tuple[Callable[..., int], str]] = {
     "write_wiki_note": (write_wiki_note, "wiki.notes"),
     "bump_wiki_dirty": (bump_wiki_dirty, "wiki.dirty_flag"),
     "clear_wiki_dirty": (clear_wiki_dirty, "wiki.dirty_flag"),
@@ -1525,7 +1584,14 @@ OP_TABLE = {
 }
 
 
-def _retry(func, args_dict, hook_name, target_table, payload_ref):
+def _retry(
+    func: Callable[..., int],
+    args_dict: dict[str, Any],
+    hook_name: str,
+    target_table: str,
+    payload_ref: str,
+) -> Union[tuple[int, int, None], tuple[None, int, tuple[Optional[Exception], bool]]]:
+    """→ (elapsed_ms, attempt, None) on success, (None, attempt, (exception, retry_attempted)) else."""
     last_exc = None
     retry_attempted = False
     for attempt in (1, 2):
@@ -1542,7 +1608,7 @@ def _retry(func, args_dict, hook_name, target_table, payload_ref):
     return None, 2, (last_exc, retry_attempted)
 
 
-def main():
+def main() -> None:
     start_ns = time.monotonic_ns()
     raw = sys.stdin.read()
     try:
@@ -1576,9 +1642,11 @@ def main():
     else:
         hook_name = "autoagent-daemon"
 
-    elapsed_ms, attempt, fail = _retry(func, args, hook_name, target_table, payload_ref)
+    outcome = _retry(func, args, hook_name, target_table, payload_ref)
+    attempt = outcome[1]
 
-    if fail is None:
+    if outcome[2] is None:
+        elapsed_ms = outcome[0]
         sys.stdout.write("%d\n" % elapsed_ms)
         if _COMPOSE_PROVENANCE is not None:
             # Trailer, never line 1 — callers parse the elapsed_ms token positionally.
@@ -1589,7 +1657,7 @@ def main():
         )
         sys.exit(0)
 
-    last_exc, retry_attempted = fail
+    last_exc, retry_attempted = outcome[2]
     if isinstance(last_exc, CallerContractViolation):
         # Named exit 6, not the pg_write=fail path: nothing was written and nothing failed
         # in PG, so a hook_failures row would misattribute a caller bug to the database.
