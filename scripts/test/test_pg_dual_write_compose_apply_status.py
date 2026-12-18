@@ -486,7 +486,7 @@ def test_when_the_contract_is_declared_then_every_surface_names_the_same_set():
         assert surfaces[name] == _COMPOSABLE_TOKENS, name
 
     docstring = re.search(
-        r'def compose_daemon_run_apply_status\([^)]*\):\n    """(.*?)"""',
+        r'def compose_daemon_run_apply_status\([^)]*\) -> int:\n    """(.*?)"""',
         source,
         re.DOTALL,
     )

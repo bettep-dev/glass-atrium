@@ -69,7 +69,8 @@ setup() {
 }
 
 @test "mypy.ini: no module is silenced" {
-  run grep -E '^[[:space:]]*(ignore_errors|follow_imports[[:space:]]*=[[:space:]]*skip)' "${MYPY_INI}"
+  # Any follow_imports override counts: `silent` reads a module without reporting its findings.
+  run grep -E '^[[:space:]]*(ignore_errors|follow_imports)' "${MYPY_INI}"
   [ "${status}" -ne 0 ]
 }
 
