@@ -14,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,8 +30,10 @@ for _anchor in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent", _REPO_ROOT / "au
 
 import daemon_cycle as dc  # noqa: E402 — paths pinned above
 import daemon_signing  # noqa: E402
+import ga_paths  # noqa: E402
 
 _SIGNING_PY = _REPO_ROOT / "autoagent" / "lib" / "daemon_signing.py"
+_SCOPE_RULES_HOOK = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 _AGENT = "glass-atrium-dev-python"
 _TRIAL_KEY = "a" * 64
 _TEXT = "- probe rule\n"
@@ -358,6 +361,31 @@ class TrialTrustRefusalTest(_DataRootCase):
         self.assertIn(f"glass-atrium approve-trial {trial.key}", refusal)
         daemon_signing.write_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256, "now")
         self.assertIsNone(dc.get_trial_trust_refusal(trial))
+
+
+class RestatedCopyParityTest(unittest.TestCase):
+    """The module is stdlib-only, so it restates two rules; each copy stays equal to its source."""
+
+    def test_the_record_size_limit_equals_the_hooks_canary_file_limit(self) -> None:
+        # The hook refuses a canary file over its limit; a larger limit here would seal
+        # a file the hook never delivers, a smaller one would refuse a file the hook reads.
+        hook = _SCOPE_RULES_HOOK.read_text(encoding="utf-8")
+        limit = re.search(r"^readonly CANARY_FILE_MAX_BYTES=([0-9]+)$", hook, re.M)
+        self.assertIsNotNone(limit, "CANARY_FILE_MAX_BYTES not found in inject-scope-rules.sh")
+        self.assertEqual(daemon_signing._MAX_RECORD_BYTES, int(limit.group(1)))
+
+    def test_the_base_root_equals_the_hooks_path_rule(self) -> None:
+        # The signing key lives under this root; a different answer from the hooks' rule
+        # would have the daemon seal with one key file while the hook looks for another.
+        for name, env in (
+            ("override set", {"GA_DATA_ROOT": "/srv/atrium-state", "HOME": "/home/someone"}),
+            ("override empty", {"GA_DATA_ROOT": "", "HOME": "/home/someone"}),
+            ("override unset", {"HOME": "/home/someone"}),
+            ("home empty", {"HOME": ""}),
+            ("home unset", {}),
+        ):
+            with self.subTest(name), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(daemon_signing.get_base_root(), ga_paths.get_base_root())
 
 
 class HeldTokenTest(unittest.TestCase):

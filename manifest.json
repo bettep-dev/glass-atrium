@@ -1491,7 +1491,7 @@
     "autoagent/test/test_cycle_budget_ceiling.py": "2875b5d3b719ab93785d6f3ba70baad937cd20e828c7840f98cf14173b856a11",
     "autoagent/test/test_cycle_status_classification.py": "cbd27b32c4279118fcfd3594341ef3397d48547203a177255dd06d5d2bae7cb3",
     "autoagent/test/test_daemon_cycle_reexports.py": "cc134e71b158e496cc665d78a1b90f8b93709f481b1cf0b20e7c0583c81a2880",
-    "autoagent/test/test_daemon_signing.py": "f8a1d7abcc940e961ab5b681a264f5dc1c91ae86dfb26c47b1b7e0eeeed1874c",
+    "autoagent/test/test_daemon_signing.py": "7f050ae0947289829efc47c843e35b151a8319b62ee5446ba5718fbb648bc8e4",
     "autoagent/test/test_daemon_tier_knobs.py": "31a14356ce997e2db6f43a493ad97839064f597edfedf7c0864e2e44547b5a06",
     "autoagent/test/test_dead_reference_guard.py": "48450ec057da9d68e0e80bf7790e2cba16145362eeaed55f56297e2a8a34c1c5",
     "autoagent/test/test_diff_body_parity.py": "31cc492ef9e23d198bdd70a71982ad99c26bcd4f5fb9734c9536a20c63b6421e",
