@@ -214,7 +214,7 @@ readonly CANARY_MAX_BYTES=1200
 readonly CANARY_FILE_MAX_BYTES=16384
 # Maximum lease, minutes (60 h) — bounds both the file age and the embedded expiry's distance from now,
 # so no writer-set expiry or mtime extends delivery past it. The daemon renews each daily cycle with a
-# 52 h lease (autoagent/daemon_cycle.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
+# 52 h lease (autoagent/daemon_cycle_parts/canary_files.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
 # skipped cycle keeps delivery); the extra 8 h keeps the age check from binding before a daemon-written
 # expiry, so it bites only on a file no renewal rewrote.
 readonly CANARY_MAX_LEASE_MINUTES=3600
