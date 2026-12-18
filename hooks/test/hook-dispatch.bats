@@ -558,13 +558,44 @@ dispatch_stubs_limit() {
   }
 }
 
+@test "time limit: the watcher keeps time with no process of its own for a stop to leave behind" {
+  # The watcher is stopped the moment the last hook is done. A watcher that waited on a `sleep` child
+  # could be stopped just as it started the sleep, and the sleep then ran on to its end, holding every
+  # descriptor the dispatcher's caller had left open. The hook looks for such a sleep while the watcher
+  # is waiting; the limit is one no other process on this machine sleeps for.
+  stub a.sh <<<'cat >/dev/null; found=none; for _ in {1..20}; do if pgrep -f "^sleep 86398\$" >/dev/null 2>&1; then found=sleep; break; fi; sleep 0.05; done; echo "${found}"'
+  bindings "PreToolUse|a.sh|"
+  dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 86398
+  [[ "${status}" -eq 0 && "${output}" == "none" ]] || {
+    echo "status ${status}, the hook saw: ${output}"
+    return 1
+  }
+}
+
+@test "time limit: without the watcher's timer no hook is started, and the call ends as a failed dispatch" {
+  stub a.sh <<<'cat >/dev/null; : >"${RAN}"; echo x'
+  bindings "PreToolUse|a.sh|" "PostToolUse|a.sh|"
+  mkdir -p "${WORK}/bin"
+  printf '#!/bin/sh\nexit 1\n' >"${WORK}/bin/mkfifo"
+  chmod +x "${WORK}/bin/mkfifo"
+  export RAN="${WORK}/ran"
+  PATH="${WORK}/bin:${PATH}" dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == "[hook-dispatch] could not create the timer in "*"; no PreToolUse hook ran" ]] || {
+    echo "status ${status}, stderr: ${stderr}"
+    return 1
+  }
+  PATH="${WORK}/bin:${PATH}" dispatch_stubs PostToolUse "${POST_PAYLOAD}"
+  [[ "${status}" -eq 1 && -z "${output}" && "${stderr}" == *"; no PostToolUse hook ran" ]] || return 1
+  [[ ! -e "${WORK}/ran" ]] || return 1
+}
+
 @test "time limit: hooks that finish in time leave no watcher behind, and a bad limit falls back to the default" {
   stub a.sh <<<'cat >/dev/null; echo x'
   bindings "PreToolUse|a.sh|"
-  # a limit no other process on this machine sleeps for
   dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 86399
   [[ "${status}" -eq 0 && "${output}" == "x" ]] || return 1
-  ! pgrep -f '^sleep 86399$' >/dev/null 2>&1 || return 1
+  # the watcher is a fork of the dispatcher and a hook runs from the stub dir: both carry this path
+  ! pgrep -f -- "${STUBS}" >/dev/null 2>&1 || return 1
   local bad
   for bad in 0 -5 1.5 soon ""; do
     dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" "${bad}"
