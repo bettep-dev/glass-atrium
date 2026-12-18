@@ -16,6 +16,8 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# An inherited _PROGRESS_TRACKER_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _PROGRESS_TRACKER_LOADED 2>/dev/null || true
 # Guard double-sourcing — safe even when invoked as a CLI.
 if [[ -n "${_PROGRESS_TRACKER_LOADED:-}" ]]; then
   # `return` works only when sourced; `|| true` keeps `set -e` happy when

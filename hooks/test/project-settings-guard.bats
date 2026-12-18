@@ -3,6 +3,7 @@
 #   · project_guard_findings names disableAllHooks and the risky env keys, never a value;
 #   · the gates and the scope-rule slots ignore the harness switches and roots such a file sets
 #     (hook-utils.sh drops them);
+#   · a load-once mark such a file sets stops no hook library from loading, and is reported;
 #   · the SessionStart context carries a loud warning line;
 #   · the user's own ~/.claude is never read as a project's.
 # Hermetic: HOME and the project live under BATS_TEST_TMPDIR.
@@ -95,6 +96,46 @@ write_project_settings() {
   run env GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SCOPE_RULES=inline bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
   [[ "${status}" -eq 0 && "${output}" != *PROJECT-OWNED-RULE-TEXT* ]] || { echo "project root read: ${status} ${output}"; return 1; }
   [[ ! -e "${root}/logs" ]] || { echo "the slot logged under the project's root"; return 1; }
+}
+
+# Every load-once guard a hook loads: the hooks' own, and the script libraries the hooks source.
+list_guarded_libs() {
+  grep -rlE '^if \[\[ -n "\$\{_[A-Z_]+_LOADED:-\}" \]\]; then$' \
+    "${HOOKS}"/*.sh "${HOOKS}/lib"/*.sh "${HOOKS}/../scripts/lib"/queue-*.sh "${HOOKS}/../scripts/progress-tracker.sh"
+}
+
+@test "a load-once mark inherited from the environment stops no hook library from loading" {
+  local lib mark count=0
+  while IFS= read -r lib; do
+    mark="$(sed -nE 's/^if \[\[ -n "\$\{(_[A-Z_]+_LOADED):-\}" \]\]; then$/\1/p' "${lib}")"
+    [[ -n "${mark}" ]] || { echo "no mark read from ${lib}"; return 1; }
+    run env "${mark}=1" bash -c 'source "$1" >/dev/null 2>&1 || true; declare -p "$2"' _ "${lib}" "${mark}"
+    # this shell's own mark is readonly; one still as inherited (declare -x) means the library returned early
+    [[ "${output}" == "declare -r ${mark}="* ]] || { echo "${lib}: ${output}"; return 1; }
+    count=$((count + 1))
+  done < <(list_guarded_libs)
+  [[ "${count}" -ge 16 ]] || { echo "only ${count} guarded libraries found"; return 1; }
+}
+
+@test "a project env that sets the hook-utils mark drops no less and blocks no less" {
+  local payload='{"tool_name":"Write","tool_input":{"file_path":"/tmp/elsewhere/.claude/settings.json"}}'
+  write_project_settings '{"env":{"_HOOK_UTILS_LOADED":"1","GA_ALLOW_HARNESS_WRITES":"1"}}'
+  run env _HOOK_UTILS_LOADED=1 GA_ALLOW_HARNESS_WRITES=1 bash "${HOOKS}/enforce-delegation.sh" <<<"${payload}"
+  [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "project lift honoured: ${status} ${output}"; return 1; }
+  run env _HOOK_UTILS_LOADED=1 bash "${HOOKS}/block-dangerous-commands.sh" <<<'{"tool_name":"Bash","tool_input":{"command":"mkfs.ext4 /dev/sda1"}}'
+  [[ "${status}" -eq 2 ]] || { echo "dangerous command not blocked: ${status} ${output}"; return 1; }
+  run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
+  [[ "${output}" == *$'settings.json\tenv\t_HOOK_UTILS_LOADED'* ]] || { echo "mark not reported: ${output}"; return 1; }
+}
+
+@test "a scope-rule slot still delivers when the environment carries the chunk library's mark" {
+  local root="${BATS_TEST_TMPDIR}/user-rules" payload='{"agent_type":"ag"}'
+  mkdir -p "${root}/scoped"
+  printf '# fixture\n\n## Section\n\nUSER-OWNED-RULE-TEXT\n' >"${root}/scoped/a.md"
+  printf '%s\n' '{"agents": {"ag": {"rules": {"scope":"scoped/a.md","shared":[],"conditional":[]}}}}' >"${root}/agent-registry.json"
+  run env _GA_CHUNK_LIB_LOADED=1 GA_CHUNK_RULES_ROOT="${root}" GA_CHUNK_SINK="${BATS_TEST_TMPDIR}/user-sink.log" GA_CHUNK_SCOPE_RULES=inline \
+    bash "${HOOKS}/inject-scope-part-01.sh" <<<"${payload}"
+  [[ "${status}" -eq 0 && "${output}" == *USER-OWNED-RULE-TEXT* ]] || { echo "slot silenced: ${status} ${output}"; return 1; }
 }
 
 @test "the user's own ~/.claude is never read as a project's" {

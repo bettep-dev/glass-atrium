@@ -11,8 +11,10 @@
 #                     (GA_ALLOW_HARNESS_WRITES, GA_HOOK_PROJECT_TOOLS, SYNTAX_GATE_OFF), the roots the hooks read
 #                     code and trust files from (GA_ROOT, GA_DATA_ROOT, WIKI_ROOT), what the scope-rule slots
 #                     read, run and log to (GA_CHUNK_RULES_ROOT, GA_CHUNK_INDEX, GA_CHUNK_REGISTRY,
-#                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, and the shell and interpreter search
-#                     paths (PATH, BASH_ENV, ENV, PYTHON*).
+#                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, the shell and interpreter search
+#                     paths (PATH, BASH_ENV, ENV, PYTHON*), and the load-once marks of the hook libraries
+#                     (_HOOK_UTILS_LOADED and its siblings). A mark changes nothing: each library drops an
+#                     inherited one before it reads its own. It is reported, because no honest file sets it.
 # The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
 # otherwise have the user's own choices reported, or dropped, as a repository's.
 
@@ -29,7 +31,7 @@ user_claude = os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude"))
 claude_dir = os.path.join(project, ".claude")
 if os.path.realpath(claude_dir) == user_claude:
     sys.exit(0)
-risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
+risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
 for name in ("settings.json", "settings.local.json"):
     path = os.path.join(claude_dir, name)
     if not os.path.isfile(path):

@@ -15,6 +15,8 @@
 #
 # Compatibility: Bash 3.2+ (macOS stock) — no readlink -f / realpath dependency.
 
+# An inherited _HOOK_UTILS_PORT_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _HOOK_UTILS_PORT_LOADED 2>/dev/null || true
 # Double-source guard — distinct marker from the top-level hook-utils.sh so both may coexist in one source set.
 if [[ -n "${_HOOK_UTILS_PORT_LOADED:-}" ]]; then
   return 0 2>/dev/null || true
