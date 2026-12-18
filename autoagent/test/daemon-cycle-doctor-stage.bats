@@ -62,7 +62,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-doctor-stage.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-doctor-stage.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   ENVELOPE_LOG="${WORK}/envelopes.jsonl"
   CALL_LOG="${WORK}/calls.log"

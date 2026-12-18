@@ -91,7 +91,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so realpath-derived GA_ROOT stays canonical.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-preflight-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-preflight-bats.XXXXXX)"
   AGENTS="${WORK}/agents"
   REPORTS="${WORK}/reports"
   FAKE_HOME="${WORK}/home"

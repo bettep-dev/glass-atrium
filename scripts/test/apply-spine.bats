@@ -24,7 +24,7 @@ setup() {
   [[ -f "${REAL_LIB}" ]] || skip "apply-spine.sh not found: ${REAL_LIB}"
   command -v jq >/dev/null 2>&1 || skip "jq required"
   # pwd -P resolves /var -> /private/var so all sandbox paths are canonical.
-  WORK="$(cd -- "$(mktemp -d -t apply-spine-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t apply-spine-bats.XXXXXX)"
   NEW="${WORK}/new"     # staged new-release tree
   LIVE="${WORK}/live"   # live install root
   STATE="${WORK}/state" # pinned baseline state dir

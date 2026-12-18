@@ -47,7 +47,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the daemon's realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-parked-guard.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-parked-guard.XXXXXX)"
   AGENTS="${WORK}/agents"
   REPORTS="${WORK}/reports"
   STUB="${WORK}/bin"

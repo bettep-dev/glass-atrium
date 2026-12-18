@@ -74,7 +74,7 @@ setup_file() {
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-sd-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-sd-bats.XXXXXX)"
   # STUB and GUARD_SEAM point at the file-scoped fixtures pre-built once in setup_file; only per-test
   # fixture state (git repo, reports, psql log) is created here under the throwaway WORK.
   STUB="${BATS_FILE_TMPDIR}/bin"

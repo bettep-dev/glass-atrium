@@ -42,7 +42,7 @@ source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_LIB}" ]] || skip "code-based-grader.sh not found: ${REAL_LIB}"
-  SANDBOX="$(cd -- "$(mktemp -d -t ga-grader-cc.XXXXXX)" && pwd -P)"
+  SANDBOX="$(ga_mktemp_dir_resolved -t ga-grader-cc.XXXXXX)"
   EXIST_TEST="${SANDBOX}/auth.test.ts"
   printf '%s\n' 'describe("x", () => {})' >"${EXIST_TEST}"
 }

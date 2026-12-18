@@ -38,7 +38,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${UPDATE_SH}" ]] || skip "update.sh not found: ${UPDATE_SH}"
-  WORK="$(cd -- "$(mktemp -d -t ga-tripwire.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-tripwire.XXXXXX)"
   ROOT="${WORK}/install"
   LEDGER_DIR="${WORK}/bak-parent/update-declines"
   DRIVER="${WORK}/driver.sh"

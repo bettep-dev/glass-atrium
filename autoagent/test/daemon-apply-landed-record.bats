@@ -35,7 +35,7 @@ TRIAL_SHA="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(f"{sys.argv[1
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-record.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-record.XXXXXX)"
   STUB="${WORK}/bin"
   AGENTS="${WORK}/agents"
   REPORTS="${WORK}/reports"

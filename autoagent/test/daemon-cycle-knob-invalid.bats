@@ -17,7 +17,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-knob-invalid.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-knob-invalid.XXXXXX)"
   mkdir -p -- "${WORK}/real/autoagent" "${WORK}/home" "${WORK}/data" "${WORK}/py" "${WORK}/pgsock"
   cp -p -- "${REAL_DRIVER}" "${WORK}/real/autoagent/daemon-cycle.sh"
   # daemon_cycle.py resolves its hooks/lib imports from its realpath, so a symlink runs the real one.

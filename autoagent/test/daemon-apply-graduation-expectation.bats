@@ -28,7 +28,7 @@ HEX_UPPER="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-expect.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-expect.XXXXXX)"
   SNIPPET="${WORK}/expect.sh"
   {
     awk '/^refuse_unexpected_row\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"

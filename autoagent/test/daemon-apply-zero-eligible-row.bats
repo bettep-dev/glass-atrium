@@ -221,7 +221,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the daemon's realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-zeroelig-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-zeroelig-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
   PSQL_BIN="${WORK}/bin-psql"

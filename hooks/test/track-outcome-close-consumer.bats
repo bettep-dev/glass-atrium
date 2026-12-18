@@ -34,7 +34,7 @@ setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v jq >/dev/null 2>&1 || skip "jq required"
 
-  CC_TMP="$(cd -- "$(mktemp -d -t ga-close-consumer.XXXXXX)" && pwd -P)"
+  CC_TMP="$(ga_mktemp_dir_resolved -t ga-close-consumer.XXXXXX)"
   SANDBOX_HOME="${CC_TMP}/home"
   STUB_BIN="${CC_TMP}/bin"
   CURL_LOG="${CC_TMP}/curl.log"

@@ -41,7 +41,7 @@ setup() {
 
   # pwd -P resolves /var -> /private/var so GA_ROOT (pwd -P inside the script)
   # matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t pubrel-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t pubrel-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/publish-release.sh"
   MANIFEST="${WORK}/manifest.json"
   OUT="${WORK}/relout"

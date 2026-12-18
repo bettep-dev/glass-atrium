@@ -46,7 +46,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${SKILL}" ]] || skip "update.sh not found: ${SKILL}"
-  WORK="$(cd -- "$(mktemp -d -t ga-update-migrate-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-update-migrate-bats.XXXXXX)"
   INSTALL="${WORK}/install" # sandbox GA_ROOT
   MONITOR="${INSTALL}/monitor"
   STATE="${WORK}/state"

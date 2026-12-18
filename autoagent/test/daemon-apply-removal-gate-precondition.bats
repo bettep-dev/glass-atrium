@@ -46,7 +46,7 @@ LIFT_ANCHOR='    local marker before_markers after_markers'
 
 setup() {
   [[ -r "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not readable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-removal-precondition.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-removal-precondition.XXXXXX)"
 
   # Extract the gate and the function it introspects — each header line through
   # its own first column-0 close brace. daemon-apply.sh runs top-level code and

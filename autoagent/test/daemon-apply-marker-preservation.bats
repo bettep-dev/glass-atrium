@@ -52,7 +52,7 @@ END_MARK='<!-- EDITABLE:END -->'
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-marker.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-marker.XXXXXX)"
 
   # Extract verify_patched (header line through the first column-0 close brace) —
   # daemon-apply.sh runs top-level code and is not sourceable.

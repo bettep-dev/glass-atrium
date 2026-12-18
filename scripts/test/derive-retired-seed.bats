@@ -35,7 +35,7 @@ setup() {
   [[ -f "${REAL_SPINE}" ]] || skip "apply-spine.sh not found: ${REAL_SPINE}"
   command -v jq >/dev/null 2>&1 || skip "jq required"
 
-  WORK="$(cd -- "$(mktemp -d -t derive-seed-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t derive-seed-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/derive-retired-seed.sh"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/rules" "${WORK}/agents" \
     "${WORK}/monitor/prisma/migrations/20260101000000_x"
