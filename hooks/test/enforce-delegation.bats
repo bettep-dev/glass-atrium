@@ -487,6 +487,45 @@ write_as_subagent_capturing() {
   [[ "${status}" -eq 0 ]] || { echo "profile notes: exit ${status}: ${output}"; return 1; }
 }
 
+@test "a relative CLAUDE_CONFIG_DIR marks its settings files and hooks/ under any directory" {
+  setup_work
+  # The host anchors a relative value to the directory it was started in. The hook cannot know that
+  # directory (it runs here from the test's own, where the value names nothing), so a directory whose
+  # path ends with the value is taken as the config root wherever it is.
+  local profile="${WORK}/profiles/Work"
+  mkdir -p "${profile}/hooks" "${WORK}/other"
+  local value path
+  for value in "profiles/Work" "./profiles/Work/" "../../profiles/Work"; do
+    export CLAUDE_CONFIG_DIR="${value}"
+    for path in "${profile}/settings.json" "${WORK}/profiles/work/Settings.Local.JSON"; do
+      write_capturing "${path}"
+      [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+      write_as_subagent_capturing "${path}"
+      [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent ${path}: exit ${status}: ${output}"; return 1; }
+    done
+    write_capturing "${profile}/hooks/new-hook.sh"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${profile}/hooks/new-hook.sh"
+    [[ "${status}" -eq 0 ]] || { echo "${value}: subagent hooks/: exit ${status}: ${output}"; return 1; }
+    # Other files of the profile, and the same names under a directory the value does not end, stay writable.
+    for path in "${profile}/notes.md" "${WORK}/other/settings.json" "${WORK}/other/hooks/use-thing.ts" \
+      "${WORK}/my-profiles/Work-old/settings.json"; do
+      write_capturing "${path}"
+      [[ "${status}" -eq 0 ]] || { echo "${value}: ${path}: exit ${status}: ${output}"; return 1; }
+    done
+  done
+  # Nothing left to match a directory by: every settings.json and every hooks/ counts.
+  for value in "." ".." "../.."; do
+    export CLAUDE_CONFIG_DIR="${value}"
+    write_as_subagent_capturing "${WORK}/other/settings.json"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent settings.json: exit ${status}: ${output}"; return 1; }
+    write_capturing "${WORK}/other/hooks/use-thing.ts"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
+    write_capturing "${WORK}/notes.md"
+    [[ "${status}" -eq 0 ]] || { echo "${value}: notes.md: exit ${status}: ${output}"; return 1; }
+  done
+}
+
 @test "GA_ALLOW_HARNESS_WRITES=1 lifts the harness-control blocks" {
   setup_work
   run bash -c '
