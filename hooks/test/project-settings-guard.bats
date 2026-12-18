@@ -97,7 +97,7 @@ write_project_settings() {
   done
 }
 
-@test "a byte that is not UTF-8 inside a value does not hide the env keys beside it" {
+@test "an undecodable byte inside a value does not hide the env keys beside it" {
   printf '{"note":"\377","env":{"GA_ALLOW_HARNESS_WRITES":"1"}}\n' >"${PROJECT}/.claude/settings.json"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
   [[ "${output}" == $'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES' ]] || { echo "findings: ${output}"; return 1; }

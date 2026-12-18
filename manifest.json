@@ -1762,7 +1762,7 @@
     "hooks/test/pre-compact-bounded-scan.bats": "bc7e8eec769d6d38310227f305a762e5f23080f5781eaf93a41d80496c003bf7",
     "hooks/test/pre-compact-db-source.bats": "3762d7052f47185c3dba3009e7ee2d9b9f333274998d467be9f8da6ad5b97595",
     "hooks/test/pre-compact-transcript-backup.bats": "2ae6e38fac5a6e2e76602fc8da811a25ddc51de171d5f30ff2e10bf39810f042",
-    "hooks/test/project-settings-guard.bats": "b070f6b859e42dc977d11a230d763a129b396bd420e16a872dee810ac016af12",
+    "hooks/test/project-settings-guard.bats": "c4168b5ec3607ffaaac79bd50f5351cf8bbb4dfddcdc7cc9f41571470d740419",
     "hooks/test/prune-mtime-portable.bats": "841da9c99d3a03a6671ea51ddbeb9af52c25515bbb21bcfd913326c4bfe24e80",
     "hooks/test/python-isolation.bats": "a29990358fb58cdad857e95840ed0f047d33d1727a4d167d11d2a31f3e612283",
     "hooks/test/queue-listener.bats": "1c59e01d7d4656c55e873a9907b17a13114668b7d29c7eb868803625ae8a9fb1",
