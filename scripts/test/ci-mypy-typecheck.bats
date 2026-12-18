@@ -4,7 +4,7 @@
 # the gate stays green on a clean checkout. Repo-only, like ci-ruff-lint.bats.
 #
 # Run via: bats scripts/test/ci-mypy-typecheck.bats
-# Requires: bats >= 1.5.0, bash 3.2+, git; mypy for the last test (skipped when absent)
+# Requires: bats >= 1.5.0, bash 3.2+, git; mypy and psycopg for the last test (skipped when absent)
 
 bats_require_minimum_version 1.5.0
 # shellcheck disable=SC2154  # bats sets BATS_TEST_DIRNAME, status and output
@@ -31,6 +31,25 @@ setup() {
   done
   run grep -cE -- '--only-binary=:all: --require-hashes -r "\$\{RUNNER_TEMP\}/mypy-requirements\.txt"$' "${CI_YML}"
   [ "${output}" -eq 1 ]
+}
+
+@test "mypy install: psycopg is pinned by wheel sha256 at the version requirements.txt pins" {
+  local shipped
+  shipped="$(sed -n 's/^psycopg==\([0-9][0-9.]*\)$/\1/p' "${GA}/requirements.txt")"
+  [[ "${shipped}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    echo "no psycopg pin in requirements.txt: ${shipped}"
+    return 1
+  }
+  run grep -cE "^ +'psycopg==${shipped//./\\.} --hash=sha256:[0-9a-f]{64}' \\\\$" "${CI_YML}"
+  [ "${output}" -eq 1 ] || {
+    echo "the gate does not pin psycopg==${shipped} by sha256: ${output}"
+    return 1
+  }
+}
+
+@test "mypy.ini: the DB modules are read against the driver, no import is waved through" {
+  run grep -E '^[[:space:]]*ignore_missing_imports' "${MYPY_INI}"
+  [ "${status}" -ne 0 ]
 }
 
 @test "mypy run: the gate calls the installed mypy, never one from PATH" {
@@ -61,6 +80,8 @@ setup() {
 
 @test "mypy: the listed modules pass the configured checks" {
   command -v mypy >/dev/null 2>&1 || skip "mypy not installed"
+  # the gate installs psycopg beside mypy (ci.yml); without it the DB modules cannot be read
+  python3 -c 'import psycopg' >/dev/null 2>&1 || skip "psycopg not installed beside mypy"
   cd "${GA}"
   run mypy --cache-dir=/dev/null
   [ "${status}" -eq 0 ]

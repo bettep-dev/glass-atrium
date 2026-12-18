@@ -64,7 +64,8 @@ python3 -m unittest discover -s autoagent/test -p 'test_*.py' -v
 ```
 
 Python lint and type check (CI pins the versions in the `gate-lint` job; the rule set is
-`ruff.toml`, the type-checked modules and settings are `mypy.ini`):
+`ruff.toml`, the type-checked modules and settings are `mypy.ini`; `mypy` reads the DB modules
+against `psycopg`, so it needs that package installed beside it, as in that job):
 
 ```sh
 ruff check .

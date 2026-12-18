@@ -163,6 +163,8 @@ jobs:
       # mypy and its five runtime dependencies, each from one wheel pinned by sha256 (pip
       # --require-hashes, --no-deps) → a new release of any of them reaches this gate only through a
       # bump here. The wheels are the cp312/abi3 x86_64 ones the runner's python3 installs.
+      # psycopg sits beside them so the checked DB modules are read against the driver's own types:
+      # its pure-Python wheel, at the version requirements.txt pins. Nothing in this job runs it.
       # Scope and settings live in mypy.ini at the repo root.
       - name: Install pinned mypy
         id: mypy-install
@@ -179,6 +181,7 @@ jobs:
             'mypy-extensions==1.1.0 --hash=sha256:1be4cccdb0f2482337c4743e60421de3a356cd97508abadd57d47403e94f5505' \
             'pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189' \
             'typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8' \
+            'psycopg==3.3.4 --hash=sha256:b6bbc25ccf05c8fad3b061d9db2ef0909a555171b84b07f29458a447253d679a' \
             >"${RUNNER_TEMP}/mypy-requirements.txt"
           "${venv}/bin/python" -m pip install --disable-pip-version-check --no-deps \
             --only-binary=:all: --require-hashes -r "${RUNNER_TEMP}/mypy-requirements.txt"
