@@ -108,7 +108,6 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     SpawnFacts,
     Window,
     WindowCount,
-    WindowStarts,
     get_floor_verdict,
     get_follow_up_counts as get_follow_up_counts,
     get_overran_gaps,
@@ -567,6 +566,20 @@ for _scripts_dir in (_PG_SCRIPTS_DIR, _REPO_SCRIPTS_DIR):
 # It is imported here, after the hooks and scripts directories are pinned above, because
 # its own imports resolve through them.
 from daemon_cycle_parts import pg_access  # noqa: E402 — hooks and scripts dirs pinned above
+
+# Parts that read pg_access are imported here, after it, for the reason given above.
+from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_latest_aa_start,
+    _read_aa_invalidation,
+    _get_aa_invalidation_key,
+    _write_aa_restart,
+    _read_aa_verdict_days,
+    _read_aa_spawns,
+    _read_aa_join_counts,
+    _read_aa_spool_closes,
+    _write_instrument_verdict,
+    _write_aa_row,
+)
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
@@ -7997,22 +8010,6 @@ class AaSource(NamedTuple):
     agents_dir: Path
 
 
-def _read_latest_aa_start() -> AaStart | None:
-    """The latest aa-start row → AaStart; None when no A/A was ever started. Raises on a PG fault."""
-    params = {
-        "start": pg_access.TRIAL_LEDGER.EVENT.AA_START,
-        "result": pg_access.TRIAL_LEDGER.EVENT.AA_RESULT,
-        "result_prefix": f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:",
-        "invalidation": pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-        "invalidation_prefix": f"{pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION}:",
-        "fingerprinted": [pg_access.TRIAL_LEDGER.EVENT.AA_START, pg_access.TRIAL_LEDGER.EVENT.AA_RESTART],
-    }
-    with pg_access._pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.LATEST_START, params)
-        row = cur.fetchone()
-    return None if row is None else AaStart(*row)
-
-
 def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
     """--aa-start: open an A/A on the installed fingerprint and write each roster agent its
     canary → 0; refused with a named reason and nothing written → ExitCode.AA_START_REFUSED."""
@@ -8181,24 +8178,6 @@ def _report_aa_invalidation(start_id: int) -> int:
         "nothing written\n"
     )
     return 0
-
-
-def _read_aa_invalidation(start_id: int) -> tuple[bool, str | None]:
-    """(an aa-start row carries the id, its invalidation's cause | None). Raises on a PG fault."""
-    params = {
-        "start": pg_access.TRIAL_LEDGER.EVENT.AA_START,
-        "start_id": start_id,
-        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-        "dedupe_key": _get_aa_invalidation_key(start_id),
-    }
-    with pg_access._pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.INVALIDATION, params)
-        is_started, cause = cur.fetchone()
-    return bool(is_started), cause
-
-
-def _get_aa_invalidation_key(start_id: int) -> str:
-    return f"{pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION}:{start_id}"
 
 
 def _refuse_aa_invalidation(reason: str, detail: str) -> int:
@@ -8649,12 +8628,6 @@ def _get_aa_restart(latest: AaStart) -> AaRestart | None:
     return AaRestart(AA.RESTART_REASON.CHANGED, fingerprint)
 
 
-def _write_aa_restart(start_id: int, restart: AaRestart, cycle_date: str) -> None:
-    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
-    payload = {"start_id": start_id, **restart._asdict()}
-    _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESTART, payload, dedupe_key)
-
-
 def _evaluate_aa(latest: AaStart, source: AaSource) -> bool:
     """Write the result once the window has ended → True when it landed; an evidence fault WARNs
     and waits for a later cycle."""
@@ -8715,74 +8688,10 @@ def _read_aa_extension(latest: AaStart) -> bool:
     return is_extended
 
 
-def _read_aa_verdict_days(start_id: int) -> int | None:
-    """The window days the start's instrument verdict landed at; None before it lands. Raises on a
-    PG fault."""
-    params = {
-        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
-        "dedupe_key": _get_aa_verdict_key(start_id),
-    }
-    with pg_access._pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.VERDICT_DAYS, params)
-        row = cur.fetchone()
-    return None if row is None else row[0]
-
-
-def _get_aa_verdict_key(start_id: int) -> str:
-    return f"{pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT}:{start_id}"
-
-
 def _get_aa_extension_key(latest: AaStart) -> str:
     """Keyed on the window's salt: a restart opens a window that may extend again."""
     event = pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
     return f"{event}:{latest.id}:{INSTRUMENT.VERDICT.EXTEND}:{latest.salt_id}"
-
-
-def _read_aa_spawns(
-    roster: frozenset[str], names: list[str], start: datetime, now: datetime
-) -> dict[str, list[SpawnFacts]]:
-    """Each roster stem's spawns started in [start, now), MANIFEST aliases folded onto the stem."""
-    _, spawns_by_type = pg_access._pg_read_spawn_facts(
-        names, PairWindows(WindowStarts(start, start, start), now)
-    )
-    spawns: dict[str, list[SpawnFacts]] = defaultdict(list)
-    for agent_type, agent_spawns in spawns_by_type.items():
-        stem = (
-            agent_type
-            if agent_type in roster
-            else _get_roster_alias(agent_type, roster)
-        )
-        if stem is not None:
-            spawns[stem].extend(
-                spawn for spawn in agent_spawns if spawn.started_at >= start
-            )
-    return spawns
-
-
-def _read_aa_join_counts(names: list[str], window: AaWindow) -> tuple[int, int]:
-    """(roster outcomes recorded in the window, those that join their spawn). Raises on a PG fault."""
-    params = {"agents": names, "start": window.start, "end": window.end}
-    with pg_access._pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.JOIN_COVERAGE, params)
-        outcomes, joined = cur.fetchone()
-    return outcomes, joined
-
-
-def _read_aa_spool_closes(
-    start: datetime,
-) -> dict[str, tuple[int | None, int | None]] | None:
-    """Spool → (lines read, lines without a row) per close recorded from start; None on a schema
-    without the count columns. Raises on any other PG fault."""
-    params = {"event": MANIFEST_SPOOL_CLOSED_EVAL_RESULT, "start": start}
-    try:
-        with pg_access._pg_connect() as conn, conn.cursor() as cur:
-            cur.execute(AA.SQL.SPOOL_CLOSES, params)
-            rows = cur.fetchall()
-    except Exception as exc:
-        if getattr(exc, "sqlstate", None) != AA.UNDEFINED_COLUMN_SQLSTATE:
-            raise
-        return None
-    return {spool: (lines_read, lost) for spool, lines_read, lost in rows}
 
 
 def _write_aa_result(
@@ -8995,19 +8904,6 @@ def _write_aa_extension(latest: AaStart, payload: dict) -> None:
         )
 
 
-def _write_instrument_verdict(start_id: int, payload: dict) -> bool:
-    """The D1 verdict row (a taken key = written earlier); False after a WARNed fault, the result
-    deferred."""
-    event = pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
-    if _write_aa_row(event, payload, _get_aa_verdict_key(start_id)) is None:
-        _warn_aa(
-            f"A/A {start_id} instrument verdict not written",
-            "aa-result deferred to a later cycle",
-        )
-        return False
-    return True
-
-
 def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, float]:
     """agent → the design effect at which the shipped power check's projection meets its bound.
 
@@ -9196,21 +9092,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def _write_aa_row(
-    event: str, payload: dict, dedupe_key: str, *, agent: str | None = None
-) -> int | None:
-    """Rows landed (0 = key taken or ledger absent); None after a WARNed fault."""
-    try:
-        return pg_access._pg_write_trial_ledger_row(
-            event, pg_access.TRIAL_LEDGER.ACTOR.AA, payload, agent=agent, dedupe_key=dedupe_key
-        )
-    except Exception as exc:  # noqa: BLE001 — a ledger write fault never fails the cycle
-        _warn_aa(
-            f"{dedupe_key} not written: {_describe_fault(exc)}", "the cycle continues"
-        )
-        return None
 
 
 def classify_failure_rationale(rationale: str) -> str:
