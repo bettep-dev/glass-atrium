@@ -8,7 +8,7 @@ Split out of daemon_cycle.py, which imports the names it calls from here. The da
 `ga_paths` in hooks/, which daemon_cycle.py puts on sys.path before it imports any part; imported
 by itself, this part needs the hooks directory there. Nothing here reads a daemon_cycle global: a
 test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. Writing a
-canary file (the signed body, the clock) and the A/A void stay in daemon_cycle.py.
+canary file (the signed body, the clock) stays in daemon_cycle.py; the A/A void is in aa_void.py.
 """
 
 from __future__ import annotations
