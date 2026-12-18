@@ -861,3 +861,37 @@ serve_pg_socket() {
   socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
   [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
 }
+
+# log_dir_call ROOT function [args] — a log-dir reader in a bare environment: HOME in the work dir,
+# GA_DATA_ROOT set to ROOT (empty = no override).
+log_dir_call() {
+  local root="$1"
+  shift
+  run env -i PATH="/usr/bin:/bin" HOME="${WORK}/home" GA_DATA_ROOT="${root}" bash -c '
+    source "$1"
+    shift
+    "$@"
+  ' _ "${REAL_LIB}" "$@"
+}
+
+@test "daemon log dir: logs under this process's runtime root, the override honoured" {
+  log_dir_call "" atrium_daemon_log_dir
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/home/.glass-atrium/logs" ]]
+  log_dir_call "${WORK}/state" atrium_daemon_log_dir
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/state/logs" ]]
+}
+
+@test "daemon log dir of a home: that home's default runtime root, whatever the override says" {
+  log_dir_call "${WORK}/state" atrium_daemon_log_dir_of_home "${WORK}/other"
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/other/.glass-atrium/logs" ]]
+}
+
+@test "daemon log dir: a job with no override reads the dir its unit was rendered with" {
+  # the renderers and the installer name the dir from a home; the rotation job reads its own
+  # environment, which carries no override: the two readers must give one path
+  local rendered
+  log_dir_call "" atrium_daemon_log_dir_of_home "${WORK}/home"
+  rendered="${output}"
+  log_dir_call "" atrium_daemon_log_dir
+  [[ "${status}" -eq 0 && -n "${rendered}" && "${output}" == "${rendered}" ]]
+}

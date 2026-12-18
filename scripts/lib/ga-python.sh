@@ -25,7 +25,7 @@ ga_python_venv_dir() {
 # gone is not executable, so an environment that lost its base interpreter reads as absent.
 ga_python_bin() {
   local py
-  py="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/venv/bin/python3"
+  py="$(ga_python_venv_dir)/bin/python3"
   if [[ -f "${py}" && -x "${py}" ]]; then
     printf '%s\n' "${py}"
   else

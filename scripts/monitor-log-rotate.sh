@@ -42,6 +42,14 @@ if [[ ! -r "${PATH_GUARD}" ]]; then
 fi
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${PATH_GUARD}" || exit 1
+# The config accessors name the daemons' log directory (atrium_daemon_log_dir), checked the same way.
+readonly ATRIUM_CONFIG_LIB="${SELF_DIR}/lib/atrium-config.sh"
+if [[ ! -r "${ATRIUM_CONFIG_LIB}" ]]; then
+  printf 'monitor-log-rotate: FATAL: cannot source the config accessors %s\n' "${ATRIUM_CONFIG_LIB}" >&2
+  exit 1
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/atrium-config.sh
+source "${ATRIUM_CONFIG_LIB}" || exit 1
 
 readonly LOG_ROOT="${HOME}/.claude/logs"
 # Second sink (legacy): launch agents rendered before the log move wrote their
@@ -62,7 +70,8 @@ glass-atrium-update-oneshot.log"
 # to out of /tmp. A pre-move copy still sitting in /tmp is archived here once (only a
 # regular file this user owns; a symlink or a foreign file is left alone) and removed —
 # nothing holds those two open, so removing them orphans no fd.
-readonly DATA_LOG_ROOT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
+DATA_LOG_ROOT="$(atrium_daemon_log_dir)"
+readonly DATA_LOG_ROOT
 readonly DATA_LOG_NAMES="wiki-daemon-loop.log
 autoagent-status-backfill.log"
 # The launchd sinks' current home (render-launchd-plists.sh -> DATA_LOG_DIR, update.sh's one-shot):
