@@ -1785,7 +1785,7 @@
     "hooks/test/orchestrator-skill-schema-example.bats": "63537f25de82dc7c6aa6dca4b304b11b4dad353a06fb30d3b833efbd144a64c9",
     "hooks/test/pipe-drain.bats": "281922f34afdac484330fddd8652e093465e0a2549fb4a1458d0d67d11ac20e2",
     "hooks/test/post-edit-format.bats": "82aaa86102c1bdef7c24c4c444c77cae4b438c523e7d9b6f292751ac6e089b6f",
-    "hooks/test/post-edit-typecheck-fallback.bats": "06e5e665756ca019335d881b97d1d46abcc6909fc2d670eaed24ccbb24ae7d5a",
+    "hooks/test/post-edit-typecheck-fallback.bats": "aaee28eb334abc76ec55e9a9ba459e4fffe600e8ce20b5ff1531c0bb9272c88a",
     "hooks/test/post-edit-typecheck-trust.bats": "bf25ac13f24f20ea1b9f6110e245b04112cd37fca98b76afc6ba32409d4088b2",
     "hooks/test/pre-compact-bounded-scan.bats": "bc7e8eec769d6d38310227f305a762e5f23080f5781eaf93a41d80496c003bf7",
     "hooks/test/pre-compact-db-source.bats": "3762d7052f47185c3dba3009e7ee2d9b9f333274998d467be9f8da6ad5b97595",
