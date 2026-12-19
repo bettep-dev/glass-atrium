@@ -1,6 +1,7 @@
 """The diff shape gate: why a diff is not a plain text edit of one target file, read from the
 diff's own header lines and from what `git apply --numstat --summary` says about it. A diff git
-cannot parse gets no verdict here; the applicability gate owns that.
+cannot parse gets no verdict here; the applicability gate owns that. A git that does not run
+is a violation, not a diff git cannot parse.
 
 Split out of daemon_cycle.py, which imports the gate from here. The header and summary tables it
 matches against live in diff_scans.py. Nothing here reads a daemon_cycle global: a test's patch
@@ -17,6 +18,23 @@ from daemon_cycle_parts.diff_scans import (
 )
 
 
+def _get_git_failure() -> str | None:
+    """Why git itself does not run here, else None (git runs; it could not parse the diff)."""
+    try:
+        probe = subprocess.run(  # nosec — list form, no shell=True
+            ["git", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"git --version failed to run: {type(exc).__name__}"
+    if probe.returncode != 0:
+        return f"git --version exited {probe.returncode}"
+    return None
+
+
 def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
     """Why ``diff`` is not a plain text edit of ``target_name`` alone, else None.
 
@@ -31,7 +49,8 @@ def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
        structural summary line. The diff is read as written and, when that
        fails to parse, with ``--recount`` as the apply step reads it. A diff
        neither reading can parse is not a violation here — the applicability
-       gate owns parseability and its repair ladder.
+       gate owns parseability and its repair ladder — as long as git itself
+       runs: when ``git --version`` fails too, that is the violation.
     """
     for line in diff.splitlines():
         if line.startswith(_FORBIDDEN_DIFF_HEADER_PREFIXES):
@@ -57,7 +76,9 @@ def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
         if result.returncode == 0:
             break
     if result is None or result.returncode != 0:
-        return None
+        # Neither reading parsed. A git that does not run at all ends here too,
+        # and that is not "no violation": every diff would pass this gate.
+        return _get_git_failure()
     paths: list[str] = []
     for line in result.stdout.splitlines():
         stripped = line.strip()

@@ -20,6 +20,7 @@ import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 for _p in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent"):
@@ -117,6 +118,22 @@ class DiffShapeGateTest(unittest.TestCase):
     def test_a_second_text_file_is_rejected(self) -> None:
         diff = _HUNK + "--- a/other.md\n+++ b/other.md\n@@ -4 +4 @@\n-safe body\n+evil\n"
         self.assertIsNotNone(dc._get_diff_shape_violation(diff, _TARGET))
+
+    def test_a_diff_git_cannot_parse_gets_no_verdict_while_git_runs(self) -> None:
+        self.assertIsNone(dc._get_diff_shape_violation("not a diff\n", _TARGET))
+
+    def test_a_git_that_does_not_run_is_a_violation_for_every_diff(self) -> None:
+        stub_dir = Path(self._tmp.name) / "bin"
+        stub_dir.mkdir()
+        stub = stub_dir / "git"
+        stub.write_text("#!/bin/sh\necho 'no developer tools' >&2\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        rows = {"a plain edit": _HUNK, "a text git cannot parse": "not a diff\n"}
+        for name, diff in rows.items():
+            with self.subTest(name), mock.patch.dict(os.environ, {"PATH": str(stub_dir)}):
+                self.assertEqual(
+                    dc._get_diff_shape_violation(diff, _TARGET), "git --version exited 1"
+                )
 
     def test_wrong_hunk_counts_do_not_skip_the_verdict(self) -> None:
         """The apply recounts hunks, so the gate reads the diff recounted too."""
