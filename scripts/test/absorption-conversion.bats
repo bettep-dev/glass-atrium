@@ -247,6 +247,7 @@ make_wiki_sandbox() {
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
   cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${SANDBOX}/lib/ga-python.sh"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   # The compile script sources the envelope parser unconditionally at load time, so the sandbox
   # needs it even for fixtures that abort long before the model call (pin F2).

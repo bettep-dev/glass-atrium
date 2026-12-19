@@ -208,13 +208,15 @@ WIKI_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 WIKI_RUN_DATE="$(date -u +%Y-%m-%d)"
 PG_HELPER="$WIKI_COMPILE_SELF_DIR/_pg_dual_write_daemon.py"
 # The helper imports psycopg: it starts under the install's pinned environment when there is one,
-# else under python3 (lib/ga-python.sh).
-PG_PYTHON="python3"
-if [[ -r "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-  . "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh"
-  PG_PYTHON="$(ga_python_bin)"
+# else under python3 (lib/ga-python.sh, which ships beside this script; readability checked first
+# so its absence is a named line, not a bare failed source).
+if [[ ! -r "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" ]]; then
+  echo "[wiki-daily-compile] FATAL: cannot source the interpreter resolver $WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" >&2
+  exit 1
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+. "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh"
+PG_PYTHON="$(ga_python_bin)"
 
 # 0. Concurrency guard (wiki-lock) + the single teardown path.
 # Bash traps REPLACE rather than stack (pin P2): a second `trap ... EXIT` for the private run dir
