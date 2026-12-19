@@ -732,15 +732,19 @@ hook_approval_port() {
 # line, in HOOK_PROJECT_TOOLS_TRUST. The list is read under the port pin's conditions (a regular file
 # this user owns that group and others cannot write); the delegation gate refuses agent writes to it
 # and block-owner-impersonation.sh refuses shell commands that name it.
-# Args: $1=project root · returns 0 when trusted.
+# Args: $1=project root · returns 0 when trusted, 1 when not (no list, or the root is not in it),
+# 2 when a list is there but not read (HOOK_PROJECT_TOOLS_LIST_RULE names the shape that is read).
 HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
+# shellcheck disable=SC2034  # read by the post-edit hooks that source this file
+HOOK_PROJECT_TOOLS_LIST_RULE="a regular file, not a link, that you own and that group and others cannot write"
 hook_project_tools_trusted() {
   local root="${1:-}" phys line
   [[ -n "${root}" && -d "${root}" ]] || return 1
   [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
   phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
-  # shellcheck disable=SC2310  # predicate: status 1 is the not-trusted answer
-  hook_owner_only_file "${HOOK_PROJECT_TOOLS_TRUST}" && [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  [[ -e "${HOOK_PROJECT_TOOLS_TRUST}" || -L "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  # shellcheck disable=SC2310  # predicate: status 1 is the list-not-read answer
+  hook_owner_only_file "${HOOK_PROJECT_TOOLS_TRUST}" && [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 2
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
   done <"${HOOK_PROJECT_TOOLS_TRUST}"

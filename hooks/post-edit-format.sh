@@ -34,7 +34,15 @@ esac
 
 PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
-hook_project_tools_trusted "${PROJECT_ROOT}" || exit 0
+# An unlisted project is the usual case and skips without a word; a list that is there but not
+# read is a setup fault the user cannot see otherwise, so that skip says why.
+TRUST_STATUS=0
+hook_project_tools_trusted "${PROJECT_ROOT}" || TRUST_STATUS=$?
+if ((TRUST_STATUS == 2)); then
+  printf '[post-edit-format] skipped: %s is not read: it must be %s (or set GA_HOOK_PROJECT_TOOLS=1)\n' \
+    "${HOOK_PROJECT_TOOLS_TRUST}" "${HOOK_PROJECT_TOOLS_LIST_RULE}" >&2
+fi
+((TRUST_STATUS == 0)) || exit 0
 
 # Run the project-local formatter binary directly when present, else npx.
 # $1 = node_modules/.bin path · $2 = npx package spec · rest = formatter args.
