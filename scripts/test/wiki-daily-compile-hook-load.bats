@@ -63,6 +63,7 @@ make_sandbox() {
   cp "${WIKI_SCRIPT}" "${SANDBOX}/wiki-daily-compile.sh"
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
+  cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
   cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
@@ -134,7 +135,8 @@ SH
   printf '# wiki curator (sandbox fixture)\n' >"${HOME}/.claude/agents/glass-atrium-wiki-curator.md"
   local proj="-${HOME#/}"
   proj="${proj//\//-}"
-  WIKI_LOG_DIR="${HOME}/.claude-work/projects/${proj}/memory/traces"
+  unset CLAUDE_CONFIG_DIR
+  WIKI_LOG_DIR="${HOME}/.claude/projects/${proj}/memory/traces"
 
   export WIKI_ROOT="${WORK}/wiki"
   RAW_DIR="${WIKI_ROOT}/raw"
