@@ -190,6 +190,21 @@ probe_git_usable() {
   exit "${TOOLCHAIN_PRECONDITION_RC}"
 }
 
+# probe_test_python — exit TOOLCHAIN_PRECONDITION_RC unless python3 is 3.11 or newer. The test
+# modules use 3.11 names (`datetime.UTC`, `zip(strict=True)`; ruff.toml checks them as py311),
+# while the daemon itself runs on an install's python3 3.9. On such a python3 the unittest
+# stages fail at import, which reads as a red suite rather than an interpreter below the
+# tests' floor. Called from main's preflight block, like probe_git_usable.
+probe_test_python() {
+  local version=""
+  if version="$(python3 -I -S -c 'import sys; print("%d.%d" % sys.version_info[:2]); raise SystemExit(sys.version_info < (3, 11))' 2>/dev/null)"; then
+    return 0
+  fi
+  printf 'run-bats-parallel: toolchain precondition FAILED (rc %s) — the test suites need Python 3.11 or newer and python3 (%s) is %s, so the suite never ran; this is NOT a red suite\n' \
+    "${TOOLCHAIN_PRECONDITION_RC}" "$(command -v python3)" "${version:-of an unreadable version}" >&2
+  exit "${TOOLCHAIN_PRECONDITION_RC}"
+}
+
 # raise_open_file_limit — lift the soft open-file limit to the hard limit, capped at
 # kern.maxfilesperproc where sysctl reports it, so stage 1's --jobs fan-out does not run
 # out of descriptors. A soft limit already at or above that target is kept, never lowered.
@@ -243,6 +258,7 @@ main() {
   # Presence is not usability, and the three checks above only answer presence. Probed
   # in the same block so a toolchain verdict is reached before any stage costs time.
   probe_git_usable
+  probe_test_python
   raise_open_file_limit
 
   # macOS ships no nproc (GNU coreutils only); sysctl hw.ncpu is the BSD core source.

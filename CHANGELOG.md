@@ -261,6 +261,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The suite runner (`scripts/run-bats-parallel.sh`) stops before the first
+  stage, with a line that names the version, when `python3` is older than the
+  3.11 the test modules need. It used to fail inside the unittest stages,
+  which read as a failing suite.
 - The Workflow template-literal lint says so when its scanner could not run:
   one stderr line names the scanner's exit status and that the script was
   not linted. The hook still exits 0 in that case; before, a lint that did
