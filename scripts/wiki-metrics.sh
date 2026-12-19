@@ -20,10 +20,12 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Claude-Code project-dir cwd encoding: $HOME with '/' -> '-' (leading '-').
-proj_dir="-${HOME#/}"
-proj_dir="${proj_dir//\//-}"
-readonly TRACE_DIR="${HOME}/.claude-work/projects/${proj_dir}/memory/traces"
+# The trace logs wiki-daily-compile.sh writes: traces/ under Claude Code's project memory dir,
+# named by the same helper the writer calls.
+# shellcheck source-path=SCRIPTDIR source=lib/claude-memory-dir.sh
+source "${SCRIPT_DIR}/lib/claude-memory-dir.sh"
+TRACE_DIR="$(ga_get_claude_memory_dir)/traces"
+readonly TRACE_DIR
 # WIKI_ROOT: single source of truth for the wiki data root. Default = the
 # glass-atrium store; WIKI_ROOT env overrides for tests / alternate roots.
 WIKI_ROOT="${WIKI_ROOT:-${HOME}/.glass-atrium/wiki}"
@@ -89,8 +91,8 @@ select_logs() {
   if (( LAST > 0 )) && (( ${#all[@]} > LAST )); then
     local start=$(( ${#all[@]} - LAST ))
     printf '%s\n' "${all[@]:${start}}"
-  else
-    (( ${#all[@]} > 0 )) && printf '%s\n' "${all[@]}"
+  elif (( ${#all[@]} > 0 )); then
+    printf '%s\n' "${all[@]}"
   fi
 }
 
@@ -326,7 +328,7 @@ main() {
   logs="$(select_logs)"
 
   if [[ -z "${logs}" ]]; then
-    log "No trace logs found — run wiki-daily-compile first."
+    log "No trace logs found in ${TRACE_DIR} — run wiki-daily-compile first (it writes under the same CLAUDE_CONFIG_DIR)."
     printf 'No data (trace logs missing). Run wiki-daily-compile then retry.\n'
     parsed="0 0 0 0"
   else

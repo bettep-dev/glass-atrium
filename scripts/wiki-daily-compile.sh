@@ -119,6 +119,8 @@ PG_DROP_TAG="wiki-daily-compile"
 # would execute with WIKI_COMPILE_SELF_DIR unset (pin F1).
 # shellcheck source=lib/wiki-envelope.sh
 . "$WIKI_COMPILE_SELF_DIR/lib/wiki-envelope.sh"
+# shellcheck source=lib/claude-memory-dir.sh
+. "$WIKI_COMPILE_SELF_DIR/lib/claude-memory-dir.sh"
 # ga_guard_path, the gate on every removal below, arrives with pg-report-drop.sh and wiki-envelope.sh.
 
 # claude CLI resolution: WIKI_COMPILE_CLAUDE_BIN (Bats stub override) →
@@ -183,10 +185,9 @@ WIKI_PROMPT_MAX_BYTES=600000
 NOTES_DIR="$WIKI_ROOT/notes"
 # Batch skip record — outside master-index.md, which wiki-sync regenerates from wiki.sqlite alone.
 SKIP_RECORD="$WIKI_ROOT/index/compile-skips.tsv"
-# Claude-Code project-dir cwd encoding: $HOME with '/' -> '-' (leading '-').
-PROJ_DIR="-${HOME#/}"
-PROJ_DIR="${PROJ_DIR//\//-}"
-LOG_DIR="$HOME/.claude-work/projects/$PROJ_DIR/memory/traces"
+# Trace logs go to traces/ under Claude Code's project memory dir (ga_get_claude_memory_dir:
+# CLAUDE_CONFIG_DIR when set, else ~/.claude); wiki-metrics.sh reads them through the same helper.
+LOG_DIR="$(ga_get_claude_memory_dir)/traces"
 # UTC date keys the LOG_FILE so its date component matches the daemon_runs
 # run_date (the daemon keys UTC) — one (run_date, daemon_name) row per cycle.
 LOG_FILE="$LOG_DIR/wiki-compile-$(date -u +%Y-%m-%d).log"

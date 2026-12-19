@@ -60,6 +60,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The wiki compile trace logs moved: `wiki-daily-compile.sh` writes them, and
+  `wiki-metrics.sh` reads them, under `CLAUDE_CONFIG_DIR` when it is set and
+  `~/.claude` otherwise (`projects/<home>/memory/traces`), the directory the
+  progress files already use. Both used to name `~/.claude-work` whatever the
+  config directory was. Logs written before stay where they are: move
+  `~/.claude-work/projects/<home>/memory/traces/wiki-compile-*.log` to the new
+  directory to keep those days in the metrics.
 - The monitor loads its own client scripts as ES modules (`type="module"`,
   esbuild `--format=esm`). The app shell, the tweaks panel and every screen
   take each other's names by import, and take the health model and the price
@@ -261,6 +268,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- `wiki-metrics.sh` reports "no data" when its trace directory exists and
+  holds no log in the window. It used to exit 1 with no output. Its "no trace
+  logs" line now names the directory it read.
 - The suite runner (`scripts/run-bats-parallel.sh`) stops before the first
   stage, with a line that names the version, when `python3` is older than the
   3.11 the test modules need. It used to fail inside the unittest stages,
