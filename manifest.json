@@ -1594,7 +1594,7 @@
     "hooks/dispatch-posttooluse.sh": "54b1759792269b3ef124a57d5b3c7787b156d41d9ebbdcd6f3b442a27b9c9f16",
     "hooks/dispatch-pretooluse.sh": "4a5579010e5b53b594a2e2e7bc75d5b4afcb9c715162f4bba106756a97a5855e",
     "hooks/enforce-commit-guard.sh": "6c1f742854b6e3664acf3cb02cad9229cd76c09cf1169ffb2384241a919fe8c4",
-    "hooks/enforce-delegation.sh": "a92a63a3488e7dc0d65cf49f016381cc698e9e2c1193ca2170f06a96f5451cda",
+    "hooks/enforce-delegation.sh": "3b5dad1e1b00869fcb7670d2407c5d2ffbb5f99aca012c715c8aaacc7e759f5a",
     "hooks/enforce-verification-gate.sh": "f3ad74f8c36afaf647e8b7c2e8b657c5c177269d7e8d26688d1b9a4c01667179",
     "hooks/enforce-workflow-verify-stage.sh": "fca3054e46956721e6679f6d7e230f040891771b508a6495f385d936ddb33a33",
     "hooks/ga_paths.py": "605029dc9143dbc17e0e3e2515d8dbbd6b49b2eeab63de059a7e389cdae76b16",

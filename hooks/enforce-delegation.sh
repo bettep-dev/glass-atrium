@@ -87,8 +87,15 @@ esac
 # The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
 # guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
 # caller's real one. A subshell failure still exits that subshell, and its caller answers it.
-# The record is best effort (|| true): the exit 2 is what blocks.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Retry the edit; if it blocks again, ask the user to check the hook environment" "{}" || true; exit 2; fi' ERR
+# The record is best effort (|| true): the exit 2 is what blocks. Its suggestion is read when the
+# trap fires, so step 5 can name delegation once the caller is known.
+INTERNAL_ERROR_SUGGESTION="Retry the edit; if it blocks again, ask the user to check the hook environment"
+block_on_internal_error() {
+  emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" \
+    "${INTERNAL_ERROR_SUGGESTION}" "{}" || true
+  exit 2
+}
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
 
 # 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
 #    allowance is honoured in step 5a, once the physical path is known, and only when that physical
@@ -346,7 +353,7 @@ fi
 # 5. Orchestrator write → block a sensitive target; anything else is direct work.
 #    The fail-closed trap set before step 2 keeps acting; the caller is known to be the orchestrator
 #    from here, so the record's suggestion names delegation.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}" || true; exit 2; fi' ERR
+INTERNAL_ERROR_SUGGESTION="Delegate the edit to a sub-agent"
 
 # 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
 #    may not write them directly.
