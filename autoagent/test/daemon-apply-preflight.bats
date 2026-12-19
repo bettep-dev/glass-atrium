@@ -120,6 +120,7 @@ make_sandbox() {
   cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${REAL}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${REAL}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${REAL}/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${REAL}/scripts/lib/ga-python.sh"
   SANDBOX_SCRIPT="${REAL}/autoagent/daemon-apply.sh"
   if [[ "${want_roots}" == "roots" ]]; then
     mkdir -p -- "${REAL}/test" "${REAL}/hooks/test" \

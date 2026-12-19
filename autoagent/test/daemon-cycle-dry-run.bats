@@ -25,6 +25,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent/archive" "${WORK}/bin" "${REPORTS}"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
+  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
   # existence only: the driver checks these files, the python stub never reads them
   : >"${WORK}/real/autoagent/daemon_cycle.py"
   : >"${FAKE_HOME}/.glass-atrium/hooks/learning-aggregator.py"
