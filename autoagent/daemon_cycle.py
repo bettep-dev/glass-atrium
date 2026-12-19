@@ -308,7 +308,6 @@ from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned a
     _get_look_decision,
     _get_recorded_harm_stop,
     _get_follow_up_arms,
-    _is_break_even_map,
     get_spawn_arm,
 )
 from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
@@ -580,6 +579,8 @@ from daemon_cycle_parts.aa_instrument import (  # noqa: E402 — hooks and scrip
     INSTRUMENT,
     _read_aa_extension,
     _write_aa_extension,
+    _read_reference_break_evens,
+    get_instrument_verdict,
 )
 from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
     _pg_read_open_trials,
@@ -621,6 +622,12 @@ from daemon_cycle_parts.trial_voids import (  # noqa: E402 — hooks and scripts
     _void_invalidated_trial,
     _void_unstarted_trial,
     _get_graduating_agents,
+)
+from daemon_cycle_parts.aa_refusals import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _refuse_aa_start,
+    _refuse_unconfirmed_aa_invalidation,
+    _report_aa_invalidation,
+    _refuse_aa_invalidation,
 )
 
 # CLI binary — overridable for tests
@@ -7598,13 +7605,6 @@ def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str,
     return None
 
 
-def _refuse_aa_start(reason: str, detail: str) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-start refused: {reason} — {detail}; nothing written\n"
-    )
-    return ExitCode.AA_START_REFUSED
-
-
 def _start_first_aa(agents_dir: Path) -> None:
     """A writing cycle's start on a ledger holding no aa-start row, on start_aa's path. Refused →
     one WARN naming the AA.REFUSAL cause, nothing written — never an exit code or a raise."""
@@ -7653,15 +7653,6 @@ def invalidate_aa(start_id: int, cause: str, *, is_confirmed: bool = False) -> i
     return _write_aa_invalidation(start_id, cause, is_open=is_open)
 
 
-def _refuse_unconfirmed_aa_invalidation(start_id: int) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-invalidate refused: {AA.REFUSAL.OPEN_UNCONFIRMED} — A/A {start_id} "
-        "is the running A/A (its start reads as open), and invalidating it closes it "
-        "irreversibly; rerun with --confirm-open-aa to close it; nothing written\n"
-    )
-    return ExitCode.AA_INVALIDATION_UNCONFIRMED
-
-
 def _write_aa_invalidation(start_id: int, cause: str, *, is_open: bool) -> int:
     try:
         landed = pg_access._pg_write_trial_ledger_row(
@@ -7683,31 +7674,6 @@ def _write_aa_invalidation(start_id: int, cause: str, *, is_open: bool) -> int:
         "and its result sizes nothing\n"
     )
     return 0
-
-
-def _report_aa_invalidation(start_id: int) -> int:
-    """A write that landed nothing: the writer returns 0 for a taken key and for an absent table
-    alike → the recorded invalidation read back → 0; none → refused."""
-    try:
-        _, recorded = _read_aa_invalidation(start_id)
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
-    if recorded is None:
-        return _refuse_aa_invalidation(
-            AA.REFUSAL.LEDGER_UNWRITABLE, "the write landed no row and none reads back"
-        )
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: A/A {start_id} already invalidated (cause: {recorded!r}); "
-        "nothing written\n"
-    )
-    return 0
-
-
-def _refuse_aa_invalidation(reason: str, detail: str) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-invalidate refused: {reason} — {detail}; nothing written\n"
-    )
-    return ExitCode.AA_INVALIDATION_REFUSED
 
 
 def run_aa_stage(
@@ -8120,28 +8086,6 @@ def _get_instrument_verdict_payload(
     }
 
 
-def _read_reference_break_evens() -> dict[str, float] | None:
-    """agent → the owner's D1 break-even from this install's local file; None when the file is
-    absent (INFO) or unreadable / not an agent → number object (WARN) → no reference reading."""
-    path = ga_paths.get_data_root().joinpath(*INSTRUMENT.BREAK_EVEN.REFERENCE_SEGMENTS)
-    scope = "verdict on the recomputed break-even alone"
-    try:
-        body = json.loads(path.read_bytes().decode("utf-8"))
-    except FileNotFoundError:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: A/A instrument reference absent at {path}; {scope}\n"
-        )
-        return None
-    # ValueError spans JSONDecodeError, UnicodeError and the int digit limit; RecursionError = depth
-    except (OSError, ValueError, RecursionError) as exc:
-        _warn_aa(f"instrument reference unreadable at {path}: {_describe_fault(exc)}", scope)
-        return None
-    if not _is_break_even_map(body):
-        _warn_aa(f"instrument reference at {path} is not an agent → number object", scope)
-        return None
-    return {agent: float(value) for agent, value in body.items()}
-
-
 def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, float]:
     """agent → the design effect at which the shipped power check's projection meets its bound.
 
@@ -8212,21 +8156,6 @@ def _get_instrument_agents(
         for agent in sorted(readings)
         if agent in break_evens and readings[agent].lower is not None
     ]
-
-
-def get_instrument_verdict(
-    recomputed: str, reference: str | None, *, window_days: int, extended_days: int
-) -> str:
-    """The D1 verdict: the readings on both break-evens agree → that reading, a straddle extending
-    once; disagreeing readings, a straddle after the extension or nothing decidable → owner relay.
-    reference None = no owner file on this install → the recomputed reading decides alone."""
-    if reference is not None and recomputed != reference:
-        return INSTRUMENT.VERDICT.RELAY
-    if recomputed in (INSTRUMENT.READING.HOLDS, INSTRUMENT.READING.SWITCH):
-        return recomputed
-    if recomputed == INSTRUMENT.READING.STRADDLE and window_days < extended_days:
-        return INSTRUMENT.VERDICT.EXTEND
-    return INSTRUMENT.VERDICT.RELAY
 
 
 def _get_aa_arm_criteria(
