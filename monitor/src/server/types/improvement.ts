@@ -302,7 +302,8 @@ export interface ImprovementProseOnlyAddSummary {
 // this shape exists to prevent:
 //   1. lifecycle_count — superseded by a fresher same-agent proposal or refused by a parked
 //      covering pattern, terminated by the cycle rather than judged
-//      (daemon_cycle.py supersede_prior_pending_for_agent / update_parked_proposal_status).
+//      (daemon_cycle.py supersede_prior_pending_for_agent / daemon_cycle_parts/parked_guard.py
+//      update_parked_proposal_status).
 //   2. infra_count     — every other unadjudicated row, whatever its model status, plus a
 //      rejected row whose model call yielded no usable diff (quota-limit / transient /
 //      auth, and any other non-'ok' status including a NULL one, which the daemon's own

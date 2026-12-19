@@ -23,6 +23,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _SCHEMA_PRISMA = "monitor/prisma/schema.prisma"
 _APPLY_SH = "autoagent/daemon-apply.sh"
 _CYCLE_PY = "autoagent/daemon_cycle.py"
+_PARKED_GUARD_PY = "autoagent/daemon_cycle_parts/parked_guard.py"
 _REJECT_TS = "monitor/src/server/improvement/reject.ts"
 
 TERMINAL = "terminal"
@@ -72,7 +73,7 @@ STATUS_DISPOSITIONS = {
             Site(
                 "parked-guard reject",
                 "python",
-                _CYCLE_PY,
+                _PARKED_GUARD_PY,
                 "update_parked_proposal_status",
                 SELECTED,
             ),

@@ -25,7 +25,7 @@ const REJECT_BUCKET_QUALITY = "quality";
 // from other non-verdict rows, whether it carries 'rejected' or 'unadjudicated'.
 const SUPERSEDE_RATIONALE_LIKE = "superseded by fresher per-agent proposal%";
 
-// Head of daemon_cycle.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
+// Head of daemon_cycle_parts/parked_guard.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
 const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 
 // The daemon's own apply gate (is_apply_eligible_haiku_status / the daemon-apply
