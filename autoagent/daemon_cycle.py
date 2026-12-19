@@ -335,8 +335,6 @@ from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned ab
     _warn_unjudged,
     _warn_power_unchecked,
     _log_decided_trial_moves,
-    _log_invalidated_void,
-    _log_unstarted_void,
     _log_trial_filing,
     _warn_unbound,
 )
@@ -587,11 +585,11 @@ from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and script
     _pg_read_open_trials,
     _pg_read_held_trials,
     _write_power_pass_count,
-    _read_look_payloads,
+    _read_look_payloads as _read_look_payloads,
     _get_live_look_row,
     _write_shadow_row,
     _read_trial_canaries,
-    _read_invalidated_trial_keys,
+    _read_invalidated_trial_keys as _read_invalidated_trial_keys,
     _write_live_decision,
     _write_trial_start,
 )
@@ -616,6 +614,13 @@ from daemon_cycle_parts.manifest_binding import (  # noqa: E402 — hooks and sc
 )
 from daemon_cycle_parts.applied_recency import (  # noqa: E402 — hooks and scripts dirs pinned above
     _days_since_last_applied,
+)
+from daemon_cycle_parts.trial_voids import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_recorded_looks,
+    _get_split_open_trials,
+    _void_invalidated_trial,
+    _void_unstarted_trial,
+    _get_graduating_agents,
 )
 
 # CLI binary — overridable for tests
@@ -6563,18 +6568,6 @@ def _write_trial_decision(
         _write_horizon_decision(trial, counted)
 
 
-def _read_recorded_looks(canary: TrialCanary) -> dict[int, dict] | None:
-    """The trial's recorded look payloads by look number; None (WARN) on a fault."""
-    try:
-        return _read_look_payloads(canary.key)
-    except Exception as exc:  # noqa: BLE001 — a ledger read fault never fails the cycle
-        _warn_shadow(
-            f"trial {canary.key}: recorded looks unreadable: {_describe_fault(exc)}",
-            "no look for it this cycle",
-        )
-        return None
-
-
 def _write_trial_looks(
     trial: StartedTrial, counted: Sequence[ArmedSpawn], count: CountInputs
 ) -> bool:
@@ -7405,56 +7398,6 @@ def _get_trial_canaries() -> list[TrialCanary] | None:
         return None
 
 
-def _get_split_open_trials(trials: list[TrialCanary]) -> OpenTrials | None:
-    """`trials` split on their A/A start's invalidation; None when the invalidations are
-    unreadable, WARNed."""
-    invalidated = (
-        _get_invalidated_trial_keys(STAGE_AREA.TRIAL, "no trial canary written this cycle")
-        if trials
-        else frozenset()
-    )
-    if invalidated is None:
-        return None
-    return OpenTrials(
-        [trial for trial in trials if trial.key not in invalidated],
-        [trial for trial in trials if trial.key in invalidated],
-    )
-
-
-def _get_invalidated_trial_keys(area: str, scope: str) -> frozenset[str] | None:
-    """_read_invalidated_trial_keys; None, with a WARN naming that read under `area`, when it
-    faults."""
-    try:
-        return _read_invalidated_trial_keys()
-    except Exception as exc:  # noqa: BLE001 — a read fault holds the stage, never the cycle
-        _warn_stage(area, f"invalidated A/A starts unreadable: {_describe_fault(exc)}", scope)
-        return None
-
-
-def _void_invalidated_trial(trial: TrialCanary) -> None:
-    """Its void naming the invalidated A/A start; the file it holds removed whether or not the
-    row lands — a void the ledger refuses is written by the next writing cycle."""
-    start_id = trial.payload.get("aa_start_id")
-    void = {
-        "reason": LIVE_TRIAL.AA_INVALIDATED_REASON,
-        "agent": trial.agent,
-        "aa_start_id": start_id,
-    }
-    cause = f"trial {trial.key}: {trial.agent}'s A/A start {start_id} is invalidated"
-    try:
-        landed = _write_live_decision(trial.key, trial.agent, trial.pattern_id, {"void": void})
-    except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
-        _warn_trial(
-            f"{cause}, its void not recorded: {_describe_fault(exc)}",
-            "no canary written; the next writing cycle retries",
-        )
-    else:
-        _log_invalidated_void(trial, cause, landed)
-    path = _get_canary_path(trial.agent)
-    if path in _get_canary_files(STAGE_AREA.TRIAL):
-        _delete_canaries([path], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
-
-
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
     """Each open trial's stored delivered rows under the ingest's own rule; never raises.
 
@@ -7544,24 +7487,6 @@ def _is_unstarted_past_bound(trial: TrialCanary, *, is_judged: bool) -> bool:
         )
         return False
     return _get_utc_now() >= bound
-
-
-def _void_unstarted_trial(trial: TrialCanary) -> None:
-    """Its unstarted void decision row; the file it holds removed whether or not the row lands."""
-    payload = {"void": {"reason": LIVE_TRIAL.UNSTARTED_REASON, "agent": trial.agent}}
-    try:
-        landed = _write_live_decision(trial.key, trial.agent, trial.pattern_id, payload)
-    except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s unstarted void not recorded: "
-            f"{_describe_fault(exc)}",
-            "no canary written; the next writing cycle retries",
-        )
-    else:
-        _log_unstarted_void(trial, landed)
-    path = _get_canary_path(trial.agent)
-    if path in _get_canary_files(STAGE_AREA.TRIAL):
-        _delete_canaries([path], f"trial {trial.key} unstarted", STAGE_AREA.TRIAL)
 
 
 def _create_trial_canary(trial: TrialCanary, text: str, path: Path) -> None:
@@ -10264,28 +10189,6 @@ def run_graduation_stage() -> frozenset[str]:
                 "the next writing cycle calls again",
             )
     return frozenset(won_agents.values())
-
-
-def _get_graduating_agents(won_agents: dict[int, str] | None) -> dict[int, str] | None:
-    """The won pending rows less each one whose trial's A/A start is invalidated, WARNed by name;
-    None, with a named WARN, when that read faults."""
-    if not won_agents:
-        return won_agents
-    invalidated = _get_invalidated_trial_keys(STAGE_AREA.GRADUATION, "no apply call this cycle")
-    if invalidated is None:
-        return None
-    for proposal_id in won_agents:
-        if (key := pg_access.get_live_trial_key(proposal_id)) in invalidated:
-            _warn_stage(
-                STAGE_AREA.GRADUATION,
-                f"trial {key}: proposal {proposal_id} won on an A/A start invalidated since",
-                "no apply call; the trial decision step ends its row unadjudicated",
-            )
-    return {
-        proposal_id: agent
-        for proposal_id, agent in won_agents.items()
-        if pg_access.get_live_trial_key(proposal_id) not in invalidated
-    }
 
 
 def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
