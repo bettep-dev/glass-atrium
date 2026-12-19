@@ -147,7 +147,8 @@ FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
         def field(f): (try (f // "") catch "")
           | (if type == "string" then . else tojson end)
           | gsub("\u0000"; "") | sub("\n+$"; "") | . + "\u0000";
-        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true)
+        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true) \
+  || true # a payload jq prints no field for (empty, not JSON) ends the reads at EOF → fields stay empty, fail-open
 
 # Branch-root grammar, single-sited in lib/ — the config-dir predicate below covers every
 # `~/.claude-*` profile branch. This hook is fail-OPEN by design (a false SCOPE-070 is forbidden),
