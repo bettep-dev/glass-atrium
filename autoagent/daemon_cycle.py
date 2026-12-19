@@ -203,11 +203,10 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
 from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
     PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
     LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
-    LANDED_HISTORY_LIMIT,
     _neutralize_field,
     _render_pre_verify_failures_block,
     _render_landed_history_block,
-    PRIOR_ATTEMPTS,
+    PRIOR_ATTEMPTS as PRIOR_ATTEMPTS,
     _get_prior_attempts_block,
     _render_prior_attempts_block as _render_prior_attempts_block,
 )
@@ -593,7 +592,10 @@ from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and script
     _write_trial_start,
 )
 from daemon_cycle_parts.proposal_reads import (  # noqa: E402 — hooks and scripts dirs pinned above
-    _fetch_proposal_rows,
+    _fetch_proposal_history,
+    _fetch_pending_modify_diffs,
+    _fetch_landed_proposals,
+    _fetch_prior_attempts,
     _fetch_pre_verify_failures,
 )
 from daemon_cycle_parts.stale_diff import (  # noqa: E402 — hooks and scripts dirs pinned above
@@ -8287,146 +8289,6 @@ def consecutive_reject_count(
             continue
         break
     return streak
-
-
-def _fetch_proposal_history(
-    target_agent: str,
-) -> list[tuple[str, str, str]] | None:
-    """Recent proposal adjudication history for one agent, newest-first.
-
-    Bounded LIMIT 50 mirrors consecutive_timeout_count (only recent history
-    matters for a back-off decision). PG unavailable / read error → None
-    (fail-OPEN: a read failure must never snooze a healthy pattern).
-
-    This LIMIT also bounds every count stamped into a reason template ({n} in
-    the reject-streak and apply-cap reasons), which is what lets
-    test_reason_tail_budget.py check those budgets at a three-digit width.
-    Raising it past 999 means widening _WIDEST_SUBSTITUTION there in the same
-    change, or an over-long reason gets sliced silently with the test green.
-    """
-    select_sql = (
-        "SELECT status::text, pattern_label, rationale "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT 50"
-    )
-    rows = _fetch_proposal_rows(
-        target_agent, select_sql, (target_agent,), "reject-streak"
-    )
-    if rows is None:
-        return None
-    return [
-        (status or "", label or "", rationale or "")
-        for status, label, rationale in rows
-    ]
-
-
-def _fetch_pending_modify_diffs(
-    target_agent: str,
-) -> list[tuple[str, str, str]] | None:
-    """Recent PENDING proposal diffs for one agent, newest-first.
-
-    Feeds the non-auto-fixable gate (``drop_non_auto_fixable_patterns``): the gate
-    matches each intake pattern against these rows via ``_covers_pattern_label`` and
-    probes the diff with ``_diff_modifies_out_of_region``. SEPARATE projection from
-    the shared ``_fetch_proposal_history`` (do NOT widen that one — its docstring
-    forbids it): this SELECTs ``proposed_diff`` + ``target_file`` and filters on
-    ``status='pending'``.
-
-    Mirrors ``_fetch_proposal_history``'s connection + fail-OPEN discipline:
-    ``HAS_PG_LOOP_WRITE`` gate and PG off / read error → ``None`` (a read failure
-    must never terminalize a healthy pattern).
-
-    Returns:
-        ``[(pattern_label, proposed_diff, target_file), ...]`` newest-first (≤ 50),
-        ``[]`` when PG holds no pending rows, ``None`` on PG-off / read error.
-    """
-    select_sql = (
-        "SELECT pattern_label, proposed_diff, target_file "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s AND status = 'pending' "
-        "AND proposed_diff IS NOT NULL "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT 50"
-    )
-    rows = _fetch_proposal_rows(
-        target_agent, select_sql, (target_agent,), "non-auto-fixable"
-    )
-    if rows is None:
-        return None
-    return [
-        (label or "", diff or "", target_file or "")
-        for label, diff, target_file in rows
-    ]
-
-
-def _fetch_landed_proposals(
-    target_agent: str,
-    limit: int = LANDED_HISTORY_LIMIT,
-) -> list[tuple[int, str, str]] | None:
-    """Recently APPLIED proposals with no live pre-registration, newest-first.
-
-    The feedback half of the optimizer-side memory: the generator is told what it
-    already landed so it builds on those rules instead of re-proposing them.
-    SEPARATE projection from the sibling readers (do NOT widen theirs) — this one
-    SELECTs the patch text and filters on the terminal ``applied`` status. A trialled
-    proposal renders in the prior-attempts block instead; it is dropped in SQL,
-    before the limit, so trialled rows never crowd out legacy ones.
-
-    Mirrors the sibling fail-OPEN discipline: PG off / read error → ``None``
-    (a memory miss must never block generation).
-
-    Returns:
-        ``[(proposal_id, pattern_label, proposed_diff), ...]`` newest-first
-        (≤ ``limit``), ``[]`` when PG holds no such rows, ``None`` on PG-off / read error.
-    """
-    if not pg_access.HAS_PG_LOOP_WRITE:
-        return None
-    select_sql = (
-        "SELECT id, pattern_label, proposed_diff "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s AND status::text = 'applied' "
-        "AND proposed_diff IS NOT NULL "
-        "AND NOT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger t "
-        "WHERE t.event = %s AND (t.payload->>'proposal_id')::bigint = autoagent_proposals.id) "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT %s"
-    )
-    params = (target_agent, pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, limit)
-    rows = _fetch_proposal_rows(target_agent, select_sql, params, "landed-history")
-    if rows is None:
-        return None
-    return [(proposal_id, label or "", diff or "") for proposal_id, label, diff in rows]
-
-
-def _fetch_prior_attempts(
-    target_agent: str,
-    limit: int = PRIOR_ATTEMPTS.LIMIT,
-) -> list[PriorAttempt] | None:
-    """The agent's trialled proposals, newest pre-registration first, with their ledger effect.
-
-    Joined by the proposal id the live pre-registration payload carries. Fail-OPEN as
-    the sibling readers: PG off / read error → ``None``.
-    """
-    if not pg_access.HAS_PG_LOOP_WRITE:
-        return None
-    event = pg_access.TRIAL_LEDGER.EVENT
-    params = (event.LIVE_LOOK, event.LIVE_PREREGISTRATION, target_agent, limit)
-    rows = _fetch_proposal_rows(target_agent, PRIOR_ATTEMPTS.SQL, params, "prior-attempts")
-    if rows is None:
-        return None
-    return [
-        PriorAttempt(
-            proposal_id,
-            label or "",
-            status or "",
-            diff or "",
-            look if isinstance(look, dict) else None,
-            decision if isinstance(decision, dict) else None,
-        )
-        for proposal_id, label, status, diff, look, decision in rows
-    ]
 
 
 def _warn_pattern_skip(
