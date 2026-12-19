@@ -23,7 +23,7 @@ REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 # the install's pinned environment (its site-packages load through site) or, on an install without
 # one, in the user site. Each starts under the shared resolver (hook_python_bin → scripts/lib/
 # ga-python.sh). One `<file>|<fixed substring of the line>` per start; each needs a reason here.
-#   - hook-utils.sh → hook_python_user_site: the start behind the inline psycopg reads of
+#   - hook-utils.sh → hook_run_python_user_site: the start behind the inline psycopg reads of
 #     advisory-context-budget.sh and advisory-spawn-cost.sh; -I keeps the cwd off sys.path
 #     (asserted by its own row below).
 #   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh, advisory-subagent-
