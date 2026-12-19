@@ -1123,8 +1123,10 @@ set -e
 # Per-patch UPSERT into core.autoagent_proposals + core.daemon_runs +
 # core.daemon_run_payload via run_pg_push_stage (defined above).
 # In `full` mode the push already ran BEFORE apply (produce-before-consume), so
-# this tail call is GUARDED against a second push. --cycle-only / --regression-only
-# keep the tail push; --apply-only / --aggregate-only write no report of their own,
+# this tail call is GUARDED against a second push. --cycle-only keeps the tail push.
+# --regression-only reaches it too, but it runs no cycle stage, so the report carries no
+# nonce of this run and the push skips (not_this_run): that mode writes no run row.
+# --apply-only / --aggregate-only write no report of their own,
 # so they record their run row alone (run_pg_run_row_stage) — the row the apply-health
 # compose below folds into.
 if [[ "${FULL_MODE_PG_PUSHED}" -eq 0 ]]; then
