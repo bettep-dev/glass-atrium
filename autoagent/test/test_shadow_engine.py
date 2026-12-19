@@ -733,8 +733,7 @@ class _ShadowFixture(unittest.TestCase):
             lambda proposal_id: f"{proposal_id:064x}",
             create=not hasattr(dc.pg_access, "get_live_trial_key"),
         )
-        # every trial here is trusted and every win verified: the owner approval, the sealed
-        # rows and the graduation provenance check are held by TrialTrustTest
+        # trusted trials and verified wins here: TrialTrustTest and GraduationTrustTest hold both
         self._patch("get_trial_trust_refusal", lambda trial: None)
         self._patch(
             "_get_graduation_expectations",
@@ -5517,10 +5516,6 @@ class HarmCheckPayloadTest(_ShadowFixture):
                 self.assertEqual(payload["harm_checks"]["primary"]["baseline_rate"], 55 / 100)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TrialTrustTest(_TrialCanaryFixture):
     """No canary for a live trial until its pre-registration verifies under the daemon key and the
     owner approved its exact text (daemon_cycle --approve-trial); a file already in place for an
@@ -5671,3 +5666,7 @@ class GraduationTrustTest(_GraduationFixture):
                     any(f"proposal {_PROPOSAL_ID} refused" in line and refusal in line for line in lines),
                     f"{name}: {lines}",
                 )
+
+
+if __name__ == "__main__":
+    unittest.main()
