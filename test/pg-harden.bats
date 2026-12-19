@@ -69,7 +69,7 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   run ga_pg_harden
   [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
   backup="$(ls "${DATA}"/pg_hba.conf.ga-backup-*)"
-  [[ "$(mode_of "${backup}")" == "600" ]]
+  [[ "$(mode_of "${backup}")" == "600" ]] || { echo "backup mode: $(mode_of "${backup}")"; return 1; }
   [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${backup}" ]]
 }
 
