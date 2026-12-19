@@ -77,6 +77,24 @@ cycle_calls() {
   grep '^cycle ' "${CALL_LOG}" || true
 }
 
+@test "a driver without the interpreter resolver in its tree exits 3, names the file and starts no stage" {
+  local resolver="${WORK}/real/scripts/lib/ga-python.sh"
+  if ga_guard_path "${resolver}"; then rm -f -- "${resolver:?}"; fi
+  run_driver
+  [[ "${status}" -eq 3 ]] || {
+    echo "expected exit 3, got ${status}: ${output}"
+    return 1
+  }
+  [[ "${output}" == *"[daemon-cycle] FATAL: cannot source the interpreter resolver"*"scripts/lib/ga-python.sh"* ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ ! -s "${CALL_LOG}" ]] || {
+    echo "a stage ran: $(cat "${CALL_LOG}")"
+    return 1
+  }
+}
+
 @test "a dry run adds only the module's own --dry-run to the cycle call a bare run makes" {
   local bare dry
   run_driver

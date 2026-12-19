@@ -221,6 +221,22 @@ run_single_operator() {
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
+@test "a copy without the interpreter resolver in its tree exits 3 and names the file" {
+  make_sandbox noroots
+  local resolver="${REAL}/scripts/lib/ga-python.sh"
+  if ga_guard_path "${resolver}"; then rm -f -- "${resolver:?}"; fi
+  run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
+    HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" bash "${SANDBOX_SCRIPT}" --help
+  [[ "${status}" -eq 3 ]] || {
+    echo "expected exit 3, got ${status}: ${output}"
+    return 1
+  }
+  [[ "${output}" == *"[daemon-apply] FATAL: cannot source the interpreter resolver"*"scripts/lib/ga-python.sh"* ]] || {
+    echo "${output}"
+    return 1
+  }
+}
+
 # ---------------------------------------------------------------------------
 # 2. missing root → exit 16 naming the SPECIFIC absent root (batch); no lock
 # ---------------------------------------------------------------------------
