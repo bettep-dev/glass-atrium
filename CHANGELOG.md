@@ -312,9 +312,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor logs an error when the database ends an idle pooled connection;
   before, it showed up only in debug output.
 - The self-improvement cycle exits 9 with a named error when `daemon-config.json`
-  is not valid JSON, its `cycle_max_budget_usd` is rejected, or a per-call budget
-  is not an amount, instead of running without the cycle budget or stopping
-  mid-cycle.
+  is not valid JSON or its `cycle_max_budget_usd` is rejected, instead of running
+  without the cycle budget or stopping mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
 - On Linux, the daily jobs' systemd units log to `~/.glass-atrium/logs`, as the
