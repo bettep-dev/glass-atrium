@@ -3,7 +3,7 @@ agent-alias keys, which stored pattern rows a proposal's label covers, the cause
 proposal that matched no intake row, and the stage's report record. The PG reads and status
 writes stay in daemon_cycle.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+Split out of daemon_cycle.py, which re-exports the names it or a test reads there. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
