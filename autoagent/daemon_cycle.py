@@ -51,17 +51,17 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
 
 # -- Constants --------------------------------------------------------------
 
-HOME = Path(os.environ.get("HOME", str(Path.home())))
-# Legacy MD learning log — NOT the intake. Pattern intake reads PG
-# core.learning_log (the aggregator's UPSERT target — see
-# read_user_pending_patterns); the file stays on disk untouched and the
-# constant survives only for run_cycle/--log-path call compatibility.
-# Intentionally kept LEGACY (~/.claude): learning-log.md was NOT part of the
-# Tier-A data migration (only the data/learning/ DIR moved), and the daemon
-# neither reads nor writes it — repointing would strand a stray empty file.
-DEFAULT_LEARNING_LOG = HOME / ".claude" / "data" / "learning-log.md"
-# agents/ is the harness agent farm, not a migrated data store — stays legacy.
-DEFAULT_AGENTS_DIR = HOME / ".claude" / "agents"
+# The path defaults under the home directory. They are read from the environment when the part
+# is first imported, so a load of this module under another HOME loads the part fresh too.
+from daemon_cycle_parts.paths import (
+    HOME,
+    DEFAULT_LEARNING_LOG,
+    DEFAULT_AGENTS_DIR,
+    DEFAULT_RULES_DIR,
+    COMPLIANCE_MATRIX_FILE,
+    GLOBAL_RULES_FILE,
+)
+
 # DEFAULT_REPORTS_DIR derives from the ga_paths seam — defined below, AFTER the
 # hooks-dir sys.path insert that makes ga_paths importable.
 
@@ -997,12 +997,6 @@ PRE_VERIFY_TIMEOUT_SEC = 90
 # absent it defaults to WORKER_MODEL (same class as the author) and the run
 # proceeds under a loud advisory — never blocking (ADVISORY-FIRST rollout).
 PRE_VERIFY_MODEL = os.environ.get("AUTOAGENT_PRE_VERIFY_MODEL", "").strip() or WORKER_MODEL
-
-# Compliance source files — the verifier reads excerpts and must check
-# the patch against all 4 axes independently.
-DEFAULT_RULES_DIR = HOME / ".claude" / "rules" / "glass-atrium"
-COMPLIANCE_MATRIX_FILE = DEFAULT_RULES_DIR / "core-compliance-matrix.md"
-GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 
 # Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
 # caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
