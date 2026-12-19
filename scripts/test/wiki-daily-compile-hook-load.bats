@@ -64,6 +64,7 @@ make_sandbox() {
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
   cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${SANDBOX}/lib/ga-python.sh"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
   cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"

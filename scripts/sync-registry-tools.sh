@@ -45,7 +45,8 @@
 # Exit codes: 0=success · 1=JSON parse/write error · 2=frontmatter parse error
 #   (includes a DUPLICATE frontmatter key — last-wins would let a second
 #   `tools:` line pick the mirrored value; the mirror refuses instead) ·
-#   3=`--check` found drift (registry differs from frontmatter; nothing written).
+#   3=`--check` found drift (registry differs from frontmatter; nothing written) ·
+#   4=the interpreter resolver (lib/ga-python.sh) is missing; nothing read or written.
 #
 # Idempotency: re-run on a clean tree yields `updated=0` + zero file changes
 # (post-merge JSON computed in memory, compared to on-disk bytes, write skipped if equal).
@@ -63,6 +64,14 @@ IFS=$'\n\t'
 # targets a different tree and must still use the helper it was shipped with.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
+# The interpreter resolver ships beside this script (lib/ga-python.sh); readability checked first
+# so its absence is a named line, not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/lib/ga-python.sh" >&2
+  exit 4
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+source "${SCRIPT_DIR}/lib/ga-python.sh"
 
 usage() {
   local self
@@ -353,11 +362,5 @@ export CHECK_MODE="${CHECK_MODE}"
 export SYNC_LIB_DIR="${SCRIPT_DIR}"
 
 # The reader imports PyYAML: it starts under the install's pinned environment when there is one,
-# else under python3 (lib/ga-python.sh; lib/ga-doctor.sh probes the same interpreter).
-PKG_PYTHON="python3"
-if [[ -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-  source "${SCRIPT_DIR}/lib/ga-python.sh"
-  PKG_PYTHON="$(ga_python_bin)"
-fi
-"${PKG_PYTHON}" -c "${PY_SRC}"
+# else under python3 (ga_python_bin, sourced above; lib/ga-doctor.sh probes the same interpreter).
+"$(ga_python_bin)" -c "${PY_SRC}"

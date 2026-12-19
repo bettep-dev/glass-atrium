@@ -161,13 +161,14 @@ fi
 
 # No override → the shared resolver's answer (lib/ga-python.sh): the install's pinned environment
 # when it has one, else python3. The cycle's PG push starts the psycopg writer under the interpreter
-# it runs in.
-if [[ -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-    . "${SCRIPT_DIR}/lib/ga-python.sh"
-else
-    ga_python_bin() { printf 'python3\n'; }
+# it runs in. The resolver ships beside this script; readability checked first so its absence is a
+# named line, not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+    printf '[wiki-daemon-cycle] FATAL: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/lib/ga-python.sh" >&2
+    exit 2
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+. "${SCRIPT_DIR}/lib/ga-python.sh"
 PYTHON_BIN="${WIKI_DAEMON_PYTHON_BIN:-$(ga_python_bin)}"
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     printf '[wiki-daemon-cycle] FATAL: %s not found on PATH\n' "${PYTHON_BIN}" >&2

@@ -46,6 +46,14 @@ if [[ ! -f "${THRESHOLDS}" ]]; then
   printf 'ERROR: thresholds.yaml missing at %s\n' "${THRESHOLDS}" >&2
   exit 2
 fi
+# The interpreter resolver ships beside this script (lib/ga-python.sh); readability checked first
+# so its absence is a named line, not a bare failed source.
+if [[ ! -r "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver %s\n' "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" >&2
+  exit 2
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+source "${BASH_SOURCE[0]%/*}/lib/ga-python.sh"
 
 # 3. output directory — auto-mkdir under data/
 mkdir -p "${AUDIT_DIR}"
@@ -310,11 +318,5 @@ export CLAUDE_AUDIT_ROOT="${CLAUDE_ROOT}"
 export CLAUDE_AUDIT_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_AUDIT_OUT_PATH="${OUT_PATH}"
 # The measurement imports PyYAML: it starts under the install's pinned environment when there is
-# one, else under python3 (lib/ga-python.sh beside this script).
-pkg_python="python3"
-if [[ -r "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-  source "${BASH_SOURCE[0]%/*}/lib/ga-python.sh"
-  pkg_python="$(ga_python_bin)"
-fi
-"${pkg_python}" -c "${py_src}"
+# one, else under python3 (ga_python_bin, sourced with the precondition probe above).
+"$(ga_python_bin)" -c "${py_src}"
