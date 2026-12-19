@@ -502,17 +502,21 @@ ctx_bytes() {
 run_hook_emit_meter_only() {
   local agent="${1}"
   local agents_dir="${BATS_TEST_TMPDIR}/emit-meter-agents"
+  shift
   mkdir -p "${agents_dir}"
   printf 'maxTurns: 40\n' >"${agents_dir}/${agent}.md"
+  # the two variables the meter's checkpoint directory reads start unset; a row sets them after $1
   run bash -c '
     agent="$1"; hook="$2"; agents_dir="$3"
+    shift 3
     payload="$(jq -nc --arg a "${agent}" '\''{agent_type:$a}'\'')"
-    printf "%s" "${payload}" | env -u SUBAGENT_BUDGET_METER_OFF \
+    printf "%s" "${payload}" | env -u SUBAGENT_BUDGET_METER_OFF -u CLAUDE_CONFIG_DIR -u GA_PROGRESS_DIR \
+      "$@" \
       INJECT_SCOPE_RULES_AGENTS_DIR="${agents_dir}" \
       INJECT_SCOPE_RULES_BUDGET_SRC=/nonexistent \
       INJECT_SCOPE_RULES_WIKI_UNTRUSTED_SRC=/nonexistent \
       bash "${hook}"
-  ' _ "${agent}" "${HOOK_SH}" "${agents_dir}"
+  ' _ "${agent}" "${HOOK_SH}" "${agents_dir}" "$@"
 }
 
 @test "EMIT + METER combined stays < 2048 bytes (~2KB persistence-preview survival, T1)" {
@@ -551,6 +555,41 @@ run_hook_emit_meter_only() {
   done
   [[ "${line}" != *" memory/progress-"* ]] || {
     echo "expected no relative memory/ checkpoint path, got: [${line}]" >&2
+    return 1
+  }
+}
+
+# The meter names the directory scripts/progress-tracker.sh reads (PROGRESS_DIR): GA_PROGRESS_DIR
+# whole, else CLAUDE_CONFIG_DIR in place of ~/.claude. A value that is not one absolute path on one
+# line leaves the default text.
+@test "meter on-approach line → names the checkpoint dir the tracker reads under CLAUDE_CONFIG_DIR and GA_PROGRESS_DIR" {
+  local row name expected line count
+  local -a settings
+  # name | expected directory text | env settings (space separated)
+  local rows=(
+    "config dir set|/srv/profile/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=/srv/profile"
+    "config dir with a trailing slash|/srv/profile/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=/srv/profile/"
+    "progress dir wins over the config dir|/srv/progress/|GA_PROGRESS_DIR=/srv/progress CLAUDE_CONFIG_DIR=/srv/profile"
+    "a relative config dir is passed over|~/.claude/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=profile"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name expected line <<<"${row}"
+    IFS=' ' read -r -a settings <<<"${line}"
+    run_hook_emit_meter_only "glass-atrium-qa-debugger" "${settings[@]}"
+    assert_status 0 || return 1
+    line="$(grep -- '^- On approach:' <<<"$(ctx_of)" || true)"
+    [[ "${line}" == *"to progress-{task}.md in ${expected} (Bash-only agent"* ]] || {
+      echo "${name}: expected the checkpoint dir [${expected}], got: [${line}]" >&2
+      return 1
+    }
+  done
+  # a value with a line break in it would split the block's line → passed over, one line as before
+  run_hook_emit_meter_only "glass-atrium-qa-debugger" "CLAUDE_CONFIG_DIR=/srv/profile"$'\n'"- injected line"
+  assert_status 0 || return 1
+  count="$(grep -c -- '^- ' <<<"$(ctx_of | sed -n '/Turn-budget meter/,$p')" || true)"
+  line="$(grep -- '^- On approach:' <<<"$(ctx_of)" || true)"
+  [[ "${count}" == 4 && "${line}" == *'in ~/.claude/projects/<home-encoded>/memory/ (Bash-only agent'* ]] || {
+    echo "a config dir with a line break changed the block: ${count} lines, [${line}]" >&2
     return 1
   }
 }
