@@ -2617,7 +2617,7 @@
     "test/daemon-toggles.bats": "9c8df05daf677b23c3da0bf500706967f7a8108b8e430b1d9354732a0f0a6674",
     "test/data-root-seam-wiki-audit.bats": "63b82d767bf1513035430f54fd8fd6e50de8524033e0ff2aec66eb0f7fcb59a3",
     "test/db-backup-path-consistency.bats": "c232d7989d0778a6f1dafafd3652c8aab16eb9654201556a7f2ab7252c8df1bf",
-    "test/deps-apt-backend.bats": "4376fc249d1d3c23399ee2c99707f828dd74197a6ee15fc1f8d5abf7519bf382",
+    "test/deps-apt-backend.bats": "7f8bf1eceb5c01cb677c58216286c23fff6e53da6bdfc747a87214144a7b3248",
     "test/deps-preflight-apt-flow.bats": "2a75b5e38d79a3500820e3a09febd1f9588863797b535bcff8ccd912d68ffbdd",
     "test/deps-preflight-exec-harness.bats": "6c90eeeda314a59d2239bfc2421f41420c0dfd021e328898af3dff789aa10ae0",
     "test/deps-preflight-exec-harness.sh": "953bc4ab13887c65ad4bd685fa27c1b0c2629036a972e8b3ecf838808d4f8d36",
