@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit|Bash) — block on secret-pattern detection.
+# PreToolUse(Bash, NotebookEdit, Write|Edit|MultiEdit) — block on secret-pattern detection. The bindings are the
+# rows lib/ga-env.sh lists for this hook.
 #   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh, plus a
 #   NotebookEdit's new_source and a MultiEdit-shaped edits[].new_string, each on a line of its own; an Edit of
 #     a readable file is scanned as the whole lines it leaves on disk (SCANNED_FIELD_PY).
@@ -7,7 +8,7 @@
 #     redirected/heredoc'd into a dotenv/secrets file (a secret can otherwise be
 #     written via `echo KEY=... > .env`, fully bypassing the Write|Edit channel).
 # One coherent secret-scan surface — branches on tool_name. Both invocations
-# block with exit 2 on match. Bind this hook to BOTH Write|Edit and Bash.
+# block with exit 2 on match. Bind this hook to the write matchers AND Bash.
 # A Write|Edit whose every match is SEC-013 passes once on the owner's queue approval of exactly those lines
 # (the monitor's consume); otherwise it is refused, plus one line: the request id, or why none was checked.
 set -Eeuo pipefail
@@ -312,7 +313,8 @@ get_approval_outcome() {
     return 0
   fi
   rc=0
-  # a raw LF or U+001E is valid nowhere in a JSON payload → the first separator line is this one
+  # a raw U+001E is valid nowhere in a JSON payload (a raw LF is: it is whitespace between tokens) → the first
+  # LF U+001E LF run is this separator
   bodies="$(printf '%s\n\036\n%s\n' "${INPUT}" "${1}" | python3 -I -S -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
     "${APPROVABLE_RULE}" "${indexes[@]}" 2>/dev/null)" || rc=$?
   case "${rc}" in
