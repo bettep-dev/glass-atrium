@@ -1,9 +1,6 @@
 #!/usr/bin/env bats
-# post-edit-typecheck.sh — the npx fallback when a project has no local tsc.
-#
-# The hook runs with IFS=$'\n\t', so a "npx tsc" command string never split on its space and the
-# fallback ran a binary literally named "npx tsc" (command not found): typechecking silently never
-# ran. The command is now an argv array, and the fallback is `npx --no-install tsc`.
+# post-edit-typecheck.sh — with no local tsc in the project, the hook runs `npx --no-install tsc`
+# with split arguments.
 #
 # Run via: bats hooks/test/post-edit-typecheck-fallback.bats
 
