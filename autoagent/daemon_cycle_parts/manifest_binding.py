@@ -1,14 +1,15 @@
-"""The manifest ingest's reads and row writes for binding deliveries to trials: the open trial
-each agent's deliveries bind to, the spool offsets the database already holds and the delivered
-rows it does not, the salt rows the racing predicate reads, the stored rows that carry another
-hash, the racing predicate itself, and the two ledger writes (the unbound delivery and the
-trial's void). A read raises on a PG fault unless its docstring says otherwise.
+"""The manifest ingest's binding of deliveries to trials: the open trial each agent's deliveries
+bind to, the spool offsets the database already holds and the delivered rows it does not, the
+salt rows the racing predicate reads and the predicate itself, the stored rows that carry another
+hash, the two ledger writes (the unbound delivery and the trial's void), and the judgments over
+them: which unjudged row binds, which row binds to the open A/A, what a delivery with no open
+trial leaves behind, and which trial a foreign row voids. A read raises on a PG fault unless its
+docstring says otherwise; a judgment's fault is one WARN line under the stage's area.
 
 Split out of daemon_cycle.py, which imports the names it calls from here. The PG names are read
 through `pg_access` by attribute at call time, so a test's patch of `daemon_cycle.pg_access.X`
 reaches this part. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`
-reaches only the code that stays in daemon_cycle.py. The judgments that decide which row binds
-and which trial a foreign row voids stay there and call these.
+reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -19,23 +20,36 @@ from collections.abc import Iterable, Mapping
 from daemon_cycle_parts import pg_access
 from daemon_cycle_parts.aa_contract import AA
 from daemon_cycle_parts.aa_ledger import _write_aa_row
-from daemon_cycle_parts.canary_files import CANARY
+from daemon_cycle_parts.aa_void import _void_aa
+from daemon_cycle_parts.canary_files import CANARY, _delete_canaries, _get_canary_path
 from daemon_cycle_parts.canary_text import _get_text_sha256
 from daemon_cycle_parts.manifest_lines import (
     MANIFEST,
     ManifestExposureAbsent,
+    _get_row_trial,
     _get_start_instant,
     _get_trial_floor,
+    _is_trial_hash,
 )
 from daemon_cycle_parts.manifest_records import (
+    DeliveryBinding,
     ManifestRow,
     SaltRows,
     StoredManifestRow,
     TrialBinding,
     TrialVoid,
+    UnjudgedRows,
 )
-from daemon_cycle_parts.stage_log import _describe_fault, _get_void_cause, _log_trial_void
+from daemon_cycle_parts.stage_log import (
+    STAGE_AREA,
+    _describe_fault,
+    _get_void_cause,
+    _log_trial_void,
+    _warn_trial,
+    _warn_unbound,
+)
 from daemon_cycle_parts.trial_ledger import _write_live_decision
+from daemon_cycle_parts.trial_records import StageJudgment
 from daemon_cycle_parts.trial_sql import LIVE_TRIAL
 
 def _get_unstored_deliveries(spool: str, rows: list[ManifestRow]) -> list[ManifestRow]:
@@ -158,3 +172,118 @@ def _read_other_hash_rows(trials: Mapping[str, TrialBinding]) -> list[StoredMani
             raise
         raise ManifestExposureAbsent from exc
     return [StoredManifestRow(spool, ManifestRow(*columns)) for spool, *columns in rows]
+
+
+def _judge_other_hash_rows(
+    stored: list[StoredManifestRow], binding: DeliveryBinding
+) -> StageJudgment:
+    """One salt read over the returned rows; unreadable → each trial holding a row unjudged, a
+    named WARN, nothing voided — a trial holding none is judged."""
+    in_trial = [
+        (item, trial)
+        for item in stored
+        if (trial := _get_row_trial(item.row, binding)) is not None
+    ]
+    salt_ids = frozenset(item.row.salt_id for item, _ in in_trial if item.row.salt_id is not None)
+    try:
+        salts = _read_salt_rows(salt_ids)
+    except Exception as exc:  # noqa: BLE001 — a read fault never fails the cycle
+        unjudged = frozenset(trial.key for _, trial in in_trial)
+        _warn_trial(
+            f"salt rows unreadable: {_describe_fault(exc)}",
+            f"trial(s) {', '.join(sorted(unjudged))} not judged this cycle — no canary written "
+            "or renewed for them, a file in place left to its lease unless its unstarted void "
+            "removes it",
+        )
+        return StageJudgment(frozenset(), unjudged)
+    return StageJudgment(_void_foreign_rows(in_trial, salts, binding), frozenset())
+
+
+def _void_foreign_rows(
+    in_trial: list[tuple[StoredManifestRow, TrialBinding]],
+    salts: SaltRows,
+    binding: DeliveryBinding,
+) -> frozenset[str]:
+    """Each trial's first foreign row in id order voids it → the trial keys voided."""
+    voided: set[str] = set()
+    for item, trial in in_trial:
+        is_foreign = not _is_trial_hash(item.row, binding) and not _is_racing_row(item.row, salts)
+        if is_foreign and trial.key not in voided:
+            voided.add(trial.key)
+            _void_stored_trial_row(item, trial)
+    return frozenset(voided)
+
+
+def _void_stored_trial_row(stored: StoredManifestRow, trial: TrialBinding) -> None:
+    """The trial's foreign-hash void by its stored row, its file removed whether or not the row
+    lands; a void the ledger refuses is not held — the next stage reads the row again."""
+    row = stored.row
+    void = TrialVoid(
+        trial.key, trial.agent, trial.pattern_id, row.delivered_hash, stored.spool, row.line_offset
+    )
+    _write_trial_void(void, STAGE_AREA.TRIAL)
+    _delete_canaries([_get_canary_path(trial.agent)], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
+
+
+def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
+    """The rows the racing predicate judges: one salt read; a fault leaves them unbound, named."""
+    foreign, outside = unjudged
+    rows = foreign + outside
+    if not rows:
+        return
+    try:
+        salts = _read_salt_rows(frozenset(row.salt_id for row in rows if row.salt_id is not None))
+    except Exception as exc:  # noqa: BLE001 — any read fault leaves the rows unbound, named
+        _warn_unbound(spool, len(rows), f"salt rows unreadable: {_describe_fault(exc)}")
+        return
+    for row in foreign:
+        if not _is_racing_row(row, salts):
+            _void_trial_row(spool, row, binding)
+    for row in outside:
+        if not _is_racing_row(row, salts):
+            _bind_outside_window(spool, row, binding)
+
+
+def _bind_to_open_aa(row: ManifestRow, binding: DeliveryBinding) -> bool:
+    """True = the row binds to the open A/A; the first foreign hash voids it."""
+    latest = binding.latest
+    if latest is None or row.agent_type not in binding.roster:
+        return False
+    # started_at is whole seconds → floored start keeps a first-second delivery in the window
+    if row.started_at < latest.window_start.replace(microsecond=0):
+        return False
+    if row.delivered_hash != _get_text_sha256(CANARY.AA_TEXT) and not binding.is_voided:
+        binding.is_voided = True
+        _void_aa(latest, row.agent_type, row.delivered_hash)
+    return True
+
+
+def _bind_outside_window(spool: str, row: ManifestRow, binding: DeliveryBinding) -> None:
+    """A delivery with no open trial: its unbound row and WARN; the file removed unless the agent
+    has an open trial, which owns it."""
+    _write_unbound_delivery(spool, row)
+    sys.stderr.write(
+        f"[daemon-cycle] WARN: manifest binding — {row.agent_type} canary delivered with no "
+        f"open trial ({spool} line {row.line_offset}, salt_id={row.salt_id}, "
+        f"delivered_hash={row.delivered_hash})\n"
+    )
+    if row.agent_type not in binding.trials:
+        _delete_canaries(
+            [_get_canary_path(row.agent_type)], "delivered with no open trial", STAGE_AREA.BINDING
+        )
+
+
+def _void_trial_row(spool: str, row: ManifestRow, binding: DeliveryBinding) -> None:
+    """The trial's first foreign row voids it and removes its file whether or not the row lands;
+    a later one binds silently."""
+    trial = binding.trials[row.agent_type]
+    if trial.key in binding.voided:
+        return
+    binding.voided.add(trial.key)
+    void = TrialVoid(
+        trial.key, trial.agent, trial.pattern_id, row.delivered_hash, spool, row.line_offset
+    )
+    _write_trial_void(void, STAGE_AREA.BINDING)
+    _delete_canaries(
+        [_get_canary_path(trial.agent)], f"trial {trial.key} voided", STAGE_AREA.BINDING
+    )
