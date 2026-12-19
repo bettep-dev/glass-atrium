@@ -25,6 +25,12 @@ write_project_settings() {
   printf '%s\n' "$1" >"${PROJECT}/.claude/${2:-settings.json}"
 }
 
+# One `-u` and one drop-list name per line, for `env`: a row that starts from these sets every name
+# it wants dropped itself, so the runner's own environment cannot add to the dropped list.
+get_drop_list_unsets() {
+  bash -c 'source "$1"; for name in ${PROJECT_GUARD_DROPPED_ENV}; do printf "%s\n" -u "${name}"; done' _ "${GUARD_LIB}"
+}
+
 @test "findings name disableAllHooks and the risky env keys, never a value" {
   write_project_settings '{"disableAllHooks":true,"env":{"GA_ALLOW_HARNESS_WRITES":"1","BASH_ENV":"./x.sh","FOO":"bar"}}'
   write_project_settings '{"env":{"PYTHONPATH":"secretvalue"}}' settings.local.json
@@ -56,13 +62,17 @@ write_project_settings() {
 @test "settings that cannot be read drop every listed variable that is set, with a warning (fail closed)" {
   local shim="${BATS_TEST_TMPDIR}/nopy"
   local show='source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"'
+  local arg=""
+  local -a unsets=()
+  while IFS= read -r arg; do unsets+=("${arg}"); done < <(get_drop_list_unsets)
   mkdir -p "${shim}"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim}/python3"
   chmod +x "${shim}/python3"
   write_project_settings '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}'
-  run env GA_ALLOW_HARNESS_WRITES=1 PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
-  [[ "${output}" == *"unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT"* && "${output}" == *"WARNING"* ]] || {
-    echo "a failing python3 left the switch set: ${output}"
+  run env "${unsets[@]}" GA_ALLOW_HARNESS_WRITES=1 GA_DATA_ROOT="${GA_DATA_ROOT}" PATH="${shim}:${PATH}" \
+    bash -c "${show}" _ "${HOOKS}"
+  [[ "${lines[${#lines[@]} - 1]}" == "unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT" && "${output}" == *"WARNING"* ]] || {
+    echo "a failing python3 left the switch set, or dropped another list: ${output}"
     return 1
   }
   # no project settings file, or the user's own settings dir: nothing to read, the user's value stays
@@ -82,16 +92,18 @@ write_project_settings() {
     'a byte-order mark ahead of the object|\357\273\277{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}|{}'
     'the second file does not parse, the first names nothing|{}|{"env":'
   )
-  local row="" name="" first="" second=""
+  local row="" name="" first="" second="" arg=""
+  local -a unsets=()
+  while IFS= read -r arg; do unsets+=("${arg}"); done < <(get_drop_list_unsets)
   for row in "${rows[@]}"; do
     IFS='|' read -r name first second <<<"${row}"
     # shellcheck disable=SC2059  # the row is the format: it carries the octal escapes
     printf "${first}" >"${PROJECT}/.claude/settings.json"
     # shellcheck disable=SC2059
     printf "${second}" >"${PROJECT}/.claude/settings.local.json"
-    run env GA_ALLOW_HARNESS_WRITES=1 bash -c "${show}" _ "${HOOKS}"
-    [[ "${output}" == *"unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT"* && "${output}" == *"WARNING"*"does not parse"* ]] || {
-      echo "${name}: the switch stayed set: ${output}"
+    run env "${unsets[@]}" GA_ALLOW_HARNESS_WRITES=1 GA_DATA_ROOT="${GA_DATA_ROOT}" bash -c "${show}" _ "${HOOKS}"
+    [[ "${lines[${#lines[@]} - 1]}" == "unset|GA_ALLOW_HARNESS_WRITES GA_DATA_ROOT" && "${output}" == *"WARNING"*"does not parse"* ]] || {
+      echo "${name}: the switch stayed set, or another list was dropped: ${output}"
       return 1
     }
   done
