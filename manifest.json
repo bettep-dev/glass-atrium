@@ -1569,7 +1569,7 @@
     "autoagent/test/test_removal_exact_match_gate.py": "80253a2e7eb24eb429df8429b75619fc12fb2e9d5b0dda0827bd02bc8930d496",
     "autoagent/test/test_roster_merge.py": "cc0c95d0df832f2e64f4d8bddf3844b377baaf2e33dfff1da650bf65b2214fc0",
     "autoagent/test/test_sensitive_patterns.py": "c84eeee10bc0ac2bd0b0fd5929aed06a1368324bb2f5a8f0c4ce3f64657a327e",
-    "autoagent/test/test_shadow_engine.py": "fcca0ac2c74476b1ae5c7f6c69bb505e3ecfaae549c2280e906701231f403070",
+    "autoagent/test/test_shadow_engine.py": "302db2ddc6942e27eb0558f7295b9698064101bbbd2a188ec4df2f393f034973",
     "autoagent/test/test_signal_store_retired.py": "5205c31db50c6797bc04acf29ecce417b68a866b28ad10439e827653abcf95d4",
     "autoagent/test/test_single_regen_reason_line.py": "f7ea6ec917105836f0f5a486b4592dbffa2d7cfd22daf4f80d6722fed5e83ab0",
     "autoagent/test/test_stored_diff_bound.py": "5d30394c90d329bef3a336bb28d734673271ef5a4940fc79b21a3098b78c4b5d",
