@@ -2725,49 +2725,49 @@ class AaCanaryTest(_AaResultFixture):
         # the void digest is the parsed text's; null where this interpreter parses no text
         lone_surrogate_sha256 = hashlib.sha256(b"\xed\xb0\x80").hexdigest()
         has_int_digit_limit = hasattr(sys, "get_int_max_str_digits")
-        # (name, file bytes, outcome, sha256 of the text an unsealed hook read would deliver, or None,
-        #  the void row's text_sha256) — the hook withholds each such file (no daemon seal), and
-        #  the daemon voids it from the file itself
+        # (name, file bytes, outcome, the arm the hook reads from the file, the void row's
+        #  text_sha256) — the hook delivers from none of these files (no daemon seal), and the
+        #  daemon voids each from the file itself
         rows = (
             ("the A/A's empty text", None, "kept", None, None),
             (
                 "an array nested past the recursion limit",
                 deep_nesting,
                 "voided",
-                None,
+                "none",
                 None,
             ),
             (
                 "a lone low-surrogate text jq delivers as U+FFFD",
                 self._get_foreign_canary(b'""', b"\\udc00", "�".encode()),
                 "voided",
-                hashlib.sha256("�".encode()).hexdigest(),
+                "1",
                 lone_surrogate_sha256,
             ),
             (
                 "a foreign text beside an invalid UTF-8 byte",
                 self._get_foreign_canary(b'"\xff"'),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
             (
                 "a foreign text beside an integer over 4300 digits",
                 self._get_foreign_canary(b"9" * 5000),
                 "voided",
-                foreign_sha256,
+                "1",
                 None if has_int_digit_limit else foreign_sha256,
             ),
             (
                 "a UTF-16 empty text hiding a foreign text in its non-NUL bytes",
                 self._get_utf16_canary(),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
         )
         path = self.canary_dir / "glass-atrium-dev-python.json"
-        for name, raw, outcome, delivered_sha256, void_sha256 in rows:
+        for name, raw, outcome, hook_arm, void_sha256 in rows:
             with self.subTest(name):
                 self.ledger.rows = self._get_starts()  # the A/A open again
                 self._move_window_start(_NOW - timedelta(days=1))
@@ -2775,10 +2775,8 @@ class AaCanaryTest(_AaResultFixture):
                 if raw is not None:
                     self.assertLessEqual(len(raw), dc.CANARY.FILE_MAX_BYTES)
                     path.write_bytes(raw)
-                if delivered_sha256 is not None:
-                    # the text checks alone would pass it: only the missing seal withholds it
                     manifest_line = self._spawn_hook()
-                    self.assertIn(" arm=1 ", manifest_line)
+                    self.assertIn(f" arm={hook_arm} ", manifest_line)
                     self.assertIn(" delivered=0 delivered_hash=none ", manifest_line)
 
                 stderr_text = self._evaluate_bounded()
