@@ -3,9 +3,10 @@ learning log, the agents directory, the rules directory with the compliance matr
 global rules file.
 
 Each is read from the environment once, when this module is first imported. daemon_cycle.py
-imports every name here and its code reads them through its own bindings, so a test's patch of
-`daemon_cycle.X` reaches the code that stays there. A test that needs these values under another
-HOME loads this module fresh as well as daemon_cycle
+imports the names its own code reads and reads them through its own bindings, so a test's patch
+of `daemon_cycle.X` reaches the code that stays there; a part that reads one imports it from
+here, and a test replaces it on that part. A test that needs these values under another HOME
+loads this module fresh as well as daemon_cycle
 (test_py_consumer_data_seam.py → _load_daemon_cycle).
 
 Split out of daemon_cycle.py. Stdlib only, so it imports on an install's python3 3.9.

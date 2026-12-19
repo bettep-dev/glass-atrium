@@ -58,7 +58,6 @@ from daemon_cycle_parts.paths import (
     DEFAULT_LEARNING_LOG,
     DEFAULT_AGENTS_DIR,
     DEFAULT_RULES_DIR,
-    COMPLIANCE_MATRIX_FILE,
     GLOBAL_RULES_FILE,
 )
 
@@ -183,18 +182,17 @@ from daemon_cycle_parts.models import (  # noqa: E402 — hooks dir pinned above
 from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pinned above
     COMPLIANCE_AXIS_KEYS as COMPLIANCE_AXIS_KEYS,
     PROSE_ONLY_ADD_AXIS_KEY as PROSE_ONLY_ADD_AXIS_KEY,
-    DIFF_EXCERPT_CHAR_CAP,
+    DIFF_EXCERPT_CHAR_CAP as DIFF_EXCERPT_CHAR_CAP,
     classify_prose_only_add,
     _compose_pre_verify_axes,
     _diff_touches_hook_file as _diff_touches_hook_file,
-    _PRE_VERIFY_PROMPT_TEMPLATE,
+    _PRE_VERIFY_PROMPT_TEMPLATE as _PRE_VERIFY_PROMPT_TEMPLATE,
     DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
     DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
     DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
-    _diff_excerpt,
-    SCOPE_EMPTY_SIGNAL,
-    TARGET_EMPTY_SIGNAL,
-    _empty_excerpt_directive,
+    _diff_excerpt as _diff_excerpt,
+    SCOPE_EMPTY_SIGNAL as SCOPE_EMPTY_SIGNAL,
+    TARGET_EMPTY_SIGNAL as TARGET_EMPTY_SIGNAL,
     is_infra_pre_verify_status,
     _model_class,
     _parse_pre_verify_response,
@@ -344,29 +342,32 @@ from daemon_cycle_parts.redelegation_reference import (  # noqa: E402 — hooks 
 from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinned above
     BUDGET_FAMILY_SIGNATURE_CORES as BUDGET_FAMILY_SIGNATURE_CORES,
     match_turn_budget_site as match_turn_budget_site,
-    match_budget_family,
+    match_budget_family as match_budget_family,
     BUDGET_BLOCK_MARKERS as BUDGET_BLOCK_MARKERS,
     TURN_BUDGET_SRC_NAME as TURN_BUDGET_SRC_NAME,
     BUDGET_BLOCK_ROSTERS as BUDGET_BLOCK_ROSTERS,
     TURN_BUDGET_NOT_INJECTED_SIGNAL as TURN_BUDGET_NOT_INJECTED_SIGNAL,
     TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL as TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL,
     TURN_BUDGET_UNREADABLE_SIGNAL as TURN_BUDGET_UNREADABLE_SIGNAL,
-    TURN_BUDGET_NOT_APPLICABLE,
+    TURN_BUDGET_NOT_APPLICABLE as TURN_BUDGET_NOT_APPLICABLE,
 )
 from daemon_cycle_parts.verify_files import (  # noqa: E402 — hooks dir pinned above
     _DEV_SCOPE_FILE,
     _AGENT_SCOPE_MAP,
-    SCOPE_UNRESOLVED_SIGNAL,
-    TARGET_UNRESOLVED_SIGNAL,
+    SCOPE_UNRESOLVED_SIGNAL as SCOPE_UNRESOLVED_SIGNAL,
+    TARGET_UNRESOLVED_SIGNAL as TARGET_UNRESOLVED_SIGNAL,
     _get_scoped_dir as _get_scoped_dir,
-    _scope_file_for_agent,
-    _get_target_path,
+    _scope_file_for_agent as _scope_file_for_agent,
+    _get_target_path as _get_target_path,
 )
 from daemon_cycle_parts.budget_excerpt import (  # noqa: E402 — hooks dir pinned above
     _get_turn_budget_src as _get_turn_budget_src,
     _read_marker_block as _read_marker_block,
     _get_budget_rosters as _get_budget_rosters,
-    _injected_budget_excerpt,
+)
+from daemon_cycle_parts.pre_verify_prompt import (  # noqa: E402 — hooks dir pinned above
+    _build_pre_verify_prompt,
+    _read_sections as _read_sections,
 )
 from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pinned above
     _group_patterns_by_agent,
@@ -464,7 +465,7 @@ from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned 
 )
 from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
     _resolve_in_region_anchor,
-    _split_heading_blocks,
+    _split_heading_blocks as _split_heading_blocks,
 )
 from daemon_cycle_parts.manifest_lines import (  # noqa: E402 — hooks dir pinned above
     MANIFEST,
@@ -1012,15 +1013,6 @@ PRE_VERIFY_TIMEOUT_SEC = 90
 # proceeds under a loud advisory — never blocking (ADVISORY-FIRST rollout).
 PRE_VERIFY_MODEL = os.environ.get("AUTOAGENT_PRE_VERIFY_MODEL", "").strip() or WORKER_MODEL
 
-# Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
-# caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
-# corpus size blinds the verifier to every block past it (the canonical Turn
-# Budget section of GLOBAL_RULES.md sits well past 6000 chars). Sized above the
-# generator-view headroom floor — twice the 51,401-char maximum
-# first-editable-region-to-end span over the registry agent corpus — so no live
-# body reaches it.
-RULE_EXCERPT_CHAR_CAP = 120_000
-TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
 
 # -- Promotion tier label ---------------------------------------------------
 #
@@ -3289,123 +3281,6 @@ def classify_safety_tier(patch: PatchProposal) -> str:
 
 
 # -- pre-verify (4-axis meta-prompt-engineer review) ---------------------------
-
-
-def _read_sections(path: Path | None, cap: int) -> str:
-    """Read a text file as WHOLE markdown heading blocks bounded by `cap` chars.
-
-    A character slice cuts mid-section, and a section the verifier sees only the
-    head of reads as a section carrying no rule to violate. Blocks are taken in
-    file order until the next would cross `cap`; an oversized FIRST block is kept
-    whole, because an excerpt of nothing is worse than one over the bound. Either
-    departure is loud on stderr and inside the excerpt itself.
-
-    An empty file returns "" so the caller's emptiness check still fires.
-    """
-    if path is None or not path.exists():
-        return "(file not available)"
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return f"(read error: {exc})"
-    if len(text) <= cap:
-        return text
-
-    blocks = _split_heading_blocks(text)
-    kept: list[str] = []
-    used = 0
-    for block in blocks:
-        if kept and used + len(block) > cap:
-            break
-        kept.append(block)
-        used += len(block)
-
-    dropped = len(blocks) - len(kept)
-    if dropped:
-        note = (
-            f"[TRUNCATED: {dropped} whole heading block(s) dropped at the "
-            f"{cap}-char excerpt bound]"
-        )
-    else:
-        note = f"[OVERSIZED: one heading block exceeds the {cap}-char excerpt bound; kept whole]"
-    sys.stderr.write(f"[daemon-cycle] WARN: {note} — {path}\n")
-    return "".join(kept) + f"\n{note}\n"
-
-
-def _build_pre_verify_prompt(
-    patch: PatchProposal,
-    pattern: Pattern,
-) -> str:
-    """Compose the 4-axis verification prompt with rule excerpts injected.
-
-    Idempotent — same inputs (patch, pattern, on-disk rule files) produce the
-    same prompt text. Excerpts are deterministic (whole heading blocks taken in
-    file order under a fixed bound), so retries against the same diff hit
-    identical bytes.
-    """
-    target_path = _get_target_path(patch.target_file)
-    if target_path is None:
-        # Same reasoning as the C3 slot: an excerpt-missing note reads to the
-        # verifier as an axis it inspected and cleared.
-        target_file_name = f"{TARGET_UNRESOLVED_SIGNAL} ({patch.target_file})"
-        target_agent_excerpt = (
-            f"{TARGET_UNRESOLVED_SIGNAL}: no target agent file resolved for "
-            f"{patch.target_file}. C4 cannot be judged from this prompt — answer "
-            "C4: FAIL."
-        )
-    else:
-        target_file_name = str(target_path)
-        target_agent_excerpt = _read_sections(target_path, TARGET_AGENT_EXCERPT_CHAR_CAP)
-        if not target_agent_excerpt.strip():
-            target_file_name = f"{TARGET_EMPTY_SIGNAL} ({patch.target_file})"
-            target_agent_excerpt = _empty_excerpt_directive(
-                TARGET_EMPTY_SIGNAL, "C4", "target agent file", target_path
-            )
-
-    scope_path = _scope_file_for_agent(pattern.agent)
-    if scope_path is None:
-        # Directing the verdict is the point: told only that the excerpt is
-        # missing, a verifier reports "no violation found" and PASSes an axis it
-        # never read.
-        scope_file_name = f"{SCOPE_UNRESOLVED_SIGNAL} ({pattern.agent})"
-        scope_excerpt = (
-            f"{SCOPE_UNRESOLVED_SIGNAL}: no scope file resolved for {pattern.agent}. "
-            "C3 cannot be judged from this prompt — answer C3: FAIL."
-        )
-    else:
-        scope_file_name = scope_path.name
-        scope_excerpt = _read_sections(scope_path, RULE_EXCERPT_CHAR_CAP)
-        if not scope_excerpt.strip():
-            scope_file_name = f"{SCOPE_EMPTY_SIGNAL} ({pattern.agent})"
-            scope_excerpt = _empty_excerpt_directive(
-                SCOPE_EMPTY_SIGNAL, "C3", "scope file", scope_path
-            )
-
-    return _PRE_VERIFY_PROMPT_TEMPLATE.format(
-        target_agent=pattern.agent,
-        target_file=target_file_name,
-        pattern_label=_neutralize_field(pattern.label),
-        diff=_diff_excerpt(patch.proposed_diff, DIFF_EXCERPT_CHAR_CAP),
-        patch_rationale=patch.rationale[:400],
-        compliance_matrix_excerpt=_read_sections(COMPLIANCE_MATRIX_FILE, RULE_EXCERPT_CHAR_CAP),
-        global_rules_excerpt=_read_sections(GLOBAL_RULES_FILE, RULE_EXCERPT_CHAR_CAP),
-        scope_file_name=scope_file_name,
-        scope_excerpt=scope_excerpt,
-        target_agent_excerpt=target_agent_excerpt,
-        turn_budget_excerpt=_turn_budget_excerpt_for(patch, pattern),
-    )
-
-
-def _turn_budget_excerpt_for(patch: PatchProposal, pattern: Pattern) -> str:
-    """Attach the injected turn-budget blocks for a budget-family patch only.
-
-    Every other prompt gets the not-applicable line instead: the blocks are only
-    ever relevant to a patch that could duplicate them, and attaching them to all
-    prompts would spend the excerpt budget on text no axis would use.
-    """
-    if match_budget_family(pattern.label, patch.target_file, patch.proposed_diff) is None:
-        return TURN_BUDGET_NOT_APPLICABLE
-    return _injected_budget_excerpt(patch.target_file)
 
 
 def resolve_verifier_model(
