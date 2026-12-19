@@ -19,11 +19,11 @@ from daemon_cycle_parts.pre_verify_text import COMPLIANCE_AXIS_KEYS
 from daemon_cycle_parts.trial_records import PriorAttempt
 
 
-# Optimizer-side memory (SkillOpt R2): the consolidated generation prompt
+# Optimizer-side memory: the consolidated generation prompt
 # prepends this agent's recent pre_verify-FAILED diff shapes so the generator
-# learns to avoid known-bad patterns. HARD char cap (mirrors the 6000-char
-# excerpt caps above) keeps the prepended block from pushing prompt cost past
-# PRE_VERIFY_MAX_BUDGET_USD — truncation is loud, never advisory.
+# learns to avoid known-bad patterns. A HARD char cap keeps the prepended block
+# from pushing prompt cost past PRE_VERIFY_MAX_BUDGET_USD — truncation is loud,
+# never advisory.
 PRE_VERIFY_FAILURES_CHAR_CAP = 4000
 PRE_VERIFY_FAILURES_LIMIT = 8
 
