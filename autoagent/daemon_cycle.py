@@ -251,8 +251,6 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
     _stored_diff_already_applied,
     _pattern_has_out_of_region_modify,
     _GIT_FILE_NOT_FOUND_RE,
-    _FORBIDDEN_DIFF_HEADER_PREFIXES,
-    _FORBIDDEN_SUMMARY_PREFIXES,
 )
 from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
     PowerUnits,
@@ -628,6 +626,9 @@ from daemon_cycle_parts.aa_refusals import (  # noqa: E402 — hooks and scripts
     _refuse_unconfirmed_aa_invalidation,
     _report_aa_invalidation,
     _refuse_aa_invalidation,
+)
+from daemon_cycle_parts.diff_shape import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _get_diff_shape_violation,
 )
 
 # CLI binary — overridable for tests
@@ -2781,69 +2782,6 @@ def _validate_unified_diff(
             os.unlink(tmp_path)
         except OSError:
             pass
-
-
-def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
-    """Why ``diff`` is not a plain text edit of ``target_name`` alone, else None.
-
-    Two independent checks, both required to pass:
-
-    1. Textual: no column-0 git extended-header line (binary, rename, copy,
-       create, delete, mode). Paths are left to git's own reading below and to
-       the basename gate (``_get_foreign_header_basename``), which tells a
-       header from a hunk line that merely starts with dashes.
-    2. Git's own reading: ``git apply --numstat --summary`` must list exactly one
-       path, with numeric (non-binary) counts, basename ``target_name``, and no
-       structural summary line. The diff is read as written and, when that
-       fails to parse, with ``--recount`` as the apply step reads it. A diff
-       neither reading can parse is not a violation here — the applicability
-       gate owns parseability and its repair ladder.
-    """
-    for line in diff.splitlines():
-        if line.startswith(_FORBIDDEN_DIFF_HEADER_PREFIXES):
-            return f"extended git header {line[:40]!r}"
-    payload = diff if diff.endswith("\n") else diff + "\n"
-    # Read the diff as written first, then the way the apply reads it: the apply
-    # step runs `git apply --recount`, which repairs hunk counts a plain parse
-    # rejects. Without the second reading a diff with wrong counts gets no shape
-    # verdict here and is then applied, to whatever path git finds in it.
-    result = None
-    for extra in ((), ("--recount",)):
-        try:
-            result = subprocess.run(  # nosec — list form, no shell=True
-                ["git", "apply", *extra, "--numstat", "--summary", "-"],
-                input=payload,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return f"git apply --numstat failed to run: {type(exc).__name__}"
-        if result.returncode == 0:
-            break
-    if result is None or result.returncode != 0:
-        return None
-    paths: list[str] = []
-    for line in result.stdout.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith(_FORBIDDEN_SUMMARY_PREFIXES):
-            return f"git reports a structural change {stripped[:60]!r}"
-        fields = line.split("\t")
-        if len(fields) == 3:
-            added, removed, path = fields
-            if not (added.isdigit() and removed.isdigit()):
-                return f"git reports a binary change to {path!r}"
-            paths.append(path)
-    if len(paths) > 1:
-        return f"diff touches {len(paths)} files"
-    # An empty path (a quoted-empty header) names no file; the basename gate's
-    # quoted-path correction rewrites it onto the target before storage.
-    if paths and paths[0] and paths[0].rsplit("/", 1)[-1] != target_name:
-        return f"git reports the diff touches {paths[0]!r}"
-    return None
 
 
 def _gate_validated_diff(
