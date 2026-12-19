@@ -102,8 +102,7 @@ hook_read_input() {
 # Only keys of 1-64 characters from [A-Za-z0-9_] are stored or looked up, and no snapshot exists for
 # a payload that is not a JSON object. Anything the snapshot cannot answer exactly — an unset variable,
 # a directory that is missing, not this user's or not ready, another locale or PATH, a payload that
-# differs by one byte, another key shape, a flag-0 value — is answered by the extractor's own parse,
-# as before.
+# differs by one byte, another key shape, a flag-0 value — is answered by the extractor's own parse.
 
 # Sets _HOOK_SNAP_ENV to the settings an extractor's own interpreter run depends on, one per line.
 _hook_snapshot_env() {

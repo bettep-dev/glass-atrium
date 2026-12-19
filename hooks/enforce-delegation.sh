@@ -100,7 +100,7 @@ trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
 # 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
 #    allowance is honoured in step 5a, once the physical path is known, and only when that physical
 #    target carries an allowed name too and is not sensitive. A CLAUDE.md that is a symlink to
-#    ~/.ssh/authorized_keys (git checks symlinks out) therefore no longer passes on its name alone.
+#    ~/.ssh/authorized_keys (git checks symlinks out) therefore does not pass on its name alone.
 is_allowed_basename() {
   case "$(basename -- "${1}")" in
     CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) return 0 ;;

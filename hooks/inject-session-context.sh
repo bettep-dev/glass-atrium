@@ -124,7 +124,7 @@ fi
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
 #   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
 #     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
-#     so re-dating an edited file no longer hides it (H2-7)
+#     so re-dating an edited file does not hide it
 #   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
 #     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
 #     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
