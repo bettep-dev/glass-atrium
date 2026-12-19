@@ -341,7 +341,7 @@ run_hook_command() {
 @test "a lone surrogate escape in the command does not disarm the gate (SEC-010)" {
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   run_hook '{"tool_name":"Bash","tool_input":{"command":"rm -rf ~ # \ud800"}}'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
   run bash -c 'LC_ALL=C bash "$1"' _ "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"rm -rf / \udfff"}}'
   [[ "${status}" -eq 2 ]]
@@ -349,7 +349,7 @@ run_hook_command() {
 
 @test "a malformed hook envelope is refused rather than read as an empty command" {
   run_hook '{"tool_name":"Bash","tool_input":{"command":"ls"'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   run_hook '["not","an","object"]'
   [[ "${status}" -eq 2 ]]
 }

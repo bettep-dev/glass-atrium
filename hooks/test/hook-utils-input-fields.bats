@@ -61,7 +61,7 @@ compare_all() {
 
 @test "parity: tool_input not a dict reads empty for every tool_input field" {
   run compare_all '{"tool_name":"Write","tool_input":"just a string","session_id":"s"}'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all '{"tool_name":"Write","tool_input":[1,2]}'
   [[ "${output}" == "same" ]]
 }
@@ -89,9 +89,9 @@ compare_all() {
 
 @test "parity: malformed JSON and a non-object root read empty" {
   run compare_all 'not json'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all '[1,2,3]'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all ''
   [[ "${output}" == "same" ]]
 }

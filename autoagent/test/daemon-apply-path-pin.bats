@@ -105,7 +105,7 @@ _both_pristine() {
 
   [ "${status}" -eq 1 ]
   _refused_as_foreign
-  [[ "${stderr}" == *"victim.md"* ]]
+  [[ "${stderr}" == *"victim.md"* ]] || return 1
   _both_pristine
 }
 
@@ -121,7 +121,7 @@ _both_pristine() {
 
   [ "${status}" -eq 1 ]
   _refused_as_foreign
-  [[ "${stderr}" == *"victim.md"* ]]
+  [[ "${stderr}" == *"victim.md"* ]] || return 1
   _both_pristine
 }
 
@@ -161,7 +161,7 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"STRATEGY=recount"* ]]
+  [[ "${output}" == *"STRATEGY=recount"* ]] || return 1
   [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'a new body line' 'tail')" ]
   cmp -s "${WORK}/victim.pristine" "${SIBLING}"
 }
@@ -173,8 +173,8 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 3 ]
-  [[ "${stderr}" == *"located_diff_rejected"* ]]
-  [[ "${stderr}" != *"foreign_target"* ]]
+  [[ "${stderr}" == *"located_diff_rejected"* ]] || return 1
+  [[ "${stderr}" != *"foreign_target"* ]] || return 1
   _both_pristine
 }
 

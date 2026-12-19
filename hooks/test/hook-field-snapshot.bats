@@ -208,7 +208,7 @@ payload() { printf '%s' "$1" >"${WORK}/payload"; }
   payload '{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/w d","agent_id":"a1","tool_input":{"command":"ls -la | wc","description":"List"}}'
   parity yes tool_name session_id agent_id cwd command description missing tool_input hook_event_name
   # the reference run did parse: the comparison above is not empty on both sides
-  [[ "$(<"${WORK}/case1.C.ref.starts")" -gt 40 ]]
+  [[ "$(<"${WORK}/case1.C.ref.starts")" -gt 40 ]] || return 1
   [[ "$(<"${WORK}/case1.C.snap.starts")" == "0" ]]
 }
 
@@ -592,7 +592,7 @@ EOF
     echo "per-hook starts: ${before}"
     return 1
   }
-  [[ "$(jq -r '.hookSpecificOutput.additionalContext' "${WORK}/a.direct")" == "Bash/ls -la/present/ls -la/s1/a7/PreToolUse/List/subagent/yes/" ]]
+  [[ "$(jq -r '.hookSpecificOutput.additionalContext' "${WORK}/a.direct")" == "Bash/ls -la/present/ls -la/s1/a7/PreToolUse/List/subagent/yes/" ]] || return 1
   # through the dispatcher: the one parse, plus the fold of three printing hooks
   dispatch_stubs "${CALL}"
   [[ "${status}" -eq 0 ]] || return 1
@@ -660,7 +660,7 @@ EOF
     echo "seen: ${seen}"
     return 1
   }
-  [[ "$(sed -n 2p "${WORK}/data/seen")" == "drwx------" ]]
+  [[ "$(sed -n 2p "${WORK}/data/seen")" == "drwx------" ]] || return 1
   [[ ! -e "${seen}" && ! -e "${seen%/fields}" ]]
 }
 
@@ -736,7 +736,7 @@ starts_dispatched() {
   # what is left under the dispatchers is each one's single parse and the hooks' own programs
   # (the secret scan before the call, the output check after it); the bound is loose on purpose so
   # that a hook gaining or losing a program of its own does not fail this file
-  [[ "${before}" -ge 12 ]]
-  [[ "${after}" -le 6 ]]
+  [[ "${before}" -ge 12 ]] || return 1
+  [[ "${after}" -le 6 ]] || return 1
   [[ $((after * 2)) -le "${before}" ]]
 }

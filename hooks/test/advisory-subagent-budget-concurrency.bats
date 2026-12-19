@@ -38,7 +38,7 @@ hook_once() {
   local i
   for i in $(seq 1 30); do hook_once "${i}" & done
   wait
-  [[ "$(tr -cd '0-9' <"${BUDGET_DIR}/agent-c")" -eq 30 ]]
+  [[ "$(tr -cd '0-9' <"${BUDGET_DIR}/agent-c")" -eq 30 ]] || return 1
   [[ ! -d "${BUDGET_DIR}/agent-c.lock" ]]
 }
 
@@ -46,7 +46,7 @@ hook_once() {
   local i
   for i in $(seq 1 40); do hook_once "${i}" & done
   wait
-  [[ "$(cat "${SANDBOX}"/err.* | grep -c 'crossing 70%')" -eq 1 ]]
+  [[ "$(cat "${SANDBOX}"/err.* | grep -c 'crossing 70%')" -eq 1 ]] || return 1
   [[ "$(cat "${SANDBOX}"/err.* | grep -c 'crossing 80%')" -eq 1 ]]
 }
 
@@ -54,6 +54,6 @@ hook_once() {
   printf '5\n' >"${BUDGET_DIR}/agent-c"
   mkdir "${BUDGET_DIR}/agent-c.lock"
   SUBAGENT_TOOL_BUDGET_LOCK_TRIES=2 hook_once 1
-  [[ "$(tr -cd '0-9' <"${BUDGET_DIR}/agent-c")" -eq 6 ]]
+  [[ "$(tr -cd '0-9' <"${BUDGET_DIR}/agent-c")" -eq 6 ]] || return 1
   [[ ! -d "${BUDGET_DIR}/agent-c.lock" ]]
 }
