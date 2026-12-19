@@ -54,21 +54,21 @@ lib_call() {
 
 @test "missing config file: default echoed, rc 0" {
   lib_call "${WORK}/nonexistent.toml" atrium_config_get '[meta]' timezone Asia/Seoul
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "Asia/Seoul" ]]
 }
 
 @test "present key: configured value wins (quotes + trailing comment stripped)" {
   write_fixture
   lib_call "${WORK}/config.toml" atrium_config_get '[meta]' timezone Asia/Seoul
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "America/New_York" ]]
 }
 
 @test "table-scoped: [paths].monitor never collides with [ports].monitor" {
   write_fixture
   lib_call "${WORK}/config.toml" atrium_toml_get '[ports]' monitor
-  [[ "${output}" == "16145" ]]
+  [[ "${output}" == "16145" ]] || return 1
   lib_call "${WORK}/config.toml" atrium_toml_get '[paths]' monitor
   [[ "${output}" == "/some/path" ]]
 }
@@ -76,19 +76,19 @@ lib_call() {
 @test "absent key: atrium_config_port passes the default through" {
   write_fixture
   lib_call "${WORK}/config.toml" atrium_config_port '[ports]' autoagent_fakechat 8787
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "8787" ]]
 }
 
 @test "configured port honored; non-integer / out-of-range port: rc 1 + stderr" {
   write_fixture
   lib_call "${WORK}/config.toml" atrium_config_port '[ports]' wiki_fakechat 8788
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "18788" ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == "18788" ]] || return 1
   printf '[ports]\nwiki_fakechat = "oops"\n' >"${WORK}/bad.toml"
   lib_call "${WORK}/bad.toml" atrium_config_port '[ports]' wiki_fakechat 8788
-  [[ "${status}" -eq 1 ]]
-  [[ "${output}" == *"invalid [ports].wiki_fakechat"* ]]
+  [[ "${status}" -eq 1 ]] || return 1
+  [[ "${output}" == *"invalid [ports].wiki_fakechat"* ]] || return 1
   printf '[ports]\nwiki_fakechat = 70000\n' >"${WORK}/bad.toml"
   lib_call "${WORK}/bad.toml" atrium_config_port '[ports]' wiki_fakechat 8788
   [[ "${status}" -eq 1 ]]
@@ -126,26 +126,26 @@ STUB
 
 @test "timezone 'auto': a host whose zone cannot be read resolves to UTC" {
   zone_call "" "" auto
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "UTC" ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == "UTC" ]] || return 1
   zone_call "/some/unanchored/path" "" ""
   [[ "${output}" == "UTC" ]]
 }
 
 @test "timezone 'auto': the /etc/localtime zone wins, then the node zone" {
   zone_call "/usr/share/zoneinfo/Asia/Seoul" "Europe/Paris" auto
-  [[ "${output}" == "Asia/Seoul" ]]
+  [[ "${output}" == "Asia/Seoul" ]] || return 1
   zone_call "" "Europe/Paris" auto
   [[ "${output}" == "Europe/Paris" ]]
 }
 
 @test "timezone explicit: the configured zone is used as written, even with no host zone" {
   zone_call "" "" Asia/Seoul
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "Asia/Seoul" ]]
-  [[ -z "${stderr}" ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == "Asia/Seoul" ]] || return 1
+  [[ -z "${stderr}" ]] || return 1
   zone_call "/var/db/timezone/zoneinfo/America/New_York" "" Asia/Seoul
-  [[ "${output}" == "Asia/Seoul" ]]
+  [[ "${output}" == "Asia/Seoul" ]] || return 1
   [[ "${stderr}" == *"differs from detected host tz America/New_York"* ]]
 }
 
@@ -167,7 +167,7 @@ resolver_call() {
   run env ATRIUM_MONITOR_PORT=25000 \
     ATRIUM_MONITOR_ENV="${WORK}/.env" ATRIUM_CONFIG_TOML="${WORK}/config.toml" \
     bash -c 'source "$1"; atrium_monitor_port' _ "${REAL_LIB}"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "25000" ]]
 }
 
@@ -175,20 +175,20 @@ resolver_call() {
   write_fixture
   printf 'DATABASE_URL=postgres:///x\nATRIUM_MONITOR_PORT=23456\n' >"${WORK}/.env"
   resolver_call "${WORK}/.env" "${WORK}/config.toml"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "23456" ]]
 }
 
 @test "resolver: config.toml [ports].monitor when no env and no .env" {
   printf '[ports]\nmonitor = 19999\n' >"${WORK}/config.toml"
   resolver_call "${WORK}/nonexistent.env" "${WORK}/config.toml"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "19999" ]]
 }
 
 @test "resolver: terminal default 16145 when env, .env and config all absent" {
   resolver_call "${WORK}/nonexistent.env" "${WORK}/nonexistent.toml"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "16145" ]]
 }
 
@@ -196,14 +196,14 @@ resolver_call() {
   run env ATRIUM_MONITOR_PORT=notaport \
     ATRIUM_MONITOR_ENV="${WORK}/nonexistent.env" ATRIUM_CONFIG_TOML="${WORK}/nonexistent.toml" \
     bash -c 'source "$1"; atrium_monitor_port' _ "${REAL_LIB}"
-  [[ "${status}" -eq 1 ]]
+  [[ "${status}" -eq 1 ]] || return 1
   [[ "${output}" == *"invalid ATRIUM_MONITOR_PORT=notaport"* ]]
 }
 
 @test "resolver: out-of-range .env port → rc 1 + loud stderr" {
   printf 'ATRIUM_MONITOR_PORT=70000\n' >"${WORK}/.env"
   resolver_call "${WORK}/.env" "${WORK}/nonexistent.toml"
-  [[ "${status}" -eq 1 ]]
+  [[ "${status}" -eq 1 ]] || return 1
   [[ "${output}" == *"invalid ATRIUM_MONITOR_PORT=70000"* ]]
 }
 
@@ -264,22 +264,22 @@ DRIVER
 
 @test "atrium_toml_keys: emits sorted TAB-separated (section literal, key) pairs" {
   template_keys
-  [[ "${status}" -eq 0 ]]
-  [[ -n "${output}" ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ -n "${output}" ]] || return 1
   [[ "${output}" == "$(printf '%s\n' "${output}" | LC_ALL=C sort -u)" ]]
 }
 
 @test "atrium_toml_keys: dotted section keeps its bracket literal (no flattening)" {
   template_keys
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"[daemon.pg-backup]"$'\t'"time"* ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"[daemon.pg-backup]"$'\t'"time"* ]] || return 1
   [[ "${output}" != *"daemon.pg-backup.time"* ]]
 }
 
 @test "atrium_toml_keys: a comment line carrying '=' emits no phantom key" {
   template_keys
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" != *"[release]"$'\t'"time"* ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" != *"[release]"$'\t'"time"* ]] || return 1
   [[ "${output}" != *"[release]"$'\t'"mode"* ]]
 }
 
@@ -290,19 +290,19 @@ DRIVER
 project = "a=b"
 TOML
   run bash -c 'source "$1"; atrium_toml_keys "$2"' _ "${REAL_LIB}" "${WORK}/config.toml"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "[meta]"$'\t'"project" ]]
 }
 
 @test "round-trip: every template pair resolves non-empty via atrium_toml_get" {
   resolve_all get
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ -z "${output}" ]]
 }
 
 @test "round-trip: every template pair resolves non-empty via the plist extractor" {
   resolve_all plist
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ -z "${output}" ]]
 }
 
@@ -848,7 +848,7 @@ serve_pg_socket() {
 @test "pg socket dir: Linux follows the candidate that holds a server socket" {
   serve_pg_socket "${WORK}/tmp-pg"
   socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
-  [[ "${status}" -eq 0 && "${output}" == "${WORK}/tmp-pg" ]]
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/tmp-pg" ]] || return 1
   # both present → the earlier candidate wins
   serve_pg_socket "${WORK}/run-pg"
   socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
@@ -876,7 +876,7 @@ log_dir_call() {
 
 @test "daemon log dir: logs under this process's runtime root, the override honoured" {
   log_dir_call "" atrium_daemon_log_dir
-  [[ "${status}" -eq 0 && "${output}" == "${WORK}/home/.glass-atrium/logs" ]]
+  [[ "${status}" -eq 0 && "${output}" == "${WORK}/home/.glass-atrium/logs" ]] || return 1
   log_dir_call "${WORK}/state" atrium_daemon_log_dir
   [[ "${status}" -eq 0 && "${output}" == "${WORK}/state/logs" ]]
 }
