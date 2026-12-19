@@ -1742,7 +1742,7 @@
     "hooks/test/fixtures/scan-approval-vectors.json": "20f05623d8ddc28ddf54534c9726ebe3a3fc649f75e8bfd92eeb9cc1b6210b4e",
     "hooks/test/h2-untrusted-ingest.bats": "40540b6881b1a2adbd66102152588f416ea1e3779b0450a3f3bd23cf6f27eccb",
     "hooks/test/hook-dispatch.bats": "050aa4cb8b3ad1f2511a967bded2f6dbc39e5ac037609e8671d1c862c78f7bf2",
-    "hooks/test/hook-field-snapshot.bats": "bbb11125070a8cc7a8269702967e7b768550d26d76e0cc86ee0fe3642da373a4",
+    "hooks/test/hook-field-snapshot.bats": "174f1b95e9369feef32124934c5c720dc4e5ff01fe5c086501ed8a6642f54a82",
     "hooks/test/hook-utils-emit-error.bats": "47df055010cef9c6b01116ea43070f73229f9e5e3492fbf323c10b999004fd9d",
     "hooks/test/hook-utils-fields.bats": "98a52531593f0b54db6028f443297eec68abdb792940243bc30f54f25bc386a1",
     "hooks/test/hook-utils-input-fields.bats": "ef5d2f442c8b3f03b842b3d60e54065a61a6d08750bc7bb2bfc6310d356d35d7",

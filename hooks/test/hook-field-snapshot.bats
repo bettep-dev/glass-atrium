@@ -229,9 +229,9 @@ payload() { printf '%s' "$1" >"${WORK}/payload"; }
   parity yes u j pair q cr ls tab esc nb bom
 }
 
-@test "parity: a lone surrogate keeps its backslash form where the extractor writes one" {
+@test "parity: a lone surrogate is read from the snapshot in the backslash form every extractor writes" {
   payload '{"sur":"a\ud800b","ok":"x","tool_name":"T\udfff","tool_input":{"sur":"\udc80","low":"\udc00\ud800","ok":"y"}}'
-  parity yes ok --any sur low tool_name
+  parity yes ok sur low tool_name
 }
 
 @test "parity: an embedded NUL is left to the extractor's own parse" {
