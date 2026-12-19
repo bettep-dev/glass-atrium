@@ -751,6 +751,44 @@ has_abort_row() {
   done
 }
 
+# The other two legs of that refusal, on a call that does name its verified row: the trial's text
+# hash is another one, and no live trial names the row any more.
+@test "a graduation call whose trial answers another text hash, or no trial, is refused before any write" {
+  local other_sha
+  other_sha="$(printf 'another canary text\n' | python3 -I -S -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+  set_graduation_expectation "$(offset_diff | base64 | tr -d '\n')"
+  # name | the decision-state answer | the refusal
+  local rows=(
+    "a won trial with another text hash|won|${other_sha}|its trial's canary text hash is not the verified ${TRIAL_SHA}"
+    "no live trial names the row|none||no live trial names it now"
+  )
+  local row name state sha refusal answer
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name state sha refusal <<<"${row}"
+    answer="${state}"
+    [[ "${state}" == "none" ]] || answer="${state}|${sha}"
+    : >"${PG}/psql.log"
+    : >"$(applied_log_path)"
+    STUB_TRIAL="${answer}" run_apply offset_diff --proposal-id "${ROW_ID}" "${GRADUATION_ARGS[@]}"
+    [[ "${status}" -eq 29 && "${output}" == *"REFUSED proposal id=${ROW_ID} actor=daemon-apply-flip — ${refusal}; nothing applied, row left as it was"* ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    if grep -q -e "'applied'::core" -e 'stale_attempt_count' -e 'INSERT INTO core.autoagent_apply_records' "${PG}/psql.log"; then
+      echo "${name}: a writing statement reached psql: $(cat "${PG}/psql.log")"
+      return 1
+    fi
+    cmp -s "${PROBE}" "${BEFORE}" && [[ ! -s "$(applied_log_path)" ]] || {
+      echo "${name}: the target changed or the applied log holds a row: ${output}"
+      return 1
+    }
+    [[ "$(cat "${PG}/row-status")" == "pending" && "$(insert_count)" -eq 0 ]] || {
+      echo "${name}: row $(cat "${PG}/row-status"), records $(insert_count): ${output}"
+      return 1
+    }
+  done
+}
+
 @test "a graduation whose landed lines are not its pre-registered text applies nothing and counts one stale attempt" {
   # name | body builder | diff
   local rows=(
