@@ -23,6 +23,7 @@ import io
 from typing import NamedTuple
 
 # Every name daemon_cycle.py and the tests read here, bound or not on a given leg.
+# Kept by hand: test_pg_access_names.py fails when it differs from what the guarded imports bind.
 __all__ = [
     "DISCHARGE_APPLIED",
     "DISCHARGE_FAILED",
