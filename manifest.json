@@ -1554,7 +1554,7 @@
     "autoagent/test/test_pre_verify_diff_excerpt.py": "b3ee5ba0669e2ede694d72f8715ffecd6dafba13f61ce49b4b8fdc4a16af6388",
     "autoagent/test/test_pre_verify_infra_routing.py": "85b43aa833415ee3f6341e9227c5ad6a96e3b583c1864f9d3924ab9caad58255",
     "autoagent/test/test_pre_verify_section_excerpt.py": "e1948cdfa91ef9c5d2b2ff5a7119a763fea561433bd200d538ff944cf3048a2d",
-    "autoagent/test/test_proposal_status_exits.py": "acae244a26a06040ab9a7748be43c6a42cd7a623b8f93136b6de81f6dfea795d",
+    "autoagent/test/test_proposal_status_exits.py": "2fbe59bd7487bec5c503b798461c1c99755e4603a2a5daee7933f5c9f7da7705",
     "autoagent/test/test_prose_only_add_persisted.py": "062275fbb49d7201b4e25e5c2aa453ced5a8b2dafc30946227c0c7bbb8234f65",
     "autoagent/test/test_py_consumer_data_seam.py": "cfdb5486447b6c65a7e03c32f9b5c58f42685b573589e3d71834e8bef45fd07c",
     "autoagent/test/test_quota_limit_detection.py": "2db71ca0058ad17c99003fbc41b91cc00d4cf36694c388e0ebd37176c9704698",
