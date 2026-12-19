@@ -741,7 +741,7 @@ _read_pasted_token() {
 #   4 — render-claude-auth.sh rejected the value (its own exit 6/7/8 propagated)
 preflight_provision_headless_token() {
   local secrets_file render_script env_val sanitized captured_value pasted tty_mode setup_bin st_rc=0 pv_rc=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   render_script="$(ga_render_auth_script)"
 
   preflight_line ""
@@ -926,7 +926,7 @@ preflight_provision_headless_token() {
 # CLAUDE bin is stubbable via GA_AUTH_CLAUDE_BIN (shared with headless_auth_selftest).
 doctor_headless_auth_advisory() {
   local secrets_file reports_dir advise=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   reports_dir="${DOCTOR_AUTH_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports}"
 
   log "  ---- headless launchd auth advisory (non-fatal) ----"
