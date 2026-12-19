@@ -40,7 +40,7 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, replace
 from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
@@ -313,6 +313,11 @@ from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinne
     GraduationEvidence,
     GraduationExpectation,
     ExitCode,
+    CycleReport,
+)
+from daemon_cycle_parts.power_contract import (  # noqa: E402 — hooks dir pinned above
+    POWER,
+    _get_power_counts,
 )
 from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned above
     _DECISION_UNLANDED,
@@ -1217,30 +1222,6 @@ def resolve_floor_terminalization(
         terminalized=True,
         promotion_tier=promotion_tier,
     )
-
-
-# -- Data models ------------------------------------------------------------
-
-
-@dataclass
-class CycleReport:
-    """Top-level JSON shape written to daemon-reports/."""
-
-    cycle_date: str           # YYYY-MM-DD (UTC)
-    generated_at: str         # ISO8601 UTC ms
-    patterns_processed: int
-    cost_guard: dict[str, str | int]
-    patches: list[PatchResult] = field(default_factory=list)
-    # 'ok' (default) or 'regression' — set in run_cycle when a systemic
-    # zero-output regression is detected (this cycle ingested input and rejected
-    # all of it, plus a corroborating crit). _main reads this and exits non-clean
-    # so an unattended launchd run STOPS reporting a clean exit 0. A quiet night
-    # (patches=[]) leaves this 'ok'.
-    cycle_status: str = "ok"
-    # None = the ingest did not run (no-write mode).
-    manifest_ingest: ManifestIngest | None = None
-    # check_pattern_power's verdict → count; every verdict present, zero included.
-    power_check: dict[str, int] = field(default_factory=lambda: _get_power_counts())
 
 
 # -- generation step 1: intake user-pending patterns (PG) -------------------
@@ -5523,43 +5504,6 @@ def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Patt
     return kept
 
 
-POWER = SimpleNamespace(
-    VERDICT=SimpleNamespace(
-        PASSING="passing",
-        UNDERPOWERED="underpowered",
-        INSUFFICIENT_HISTORY="insufficient-history",
-        DESIGN_UNMEASURED="design-unmeasured",  # no design-effect row from a passed A/A — never passing
-        UNCHECKED="unchecked",  # history, ledger or stored design effect unusable — never passing
-    ),
-    # eval_result = prefix + verdict; the longest fills the varchar(32) column exactly
-    CHECK_EVAL_PREFIX="power-check-",
-    # latest design-effect row per agent and row key among A/As whose aa-result passed, with
-    # its start id; the start id in the dedupe keys joins them → one join for whole-roster and
-    # subset A/As alike. An invalidated start drops out in the join, before DISTINCT ON picks →
-    # an older valid pass stays readable under it
-    DESIGN_EFFECT_SQL=(
-        "SELECT DISTINCT ON (effect.agent, effect.payload->>'metric_key') "
-        "effect.agent, effect.payload, split_part(effect.dedupe_key, ':', 2)::bigint "
-        "FROM core.autoagent_trial_ledger AS effect "
-        "JOIN core.autoagent_trial_ledger AS aa_result "
-        "ON aa_result.dedupe_key = %s::text || split_part(effect.dedupe_key, ':', 2) "
-        "AND aa_result.payload->>'overall' = %s "
-        "AND NOT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger AS invalidation "
-        "WHERE invalidation.event = %s "
-        "AND invalidation.dedupe_key = %s::text || split_part(effect.dedupe_key, ':', 2)) "
-        "WHERE effect.event = %s AND effect.agent = ANY(%s) "
-        "ORDER BY effect.agent, effect.payload->>'metric_key', "
-        "effect.recorded_at DESC, effect.id DESC"
-    ),
-    LABEL=SimpleNamespace(
-        # method B = the floor-half baseline over session-mapped spawns; reported, never decides
-        METHOD_B="method B (session-mapped, information only)",
-        # the floor-half baseline runs above the projection window's rate → a smaller bound
-        EMIT_FAILURE="emit_failure baseline pass-leaning, information only",
-    ),
-)
-
-
 def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> PowerResult:
     """Intake power check: each floor-passing keyed pattern → one counted verdict.
 
@@ -5708,10 +5652,6 @@ def _is_bound_reached(units: int, required: float) -> bool:
     The float projection (units / 28) × 84 can round below an equal bound (122 → 365.99…).
     """
     return units * trial_design.HORIZON_DAYS >= Fraction(required) * BASELINE.MIN_COVERED.days
-
-
-def _get_power_counts() -> dict[str, int]:
-    return dict.fromkeys(vars(POWER.VERDICT).values(), 0)
 
 
 def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs | None:

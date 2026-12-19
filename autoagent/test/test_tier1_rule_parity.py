@@ -21,6 +21,7 @@ from typing import TypeAlias
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_FILE = _REPO_ROOT / "rules" / "glass-atrium" / "core-learning-log.md"
 _DAEMON_CYCLE = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
+_POWER_CONTRACT = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "power_contract.py"
 _DUAL_WRITE = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
 
 
@@ -210,14 +211,14 @@ def _get_flag_owners(flag: str) -> set[str]:
     }
 
 
-def _get_keyword_constant(owner: str, keyword: str) -> object:
+def _get_keyword_constant(source: Path, owner: str, keyword: str) -> object:
     # literal keyword value anywhere inside a top-level assignment (a nested namespace member)
-    for node in _get_tree(_DAEMON_CYCLE).body:
+    for node in _get_tree(source).body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == owner for t in node.targets):
             for item in ast.walk(node.value):
                 if isinstance(item, ast.keyword) and item.arg == keyword:
                     return ast.literal_eval(item.value)
-    raise LookupError(f"{owner} assigns no {keyword} keyword in daemon_cycle.py")
+    raise LookupError(f"{owner} assigns no {keyword} keyword in {source.name}")
 
 
 def _is_attribute_read(function: ast.FunctionDef, attribute: str) -> bool:
@@ -300,7 +301,7 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
     def test_section_states_what_opens_an_aa_and_what_holds_generation_shut_without_one(self) -> None:
         aa_stage = _get_function("run_aa_stage")
         aa_state = _get_assigned_name(aa_stage, "_read_aa_state")
-        design_unmeasured = _get_keyword_constant("POWER", "DESIGN_UNMEASURED")
+        design_unmeasured = _get_keyword_constant(_POWER_CONTRACT, "POWER", "DESIGN_UNMEASURED")
         rows = (
             (
                 "an empty ledger opens the first A/A at a writing cycle",
