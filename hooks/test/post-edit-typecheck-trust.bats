@@ -42,9 +42,8 @@ make_local_tsc() {
   run_stop GA_HOOK_PROJECT_TOOLS=0
   [ "${status}" -eq 0 ]
   [ ! -e "${WORK}/tsc-ran" ]
-  [[ "${output}" == *"not trusted"* ]]
   # no list at all → the hint is to list the root, not that a list was passed over
-  [[ "${output}" == *"list the root in"* && "${output}" != *"is not read"* ]] || {
+  [[ "${output}" == *"not trusted"* && "${output}" == *"list the root in"* && "${output}" != *"is not read"* ]] || {
     echo "an absent list was reported as: ${output}" >&2
     return 1
   }
