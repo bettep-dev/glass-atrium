@@ -6,9 +6,11 @@ module's surface when no caller uses it there.
 
 Protected invariant: each `X as X` import from `daemon_cycle_parts.*` in daemon_cycle.py has a
 reader outside daemon_cycle.py — a Python file that binds the module (`import daemon_cycle as
-dc`) and reads `dc.X`, names "X" as a string (the `mock.patch.object(dc, "X")` and `getattr`
-forms), or imports it (`from daemon_cycle import X`); or a shell file that spells
-`daemon_cycle.X`.
+dc`) and reads `dc.X`, names "X" as the attribute of a call on the bound module
+(`mock.patch.object(dc, "X")`, `getattr(dc, "X")`), spells the dotted target "daemon_cycle.X",
+or imports it (`from daemon_cycle import X`); or a shell file that spells `daemon_cycle.X`.
+A string that names X anywhere else — a message, a log line, a patch of the part module — reads
+nothing off daemon_cycle and does not count. Neither does a name passed through a variable.
 
 No database, no network: the tracked source files are read as text.
 
@@ -45,7 +47,8 @@ def _get_reexports(source: str) -> dict[str, int]:
 
 
 def _get_python_reads(source: str) -> set[str]:
-    """Names a Python file reads off the module: attributes, `from` imports, string names."""
+    """Names a Python file reads off the module: attributes, `from` imports, the attribute
+    string of a call on the bound module, and the name after `daemon_cycle.` in a dotted string."""
     tree = ast.parse(source)
     bound: set[str] = set()
     reads: set[str] = set()
@@ -62,9 +65,28 @@ def _get_python_reads(source: str) -> set[str]:
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if node.value.id in bound:
                 reads.add(node.attr)
+        elif isinstance(node, ast.Call):
+            name = _get_named_attribute(node, bound)
+            if name:
+                reads.add(name)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            reads.add(node.value.rsplit(".", 1)[-1])
+            segments = node.value.split(".")
+            if len(segments) > 1 and segments[0] == _MODULE:
+                reads.add(segments[1])
     return reads
+
+
+def _get_named_attribute(call: ast.Call, bound: set[str]) -> str | None:
+    """The string a call names as an attribute of the module: its second positional argument
+    when the first is a bound module name — `mock.patch.object(dc, "X")`, `getattr(dc, "X")`."""
+    if len(call.args) < 2:
+        return None
+    target, attribute = call.args[0], call.args[1]
+    if not (isinstance(target, ast.Name) and target.id in bound):
+        return None
+    if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str):
+        return attribute.value
+    return None
 
 
 def _get_shell_reads(source: str) -> set[str]:
@@ -130,6 +152,20 @@ class ScanTest(unittest.TestCase):
         reads = _get_python_reads(source)
         self.assertLessEqual({"attribute", "imported", "patched", "dotted"}, reads)
         self.assertNotIn("not_ours", reads)
+
+    def test_a_string_that_names_another_object_or_a_part_is_not_a_read(self) -> None:
+        source = (
+            "import daemon_cycle as dc\n"
+            "from daemon_cycle_parts import trial_ledger\n"
+            'mock.patch.object(trial_ledger, "on_a_part")\n'
+            'mock.patch("daemon_cycle_parts.trial_ledger.dotted_on_a_part")\n'
+            'self.fail("in_a_message")\n'
+            'log("[daemon-cycle] text.in_a_log_line")\n'
+            'getattr(other, "on_another_object")\n'
+            'getattr(dc, "by_getattr")\n'
+            'mock.patch("daemon_cycle.pg_access.nested")\n'
+        )
+        self.assertEqual(_get_python_reads(source), {"by_getattr", "pg_access"})
 
     def test_a_file_that_never_binds_the_module_reads_nothing(self) -> None:
         self.assertEqual(_get_python_reads('other.name\nvalue = "name"\n'), set())
