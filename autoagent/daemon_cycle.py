@@ -587,6 +587,11 @@ from daemon_cycle_parts.aa_void import (  # noqa: E402 — hooks and scripts dir
     _void_aa,
     _retry_pending_void,
 )
+from daemon_cycle_parts.aa_instrument import (  # noqa: E402 — hooks and scripts dirs pinned above
+    INSTRUMENT,
+    _read_aa_extension,
+    _write_aa_extension,
+)
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
@@ -7966,24 +7971,6 @@ def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
 _INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
 
-# D1 break-even rule: the A/A's switch between injection (R1) and the switchback (R2)
-INSTRUMENT = SimpleNamespace(
-    METRIC_KEY=METRIC_BUDGET_OVERAGE,  # per spawn, tool_use half included — the binding version
-    READING=SimpleNamespace(
-        HOLDS="r1-holds", SWITCH="switch-to-r2", STRADDLE="straddle", UNDECIDED="undecided"
-    ),
-    VERDICT=SimpleNamespace(
-        HOLDS="r1-holds", SWITCH="switch-to-r2", EXTEND="extend", RELAY="relay"
-    ),
-    BREAK_EVEN=SimpleNamespace(
-        # a break-even at or below this cannot decide a trial at design effect 1 → excluded, named
-        DECIDABLE=1.0,
-        # the owner's D1 break-evens: a local {agent: number} file in the data root, never shipped
-        REFERENCE_SEGMENTS=("learning", "instrument-reference.json"),
-    ),
-)
-
-
 class AaSource(NamedTuple):
     """The cycle's non-database inputs to the result."""
 
@@ -8402,24 +8389,6 @@ def _read_aa_evidence(
     )
 
 
-def _read_aa_extension(latest: AaStart) -> bool:
-    """Whether the window was extended at its duration end. Raises on a PG fault."""
-    params = {
-        "event": pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
-        "dedupe_key": _get_aa_extension_key(latest),
-    }
-    with pg_access._pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.EXTENSION, params)
-        (is_extended,) = cur.fetchone()
-    return is_extended
-
-
-def _get_aa_extension_key(latest: AaStart) -> str:
-    """Keyed on the window's salt: a restart opens a window that may extend again."""
-    event = pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
-    return f"{event}:{latest.id}:{INSTRUMENT.VERDICT.EXTEND}:{latest.salt_id}"
-
-
 def _write_aa_result(
     latest: AaStart, evidence: AaEvidence, source: AaSource, now: datetime
 ) -> bool:
@@ -8616,18 +8585,6 @@ def _read_reference_break_evens() -> dict[str, float] | None:
         _warn_aa(f"instrument reference at {path} is not an agent → number object", scope)
         return None
     return {agent: float(value) for agent, value in body.items()}
-
-
-def _write_aa_extension(latest: AaStart, payload: dict) -> None:
-    """Durable, so later cycles read the extension instead of recomputing the verdict at a later
-    now, where it could flip and close the window early. A write fault WARNs; the next cycle retries."""
-    dedupe_key = _get_aa_extension_key(latest)
-    landed = _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT, payload, dedupe_key)
-    if landed is not None:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: A/A {latest.id} straddles at {payload['window_days']} days;"
-            f" window extended to {latest.duration['extended_days']} ({dedupe_key})\n"
-        )
 
 
 def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, float]:

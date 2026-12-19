@@ -9,8 +9,8 @@ PG helper modules through `pg_access`, by attribute and at call time, the way da
 does: a test's patch of `daemon_cycle.pg_access.X` reaches these functions too. So daemon_cycle.py
 imports this part after `pg_access`, below its sys.path pins. Like spawn_reads.py, it imports
 `_outcome_signal` from hooks/. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. The extension and void rows
-stay there for now, beside the INSTRUMENT and CANARY values they read.
+`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. The void row is written in
+aa_void.py and the extension row in aa_instrument.py.
 """
 
 from __future__ import annotations
