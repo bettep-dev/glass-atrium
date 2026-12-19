@@ -371,6 +371,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   anything but the target text is refused.
 - A trial canary needs the owner's approval (`glass-atrium approve-trial <key>`),
   and canary files carry a seal from a key only the daemon holds.
+- A live trial that an earlier version pre-registered carries no seal. It is
+  refused on every cycle and its agent gets no new proposal while the trial is
+  held. The refusal names the command that ends it:
+  `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
+  held trial sized on that A/A start.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration

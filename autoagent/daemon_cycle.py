@@ -7071,7 +7071,8 @@ def _put_trial_canary(trial: TrialCanary) -> None:
     if refusal is not None:
         _warn_trial(
             f"trial {trial.key} ({trial.agent}): {refusal}",
-            "no canary written; a file in place is removed",
+            "no canary written; a file in place is removed"
+            + get_unsealed_trial_remedy(refusal, trial.payload),
         )
         path = _get_canary_path(trial.agent)
         if path in _get_canary_files(STAGE_AREA.TRIAL):
@@ -9578,6 +9579,7 @@ def _get_graduation_expectations(won_agents: Mapping[int, str]) -> dict[int, Gra
     for proposal_id in sorted(won_agents):
         rows = by_proposal.get(proposal_id, [])
         key = pg_access.get_live_trial_key(proposal_id)
+        remedy = ""
         if len(rows) != 1:
             verdict: GraduationExpectation | str = (
                 f"{len(rows)} pre-registrations with a decision name it, not one"
@@ -9586,11 +9588,13 @@ def _get_graduation_expectations(won_agents: Mapping[int, str]) -> dict[int, Gra
             verdict = "its pre-registration names another trial key or agent"
         else:
             verdict = get_graduation_verdict(rows[0])
+            if isinstance(verdict, str):
+                remedy = get_unsealed_trial_remedy(verdict, rows[0].preregistration)
         if isinstance(verdict, str):
             _warn_stage(
                 STAGE_AREA.GRADUATION,
                 f"trial {key}: proposal {proposal_id} refused — {verdict}",
-                "no apply call; the row stays as it is",
+                "no apply call; the row stays as it is" + remedy,
             )
             continue
         expectations[proposal_id] = verdict
@@ -10052,13 +10056,35 @@ def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str,
     return sealed
 
 
+# The two refusals of a row that carries no seal. A row written before the seal existed is
+# one, and it never gains a seal, so the warning names what ends its trial.
+_NO_PREREGISTRATION_SEAL = "its pre-registration carries no provenance the daemon sealed"
+_NO_WIN_SEAL = "its win carries no provenance the daemon sealed"
+
+
+def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
+    """What ends a trial refused for a seal it carries none of, as a clause for the WARN's scope:
+    voiding the A/A start it was sized on. "" for any other refusal — one that names a seal that
+    does not verify may verify again once the daemon key is the one that sealed it."""
+    if refusal not in (_NO_PREREGISTRATION_SEAL, _NO_WIN_SEAL):
+        return ""
+    start_id = preregistration.get("aa_start_id") if isinstance(preregistration, Mapping) else None
+    if isinstance(start_id, bool) or not isinstance(start_id, int):
+        return "; a row without a seal never gains one, and its pre-registration names no A/A start to void"
+    return (
+        "; a row without a seal never gains one — `daemon_cycle.py --aa-invalidate "
+        f"{start_id} --cause <defect>` voids every held trial sized on A/A {start_id}, this one "
+        "included"
+    )
+
+
 def get_preregistration_refusal(payload: object, agent: str) -> str | None:
     """Why a stored pre-registration is not the daemon's own; None when its seal verifies."""
     if _DAEMON_SIGNING_IMPORT_EXC is not None:
         return f"the signing module is unavailable ({_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)})"
     fields = get_preregistration_seal_fields(payload, agent) if isinstance(payload, Mapping) else None
     if fields is None:
-        return "its pre-registration carries no provenance the daemon sealed"
+        return _NO_PREREGISTRATION_SEAL
     mac = payload[PROVENANCE_KEY].get("mac")
     if not daemon_signing.verify(daemon_signing.PURPOSE.PREREGISTRATION, fields, mac):
         return "its pre-registration's provenance does not verify under the daemon key"
@@ -10102,7 +10128,7 @@ def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectatio
     win_mac = win_provenance.get("mac") if isinstance(win_provenance, Mapping) else None
     fields = get_win_seal_fields(evidence.trial_key, evidence.agent, provenance["mac"])
     if not daemon_signing.verify(daemon_signing.PURPOSE.LIVE_DECISION, fields, win_mac):
-        return "its win carries no provenance the daemon sealed"
+        return _NO_WIN_SEAL
     if not isinstance(evidence.proposed_diff, str) or not isinstance(evidence.target_file, str):
         return "its proposal row holds no diff or target"
     if _get_text_sha256(evidence.proposed_diff) != provenance["diff_sha256"]:
