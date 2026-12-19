@@ -275,7 +275,7 @@ PY
 
 @test "the live trial ledger reads and the decision step's statement run against the migrated cluster, none skipped" {
   _assert_live_module test_shadow_engine PreRegistrationReadLivePgTest \
-    TrialDecisionTerminalizationLivePgTest
+    GraduationEvidenceLivePgTest TrialDecisionTerminalizationLivePgTest
 }
 
 @test "a won row still pending stays held through every reader of the held predicate, and the open reads return the open trial alone" {

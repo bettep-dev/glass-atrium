@@ -3150,6 +3150,51 @@ class TrialDecisionRationaleTest(unittest.TestCase):
                 )
 
 
+class GraduationEvidenceLivePgTest(_LivePgFixture):
+    """The graduation evidence read's real statement on the ephemeral cluster. GraduationTrustTest
+    replaces that read with a walk of the fixture ledger; this is the shape it stands in for."""
+
+    def test_the_read_returns_one_row_for_each_decided_preregistration_naming_a_proposal(
+        self,
+    ) -> None:
+        self._use_database(self._TEMPLATE.FULL)
+        event = stub.get_trial_ledger().EVENT
+        win = {"win": {"look": 2}}
+        won = self._insert_proposal("2026-10-01", status="pending")
+        named_twice = self._insert_proposal("2026-10-02", status="pending")
+        other = self._insert_proposal("2026-10-03", status="pending")
+        undecided = self._insert_proposal("2026-10-04", status="pending")
+        unasked = self._insert_proposal("2026-10-05", status="pending")
+        for proposal_id in (won, named_twice, unasked):
+            self._preregister(proposal_id)
+            self._insert_trial_row(proposal_id, event.LIVE_DECISION, win, suffix=":decision")
+        # a second decided pre-registration, under another proposal's key, naming the same proposal
+        foreign = {"metric_key": _BUDGET_KEY, "proposal_id": named_twice}
+        self._insert_trial_row(other, event.LIVE_PREREGISTRATION, foreign)
+        self._insert_trial_row(other, event.LIVE_DECISION, _HARM_STOP, suffix=":decision")
+        self._preregister(undecided)
+
+        evidence = dc._read_graduation_evidence([won, named_twice, other, undecided])
+
+        self.assertEqual(
+            [(e.proposal_id, e.trial_key, e.agent, e.preregistration, e.decision) for e in evidence],
+            [
+                (won, f"{won:064x}", _AGENT, {"metric_key": _BUDGET_KEY, "proposal_id": won}, win),
+                (
+                    named_twice,
+                    f"{named_twice:064x}",
+                    _AGENT,
+                    {"metric_key": _BUDGET_KEY, "proposal_id": named_twice},
+                    win,
+                ),
+                (named_twice, f"{other:064x}", _AGENT, foreign, _HARM_STOP),
+            ],
+        )
+        for item in evidence:
+            self.assertEqual(item.target_file, f"agents/{_AGENT}.md")
+            self.assertTrue(item.proposed_diff.startswith(f"+- {_AGENT} pending "), item.proposed_diff)
+
+
 class TrialDecisionTerminalizationLivePgTest(_LivePgFixture):
     """The decision step's real statement on the ephemeral cluster: a pending bound row of a
     trial decided without a win → terminal, stamped and so frozen against a later push."""
@@ -5639,42 +5684,51 @@ class GraduationTrustTest(_GraduationFixture):
             preregistration.payload["canary"]["text_sha256"],
         )
 
-    def test_a_forged_row_gets_no_apply_call_and_a_named_warn(self) -> None:
+    def test_a_win_without_a_seal_gets_no_apply_call_and_a_warn_naming_what_ends_it(self) -> None:
         key = self._win()
         [decision] = [row for row in self.ledger.rows if row.dedupe_key == f"{key}:decision"]
+        self.ledger.rows[self.ledger.rows.index(decision)] = decision._replace(payload={"win": {}})
+        self.ledger.proposal_statuses[_PROPOSAL_ID] = "pending"
+        calls = _fake_apply_script(self, ())
+
+        lines = self._graduate()
+
+        self.assertEqual(calls, [])
+        [line] = [line for line in lines if f"proposal {_PROPOSAL_ID} refused" in line]
+        self.assertIn("win carries no provenance", line)
+        self.assertIn(f"--aa-invalidate {_AA_START_ID} ", line)
+
+    def test_each_refusal_of_the_evidence_itself_gets_no_apply_call_and_a_named_warn(self) -> None:
+        key = self._win()
+        [item] = self._read_evidence([_PROPOSAL_ID])
+        self.assertEqual(item.trial_key, key)
+
+        def fail(proposal_ids):
+            raise OSError("connection refused")
+
+        other_key = item._replace(trial_key="b" * 64)
+        other_agent = item._replace(agent="glass-atrium-dev-node")
+        refused = f"proposal {_PROPOSAL_ID} refused — "
+        # (name, the evidence read, what the WARN names)
         rows = (
-            ("a swapped proposal diff", {"diff": _PROBE_DIFF + "+- extra rule\n"}, None, "not the diff"),
-            ("another target", {"target_file": "/install/agents/other.md"}, None, "not the target"),
-            ("a forged win", {}, {"win": {}}, "win carries no provenance"),
+            ("the read faults", fail, "won trials' provenance unreadable: OSError"),
+            ("no decided pre-registration names it", lambda ids: [], refused + "0 pre-registrations"),
+            ("two decided pre-registrations name it", lambda ids: [item, other_key], refused + "2 pre-registrations"),
+            ("its pre-registration is under another key", lambda ids: [other_key], refused + "its pre-registration names another trial key or agent"),
+            ("its pre-registration is another agent's", lambda ids: [other_agent], refused + "its pre-registration names another trial key or agent"),
         )
-        # only the refusal for a missing seal names what ends the trial: voiding its A/A start
-        remedy = f"--aa-invalidate {_AA_START_ID} "
-        for name, proposal_changes, decision_payload, refusal in rows:
+        for name, read, warned in rows:
             with self.subTest(name):
-                self.proposal_row = {
-                    "target_file": f"/install/agents/{_AGENT}.md",
-                    "diff": _PROBE_DIFF,
-                    **proposal_changes,
-                }
-                index = self.ledger.rows.index(
-                    next(row for row in self.ledger.rows if row.dedupe_key == f"{key}:decision")
-                )
-                self.ledger.rows[index] = decision._replace(
-                    payload=decision.payload if decision_payload is None else decision_payload
-                )
+                self._patch("_read_graduation_evidence", read)
                 self.ledger.proposal_statuses[_PROPOSAL_ID] = "pending"
                 calls = _fake_apply_script(self, ())
 
                 lines = self._graduate()
 
                 self.assertEqual(calls, [], name)
-                self.assertTrue(
-                    any(f"proposal {_PROPOSAL_ID} refused" in line and refusal in line for line in lines),
-                    f"{name}: {lines}",
-                )
-                self.assertEqual(
-                    any(remedy in line for line in lines), name == "a forged win", f"{name}: {lines}"
-                )
+                self.assertTrue(any(warned in line for line in lines), f"{name}: {lines}")
+                # none of these is a missing seal, so none names the command that voids the A/A
+                self.assertFalse(any("--aa-invalidate" in line for line in lines), f"{name}: {lines}")
 
 
 if __name__ == "__main__":
