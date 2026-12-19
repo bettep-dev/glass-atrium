@@ -148,7 +148,7 @@ _FALLBACK: dict[str, str] = {
     "worker_max_budget_usd": "10.00",
     "pre_verify_max_budget_usd": "10.00",
     # Per-CYCLE ceiling on the autoagent loop's spend, in the same 2-decimal form.
-    # "" = no ceiling (the behaviour before this key existed). Unlike the two
+    # "" = no ceiling. Unlike the two
     # per-call caps it is not passed to the CLI: daemon_cycle.py charges each
     # worker / pre-verify call at its per-call cap and starts no further agent once
     # the next one would not fit. Validated below; a malformed value fails closed.

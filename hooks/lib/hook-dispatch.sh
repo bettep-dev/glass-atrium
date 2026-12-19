@@ -59,7 +59,7 @@ HOOK_DISPATCH_HOOK_TIMEOUT_S=585
 # Largest payload, in characters, a snapshot is written for. Each extractor call reads the stored
 # payload back and compares it with its argument; past this size that costs more than the parse it
 # replaces (measured: about 28 ms per megabyte against a 22 ms interpreter start), so the hooks of a
-# larger call parse for themselves as before.
+# larger call parse for themselves.
 HOOK_DISPATCH_SNAPSHOT_MAX_CHARS=262144
 
 # The one parse. stdin = the payload text and a newline, exactly what an extractor pipes to its own

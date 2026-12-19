@@ -138,8 +138,8 @@ scope_drift_write_cache() {
 export -n INPUT FILE_PATH PAYLOAD_AGENT_ID PAYLOAD_SESSION_ID SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
 INPUT=$(cat 2>/dev/null) || exit 0
 # One jq parse for the three payload fields this hook reads (file_path here, agent_id and
-# session_id in the subagent and cache legs below). Each field keeps the `jq -r '.x // ""'`
-# reading it had as its own call: a field that fails to read is empty on its own, NULs are
+# session_id in the subagent and cache legs below). Each field reads as a `jq -r '.x // ""'`
+# call of its own would read it: a field that fails to read is empty on its own, NULs are
 # dropped and trailing newlines trimmed as a $() capture would.
 FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
 { IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' PAYLOAD_AGENT_ID; IFS= read -r -d '' PAYLOAD_SESSION_ID; } \

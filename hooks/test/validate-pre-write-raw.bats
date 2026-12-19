@@ -552,7 +552,7 @@ failing_tool_dir() {
   }
 }
 
-# ================================ V6 — the whole body is the envelope (H2-8) =====================
+# ================================ V6 — the whole body is the envelope ============================
 
 # Args: $1=body. Runs the hook on a raw write of a conforming frontmatter + $1.
 run_body() {

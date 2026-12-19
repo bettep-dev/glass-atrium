@@ -61,7 +61,7 @@ readonly REPLY_CODE_SHAPE='^[a-z_]{1,64}$'
 # An Edit is scanned as it will sit on disk: every line of the rebuilt file that holds a replacement, whole → a secret
 # put together from the edit and the text already on that line (a key finished by a second edit, a value given a
 # credential name) is seen. The file is read once here; when it cannot be rebuilt (no such file, not a regular file,
-# over the cap, not UTF-8, old_string absent or empty) the scan is of new_string alone, as before. Every pattern is an
+# over the cap, not UTF-8, old_string absent or empty) the scan is of new_string alone. Every pattern is an
 # unanchored per-line match and each new_string line lies inside a rebuilt line → the rebuilt lines match whatever
 # new_string alone matches. A line is followed at most EDIT_LINE_REACH_CHARS to each side of a replacement → one edit
 # of a minified file never puts megabytes through the scanner.
