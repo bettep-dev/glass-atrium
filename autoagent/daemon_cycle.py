@@ -513,7 +513,7 @@ from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pi
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
 
 if TYPE_CHECKING:
-    from _outcome_signal import PatternEvidence, TriggeringSpawn
+    from _outcome_signal import PatternEvidence
 
 # PG outcome lookback window — PG is the single sink, so 90 days yields enough
 # history to sample 100+ rows per agent (cost: WHERE record_ts > now()-N index
@@ -629,6 +629,11 @@ from daemon_cycle_parts.aa_refusals import (  # noqa: E402 — hooks and scripts
 )
 from daemon_cycle_parts.diff_shape import (  # noqa: E402 — hooks and scripts dirs pinned above
     _get_diff_shape_violation,
+)
+from daemon_cycle_parts.prompt_signals import (  # noqa: E402 — hooks and scripts dirs pinned above
+    MACHINE_FACTS_SPAWN_LIMIT as MACHINE_FACTS_SPAWN_LIMIT,
+    _render_signals_block,
+    _render_pattern_evidence,
 )
 
 # CLI binary — overridable for tests
@@ -2457,27 +2462,8 @@ def _run_haiku_with_retry(
     return first_proposal
 
 
-def _render_signals_block(
-    patterns: list[Pattern], evidence: dict[str, PatternEvidence] | None
-) -> str:
-    """OBSERVED LEARNING SIGNALS block — one date/frequency/label line per signal, then
-    its evidence lines indented beneath it."""
-    if not patterns:
-        return "(no patterns flagged)"
-    lines: list[str] = []
-    for i, p in enumerate(patterns, start=1):
-        lines.append(
-            f"{i}. [{p.date}] freq={p.frequency} — {_neutralize_field(p.label)}"
-        )
-        lines.extend(f"   {line}" for line in _render_pattern_evidence(p, evidence))
-    return "\n".join(lines)
-
-
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
 GENERATOR_INPUT_VERSION = "gen-inputs-2"
-
-# Triggering spawns listed per pattern, newest first; the rest are counted.
-MACHINE_FACTS_SPAWN_LIMIT = 10
 
 
 def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
@@ -2491,49 +2477,6 @@ def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
     windows = get_pair_windows(_get_utc_now())
     # judged at the day anchor, the instant the intake re-check judged the floor at
     return pg_access._pg_read_pattern_evidence(agent, windows, windows.end)
-
-
-def _render_pattern_evidence(
-    pattern: Pattern, evidence: dict[str, PatternEvidence] | None
-) -> list[str]:
-    """Metric key, confirmation rate vs the floor-half baseline, then the triggering
-    spawns' machine facts — every value through _neutralize_field (LLM01)."""
-    key_line = f"metric key: {_neutralize_field(str(pattern.metric_key))}"
-    found = None if evidence is None else evidence.get(pattern.metric_key or "")
-    if found is None:
-        return [key_line, f"evidence: {_neutralize_field('unavailable')}"]
-    confirmation, baseline = found.floor.confirmation, found.floor.baseline
-    confirmation_rate = _neutralize_field(
-        f"{confirmation.events}/{confirmation.spawns}"
-    )
-    baseline_rate = _neutralize_field(f"{baseline.events}/{baseline.spawns}")
-    lines = [
-        key_line,
-        f"confirmation rate: {confirmation_rate}"
-        f" vs floor-half baseline rate: {baseline_rate}",
-        "machine facts of the triggering spawns"
-        " (metric events in the confirmation window): "
-        f"{_neutralize_field(str(len(found.triggering)))}",
-    ]
-    listed = found.triggering[:MACHINE_FACTS_SPAWN_LIMIT]
-    lines.extend(_render_machine_facts(spawn) for spawn in listed)
-    omitted = len(found.triggering) - len(listed)
-    if omitted:
-        lines.append(f"more not listed: {_neutralize_field(str(omitted))}")
-    return lines
-
-
-def _render_machine_facts(spawn: TriggeringSpawn) -> str:
-    tool_use = (
-        "unrecorded" if spawn.tool_use_actual is None else str(spawn.tool_use_actual)
-    )
-    attribution = ",".join(spawn.attribution_sources) or "none recorded"
-    return (
-        f"spawn: overage_rows={_neutralize_field(str(spawn.overage_rows))}"
-        f" attribution_source={_neutralize_field(attribution)}"
-        f" verified_fail={_neutralize_field(str(spawn.verified_fail_rows))}"
-        f" tool_use_actual={_neutralize_field(tool_use)}"
-    )
 
 
 # -- Diff normalization -----------------------------------------------------
