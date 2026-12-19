@@ -83,7 +83,7 @@ passed() {
 
 @test "empty stdin passes; unparsable input is refused" {
   run bash "${HOOK_SH}" </dev/null
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   run bash "${HOOK_SH}" <<<'not json'
   [[ "${status}" -eq 2 ]]
 }

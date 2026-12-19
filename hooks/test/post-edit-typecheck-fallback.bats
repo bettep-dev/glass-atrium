@@ -40,11 +40,11 @@ record_edit() {
 @test "no local tsc: Stop runs npx with split arguments" {
   record_edit
   run run_event '{"hook_event_name":"Stop","session_id":"s1"}'
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ -f "${NPX_LOG}" ]] || { echo "npx was never invoked: ${output}" >&2; return 1; }
-  [[ "$(sed -n 1p "${NPX_LOG}")" == "--no-install" ]]
-  [[ "$(sed -n 2p "${NPX_LOG}")" == "tsc" ]]
-  [[ "$(sed -n 3p "${NPX_LOG}")" == "--noEmit" ]]
+  [[ "$(sed -n 1p "${NPX_LOG}")" == "--no-install" ]] || return 1
+  [[ "$(sed -n 2p "${NPX_LOG}")" == "tsc" ]] || return 1
+  [[ "$(sed -n 3p "${NPX_LOG}")" == "--noEmit" ]] || return 1
   [[ "${output}" != *"command not found"* ]]
 }
 
@@ -54,8 +54,8 @@ record_edit() {
   chmod +x "${PROJ}/node_modules/.bin/tsc"
   record_edit
   run run_event '{"hook_event_name":"Stop","session_id":"s1"}'
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"local --noEmit -p ${PROJ}/tsconfig.json"* ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"local --noEmit -p ${PROJ}/tsconfig.json"* ]] || return 1
   [[ ! -f "${NPX_LOG}" ]]
 }
 
