@@ -273,6 +273,38 @@ class ProvenanceTest(_DataRootCase):
                 self.assertIsInstance(verdict, str)
                 self.assertIn(refusal, verdict)
 
+    def test_only_a_row_without_a_seal_gets_the_remedy_that_voids_its_start(self) -> None:
+        evidence = self._evidence()
+        unsealed = {k: v for k, v in evidence.preregistration.items() if k != dc.PROVENANCE_KEY}
+        repointed = {**evidence.preregistration, "canary": {"text": "- x\n", "text_sha256": "f" * 64}}
+        command = "`daemon_cycle.py --aa-invalidate 7 --cause <defect>`"
+        no_start = "names no A/A start to void"
+        rows = (
+            ("an unsealed pre-registration", {"preregistration": {**unsealed, "aa_start_id": 7}}, command),
+            ("an unsealed win", {"decision": {"win": {}}}, None),
+            ("no start named", {"preregistration": {**unsealed, "aa_start_id": None}}, no_start),
+            ("a start that is no id", {"preregistration": {**unsealed, "aa_start_id": True}}, no_start),
+            ("a seal that does not verify", {"preregistration": repointed}, ""),
+            ("a swapped diff", {"proposed_diff": _DIFF + "+- extra\n"}, ""),
+        )
+        for name, changes, expected in rows:
+            with self.subTest(name):
+                changed = evidence._replace(**changes)
+                verdict = dc.get_graduation_verdict(changed)
+                self.assertIsInstance(verdict, str)
+
+                remedy = dc.get_unsealed_trial_remedy(verdict, changed.preregistration)
+
+                if expected is None:
+                    # the seal binds aa_start_id, so this row's own start id is the sealed one
+                    start_id = evidence.preregistration["aa_start_id"]
+                    self.assertIn("win carries no provenance", verdict)
+                    self.assertIn(f"--aa-invalidate {start_id} ", remedy)
+                elif expected:
+                    self.assertIn(expected, remedy)
+                else:
+                    self.assertEqual(remedy, "")
+
     def test_only_a_win_is_sealed_and_its_outcome_stays_its_one_top_level_key(self) -> None:
         preregistration = _sealed_preregistration()
         win = dc._seal_live_decision(_TRIAL_KEY, _AGENT, {"win": {"look": 1}}, preregistration)

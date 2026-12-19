@@ -5579,6 +5579,10 @@ class TrialTrustTest(_TrialCanaryFixture):
 
                 self.assertFalse(self.canary_path.exists(), name)
                 self.assertIn("provenance", stderr_text, name)
+                # a seal that does not verify may verify under the sealing key; no seal never does
+                self.assertEqual(
+                    f"--aa-invalidate {_AA_START_ID} " in stderr_text, name == rows[0], name
+                )
 
 
 class GraduationTrustTest(_GraduationFixture):
@@ -5643,6 +5647,8 @@ class GraduationTrustTest(_GraduationFixture):
             ("another target", {"target_file": "/install/agents/other.md"}, None, "not the target"),
             ("a forged win", {}, {"win": {}}, "win carries no provenance"),
         )
+        # only the refusal for a missing seal names what ends the trial: voiding its A/A start
+        remedy = f"--aa-invalidate {_AA_START_ID} "
         for name, proposal_changes, decision_payload, refusal in rows:
             with self.subTest(name):
                 self.proposal_row = {
@@ -5665,6 +5671,9 @@ class GraduationTrustTest(_GraduationFixture):
                 self.assertTrue(
                     any(f"proposal {_PROPOSAL_ID} refused" in line and refusal in line for line in lines),
                     f"{name}: {lines}",
+                )
+                self.assertEqual(
+                    any(remedy in line for line in lines), name == "a forged win", f"{name}: {lines}"
                 )
 
 
