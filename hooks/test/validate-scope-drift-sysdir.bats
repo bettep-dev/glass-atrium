@@ -2,7 +2,7 @@
 # validate-scope-drift-sysdir.bats — system-path short-circuit suite.
 #
 # The short-circuit used to enumerate `.claude` and `.claude-work` literally, so an edit under
-# `~/.claude-personal/` or `~/.claude-work-dev/` fell through to plan matching and drew a bogus
+# `~/.claude-alt/` or `~/.claude-work-alt/` fell through to plan matching and drew a bogus
 # SCOPE-070 advisory. Coverage now derives from the single-sited root grammar in
 # lib/claude-config-dirs.sh; the `*/memory/*` arm stays first and untouched.
 #
@@ -49,14 +49,14 @@ run_edit() {
 
 # AC5 — branch roots short-circuit silently
 
-@test "~/.claude-work-dev/ path → silent short-circuit (AC5)" {
-  run_edit "/Users/x/.claude-work-dev/settings.json"
+@test "~/.claude-work-alt/ path → silent short-circuit" {
+  run_edit "/Users/x/.claude-work-alt/settings.json"
   [[ "${status}" -eq 0 ]]
   [[ "${output}" != *"SCOPE-070"* ]]
 }
 
-@test "~/.claude-personal/ path → silent short-circuit (AC5)" {
-  run_edit "/Users/x/.claude-personal/agents/reviewer.md"
+@test "~/.claude-alt/ path → silent short-circuit" {
+  run_edit "/Users/x/.claude-alt/agents/reviewer.md"
   [[ "${status}" -eq 0 ]]
   [[ "${output}" != *"SCOPE-070"* ]]
 }

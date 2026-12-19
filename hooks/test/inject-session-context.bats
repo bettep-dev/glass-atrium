@@ -245,7 +245,7 @@ seed_full_context() {
   rows="$(jq -cn '[range(12) | {id: (43800 + .), title: ("Plan — a direction plan whose title runs on past one hundred and forty characters, as the longest of the open plans do, so a whole title per row spends the budget " + (. | tostring)), doc_status: "implementing"}]')"
   seed_open_plans '{"total":12,"rows":'"${rows}"','"${OPEN_STAGES_FILTER}"'}'
   # Full tracker paths, as progress-tracker.sh lists them.
-  memory=/Users/operator/.claude-personal/projects/-Users-operator/memory
+  memory=/Users/operator/.claude-alt/projects/-Users-operator/memory
   seed_tracker "${memory}/progress-release-batch-lane-h.md" "${memory}/progress-queue-batch3-layout.md" \
     "${memory}/progress-monitor-phone-layout.md" "${memory}/progress-hooks-down-diagnosis.md" \
     "${memory}/progress-wiki-deadlink-lines.md"
