@@ -261,6 +261,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Workflow template-literal lint says so when its scanner could not run:
+  one stderr line names the scanner's exit status and that the script was
+  not linted. The hook still exits 0 in that case; before, a lint that did
+  not run looked the same as one that passed.
 - The Outcomes screen's current window, prior window and heatmap now follow the
   bucket-timezone day, so they agree with Cost and Agents near midnight.
 - The model-config screen picks its agent-file refusal wording from a code the

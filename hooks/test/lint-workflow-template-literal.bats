@@ -214,6 +214,17 @@ run_raw() {
 # shellcheck source-path=SCRIPTDIR source=lib/forced-write.bash
 source "${BATS_TEST_DIRNAME}/lib/forced-write.bash"
 
+@test "a scanner that cannot run -> exit 0 and one UNCHECKED line on stderr" {
+  local stub_dir="${BATS_TEST_TMPDIR}/stub"
+  mkdir -p "${stub_dir}"
+  printf '#!/bin/sh\nexit 3\n' >"${stub_dir}/python3"
+  chmod +x "${stub_dir}/python3"
+  PATH="${stub_dir}:${PATH}" run --separate-stderr run_hook Workflow 'const s = `all ${arr[@]}`;'
+  [ "$status" -eq 0 ]
+  [[ "${stderr}" == *"UNCHECKED: the scanner ended with status 3"* ]] || return 1
+  [ "$(printf '%s\n' "${stderr}" | grep -c 'lint-workflow-template-literal')" -eq 1 ]
+}
+
 @test "an interrupted block write still exits 2 with the block text once on stderr" {
   jq -n --arg s 'const x = `a ${name:-default} b`; log(x)' '{tool_name:"Workflow",tool_input:{script:$s}}' \
     >"${BATS_TEST_TMPDIR}/envelope"
