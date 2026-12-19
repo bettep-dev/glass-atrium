@@ -198,6 +198,16 @@ class ApprovalRecordTest(_DataRootCase):
 
         self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
 
+    def test_an_approval_file_nested_past_the_parser_is_no_approval(self) -> None:
+        daemon_signing.get_key(should_create=True)
+        approvals = daemon_signing.get_secrets_dir() / daemon_signing.APPROVALS_DIR_NAME
+        approvals.mkdir(mode=0o700)
+        # the longest file the reader takes, all of it opening brackets
+        nested = "[" * daemon_signing._MAX_RECORD_BYTES
+        (approvals / f"{_TRIAL_KEY}.json").write_text(nested, encoding="utf-8")
+
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+
 
 def _sealed_preregistration(agent: str = _AGENT, diff: str = _DIFF) -> dict:
     payload = {

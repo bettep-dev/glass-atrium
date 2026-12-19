@@ -328,7 +328,7 @@ def has_trial_approval(trial_key: str, agent: str, text_sha256: object) -> bool:
             finally:
                 os.close(fd)
         body = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return False
     if not isinstance(body, dict):
         return False
