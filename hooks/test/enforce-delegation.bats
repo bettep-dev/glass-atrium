@@ -33,7 +33,7 @@ write_as_orchestrator() {
 # PASS: legitimate session-state memory roots stay allowed
 
 @test "personal-dir memory/MEMORY.md → PASS (session-state root)" {
-  write_as_orchestrator "/Users/x/.claude-personal/projects/-Users-x/memory/MEMORY.md"
+  write_as_orchestrator "/Users/x/.claude-alt/projects/-Users-x/memory/MEMORY.md"
   [[ "${status}" -eq 0 ]]
 }
 
