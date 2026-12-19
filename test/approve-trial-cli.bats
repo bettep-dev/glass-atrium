@@ -97,7 +97,7 @@ write_interpreter() {
   IS_TERMINAL=false
   run ga_approve_trial "${KEY}"
   [ "${status}" -eq 18 ]
-  [[ "${output}" == *"no interactive terminal"* ]]
+  [[ "${output}" == *"no interactive terminal"* ]] || return 1
   [ ! -e "${ARGV_LOG}" ]
 }
 
