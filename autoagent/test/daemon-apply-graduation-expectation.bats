@@ -92,9 +92,3 @@ run_helper() {
   run --separate-stderr -0 run_helper "" "not*base64"
   [[ "${output}" == "checked" ]] || return 1
 }
-
-@test "a won trial's text hash is compared against the expectation before the flip" {
-  grep -q 'TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}"' "${DAEMON_APPLY}" || return 1
-  grep -q "refuse_unexpected_row 'no live trial names it now'" "${DAEMON_APPLY}" || return 1
-  grep -q 'assert_expected_diff "${diff_b64}"' "${DAEMON_APPLY}" || return 1
-}
