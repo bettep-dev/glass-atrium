@@ -251,8 +251,11 @@ plant_env_python() {
   PGHOST="${BATS_TEST_TMPDIR}/no-pg-socket" \
     run bash -c 'cd "$1" && bash "$2"' _ "${WORK}" "${HOOKS_DIR}/agent-tracker.sh" \
     <<<'{"hook_event_name":"SubagentStart","agent_id":"iso-agent","agent_type":"glass-atrium-dev-shell"}'
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ ! -e "${MARKER}" ]] || return 1
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ ! -e "${MARKER}" ]] || {
+    printf 'planted json.py ran under agent-tracker.sh\n' >&2
+    return 1
+  }
 }
 
 @test "TMPDIR: a json.py planted beside the recorder's temp script never runs (file form)" {
