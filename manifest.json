@@ -1780,7 +1780,7 @@
     "hooks/test/pre-compact-transcript-backup.bats": "2ae6e38fac5a6e2e76602fc8da811a25ddc51de171d5f30ff2e10bf39810f042",
     "hooks/test/project-settings-guard.bats": "c4168b5ec3607ffaaac79bd50f5351cf8bbb4dfddcdc7cc9f41571470d740419",
     "hooks/test/prune-mtime-portable.bats": "841da9c99d3a03a6671ea51ddbeb9af52c25515bbb21bcfd913326c4bfe24e80",
-    "hooks/test/python-isolation.bats": "5e3d40e3c3d024480db92fbf88ad87056009bbbc4cb91f54cb069d46ed30f98f",
+    "hooks/test/python-isolation.bats": "96324fb167496b2179a173f4d13262ce0e307c922cfeb3dcea547e3e086119e5",
     "hooks/test/queue-listener.bats": "1c59e01d7d4656c55e873a9907b17a13114668b7d29c7eb868803625ae8a9fb1",
     "hooks/test/queue-session.bats": "d041b2903cca52487920be1540eeefdfee1a3b6def284320962d1ff454e5cf3f",
     "hooks/test/queue-turn-end-check.bats": "1bde09452af17600f0bebaf22ab95d138ba6f11b63a0664e4cc23da2f27ba467",
