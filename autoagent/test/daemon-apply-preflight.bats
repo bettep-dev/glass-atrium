@@ -102,9 +102,8 @@ setup() {
 }
 
 teardown() {
-  # BSD chmod rejects `--` with a symbolic mode (treats it as a filename), so the
-  # perm-restore uses no `--`; WORK is a controlled mktemp path (no leading dash).
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX "${WORK}" 2>/dev/null || true
+  # `--` goes before the mode: BSD chmod reads one after the mode as a file name.
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 

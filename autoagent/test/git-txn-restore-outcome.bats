@@ -94,8 +94,9 @@ _verify_fail_clean() { return 1; }
 # temp copy in _git_txn_restore cannot be created → restore fails. The
 # before-image lives in BACKUP_DIR (a different dir) and stays intact.
 _verify_fail_sabotage() {
-  # dirname output is a controlled absolute path (no leading dash), and BSD chmod
-  # does not accept a `--` end-of-options guard, so it is omitted here.
+  # dirname output is a controlled absolute path (no leading dash), so no `--` guard is
+  # used here. Where one is wanted it goes before the mode: BSD chmod reads a `--` after
+  # the mode as a file name.
   chmod a-w "$(dirname -- "$1")"
   return 1
 }

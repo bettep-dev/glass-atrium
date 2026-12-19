@@ -796,7 +796,8 @@ fi
 # tree only this user can populate (AC2 — the grep for a shared-/tmp cwd must return
 # zero, comments included). The XXXXXX suffix keeps concurrent runs from colliding even though the
 # wiki-compile lock already serialises them.
-# No `--` guard: BSD chmod rejects it outright, and mktemp -d never returns a leading-dash path.
+# No `--` guard: mktemp -d never returns a leading-dash path. Where one is wanted it goes before the
+# mode — BSD chmod reads a `--` after the mode as a file.
 chmod 700 "$RUN_DIR"
 ENVELOPE_FILE="${RUN_DIR}/envelope.txt"
 
