@@ -44,7 +44,10 @@ run_updater() {
     echo "exit ${status}: ${output}"
     return 1
   }
-  [[ "$(mode_of "${LOG_DIR}")" == "700" ]]
+  [[ "$(mode_of "${LOG_DIR}")" == "700" ]] || {
+    echo "log dir mode: $(mode_of "${LOG_DIR}")"
+    return 1
+  }
   [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${LOG_DIR}" ]]
 }
 
@@ -54,7 +57,10 @@ run_updater() {
     echo "exit ${status}: ${output}"
     return 1
   }
-  [[ "$(mode_of "${LOG_DIR}")" == "700" ]]
+  [[ "$(mode_of "${LOG_DIR}")" == "700" ]] || {
+    echo "log dir mode: $(mode_of "${LOG_DIR}")"
+    return 1
+  }
   [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${LOG_DIR}" ]]
 }
 
