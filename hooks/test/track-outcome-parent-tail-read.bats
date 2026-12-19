@@ -3,9 +3,10 @@
 # parent transcript (find_last_user_message / resolve_last_user_message): a newest-first scan bounded
 # by a byte cap (T9_TAIL_WINDOW_BYTES), never a whole-file read.
 #
-# Method: the detector's own python block is extracted from track-outcome.sh at setup and driven directly
-# with a controlled env. A sitecustomize.py shim on PYTHONPATH wraps builtins.open and tallies the
-# bytes returned by .read() for the transcript basename. The block emits @@key@@value lines on
+# Method: the detector's own python block is extracted from track-outcome.sh at setup and driven
+# with a controlled env as the hook starts it, isolated and without site (python3 -I -S), behind a
+# preamble that wraps builtins.open and tallies the bytes returned by .read() for the transcript
+# basename. PYTHONPATH and sitecustomize do not reach that start. The block emits @@key@@value lines on
 # stdout — the resolved message and verdict are read straight off that surface (no DB needed).
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
@@ -34,10 +35,12 @@ setup() {
   ' "${HOOK_SH}" >"${T9_PY}"
   [[ -s "${T9_PY}" ]] || skip "could not extract T9 python block (heredoc markers changed?)"
 
-  # sitecustomize read-byte counter (auto-imported by CPython's site machinery when on PYTHONPATH).
-  cat >"${SHIM_DIR}/sitecustomize.py" <<'PY'
+  # read-byte counter: a preamble that wraps open, then runs the block given as its first argument
+  cat >"${SHIM_DIR}/count_read.py" <<'PY'
 import builtins
 import os
+import runpy
+import sys
 
 _real_open = builtins.open
 _counter = os.environ.get("READ_BYTES_FILE", "")
@@ -80,6 +83,8 @@ def _counting_open(file, *a, **k):
 
 
 builtins.open = _counting_open
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
 PY
 }
 
@@ -147,7 +152,6 @@ run_t9() {
   : >"${READ_LOG}"
   run env \
     HOME="${SANDBOX_HOME}" GA_DATA_ROOT="${SANDBOX_HOME}/.glass-atrium" \
-    PYTHONPATH="${SHIM_DIR}" \
     TMPDIR="${CACHE_TMP}" \
     READ_TARGET="${1##*/}" \
     READ_BYTES_FILE="${READ_LOG}" \
@@ -157,7 +161,7 @@ run_t9() {
     T9_CWD="${SANDBOX_HOME}" \
     T9_TASK_TYPE="feature" \
     TRANSCRIPT_TAIL_LIB="${4-${HOOKS_DIR}/lib/transcript_tail.py}" \
-    python3 "${T9_PY}"
+    python3 -I -S "${SHIM_DIR}/count_read.py" "${T9_PY}"
 }
 
 # Extract an @@key@@ field from the captured T9 stdout (${output}).
