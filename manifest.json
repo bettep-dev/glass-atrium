@@ -1515,7 +1515,7 @@
     "autoagent/test/reviewer-catch-rate.bats": "87d95aef4b738f57a64646a3c4904d070287e4c4b83256ad203ce796b39d9903",
     "autoagent/test/setup_suite.bash": "1b60bce1b36e8e413b63bf07a427ba6a6e1270e70d0164ee19cbb50b60762366",
     "autoagent/test/suite-hermeticity.bats": "0d3f7633b688503193e605dca80bff4ff8ee9bce5105d905199e77c1612dd5db",
-    "autoagent/test/test_aa_harness.py": "8083d0ad6afa2e1a90d024e716bdd0bde0207362e347082fb7e1aa647351a16e",
+    "autoagent/test/test_aa_harness.py": "c835cb3fb0bbd4dc62881735d3639cde4f74771eecc8a8823f3d93852564fd83",
     "autoagent/test/test_aa_scope_coverage.py": "e043b44d99164ccffc46ca7eb7d421b6188e18bae630e5a791dc380e2507f120",
     "autoagent/test/test_all_reject_alert.py": "0be66e2b25992ed9d600282746b644f1102813960322c0a0b8b3d3853b99dc89",
     "autoagent/test/test_apply_parked_guard.py": "0965282c6fd35932354166a078f1e5347dc8e7255c67aed73c93feba214c478b",
