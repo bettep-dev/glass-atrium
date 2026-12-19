@@ -196,6 +196,30 @@ count_tag() {
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
   [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
+  # a list that is read and does not name this root skips without a word
+  [[ -z "${output}" ]] || {
+    echo "an unlisted root printed: ${output}"
+    return 1
+  }
+}
+
+@test "a trust file that group can write is not read, and the skip says so" {
+  printf '{}\n' >"${WORK}/biome.json"
+  make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+  mkdir -p "${WORK}/data/data"
+  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+  chmod 664 "${WORK}/data/data/trusted-project-tools"
+
+  PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
+  [[ "${status}" -eq 0 && "$(count_tag LOCAL_BIOME)" == "0" ]] || {
+    echo "status=${status} biome calls=$(count_tag LOCAL_BIOME) output=${output}"
+    return 1
+  }
+  [[ "${output}" == *"trusted-project-tools is not read"* ]] || {
+    echo "the skip does not say the list was passed over: ${output}"
+    return 1
+  }
 }
 
 @test "npx fallback never downloads: it is called with --no-install" {

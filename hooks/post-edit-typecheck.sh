@@ -106,11 +106,18 @@ run_typecheck_for_root() {
   [[ -d "${project_root}" ]] || return 0
   [[ -f "${project_root}/tsconfig.json" ]] || return 0
 
-  hook_project_tools_trusted "${project_root}" || {
+  local trust_status=0
+  hook_project_tools_trusted "${project_root}" || trust_status=$?
+  if ((trust_status == 2)); then
+    printf '[post-edit-typecheck] skipped %s: project tools are not trusted — %s is not read: it must be %s (or set GA_HOOK_PROJECT_TOOLS=1)\n' \
+      "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" "${HOOK_PROJECT_TOOLS_LIST_RULE}" >&2
+    return 0
+  fi
+  if ((trust_status != 0)); then
     printf '[post-edit-typecheck] skipped %s: project tools are not trusted (set GA_HOOK_PROJECT_TOOLS=1 or list the root in %s)\n' \
       "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" >&2
     return 0
-  }
+  fi
 
   # Direct binary preferred, otherwise npx fallback. An array, because IFS is $'\n\t' here: a
   # "npx tsc" string would never split on its space and the fallback would run a binary named

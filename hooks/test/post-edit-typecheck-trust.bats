@@ -42,7 +42,11 @@ make_local_tsc() {
   run_stop GA_HOOK_PROJECT_TOOLS=0
   [ "${status}" -eq 0 ]
   [ ! -e "${WORK}/tsc-ran" ]
-  [[ "${output}" == *"not trusted"* ]]
+  # no list at all → the hint is to list the root, not that a list was passed over
+  [[ "${output}" == *"not trusted"* && "${output}" == *"list the root in"* && "${output}" != *"is not read"* ]] || {
+    echo "an absent list was reported as: ${output}" >&2
+    return 1
+  }
 }
 
 @test "trusted by the global opt-in: the repository's tsc runs" {
@@ -71,8 +75,8 @@ make_local_tsc() {
   ln -s "${WORK}/elsewhere" "${list}"
   record_edit
   run_stop GA_HOOK_PROJECT_TOOLS=0
-  [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* ]] || {
-    echo "a linked trust file was read: ${output}" >&2
+  [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* && "${output}" == *"trusted-project-tools is not read"* ]] || {
+    echo "a linked trust file was read, or the skip does not say it was passed over: ${output}" >&2
     return 1
   }
   mv "${list}" "${WORK}/old-link"
@@ -83,8 +87,8 @@ make_local_tsc() {
     chmod "${mode}" "${list}"
     record_edit
     run_stop GA_HOOK_PROJECT_TOOLS=0
-    [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* ]] || {
-      echo "a mode-${mode} trust file was read: ${output}" >&2
+    [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* && "${output}" == *"trusted-project-tools is not read"* ]] || {
+      echo "a mode-${mode} trust file was read, or the skip does not say it was passed over: ${output}" >&2
       return 1
     }
   done
