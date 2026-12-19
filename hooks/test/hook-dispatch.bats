@@ -308,20 +308,37 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   [[ ! -e "${WORK}/seen-c" ]] || return 1
 }
 
+# Stub hook $1 for the overlap row: marks its own start, then waits (30 s at most) until all three
+# hooks have started and only then marks the overlap. Run one after another, the first hook never
+# sees the other two start and leaves no overlap mark.
+overlap_stub() {
+  stub "$1.sh" <<EOF
+cat >/dev/null
+: >'${WORK}/started-$1'
+tries=0
+until [[ -e '${WORK}/started-a' && -e '${WORK}/started-b' && -e '${WORK}/started-c' ]]; do
+  tries=\$((tries + 1))
+  [[ \${tries} -le 300 ]] || exit 0
+  sleep 0.1
+done
+: >'${WORK}/overlap-$1'
+EOF
+}
+
 @test "run: hooks run in parallel, as the host runs them" {
-  stub a.sh <<<'cat >/dev/null; sleep 1'
-  stub b.sh <<<'cat >/dev/null; sleep 1'
-  stub c.sh <<<'cat >/dev/null; sleep 1'
+  overlap_stub a
+  overlap_stub b
+  overlap_stub c
   bindings "PreToolUse|a.sh|" "PreToolUse|b.sh|" "PreToolUse|c.sh|"
-  local start end
-  start="$(date +%s)"
   dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
-  end="$(date +%s)"
   [[ "${status}" -eq 0 ]] || return 1
-  (((end - start) <= 2)) || {
-    echo "took $((end - start))s for three 1s hooks"
-    return 1
-  }
+  local name
+  for name in a b c; do
+    [[ -e "${WORK}/overlap-${name}" ]] || {
+      echo "hook ${name} ended before all three hooks had started"
+      return 1
+    }
+  done
 }
 
 @test "run: without readable bindings PreToolUse blocks and PostToolUse reports a failure" {
