@@ -635,6 +635,11 @@ from daemon_cycle_parts.prompt_signals import (  # noqa: E402 — hooks and scri
     _render_signals_block,
     _render_pattern_evidence,
 )
+from daemon_cycle_parts.sink_degradations import (  # noqa: E402 — hooks and scripts dirs pinned above
+    get_sink_degradations as get_sink_degradations,
+    clear_sink_degradations as clear_sink_degradations,
+    record_sink_degradation,
+)
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
@@ -3172,38 +3177,6 @@ def compute_corpus_telemetry(
         "token_estimate": char_count // _CHARS_PER_TOKEN,
         "file_count": file_count,
     }
-
-
-# --- Detection-only sink degradation channel --------------------------------
-
-# Named channel for a detection-only measurement lost to a sink outage. The
-# cycle MUST continue when the sink is down, so a skip has to leave a
-# retrievable trace somewhere other than the cycle's exit status.
-_SINK_DEGRADATIONS: list[dict[str, str]] = []
-
-
-def get_sink_degradations() -> list[dict[str, str]]:
-    """Degradations recorded so far — one entry per lost detection measurement."""
-    return list(_SINK_DEGRADATIONS)
-
-
-def clear_sink_degradations() -> None:
-    _SINK_DEGRADATIONS.clear()
-
-
-def record_sink_degradation(family: str, error: BaseException) -> None:
-    """Record one lost detection-only measurement + emit its named warning.
-
-    Named warning + named channel together are what separate this from silent
-    absorption: the operator sees the line, and a later reader can enumerate
-    exactly which measurements the outage cost.
-    """
-    detail = f"{type(error).__name__}: {str(error)[:160]}"
-    _SINK_DEGRADATIONS.append({"family": family, "error": detail})
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: sink unavailable — {family} measurement not "
-        f"persisted: {detail}\n"
-    )
 
 
 def emit_corpus_audit(signal: dict[str, object], cycle_date: str) -> bool:
