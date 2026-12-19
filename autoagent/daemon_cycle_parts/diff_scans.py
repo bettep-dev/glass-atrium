@@ -1,10 +1,11 @@
 """Read-only scans over a unified diff's text: its context lines, whether it rewrites lines
 outside a marked region, the content lines it adds, whether a stored diff is already present in
 a target's text, and the pointer-style reference lines it adds. Also the tables the git-apply
-gates in daemon_cycle.py read a diff and git's answer against: the extended-header and summary
-lines a plain text edit never carries, and the stderr fragments of an unresolved header path.
+gates in daemon_cycle.py and diff_shape.py read a diff and git's answer against: the
+extended-header and summary lines a plain text edit never carries, and the stderr fragments of
+an unresolved header path.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+Split out of daemon_cycle.py, which imports the names it reads. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
