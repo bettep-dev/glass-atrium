@@ -1,13 +1,13 @@
 #!/usr/bin/env bats
 # daemon-apply-path-pin.bats — apply_diff lands bytes ONLY on the row's own target.
 #
-# THE DEFECT: the transaction (lib/git-txn.sh) decided "which file does this diff
-# touch" from header lines it selected by its own rules — an adjacent '--- ' ->
-# '+++ ' pair for the count, the FIRST '+++ ' line for the basename. git reads the
+# WHY: the transaction (lib/git-txn.sh) reads "which file does this diff touch"
+# from header lines it selects by its own rules — an adjacent '--- ' -> '+++ '
+# pair for the count, the FIRST '+++ ' line for the basename. git reads the
 # headers by its rules. A lone '+++ b/<target>' line ahead of a real pair naming a
-# sibling satisfied both guards; `git apply` then wrote the SIBLING, outside the
-# before-image and outside verify_patched (both bound to the row's target), and
-# the row was recorded as applied.
+# sibling satisfies both of those guards, so only git's own reading says which
+# file a diff writes. The before-image and verify_patched are bound to the row's
+# target: bytes on a sibling would be outside both.
 #
 # PINNED HERE (apply_diff in isolation — the layer that asks git itself):
 #   * `git apply --numstat --summary` must print exactly one line naming the

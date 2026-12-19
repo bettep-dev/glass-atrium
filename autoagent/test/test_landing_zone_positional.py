@@ -2,10 +2,10 @@
 
 The anchor scan in ``lib/landing_zone_guard.py`` asks whether a hunk's context text occurs
 inside some editable region. ``---`` is a substring of every GFM table delimiter row
-(``|---|---|``), and every agent body carries a table inside a region — so a hunk whose only
-anchor is the frontmatter's closing fence read as in-region, and a line such as
-``permissionMode: bypassPermissions`` landed in the frontmatter with verdict ``ok``. Nothing
-after the write compared the bytes outside the regions either.
+(``|---|---|``), and every agent body carries a table inside a region — so by that scan
+alone a hunk whose only anchor is the frontmatter's closing fence reads as in-region, and a
+line such as ``permissionMode: bypassPermissions`` would land in the frontmatter with verdict
+``ok``. The scan also says nothing about the bytes a write leaves outside the regions.
 
 Pinned here, on both sides of the write:
   * the guard applies the diff to a scratch copy with the apply's own ``git apply`` flags and

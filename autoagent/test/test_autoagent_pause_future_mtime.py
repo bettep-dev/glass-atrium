@@ -1,10 +1,10 @@
 """The update pause flag cannot suspend the daemon from the future.
 
 ``is_pause_active`` expires an abandoned flag by age (``now - mtime`` against the TTL).
-An mtime AHEAD of the clock made that age 0 — clamped, never negative — so a flag stamped
-years ahead read as "fresh" on every cycle: the daemon suspended each run, indefinitely,
-with a log line that looked like an ordinary update in progress. The TTL exists to rule
-out exactly that freeze.
+An mtime AHEAD of the clock gives an age of 0 — clamped, never negative — so by age alone a
+flag stamped years ahead reads as "fresh" on every cycle and suspends the daemon
+indefinitely, with a log line that looks like an ordinary update in progress. The TTL
+exists to rule out exactly that freeze, so a future mtime is judged on its own.
 
 Pinned here:
   * an mtime beyond ``FUTURE_MTIME_TOLERANCE_SECS`` ahead is invalid: the flag is cleared,
