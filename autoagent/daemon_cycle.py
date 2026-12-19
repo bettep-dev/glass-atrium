@@ -3497,7 +3497,9 @@ def classify_safety_tier(patch: PatchProposal) -> str:
          force-push, destructive-git recovery forms, published-history
          rewrite, DB drop, dynamic execution — and each row carries its own
          scope comment there.
-      3. touched_frontmatter=True (name/tools/scope/etc. — identity surface)
+      3. the diff touches the frontmatter: touched_frontmatter=True (a listed
+         identity key: name/tools/scope/etc.), or _diff_lands_in_frontmatter
+         (the diff changes a line inside the frontmatter span, whatever its key)
 
     Empty diff → no safety classification (downstream classify_patch_area
     already routes empty-diff to 'reject').
@@ -3509,9 +3511,10 @@ def classify_safety_tier(patch: PatchProposal) -> str:
     if not patch.proposed_diff.strip():
         return ""
 
-    # Trigger 3: frontmatter identity touched (already implied by
-    # touched_frontmatter flag; classify_patch_area defers to dry-run, but
-    # we still surface 'safety' for downstream user-approval routing).
+    # Trigger 3: the frontmatter is touched — the touched_frontmatter flag (a listed
+    # identity key) or the positional signal, _diff_lands_in_frontmatter (any line
+    # inside the frontmatter span). classify_patch_area defers to dry-run, but
+    # we still surface 'safety' for downstream user-approval routing.
     if patch.touched_frontmatter or _diff_lands_in_frontmatter(
         patch.proposed_diff, Path(patch.target_file or "")
     ):
