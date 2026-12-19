@@ -2726,8 +2726,8 @@ class AaCanaryTest(_AaResultFixture):
         lone_surrogate_sha256 = hashlib.sha256(b"\xed\xb0\x80").hexdigest()
         has_int_digit_limit = hasattr(sys, "get_int_max_str_digits")
         # (name, file bytes, outcome, sha256 of the text an unsealed hook read would deliver, or None,
-        #  the void row's text_sha256) — the hook now withholds each such file (no daemon seal), and
-        #  the daemon still voids it from the file itself
+        #  the void row's text_sha256) — the hook withholds each such file (no daemon seal), and
+        #  the daemon voids it from the file itself
         rows = (
             ("the A/A's empty text", None, "kept", None, None),
             (
