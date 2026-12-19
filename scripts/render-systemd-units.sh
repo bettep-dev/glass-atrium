@@ -71,10 +71,17 @@ export ATRIUM_CONFIG_TOML="${CONFIG_TOML}"
 
 toml() { atrium_toml_get "$1" "$2"; }
 
+# refuse_control_chars NAME VALUE — a value written into a unit holds no control character: a
+# newline ends the line it is written on, and what follows reads as a directive of its own.
+refuse_control_chars() {
+  [[ "$2" != *[[:cntrl:]]* ]] || die 4 "$1 holds a control character; a unit file takes none"
+}
+
 require_abs_path() {
   local val
   val="$(toml "$1" "$2")"
   [[ -n "${val}" ]] || die 4 "missing $1.$2 in ${CONFIG_TOML}"
+  refuse_control_chars "$1.$2" "${val}"
   [[ "${val}" == /* ]] || die 4 "$1.$2='${val}' must be an absolute path (unrendered template?)"
   printf '%s\n' "${val}"
 }
@@ -123,7 +130,10 @@ exec_word() {
 
 exec_line() {
   local out="" w
-  for w in "$@"; do out="${out:+${out} }$(exec_word "${w}")"; done
+  for w in "$@"; do
+    refuse_control_chars "an ExecStart word" "${w}"
+    out="${out:+${out} }$(exec_word "${w}")"
+  done
   printf '%s\n' "${out}"
 }
 
@@ -136,6 +146,7 @@ sh_quote() { printf '%q' "$1"; }
 env_lines() {
   local kv s out=""
   for kv in "$@"; do
+    refuse_control_chars "the Environment value ${kv%%=*}" "${kv}"
     s="${kv//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//%/%%}"
