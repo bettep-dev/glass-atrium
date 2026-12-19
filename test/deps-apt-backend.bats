@@ -252,7 +252,7 @@ calls() { cat "${CALLS}"; }
   stub python3 '
     case "$*" in
       "-m pip --version") grep -qw pip "${STATE}/python_has" ;;
-      "-c import venv, ensurepip") grep -qw venv_module "${STATE}/python_has" ;;
+      "-I -c import venv, ensurepip") grep -qw venv_module "${STATE}/python_has" ;;
       -c*) exit 1 ;;
       *) exit 0 ;;
     esac'
@@ -282,7 +282,7 @@ calls() { cat "${CALLS}"; }
   # every library imports, pip runs, but no environment can be built yet
   stub python3 '
     case "$*" in
-      "-c import venv, ensurepip") exit 1 ;;
+      "-I -c import venv, ensurepip") exit 1 ;;
       *) exit 0 ;;
     esac'
   deps ga_apt_missing_set
