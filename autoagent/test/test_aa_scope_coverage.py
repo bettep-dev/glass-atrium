@@ -1322,7 +1322,15 @@ class _PythonScope:
         self.path = path
         self.values: dict[str, list[ast.expr]] = {}
         self.loops: dict[str, ast.expr] = {}
+        # name → (the daemon_cycle part that defines it, its name there)
+        self.part_imports: dict[str, tuple[str, str]] = {}
         for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                "daemon_cycle_parts."
+            ):
+                source = "autoagent/" + (node.module or "").replace(".", "/") + ".py"
+                for alias in node.names:
+                    self.part_imports[alias.asname or alias.name] = (source, alias.name)
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
@@ -1345,10 +1353,25 @@ class _PythonScope:
             }:
                 _USED_BINDINGS.add(binding)
                 return binding.value
-        if name in seen or not nodes:
+        if name in seen:
             return None
+        if not nodes:
+            return self._get_part_name(name, seen)
         values = {self.evaluate(node, seen | {name}) for node in nodes}
         return values.pop() if len(values) == 1 else None
+
+    def _get_part_name(self, name: str, seen: frozenset[str]) -> str | None:
+        """The value of a name this file only imports from a daemon_cycle part, read there."""
+        if name not in self.part_imports:
+            return None
+        source, original = self.part_imports[name]
+        # the part is another scope, where the same name is an assignment: mark
+        # the hop by file, so that two parts importing each other still end
+        hop = f"{self.path}::{name}"
+        text = _read(source)
+        if text is None or hop in seen:
+            return None
+        return _PythonScope(source, ast.parse(text)).get_name(original, seen | {hop})
 
     def get_choices(self, node: ast.expr) -> list[ast.expr]:
         """The values a for-loop target takes over a literal tuple or list; else the node."""
@@ -2049,6 +2072,35 @@ class HandoffShapeTest(unittest.TestCase):
                 used = collections.Counter({**declared, **change})
 
                 self.assertEqual(_get_site_mismatches(used), expected)
+
+    def test_a_name_imported_from_a_part_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part's value",
+                "from daemon_cycle_parts.paths import HOME\nX = HOME / '.claude' / 'hooks'\n",
+                "~/.claude/hooks",
+            ),
+            (
+                "a name the part does not define",
+                "from daemon_cycle_parts.paths import NO_SUCH_NAME\nX = NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts.no_such_part import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+            (
+                "a name from any other module",
+                "from somewhere_else import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
 
     def test_every_value_a_python_child_environment_receives_is_an_edge(self) -> None:
         for name, text, expected in _PYTHON_HANDOFF_ROWS:
