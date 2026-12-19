@@ -39,7 +39,7 @@ def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -
 
 
 # Opt-in for LIVE removal. Read at CALL time, not captured as an import-time
-# constant like the tuning knobs above: the apply path invokes this module per
+# constant: the apply path invokes this module per
 # patch, so a call-time read lets an operator arm and disarm the capability
 # without a daemon restart.
 REMOVAL_LIVE_ENV = "AUTOAGENT_REMOVAL_LIVE"

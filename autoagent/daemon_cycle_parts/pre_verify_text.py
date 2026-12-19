@@ -54,10 +54,10 @@ def classify_prose_only_add(
     """Prose-only-ADD patch classifier (DETECTION-ONLY — NEVER rejects).
 
     Emits a ``prose-only-add`` WARNING verdict when a proposed
-    patch is added-lines>0 AND removed-lines==0 AND touches NO hook file (plan
-    T4). It returns the verdict but NEVER rejects the patch — a converted-from-
-    fail-closed warning, because false-blocking the learning loop is the worse
-    failure (plan Risk note on T4).
+    patch is added-lines>0 AND removed-lines==0 AND touches NO hook file. It
+    returns the verdict but NEVER rejects the patch — a warning, not a
+    fail-closed gate, because false-blocking the learning loop is the worse
+    failure.
 
     A patch that REMOVES lines (a conversion / subtraction) OR touches a hook
     file does NOT warn. The verdict is persisted on the proposal row by the
@@ -305,7 +305,7 @@ def is_infra_pre_verify_status(status: str) -> bool:
     OUTAGE, not a quality verdict on the (already generated) candidate. Recording
     such a candidate as a terminal quality ``rejected`` carries the GENERATOR
     rationale, which ``classify_failure_rationale`` reads as FAILURE_CLASS_QUALITY
-    → the consecutive_reject kill streak advances on an infra night (DF-6). Route
+    → the consecutive_reject kill streak advances on an infra night. Route
     these to ``pending`` instead (re-verified next cycle). ``skipped:*`` (flag /
     empty-diff) is a normal skip handled on its own path, so it is NOT infra here.
     """
@@ -342,12 +342,11 @@ def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]
 # retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
 # cut there are no removals past it to misread as prose-only-add.
 #
-# Past this bound the diff is REFUSED, never truncated. The former storage entry
-# was a bare `diff[:4000]` character slice applied AFTER the F2 validation gate,
-# which voided that gate's own contract ("never store a diff that fails git apply
-# --check") and reproduced the measured excerpt incident one layer down: a partial
-# diff is indistinguishable from a real one, so a reader cannot tell a genuine
-# add-only patch from the surviving head of one that removed lines past the cut.
+# Past this bound the diff is REFUSED, never truncated. A character slice taken
+# after the validation gate would void that gate's own contract ("never store a
+# diff that fails git apply --check"): a partial diff is indistinguishable from a
+# real one, so a reader cannot tell a genuine add-only patch from the surviving
+# head of one that removed lines past the cut.
 # Refusal is the only disposition that keeps the two distinguishable. A bound
 # still remains -- an unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
