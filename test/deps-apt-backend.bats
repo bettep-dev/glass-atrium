@@ -190,9 +190,9 @@ calls() { cat "${CALLS}"; }
   stub_uname Linux
   stub_apt_host
   GA_PKG_MANAGER=brew deps ga_pkg_manager
-  [[ "${output}" == "brew" ]]
+  [[ "${output}" == "brew" ]] || return 1
   GA_PKG_MANAGER=none deps ga_pkg_manager
-  [[ "${output}" == "none" ]]
+  [[ "${output}" == "none" ]] || return 1
   GA_PKG_MANAGER=yum deps ga_pkg_manager
   [[ "${output}" == "apt" ]]
 }
@@ -201,7 +201,7 @@ calls() { cat "${CALLS}"; }
   stub_uname Linux
   stub_apt_host
   deps 'ga_detect_homebrew; printf "batch=[%s]\n" "$(ga_cmd_brew_batch)"; printf "set=[%s]\n" "$(ga_brew_missing_set)"'
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${lines[0]}" == "present" && "${lines[1]}" == "batch=[]" && "${lines[2]}" == "set=[]" ]] || {
     echo "${output}"
     return 1
@@ -214,7 +214,7 @@ calls() { cat "${CALLS}"; }
   stub_uname Linux
   stub_apt_host
   deps ga_apt_missing_set
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == $'postgresql\npostgresql-contrib\nsqlite3\ntmux\njq\ngit\ncurl\nlsof\nrsync\npython3\npython3-venv\npython3-pip' ]] || {
     echo "${output}"
     return 1
@@ -319,11 +319,11 @@ calls() { cat "${CALLS}"; }
 @test "manual set: no package manager lists everything missing, by name" {
   stub_uname Linux
   deps ga_manual_missing_set
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"Node.js 24 or newer"* && "${output}" == *"bun "* ]]
-  [[ "${output}" == *"sqlite3 built with the FTS5 extension"* ]]
-  [[ "${output}" == *"PostgreSQL 14 or newer"*"login role named tester that can create databases"* ]]
-  [[ "${output}" == *$'\ntmux\njq\ngit\ncurl\nlsof\nrsync\n'* ]]
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"Node.js 24 or newer"* && "${output}" == *"bun "* ]] || return 1
+  [[ "${output}" == *"sqlite3 built with the FTS5 extension"* ]] || return 1
+  [[ "${output}" == *"PostgreSQL 14 or newer"*"login role named tester that can create databases"* ]] || return 1
+  [[ "${output}" == *$'\ntmux\njq\ngit\ncurl\nlsof\nrsync\n'* ]] || return 1
   [[ "${output}" == *"python3 with pip"* ]]
 }
 
@@ -355,8 +355,8 @@ calls() { cat "${CALLS}"; }
     echo "${output}"
     return 1
   }
-  [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
-  [[ "${lines[1]}" == *"(sudo systemctl start postgresql)" ]]
+  [[ "${lines[0]}" == "sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]] || return 1
+  [[ "${lines[1]}" == *"(sudo systemctl start postgresql)" ]] || return 1
   [[ "${lines[2]}" == "create the PostgreSQL role tester if it is missing (as the postgres system user)" ]]
 }
 
@@ -365,7 +365,7 @@ calls() { cat "${CALLS}"; }
   stub_apt_host
   printf '0\n' >"${STATE}/uid"
   deps ga_label_apt_bootstrap
-  [[ "${lines[0]}" == "apt-get update && apt-get install -y "* ]]
+  [[ "${lines[0]}" == "apt-get update && apt-get install -y "* ]] || return 1
   [[ "${output}" != *"sudo"* ]]
 }
 
@@ -401,13 +401,13 @@ stage_postgresql() {
     return 1
   }
   run calls
-  [[ "${lines[0]}" == "sudo apt-get update" ]]
-  [[ "${lines[1]}" == "apt-get[frontend=] update" ]]
-  [[ "${lines[2]}" == "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
-  [[ "${lines[3]}" == "apt-get[frontend=noninteractive] install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]]
-  [[ "${output}" == *"sudo systemctl start postgresql"* ]]
-  [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -v rolename=tester -q"* ]]
-  [[ -e "${STATE}/role" ]]
+  [[ "${lines[0]}" == "sudo apt-get update" ]] || return 1
+  [[ "${lines[1]}" == "apt-get[frontend=] update" ]] || return 1
+  [[ "${lines[2]}" == "sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]] || return 1
+  [[ "${lines[3]}" == "apt-get[frontend=noninteractive] install -y postgresql postgresql-contrib sqlite3 tmux jq git curl lsof rsync python3 python3-venv python3-pip" ]] || return 1
+  [[ "${output}" == *"sudo systemctl start postgresql"* ]] || return 1
+  [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -v rolename=tester -q"* ]] || return 1
+  [[ -e "${STATE}/role" ]] || return 1
   grep -q "CREATE ROLE %I LOGIN CREATEDB NOSUPERUSER" "${STATE}/role_sql"
   if grep -q "LOGIN SUPERUSER" "${STATE}/role_sql"; then return 1; fi
   grep -q "WHERE NOT EXISTS" "${STATE}/role_sql"
@@ -432,7 +432,7 @@ stage_postgresql() {
   stub_apt_host
   touch "${STATE}/apt_update_fails"
   deps ga_apt_bootstrap
-  [[ "${status}" -eq 1 ]]
+  [[ "${status}" -eq 1 ]] || return 1
   run calls
   [[ "${output}" != *"install"* && "${output}" != *"systemctl"* && "${output}" != *"psql"* ]] || {
     echo "${output}"
@@ -451,8 +451,8 @@ stage_postgresql() {
     return 1
   }
   run calls
-  [[ "${output}" != *"apt-get"* ]]
-  [[ "${output}" == *"sudo systemctl start postgresql"* && "${output}" == *"pg_isready -h /var/run/postgresql"* ]]
+  [[ "${output}" != *"apt-get"* ]] || return 1
+  [[ "${output}" == *"sudo systemctl start postgresql"* && "${output}" == *"pg_isready -h /var/run/postgresql"* ]] || return 1
   # the role already exists — no create.
   [[ "${output}" != *"sudo -u postgres"* ]]
 }
@@ -464,7 +464,7 @@ stage_postgresql() {
   rm "${STATE}/pg_up"
   touch "${STATE}/systemctl_fails"
   deps ga_apt_bootstrap
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   run calls
   [[ "${output}" == *"sudo systemctl start postgresql"*"sudo service postgresql start"* ]] || {
     echo "${output}"
@@ -479,9 +479,9 @@ stage_postgresql() {
   rm "${STATE}/pg_up"
   touch "${STATE}/systemctl_fails" "${STATE}/service_fails"
   deps ga_apt_bootstrap
-  [[ "${status}" -eq 1 ]]
-  [[ "${output}" == *"could not start the PostgreSQL service"* ]]
-  [[ "${output}" == *"sudo apt-get install postgresql postgresql-contrib"* ]]
+  [[ "${status}" -eq 1 ]] || return 1
+  [[ "${output}" == *"could not start the PostgreSQL service"* ]] || return 1
+  [[ "${output}" == *"sudo apt-get install postgresql postgresql-contrib"* ]] || return 1
   run calls
   [[ "${output}" != *"sudo -u postgres"* ]]
 }
@@ -496,9 +496,9 @@ stage_postgresql() {
     echo "status=${status}: ${output}"
     return 1
   }
-  [[ -e "${STATE}/role" ]]
+  [[ -e "${STATE}/role" ]] || return 1
   run calls
-  [[ "${output}" != *"apt-get"* ]]
+  [[ "${output}" != *"apt-get"* ]] || return 1
   [[ "${output}" == *"sudo -u postgres psql -h /var/run/postgresql"* ]]
 }
 
@@ -507,7 +507,7 @@ stage_postgresql() {
   stub_apt_host
   provisioned_host
   deps ga_apt_bootstrap
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   run calls
   [[ "${output}" != *"sudo"* && "${output}" != *"apt-get"* && "${output}" != *"systemctl"* ]] || {
     echo "${output}"
@@ -527,8 +527,8 @@ stage_postgresql() {
     return 1
   }
   run calls
-  [[ "${output}" != *"sudo"* ]]
-  [[ "${lines[0]}" == "apt-get[frontend=] update" ]]
+  [[ "${output}" != *"sudo"* ]] || return 1
+  [[ "${lines[0]}" == "apt-get[frontend=] update" ]] || return 1
   [[ "${output}" == *"runuser -u postgres -- psql -h /var/run/postgresql"* ]]
 }
 

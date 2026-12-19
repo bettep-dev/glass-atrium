@@ -169,10 +169,10 @@ no_leak() {
     echo "${output}"
     return 1
   }
-  [[ "${output}" == *"sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib tmux"* ]]
-  [[ "${output}" == *"start the PostgreSQL service if it is not running (sudo systemctl start postgresql)"* ]]
-  [[ "${output}" == *"create the PostgreSQL role "*" if it is missing (as the postgres system user)"* ]]
-  [[ "${output}" != *"brew"* ]]
+  [[ "${output}" == *"sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib tmux"* ]] || return 1
+  [[ "${output}" == *"start the PostgreSQL service if it is not running (sudo systemctl start postgresql)"* ]] || return 1
+  [[ "${output}" == *"create the PostgreSQL role "*" if it is missing (as the postgres system user)"* ]] || return 1
+  [[ "${output}" != *"brew"* ]] || return 1
   no_leak
 }
 
@@ -185,14 +185,14 @@ no_leak() {
     printf "%s" "${PREFLIGHT_SUMMARY}"
     printf "\nwant-start=%s\nwant-role=%s\n" "$(ga_cmd_pg_service_start)" "$(ga_cmd_pg_create_role)"
   '
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   local want_start want_role
   want_start="$(awk -F= '/^want-start=/{print $2}' <<<"${output}")"
   want_role="$(awk -F= '/^want-role=/{print $2}' <<<"${output}")"
-  [[ -n "${want_start}" && -n "${want_role}" ]]
+  [[ -n "${want_start}" && -n "${want_role}" ]] || return 1
   # each builder's line appears twice: once in the summary, once in the want- echo.
-  [[ "$(grep -c -F -- "${want_start}" <<<"${output}")" -eq 2 ]]
-  [[ "$(grep -c -F -- "${want_role}" <<<"${output}")" -eq 2 ]]
+  [[ "$(grep -c -F -- "${want_start}" <<<"${output}")" -eq 2 ]] || return 1
+  [[ "$(grep -c -F -- "${want_role}" <<<"${output}")" -eq 2 ]] || return 1
   [[ "${output}" != *"apt-get"* ]]
 }
 
@@ -273,8 +273,8 @@ assert_one_apt_step() {
     rc=0
     _run_dependency_preflight_scroll || rc=$?
   '
-  [[ "${output}" == *"rc=1"* ]]
-  [[ "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^unframed:')" -eq 0 ]]
+  [[ "${output}" == *"rc=1"* ]] || return 1
+  [[ "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^unframed:')" -eq 0 ]] || return 1
   no_leak
 }
 
@@ -289,7 +289,7 @@ assert_one_apt_step() {
     echo "${output}"
     return 1
   }
-  [[ "$(rec_count '^panel:')" -eq 0 && "$(rec_count '^framed:')" -eq 0 ]]
+  [[ "$(rec_count '^panel:')" -eq 0 && "$(rec_count '^framed:')" -eq 0 ]] || return 1
   no_leak
 }
 
@@ -301,8 +301,8 @@ assert_one_apt_step() {
     rc=0
     _run_dependency_preflight_scroll || rc=$?
   '
-  [[ "${output}" == *"summary=[]"* && "${output}" == *"rc=0"* ]]
-  [[ "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^consent$')" -eq 0 ]]
+  [[ "${output}" == *"summary=[]"* && "${output}" == *"rc=0"* ]] || return 1
+  [[ "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^consent$')" -eq 0 ]] || return 1
   no_leak
 }
 
@@ -319,10 +319,10 @@ bun (https://bun.sh)"
     echo "${output}"
     return 1
   }
-  [[ "${output}" == *"FATAL: these dependencies are not in the stock apt repositories."* ]]
-  [[ "${output}" == *"         - Node.js 24 or newer, with npm (https://nodejs.org/en/download)"* ]]
-  [[ "${output}" == *"         - bun (https://bun.sh)"* ]]
-  [[ "$(rec_count '^consent$')" -eq 0 && "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^ensure_tty$')" -eq 0 ]]
+  [[ "${output}" == *"FATAL: these dependencies are not in the stock apt repositories."* ]] || return 1
+  [[ "${output}" == *"         - Node.js 24 or newer, with npm (https://nodejs.org/en/download)"* ]] || return 1
+  [[ "${output}" == *"         - bun (https://bun.sh)"* ]] || return 1
+  [[ "$(rec_count '^consent$')" -eq 0 && "$(rec_count '^apt_step$')" -eq 0 && "$(rec_count '^ensure_tty$')" -eq 0 ]] || return 1
   no_leak
 }
 
@@ -333,11 +333,11 @@ PostgreSQL 14 or newer"
     rc=0
     run_dependency_preflight || rc=$?
   '
-  [[ "${output}" == *"rc=1"* ]]
-  [[ "${output}" == *"FATAL: no supported package manager found (Homebrew on macOS, apt-get on Debian/Ubuntu)."* ]]
-  [[ "${output}" == *"install the following by hand, then re-run"* ]]
-  [[ "${output}" == *"         - tmux"* && "${output}" == *"         - PostgreSQL 14 or newer"* ]]
-  [[ "$(rec_count '^consent$')" -eq 0 && "$(rec_count '^apt_step$')" -eq 0 ]]
+  [[ "${output}" == *"rc=1"* ]] || return 1
+  [[ "${output}" == *"FATAL: no supported package manager found (Homebrew on macOS, apt-get on Debian/Ubuntu)."* ]] || return 1
+  [[ "${output}" == *"install the following by hand, then re-run"* ]] || return 1
+  [[ "${output}" == *"         - tmux"* && "${output}" == *"         - PostgreSQL 14 or newer"* ]] || return 1
+  [[ "$(rec_count '^consent$')" -eq 0 && "$(rec_count '^apt_step$')" -eq 0 ]] || return 1
   no_leak
 }
 
@@ -351,6 +351,6 @@ PostgreSQL 14 or newer"
     echo "${output}"
     return 1
   }
-  [[ "${output}" == *"all dependencies present"* ]]
+  [[ "${output}" == *"all dependencies present"* ]] || return 1
   no_leak
 }
