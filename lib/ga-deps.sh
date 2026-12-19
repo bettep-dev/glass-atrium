@@ -1412,6 +1412,15 @@ GA_PYTHON_IMPORTS=(
   "yaml:PyYAML==6.0.3"
 )
 
+# ga_python_probe <python> <argument>… — run one `-c` probe from `/`. With `-c` the interpreter puts
+# the current directory first on its import path, so a module file or a `.dist-info` directory where
+# the installer happens to run would answer the probe; `-I` stops that but also hides the user site,
+# which the fallback probes must see. Nothing but root writes to `/`. $1 is an absolute path or a
+# name on PATH. The probe's own exit status.
+ga_python_probe() {
+  (cd / && "$@")
+}
+
 # ga_python_import_present — 'yes' when `python3 -c "import <mod>"` succeeds, else
 # 'no'. Returns 'no' when python3 itself is absent (the caller surfaces that as a
 # guide note; python3 ships on stock macOS via the CLT, not assumed unmanaged).
@@ -1421,7 +1430,7 @@ ga_python_import_present() {
     printf 'no\n'
     return 0
   fi
-  if python3 -c "import ${mod}" >/dev/null 2>&1; then
+  if ga_python_probe python3 -c "import ${mod}" >/dev/null 2>&1; then
     printf 'yes\n'
   else
     printf 'no\n'
@@ -1447,7 +1456,7 @@ ga_python_missing_set() {
 # own pip (the venv and ensurepip modules both import), else 'no'. Debian/Ubuntu ship them in the
 # separate python3-venv package; a python3 without them keeps the user-site install.
 ga_python_venv_supported() {
-  if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import venv, ensurepip' >/dev/null 2>&1; then
     printf 'yes\n'
   else
     printf 'no\n'
@@ -1463,7 +1472,7 @@ ga_python_pkg_versions() {
     entry="${entry##*:}"
     names+=("${entry%%==*}")
   done
-  "${py}" ${flag:+"${flag}"} -c '
+  ga_python_probe "${py}" ${flag:+"${flag}"} -c '
 import sys
 from importlib import metadata
 for name in sys.argv[1:]:
@@ -1520,7 +1529,7 @@ ga_python_runtime_ready() {
   local py entry
   py="$(ga_python_bin)"
   for entry in "${GA_PYTHON_IMPORTS[@]}"; do
-    if ! "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
+    if ! ga_python_probe "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
       printf 'no\n'
       return 0
     fi

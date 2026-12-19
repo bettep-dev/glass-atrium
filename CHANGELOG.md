@@ -368,6 +368,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The installer's and the doctor's Python probes (can python3 build an
+  environment, do the pinned packages import, which versions are installed) no
+  longer read a module file or a package record from the directory they are
+  run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in

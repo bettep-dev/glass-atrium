@@ -93,7 +93,7 @@ STUB
   cat >>"${STUB_BIN}/python3" <<'STUB'
 printf 'python3 %s\n' "$*" >>"${CALLS}"
 case "$1 ${2:-}" in
-  "-c import venv, ensurepip") [[ -e "${STATE}/venv_supported" ]] ;;
+  "-I -c") [[ "$3" == "import venv, ensurepip" && -e "${STATE}/venv_supported" ]] ;;
   "-c import "*) [[ -e "${STATE}/user_${2#import }" ]] ;;
   "-c "*)
     shift 2
@@ -306,6 +306,29 @@ STEP_ROWS=(
   user_site_install
   deps ga_python_runtime_ready
   [[ "${output}" == "no" ]] || fail_with "the user site must not stand in for a package the environment lacks"
+}
+
+@test "probes: a module file or package record in the current directory answers no probe" {
+  [[ -n "${REAL_PYTHON3}" ]] || fail_with "this case runs the real python3"
+  local stray="${SANDBOX}/stray" marker="${SANDBOX}/imported" name
+  mkdir -p "${stray}/PyYAML-0.0.1.dist-info"
+  for name in venv ensurepip psycopg psycopg2 yaml; do
+    printf 'open(%s, "a").write("%s\\n")\n' "'${marker}'" "${name}" >"${stray}/${name}.py"
+  done
+  printf 'Metadata-Version: 2.1\nName: PyYAML\nVersion: 0.0.1\n' >"${stray}/PyYAML-0.0.1.dist-info/METADATA"
+  run --separate-stderr env -i -u GA_DATA_ROOT PATH="${REAL_PYTHON3%/*}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+    bash -c '
+      source "$1/lib/ga-deps.sh"
+      cd "$2"
+      ga_python_venv_supported
+      ga_python_runtime_ready
+      ga_python_import_present yaml
+      ga_python_pkg_versions python3
+    ' _ "${GA}" "${stray}" </dev/null
+  [[ "${status}" -eq 0 ]] || fail_with "the probes failed: ${stderr}"
+  [[ ! -e "${marker}" ]] || fail_with "a probe imported from the current directory: $(sort -u "${marker}" | tr '\n' ' ')"
+  [[ "${output}" != *"PyYAML==0.0.1"* ]] || fail_with "the version probe read the directory's package record: ${output}"
+  [[ "${output}" == *"PyYAML=="* ]] || fail_with "the version probe did not run: ${output}"
 }
 
 # --- the step ------------------------------------------------------------------------------------
