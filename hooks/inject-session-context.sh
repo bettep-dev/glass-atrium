@@ -68,17 +68,26 @@ readonly OPEN_PLANS_JQ='
       (if ($plans | length) > $max then "- +\(($plans | length) - $max) more → GET /api/clauded-docs?\($query)" else empty end)
     end'
 
-# Collection URL of the monitor clauded-docs API, rc 1 when unresolvable; a full override wins so a suite never reaches the live monitor.
-get_monitor_docs_url() {
-  if [[ -n "${SESSION_CONTEXT_MONITOR_URL:-}" ]]; then
-    printf '%s' "${SESSION_CONTEXT_MONITOR_URL}"
-    return 0
-  fi
-  local lib port
+# Loads the shared hook wrapper (lib/hook-utils.sh) in the hook's own shell: the monitor's port, the two
+# shapes an address override is taken in, and the one curl call for a request to the monitor. rc 1 when it cannot be loaded.
+load_monitor_lib() {
+  local lib
   lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source-path=SCRIPTDIR source=lib/hook-utils.sh
   source "${lib}" || return 1
+}
+
+# Collection URL of the monitor clauded-docs API, rc 1 when unresolvable; a full override wins so a suite never
+# reaches the live monitor, and one in neither shape the wrapper accepts resolves to nothing. The caller has loaded the wrapper.
+get_monitor_docs_url() {
+  if [[ -n "${SESSION_CONTEXT_MONITOR_URL:-}" ]]; then
+    # shellcheck disable=SC2310  # an override in neither shape is the leg's fail-open answer
+    hook_monitor_url_is_local "${SESSION_CONTEXT_MONITOR_URL}" || return 1
+    printf '%s' "${SESSION_CONTEXT_MONITOR_URL}"
+    return 0
+  fi
+  local port
   # shellcheck disable=SC2310  # a resolver miss degrades to an empty port, which the integer test rejects
   port="$(hook_monitor_port 2>/dev/null || true)"
   [[ "${port}" =~ ^[0-9]+$ ]] || return 1
@@ -90,10 +99,14 @@ get_open_plans() {
   local url body
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2310  # a wrapper that cannot be loaded is the leg's fail-open answer
+  load_monitor_lib || return 1
   # shellcheck disable=SC2310  # an unresolvable URL is the leg's fail-open answer
   url="$(get_monitor_docs_url)" || return 1
-  # -q first and --noproxy '*': the list is read from this machine only, with no curlrc and no proxy in between
-  body="$(curl -q --noproxy '*' -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
+  # hook_monitor_curl: the list is read from this machine only, with no curlrc, no proxy and no other scheme;
+  # -- so the address is read as an address whatever it starts with
+  # shellcheck disable=SC2310  # a failed read is the leg's fail-open answer
+  body="$(hook_monitor_curl -sf --max-time 0.5 -- "${url}?${OPEN_PLANS_QUERY}")" || return 1
   jq -r --argjson max "${OPEN_PLANS_MAX_ROWS}" --arg query "${OPEN_PLANS_QUERY}" "${OPEN_PLANS_JQ}" <<<"${body}"
 }
 
