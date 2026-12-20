@@ -32,3 +32,16 @@ ga_python_bin() {
     printf 'python3\n'
   fi
 }
+
+# ga_autoagent_python_bin — print the interpreter every autoagent start of daemon_cycle.py and its
+# psycopg helpers runs under: AUTOAGENT_PYTHON_BIN when the owner set one (non-empty), else
+# ga_python_bin's answer. The cycle driver (autoagent/daemon-cycle.sh), the apply stage it starts
+# (autoagent/daemon-apply.sh) and `glass-atrium approve-trial` (lib/ga-daemons.sh) all ask here, so
+# one cycle never runs the same module under two interpreters.
+ga_autoagent_python_bin() {
+  if [[ -n "${AUTOAGENT_PYTHON_BIN:-}" ]]; then
+    printf '%s\n' "${AUTOAGENT_PYTHON_BIN}"
+  else
+    ga_python_bin
+  fi
+}

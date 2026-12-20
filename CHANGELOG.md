@@ -272,6 +272,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The self-improvement apply stage runs under the interpreter the cycle that
+  starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
+  interpreter and the apply stage a different one; both now ask one resolver
+  (the override, else the harness's own environment, else `python3`), as
+  `glass-atrium approve-trial` does.
 - A `style_ref` is corroborated only by a Read of the file it names: the
   reference and the Read path are compared by whole path components (one is
   the other, or its trailing components), so `src/a/b.ts` still matches

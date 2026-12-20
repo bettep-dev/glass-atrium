@@ -188,14 +188,6 @@ _BINDINGS = (
     ),
     Binding(
         "autoagent/daemon-cycle.sh",
-        "PYTHON_BIN",
-        '"${AUTOAGENT_PYTHON_BIN:-$(ga_python_bin)}"',
-        "python3",
-        "an interpreter override, or the resolver's answer (the install's pinned environment's "
-        "python3, else python3); never a repo file",
-    ),
-    Binding(
-        "autoagent/daemon-cycle.sh",
         "BACKFILL_LOCK_LIB",
         '"${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"',
         "scripts/lib/apply-lock.sh",
@@ -673,8 +665,12 @@ _ARGV_WORDS = frozenset({'"$@"', "$@", '"${@}"', "${@}"})
 _INTERPRETERS = frozenset({"bash", "sh", "zsh", "python", "python3"})
 # A start through the shared interpreter resolver (scripts/lib/ga-python.sh, and the hooks' lazy
 # wrapper of it) is a python3 start: the resolver prints the install's pinned environment's python3
-# or the bare name, never a repo file, and the script operand after it is the edge.
-_INTERPRETER_RESOLVER = re.compile(r'"?\$\((?:ga_python_bin|hook_python_bin)\)"?')
+# or the bare name, never a repo file, and the script operand after it is the edge. The autoagent
+# resolver in the same file prints the owner's interpreter override first (AUTOAGENT_PYTHON_BIN),
+# which is an interpreter too, not a repo file.
+_INTERPRETER_RESOLVER = re.compile(
+    r'"?\$\((?:ga_python_bin|ga_autoagent_python_bin|hook_python_bin)\)"?'
+)
 _SELF_DIR = re.compile(
     r'^"?\$\(\s*(?:cd\s+(?:-P\s+)?)?"?\$\(\s*dirname\s+"?\$\{?(?:BASH_SOURCE(?:\[0\])?|0)\}?"?\s*\)'
     r'(?P<tail>/[\w./-]*)?"?(?:\s*(?:>\s*/dev/null|2>&1))*\s*(?:&&\s*pwd(?:\s+-P)?\s*)?\)"?$'
@@ -2126,6 +2122,11 @@ _RESOLVER_START_ROWS = (
     (
         "a variable holding the resolver's answer",
         'PY="$(ga_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "a variable holding the autoagent resolver's answer",
+        'PY="$(ga_autoagent_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
         ["hooks/_pg-write.py"],
     ),
     (
