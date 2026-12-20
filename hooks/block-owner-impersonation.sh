@@ -24,6 +24,11 @@
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
 # variable, is not read here. It keeps the plain spellings out of an agent's reach.
+# The owner-trust rows also read a name written with quotes or backslashes inside it (the text is
+# matched a second time with those characters removed) and a name whose end or start is a glob. That
+# is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
+# carries such a file inside a directory are not read. These three files are checked again where
+# they are used (owner, mode and shape of the file), and nothing here makes them unwritable.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -81,6 +86,9 @@ OWNER_ROWS=(
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
   'owner-trust=trusted-project-tools'
+  # the same three names with a glob for their end or their start
+  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*)[*?[]'
+  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
 )
@@ -92,13 +100,16 @@ readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|
 # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
 # keeps its parts on the same match line.
 FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
+# The same line without quotes and backslashes, as the shell joins a name written in quoted pieces.
+FLAT_BARE="$(printf '%s' "${FLAT}" | tr -d "\"'\\\\")"
 
 # Match one pattern against the flattened command. rc 0 = match, 1 = no match. Any other status is a
 # check that did not run (a grep that cannot start, a pattern it refuses): it blocks, because reading
 # it as "no match" would let the call through.
+# Args: $1 = pattern, $2 = the text (default: the flattened command).
 matches_flat() {
   local rc=0
-  printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${1}" || rc=$?
+  printf '%s\n' "${2-${FLAT}}" | drain_after grep -qiE -- "${1}" || rc=$?
   if [[ "${rc}" -gt 1 ]]; then block_on_internal_error; fi
   return "${rc}"
 }
@@ -108,8 +119,12 @@ SPEAKS_HTTP=0
 if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
   case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
+  is_match=0
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if matches_flat "${row#*=}"; then
+  if matches_flat "${row#*=}"; then is_match=1; fi
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  if [[ "${is_match}" -eq 0 && "${row%%=*}" == owner-trust ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
+  if [[ "${is_match}" -eq 1 ]]; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
       "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \

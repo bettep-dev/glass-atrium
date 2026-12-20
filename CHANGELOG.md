@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The shell guard for the port pin, the integrity verdict and the project-tools
+  trust list also reads their names when written in quoted pieces or with a
+  glob for the name's end or start. The guard reads spellings only; the
+  comments beside it and beside the trust list now say so.
 - The apply step verifies a won live trial's own stored rows under the daemon
   key before it lands that trial's proposal, and lands only the diff, canary
   text and target the trial sealed. A call whose trial rows do not verify, or
