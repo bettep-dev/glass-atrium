@@ -450,9 +450,9 @@ run_regression_stage() {
 # --aggregate-only, a cycle that failed before its write — never ingests the day's report, which an
 # earlier run or another process left at the dated path. The push reads a private copy of the report
 # taken when its nonce is checked.
-# The helper attempts every write (never blocks the daemon) but now EXITS
+# The helper attempts every write (never blocks the daemon) and EXITS
 # NON-ZERO when a write fails (DB down); that rc is returned here so the caller
-# folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded (DF-16). A
+# folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded. A
 # skip (dry-run / absent report) returns 0 — nothing was pushed, nothing failed.
 # snapshot_run_report DEST — copy OUT_PATH to DEST when it is a regular file holding one JSON object
 # whose run_nonce is this run's; non-zero otherwise. The copy is what the push reads, so the file at
@@ -1023,8 +1023,8 @@ run_retire_stage() {
 # and does NOT abort the next stage), but a non-zero rc from ANY dispatched
 # stage is OR-accumulated into PIPELINE_RC so the final exit can report a
 # degraded cycle (exit 1) instead of an unconditional clean exit 0. The PG_PUSH
-# stage now contributes: a write failure (DB down) returns non-zero and is
-# folded in so a DB-down cycle surfaces as degraded (DF-16). Helper: run a
+# stage contributes: a write failure (DB down) returns non-zero and is
+# folded in so a DB-down cycle surfaces as degraded. Helper: run a
 # stage, fold its rc into PIPELINE_RC.
 PIPELINE_RC=0
 record_stage_rc() {
@@ -1073,7 +1073,7 @@ case "${STAGE_MODE}" in
         record_stage_rc "$?"
         # Push proposals to PG BEFORE apply so the apply backlog drain finds
         # same-cycle auto-tier rows (produce-before-consume). A write failure
-        # (DB down) is folded into PIPELINE_RC (DF-16).
+        # (DB down) is folded into PIPELINE_RC.
         run_pg_push_stage
         record_stage_rc "$?"
         FULL_MODE_PG_PUSHED=1
@@ -1170,8 +1170,8 @@ record_stage_rc "${doctor_rc}"
 
 # Final exit reflects the aggregate dispatch result: 0 = all dispatched stages
 # clean · 1 = degraded (≥1 stage non-zero) · 2 = arg/stage-mode error · 3 =
-# python3 missing · 4 = claude missing. PG_PUSH now folds its write-failure rc
-# into this aggregate (DF-16 — a DB-down cycle is degraded). This lets
+# python3 missing · 4 = claude missing. PG_PUSH folds its write-failure rc
+# into this aggregate (a DB-down cycle is degraded). This lets
 # launchd/monitoring distinguish a degraded run from a clean one instead of
 # always seeing success.
 if [[ "${PIPELINE_RC}" -ne 0 ]]; then

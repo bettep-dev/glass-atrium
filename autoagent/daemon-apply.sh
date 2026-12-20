@@ -1191,7 +1191,7 @@ for patch in patches:
         continue
     if patch.get("approval_tier") != "auto":
         continue
-    # Pre-verify gate (DF-17, fail-CLOSED): the 4-axis pre-verify MUST have
+    # Pre-verify gate (fail-CLOSED): the 4-axis pre-verify MUST have
     # passed. Strict True match (NULL/False/absent excluded) mirrors the backlog
     # SELECT `pre_verify_passed = true` so the psql-absent JSON fallback cannot
     # auto-apply a report row that skipped/failed pre-verify. Not covered by the
@@ -1689,7 +1689,7 @@ verify_target_in_agents() {
 # check the landing zone, so a diff that passes pre-verify can still land in a
 # protected (non-editable) rule section. This is the missing apply-time check.
 #
-# Mirrors SkillOpt's _is_in_protected_region TEXT-ANCHOR approach against the
+# A TEXT-ANCHOR check against the
 # agent files' `<!-- EDITABLE:BEGIN -->`/`<!-- EDITABLE:END -->` convention,
 # INVERTED to an allowlist: a change is admissible ONLY when its anchor text sits
 # inside SOME editable region. A file may hold N disjoint regions (dev-python has
