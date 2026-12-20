@@ -1392,7 +1392,7 @@ function MermaidCanvas({
 						aria-label="Zoom in"
 						title="Zoom in"
 					>
-						<ArchIconAR name="plus" />
+						<Icon name="plus" />
 					</button>
 					<button
 						type="button"
@@ -1401,7 +1401,7 @@ function MermaidCanvas({
 						aria-label="Zoom out"
 						title="Zoom out"
 					>
-						<ArchIconAR name="minus" />
+						<Icon name="minus" />
 					</button>
 					<button
 						type="button"
@@ -1410,7 +1410,8 @@ function MermaidCanvas({
 						aria-label="Reset diagram view"
 						title="Reset view"
 					>
-						<ArchIconAR name="maximize" size={14} />
+						{/* the glyph that leads a word draws 14, the size of a button's leading icon (§7.15); an icon button draws the atom's 16 */}
+						<Icon name="maximize" size={14} />
 						Reset
 					</button>
 				</div>
@@ -1418,12 +1419,6 @@ function MermaidCanvas({
 			</div>
 		</>
 	);
-}
-
-// Control glyphs — reuse the Icon SoT markup (inherit currentColor). An icon button draws 16 (§7.15, the one glyph size of the
-// C32 icon tier); the glyph that leads a word (Reset) passes 14, the size of a button's leading icon.
-function ArchIconAR({ name, size = 16 }) {
-	return <Icon name={name} size={size} />;
 }
 
 // Display names of dropped health responses — ties the fact rows and the load-failure alarm to calling the same names.
@@ -3074,7 +3069,7 @@ function PartHealthRowAR({ row, isFolded = false, freshness, nodeIndex, onSelect
 			</span>
 			{box ? (
 				<button type="button" className="btn ghost icon" onClick={() => onSelectNode(box.nodeId)} aria-label={`Open ${box.label} for ${row.name}`} title={`Open ${box.label}`}>
-					<ArchIconAR name="arrow-up-right" />
+					<Icon name="arrow-up-right" />
 				</button>
 			) : (
 				<span />
