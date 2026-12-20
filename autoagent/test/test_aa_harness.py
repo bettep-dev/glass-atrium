@@ -3577,14 +3577,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         self._insert_restart(first, {"a": "2"}, "2026-10-01")
         self._insert("aa-result", {"overall": "fail"}, f"aa-result:{first}")
         latest = self._insert_start({"a": "3"}, first)
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
 
         self._insert_restart(latest, None, "2026-10-08")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, None))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, None))
         self._insert_restart(latest, {"a": "4"}, "2026-10-09")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
         self._insert("aa-result", {"overall": "pass"}, f"aa-result:{latest}")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
 
     def test_an_invalidation_closes_its_open_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3592,7 +3592,7 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         payload = {"start_id": start, "cause": "duplicate exposure"}
         self._insert("aa-invalidation", payload, f"aa-invalidation:{start}")
 
-        self.assertEqual(dc._read_latest_aa_start()[:2], (start, True))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:2], (start, True))
         self.assertIsNone(dc._read_open_aa_start())
 
     def test_the_window_runs_from_the_newest_start_or_restart_under_the_frozen_duration(
@@ -3600,14 +3600,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     ) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.duration, latest.salt_id),
             (self._get_recorded_at(start), _DURATION, start),
         )
 
         restart = self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.salt_id),
             (self._get_recorded_at(restart), restart),
@@ -3616,18 +3616,18 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     def test_the_extension_read_finds_only_the_current_window_s_extension_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         verdict = {"verdict": "relay"}
         self._insert("aa-instrument-verdict", verdict, f"aa-instrument-verdict:{start}")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         extension = {"verdict": "extend"}
         key = f"aa-instrument-verdict:{start}:extend:{start}"
         self._insert("aa-instrument-verdict", extension, key)
-        self.assertTrue(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertTrue(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
         # a restart opens a new window under a new salt, which may extend again
         self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
     def test_the_verdict_days_read_finds_only_the_start_keyed_verdict_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3643,7 +3643,7 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
 
     def test_an_empty_ledger_reads_no_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
-        self.assertIsNone(dc._read_latest_aa_start())
+        self.assertIsNone(dc.aa_ledger._read_latest_aa_start())
 
     def test_a_schema_without_the_ledger_warns_on_the_read_and_writes_nothing(
         self,

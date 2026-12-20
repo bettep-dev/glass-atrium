@@ -554,6 +554,10 @@ for _scripts_dir in (_PG_SCRIPTS_DIR, _REPO_SCRIPTS_DIR):
 # It is imported here, after the hooks and scripts directories are pinned above, because
 # its own imports resolve through them.
 from daemon_cycle_parts import pg_access  # noqa: E402 — hooks and scripts dirs pinned above
+# Three ledger reads that tests replace are read by attribute too
+# (`trial_ledger._pg_read_open_trials()`, `trial_ledger._pg_read_held_trials()`,
+# `aa_ledger._read_latest_aa_start()`), so one patch on the part reaches every caller.
+from daemon_cycle_parts import aa_ledger, trial_ledger  # noqa: E402 — hooks and scripts dirs pinned above
 from daemon_cycle_parts.cycle_verdict_store import (  # noqa: E402 — hooks and scripts dirs pinned above
     _create_verdict_rows,
     _has_cycle_verdicts_table,
@@ -623,7 +627,6 @@ from daemon_cycle_parts.loop_events import emit_loop_events  # noqa: E402 — ho
 
 # Parts that read pg_access are imported here, after it, for the reason given above.
 from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
-    _read_latest_aa_start,
     _read_aa_invalidation,
     _get_aa_invalidation_key,
     _write_aa_restart,
@@ -657,8 +660,6 @@ from daemon_cycle_parts.aa_instrument import (  # noqa: E402 — hooks and scrip
     get_excluded_agents,
 )
 from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
-    _pg_read_open_trials,
-    _pg_read_held_trials,
     _write_power_pass_count,
     _read_look_payloads as _read_look_payloads,
     _get_live_look_row,
@@ -5811,7 +5812,7 @@ def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
     except AaFingerprintUnreadable as exc:
         return _refuse_aa_start(AA.REFUSAL.MANIFEST_UNREADABLE, str(exc))
     try:
-        latest = _read_latest_aa_start()
+        latest = aa_ledger._read_latest_aa_start()
     except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
         return _refuse_aa_start(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
     if latest is not None and not latest.is_closed:
@@ -5828,7 +5829,7 @@ def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
 def _start_aa_canaries(roster: frozenset[str]) -> None:
     """The salt is read back from the ledger (the writer returns a landed count, not the id)."""
     try:
-        latest = _read_latest_aa_start()
+        latest = aa_ledger._read_latest_aa_start()
     except Exception as exc:  # noqa: BLE001 — the start row stands; renewal writes the files
         _warn_aa(
             f"canary files not written: start row unreadable: {_describe_fault(exc)}",
@@ -5875,7 +5876,7 @@ def invalidate_aa(start_id: int, cause: str, *, is_confirmed: bool = False) -> i
         return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
     try:
         is_started, _ = _read_aa_invalidation(start_id)
-        latest = _read_latest_aa_start()
+        latest = aa_ledger._read_latest_aa_start()
     except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
         return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
     if not is_started:
@@ -5984,7 +5985,7 @@ def _delete_aa_canaries(reason: str) -> None:
     """Remove every canary file but an open live trial's — the trial stage owns that one. Open
     trials unreadable → WARN, none removed."""
     try:
-        open_trials = _pg_read_open_trials()
+        open_trials = trial_ledger._pg_read_open_trials()
     except Exception as exc:  # noqa: BLE001 — an unread trial state removes no file
         _warn_aa(
             f"open live trials unreadable: {_describe_fault(exc)}",
@@ -6001,7 +6002,7 @@ def _read_aa_state() -> AaStart | None:
     if not pg_access.HAS_PG_LOOP_WRITE:
         raise AaStateUnreadable("PG helper import failed")
     try:
-        return _read_latest_aa_start()
+        return aa_ledger._read_latest_aa_start()
     except Exception as exc:  # any read fault → the one state run_aa_stage WARNs on
         raise AaStateUnreadable(_describe_fault(exc)) from exc
 
@@ -7491,7 +7492,7 @@ def _drop_trial_held_agents(
     if not agent_groups or not pg_access.HAS_PG_LOOP_WRITE:
         return agent_groups
     try:
-        held_trials = _pg_read_held_trials()
+        held_trials = trial_ledger._pg_read_held_trials()
     except Exception as exc:  # noqa: BLE001 — a read fault holds generation, never the cycle
         sys.stderr.write(
             "[daemon-cycle] WARN: one-running-trial gate — held live trials unreadable: "
@@ -7568,8 +7569,8 @@ def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
     if not pg_access.HAS_PG_LOOP_WRITE:
         return {}
     try:
-        held_trials = _pg_read_held_trials()
-        open_trials = _pg_read_open_trials() if held_trials else {}
+        held_trials = trial_ledger._pg_read_held_trials()
+        open_trials = trial_ledger._pg_read_open_trials() if held_trials else {}
     except Exception as exc:  # noqa: BLE001 — a read fault holds the apply, never the cycle
         _warn_stage(
             STAGE_AREA.GRADUATION, f"won trials unreadable: {_describe_fault(exc)}", fault_scope

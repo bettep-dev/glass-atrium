@@ -4,9 +4,11 @@ invalidated A/A start, and the row writes (the shadow rows with the power pass c
 row, the decision and the start). A read raises on a PG fault; a write says in its docstring
 whether its fault is raised, returned or one WARN line.
 
-daemon_cycle.py imports the names it calls from here. The trial-ledger names
-are read through `pg_access` by attribute at call time, so a test's patch of
-`daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle global: a test's
+daemon_cycle.py imports the names it calls from here, except the open and the held
+trials by agent: those two it reads as attributes of this module at call time
+(`trial_ledger._pg_read_open_trials()`), so a test replaces them here and that one patch reaches
+every caller. The trial-ledger names are read through `pg_access` by attribute at call time, so a
+test's patch of `daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py, and no function
 here calls another one that a test replaces there.
 """
