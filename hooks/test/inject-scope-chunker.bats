@@ -348,6 +348,48 @@ PY
   }
 }
 
+@test "a member that cannot be decoded as text is named and left out, and the rest is delivered" {
+  mk_file b.md 2 200
+  mk_file bad.md 2 200
+  # one byte that no UTF-8 text holds, in the middle of an otherwise good member
+  printf '\n## Tail\n\nbefore \377 after\n' >>"${ROOT}/scoped/bad.md"
+  mk_registry ag '{"scope":"scoped/bad.md","shared":["scoped/b.md"],"conditional":[]}'
+  run_core --agent ag --part 1
+  assert_ok
+  assert_has "member file present but unreadable"
+  local ctx
+  ctx="$(printf '%s' "${output}" | ctx_of)"
+  [[ "${ctx}" == *"- \`${ROOT}/scoped/bad.md\` — not valid UTF-8 (first bad byte at offset "* ]] || {
+    printf 'the marker does not name the member with its reason: %s\n' "${ctx:0:500}" >&2
+    return 1
+  }
+  assert_has "body line for section 00."
+  assert_lacks "before "
+  assert_err "MISSINGSOURCE agent=ag member=scoped/bad.md unreadable: not valid UTF-8"
+  grep -q "MISSINGSOURCE agent=ag member=scoped/bad.md unreadable" "${SINK}" || {
+    printf 'MISSINGSOURCE sink row absent: %s\n' "$(cat "${SINK}" 2>&1)" >&2
+    return 1
+  }
+  ! grep -q " INTERNAL " "${SINK}" || {
+    printf 'the read fault was recorded as an internal one: %s\n' "$(cat "${SINK}")" >&2
+    return 1
+  }
+}
+
+@test "the audit prints its line for an agent whose member cannot be decoded as text" {
+  mk_file b.md 2 200
+  printf '# fixture\n\n## One\n\nbefore \377 after\n' >"${ROOT}/scoped/bad.md"
+  mk_registry ag '{"scope":"scoped/bad.md","shared":["scoped/b.md"],"conditional":[]}'
+  run_core --audit
+  assert_ok
+  assert_has "agent=ag parts="
+  assert_has "MISSINGSOURCE"
+  [[ ! -e "${SINK}" ]] || ! grep -q " INTERNAL " "${SINK}" || {
+    printf 'the audit recorded an internal fault: %s\n' "$(cat "${SINK}")" >&2
+    return 1
+  }
+}
+
 # --- read-alone, determinism, pointers ---------------------------------------
 
 @test "T-SELF-1: every part carries the part header, the order-independence sentence and a band path" {

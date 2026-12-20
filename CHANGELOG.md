@@ -272,6 +272,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
+  scope rules. The file is left out, named in the spawn's context with the
+  reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
+  rule is delivered; before, one bad byte ended the packer with an internal
+  fault and nothing was delivered (`hooks/lib/inject_chunk.py`).
 - The edit-time syntax check no longer waits on, or reads without end from, a
   path that is not a regular file: an Edit is rebuilt only from a regular file
   of at most 2 MiB, opened without waiting. Its note names the checker on one
