@@ -3756,217 +3756,206 @@ function parseInlineStyleCD(cssText) {
 	return Object.keys(out).length > 0 ? out : null;
 }
 
-// CSS source → CSS source with selector prefix scoping.
-//   - 'body { ... }' → '.${scopeClass} { ... }'
-//   - 'p { ... }' → '.${scopeClass} p { ... }'
+// A document's own CSS → the same rules, each selector prefixed with the container's class.
+//   - 'body { ... }' → '.${scopeClass} { ... }' · 'p { ... }' → '.${scopeClass} p { ... }'
 //   - '@media (...) { p { ... } }' → '@media (...) { .${scopeClass} p { ... } }'
-//   - '@keyframes foo { 0% { ... } 100% { ... } }' → inner steps are not prefixed (CSS spec)
-//   - '@font-face' / '@import' → not prefixed (kept top-level)
-//
-// State machine — regex alone can't handle nested braces. Handled safely with a depth-counted scanner.
+//   - '@keyframes' / '@font-face' and the other at-rules with no rule list inside → kept as written
+//   - a block the source never closes, a stray '}' or ';', and text no block follows → dropped
+// Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
+const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@document", "@scope"]);
+const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
+
 function scopeCssRulesCD(cssSource, scopeClass) {
 	if (!cssSource || typeof cssSource !== "string") return "";
 	if (!scopeClass) return cssSource;
+	// CSS reads CR, CRLF and FF as one line feed; a line feed ends an unclosed string
+	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n"), `.${scopeClass}`);
+}
 
-	const src = cssSource;
-	const len = src.length;
-	const scopeSel = `.${scopeClass}`;
+// A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
+function scopeCssListCD(src, scopeSel) {
 	const out = [];
 	let i = 0;
-
-	// Top-level tokenizing — by selector list / at-rule / brace block.
-	while (i < len) {
-		// Skip whitespace / comments.
-		while (i < len && /\s/.test(src[i])) {
-			out.push(src[i]);
+	while (i < src.length) {
+		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
 			i++;
-		}
-		if (i >= len) break;
-		if (src[i] === "/" && src[i + 1] === "*") {
-			const end = src.indexOf("*/", i + 2);
-			const stop = end < 0 ? len : end + 2;
-			out.push(src.slice(i, stop));
-			i = stop;
 			continue;
 		}
+		const stop = findCssStopCD(src, i);
+		const prelude = stripCssCommentsCD(src.slice(i, stop)).trim();
+		if (src[stop] !== "{") {
+			// an at-rule statement (@import, @charset, @namespace) stays top-level; any other text has no block to scope
+			if (src[stop] === ";" && prelude.startsWith("@")) out.push(`${prelude};`);
+			i = stop + 1;
+			continue;
+		}
+		const block = scanCssValueCD(src, stop);
+		if (!block.isClosed) break;
+		const inner = src.slice(stop + 1, block.end - 1);
+		i = block.end;
+		if (prelude.startsWith("@")) {
+			const holdsRules = RULE_LIST_AT_RULES_CD.has(getCssAtKeywordCD(prelude));
+			out.push(`${prelude} { ${holdsRules ? scopeCssListCD(inner, scopeSel) : inner} }`);
+			continue;
+		}
+		const selectors = splitCssListCD(prelude).map((sel) => prefixSelectorCD(sel, scopeSel)).filter((sel) => sel !== "");
+		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${inner} }`);
+	}
+	return out.join("\n");
+}
 
-		if (src[i] === "@") {
-			// @-rule — extract the at-keyword. Ignore '{' / ';' inside strings / URLs.
-			const start = i;
-			while (i < len) {
-				const ch = src[i];
-				if (ch === '"' || ch === "'") {
-					const quote = ch;
-					i++;
-					while (i < len && src[i] !== quote) {
-						if (src[i] === "\\") i++;
-						i++;
-					}
-					if (i < len) i++; // closing quote.
-					continue;
-				}
-				if (ch === "/" && src[i + 1] === "*") {
-					const end = src.indexOf("*/", i + 2);
-					i = end < 0 ? len : end + 2;
-					continue;
-				}
-				if (ch === "{" || ch === ";") break;
-				i++;
-			}
-			const prelude = src.slice(start, i);
-			const atKeyword = (prelude.match(/^@(-\w+-)?[\w-]+/) || [""])[0]
-				.toLowerCase()
-				.replace(/^@(-\w+-)?/, "@");
+// Index of the first top-level '{', ';' or '}' at or after i, or the length.
+function findCssStopCD(src, i) {
+	let j = i;
+	while (j < src.length && src[j] !== "{" && src[j] !== ";" && src[j] !== "}") j = scanCssValueCD(src, j).end;
+	return j;
+}
 
-			if (i < len && src[i] === ";") {
-				// @import / @charset / @namespace — top-level statement, not prefixed.
-				out.push(prelude);
-				out.push(";");
-				i++;
-				continue;
-			}
+const isCssNameCharCD = (ch) => ch !== undefined && (/[\w-]/.test(ch) || ch > "\x7f");
+const isCssNameStartCD = (ch) => ch !== undefined && (/[A-Za-z_]/.test(ch) || ch > "\x7f");
+// a backslash before a line feed, or at the end, starts no escape
+const isCssEscapeCD = (src, i) => src[i] === "\\" && i + 1 < src.length && src[i + 1] !== "\n";
 
-			if (i >= len) {
-				out.push(prelude);
-				break;
-			}
+function isCssIdentStartCD(src, i) {
+	if (src[i] === "-") return src[i + 1] === "-" || isCssNameStartCD(src[i + 1]) || isCssEscapeCD(src, i + 1);
+	return isCssNameStartCD(src[i]) || isCssEscapeCD(src, i);
+}
 
-			// '{' — block start. Branch by keyword on whether nested rules are inside.
-			const nestedRulesInside =
-				atKeyword === "@media" ||
-				atKeyword === "@supports" ||
-				atKeyword === "@container" ||
-				atKeyword === "@layer" ||
-				atKeyword === "@document" ||
-				atKeyword === "@scope";
-			const innerStart = i + 1;
-			const innerEnd = findMatchingBraceCD(src, i);
-			if (innerEnd < 0) {
-				// Unmatched brace — safely append the original as is + stop.
-				out.push(src.slice(start));
-				break;
-			}
-			out.push(prelude);
-			out.push("{");
-			const innerCss = src.slice(innerStart, innerEnd);
-			if (nestedRulesInside) {
-				// @media etc. — recurse into scopeCssRulesCD inside (nested rule prefix).
-				out.push(scopeCssRulesCD(innerCss, scopeClass));
+// The name that starts at i, escapes resolved: where it ends and what it spells.
+function readCssNameCD(src, i) {
+	let j = i;
+	let text = "";
+	while (j < src.length) {
+		if (isCssNameCharCD(src[j])) {
+			text += src[j];
+			j++;
+		} else if (isCssEscapeCD(src, j)) {
+			const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(j + 1, j + 7));
+			if (hex) {
+				const code = Number.parseInt(hex[0], 16);
+				text += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
+				j += 1 + hex[0].length;
+				if (/\s/.test(src[j] || "")) j++;
 			} else {
-				// @keyframes / @font-face / @page etc. — no prefix inside (CSS spec).
-				out.push(innerCss);
+				const escaped = String.fromCodePoint(src.codePointAt(j + 1));
+				text += escaped;
+				j += 1 + escaped.length;
 			}
-			out.push("}");
-			i = innerEnd + 1;
-			continue;
-		}
-
-		// Regular rule — selector list { declarations }. Ignore '{' inside strings / comments.
-		const selStart = i;
-		let braceAt = -1;
-		while (i < len) {
-			const ch = src[i];
-			if (ch === '"' || ch === "'") {
-				const quote = ch;
-				i++;
-				while (i < len && src[i] !== quote) {
-					if (src[i] === "\\") i++;
-					i++;
-				}
-				if (i < len) i++;
-				continue;
-			}
-			if (ch === "/" && src[i + 1] === "*") {
-				const end = src.indexOf("*/", i + 2);
-				i = end < 0 ? len : end + 2;
-				continue;
-			}
-			if (ch === "{") {
-				braceAt = i;
-				break;
-			}
-			if (ch === "}") break;
-			i++;
-		}
-		if (braceAt < 0) {
-			// Selector without a brace — treated as damaged input, appended as is.
-			out.push(src.slice(selStart, i));
-			continue;
-		}
-
-		const selectorList = src.slice(selStart, braceAt);
-		const blockEnd = findMatchingBraceCD(src, braceAt);
-		if (blockEnd < 0) {
-			out.push(src.slice(selStart));
+		} else {
 			break;
 		}
-		const declarations = src.slice(braceAt + 1, blockEnd);
-
-		// Prefix each selector in the list (comma split).
-		const prefixed = selectorList
-			.split(",")
-			.map((sel) => prefixSelectorCD(sel.trim(), scopeSel))
-			.filter((s) => s.length > 0)
-			.join(", ");
-
-		out.push(prefixed);
-		out.push(" { ");
-		out.push(declarations);
-		out.push(" }");
-		i = blockEnd + 1;
 	}
+	return { end: j, text };
+}
 
+/**
+ * The component value that starts at i: a comment, a string, a number with its unit, a hash, an at-keyword, a name,
+ * a url(), a bracketed block with all it nests, or one other character.
+ * @returns end - the index just past it; isClosed - false when a block it opened runs to the end of the source
+ */
+function scanCssValueCD(src, i) {
+	const len = src.length;
+	const closers = [];
+	let j = i;
+	do {
+		const ch = src[j];
+		if (ch === "/" && src[j + 1] === "*") {
+			const end = src.indexOf("*/", j + 2);
+			j = end < 0 ? len : end + 2;
+		} else if (ch === '"' || ch === "'") {
+			j = skipCssStringCD(src, j);
+		} else if ((ch === "#" && (isCssNameCharCD(src[j + 1]) || isCssEscapeCD(src, j + 1))) || (ch === "@" && isCssIdentStartCD(src, j + 1))) {
+			j = readCssNameCD(src, j + 1).end;
+		} else if (/^[+-]?(\d|\.\d)/.test(src.slice(j, j + 3))) {
+			// a number takes its unit with it, so '1url(' is a dimension and a bracket, never a url()
+			const number = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
+			j = readCssNameCD(src, j + number[0].length).end;
+		} else if (isCssIdentStartCD(src, j)) {
+			const name = readCssNameCD(src, j);
+			j = name.end;
+			if (src[j] === "(" && name.text.toLowerCase() === "url" && isCssBareUrlCD(src, j)) {
+				j = skipCssUrlCD(src, j);
+			} else if (src[j] === "(") {
+				closers.push(")");
+				j++;
+			}
+		} else if (CSS_CLOSER_CD[ch] !== undefined) {
+			closers.push(CSS_CLOSER_CD[ch]);
+			j++;
+		} else {
+			if (closers.length > 0 && ch === closers[closers.length - 1]) closers.pop();
+			j++;
+		}
+	} while (closers.length > 0 && j < len);
+	return { end: Math.min(j, len), isClosed: closers.length === 0 };
+}
+
+// Index just past the string that opens at i. An unescaped line feed ends an unclosed string where it stands.
+function skipCssStringCD(src, i) {
+	let j = i + 1;
+	while (j < src.length) {
+		if (src[j] === "\\") j += 2;
+		else if (src[j] === src[i]) return j + 1;
+		else if (src[j] === "\n") return j;
+		else j++;
+	}
+	return src.length;
+}
+
+// True when the 'url(' whose '(' is at i takes its address bare: a quote after it makes it an ordinary function.
+const isCssBareUrlCD = (src, i) => !/^\s*["']/.test(src.slice(i + 1, i + 256));
+
+// Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
+function skipCssUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && src[j] !== ")") j += isCssEscapeCD(src, j) ? 2 : 1;
+	return Math.min(j + 1, src.length);
+}
+
+function stripCssCommentsCD(text) {
+	const out = [];
+	let i = 0;
+	while (i < text.length) {
+		const next = scanCssValueCD(text, i).end;
+		if (!(text[i] === "/" && text[i + 1] === "*")) out.push(text.slice(i, next));
+		i = next;
+	}
 	return out.join("");
 }
 
-// Single selector → apply the scope prefix.
-//   - 'body' / 'html' → scopeSel alone
-//   - 'body p' / 'html div.foo' → 'scopeSel p' / 'scopeSel div.foo' (root replaced)
-//   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
-//   - ':root' → scopeSel alone (CSS custom prop scope compatible)
-//   - empty string / '*' → handled as is.
-function prefixSelectorCD(sel, scopeSel) {
-	if (!sel) return "";
-	const trimmed = sel.trim();
-	if (!trimmed) return "";
-	if (trimmed === "body" || trimmed === "html" || trimmed === ":root")
-		return scopeSel;
-	if (/^body\s+/i.test(trimmed)) return scopeSel + trimmed.slice(4);
-	if (/^html\s+/i.test(trimmed)) return scopeSel + trimmed.slice(4);
-	if (/^:root\s+/i.test(trimmed)) return scopeSel + trimmed.slice(5);
-	return `${scopeSel} ${trimmed}`;
+// An at-rule's keyword in lower case, any vendor prefix removed; '' when it is written with an escape.
+function getCssAtKeywordCD(prelude) {
+	const name = readCssNameCD(prelude, 1);
+	if (name.text !== prelude.slice(1, name.end)) return "";
+	return `@${name.text.toLowerCase().replace(/^-[a-z]+-/, "")}`;
 }
 
-// '{' position → position of the matching '}'. -1 if unmatched.
-//   - braces inside string literals / comments are ignored.
-function findMatchingBraceCD(src, openIdx) {
-	if (src[openIdx] !== "{") return -1;
-	let depth = 0;
-	const len = src.length;
-	for (let i = openIdx; i < len; i++) {
-		const ch = src[i];
-		if (ch === "/" && src[i + 1] === "*") {
-			const end = src.indexOf("*/", i + 2);
-			if (end < 0) return -1;
-			i = end + 1;
-			continue;
+// A selector list → its selectors, split at the top-level commas only.
+function splitCssListCD(text) {
+	const parts = [];
+	let start = 0;
+	let i = 0;
+	while (i < text.length) {
+		const next = text[i] === "," ? i + 1 : scanCssValueCD(text, i).end;
+		if (text[i] === ",") {
+			parts.push(text.slice(start, i));
+			start = next;
 		}
-		if (ch === '"' || ch === "'") {
-			const quote = ch;
-			i++;
-			while (i < len && src[i] !== quote) {
-				if (src[i] === "\\") i++;
-				i++;
-			}
-			continue;
-		}
-		if (ch === "{") depth++;
-		else if (ch === "}") {
-			depth--;
-			if (depth === 0) return i;
-		}
+		i = next;
 	}
-	return -1;
+	parts.push(text.slice(start));
+	return parts.map((part) => part.trim()).filter((part) => part !== "");
+}
+
+// Single selector → apply the scope prefix.
+//   - 'body' / 'html' / ':root' → scopeSel alone
+//   - 'body p' / 'html div.foo' → 'scopeSel p' / 'scopeSel div.foo' (root replaced)
+//   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
+function prefixSelectorCD(sel, scopeSel) {
+	const trimmed = (sel || "").trim();
+	const root = /^(body|html|:root)(?=\s|$)/i.exec(trimmed);
+	if (!trimmed || !root) return trimmed && `${scopeSel} ${trimmed}`;
+	return scopeSel + trimmed.slice(root[0].length);
 }
 
 // Self-test — prints results to the console when window.__claudedDocsTest=true.

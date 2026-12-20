@@ -278,6 +278,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A stored document whose `<style>` holds a stray `}` opens in the monitor's
+  viewer. Reading its CSS used to loop until the page ran out of memory.
 - The token-audit skill's MCP scan finds the install's interpreter resolver
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
