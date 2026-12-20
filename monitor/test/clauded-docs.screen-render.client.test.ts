@@ -1505,6 +1505,9 @@ test("a ready viewer renders its head, the metadata rail and exactly one documen
   assert.equal(heads[0].props.isCompact, true, "the viewer head is the compact head, so the reading area keeps the width");
   assert.equal(findNodes(tree, (n) => n.type === "aside" && n.props["aria-label"] === "Document metadata").length, 1, "the metadata rail");
   assert.equal(findNodes(tree, hasClass("doc-body-isolation")).length, 1, "one document body");
+  // the scoper drops a document rule for a sibling of the container only where the rule names the container itself
+  const [inner] = findNodes(tree, hasClass("doc-fs-body-inner"));
+  assert.deepEqual((inner?.children ?? []).filter((child) => typeof child !== "string").map((child) => hasClass("doc-body-isolation")(child as RenderedNode)), [true], "the body is the wrapper's only child");
 });
 
 test("the viewer's reading column centres on mx-auto, and its screen rule sets no margin", async () => {

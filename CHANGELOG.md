@@ -483,6 +483,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- A stored document's own CSS stays inside its body in the monitor's viewer
+  in more cases: at-rules the viewer does not know are not passed on, a nested
+  rule that could match outside its parent is dropped, and the box around the
+  body holds the document's fixed elements whatever the document does to its
+  own container.
 - The installer takes Homebrew's install script from one fixed commit of the
   Homebrew/install repository, not from its moving `HEAD`, and runs it only
   when the download has the sha256 recorded for that commit. A different
