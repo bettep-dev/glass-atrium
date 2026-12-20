@@ -278,6 +278,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Every ⓘ button in the monitor shows its name as a tooltip. The button took
+  a tooltip only from a prop no caller set, so a pointer got none.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
