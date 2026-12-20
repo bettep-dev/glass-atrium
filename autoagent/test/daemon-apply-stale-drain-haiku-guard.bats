@@ -137,6 +137,7 @@ b64() {
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"translate(encode(convert_to"*)
     # single lookup — the backlog's 6 fields (free text base64-encoded, as the SELECT does), then
@@ -206,7 +207,11 @@ run_single() {
   shift
   diff_b64="$(oor_diff_b64)"
   set_graduation_expectation "${diff_b64}"
+  # the daemon key that seals the won trial lives under this run's own data root
+  set_graduation_evidence 7301 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
   run env PATH="${STUB}" \
+    HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" \
+    STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     STUB_PSQL_LOG="${PSQL_LOG}" \

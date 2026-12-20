@@ -286,8 +286,13 @@
 #     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
 #          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
 #          names it now. A machine-actor call on a won trial that passes no expectation is refused
-#          here too: a won answer alone lands nothing. Nothing applied, row left as it was.
-#          Does NOT collide with 0/2-28.
+#          here too: a won answer alone lands nothing. And the won trial's own rows have to verify
+#          here (assert_won_trial_seal): its pre-registration and its win under the daemon key
+#          (autoagent/lib/daemon_signing.py verify-win), the trial key the proposal's own, the
+#          sealed diff and text hashes the ones this call names, and the sealed agent and target
+#          the ones this row holds (assert_sealed_row). The expectation flags are the caller's
+#          word; the seals are what this check rests on.
+#          Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 #
 # Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
 #     30 — --actor monitor-user: REFUSED because the run is not backed by the monitor's one-use
@@ -1465,6 +1470,7 @@ select_single_proposal() {
     fi
     assert_trial_decision_state "${approval_tier}"
     assert_expected_diff "${diff_b64}"
+    assert_sealed_row "${agent}" "${target}"
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
@@ -1514,6 +1520,7 @@ assert_trial_decision_state() {
                 if [[ "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
                     refuse_unexpected_row "its trial's canary text hash is not the verified ${EXPECT_TEXT_SHA256}"
                 fi
+                assert_won_trial_seal
                 return 0
             fi
             leg="its live trial is won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
@@ -1524,6 +1531,78 @@ assert_trial_decision_state() {
     (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
         "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "${leg}") >&2 || true # GA-ABSORB[handled@exit 27]: the exit is the verdict
     exit 27
+}
+
+# assert_won_trial_seal — exit 29 unless the won trial's rows are the daemon's own. The expectation
+# flags are the caller's word; this reads the pre-registration and the decision as stored and has
+# autoagent/lib/daemon_signing.py verify both seals under the daemon key, for this proposal's own
+# trial key. The sealed diff and text hashes have to be the ones the call names (assert_expected_diff
+# then holds the stored diff to that same hash), and the sealed agent and target are kept for
+# assert_sealed_row. A read that fails, a verifier that cannot run and a key that cannot be read
+# all refuse: a trial that cannot be verified is not a verified one.
+assert_won_trial_seal() {
+    local evidence sealed reason sealed_diff sealed_text sealed_target sealed_agent
+    local grammar='^[0-9a-f]{64}\|[0-9a-f]{64}\|[^|/]+\|[^|]+$'
+    if ! evidence="$(get_trial_seal_evidence)"; then
+        refuse_unexpected_row "its won trial's rows could not be read for verification"
+    fi
+    # stderr joins the capture: a refusal's one reason line is all the verifier prints then
+    if ! sealed="$(printf '%s' "${evidence}" \
+        | python3 -I -S "${SCRIPT_DIR}/lib/daemon_signing.py" verify-win "${PROPOSAL_ID}" 2>&1)"; then
+        reason="${sealed%%$'\n'*}"
+        refuse_unexpected_row "its won trial does not verify under the daemon key: ${reason:-the verifier gave no reason}"
+    fi
+    if ! [[ "${sealed}" =~ ${grammar} ]]; then
+        refuse_unexpected_row "its won trial's verification answered no sealed values"
+    fi
+    IFS='|' read -r sealed_diff sealed_text sealed_target sealed_agent <<<"${sealed}"
+    if [[ "${sealed_text}" != "${EXPECT_TEXT_SHA256}" || "${sealed_diff}" != "${EXPECT_DIFF_SHA256}" ]]; then
+        refuse_unexpected_row "its trial sealed another diff or canary text than the call names"
+    fi
+    TRIAL_SEALED_TARGET="${sealed_target}"
+    TRIAL_SEALED_AGENT="${sealed_agent}"
+}
+
+# assert_sealed_row AGENT_B64 TARGET_B64 — exit 29 unless the stored row (both fields base64 of their
+# UTF-8 bytes, as the lookup encodes them) names the agent the won trial sealed and a target with
+# the file name it sealed, read the way graduation reads it; no won trial was verified in this run
+# → nothing checked.
+assert_sealed_row() {
+    local mismatch
+    [[ -n "${TRIAL_SEALED_TARGET}" ]] || return 0 # GA-ABSORB[benign]: no won trial was verified, so there is no sealed row
+    # GA-ABSORB[handled@refuse_unexpected_row]: a python3 that cannot run leaves the generic reason, and the row is refused
+    if ! mismatch="$(python3 -I -S -c '
+import base64, pathlib, sys
+
+def get_text(encoded):
+    return base64.b64decode(encoded, validate=True).decode("utf-8")
+
+try:
+    agent, target = get_text(sys.argv[1]), pathlib.PurePath(get_text(sys.argv[2])).name
+except ValueError:
+    sys.exit("its stored agent or target does not decode")
+if agent != sys.argv[3]:
+    sys.exit(f"its agent is not the agent its trial sealed ({sys.argv[3]})")
+if target != sys.argv[4]:
+    sys.exit(f"its target is not the target its trial sealed ({sys.argv[4]})")
+' "$1" "$2" "${TRIAL_SEALED_AGENT}" "${TRIAL_SEALED_TARGET}" 2>&1)"; then
+        refuse_unexpected_row "${mismatch:-its agent and target could not be compared with the sealed ones}"
+    fi
+}
+
+# get_trial_seal_evidence — print, as one JSON list, every live pre-registration that names
+# PROPOSAL_ID and has a decision: trial_key, agent, the pre-registration payload, the decision
+# payload. Non-zero when the read fails. The verifier takes a list of exactly one.
+get_trial_seal_evidence() {
+    psql -d glass_atrium -v ON_ERROR_STOP=1 -tAq -v "pid=${PROPOSAL_ID}" <<'PSQL'
+SELECT coalesce(json_agg(json_build_object(
+         'trial_key', p.trial_key, 'agent', p.agent,
+         'preregistration', p.payload, 'decision', d.payload) ORDER BY p.id), '[]'::json)
+FROM core.autoagent_trial_ledger p
+JOIN core.autoagent_trial_ledger d ON d.dedupe_key = p.trial_key || ':decision'
+WHERE p.event = 'live-preregistration'
+  AND p.payload->>'proposal_id' = :'pid';
+PSQL
 }
 
 # refuse_unexpected_row REASON — exit 29: the row read here is not the one graduation verified.
@@ -2837,6 +2916,9 @@ BATCH_PATCH_LINES=""
 SINGLE_HAIKU_STATUS=""
 # A won trial's pre-registered text hash, set by assert_trial_decision_state, read by verify_patched.
 TRIAL_TEXT_SHA256=""
+# A won trial's sealed target file name and agent, set by assert_won_trial_seal, read by assert_sealed_row.
+TRIAL_SEALED_TARGET=""
+TRIAL_SEALED_AGENT=""
 
 # Batch mode is closed until live trials: no flag, env or data-root input reopens it, so every install
 # selects nothing here — no backlog SELECT, no report read. The batch sources below stay for the

@@ -146,6 +146,7 @@ row() {
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"id::text = :'pid'"*) printf '%s|pending|auto|ok\n' "$(row 401)" ;;
   *"ORDER BY cycle_date ASC, id ASC"*)
@@ -397,7 +398,9 @@ print(json.dumps({"patches": rows}))
   write_probe
   # the machine actor's single apply is graduation's call: it names the stored diff and its trial
   set_graduation_expectation "$(probe_diff | base64 | tr -d '\n')"
-  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
+  set_graduation_evidence 401 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
+  STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1
