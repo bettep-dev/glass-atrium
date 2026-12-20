@@ -617,8 +617,30 @@ def render(cfg, agent, chunk, part, total, width, prelude, tail, listed=False):
 # --- sink --------------------------------------------------------------------
 
 
+# Longest agent type taken (the seam holds the same number: inject-chunk.sh GA_CHUNK_AGENT_MAX_CHARS).
+AGENT_MAX_CHARS = 200
+SINK_AGENT_CHARS = 120
+SINK_DETAIL_CHARS = 600
+
+
+def get_one_line(text, limit):
+    """`text` as one printable line of at most `limit` characters (a row is one event)."""
+    cleaned = "".join(ch if ch.isprintable() else "?" for ch in str(text))
+    return cleaned if len(cleaned) <= limit else cleaned[:limit] + "[cut]"
+
+
+def is_agent_name(text):
+    """True when `text` can be an agent type: one printable line, at most AGENT_MAX_CHARS long.
+
+    The name goes into the part's header, the registry lookup and the sink row, so anything
+    else is not looked up and not printed back."""
+    return bool(text) and len(text) <= AGENT_MAX_CHARS and text.isprintable()
+
+
 def append_sink(cfg, event, agent, detail):
     """Bounded append to the chunker's own sink; every failure is swallowed (fail-open)."""
+    agent = get_one_line(agent, SINK_AGENT_CHARS)
+    detail = get_one_line(detail, SINK_DETAIL_CHARS)
     try:
         directory = os.path.dirname(cfg.sink)
         if directory:
@@ -635,7 +657,10 @@ def append_sink(cfg, event, agent, detail):
 
 
 def warn(cfg, event, agent, detail):
-    sys.stderr.write("[inject-scope-chunk] %s agent=%s %s\n" % (event, agent, detail))
+    sys.stderr.write(
+        "[inject-scope-chunk] %s agent=%s %s\n"
+        % (event, get_one_line(agent, SINK_AGENT_CHARS), get_one_line(detail, SINK_DETAIL_CHARS))
+    )
     append_sink(cfg, event, agent, detail)
 
 
@@ -1014,6 +1039,12 @@ def main(argv):
         return run_audit(cfg)
 
     if not args.agent:
+        return 0
+    if not is_agent_name(args.agent):
+        # Not a name: nothing is looked up under it and nothing is delivered. Part 1 writes the
+        # row, as for every other warning.
+        if args.part <= 1:
+            warn(cfg, EVENT_SEAMFAULT, args.agent, "agent type is not a one-line name; nothing delivered")
         return 0
 
     parts, warnings, total = get_plan(cfg, args.agent)
