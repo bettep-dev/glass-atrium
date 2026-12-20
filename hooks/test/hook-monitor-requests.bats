@@ -3,9 +3,9 @@
 #   * hook_monitor_port returns a port number or nothing: an exported value that is not one is refused.
 #   * hook_monitor_url_is_local takes a full address override in two shapes only (loopback http, file:///).
 #   * hook_monitor_curl reads no curl config file and goes through no proxy the environment names.
-#   * every curl call in the hooks is one of those: no hook calls curl without `-q` and `--noproxy`.
-#   * the two hooks with an address override (scope drift, verification gate) make no request at all for
-#     an override in neither shape.
+#   * every curl call in the hooks is that one: no hook file but the shared wrapper runs curl itself.
+#   * a hook with an address override (scope drift, verification gate, session context) makes no request
+#     at all for an override in neither shape. The workflow gate's override has its rows in its own suite.
 #
 # Hermetic: a WORK sandbox holds the fixtures, a recording curl shim and a loopback server this suite
 # starts and stops itself; HOME and the data root point into the sandbox.
@@ -168,23 +168,26 @@ server.serve_forever()
 }
 
 # The structural rule. A line that runs curl (not a comment, not `command -v curl`, not text inside a
-# message) either goes through hook_monitor_curl or carries both options itself.
-@test "no hook calls curl without -q and --noproxy" {
+# message) stands in one place only: the shared wrapper's hook_monitor_curl.
+@test "no hook runs curl but through the shared call" {
   local file line bad=""
   while IFS= read -r file; do
+    [[ "${file}" != "${LIB}" ]] || continue
     while IFS= read -r line; do
       [[ "${line}" =~ ^[0-9]+:[[:space:]]*# ]] && continue
       [[ "${line}" == *"command -v curl"* ]] && continue
-      [[ "${line}" == *"curl -q "* && "${line}" == *"--noproxy '*'"* ]] && continue
       bad+="${file}:${line}"$'\n'
     done < <(grep -nE '(^|[[:space:]"(|;&])curl[[:space:]]+(-|"\$)' "${file}" || true)
   done < <(find "${GA}/hooks" -type f -name '*.sh' -not -path '*/test/*' | sort)
   [[ -z "${bad}" ]] || {
-    printf 'curl called without -q and --noproxy:\n%s' "${bad}"
+    printf 'curl run outside hook_monitor_curl:\n%s' "${bad}"
     return 1
   }
-  # the rule sees the call it is about: the shared helper is the one place it must match
-  grep -qE "^[[:space:]]*curl -q --noproxy '\*'" "${LIB}"
+  # the rule sees the call it is about: in the wrapper the same pattern finds exactly the shared call
+  local found
+  found="$(grep -cE '(^|[[:space:]"(|;&])curl[[:space:]]+(-|"\$)' "${LIB}")"
+  [[ "${found}" -eq 1 ]] || { printf 'curl lines in the wrapper: %s\n' "${found}"; return 1; }
+  grep -qE "^[[:space:]]*curl -q --noproxy '\*' --proto '=http,file' \"\\\$@\"\$" "${LIB}"
 }
 
 @test "scope drift makes no request for an address override in neither shape" {
@@ -262,6 +265,38 @@ server.serve_forever()
   local args
   args="$(paste -sd' ' "${WORK}/curl.args")"
   [[ "${args}" == "--call-- -q --noproxy * --proto =http,file "*" -- http://127.0.0.1:9/api/clauded-docs/101" ]] || {
+    printf 'args: %s\n' "${args}"
+    return 1
+  }
+}
+
+@test "the session context makes no request for an address override in neither shape" {
+  make_recording_curl
+  local url envelope='{"hook_event_name":"SessionStart","session_id":"sess-s"}'
+  for url in 'http://elsewhere.example/api/clauded-docs' 'https://127.0.0.1:16145/api/clauded-docs' \
+    'http://127.0.0.1@elsewhere.example/api/clauded-docs' '-o/tmp/planted'; do
+    : >"${WORK}/curl.args"
+    run env HOME="${WORK}" GA_DATA_ROOT="${WORK}/.glass-atrium" SESSION_CONTEXT_MONITOR_URL="${url}" \
+      PATH="${WORK}/bin:${PATH}" bash "${GA}/hooks/inject-session-context.sh" <<<"${envelope}"
+    [[ "${status}" -eq 0 ]] || {
+      printf 'url [%s]: status %s: %s\n' "${url}" "${status}" "${output}"
+      return 1
+    }
+    [[ ! -s "${WORK}/curl.args" ]] || {
+      printf 'url [%s]: curl was called:\n%s\n' "${url}" "$(cat "${WORK}/curl.args")"
+      return 1
+    }
+  done
+
+  # control: an accepted override is requested, through the shared options and after a `--`
+  : >"${WORK}/curl.args"
+  run env HOME="${WORK}" GA_DATA_ROOT="${WORK}/.glass-atrium" \
+    SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' \
+    PATH="${WORK}/bin:${PATH}" bash "${GA}/hooks/inject-session-context.sh" <<<"${envelope}"
+  [[ "${status}" -eq 0 ]] || return 1
+  local args
+  args="$(paste -sd' ' "${WORK}/curl.args")"
+  [[ "${args}" == "--call-- -q --noproxy * --proto =http,file "*" -- http://127.0.0.1:9/api/clauded-docs?doc_status="* ]] || {
     printf 'args: %s\n' "${args}"
     return 1
   }

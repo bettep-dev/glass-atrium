@@ -987,30 +987,34 @@ print_spawn_model_advisory() {
   return 0
 }
 
-# The two shapes a WORKFLOW_GATE_MONITOR_URL override is taken in. The monitor listens on this machine
-# only, so an http override names a loopback host; a file:// override names a directory of canned
-# documents, which is how the suites feed the walk without a server. Anything else — another host,
-# another scheme, a value that starts like an option — is not a place this hook reads from.
-readonly MONITOR_URL_HTTP_RE='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
-readonly MONITOR_URL_FILE_RE='^file:///[^[:space:][:cntrl:]?#]*$'
-
-# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
-# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
-# suite never touches live-install state, and one in neither accepted shape resolves to nothing rather
-# than falling back to the live port; otherwise the port comes from the shared hook wrapper, sourced
-# LAZILY here so a non-DEV or already-compliant workflow never loads the lib at all.
-get_monitor_docs_url() {
-  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
-    [[ "${WORKFLOW_GATE_MONITOR_URL}" =~ ${MONITOR_URL_HTTP_RE} \
-      || "${WORKFLOW_GATE_MONITOR_URL}" =~ ${MONITOR_URL_FILE_RE} ]] || return 1
-    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
+# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the monitor's port, the two shapes an
+# address override is taken in, and the one curl call for a request to the monitor. Loaded on the first
+# monitor read, in the hook's own shell, so a non-DEV or already-compliant workflow never loads it.
+# rc 1 when it cannot be loaded, which fails the walk open.
+load_monitor_lib() {
+  if declare -F hook_monitor_curl >/dev/null 2>&1; then
     return 0
   fi
-  local lib port
-  lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 1
+}
+
+# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
+# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
+# suite never touches live-install state, and one in neither shape the shared wrapper accepts
+# (hook_monitor_url_is_local) resolves to nothing rather than falling back to the live port; otherwise
+# the port comes from the shared wrapper. The caller has loaded the wrapper (load_monitor_lib).
+get_monitor_docs_url() {
+  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
+    # shellcheck disable=SC2310
+    #   Predicate call — an override in neither shape is this walk's fail-open answer.
+    hook_monitor_url_is_local "${WORKFLOW_GATE_MONITOR_URL}" || return 1
+    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
+    return 0
+  fi
+  local port
   # shellcheck disable=SC2310
   #   As above — a resolver miss degrades to an empty port, which the integer test below rejects.
   port="$(hook_monitor_port 2>/dev/null || true)"
@@ -1030,12 +1034,10 @@ get_monitor_doc() {
       return 0
     fi
   done
-  # -q first: the read takes no setting from a curl config file. --noproxy: a loopback read never goes
-  # through a proxy the environment names (curl sends 127.0.0.1 to one unless told otherwise).
-  # --proto: only the two schemes get_monitor_docs_url resolves to, on a redirect too. --: whatever
-  # the address is, it is read as an address and never as an option.
-  MONITOR_DOC_JSON="$(curl -q -sf --noproxy '*' --proto '=http,file' \
-    --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" -- "${base}/${id}" 2>/dev/null || true)"
+  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes get_monitor_docs_url
+  # resolves to. --: whatever the address is, it is read as an address and never as an option.
+  MONITOR_DOC_JSON="$(hook_monitor_curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" \
+    -- "${base}/${id}" 2>/dev/null || true)"
   monitor_doc_ids+=("${id}")
   monitor_doc_bodies+=("${MONITOR_DOC_JSON}")
   [[ -n "${MONITOR_DOC_JSON}" ]] || return 1
@@ -1059,7 +1061,10 @@ get_supersede_chain() {
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310
-  #   Predicate call — an unresolvable URL is this walk's fail-open answer, not an error to propagate.
+  #   Predicate calls — a wrapper that cannot be loaded and an unresolvable URL are this walk's
+  #   fail-open answer, not an error to propagate.
+  load_monitor_lib || return 1
+  # shellcheck disable=SC2310
   base="$(get_monitor_docs_url)" || return 1
   [[ -n "${base}" ]] || return 1
 
@@ -1102,7 +1107,10 @@ get_unstarted_plan_id() {
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310
-  #   Predicate call — an unresolvable URL is this walk's fail-open answer, not an error to propagate.
+  #   Predicate calls — a wrapper that cannot be loaded and an unresolvable URL are this walk's
+  #   fail-open answer, not an error to propagate.
+  load_monitor_lib || return 1
+  # shellcheck disable=SC2310
   base="$(get_monitor_docs_url)" || return 1
   [[ -n "${base}" ]] || return 1
   while IFS= read -r id; do
