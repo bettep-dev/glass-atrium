@@ -272,6 +272,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The output check for system-instruction phrases reads the whole tool output,
+  where it read the first 2000 characters, and an output that holds half of a
+  surrogate pair no longer stops the hook before the check.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character
