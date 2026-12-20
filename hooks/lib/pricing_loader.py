@@ -135,6 +135,12 @@ _DEFAULT_SOT_PATH = os.path.join(
 # file's own directory (hooks/data/ is gitignored and outside the manifest).
 _REFRESHED_COPY_REL = os.path.join("data", "pricing-refreshed.json")
 
+# The fields a refreshed copy supplies. A refreshed copy is a fetched document:
+# it brings prices, and nothing that says where this loader reads or writes.
+# The overlay path, the overlay's lifetime, the remote sources and the
+# staleness bound always come from the tracked file the operator installed.
+_REFRESHED_DATA_FIELDS = ("models", "last_verified", "fallback_model")
+
 # Model-id shape for family parsing: claude-<family>-<version[-version...]>.
 _MODEL_KEY_RE = re.compile(r"^claude-([a-z]+)-(\d+(?:-\d+)*)$")
 
@@ -177,8 +183,10 @@ def load_pricing(sot_path=None):
     Path resolution: explicit sot_path arg -> PRICING_SOT_PATH env -> the
     default sibling hooks/pricing.json. Raises PricingSotError on a missing,
     unparseable, or schema-invalid file (loud-fail, never a partial load).
-    A refreshed copy (data/pricing-refreshed.json next to the SoT) is served
-    instead while it passes _load_refreshed_copy's gates."""
+    While a refreshed copy (data/pricing-refreshed.json next to the SoT)
+    passes _load_refreshed_copy's gates, its prices (_REFRESHED_DATA_FIELDS)
+    are served over the tracked file's; every other field stays the tracked
+    file's."""
     path = _resolve_sot_path(sot_path)
     cached = _SOT_CACHE.get(path)
     if cached is not None:
@@ -906,11 +914,15 @@ def _refresh_gate(doc, base_verified):
 
 
 def _load_refreshed_copy(sot_path, tracked_doc):
-    """The refreshed copy next to sot_path when it may replace tracked_doc for
-    lookups, else None. Absent -> None (quiet). Unreadable / invalid / future-
-    bound / rate-insane -> None with one stderr note (memoized with the load,
-    so once per process). Not newer than the tracked file -> None (quiet: a
-    tracked update has caught up with it)."""
+    """tracked_doc with the prices of the refreshed copy next to sot_path, when
+    that copy may be used for lookups, else None. Only _REFRESHED_DATA_FIELDS
+    come from the copy: where the overlay is written, how long it lives, which
+    sources are fetched and when the file counts as stale are the tracked
+    file's own, so a fetched document cannot move any of them. Absent -> None
+    (quiet). Unreadable / invalid / future-bound / rate-insane -> None with
+    one stderr note (memoized with the load, so once per process). Not newer
+    than the tracked file -> None (quiet: a tracked update has caught up with
+    it)."""
     copy_path = _refreshed_copy_path(sot_path)
     if not os.path.exists(copy_path):
         return None
@@ -935,7 +947,10 @@ def _load_refreshed_copy(sot_path, tracked_doc):
             f"{reason} — using {sot_path}\n"
         )
         return None
-    return doc
+    merged = dict(tracked_doc)
+    for field in _REFRESHED_DATA_FIELDS:
+        merged[field] = doc[field]
+    return merged
 
 
 def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
@@ -1039,9 +1054,9 @@ def _try_remote_rate(sot, sot_path, key, eff):
         # Deliberate operator/test choice — silent skip, not a failure.
         return None, False
     refreshed = False
-    # Rebound to the refreshed doc after a replace; iteration stays on the
-    # PRE-refresh source list for this pass (a refreshed doc's remote_sources
-    # applies from the next load — no mid-loop source mutation).
+    # Rebound to the refreshed doc after a replace. The source list is the
+    # tracked file's before and after: a refreshed doc brings prices only
+    # (_REFRESHED_DATA_FIELDS), never a source list.
     active_sot = sot
     for source in sot["remote_sources"]:
         name = source["name"]
