@@ -87,7 +87,7 @@ run_drop_probe() {
     ' _ "${GA}"
 }
 
-@test "P1: setup_database probe binds DB_NAME via psql -v (parameterized, not concatenated)" {
+@test "setup_database probe binds DB_NAME via psql -v (parameterized, not concatenated)" {
   # DB 'present' → the existence probe is exercised, no delegation to oss-db-setup.sh.
   cat >"${STUB_BIN}/psql" <<'STUB'
 #!/bin/bash
@@ -117,7 +117,7 @@ STUB
   ! grep -qF -- '-tAc' "${REC}/psql-args" || return 1
 }
 
-@test "P2: drop_databases probe binds \${db} via psql -v for BOTH DBs, no drop on absent" {
+@test "drop_databases probe binds \${db} via psql -v for BOTH DBs, no drop on absent" {
   # default stub echoes nothing → both GA DBs 'absent' → dump+drop skipped, exit 0.
   run_drop_probe
   [[ "${status}" -eq 0 ]] || return 1
@@ -178,7 +178,7 @@ assert_delegation_used_scratch_socket() {
   ! grep -vF -- "-h ${SANDBOX}/seam-sock " "${REC}/psql-args" || return 1
 }
 
-@test "S1: run_db_setup hands its socket directory to oss-db-setup.sh" {
+@test "run_db_setup hands its socket directory to oss-db-setup.sh" {
   stub_delegation_clis
   run_delegation run_db_setup
   [[ "${output}" == *"== DB bootstrap: oss-db-setup.sh"* ]] || {
@@ -191,7 +191,7 @@ assert_delegation_used_scratch_socket() {
   }
 }
 
-@test "S2: recreate_db_gate hands its socket directory to oss-db-setup.sh" {
+@test "recreate_db_gate hands its socket directory to oss-db-setup.sh" {
   stub_delegation_clis
   run_delegation recreate_db_gate 'RECREATE_YES=true'
   [[ "${output}" == *"== DB recreate: oss-db-setup.sh"* ]] || {
@@ -206,7 +206,7 @@ assert_delegation_used_scratch_socket() {
   [[ ! -e "${REC}/pg_dump-called" && ! -e "${REC}/dropdb-called" ]] || return 1
 }
 
-@test "S3: on the /tmp default the engine exports no socket directory to the setup script" {
+@test "on the /tmp default the engine exports no socket directory to the setup script" {
   run env -u GA_PG_SOCKET GA_TARGET_HOME="${TARGET}" PATH="${STUB_BIN}:/usr/bin:/bin" \
     bash -c '
       set -Eeuo pipefail
