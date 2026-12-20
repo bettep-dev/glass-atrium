@@ -519,6 +519,10 @@ from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pi
     _APPLIED_FOR_CONFOUND_SELECT_SQL,
     _OVERAGE_ROWS_SELECT_SQL,
 )
+from daemon_cycle_parts.applied_edit import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _is_applied_edit_gone,
+    _get_revert_hint,
+)
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
@@ -3450,68 +3454,6 @@ def _fetch_applied_proposals() -> list[tuple] | None:
             f"(no rows): {type(exc).__name__}: {str(exc)[:200]}\n"
         )
         return None
-
-
-def _backup_subdir_path(cycle_date: object, proposal_id: object) -> Path:
-    """Per-proposal agents-bak before-image dir for an applied proposal.
-
-    Derivation parity with daemon-apply.sh: BACKUP_DIR
-    (${AUTOAGENT_BACKUP_DIR:-<root>/agents-bak}) + '<cycle>_p<id>'. Existence
-    is the caller's check — retention prune may already have dropped the subdir.
-    """
-    backup_root = os.environ.get("AUTOAGENT_BACKUP_DIR") or str(
-        Path(__file__).resolve().parent.parent / "agents-bak"
-    )
-    return Path(backup_root) / f"{cycle_date}_p{proposal_id}"
-
-
-def _is_applied_edit_gone(proposed_diff: str | None, target_file: str) -> bool:
-    """True iff no added content line of the applied diff remains in the target body.
-
-    Verbatim line match, blank adds ignored (`_added_content_lines`). A diff with
-    no added content stays watched — its presence is undecidable. An unreadable or
-    non-UTF-8 body holds none of the lines → True, with a named stderr line.
-    """
-    added = _added_content_lines(proposed_diff or "")
-    if not added:
-        return False
-    target_path = Path(target_file)
-    if not target_path.is_absolute():
-        target_path = ga_paths.get_base_root() / target_path
-    try:
-        body_lines = set(_get_diff_lines(target_path.read_bytes().decode("utf-8")))
-    except (OSError, UnicodeDecodeError) as exc:
-        sys.stderr.write(
-            f"[daemon-cycle] post-apply watch: target body unreadable — {target_path} "
-            f"({type(exc).__name__}); its applied edit counts as gone\n"
-        )
-        return True
-    return not any(line.rstrip("\n") in body_lines for line in added)
-
-
-def _get_revert_hint(cycle_date: object, proposal_id: object) -> str:
-    """WARN tail: the before-image restore path while it exists, else that it was pruned.
-
-    A pruned before-image leaves no file to restore, and a 'reverted' status
-    without a restore would record a revert that never happened — so the
-    pruned branch names no revert path.
-    """
-    detection_only = (
-        "DETECTION-ONLY — no auto-revert, no status mutation, no safety-queue insert; "
-        "loop event emitted"
-    )
-    backup_subdir = _backup_subdir_path(cycle_date, proposal_id)
-    if not backup_subdir.is_dir():
-        return (
-            "before-image: pruned by agents-bak retention — no file revert path; "
-            f"{detection_only}"
-        )
-    return (
-        f"before-image: {backup_subdir}; {detection_only}; revert path (human/CLI): "
-        "restore the agent file from the before-image, then psql: "
-        "UPDATE core.autoagent_proposals SET status='reverted' "
-        f"WHERE id={proposal_id}"
-    )
 
 
 def alert_post_apply_regression() -> None:
