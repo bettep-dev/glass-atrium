@@ -40,6 +40,7 @@ import {
   __resetImprovementStatsCacheForTests,
   registerImprovementRoutes,
 } from "../src/server/routes/improvement.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -104,6 +105,7 @@ before(async () => {
   dataRootBefore = process.env.GA_DATA_ROOT;
   process.env.GA_DATA_ROOT = dataRoot;
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerImprovementRoutes(app);
   await app.ready();
 });
