@@ -1417,7 +1417,7 @@
     "autoagent/daemon-cycle.sh": "d15dd9bbd703f86d1b98e7958d2ee735e3f3f4f294303e240b419e7890a1690c",
     "autoagent/daemon_cycle.py": "cb26ec9d289d685ed712f577379b081996641b131239305ddf11a819908741e8",
     "autoagent/daemon_cycle_parts/__init__.py": "d3c07abfd8b4fffe480d1bb866522bc5bf42bc9db670d0d4cdaa375857ec80ef",
-    "autoagent/daemon_cycle_parts/aa_contract.py": "9941b031e7ae8052776a566aa369f37301c81e1445b5e8f9c3ab55bec1f84913",
+    "autoagent/daemon_cycle_parts/aa_contract.py": "58d6897e40b9f13a75d10da3e080c6f50e701017a07a5ae41c4343f923a5bd0e",
     "autoagent/daemon_cycle_parts/aa_criteria.py": "de83091cd2557e94f6c0627817a6025f58c84218f7db1f5ca8b1e600902aa601",
     "autoagent/daemon_cycle_parts/aa_instrument.py": "6e966352e638b917569fb0138dfba93e432afdd44432b37d005cf9add55b7d3e",
     "autoagent/daemon_cycle_parts/aa_ledger.py": "f935fd84ce2ce48b2f15b51387ac1871b5bcaa27b1ae7eaaec5b17e845ac02b5",
