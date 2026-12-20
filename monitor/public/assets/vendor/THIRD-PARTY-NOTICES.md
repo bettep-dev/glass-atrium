@@ -123,7 +123,7 @@ build), and the minified scripts keep their upstream license headers.
 | `recharts` | 2.15.4 | MIT | https://github.com/recharts/recharts |
 | `@highlightjs/cdn-assets` | 11.9.0 | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
 | `marked` | 13.0.0 | MIT | https://github.com/markedjs/marked |
-| `dompurify` | 3.1.6 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
+| `dompurify` | 3.4.2 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
 | `lucide` | 0.469.0 | ISC | https://github.com/lucide-icons/lucide |
 | `svg-pan-zoom` | 3.6.2 | BSD-2-Clause | https://github.com/bumbu/svg-pan-zoom |
 | `mermaid` | 11.15.0 | MIT | https://github.com/mermaid-js/mermaid |

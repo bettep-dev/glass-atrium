@@ -73,13 +73,13 @@
     },
     {
       "package": "dompurify",
-      "version": "3.1.6",
+      "version": "3.4.2",
       "license": "(MPL-2.0 OR Apache-2.0)",
       "upstream": "https://github.com/cure53/DOMPurify",
-      "tarball_integrity": "sha512-cTOAhc36AalkjtBpfG6O8JimdTMWNXjiePT2xQH/ppBGi/4uIpmj8eKyIkMJErXWARyINV/sB38yf8JCLF5pbQ==",
+      "tarball_integrity": "sha512-lHeS9SA/IKeIFFyYciHBr2n0v1VMPlSj843HdLOwjb2OxNwdq9Xykxqhk+FE42MzAdHvInbAolSE4mhahPpjXA==",
       "files": {
-        "dist/purify.min.js": "c0845096a7c4a6741f362ac506c94c1c7d27dc603bcc1bf64a587f76f2dbe3a1",
-        "LICENSE": "7de658e2401fe36e2a3965a5a11a560d2fffe768194849718a4b58c75bf84bda"
+        "dist/purify.min.js": "ef9a98b5b21aac33c73e316ef21f5cf06f68eff003a40ac953022129112cff3c",
+        "LICENSE": "968bdd5b053aa290a16cd073416c5ae4a8daa51076e43f2df423b9c4e2ccda0a"
       }
     },
     {
