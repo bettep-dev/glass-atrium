@@ -272,6 +272,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The transcript reader behind the reply-language line and the turn-end check
+  passes over a line nested deeper than the JSON parser goes, and reads the
+  entries before it. Such a line ended the reader with an error before.
 - The reply-language hint no longer stalls a prompt on a long message. A
   message holding a long unbroken run of letters, digits, `+`, `.` and `-`, or
   many opening `<pasted_content>` tags with no closing one, took time that

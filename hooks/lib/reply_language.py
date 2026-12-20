@@ -241,9 +241,11 @@ def _get_text_content(content):
 
 
 def _get_json_object(line):
+    """{} for a line that is no JSON object, and for one nested deeper than the parser goes (RecursionError is not a
+    ValueError): such a line is passed over like any other unreadable one, and the scan goes on."""
     try:
         entry = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return entry if isinstance(entry, dict) else {}
 
