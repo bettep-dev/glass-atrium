@@ -1867,7 +1867,7 @@ def _build_consolidated_prompt(agent: str, patterns: list[Pattern], target_file:
 
 
 def _get_avoid_patterns_block(agent: str) -> str:
-    """Optimizer-side memory (SkillOpt R2): this agent's known-bad diff shapes; PG-off or an
+    """Optimizer-side memory: this agent's known-bad diff shapes; PG-off or an
     empty history → "" → block omitted cleanly."""
     failures = _fetch_pre_verify_failures(agent)
     failures_body = _render_pre_verify_failures_block(failures) if failures else ""
@@ -9256,7 +9256,7 @@ def build_patch_result(
             # an infra OUTAGE as a terminal 'rejected' carries the GENERATOR
             # rationale, which the kill-streak classifier reads as a quality
             # reject → the consecutive_reject streak fossilizes healthy agents
-            # on an infra night (DF-6). Route infra failures to 'pending'
+            # on an infra night. Route infra failures to 'pending'
             # (re-verified next cycle) so the streak is untouched.
             #
             # For a genuine quality reject: persist 'rejected' explicitly — an

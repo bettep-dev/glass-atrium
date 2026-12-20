@@ -2,7 +2,7 @@
 to a sink outage — a named warning on stderr and an entry in a list a later reader can
 enumerate — so that a sink that is down costs the row, never the cycle, and never in silence.
 
-Split out of daemon_cycle.py, which imports `record_sink_degradation` for its sink writes and
+daemon_cycle.py imports `record_sink_degradation` for its sink writes and
 re-exports the read and the clear, which only tests call. The list lives here: reloading
 daemon_cycle does not empty it, `clear_sink_degradations` does. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in

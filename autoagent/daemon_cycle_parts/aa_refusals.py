@@ -2,7 +2,7 @@
 naming the refusal and the exit status the command returns for it, and the report for an
 invalidation whose write landed no row (already recorded → 0, nothing reads back → refused).
 
-Split out of daemon_cycle.py, which imports the names it calls from here. Nothing here reads a
+daemon_cycle.py imports the names it calls from here. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
 daemon_cycle.py.
 """

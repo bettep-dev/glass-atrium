@@ -4,7 +4,7 @@ spool closes in a window, and the row writes (the restart, the instrument verdic
 writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
 write fault is one WARN line and None.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. This part reads the two
+daemon_cycle.py imports the names it calls from here. This part reads the two
 PG helper modules through `pg_access`, by attribute and at call time, the way daemon_cycle.py
 does: a test's patch of `daemon_cycle.pg_access.X` reaches these functions too. So daemon_cycle.py
 imports this part after `pg_access`, below its sys.path pins. Like spawn_reads.py, it imports

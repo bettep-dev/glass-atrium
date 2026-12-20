@@ -3,7 +3,7 @@ rows are still open, the write that moves a proposal whose rows were parked to '
 and the CLI arm the apply stage calls for one JSON verdict line. With them, the status-agnostic
 read of the stored pattern rows by agent that the guard classifies against.
 
-Split out of daemon_cycle.py, which imports the names it calls from here and re-exports the ones
+daemon_cycle.py imports the names it calls from here and re-exports the ones
 tests read there. The PG names are read through `pg_access` by attribute at call time, so a
 test's patch of `daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle
 global. The CLI arm calls the read and the write by this module's bindings: a test that replaces

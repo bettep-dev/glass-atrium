@@ -5,7 +5,7 @@ the read of a trial's recorded looks. A fault in a read or in a void's record is
 fails the cycle: the reads give None, and a void removes the canary file whether or not its row
 lands.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The PG names are read
+daemon_cycle.py imports the names it calls from here. The PG names are read
 through `pg_access` by attribute at call time, so a test's patch of `daemon_cycle.pg_access.X`
 reaches this part. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`
 reaches only the code that stays in daemon_cycle.py.

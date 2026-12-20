@@ -4,7 +4,7 @@ the look a trial is fed, the tool_use reading, and the validity void a trial tak
 criteria. No PG access, no file I/O and no clock read lives here; every function answers from its
 arguments and the AA contract.
 
-Split out of daemon_cycle.py, which re-exports every name here. Like spawn_reads.py, this imports
+daemon_cycle.py re-exports every name here. Like spawn_reads.py, this imports
 from hooks/: `_outcome_signal` is stdlib-only by contract, and daemon_cycle.py puts the hooks
 directory on sys.path before it imports any part, so this imports on an install's python3 3.9 the
 same way. Imported by itself, it needs the hooks directory on sys.path. The engine criterion and

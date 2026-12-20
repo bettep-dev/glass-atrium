@@ -2,7 +2,7 @@
 driver handed this run when the environment carries a well-formed one, its JSON text, and the
 atomic write of that text into the reports directory.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. Stdlib and
+daemon_cycle.py imports the names it calls from here. Stdlib and
 cycle_records.py only, so it imports on an install's python3 3.9. The nonce is read from the
 environment at each call. Nothing here reads a daemon_cycle global: a test's patch of
 `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.

@@ -6,7 +6,7 @@ them: which unjudged row binds, which row binds to the open A/A, what a delivery
 trial leaves behind, and which trial a foreign row voids. A read raises on a PG fault unless its
 docstring says otherwise; a judgment's fault is one WARN line under the stage's area.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The PG names are read
+daemon_cycle.py imports the names it calls from here. The PG names are read
 through `pg_access` by attribute at call time, so a test's patch of `daemon_cycle.pg_access.X`
 reaches this part. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`
 reaches only the code that stays in daemon_cycle.py.

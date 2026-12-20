@@ -3,7 +3,7 @@ with their own statement (an agent's proposal history, its pending modify diffs,
 landed, the proposals it trialled), and the read of an agent's recent pre-verify failures. All
 gate on `HAS_PG_LOOP_WRITE` and fail open: PG off or a read error is None, never a raise.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The PG names are read
+daemon_cycle.py imports the names it calls from here. The PG names are read
 through `pg_access` by attribute at call time, so a test's patch of `daemon_cycle.pg_access.X`
 reaches this part. Nothing here reads a daemon_cycle global. The per-agent readers call
 `_fetch_proposal_rows` by this module's binding: a test that replaces the shared fetch for them
@@ -201,7 +201,7 @@ def _fetch_pre_verify_failures(
 ) -> list[tuple[dict, str]] | None:
     """Recent pre_verify-FAILED proposal shapes for one agent, newest-first.
 
-    Optimizer-side memory (SkillOpt R2): the generator prepends these known-bad
+    Optimizer-side memory: the generator prepends these known-bad
     diff shapes into its prompt so it learns to avoid them. SEPARATE from the
     shared ``_fetch_proposal_history`` projection (do NOT widen that one) — this
     SELECTs the pre-verify detail (``pre_verify_axes`` JSONB + ``rationale``)

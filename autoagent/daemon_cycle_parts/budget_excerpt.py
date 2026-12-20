@@ -3,7 +3,7 @@ hook delivers, read from their marker pairs, and whether the hook's rosters deli
 the target agent. A block that cannot be read, rosters that cannot be read and a target in no
 roster each get a named line in place of a delivery claim.
 
-Split out of daemon_cycle.py, which imports the names it calls from here; the marker, roster and
+daemon_cycle.py imports the names it calls from here; the marker, roster and
 signal tables live in budget_family.py. `ga_paths` comes from hooks/, which daemon_cycle.py puts
 on sys.path before it imports any part; imported by itself, this part needs the hooks directory
 there. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only

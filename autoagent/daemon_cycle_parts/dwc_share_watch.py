@@ -1,7 +1,7 @@
 """The per-channel weekly done_with_concerns share watch: its thresholds, the alarm record and
 the pure trailing-weeks comparison (the PG read and the alert emit stay in daemon_cycle.py).
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
+daemon_cycle.py re-exports every name here. Stdlib only, so it imports on
 an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
 `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """

@@ -2,7 +2,7 @@
 counts, looks and their accrual, guardrail and harm baselines, and the per-trial rows the stage
 judgment reads. Shapes only: no PG access and no arithmetic lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
