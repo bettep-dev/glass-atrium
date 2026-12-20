@@ -5,8 +5,9 @@
 import {
   AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
-  NoWrap, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle, formatKstDate,
-  formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks, getRegionView,
+  NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
+  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks,
+  getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 
@@ -128,11 +129,6 @@ const SESSIONS_Q = {
 		SHORT: "Names are self-written and unverified. Only the id identifies a session.",
 	},
 };
-// a screen narrower than this (a phone in portrait) → the page lays out at the device width; pinch zoom stays (WCAG 1.4.4), the keyboard shrinks the page
-const PHONE_Q = {
-	BELOW_PX: 640,
-	VIEWPORT: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
-};
 // one description every box of the rail shares (spec §9.1 → What says so before the first press)
 const RAIL_HINT_Q = {
 	ID: "queue-rail-hint",
@@ -202,14 +198,6 @@ const UPLOADS_Q = new Map();
 function getQueueNavBadge(countState) {
 	const badges = getCountBadgesQ(countState);
 	return badges?.length ? { queue: { badges } } : {};
-}
-
-/**
- * The phone viewport declaration on this screen, for every route (app.jsx → setViewport); null keeps the shell's own (index.html).
- * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
- */
-function getPhoneViewport(screen) {
-	return screen?.width < PHONE_Q.BELOW_PX ? PHONE_Q.VIEWPORT : null;
 }
 
 /**
@@ -3212,7 +3200,7 @@ function usePhoneQ() {
 }
 
 function getPhoneMediaQ() {
-	return typeof window.matchMedia === "function" ? window.matchMedia(`(max-width: ${PHONE_Q.BELOW_PX}px)`) : null;
+	return typeof window.matchMedia === "function" ? window.matchMedia(`(max-width: ${PHONE_LAYOUT.BELOW_PX}px)`) : null;
 }
 
 function ComposeButtonsQ({ buttons, isBusy, later }) {
@@ -4439,5 +4427,5 @@ function getRelayOutcomeQ(copy) {
 
 export { ScreenQueue };
 // shell reads the nav slot
-const QueueNav = { getQueueNavBadge, getQueueTitle, getPhoneViewport };
+const QueueNav = { getQueueNavBadge, getQueueTitle };
 export { QueueNav };

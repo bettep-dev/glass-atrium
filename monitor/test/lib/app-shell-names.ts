@@ -8,11 +8,10 @@ export const LOOPBACK_PAGE_UI = {
   isRemotePage: (): boolean => false,
 };
 
-/** screens/queue.js → QueueNav with nothing waiting: no badge, the app's own title, the shell's own viewport. */
+/** screens/queue.js → QueueNav with nothing waiting: no badge, the app's own title. */
 export const IDLE_QUEUE_NAV = {
   getQueueNavBadge: (): Record<string, unknown> => ({}),
   getQueueTitle: (_countState: unknown, appTitle: string): string => appTitle,
-  getPhoneViewport: (): null => null,
 };
 
 /** tweaks-panel.js → a panel that draws nothing, its sections and controls included. */
