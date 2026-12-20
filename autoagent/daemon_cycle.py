@@ -1201,7 +1201,7 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
       - classification == 'body-auto' (JSON-side label for a pre-verified edit),
       - pre_verify_passed is True (the 4-axis pre-verify gate; fail-CLOSED when the
         key is absent/None/False — a report row without the flag is NOT auto-applied,
-        mirroring the backlog SELECT's `pre_verify_passed = true`, DF-17),
+        mirroring the backlog SELECT's `pre_verify_passed = true`),
       - haiku_status starts with 'ok' (the Haiku-skip gate; fail-CLOSED when the
         key is absent — a report row missing haiku_status is NOT auto-applied).
 
