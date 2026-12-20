@@ -29,7 +29,7 @@ const SETUP_OFF = {
 };
 const SETUP_ON = { ...SETUP_OFF, enabled: true, listenReason: "trusted", isNetworkTrusted: true, trustedCount: 1, isAnswering: true };
 const DEVICES = [
-  { id: "3", label: "Minji's iPhone 15 Pro Max", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
+  { id: "3", label: "Owner's test phone, large model", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
   { id: "7", label: "iPad", createdAt: "2026-11-02T21:15:02.001Z", lastSeenAt: "2026-11-16T23:48:59.999Z" },
   { id: "9", label: "Living-room tablet (kitchen)", createdAt: "2026-10-28T07:03:12.500Z", lastSeenAt: null },
 ];
@@ -597,7 +597,7 @@ describe("remote access on with no device at 1440px, the registered devices card
 });
 
 // the server's label cap (routes.ts → label maxLength 64), a real model name
-const LONG_LABEL = "Minji’s iPad Pro 12.9-inch (6th generation) Wi-Fi + Cellular 1TB";
+const LONG_LABEL = "Owner’s test tablet, large model (sixth unit), wireless and cellular";
 const NARROWEST_VIEWPORT = 1024;
 // narrower than the narrowest supported width → the Device column is narrower than the long name
 const CUTTING_VIEWPORT = 800;
