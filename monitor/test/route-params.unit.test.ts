@@ -16,6 +16,7 @@ import { disconnectPrisma } from "../src/server/db.js";
 import { parseIdParam, parseOffsetParam } from "../src/server/route-params.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const BIGINT_OVERFLOW = "9223372036854775808"; // 2^63 (bigint max + 1)
 const FLOAT_ROUNDED = "9007199254740993"; // 2^53 + 1 — parseInt → ...992 (wrong row)
@@ -25,6 +26,7 @@ let app: FastifyInstance;
 
 before(async () => {
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerOutcomesRoutes(app);
   await registerImprovementRoutes(app);
   await app.ready();

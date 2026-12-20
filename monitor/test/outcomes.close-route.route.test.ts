@@ -35,6 +35,7 @@ import type {
   OutcomeCrossAnalysisResponse,
   OutcomeSearchResponse,
 } from "../src/server/types/outcomes.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const SUITE_MARKER = `close-route-test-${randomUUID()}`;
 let app: FastifyInstance;
@@ -86,6 +87,7 @@ async function clearRegistryFixture(): Promise<void> {
 before(async () => {
   await setRegistryFixture();
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerOutcomesRoutes(app);
   await app.ready();
   await seedRows();

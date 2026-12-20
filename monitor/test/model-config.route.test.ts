@@ -51,6 +51,7 @@ import type {
   SurfaceResult,
   TierDomainStatus,
 } from "../src/server/types/model-config.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 // Suite baseline — every test starts from (or restores toward) this state; mirrors the migration seed's shipped defaults.
 const BASELINE: ReadonlyArray<[string, string]> = [
@@ -246,6 +247,7 @@ before(async () => {
   await resetDbBaseline();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerAuditLogHook(app);
   await registerModelConfigRoutes(app);
   await app.ready();
@@ -1275,6 +1277,7 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
 /** A second server instance the route registers on, as the remote listener does beside the loopback one. */
 async function buildOtherListener(): Promise<FastifyInstance> {
   const other = Fastify({ logger: false });
+  askForNoOwnerSession(other);
   await registerModelConfigRoutes(other);
   await other.ready();
   return other;
