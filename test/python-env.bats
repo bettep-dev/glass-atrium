@@ -631,12 +631,47 @@ doctor_row() { engine _doctor_report_python_env; }
     || fail_with "unexpected row"
 }
 
+# full_doctor — the whole doctor run over the sandbox home: ${output} carries its summary line.
+full_doctor() {
+  mkdir -p "${SANDBOX}/ga/agents" "${SANDBOX}/target"
+  printf '{"version":"1.0.1","files":[],"hashes":{}}\n' >"${SANDBOX}/manifest.json"
+  printf '{"version":"1.0.0","agents":{}}\n' >"${SANDBOX}/ga/agent-registry.json"
+  run env PATH="${STUB_BIN}:${PATH}" HOME="${HOME_DIR}" GA_DATA_ROOT="${HOME_DIR}/.glass-atrium" \
+    GA_LIB_DIR="${GA}/scripts/lib" GA_TARGET_HOME="${SANDBOX}/target" GA_MANIFEST="${SANDBOX}/manifest.json" \
+    GA_GENERATE_MANIFEST="${SANDBOX}/no-such-manifest-gen" \
+    ATRIUM_UPDATE_STATE_DIR="${SANDBOX}/update-state" ATRIUM_MONITOR_PORT=9 GA_SKIP_DB_SETUP=1 \
+    bash -c '
+      set -Eeuo pipefail
+      source "$1/lib/ga-core.sh"
+      source "$1/lib/ga-deps.sh"
+      source "$1/test/lib/remote-run-stub.bash"
+      ga_init_env "$2"
+      run_doctor
+    ' _ "${GA}" "${SANDBOX}/ga" </dev/null
+}
+
+# doctor_warning_total OUTPUT — the warning total the doctor's PASS line reports: 0 on a bare PASS
+doctor_warning_total() {
+  local pass_line
+  pass_line="$(grep -F -- '== doctor: PASS' <<<"$1" | head -n 1 || true)"
+  [[ -n "${pass_line}" ]] || return 1
+  case "${pass_line}" in
+    *'PASS (with '*) sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' <<<"${pass_line}" ;;
+    *) printf '0' ;;
+  esac
+}
+
 @test "doctor: the row's warning is part of the run's total and of the PASS breakdown" {
-  local body
-  body="$(sed -n '/^run_doctor() {/,/^}/p' "${GA}/lib/ga-doctor.sh")"
-  [[ "${body}" == *'python_env="$(_doctor_report_python_env)"'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
-  [[ "${body}" == *'+ pg_exposure + python_env))'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
-  [[ "${body}" == *'+ ${python_env} python-env — see above)'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+  local healthy differing
+  plant_env
+  full_doctor
+  healthy="$(doctor_warning_total "${output}")" || fail_with "no PASS line with every pin held"
+  [[ "${output}" == *"+ 0 python-env — see above"* ]] || fail_with "the breakdown does not end on the row's count, 0 with every pin held"
+  plant_env "${PINS/PyYAML==6.0.3/PyYAML==5.0}"
+  full_doctor
+  differing="$(doctor_warning_total "${output}")" || fail_with "no PASS line with a differing pin"
+  [[ "${differing}" -eq $((healthy + 1)) ]] || fail_with "the total moved from ${healthy} to ${differing}, expected one more"
+  [[ "${output}" == *"+ 1 python-env — see above"* ]] || fail_with "the breakdown does not carry the row's one warning"
 }
 
 # --- uninstall -----------------------------------------------------------------------------------
@@ -709,8 +744,50 @@ update_step() {
   grep -qxF 'psycopg==3.2.0' "${VENV}/versions" || fail_with "the old versions were not kept"
 }
 
+# recorded_update — update_run with every step it calls replaced by a recorder: ${STEPS} holds the
+# step names in the order the run reached them. One changed file is reported, so the apply path runs.
+recorded_update() {
+  STEPS="${SANDBOX}/update-steps.log"
+  : >"${STEPS}"
+  run env -i PATH="/usr/bin:/bin" HOME="${HOME_DIR}" GA_DATA_ROOT="${HOME_DIR}/.glass-atrium" TMPDIR="${SANDBOX}" \
+    ATRIUM_UPDATE_DB=off \
+    bash -c '
+      set -Eeuo pipefail
+      source "$1/scripts/update.sh"
+      # the libraries update_main loads before it reaches update_run
+      for lib in atrium-config apply-lock apply-spine; do source "$1/scripts/lib/${lib}.sh"; done
+      trap - ERR EXIT
+      # names update_run does not use for its own locals
+      recorded_steps="$2" recorded_root="$3"
+      while IFS=" " read -r _ _ fn; do
+        case "${fn}" in
+          update_run) continue ;;
+          update_* | spine_* | apply_lock_*) eval "${fn}() { printf \"%s\\n\" ${fn} >>\"\${recorded_steps}\"; }" ;;
+        esac
+      done < <(declare -F)
+      update_ga_root() { printf "%s\n" "${recorded_root}"; }
+      spine_find_changed_files() { printf "%s\n" "hooks/changed.sh"; }
+      update_die() { printf "update_die: %s\n" "$*" >&2; exit 1; }
+      update_run
+    ' _ "${GA}" "${STEPS}" "${SANDBOX}/install-root" </dev/null
+}
+
+# step_position NAME — the 1-based place of the first NAME in the recorded run; fails when it never ran.
+step_position() {
+  local at
+  at="$(grep -nx -- "$1" "${STEPS}" | head -n 1 | cut -d: -f1)"
+  [[ -n "${at}" ]] || return 1
+  printf '%s' "${at}"
+}
+
 @test "update: the re-sync runs after the files are applied and before the daemons restart" {
-  local body
-  body="$(cat "${GA}/scripts/update.sh")"
-  [[ "${body}" == *$'\n  update_install_monitor_deps\n'*$'  update_sync_python_env\n'*$'  update_migrate_deploy_post_apply\n'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
+  local applied resync restarted
+  mkdir -p "${SANDBOX}/install-root"
+  recorded_update
+  [[ "${status}" -eq 0 ]] || fail_with "the recorded run stopped"
+  applied="$(step_position update_commit_callback)" || fail_with "the file apply never ran"
+  resync="$(step_position update_sync_python_env)" || fail_with "the re-sync never ran"
+  restarted="$(step_position update_finalize_success)" || fail_with "the restart step never ran"
+  ((applied < resync && resync < restarted)) \
+    || fail_with "apply at ${applied}, re-sync at ${resync}, restart at ${restarted}: $(tr '\n' ' ' <"${STEPS}")"
 }
