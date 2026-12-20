@@ -38,7 +38,7 @@ export interface AgentSuccessRateRow {
 export interface AgentSuccessRateResponse {
   days: AgentsWindowDays;
   rows: AgentSuccessRateRow[];
-  // True when the SUCCESS_RATE_LIMIT cap (routes/agents.ts) was hit → FE disclosure banner.
+  // True when the SUCCESS_RATE_LIMIT cap (agents/outcome-stats.ts) was hit → FE disclosure banner.
   truncated: boolean;
   fetched_at: string;
 }

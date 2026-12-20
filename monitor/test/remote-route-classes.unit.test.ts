@@ -228,7 +228,7 @@ const RESIGNED_CLAUSES = [
     signed:
       "(accepted residual: same OS-user boundary as the folder on disk). Session images keep their metadata (EXIF and text chunks) in slice 1; they reach the owner's own devices only, and a strip is required before any route sends them further.",
   },
-  // a session's text and PDF files: served as a download only (awaiting the owner's sign-off with this change)
+  // a session's text and PDF files: served as a download only
   {
     route: "GET /api/queue/owner/images/:id",
     replaced: "a strip is required before any route sends them further.",
