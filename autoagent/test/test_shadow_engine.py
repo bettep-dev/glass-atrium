@@ -3657,7 +3657,7 @@ class TrialCanaryTest(_TrialCanaryFixture):
     records the trial's start at the first write; canary files land under a temporary data root."""
 
     def test_only_the_declared_install_reads_the_ledger_or_changes_a_canary(self) -> None:
-        root = dc._INSTALL_ROOT
+        root = dc.install_tree._INSTALL_ROOT
         # name, the root the tree's config.toml declares (None = none rendered), whether it acts
         rows = (
             ("the declared install", root, True),
@@ -3978,7 +3978,7 @@ class TrialCanaryTest(_TrialCanaryFixture):
                 self.assertNotIn("A/A harness —", stderr_text, name)
 
     def test_a_trial_takes_a_look_only_in_a_cycle_whose_stage_judged_it(self) -> None:
-        root = dc._INSTALL_ROOT
+        root = dc.install_tree._INSTALL_ROOT
         write = self.ledger.write
         trial_ledger = stub.get_trial_ledger()
         first, second = _LIVE_KEY, f"{_PROPOSAL_ID + 1:064x}"
@@ -4701,7 +4701,7 @@ class CycleWiringTest(_ShadowFixture):
         self._open_writing_stages()
         # the install's manifest, one entry in the A/A scope → the first A/A's fingerprint is readable
         manifest = {"hashes": {"autoagent/daemon_cycle.py": "2" * 64}}
-        (dc._INSTALL_ROOT / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (dc.install_tree._INSTALL_ROOT / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         self._run_cycle(skip_loop_emit=False)
         # other writing stages' statements are refused, not under test
         refused = [
@@ -4787,7 +4787,7 @@ class CycleWiringTest(_ShadowFixture):
 
         self._run_cycle(skip_loop_emit=False)
 
-        script = dc._INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
+        script = dc.install_tree._INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
         flags = [
             "--proposal-id",
             str(_PROPOSAL_ID),

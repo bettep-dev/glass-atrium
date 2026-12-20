@@ -73,6 +73,8 @@ _LOOP_EMIT_SEAMS = ("_invoke_pg_helper", "_invoke_pg_helper_subprocess")
 _PARKED_GUARD_SEAMS = ("get_coverage_rows_by_agent",)
 # The clock, which daemon_cycle.py and its parts read on ``daemon_cycle.clock``.
 _CLOCK_SEAMS = ("_get_utc_now",)
+# The install root, read on ``daemon_cycle.install_tree``.
+_INSTALL_TREE_SEAMS = ("_INSTALL_ROOT",)
 
 _AVAILABILITY_FLAGS = ("HAS_PG_LOOP_WRITE", "HAS_PG_PATTERN_READ", "HAS_PG_OUTCOME_READ")
 
@@ -85,8 +87,9 @@ def get_seam_owner(name: str) -> ModuleType:
     PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
     its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
     ``daemon_cycle_parts.parked_guard`` for the coverage read, ``daemon_cycle.clock`` for the
-    clock, ``daemon_cycle.trial_ledger`` and ``daemon_cycle.aa_ledger`` for the three ledger reads
-    daemon_cycle reads there, else ``daemon_cycle`` itself.
+    clock, ``daemon_cycle.install_tree`` for the install root, ``daemon_cycle.trial_ledger`` and
+    ``daemon_cycle.aa_ledger`` for the three ledger reads daemon_cycle reads there, else
+    ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
@@ -98,6 +101,9 @@ def get_seam_owner(name: str) -> ModuleType:
     if name in _CLOCK_SEAMS:
         clock: ModuleType = dc.clock
         return clock
+    if name in _INSTALL_TREE_SEAMS:
+        install_tree: ModuleType = dc.install_tree
+        return install_tree
     if name in _TRIAL_LEDGER_SEAMS:
         trial_ledger: ModuleType = dc.trial_ledger
         return trial_ledger
@@ -156,7 +162,7 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
 
 
 def set_install_tree(testcase: unittest.TestCase) -> None:
-    """Point ``daemon_cycle._INSTALL_ROOT`` at a fresh temp code tree for one test.
+    """Point ``daemon_cycle.install_tree._INSTALL_ROOT`` at a fresh temp code tree for one test.
 
     The tree's rendered ``config.toml`` declares the tree itself as ``[paths].root``,
     so the install-identity check passes as at an install; the data root stays
@@ -166,7 +172,7 @@ def set_install_tree(testcase: unittest.TestCase) -> None:
     testcase.addCleanup(tree.cleanup)
     root = Path(tree.name)
     put_install_config(root, root)
-    _patch(testcase, sys.modules["daemon_cycle"], "_INSTALL_ROOT", root)
+    _patch(testcase, sys.modules["daemon_cycle"].install_tree, "_INSTALL_ROOT", root)
 
 
 def create_trial_ledger_table(db_path: Path) -> None:

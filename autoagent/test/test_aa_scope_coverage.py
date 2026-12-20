@@ -1320,7 +1320,14 @@ class _PythonScope:
         self.loops: dict[str, ast.expr] = {}
         # name → (the daemon_cycle part that defines it, its name there)
         self.part_imports: dict[str, tuple[str, str]] = {}
+        # name → the daemon_cycle part imported whole under it (`from daemon_cycle_parts import X`)
+        self.part_modules: dict[str, str] = {}
         for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "daemon_cycle_parts":
+                for alias in node.names:
+                    self.part_modules[alias.asname or alias.name] = (
+                        f"autoagent/daemon_cycle_parts/{alias.name}.py"
+                    )
             if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
                 "daemon_cycle_parts."
             ):
@@ -1361,13 +1368,21 @@ class _PythonScope:
         if name not in self.part_imports:
             return None
         source, original = self.part_imports[name]
-        # the part is another scope, where the same name is an assignment: mark
-        # the hop by file, so that two parts importing each other still end
-        hop = f"{self.path}::{name}"
+        return self._get_name_in_part(source, original, f"{self.path}::{name}", seen)
+
+    def _get_part_attribute(self, module: str, name: str, seen: frozenset[str]) -> str | None:
+        """The value of `module.name` where this file imports the part `module` whole."""
+        source = self.part_modules[module]
+        return self._get_name_in_part(source, name, f"{self.path}::{module}.{name}", seen)
+
+    @staticmethod
+    def _get_name_in_part(source: str, name: str, hop: str, seen: frozenset[str]) -> str | None:
+        # the part is another scope, where the name is an assignment: mark the hop by
+        # file, so that two parts importing each other still end
         text = _read(source)
         if text is None or hop in seen:
             return None
-        return _PythonScope(source, ast.parse(text)).get_name(original, seen | {hop})
+        return _PythonScope(source, ast.parse(text)).get_name(name, seen | {hop})
 
     def get_choices(self, node: ast.expr) -> list[ast.expr]:
         """The values a for-loop target takes over a literal tuple or list; else the node."""
@@ -1387,6 +1402,10 @@ class _PythonScope:
                 return self.get_name(name, seen)
             case ast.BinOp(left=left, op=ast.Div(), right=right):
                 return self._join(self.evaluate(left, seen), self.evaluate(right, seen))
+            case ast.Attribute(value=ast.Name(id=module), attr=name) if (
+                module in self.part_modules
+            ):
+                return self._get_part_attribute(module, name, seen)
             case ast.Attribute(value=inner, attr="parent"):
                 value = self.evaluate(inner, seen)
                 return None if value is None else _get_parent(value)
@@ -2089,6 +2108,36 @@ class HandoffShapeTest(unittest.TestCase):
             (
                 "a name from any other module",
                 "from somewhere_else import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
+
+    def test_an_attribute_of_a_part_imported_whole_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part module's value",
+                "from daemon_cycle_parts import install_tree\n"
+                "X = install_tree._INSTALL_ROOT / 'autoagent' / 'daemon-apply.sh'\n",
+                "autoagent/daemon-apply.sh",
+            ),
+            (
+                "an attribute the part does not define",
+                "from daemon_cycle_parts import install_tree\nX = install_tree.NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts import no_such_part\nX = no_such_part.HOME / 'a'\n",
+                None,
+            ),
+            (
+                "an attribute of any other module",
+                "import somewhere_else\nX = somewhere_else.HOME / 'a'\n",
                 None,
             ),
         )

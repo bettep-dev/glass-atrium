@@ -591,6 +591,8 @@ from daemon_cycle_parts.roster_intake import (  # noqa: E402 — hooks and scrip
 from daemon_cycle_parts import loop_emit  # noqa: E402 — hooks and scripts dirs pinned above
 # The clock is read by attribute as well (`clock._get_utc_now()`), for the same reason.
 from daemon_cycle_parts import clock  # noqa: E402 — hooks and scripts dirs pinned above
+# So is the install root (`install_tree._INSTALL_ROOT`).
+from daemon_cycle_parts import install_tree  # noqa: E402 — hooks and scripts dirs pinned above
 from daemon_cycle_parts.cost_guard_alerts import (  # noqa: E402 — hooks and scripts dirs pinned above
     alert_auth_outage,
     alert_spend_cap,
@@ -5602,7 +5604,7 @@ def run_trial_stage() -> frozenset[str]:
     - canary directory not a real one → named WARN, no further canary written this cycle
     - ledger fault: named WARN, never a failed cycle · --dry-run: the caller skips the stage
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         _warn_trial(refusal, "no ledger read or write and no canary file change this cycle")
         return frozenset()
@@ -5785,9 +5787,6 @@ def _put_trial_file(trial: TrialCanary, text: str, now: datetime) -> bool:
     return True
 
 
-_INSTALL_ROOT = Path(__file__).resolve().parent.parent
-
-
 class AaSource(NamedTuple):
     """The cycle's non-database inputs to the result."""
 
@@ -5801,7 +5800,7 @@ def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
     if not pg_access.HAS_PG_LOOP_WRITE:
         return _refuse_aa_start(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         return _refuse_aa_start(AA.REFUSAL.MANIFEST_UNREADABLE, str(exc))
     try:
@@ -5837,7 +5836,7 @@ def _start_first_aa(agents_dir: Path) -> None:
     """A writing cycle's start on a ledger holding no aa-start row, on start_aa's path. Refused →
     one WARN naming the AA.REFUSAL cause, nothing written — never an exit code or a raise."""
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         refusal: tuple[str, str] | None = (AA.REFUSAL.MANIFEST_UNREADABLE, str(exc))
     else:
@@ -5884,7 +5883,7 @@ def run_aa_stage(
     A ledger or evidence fault WARNs by name and never fails the cycle; the caller skips the
     stage in no-write mode (--dry-run).
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         _warn_aa(refusal, "no ledger read or write and no canary file change this cycle")
         return
@@ -5994,7 +5993,7 @@ def _restart_aa_canaries(previous: AaStart, roster: frozenset[str]) -> None:
 
 def _get_aa_restart(latest: AaStart) -> AaRestart | None:
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         _warn_aa(f"fingerprint unreadable: {exc}", f"A/A {latest.id} restarts")
         return AaRestart(AA.RESTART_REASON.UNREADABLE, None)
@@ -6799,7 +6798,7 @@ def ingest_manifest_log(
     any other check, whether or not the PG layer imports: no read, no lock file, no rename, no
     binding.
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         return _skip_manifest_ingest(refusal)
     if not pg_access.HAS_PG_LOOP_WRITE:
@@ -6875,7 +6874,7 @@ def run_cycle(
     Returns the in-memory CycleReport. Caller decides where to persist it.
     """
     if not skip_loop_emit:
-        refusal = _get_install_refusal(_INSTALL_ROOT)
+        refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
         if refusal is not None:
             raise InstallRefusedError(refusal)
     now = datetime.now(timezone.utc)
@@ -7409,7 +7408,7 @@ def _call_graduation_apply(proposal_id: int, expectation: GraduationExpectation)
     outcome as the WARN names it. The apply refuses unless the row it reads still holds the
     verified diff and the trial its verified text hash. No timeout: a killed apply could stop
     between its file write and its status write."""
-    script = _INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
+    script = install_tree._INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
     try:
         # stdout dropped, stderr inherited: the script's own refusal line reaches the cycle log
         # argv inline → the A/A scope closure walk resolves this run edge

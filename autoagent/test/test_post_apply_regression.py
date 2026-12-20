@@ -505,6 +505,14 @@ class TestBeforeImageRoot(unittest.TestCase):
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestInstallRoot(unittest.TestCase):
+    """The install root the stages read is the directory that holds autoagent/."""
+
+    def test_the_install_root_is_the_directory_above_autoagent(self) -> None:
+        self.assertEqual(dc.install_tree._INSTALL_ROOT, _REPO_ROOT)
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class TestRevertedStatusBranches(unittest.TestCase):
     """AC1-4: neither status-classification branch resurrects a reverted row."""
 
