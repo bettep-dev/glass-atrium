@@ -272,6 +272,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A `style_ref` is corroborated only by a Read of the file it names: the
+  reference and the Read path are compared by whole path components (one is
+  the other, or its trailing components), so `src/a/b.ts` still matches
+  `/repo/src/a/b.ts`. The check used to accept any Read whose path shared
+  letters or a file name with the reference — a reference of `/` or one
+  letter passed with any Read — which counted such rows as corroborated in
+  `style_ref_verified`. The grader's `files_changed` cross-check uses the same
+  comparison (a directory claim still matches a write inside it), and a Read
+  is counted only from an assistant entry of the transcript.
 - The transcript reader behind the reply-language line and the turn-end check
   passes over a line nested deeper than the JSON parser goes, and reads the
   entries before it. Such a line ended the reader with an error before.
