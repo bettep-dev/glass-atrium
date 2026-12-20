@@ -16,6 +16,8 @@ setup() {
   {
     printf 'ts_now() { date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ; }\n'
     printf 'DRY_RUN=0\nCYCLE_DATE=2026-01-01\n'
+    # the script's top sets PKG_PYTHON (ga_autoagent_python_bin); the block is cut out below it
+    printf 'PKG_PYTHON=python3\n'
     sed -n '/^# -- Post-step: status backfill reconciliation/,/^fi$/p' "${SCRIPT}"
   } >"${BLOCK}"
 }

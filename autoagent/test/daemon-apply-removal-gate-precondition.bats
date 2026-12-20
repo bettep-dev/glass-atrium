@@ -68,6 +68,8 @@ setup() {
   cat >"${DRIVER}" <<'DRIVE'
 set -uo pipefail
 DAEMON_CYCLE_PY="/nonexistent/daemon_cycle.py"
+# the script's top sets PKG_PYTHON (ga_autoagent_python_bin); here it names the stub function below
+PKG_PYTHON=python3
 ts_now_json() { printf '0'; }
 json_escape() { printf '"stub"'; }
 emit_log() { :; }
