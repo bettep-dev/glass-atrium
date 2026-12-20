@@ -55,10 +55,12 @@ from _pg_seal import (  # noqa: E402 — test dir anchored above
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import cycle_verdict_store
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]  # sentinel consumed by skipIf only
+    cycle_verdict_store = None  # type: ignore[assignment]  # read by skipped classes only
     _IMPORT_ERROR = exc
 
 _CYCLE_DATE = "2026-06-10"
@@ -472,7 +474,7 @@ class TestPriorAllRejectCycleCountOnEngine(unittest.TestCase):
         with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
             dc.pg_access, "_pg_connect", lambda: stub.create_connection(self.db), create=True
         ), mock.patch.object(
-            dc, "_has_cycle_verdicts_table", return_value=False
+            cycle_verdict_store, "_has_cycle_verdicts_table", return_value=False
         ), contextlib.redirect_stderr(io.StringIO()):
             return dc._prior_all_reject_cycle_count(_CYCLE_DATE)
 
