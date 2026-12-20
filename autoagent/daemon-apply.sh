@@ -1886,7 +1886,9 @@ diff_shape_violation() {
     local reason rc=0
     # the helper's stderr stays on the log; its exit is read below
     reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
-    [[ "${rc}" -ne 0 ]] || return 0
+    if [[ "${rc}" -eq 0 ]]; then
+        return 0
+    fi
     if [[ "${rc}" -ne 1 || -z "${reason}" ]]; then
         reason="the shape check did not run (exit ${rc})"
     fi
