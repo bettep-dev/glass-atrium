@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# art-tier-degradation.bats — behavioral coverage for the bulldog render module (T3). draw_bulldog_art
+# art-tier-degradation.bats — behavioral coverage for the bulldog render module. draw_bulldog_art
 # emits the WHOLESALE-loaded braille asset ONLY in the fullscreen art tier with braille glyphs
 # (FULLSCREEN AND ART_OK AND USE_UTF8); every gate-off path emits NOTHING (top-down degradation —
 # the bulldog is the first region dropped). COLORLESS contract (USER-DIRECTED): the whole bulldog

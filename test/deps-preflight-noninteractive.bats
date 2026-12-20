@@ -1,19 +1,19 @@
 #!/usr/bin/env bats
 # deps-preflight-noninteractive.bats — falsifiable coverage for the bare-Mac dependency
-# preflight, spanning the original NON-INTERACTIVE fix (D1/D2/D3) AND the boxed-panel UX
+# preflight, spanning the NON-INTERACTIVE fix (three defects, below) AND the boxed-panel UX
 # restructure (the Install preflight now mirrors the Uninstall/Token/Monitor work-box
 # pattern in the interactive menu, while the passthrough/CLI path keeps scrolling).
 #
 # ORIGINAL non-interactive defects:
-#   D1  Homebrew 6.x DEFAULT ASK MODE (`brew install` [Y/n]) hangs against the raw-mode
+#   -   Homebrew 6.x DEFAULT ASK MODE (`brew install` [Y/n]) hangs against the raw-mode
 #       TUI. Fix = export HOMEBREW_NO_ASK=1 (NOT NONINTERACTIVE, which does not govern ask
 #       mode) in the consented preflight block; ga_cmd_brew_batch stays a clean formula
 #       list (no --no-ask flag threaded into the builder).
-#   D2  ga_cmd_homebrew_install emitted a `/bin/bash -c "$(curl …)"` STRING that the entry
+#   -   ga_cmd_homebrew_install emitted a `/bin/bash -c "$(curl …)"` STRING that the entry
 #       point's word-split argv runner cannot expand — the installer never ran. Fix = emit
 #       the single function token `ga_homebrew_install`, run in-process (curl|bash lives in
 #       the function), mirroring ga_claude_install.
-#   D3  The Homebrew installer step has a LIVE sudo prompt that must stay visible, so it is
+#   -   The Homebrew installer step has a LIVE sudo prompt that must stay visible, so it is
 #       EXCLUDED from any framed/panel capture path.
 #
 # BOXED-PANEL restructure contract (the NEW surface this suite pins):
@@ -30,10 +30,10 @@
 #     function tokens with a background+poll+kill hang guard (install-hang fix).
 #   * The passthrough path RETAINS the framed runner (preflight_run_or_bail_framed,
 #     function-local RENDER_MODE=install) + scrolling preflight_line/preflight_run_cmd.
-#   * preflight_panel_step derives STEP_LABEL_ACTIVE_CUR from its ACTIVE arg, else the resolved label; G7 drives the boxed fakechat setup live: marketplace add (slow-clone ACTIVE label) + plugin install both run as panel steps, never through the scroll runner.
-#   * G3 python pip --user stays framed; on a PEP-668 failure the --break-system-packages retry
+#   * preflight_panel_step derives STEP_LABEL_ACTIVE_CUR from its ACTIVE arg, else the resolved label; the fakechat group drives the boxed fakechat setup live: marketplace add (slow-clone ACTIVE label) + plugin install both run as panel steps, never through the scroll runner.
+#   * the python group's pip --user stays framed; on a PEP-668 failure the --break-system-packages retry
 #     AUTO-runs (no typed consent, no bracket) with a VISIBLE override log, non-fatal on retry-fail.
-#   * G8 sqlite is FTS5-CAPABILITY-gated (brew sqlite added only when system sqlite3 lacks
+#   * the sqlite group is FTS5-CAPABILITY-gated (brew sqlite added only when system sqlite3 lacks
 #     the FTS5 module), NOT bare-presence-gated.
 #
 # Run via: bats test/deps-preflight-noninteractive.bats

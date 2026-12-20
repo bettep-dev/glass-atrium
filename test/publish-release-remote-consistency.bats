@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# publish-release-remote-consistency.bats — red-team #17 residual items 3 & 4.
+# publish-release-remote-consistency.bats — the remote consistency gates of publish-release.
 #
-# ITEM 3 — remote-tag consistency gate (verify_publish_consistency, gate 3): if the
+# Remote-tag consistency gate (verify_publish_consistency, gate 3): if the
 # release tag ALREADY exists on the remote, its peeled commit MUST equal the verified
 # local HEAD (== the clean-tree, tarred bytes). A re-publish must never point a moved
 # remote tag at a DIFFERENT commit than the assets it ships. Tag absent (first publish)
@@ -11,7 +11,7 @@
 #   disengaging the gate (no remote configured) → the SAME mismatch passes; engaging it
 #   (remote present) → exit 7. The gate is the discriminator.
 #
-# ITEM 4 — --replace-assets re-publish safety (replace_release_assets): the silent
+# --replace-assets re-publish safety (replace_release_assets): the silent
 # rollback closed = a delete-then-upload whose delete succeeds + upload fails leaves the
 # release asset-less. The hardened path (a) requires the release to already exist, (b)
 # uploads-then-swaps (stages the new bundle under a temp .swap name FIRST so a failed
@@ -131,7 +131,7 @@ drive_replace() {
 }
 
 # ==========================================================================================
-# ITEM 3 — remote-tag consistency gate
+# remote-tag consistency gate
 # ==========================================================================================
 
 @test "remote tag gate: a remote tag pointing at a DIFFERENT commit than HEAD → exit 7" {
@@ -206,7 +206,7 @@ drive_replace() {
 }
 
 # ==========================================================================================
-# ITEM 4 — --replace-assets re-publish safety
+# --replace-assets re-publish safety
 # ==========================================================================================
 
 @test "replace assets: happy path (release exists, both uploads ok, every asset verified) → exit 0" {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# art-scrollback-safety.bats — scrollback-discipline pins for the composed frame (T5/T6). The frame is
+# art-scrollback-safety.bats — scrollback-discipline pins for the composed frame. The frame is
 # painted with ABSOLUTE cup_to addressing bounded by the CENTERED block extent, and the LAST region
 # (draw_bottom_row/draw_keyhint) parks the cursor at the keyhint row (the block's last row) WITHOUT a
 # trailing newline — a '\n' there would scroll the alt-screen and stack top-rail fragments on the next

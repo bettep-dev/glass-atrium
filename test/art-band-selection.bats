@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# art-band-selection.bats — pure-math coverage for the SINGLE art-tier gate (T1). The 3-band system
+# art-band-selection.bats — pure-math coverage for the SINGLE art-tier gate. The 3-band system
 # (Large/Medium/Compact) is retired: the bulldog is ONE fixed 55x18 asset, admitted by a single
 # boolean ART_OK. compute_menu_geometry sets ART_OK = FULLSCREEN AND rows >= ART_MIN_ROWS (=35 at
 # C=5) AND the 55-cell art fits the centered plate inner (MENU_INNER >= ART_WIDTH). The horizontal

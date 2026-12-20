@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # update-fetch-bundle-derivation.bats — update_fetch_release fixed-URL curl fetch
-# (T6 pre-bundle de-dependency) + manifest-first bundle-name derivation.
+# (no dependency on a pre-built bundle) + manifest-first bundle-name derivation.
 #
 # CONTRACT UNDER TEST: update_fetch_release fetches WITHOUT gh (no auth wall) via
 # unauthenticated curl against the two fixed GitHub release-asset URL forms,
