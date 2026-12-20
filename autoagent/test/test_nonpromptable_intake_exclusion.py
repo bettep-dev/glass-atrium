@@ -97,7 +97,7 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
                     dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
-                    dc,
+                    dc.loop_emit,
                     "_invoke_pg_helper",
                     lambda envelope: events.append(envelope) or True,
                 ),

@@ -51,7 +51,7 @@ def setUpModule() -> None:
     """A missed per-test patch fails loudly instead of reading or writing live PG."""
     _SEALS.extend(
         [
-            mock.patch.object(dc, "_invoke_pg_helper", _refuse),
+            mock.patch.object(dc.loop_emit, "_invoke_pg_helper", _refuse),
             mock.patch.object(dc.pg_access, "_pg_connect", _refuse, create=True),
             mock.patch.object(dc.pg_access, "_pg_read_coverage_patterns", _refuse, create=True),
         ]

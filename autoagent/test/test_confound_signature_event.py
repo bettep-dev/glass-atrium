@@ -164,8 +164,7 @@ class EventRowShapeTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.emitted: list[dict] = []
-        patcher = mock.patch.object(
-            dc, "_invoke_pg_helper", side_effect=self.emitted.append
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", side_effect=self.emitted.append
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -258,8 +257,7 @@ class AmbiguityEmitsNothingTest(unittest.TestCase):
             dc, "_fetch_applied_for_confound", lambda: None
         ), mock.patch.object(
             dc, "_fetch_overage_rows", lambda: []
-        ), mock.patch.object(
-            dc, "_invoke_pg_helper"
+        ), mock.patch.object(dc.loop_emit, "_invoke_pg_helper"
         ) as emit:
             with _capture_stderr() as err:
                 dc.alert_attribution_confound(now=_NOW)
@@ -273,8 +271,7 @@ class AmbiguityEmitsNothingTest(unittest.TestCase):
             dc, "_fetch_applied_for_confound", lambda: [_applied(_SHELL)]
         ), mock.patch.object(
             dc, "_fetch_overage_rows", lambda: _overages(_SHELL, 14, 7)
-        ), mock.patch.object(
-            dc, "_invoke_pg_helper"
+        ), mock.patch.object(dc.loop_emit, "_invoke_pg_helper"
         ), mock.patch.object(
             dc.pg_access, "_pg_discharge_learning_pattern"
         ) as discharge, mock.patch.object(

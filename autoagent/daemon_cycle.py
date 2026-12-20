@@ -544,12 +544,6 @@ if TYPE_CHECKING:
 # scan on agent_ts_idx).
 PG_OUTCOME_LOOKBACK_DAYS = 90
 
-# Loop events are a PG single sink (no JSONL append) — UPSERT core.autoagent_loop_events
-# via direct module-import call into _pg_dual_write_daemon.py. Missing psycopg /
-# helper import failure keeps the backward-compat subprocess fallback.
-PG_DUAL_WRITE_HELPER = HOME / ".claude" / "scripts" / "_pg_dual_write_daemon.py"
-# Helper-call timeout — subprocess-fallback path only (N/A for module-import path).
-PG_HELPER_TIMEOUT_SEC = 10
 # eval_result varchar(32) schema column-length limit.
 EVAL_RESULT_MAX_LEN = 32
 
@@ -572,6 +566,10 @@ for _scripts_dir in (_PG_SCRIPTS_DIR, _REPO_SCRIPTS_DIR):
 # It is imported here, after the hooks and scripts directories are pinned above, because
 # its own imports resolve through them.
 from daemon_cycle_parts import pg_access  # noqa: E402 — hooks and scripts dirs pinned above
+
+# The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
+# patch of it there reaches every caller. Imported after pg_access, which it reads.
+from daemon_cycle_parts import loop_emit  # noqa: E402 — hooks and scripts dirs pinned above
 
 # Parts that read pg_access are imported here, after it, for the reason given above.
 from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
@@ -1373,7 +1371,7 @@ def _warn_roster_mismatch(agent: str, signature: str, event_ts: str) -> None:
         "loop event emitted\n"
     )
     # Census class — one row per (day, agent, cause); no subject to adjudicate.
-    _invoke_pg_helper(
+    loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
@@ -3410,78 +3408,6 @@ def _aggregate_loop_events(report: CycleReport) -> list[dict[str, object]]:
     return envelopes
 
 
-def _invoke_pg_helper(envelope: dict[str, object]) -> bool:
-    """Invoke the helper — module import first, subprocess fallback.
-
-      - HAS_PG_LOOP_WRITE=True  → direct function call (no subprocess fork, ~100-170ms saved/envelope)
-      - HAS_PG_LOOP_WRITE=False → subprocess call (psycopg-missing backward-compat)
-
-    fail-loud-and-skip:
-      - module-call exception → stderr log + False (never abort the cycle)
-      - subprocess exception (timeout, FileNotFoundError, …) → stderr log + False
-      - the helper records PG failures in hook_failures itself, so returncode is
-        not a success signal → True means only that the call itself completed.
-    """
-    if pg_access.HAS_PG_LOOP_WRITE:
-        return _invoke_pg_helper_module(envelope)
-    return _invoke_pg_helper_subprocess(envelope)
-
-
-def _invoke_pg_helper_module(envelope: dict[str, object]) -> bool:
-    """Module-import path — call write_autoagent_loop_event directly.
-
-    envelope shape: {"op": "write_autoagent_loop_event", "args": {...}}
-    args maps 1:1 to the write_autoagent_loop_event(**kwargs) signature.
-    """
-    op = envelope.get("op")
-    if op != "write_autoagent_loop_event":
-        # emit_loop_events currently calls only write_autoagent_loop_event (defensive).
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: module-import path unsupported op: {op}\n"
-        )
-        return False
-    args = envelope.get("args", {})
-    if not isinstance(args, dict):
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: envelope.args not dict: {type(args).__name__}\n"
-        )
-        return False
-    try:
-        pg_access._pg_write_loop_event(**args)
-        return True
-    except Exception as exc:  # noqa: BLE001 — fail-loud-and-skip
-        # Never abort the cycle — daemon status reporting must not break.
-        sys.stderr.write(
-            "[daemon-cycle] WARN: loop_event module call failed: "
-            f"{type(exc).__name__}: {str(exc)[:160]}\n"
-        )
-        return False
-
-
-def _invoke_pg_helper_subprocess(envelope: dict[str, object]) -> bool:
-    """Subprocess fallback — backward-compat path on module-import failure.
-
-    Same pattern as the _pg_push_autoagent_cycle.py peer — preserves
-    fail-loud-and-skip in psycopg-missing environments.
-    """
-    try:
-        subprocess.run(  # nosec — list form, no shell=True
-            ["python3", str(PG_DUAL_WRITE_HELPER)],
-            input=json.dumps(envelope),
-            text=True,
-            timeout=PG_HELPER_TIMEOUT_SEC,
-            check=False,
-        )
-        return True
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
-        # Never abort the cycle — daemon status reporting must not break.
-        sys.stderr.write(
-            "[daemon-cycle] WARN: loop_event helper subprocess failed: "
-            f"{type(exc).__name__}: {str(exc)[:160]}\n"
-        )
-        return False
-
-
 def emit_loop_events(report: CycleReport) -> int:
     """CycleReport → core.autoagent_loop_events UPSERT (PG direct, no JSONL).
 
@@ -3491,22 +3417,22 @@ def emit_loop_events(report: CycleReport) -> int:
 
     The module-import path (HAS_PG_LOOP_WRITE=True) calls the already-loaded
     function regardless of helper-file existence; only the subprocess fallback
-    needs the PG_DUAL_WRITE_HELPER.exists() check.
+    needs the loop_emit.PG_DUAL_WRITE_HELPER.exists() check.
 
     Returns: count of successfully-called envelopes (verification/metrics).
     """
     envelopes = _aggregate_loop_events(report)
     if not envelopes:
         return 0
-    if not pg_access.HAS_PG_LOOP_WRITE and not PG_DUAL_WRITE_HELPER.exists():
+    if not pg_access.HAS_PG_LOOP_WRITE and not loop_emit.PG_DUAL_WRITE_HELPER.exists():
         sys.stderr.write(
             f"[daemon-cycle] WARN: PG helper missing AND module unavailable — "
-            f"skip loop emit: {PG_DUAL_WRITE_HELPER}\n"
+            f"skip loop emit: {loop_emit.PG_DUAL_WRITE_HELPER}\n"
         )
         return 0
     succeeded = 0
     for envelope in envelopes:
-        if _invoke_pg_helper(envelope):
+        if loop_emit._invoke_pg_helper(envelope):
             succeeded += 1
     sys.stderr.write(
         f"[daemon-cycle] loop_events emitted={succeeded}/{len(envelopes)} "
@@ -3813,7 +3739,7 @@ def alert_all_reject_streak(report: CycleReport) -> None:
     )
     # Census class — one row per (cycle instant, daemon-cycle, cause).
     # event_ts is report.generated_at, so two cycles on one calendar day keep two rows.
-    _invoke_pg_helper(
+    loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
@@ -3843,7 +3769,7 @@ def alert_auth_outage(report: CycleReport, *, skip_loop_emit: bool) -> None:
     if skip_loop_emit:
         return
     try:
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -4062,7 +3988,7 @@ def alert_post_apply_regression() -> None:
             f"(delta >= {POST_APPLY_REGRESSION_RATE_DELTA}, "
             f"post n={len(post_rows)}); {_get_revert_hint(cycle_date, proposal_id)}\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -7765,7 +7691,7 @@ def _emit_gate_loop_event(
     event_subject: None = census class, keyed per (day, agent, cause); a subject =
     verdict class for a writer verdict cause — the writer refuses either mismatch.
     """
-    _invoke_pg_helper(
+    loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
@@ -8364,7 +8290,7 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
             "over-packed delegation and an undisciplined agent write the same "
             "row; DETECTION-ONLY — no gate, no transition, no status mutation\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -8435,7 +8361,7 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
             "criterion or its contract text is the first place to look; "
             "DETECTION-ONLY — no gate, no transition, no status mutation\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -8623,7 +8549,7 @@ def _close_manifest_spool(
             f"[daemon-cycle] WARN: manifest spool {spool.name} closed with "
             f"{lines_without_row} line(s) without a row (unparseable)\n"
         )
-    _invoke_pg_helper(
+    loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
