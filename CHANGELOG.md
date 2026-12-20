@@ -595,7 +595,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A proposed patch is judged by where git lands it, and a patch that touches
   anything but the target text is refused.
 - A trial canary needs the owner's approval (`glass-atrium approve-trial <key>`),
-  and canary files carry a seal from a key only the daemon holds.
+  and canary files carry a seal made with the daemon's key. The approval
+  refuses an agent session's environment and a caller without a terminal, and
+  an agent's shell call of it is refused by the owner-impersonation hook. These
+  stop the plain call. They are not a boundary against a process that runs as
+  the owner and hides what it is: the key is a 0600 file the owner's own
+  processes can read.
 - A live trial that an earlier version pre-registered carries no seal. It is
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:

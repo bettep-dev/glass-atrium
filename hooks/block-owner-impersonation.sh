@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # PreToolUse(Bash) — refuse an agent shell call that speaks as the owner.
 #
-# The owner acts through two doors an agent must not open for itself:
+# The owner acts through three doors an agent must not open for itself:
 #   1. the monitor's owner routes (queue owner reads and answers, improvement approve/reject, model-config
 #      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export), which the
 #      monitor's own page calls for the owner;
 #   2. autoagent/daemon-apply.sh run with the operator actor (`--actor monitor-user`), which bypasses the
-#      auto-tier gate because it is meant to be the owner's click.
+#      auto-tier gate because it is meant to be the owner's click;
+#   3. the approval of a live trial's canary text (`glass-atrium approve-trial <key>`), which the owner
+#      types into a terminal after reading the text.
 # The human owner path never passes through this hook: the browser page calls the monitor itself and the
-# monitor server starts daemon-apply.sh as its own child. An agent session has no owner business on either
-# door, so its Bash call is refused before it runs.
+# monitor server starts daemon-apply.sh as its own child, and the owner's own terminal is no agent
+# session. An agent session has no owner business on any of the three, so its Bash call is refused
+# before it runs.
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
 #   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
@@ -21,11 +24,15 @@
 #                   project-tools trust list the formatter and typecheck hooks read; a command that
 #                   only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
+#   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
+#                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
+#                   a call of the two Python functions that take and record it. A command that only
+#                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
 # variable, is not read here. It keeps the plain spellings out of an agent's reach.
-# The owner-trust rows also read a name written with quotes or backslashes inside it (the text is
+# The owner-trust and owner-approval rows also read a name written with quotes or backslashes inside it (the text is
 # matched a second time with those characters removed) and a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
 # carries such a file inside a directory are not read. These three files are checked again where
@@ -92,6 +99,11 @@ OWNER_ROWS=(
   'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
+  'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
+  'owner-approval=(^|[^a-z0-9_./-])approve-trial[[:space:]]+[^[:space:]]*[0-9a-f]{8}'
+  'owner-approval=(^|[^a-z0-9_])ga_approve_trial([[:space:]]|$)'
+  'owner-approval=--approve-trial([^a-z0-9_-]|$)'
+  'owner-approval=(^|[^a-z0-9_])(approve_trial|write_trial_approval)[[:space:]]*\('
 )
 
 # The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
@@ -159,17 +171,17 @@ if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
   case "${row%%=*}" in
     owner-actor) ;;
-    owner-trust) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
+    owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
     *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;;
   esac
   is_match=0
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if matches_flat "${row#*=}"; then is_match=1; fi
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if [[ "${is_match}" -eq 0 && "${row%%=*}" == owner-trust ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
+  if [[ "${is_match}" -eq 0 && "${row%%=*}" != owner-actor && "${row%%=*}" == owner-* ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
   if [[ "${is_match}" -eq 1 ]]; then
     emit_error "SEC-020" "block" \
-      "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
+      "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
       "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
       "{\"row\":\"${row%%=*}\"}"
     exit 2

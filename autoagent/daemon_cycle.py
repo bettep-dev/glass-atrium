@@ -9635,6 +9635,13 @@ def approve_trial(
     for a trial that is not open, whose pre-registration the daemon did not seal, whose text does
     not hash to its pre-registered hash, or when the typed confirmation is not the first
     APPROVAL_PROMPT_HEX characters of that hash.
+
+    The first two refusals read the caller's own process, so they stop an agent that calls this
+    as it stands, not a process that clears those variables and wraps itself in a terminal. The
+    record is sealed with a key any process running as the owner can read. What keeps an agent
+    out is the plain call being refused here and in its shell
+    (hooks/block-owner-impersonation.sh, row owner-approval) and the rule that the approval is
+    the owner's; neither is a boundary against a process that hides what it is.
     """
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
