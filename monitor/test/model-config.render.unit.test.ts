@@ -18,6 +18,9 @@ import { fileURLToPath } from "node:url";
 
 import { renderDaemonConfig } from "../src/server/routes/model-config.js";
 import { isRetiredWorkerModelId } from "../src/server/model-config-consts.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const MC_RENDER_DIR_PREFIX = "mc-render-";
 
 const MIGRATION_SQL = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -37,7 +40,7 @@ async function render(
   file: Record<string, unknown>,
   desired: Record<string, string>,
 ): Promise<{ config: Record<string, unknown>; stderr: string }> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mc-render-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), MC_RENDER_DIR_PREFIX));
   const target = path.join(dir, "daemon-config.json");
   const savedPath = process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH;
   const savedWrite = process.stderr.write.bind(process.stderr);
@@ -60,7 +63,7 @@ async function render(
     } else {
       process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH = savedPath;
     }
-    await fs.rm(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, MC_RENDER_DIR_PREFIX);
   }
 }
 

@@ -6,7 +6,7 @@
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,9 @@ import {
   loadCanonicalAgentKeys,
   resetAgentRegistryCache,
 } from "../src/server/agents/registry.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const REGISTRY_DROP_TEST_DIR_PREFIX = "registry-drop-test-";
 
 let tmpHome: string;
 let savedHome: string | undefined;
@@ -154,16 +157,16 @@ after(async () => {
   }
   resetAgentRegistryCache();
   if (tmpHome !== undefined) {
-    await rm(tmpHome, { recursive: true, force: true });
+    deleteTempDirectory(tmpHome, REGISTRY_DROP_TEST_DIR_PREFIX);
   }
 });
 
 beforeEach(async () => {
   // Each test hermetic — new HOME + cache reset + override env removed (forces the default branch).
   if (tmpHome !== undefined) {
-    await rm(tmpHome, { recursive: true, force: true });
+    deleteTempDirectory(tmpHome, REGISTRY_DROP_TEST_DIR_PREFIX);
   }
-  tmpHome = await mkdtemp(join(tmpdir(), "registry-drop-test-"));
+  tmpHome = await mkdtemp(join(tmpdir(), REGISTRY_DROP_TEST_DIR_PREFIX));
   process.env.HOME = tmpHome;
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();

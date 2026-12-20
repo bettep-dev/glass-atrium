@@ -8,7 +8,7 @@
 
 import test, { after, before, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -26,6 +26,9 @@ import { registerAgentsRoutes } from "../src/server/routes/agents.js";
 import { TASK_TYPES } from "../src/server/task-types.js";
 import { computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../src/server/timezone.js";
 import type { AgentSuccessRateResponse } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const SR_MATRIX_REGISTRY_DIR_PREFIX = "sr-matrix-registry-";
 
 // SUITE_MARKER — inserted into both agent (response filter key) + cid (cleanup key).
 const SUITE_MARKER = `sr-matrix-test-${randomUUID().slice(0, 8)}`;
@@ -50,7 +53,7 @@ let tmpRoot: string;
 before(async () => {
   // Hermetic registry — points the gate at the fixture, set before route registration so loadAgentRegistry
   // caches the fixture rather than the ambient ~/.claude registry.
-  tmpRoot = await mkdtemp(join(tmpdir(), "sr-matrix-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), SR_MATRIX_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -80,7 +83,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, SR_MATRIX_REGISTRY_DIR_PREFIX);
 });
 
 // Loads 9 rows — single seed agent × 1 row (done) per each of the 9 task_types → 9 cells in one matrix row.

@@ -6,7 +6,7 @@
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,9 @@ import {
   loadAgentRegistry,
   resetAgentRegistryCache,
 } from "../src/server/agents/registry.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const REGISTRY_CACHE_TEST_DIR_PREFIX = "registry-cache-test-";
 
 let tmpRoot: string;
 let registryPath: string;
@@ -40,15 +43,15 @@ after(async () => {
   }
   resetAgentRegistryCache();
   if (tmpRoot !== undefined) {
-    await rm(tmpRoot, { recursive: true, force: true });
+    deleteTempDirectory(tmpRoot, REGISTRY_CACHE_TEST_DIR_PREFIX);
   }
 });
 
 beforeEach(async () => {
   if (tmpRoot !== undefined) {
-    await rm(tmpRoot, { recursive: true, force: true });
+    deleteTempDirectory(tmpRoot, REGISTRY_CACHE_TEST_DIR_PREFIX);
   }
-  tmpRoot = await mkdtemp(join(tmpdir(), "registry-cache-test-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), REGISTRY_CACHE_TEST_DIR_PREFIX));
   registryPath = join(tmpRoot, "agent-registry.json");
   process.env.AGENT_REGISTRY_PATH = registryPath;
   resetAgentRegistryCache();

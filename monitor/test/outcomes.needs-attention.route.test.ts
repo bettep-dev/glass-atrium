@@ -15,7 +15,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,6 +32,9 @@ import type {
   OutcomeResultLiteral,
   OutcomeSearchResponse,
 } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const NEEDS_ATTENTION_REGISTRY_DIR_PREFIX = "needs-attention-registry-";
 
 const SUITE_MARKER = `needs-attention-test-${randomUUID()}`;
 let app: FastifyInstance;
@@ -87,7 +90,7 @@ function buildRegistryFixture(): unknown {
 let registryRoot: string;
 
 async function setRegistryFixture(): Promise<void> {
-  registryRoot = await mkdtemp(join(tmpdir(), "needs-attention-registry-"));
+  registryRoot = await mkdtemp(join(tmpdir(), NEEDS_ATTENTION_REGISTRY_DIR_PREFIX));
   const registryPath = join(registryRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(buildRegistryFixture()), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -97,7 +100,7 @@ async function setRegistryFixture(): Promise<void> {
 async function clearRegistryFixture(): Promise<void> {
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(registryRoot, { recursive: true, force: true });
+  deleteTempDirectory(registryRoot, NEEDS_ATTENTION_REGISTRY_DIR_PREFIX);
 }
 
 before(async () => {
