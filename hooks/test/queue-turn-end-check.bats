@@ -438,6 +438,35 @@ assert_silent_turn_end() {
   }
 }
 
+# setup widens the budget for every row about what the check decides, so none of them shows whether a
+# normal pass fits the budget users run with. This row runs one at the default: an awaiting item, a
+# monitor that answers at once. Best of three: one pass stretched by a loaded host does not decide
+# the row, a pass that overruns the default every time does.
+@test "a normal pass over an awaiting item reaches its decision inside the default check budget" {
+  local attempt reason last=""
+  unset ATRIUM_QUEUE_CHECK_BUDGET_S
+  for attempt in 1 2 3; do
+    stop_stub
+    new_root
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    start_stub
+    mark_items 41
+    run_hook
+    reason="$(get_block_reason)" || reason=""
+    last="attempt ${attempt}: status=${status} stdout=${output} stderr=${stderr}"
+    if [[ "${status}" -eq 0 && "${stderr}" != *"check budget ran out"* &&
+      "${reason}" == *"[ATRIUM-QUEUE]"*" ${GA_ROOT}/scripts/atrium-queue.sh wait"* ]]; then
+      [[ "$(requested_paths | sed 's/?.*//')" == "/api/queue/items/41" ]] || {
+        echo "the pass decided without asking about its one item: $(requested_paths)"
+        return 1
+      }
+      return 0
+    fi
+  done
+  echo "no pass of three decided inside the default budget; ${last}"
+  return 1
+}
+
 @test "the check budget takes a whole number of seconds from 1 to 30 from the environment and keeps 3 s for anything else" {
   local row value want id
   for row in "2|2" "unset|3" "0|3" "31|3" "1.5|3"; do
