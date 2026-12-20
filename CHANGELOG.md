@@ -64,6 +64,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- An apply-only or aggregate-only dispatch of the self-improvement cycle on a
+  date with no cycle records a run row, so the apply stage's health has a row
+  to land on. The row reads `partial`, never `ok`: a clean apply leaves it
+  `partial`, a failed or unavailable apply shows as `apply_failed` or
+  `apply_unavailable`, and a full cycle later the same date replaces it.
 - The wiki compile trace logs moved: `wiki-daily-compile.sh` writes them, and
   `wiki-metrics.sh` reads them, under `CLAUDE_CONFIG_DIR` when it is set and
   `~/.claude` otherwise (`projects/<home>/memory/traces`), the directory the

@@ -347,6 +347,13 @@ class UnsupportedApplyStatus(CallerContractViolation):
 # so a fourth token cannot land in one place only.
 APPLY_STATUS_TOKENS = ("ok", "apply_failed", "apply_unavailable")
 
+# A run row that records an apply-only or aggregate-only dispatch and no cycle: its notes open
+# with these words (scripts/_pg_push_autoagent_cycle.py writes them, under the same name), and its
+# clean reading is RUN_ROW_ONLY_STATUS, never ok. The compose statement spells both as literals,
+# pinned against these two names by the composition suite.
+RUN_ROW_ONLY_NOTE_PREFIX = "run row only:"
+RUN_ROW_ONLY_STATUS = "partial"
+
 # Provenance vocabulary — pinned verbatim against the SQL literals by the composition suite,
 # so a reader of one never learns a token the other does not write.
 COMPOSED_PREFIX = "composed:"
@@ -390,6 +397,15 @@ def compose_daemon_run_apply_status(daemon_name: str, run_date: str, apply_statu
     (push skipped) updates nothing — this op never INSERTs, because the driver
     holds no patch stats and would fabricate a run record.
 
+    One row is no generation verdict at all: the record of an apply-only or
+    aggregate-only dispatch on a date with no cycle (its notes open with
+    RUN_ROW_ONLY_NOTE_PREFIX). No cycle ran, so it never reads 'ok': a clean
+    apply composes it to RUN_ROW_ONLY_STATUS, and a failed or unavailable apply
+    to that token, in either direction, like the composable set. A row written
+    as 'ok' by an install that predates this rule is brought under it by its
+    next compose. A full cycle later the same date replaces the row and its
+    notes, and the row composes as any cycle's does from then on.
+
     A token outside the set is REFUSED (UnsupportedApplyStatus, CLI exit 6)
     before connecting: the enum cannot store it, and the matched-row count cannot
     detect it — a CASE fall-through matches the row, reports a hit and leaves the
@@ -426,11 +442,18 @@ def compose_daemon_run_apply_status(daemon_name: str, run_date: str, apply_statu
     sql = """
         UPDATE core.daemon_runs SET
             status = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN (CASE WHEN %(apply_status)s::text = 'ok' THEN 'partial'
+                               ELSE %(apply_status)s::text END)::core."DaemonStatus"
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN %(apply_status)s::core."DaemonStatus"
                 ELSE status
             END,
             apply_status_provenance = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN 'composed:' || %(apply_status)s
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN 'composed:' || %(apply_status)s
                 ELSE 'declined:' || status::text
@@ -445,6 +468,10 @@ def compose_daemon_run_apply_status(daemon_name: str, run_date: str, apply_statu
     degraded_sql = """
         UPDATE core.daemon_runs SET
             status = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN (CASE WHEN %(apply_status)s::text = 'ok' THEN 'partial'
+                               ELSE %(apply_status)s::text END)::core."DaemonStatus"
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN %(apply_status)s::core."DaemonStatus"
                 ELSE status
