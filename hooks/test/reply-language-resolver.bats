@@ -329,6 +329,41 @@ PY
   done
 }
 
+# append_deep_line PATH KIND — one line nested 200,000 deep, far past what the JSON parser of any
+# supported Python goes into. KIND human: a human entry whose content is the nest; KIND tool: an
+# assistant entry whose tool call's input is the nest. Either carries the marker that gets it parsed.
+append_deep_line() {
+  python3 -I -S -c '
+import sys
+path, kind, depth = sys.argv[1], sys.argv[2], 200000
+nest = "[" * depth + "]" * depth
+if kind == "human":
+    line = "{\"type\":\"user\",\"origin\":{\"kind\":\"human\"},\"message\":{\"content\":" + nest + "}}"
+else:
+    line = ("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_deep\","
+            "\"name\":\"Bash\",\"input\":" + nest + "}]}}")
+with open(path, "a", encoding="utf-8") as fh:
+    fh.write(line + "\n")
+' "$1" "$2"
+}
+
+@test "a line nested deeper than the parser goes is passed over, and the entries before it are still read" {
+  write_human_transcript "${RL_TMP}/deep.jsonl" "the message before the nested line"
+  append_deep_line "${RL_TMP}/deep.jsonl" human
+  run python3 "${LIB}" transcript "${RL_TMP}/deep.jsonl"
+  [[ "${status}" -eq 0 ]] || { echo "exit ${status}: ${output:0:300}"; return 1; }
+  [[ "$(get_found)" == "found|user|the message before the nested line" ]] || { echo "got: $(get_found)"; return 1; }
+
+  write_turn_transcript "${RL_TMP}/deep-turn.jsonl" start:t-1 tool
+  append_deep_line "${RL_TMP}/deep-turn.jsonl" tool
+  run python3 "${LIB}" turn "${RL_TMP}/deep-turn.jsonl"
+  [[ "${status}" -eq 0 ]] || { echo "exit ${status}: ${output:0:300}"; return 1; }
+  [[ "$(jq -r '[.status, .turn, .tools, .last_tool.name] | map(tostring) | join("|")' <<<"${output}")" == "found|t-1|true|Bash" ]] || {
+    echo "got: ${output:0:300}"
+    return 1
+  }
+}
+
 @test "an unknown subcommand exits non-zero so a caller falls silent" {
   local name
   for name in bogus text reply; do
