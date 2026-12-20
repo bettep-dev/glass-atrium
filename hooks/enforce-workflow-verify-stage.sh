@@ -413,6 +413,9 @@ WORKFLOW_GATE_FIRED_LOG="${WORKFLOW_GATE_FIRED_LOG:-${GA_DATA_ROOT:-${HOME}/.gla
 # (no line carries decision signal; bounding to the most-recent N lines changes nothing the gate
 # reads). Mirrors enforce-verification-gate.sh's marker cap.
 readonly DEFAULT_TRACE_LINE_CAP=1000
+# Turns each NUL of a script into U+001A on its way into a variable (see the script extraction
+# near the end of this file for why). One byte for one byte, so tr does it on every platform.
+readonly -a NUL_TO_SUBSTITUTE=(tr '\000' '\032')
 trace_line_cap="${WORKFLOW_GATE_FIRED_LOG_CAP:-${DEFAULT_TRACE_LINE_CAP}}"
 # Non-integer / zero override → default (fail-safe: a bad cap must never disable trace pruning).
 if [[ ! "${trace_line_cap}" =~ ^[1-9][0-9]*$ ]]; then
@@ -3361,9 +3364,9 @@ if [[ "${1:-}" == "--lint" ]]; then
       printf '[lint] cannot read %s\n' "${1}" >&2
       exit 2
     fi
-    script_src="$(cat -- "${1}" 2>/dev/null)" || script_src=""
+    script_src="$(cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
   elif [[ ! -t 0 ]]; then
-    script_src="$(cat 2>/dev/null)" || script_src=""
+    script_src="$(cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
   fi
   # Empty (readable-but-empty file, or empty stdin) → nothing to lint → exit 0 (mirrors the hook
   # no-script path).
@@ -3398,8 +3401,14 @@ tool_name="$(printf '%s' "${input}" | jq -r '.tool_name // ""' 2>/dev/null || tr
 
 # Extract tool_input.script. base64-wrap so a multi-line JS script with arbitrary control chars
 # passes through safely (the script body is the heuristic target).
+# One character cannot pass: bash drops a NUL from a command substitution, so the text read here
+# would close up around it and differ from the text that runs (a slash, a NUL and a star run as
+# three characters and would be read here as the start of a comment). Each NUL is therefore turned
+# into U+001A, the substitute character, before bash sees it: one character stays one character,
+# and it is no more part of a name, a comment mark or a quote than the NUL was. The --lint preview
+# does the same (NUL_TO_SUBSTITUTE).
 script_b64=""
-script_b64="$(printf '%s' "${input}" | jq -r '(.tool_input.script // "") | @base64' 2>/dev/null || true)" || script_b64=""
+script_b64="$(printf '%s' "${input}" | jq -r '(.tool_input.script // "") | explode | map(if . == 0 then 26 else . end) | implode | @base64' 2>/dev/null || true)" || script_b64=""
 if [[ -z "${script_b64}" ]]; then
   emit_trace "pass-noscript" "0"
   exit 0

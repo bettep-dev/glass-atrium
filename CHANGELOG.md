@@ -420,6 +420,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The workflow gate judges a script that holds NUL characters as the
+  characters that run. The shell dropped each NUL from the text the gate held,
+  so that text closed up around it: comment marks split by a NUL were read as
+  a comment and what stood inside was not judged. Each NUL is now kept as one
+  character (U+001A) on the hook path and in the `--lint` preview
+  (`hooks/enforce-workflow-verify-stage.sh`).
 - A remote pricing fetch reads the one document its allowlist pinned and
   nothing more: a redirect is not followed, a body over 16 MiB is refused,
   and the whole read ends at five times the source's per-socket timeout
