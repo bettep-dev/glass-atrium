@@ -184,7 +184,34 @@ _both_pristine() {
   _both_pristine
 }
 
-@test "static: the real apply in apply_diff carries --include for the pinned path" {
-  grep -q -- '--include=\${expected_path}' "${SNIPPET}"
-  grep -q -- 'apply --recount --numstat --summary' "${SNIPPET}"
+# record_git_calls — puts a git in front of PATH that writes each call's arguments to one line of
+# ${WORK}/git-calls.log (each argument ended by U+001F) and then runs the real git.
+record_git_calls() {
+  local real_git
+  real_git="$(command -v git)"
+  mkdir -p -- "${WORK}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "{ printf '%s\\x1f' \"\$@\"; printf '\\n'; } >>'${WORK}/git-calls.log'" \
+    "exec '${real_git}' \"\$@\"" >"${WORK}/bin/git"
+  chmod +x "${WORK}/bin/git"
+}
+
+@test "the read of what the diff touches and the real apply are the calls git receives, and the apply names the row's own path" {
+  local sep=$'\x1f' reads applies
+  record_git_calls
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
+
+  PATH="${WORK}/bin:${PATH}" run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'a new body line' 'tail')" ]
+  # one call reads the patch the way the apply will, and changes nothing
+  reads="$(grep -c -- "${sep}apply${sep}--recount${sep}--numstat${sep}--summary${sep}" "${WORK}/git-calls.log")"
+  [ "${reads}" -eq 1 ]
+  # the one other apply call is the one that writes, and it carries --include for the row's path
+  applies="$(grep -- "${sep}apply${sep}" "${WORK}/git-calls.log" | grep -vc -- "${sep}--numstat${sep}")"
+  [ "${applies}" -eq 1 ]
+  grep -- "${sep}apply${sep}" "${WORK}/git-calls.log" | grep -v -- "${sep}--numstat${sep}" \
+    | grep -q -- "${sep}--include=agents/probe.md${sep}"
 }
