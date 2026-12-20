@@ -845,6 +845,123 @@ load_ancestor_walk() {
 }
 
 # ---------------------------------------------------------------------------
+# Withheld notes: the body is kept for the owner, who releases it in the skip record
+# ---------------------------------------------------------------------------
+
+# One skip-record line: basename, date, then the state and pattern code of a withheld note.
+seed_skip_line() {
+  mkdir -p "${WIKI_ROOT}/index"
+  printf '%s\t2026-01-01\t%s\tSEC-009\n' "$1" "$2" >>"${WIKI_ROOT}/index/compile-skips.tsv"
+}
+
+seed_kept_body() {
+  mkdir -p "${WIKI_ROOT}/index/withheld"
+  printf -- '---\ntitle: %s\n---\nkept body of %s\n' "$1" "$1" >"${WIKI_ROOT}/index/withheld/$1"
+}
+
+skip_state() {
+  awk -F '\t' -v base="$1" '$1 == base { print $3 }' "${WIKI_ROOT}/index/compile-skips.tsv"
+}
+
+@test "a withheld note's body is kept for the owner alone and its line names the state and the pattern" {
+  make_sandbox
+  seed_raw alpha.md
+  write_template \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  grep -q "leaked AKIA""ABCDEFGHIJKLMNOP here" "${WIKI_ROOT}/index/withheld/alpha.md"
+  [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
+  [ "$(path_mode "${WIKI_ROOT}/index/withheld/alpha.md")" = "600" ]
+  [ "$(cut -f1,3,4 "${WIKI_ROOT}/index/compile-skips.tsv")" = "$(printf 'alpha.md\twithheld\tSEC-001')" ]
+  log_body | grep -q "change 'withheld' to 'release'"
+
+  # The next run leaves a withheld note where it is: no note, body and line unchanged.
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ "$(skip_state alpha.md)" = "withheld" ]
+}
+
+@test "a note the owner released is promoted as it was kept, with no model call, and its line reads released" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_skip_line alpha.md release
+  seed_kept_body alpha.md
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  [ ! -e "${STUB_ARGV_DUMP}" ]
+  grep -q '^kept body of alpha.md$' "${NOTES_DIR}/alpha.md"
+  grep -q '^source_raw: alpha.md$' "${NOTES_DIR}/alpha.md"
+  grep -q '^source_url: https://example.test/alpha.md$' "${NOTES_DIR}/alpha.md"
+  [ "$(skip_state alpha.md)" = "released" ]
+  [ ! -e "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ -f "${SYNC_MARKER}" ]
+  log_body | grep -q 'released withheld note alpha.md'
+}
+
+@test "a release line that cannot be promoted is refused by name and left as it is" {
+  make_sandbox
+  seed_skip_line ../outside.md release
+  seed_skip_line beta.md release
+  seed_skip_line gamma.md release
+  seed_kept_body beta.md
+  printf 'the note already there\n' >"${NOTES_DIR}/beta.md"
+  printf 'reached from a hand-edited line\n' >"${WIKI_ROOT}/index/outside.md"
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [[ "${output}" == *"release of ../outside.md refused (its name is not a plain .md basename)"* ]]
+  [[ "${output}" == *"release of beta.md refused (a note of that name already exists)"* ]]
+  [[ "${output}" == *"release of gamma.md refused (its kept body is missing or is not a regular file)"* ]]
+  [ "$(notes_file_count)" -eq 1 ]
+  [ "$(cat "${NOTES_DIR}/beta.md")" = "the note already there" ]
+  [ "$(cut -f3 "${WIKI_ROOT}/index/compile-skips.tsv" | sort -u)" = "release" ]
+  [ -f "${WIKI_ROOT}/index/withheld/beta.md" ]
+  [ ! -e "${SYNC_MARKER}" ]
+}
+
+@test "a kept body whose line the owner deleted is dropped, and one still waiting stays" {
+  make_sandbox
+  seed_kept_body alpha.md
+  seed_kept_body beta.md
+  seed_skip_line beta.md withheld
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [ ! -e "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ -f "${WIKI_ROOT}/index/withheld/beta.md" ]
+  [ "$(notes_file_count)" -eq 0 ]
+}
+
+@test "a scanner that cannot run keeps no body and records a plain skip" {
+  make_sandbox
+  seed_raw alpha.md
+  printf '#!/usr/bin/env bash\nexit 9\n' >"${SANDBOX}/lib/secret-scan.sh"
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [ "$(notes_file_count)" -eq 0 ]
+  log_body | grep -q 'withheld: secret scan unavailable (rc=9)'
+  [ ! -e "${WIKI_ROOT}/index/withheld" ]
+  [ "$(awk -F '\t' '{ print NF }' "${WIKI_ROOT}/index/compile-skips.tsv")" = "2" ]
+}
+
+# ---------------------------------------------------------------------------
 # Headless auth: the held token reaches the claude call and no other child
 # ---------------------------------------------------------------------------
 

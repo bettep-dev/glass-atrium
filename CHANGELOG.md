@@ -381,6 +381,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The wiki compile's spending ceiling (`--max-budget-usd`) is sized from the
   raws its one call carries. It used to count every unprocessed raw, also the
   ones that did not fit the call and wait for the next run.
+- A wiki note withheld by the compile's secret scan can be released. The
+  matched body is kept under `index/withheld/` (readable by the owner alone)
+  and its line in `index/compile-skips.tsv` carries the state `withheld` and
+  the pattern code. Changing `withheld` to `release` on that line promotes the
+  kept body on the next run, with no model call; deleting the line returns the
+  raw to the backlog and drops the kept body. A note whose documentation
+  example reads like a credential used to have no way in: deleting its line
+  only compiled the raw again, and the same example matched again.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
