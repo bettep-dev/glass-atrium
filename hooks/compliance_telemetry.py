@@ -65,11 +65,13 @@ def insufficient_data_rate(*, source: object = None) -> dict[str, object]:
 # Durable, append-only gate trace written per gate encounter by
 # hooks/enforce-workflow-verify-stage.sh::emit_trace. TAB-delimited columns:
 #   ts \t tool_name=Workflow \t verdict=<tag> \t script_len=N
-# where <tag> ∈ pass | pass-noscript | block-norev | block-noverifydev |
-# block-order | block-docroute | block-entry (historical rows may carry the
-# legacy bare 'block'; the python3-absent + helper-error fallbacks still emit
-# bare 'pass'). This is the ONLY durable compliance event store today, so it
-# supplies the denominator (all rows) and the trip numerator (verdict=block*).
+# where <tag> ∈ pass | pass-noscript | unevaluated | block-norev |
+# block-noverifydev | block-order | block-docroute | block-entry (historical
+# rows may carry the legacy bare 'block', and rows written before the
+# 'unevaluated' tag carry a bare 'pass' for a firing the gate could not
+# evaluate). This is the ONLY durable compliance event store today, so it
+# supplies the denominator (every evaluated row) and the trip numerator
+# (verdict=block*).
 # Env-overridable for tests. NOTE: a block* verdict is a TRIP (the gate fired),
 # not an override.
 _DEFAULT_GATE_LOG = str(ga_paths.get_data_root() / "workflow-gate-fired.log")
@@ -87,6 +89,10 @@ def _resolve_gate_log_file() -> Path:
 # compliant.
 _TRIP_VERDICT_PREFIX = "block"
 _PASS_VERDICT = "pass"
+# A firing the gate could not evaluate (no python3, a verdict helper that
+# crashed or passed its time limit). It says nothing about compliance either
+# way, so it is left out of the rate: not a pass, not a trip, not in the total.
+_UNEVALUATED_VERDICT = "unevaluated"
 
 
 def parse_gate_log(log_file: Path | None = None) -> dict[str, int | None]:
@@ -95,7 +101,8 @@ def parse_gate_log(log_file: Path | None = None) -> dict[str, int | None]:
     TAB-aware column split (NOT a regex over TAB boundaries): each row is split
     on the literal TAB, and the ``verdict=`` field is read by key, so column
     REORDERING or an extra field cannot misattribute a count. A malformed row
-    (no ``verdict=`` field) is skipped, not counted.
+    (no ``verdict=`` field) is skipped, not counted, and so is a row the gate
+    recorded as ``unevaluated``.
 
     Fail-soft: an absent / unreadable / empty log yields ``total=0`` (which the
     caller maps to compliance_rate=None — insufficient data). NEVER raises.
@@ -120,6 +127,8 @@ def parse_gate_log(log_file: Path | None = None) -> dict[str, int | None]:
                 break
         if verdict is None:
             # Malformed row (no verdict column) — skip, do not count.
+            continue
+        if verdict == _UNEVALUATED_VERDICT:
             continue
         total += 1
         if verdict.startswith(_TRIP_VERDICT_PREFIX):

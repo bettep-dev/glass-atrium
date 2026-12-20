@@ -272,6 +272,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A workflow-gate firing the gate could not evaluate (no `python3`, or a
+  verdict helper that crashed or passed its time limit) is recorded in
+  `workflow-gate-fired.log` as `verdict=unevaluated`. It was recorded as
+  `verdict=pass`, and so counted as a compliant firing; the compliance rate now
+  leaves such a row out (`hooks/compliance_telemetry.py`).
 - A helper pass of the workflow gate that runs longer than 20 seconds is ended
   by its own timer, and the gate says which pass was not evaluated
   (`WFG-VERDICT-FAILOPEN … passed its 20s time limit`, or `WFG-HELPER-TIMEOUT`
