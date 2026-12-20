@@ -93,5 +93,6 @@ plant_environment() {
   [ "${status}" -eq 1 ]
   run grep -nE 'PKG_PYTHON:-' "${APPLY}"
   [ "${status}" -eq 1 ]
-  [ "$(grep -cE '^[^#]*"\$\{PKG_PYTHON\}"' "${APPLY}")" -eq 5 ]
+  # five starts of the cycle's own code, and the diff shape gate's file
+  [ "$(grep -cE '^[^#]*"\$\{PKG_PYTHON\}"' "${APPLY}")" -eq 6 ]
 }
