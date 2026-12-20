@@ -931,12 +931,22 @@ print_spawn_model_advisory() {
   return 0
 }
 
+# The two shapes a WORKFLOW_GATE_MONITOR_URL override is taken in. The monitor listens on this machine
+# only, so an http override names a loopback host; a file:// override names a directory of canned
+# documents, which is how the suites feed the walk without a server. Anything else — another host,
+# another scheme, a value that starts like an option — is not a place this hook reads from.
+readonly MONITOR_URL_HTTP_RE='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+readonly MONITOR_URL_FILE_RE='^file:///[^[:space:][:cntrl:]?#]*$'
+
 # get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
 # resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
-# suite never touches live-install state; otherwise the port comes from the shared hook wrapper, sourced
+# suite never touches live-install state, and one in neither accepted shape resolves to nothing rather
+# than falling back to the live port; otherwise the port comes from the shared hook wrapper, sourced
 # LAZILY here so a non-DEV or already-compliant workflow never loads the lib at all.
 get_monitor_docs_url() {
   if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
+    [[ "${WORKFLOW_GATE_MONITOR_URL}" =~ ${MONITOR_URL_HTTP_RE} \
+      || "${WORKFLOW_GATE_MONITOR_URL}" =~ ${MONITOR_URL_FILE_RE} ]] || return 1
     printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
     return 0
   fi
@@ -964,7 +974,12 @@ get_monitor_doc() {
       return 0
     fi
   done
-  MONITOR_DOC_JSON="$(curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" "${base}/${id}" 2>/dev/null || true)"
+  # -q first: the read takes no setting from a curl config file. --noproxy: a loopback read never goes
+  # through a proxy the environment names (curl sends 127.0.0.1 to one unless told otherwise).
+  # --proto: only the two schemes get_monitor_docs_url resolves to, on a redirect too. --: whatever
+  # the address is, it is read as an address and never as an option.
+  MONITOR_DOC_JSON="$(curl -q -sf --noproxy '*' --proto '=http,file' \
+    --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" -- "${base}/${id}" 2>/dev/null || true)"
   monitor_doc_ids+=("${id}")
   monitor_doc_bodies+=("${MONITOR_DOC_JSON}")
   [[ -n "${MONITOR_DOC_JSON}" ]] || return 1
