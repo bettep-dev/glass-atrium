@@ -112,10 +112,8 @@ export async function buildActivationListScope(
 
 export interface ActivationList {
   rows: ActivationRow[];
-  summaryTotal: number;
-  summarySelected: number;
-  summaryUnselected: number;
-  overallFpRate: number;
+  summary: { total: number; selected: number; unselected: number };
+  overallFalsePositiveRate: number;
   falsePositiveRows: ActivationFalsePositiveRow[];
 }
 
@@ -181,7 +179,7 @@ export async function loadActivationList(
   const summaryTotal = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.total);
   const summarySelected = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.selected_count);
   const summaryUnselected = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.unselected_count);
-  const overallFpRate = summaryTotal === 0 ? 0 : summaryUnselected / summaryTotal;
+  const overallFalsePositiveRate = summaryTotal === 0 ? 0 : summaryUnselected / summaryTotal;
 
   const falsePositiveRows: ActivationFalsePositiveRow[] = fpRows.map((r) => {
     const rowTotal = bigintToNumber(r.total);
@@ -198,10 +196,8 @@ export async function loadActivationList(
 
   return {
     rows: rowsRaw.map(toActivationRow),
-    summaryTotal,
-    summarySelected,
-    summaryUnselected,
-    overallFpRate,
+    summary: { total: summaryTotal, selected: summarySelected, unselected: summaryUnselected },
+    overallFalsePositiveRate,
     falsePositiveRows,
   };
 }

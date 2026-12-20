@@ -42,12 +42,9 @@ export interface ImprovementStatsResult {
   appliedAllTime: number;
   rejectedAllTime: number;
   reviewFlagLast7d: number;
-  haikuSkippedRate: number;
-  zeroApplyCycleRate: number;
+  rate: { haikuSkipped: number; zeroApplyCycle: number };
   cycleTotal7d: number;
-  cyclesGeneratedApplied7d: number;
-  cyclesGeneratedNotApplied7d: number;
-  cyclesNothingGenerated7d: number;
+  cycles: { generatedApplied7d: number; generatedNotApplied7d: number; nothingGenerated7d: number };
   latestCycleStartedAt: string | null;
 }
 
@@ -169,15 +166,17 @@ export async function loadImprovementStats(
     rejectedAllTime:
       lifetimeRow === undefined ? 0 : bigintToNumber(lifetimeRow.rejected_all_time),
     reviewFlagLast7d: reviewFlagRow === undefined ? 0 : bigintToNumber(reviewFlagRow.total),
-    haikuSkippedRate: Number(haikuSkippedRate.toFixed(4)),
-    zeroApplyCycleRate: Number(haikuSkippedRate.toFixed(4)),
+    rate: {
+      haikuSkipped: Number(haikuSkippedRate.toFixed(4)),
+      zeroApplyCycle: Number(haikuSkippedRate.toFixed(4)),
+    },
     cycleTotal7d: totalCycles,
-    cyclesGeneratedApplied7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_applied),
-    cyclesGeneratedNotApplied7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_not_applied),
-    cyclesNothingGenerated7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.nothing_generated),
+    cycles: {
+      generatedApplied7d: cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_applied),
+      generatedNotApplied7d:
+        cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_not_applied),
+      nothingGenerated7d: cycleRow === undefined ? 0 : bigintToNumber(cycleRow.nothing_generated),
+    },
     latestCycleStartedAt:
       latestCycleStartedAt === null ? null : latestCycleStartedAt.toISOString(),
   };

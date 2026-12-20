@@ -33,8 +33,7 @@ interface CorrectionSignalDbRow {
 
 export interface CorrectionSignalsResult {
   agreement: CorrectionSignalAgreement;
-  revisionDeltaSum: number;
-  revisionDeltaMax: number;
+  revision: { delta: { sum: number; max: number } };
   latestEventTs: string | null;
   signals: CorrectionSignalRow[];
 }
@@ -79,8 +78,12 @@ export async function loadCorrectionSignals(
   const signals = signalRows.map(rowToCorrectionSignal);
   return {
     agreement,
-    revisionDeltaSum: agg === undefined ? 0 : bigintToNumber(agg.revision_delta_sum),
-    revisionDeltaMax: agg === undefined ? 0 : agg.revision_delta_max,
+    revision: {
+      delta: {
+        sum: agg === undefined ? 0 : bigintToNumber(agg.revision_delta_sum),
+        max: agg === undefined ? 0 : agg.revision_delta_max,
+      },
+    },
     latestEventTs:
       agg === undefined || agg.latest_event_ts === null
         ? null

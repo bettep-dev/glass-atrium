@@ -120,8 +120,7 @@ async function handleSessionDistribution(
   try {
     const {
       rows: mapped,
-      totalSessionCount,
-      noLlmSessionCount,
+      sessionCount: { total: totalSessionCount, noLlm: noLlmSessionCount },
     } = await loadSessionDistribution(prisma, dayWindow);
 
     request.log.info(
