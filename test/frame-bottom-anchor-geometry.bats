@@ -9,7 +9,7 @@
 #
 #   block_top | (art tier: art ART_ROWS + 1 gap, then) wordmark block_top(+19)..+1 |
 #   blank ex-separator +2 | box top rail +3 | menu items +4..+(3+C) | blank pad +(4+C) |
-#   'work' divider +(5+C) | LINE1 +(6+C) | LINE2 +(7+C) | bottom rail +(8+C) | keyhint +(9+C)
+#   'work' divider +(5+C) | work line 1 +(6+C) | work line 2 +(7+C) | bottom rail +(8+C) | keyhint +(9+C)
 #
 # BLOCK_H per tier (WORDMARK_OK always true in the fullscreen range): no-art = 10 + C (=15 at C=5);
 # art = ART_ROWS + 11 + C (=34 at C=5). The +1 vs the pre-pad model is the USER-DIRECTED blank interior
