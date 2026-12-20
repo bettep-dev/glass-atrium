@@ -8,14 +8,14 @@
 # appear as vendor deletions — the shape that silently trims live agent bodies.
 #
 # Contracts pinned:
-#   T1 first seed      — no existing entry → copied exactly as before (unchanged behavior).
-#   T2 stale differing — existing byte-differing entry → overwrite REFUSED, the entry is
+#   - first seed      — no existing entry → copied exactly as before (unchanged behavior).
+#   - stale differing — existing byte-differing entry → overwrite REFUSED, the entry is
 #                        byte-unchanged, and the warn names the ownership rule + the sanctioned
 #                        re-seed escape hatch.
-#   T3 identical       — existing byte-identical entry → silent pass-through (no warn).
-#   T4 summary         — the refused count is surfaced in BOTH summary branches (missing==0 and
+#   - identical       — existing byte-identical entry → silent pass-through (no warn).
+#   - summary         — the refused count is surfaced in BOTH summary branches (missing==0 and
 #                        missing>0), so a refusal can never be silently invisible.
-#   T5 escape hatch    — GA_BASE_STORE_RESEED=1 overwrites a differing entry and says so loudly.
+#   - escape hatch    — GA_BASE_STORE_RESEED=1 overwrites a differing entry and says so loudly.
 #
 # STRATEGY (lib-as-library, mirrors test/doctor-fail-err-trap.bats): a driver SOURCES the real
 # lib, then overrides the three collaborators the function reads (spine_baseline_dir /
@@ -74,7 +74,7 @@ seed() {
     bash "${DRIVER}"
 }
 
-@test "T1 first seed copies the body exactly as before" {
+@test "first seed copies the body exactly as before" {
   seed
   [ "${status}" -eq 0 ] || return 1
   [ -f "${STORE}/alpha.md" ] || return 1
@@ -83,7 +83,7 @@ seed() {
   oc "0 existing entries refused" "${output}" || return 1
 }
 
-@test "T2 an existing byte-differing entry is REFUSED and left unchanged" {
+@test "an existing byte-differing entry is REFUSED and left unchanged" {
   printf 'pristine release body\n' >"${STORE}/alpha.md"
   seed
   [ "${status}" -eq 0 ] || return 1
@@ -94,7 +94,7 @@ seed() {
   [ "$(cat "${STORE}/alpha.md")" = "pristine release body" ] || return 1
 }
 
-@test "T3 an existing byte-identical entry passes through silently" {
+@test "an existing byte-identical entry passes through silently" {
   cp "${FAKE_ROOT}/agents/alpha.md" "${STORE}/alpha.md"
   seed
   [ "${status}" -eq 0 ] || return 1
@@ -102,7 +102,7 @@ seed() {
   oc "0 existing entries refused" "${output}" || return 1
 }
 
-@test "T4 the refused count is surfaced in the missing>0 summary branch too" {
+@test "the refused count is surfaced in the missing>0 summary branch too" {
   printf 'pristine release body\n' >"${STORE}/alpha.md"
   # beta.md is manifest-listed but has NO source → missing>0, exercising the other branch.
   MANIFEST_RELS="$(printf 'agents/alpha.md\nagents/beta.md')"
@@ -112,7 +112,7 @@ seed() {
   oc "1 existing entries refused" "${output}" || return 1
 }
 
-@test "T5 GA_BASE_STORE_RESEED=1 forces the overwrite loudly" {
+@test "GA_BASE_STORE_RESEED=1 forces the overwrite loudly" {
   printf 'pristine release body\n' >"${STORE}/alpha.md"
   GA_BASE_STORE_RESEED=1
   seed
@@ -121,13 +121,13 @@ seed() {
   cmp -s "${FAKE_ROOT}/agents/alpha.md" "${STORE}/alpha.md" || return 1
 }
 
-# T6 — the flat store's key is an agents/** row's BASENAME, so two rows sharing one
+# The flat store's key is an agents/** row's BASENAME, so two rows sharing one
 # basename would silently share one base entry and anchor the second merge on the
 # first's body. Uniqueness is a naming property rather than a structural one, so it
 # is asserted here, beside the writer that depends on it: a future release that
 # breaks it fails the build instead of resolving a wrong base unattended.
 
-@test "T6 the manifest's agent-row basenames are unique (the flat key's precondition)" {
+@test "the manifest's agent-row basenames are unique (the flat key's precondition)" {
   local manifest="${GA}/manifest.json" dups
   [[ -f "${manifest}" ]] || skip "manifest.json not found: ${manifest}"
   command -v jq >/dev/null 2>&1 || skip "jq required"

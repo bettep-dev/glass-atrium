@@ -4,7 +4,7 @@
 # them. One of those strings is the DROP typed-confirm pre-gate, so a stale path is
 # read exactly when the user is deciding whether data is recoverable.
 #
-# Since ADR-6 the directory is decided by ONE resolver (atrium_backup_dir), and each
+# The directory is decided by ONE resolver (atrium_backup_dir), and each
 # site keeps a last-resort literal for the branch where that library is unreachable.
 # This suite pins both halves:
 #   * agreement  -> the three sites resolve to the SAME path under one sandbox config
@@ -91,7 +91,7 @@ DEFAULT_LITERAL_FILES=(
   return 0
 }
 
-# --- AC-C3: the three sites agree under one sandbox config -------------------
+# --- the three sites agree under one sandbox config -------------------
 #
 # Each site owns a small resolve function whose stdout IS the directory it will
 # write to. The test lifts each one out of its own file into a temp file and
@@ -152,7 +152,7 @@ site_resolves() {
     "${GA}/scripts/lib/atrium-config.sh" "${body}" "${fn}" 2>/dev/null
 }
 
-@test "AC-C3 the three writing sites resolve to the same path under one config" {
+@test "the three writing sites resolve to the same path under one config" {
   local relocated="${WORK}/relocated" record file fn got first="" disagree=""
   # case 2: the destination EXISTS, so the configured value is adopted and differs
   # from ${WORK}/ga/backups/postgres (the default under this sandbox data root).

@@ -169,7 +169,7 @@ PY
 
 # ------------------------------------------------------------------------------------
 
-@test "R2(tmux): kill_daemon_tmux_sessions kills BOTH detached sessions when present" {
+@test "tmux: kill_daemon_tmux_sessions kills BOTH detached sessions when present" {
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux
   GA_TMUX_PRESENT="claude-wiki-daemon claude-autoagent-daemon"
@@ -180,7 +180,7 @@ PY
   grep -qF 'tmux kill-session claude-autoagent-daemon' "${REC}"
 }
 
-@test "R2(tmux): a session that does NOT exist is a loud skip, not a kill" {
+@test "tmux: a session that does NOT exist is a loud skip, not a kill" {
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux
   GA_TMUX_PRESENT="claude-wiki-daemon" # only the wiki session is live
@@ -192,7 +192,7 @@ PY
   [[ "${output}" == *"no detached tmux session 'claude-autoagent-daemon' to kill"* ]]
 }
 
-@test "R2(guard): sandbox target skips the WHOLE teardown (no tmux kill)" {
+@test "guard: sandbox target skips the WHOLE teardown (no tmux kill)" {
   is_sandbox_target() { printf 'yes\n'; }
   stub_tmux
   GA_TMUX_PRESENT="claude-wiki-daemon claude-autoagent-daemon"
@@ -203,7 +203,7 @@ PY
   [[ ! -s "${REC}" ]] # nothing recorded — no kill reached the stub
 }
 
-@test "R2(guard): DRY_RUN reports without killing" {
+@test "guard: DRY_RUN reports without killing" {
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux
   GA_TMUX_PRESENT="claude-wiki-daemon claude-autoagent-daemon"
@@ -215,7 +215,7 @@ PY
   [[ ! -s "${REC}" ]]
 }
 
-@test "R2(tmux): tmux absent is a loud-log skip (Precondition Loud-Fail, not silent)" {
+@test "tmux: tmux absent is a loud-log skip (Precondition Loud-Fail, not silent)" {
   is_sandbox_target() { printf 'no\n'; }
   # no tmux stub → command -v tmux misses (STUB_BIN has no tmux; ensure real tmux is hidden)
   command() {
@@ -227,7 +227,7 @@ PY
   [[ "${output}" == *"tmux not found — skipping"* ]]
 }
 
-@test "R2(fakechat): stop_detached_daemons reaps BOTH fakechat proc patterns" {
+@test "fakechat: stop_detached_daemons reaps BOTH fakechat proc patterns" {
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux
   stub_pkill
@@ -239,7 +239,7 @@ PY
   grep -qF 'pkill -f spawn-unix-fd.py' "${REC}"
 }
 
-@test "R2(retired): uninstall kills every retired session and frees both configured fakechat ports" {
+@test "retired: uninstall kills every retired session and frees both configured fakechat ports" {
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux
   stub_pkill
@@ -272,7 +272,7 @@ STUB
 
 # === REGRESSION GUARD — uninstall leaves the postgres server + socket UNTOUCHED ==========
 
-@test "R2(pg-untouched): stop_detached_daemons NEVER stops pg (no brew-stop / no SIGINT / no socket-rm)" {
+@test "pg-untouched: stop_detached_daemons NEVER stops pg (no brew-stop / no SIGINT / no socket-rm)" {
   # the confirmed-bug pin: even with a live orphan visible on the socket AND a brew keg present,
   # uninstall must NOT touch postgres — only the GA-owned tmux + fakechat orphans are reaped.
   is_sandbox_target() { printf 'no\n'; }
@@ -296,7 +296,7 @@ STUB
   ! grep -qF 'rm /tmp/.s.PGSQL.5432' "${REC}"
 }
 
-@test "R2(pg-untouched, static): stop_detached_daemons + run_uninstall reference NO pg stop helper" {
+@test "pg-untouched, static: stop_detached_daemons + run_uninstall reference NO pg stop helper" {
   # the moved helper is renamed to clear_unmanaged_pg_orphan and lives ONLY install-side; the old
   # stop_orphaned_postgres name is fully gone, and neither uninstall function calls the new one.
   ! grep -qF 'stop_orphaned_postgres' "${GA}/lib/ga-core.sh"
@@ -463,7 +463,7 @@ STUB
 
 # === wiring — run_uninstall ordering + the gated install-start caller ==================
 
-@test "R2(wiring): run_uninstall calls stop_detached_daemons BETWEEN launchd teardown and DB drop" {
+@test "wiring: run_uninstall calls stop_detached_daemons BETWEEN launchd teardown and DB drop" {
   # static ordering proof against the engine source (no destructive run).
   run awk '
     /unload_launchd_jobs/ { u = NR }
@@ -479,7 +479,7 @@ STUB
   [[ "$2" -lt "$3" ]]
 }
 
-@test "R2(wiring): install start reaches the session-and-port leg only through the retirement gate" {
+@test "wiring: install start reaches the session-and-port leg only through the retirement gate" {
   # callers of kill_daemon_tmux_sessions across the engine + launcher, keyed by enclosing function (comments skipped)
   run awk '
     /^[A-Za-z_][A-Za-z0-9_]*\(\) \{/ { fn = $1; sub(/\(\)$/, "", fn); next }

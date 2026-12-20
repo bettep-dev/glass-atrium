@@ -8,7 +8,7 @@
 # Run via: bats test/pg-backup-rotation.bats
 # Requires: bats (brew install bats-core), bash 3.2+
 #
-# It also pins the ADR-6 wiring (AC-C3): the script resolves its directory through
+# It also pins the resolver wiring: the script resolves its directory through
 # the shared resolver, so a configured relocation must carry BOTH the dump and its
 # rotation, and an unreachable resolver library must still produce a dump — the job
 # runs unattended from launchd, where dying because a library moved is the worst
@@ -41,7 +41,7 @@ setup() {
   # rotation mv targets resolve instead of silently WARN-skipping.
   #
   # Created under a PINNED 022 mask, in a subshell so the pin cannot leak into the
-  # rest of the test: AC-C7 reads 0755 back off this fixture to prove the script's own
+  # rest of the test: the owner-only row reads 0755 back off this fixture to prove the script's own
   # 077 mask never chmods a directory an operator already made. Left to the caller's
   # mask, a runner at 027/077 creates it 0750/0700 and reds that assertion with a
   # "was re-moded" message naming a chmod that never happened.
@@ -140,7 +140,7 @@ run_backup() {
   }
 }
 
-# --- AC-C3: the ADR-6 resolver decides where the dump lands ------------------
+# --- the ADR-6 resolver decides where the dump lands ------------------
 #
 # NO LIVE PATH LITERAL: test/db-backup-path-consistency.bats greps every tracked
 # file for the stale backup path, so the fixture below uses sandbox paths only.
@@ -155,7 +155,7 @@ run_backup_with() {
     bash "${REAL_SCRIPT}"
 }
 
-@test "AC-C3 a configured backup_dir carries BOTH the nightly dump and its rotation" {
+@test "a configured backup_dir carries BOTH the nightly dump and its rotation" {
   local relocated="${SANDBOX}/relocated" kept
   # Case 2 of the ADR-6 table: the destination EXISTS, so the configured value is
   # adopted and differs from the default location under this sandbox HOME.
@@ -188,7 +188,7 @@ run_backup_with() {
   }
 }
 
-@test "AC-C3 an unreachable resolver library still dumps, with exactly one WARN" {
+@test "an unreachable resolver library still dumps, with exactly one WARN" {
   local warns
   # A config that WOULD relocate, paired with a library that cannot be read: the
   # fallback must ignore the unread config and use the default location rather than
@@ -227,7 +227,7 @@ run_backup_with() {
 # and its two siblings together. See test/lib/stat-mode.bash.
 load 'lib/stat-mode'
 
-@test "AC-C7 a backup dir and dump this script CREATES are owner-only (0700 / 0600)" {
+@test "a backup dir and dump this script CREATES are owner-only (0700 / 0600)" {
   local fresh="${SANDBOX}/fresh-dumps" dump dir_mode dump_mode default_mode
   # ADR-6 case 3: the destination is absent and creatable and the default location
   # holds no dumps, so the script's own mkdir is what creates it — which is the only
@@ -264,7 +264,7 @@ load 'lib/stat-mode'
   }
 }
 
-@test "AC-C7 the creation mask is RESTORED before rotation" {
+@test "the creation mask is RESTORED before rotation" {
   local trash_file mode kept
   # Nothing downstream of the 077 scope creates a file on its own — rotation only MOVES,
   # and a real `mv` PRESERVES the source mode, so the mask in effect there is invisible
