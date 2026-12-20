@@ -271,7 +271,7 @@
   - すでにあるものは飛ばされます。
   - Python ライブラリは、ユーザーやシステムの site-packages ではなく、ハーネス専用の仮想環境(`~/.glass-atrium/venv`、`python3 -m venv` で作成)に入ります。`python3` が仮想環境を作れない場合、インストーラーはその旨を表示して `pip install --user` に切り替えます。どちらをどのバージョンで使っているかは `glass-atrium doctor` が示し、`glass-atrium update` は既存の環境を固定バージョンに合わせます。
   - Debian/Ubuntu では同じ一式を apt で入れます(`postgresql`、`sqlite3`、CLI ツール、`python3-venv`、`python3-pip`)。Node.js と bun は含まれません。
-  - 初回インストールの所要時間は、その大半が パッケージのダウンロードとモニターのビルドに左右されます。
+  - 初回インストールの所要時間は、その大半がパッケージのダウンロードとモニターのビルドに左右されます。
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash

@@ -278,6 +278,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The token-audit skill's MCP scan finds the install's interpreter resolver
+  from its own location, so it works on an install that is not at
+  `~/.glass-atrium`. It used to look only there and stop with "cannot source
+  the interpreter resolver".
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too

@@ -271,7 +271,7 @@
   - 已经装好的会被跳过。
   - Python 库会装进本工具自己的虚拟环境（`~/.glass-atrium/venv`，用 `python3 -m venv` 创建），而不是你的用户或系统 site-packages。如果 `python3` 无法创建虚拟环境，安装程序会说明这一点并改用 `pip install --user`；`glass-atrium doctor` 会显示当前用的是哪一种以及各库的版本，`glass-atrium update` 会让已有的环境保持在固定版本。
   - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-venv`、`python3-pip`），不包括 Node.js 和 bun。
-  - 首次安装的耗时大多取决于 软件包的下载与监控端的构建。
+  - 首次安装的耗时大多取决于软件包的下载与监控端的构建。
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
