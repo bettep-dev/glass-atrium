@@ -32,7 +32,7 @@ const SCREEN_CSS = findNodes(renderScreen((resultsScreen.ScreenOutcomes as Compo
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight and utilities from its CDN; these are the non-role rules the measured geometry depends on, at their shipped values.
+// The app takes Tailwind preflight and utilities from its built stylesheet (styles/tailwind.css); these are the non-role rules the measured geometry depends on, at their shipped values.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif; }
   svg { display: block; vertical-align: middle; }

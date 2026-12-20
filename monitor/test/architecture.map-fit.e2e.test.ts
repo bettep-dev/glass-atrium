@@ -28,9 +28,9 @@
 // is caught here as a containment failure — no separate layout-engine guard is needed.
 //
 // App: stripped Fastify (fastify-static + two hand-registered routes) on an ephemeral
-// port, matching architecture.render-structure.e2e. Page-level network prerequisite:
-// React + mermaid come from CDN, so the run REQUIRES outbound network and an installed
-// chromium. An unmet prerequisite fails RED — no skip guard absorbs it.
+// port, matching architecture.render-structure.e2e. Page-level prerequisite: an installed
+// chromium. React + mermaid are repository copies, so the run needs no network. An unmet
+// prerequisite fails RED — no skip guard absorbs it.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -221,7 +221,7 @@ async function openFittedPage(width: number, height: number, extraSource?: strin
 		assert.equal(
 			runtimeReady,
 			true,
-			"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
+			"page-level prerequisite unmet — the React/mermaid runtime did not load from its repository copies",
 		);
 
 		const canvasSelector = await page.evaluate(

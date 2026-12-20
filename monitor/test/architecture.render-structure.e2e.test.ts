@@ -17,9 +17,9 @@
 // harness on daemon/settings state and would collide with the fixture route.
 // Browser: Playwright chromium headless, NO mocking.
 //
-// Page-level network prerequisite: the page pulls React + mermaid from CDN, so the
-// run REQUIRES outbound network and an installed chromium. An unmet prerequisite
-// fails RED (asserted in before) — no skip guard absorbs it.
+// Page-level prerequisite: an installed chromium. React + mermaid are repository
+// copies, so the run needs no network. An unmet prerequisite fails RED (asserted in
+// before) — no skip guard absorbs it.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -188,7 +188,7 @@ async function openRenderContext(
 	const browser = await chromium.launch({ headless: true });
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 	await openPage(page, `${serverUrl}/#architecture`);
-	// Page-level network premise — the CDN runtime must really load for the assertions below to hold.
+	// Page-level premise — the runtime must really load for the assertions below to hold.
 	const runtimeReady = await page
 		.waitForFunction(
 			() => {
@@ -205,7 +205,7 @@ async function openRenderContext(
 	assert.equal(
 		runtimeReady,
 		true,
-		"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
+		"page-level prerequisite unmet — the React/mermaid runtime did not load from its repository copies",
 	);
 
 	const selectors = await page.evaluate(

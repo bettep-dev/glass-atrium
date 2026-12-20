@@ -2,7 +2,7 @@
 // daemon split row, a long roster scrolls with the page, ticking an agent never moves a row, and the split row's two columns end together — none of which a node render can measure.
 //
 // Runner: npx tsx --test test/model-config.card-ends.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the config below; every other /api read answers empty.
 
 import test from "node:test";

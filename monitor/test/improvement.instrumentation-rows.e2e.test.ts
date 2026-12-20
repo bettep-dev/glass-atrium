@@ -2,7 +2,7 @@
 // every stretched row is sized by its content, not by empty space, which a node render cannot measure.
 //
 // Runner: npx tsx --test test/improvement.instrumentation-rows.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the suggestion payload and region payloads below; every other /api read answers empty.
 
 import test from "node:test";

@@ -4,7 +4,7 @@
 // those structures are pinned in cost.client.unit.test.ts.
 //
 // Runner: npx tsx --test test/cost.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the seven cost payloads; registerCostRoutes stays out, its
 // Prisma-backed output would make a structure assertion a data assertion.
 
@@ -206,7 +206,7 @@ async function openRenderContext(fixture: CostFixture): Promise<RenderContext> {
   assert.equal(
     runtimeReady,
     true,
-    "page-level network prerequisite unmet — React/Recharts CDN runtime did not load",
+    "page-level prerequisite unmet — the React/Recharts runtime did not load from its repository copies",
   );
 
   if (fixture.isOutage) {

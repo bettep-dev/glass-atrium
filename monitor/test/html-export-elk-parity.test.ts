@@ -8,9 +8,9 @@
 // and a diagram whose layout is not registered fails loudly instead of shipping a silent
 // dagre fallback.
 //
-// Prerequisites: an installed chromium for the export path, plus outbound network for the
-// viewer harness (index.html loads mermaid from CDN). An unmet prerequisite fails RED in
-// before().
+// Prerequisite: an installed chromium, for the export path and for the viewer harness. No
+// network: index.html loads mermaid from its repository copy. An unmet prerequisite fails RED
+// in before().
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -152,7 +152,7 @@ async function openViewerHarness(): Promise<ViewerHarness> {
   assert.equal(
     runtimeReady,
     true,
-    "page-level network prerequisite unmet — the mermaid CDN runtime did not load",
+    "page-level prerequisite unmet — the mermaid runtime did not load from its repository copy",
   );
 
   // The vendored bundle now arrives on the first window.ensureElkLayout() call, and the viewer's

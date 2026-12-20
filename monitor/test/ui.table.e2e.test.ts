@@ -1,6 +1,6 @@
 // The table's stacked-mode switch in a real browser: the measured wrapper flips the mode across the threshold, the wide sections, the stacked semantics and the body key handlers.
 // Runner: npx tsx --test test/ui.table.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";
