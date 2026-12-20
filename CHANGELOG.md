@@ -272,6 +272,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The autoagent apply step checks a stored diff's shape with the same code the
+  cycle used when it stored the diff, in place of a hand copy in the shell
+  script. The check also answers under a locale that cannot spell a character
+  of the diff, where it used to end with an error; a check that cannot run
+  refuses the row.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver

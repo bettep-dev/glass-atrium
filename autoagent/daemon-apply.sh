@@ -784,7 +784,9 @@ except Exception:
 # Run by assert_diff_in_editable_region below; daemon_cycle imports the same file
 # for its trial gate → one copy, so the trial and the apply never diverge.
 LANDING_ZONE_GUARD_PY="${SCRIPT_DIR}/lib/landing_zone_guard.py"
-readonly LANDING_ZONE_GUARD_PY
+# The diff shape gate's one copy (see diff_shape_violation).
+DIFF_SHAPE_PY="${SCRIPT_DIR}/daemon_cycle_parts/diff_shape.py"
+readonly LANDING_ZONE_GUARD_PY DIFF_SHAPE_PY
 
 # -- Resolve report path ---------------------------------------------------
 # NOTE: report-existence is NOT checked here. The PG backlog is the PRIMARY
@@ -1868,65 +1870,30 @@ assert_removal_evidence() {
 # lands one file over another, 'new file mode' creates one — so a stored row
 # carrying one legitimate hunk plus such a section would pass every gate and
 # then rewrite OTHER agent bodies outside any editable region (and outside the
-# before-image this transaction restores). Two independent checks:
-#   1. Textual: no column-0 extended-header line. Inside a hunk every line
-#      starts with ' ', '+', '-' or '\', so agent body text cannot trip it.
-#   2. Git's own reading: `git apply --numstat --summary` must report one path,
-#      numeric (non-binary) counts, the target basename, no structural line.
-# Mirror of daemon_cycle._get_diff_shape_violation (proposal-time gate); this
-# is the apply-time half, which also covers a row written to the DB directly.
+# before-image this transaction restores).
+#
+# The rules have one copy, daemon_cycle_parts/diff_shape.py (DIFF_SHAPE_PY): the
+# cycle imports it for the diff it is about to store, and this function runs the
+# same file for the row it is about to apply, which also covers a row written to
+# the DB directly. Exit 1 with a reason is a violation. Any other non-zero exit,
+# or a violation with no reason, is a check that did not run: the row is refused
+# on it too, the gate never passes by failing to answer.
 #
 # shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
 diff_shape_violation() {
     local target_base="$1"
     local diff_file="$2"
-    local line
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        case "${line}" in
-            'GIT binary patch'*|'Binary files '*|'literal '*|'delta '* \
-            |'rename from'*|'rename to'*|'rename old'*|'rename new'* \
-            |'copy from'*|'copy to'*|'new file mode'*|'deleted file mode'* \
-            |'old mode'*|'new mode'*|'similarity index'*|'dissimilarity index'*)
-                printf 'extended git header: %s' "${line:0:40}"
-                return 1
-                ;;
-        esac
-    done <"${diff_file}"
-    local report
-    # Read as written first, then as the apply reads it: the real apply runs with
-    # --recount, which repairs hunk counts a plain parse rejects, so a diff with
-    # wrong counts must not slip through here without a verdict.
-    # A diff neither reading can parse is not a shape verdict: the apply step owns parseability.
-    # GA-ABSORB[handled@apply-step-parse-verdict]: each reading's stderr is noise here; its status picks the next reading or the return below
-    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" \
-        || report="$(git apply --recount --numstat --summary "${diff_file}" 2>/dev/null)" \
-        || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
-    local count=0 added removed rest
-    while IFS= read -r line; do
-        [[ -n "${line// /}" ]] || continue
-        case "${line# }" in
-            'create mode'*|'delete mode'*|'rename '*|'copy '*|'mode change'*)
-                printf 'git reports a structural change: %s' "${line:0:60}"
-                return 1
-                ;;
-        esac
-        [[ "${line}" == *$'\t'*$'\t'* ]] || continue
-        IFS=$'\t' read -r added removed rest <<<"${line}"
-        if [[ ! "${added}" =~ ^[0-9]+$ || ! "${removed}" =~ ^[0-9]+$ ]]; then
-            printf 'git reports a binary change to %s' "${rest}"
-            return 1
-        fi
-        if [[ -n "${rest}" && "${rest##*/}" != "${target_base}" ]]; then
-            printf 'git reports the diff touches %s' "${rest}"
-            return 1
-        fi
-        count=$((count + 1))
-    done <<<"${report}"
-    if [[ "${count}" -gt 1 ]]; then
-        printf 'diff touches %s files' "${count}"
-        return 1
+    local reason rc=0
+    # the helper's stderr stays on the log; its exit is read below
+    reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+        return 0
     fi
-    return 0
+    if [[ "${rc}" -ne 1 || -z "${reason}" ]]; then
+        reason="the shape check did not run (exit ${rc})"
+    fi
+    printf '%s' "${reason}"
+    return 1
 }
 
 # apply_diff — write proposal patch to a tempfile and apply.

@@ -71,6 +71,8 @@ set -uo pipefail
 GIT_ROOT='${WORK}'
 GIT_PATHSPEC='agents/'
 _APPLY_DIR_ARGS=("--directory=agents")
+PKG_PYTHON=python3
+DIFF_SHAPE_PY='${DAEMON_APPLY%/*}/daemon_cycle_parts/diff_shape.py'
 APPLY_STRATEGY=""
 delete_scratch_files() { command rm -f -- "\$@"; } # GA-RM[unvalidatable]: a stub of the script's own guarded helper; its operands are an argument list, never one variable
 emit_log() { printf 'LOG %s\n' "\$1" >&2; }
