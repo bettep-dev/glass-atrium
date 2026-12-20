@@ -840,7 +840,8 @@ serve_pg_socket() {
 
 @test "pg socket dir: Linux default is /var/run/postgresql ahead of /tmp" {
   # the shipped candidate order, read without probing: an empty-socket sandbox list of the same shape.
-  grep -qF 'ATRIUM_PG_SOCKET_CANDIDATES:-/var/run/postgresql:/tmp' "${REAL_LIB}"
+  run bash -c 'source "$1"; atrium_pg_socket_default_candidates' _ "${REAL_LIB}"
+  [[ "${status}" -eq 0 && "${output}" == "/var/run/postgresql:/tmp" ]] || return 1
   socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
   [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
 }
@@ -853,6 +854,70 @@ serve_pg_socket() {
   serve_pg_socket "${WORK}/run-pg"
   socket_dir_call Linux ATRIUM_PG_SOCKET_CANDIDATES="${WORK}/run-pg:${WORK}/tmp-pg"
   [[ "${status}" -eq 0 && "${output}" == "${WORK}/run-pg" ]]
+}
+
+# python_socket_dir OS [NAME=VALUE…] — hooks/_pg_connect.py's answer for the same state the bash
+# resolver is given: the directory, or `default` where it leaves libpq's own default in force. The
+# candidate override is passed in as the function's argument (the module reads no such variable).
+python_socket_dir() {
+  local os="$1" platform=darwin
+  shift
+  [[ "${os}" != Linux ]] || platform=linux
+  env -u GA_PG_SOCKET -u ATRIUM_PG_SOCKET_CANDIDATES "$@" python3 -I -c '
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import _pg_connect
+override = os.environ.get("ATRIUM_PG_SOCKET_CANDIDATES", "")
+candidates = tuple(part for part in override.split(":") if part) or _pg_connect.LINUX_SOCKET_CANDIDATES
+print(_pg_connect.get_socket_dir(os.environ, sys.argv[2], candidates) or "default")
+' "${GA}/hooks" "${platform}"
+}
+
+@test "pg socket dir: the python writers' rule gives the same directory in every state" {
+  local first="${WORK}/run-pg" second="${WORK}/tmp-pg" row os served explicit want py
+  local -a call
+  # row: platform | which candidates hold a server socket | GA_PG_SOCKET
+  for row in "Linux|none|" "Linux|second|" "Linux|first|" "Linux|both|" "Linux|second|/opt/pg/run" \
+    "Darwin|none|" "Darwin|both|" "Darwin|none|/opt/pg/run"; do
+    IFS='|' read -r os served explicit <<<"${row}"
+    if ga_guard_path "${first}"; then rm -rf -- "${first:?}"; fi
+    if ga_guard_path "${second}"; then rm -rf -- "${second:?}"; fi
+    [[ "${served}" != first && "${served}" != both ]] || serve_pg_socket "${first}"
+    [[ "${served}" != second && "${served}" != both ]] || serve_pg_socket "${second}"
+    call=(ATRIUM_PG_SOCKET_CANDIDATES="${first}:${second}")
+    [[ -z "${explicit}" ]] || call+=(GA_PG_SOCKET="${explicit}")
+    socket_dir_call "${os}" "${call[@]}"
+    [[ "${status}" -eq 0 ]] || return 1
+    want="${output}"
+    py="$(python_socket_dir "${os}" "${call[@]}")"
+    if [[ "${py}" == default ]]; then
+      # libpq's default stands in for the platform default the bash form names
+      if [[ "${os}" == Linux ]]; then py="${first}"; else py="/tmp"; fi
+      [[ -z "${explicit}" ]] && [[ "${os}" != Linux || "${served}" == none ]] || {
+        printf '%s: python left the default in force where a directory is known\n' "${row}" >&2
+        return 1
+      }
+    fi
+    [[ "${py}" == "${want}" ]] || {
+      printf '%s: bash %s, python %s\n' "${row}" "${want}" "${py}" >&2
+      return 1
+    }
+  done
+}
+
+@test "pg socket dir: the python writers probe the same Linux candidates in the same order" {
+  local bash_list py_list
+  bash_list="$(bash -c 'source "$1"; atrium_pg_socket_default_candidates' _ "${REAL_LIB}")"
+  py_list="$(python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import _pg_connect
+print(":".join(_pg_connect.LINUX_SOCKET_CANDIDATES))
+' "${GA}/hooks")"
+  [[ -n "${bash_list}" && "${bash_list}" == "${py_list}" ]] || {
+    printf 'bash %s, python %s\n' "${bash_list}" "${py_list}" >&2
+    return 1
+  }
 }
 
 @test "pg socket dir: a regular file named like the socket is not a server socket" {
