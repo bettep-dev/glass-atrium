@@ -11,6 +11,7 @@ SCAN="${GA}/skills/glass-atrium-ops-token-audit/mcp-scan.sh"
 
 setup() {
   export HOME="${BATS_TEST_TMPDIR}/home"
+  export GA_DATA_ROOT="${HOME}/.glass-atrium"
   STUB_BIN="${BATS_TEST_TMPDIR}/bin"
   CALLED="${BATS_TEST_TMPDIR}/claude-called"
   mkdir -p "${HOME}/.claude/skills/glass-atrium-ops-token-audit" "${STUB_BIN}"
