@@ -5,7 +5,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -22,6 +22,9 @@ import { getHeatmapBucketDates } from "../src/server/outcomes/heatmap.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
 import { computeBucketTzToday, DAY_BUCKET_TIMEZONE, shiftIsoDay } from "../src/server/timezone.js";
 import type { OutcomeHeatmapResponse } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const HEATMAP_WINDOW_REGISTRY_DIR_PREFIX = "heatmap-window-registry-";
 
 const WINDOW_DAYS = 7;
 
@@ -55,7 +58,7 @@ describe("/heatmap counts the bucket-tz day window", () => {
   const previousRegistryEnv = process.env.AGENT_REGISTRY_PATH;
 
   before(async () => {
-    registryDir = await mkdtemp(path.join(tmpdir(), "heatmap-window-registry-"));
+    registryDir = await mkdtemp(path.join(tmpdir(), HEATMAP_WINDOW_REGISTRY_DIR_PREFIX));
     const registryPath = path.join(registryDir, "agent-registry.json");
     const registry = {
       $schema: "agent-registry",
@@ -89,7 +92,7 @@ describe("/heatmap counts the bucket-tz day window", () => {
         process.env.AGENT_REGISTRY_PATH = previousRegistryEnv;
       }
       resetAgentRegistryCache();
-      await rm(registryDir, { recursive: true, force: true });
+      deleteTempDirectory(registryDir, HEATMAP_WINDOW_REGISTRY_DIR_PREFIX);
       await disconnectPrisma();
     }
   });

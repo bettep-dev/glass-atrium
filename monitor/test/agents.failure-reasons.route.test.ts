@@ -11,7 +11,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -27,6 +27,9 @@ import type {
   AgentFailureReasonsResponse,
   AgentsErrorBody,
 } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const FAILURE_REASONS_REGISTRY_DIR_PREFIX = "failure-reasons-registry-";
 
 // Suite-unique marker — scopes the seeded rows (cid) + the registry membership so a
 // fresh CI DB yields a deterministic breakdown rather than empty live telemetry.
@@ -73,7 +76,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "failure-reasons-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), FAILURE_REASONS_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -111,7 +114,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, FAILURE_REASONS_REGISTRY_DIR_PREFIX);
 });
 
 // Seed breakage rows today (inside the 90-day window). Distinct record_ts per row

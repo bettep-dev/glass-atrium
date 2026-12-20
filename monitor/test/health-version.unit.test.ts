@@ -6,7 +6,7 @@
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,16 +21,19 @@ import {
 } from "../src/server/version.js";
 import { registerHealthRoute } from "../src/server/routes/health.js";
 import { disconnectPrisma } from "../src/server/db.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const ATRIUM_VERSION_DIR_PREFIX = "atrium-version-";
 
 let tmp: string;
 const ORIGINAL_MANIFEST_PATH = process.env.ATRIUM_MANIFEST_PATH;
 
 before(async () => {
-  tmp = await mkdtemp(join(tmpdir(), "atrium-version-"));
+  tmp = await mkdtemp(join(tmpdir(), ATRIUM_VERSION_DIR_PREFIX));
 });
 
 after(async () => {
-  await rm(tmp, { recursive: true, force: true });
+  deleteTempDirectory(tmp, ATRIUM_VERSION_DIR_PREFIX);
   if (ORIGINAL_MANIFEST_PATH === undefined) {
     delete process.env.ATRIUM_MANIFEST_PATH;
   } else {

@@ -6,7 +6,7 @@
 
 import test, { after, before, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -30,6 +30,9 @@ import type {
   AgentSuccessRateResponse,
   AgentSummaryResponse,
 } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const WIN_EDGE_REGISTRY_DIR_PREFIX = "win-edge-registry-";
 
 const SUITE_MARKER = `win-edge-test-${randomUUID().slice(0, 8)}`;
 const AGENT = `${SUITE_MARKER}-agent`;
@@ -71,7 +74,7 @@ let tmpRoot: string;
 
 before(async () => {
   assert.strictEqual(DAY_BUCKET_TIMEZONE, PINNED_BUCKET_TIMEZONE);
-  tmpRoot = await mkdtemp(join(tmpdir(), "win-edge-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), WIN_EDGE_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -101,7 +104,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, WIN_EDGE_REGISTRY_DIR_PREFIX);
 });
 
 // The seed's bucket-tz wall clock: its day at `minutes` past midnight, read in the pinned zone by the SQL.

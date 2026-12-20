@@ -20,7 +20,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -36,6 +36,9 @@ import type {
   AttributionDailyResponse,
   OutcomeHeatmapResponse,
 } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const OUTCOMES_AGG_GATE_DIR_PREFIX = "outcomes-agg-gate-";
 
 const SUITE_MARKER = `outcomes-agg-gate-${randomUUID().slice(0, 8)}`;
 const CANONICAL_AGENT = `${SUITE_MARKER}-canon`;
@@ -54,7 +57,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "outcomes-agg-gate-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), OUTCOMES_AGG_GATE_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -92,7 +95,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, OUTCOMES_AGG_GATE_DIR_PREFIX);
 });
 
 // ── (1) heatmap — no filter param, proven via before/after seed delta ──────

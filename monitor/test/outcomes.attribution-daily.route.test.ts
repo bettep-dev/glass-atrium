@@ -33,7 +33,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -55,6 +55,9 @@ import type {
   AttributionDailyResponse,
   OutcomesErrorBody,
 } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const ATTR_DAILY_REGISTRY_DIR_PREFIX = "attr-daily-registry-";
 
 // SUITE_MARKER — stamped into each seed row's cid column and used as the basis for cleanup + delta measurement.
 const SUITE_MARKER = `attr-daily-test-${randomUUID()}`;
@@ -143,7 +146,7 @@ before(async () => {
   // Held for the whole run: this suite seeds every canonical attribution_source a few
   // hours back, which is a fresh row on the channels /channel-liveness reads as silent.
   await lockTableWrites("outcomes");
-  tmpRoot = await mkdtemp(join(tmpdir(), "attr-daily-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), ATTR_DAILY_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -178,7 +181,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, ATTR_DAILY_REGISTRY_DIR_PREFIX);
 });
 
 // Window summary fetch helper — reads the endpoint's 7-day window summary for delta measurement.
