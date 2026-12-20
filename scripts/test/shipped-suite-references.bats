@@ -18,6 +18,7 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 # Tracked non-members a shipped test names on purpose; each reader skips where the path is absent.
 REPO_ONLY_PATHS='install.sh
 SECURITY.md
+CHANGELOG.md
 scripts/publish-release.sh
 ruff.toml
 mypy.ini

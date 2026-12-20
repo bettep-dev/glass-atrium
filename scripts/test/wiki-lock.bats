@@ -141,6 +141,60 @@ CRIT
   [ "${status}" -eq 0 ]
 }
 
+# get_lock_move_release CHANGELOG — where the changelog files the move of the wiki lock out of /tmp:
+# `unreleased`, `newest` (the newest released version) or `older`; empty when the line is not found.
+get_lock_move_release() {
+  awk '
+    /^## \[/ {
+      unreleased = ($0 ~ /^## \[Unreleased\]/)
+      if (!unreleased) released++
+      next
+    }
+    /the wiki lock moved out of `\/tmp`/ {
+      if (unreleased) print "unreleased"
+      else if (released == 1) print "newest"
+      else print "older"
+      exit
+    }
+  ' "$1"
+}
+
+@test "the pre-upgrade /tmp check is still inside its one-release window" {
+  [[ -f "${GA}/CHANGELOG.md" ]] || skip "CHANGELOG.md absent (consumer install — the window is judged in the repository)"
+  local where
+  where="$(get_lock_move_release "${GA}/CHANGELOG.md")"
+  [[ -n "${where}" ]] || {
+    echo "CHANGELOG.md no longer holds the line on the wiki lock leaving /tmp; restore its wording or update this reader"
+    return 1
+  }
+  [[ "${where}" != older ]] || {
+    echo "the release that moved the wiki lock out of /tmp is no longer the newest: delete LEGACY_LOCK_ROOT,"
+    echo "legacy_lock_path and legacy_lock_held from scripts/wiki-lock.sh, and the pre-upgrade cases here"
+    return 1
+  }
+}
+
+@test "the window reader tells an unreleased move, the newest release and an older one apart" {
+  local log="${BATS_TEST_TMPDIR}/CHANGELOG.md" row want
+  local move='- The launchd job logs and the wiki lock moved out of `/tmp` into the'
+  for row in "unreleased" "newest" "older" "absent"; do
+    {
+      printf '# Changelog\n\n## [Unreleased]\n\n- something else\n'
+      [[ "${row}" != unreleased ]] || printf '%s\n' "${move}"
+      printf '\n## [2.0.0] - 2027-01-01\n\n- a line\n'
+      [[ "${row}" != newest ]] || printf '%s\n' "${move}"
+      printf '\n## [1.9.0] - 2026-12-01\n\n- a line\n'
+      [[ "${row}" != older ]] || printf '%s\n' "${move}"
+    } >"${log}"
+    want="${row}"
+    [[ "${row}" != absent ]] || want=""
+    [[ "$(get_lock_move_release "${log}")" == "${want}" ]] || {
+      echo "${row}: read as '$(get_lock_move_release "${log}")'"
+      return 1
+    }
+  done
+}
+
 @test "a live pre-upgrade lock in /tmp owned by this user still excludes a new holder" {
   sleep 30 &
   live_pid=$!
