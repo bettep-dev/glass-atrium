@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# DF-6 regression: a pre-verify INFRA failure (verifier timeout / CLI-missing /
+# A pre-verify INFRA failure (verifier timeout / CLI-missing /
 # non-zero exit) must NOT be recorded as a terminal quality reject. Recording it
 # as 'rejected' carries the GENERATOR rationale, which classify_failure_rationale
 # reads as a quality verdict → the consecutive_reject kill streak advances on an
 # infra OUTAGE, fossilizing healthy agents. The fix routes infra failures to
 # 'pending' (re-verified next cycle); only a genuine verifier verdict rejects.
 #
-# AC (plan DF-6): a simulated timeout leaves the row pending; reject streak
+# What the rows hold: a simulated timeout leaves the row pending; reject streak
 # unchanged. Interacts with the quota classifier (_pg_push_autoagent_cycle
 # ._aggregate) — that path is independent and kept intact.
 #
@@ -118,7 +118,7 @@ class TestInfraFailureLeavesStreakUnchanged(unittest.TestCase):
         self.assertEqual(dc.consecutive_reject_count(_LABEL, rows), 2)
 
     def test_regression_would_advance_if_recorded_as_reject(self) -> None:
-        # Contrast (the DF-6 bug shape): had the infra outage been recorded as
+        # Contrast (the shape of the bug): had the infra outage been recorded as
         # 'rejected' with the generator rationale, the streak would count all 3 —
         # this pins WHY routing to pending matters.
         rows = [

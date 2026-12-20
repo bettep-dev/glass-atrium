@@ -3,7 +3,7 @@ canary file's bytes as the hook reads it, and the sha256 of a text and of a text
 elsewhere. Text and bytes in, values out: the canary files are read and written in
 daemon_cycle.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """

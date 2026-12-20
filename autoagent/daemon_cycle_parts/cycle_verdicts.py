@@ -4,7 +4,7 @@ the verdict table, the streak over a run of labels, and the listing of the horiz
 reports by date. The label of one date, which classifies a rationale, the reading of a report's
 rows and every PG read or write stay in daemon_cycle.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on an
+daemon_cycle.py re-exports every name here. Stdlib only, so it imports on an
 install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
 of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
 """

@@ -4,7 +4,7 @@ file's path, the files present, one file's bytes as the hook would accept them, 
 entries by name through a descriptor on the directory. A fault is one WARN line under the calling
 stage's area; no PG access lives here.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The data root comes from
+daemon_cycle.py imports the names it calls from here. The data root comes from
 `ga_paths` in hooks/, which daemon_cycle.py puts on sys.path before it imports any part; imported
 by itself, this part needs the hooks directory there. Nothing here reads a daemon_cycle global: a
 test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. Writing a

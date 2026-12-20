@@ -3,7 +3,7 @@ the cycle date, and the whole days from it to the cycle date. Both fail open —
 applied row or an unreadable date gives 0 days, so a missing history never raises the
 regression alert; the read failure goes to stderr.
 
-Split out of daemon_cycle.py, which imports `_days_since_last_applied` from here. The PG names
+daemon_cycle.py imports `_days_since_last_applied` from here. The PG names
 are read through `pg_access` by attribute at call time, so a test's patch of
 `daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. Tests replace

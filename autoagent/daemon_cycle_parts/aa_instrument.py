@@ -5,7 +5,7 @@ extended window extended: its key, its read and its write. The extension read ra
 fault; a write fault is one WARN line from the row writer, and the next cycle retries. A
 reference file that is absent or unreadable gives no reference reading (INFO or WARN).
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The trial-ledger names
+daemon_cycle.py imports the names it calls from here. The trial-ledger names
 are read through `pg_access` by attribute at call time, so a test's patch of
 `daemon_cycle.pg_access.X` reaches this part. Like aa_ledger.py, it imports `_outcome_signal`
 from hooks/, and like aa_void.py `ga_paths`; daemon_cycle.py puts hooks/ on sys.path before it

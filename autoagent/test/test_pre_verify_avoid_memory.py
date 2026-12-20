@@ -1,4 +1,4 @@
-"""Behavioral tests for the optimizer-side avoid-memory block (SkillOpt R2).
+"""Behavioral tests for the optimizer-side avoid-memory block.
 
 ``daemon_cycle.generate_consolidated_proposal`` now prepends this agent's recent
 pre_verify-FAILED diff shapes into the generation prompt so the generator learns

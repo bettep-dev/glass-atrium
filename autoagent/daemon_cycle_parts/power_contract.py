@@ -3,7 +3,7 @@ census loop event carries, the statement that reads the latest design effect of 
 agent and metric key, the labels of the two information-only readings, and the zeroed count of
 every verdict that a cycle report starts from.
 
-Split out of daemon_cycle.py, which imports both names from here; cycle_records.py reads the
+daemon_cycle.py imports both names from here; cycle_records.py reads the
 zeroed count for the report's default. Stdlib only, so it imports on an install's python3 3.9.
 Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the
 code that stays in daemon_cycle.py.

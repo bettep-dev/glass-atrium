@@ -3,7 +3,7 @@ A/A when a roster canary does not hold its text, the void row in the trial ledge
 void record that holds the A/A while the ledger has not taken the row. A fault is one WARN line
 under the A/A stage's area.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The trial-ledger names
+daemon_cycle.py imports the names it calls from here. The trial-ledger names
 are read through `pg_access` by attribute at call time, so a test's patch of
 `daemon_cycle.pg_access.X` reaches this part. The data root comes from `ga_paths` in hooks/, which
 daemon_cycle.py puts on sys.path before it imports any part; imported by itself, this part needs

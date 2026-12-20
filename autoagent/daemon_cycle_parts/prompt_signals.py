@@ -3,7 +3,7 @@ per signal, and under it the signal's evidence — its metric key, the confirmat
 the floor-half baseline, and the machine facts of the triggering spawns, newest first up to a
 limit. Every value passes through `_neutralize_field` on its way into the prompt.
 
-Split out of daemon_cycle.py, which imports the names it calls from here; the read of the
+daemon_cycle.py imports the names it calls from here; the read of the
 evidence stays there. Stdlib and sibling parts only at run time (the evidence types of
 hooks/_outcome_signal.py are imported for type checking alone), so it imports on an install's
 python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`

@@ -9,7 +9,7 @@ here, and a test replaces it on that part. A test that needs these values under 
 loads this module fresh as well as daemon_cycle
 (test_py_consumer_data_seam.py → _load_daemon_cycle).
 
-Split out of daemon_cycle.py. Stdlib only, so it imports on an install's python3 3.9.
+A part of daemon_cycle.py. Stdlib only, so it imports on an install's python3 3.9.
 """
 
 from __future__ import annotations

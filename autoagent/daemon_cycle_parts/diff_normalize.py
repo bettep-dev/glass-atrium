@@ -2,7 +2,7 @@
 stripped, a headerless fragment anchored inside an editable region or appended to it, hunk counts
 recounted, and a replace-shaped fragment that would lose its removal refused with a named line.
 
-Split out of daemon_cycle.py, which imports the function from here. The steps it composes live
+daemon_cycle.py imports the function from here. The steps it composes live
 in diff_text.py and markdown_anchor.py, the refusal line in removal_evidence.py. Nothing here
 reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays
 in daemon_cycle.py.

@@ -4,7 +4,7 @@ invalidated A/A start, and the row writes (the shadow rows with the power pass c
 row, the decision and the start). A read raises on a PG fault; a write says in its docstring
 whether its fault is raised, returned or one WARN line.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. The trial-ledger names
+daemon_cycle.py imports the names it calls from here. The trial-ledger names
 are read through `pg_access` by attribute at call time, so a test's patch of
 `daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py, and no function

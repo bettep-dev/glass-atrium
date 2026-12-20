@@ -4,7 +4,7 @@ stale (a context line that drifted, or an apply that fails), and the re-derivati
 diff's added lines against the current file. The apply check runs git and writes one temporary
 patch file; nothing here touches PG.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. Stdlib and sibling
+daemon_cycle.py imports the names it calls from here. Stdlib and sibling
 parts only. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches
 only the code that stays in daemon_cycle.py. Tests replace `_proposal_diff_is_stale` and
 `_rederive_diff_against_file` on daemon_cycle; their caller stays there and reads that binding.

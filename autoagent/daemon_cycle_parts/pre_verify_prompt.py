@@ -2,7 +2,7 @@
 heading blocks under a bound, the directive each unresolved or empty axis gets in place of an
 excerpt, and the injected turn-budget text for a budget-family patch.
 
-Split out of daemon_cycle.py, which imports the builder from here; the prompt template and the
+daemon_cycle.py imports the builder from here; the prompt template and the
 empty-file directive live in pre_verify_text.py, the file resolution in verify_files.py and the
 budget text in budget_excerpt.py. The two rule files come from paths.py: a test that points
 the builder at another rules file replaces `GLOBAL_RULES_FILE` on this module. Nothing here
