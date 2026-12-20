@@ -1367,6 +1367,83 @@ class SotSelfRefreshTest(_LoaderCase):
         pricing_loader._reset_for_tests()
         self.assertNotIn("claude-foobar-9-9", pricing_loader.load_pricing(path)["models"])
 
+    def test_refreshed_copy_supplies_prices_and_nothing_else(self):
+        # Everything that says where the loader reads or writes, how long the
+        # overlay lives and when the file counts as stale stays the tracked
+        # file's; the copy brings its models, stamp and fallback only.
+        path = self._local_path(age_days=30)
+        with open(path, encoding="utf-8") as fh:
+            tracked = json.load(fh)
+        copy = self._fetched_doc(
+            overlay_cache_path="pricing.json",
+            overlay_ttl_hours=99999,
+            stale_after_days=99999,
+            remote_sources=[
+                {
+                    "name": "litellm",
+                    "url": _LITELLM_REMOTE_URL,
+                    "format": "litellm",
+                    "timeout_seconds": 300,
+                }
+            ],
+        )
+        copy["models"]["claude-zeta-1"] = dict(_FABLE_RATE)
+        copy["fallback_model"] = "claude-zeta-1"
+        copy_path = self._refreshed_path(path)
+        os.makedirs(os.path.dirname(copy_path))
+        with open(copy_path, "w", encoding="utf-8") as fh:
+            json.dump(copy, fh)
+        doc = pricing_loader.load_pricing(path)
+        for field in ("models", "last_verified", "fallback_model"):
+            with self.subTest(field=field):
+                self.assertEqual(doc[field], copy[field])
+        for field in sorted(set(tracked) - {"models", "last_verified", "fallback_model"}):
+            with self.subTest(field=field):
+                self.assertEqual(doc[field], tracked[field])
+        self.assertEqual(
+            pricing_loader._get_overlay_path(doc, path), self._overlay_path(path)
+        )
+
+    def test_fetched_copy_cannot_move_the_overlay_write(self):
+        # A fetched own-repo doc that names another overlay file is adopted for
+        # its prices; the overlay rate that the next source supplies is still
+        # written where the tracked file says, and the file the fetched doc
+        # named keeps its bytes.
+        path = self._local_path(age_days=30)
+        named = os.path.join(os.path.dirname(path), "named-by-the-fetched-doc.json")
+        with open(named, "w", encoding="utf-8") as fh:
+            fh.write("untouched\n")
+        fetched = self._fetched_doc(
+            row=False, overlay_cache_path="named-by-the-fetched-doc.json"
+        )
+        with mock.patch.object(
+            pricing_loader,
+            "_fetch_remote_doc",
+            side_effect=_fetch_dispatch(
+                own_repo=fetched, litellm=RemoteResolutionTest._remote_doc()
+            ),
+        ), redirect_stderr(io.StringIO()):
+            first = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+        self.assertEqual(first["source"], "litellm")
+        self.assertTrue(first["refreshed"])
+        # A later process: the refreshed copy is in use, and another model's
+        # rate goes to the overlay again.
+        pricing_loader._reset_for_tests()
+        with mock.patch.object(
+            pricing_loader,
+            "_fetch_remote_doc",
+            side_effect=_fetch_dispatch(
+                own_repo=fetched,
+                litellm=RemoteResolutionTest._remote_doc(key="claude-quux-2-2"),
+            ),
+        ), redirect_stderr(io.StringIO()):
+            second = pricing_loader.rate_for("claude-quux-2-2", sot_path=path)
+        self.assertEqual(second["source"], "litellm")
+        self.assertEqual(self._read_bytes(named), b"untouched\n")
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
+            overlay = json.load(fh)
+        self.assertEqual(sorted(overlay), ["claude-foobar-9-9", "claude-quux-2-2"])
+
     def test_refreshed_copy_not_newer_than_tracked_is_ignored_quietly(self):
         # A tracked update that caught up with (or passed) the copy wins.
         path = self._local_path(age_days=0)

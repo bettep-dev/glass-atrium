@@ -392,6 +392,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- A refreshed pricing copy fetched from the project's own repository supplies
+  prices only (`models`, `last_verified`, `fallback_model`). Where the rate
+  overlay is written, how long it lives, which sources are fetched and when
+  the file counts as stale are always read from the installed
+  `hooks/pricing.json`, so a fetched document cannot move any of them
+  (`hooks/lib/pricing_loader.py`).
 - The workflow gate's read of a plan document from the monitor takes no
   setting from a curl config file, goes through no proxy, and reads its address
   as an address whatever it starts with. A `WORKFLOW_GATE_MONITOR_URL` override
