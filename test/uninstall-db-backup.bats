@@ -65,7 +65,7 @@ run_drop() {
     ' _ "${GA}"
 }
 
-@test "T1: dump ok -> BOTH DBs dumped non-empty, BOTH dropped, dump precedes drop per DB" {
+@test "dump ok -> BOTH DBs dumped non-empty, BOTH dropped, dump precedes drop per DB" {
   run_drop
   [[ "${status}" -eq 0 ]]
   # a non-empty pre-uninstall dump landed for main AND shadow
@@ -82,7 +82,7 @@ run_drop() {
   [[ "$(sed -n '4p' "${SANDBOX}/order")" == "drop" ]]
 }
 
-@test "T2: main-DB dump fails -> main NOT dropped (preserved), shadow dumped + dropped, exit 0" {
+@test "main-DB dump fails -> main NOT dropped (preserved), shadow dumped + dropped, exit 0" {
   # pg_dump: shadow → non-empty dump ok; main → hard fail, no file written
   cat >"${STUB_BIN}/pg_dump" <<'STUB'
 #!/bin/bash
@@ -107,7 +107,7 @@ STUB
   [[ -n "$(find "${BACKUPS}" -name 'claude_oss_e2e_shadow-pre-uninstall-*.dump' -size +0c 2>/dev/null)" ]]
 }
 
-@test "T3: dump yields an EMPTY file -> drop skipped for that DB (both preserved), exit 0" {
+@test "dump yields an EMPTY file -> drop skipped for that DB (both preserved), exit 0" {
   # pg_dump exits 0 but leaves an EMPTY file at -f → the non-empty gate must trip
   cat >"${STUB_BIN}/pg_dump" <<'STUB'
 #!/bin/bash
@@ -125,7 +125,7 @@ STUB
   [[ ! -e "${SANDBOX}/dropdb-args" ]]
 }
 
-@test "T4: dropdb absent -> advisory skip unchanged, no dump attempted, exit 0" {
+@test "dropdb absent -> advisory skip unchanged, no dump attempted, exit 0" {
   # curated PATH of STUB_BIN ONLY so dropdb is unresolvable on EVERY host (a
   # usrmerged Linux /bin→/usr/bin would otherwise re-expose a real dropdb —
   # oss-db-setup.bats precedent). bash must resolve for env's exec; the
@@ -150,7 +150,7 @@ STUB
   [[ -z "$(find "${BACKUPS}" -name '*.dump' 2>/dev/null)" ]]
 }
 
-@test "T5: absent DB -> skips both dump and drop silently (--if-exists semantics preserved)" {
+@test "absent DB -> skips both dump and drop silently (--if-exists semantics preserved)" {
   # existence probe: shadow exists, main absent
   cat >"${STUB_BIN}/psql" <<'STUB'
 #!/bin/bash
@@ -174,7 +174,7 @@ STUB
 # and its two siblings together. See test/lib/stat-mode.bash.
 load 'lib/stat-mode'
 
-@test "AC-C7 pre-drop dumps and the dir created for them are owner-only (0700 / 0600)" {
+@test "pre-drop dumps and the dir created for them are owner-only (0700 / 0600)" {
   local dump dir_mode dump_mode
   # These dumps are the ONLY copy of a database this function then drops, so a
   # world-readable dump is the whole database readable by every local account.
@@ -201,7 +201,7 @@ load 'lib/stat-mode'
   }
 }
 
-@test "AC-C7 the creation mask is RESTORED when drop_databases returns" {
+@test "the creation mask is RESTORED when drop_databases returns" {
   local probe="${SANDBOX}/post-drop-probe" mode
   # The 077 scope is process-global, and drop_databases is called from the uninstall
   # engine mid-run: a leaked mask silently makes every file the REST of the uninstall
@@ -237,7 +237,7 @@ load 'lib/stat-mode'
 @test "AC-C7b the creation mask is RESTORED when the backup dir cannot be created" {
   local blocker="${SANDBOX}/not-a-dir" probe="${SANDBOX}/mkdir-fail-probe" mode
   # The mkdir-failure arm returns EARLY, ahead of the restore that closes the function,
-  # so it carries a restore of its own — and AC-C7 cannot speak for it: that probe only
+  # so it carries a restore of its own — and the owner-only row cannot speak for it: that probe only
   # ever walks the success path, so deleting this arm's restore leaves every other
   # assertion in this file green. A regular file standing in for the parent makes
   # `mkdir -p` fail on both platforms (ENOTDIR), which is the one way to reach the early

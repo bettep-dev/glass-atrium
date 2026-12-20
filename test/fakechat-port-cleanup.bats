@@ -144,7 +144,7 @@ _boot_ga() {
 # Section A — fakechat_free_port unit (lib sourced standalone)
 # ======================================================================================
 
-@test "A1(reap): frees the lsof port owner + its descendants + the port-keyed helper, NO broad kill" {
+@test "reap: frees the lsof port owner + its descendants + the port-keyed helper, NO broad kill" {
   stub_lsof_byport
   stub_pgrep_byport
   export GA_LSOF_8787="1111" GA_PGREP_P_1111="3333" GA_PGREP_HELP_8787="2222"
@@ -163,7 +163,7 @@ _boot_ga() {
   refute_rec 'lsof -iTCP:8788'
 }
 
-@test "A2(port-scoped): freeing 8787 NEVER signals a session, listener or helper on another fakechat port" {
+@test "port-scoped: freeing 8787 NEVER signals a session, listener or helper on another fakechat port" {
   # another fakechat session (claude 9999) + its bun listener on 8788 (8888) + its helper (7777) are live.
   stub_lsof_byport
   stub_pgrep_byport
@@ -187,7 +187,7 @@ _boot_ga() {
   refute_rec 'pkill'            # NO broad reap
 }
 
-@test "A3(invalid-port): a non-integer / out-of-range port is a no-op, never signals" {
+@test "invalid-port: a non-integer / out-of-range port is a no-op, never signals" {
   stub_lsof_byport
   run fakechat_free_port "not-a-port"
   [[ "${status}" -eq 0 ]] || {
@@ -205,7 +205,7 @@ _boot_ga() {
   [[ "${output}" == *"invalid port"* ]]
 }
 
-@test "A4(already-free): no listener + no helper → already-free log, no signal" {
+@test "already-free: no listener + no helper → already-free log, no signal" {
   stub_lsof_byport
   stub_pgrep_byport
   # GA_LSOF_8787 / GA_PGREP_HELP_8787 unset → owner + helper both empty.
@@ -218,7 +218,7 @@ _boot_ga() {
   refute_rec 'kill'
 }
 
-@test "A5(race-closer): a SO_REUSEADDR re-binder still holding the port after settle is SIGKILLed" {
+@test "race-closer: a SO_REUSEADDR re-binder still holding the port after settle is SIGKILLed" {
   stub_lsof_byport
   stub_pgrep_byport
   export GA_LSOF_8787="5555" GA_LSOF_STICKY=1 # the port stays held across re-probes
@@ -236,7 +236,7 @@ _boot_ga() {
 # Section B — kill_daemon_tmux_sessions integration (teardown caller of fakechat_free_port)
 # ======================================================================================
 
-@test "B1(dry-run): DRY_RUN skips the port-free entirely (report-only, no signal)" {
+@test "dry-run: DRY_RUN skips the port-free entirely (report-only, no signal)" {
   _boot_ga
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux_absent_sessions
@@ -253,7 +253,7 @@ _boot_ga() {
   refute_rec 'lsof' # the whole teardown short-circuits before any probe
 }
 
-@test "B2(sandbox): a sandbox target skips the port-free (ports are per-host, not per-HOME)" {
+@test "sandbox: a sandbox target skips the port-free (ports are per-host, not per-HOME)" {
   _boot_ga
   is_sandbox_target() { printf 'yes\n'; }
   stub_tmux_absent_sessions
@@ -269,7 +269,7 @@ _boot_ga() {
   refute_rec 'lsof'
 }
 
-@test "B3(both-ports): frees BOTH the autoagent (8787) and wiki (8788) fakechat ports" {
+@test "both-ports: frees BOTH the autoagent (8787) and wiki (8788) fakechat ports" {
   _boot_ga
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux_absent_sessions
@@ -289,7 +289,7 @@ _boot_ga() {
   grep -qF 'kill -TERM 8001' "${REC}"
 }
 
-@test "B4(config-invalid): a CONFIGURED-invalid port falls back to the literal default, NEVER dies" {
+@test "config-invalid: a CONFIGURED-invalid port falls back to the literal default, NEVER dies" {
   _boot_ga
   is_sandbox_target() { printf 'no\n'; }
   stub_tmux_absent_sessions

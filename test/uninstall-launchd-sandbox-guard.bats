@@ -19,10 +19,10 @@
 # Hermetic strategy (mirrors uninstall-db-backup.bats): source the REAL engine
 # and call unload_launchd_jobs directly under the entry point's strict mode,
 # with a PATH-prepended launchctl stub that RECORDS args (the real gui/$UID
-# domain is unreachable even on a RED run). T1/T3 additionally stub `rm` as a
+# domain is unreachable even on a RED run). The two real-HOME rows additionally stub `rm` as a
 # record-only safety belt — those arms run with the REAL HOME, so a failed
 # guard must never be able to delete the authoring machine's deployed plists.
-# T2 deliberately keeps the real rm (targets live only inside the fake HOME)
+# The fake-HOME row deliberately keeps the real rm (targets live only inside the fake HOME)
 # so the decoy-plist-survives assertion stays falsifiable.
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
@@ -47,7 +47,7 @@ teardown() {
   if ga_guard_path "${SANDBOX:-}"; then rm -rf -- "${SANDBOX:?}"; fi
 }
 
-# record-only rm stub (T1/T3 red-run safety belt — never deletes anything)
+# record-only rm stub (red-run safety belt of the two real-HOME rows — never deletes anything)
 stub_rm() {
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"%s/rm-args"\nexit 0\n' \
     "${SANDBOX}" >"${STUB_BIN}/rm"
@@ -68,7 +68,7 @@ run_unload() {
     ' _ "${GA}"
 }
 
-@test "T1: GA_TARGET_HOME seam (real HOME) -> whole teardown skipped, bootout NOT called" {
+@test "GA_TARGET_HOME seam (real HOME) -> whole teardown skipped, bootout NOT called" {
   stub_rm
   run_unload GA_TARGET_HOME="${TARGET}"
   [[ "${status}" -eq 0 ]]
@@ -82,7 +82,7 @@ run_unload() {
   [[ "${output}" != *"tearing down"* ]]
 }
 
-@test "T2: fake-HOME sandbox (GA_TARGET_HOME unset) -> skipped, decoy plist survives" {
+@test "fake-HOME sandbox (GA_TARGET_HOME unset) -> skipped, decoy plist survives" {
   # decoy in the FAKE home's LaunchAgents: a failed guard would rm it (real rm
   # is intentionally left on PATH — every deletion target lives in the sandbox)
   mkdir -p "${FAKEHOME}/Library/LaunchAgents"
@@ -95,7 +95,7 @@ run_unload() {
   [[ -e "${FAKEHOME}/Library/LaunchAgents/com.glass-atrium.monitor.plist" ]]
 }
 
-@test "T3: real HOME, no override -> guard does NOT trip, all 8 active and retired labels booted out" {
+@test "real HOME, no override -> guard does NOT trip, all 8 active and retired labels booted out" {
   # applicability: this arm needs the bats host itself to be a REAL home
   # (HOME == passwd-db home) — a containerized runner with divergent HOME would
   # trip the guard BY DESIGN. Resolve the passwd home the same dual-tool way.

@@ -1,21 +1,21 @@
 #!/usr/bin/env bats
-# reconcile-backup-dir.sh — the report-only reconciler (ADR-10).
+# reconcile-backup-dir.sh — the report-only reconciler.
 #
-# ADR-6 leaves a backup-path disagreement STANDING rather than resolving it silently, so
+# The resolver leaves a backup-path disagreement STANDING rather than resolving it silently, so
 # something has to tell the operator what the split is and what their two moves are. This
 # suite pins that report and, above everything else, pins that the reconciler MOVES
 # NOTHING: every shape asserts the sandbox file set is byte-identical across the run, so a
 # mv/cp/rm/mkdir introduced anywhere in the script reds the suite regardless of which
 # branch it lands on.
 #
-# Shapes (AC-C9):
+# Shapes:
 #   1 the resolver writes where the dumps are and no value is being ignored -> rc 0
 #   2 a declared value the resolver declined                                -> rc != 0
 #   2b a declared value that WON while the dumps stayed behind (silent split) -> rc != 0
 #   3 no [paths].backup_dir key at all                                      -> rc 0
 #   4 the key declared with an EMPTY value                                  -> rc != 0
 #
-# Shape 4 is the contract-consistency one: ADR-6 classifies it as case 5 and WARNs, so a
+# Shape 4 is the contract-consistency one: the resolver classifies it as its case 5 and WARNs, so a
 # reconciler that reports it as "(not declared)" and exits 0 contradicts the resolver on
 # the one surface an operator is told to run.
 #
@@ -117,7 +117,7 @@ assert_untouched() {
   }
 }
 
-@test "AC-C9(1) the resolver writes where the dumps are -> report, rc 0, nothing touched" {
+@test "the resolver writes where the dumps are -> report, rc 0, nothing touched" {
   local before
   seed_dumps "${DEFAULT_DIR}" 2
   write_config "${DEFAULT_DIR}"
@@ -132,7 +132,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(2) a declined value -> both paths, both censuses, two options, rc != 0" {
+@test "a declined value -> both paths, both censuses, two options, rc != 0" {
   local before
   # ADR-6 case 4: absolute, elsewhere, directory ABSENT, dumps already at the default.
   seed_dumps "${DEFAULT_DIR}" 3
@@ -161,7 +161,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(2b) a value that WON while the dumps stayed behind -> rc != 0, nothing touched" {
+@test "a value that WON while the dumps stayed behind -> rc != 0, nothing touched" {
   local before
   # The silent split: the configured directory EXISTS, so ADR-6 adopts it and the config
   # agrees with the resolved value — while every dump sits at the default.
@@ -182,7 +182,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(3) no [paths].backup_dir key -> report, rc 0, nothing touched" {
+@test "no [paths].backup_dir key -> report, rc 0, nothing touched" {
   local before
   seed_dumps "${DEFAULT_DIR}" 1
   write_config
@@ -197,7 +197,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(4) the key declared EMPTY -> reported as declared, rc != 0, nothing touched" {
+@test "the key declared EMPTY -> reported as declared, rc != 0, nothing touched" {
   local before
   # ADR-6 case 5: the key is present with an empty value, so the resolver declines it and
   # WARNs. The reconciler is where that WARN points, so it must not read as an absent key.
@@ -231,7 +231,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(5) a SYMLINKED declaration the resolver honours is not reported as a mismatch" {
+@test "a SYMLINKED declaration the resolver honours is not reported as a mismatch" {
   local before
   # The canonical comparison has a deliberate link here because otherwise it is pinned
   # only by an accident of the platform: macOS `mktemp -d` hands back /var/... for
@@ -262,7 +262,7 @@ assert_untouched() {
   assert_untouched "${before}"
 }
 
-@test "AC-C9(6) a library without atrium_canonical_config_path dies with the named exit" {
+@test "a library without atrium_canonical_config_path dies with the named exit" {
   # The seam lets an OLDER library reach this script, and every report line below the
   # guard calls this function — so an unguarded absence surfaces as `command not found`
   # from wherever the ERR trap happens to fire, which is the generic shell failure the

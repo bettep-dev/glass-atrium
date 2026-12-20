@@ -1,25 +1,24 @@
 #!/usr/bin/env bats
-# Update-state engine coverage (design C FINAL wave) — the E5 review flagged these
-# three as MISSING:
-#   T24  capture_install_baseline — the base@install hash baseline AND the NEW
+# Update-state engine coverage. Three parts of the engine are covered here:
+#   - capture_install_baseline — the base@install hash baseline AND the NEW
 #        base-content STORE (the region TEXT a real 3-way merge needs; the hash
 #        manifest alone cannot supply it). Asserts the store is seeded basename-keyed
 #        under <state-dir>/base-agents/ (the editable_merge.base_store_dir layout that
 #        load_base_text CONSUMES), and that re-capturing after a body change re-seeds
 #        it (hash changes — never a stale base anchor).
-#   T26  teardown_update_state — the baseline (recovery state) is KEPT unless
+#   - teardown_update_state — the baseline (recovery state) is KEPT unless
 #        --purge-config, and no other file under the state dir is touched.
-#   T27  doctor section-9 — the update-system advisory carries no daemon-pause line;
+#   - doctor section-9 — the update-system advisory carries no daemon-pause line;
 #        writer serialization is the apply-lock alone, so there is no flag to report.
 #
 # Isolation strategy (two seams, both hermetic):
-#   * T24/T26 drive SOURCED engine functions (capture_install_baseline /
+#   * the capture and teardown rows drive SOURCED engine functions (capture_install_baseline /
 #     teardown_update_state are NOT passthrough subcommands). To keep the lib's
 #     `readonly GA_ROOT` from leaking between tests, each call runs in a CLEAN
 #     subprocess (run-engine.sh) that sources + ga_init_env's fresh — the same
 #     subprocess-isolation philosophy as install-prune.bats, and it keeps the
 #     strict-mode ERR trap OUT of the Bats shell (sourced only inside the child).
-#   * T27 drives the real `glass-atrium doctor` passthrough (run_doctor IS reachable
+#   * the doctor row drives the real `glass-atrium doctor` passthrough (run_doctor IS reachable
 #     there), sandboxed via the GA_* / ATRIUM_* env overrides.
 # Every path uses mktemp -d + teardown rm -rf — NEVER the live ~/.claude or the real
 # ~/.glass-atrium/.update-state.
@@ -66,7 +65,7 @@ setup() {
   export EBATS_PURGE="false" # per-test override for PURGE_CONFIG
 
   # Skip 3 assertion-IRRELEVANT heavy doctor sections via the existing test-mode seams.
-  # T27 asserts ONLY §9 advisory lines — never §8 manifest / auth self-test / §reports.
+  # the doctor row asserts ONLY §9 advisory lines — never §8 manifest / auth self-test / §reports.
   mkdir -p "${SANDBOX}/bin" "${SANDBOX}/empty-reports"
   cat >"${SANDBOX}/bin/claude" <<'SH'
 #!/bin/bash
@@ -120,9 +119,9 @@ file_hash() {
   printf '%s\n' "${out%% *}"
 }
 
-# === T24 — capture_install_baseline base-content store ======================
+# === capture_install_baseline base-content store ======================
 
-@test "T24: capture_install_baseline seeds the hash baseline AND the base-content store" {
+@test "capture_install_baseline seeds the hash baseline AND the base-content store" {
   printf 'AGENT BODY dev-x v1\n' >"${GA_SANDBOX}/agents/dev-x.md"
   mkdir -p "${GA_SANDBOX}/agents/sub"
   printf 'AGENT BODY nested v1\n' >"${GA_SANDBOX}/agents/sub/dev-z.md"
@@ -144,7 +143,7 @@ file_hash() {
   [[ "$(cat "${STATE}/base-agents/dev-z.md")" == "AGENT BODY nested v1" ]]
 }
 
-@test "T24: re-capturing over a differing existing entry is REFUSED (live surface never re-seeds base)" {
+@test "re-capturing over a differing existing entry is REFUSED (live surface never re-seeds base)" {
   printf 'V1 body\n' >"${GA_SANDBOX}/agents/dev-x.md"
   write_manifest "agents/dev-x.md"
 
@@ -165,7 +164,7 @@ file_hash() {
   [[ "${output}" == *"REFUSED"* ]] && [[ "${output}" == *"1 existing entries refused"* ]]
 }
 
-@test "T24: dry-run skips base@install capture entirely (no baseline, no store)" {
+@test "dry-run skips base@install capture entirely (no baseline, no store)" {
   printf 'V1\n' >"${GA_SANDBOX}/agents/dev-x.md"
   write_manifest "agents/dev-x.md"
   export EBATS_DRY="true"
@@ -177,7 +176,7 @@ file_hash() {
   [[ ! -d "${STATE}/base-agents" ]]
 }
 
-@test "T24: a missing manifest agent source is counted + advisory, capture still succeeds" {
+@test "a missing manifest agent source is counted + advisory, capture still succeeds" {
   printf 'present body\n' >"${GA_SANDBOX}/agents/present.md"
   # agents/ghost.md is in the manifest but has NO source file on disk
   write_manifest "agents/present.md" "agents/ghost.md"
@@ -189,9 +188,9 @@ file_hash() {
   [[ ! -e "${STATE}/base-agents/ghost.md" ]] # the absent source is degraded, never faked
 }
 
-# === T26 — teardown_update_state (uninstall non-symlink state) ==============
+# === teardown_update_state (uninstall non-symlink state) ==============
 
-@test "T26: teardown keeps the base@install baseline by default (no --purge-config)" {
+@test "teardown keeps the base@install baseline by default (no --purge-config)" {
   printf '{"version":"1.0.0"}\n' >"${STATE}/baseline-manifest.json"
 
   run_engine teardown_update_state
@@ -201,7 +200,7 @@ file_hash() {
   [[ -f "${STATE}/baseline-manifest.json" ]]
 }
 
-@test "T26: teardown_update_state leaves every other update-state file in place" {
+@test "teardown_update_state leaves every other update-state file in place" {
   printf '{"version":"1.0.0"}\n' >"${STATE}/baseline-manifest.json"
   printf 'unrelated\n' >"${STATE}/stray-runtime-state"
 
@@ -211,9 +210,9 @@ file_hash() {
     && [[ "${output}" != *"pause"* ]]
 }
 
-# === T27 — doctor section-9 carries no daemon-pause line =====================
+# === doctor section-9 carries no daemon-pause line =====================
 
-@test "T27: doctor section-9 reports the baseline and no daemon-pause line" {
+@test "doctor section-9 reports the baseline and no daemon-pause line" {
   write_manifest "agents/dev-x.md"
   load 'lib/remote-run-stub'
   mkdir -p "${SANDBOX}/doctor-root"
