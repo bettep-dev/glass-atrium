@@ -838,7 +838,11 @@ def arm_time_limit(raw):
     # The pass ends itself at its time limit: the timer's default action stops the process, in a
     # pattern match too, and the caller reads the status. A def, called first thing in the dispatch
     # block below: a reader that takes this text up to the module-level `try:` gets definitions only.
+    # The default action and an unblocked signal are set here, not assumed: a process started by a
+    # parent that ignores or blocks the timer's signal inherits that, and the timer would do nothing.
     try:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         signal.setitimer(signal.ITIMER_REAL, float(raw))
     except (AttributeError, OSError, ValueError):
         pass
@@ -1295,7 +1299,11 @@ def arm_time_limit(raw):
     # pattern match too, with nothing printed, and the caller names the pass that was not evaluated.
     # A def, called first thing in the dispatch block at the end: the suites that take this text up
     # to the module-level `try:` (workflow-gate-completion-channel.bats) get definitions only.
+    # The default action and an unblocked signal are set here, not assumed: a process started by a
+    # parent that ignores or blocks the timer's signal inherits that, and the timer would do nothing.
     try:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
         signal.setitimer(signal.ITIMER_REAL, float(raw))
     except (AttributeError, OSError, ValueError):
         pass

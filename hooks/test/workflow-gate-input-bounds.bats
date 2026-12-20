@@ -292,6 +292,48 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})
   }
 }
 
+# Starts the hook from a parent that both ignores and blocks the timer's signal, as some runners
+# and job wrappers do; a child inherits both. $1 is the script file, the rest are settings.
+run_hook_script_file_deaf_parent() {
+  local file="$1"
+  shift
+  python3 -I -S -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    script = fh.read()
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    json.dump({"tool_name": "Workflow", "tool_input": {"script": script}}, fh)
+' "${file}" "${BATS_TEST_TMPDIR}/payload.json"
+  # shellcheck disable=SC2016  # the child shell expands its own positional parameters
+  run run_with_deadline 60 env "$@" python3 -I -S -c '
+import os, signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+os.execvp("bash", ["bash", "-c", "bash \"$1\" <\"$2\" 2>&1", "_", sys.argv[1], sys.argv[2]])
+' "${HOOK_SH}" "${BATS_TEST_TMPDIR}/payload.json"
+}
+
+@test "limit: both passes are ended at their limit when the parent ignores and blocks the timer signal" {
+  python3 -I -S -c '
+import sys
+head, out = sys.argv[1], sys.argv[2]
+line = "agent(\"glass-atrium-qa-code-reviewer\", { model: \"opus\", goal: \"judge one more\" })\n"
+open(out, "w", encoding="utf-8").write(head + line * (2000000 // len(line)))
+' "${DECL_TEAM}
+${DEV_BODY}
+" "${BATS_TEST_TMPDIR}/long.js"
+  run_hook_script_file_deaf_parent "${BATS_TEST_TMPDIR}/long.js" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${output:0:300}" >&2; return 1; }
+  [[ "${output}" == *"WFG-VERDICT-FAILOPEN: verdict helper passed its 0.001s time limit"* ]] || {
+    echo "the verdict pass was not ended: ${output:0:400}" >&2
+    return 1
+  }
+  [[ "${output}" == *"WFG-HELPER-TIMEOUT: the spawn-model scan passed its 0.001s time limit"* ]] || {
+    echo "the scan was not ended: ${output:0:400}" >&2
+    return 1
+  }
+}
+
 @test "limit: a setting that is not a usable number keeps the default, so the script is evaluated" {
   local value
   for value in banana 0 0.0 00 -1 1e3 50 99 100 7.1234 " 5" "5 " "0x10" ""; do
