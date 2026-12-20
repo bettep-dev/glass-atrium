@@ -248,7 +248,7 @@ from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinne
     PowerCheck,
     GuardrailDesignEffects,
     ArmCount as ArmCount,
-    TrialArms,
+    TrialArms as TrialArms,
     Look,
     LookAccrual,
     StartedTrial,
@@ -273,8 +273,8 @@ from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned a
     AaStart,
     AaWindow,
     AaCriterion,
-    ToolUseReading,
-    AaLook,
+    ToolUseReading as ToolUseReading,
+    AaLook as AaLook,
     AaRestart,
     InstallRefusedError,
 )
@@ -292,7 +292,6 @@ from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned a
     get_trial_key as get_trial_key,
     _get_stage,
     get_look_payload,
-    _get_pooled_z,
     _get_reached_looks,
     _get_look_decision,
     _get_recorded_harm_stop,
@@ -468,8 +467,9 @@ from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned 
     _get_aa_window,
     get_aa_balance_criterion,
     get_aa_delivery_criterion,
-    _get_aa_look,
     _get_validity_void,
+    get_aa_looks,
+    get_aa_engine_criterion,
 )
 from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
     _get_carried_crossings,
@@ -6914,98 +6914,6 @@ def _get_aa_arm_criteria(
         "delivery": get_aa_delivery_criterion(armed),
         "engine": get_aa_engine_criterion(looks),
     }
-
-
-def get_aa_looks(
-    armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, *, tool_budget: int
-) -> list[AaLook]:
-    """The roster's settled spawns fed the engine as one trial, a look at each LOOK_FRACTIONS share
-    in start order; primary = budget_overage per spawn, tool_use half included."""
-    settled = sorted(
-        (
-            item
-            for items in armed.values()
-            for item in items
-            if not is_pending(item.spawn, now)
-        ),
-        key=lambda item: (item.spawn.started_at, item.spawn.agent_id),
-    )
-    if not settled:
-        return []
-    return [
-        _get_aa_look(settled[: math.ceil(fraction * len(settled))], tool_budget)
-        for fraction in lib_access.trial_design.LOOK_FRACTIONS
-    ]
-
-
-def get_aa_engine_criterion(
-    looks: Sequence[AaLook] | None, *, design_effect: float = 1.0
-) -> AaCriterion:
-    """The engine fed the A/A as a trial: fails on a win or a harm stop; pending-arms without looks.
-
-    Win: a look's pooled z at or above its boundary. Harm stop: a rate guardrail whose
-    treatment rate reaches its minimum detectable fold rise over control, or a tool_use
-    reading whose shift reaches its minimum detectable shift (trial_design).
-    """
-    if not looks:
-        return AaCriterion(AA.VERDICT.PENDING_ARMS, {"looks": 0})
-    boundaries = lib_access.trial_design.get_boundaries()
-    wins = [
-        number
-        for number, (look, boundary) in enumerate(zip(looks, boundaries), start=1)
-        if (z := _get_pooled_z(look.arms)) is not None and z >= boundary
-    ]
-    harms = sorted(
-        {
-            name
-            for look in looks
-            for name, arms in look.guardrails.items()
-            if _is_harm_stop(arms, design_effect)
-        }
-        | {
-            AA.TOOL_USE_GUARDRAIL
-            for look in looks
-            if _is_tool_use_harm_stop(look.tool_use, design_effect)
-        }
-    )
-    return AaCriterion(
-        AA.VERDICT.FAIL if wins or harms else AA.VERDICT.PASS,
-        {"looks": len(looks), "win_looks": wins, "harm_stops": harms},
-    )
-
-
-def _is_harm_stop(arms: TrialArms, design_effect: float) -> bool:
-    control, treatment = arms
-    per_arm = min(control.units, treatment.units)
-    if per_arm < 1:
-        return False
-    base_rate = control.events / control.units
-    try:
-        fold = lib_access.trial_design.get_rate_harm(
-            base_rate, per_arm, design_effect=design_effect
-        )
-    except ValueError:  # a control rate of 0 or 1 has no fold rise
-        return False
-    return treatment.events / treatment.units >= fold * base_rate
-
-
-def _is_tool_use_harm_stop(
-    reading: ToolUseReading | None, design_effect: float
-) -> bool:
-    """Overage-primary: shift ≥ harm, upward only; two-sided: |shift| ≥ harm."""
-    if reading is None:
-        return False
-    try:
-        harm = lib_access.trial_design.get_tool_use_harm(
-            reading.sd,
-            reading.per_arm,
-            is_overage_primary=reading.is_overage_primary,
-            design_effect=design_effect,
-        )
-    except ValueError:  # a zero sd has no harm value, as a rate of 0 or 1 has none
-        return False
-    shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
-    return shift >= harm
 
 
 # -- Applied-proposal discharge (link-keyed) ---------------------------------
