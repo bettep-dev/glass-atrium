@@ -335,6 +335,10 @@ export interface ImprovementProposalRow {
   classification: string; // 'apply' | 'reject'
   haiku_status: string | null;
   reviewed_at: string | null; // ISO8601
+  // The actor behind the row's current status, one token of the closed set declared at
+  // monitor/prisma/schema.prisma -> AutoagentProposal. Independent of reviewed_at: a row a
+  // machine step moved carries an actor and no instant.
+  reviewed_by: string | null;
   cost_guard_state: string | null;
   // Pre-verify chain provenance (DB → API → FE). pre_verify_axes is JSONB
   // { c1..c4: bool } — `unknown` to force an FE type guard at the render site.
