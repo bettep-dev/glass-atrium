@@ -46,6 +46,10 @@ fi
 #   Best-effort resolver — its failure is absorbed into the '' degrade described above.
 monitor_port="$(hook_monitor_port || true)"
 MONITOR_URL="${SCOPE_DRIFT_MONITOR_URL:-http://127.0.0.1:${monitor_port}/api/clauded-docs}"
+# An address in neither accepted shape (lib/hook-utils.sh) is read from nowhere: the plan leg then
+# has no plan to compare against and stays silent, as with a monitor that is down.
+# shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+hook_monitor_url_is_local "${MONITOR_URL}" || MONITOR_URL=""
 CURL_TIMEOUT="${SCOPE_DRIFT_CURL_TIMEOUT:-2}"
 
 # The comparison predicate + the `[SCOPE]` declaration parsers live in lib/ so this hook and the
@@ -300,6 +304,7 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   if ! command -v curl >/dev/null 2>&1; then
     exit 0
   fi
+  [[ -n "${MONITOR_URL}" ]] || exit 0
 
   # file_path absent → no per-file matching → skip the API call.
   [[ -z "${FILE_PATH}" ]] && exit 0
@@ -331,8 +336,8 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   #    route's page maximum. Each row's stage is re-checked: a server ignoring the filter returns
   #    every stage. Exactly one binds — several are other lanes' plans. --max-time enforced.
   PLAN_LIST_JSON=""
-  PLAN_LIST_JSON="$(curl -sf --max-time "${CURL_TIMEOUT}" \
-    "${MONITOR_URL}?doc_status=implementing&limit=200" 2>/dev/null || true)"
+  PLAN_LIST_JSON="$(hook_monitor_curl -sf --max-time "${CURL_TIMEOUT}" \
+    -- "${MONITOR_URL}?doc_status=implementing&limit=200" 2>/dev/null || true)"
   [[ -z "${PLAN_LIST_JSON}" ]] && exit 0
 
   PLAN_ID=""
@@ -347,7 +352,7 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
 
   # 2. GET-by-id → format + body. Separate --max-time (double-call worst-case <5s).
   PLAN_DOC_JSON=""
-  PLAN_DOC_JSON="$(curl -sf --max-time "${CURL_TIMEOUT}" "${MONITOR_URL}/${PLAN_ID}" 2>/dev/null || true)"
+  PLAN_DOC_JSON="$(hook_monitor_curl -sf --max-time "${CURL_TIMEOUT}" -- "${MONITOR_URL}/${PLAN_ID}" 2>/dev/null || true)"
   [[ -z "${PLAN_DOC_JSON}" ]] && exit 0
 
   PLAN_BODY=""
