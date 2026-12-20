@@ -1818,7 +1818,7 @@
     "hooks/test/python-isolation.bats": "96324fb167496b2179a173f4d13262ce0e307c922cfeb3dcea547e3e086119e5",
     "hooks/test/queue-listener.bats": "1c59e01d7d4656c55e873a9907b17a13114668b7d29c7eb868803625ae8a9fb1",
     "hooks/test/queue-session.bats": "d041b2903cca52487920be1540eeefdfee1a3b6def284320962d1ff454e5cf3f",
-    "hooks/test/queue-turn-end-check.bats": "1bde09452af17600f0bebaf22ab95d138ba6f11b63a0664e4cc23da2f27ba467",
+    "hooks/test/queue-turn-end-check.bats": "8f1e2226cd221da14dd1422659bdda123d7ece6ae1769bd848aed9dcabce0eb4",
     "hooks/test/reply-language-resolver.bats": "e7580add3b561c10552873b2eb46fdeb8b67c975b0f3984afb3bef0d0e1af461",
     "hooks/test/schema-cap-authority-single-site.bats": "77166e09098522d9d43690fb87ae33cfa46a544bceced060f4a8bb181df77de7",
     "hooks/test/scope-match-decl-parse.bats": "c33fc5e6e82c5115a7cc78591e536ab8cc7204c7cdb49a5f137c83d5008673f2",
