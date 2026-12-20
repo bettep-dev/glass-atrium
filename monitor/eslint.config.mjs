@@ -32,7 +32,6 @@ const WINDOW_GLOBALS = {
 	// plain scripts in public/src/data
 	HealthModel: ["data/health-model.js"],
 	TOKEN_RATES: PRICING,
-	TOKEN_RATES_DEFAULT_MODEL: PRICING,
 	TOKEN_CATEGORY_RATES: PRICING,
 	getTokenRate: PRICING,
 	UI: ["ui.jsx"],

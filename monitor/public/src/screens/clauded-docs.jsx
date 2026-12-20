@@ -1595,7 +1595,6 @@ function DocListCardCD({
 											<GroupMembersRowsCD
 												folderId={row.folder_id}
 												representativeId={row.id}
-												memberCount={memberCount}
 												onReorder={onReorder}
 												isSearchMode={isSearchMode}
 												commonFormat={commonFormat}
@@ -2718,7 +2717,6 @@ function DocMetaPanelCD({
 			{doc.supersedes_id != null && (
 				<PredecessorPanelCD
 					predecessorId={doc.supersedes_id}
-					currentDoc={doc}
 					onNavigate={onNavigate}
 				/>
 			)}

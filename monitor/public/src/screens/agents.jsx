@@ -1456,7 +1456,7 @@ function AgentDetailDrawer({
             <a className="btn ghost sm self-start" href="#improvement">Open in Learning</a>
           </AgentDrawerSection>
           <AgentDrawerSection id={IDS.DRAWER_SECTION.recent} title="Recent">
-            <AgentRecentActivitySection recentState={recentState} days={days} onRetry={onRetry}/>
+            <AgentRecentActivitySection recentState={recentState} onRetry={onRetry}/>
           </AgentDrawerSection>
         </Stack>
       )}

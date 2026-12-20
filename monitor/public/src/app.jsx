@@ -15,8 +15,7 @@ import { ScreenImprovement } from "./screens/improvement.js";
 import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
-import { ScreenQueue } from "./screens/queue.js";
-import { QueueNav } from "./screens/queue.js";
+import { ScreenQueue, QueueNav } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
