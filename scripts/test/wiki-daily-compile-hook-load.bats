@@ -738,6 +738,29 @@ load_ancestor_walk() {
   grep -qE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=1-----$' "${STUB_PROMPT_DUMP}"
 }
 
+@test "the spending ceiling follows the raws in the call, not the ones left for the next run" {
+  make_sandbox
+  local n
+  # twelve raws of about 59 KB: the prompt bound takes ten of them, two wait for the next run
+  for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    seed_raw "raw-${n}.md"
+    # shellcheck disable=SC2046  # one printf argument per number
+    printf 'raw line of filler text %04d\n' $(seq 1 2100) >>"${RAW_DIR}/raw-${n}.md"
+  done
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+
+  local in_call
+  in_call="$(grep -cE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=[0-9]+-----$' "${STUB_PROMPT_DUMP}")"
+  [ "${in_call}" -gt 5 ] && [ "${in_call}" -lt 12 ] || { echo "raws in the call: ${in_call}"; return 1; }
+  # $0.10 a raw in the call
+  [ "$(argv_value_after '--max-budget-usd')" = "$(awk -v n="${in_call}" 'BEGIN { printf "%.2f", n * 0.10 }')" ] || {
+    echo "ceiling $(argv_value_after '--max-budget-usd') for ${in_call} raws in the call"
+    return 1
+  }
+}
+
 @test "a batch too large for one argument reaches the model whole, on stdin" {
   make_sandbox
   local base
