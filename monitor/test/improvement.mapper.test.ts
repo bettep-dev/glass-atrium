@@ -41,6 +41,7 @@ function makeRow(overrides: Record<string, unknown> = {}): Parameters<typeof row
     status: "applied",
     cost_guard_state: null,
     reviewed_at: null,
+    reviewed_by: null,
     rationale: null,
     pre_verify_rationale: null,
     pre_verify_axes: null,
@@ -68,6 +69,20 @@ test("rowToProposalSummary: 5 provenance fields populated → all present on out
   assert.deepStrictEqual(out.pre_verify_axes, { c1: true, c2: true, c3: true, c4: true });
   assert.strictEqual(out.pre_verify_status, "passed");
   assert.strictEqual(out.pre_verify_passed, true);
+});
+
+test("rowToProposalSummary: the status actor reaches the output with or without a verdict instant", () => {
+  const reviewed = rowToProposalSummary(
+    makeRow({ reviewed_at: new Date("2026-05-19T03:04:05.000Z"), reviewed_by: "monitor-user" }),
+  );
+  assert.strictEqual(reviewed.reviewed_at, "2026-05-19T03:04:05.000Z");
+  assert.strictEqual(reviewed.reviewed_by, "monitor-user");
+
+  const drained = rowToProposalSummary(makeRow({ reviewed_by: "daemon-apply-drain" }));
+  assert.strictEqual(drained.reviewed_at, null, "a machine-moved row has no verdict instant");
+  assert.strictEqual(drained.reviewed_by, "daemon-apply-drain", "and still names who moved it");
+
+  assert.strictEqual(rowToProposalSummary(makeRow()).reviewed_by, null, "no actor stays null");
 });
 
 test("rowToProposalSummary: 5 provenance fields null → null pass-through (no drop)", () => {

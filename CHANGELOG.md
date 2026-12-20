@@ -61,6 +61,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the screen id (`#outcomes?q=timeout&result=fail&page=3`), so a reload, Back
   and a bookmark return to the same view. Defaults are left out, and a value
   the screen does not accept reads as its default (`monitor/design.md` §12.13).
+- The monitor's Learning page shows who set a proposal's status: the proposal
+  drawer gains a "Status set by" line (you, the automatic apply, a clean-up
+  step and so on), also for a proposal a machine step moved without a review
+  time. `GET /api/improvement` carries it as `reviewed_by` on each proposal.
 
 ### Changed
 

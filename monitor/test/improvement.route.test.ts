@@ -23,7 +23,6 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
 
@@ -1280,37 +1279,72 @@ test("POST approve: a record that cannot be written → 500 { status: 'apply_err
   }
 });
 
-// Source-contract assertion over the route's own SQL.
-const ROUTE_SRC_DIR = fileURLToPath(new URL("../src/server/improvement/", import.meta.url));
-const ROUTE_SRC = [
-  fileURLToPath(new URL("../src/server/routes/improvement.ts", import.meta.url)),
-  ...readdirSync(ROUTE_SRC_DIR)
-    .filter((name) => name.endsWith(".ts"))
-    .sort()
-    .map((name) => path.join(ROUTE_SRC_DIR, name)),
-]
-  .map((file) => readFileSync(file, "utf8"))
-  .join("\n");
-
-// Every SELECT ... FROM core.autoagent_proposals in the route, narrowed to the
-// tightest SELECT preceding each FROM so one projection never swallows its neighbour.
-function proposalProjections(src: string): string[] {
-  return src
-    .split("FROM core.autoagent_proposals")
-    .slice(0, -1)
-    .map((before) => before.slice(before.lastIndexOf("SELECT")))
-    .filter((sql) => sql.startsWith("SELECT"));
-}
-
-test("every proposal projection selecting the verdict instant selects its actor beside it", () => {
-  const withInstant = proposalProjections(ROUTE_SRC).filter((sql) => /\breviewed_at\b/.test(sql));
-  assert.ok(withInstant.length > 0, "the route still projects reviewed_at somewhere");
-
-  for (const sql of withInstant) {
-    assert.match(
-      sql,
-      /\breviewed_by\b/,
-      `a projection carries the instant without the actor:\n${sql}`,
+// Who set a proposal's status reaches both proposal feeds, beside the verdict instant and
+// without one. A one-agent registry fixture scopes every surface to this test's two rows.
+test("GET /api/improvement: each proposal row names the actor behind its status, with or without a verdict instant", async () => {
+  const prisma = getPrisma();
+  const agent = `__test_status_actor_${process.pid}__`;
+  const registryPath = path.join(stubDir, "agent-registry.json");
+  writeFileSync(registryPath, JSON.stringify({ agents: { [agent]: { domains: ["test"] } } }), "utf8");
+  const priorRegistryPath = process.env.AGENT_REGISTRY_PATH;
+  process.env.AGENT_REGISTRY_PATH = registryPath;
+  resetAgentRegistryCache();
+  const insert = async (
+    tier: "user" | "auto",
+    status: "pending" | "applied",
+    reviewedAt: Date | null,
+    reviewedBy: string,
+  ): Promise<number> => {
+    const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
+      INSERT INTO core.autoagent_proposals
+        (cycle_date, pattern_label, target_file, target_agent, classification,
+         approval_tier, status, pre_verify_passed, reviewed_at, reviewed_by,
+         source_file, source_file_mtime)
+      VALUES
+        (CURRENT_DATE, ${agent}, ${`/__test__/status-actor-${tier}.md`}, ${agent},
+         'apply'::core."ProposalClassification", CAST(${tier} AS core."ApprovalTier"),
+         CAST(${status} AS core."ProposalStatus"), TRUE, ${reviewedAt}, ${reviewedBy},
+         '/__test__/source.md', 0)
+      RETURNING id
+    `;
+    const inserted = rows[0];
+    assert.ok(inserted !== undefined, "fixture insert returned a row");
+    return Number(inserted.id);
+  };
+  const appliedAt = new Date("2026-05-19T03:04:05.000Z");
+  try {
+    const id = {
+      // a row a machine step left waiting: an actor, no verdict instant
+      waiting: await insert("user", "pending", null, "daemon-cycle-parked-guard"),
+      // a row the apply flip settled: both
+      applied: await insert("auto", "applied", appliedAt, "daemon-apply-flip"),
+    };
+    const res = await app.inject({ method: "GET", url: "/api/improvement?limit=50" });
+    assert.strictEqual(res.statusCode, 200);
+    type ProvenanceRow = { id: number; reviewed_at: string | null; reviewed_by: string | null };
+    const body = res.json() as { proposals: ProvenanceRow[]; actionable_proposals: ProvenanceRow[] };
+    const buildProvenanceById = (rows: ProvenanceRow[]): Record<number, [string | null, string | null]> =>
+      Object.fromEntries(rows.map((p) => [p.id, [p.reviewed_at, p.reviewed_by]]));
+    assert.deepStrictEqual(
+      buildProvenanceById(body.proposals),
+      {
+        [id.waiting]: [null, "daemon-cycle-parked-guard"],
+        [id.applied]: [appliedAt.toISOString(), "daemon-apply-flip"],
+      },
+      "proposals[] carries the instant and the actor",
     );
+    assert.deepStrictEqual(
+      buildProvenanceById(body.actionable_proposals),
+      { [id.waiting]: [null, "daemon-cycle-parked-guard"] },
+      "the Awaiting approval feed carries them too",
+    );
+  } finally {
+    await prisma.$executeRaw`DELETE FROM core.autoagent_proposals WHERE target_agent = ${agent}`;
+    if (priorRegistryPath === undefined) {
+      delete process.env.AGENT_REGISTRY_PATH;
+    } else {
+      process.env.AGENT_REGISTRY_PATH = priorRegistryPath;
+    }
+    resetAgentRegistryCache();
   }
 });

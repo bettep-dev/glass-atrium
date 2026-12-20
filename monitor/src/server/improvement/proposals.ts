@@ -128,6 +128,7 @@ export function rowToProposalSummary(row: ProposalListDbRow): ImprovementProposa
     classification: row.classification,
     haiku_status: row.haiku_status,
     reviewed_at: row.reviewed_at === null ? null : row.reviewed_at.toISOString(),
+    reviewed_by: row.reviewed_by,
     cost_guard_state: row.cost_guard_state,
     // Provenance — snake_case PG → camelCase TS. pre_verify_axes preserved as
     // Prisma.JsonValue (no JSON.stringify; FE handles render).
