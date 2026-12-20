@@ -11,9 +11,9 @@ const execFileAsync = promisify(execFile);
 
 // Resolves scripts/update.sh — git-free recovery entry. --restore-agents <cycle-id> rolls
 // every file the cycle holds a before-image for back to it and acquires the shared
-// .apply-lock itself, so this route does NOT double-lock. Fixed home-dir path, never
-// request-derived → not a shell-injection / SSRF surface. ATRIUM_UPDATE_SCRIPT is a
-// server-startup test seam (process-env, never request-derived).
+// .apply-lock itself, so the Restore route (routes/improvement.ts) takes no lock of its own.
+// Fixed home-dir path, never request-derived → not a shell-injection / SSRF surface.
+// ATRIUM_UPDATE_SCRIPT is a server-startup test seam (process-env, never request-derived).
 function resolveRestoreScript(): string {
   const override = process.env.ATRIUM_UPDATE_SCRIPT;
   if (typeof override === "string" && override.length > 0) {
