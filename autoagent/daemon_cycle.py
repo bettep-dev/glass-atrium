@@ -584,6 +584,12 @@ from daemon_cycle_parts.candidate_status import (  # noqa: E402 — hooks and sc
     resolve_floor_terminalization,
     consecutive_reject_count,
 )
+from daemon_cycle_parts.gate_events import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _emit_gate_loop_event,
+    _warn_pattern_skip,
+    _warn_floor_fail_skip,
+    _send_power_verdict,
+)
 from daemon_cycle_parts.loop_events import emit_loop_events  # noqa: E402 — hooks and scripts dirs pinned above
 
 # Parts that read pg_access are imported here, after it, for the reason given above.
@@ -4965,20 +4971,6 @@ def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> Pow
     return PowerResult(counts, passes, windows)
 
 
-def _warn_floor_fail_skip(
-    pattern: Pattern, reason: str, event_ts: str, *, skip_loop_emit: bool
-) -> None:
-    """A floor-failing keyed pattern's named stale-pattern-skip, carrying PAIR_FAIL_EVAL."""
-    _warn_pattern_skip(
-        pattern.agent,
-        pattern.raw_line,
-        event_ts,
-        eval_result=PAIR_FAIL_EVAL,
-        reason=reason,
-        skip_loop_emit=skip_loop_emit,
-    )
-
-
 def _get_pattern_power_verdict(
     pattern: Pattern, inputs: PowerInputs | None, windows: PairWindows
 ) -> tuple[str | None, str, PowerPass | None]:
@@ -5247,17 +5239,6 @@ def _get_power_detail(floor: FloorResult, check: PowerCheck, method_b: WindowCou
         f"{units.projected:.0f} units in {trial_design.HORIZON_DAYS} d vs required "
         f"{required_label}; {POWER.LABEL.METHOD_B} {method_b.events}/{method_b.spawns}"
     )
-
-
-def _send_power_verdict(
-    pattern: Pattern, verdict: str, detail: str, event_ts: str, *, skip_loop_emit: bool
-) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: power check — agent={pattern.agent} key={pattern.metric_key}: "
-        f"{verdict} — {detail}; status unchanged\n"
-    )
-    if not skip_loop_emit:
-        _emit_gate_loop_event(pattern.agent, event_ts, POWER.CHECK_EVAL_PREFIX + verdict)
 
 
 SHADOW = SimpleNamespace(
@@ -7026,61 +7007,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def _warn_pattern_skip(
-    agent: str,
-    signature: str,
-    event_ts: str,
-    *,
-    eval_result: str,
-    reason: str,
-    skip_loop_emit: bool = False,
-) -> None:
-    """Skipped/snoozed pattern → stderr WARN + loop-event emit, never silent.
-
-    Same observability contract as _warn_roster_mismatch (Precondition
-    Loud-Fail): eval_result rows in core.autoagent_loop_events surface the drop
-    to the monitor; the stderr line carries the recompute / streak detail.
-    skip_loop_emit (no-write cycle) keeps the WARN and writes no loop event.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: pattern {eval_result} — agent={agent} "
-        f"({signature[:80]!r}): {reason}\n"
-    )
-    if not skip_loop_emit:
-        _emit_gate_loop_event(agent, event_ts, eval_result)
-
-
-def _emit_gate_loop_event(
-    agent: str,
-    event_ts: str,
-    eval_result: str,
-    *,
-    event_subject: str | None = None,
-) -> None:
-    """Shared loop-event envelope for the pattern-gate observability helpers.
-
-    Lives once so a schema change to core.autoagent_loop_events cannot land on the
-    skip path and miss the fail-open path.
-
-    event_subject: None = census class, keyed per (day, agent, cause); a subject =
-    verdict class for a writer verdict cause — the writer refuses either mismatch.
-    """
-    loop_emit._invoke_pg_helper(
-        {
-            "op": "write_autoagent_loop_event",
-            "args": {
-                "event_ts": event_ts,
-                "agent": agent[:64],  # varchar(64) guard — mirrors the aggregator
-                "eval_result": eval_result,
-                "changes_added": 0,
-                "changes_removed": 0,
-                "rice": None,
-                "subject": event_subject,
-            },
-        }
-    )
 
 
 # -- Applied-proposal discharge (link-keyed) ---------------------------------
