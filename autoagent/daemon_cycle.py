@@ -44,7 +44,7 @@ from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
+from typing import Literal, NamedTuple, TypeVar
 
 # -- Constants --------------------------------------------------------------
 
@@ -111,7 +111,7 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     get_tool_budget,
     is_floor_half as is_floor_half,
     is_metric_event as is_metric_event,
-    is_pending,
+    is_pending as is_pending,
     is_task_overrun as is_task_overrun,
 )
 
@@ -406,7 +406,7 @@ from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned
     NON_AUTO_FIXABLE_REASON,
     REVERTED_SNOOZE_REASON,
     APPLY_CAP_REASON_TEMPLATE,
-    PAIR_FAIL_EVAL,
+    PAIR_FAIL_EVAL as PAIR_FAIL_EVAL,
     NO_METRIC_KEY_EVAL,
     NO_METRIC_KEY_REASON,
 )
@@ -529,9 +529,6 @@ from daemon_cycle_parts.applied_edit import (  # noqa: E402 — hooks and script
 # after the .claude→.glass-atrium data migration.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
 
-if TYPE_CHECKING:
-    from _outcome_signal import PatternEvidence
-
 # PG outcome lookback window — PG is the single sink, so 90 days yields enough
 # history to sample 100+ rows per agent (cost: WHERE record_ts > now()-N index
 # scan on agent_ts_idx).
@@ -585,6 +582,7 @@ from daemon_cycle_parts.look_counts import (  # noqa: E402 — hooks and scripts
     _read_look_spawns,
     _get_look_count,
     _get_look_z,
+    _get_settled_spawns,
 )
 from daemon_cycle_parts.roster_intake import (  # noqa: E402 — hooks and scripts dirs pinned above
     _agent_roster,
@@ -613,6 +611,10 @@ from daemon_cycle_parts.gate_events import (  # noqa: E402 — hooks and scripts
     _warn_floor_fail_skip,
     _send_power_verdict,
 )
+from daemon_cycle_parts.pair_reads import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _fetch_pattern_evidence,
+    drop_pair_failing_patterns,
+)
 from daemon_cycle_parts.pattern_discharge import (  # noqa: E402 — hooks and scripts dirs pinned above
     get_pattern_rows_by_agent,
     discharge_applied_patterns,
@@ -632,6 +634,7 @@ from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts d
     _write_instrument_verdict,
     _write_aa_row,
     _write_aa_design_effects,
+    _write_aa_start,
 )
 from daemon_cycle_parts.canary_files import (  # noqa: E402 — hooks dir pinned above
     CANARY,
@@ -2130,19 +2133,6 @@ def _run_haiku_with_retry(
 
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
 GENERATOR_INPUT_VERSION = "gen-inputs-2"
-
-
-def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
-    """The agent's per-key evidence over today's pair windows; None = unavailable.
-
-    Fail-open like the pre-verify memory: intake already failed closed on the floor, and
-    a missing evidence read only thins the prompt.
-    """
-    if not pg_access.HAS_PG_PATTERN_READ:
-        return None
-    windows = get_pair_windows(clock._get_utc_now())
-    # judged at the day anchor, the instant the intake re-check judged the floor at
-    return pg_access._pg_read_pattern_evidence(agent, windows, windows.end)
 
 
 # -- Diff normalization -----------------------------------------------------
@@ -4790,40 +4780,6 @@ def drop_non_auto_fixable_patterns(
     return kept
 
 
-def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Pattern]:
-    """Intake re-check: keep a keyed pattern only while its S2f pair passes (N49).
-
-    Reads the pair the aggregator's status sweep reads — the UTC-day windows of
-    get_pair_windows and the floors of read_pattern_floors — and, like it, evaluates pending
-    at the windows' end, the day anchor: on one UTC day both actors read identical windows
-    at one instant, so a no-SubagentStop spawn started within PENDING_GRACE before the anchor
-    is pending for both all day. Intake rows are 'identified', and the aggregator's
-    last_transition_at anchor gates only a 'dormant' row's re-entry, so no anchor
-    applies here either. A failing or unreadable pair skips the pattern this cycle
-    with a named reason (fail closed — an outage is never a pass); no status write,
-    the aggregator owns the move to 'dormant'.
-    """
-    if not patterns:
-        return patterns
-    windows = get_pair_windows(clock._get_utc_now())
-    evaluated_at = windows.end
-    floors = (
-        pg_access._pg_read_pattern_floors([agent], windows, evaluated_at) if pg_access.HAS_PG_PATTERN_READ else None
-    )
-    event_ts = evaluated_at.strftime("%Y-%m-%dT00:00:00.000Z")
-    kept: list[Pattern] = []
-    for pattern in patterns:
-        floor = None if floors is None else floors.get((agent, pattern.metric_key))
-        if floor is not None and floor.verdict == VERDICT_PASS:
-            kept.append(pattern)
-            continue
-        reason = _get_pair_skip_reason(pattern.metric_key, floor, windows.start.detection)
-        _warn_pattern_skip(
-            agent, pattern.raw_line, event_ts, eval_result=PAIR_FAIL_EVAL, reason=reason
-        )
-    return kept
-
-
 def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> PowerResult:
     """Intake power check: each floor-passing keyed pattern → one counted verdict.
 
@@ -5610,13 +5566,6 @@ def _get_look_accrual(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> Loo
     return LookAccrual(len(tasks), _get_aa_arms(settled, is_event), _get_look_z(settled, is_event))
 
 
-def _get_settled_spawns(counted: Sequence[ArmedSpawn]) -> list[ArmedSpawn]:
-    """The counted spawns with an outcome to read: one that may still be running has none yet
-    → in no arm, as get_aa_looks."""
-    now = clock._get_utc_now()
-    return [item for item in counted if not is_pending(item.spawn, now)]
-
-
 def run_trial_stage() -> frozenset[str]:
     """Judge each open live trial's stored rows, then write its canary from its committed
     pre-registration; its decisions are the aa-invalidated void, the foreign-hash void and the
@@ -5888,33 +5837,6 @@ def _start_aa_canaries(roster: frozenset[str]) -> None:
         return
     if latest is not None and not latest.is_closed:
         _put_aa_canaries(latest, roster)
-
-
-def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str, str] | None:
-    """Write the aa-start row → None; refused → (AA.REFUSAL reason, detail), nothing written."""
-    # keyed on the start it follows → of two racing starts only one lands
-    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
-    payload = {
-        "fingerprint": fingerprint,
-        "started_at": clock._get_utc_now().isoformat(),
-        "duration": AA.DURATION,
-    }
-    try:
-        landed = pg_access._pg_write_trial_ledger_row(
-            pg_access.TRIAL_LEDGER.EVENT.AA_START,
-            pg_access.TRIAL_LEDGER.ACTOR.AA,
-            payload,
-            dedupe_key=dedupe_key,
-        )
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return AA.REFUSAL.LEDGER_UNWRITABLE, _describe_fault(exc)
-    if landed != 1:
-        return AA.REFUSAL.ALREADY_OPEN, f"start key {dedupe_key} taken by a concurrent start"
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: A/A started ({dedupe_key}) on {len(fingerprint)} fingerprint "
-        "entries; each writing cycle evaluates it until its aa-result\n"
-    )
-    return None
 
 
 def _start_first_aa(agents_dir: Path) -> None:
