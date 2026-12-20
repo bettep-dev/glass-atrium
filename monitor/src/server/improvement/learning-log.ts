@@ -25,9 +25,7 @@ import {
   suppressionBucket,
 } from "./suppression-causes.js";
 
-// Orphan-table read row shapes. Decimal columns (jaccard_threshold / rice) are
-// cast ::float8 in SQL so Prisma raw maps them to plain `number` (not a
-// Prisma.Decimal object) — same numeric handling as confidence_observed.
+// Orphan-table read row shapes. None of them carries a decimal column.
 interface LearningLogDbRow {
   id: bigint;
   pattern_signature: string;
@@ -97,7 +95,7 @@ export async function loadLearningLog(
   limit: number,
   canonicalKeys: ReadonlyArray<string>,
 ): Promise<LearningLogResult> {
-  // T10 — registry-membership gate (columnRef default `agent`) applied
+  // Registry-membership gate (columnRef default `agent`) applied
   // CONSISTENTLY across total + status-distribution + list, so the KPI totals
   // agree with the registry-scoped list (a list-only gate would leave
   // total_patterns counting noise while the list shows registry-only). NULL-agent
@@ -196,7 +194,7 @@ export async function loadLearningLog(
       ORDER BY COALESCE(last_transition_at, last_updated) DESC, id DESC
       LIMIT ${limit}
     `,
-    // F5 — the same population WITHOUT the registry gate. The delta is the set
+    // The same population WITHOUT the registry gate. The delta is the set
     // the gate hides: a parked pattern whose agent left the registry still parks
     // that agent's loop, and reporting zero for it is the same class of lie the
     // rest of this field fixes. A scalar, so the hidden rows are counted without

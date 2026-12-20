@@ -675,6 +675,9 @@ async function handleApprove(
 
   // Infra-class failure (exit 2 bad-arg / 3 no-psql / 6 DB-update-fail / other).
   // The status was NOT flipped — surface the cause and let the user retry.
+  // Two codes of the script's contract end here because this route cannot cause them: 24
+  // (unknown --actor: the actor is REVIEW_ACTOR_OPERATOR, a fixed literal) and 30 (approve
+  // record not taken: the record is written right before the script starts).
   request.log.error(
     { ...logBase, stderr },
     "approve failed — daemon-apply infra error (status NOT flipped)",

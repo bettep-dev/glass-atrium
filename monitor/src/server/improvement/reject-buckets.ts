@@ -35,8 +35,8 @@ const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 // of silently inflating the quality count.
 const HAIKU_OK_LIKE = "ok%";
 
-// Reject lifecycle split. Tier is omitted for the same reason as the prose-only-add
-// count above — the split is tier-independent.
+// Reject lifecycle split. Tier is omitted, as in prose-only-add.ts → fetchProseOnlyAddRows:
+// the split is tier-independent.
 //   - CASE order is the contract: a superseded or parked-pattern row carries
 //     haiku_status 'ok', so the lifecycle arms must precede the quality arm or the
 //     mechanical rows book as quality rejects (the defect).

@@ -56,12 +56,11 @@ export async function loadImprovementStats(
   canonicalKeys: ReadonlyArray<string>,
 ): Promise<ImprovementStatsResult> {
   // Registry allowlist for THIS card's own tier_distribution query — separate
-  // from the main /api/improvement handler's windowed tierRows query (which T9
-  // already gates via buildProposalWhere). Bare fragment because this query
-  // carries NO WHERE at all today (unlike buildProposalWhere/
-  // buildActionableProposalWhere, which always have >=1 predicate to join
-  // against); wrap manually and omit entirely on an empty registry (fail-open —
-  // never emit a bare `WHERE`).
+  // from the main /api/improvement handler's windowed tierRows query (which
+  // buildProposalWhere gates). Bare fragment because this query has no other
+  // predicate (unlike buildProposalWhere/buildActionableProposalWhere, which
+  // always have >=1 predicate to join against): toBareWhere wraps it, and omits
+  // it entirely on an empty registry (fail-open — never emit a bare `WHERE`).
   const tierDistMembership = buildAgentMembershipFragment(canonicalKeys, Prisma.sql`target_agent`);
   const tierDistWhere = toBareWhere(tierDistMembership);
   const last7dWhere = Prisma.sql`WHERE cycle_date >= CURRENT_DATE - INTERVAL '7 days'`;
@@ -108,8 +107,8 @@ export async function loadImprovementStats(
       ${last7dOutcomeWhere}
         AND review_flag = TRUE
     `,
-    // zero-apply rate = cycles with zero APPLIED patches / total (the old
-    // "generation failure" framing was wrong — generation may have succeeded).
+    // zero-apply rate = cycles with zero APPLIED patches / total (a cycle that
+    // applied nothing may still have generated).
     // 3-way decomposition: generated⇔patches_count>0, applied⇔patches_apply_count>0;
     // the three buckets partition total_cycles exactly.
     prisma.$queryRaw<CycleCountRow[]>`
