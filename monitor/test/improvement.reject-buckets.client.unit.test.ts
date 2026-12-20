@@ -112,8 +112,6 @@ test("each bucket renders the server count it was given", () => {
   assert.equal(counts.Lifecycle, "2", "lifecycle rows were superseded, not judged");
 });
 
-// The discriminating case for a falsy guard: a measured zero is a real count, and
-// dropping it hides that a bucket was empty rather than absent.
 // design.md §5.3 / §12.8: each cause's definition opens from the board head's ⓘ, never from a hover-only title
 test("a cause chip carries no hover-only definition", () => {
   const titled: string[] = [];
@@ -128,6 +126,8 @@ test("a cause chip carries no hover-only definition", () => {
   assert.deepEqual(titled.filter((title) => /rejected on substance|Never judged|Superseded/.test(title)), []);
 });
 
+// The discriminating case for a falsy guard: a measured zero is a real count, and
+// dropping it hides that a bucket was empty rather than absent.
 test("a measured zero bucket still renders as zero", () => {
   const counts = readCounts(
     sandbox.RejectBucketSplitI({

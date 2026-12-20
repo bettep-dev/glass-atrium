@@ -1359,7 +1359,7 @@ test("PATCH .../group/:rootId/reorder: nonexistent/empty group rootId → 404 no
 
 // ── Numeric parameter hardening (M1/M3) — unsafe integers are 400 at the parser stage ─────────────
 // 2^53..2^63 would read a different row via parseInt float rounding (wrong-row), >2^63 would hit pg bigint
-// overflow (22003 → formerly a false 503) — all blocked by the parser.
+// overflow (22003, which is the caller's bad input and never a 503) — all blocked by the parser.
 
 const BIGINT_OVERFLOW_ID = "9223372036854775808"; // 2^63 (bigint max + 1)
 const FLOAT_ROUNDED_ID = "9007199254740993"; // 2^53 + 1 — parseInt → ...992
@@ -1413,7 +1413,7 @@ test("POST /api/clauded-docs — a nonexistent folder_id (FK 23503) is 400 inval
     html_body: makeHtmlBody("fk-taxonomy"),
     folder_id: missingFolderId,
   });
-  assert.strictEqual(status, 400, "FK violation → 400 (formerly a false 503)");
+  assert.strictEqual(status, 400, "FK violation → 400: bad input, not a 503");
   const errorBody = body as { error: string; reason?: string };
   assert.strictEqual(errorBody.error, "invalid_input");
   assert.ok(
