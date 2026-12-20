@@ -75,8 +75,9 @@ CONNECT = SimpleNamespace(ATTEMPTS=3, TIMEOUT_S=10)
 
 def get_seam_owner(name: str) -> ModuleType:
     """The module a test patches ``name`` on: ``daemon_cycle.pg_access`` for a name the guarded
-    PG imports bind there (on either leg), ``daemon_cycle.loop_emit`` for the loop-event helper
-    call, ``daemon_cycle_parts.parked_guard`` for the coverage read, else ``daemon_cycle`` itself.
+    PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
+    its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
+    ``daemon_cycle_parts.parked_guard`` for the coverage read, else ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
@@ -88,6 +89,9 @@ def get_seam_owner(name: str) -> ModuleType:
     if name in _PARKED_GUARD_SEAMS:
         parked_guard: ModuleType = sys.modules["daemon_cycle_parts.parked_guard"]
         return parked_guard
+    if name in dc.lib_access.__all__:
+        lib_access: ModuleType = dc.lib_access
+        return lib_access
     owner: ModuleType = dc.pg_access if name in dc.pg_access.__all__ else dc
     return owner
 

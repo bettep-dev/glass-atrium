@@ -850,7 +850,7 @@ class TrialDesignImportFailureTest(unittest.TestCase):
             "sys.path[:0] = sys.argv[1:]",
             "sys.modules['trial_design'] = None",
             "import daemon_cycle as dc",
-            "print(isinstance(dc._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
+            "print(isinstance(dc.lib_access._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
         )
     )
 
