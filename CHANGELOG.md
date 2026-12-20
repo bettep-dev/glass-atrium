@@ -275,6 +275,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
+- The researcher agent skips and reports a source whose own text contains the
+  raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
+  instead of being told to fix the file and write again (which would have
+  meant editing the source). `core-wiki-reference.md` now says what the gate
+  rejects: a missing envelope, text outside it, or the marker text inside it.
 - `scripts/generate-manifest.sh --check` exits 9, not 1, when the manifest's
   retired record is damaged (the `retired` key is absent or malformed, or a
   key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
