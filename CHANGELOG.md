@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- `glass-atrium doctor` reads the project settings of the directory it runs in
+  and names a `.claude/settings.json` or `settings.local.json` that can switch
+  the hooks off or redirect them. The session-start warning says the same but
+  cannot print when such a file has already switched the hooks off.
 - Linux hosts run the five background jobs as systemd user units and timers.
   Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
   automatically when `launchctl` is absent; see `scripts/daemon-README.md`.

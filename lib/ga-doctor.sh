@@ -1710,6 +1710,11 @@ run_doctor() {
   # shellcheck disable=SC2311
   python_env="$(_doctor_report_python_env)"
 
+  # 34. this directory's own Claude Code settings — registration kind B (report-only): its log line
+  #     only. The session-start hook prints the same findings, but a project file can switch that
+  #     hook off, or change the shell it runs under, before it prints; this read needs no session.
+  _doctor_report_project_settings
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -1994,6 +1999,42 @@ _doctor_report_queue_mcp() {
     while IFS= read -r line; do gaps=$((gaps + 1)); done <<<"${identity#*$'\n'}"
     log "  ok   : queue MCP ${name} registered in ${file}, its ${gaps} allow line(s) present"
   fi
+}
+
+# The project settings of the directory doctor runs in (CLAUDE_PROJECT_DIR when a session set it):
+# .claude/settings.json and .claude/settings.local.json, read by the hooks' own reader
+# (hooks/lib/project-settings-guard.sh → project_guard_read), so the doctor and the session-start
+# line report the same findings. Names only, never a value. No settings file there → no line.
+_doctor_report_project_settings() {
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items=""
+  if [[ ! -r "${lib}" ]]; then
+    log "  note : project settings: check skipped — ${lib} is not readable"
+    return 0
+  fi
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
+  source "${lib}"
+  dir="$(project_guard_dir)"
+  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0 # GA-ABSORB[benign]: a directory with no project settings has nothing to report
+  # the user's own settings directory is never a project's (the reader applies the same rule)
+  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
+  # shellcheck disable=SC2310  # the read's status is the verdict
+  if ! findings="$(project_guard_read "${dir}")"; then
+    log "  note : project settings: ${dir}/.claude holds a settings file python3 could not read — what it sets for the hooks is unknown"
+    return 0
+  fi
+  if [[ -z "${findings}" ]]; then
+    log "  ok   : project settings: ${dir}/.claude sets nothing that switches the hooks off or redirects them"
+    return 0
+  fi
+  while IFS=$'\t' read -r file kind name; do
+    case "${kind}" in
+      env) item="${file} env ${name}" ;;
+      *) item="${file} ${kind}" ;;
+    esac
+    items="${items:+${items}, }${item}"
+  done <<<"${findings}"
+  log "  note : project settings: ${dir}/.claude can switch Glass Atrium's hooks off or redirect them (${items})."
+  log "         A session started here may run without the hooks' warning: a file that switches hooks off, or sets the shell's search path or start-up file, takes effect before any hook runs. Review the file before you start a session in this directory."
 }
 
 # a shared switch that starts every project's .mcp.json server unasked lets a project server take the name
