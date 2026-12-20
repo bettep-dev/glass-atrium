@@ -11,6 +11,8 @@
 # BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
 # THE LIMIT (c): a helper that does run past its limit is ended by its own timer, and the hook says
 # which pass was not evaluated; a setting that is not a usable number keeps the default.
+# THE RECORD (d): a firing the gate could not evaluate is traced as unevaluated, never as a pass,
+# and the compliance rate leaves it out.
 #
 # Hermetic: a refused loopback port for the monitor, a trace log in the test's temp dir. The rows
 # that must not wait are bounded by the hooks' own run_with_deadline (stock macOS ships no timeout
@@ -356,4 +358,73 @@ ${DEV_BODY}" "WORKFLOW_GATE_HELPER_MAX_S=${value}"
     echo "${output:0:400}" >&2
     return 1
   }
+}
+
+# --- THE RECORD (d) ---------------------------------------------------------------
+
+last_verdict() {
+  tail -n 1 "${TRACE_LOG}" | tr '\t' '\n' | sed -n 's/^verdict=//p'
+}
+
+@test "record: a verdict pass ended at its limit is traced as unevaluated, not as a pass" {
+  run_hook "${DECL_TEAM}
+${DEV_BODY}" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(last_verdict)" == "unevaluated" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
+}
+
+@test "record: a verdict helper that crashes is traced as unevaluated, not as a pass" {
+  local shim_dir="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "${shim_dir}"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim_dir}/python3"
+  chmod +x "${shim_dir}/python3"
+  run_hook "pipeline(agent('glass-atrium-dev-shell'));" PATH="${shim_dir}:${PATH}"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(last_verdict)" == "unevaluated" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
+}
+
+@test "record: with no python3 at all the firing is traced as unevaluated, not as a pass" {
+  # Every executable of PATH but python3, so the only thing missing is the interpreter.
+  local farm="${BATS_TEST_TMPDIR}/farm" dir tool
+  mkdir -p "${farm}"
+  while IFS= read -r dir; do
+    [[ -d "${dir}" ]] || continue
+    for tool in "${dir}"/*; do
+      [[ -f "${tool}" && -x "${tool}" ]] || continue
+      [[ "${tool##*/}" != python3* ]] || continue
+      [[ -e "${farm}/${tool##*/}" ]] || ln -s "${tool}" "${farm}/${tool##*/}"
+    done
+  done < <(printf '%s' "${PATH}" | tr ':' '\n')
+  [[ ! -e "${farm}/python3" ]] || { echo "python3 leaked into the farm" >&2; return 1; }
+  run_hook "pipeline(agent('glass-atrium-dev-shell'));" PATH="${farm}"
+  [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${output:0:300}" >&2; return 1; }
+  [[ "$(last_verdict)" == "unevaluated" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
+}
+
+@test "record: an evaluated script is still traced as a pass or as its block" {
+  run_hook "${DECL_TEAM}
+log('plan-ref: clauded-docs/1')
+log('${SIZE_EST}')
+${DEV_BODY}"
+  [[ "$(last_verdict)" == "pass" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
+  run_hook "${DECL_TEAM}
+log('${SIZE_EST}')
+${DEV_BODY}"
+  [[ "$(last_verdict)" == "block-entry" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
+}
+
+@test "record: the compliance rate counts a pass and a block and leaves an unevaluated firing out" {
+  printf '2026-01-01T00:00:00Z\ttool_name=Workflow\tverdict=%s\tscript_len=1\tadvisory=none\n' \
+    pass unevaluated block-entry unevaluated pass-noscript >"${TRACE_LOG}"
+  run python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+import compliance_telemetry as ct
+counts = ct.parse_gate_log(Path(sys.argv[2]))
+rate = ct.compute_compliance_rate(log_file=Path(sys.argv[2]))
+print(counts["pass"], counts["trip"], counts["total"], rate["compliance_rate"])
+' "${HOOK_SH%/*}" "${TRACE_LOG}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}" >&2; return 1; }
+  [[ "${output}" == "2 1 3 0.6667" ]] || { echo "counts: ${output}" >&2; return 1; }
 }

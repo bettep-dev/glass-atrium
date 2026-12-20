@@ -458,6 +458,10 @@ if [[ ! "${WORKFLOW_GATE_HELPER_MAX_S}" =~ ^[0-9]{1,2}(\.[0-9]{1,3})?$ ]] \
   || ((10#${WORKFLOW_GATE_HELPER_MAX_S%%.*} >= HELPER_MAX_S_CEILING)); then
   WORKFLOW_GATE_HELPER_MAX_S="${DEFAULT_HELPER_MAX_S}"
 fi
+# The trace verdict of a firing the gate could not evaluate: no python3, or a verdict helper that
+# crashed or passed its time limit. The gate still lets the workflow through, but the record does not
+# call that a pass: hooks/compliance_telemetry.py leaves such a row out of the compliance rate.
+readonly TRACE_UNEVALUATED='unevaluated'
 # What a pipeline reports when its last command was ended by the timer: 128 + SIGALRM (14).
 readonly HELPER_TIMER_STATUS=142
 readonly HELPER_TIMEOUT_MARK='WFG_HELPER_TIMEOUT'
@@ -1275,10 +1279,11 @@ EOF
 # the gate verdict BY CONSTRUCTION (never a drift-prone reimplementation). emit_trace is LINT_MODE-guarded
 # so the preview writes zero trace lines; every verdict / exit path is otherwise unchanged.
 run_verdict_and_dispatch() {
-  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). In lint mode
-  # emit_trace no-ops, so this is a clean exit 0.
+  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). The firing
+  # is recorded as what it was: the gate did not evaluate the script, which is not a pass
+  # (TRACE_UNEVALUATED). In lint mode emit_trace no-ops, so this is a clean exit 0.
   if ! command -v python3 >/dev/null 2>&1; then
-    emit_trace "pass" "${script_len}"
+    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
     exit 0
   fi
 
@@ -2911,6 +2916,7 @@ PY
   # A helper its own timer ended (status HELPER_TIMER_STATUS) leaves the mark as the last line, so
   # the line below can say which of the two happened. The group after `||` always ends in status 0.
   local helper_why="verdict helper produced no output (python3 crash / interpreter failure)"
+  helper_unevaluated=0
   helper_out="$(printf '%s' "${script_src}" \
     | python3 -I -S -c "${verdict_py}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 2>/dev/null \
     || { [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] || printf '%s\n' "${HELPER_TIMEOUT_MARK}"; })"
@@ -2923,6 +2929,7 @@ PY
     # open to PASS without evaluating the verify-stage. Surface the disarm with a named code; the
     # fail-open verdict + exit stay UNCHANGED (advisory — stderr only).
     printf '[enforce-workflow-verify-stage] WFG-VERDICT-FAILOPEN: %s — gate defaulted to fail-open PASS, verify-stage NOT evaluated\n' "${helper_why}" >&2
+    helper_unevaluated=1
     helper_out=$'PASS\nENTRY_OK\nRESIL_SILENT\nANALYSIS_SIZE_SILENT\nSCHEMA_CAP_SILENT\nDEV_NO\nIMPL_SLOTS=0\nSIZE_MAP_SILENT\nENTRY_CARD_SILENT\nCOMPLETION_SILENT\nSIZEEST_BOUNDS_SILENT\nCLOSE_TOKEN_SILENT\nREVIEW_FALLBACK_SILENT'
   fi
 
@@ -3243,7 +3250,13 @@ EOF
   # firing the fail-open ERR trap, which would drop the trace line and with it a trip's record.
   # shellcheck disable=SC2310  # deliberate: each advisory step guards its own failure
   print_trailing_advisories || true
-  emit_trace "${trace_tag:-pass}" "${script_len}"
+  # A firing whose verdict helper gave no verdict is recorded as not evaluated, never as a pass. A
+  # tag some check did set stands.
+  if [[ -z "${trace_tag}" && "${helper_unevaluated:-0}" == "1" ]]; then
+    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
+  else
+    emit_trace "${trace_tag:-pass}" "${script_len}"
+  fi
   # The queued model-facing notes print as the one stdout object, on hook mode's exit-0 path; --lint
   # queues none, so its stdout stays empty. `|| true` keeps a flush fault away from the ERR trap.
   # shellcheck disable=SC2310  # deliberate: the flush guards its own failure
