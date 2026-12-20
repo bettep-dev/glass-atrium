@@ -43,7 +43,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
-from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypeVar
@@ -95,11 +94,11 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     DESIGN_EFFECT_ROW_KEYS,
     GRADER_VERDICT_FAIL,
     METRIC_BUDGET_OVERAGE,
-    METRIC_EMIT_FAILURE,
+    METRIC_EMIT_FAILURE as METRIC_EMIT_FAILURE,
     METRIC_KEYS,
-    METRIC_NO_SUBAGENT_STOP,
+    METRIC_NO_SUBAGENT_STOP as METRIC_NO_SUBAGENT_STOP,
     VERDICT_PASS,
-    FloorResult,
+    FloorResult as FloorResult,
     PairWindows,
     SpawnFacts,
     Window,
@@ -246,7 +245,6 @@ from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned a
 from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
     PowerUnits,
     PowerCheck,
-    GuardrailDesignEffects,
     ArmCount as ArmCount,
     TrialArms as TrialArms,
     Look,
@@ -567,6 +565,16 @@ from daemon_cycle_parts.cycle_verdict_store import (  # noqa: E402 — hooks and
     _create_verdict_rows,
     _has_cycle_verdicts_table,
     _prior_all_reject_cycle_count,
+)
+from daemon_cycle_parts.power_sizing import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _get_power_pass,
+    _get_required_units,
+    _is_bound_reached,
+    _read_power_history,
+    _get_proxy_design_effects,
+    _get_stored_design_effect,
+    _get_maximum_sample_size,
+    _get_pattern_power_detail,
 )
 
 # The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
@@ -4997,29 +5005,6 @@ def _get_pattern_power_verdict(
     return check.verdict, detail, power_pass
 
 
-def _get_power_pass(
-    pattern: Pattern, checked: CheckedSubject, inputs: PowerInputs
-) -> PowerPass | None:
-    """The pattern's live-trial evidence when its check passed with a finite size; else None."""
-    subject, check = checked
-    design_effect, required = check.design_effect, check.units.required
-    if check.verdict != POWER.VERDICT.PASSING or design_effect is None or required is None:
-        return None
-    return PowerPass(
-        pattern,
-        subject.floor.baseline,
-        design_effect,
-        required,
-        inputs.spawns.get(pattern.agent, []),
-        inputs.provenance_start,
-        inputs.aa_start_ids.get(subject.key),
-        GuardrailDesignEffects(
-            inputs.design_effects.get((pattern.agent, METRIC_NO_SUBAGENT_STOP)),
-            inputs.proxy_design_effects.get(pattern.agent),
-        ),
-    )
-
-
 def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWindows) -> PowerCheck:
     """Power check of one floor-passing pattern, read from inputs at the subject's key.
 
@@ -5052,24 +5037,6 @@ def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWin
     return PowerCheck(verdict, PowerUnits(projected, required), design_effect)
 
 
-def _get_required_units(
-    baseline: WindowCount, design_effect: float | None, guardrail_count: int
-) -> float | None:
-    """Both arms' units of the bound; None when the rate has no finite size or no design effect."""
-    maximum = _get_maximum_sample_size(baseline.events, baseline.spawns, guardrail_count)
-    if maximum is None or design_effect is None:
-        return None
-    return lib_access.trial_design.get_required_units(maximum, design_effect=design_effect)
-
-
-def _is_bound_reached(units: int, required: float) -> bool:
-    """units × horizon / window ≥ required, cross-multiplied → exact at the inclusive bound.
-
-    The float projection (units / 28) × 84 can round below an equal bound (122 → 365.99…).
-    """
-    return units * lib_access.trial_design.HORIZON_DAYS >= Fraction(required) * BASELINE.MIN_COVERED.days
-
-
 def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs | None:
     """Spawn history + latest passed A/A design effects; None (WARN) when the history is unusable.
 
@@ -5079,23 +5046,6 @@ def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs |
     if history is None:
         return None
     return PowerInputs(*history, *_read_power_design_effects(agents))
-
-
-def _read_power_history(
-    agents: list[str], windows: PairWindows
-) -> tuple[datetime | None, dict[str, list[SpawnFacts]]] | None:
-    """Provenance start + each agent's spawns over the pair windows; None (WARN) when unusable."""
-    if lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(lib_access._TRIAL_DESIGN_IMPORT_EXC)}"
-    elif not pg_access.HAS_PG_PATTERN_READ:
-        cause = "PG pattern reads unavailable (helper import failed)"
-    else:
-        try:
-            return pg_access._pg_read_spawn_facts(agents, windows)
-        except Exception as exc:  # noqa: BLE001 — any read failure is an outage → fail closed
-            cause = f"spawn history unreadable: {_describe_fault(exc)}"
-    _warn_power_unchecked(cause, "every keyed intake pattern")
-    return None
 
 
 def _read_power_design_effects(
@@ -5170,74 +5120,6 @@ def _get_design_effects(
                 "every floor-passing intake pattern of the agent on that key",
             )
     return design_effects, frozenset(invalid_keys), aa_start_ids
-
-
-def _get_proxy_design_effects(rows: list[tuple[str, dict, int]]) -> dict[str, float]:
-    """agent → design effect of its pre-split union-event `emit_failure` row; an unreadable row → WARN, none."""
-    proxies: dict[str, float] = {}
-    for agent, payload, _ in rows:
-        if not isinstance(payload, dict) or payload.get("metric_key") != METRIC_EMIT_FAILURE:
-            continue
-        try:
-            proxies[agent] = _get_stored_design_effect(payload)
-        except (ArithmeticError, AttributeError, TypeError, ValueError) as exc:
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: agent={agent}: union-event A/A row unreadable: "
-                f"{_describe_fault(exc)}; no proxy line on its pre-registration\n"
-            )
-    return proxies
-
-
-def _get_stored_design_effect(payload: dict) -> float:
-    """One A/A row's value, a value below 1 read as 1; raises unless the declared keys carry a finite value.
-
-    A near-1 estimate below 1 by noise then sizes as independent spawns, never as more power.
-    """
-    keys = pg_access.TRIAL_LEDGER.PAYLOAD_KEYS[pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT]
-    if set(payload) != set(keys):
-        raise ValueError(f"stored keys {sorted(payload)} are not {', '.join(keys)}")
-    value = float(payload["value"])
-    if not math.isfinite(value):
-        raise ValueError(f"stored design effect {value} is not finite")
-    return max(value, 1.0)
-
-
-def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> int | None:
-    """Per-arm trial maximum at rate events/spawns, grown to power at k guardrails; None if unsized."""
-    if not 0 < events < spawns:
-        return None
-    rate = events / spawns
-    maximum = lib_access.trial_design.get_trial_sample_size(rate)
-    if maximum is None:
-        return None
-    return lib_access.trial_design.get_grown_sample_size(rate, maximum, guardrail_count=guardrail_count)
-
-
-def _get_pattern_power_detail(
-    subject: PowerSubject, check: PowerCheck, method_b: WindowCount
-) -> str:
-    """Information-only detail of one checked pattern: power figures, method-B baseline, label."""
-    detail = _get_power_detail(subject.floor, check, method_b)
-    if subject.key[1] == METRIC_EMIT_FAILURE:
-        return f"{detail} ({POWER.LABEL.EMIT_FAILURE})"
-    return detail
-
-
-def _get_power_detail(floor: FloorResult, check: PowerCheck, method_b: WindowCount) -> str:
-    baseline = floor.baseline
-    units = check.units
-    design_effect = check.design_effect
-    if design_effect is None:
-        required_label = "unknown (design effect unmeasured: no design-effect row from a passed A/A)"
-    elif units.required is None:
-        required_label = f"no finite size (design effect {design_effect:g})"
-    else:
-        required_label = f"{units.required:.0f} (design effect {design_effect:g})"
-    return (
-        f"floor-half baseline {baseline.events}/{baseline.spawns}, projected "
-        f"{units.projected:.0f} units in {lib_access.trial_design.HORIZON_DAYS} d vs required "
-        f"{required_label}; {POWER.LABEL.METHOD_B} {method_b.events}/{method_b.spawns}"
-    )
 
 
 SHADOW = SimpleNamespace(
