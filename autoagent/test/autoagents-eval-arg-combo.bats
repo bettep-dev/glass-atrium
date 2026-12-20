@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# autoagents-eval.sh headless arg-combo suite (F1 plan pins E1/E2, AC10/AC12).
+# autoagents-eval.sh headless arg-combo suite: what the eval call hands claude, and where it runs.
 # The eval sibling's call is safe as it stands: its cwd is an owned dir and its tool list is
 # Write-less, so the /tmp settings-injection vector is absent. These rows run the script against a
 # claude that records what it was started with, so a change of the call or of its cwd fails here.
 #
 # Hermetic: a per-test fake HOME supplies the agents dir, the path guard and the preflight and
-# config stubs; the recording claude answers PASS. No real CLI, auth or spend (AC12 keeps the
-# probe against a real CLI a manual procedure). The script's own daily log stays in /tmp.
+# config stubs; the recording claude answers PASS. No real CLI, auth or spend: the probe against
+# a real CLI stays a manual procedure. The script's own daily log stays in /tmp.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` is exempt under macOS bash 3.2.57 and DOES gate from bash
@@ -65,7 +65,7 @@ get_value() {
   LC_ALL=C awk -v flag="${1}" 'BEGIN { RS = "\036" } take { print; exit } $0 == flag { take = 1 }' "${ARGV_LOG}"
 }
 
-@test "the eval call hands claude the three read tools and no write tool (pin E1)" {
+@test "the eval call hands claude the three read tools and no write tool" {
   run_eval
   [[ "${status}" -eq 0 && "${output}" == "RESULT: PASS"* ]] || { echo "status ${status}: ${output:0:200} ${stderr}"; return 1; }
   [[ "$(get_value --tools)" == "Read,Glob,Grep" ]] || { echo "--tools: $(get_value --tools)"; return 1; }
@@ -75,7 +75,7 @@ get_value() {
     || { echo "a write or shell tool is named in the call"; return 1; }
 }
 
-@test "claude is started in the owned agents dir and never in /tmp (pin E1)" {
+@test "claude is started in the owned agents dir and never in /tmp" {
   local agents_real
   run_eval
   [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${stderr}"; return 1; }
