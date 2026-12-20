@@ -30,7 +30,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -56,6 +56,9 @@ import {
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { getMermaidThemeValue } from "./lib/mermaid-config-source.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX = "clauded-docs-htmlexp-html-";
 
 const SUITE_MARKER = `html-export-test-${randomUUID()}`;
 
@@ -157,7 +160,7 @@ async function fetchStoredPath(id: number): Promise<string> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-htmlexp-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -200,7 +203,7 @@ after(async () => {
     logCleanupFailure("DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });

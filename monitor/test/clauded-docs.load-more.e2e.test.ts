@@ -7,7 +7,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -27,6 +27,9 @@ import { createBrowser } from "./lib/house-face.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
 import { openPage } from "./lib/page-open.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX = "clauded-docs-load-more-html-";
 
 // shared fixtures.
 
@@ -81,7 +84,7 @@ async function deleteDoc(id: number): Promise<void> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-load-more-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -127,7 +130,7 @@ after(async () => {
     console.error("[load-more-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });

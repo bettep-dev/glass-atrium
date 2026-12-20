@@ -20,7 +20,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,10 @@ import {
   registerImprovementRoutes,
 } from "../src/server/routes/improvement.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPROVEMENT_APPLY_STUB_DIR_PREFIX = "improvement-apply-stub-";
+const IMPROVEMENT_DATA_ROOT_DIR_PREFIX = "improvement-data-root-";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -100,8 +104,8 @@ function writeArgvCaptureStub(name: string, code: number): { script: string; arg
 
 before(async () => {
   __resetImprovementStatsCacheForTests();
-  stubDir = mkdtempSync(path.join(tmpdir(), "improvement-apply-stub-"));
-  dataRoot = mkdtempSync(path.join(tmpdir(), "improvement-data-root-"));
+  stubDir = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_APPLY_STUB_DIR_PREFIX));
+  dataRoot = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_DATA_ROOT_DIR_PREFIX));
   dataRootBefore = process.env.GA_DATA_ROOT;
   process.env.GA_DATA_ROOT = dataRoot;
   app = Fastify({ logger: false });
@@ -118,10 +122,10 @@ after(async () => {
     process.env.GA_DATA_ROOT = dataRootBefore;
   }
   if (stubDir) {
-    rmSync(stubDir, { recursive: true, force: true });
+    deleteTempDirectory(stubDir, IMPROVEMENT_APPLY_STUB_DIR_PREFIX);
   }
   if (dataRoot) {
-    rmSync(dataRoot, { recursive: true, force: true });
+    deleteTempDirectory(dataRoot, IMPROVEMENT_DATA_ROOT_DIR_PREFIX);
   }
   try {
     await app.close();
@@ -1186,7 +1190,8 @@ function writeRecordCaptureStub(
   const seenPath = `${scriptPath}.seen`;
   const lines = [
     "#!/usr/bin/env bash",
-    'dir="${GA_DATA_ROOT}/data/approve-tokens"',
+    // an empty data root would turn the delete below into one under the filesystem root → the stub stops there instead
+    'dir="${GA_DATA_ROOT:?the stub needs the suite data root}/data/approve-tokens"',
     "{",
     `  printf 'value=%s\\n' "\${${APPROVE_TOKEN_ENV}:-}"`,
     "  printf 'argv=%s\\n' \"$*\"",

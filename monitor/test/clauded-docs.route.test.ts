@@ -4,7 +4,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
@@ -20,6 +20,9 @@ import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js"
 import { BIGM_PROBE_SQL } from "../src/server/clauded-docs/search-sql.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_ROUTE_HTML_DIR_PREFIX = "clauded-docs-route-html-";
 
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
@@ -101,7 +104,7 @@ async function deleteDoc(appInst: FastifyInstance, id: number): Promise<void> {
 
 before(async () => {
   // The tempdir must be set before route registration — the storage module resolves the new root on its first getHtmlBodyRoot.
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-route-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_ROUTE_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -129,7 +132,7 @@ after(async () => {
     console.error("[route-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_ROUTE_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });

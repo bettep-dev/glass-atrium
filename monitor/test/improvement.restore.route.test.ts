@@ -23,6 +23,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPROVEMENT_RESTORE_STUB_DIR_PREFIX = "improvement-restore-stub-";
 
 const SUITE_MARKER = `impr-restore-${randomUUID().slice(0, 8)}`;
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
@@ -60,7 +63,7 @@ function writeStub(name: string, code: number, stderrLine = ""): string {
 }
 
 before(async () => {
-  stubDir = mkdtempSync(path.join(tmpdir(), "improvement-restore-stub-"));
+  stubDir = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_RESTORE_STUB_DIR_PREFIX));
   argvFile = path.join(stubDir, "restore-argv.txt");
 
   app = Fastify({ logger: false });
@@ -156,7 +159,7 @@ after(async () => {
   }
   await disconnectPrisma();
   if (stubDir) {
-    rmSync(stubDir, { recursive: true, force: true });
+    deleteTempDirectory(stubDir, IMPROVEMENT_RESTORE_STUB_DIR_PREFIX);
   }
 });
 

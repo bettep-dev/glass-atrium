@@ -28,6 +28,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DASHBOARD_UPDATE_STUB_DIR_PREFIX = "dashboard-update-stub-";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -52,7 +55,7 @@ let dbReady = false;
 const createdJobIds: bigint[] = [];
 
 before(async () => {
-  stubDir = mkdtempSync(path.join(tmpdir(), "dashboard-update-stub-"));
+  stubDir = mkdtempSync(path.join(tmpdir(), DASHBOARD_UPDATE_STUB_DIR_PREFIX));
   launchctlLog = path.join(stubDir, "launchctl.log");
   updateArgvLog = path.join(stubDir, "update-argv.log");
   headlessSentinel = path.join(stubDir, "headless-called");
@@ -162,7 +165,7 @@ after(async () => {
   }
   await disconnectPrisma();
   if (stubDir) {
-    rmSync(stubDir, { recursive: true, force: true });
+    deleteTempDirectory(stubDir, DASHBOARD_UPDATE_STUB_DIR_PREFIX);
   }
 });
 
