@@ -39,7 +39,7 @@ _RUN_ROW_ONLY = {
     "run_date": _RUN_DATE,
     "started_at": "2026-10-03T09:00:00Z",
     "ended_at": "2026-10-03T09:01:00Z",
-    "status": "ok",
+    "status": "partial",
     "cost_guard_state": "ok",
     "patches_count": 0,
     "patches_apply_count": 0,
@@ -71,7 +71,7 @@ def test_an_absent_run_row_is_inserted(tmp_path: Path):
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
 
     (row,) = _read_rows(db_path)
-    assert row["status"] == "ok"
+    assert row["status"] == "partial"
     assert str(row["patches_count"]) == "0"
     assert row["notes"] == _RUN_ROW_ONLY["notes"]
 
@@ -82,7 +82,7 @@ def test_an_existing_run_row_keeps_its_generation_verdict_and_counts(tmp_path: P
         **_RUN_ROW_ONLY,
         "started_at": "2026-10-03T02:00:00Z",
         "ended_at": "2026-10-03T02:30:00Z",
-        "status": "partial",
+        "status": "error",
         "cost_guard_state": "warn",
         "patches_count": 4,
         "patches_apply_count": 3,
@@ -95,17 +95,34 @@ def test_an_existing_run_row_keeps_its_generation_verdict_and_counts(tmp_path: P
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
 
     assert _read_rows(db_path) == before
-    assert before[0]["status"] == "partial"
+    assert before[0]["status"] == "error"
 
 
 def test_write_daemon_run_still_replaces_the_row(tmp_path: Path):
     db_path = _make_db(tmp_path)
     with stub.load_helper(db_path) as helper:
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
-        helper.write_daemon_run(**{**_RUN_ROW_ONLY, "status": "partial", "patches_count": 2})
+        # as the cycle's report push sends it: its own verdict and counts, and empty notes
+        helper.write_daemon_run(**{**_RUN_ROW_ONLY, "status": "ok", "patches_count": 2, "notes": ""})
 
     (row,) = _read_rows(db_path)
-    assert (row["status"], str(row["patches_count"])) == ("partial", "2")
+    assert (row["status"], str(row["patches_count"])) == ("ok", "2")
+    # the run-row-only mark is gone with the row it marked
+    assert row["notes"] == ""
+
+
+def test_a_write_that_sends_no_notes_keeps_the_notes_the_row_had(tmp_path: Path):
+    """Why the cycle's report push sends its notes: the upsert updates only the columns a write
+    names, so a run-row-only record's mark would outlive the cycle that replaced its row."""
+    db_path = _make_db(tmp_path)
+    without_notes = {key: value for key, value in _RUN_ROW_ONLY.items() if key != "notes"}
+    with stub.load_helper(db_path) as helper:
+        helper.ensure_daemon_run(**_RUN_ROW_ONLY)
+        helper.write_daemon_run(**{**without_notes, "status": "ok", "patches_count": 2})
+
+    (row,) = _read_rows(db_path)
+    assert row["status"] == "ok"
+    assert row["notes"] == _RUN_ROW_ONLY["notes"]
 
 
 def test_the_op_is_dispatchable_on_the_same_table():

@@ -179,6 +179,15 @@ class ProposalStatusSent(unittest.TestCase):
         (proposal,) = [e for e in sent if e["op"] == _OP.PLAIN]
         return proposal["args"]
 
+    def test_the_run_row_of_a_cycle_sends_empty_notes(self) -> None:
+        # the upsert keeps a column the write does not name, so a run-row-only record's notes on
+        # the same date would outlive the cycle that replaces its row unless the notes are sent
+        exit_code, sent, _ = self._push([_patch()])
+        self.assertEqual(exit_code, 0)
+        (run_row,) = [e for e in sent if e["op"] == "write_daemon_run"]
+        self.assertEqual(run_row["args"]["notes"], "")
+        self.assertFalse(run_row["args"]["notes"].startswith(writer.RUN_ROW_ONLY_NOTE_PREFIX))
+
     def test_a_carried_status_is_sent_and_only_an_absent_one_falls_back(self) -> None:
         rows = [
             ("reject without status", _patch(), "rejected"),
@@ -506,9 +515,11 @@ class RunRowOnly(unittest.TestCase):
                         "daemon_name": "autoagent",
                         "run_date": "2026-10-03",
                         "started_at": "2026-10-03T02:00:00Z",
-                        "status": "ok",
+                        # never ok: no cycle ran, so the day must not read as a clean one
+                        "status": "partial",
                     },
                 )
+                self.assertTrue(args["notes"].startswith(f"run row only: {stage}-only dispatch"))
                 self.assertEqual(
                     (args["patches_count"], args["patches_apply_count"], args["patches_reject_count"]),
                     (0, 0, 0),
