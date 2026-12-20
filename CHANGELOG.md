@@ -475,6 +475,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The scope-rule injector takes an agent type only as a one-line name of at
+  most 200 characters. A value with a line break or another control character
+  is looked up nowhere and printed nowhere: the spawn gets no part and the
+  injector's log one row. Every row of that log is one line, and an envelope
+  that names no agent type now leaves a row too.
 - Every request a hook sends to the monitor reads no curl config file, goes
   through no proxy, and takes plain http or a file only: the scope-drift
   advisory, the verification gate, the activation telemetry and the outcome
