@@ -5,8 +5,8 @@
 #   * remove_headless_token deletes <GA_ROOT>/secrets/claude-auth.env, says the token itself is
 #     not revoked, leaves the rest of secrets/ alone, previews under --dry-run, and is a quiet
 #     no-op when no file exists.
-#   * run_uninstall and the menu's uninstall plan both carry the step (step-plan-sync.bats pins
-#     their order; this file pins that the step exists).
+#   * that run_uninstall and the menu's uninstall plan both carry the step is held where their
+#     order is derived, in step-plan-sync.bats.
 #   * `glass-atrium --help` names doctor, update, db-setup and uninstall.
 #   * each README's Uninstall section says what the uninstall deletes and what it leaves: the token
 #     file goes, the token itself is not revoked, PostgreSQL and the installed packages stay.
@@ -78,11 +78,6 @@ run_engine() { run bash "${ENGINE_RUNNER}" "$@"; }
   run_engine remove_headless_token
   [[ "${status}" -eq 0 ]] || return 1
   [[ ! -e "${SECRETS}/claude-auth.env" && ! -L "${SECRETS}/claude-auth.env" ]]
-}
-
-@test "run_uninstall and the menu's uninstall plan both carry the token step" {
-  grep -qE '^  remove_headless_token$' <(sed -n '/^run_uninstall() {/,/^}/p' "${REAL_GA_DIR}/lib/ga-core.sh")
-  grep -q '"remove_headless_token"' "${REAL_GA_DIR}/lib/ga-tui-run.sh"
 }
 
 @test "--help lists the terminal commands the README tells users to run" {

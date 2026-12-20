@@ -662,16 +662,6 @@ doctor_row() { engine _doctor_report_python_env; }
   [[ "${status}" -eq 0 && "${stderr}" == *"no python environment to remove"* ]] || fail_with "expected a quiet no-op"
 }
 
-@test "uninstall: the engine and the menu's plan both carry the step, after node_modules" {
-  local engine_body
-  engine_body="$(sed -n '/^run_uninstall() {/,/^}/p' "${GA}/lib/ga-core.sh")"
-  [[ "${engine_body}" == *$'\n  remove_node_modules\n'*$'  remove_python_venv\n  remove_manifest_links\n'* ]] || fail_with "condition not met: ${BATS_TEST_DESCRIPTION}"
-  grep -q '"remove_python_venv"' "${GA}/lib/ga-tui-run.sh"
-  grep -q '"Remove Python environment"' "${GA}/lib/ga-tui-run.sh"
-  # the delete is the guarded form (scripts/audit-rm.sh judges the whole tree; this pins this one)
-  sed -n '/^remove_python_venv() {/,/^}/p' "${GA}/lib/ga-core.sh" | grep -qF 'if ga_guard_path "${venv:-}"; then'
-}
-
 # --- update --------------------------------------------------------------------------------------
 
 # update_step — update_sync_python_env against this checkout's libraries and the sandbox HOME.
