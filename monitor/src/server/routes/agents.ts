@@ -7,7 +7,7 @@
 // delete-request.
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { buildAgentMembershipFilter, invalidateAgentRegistryCache } from "../agents/registry.js";
+import { invalidateAgentRegistryCache } from "../agents/registry.js";
 import { formatDateOnly } from "../db-values.js";
 import {
   buildDeleteCommitArgv,
@@ -604,14 +604,6 @@ function parseDaysParam(raw: string | undefined): AgentsWindowDays | null {
   // Type-narrow back to literal union — allowlist guarantees the cast is safe.
   return parsed as AgentsWindowDays;
 }
-
-// buildAgentMembershipFilter now lives in the shared `agents/registry.js` module
-// (co-located with loadAgentRegistry) as the canonical-membership gate SoT — see
-// its doc there. Re-exported (of the imported local binding) from this route
-// module so the LIVE import surface consumed by
-// test/agents.membership-filter.unit.test.ts (imports it from routes/agents.js)
-// stays resolvable after the relocation.
-export { buildAgentMembershipFilter };
 
 function failWithDb(
   request: FastifyRequest,

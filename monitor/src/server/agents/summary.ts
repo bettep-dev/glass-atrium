@@ -6,6 +6,8 @@
 // routes/agents.ts owns both.
 
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
+import { bigintToNumber, decimalToNumber } from "../db-values.js";
+import { DECIDED_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 import { buildWindowFilter, type DayWindow } from "../timezone.js";
 import type {
   AgentCircuitBreakerSummary,
@@ -14,9 +16,7 @@ import type {
   AgentSummaryStatus,
 } from "../types/agents.js";
 import { loadAgentCircuitBreakerSnapshot } from "./circuit-breaker.js";
-import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { loadAgentRegistry } from "./registry.js";
-import { DECIDED_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 
 // Status-bucket cutoffs in ms.
 const STATUS_ACTIVE_MS = 24 * 3_600_000; // 24h
