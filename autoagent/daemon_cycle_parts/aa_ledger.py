@@ -1,7 +1,7 @@
 """The A/A's reads and writes of the trial ledger: the latest start, a start's invalidation and
 the window days its instrument verdict landed at, the roster's spawns, the join counts and the
-spool closes in a window, and the row writes (the restart, the instrument verdict, and the one
-writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
+spool closes in a window, and the row writes (the restart, the instrument verdict, the design
+effects of one A/A, and the one writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
 write fault is one WARN line and None.
 
 daemon_cycle.py imports the names it calls from here. This part reads the two
@@ -16,11 +16,12 @@ aa_void.py and the extension row in aa_instrument.py.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import datetime
 
 from _outcome_signal import PairWindows, SpawnFacts, WindowStarts
 
-from daemon_cycle_parts import pg_access
+from daemon_cycle_parts import lib_access, pg_access
 from daemon_cycle_parts.aa_contract import AA
 from daemon_cycle_parts.aa_records import AaRestart, AaStart, AaWindow
 from daemon_cycle_parts.discharge_match import _get_roster_alias
@@ -149,6 +150,28 @@ def _write_instrument_verdict(start_id: int, payload: dict) -> bool:
         )
         return False
     return True
+
+
+def _write_aa_design_effects(
+    start_id: int, effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect]
+) -> bool:
+    """One row per agent and row key (a taken key = written earlier); False after a WARNed fault."""
+    event = pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
+    is_complete = True
+    for (agent, row_key), reading in effects.items():
+        landed = _write_aa_row(
+            event,
+            {"metric_key": row_key, **reading._asdict()},
+            f"{event}:{start_id}:{agent}:{row_key}",
+            agent=agent,
+        )
+        is_complete = is_complete and landed is not None
+    if not is_complete:
+        _warn_aa(
+            f"A/A {start_id} design effects incomplete",
+            "aa-result deferred to a later cycle",
+        )
+    return is_complete
 
 
 def _write_aa_row(

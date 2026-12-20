@@ -3126,6 +3126,15 @@ class AaInstrumentVerdictTest(unittest.TestCase):
                 "switch-to-r2",
             ),
             (
+                "a reading with one end only has no interval",
+                {
+                    "a": _reading(1.6, 2.0),
+                    "d": trial_design.ArmDesignEffect(0.5, 2, 3, 0.1, None, 1),
+                },
+                {"a": 1.5, "d": 3.0},
+                "switch-to-r2",
+            ),
+            (
                 "a break-even at or below 1 cannot hold R1",
                 {"a": _reading(0.2, 0.5), "b": _reading(3.1, 4.0)},
                 {"a": 1.0, "b": 3.0},
