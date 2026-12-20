@@ -56,9 +56,15 @@ setup() {
        f { print }
        f && /^\}/ { f = 0 }' "${REAL_SCRIPT}" >"${SNIPPET}"
   grep -q '^assert_removal_evidence() {' "${SNIPPET}" \
-    || skip "could not extract assert_removal_evidence from daemon-apply.sh"
+    || {
+      echo "could not extract assert_removal_evidence from daemon-apply.sh" >&2
+      return 1
+    }
   grep -q '^verify_patched() {' "${SNIPPET}" \
-    || skip "could not extract verify_patched from daemon-apply.sh"
+    || {
+      echo "could not extract verify_patched from daemon-apply.sh" >&2
+      return 1
+    }
 
   # The driver: stub the gate's collaborators, source the extraction, and call
   # the gate. The python stub returns an `ok` verdict with the live flag OFF, so
