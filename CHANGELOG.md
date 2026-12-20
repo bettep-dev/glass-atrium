@@ -392,6 +392,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The workflow gate's read of a plan document from the monitor takes no
+  setting from a curl config file, goes through no proxy, and reads its address
+  as an address whatever it starts with. A `WORKFLOW_GATE_MONITOR_URL` override
+  is taken only as a loopback `http://` address or a `file:///` directory; any
+  other value is not read (`hooks/enforce-workflow-verify-stage.sh`).
 - The large-diff note after an edit starts git only for the repository the
   session was opened in, or for one on the project-tools trust list
   (`GA_HOOK_PROJECT_TOOLS=1` opens every one). A repository met further down
