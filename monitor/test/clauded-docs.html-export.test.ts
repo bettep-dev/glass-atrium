@@ -697,10 +697,9 @@ test("GET /:id/html-export: render-time SSRF interceptor — Tailwind allowed (n
 });
 
 test("GET /:id/html-export: OWN-BUNDLE — own mermaid CDN script does not pollute export (doc 6768 corpus class)", async () => {
-  // This test was RED before the fix: its own bundle converted <pre> to SVG via startOnLoad →
-  // driveMermaidRender passed the live textContent (SVG labels) to mermaid.render() →
-  // "No diagram type detected" exception → 503 returned.
-  // GREEN after the fix: source extracted from the raw storedBody string → entity decode → render succeeds.
+  // A document's own bundle converts <pre> to SVG via startOnLoad, so the live textContent holds SVG labels, and
+  // handing that to mermaid.render() ends in "No diagram type detected" and a 503. The export reads the source
+  // from the raw storedBody string (entity-decoded) instead, so the render succeeds.
   const { id } = await seedHtmlDoc(
     "own-bundle",
     makeOwnBundleMermaidBody("own-bundle", OWN_BUNDLE_SEQUENCE_SRC),

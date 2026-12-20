@@ -121,9 +121,9 @@ test("weekly-at: same weekday with the candidate wall time not yet passed fires 
   );
 });
 
-// ── Seoul backward-compat GOLDEN-PIN (byte-identical to the legacy fixed-9h behaviour) ──
-// Asia/Seoul = UTC+9, no DST. Must yield instants exactly identical to the old hard-coded KST (fixed +9h)
-// behaviour → these two pins break immediately on regression.
+// ── Seoul GOLDEN-PIN (a fixed +9h offset) ──
+// Asia/Seoul = UTC+9, no DST, so the zone-aware result must be exactly the instant a fixed +9h offset gives
+// → these two pins break immediately on regression.
 
 test("Seoul GOLDEN-PIN daily-at 04:30 == previous day 19:30:00Z (legacy KST equivalent)", () => {
   // now = 2025-05-31 18:00Z (=06-01 03:00 KST). 04:30 KST candidate = 05-31 19:30Z, not passed.

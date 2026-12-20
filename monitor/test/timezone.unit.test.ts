@@ -115,7 +115,7 @@ test("prod + explicit 'auto' (equivalent to absent) → same alarm + last resort
   assert.match(alarm.calls[0] ?? "", /last-resort 'UTC'/, "the alarm names the zone it pinned");
 });
 
-test("dev (NODE_ENV=development) + absent → Intl fallback runs as before (unchanged), no alarm", () => {
+test("dev (NODE_ENV=development) + absent → the Intl fallback is adopted, no alarm", () => {
   const alarm = captureAlarm();
   const resolved = resolveDayBucketTimezone(undefined, hostValid, "development", alarm.sink);
   assert.strictEqual(resolved, "Europe/Paris", "dev adopts the host-detection fallback as is");
