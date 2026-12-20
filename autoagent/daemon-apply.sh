@@ -131,7 +131,7 @@
 # Exit codes:
 #     0 — success (batch: drained/empty-backlog/absent report · single: proposal applied)
 #     2 — argument / config error
-#     3 — required tool missing
+#     3 — required tool missing (a PATH tool, or the interpreter resolver scripts/lib/ga-python.sh)
 #     4 — lock contention (another apply already running)
 #     5 — apply-lock lib missing / source failed (FATAL: the shared
 #         stale-reclaim helper is absent — writers cannot be serialized), or
@@ -522,13 +522,15 @@ REVIEW_ACTOR="${REVIEW_ACTOR_FLIP}"
 DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
 # Interpreter for the daemon_cycle.py and status-backfill starts below, which import psycopg: the
 # install's pinned environment when it has one, else python3 (scripts/lib/ga-python.sh). The
-# standard-library starts in this file keep their own python3.
-PKG_PYTHON="python3"
-if [[ -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
-    . "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
-    PKG_PYTHON="$(ga_python_bin)"
+# standard-library starts in this file keep their own python3. The resolver ships with every
+# install; readability checked first so its absence is a named line, not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
+    printf '[daemon-apply] FATAL: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" >&2
+    exit 3
 fi
+# shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+. "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
+PKG_PYTHON="$(ga_python_bin)"
 # Graduation's verified expectations (daemon_cycle._get_graduation_expectations): the sha256 of
 # the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
 # Set → the single proposal is applied only when the row read here still holds that diff and its

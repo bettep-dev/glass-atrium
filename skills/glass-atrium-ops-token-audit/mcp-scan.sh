@@ -54,6 +54,14 @@ if [[ ! -f "${THRESHOLDS}" ]]; then
   printf 'ERROR: thresholds.yaml missing at %s\n' "${THRESHOLDS}" >&2
   exit 2
 fi
+# The interpreter resolver lives in the install tree's scripts/lib and ships with every install;
+# readability checked first so its absence is a named line, not a bare failed source.
+if [[ ! -r "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver %s\n' "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" >&2
+  exit 2
+fi
+# shellcheck source=../../scripts/lib/ga-python.sh
+source "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"
 
 mkdir -p "${AUDIT_DIR}"
 
@@ -272,11 +280,5 @@ PY
 export CLAUDE_MCP_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_MCP_OUT_PATH="${OUT_PATH}"
 # The measurement imports PyYAML: it starts under the install's pinned environment when there is
-# one, else under python3 (the shared resolver in the install tree's scripts/lib).
-pkg_python="python3"
-if [[ -r "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" ]]; then
-  # shellcheck source=../../scripts/lib/ga-python.sh
-  source "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"
-  pkg_python="$(ga_python_bin)"
-fi
-printf '%s\n' "${MCP_RAW}" | "${pkg_python}" -c "${py_src}"
+# one, else under python3 (ga_python_bin, sourced with the precondition probe above).
+printf '%s\n' "${MCP_RAW}" | "$(ga_python_bin)" -c "${py_src}"
