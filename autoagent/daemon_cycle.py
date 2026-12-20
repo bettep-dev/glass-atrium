@@ -388,11 +388,11 @@ from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pin
     TIMEOUT_BACKOFF_RATIONALE_TEMPLATE,
     FAILURE_CLASS_QUALITY as FAILURE_CLASS_QUALITY,
     FAILURE_CLASS_SKIPPED as FAILURE_CLASS_SKIPPED,
-    FAILURE_CLASS_QUOTA,
-    FAILURE_CLASS_BUDGET,
+    FAILURE_CLASS_QUOTA as FAILURE_CLASS_QUOTA,
+    FAILURE_CLASS_BUDGET as FAILURE_CLASS_BUDGET,
     FAILURE_CLASS_TIMEOUT as FAILURE_CLASS_TIMEOUT,
     FAILURE_CLASS_SUPERSEDE as FAILURE_CLASS_SUPERSEDE,
-    FAILURE_CLASS_AUTH,
+    FAILURE_CLASS_AUTH as FAILURE_CLASS_AUTH,
     FAILURE_CLASS_REMOVAL_REFUSAL as FAILURE_CLASS_REMOVAL_REFUSAL,
     _NON_ADJUDICATION_CLASSES,
     REMOVAL_REFUSAL_REASON_PREFIX,
@@ -408,7 +408,7 @@ from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pin
 )
 from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned above
     ALL_REJECT_ALERT_EVAL_RESULT,
-    AUTH_OUTAGE_EVAL_RESULT,
+    AUTH_OUTAGE_EVAL_RESULT as AUTH_OUTAGE_EVAL_RESULT,
     POST_APPLY_REGRESSION_EVAL_RESULT,
     REJECT_STREAK_REASON_TEMPLATE,
     NON_AUTO_FIXABLE_REASON,
@@ -574,6 +574,11 @@ from daemon_cycle_parts.cycle_verdict_store import (  # noqa: E402 — hooks and
 # The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
 # patch of it there reaches every caller. Imported after pg_access, which it reads.
 from daemon_cycle_parts import loop_emit  # noqa: E402 — hooks and scripts dirs pinned above
+from daemon_cycle_parts.cost_guard_alerts import (  # noqa: E402 — hooks and scripts dirs pinned above
+    alert_auth_outage,
+    alert_spend_cap,
+    derive_cost_guard_state,
+)
 from daemon_cycle_parts.loop_events import emit_loop_events  # noqa: E402 — hooks and scripts dirs pinned above
 
 # Parts that read pg_access are imported here, after it, for the reason given above.
@@ -3408,55 +3413,6 @@ def alert_all_reject_streak(report: CycleReport) -> None:
             },
         }
     )
-
-
-def alert_auth_outage(report: CycleReport, *, skip_loop_emit: bool) -> None:
-    """Credential-outage CRIT — stderr line, plus one loop event unless skip_loop_emit.
-
-    Precondition Loud-Fail's second and third legs beside ExitCode.AUTH_OUTAGE;
-    the event is census class, one row per (cycle instant, daemon-cycle, cause).
-    """
-    sys.stderr.write(
-        "[daemon-cycle] CRIT: auth outage — cost guard 'infra_fault': a credential "
-        "failure (401) stopped this cycle's generation; re-authenticate the claude "
-        f"CLI; exit {int(ExitCode.AUTH_OUTAGE)}\n"
-    )
-    if skip_loop_emit:
-        return
-    try:
-        loop_emit._invoke_pg_helper(
-            {
-                "op": "write_autoagent_loop_event",
-                "args": {
-                    "event_ts": report.generated_at,
-                    "agent": "daemon-cycle",
-                    "eval_result": AUTH_OUTAGE_EVAL_RESULT,
-                    "changes_added": 0,
-                    "changes_removed": 0,
-                    "rice": None,
-                    "subject": None,
-                },
-            }
-        )
-    except Exception as exc:  # noqa: BLE001 — fail-loud-and-skip; the exit code still reports it
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: auth-outage loop event lost: {_describe_fault(exc)}\n"
-        )
-
-
-def alert_spend_cap(report: CycleReport) -> None:
-    """Spend-cap WARN — one stderr line per cap class (cost guard 'warn') among the patches.
-
-    Exit stays 0: a cap is a real spend signal, not a defect; printed beside an auth-outage CRIT too.
-    """
-    for failure_class in (FAILURE_CLASS_QUOTA, FAILURE_CLASS_BUDGET):
-        count = sum(1 for p in report.patches if p.failure_class == failure_class)
-        if count:
-            noun = "patch" if count == 1 else "patches"
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: spend cap — {failure_class} on {count} {noun}; "
-                "those patterns generated nothing this cycle\n"
-            )
 
 
 # -- post-apply regression watch (C1, detection-only) ------------------------
@@ -7119,29 +7075,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def derive_cost_guard_state(report: CycleReport) -> str:
-    """Derive the cost-guard state enum from the cycle's per-patch failure classes.
-
-    The cost_guard dict carries POLICY params (caps/budgets), not a state enum —
-    so the state is computed at cycle end from the aggregate failure_class set:
-      - any auth-failure → 'infra_fault'  (a 401/credential outage, NOT spend —
-        the monitor chip must show "Auth fault", never a "Spending guard" warning);
-      - a genuine quota/budget cap → 'warn' (real spend signal);
-      - otherwise → 'ok' (clean / quality-only / quiet night).
-    Precedence: infra_fault > warn > ok — a credential outage is the most
-    actionable signal and MUST NOT be masked by a co-occurring quota row.
-
-    _pg_push_autoagent_cycle.py reads cost_guard['state'] as the explicit_state
-    override (its accepted set includes 'infra_fault').
-    """
-    classes = {(p.failure_class or "") for p in report.patches}
-    if FAILURE_CLASS_AUTH in classes:
-        return "infra_fault"
-    if FAILURE_CLASS_QUOTA in classes or FAILURE_CLASS_BUDGET in classes:
-        return "warn"
-    return "ok"
 
 
 def route_failed_pre_verify(
