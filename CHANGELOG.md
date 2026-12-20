@@ -268,6 +268,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The wiki compile's spending ceiling (`--max-budget-usd`) is sized from the
+  raws its one call carries. It used to count every unprocessed raw, also the
+  ones that did not fit the call and wait for the next run.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
