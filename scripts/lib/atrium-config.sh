@@ -773,6 +773,12 @@ atrium_backup_dir() {
   printf '%s\n' "${default_dir}"
 }
 
+# The Linux candidate directories, colon-separated, in probe order. hooks/_pg_connect.py →
+# LINUX_SOCKET_CANDIDATES holds the same list; scripts/test/atrium-config.bats compares the two.
+atrium_pg_socket_default_candidates() {
+  printf '/var/run/postgresql:/tmp\n'
+}
+
 # PostgreSQL Unix-socket directory — the ONE setting every shell consumer resolves
 # (installer probes, monitor DB setup, the DATABASE_URL `host=` it renders).
 # Precedence:
@@ -782,7 +788,10 @@ atrium_backup_dir() {
 #      (/var/run/postgresql, then /tmp); with no server up yet, /var/run/postgresql,
 #      where the PostgreSQL packaged by Debian and Ubuntu listens.
 # Always echoes a directory and returns 0. hooks/_pg_connect.py applies the same rule
-# for the python writers.
+# for the python writers, with one difference of form: where this function echoes the
+# platform default (/tmp off Linux, the first candidate with no server up), the python
+# side leaves libpq's own default in force. scripts/test/atrium-config.bats runs both
+# over the same states and compares them.
 #
 # SEAM: ATRIUM_PG_SOCKET_CANDIDATES is a TEST-ONLY override of the Linux candidate
 # list (colon-separated), so a suite never probes the host's real socket directories.
@@ -791,7 +800,8 @@ atrium_pg_socket_dir() {
     printf '%s\n' "${GA_PG_SOCKET}"
     return 0
   fi
-  local os dir candidates="${ATRIUM_PG_SOCKET_CANDIDATES:-/var/run/postgresql:/tmp}"
+  local os dir candidates
+  candidates="${ATRIUM_PG_SOCKET_CANDIDATES:-$(atrium_pg_socket_default_candidates)}"
   os="$(uname -s 2>/dev/null || printf 'unknown')"
   if [[ "${os}" != "Linux" ]]; then
     printf '/tmp\n'
