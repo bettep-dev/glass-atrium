@@ -1,8 +1,9 @@
 """The A/A criteria that read spawn facts, and the readings beside them: the roster's names, the
 window and the days it runs, the balance and delivery criteria with the per-agent arm mismatches,
 the look a trial is fed, the tool_use reading, and the validity void a trial takes from the same
-criteria, and the engine criterion: the looks the settled spawns give and the verdict the trial
-engine returns on them (a win or a harm stop fails the A/A). No PG access, no file I/O and no clock
+criteria, the arm-difference design effect over parent-session clusters, and the engine
+criterion: the looks the settled spawns give and the verdict the trial engine returns on them (a
+win or a harm stop fails the A/A). No PG access, no file I/O and no clock
 read lives here; every function answers from its arguments, the AA contract and the trial engine,
 which is read through `lib_access` by attribute at call time.
 
@@ -17,7 +18,8 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from _outcome_signal import METRIC_BUDGET_OVERAGE, METRIC_EMIT_FAILURE, SpawnFacts, is_pending
@@ -195,6 +197,28 @@ def _get_validity_void(canary: TrialCanary, counted: Sequence[ArmedSpawn]) -> di
     else:
         return None
     return {"void": {"reason": reason, "agent": canary.agent}}
+
+
+def _get_arm_design_effect(
+    items: Sequence[ArmedSpawn],
+    is_event: Callable[[SpawnFacts], bool],
+    now: datetime,
+    *,
+    seed: str,
+) -> lib_access.trial_design.ArmDesignEffect | None:
+    """Arm-difference design effect over parent-session clusters; None when undefined.
+
+    Settled spawns with a session only: a NULL session_id counts on no side, a pending spawn waits.
+    """
+    clusters: dict[str, list[tuple[int, float]]] = defaultdict(list)
+    for item in items:
+        spawn = item.spawn
+        if spawn.session_id is not None and not is_pending(spawn, now):
+            clusters[spawn.session_id].append((item.arm, float(is_event(spawn))))
+    try:
+        return lib_access.trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
+    except ValueError:  # fewer than 2 sessions, an empty arm or no variance → no value
+        return None
 
 
 def get_aa_looks(

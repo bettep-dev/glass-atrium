@@ -1,13 +1,15 @@
 """The A/A's instrument: the D1 break-even contract (the metric it reads, its readings and
 verdicts, the break-even bound and where the owner's reference numbers live), the read of that
-reference file, the verdict over the two readings, and the extension record that keeps an
+reference file, the reading the break-even rule gives over the agents' intervals with the agents
+it leaves out, the verdict over the two readings, and the extension record that keeps an
 extended window extended: its key, its read and its write. The extension read raises on a PG
 fault; a write fault is one WARN line from the row writer, and the next cycle retries. A
 reference file that is absent or unreadable gives no reference reading (INFO or WARN).
 
 daemon_cycle.py imports the names it calls from here. The trial-ledger names
 are read through `pg_access` by attribute at call time, so a test's patch of
-`daemon_cycle.pg_access.X` reaches this part. Like aa_ledger.py, it imports `_outcome_signal`
+`daemon_cycle.pg_access.X` reaches this part; the reading's annotations name the trial engine's
+interval type through `lib_access`. Like aa_ledger.py, it imports `_outcome_signal`
 from hooks/, and like aa_void.py `ga_paths`; daemon_cycle.py puts hooks/ on sys.path before it
 imports any part. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`
 reaches only the code that stays in daemon_cycle.py.
@@ -17,12 +19,13 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from types import SimpleNamespace
 
 import ga_paths
 from _outcome_signal import METRIC_BUDGET_OVERAGE
 
-from daemon_cycle_parts import pg_access
+from daemon_cycle_parts import lib_access, pg_access
 from daemon_cycle_parts.aa_contract import AA
 from daemon_cycle_parts.aa_ledger import _write_aa_row
 from daemon_cycle_parts.aa_records import AaStart
@@ -100,6 +103,56 @@ def _read_reference_break_evens() -> dict[str, float] | None:
         _warn_aa(f"instrument reference at {path} is not an agent → number object", scope)
         return None
     return {agent: float(value) for agent, value in body.items()}
+
+
+def get_instrument_reading(
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+) -> str:
+    """D1 break-even rule over the agents with an interval and a break-even above 1.
+
+    One whole interval below its break-even → R1 holds; every interval at or above → switch to R2;
+    otherwise a straddle; no such agent → undecided. A break-even at or below 1 cannot decide a
+    trial at design effect 1, so its agent is left out (get_excluded_agents).
+    """
+    intervals = {
+        agent: ends
+        for agent, ends in _get_instrument_intervals(readings, break_evens).items()
+        if break_evens[agent] > INSTRUMENT.BREAK_EVEN.DECIDABLE
+    }
+    if not intervals:
+        return INSTRUMENT.READING.UNDECIDED
+    if any(upper < break_evens[agent] for agent, (_, upper) in intervals.items()):
+        return INSTRUMENT.READING.HOLDS
+    if all(lower >= break_evens[agent] for agent, (lower, _) in intervals.items()):
+        return INSTRUMENT.READING.SWITCH
+    return INSTRUMENT.READING.STRADDLE
+
+
+def get_excluded_agents(
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+) -> list[str]:
+    """The agents with an interval whose break-even is at or below 1 — left out of the reading."""
+    return [
+        agent
+        for agent in _get_instrument_intervals(readings, break_evens)
+        if break_evens[agent] <= INSTRUMENT.BREAK_EVEN.DECIDABLE
+    ]
+
+
+def _get_instrument_intervals(
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+) -> dict[str, tuple[float, float]]:
+    """agent → (lower, upper) of each agent with a break-even and an interval, in name order.
+
+    The trial engine sets an interval's two ends together or neither; a reading without both
+    has no interval, so its agent is in neither the reading nor the excluded list.
+    """
+    intervals: dict[str, tuple[float, float]] = {}
+    for agent in sorted(readings):
+        lower, upper = readings[agent].lower, readings[agent].upper
+        if agent in break_evens and lower is not None and upper is not None:
+            intervals[agent] = (lower, upper)
+    return intervals
 
 
 def get_instrument_verdict(

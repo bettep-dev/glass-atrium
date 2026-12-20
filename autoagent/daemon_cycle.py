@@ -38,7 +38,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from decimal import Decimal
@@ -461,6 +460,7 @@ from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned 
     _get_validity_void,
     get_aa_looks,
     get_aa_engine_criterion,
+    _get_arm_design_effect,
 )
 from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
     _get_stage_binding,
@@ -620,6 +620,7 @@ from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts d
     _read_aa_spool_closes,
     _write_instrument_verdict,
     _write_aa_row,
+    _write_aa_design_effects,
 )
 from daemon_cycle_parts.canary_files import (  # noqa: E402 — hooks dir pinned above
     CANARY,
@@ -638,6 +639,8 @@ from daemon_cycle_parts.aa_instrument import (  # noqa: E402 — hooks and scrip
     _write_aa_extension,
     _read_reference_break_evens,
     get_instrument_verdict,
+    get_instrument_reading,
+    get_excluded_agents,
 )
 from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
     _pg_read_open_trials,
@@ -6399,50 +6402,6 @@ def _get_aa_design_effects(
     return effects, undefined
 
 
-def _get_arm_design_effect(
-    items: Sequence[ArmedSpawn],
-    is_event: Callable[[SpawnFacts], bool],
-    now: datetime,
-    *,
-    seed: str,
-) -> lib_access.trial_design.ArmDesignEffect | None:
-    """Arm-difference design effect over parent-session clusters; None when undefined.
-
-    Settled spawns with a session only: a NULL session_id counts on no side, a pending spawn waits.
-    """
-    clusters: dict[str, list[tuple[int, float]]] = defaultdict(list)
-    for item in items:
-        spawn = item.spawn
-        if spawn.session_id is not None and not is_pending(spawn, now):
-            clusters[spawn.session_id].append((item.arm, float(is_event(spawn))))
-    try:
-        return lib_access.trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
-    except ValueError:  # fewer than 2 sessions, an empty arm or no variance → no value
-        return None
-
-
-def _write_aa_design_effects(
-    start_id: int, effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect]
-) -> bool:
-    """One row per agent and row key (a taken key = written earlier); False after a WARNed fault."""
-    event = pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
-    is_complete = True
-    for (agent, row_key), reading in effects.items():
-        landed = _write_aa_row(
-            event,
-            {"metric_key": row_key, **reading._asdict()},
-            f"{event}:{start_id}:{agent}:{row_key}",
-            agent=agent,
-        )
-        is_complete = is_complete and landed is not None
-    if not is_complete:
-        _warn_aa(
-            f"A/A {start_id} design effects incomplete",
-            "aa-result deferred to a later cycle",
-        )
-    return is_complete
-
-
 def _write_aa_verdict_rows(
     latest: AaStart,
     window: AaWindow,
@@ -6548,50 +6507,6 @@ def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, 
         if check.verdict != POWER.VERDICT.INSUFFICIENT_HISTORY and required is not None:
             break_evens[agent] = check.units.projected / required
     return break_evens
-
-
-def get_instrument_reading(
-    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> str:
-    """D1 break-even rule over the agents with an interval and a break-even above 1.
-
-    One whole interval below its break-even → R1 holds; every interval at or above → switch to R2;
-    otherwise a straddle; no such agent → undecided. A break-even at or below 1 cannot decide a
-    trial at design effect 1, so its agent is left out (get_excluded_agents).
-    """
-    agents = [
-        agent
-        for agent in _get_instrument_agents(readings, break_evens)
-        if break_evens[agent] > INSTRUMENT.BREAK_EVEN.DECIDABLE
-    ]
-    if not agents:
-        return INSTRUMENT.READING.UNDECIDED
-    if any(readings[agent].upper < break_evens[agent] for agent in agents):
-        return INSTRUMENT.READING.HOLDS
-    if all(readings[agent].lower >= break_evens[agent] for agent in agents):
-        return INSTRUMENT.READING.SWITCH
-    return INSTRUMENT.READING.STRADDLE
-
-
-def get_excluded_agents(
-    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> list[str]:
-    """The agents with an interval whose break-even is at or below 1 — left out of the reading."""
-    return [
-        agent
-        for agent in _get_instrument_agents(readings, break_evens)
-        if break_evens[agent] <= INSTRUMENT.BREAK_EVEN.DECIDABLE
-    ]
-
-
-def _get_instrument_agents(
-    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> list[str]:
-    return [
-        agent
-        for agent in sorted(readings)
-        if agent in break_evens and readings[agent].lower is not None
-    ]
 
 
 def _get_aa_arm_criteria(
