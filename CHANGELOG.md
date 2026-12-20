@@ -268,6 +268,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Without `jq`, a hook's error line stays one valid JSON object when a message
+  carries a control character, or its context a backslash escape, a number or
+  spacing that JSON does not allow (such a context is kept as text under
+  `context.raw`).
 - The wiki compile cuts a raw larger than its inline bound at a line end (a
   raw with no line end there, at a character boundary), so no multi-byte
   character is split in the prompt. A note compiled from a cut raw is listed in

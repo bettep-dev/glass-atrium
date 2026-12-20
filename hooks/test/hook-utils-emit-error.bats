@@ -124,6 +124,87 @@ print(d["severity"], d["error_code"], json.dumps(d["context"], sort_keys=True))
   done
 }
 
+# The flat-object check decides what is spliced into the line unparsed, so it has to read a context
+# the way a JSON parser does: every row it passes through parses, and every row a parser refuses is
+# wrapped (the line then parses with the context under "raw").
+@test "jq absent: a context passes through unwrapped only when a JSON parser reads it as the same object" {
+  command -v python3 >/dev/null 2>&1 || skip "python3 required to parse the result"
+  local no_jq_bin call ctx i verdict
+  no_jq_bin="$(minimal_bin_without_python3 bash basename)"
+  local contexts=(
+    '{"a":"every JSON escape \" \\ \/ \b \f \n \r \t \u00e9"}'
+    $'{ "a" :\t1 ,\n"b":\r-0.5,"c":true,"d":null,"e":0 }'
+    '{"a":"an escape JSON does not have \x41"}'
+    '{"a":"a backslash before a letter \q"}'
+    $'{"a":"a backslash before a raw newline \\\n"}'
+    '{"a":"a short unicode escape \u12"}'
+    '{"a":007}'
+    '{"a":-01.5}'
+    $'{"a":1,\v"b":2}'
+    $'{"a":1,\f"b":2}'
+  )
+  local passes=(1 1 0 0 0 0 0 0 0 0)
+  for i in "${!contexts[@]}"; do
+    ctx="${contexts[i]}"
+    printf -v call 'hook_emit_error "TST-030" "block" "ctx probe" "a suggestion" %q' "${ctx}"
+    build_fixture_hook "fixture-ctx-hook.sh" "${call}"
+    run --separate-stderr env "PATH=${no_jq_bin}" bash "${WORK}/fixture-ctx-hook.sh"
+    verdict="$(printf '%s' "${stderr}" | CTX="${ctx}" python3 -c '
+import json, os, sys
+line = json.loads(sys.stdin.read())
+raw = os.environ["CTX"]
+try:
+    parsed = json.loads(raw)
+except ValueError:
+    parsed = None
+if line["context"] == {"raw": raw}:
+    print("wrapped", "parses" if parsed is not None else "does-not-parse")
+elif line["context"] == parsed:
+    print("unwrapped", "parses")
+else:
+    print("changed", line["context"])
+')" || {
+      echo "row ${i}: the line is not one JSON object: ${stderr}"
+      return 1
+    }
+    if [[ "${passes[i]}" -eq 1 ]]; then
+      [[ "${verdict}" == "unwrapped parses" ]] || {
+        echo "row ${i} (${ctx}): expected the context unwrapped, got: ${verdict}"
+        return 1
+      }
+    else
+      [[ "${verdict}" == "wrapped does-not-parse" ]] || {
+        echo "row ${i} (${ctx}): expected an unparseable context wrapped, got: ${verdict}"
+        return 1
+      }
+    fi
+  done
+}
+
+# The fallback escapes its free-text fields itself: any control character in one has to come out as
+# a JSON escape, or the line is not JSON.
+@test "jq absent: a control character in any text field leaves the line one JSON object with the text intact" {
+  command -v python3 >/dev/null 2>&1 || skip "python3 required to parse the result"
+  local no_jq_bin call text
+  no_jq_bin="$(minimal_bin_without_python3 bash basename)"
+  text=$'bell \a backspace \b vertical tab \v form feed \f escape \e unit separator \x1f delete \x7f tab \t newline \n return \r quote " backslash \\ end'
+  printf -v call 'hook_emit_error "TST-031" "block" %q %q %q' "${text}" "${text}" "${text}"
+  build_fixture_hook "fixture-ctl-hook.sh" "${call}"
+  run --separate-stderr env "PATH=${no_jq_bin}" bash "${WORK}/fixture-ctl-hook.sh"
+  [[ "${status}" -eq 0 ]]
+  printf '%s' "${stderr}" | TEXT="${text}" python3 -c '
+import json, os, sys
+line = json.loads(sys.stdin.read())
+text = os.environ["TEXT"]
+assert line["message"] == text, repr(line["message"])
+assert line["suggestion"] == text, repr(line["suggestion"])
+assert line["context"] == {"raw": text}, repr(line["context"])
+' || {
+    echo "the line does not carry the text intact: ${stderr}"
+    return 1
+  }
+}
+
 # --- call-site argument order ----------------------------------------------------------------
 # emit_error takes (code, severity, message, suggestion, context). A call written against the
 # retired bilingual form (code, severity, message, message, suggestion, suggestion, context) still
