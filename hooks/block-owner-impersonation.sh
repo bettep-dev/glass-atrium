@@ -18,7 +18,8 @@
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
 #                   integrity verdict the session-start [INTEGRITY] line compares with, and the
-#                   project-tools trust list the formatter and typecheck hooks read
+#                   project-tools trust list the formatter and typecheck hooks read; a command that
+#                   only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
@@ -114,11 +115,53 @@ matches_flat() {
   return "${rc}"
 }
 
+# A command made only of tools that read, with no output redirection and no substitution, can name a
+# trust file without being able to change it: the owner-trust rows leave it open, so a cat, grep or
+# ls of the pin, the verdict or the trust list is not refused (a refused read teaches an agent to
+# respell its commands). Anything this cannot see to be such a command counts as one that can write.
+#   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
+#     line end and at ; | & — a second line is its own part, never the tail of the first
+#   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
+#   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
+#   · find passes without an action that writes or runs and without a variable that could hold one;
+#     rg passes without a preprocessor
+readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
+is_plain_read() {
+  local text part word
+  text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"
+  text="${text//&>\/dev\/null/}"
+  text="${text//2>\/dev\/null/}"
+  text="${text//>\/dev\/null/}"
+  text="${text//2>&1/}"
+  # shellcheck disable=SC2016  # the literal characters of a substitution, matched as text
+  [[ "${text}" != *'>'* && "${text}" != *'$('* && "${text}" != *'`'* && "${text}" != *'<('* && "${text}" != *'${'* ]] || return 1
+  text="${text//[;|&]/$'\n'}"
+  while IFS= read -r part; do
+    part="${part#"${part%%[![:space:]]*}"}"
+    [[ -n "${part}" ]] || continue
+    word="${part%%[[:space:]]*}"
+    word="${word##*/}"
+    [[ "${READ_ONLY_TOOLS}" == *" ${word} "* ]] || return 1
+    if [[ "${word}" == find && ("${part}" == *'$'* || "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$)) ]]; then
+      return 1
+    fi
+    if [[ "${word}" == rg && "${part}" == *--pre* ]]; then return 1; fi
+  done <<<"${text}"
+  return 0
+}
+
+IS_PLAIN_READ=0
+# shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
+if is_plain_read; then IS_PLAIN_READ=1; fi
 SPEAKS_HTTP=0
 # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
 if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
-  case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
+  case "${row%%=*}" in
+    owner-actor) ;;
+    owner-trust) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
+    *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;;
+  esac
   is_match=0
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if matches_flat "${row#*=}"; then is_match=1; fi

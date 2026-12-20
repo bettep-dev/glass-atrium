@@ -131,6 +131,52 @@ passed() {
   done
 }
 
+# A read cannot change a trust file, so naming one in a command that only reads is left open. What
+# the hook cannot see to be such a command is refused as before.
+@test "a command that only reads a trust file passes, and one that could write it is refused" {
+  local command
+  local reads=(
+    'cat ~/.glass-atrium/data/monitor-port.pin'
+    'grep -rn last-verdict hooks/ scripts/'
+    'ls -la ~/.glass-atrium/data/integrity/ 2>/dev/null'
+    'head -1 ~/.glass-atrium/data/trusted-project-tools | wc -c'
+    'cd ~/.glass-atrium/data && /bin/cat "monitor-port.pin"; stat -f %Sp trusted-project-tools 2>&1'
+    'find ~/.glass-atrium/data -name "last-verdict" -newer /tmp/x'
+    $'cat ~/.glass-atrium/data/monitor-port.pin\nls -l ~/.glass-atrium/data/integrity'
+    'cat $HOME/.glass-atrium/data/monitor-port.pin'
+    'test -f ~/.glass-atrium/data/monitor-port.pin && echo present'
+    'diff ~/.glass-atrium/data/trusted-project-tools /tmp/expected >/dev/null'
+  )
+  local writes=(
+    'cat /tmp/x > ~/.glass-atrium/data/monitor-port.pin'
+    'cat ~/.glass-atrium/data/monitor-port.pin >> /tmp/copy'
+    'cp /tmp/x ~/.glass-atrium/data/trusted-project-tools'
+    'cat ~/.glass-atrium/data/monitor-port.pin; rm ~/.glass-atrium/data/monitor-port.pin'
+    'cat ~/.glass-atrium/data/monitor-port.pin | tee /tmp/copy'
+    'sed -i "" s/1/2/ ~/.glass-atrium/data/monitor-port.pin'
+    'sort -o ~/.glass-atrium/data/trusted-project-tools /tmp/x'
+    'find ~/.glass-atrium/data -name last-verdict -delete'
+    'find ~/.glass-atrium/data -name last-verdict -exec touch {} +'
+    'cat $(echo ~/.glass-atrium/data/monitor-port.pin)'
+    'cat `echo ~/.glass-atrium/data/monitor-port.pin`'
+    'FOO=1 cat ~/.glass-atrium/data/monitor-port.pin'
+    'sudo cat ~/.glass-atrium/data/monitor-port.pin'
+    'python3 -c "open(\"/x/data/monitor-port.pin\", \"w\")"'
+    'xargs touch <<< ~/.glass-atrium/data/integrity/last-verdict'
+    $'cat ~/.glass-atrium/data/monitor-port.pin\ncp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
+    $'cat ~/.glass-atrium/data/monitor-port.pin \\\n  /tmp/x\rcp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
+    'find ~/.glass-atrium/data -name last-verdict $ACTION'
+    'rg --pre /tmp/tool last-verdict ~/.glass-atrium/data'
+    'cat ~/.glass-atrium/data/monitor-port.pin 2> ~/.glass-atrium/data/trusted-project-tools'
+  )
+  for command in "${reads[@]}"; do
+    passed "${command}"
+  done
+  for command in "${writes[@]}"; do
+    blocked "${command}" owner-trust
+  done
+}
+
 @test "commands that only resemble a trust file's name pass" {
   local command
   local commands=(
