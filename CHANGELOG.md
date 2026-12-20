@@ -272,6 +272,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Cost screen's log-integrity note reads "1 day analyzed" for a single day
+  instead of "1 days analyzed".
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
