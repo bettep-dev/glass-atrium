@@ -272,6 +272,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The workflow gate writes its firing record only into a regular file. A link
+  at the record's path is no longer written through, and a named pipe there
+  no longer holds the gate until the host ends it; the gate says that the
+  firing was not recorded and lets the workflow through as before.
 - A workflow-gate firing the gate could not evaluate (no `python3`, or a
   verdict helper that crashed or passed its time limit) is recorded in
   `workflow-gate-fired.log` as `verdict=unevaluated`. It was recorded as
