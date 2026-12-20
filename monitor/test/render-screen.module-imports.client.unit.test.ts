@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import vm from "node:vm";
 
+import { deleteTempDirectory } from "./lib/remove-dir.js";
 import { loadScreenModule, transformClientScript } from "./lib/render-screen.js";
 
 const MODULE_SCREEN = `
@@ -25,9 +26,18 @@ export function ScreenProbe() {
 }
 `;
 
+const SUITE_DIR_PREFIX = "render-screen-module-";
+// one folder for the whole suite; each screen gets its own file name in it
+const suiteDir = mkdtempSync(join(tmpdir(), SUITE_DIR_PREFIX));
+let writtenScreens = 0;
+
+after(() => {
+  deleteTempDirectory(suiteDir, SUITE_DIR_PREFIX);
+});
+
 function writeScreen(source: string): string {
-  const dir = mkdtempSync(join(tmpdir(), "render-screen-module-"));
-  const file = join(dir, "probe.jsx");
+  writtenScreens += 1;
+  const file = join(suiteDir, `probe-${writtenScreens}.jsx`);
   writeFileSync(file, source);
 
   return file;
