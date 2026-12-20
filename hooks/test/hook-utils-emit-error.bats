@@ -68,7 +68,7 @@ build_fixture_hook() {
   : >"${WORK}/empty-stdin"
   rows=(
     'jq builds the object|{"k":1}|{"k": 1}|'
-    'jq degrades an unparseable context|not-json|{}|'
+    'jq keeps an unparseable context as text|not-json|{"raw": "not-json"}|'
     'jq absent, printf fallback|{"k":1}|{"k": 1}|PATH='"${no_jq_bin}"
   )
   for row in "${rows[@]}"; do
@@ -205,104 +205,53 @@ assert line["context"] == {"raw": text}, repr(line["context"])
   }
 }
 
-# --- call-site argument order ----------------------------------------------------------------
+# --- the argument check, at run time ---------------------------------------------------------
 # emit_error takes (code, severity, message, suggestion, context). A call written against the
 # retired bilingual form (code, severity, message, message, suggestion, suggestion, context) still
-# runs: the second message becomes the suggestion, the real suggestion lands in the context slot
-# (where it is not JSON, so the context degrades to {}) and the real context is dropped. Nothing
-# fails at run time, so the call sites are read here instead. A hook that defines its own emit_error
-# (track-outcome.sh keeps the seven-field form) is read by its own definition, not this one.
-@test "call sites: no hook passes emit_error more than five arguments, and a literal fifth is a JSON object" {
-  run python3 -I -S - "${GA}/hooks" <<'PY'
-import glob, os, re, sys
-
-CALL = re.compile(r'(?<![\w-])(?:hook_)?emit_error[ \t]')
-
-
-def skip_quoted(src, i):
-    """src[i] opens a quote or a $( ) group; return the index just past its close."""
-    opener = src[i]
-    if opener == "'":
-        return src.index("'", i + 1) + 1
-    if opener == '"':
-        i += 1
-        while src[i] != '"':
-            if src[i] == '\\':
-                i += 2
-            elif src.startswith('$(', i):
-                i = skip_quoted(src, i + 1)
-            else:
-                i += 1
-        return i + 1
-    depth = 0  # opener is the "(" of a $( ) group
-    while True:
-        ch = src[i]
-        if ch in '\'"':
-            i = skip_quoted(src, i)
-            continue
-        if ch == '\\':
-            i += 2
-            continue
-        depth += ch == '('
-        depth -= ch == ')'
-        i += 1
-        if depth == 0:
-            return i
-
-
-def arguments(src, i):
-    """The words of the simple command whose arguments start at src[i]."""
-    words, word = [], None
-    while i < len(src):
-        ch = src[i]
-        if src.startswith('\\\n', i):
-            i += 2
-            continue
-        if ch in ' \t':
-            if word is not None:
-                words.append(word)
-                word = None
-            i += 1
-            continue
-        if ch in '\n;|&)<>':
-            break
-        if ch in '\'"' or src.startswith('$(', i):
-            start = i
-            i = skip_quoted(src, i + (ch == '$'))
-            word = (word or '') + src[start:i]
-            continue
-        word = (word or '') + ch
-        i += 1
-    if word is not None:
-        words.append(word)
-    return words
-
-
-bad = []
-for path in sorted(glob.glob(os.path.join(sys.argv[1], '*.sh'))):
-    with open(path, encoding='utf-8') as handle:
-        src = handle.read()
-    if os.path.basename(path) != 'hook-utils.sh' and re.search(r'^emit_error\(\)', src, re.M):
-        continue
-    for match in CALL.finditer(src):
-        line_start = src.rfind('\n', 0, match.start()) + 1
-        if src[line_start:match.start()].lstrip().startswith('#'):
-            continue
-        where = '%s:%d' % (os.path.basename(path), src.count('\n', 0, match.start()) + 1)
-        try:
-            args = arguments(src, match.end())
-        except (ValueError, IndexError):
-            bad.append(where + ': could not read the call')
-            continue
-        if len(args) > 5:
-            bad.append('%s: %d arguments' % (where, len(args)))
-        elif len(args) == 5 and not args[4].startswith(('"{', "'{", '"$', '%')):
-            bad.append('%s: fifth argument is not a JSON object: %s' % (where, args[4][:60]))
-print('\n'.join(bad))
-sys.exit(1 if bad else 0)
-PY
-  [[ "${status}" -eq 0 ]] || {
-    printf 'emit_error call sites with a shifted argument list:\n%s\n' "${output}" >&2
-    return 1
-  }
+# runs with its fields shifted. The function itself keeps such a call visible, for every caller and
+# with or without jq: nothing passed is dropped, and only a JSON object is carried as the context.
+@test "a fifth argument that is no JSON object, or any argument past the fifth, is kept as text in the context on both build paths" {
+  command -v python3 >/dev/null 2>&1 || skip "python3 required to parse the result"
+  command -v jq >/dev/null 2>&1 || skip "jq required for the jq build path"
+  local no_jq_bin call row label argv expected path_env fn parsed
+  no_jq_bin="$(minimal_bin_without_python3 bash basename)"
+  # name | the arguments after (code, severity, message), as a bash word list | the context
+  local rows=(
+    'three arguments|| {}'
+    'an empty fifth|"a suggestion" ""| {}'
+    'a JSON object|"a suggestion" "{\"k\":1}"| {"k": 1}'
+    'a fifth that is no JSON|"a suggestion" "not-json"| {"raw": "not-json"}'
+    'a fifth that is a JSON list|"a suggestion" "[1,2]"| {"raw": "[1,2]"}'
+    'a fifth that is a JSON string|"a suggestion" "\"text\""| {"raw": "\"text\""}'
+    'a fifth that is a number|"a suggestion" "3"| {"raw": "3"}'
+    'the seven-field form|"second message" "the suggestion" "second suggestion" "{\"k\":1}"| {"extra_arguments": ["second suggestion", "{\"k\":1}"], "raw": "the suggestion"}'
+    'six arguments, an object fifth|"a suggestion" "{\"k\":1}" "one more"| {"extra_arguments": ["one more"], "raw": "{\"k\":1}"}'
+  )
+  for path_env in "" "PATH=${no_jq_bin}"; do
+    for fn in emit_error hook_emit_error; do
+      for row in "${rows[@]}"; do
+        IFS='|' read -r label argv expected <<<"${row}"
+        call="${fn} \"TST-040\" \"block\" \"argument probe\" ${argv}"
+        build_fixture_hook "fixture-args-hook.sh" "${call}"
+        run --separate-stderr env ${path_env:+"${path_env}"} bash "${WORK}/fixture-args-hook.sh"
+        [[ "${status}" -eq 0 ]] || {
+          echo "${fn}, ${path_env:-jq}, ${label}: status ${status}: ${stderr}"
+          return 1
+        }
+        parsed="$(printf '%s' "${stderr}" | python3 -c '
+import json, sys
+line = json.loads(sys.stdin.read())
+assert list(line) == ["hook", "error_code", "severity", "message", "suggestion", "context"], list(line)
+assert (line["error_code"], line["severity"], line["message"]) == ("TST-040", "block", "argument probe"), line
+print(json.dumps(line["context"], sort_keys=True))')" || {
+          echo "${fn}, ${path_env:-jq}, ${label}: not the error object: ${stderr}"
+          return 1
+        }
+        [[ "${parsed}" == "${expected# }" ]] || {
+          echo "${fn}, ${path_env:-jq}, ${label}: context ${parsed}, expected ${expected# }"
+          return 1
+        }
+      done
+    done
+  done
 }

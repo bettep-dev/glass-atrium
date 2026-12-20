@@ -268,6 +268,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A hook's error line no longer drops a context that is not a JSON object: it
+  is kept as text under `context.raw`, with or without `jq`, and a call that
+  passes more than five arguments keeps the rest under
+  `context.extra_arguments`.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under
