@@ -1,6 +1,6 @@
 """The A/A's reads and writes of the trial ledger: the latest start, a start's invalidation and
 the window days its instrument verdict landed at, the roster's spawns, the join counts and the
-spool closes in a window, and the row writes (the restart, the instrument verdict, the design
+spool closes in a window, and the row writes (the start, the restart, the instrument verdict, the design
 effects of one A/A, and the one writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
 write fault is one WARN line and None.
 
@@ -15,13 +15,14 @@ aa_void.py and the extension row in aa_instrument.py.
 
 from __future__ import annotations
 
+import sys
 from collections import defaultdict
 from collections.abc import Mapping
 from datetime import datetime
 
 from _outcome_signal import PairWindows, SpawnFacts, WindowStarts
 
-from daemon_cycle_parts import lib_access, pg_access
+from daemon_cycle_parts import clock, lib_access, pg_access
 from daemon_cycle_parts.aa_contract import AA
 from daemon_cycle_parts.aa_records import AaRestart, AaStart, AaWindow
 from daemon_cycle_parts.discharge_match import _get_roster_alias
@@ -64,6 +65,33 @@ def _read_aa_invalidation(start_id: int) -> tuple[bool, str | None]:
 
 def _get_aa_invalidation_key(start_id: int) -> str:
     return f"{pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION}:{start_id}"
+
+
+def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str, str] | None:
+    """Write the aa-start row → None; refused → (AA.REFUSAL reason, detail), nothing written."""
+    # keyed on the start it follows → of two racing starts only one lands
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
+    payload = {
+        "fingerprint": fingerprint,
+        "started_at": clock._get_utc_now().isoformat(),
+        "duration": AA.DURATION,
+    }
+    try:
+        landed = pg_access._pg_write_trial_ledger_row(
+            pg_access.TRIAL_LEDGER.EVENT.AA_START,
+            pg_access.TRIAL_LEDGER.ACTOR.AA,
+            payload,
+            dedupe_key=dedupe_key,
+        )
+    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
+        return AA.REFUSAL.LEDGER_UNWRITABLE, _describe_fault(exc)
+    if landed != 1:
+        return AA.REFUSAL.ALREADY_OPEN, f"start key {dedupe_key} taken by a concurrent start"
+    sys.stderr.write(
+        f"[daemon-cycle] INFO: A/A started ({dedupe_key}) on {len(fingerprint)} fingerprint "
+        "entries; each writing cycle evaluates it until its aa-result\n"
+    )
+    return None
 
 
 def _write_aa_restart(start_id: int, restart: AaRestart, cycle_date: str) -> None:
