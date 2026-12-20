@@ -1073,12 +1073,9 @@ except Exception as _conf_import_exc:  # noqa: BLE001 — lib missing → gracef
         f"{type(_conf_import_exc).__name__}: {_conf_import_exc}\n"
     )
 
-# Captured, not written: check_pattern_power reports a missing module once per cycle.
-_TRIAL_DESIGN_IMPORT_EXC: Exception | None = None
-try:
-    import trial_design  # noqa: E402
-except Exception as _trial_design_import_exc:  # noqa: BLE001 — lib missing → unchecked, loudly
-    _TRIAL_DESIGN_IMPORT_EXC = _trial_design_import_exc
+# The guarded import of trial_design and its captured exception live in lib_access; every reader
+# takes them as attributes of that module, at call time.
+from daemon_cycle_parts import lib_access  # noqa: E402
 
 # Captured, not written: the trial gate refuses every candidate on it, naming the fault.
 _LANDING_ZONE_GUARD_IMPORT_EXC: Exception | None = None
@@ -5040,7 +5037,7 @@ def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWin
         if spawn.agent_id is not None and history_start <= spawn.started_at < windows.end
     )
     design_effect = inputs.design_effects.get(subject.key)
-    projected = trial_design.get_projected_units(units / BASELINE.MIN_COVERED.days)
+    projected = lib_access.trial_design.get_projected_units(units / BASELINE.MIN_COVERED.days)
     required = _get_required_units(
         subject.floor.baseline, design_effect, get_guardrail_count(subject.key[0])
     )
@@ -5062,7 +5059,7 @@ def _get_required_units(
     maximum = _get_maximum_sample_size(baseline.events, baseline.spawns, guardrail_count)
     if maximum is None or design_effect is None:
         return None
-    return trial_design.get_required_units(maximum, design_effect=design_effect)
+    return lib_access.trial_design.get_required_units(maximum, design_effect=design_effect)
 
 
 def _is_bound_reached(units: int, required: float) -> bool:
@@ -5070,7 +5067,7 @@ def _is_bound_reached(units: int, required: float) -> bool:
 
     The float projection (units / 28) × 84 can round below an equal bound (122 → 365.99…).
     """
-    return units * trial_design.HORIZON_DAYS >= Fraction(required) * BASELINE.MIN_COVERED.days
+    return units * lib_access.trial_design.HORIZON_DAYS >= Fraction(required) * BASELINE.MIN_COVERED.days
 
 
 def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs | None:
@@ -5088,8 +5085,8 @@ def _read_power_history(
     agents: list[str], windows: PairWindows
 ) -> tuple[datetime | None, dict[str, list[SpawnFacts]]] | None:
     """Provenance start + each agent's spawns over the pair windows; None (WARN) when unusable."""
-    if _TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(_TRIAL_DESIGN_IMPORT_EXC)}"
+    if lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
+        cause = f"trial_design import failed: {_describe_fault(lib_access._TRIAL_DESIGN_IMPORT_EXC)}"
     elif not pg_access.HAS_PG_PATTERN_READ:
         cause = "PG pattern reads unavailable (helper import failed)"
     else:
@@ -5210,10 +5207,10 @@ def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> 
     if not 0 < events < spawns:
         return None
     rate = events / spawns
-    maximum = trial_design.get_trial_sample_size(rate)
+    maximum = lib_access.trial_design.get_trial_sample_size(rate)
     if maximum is None:
         return None
-    return trial_design.get_grown_sample_size(rate, maximum, guardrail_count=guardrail_count)
+    return lib_access.trial_design.get_grown_sample_size(rate, maximum, guardrail_count=guardrail_count)
 
 
 def _get_pattern_power_detail(
@@ -5238,7 +5235,7 @@ def _get_power_detail(floor: FloorResult, check: PowerCheck, method_b: WindowCou
         required_label = f"{units.required:.0f} (design effect {design_effect:g})"
     return (
         f"floor-half baseline {baseline.events}/{baseline.spawns}, projected "
-        f"{units.projected:.0f} units in {trial_design.HORIZON_DAYS} d vs required "
+        f"{units.projected:.0f} units in {lib_access.trial_design.HORIZON_DAYS} d vs required "
         f"{required_label}; {POWER.LABEL.METHOD_B} {method_b.events}/{method_b.spawns}"
     )
 
@@ -5342,7 +5339,7 @@ def _write_trial_looks(
 def get_preregistration_payload(power_pass: PowerPass, inputs: PreregistrationInputs) -> dict:
     """The trial's frozen sizing: trial_design's maximum and boundaries, look milestones on the required units."""
     baseline = power_pass.baseline
-    boundaries = trial_design.get_boundaries()
+    boundaries = lib_access.trial_design.get_boundaries()
     maximum = _get_maximum_sample_size(
         baseline.events, baseline.spawns, get_guardrail_count(power_pass.pattern.agent)
     )
@@ -5371,7 +5368,7 @@ def _get_trial_inputs_payload(inputs: PreregistrationInputs, maximum: int | None
     canary_text = inputs.canary_text
     return {
         "generator_input_version": GENERATOR_INPUT_VERSION,
-        "horizon_days": trial_design.HORIZON_DAYS,
+        "horizon_days": lib_access.trial_design.HORIZON_DAYS,
         "canary": {"text": canary_text, "text_sha256": _get_text_sha256(canary_text)},
         "redelegation": {
             **inputs.redelegation,
@@ -5386,12 +5383,12 @@ def get_redelegation_test() -> dict:
     re-draw salt namespace, and whether look 1 can cross at that count — by the library's own
     budget for the first look."""
     test = REDELEGATION_ROW.TEST
-    first_look = trial_design.get_randomization_look(
+    first_look = lib_access.trial_design.get_randomization_look(
         [],
         get_arm=get_spawn_arm,
         salt_namespace=test.SALT_NAMESPACE,
         redraws=test.REDRAWS,
-        fraction=trial_design.LOOK_FRACTIONS[0],
+        fraction=lib_access.trial_design.LOOK_FRACTIONS[0],
     )
     return {
         "redraws": test.REDRAWS,
@@ -5410,7 +5407,7 @@ def _get_follow_up_rise(sd: float | None, per_arm: int | None) -> dict:
     def get_rise(design_effect: int) -> float | None:
         if not sd or per_arm is None:
             return None
-        return trial_design.get_follow_up_harm(sd, per_arm, design_effect=design_effect)
+        return lib_access.trial_design.get_follow_up_harm(sd, per_arm, design_effect=design_effect)
 
     return {
         "unit": "follow-ups per spawn",
@@ -5502,14 +5499,14 @@ def _get_redelegation_margin(baseline: WindowCount) -> float | None:
     primary_rate = _get_primary_rate(baseline)
     if primary_rate is None:
         return None
-    return trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
+    return lib_access.trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
 
 
 def _get_looks(required: float, boundaries: Sequence[float]) -> list[dict]:
     """One look per LOOK_FRACTIONS share: its milestone on the required units and its boundary."""
     return [
         {"fraction": fraction, "milestone": fraction * required, "boundary": boundary}
-        for fraction, boundary in zip(trial_design.LOOK_FRACTIONS, boundaries)
+        for fraction, boundary in zip(lib_access.trial_design.LOOK_FRACTIONS, boundaries)
     ]
 
 
@@ -5544,8 +5541,8 @@ def _get_samples(events: int, spawns: int) -> dict:
         return {"efficacy": None, "harm": None}
     rate = events / spawns
     return {
-        "efficacy": trial_design.get_maximum_sample_size(rate),
-        "harm": trial_design.get_harm_sample_size(rate),
+        "efficacy": lib_access.trial_design.get_maximum_sample_size(rate),
+        "harm": lib_access.trial_design.get_harm_sample_size(rate),
     }
 
 
@@ -5594,7 +5591,7 @@ def get_harm_checks(
     """
     if metric_key not in METRIC_KEYS:
         raise ValueError(f"harm checks: {metric_key!r} is not a primary metric key")
-    alpha = trial_design.DEFAULT_ALPHA
+    alpha = lib_access.trial_design.DEFAULT_ALPHA
     stage = HarmStage(sizing.per_arm, StageAlpha(alpha, alpha / sizing.guardrail_count))
     names = HARM_CHECK.GUARDRAIL
     guardrails = _get_rate_guardrails(readings, sizing, stage)
@@ -5604,7 +5601,7 @@ def get_harm_checks(
     guardrails[names.REDELEGATION] = _get_redelegation_check(stage.alpha)
     primary = _get_rate_row(
         sizing.primary_rate,
-        1 + trial_design.DEFAULT_RELATIVE_RISE,
+        1 + lib_access.trial_design.DEFAULT_RELATIVE_RISE,
         HarmStage(sizing.per_arm, StageAlpha(alpha, alpha)),
     )
     return {"primary": {"metric_key": metric_key, **primary}, "guardrails": guardrails}
@@ -5619,7 +5616,7 @@ def _get_rate_guardrails(
     if sizing.guardrail_count != HARM_CHECK.GUARDRAIL_COUNT.CODE:
         return guardrails
     row = _get_rate_check(
-        readings.verified_fail_rate, 1 + trial_design.DEFAULT_RELATIVE_RISE, stage
+        readings.verified_fail_rate, 1 + lib_access.trial_design.DEFAULT_RELATIVE_RISE, stage
     )
     row["reading"] = (
         HARM_CHECK.READING.UNREAD
@@ -5658,10 +5655,10 @@ def _get_no_stop_margin(
     primary_rate: float | None, no_stop_rate: float | None
 ) -> float:
     """The stricter of the 30% rise and the trial's absolute primary effect, a fold at the leg's own rate."""
-    relative = 1 + trial_design.DEFAULT_RELATIVE_RISE
+    relative = 1 + lib_access.trial_design.DEFAULT_RELATIVE_RISE
     if not primary_rate or not no_stop_rate:
         return relative
-    absolute = trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
+    absolute = lib_access.trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
     return min(relative, 1 + absolute / no_stop_rate)
 
 
@@ -5684,7 +5681,7 @@ def _get_rate_row(rate: float | None, margin: float, stage: HarmStage) -> dict:
     def get_harm(alpha: float, design_effect: float) -> float | None:
         if rate is None or not 0 < rate < 1 or stage.per_arm is None:
             return None
-        fold = trial_design.get_rate_harm(
+        fold = lib_access.trial_design.get_rate_harm(
             rate, stage.per_arm, alpha=alpha, design_effect=design_effect
         )
         return None if math.isinf(fold) else fold
@@ -5706,7 +5703,7 @@ def _get_tool_use_check(
     def get_harm(alpha: float, design_effect: float) -> float | None:
         if not tool_use.sd or stage.per_arm is None:
             return None
-        return trial_design.get_tool_use_harm(
+        return lib_access.trial_design.get_tool_use_harm(
             tool_use.sd,
             stage.per_arm,
             is_overage_primary=is_upward,
@@ -5717,7 +5714,7 @@ def _get_tool_use_check(
     row = {
         "unit": "tool uses",
         "baseline_mean": mean,
-        "margin": None if mean is None else trial_design.DEFAULT_RELATIVE_RISE * mean,
+        "margin": None if mean is None else lib_access.trial_design.DEFAULT_RELATIVE_RISE * mean,
         **_get_stages(stage, sides, get_harm),
     }
     row["widening"] = _get_widening(row, origin=0.0)
@@ -5791,14 +5788,14 @@ def _get_drift_widening(watch_alpha: float, sides: int) -> dict:
     is_upward = sides == 1
 
     def get_drift(alpha: float) -> float:
-        return trial_design.get_tool_use_harm(
+        return lib_access.trial_design.get_tool_use_harm(
             1.0, 1.0, is_overage_primary=is_upward, alpha=alpha
         )
 
-    fixed = get_drift(watch_alpha) / get_drift(trial_design.DEFAULT_ALPHA)
-    inflation = trial_design.get_inflation_factor(
+    fixed = get_drift(watch_alpha) / get_drift(lib_access.trial_design.DEFAULT_ALPHA)
+    inflation = lib_access.trial_design.get_inflation_factor(
         alpha=watch_alpha / sides
-    ) / trial_design.get_inflation_factor(alpha=trial_design.DEFAULT_ALPHA / sides)
+    ) / lib_access.trial_design.get_inflation_factor(alpha=lib_access.trial_design.DEFAULT_ALPHA / sides)
     return {"fixed_sample": fixed, "four_look": fixed * math.sqrt(inflation)}
 
 
@@ -5827,8 +5824,8 @@ def _read_look_spawns(
 ) -> Mapping[str, list[SpawnFacts]] | None:
     """Each trial agent's spawns over the pair windows; None (WARN) on a fault, or when the
     trial_design import failed — the look's z reads that module."""
-    if _TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(_TRIAL_DESIGN_IMPORT_EXC)}"
+    if lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
+        cause = f"trial_design import failed: {_describe_fault(lib_access._TRIAL_DESIGN_IMPORT_EXC)}"
     else:
         agents = sorted({trial.canary.agent for trial in trials})
         try:
@@ -5912,7 +5909,7 @@ def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> d
         if name in harm:
             continue
         stage, rise = check["trial"], readings.rises[name]
-        boundary = trial_design.get_boundaries(
+        boundary = lib_access.trial_design.get_boundaries(
             alpha=stage["alpha_per_side"], look_fractions=fractions
         )[look.number - 1]
         reach = rise if rise is None or stage["sides"] == 1 else abs(rise)
@@ -5938,7 +5935,7 @@ def _get_look_count(
     test = payload["redelegation_test"]
     clusters = _get_follow_up_clusters(trial, inputs)
     carried = _get_carried_crossings(trial.canary, inputs.recorded)
-    judged = None if carried is None else trial_design.get_randomization_look(
+    judged = None if carried is None else lib_access.trial_design.get_randomization_look(
         clusters,
         get_arm=get_spawn_arm,
         salt_namespace=test["salt_namespace"],
@@ -5954,7 +5951,7 @@ def _get_look_count(
     }
 
 
-def _get_crossing_payload(look: trial_design.RandomizationLook | None) -> dict:
+def _get_crossing_payload(look: lib_access.trial_design.RandomizationLook | None) -> dict:
     """The count's verdict as the look row carries it; None = the carried crossings were
     unreadable → no crossing, and none carried on."""
     if look is None:
@@ -6049,7 +6046,7 @@ def _get_look_z(
     independent-spawn standard error, whatever the spawns' sessions; None when undefined. A
     spawn whose value is None is in neither arm."""
     values = [(item.arm, get_value(item.spawn)) for item in items]
-    z = trial_design.get_independent_z(
+    z = lib_access.trial_design.get_independent_z(
         [(arm, float(value)) for arm, value in values if value is not None]
     )
     return None if z is None else -z
@@ -6633,7 +6630,7 @@ def _read_aa_evidence(
     """The ended window with its roster spawns and join counts; None while it runs. Raises on a fault."""
     if now < latest.window_start + timedelta(days=latest.duration["days"]):
         return None
-    if not pg_access.HAS_PG_PATTERN_READ or _TRIAL_DESIGN_IMPORT_EXC is not None:
+    if not pg_access.HAS_PG_PATTERN_READ or lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
         raise AaEvidenceUnreadable(
             "PG pattern reads or trial_design unavailable (import failed)"
         )
@@ -6694,11 +6691,11 @@ def _write_aa_result(
 
 def _get_aa_design_effects(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, start_id: int
-) -> tuple[dict[tuple[str, str], trial_design.ArmDesignEffect], list[str]]:
+) -> tuple[dict[tuple[str, str], lib_access.trial_design.ArmDesignEffect], list[str]]:
     """((agent, row key) → arm-difference reading, agents undefined on every key): one row key
     per metric definition (DESIGN_EFFECT_ROW_KEYS), emit failure's two split legs apart."""
     tool_budget = get_tool_budget(os.environ)
-    effects: dict[tuple[str, str], trial_design.ArmDesignEffect] = {}
+    effects: dict[tuple[str, str], lib_access.trial_design.ArmDesignEffect] = {}
     undefined: list[str] = []
     for agent in sorted(armed):
         for metric_key, row_key in sorted(DESIGN_EFFECT_ROW_KEYS.items()):
@@ -6719,7 +6716,7 @@ def _get_arm_design_effect(
     now: datetime,
     *,
     seed: str,
-) -> trial_design.ArmDesignEffect | None:
+) -> lib_access.trial_design.ArmDesignEffect | None:
     """Arm-difference design effect over parent-session clusters; None when undefined.
 
     Settled spawns with a session only: a NULL session_id counts on no side, a pending spawn waits.
@@ -6730,13 +6727,13 @@ def _get_arm_design_effect(
         if spawn.session_id is not None and not is_pending(spawn, now):
             clusters[spawn.session_id].append((item.arm, float(is_event(spawn))))
     try:
-        return trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
+        return lib_access.trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
     except ValueError:  # fewer than 2 sessions, an empty arm or no variance → no value
         return None
 
 
 def _write_aa_design_effects(
-    start_id: int, effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect]
+    start_id: int, effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect]
 ) -> bool:
     """One row per agent and row key (a taken key = written earlier); False after a WARNed fault."""
     event = pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
@@ -6760,7 +6757,7 @@ def _write_aa_design_effects(
 def _write_aa_verdict_rows(
     latest: AaStart,
     window: AaWindow,
-    effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect],
+    effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect],
     now: datetime,
     *,
     is_decided: bool,
@@ -6784,7 +6781,7 @@ def _write_aa_verdict_rows(
 def _get_instrument_verdict_payload(
     latest: AaStart,
     window: AaWindow,
-    effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect],
+    effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect],
     now: datetime,
 ) -> dict | None:
     """The D1 verdict row's payload on INSTRUMENT.METRIC_KEY; None after a WARNed break-even
@@ -6865,7 +6862,7 @@ def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, 
 
 
 def get_instrument_reading(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
 ) -> str:
     """D1 break-even rule over the agents with an interval and a break-even above 1.
 
@@ -6888,7 +6885,7 @@ def get_instrument_reading(
 
 
 def get_excluded_agents(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
 ) -> list[str]:
     """The agents with an interval whose break-even is at or below 1 — left out of the reading."""
     return [
@@ -6899,7 +6896,7 @@ def get_excluded_agents(
 
 
 def _get_instrument_agents(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
+    readings: Mapping[str, lib_access.trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
 ) -> list[str]:
     return [
         agent
@@ -6937,7 +6934,7 @@ def get_aa_looks(
         return []
     return [
         _get_aa_look(settled[: math.ceil(fraction * len(settled))], tool_budget)
-        for fraction in trial_design.LOOK_FRACTIONS
+        for fraction in lib_access.trial_design.LOOK_FRACTIONS
     ]
 
 
@@ -6952,7 +6949,7 @@ def get_aa_engine_criterion(
     """
     if not looks:
         return AaCriterion(AA.VERDICT.PENDING_ARMS, {"looks": 0})
-    boundaries = trial_design.get_boundaries()
+    boundaries = lib_access.trial_design.get_boundaries()
     wins = [
         number
         for number, (look, boundary) in enumerate(zip(looks, boundaries), start=1)
@@ -6984,7 +6981,7 @@ def _is_harm_stop(arms: TrialArms, design_effect: float) -> bool:
         return False
     base_rate = control.events / control.units
     try:
-        fold = trial_design.get_rate_harm(
+        fold = lib_access.trial_design.get_rate_harm(
             base_rate, per_arm, design_effect=design_effect
         )
     except ValueError:  # a control rate of 0 or 1 has no fold rise
@@ -6999,7 +6996,7 @@ def _is_tool_use_harm_stop(
     if reading is None:
         return False
     try:
-        harm = trial_design.get_tool_use_harm(
+        harm = lib_access.trial_design.get_tool_use_harm(
             reading.sd,
             reading.per_arm,
             is_overage_primary=reading.is_overage_primary,

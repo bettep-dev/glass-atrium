@@ -1843,8 +1843,8 @@ class LookTest(_ShadowFixture):
         self._open_started_trial()
         self.history += _get_spawns_after(_NOW, math.ceil(_MILESTONES[0]))
         self._patch("_TRIAL_DESIGN_IMPORT_EXC", ImportError("No module named 'trial_design'"))
-        self.addCleanup(setattr, dc, "trial_design", dc.trial_design)
-        del dc.trial_design
+        self.addCleanup(setattr, dc.lib_access, "trial_design", dc.lib_access.trial_design)
+        del dc.lib_access.trial_design
         stderr = self._cycle(_NEXT_NOW)
         self.assertIn("WARN: shadow stage — trial_design import failed: ImportError", stderr)
         self.assertEqual(self._get_looks(), [])
