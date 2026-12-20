@@ -514,6 +514,28 @@ def build_missing_marker(cfg, members):
     return "\n".join(lines)
 
 
+def describe_read_fault(exc):
+    """Why a member that is on disk could not be read, in words that carry no path."""
+    if isinstance(exc, UnicodeDecodeError):
+        return "not valid UTF-8 (first bad byte at offset %d)" % exc.start
+    if isinstance(exc, OSError) and exc.strerror:
+        return "could not be opened (%s)" % exc.strerror
+    return "could not be read (%s)" % type(exc).__name__
+
+
+def build_unreadable_marker(cfg, unreadable):
+    """Names every member that is on disk and could not be read as text, with the reason."""
+    if not unreadable:
+        return ""
+    lines = [
+        "**Scope rules NOT delivered — member file present but unreadable; "
+        "Read the path if the task needs its rules:**"
+    ]
+    for member, reason in unreadable:
+        lines.append("- `%s` — %s." % (os.path.join(cfg.root, member), reason))
+    return "\n".join(lines)
+
+
 def build_overflow_marker(cfg, undelivered):
     """Names every section past the last slot, so an overflow is recoverable, never silent."""
     if not undelivered:
@@ -641,9 +663,10 @@ def get_band_allowance(cfg, agent, bands, width, listed=False):
     return cfg.budget - header_units - band_units - 4
 
 
-def build_prelude(cfg, agent, fault, missing, oversize, conditionals):
+def build_prelude(cfg, agent, fault, missing, unreadable, oversize, conditionals):
     parts = [
         build_missing_marker(cfg, missing),
+        build_unreadable_marker(cfg, unreadable),
         build_oversize_marker(cfg, oversize),
         build_conditional_stanza(cfg, conditionals),
     ]
@@ -737,14 +760,21 @@ def get_plan(cfg, agent):
     # Read once, then re-pack: the allowance depends on the index width, the width depends
     # on the part count, and the part count depends on the allowance. Re-reading the sources
     # inside that fixed point would make the plan depend on the files not changing mid-run.
+    # A member that cannot be read is left out and named, and the rest is delivered. That holds
+    # for a file that is not valid UTF-8 too (a ValueError, not an OSError): one bad byte in one
+    # member must not cost the spawn every other rule.
     sources = []
+    unreadable = []
     for member, path in present:
         try:
             with open(path, encoding="utf-8") as handle:
                 sources.append((member, handle.read()))
-        except OSError as exc:
-            missing.append(member)
-            warnings.append((EVENT_MISSINGSOURCE, "member=%s unreadable (%s)" % (member, exc)))
+        except (OSError, ValueError) as exc:
+            reason = describe_read_fault(exc)
+            unreadable.append((member, reason))
+            warnings.append(
+                (EVENT_MISSINGSOURCE, "member=%s unreadable: %s path=%s" % (member, reason, path))
+            )
 
     listing, listing_warnings = get_listing(cfg, agent, sources)
     warnings.extend(listing_warnings)
@@ -799,7 +829,7 @@ def get_plan(cfg, agent):
         # and the lines are the last thing an overflow would displace.
         if entries:
             groups.insert(0, (INDEX_BAND, entries))
-        prelude = build_prelude(cfg, agent, fault, missing, oversize, conditionals)
+        prelude = build_prelude(cfg, agent, fault, missing, unreadable, oversize, conditionals)
         chunks = pack(cfg, agent, groups, prelude, width, listed)
         settled = max(2, len(str(len(chunks))))
         if settled == width:
@@ -901,8 +931,8 @@ def get_demand(cfg, agent):
         try:
             with open(path, encoding="utf-8") as handle:
                 units += u16(handle.read())
-        except OSError:
-            continue
+        except (OSError, ValueError):
+            continue  # absent, or not readable as text: get_plan names it; it asks for nothing here
     return units
 
 
