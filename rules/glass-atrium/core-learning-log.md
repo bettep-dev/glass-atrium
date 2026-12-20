@@ -45,7 +45,7 @@ The self-improvement loop (`autoagent/daemon_cycle.py`) has two approval tiers, 
   - A refused start writes nothing: the cycle WARNs and runs on; `--aa-start` exits non-zero naming the reason.
   - Generation skips an agent holding a live trial — open, or won with its row still pending.
   - A verified non-safety candidate is stored pending `auto`, bound to a live pre-registration.
-  - An `auto` candidate bound to no live pre-registration is rewritten to the terminal `unadjudicated` status (`daemon_cycle.py` → `resolve_floor_terminalization`).
+  - An `auto` candidate bound to no live pre-registration is rewritten to the terminal `unadjudicated` status (`daemon_cycle_parts/candidate_status.py` → `resolve_floor_terminalization`).
 - After graduation: no survival watch and no automatic removal — a graduated text leaves the body only through a human revert.
   - The post-apply regression watch is detection-only: a WARN loop event, never a revert (`daemon_cycle.py` → `alert_post_apply_regression`).
     - It is the one harm signal keyed to an applied proposal.
@@ -58,7 +58,7 @@ The self-improvement loop (`autoagent/daemon_cycle.py`) has two approval tiers, 
   - Scope: single agent, ≤5 added lines per edit (`daemon_cycle.py` → `BODY_AUTO_LINE_LIMIT`).
   - Conditions: classification == "apply" + `haiku_status` starting with `ok` + diff non-empty + non-safety scope.
     - Prefix, never equality: the legitimate `ok:retried` / `ok:fuzzy-parsed` variants must pass the same gate, and a missing or `skipped:*` status fails closed (`daemon_cycle.py` → `is_apply_eligible_haiku_status`).
-  - Pre-verify (`daemon_cycle.py` → `route_failed_pre_verify`):
+  - Pre-verify (`daemon_cycle_parts/candidate_status.py` → `route_failed_pre_verify`):
     - A verifier refusal rejects the candidate.
     - A verifier that never adjudicated (timeout / missing CLI / non-zero exit) leaves it pending, re-verified next cycle.
     - Entry into the user queue is forbidden on this path.
