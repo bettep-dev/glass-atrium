@@ -125,10 +125,13 @@ fi
 #   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
 #     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
 #     so re-dating an edited file does not hide it
-#   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
-#     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
-#     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
-#   · detection only — the doctor is the authoritative surface; any failure prints the unread line
+#   · the verdict itself is kept from an agent on a best-effort basis: enforce-delegation DEL-005 refuses writes
+#     into the integrity dir and block-owner-impersonation SEC-020 refuses shell commands that spell its path.
+#     Both read spellings, so a command that reaches the file another way is not refused, and a verdict
+#     rewritten with a fresh stamp reads as clean here. A verdict whose mtime runs ahead of its own recorded
+#     stamp was re-dated to hide changes → the tampered line, never a clean one
+#   · detection only — the doctor recomputes the verdict from the files and is the authoritative check; a clean
+#     line here is not one. Any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
 # The [INTEGRITY] line, rc 1 on an unreadable verdict.
