@@ -1,23 +1,23 @@
 #!/usr/bin/env bats
 # doctor-backup-dir-relocation.bats — pins run_doctor §24 (backup directory reconciliation surface).
 #
-# The ADR-6 resolver declines a configured [paths].backup_dir it cannot safely adopt and says so
+# The backup-directory resolver (atrium_backup_dir) declines a configured [paths].backup_dir it cannot safely adopt and says so
 # ONCE, on stderr, in whichever process resolved it — the nightly launchd job, whose stderr no
 # operator reads. §24 is the standing surface for that condition, and for the mirror-image one: a
 # resolution outside the default while the default still holds dumps nobody moved.
 #
 # Each row asserts a property the others cannot produce:
-#   AC1  a declared value the resolver declined        -> exactly one row, naming both paths
-#   AC2  resolved outside the default, default POPULATED -> exactly one row, naming the census
-#   AC3  fresh install (value = the default)           -> ZERO rows
-#   AC4  a customization in use, default EMPTY         -> ZERO rows (the knob working as documented)
+#   - a declared value the resolver declined        -> exactly one row, naming both paths
+#   - resolved outside the default, default POPULATED -> exactly one row, naming the census
+#   - fresh install (value = the default)           -> ZERO rows
+#   - a customization in use, default EMPTY         -> ZERO rows (the knob working as documented)
 #   AC4b a value declared EMPTY                        -> exactly one row, total unmoved
-#   AC5  the warning total is identical across all three shapes (kind B)
-#   AC6  the row's identifier stem is registered kind B in the summary contract
-#   AC7  a symlinked declaration and a symlinked default    -> ZERO rows (canonical compare)
+#   - the warning total is identical across all three shapes (kind B)
+#   - the row's identifier stem is registered kind B in the summary contract
+#   - a symlinked declaration and a symlinked default    -> ZERO rows (canonical compare)
 #
-# AC4 is the narrowing that keeps this section quiet: a row on every legitimately customized
-# install is the alarm fatigue ADR-10 split doctor from the reconciler to avoid, so widening the
+# The customization-in-use row is the narrowing that keeps this section quiet: a row on every legitimately customized
+# install is the alarm fatigue that keeping doctor apart from the reconciler avoids, so widening the
 # condition back to "resolved != default" alone must go red here.
 #
 # Hermetic: config, both backup locations and every dump are sandbox files under a throwaway
@@ -129,7 +129,7 @@ warn_total_of_output() {
   esac
 }
 
-@test "AC1 a declared value the resolver declined is reported once, naming both paths" {
+@test "a declared value the resolver declined is reported once, naming both paths" {
   # The live shape: the configured directory does not exist and its parent is missing, while the
   # default location already holds dumps — ADR-6 case 4, adoption declined.
   seed_config "${SANDBOX}/absent-parent/backups"
@@ -141,7 +141,7 @@ warn_total_of_output() {
   assert_output_has "${DEFAULT_DIR}"
 }
 
-@test "AC2 resolution outside a still-populated default is reported once, with the census" {
+@test "resolution outside a still-populated default is reported once, with the census" {
   seed_config "${CUSTOM_DIR}"
   mkdir -p "${CUSTOM_DIR}" # exists -> adopted (ADR-6 case 2)
   seed_dump "${DEFAULT_DIR}"
@@ -152,13 +152,13 @@ warn_total_of_output() {
   assert_output_has "${CUSTOM_DIR}"
 }
 
-@test "AC3 a fresh install declaring the default emits no row" {
+@test "a fresh install declaring the default emits no row" {
   seed_config "${DEFAULT_DIR}"
   run_doctor_sandbox
   assert_row_count 0
 }
 
-@test "AC4 a customization in use with an empty default emits no row" {
+@test "a customization in use with an empty default emits no row" {
   # The knob working exactly as documented: an adopted value, nothing stranded behind it. A row
   # here would fire on every customized install for as long as it stayed customized.
   seed_config "${CUSTOM_DIR}"
@@ -189,7 +189,7 @@ warn_total_of_output() {
   }
 }
 
-@test "AC5 the warning total is identical across healthy, declined and relocated (kind B)" {
+@test "the warning total is identical across healthy, declined and relocated (kind B)" {
   local healthy declined relocated
   seed_config "${DEFAULT_DIR}"
   run_doctor_sandbox
@@ -214,15 +214,15 @@ warn_total_of_output() {
   }
 }
 
-# The symmetric twin of doctor-registry-tools-mirror.bats AC6, guarding the shape AC5 cannot see.
-# AC5 catches an actual PROMOTION; this catches DEREGISTRATION — the contract suite's promotion
+# The symmetric twin of doctor-registry-tools-mirror.bats's kind-B registration row, guarding the shape the warning-total row cannot see.
+# The warning-total row catches an actual PROMOTION; this catches DEREGISTRATION — the contract suite's promotion
 # guard binds only to the stems on its own KIND_B_STEMS list, and its length check compares that
 # list against the synthetic-operand list, so dropping `bkpdir` from BOTH together leaves the
 # contract suite green with §24 no longer guarded there. Removing these two stems is the exact
-# follow-on the C6 trim plan proposed and the wave declined, so the hole is reachable, not theoretical.
+# follow-on that was proposed and declined, so the hole is reachable, not theoretical.
 # Two greps, no doctor invocation, so the CI-cost argument that retired the duplicate end-to-end
 # rows does not reach this one.
-@test "AC6 the §24 identifier stem is registered kind B in the summary contract" {
+@test "the §24 identifier stem is registered kind B in the summary contract" {
   [[ -f "${CONTRACT}" ]] || {
     printf 'summary contract suite missing: %s\n' "${CONTRACT}" >&2
     return 1
@@ -238,7 +238,7 @@ warn_total_of_output() {
   }
 }
 
-@test "AC7 canonical comparison: a symlinked declaration and a symlinked default emit no row" {
+@test "canonical comparison: a symlinked declaration and a symlinked default emit no row" {
   # Both §24 comparisons are canonical, and on macOS both are exercised for free — `mktemp -d`
   # hands back /var/... for /private/var/..., so every fixture path here already traverses a
   # symlink. Linux has no such link, and canonicalizing these roots would retire the accident on

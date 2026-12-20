@@ -10,12 +10,12 @@
 # decisions on live routing state.
 #
 # Each row asserts a property the others cannot produce:
-#   AC1  a drifted mirror              -> one info row NAMING each drifted agent
-#   AC2  a synced mirror               -> one ok row
-#   AC3  python3 without PyYAML        -> one note row, comparison announced skipped
-#   AC4  the tool cannot answer (rc 2) -> one note row carrying the exit code
-#   AC5  the warning total             -> identical across all four cases (kind B)
-#   AC6  the section identifier stem   -> registered kind B in the summary contract
+#   - a drifted mirror              -> one info row NAMING each drifted agent
+#   - a synced mirror               -> one ok row
+#   - python3 without PyYAML        -> one note row, comparison announced skipped
+#   - the tool cannot answer (rc 2) -> one note row carrying the exit code
+#   - the warning total             -> identical across all four cases (kind B)
+#   - the section identifier stem   -> registered kind B in the summary contract
 #
 # FIXTURE BYTE-SHAPE: `--check` reports drift by comparing the SERIALIZED registry against the file's
 # current bytes, so a clean fixture must already be `json.dumps(indent=2, ensure_ascii=false)` +
@@ -109,7 +109,7 @@ PY
 # A python3 that resolves but cannot import PyYAML — the same condition for this reader as no python3
 # at all (the tool invokes a bare `python3`, so either way it cannot run). Shadowing the interpreter
 # for the whole doctor run is safe here: every other python3 consumer in run_doctor already degrades
-# to a note and moves no counter, which AC5 re-checks rather than assumes.
+# to a note and moves no counter, which the warning-total row re-checks rather than assumes.
 stub_python_without_yaml() {
   cat >"${STUB_BIN}/python3" <<'STUB'
 #!/usr/bin/env bash
@@ -121,7 +121,7 @@ STUB
 
 # A second agent body with no frontmatter delimiters — the sync tool's parse-error path, which exits
 # 2. Chosen over a corrupt registry on purpose: an unparseable registry ALSO moves §17's counter,
-# which would make AC5's kind-B comparison test two changes at once.
+# which would make the warning-total row's kind-B comparison test two changes at once.
 seed_unparseable_agent() {
   printf 'no frontmatter here\n' >"${GA_SANDBOX}/agents/broken.md"
 }
@@ -182,7 +182,7 @@ warn_total_less_integrity() {
   printf '%s' "$((total - ${term:-0}))"
 }
 
-@test "AC1 a drifted mirror is reported on an info row naming the drifted agent" {
+@test "a drifted mirror is reported on an info row naming the drifted agent" {
   seed_registry Read
   run_doctor_sandbox
   assert_output_has "tools mirror drift"
@@ -195,14 +195,14 @@ warn_total_less_integrity() {
   }
 }
 
-@test "AC2 a synced mirror reports one ok row and no drift" {
+@test "a synced mirror reports one ok row and no drift" {
   seed_registry Read Grep
   run_doctor_sandbox
   assert_output_has "tools mirror matches"
   assert_output_lacks "tools mirror drift"
 }
 
-@test "AC3 a python3 that cannot import PyYAML lands on one note row" {
+@test "a python3 that cannot import PyYAML lands on one note row" {
   seed_registry Read
   stub_python_without_yaml
   run_doctor_sandbox "${STUB_BIN}:${PATH}"
@@ -213,7 +213,7 @@ warn_total_less_integrity() {
   assert_output_lacks "tools mirror matches"
 }
 
-@test "AC4 a mirror check that cannot answer is announced with its exit code" {
+@test "a mirror check that cannot answer is announced with its exit code" {
   seed_registry Read Grep
   seed_unparseable_agent
   run_doctor_sandbox
@@ -222,7 +222,7 @@ warn_total_less_integrity() {
   assert_output_lacks "tools mirror matches"
 }
 
-@test "AC5 the warning total is identical across all four cases (kind B)" {
+@test "the warning total is identical across all four cases (kind B)" {
   local synced drifted unavailable unanswerable
   seed_registry Read Grep
   run_doctor_sandbox
@@ -248,16 +248,16 @@ warn_total_less_integrity() {
   }
 }
 
-# AC5 above pins the kind-B property BEHAVIOURALLY and is the backstop for an actual promotion.
+# The warning-total row above pins the kind-B property BEHAVIOURALLY and is the backstop for an actual promotion.
 # This row guards the OTHER shape: DEREGISTRATION. The contract suite's promotion guard binds only
 # to the stems on its own KIND_B_STEMS list, and its length check compares that list against the
 # synthetic-operand list — so dropping `tools_mirror` from BOTH together leaves the contract suite
 # fully green with §23 no longer guarded there at all. That is not hypothetical: removing these two
-# stems is exactly the follow-on the C6 trim plan proposed and the wave declined.
+# stems is exactly the follow-on that was proposed and declined.
 # Two greps, no doctor invocation, so the CI-cost argument that retired the duplicate end-to-end
 # rows does not reach this one: registration without an identifier in the doctor is a dead entry,
 # and an identifier without registration is an unguarded section.
-@test "AC6 the §23 identifier stem is registered kind B in the summary contract" {
+@test "the §23 identifier stem is registered kind B in the summary contract" {
   [[ -f "${CONTRACT}" ]] || {
     printf 'summary contract suite missing: %s\n' "${CONTRACT}" >&2
     return 1

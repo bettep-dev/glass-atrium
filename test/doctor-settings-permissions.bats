@@ -7,14 +7,14 @@
 # it never writes the live file and never moves the exit code (registration kind B: no counter).
 #
 # Each row asserts a token or a property the others cannot produce:
-#   AC1  template rules partly present -> the per-key coverage count AND the missing rule names
-#   AC2  every template rule present, reordered, plus live-only rules -> stays green, and the
+#   - template rules partly present -> the per-key coverage count AND the missing rule names
+#   - every template rule present, reordered, plus live-only rules -> stays green, and the
 #        live-only rules are never named (the comparison is template -> live, one direction)
-#   AC3  no live settings.json         -> one note line, exit status identical to the present case
-#   AC4  warning count                 -> identical with and without the reported gap (kind B)
-#   AC5  GA_DOCTOR_SKIP_PERMISSIONS    -> zero detail rows, ONE suppression line, count still equal
-#   AC6  the basis wording             -> the block says it is a literal match, not a security claim
-#   AC7  the live file's bytes         -> identical after a run that reported a gap (never writes)
+#   - no live settings.json         -> one note line, exit status identical to the present case
+#   - warning count                 -> identical with and without the reported gap (kind B)
+#   - GA_DOCTOR_SKIP_PERMISSIONS    -> zero detail rows, ONE suppression line, count still equal
+#   - the basis wording             -> the block says it is a literal match, not a security claim
+#   - the live file's bytes         -> identical after a run that reported a gap (never writes)
 #
 # Hermetic: GA_ROOT is a throwaway sandbox passed to ga_init_env in a subprocess, the target home,
 # runtime-data root and update state dir are temp dirs, the manifest generator path does not exist
@@ -148,9 +148,9 @@ warn_total_of_output() {
   esac
 }
 
-# ── AC1 — a partly-covered live file names the count AND every uncovered rule ──────────────────
+# ── a partly-covered live file names the count AND every uncovered rule ──────────────────
 
-@test "AC1: template rules absent from the live file are counted and named" {
+@test "template rules absent from the live file are counted and named" {
   seed_live "$(printf '%s\n' 'Bash(rm:*)' 'Bash(sudo:*)' 'Bash(curl:*)' 'Read(./private/**)')" "$(template_ask)"
   run_doctor_sandbox
   assert_output_has "deny: 4/6 template rule(s) present" || return 1
@@ -158,9 +158,9 @@ warn_total_of_output() {
   assert_output_has "ask: 1/1 template rule(s) present" || return 1
 }
 
-# ── AC2 — full coverage stays green, and live-only rules are never reported ────────────────────
+# ── full coverage stays green, and live-only rules are never reported ────────────────────
 
-@test "AC2: reordered full coverage plus live-only rules stays green and names no live-only rule" {
+@test "reordered full coverage plus live-only rules stays green and names no live-only rule" {
   # Deliberately unlikely rule strings: an ordinary token such as `WebSearch` also occurs in the
   # hook-binding rows, so a collision there would fail this row for a reason it does not test.
   local live_only
@@ -178,9 +178,9 @@ warn_total_of_output() {
   done <<<"${live_only}"
 }
 
-# ── AC3 — an absent live file is one note, and moves no exit status ────────────────────────────
+# ── an absent live file is one note, and moves no exit status ────────────────────────────
 
-@test "AC3: no live settings.json emits a single note and the same exit status" {
+@test "no live settings.json emits a single note and the same exit status" {
   seed_live "$(template_deny)" "$(template_ask)"
   run_doctor_sandbox
   local present_status="${status}"
@@ -207,9 +207,9 @@ warn_total_of_output() {
   }
 }
 
-# ── AC4 — kind B: a reported gap adds no warning to the PASS total ─────────────────────────────
+# ── kind B: a reported gap adds no warning to the PASS total ─────────────────────────────
 
-@test "AC4: a reported coverage gap leaves the PASS warning total unchanged" {
+@test "a reported coverage gap leaves the PASS warning total unchanged" {
   seed_live "$(template_deny)" "$(template_ask)"
   run_doctor_sandbox
   local covered_warns
@@ -228,9 +228,9 @@ warn_total_of_output() {
   }
 }
 
-# ── AC5 — suppression removes the detail rows but stays visible, and still counts nothing ──────
+# ── suppression removes the detail rows but stays visible, and still counts nothing ──────
 
-@test "AC5: GA_DOCTOR_SKIP_PERMISSIONS drops the detail rows, keeps one notice, moves no total" {
+@test "GA_DOCTOR_SKIP_PERMISSIONS drops the detail rows, keeps one notice, moves no total" {
   seed_live "$(printf '%s\n' 'Bash(rm:*)')" ""
   run_doctor_sandbox
   local reported_warns
@@ -257,18 +257,18 @@ warn_total_of_output() {
   }
 }
 
-# ── AC6 — the block declares what the comparison is, so nobody reads it as a security verdict ──
+# ── the block declares what the comparison is, so nobody reads it as a security verdict ──
 
-@test "AC6: the coverage block states it is a literal string match, not a security-gap claim" {
+@test "the coverage block states it is a literal string match, not a security-gap claim" {
   seed_live "$(printf '%s\n' 'Bash(rm:*)')" ""
   run_doctor_sandbox
   assert_output_has "literal string match" || return 1
   assert_output_has "not a security-gap claim" || return 1
 }
 
-# ── AC7 — the never-mutates half of the report-only guarantee, asserted on the bytes ───────────
+# ── the never-mutates half of the report-only guarantee, asserted on the bytes ───────────
 
-@test "AC7: a run that reports a coverage gap leaves the live settings.json byte-identical" {
+@test "a run that reports a coverage gap leaves the live settings.json byte-identical" {
   # A gapped live file is the one the section has the most reason to "help" by rewriting, so the
   # comparison runs on exactly that input rather than on an already-covered file.
   seed_live "$(printf '%s\n' 'Bash(rm:*)')" ""
