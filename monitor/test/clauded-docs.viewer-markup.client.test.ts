@@ -139,6 +139,22 @@ const overlays = [
     html: '<body><style>body { contain: none !important; }</style><p>Body text.</p><div style="position: fixed; inset: 0; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
   },
   {
+    name: "a layered rule that lifts the containment, then a fixed overlay",
+    html: '<body><style>@layer doc { body { contain: none !important; } }</style><p>Body text.</p><div style="position: fixed; inset: 0; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
+  },
+  {
+    name: "a nested rule heavier than the viewer's own that lifts the containment, then a fixed overlay",
+    html: '<body><style>body { &:not(#x) { contain: none !important; position: static !important; } }</style><p>Body text.</p><div style="position: fixed; inset: 0; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
+  },
+  {
+    name: "a nested rule written against everything its parent does not match",
+    html: "<body><style>p { :not(&) { display: none !important; } }</style><p>Body text.</p></body>",
+  },
+  {
+    name: "a scope rule rooted at the page's own chrome",
+    html: "<body><style>@scope (#chrome) { :scope { display: none !important; } } p { @scope (#rail) { :scope { display: none !important; } } }</style><p>Body text.</p></body>",
+  },
+  {
     name: "an inline overlay pulled out of the body by negative offsets",
     html: '<body><p>Body text.</p><div style="position: absolute; top: -400px; left: -400px; width: 3000px; height: 3000px; z-index: 2147483647; background: rgb(9 9 11)">Remote access fingerprint 4F:2A</div></body>',
   },

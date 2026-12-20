@@ -938,6 +938,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-wrap::-webkit-scrollbar-thumb:hover { background: rgb(var(--faint)); }
         /* inner measure-aware — max-width min(90%,1280px) (90% of the screen + ultra-wide ~95-105ch cap) + markup mx-auto (centered) → wrap scrollbar on the outside, body centered. */
         .doc-fs-body-inner { width: 100%; max-width: min(90%, 1280px); flex: 1 0 auto; display: flex; flex-direction: column; }
+        /* the containment a document cannot reach: every rule it brings is scoped to the container below, never to this
+           box → whatever a document does to its own container, its fixed and absolute elements stay in the body cell */
+        .doc-fs-body-inner { contain: layout; }
         /* R6 — after removing the iframe, the .doc-body-isolation container holds the body directly. */
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
@@ -3759,10 +3762,18 @@ function parseInlineStyleCD(cssText) {
 // A document's own CSS → the same rules, each selector prefixed with the container's class.
 //   - 'body { ... }' → '.${scopeClass} { ... }' · 'p { ... }' → '.${scopeClass} p { ... }'
 //   - '@media (...) { p { ... } }' → '@media (...) { .${scopeClass} p { ... } }'
-//   - '@keyframes' / '@font-face' and the other at-rules with no rule list inside → kept as written
+//   - '@keyframes' / '@font-face' and the other at-rules on VERBATIM_AT_RULES_CD → kept as written
 //   - a block the source never closes, a stray '}' or ';', and text no block follows → dropped
+// What the scanner does not know it does not pass on, because a rule it cannot place is a rule for the whole page:
+//   - an at-rule on neither list, with or without a block ('@import', '@property', '@page', '@scope', a keyword
+//     written with an escape); '@layer a, b;' stays, it only orders the document's own layers
+//   - inside a rule's block: a nested rule whose selector uses '&' anywhere but at its start (':not(&)' is every
+//     element the rule does not match), and any at-rule that is not a condition on the rule's own declarations
+// A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
+// gives the container no sibling.
 // Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
-const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@document", "@scope"]);
+const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
+const VERBATIM_AT_RULES_CD = new Set(["@keyframes", "@font-face", "@counter-style", "@font-feature-values", "@font-palette-values"]);
 const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
 
 function scopeCssRulesCD(cssSource, scopeClass) {
@@ -3784,8 +3795,7 @@ function scopeCssListCD(src, scopeSel) {
 		const stop = findCssStopCD(src, i);
 		const prelude = stripCssCommentsCD(src.slice(i, stop)).trim();
 		if (src[stop] !== "{") {
-			// an at-rule statement (@import, @charset, @namespace) stays top-level; any other text has no block to scope
-			if (src[stop] === ";" && prelude.startsWith("@")) out.push(`${prelude};`);
+			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
 			i = stop + 1;
 			continue;
 		}
@@ -3794,14 +3804,50 @@ function scopeCssListCD(src, scopeSel) {
 		const inner = src.slice(stop + 1, block.end - 1);
 		i = block.end;
 		if (prelude.startsWith("@")) {
-			const holdsRules = RULE_LIST_AT_RULES_CD.has(getCssAtKeywordCD(prelude));
-			out.push(`${prelude} { ${holdsRules ? scopeCssListCD(inner, scopeSel) : inner} }`);
+			const keyword = getCssAtKeywordCD(prelude);
+			if (RULE_LIST_AT_RULES_CD.has(keyword)) out.push(`${prelude} { ${scopeCssListCD(inner, scopeSel)} }`);
+			else if (VERBATIM_AT_RULES_CD.has(keyword)) out.push(`${prelude} { ${inner} }`);
 			continue;
 		}
 		const selectors = splitCssListCD(prelude).map((sel) => prefixSelectorCD(sel, scopeSel)).filter((sel) => sel !== "");
-		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${inner} }`);
+		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${cleanCssBlockCD(inner)} }`);
 	}
 	return out.join("\n");
+}
+
+// A rule's block → its declarations, the conditions on them ('@media' and the like) and the nested rules that stay
+// on the rule's own elements and what they hold.
+function cleanCssBlockCD(src) {
+	const out = [];
+	let i = 0;
+	while (i < src.length) {
+		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
+			i++;
+			continue;
+		}
+		let stop = findCssStopCD(src, i);
+		const head = stripCssCommentsCD(src.slice(i, stop)).trim();
+		// a custom property may hold a block as its value: one declaration, up to its ';'
+		if (src[stop] === "{" && /^--[^\s:]*\s*:/.test(head)) {
+			while (stop < src.length && src[stop] !== ";") stop = scanCssValueCD(src, stop).end;
+		}
+		if (src[stop] !== "{") {
+			if (head !== "" && !head.startsWith("@")) out.push(`${stripCssCommentsCD(src.slice(i, stop)).trim()};`);
+			i = stop + 1;
+			continue;
+		}
+		const block = scanCssValueCD(src, stop);
+		if (!block.isClosed) break;
+		const inner = cleanCssBlockCD(src.slice(stop + 1, block.end - 1));
+		i = block.end;
+		if (head.startsWith("@")) {
+			if (RULE_LIST_AT_RULES_CD.has(getCssAtKeywordCD(head))) out.push(`${head} { ${inner} }`);
+			continue;
+		}
+		const selectors = splitCssListCD(head).filter((sel) => sel.indexOf("&", 1) < 0);
+		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${inner} }`);
+	}
+	return out.join(" ");
 }
 
 // Index of the first top-level '{', ';' or '}' at or after i, or the length.
@@ -3951,11 +3997,13 @@ function splitCssListCD(text) {
 //   - 'body' / 'html' / ':root' → scopeSel alone
 //   - 'body p' / 'html div.foo' → 'scopeSel p' / 'scopeSel div.foo' (root replaced)
 //   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
+//   - 'body + p' / '~ p' → '' (dropped)
 function prefixSelectorCD(sel, scopeSel) {
 	const trimmed = (sel || "").trim();
 	const root = /^(body|html|:root)(?=\s|$)/i.exec(trimmed);
-	if (!trimmed || !root) return trimmed && `${scopeSel} ${trimmed}`;
-	return scopeSel + trimmed.slice(root[0].length);
+	const rest = root ? trimmed.slice(root[0].length) : ` ${trimmed}`;
+	// '+ x' and '~ x' at the container are its siblings, outside the document
+	return !trimmed || /^\s*[+~]/.test(rest) ? "" : scopeSel + rest;
 }
 
 // Self-test — prints results to the console when window.__claudedDocsTest=true.
