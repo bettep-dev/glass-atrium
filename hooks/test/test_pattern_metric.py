@@ -1388,7 +1388,7 @@ class TestAggregatorAndIntakeAgree(_AggregatorRun):
                     self._run(window=[], read_floors=_read_floors, now=instant)
                     with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), \
                             mock.patch.object(dc.pg_access, "_pg_read_pattern_floors", _read_floors), \
-                            mock.patch.object(dc, "_get_utc_now", lambda at=instant: at), \
+                            mock.patch.object(dc.clock, "_get_utc_now", lambda at=instant: at), \
                             mock.patch.object(dc.loop_emit, "_invoke_pg_helper", lambda envelope: True), \
                             contextlib.redirect_stderr(io.StringIO()):
                         kept = dc.drop_pair_failing_patterns(_PYTHON, [pattern])
@@ -1422,7 +1422,7 @@ class TestAggregatorAndIntakeAgree(_AggregatorRun):
                 mock.patch.object(agg, "_pg_put_learning_pattern_status", log.put_status), \
                 mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), \
                 mock.patch.object(dc.pg_access, "_pg_read_pattern_floors", _read_daemon_floors), \
-                mock.patch.object(dc, "_get_utc_now", lambda: rechecked_at), \
+                mock.patch.object(dc.clock, "_get_utc_now", lambda: rechecked_at), \
                 mock.patch.object(dc.loop_emit, "_invoke_pg_helper", lambda envelope: True), \
                 contextlib.redirect_stderr(io.StringIO()):
             windows = sig.get_pair_windows(aggregated_at)

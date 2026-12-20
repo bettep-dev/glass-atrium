@@ -595,6 +595,8 @@ from daemon_cycle_parts.roster_intake import (  # noqa: E402 — hooks and scrip
 # The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
 # patch of it there reaches every caller. Imported after pg_access, which it reads.
 from daemon_cycle_parts import loop_emit  # noqa: E402 — hooks and scripts dirs pinned above
+# The clock is read by attribute as well (`clock._get_utc_now()`), for the same reason.
+from daemon_cycle_parts import clock  # noqa: E402 — hooks and scripts dirs pinned above
 from daemon_cycle_parts.cost_guard_alerts import (  # noqa: E402 — hooks and scripts dirs pinned above
     alert_auth_outage,
     alert_spend_cap,
@@ -2138,7 +2140,7 @@ def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
     """
     if not pg_access.HAS_PG_PATTERN_READ:
         return None
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     # judged at the day anchor, the instant the intake re-check judged the floor at
     return pg_access._pg_read_pattern_evidence(agent, windows, windows.end)
 
@@ -4788,10 +4790,6 @@ def drop_non_auto_fixable_patterns(
     return kept
 
 
-def _get_utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Pattern]:
     """Intake re-check: keep a keyed pattern only while its S2f pair passes (N49).
 
@@ -4807,7 +4805,7 @@ def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Patt
     """
     if not patterns:
         return patterns
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     evaluated_at = windows.end
     floors = (
         pg_access._pg_read_pattern_floors([agent], windows, evaluated_at) if pg_access.HAS_PG_PATTERN_READ else None
@@ -4847,7 +4845,7 @@ def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> Pow
     keyed = [pattern for pattern in patterns if pattern.metric_key is not None]
     if not keyed:
         return PowerResult(counts, passes, None)
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     event_ts = windows.end.strftime("%Y-%m-%dT00:00:00.000Z")
     inputs = _read_power_inputs(sorted({pattern.agent for pattern in keyed}), windows)
     for pattern in keyed:
@@ -5065,7 +5063,7 @@ def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozens
     trials = _read_started_trials(judged_trials)
     if not trials:
         return
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     spawns = _read_look_spawns(trials, windows)
     if spawns is None:
         return
@@ -5568,7 +5566,7 @@ def _write_horizon_decision(trial: StartedTrial, counted: Sequence[ArmedSpawn]) 
             "no horizon retire",
         )
         return
-    if _get_utc_now() >= bound:
+    if clock._get_utc_now() >= bound:
         retire = {"retire": {"reason": "horizon", "agent": canary.agent}}
         void = _get_validity_void(canary, counted)
         _write_look_time_decision(canary, void or retire, "its horizon")
@@ -5615,7 +5613,7 @@ def _get_look_accrual(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> Loo
 def _get_settled_spawns(counted: Sequence[ArmedSpawn]) -> list[ArmedSpawn]:
     """The counted spawns with an outcome to read: one that may still be running has none yet
     → in no arm, as get_aa_looks."""
-    now = _get_utc_now()
+    now = clock._get_utc_now()
     return [item for item in counted if not is_pending(item.spawn, now)]
 
 
@@ -5773,7 +5771,7 @@ def _put_trial_canary(trial: TrialCanary) -> None:
             _delete_canaries([path], f"trial {trial.key} not approved", STAGE_AREA.TRIAL)
         return
     if trial.is_started:
-        _put_trial_file(trial, text, _get_utc_now())
+        _put_trial_file(trial, text, clock._get_utc_now())
         return
     path = _get_canary_path(trial.agent)
     if path in _get_canary_files(STAGE_AREA.TRIAL):
@@ -5807,12 +5805,12 @@ def _is_unstarted_past_bound(trial: TrialCanary, *, is_judged: bool) -> bool:
             f"no unstarted void; {'its canary write is attempted' if is_judged else unjudged}",
         )
         return False
-    return _get_utc_now() >= bound
+    return clock._get_utc_now() >= bound
 
 
 def _create_trial_canary(trial: TrialCanary, text: str, path: Path) -> None:
     """First write: the file, then its start row; a row not landing removes the file."""
-    started_at = _get_utc_now()  # no later than the file becomes visible
+    started_at = clock._get_utc_now()  # no later than the file becomes visible
     if not _put_trial_file(trial, text, started_at):
         return
     fault = _write_trial_start(trial, started_at)
@@ -5898,7 +5896,7 @@ def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str,
     dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
     payload = {
         "fingerprint": fingerprint,
-        "started_at": _get_utc_now().isoformat(),
+        "started_at": clock._get_utc_now().isoformat(),
         "duration": AA.DURATION,
     }
     try:
@@ -6137,7 +6135,7 @@ def daemon_signing_unavailable() -> OSError:
 def _put_aa_canaries(latest: AaStart, roster: frozenset[str]) -> None:
     """Rewrite each roster agent's canary from the daemon's own record: the window's salt, the
     A/A's empty text and a lease from now. A failed write WARNs; that agent keeps its old lease."""
-    now = _get_utc_now()
+    now = clock._get_utc_now()
     for agent in sorted(roster):
         try:
             put_canary_file(agent, latest.salt_id, CANARY.AA_TEXT, now)
@@ -6179,7 +6177,7 @@ def _get_aa_restart(latest: AaStart) -> AaRestart | None:
 def _evaluate_aa(latest: AaStart, source: AaSource) -> bool:
     """Write the result once the window has ended → True when it landed; an evidence fault WARNs
     and waits for a later cycle."""
-    now = _get_utc_now()
+    now = clock._get_utc_now()
     try:
         evidence = _read_aa_evidence(latest, source, now)
     except Exception as exc:  # noqa: BLE001 — an evidence fault never fails the cycle
@@ -8354,7 +8352,7 @@ def approve_trial(
         return refuse("the confirmation did not match")
     try:
         path = daemon_signing.write_trial_approval(
-            trial_key, trial.agent, text_sha256, _get_utc_now().isoformat()
+            trial_key, trial.agent, text_sha256, clock._get_utc_now().isoformat()
         )
     except (OSError, ValueError) as exc:
         return refuse(f"approval not stored ({_describe_fault(exc)})")

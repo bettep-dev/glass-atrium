@@ -66,6 +66,8 @@ _LOOP_EMIT_SEAMS = ("_invoke_pg_helper", "_invoke_pg_helper_subprocess")
 # The status-agnostic coverage read, which the discharge part and the parked guard's CLI arm
 # both read on ``daemon_cycle_parts.parked_guard``.
 _PARKED_GUARD_SEAMS = ("get_coverage_rows_by_agent",)
+# The clock, which daemon_cycle.py and its parts read on ``daemon_cycle.clock``.
+_CLOCK_SEAMS = ("_get_utc_now",)
 
 _AVAILABILITY_FLAGS = ("HAS_PG_LOOP_WRITE", "HAS_PG_PATTERN_READ", "HAS_PG_OUTCOME_READ")
 
@@ -77,7 +79,8 @@ def get_seam_owner(name: str) -> ModuleType:
     """The module a test patches ``name`` on: ``daemon_cycle.pg_access`` for a name the guarded
     PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
     its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
-    ``daemon_cycle_parts.parked_guard`` for the coverage read, else ``daemon_cycle`` itself.
+    ``daemon_cycle_parts.parked_guard`` for the coverage read, ``daemon_cycle.clock`` for the
+    clock, else ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
@@ -86,6 +89,9 @@ def get_seam_owner(name: str) -> ModuleType:
     if name in _LOOP_EMIT_SEAMS:
         loop_emit: ModuleType = dc.loop_emit
         return loop_emit
+    if name in _CLOCK_SEAMS:
+        clock: ModuleType = dc.clock
+        return clock
     if name in _PARKED_GUARD_SEAMS:
         parked_guard: ModuleType = sys.modules["daemon_cycle_parts.parked_guard"]
         return parked_guard
