@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 这一行会直接运行最新发布版的 `install.sh`，其来源仅依靠 TLS 和 GitHub 来保证。若要先确认安装脚本的来源，请按 [Verifying a release](SECURITY.md#verifying-a-release) 所示先下载并验证，然后再运行。
 - 交互式菜单打开后，请选择 **Install**。
   - 菜单项有 Install · Token Setup（只签发供守护进程使用的无头 OAuth 令牌） · Monitor（用浏览器打开仪表盘） · Uninstall · Quit。
   - 安装完成后，依赖与守护进程会自动配置并运行。

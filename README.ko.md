@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 이 한 줄은 최신 릴리스의 `install.sh` 를 내려받은 그대로 실행하며, 그 출처는 TLS 와 GitHub 만으로 믿습니다. 설치 스크립트의 출처를 먼저 확인하려면 [Verifying a release](SECURITY.md#verifying-a-release) 에 나온 대로 내려받아 검증한 뒤 실행하세요.
 - 대화형 메뉴가 열리면 **Install** 을 선택하세요.
   - 메뉴 항목은 Install · Token Setup(데몬이 쓸 헤드리스 OAuth 토큰만 발급) · Monitor(브라우저로 대시보드 열기) · Uninstall · Quit 입니다.
   - 설치가 끝나면 의존성과 데몬이 자동으로 설정·실행됩니다.

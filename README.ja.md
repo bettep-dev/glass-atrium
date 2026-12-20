@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- この 1 行は最新リリースの `install.sh` をダウンロードしたまま実行し、その出どころは TLS と GitHub だけを信頼しています。インストーラーの出どころを先に確かめるには、[Verifying a release](SECURITY.md#verifying-a-release) のとおりにダウンロードして検証してから実行してください。
 - 対話メニューが開いたら **Install** を選んでください。
   - メニューの項目は Install · Token Setup(デーモンが使うヘッドレス OAuth トークンだけを発行) · Monitor(ブラウザでダッシュボードを開く) · Uninstall · Quit です。
   - インストールが終わると、依存関係とデーモンが自動で設定・起動されます。
