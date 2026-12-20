@@ -168,13 +168,13 @@ fi
   # so nothing here keeps the spawn's read of the hook's stdout/stderr open. `|| true` on
   # each network/date call keeps a failure from tripping the inherited ERR trap.
   ta_http_code=""
-  ta_http_code="$(curl -sS -o /dev/null \
+  ta_http_code="$(hook_monitor_curl -sS -o /dev/null \
     -w '%{http_code}' \
     -X POST \
     -H 'Content-Type: application/json' \
     -d "${payload}" \
     --max-time "${CURL_TIMEOUT}" \
-    "${MONITOR_URL}" 2>/dev/null || true)"
+    -- "${MONITOR_URL}" 2>/dev/null || true)"
 
   ta_ts=""
   ta_ts="$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || true)"

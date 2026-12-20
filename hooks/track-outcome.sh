@@ -3246,9 +3246,9 @@ close_same_cid_dwc() {
   # per-id loop and a fan-out cap all become unreachable states. A repeat matches zero
   # rows (empty list), never a re-stamp.
   rc=0
-  body="$(curl -sS -f -X PATCH -G --connect-timeout 1 --max-time 3 \
+  body="$(hook_monitor_curl -sS -f -X PATCH -G --connect-timeout 1 --max-time 3 \
     --data-urlencode "cid=${cid}" \
-    "${base}/api/outcomes/close-by-cid" 2>/dev/null)" || rc=$? # GA-ABSORB[handled@stage=close]: curl's stderr is redundant with the loud miss line; rc is captured and branched on.
+    -- "${base}/api/outcomes/close-by-cid" 2>/dev/null)" || rc=$? # GA-ABSORB[handled@stage=close]: curl's stderr is redundant with the loud miss line; rc is captured and branched on.
   if [ "${rc}" -ne 0 ]; then
     _close_miss "${cid}" "${rc}" "close"
     return 0
