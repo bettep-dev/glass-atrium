@@ -475,6 +475,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- With hook dispatch on (`[hooks] dispatch = true`), a call is blocked when
+  one of six PreToolUse gates ends without a verdict — stopped at the time
+  limit, killed, unable to start, or any exit status but 0 and 2: the
+  dangerous-command, owner-impersonation, commit, delegation, raw-write and
+  secret-scan gates (`HOOK_FAIL_CLOSED_GATES` in `lib/ga-env.sh`). Such a
+  call used to go through with a "hook failed" notice, as it still does for
+  every other hook and without the dispatcher, where the host decides.
 - The scope-rule injector takes an agent type only as a one-line name of at
   most 200 characters. A value with a line break or another control character
   is looked up nowhere and printed nowhere: the spawn gets no part and the
