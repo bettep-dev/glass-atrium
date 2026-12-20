@@ -22,6 +22,14 @@ function getNames(source: string, opener: string): string[] {
   return body.replace(/\/\/[^\n]*/g, "").split(",").map((name) => name.trim()).filter((name) => name !== "");
 }
 
+// every `import { a, b } from "./screens/<file>.js";` of a source, as the file and the names it takes
+function getScreenImports(source: string): Array<{ file: string; names: string[] }> {
+  return [...source.matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/screens\/([\w-]+)\.js";/g)].map(([, names, file]) => ({
+    file: file ?? "",
+    names: (names ?? "").split(",").map((name) => name.trim()).filter((name) => name !== ""),
+  }));
+}
+
 // a screen that has moved reads ui.jsx by import only
 const MOVED_SCREENS = ["cost.jsx", "dashboard.jsx", "improvement-instrumentation.jsx", "remote-access.jsx", "architecture.jsx", "model-config.jsx", "clauded-docs.jsx", "queue.jsx", "wiki.jsx", "improvement.jsx", "improvement-shared.jsx", "outcomes.jsx", "agents.jsx"];
 // the files beside ui.jsx that have moved read it from their own folder
@@ -57,7 +65,9 @@ describe("client modules · ui.jsx names", () => {
     const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
     const queue = readFileSync(resolve(SRC_ROOT, "screens/queue.jsx"), "utf8");
 
-    assert.match(app, /import \{ QueueNav \} from "\.\/screens\/queue\.js";/);
+    const taken = getScreenImports(app).filter(({ file }) => file === "queue").flatMap(({ names }) => names);
+
+    assert.ok(taken.includes("QueueNav"), "app.jsx imports QueueNav from ./screens/queue.js");
     assert.doesNotMatch(app, /window\.QueueNav\b/);
     assert.ok(queue.includes("export { QueueNav };"), "queue.jsx exports QueueNav");
   });
@@ -78,11 +88,13 @@ describe("client modules · ui.jsx names", () => {
 
   test("app.jsx takes every screen by import, and each of those screens exports its component", () => {
     const app = readFileSync(resolve(SRC_ROOT, "app.jsx"), "utf8").replace(/\/\/[^\n]*/g, "");
-    const imports = [...app.matchAll(/import \{ (Screen\w+) \} from "\.\/screens\/([\w-]+)\.js";/g)];
+    const imports = getScreenImports(app).flatMap(({ file, names }) =>
+      names.filter((name) => /^Screen\w+$/.test(name)).map((name) => ({ file, name })),
+    );
 
     assert.ok(imports.length > 0, "app.jsx imports no screen — the check would be vacuous");
     assert.doesNotMatch(app, /window\.Screen[A-Z]/);
-    for (const [, name, file] of imports) {
+    for (const { name, file } of imports) {
       const screen = readFileSync(resolve(SRC_ROOT, "screens", `${file}.jsx`), "utf8");
 
       assert.ok(screen.includes(`export { ${name} };`), `${file}.jsx exports ${name}`);

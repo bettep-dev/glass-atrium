@@ -71,7 +71,7 @@ const LIST_CARD_PROPS = {
   inlineFilterProps: { keyword: "", docStatusFilter: "open", audienceFilter: "all", onKeywordChange: noop, onDocStatusChange: noop, onAudienceChange: noop },
 };
 const LIST_CARD = getMarkup("DocListCardCD", LIST_CARD_PROPS);
-const VERSION_HISTORY = getMarkup("PredecessorPanelCD", { predecessorId: 39801, currentDoc: { id: 39825 }, onNavigate: noop });
+const VERSION_HISTORY = getMarkup("PredecessorPanelCD", { predecessorId: 39801, onNavigate: noop });
 
 // reference atoms the Documents controls must match
 const REFERENCES = `<input id="ref-field" class="field" value="x" /><button id="ref-btn-sm" type="button" class="btn ghost sm">Ref</button>`;
