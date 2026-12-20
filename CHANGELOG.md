@@ -272,6 +272,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The reply-language hint no longer stalls a prompt on a long message. A
+  message holding a long unbroken run of letters, digits, `+`, `.` and `-`, or
+  many opening `<pasted_content>` tags with no closing one, took time that
+  grew with the square of its length (160 KB took over fifteen seconds on
+  every prompt); it is now read in a few hundredths of a second, with the same
+  result (`hooks/lib/reply_language.py`).
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the
