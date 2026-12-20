@@ -31,6 +31,7 @@ for _p in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent"):
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import diff_shape
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001
@@ -293,7 +294,9 @@ class DiffShapeGateTest(unittest.TestCase):
         diff_file.write_text(_HUNK, encoding="utf-8")
         calls = {
             "no arguments": (),
-            "an unknown form": ("pin", _TARGET, str(diff_file)),
+            "an unknown form": ("land", _TARGET, str(diff_file)),
+            "the pin form with the shape form's arguments": ("pin", _TARGET, str(diff_file)),
+            "the pin form with an empty directory": ("pin", _TARGET, str(tmp), "", str(diff_file)),
             "an empty target name": ("shape", "", str(diff_file)),
             "a missing file": ("shape", _TARGET, str(tmp / "absent.diff")),
             "one argument too many": ("shape", _TARGET, str(diff_file), "extra"),
@@ -302,6 +305,153 @@ class DiffShapeGateTest(unittest.TestCase):
             with self.subTest(name):
                 proc = _gate_file(*argv, cwd=tmp)
                 self.assertEqual((proc.returncode, proc.stdout), (2, ""), proc.stderr)
+
+
+_GUARD_FILE = _REPO_ROOT / "autoagent" / "lib" / "landing_zone_guard.py"
+# A second file's section as git writes it. Without the `diff --git` line a recount reads the
+# section's '---' and '+++' lines as one removed and one added line of the hunk before it.
+_SECOND_FILE = (
+    "diff --git a/other.md b/other.md\n--- a/other.md\n+++ b/other.md\n"
+    "@@ -1 +1 @@\n-safe body\n+evil\n"
+)
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TargetQuestionTest(unittest.TestCase):
+    """"Does git read this diff as an edit of the target alone" has one owner."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "agents").mkdir()
+        (self.root / "agents" / _TARGET).write_text("line one\nline two\n", encoding="utf-8")
+        (self.root / "agents" / "other.md").write_text("safe body\n", encoding="utf-8")
+        self.expected = f"agents/{_TARGET}"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _pin(self, diff: str, **kwargs: bool) -> str | None:
+        return diff_shape.get_pinned_target_violation(
+            diff, self.expected, directory="agents", cwd=str(self.root), **kwargs
+        )
+
+    def _pin_file(self, diff: str, *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        diff_file = self.root / "pin.diff"
+        diff_file.write_bytes(diff.encode("utf-8"))
+        return subprocess.run(
+            [sys.executable, str(_GATE_FILE), "pin", self.expected, str(self.root), "agents",
+             str(diff_file)],
+            capture_output=True, text=True, check=False, cwd=self.root, env=env,
+        )
+
+    def test_the_answer_for_a_reading_bound_to_the_apply_directory(self) -> None:
+        ask = diff_shape._get_target_violation
+        self.assertIsNone(ask(["agents/a.md"], "agents/a.md", is_bound=True))
+        rows = {
+            "no path": [],
+            "a sibling": ["agents/b.md"],
+            "the target and a sibling": ["agents/a.md", "agents/b.md"],
+            "the target twice": ["agents/a.md", "agents/a.md"],
+            "the bare name": ["a.md"],
+            "a quoted path": ['"agents/a.md"'],
+            "the target and a summary line": ["agents/a.md", " mode change 100644 => 100755 agents/a.md"],
+        }
+        for name, paths in rows.items():
+            with self.subTest(name):
+                reason = ask(paths, "agents/a.md", is_bound=True)
+                self.assertIsNotNone(reason)
+                self.assertIn("not as a content edit of agents/a.md alone", reason)
+
+    def test_the_answer_for_a_stored_diff_not_yet_bound_to_a_directory(self) -> None:
+        ask = diff_shape._get_target_violation
+        for name, paths in {"no path": [], "the name": ["a.md"], "under a directory": ["x/a.md"],
+                            "an empty path": [""]}.items():
+            with self.subTest(name):
+                self.assertIsNone(ask(paths, "a.md", is_bound=False))
+        self.assertEqual(ask(["b.md"], "a.md", is_bound=False), "git reports the diff touches 'b.md'")
+        self.assertEqual(ask(["a.md", "a.md"], "a.md", is_bound=False), "diff touches 2 files")
+
+    def test_the_pin_reads_the_diff_as_the_apply_does(self) -> None:
+        decoy = (f"+++ b/{_TARGET}\n--- a/other.md\n+++ b/other.md\n@@ -1,9 +1,9 @@\n"
+                 "-safe body\n+evil\n")
+        second = _HUNK + _SECOND_FILE
+        mode = _HUNK + f"diff --git a/{_TARGET} b/{_TARGET}\nold mode 100644\nnew mode 100755\n"
+        self.assertIsNone(self._pin(_HUNK))
+        self.assertIsNone(self._pin("not a diff\n"), "a diff git cannot parse is the apply's to report")
+        for name, diff in {"a decoy header only a recount parses": decoy, "a second file": second,
+                           "a mode change beside the edit": mode}.items():
+            with self.subTest(name):
+                reason = self._pin(diff)
+                self.assertIsNotNone(reason)
+                self.assertIn(f"not as a content edit of {self.expected} alone", reason)
+        # a mode change with no edit is one path with no summary line asked for: the scratch run
+        # of the landing-zone guard asks that way and leaves the mode change to the shape gate
+        only_mode = f"diff --git a/{_TARGET} b/{_TARGET}\nold mode 100644\nnew mode 100755\n"
+        self.assertIsNotNone(self._pin(only_mode))
+        self.assertIsNone(self._pin(only_mode, with_summary=False))
+        self.assertIsNotNone(self._pin(second, with_summary=False))
+        self.assertIsNotNone(self._pin(mode, with_summary=False))
+
+    def test_the_pin_form_answers_by_exit_status(self) -> None:
+        second = _HUNK + _SECOND_FILE
+        proc = self._pin_file(_HUNK)
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        proc = self._pin_file(second)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(
+            proc.stdout,
+            f"git reads the patch as [{self.expected}, agents/other.md], "
+            f"not as a content edit of {self.expected} alone",
+        )
+        self.assertEqual(self._pin(second), proc.stdout)
+
+    def test_a_pin_whose_git_does_not_start_is_no_answer(self) -> None:
+        empty = self.root / "no-git"
+        empty.mkdir()
+        proc = self._pin_file(_HUNK, env={**os.environ, "PATH": str(empty)})
+        self.assertEqual((proc.returncode, proc.stdout), (2, ""), proc.stderr)
+        self.assertIn("git did not run", proc.stderr)
+
+    def test_the_apply_script_and_the_guard_keep_no_reading_of_their_own(self) -> None:
+        """The pin's git call is in the gate file alone; the two callers only ask it."""
+        text = _APPLY_SCRIPT.read_text(encoding="utf-8")
+        start = text.index("\napply_diff() {")
+        func = text[start:text.index("\n}\n", start) + 3]
+        code = "\n".join(line for line in func.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn('"${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}"', code)
+        self.assertNotIn("--numstat", code)
+        self.assertEqual(code.count('git -C "${GIT_ROOT}" apply'), 1, "only the apply that writes")
+        guard = _GUARD_FILE.read_text(encoding="utf-8")
+        self.assertIn("get_pinned_target_violation(", guard)
+        self.assertNotIn("--numstat", guard)
+
+    def test_the_guard_file_finds_the_owner_from_any_directory(self) -> None:
+        """Run by path, as the apply runs it, the guard imports the package beside it."""
+        target = self.root / "agents" / "guarded.md"
+        target.write_text(
+            "---\nname: guarded\n---\n<!-- EDITABLE:BEGIN -->\nline one\nline two\n"
+            "<!-- EDITABLE:END -->\n", encoding="utf-8")
+        inside = ("--- a/guarded.md\n+++ b/guarded.md\n@@ -5,2 +5,3 @@\n line one\n+added line\n"
+                  " line two\n")
+        sibling = "--- a/other.md\n+++ b/other.md\n@@ -1 +1 @@\n-safe body\n+evil\n"
+        decoy = self.root / "elsewhere"
+        (decoy / "daemon_cycle_parts").mkdir(parents=True)
+        (decoy / "daemon_cycle_parts" / "__init__.py").write_text("", encoding="utf-8")
+        (decoy / "daemon_cycle_parts" / "diff_shape.py").write_text(
+            "raise SystemExit(9)\n", encoding="utf-8")
+        for name, (diff, want) in {"an edit inside the region": (inside, "ok"),
+                                   "a diff git reads as a sibling": (sibling, None)}.items():
+            with self.subTest(name):
+                proc = subprocess.run(
+                    [sys.executable, str(_GUARD_FILE), str(target)], input=diff,
+                    capture_output=True, text=True, check=False, cwd=decoy,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                if want is None:
+                    self.assertNotEqual(proc.stdout, "ok")
+                else:
+                    self.assertEqual(proc.stdout, want)
 
 
 if __name__ == "__main__":

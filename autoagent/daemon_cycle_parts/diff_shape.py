@@ -9,8 +9,16 @@ written to the database directly:
 
     python3 diff_shape.py shape TARGET_NAME DIFF_FILE
 
-prints the violation and exits 1, or prints nothing and exits 0. Any other exit is a check that
-did not run, and the apply refuses the row on it.
+    python3 diff_shape.py pin EXPECTED_PATH GIT_ROOT DIRECTORY DIFF_FILE
+
+Each prints the violation and exits 1, or prints nothing and exits 0. Any other exit is a check
+that did not run, and the apply refuses the row on it.
+
+`shape` is the gate above. `pin` asks only the target question, of git's reading as the apply
+itself reads the diff (get_pinned_target_violation). That question, "does git read this diff as
+an edit of the target alone", has one owner here, _get_target_violation: the gate's last step,
+the apply's path pin and the landing-zone guard's scratch run (lib/landing_zone_guard.py) all
+end in it.
 
 The header and summary tables it matches against live in diff_scans.py. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
@@ -21,6 +29,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -53,6 +62,73 @@ def _get_git_failure() -> str | None:
     if probe.returncode != 0:
         return f"git --version exited {probe.returncode}"
     return None
+
+
+def _get_target_violation(paths: Sequence[str], expected: str, *, is_bound: bool) -> str | None:
+    """Why the paths git names for a diff are not "the target and nothing else", else None.
+
+    The one answer to that question. ``paths`` is every path of git's reading, in its order.
+
+    - ``is_bound`` (the apply's reading, under the apply's own ``--directory``): the reading
+      must be ``expected`` and nothing else. No path at all, a second path, a sibling, a quoted
+      path and a summary line a caller put among the paths all fail it.
+    - not bound (a stored diff's own header paths, before any directory is put in front): at
+      most one path, whose last component is ``expected``. An empty path (a quoted-empty
+      header) names no file; the basename gate's quoted-path correction rewrites it onto the
+      target before storage.
+    """
+    if is_bound:
+        if list(paths) != [expected]:
+            return (
+                f"git reads the patch as [{', '.join(paths)}], "
+                f"not as a content edit of {expected} alone"
+            )
+        return None
+    if len(paths) > 1:
+        return f"diff touches {len(paths)} files"
+    if paths and paths[0] and paths[0].rsplit("/", 1)[-1] != expected:
+        return f"git reports the diff touches {paths[0]!r}"
+    return None
+
+
+def get_pinned_target_violation(
+    diff: str,
+    expected_path: str,
+    *,
+    directory: str,
+    cwd: str,
+    with_summary: bool = True,
+) -> str | None:
+    """Why git, reading ``diff`` as the apply reads it, does not see an edit of ``expected_path`` alone.
+
+    The apply's header guards read the diff's header lines by their own rules; git reads them by
+    its rules, and only git's reading decides which file the bytes land on. So this asks git:
+    ``git -C cwd apply --recount --numstat --directory=<directory>`` (nothing is written), and
+    hands every path it prints to _get_target_violation. ``with_summary`` adds ``--summary``,
+    whose lines (create, delete, rename, copy, mode change: none is a content edit of the
+    target) then stand among the paths and fail the answer.
+
+    None for a diff git cannot parse under that reading: the apply itself fails on it the same
+    way and reports it on its own route. An OSError or a timeout of the git call is the caller's
+    to treat as a check that did not run.
+    """
+    command = ["git", "-C", cwd, "apply", "--recount", "--numstat"]
+    if with_summary:
+        command.append("--summary")
+    result = subprocess.run(  # nosec — list form, no shell=True
+        [*command, f"--directory={directory}", "-"],
+        input=diff.encode("utf-8"),
+        capture_output=True,
+        check=False,
+        timeout=_GIT_TIMEOUT_SECS,
+    )
+    if result.returncode != 0:
+        return None
+    lines = result.stdout.decode("utf-8", errors="replace").split("\n")
+    # A numstat line is "added<TAB>removed<TAB>path"; a summary line has no tab and is kept whole.
+    return _get_target_violation(
+        [line.split("\t", 2)[-1] for line in lines if line], expected_path, is_bound=True
+    )
 
 
 def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
@@ -115,31 +191,43 @@ def _get_diff_shape_violation(diff: str, target_name: str) -> str | None:
             if not (added.isdigit() and removed.isdigit()):
                 return f"git reports a binary change to {path!r}"
             paths.append(path)
-    if len(paths) > 1:
-        return f"diff touches {len(paths)} files"
-    # An empty path (a quoted-empty header) names no file; the basename gate's
-    # quoted-path correction rewrites it onto the target before storage.
-    if paths and paths[0] and paths[0].rsplit("/", 1)[-1] != target_name:
-        return f"git reports the diff touches {paths[0]!r}"
-    return None
+    return _get_target_violation(paths, target_name, is_bound=False)
+
+
+def _read_diff_file(path: str) -> str:
+    # Bytes, then a strict decode: a text read would fold a CRLF or a lone CR into "\n" and the
+    # check would read another diff than the one the apply hands to git.
+    return Path(path).read_bytes().decode("utf-8")
 
 
 def main(argv: list[str]) -> int:
-    """`shape TARGET_NAME DIFF_FILE`: the gate's verdict on the diff stored in a file."""
-    if len(argv) != 3 or argv[0] != "shape" or not argv[1]:
-        sys.stderr.write("usage: diff_shape.py shape TARGET_NAME DIFF_FILE\n")
+    """`shape TARGET_NAME DIFF_FILE` or `pin EXPECTED_PATH GIT_ROOT DIRECTORY DIFF_FILE`."""
+    is_shape = len(argv) == 3 and argv[0] == "shape"
+    is_pin = len(argv) == 5 and argv[0] == "pin"
+    if not (is_shape or is_pin) or not all(argv[1:]):
+        sys.stderr.write(
+            "usage: diff_shape.py shape TARGET_NAME DIFF_FILE\n"
+            "       diff_shape.py pin EXPECTED_PATH GIT_ROOT DIRECTORY DIFF_FILE\n"
+        )
         return EXIT_USAGE
     try:
-        # Bytes, then a strict decode: a text read would fold a CRLF or a lone CR into "\n" and the
-        # gate would read another diff than the one the apply hands to git.
-        diff = Path(argv[2]).read_bytes().decode("utf-8")
+        diff = _read_diff_file(argv[-1])
     except UnicodeDecodeError:
         sys.stdout.write("the diff is not UTF-8 text")
         return EXIT_VIOLATION
     except OSError as exc:
         sys.stderr.write(f"diff_shape.py: cannot read the diff file: {type(exc).__name__}\n")
         return EXIT_USAGE
-    violation = _get_diff_shape_violation(diff, argv[1])
+    if is_shape:
+        violation = _get_diff_shape_violation(diff, argv[1])
+    else:
+        try:
+            violation = get_pinned_target_violation(
+                diff, argv[1], cwd=argv[2], directory=argv[3]
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            sys.stderr.write(f"diff_shape.py: git did not run: {type(exc).__name__}\n")
+            return EXIT_USAGE
     if violation is None:
         return 0
     sys.stdout.write(violation)
