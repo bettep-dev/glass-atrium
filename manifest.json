@@ -1649,7 +1649,7 @@
     "hooks/inject-scope-part-11.sh": "24e790eb23c2b7a0436cd793b558770ef3e3f057c6325150009439caba123731",
     "hooks/inject-scope-part-12.sh": "24e790eb23c2b7a0436cd793b558770ef3e3f057c6325150009439caba123731",
     "hooks/inject-scope-rules.sh": "3eaa1b03af41eead650025dcaaf07c60a84e3a1e5eb79c4c05c71309d05e29b4",
-    "hooks/inject-session-context.sh": "8cb2dd803c1227f3351f94e34f17bf3638baf0199cbdcfeba805c2193ca8506d",
+    "hooks/inject-session-context.sh": "ece592673abef4a3a270a3a9f7f5dbf76e8f5196ac0de026c5214042c81bc460",
     "hooks/learning-aggregator.py": "a9908abd221abf18025fe3f5bccce2b19453a033d91680ca22082ea810331ca8",
     "hooks/lib/agent_pins.py": "e32dbb9159fbbabe3e77a2a08296f4f4f6d83960bdf28470bb515cf07afec3cd",
     "hooks/lib/bounded-wait.sh": "fa1f63d271eff3fa20cfb28d1555526963af562af3edba6085d2edb43c8587ba",
