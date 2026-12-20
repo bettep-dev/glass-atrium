@@ -272,6 +272,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A helper pass of the workflow gate that runs longer than 20 seconds is ended
+  by its own timer, and the gate says which pass was not evaluated
+  (`WFG-VERDICT-FAILOPEN … passed its 20s time limit`, or `WFG-HELPER-TIMEOUT`
+  for the spawn-model scan). Before, only the host's hook timeout ended such a
+  pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
+  0 and under 50 seconds.
 - The workflow gate reads a large script in time that grows with its size, not
   with the square of it. A script holding a long run of path characters, of
   opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
