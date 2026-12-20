@@ -15,12 +15,12 @@
 # when the loop breaks early. Ordering (newest-first), the newest-5 limit, the grep signature, the
 # hit/advise outcome, and the empty/absent-dir paths are all unchanged.
 #
-# Falsifiability: T1 runs the PRE-FIX process-sub structure verbatim over the same large fixture and
-# asserts the ERR trap DID fire (proves the fixture genuinely triggers the SIGPIPE). T2 runs the real
+# Falsifiability: the first row runs the PRE-FIX process-sub structure verbatim over the same large fixture and
+# asserts the ERR trap DID fire (proves the fixture genuinely triggers the SIGPIPE). The second row runs the real
 # FIXED function over that identical fixture and asserts stderr is clean.
 # The ERR line is written by the unwaited process-substitution subshell,
 # so stderr is captured to EOF (_run_strict) before any assertion reads it —
-# otherwise T1 races that late write and T2's negative check passes vacuously.
+# otherwise the first row races that late write and the second row's negative check passes vacuously.
 #
 # Hermetic: the three real functions (__ga_detect_stat_os, stat_mtime, doctor_headless_auth_advisory)
 # are eval'd into the test shell (extract_fn); log / stat_perms / headless_auth_selftest are sandbox

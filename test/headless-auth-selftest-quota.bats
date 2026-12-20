@@ -14,8 +14,8 @@
 #
 # Falsifiability: at HEAD the quota stubs return 1 with the credential diagnostic on stderr; post-fix
 # they return 3 with the quota advisory and NEITHER credential string. The polarity cases pin that a
-# genuine AUTH_FAIL_RE body still returns 1 with the unchanged advisory (AC-A3) and that the lib-absent
-# rc 2 path is untouched (AC-A4).
+# genuine AUTH_FAIL_RE body still returns 1 with the unchanged advisory and that the lib-absent
+# rc 2 path is untouched.
 #
 # Hermetic: the functions under test are EVAL'd into the test shell (extract_fn) — no TUI, no TTY, no
 # real `claude`, no real credential. Mirrors the cred-isolation sibling suite.

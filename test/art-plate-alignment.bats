@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# art-plate-alignment.bats — center-align + anchor pins for the composed bulldog art region (T5).
+# art-plate-alignment.bats — center-align + anchor pins for the composed bulldog art region.
 # _compose_frame_regions seats the art as the TOP region at an ABSOLUTE cup_to ART_FIRST_ROW, then
 # stacks the ART_ROWS asset rows via natural newlines at a CENTERED left pad. This file pins the
 # horizontal + vertical placement contract at the canonical R=40 / cols=80 tier (ART_OK, plate wide;

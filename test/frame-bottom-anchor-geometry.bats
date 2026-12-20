@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# frame-bottom-anchor-geometry.bats — pure-math golden pins for the VERTICALLY-CENTERED block geometry
-# (T1). compute_menu_geometry centers the whole stack as ONE unit: top_pad = (rows - BLOCK_H)/2 (floor
+# frame-bottom-anchor-geometry.bats — pure-math golden pins for the VERTICALLY-CENTERED block geometry.
+# compute_menu_geometry centers the whole stack as ONE unit: top_pad = (rows - BLOCK_H)/2 (floor
 # >= 1) blank rows above, then the block chained DOWNWARD from block_top = top_pad + 1, then the
 # remaining rows blank below. The keyhint is the block's LAST row (it travels WITH the block, no longer
 # pinned to the terminal's last row). The menu + work area are ONE merged box split by an internal

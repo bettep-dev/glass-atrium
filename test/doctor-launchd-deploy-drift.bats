@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # run_doctor §11 launchd deploy-drift gate (lib/ga-doctor.sh).
 #
-# The plist renderer (render-launchd-plists.sh) is RENDER-ONLY (T32): it writes plists
+# The plist renderer (render-launchd-plists.sh) is RENDER-ONLY: it writes plists
 # into RENDERED_PLIST_DIR but NEVER deploys/reloads them — deploy+reload is a SEPARATE
 # step (load_launchd_jobs / --load-launchd). So a renderer change (e.g. the PATH_VALUE
 # fix) that is re-rendered but NEVER re-deployed leaves the plists LOADED under
@@ -20,7 +20,7 @@
 # Hermetic strategy: GA_ROOT stays the REAL tree (so PLIST_RENDERER + its lib exist), but
 # HOME is a throwaway sandbox (LAUNCH_AGENTS -> sandbox), GA_CONFIG_TOML a fake config
 # rendered from config.toml.example against the sandbox home (RENDER_HOME == sandbox HOME,
-# so no T32 leak gate), GA_TARGET_HOME/GA_MANIFEST a throwaway sandbox, and
+# so no authoring-path leak gate), GA_TARGET_HOME/GA_MANIFEST a throwaway sandbox, and
 # GA_GENERATE_MANIFEST a fast exit-0 stub (so §8 never shells the real generator under the
 # fake HOME). No real ~/.claude, ~/Library/LaunchAgents, config.toml, or launchd job is
 # touched. The reference plists are pre-rendered in setup with the EXACT renderer + config +
