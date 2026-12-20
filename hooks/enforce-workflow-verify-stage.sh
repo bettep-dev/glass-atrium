@@ -465,6 +465,11 @@ fi
 # crashed or passed its time limit. The gate still lets the workflow through, but the record does not
 # call that a pass: hooks/compliance_telemetry.py leaves such a row out of the compliance rate.
 readonly TRACE_UNEVALUATED='unevaluated'
+# Where a helper's program text is handed to python3: descriptor 3, which the call site fills with
+# the text (`3<<<`). Not `-c TEXT`: Linux refuses to start a program one of whose arguments is
+# longer than 128 KiB, and the verdict helper is most of the way there. The script being judged
+# stays on the helper's stdin.
+readonly HELPER_PROGRAM_PATH='/dev/fd/3'
 # What a pipeline reports when its last command was ended by the timer: 128 + SIGALRM (14).
 readonly HELPER_TIMER_STATUS=142
 readonly HELPER_TIMEOUT_MARK='WFG_HELPER_TIMEOUT'
@@ -954,8 +959,8 @@ except Exception:
     pass
 PY
   printf '%s' "${script_src}" \
-    | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
-      "${WORKFLOW_GATE_HELPER_MAX_S}" 2>/dev/null \
+    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
+      "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${scan_py}" 2>/dev/null \
     || {
       [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] \
         || printf '[enforce-workflow-verify-stage] WFG-HELPER-TIMEOUT: the spawn-model scan passed its %ss time limit — that advisory was NOT evaluated\n' "${WORKFLOW_GATE_HELPER_MAX_S}" >&2
@@ -2929,7 +2934,7 @@ PY
   local helper_why="verdict helper produced no output (python3 crash / interpreter failure)"
   helper_unevaluated=0
   helper_out="$(printf '%s' "${script_src}" \
-    | python3 -I -S -c "${verdict_py}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 2>/dev/null \
+    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${verdict_py}" 2>/dev/null \
     || { [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] || printf '%s\n' "${HELPER_TIMEOUT_MARK}"; })"
   if [[ "${helper_out}" == *"${HELPER_TIMEOUT_MARK}" ]]; then
     helper_why="verdict helper passed its ${WORKFLOW_GATE_HELPER_MAX_S}s time limit"
