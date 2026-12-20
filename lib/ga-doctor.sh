@@ -978,7 +978,8 @@ run_doctor() {
   # answering and this route is not there — which is a partial deploy, exactly the state a doctor
   # exists to name rather than to disguise as a monitor being down. The status rides on its own
   # trailing line so a body that fails to parse cannot swallow it.
-  elif ! liveness_raw="$(curl -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
+  # -q first and --noproxy '*': the route is on this machine — no curl config file, no proxy in between.
+  elif ! liveness_raw="$(curl -q --noproxy '*' -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
     "http://127.0.0.1:${liveness_port}/api/outcomes/channel-liveness" 2>/dev/null)"; then # GA-ABSORB[handled@this elif's monitor-not-answering note]: stderr only — the rc routes to that row
     log "  note : monitor not answering on :${liveness_port} — recording-channel liveness not read (advisory)"
   elif

@@ -162,7 +162,8 @@ LSOF
 
 @test "wallclock(static): the restore curl carries --connect-timeout and --max-time (a stalled probe self-abandons)" {
   local curl_line
-  curl_line="$(grep -F 'curl -sf -o /dev/null' "${MON_SH}" | head -1)"
+  # a loopback request: `-q` first and `--noproxy '*'` (test/loopback-curl-options.bats holds the rule)
+  curl_line="$(grep -F "curl -q --noproxy '*' -sf -o /dev/null" "${MON_SH}" | head -1)"
   [[ -n "${curl_line}" ]]
   [[ "${curl_line}" == *'--connect-timeout 2'* ]]
   [[ "${curl_line}" == *'--max-time 5'* ]]
