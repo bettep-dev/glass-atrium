@@ -1412,6 +1412,40 @@ GA_PYTHON_IMPORTS=(
   "yaml:PyYAML==6.0.3"
 )
 
+# GA_PYTHON_PIN_DIR — one requirements file per pin above, <package>.txt, written by
+# scripts/generate-python-pins.py: the pin, the packages it needs, and the sha256 of every file
+# PyPI serves for each. Every pip install of the step reads these with --require-hashes, so a
+# downloaded file that is not one of the listed ones is refused and nothing unpinned is resolved.
+# One file per pin because the user-site fallback installs only the pins that do not import yet.
+# Resolved to an absolute path now: a later step may run from another directory.
+_ga_deps_lib_dir="${BASH_SOURCE[0]%/*}"
+[[ "${_ga_deps_lib_dir}" != "${BASH_SOURCE[0]}" ]] || _ga_deps_lib_dir=.
+GA_PYTHON_PIN_DIR="$(cd -P -- "${_ga_deps_lib_dir}" 2>/dev/null && pwd -P)/python-pins"
+unset _ga_deps_lib_dir
+
+# ga_python_pin_args <pin>… — fill GA_PYTHON_PIN_ARGS with the pip arguments that install the
+# given pins from their hashed files (--require-hashes, then -r FILE per pin). Returns 1, with the
+# reason on stderr, when a pin has no file or its file names another version: the step then
+# installs nothing, it never falls back to an install without hashes.
+# bash 3.2: the result is a global array (no nameref).
+ga_python_pin_args() {
+  local pin file
+  GA_PYTHON_PIN_ARGS=(--require-hashes)
+  for pin in "$@"; do
+    file="${GA_PYTHON_PIN_DIR}/${pin%%==*}.txt"
+    if [[ ! -f "${file}" ]]; then
+      printf 'no hashed requirements file for %s (%s)\n' "${pin}" "${file}" >&2
+      return 1
+    fi
+    if ! grep -qxF -- "${pin} \\" "${file}"; then
+      printf 'the hashed requirements file %s does not name %s — run scripts/generate-python-pins.py\n' \
+        "${file}" "${pin}" >&2
+      return 1
+    fi
+    GA_PYTHON_PIN_ARGS+=(-r "${file}")
+  done
+}
+
 # ga_python_probe <python> <argument>… — run one `-c` probe from `/`. With `-c` the interpreter puts
 # the current directory first on its import path, so a module file or a `.dist-info` directory where
 # the installer happens to run would answer the probe; `-I` stops that but also hides the user site,
@@ -1585,6 +1619,8 @@ ga_python_env_install() {
     printf 'python3 cannot build a virtual environment here (the venv or ensurepip module is missing)\n' >&2
     return 1
   fi
+  # before anything is built: a pin with no hashed file must not leave a half-made environment
+  ga_python_pin_args "${pins[@]}" || return 1
   if ! "${py}" -m pip --version >/dev/null 2>&1; then
     is_new=1
     mkdir -p -- "${venv%/*}" || return 1
@@ -1597,7 +1633,7 @@ ga_python_env_install() {
   ga_fetch_note "the pinned python packages (${pins[*]})" "PyPI (pip install into ${venv})"
   # PIP_USER=0: a pip config or environment that turns --user on would make the environment's pip
   # refuse the install (the user site is not visible in an environment).
-  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${pins[@]}"; then
+  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${GA_PYTHON_PIN_ARGS[@]}"; then
     [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
     return 1
   fi
@@ -1631,15 +1667,14 @@ ga_label_python_env() {
     for entry in "${GA_PYTHON_IMPORTS[@]}"; do
       joined="${joined} ${entry##*:}"
     done
-    printf 'python3 -m venv %s, then its pip install%s\n' "$(ga_python_venv_dir)" "${joined}"
+    printf 'python3 -m venv %s, then its pip install --require-hashes%s\n' "$(ga_python_venv_dir)" "${joined}"
   else
-    ga_cmd_python_libs_user
+    ga_label_python_libs_user
   fi
 }
 
 # ga_python_packages_joined — internal: space-join the missing pip-package set onto
-# one line, or empty when nothing is missing. Shared by the --user + --break-system
-# command builders so both target the identical package set.
+# one line, or empty when nothing is missing — the pins the fallback's consent line names.
 ga_python_packages_joined() {
   local set_list
   set_list="$(ga_python_missing_set)"
@@ -1653,30 +1688,65 @@ ${set_list}
 EOF
 }
 
-# ga_cmd_python_libs_user — the FALLBACK pip install line (--user, no system mutation), run when
-# no environment can be built or its build failed. The package set comes from the
-# GA_PYTHON_IMPORTS array (requirements.txt is the matching declaration set), and the install line
-# targets only the genuinely-missing subset so a re-run is a fast no-op. Empty when nothing is
-# missing.
-ga_cmd_python_libs_user() {
+# ga_label_python_libs_user — the fallback's consent line: the user-site pip install of the pins
+# that do not import yet, each from its hashed file. Empty when nothing is missing.
+ga_label_python_libs_user() {
   local pkgs
   pkgs="$(ga_python_packages_joined)"
   [[ -z "${pkgs}" ]] && {
     printf ''
     return 0
   }
-  printf 'python3 -m pip install --user %s\n' "${pkgs}"
+  printf 'python3 -m pip install --user --require-hashes %s\n' "${pkgs}"
 }
 
-# ga_cmd_python_libs_break_system — the fallback's PEP-668 retry line. Emitted only after
-# the --user line failed on an externally-managed-environment (PEP-668) marker AND
-# the user consented to the override. Adds --break-system-packages to the same set.
-ga_cmd_python_libs_break_system() {
-  local pkgs
-  pkgs="$(ga_python_packages_joined)"
-  [[ -z "${pkgs}" ]] && {
+# _ga_python_libs_user_pip [--break-system-packages] — internal: the fallback's one pip call. It
+# installs only the pins that do not import yet (ga_python_missing_set), each from its hashed file
+# under GA_PYTHON_PIN_DIR, into the user site. A hashed requirement cannot be given on pip's
+# command line and the files' path may hold a space, so this is a function run in-process and not
+# a command string for the caller to split.
+_ga_python_libs_user_pip() {
+  local extra="${1:-}" set_list pin pins=() args=(--user)
+  set_list="$(ga_python_missing_set)"
+  [[ -n "${set_list}" ]] || return 0
+  while IFS= read -r pin; do
+    [[ -z "${pin}" ]] || pins+=("${pin}")
+  done <<EOF
+${set_list}
+EOF
+  ga_python_pin_args "${pins[@]}" || return 1
+  [[ -z "${extra}" ]] || args+=("${extra}")
+  python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}"
+}
+
+# ga_python_libs_user_install — the FALLBACK's worker (--user, no system mutation), run when no
+# environment can be built or its build failed. A re-run with nothing missing is a no-op.
+ga_python_libs_user_install() {
+  _ga_python_libs_user_pip
+}
+
+# ga_python_libs_break_system_install — the fallback's PEP-668 retry: the same install with
+# --break-system-packages, still into the USER site. Run only after the plain --user call failed.
+ga_python_libs_break_system_install() {
+  _ga_python_libs_user_pip --break-system-packages
+}
+
+# ga_cmd_python_libs_user — emit the one-word function token of the fallback's worker for
+# in-process run_step, or nothing when no pin is missing.
+ga_cmd_python_libs_user() {
+  [[ -n "$(ga_python_missing_set)" ]] || {
     printf ''
     return 0
   }
-  printf 'python3 -m pip install --user --break-system-packages %s\n' "${pkgs}"
+  printf 'ga_python_libs_user_install\n'
+}
+
+# ga_cmd_python_libs_break_system — emit the token of the fallback's PEP-668 retry worker, or
+# nothing when no pin is missing.
+ga_cmd_python_libs_break_system() {
+  [[ -n "$(ga_python_missing_set)" ]] || {
+    printf ''
+    return 0
+  }
+  printf 'ga_python_libs_break_system_install\n'
 }
