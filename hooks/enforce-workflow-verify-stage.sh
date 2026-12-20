@@ -639,6 +639,14 @@ emit_trace() {
   # LINT preview path is side-effect-free: never append to the firing log (verdict/exit stay identical).
   [[ "${LINT_MODE:-0}" == "1" ]] && return 0
   local verdict="${1}" script_len="${2}"
+  # The log is a regular file, or not there yet. `>>` follows a link to whatever it names, and
+  # waits without end on a named pipe nobody reads, so anything else at the path gets no line.
+  # Said here, outside the group below, whose stderr is discarded.
+  if [[ -L "${WORKFLOW_GATE_FIRED_LOG}" ]] \
+    || [[ -e "${WORKFLOW_GATE_FIRED_LOG}" && ! -f "${WORKFLOW_GATE_FIRED_LOG}" ]]; then
+    printf '[enforce-workflow-verify-stage] WFG-TRACE-SKIPPED: the firing log path holds something that is not a regular file — this firing is not recorded; move it away to record again\n' >&2
+    return 0
+  fi
   (
     local log_dir ts
     log_dir="$(dirname -- "${WORKFLOW_GATE_FIRED_LOG}")"
