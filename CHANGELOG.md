@@ -377,6 +377,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The apply step verifies a won live trial's own stored rows under the daemon
+  key before it lands that trial's proposal, and lands only the diff, canary
+  text and target the trial sealed. A call whose trial rows do not verify, or
+  were sealed for another proposal, is refused (exit 29) with nothing applied.
 - The installer's and the doctor's Python probes (can python3 build an
   environment, do the pinned packages import, which versions are installed) no
   longer read a module file or a package record from the directory they are

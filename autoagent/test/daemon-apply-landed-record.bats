@@ -132,6 +132,14 @@ case "${sql}" in
   *stale_attempt_count*)
     printf 'incremented\n'
     ;;
+  *"json_agg"*)
+    # the seal-evidence read of a won trial: the rows a suite sealed, no row, or a failed read
+    if [[ "${STUB_EVIDENCE:-[]}" == "error" ]]; then
+      printf 'ERROR:  permission denied for table autoagent_trial_ledger\n' >&2
+      exit 2
+    fi
+    printf '%s\n' "${STUB_EVIDENCE:-[]}"
+    ;;
   *"core.autoagent_trial_ledger"*)
     case "${STUB_TRIAL:-none}" in
       none) ;;
@@ -232,7 +240,8 @@ run_apply() {
 # trial's text hash. The actor is the script's default, the machine actor, unless ARGS name it.
 run_graduation() {
   set_graduation_expectation "$("$1" | base64 | tr -d '\n')"
-  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "$@" "${GRADUATION_ARGS[@]}"
+  set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+  STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" run_apply "$@" "${GRADUATION_ARGS[@]}"
 }
 
 applied_log_path() {
@@ -787,6 +796,119 @@ has_abort_row() {
       return 1
     }
   done
+}
+
+# get_altered_evidence KIND — GRADUATION_EVIDENCE with one thing changed after it was sealed.
+get_altered_evidence() {
+  python3 -I -S -c '
+import json, sys
+rows = json.loads(sys.argv[2])
+row = rows[0]
+kind = sys.argv[1]
+if kind == "two":
+    rows.append(row)
+elif kind == "metric":
+    row["preregistration"]["metric_key"] = "another-metric"
+elif kind == "agent":
+    row["agent"] = "another-agent"
+elif kind == "win-mac":
+    mac = row["decision"]["win"]["provenance"]["mac"]
+    row["decision"]["win"]["provenance"]["mac"] = ("0" if mac[0] != "0" else "1") + mac[1:]
+elif kind == "no-win":
+    row["decision"] = {"loss": {}}
+print(json.dumps(rows))' "$1" "${GRADUATION_EVIDENCE}"
+}
+
+# The expectation flags are the caller's word, so the apply verifies the won trial's rows itself:
+# each row below is a call that names the stored diff and the trial's text hash correctly, over
+# trial rows the daemon did not seal that way.
+@test "a graduation call over trial rows the daemon key does not verify is refused before any write" {
+  local diff_b64 sealed other_key_root="${FAKE_HOME}/other-root"
+  diff_b64="$(offset_diff | base64 | tr -d '\n')"
+  set_graduation_expectation "${diff_b64}"
+  set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+  sealed="${GRADUATION_EVIDENCE}"
+  # name | evidence builder | the refusal
+  local rows=(
+    "no pre-registration with a decision|printf []|its won trial does not verify under the daemon key: not exactly one pre-registration with a decision names it"
+    "two pre-registrations name the proposal|get_altered_evidence two|its won trial does not verify under the daemon key: not exactly one pre-registration with a decision names it"
+    "an answer that is no JSON|printf won|its won trial does not verify under the daemon key: not exactly one pre-registration with a decision names it"
+    "a pre-registration field changed after sealing|get_altered_evidence metric|its won trial does not verify under the daemon key: its pre-registration's provenance does not verify under the daemon key"
+    "the row's agent changed after sealing|get_altered_evidence agent|its won trial does not verify under the daemon key: its pre-registration's provenance does not verify under the daemon key"
+    "the win's seal changed|get_altered_evidence win-mac|its won trial does not verify under the daemon key: its win carries no provenance the daemon sealed"
+    "a decision that holds no sealed win|get_altered_evidence no-win|its won trial does not verify under the daemon key: its win carries no provenance the daemon sealed"
+    "rows sealed for another proposal's trial|seal_for_other_proposal|its won trial does not verify under the daemon key: its pre-registration names another trial key"
+    "rows sealed under another key|seal_under_other_key|its won trial does not verify under the daemon key: its pre-registration's provenance does not verify under the daemon key"
+    "a trial that sealed another target|seal_other_target|its target is not the target its trial sealed (elsewhere.md)"
+    "a trial that sealed another agent|seal_other_agent|its agent is not the agent its trial sealed (another-agent)"
+    "a trial that sealed another diff|seal_other_diff|its trial sealed another diff or canary text than the call names"
+    "a seal read that fails|printf error|its won trial's rows could not be read for verification"
+  )
+  seal_for_other_proposal() {
+    set_graduation_evidence "$((ROW_ID + 1))" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+    printf '%s' "${GRADUATION_EVIDENCE}"
+  }
+  seal_under_other_key() {
+    set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${other_key_root}"
+    printf '%s' "${GRADUATION_EVIDENCE}"
+  }
+  seal_other_target() {
+    set_graduation_evidence "${ROW_ID}" probe "${AGENTS}/elsewhere.md" "${FAKE_HOME}/.glass-atrium"
+    printf '%s' "${GRADUATION_EVIDENCE}"
+  }
+  seal_other_agent() {
+    set_graduation_evidence "${ROW_ID}" another-agent "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+    printf '%s' "${GRADUATION_EVIDENCE}"
+  }
+  seal_other_diff() {
+    GRADUATION_DIFF_SHA="${TRIAL_SHA}" set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+    printf '%s' "${GRADUATION_EVIDENCE}"
+  }
+  local row name builder refusal evidence args
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name builder refusal <<<"${row}"
+    GRADUATION_EVIDENCE="${sealed}"
+    args=()
+    IFS=' ' read -r -a args <<<"${builder}"
+    evidence="$("${args[@]}")"
+    : >"${PG}/psql.log"
+    : >"$(applied_log_path)"
+    STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${evidence}" \
+      run_apply offset_diff --proposal-id "${ROW_ID}" "${GRADUATION_ARGS[@]}"
+    [[ "${status}" -eq 29 && "${output}" == *"REFUSED proposal id=${ROW_ID} actor=daemon-apply-flip — ${refusal}; nothing applied, row left as it was"* ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+    if grep -q -e "'applied'::core" -e 'stale_attempt_count' -e 'INSERT INTO core.autoagent_apply_records' "${PG}/psql.log"; then
+      echo "${name}: a writing statement reached psql: $(cat "${PG}/psql.log")"
+      return 1
+    fi
+    cmp -s "${PROBE}" "${BEFORE}" && [[ ! -s "$(applied_log_path)" ]] || {
+      echo "${name}: the target changed or the applied log holds a row: ${output}"
+      return 1
+    }
+    [[ "$(cat "${PG}/row-status")" == "pending" && "$(insert_count)" -eq 0 ]] || {
+      echo "${name}: row $(cat "${PG}/row-status"), records $(insert_count): ${output}"
+      return 1
+    }
+  done
+}
+
+# A key that is absent verifies nothing: the same sealed rows are refused once the key is gone.
+@test "a graduation call is refused when the daemon key cannot be read" {
+  set_graduation_expectation "$(offset_diff | base64 | tr -d '\n')"
+  set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+  mv "${FAKE_HOME}/.glass-atrium/secrets/autoagent-signing.key" "${FAKE_HOME}/held.key"
+  STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    run_apply offset_diff --proposal-id "${ROW_ID}" "${GRADUATION_ARGS[@]}"
+  [[ "${status}" -eq 29 && "${output}" == *"its pre-registration's provenance does not verify under the daemon key; nothing applied, row left as it was"* ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+  cmp -s "${PROBE}" "${BEFORE}" && [[ "$(cat "${PG}/row-status")" == "pending" && "$(insert_count)" -eq 0 ]] || {
+    echo "the target or the row changed: ${output}"
+    return 1
+  }
 }
 
 @test "a graduation whose landed lines are not its pre-registered text applies nothing and counts one stale attempt" {
