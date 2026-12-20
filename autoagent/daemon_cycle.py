@@ -9687,29 +9687,9 @@ PROVENANCE_KEY = "provenance"
 
 def get_preregistration_seal_fields(payload: Mapping, agent: str) -> dict[str, object] | None:
     """The sealed fields of a pre-registration payload read back with its row's agent; None when
-    the payload lacks a field the seal binds."""
-    if not isinstance(payload, Mapping):
-        return None
-    provenance = payload.get(PROVENANCE_KEY)
-    canary = payload.get("canary")
-    if not isinstance(provenance, Mapping) or not isinstance(canary, Mapping):
-        return None
-    fields = {
-        "agent": agent,
-        "target": provenance.get("target"),
-        "diff_sha256": provenance.get("diff_sha256"),
-        "text_sha256": canary.get("text_sha256"),
-        "metric_key": payload.get("metric_key"),
-        "detection_start": payload.get("detection_start"),
-        "aa_start_id": payload.get("aa_start_id"),
-    }
-    for name in ("target", "diff_sha256", "text_sha256", "metric_key", "detection_start"):
-        if not isinstance(fields[name], str):
-            return None
-    aa_start_id = fields["aa_start_id"]
-    if aa_start_id is not None and (isinstance(aa_start_id, bool) or not isinstance(aa_start_id, int)):
-        return None
-    return fields
+    the payload lacks a field the seal binds. Defined in daemon_signing, which the apply script
+    verifies a won trial with."""
+    return daemon_signing.get_preregistration_seal_fields(payload, agent)
 
 
 def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str, diff: str) -> dict:
@@ -9763,7 +9743,7 @@ def get_preregistration_refusal(payload: object, agent: str) -> str | None:
 
 
 def get_win_seal_fields(trial_key: str, agent: str, preregistration_mac: str) -> dict[str, object]:
-    return {"trial_key": trial_key, "agent": agent, "outcome": "win", "preregistration": preregistration_mac}
+    return daemon_signing.get_win_seal_fields(trial_key, agent, preregistration_mac)
 
 
 def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistration: object) -> dict:
