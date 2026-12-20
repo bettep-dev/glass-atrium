@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- This one line runs the latest release's `install.sh` as it was downloaded, relying on TLS and on GitHub alone for where it came from. To check the installer's origin first, download it and verify it as [Verifying a release](SECURITY.md#verifying-a-release) shows, then run it.
 - When the interactive menu opens, choose **Install**.
   - The menu entries are Install · Token Setup (issues only the headless OAuth token the daemons use) · Monitor (opens the dashboard in a browser) · Uninstall · Quit.
   - Once it finishes, the dependencies and daemons are configured and started automatically.

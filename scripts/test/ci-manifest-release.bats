@@ -326,6 +326,23 @@ get_uploaded_assets() {
   done
   # The installer's own usage line and the verification instructions name the same asset.
   grep -qxF "#   ${want}" "${GA}/install.sh" || { echo "install.sh: usage line differs from '${want}'"; return 1; }
-  grep -qxF "gh attestation verify install.sh --repo ${slug}" "${GA}/SECURITY.md" \
+  grep -qxF "gh attestation verify install.sh --repo ${slug} \\" "${GA}/SECURITY.md" \
     || { echo "SECURITY.md: no verify command for install.sh"; return 1; }
+}
+
+@test "every documented verify command names the release workflow and the tag, not the repository alone" {
+  local slug workflow=".github/workflows/release.yml" commands tied
+  slug="$(sed -n 's/^readonly GA_RELEASE_REPO_DEFAULT="\(.*\)"$/\1/p' "${GA}/install.sh")"
+  [[ -n "${slug}" ]] || { echo "install.sh carries no GA_RELEASE_REPO_DEFAULT"; return 1; }
+  # the workflow the commands name is the one that publishes, and it runs for a version tag
+  [[ -f "${GA}/${workflow}" ]] || { echo "no ${workflow}"; return 1; }
+  grep -qE '^ +tags: \["v\*"\]$' "${GA}/${workflow}" || { echo "${workflow} is not started by a v* tag"; return 1; }
+  grep -qF 'attest-build-provenance' "${GA}/${workflow}" || { echo "${workflow} attests nothing"; return 1; }
+  commands="$(grep -cE '^gh attestation verify ' "${GA}/SECURITY.md")"
+  tied="$(grep -cxF "  --signer-workflow ${slug}/${workflow} --source-ref refs/tags/v<version>" "${GA}/SECURITY.md")"
+  [[ "${commands}" -ge 4 ]] || { echo "SECURITY.md shows ${commands} verify commands"; return 1; }
+  [[ "${tied}" -eq "${commands}" ]] || { echo "${commands} verify commands, ${tied} of them name the workflow and the tag"; return 1; }
+  # each command continues onto its flags line: none ends at the repository
+  ! grep -qE "^gh attestation verify .* --repo ${slug}\$" "${GA}/SECURITY.md" \
+    || { echo "a verify command names the repository alone"; return 1; }
 }
