@@ -102,5 +102,14 @@ print("\n".join(sorted(out)))
     ga_cmd_python_libs_user
   ' _ "${GA_ROOT}"
   [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user psycopg==3.3.4 psycopg2-binary==2.9.12 PyYAML==6.0.3" ]]
+  # the pins are read from requirements.txt, so a bump there needs no edit here
+  local prefix="python3 -m pip install --user " want got
+  [[ "${output}" == "${prefix}"* ]] || { printf 'not the user-site pip line: %s\n' "${output}" >&2; return 1; }
+  want="$(grep -E '^[A-Za-z0-9_.-]+==[^[:space:]]+$' "${GA_ROOT}/requirements.txt" | LC_ALL=C sort)"
+  got="$(tr ' ' '\n' <<<"${output#"${prefix}"}" | LC_ALL=C sort)"
+  [[ -n "${want}" ]] || { printf 'no pin read from requirements.txt\n' >&2; return 1; }
+  [[ "${got}" == "${want}" ]] || {
+    printf 'pins on the line:\n%s\npins in requirements.txt:\n%s\n' "${got}" "${want}" >&2
+    return 1
+  }
 }
