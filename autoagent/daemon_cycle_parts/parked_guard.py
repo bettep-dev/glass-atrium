@@ -23,10 +23,7 @@ from daemon_cycle_parts.discharge_match import (
     _index_rows_by_agent,
     find_parked_proposals,
 )
-
-# Head of every guarded-reject rationale. classify_failure_rationale prefix-tests it and
-# the monitor reject-bucket route stores it as a LIKE marker — compose tails onto it.
-_PARKED_PATTERN_REASON = "covering pattern parked before apply"
+from daemon_cycle_parts.failure_classes import _PARKED_PATTERN_REASON
 
 # Actor token from the same closed set. The guard stamps WHO moved the row; the
 # verdict instant stays unwritten, since nothing here adjudicated it.

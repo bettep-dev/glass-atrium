@@ -387,21 +387,24 @@ from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pin
     HAIKU_TIMEOUT_RATIONALE_PREFIX,
     TIMEOUT_BACKOFF_RATIONALE_PREFIX,
     TIMEOUT_BACKOFF_RATIONALE_TEMPLATE,
-    FAILURE_CLASS_QUALITY,
-    FAILURE_CLASS_SKIPPED,
+    FAILURE_CLASS_QUALITY as FAILURE_CLASS_QUALITY,
+    FAILURE_CLASS_SKIPPED as FAILURE_CLASS_SKIPPED,
     FAILURE_CLASS_QUOTA,
     FAILURE_CLASS_BUDGET,
-    FAILURE_CLASS_TRANSIENT,
-    FAILURE_CLASS_TIMEOUT,
-    FAILURE_CLASS_SUPERSEDE,
+    FAILURE_CLASS_TIMEOUT as FAILURE_CLASS_TIMEOUT,
+    FAILURE_CLASS_SUPERSEDE as FAILURE_CLASS_SUPERSEDE,
     FAILURE_CLASS_AUTH,
-    FAILURE_CLASS_PARKED_PATTERN,
-    FAILURE_CLASS_REMOVAL_REFUSAL,
+    FAILURE_CLASS_REMOVAL_REFUSAL as FAILURE_CLASS_REMOVAL_REFUSAL,
     _NON_ADJUDICATION_CLASSES,
     REMOVAL_REFUSAL_REASON_PREFIX,
     OVERSIZE_DIFF_REFUSAL_REASON_PREFIX,
-    _BELOW_FLOOR_REJECT_PREFIX,
+    _BELOW_FLOOR_REJECT_PREFIX as _BELOW_FLOOR_REJECT_PREFIX,
     _BELOW_FLOOR_REJECT_REASON,
+    _GENERATION_CLOSED_REASON as _GENERATION_CLOSED_REASON,
+    _PARKED_PATTERN_REASON as _PARKED_PATTERN_REASON,
+    _SUPERSEDE_REASON,
+    _TRIAL_VOID_REASON,
+    classify_failure_rationale,
     get_recorded_timeout_ceiling,
 )
 from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned above
@@ -666,7 +669,6 @@ from daemon_cycle_parts.sink_degradations import (  # noqa: E402 — hooks and s
 )
 from daemon_cycle_parts.parked_guard import (  # noqa: E402 — hooks and scripts dirs pinned above
     _PARKED_PATTERN_ACTOR as _PARKED_PATTERN_ACTOR,
-    _PARKED_PATTERN_REASON,
     get_coverage_rows_by_agent,
     update_parked_proposal_status as update_parked_proposal_status,
     _emit_parked_pattern_guard,
@@ -4546,11 +4548,6 @@ def regenerate_single_proposal(
 # -- Same-agent supersede (prior cycle, and same-cycle label drift) --------
 
 
-# Head of every supersede rationale. classify_failure_rationale prefix-tests
-# against this name and the monitor reject-bucket route stores it as a LIKE
-# marker, so a variant tail is composed ONTO the head, never substituted for it.
-_SUPERSEDE_REASON = "superseded by fresher per-agent proposal"
-
 _SUPERSEDE_REASON_CROSS_DAY = (
     f"{_SUPERSEDE_REASON} (current-file-anchored, previous calendar day data)"
 )
@@ -4682,18 +4679,11 @@ def supersede_prior_pending_for_agent(
     return len(superseded_ids)
 
 
-# Head of every stored generation-closed rationale, a writer no cycle runs any more →
-# classify_failure_rationale still prefix-tests historical rows against it.
-_GENERATION_CLOSED_REASON = "generation closed until live trials"
-
-
 # Live-trial decision: a decided-without-win trial's pending bound row → terminal, as is a won
 # one sized on an A/A start invalidated since
 _TRIAL_DECISION = SimpleNamespace(
-    # Head of every void rationale, a won row's on an invalidated A/A start included;
-    # classify_failure_rationale prefix-tests against it → a stored 'rejected' row of either
-    # (label-absent schema) never advances the reject streak.
-    VOID_REASON="voided live trial, never judged",
+    # Head of every void rationale (failure_classes.py, where the classifier reads it)
+    VOID_REASON=_TRIAL_VOID_REASON,
     # Head of a harm / retire rationale — no classifier branch → advances the reject streak
     REASON="live trial decided without a win",
     # Actor token from the closed set declared at monitor/prisma/schema.prisma →
@@ -7347,78 +7337,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def classify_failure_rationale(rationale: str) -> str:
-    """Map a persisted proposal rationale → its failure class (the single SoT).
-
-    The de-conflation root-cause fix: consecutive_reject_count must distinguish a
-    GENUINE QUALITY reject (a strict/fuzzy candidate the review side refused) from
-    a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
-    transient overload, chronic timeout, mechanical supersede). The persisted
-    history row carries ONLY (status, pattern_label, rationale) — parse_mode is
-    NOT a PG column — so the discriminator MUST key on the rationale text emitted
-    at the Haiku failure boundary. Anchoring on the LITERAL infra prefixes (the
-    f-string heads at the non-zero/quota/budget/transient/timeout branches +
-    _SUPERSEDE_REASON) gives one place to teach a future infra-rationale variant.
-
-    Default-to-advance on unknown: an unrecognized rationale is treated as a
-    genuine QUALITY reject (FAILURE_CLASS_QUALITY) so the kill mechanism stays
-    armed — only a POSITIVELY-matched infra signature is looked past. This is the
-    over-skip guard: a true quality reject must still advance the streak.
-    """
-    text = (rationale or "").strip()
-    if not text:
-        # Empty rationale carries no quality verdict → non-adjudication.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith(REMOVAL_REFUSAL_REASON_PREFIX):
-        # ADJUDICATING: the diff was refused on its own evidence, so the streak
-        # MUST advance (a pattern the loop cannot express should stop being
-        # regenerated). Named apart from quality only so the rows are filterable.
-        return FAILURE_CLASS_REMOVAL_REFUSAL
-    if text.startswith(_SUPERSEDE_REASON):
-        return FAILURE_CLASS_SUPERSEDE
-    if text.startswith(_PARKED_PATTERN_REASON):
-        return FAILURE_CLASS_PARKED_PATTERN
-    if text.startswith(_GENERATION_CLOSED_REASON):
-        # Closed before any review side saw it — no verdict.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith(_TRIAL_DECISION.VOID_REASON):
-        # A void trial never judged the change — no verdict.
-        return FAILURE_CLASS_SKIPPED
-    # Back-off marker ran no Haiku call → no verdict, as a timeout.
-    if text.startswith(
-        (HAIKU_TIMEOUT_RATIONALE_PREFIX, TIMEOUT_BACKOFF_RATIONALE_PREFIX)
-    ):
-        return FAILURE_CLASS_TIMEOUT
-    if text.startswith("haiku auth failure"):
-        # 401/credential — INFRA, looked PAST by the kill streak (must precede
-        # the generic non-zero branch so an auth failure is not mislabeled).
-        return FAILURE_CLASS_AUTH
-    if text.startswith("haiku non-zero exit"):
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("haiku quota limit detected"):
-        return FAILURE_CLASS_QUOTA
-    if text.startswith("local --max-budget-usd ceiling too low"):
-        return FAILURE_CLASS_BUDGET
-    if text.startswith("haiku transient overload"):
-        return FAILURE_CLASS_TRANSIENT
-    if text.startswith(_BELOW_FLOOR_REJECT_PREFIX):
-        # Closed-apply terminalization (resolve_floor_terminalization) — a
-        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
-        # It persists 'unadjudicated'
-        # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
-        # the kill streak (the exact de-conflation class for a new reject variant).
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("claude CLI not found"):
-        # CLI-missing is an infra/environment failure, not a quality verdict.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("target agent file not found"):
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("skip_haiku=True"):
-        return FAILURE_CLASS_SKIPPED
-    # Unrecognized → a genuine quality reject (default-to-advance, armed).
-    return FAILURE_CLASS_QUALITY
 
 
 def derive_cost_guard_state(report: CycleReport) -> str:

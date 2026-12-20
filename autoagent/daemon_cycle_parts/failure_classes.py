@@ -1,8 +1,8 @@
 """The failure classes a stored proposal rationale sorts into, the set of them the kill streak looks
-past, and the rationale heads a row is recognised by: the removal and oversize-diff refusals, the
-timeout marker with the ceiling it records, the back-off marker and the confidence-floor hold.
-Literals and one text reading: classify_failure_rationale, which maps a rationale onto a class,
-stays in daemon_cycle.py.
+past, the rationale heads a row is recognised by, and the one reading that maps a rationale onto its
+class, classify_failure_rationale. The heads: the removal and oversize-diff refusals, the timeout
+marker with the ceiling it records, the back-off marker, the confidence-floor hold, the supersede,
+parked-pattern and generation-closed heads, and the head of a live-trial void.
 
 daemon_cycle.py re-exports every name here. Stdlib only, so it imports on an
 install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
@@ -130,3 +130,95 @@ def get_recorded_timeout_ceiling(rationale: str) -> int | None:
     """Recover the ceiling a timeout row was measured against, or None."""
     match = _RECORDED_CEILING_RE.match((rationale or "").strip())
     return int(match.group(1)) if match else None
+
+# Head of every supersede rationale. classify_failure_rationale prefix-tests
+# against this name and the monitor reject-bucket route stores it as a LIKE
+# marker, so a variant tail is composed ONTO the head, never substituted for it.
+_SUPERSEDE_REASON = "superseded by fresher per-agent proposal"
+
+# Head of every guarded-reject rationale of the parked-pattern apply guard.
+# classify_failure_rationale prefix-tests it and the monitor reject-bucket route stores it as a
+# LIKE marker — compose tails onto it.
+_PARKED_PATTERN_REASON = "covering pattern parked before apply"
+
+# Head of every stored generation-closed rationale, a writer no cycle runs any more →
+# classify_failure_rationale still prefix-tests historical rows against it.
+_GENERATION_CLOSED_REASON = "generation closed until live trials"
+
+
+# Head of every void rationale of a live-trial decision, a won row's on an invalidated A/A start
+# included; classify_failure_rationale prefix-tests against it → a stored 'rejected' row of either
+# (label-absent schema) never advances the reject streak.
+_TRIAL_VOID_REASON = "voided live trial, never judged"
+
+
+def classify_failure_rationale(rationale: str) -> str:
+    """Map a persisted proposal rationale → its failure class (the single SoT).
+
+    The de-conflation root-cause fix: consecutive_reject_count must distinguish a
+    GENUINE QUALITY reject (a strict/fuzzy candidate the review side refused) from
+    a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
+    transient overload, chronic timeout, mechanical supersede). The persisted
+    history row carries ONLY (status, pattern_label, rationale) — parse_mode is
+    NOT a PG column — so the discriminator MUST key on the rationale text emitted
+    at the Haiku failure boundary. Anchoring on the LITERAL infra prefixes (the
+    f-string heads at the non-zero/quota/budget/transient/timeout branches +
+    _SUPERSEDE_REASON) gives one place to teach a future infra-rationale variant.
+
+    Default-to-advance on unknown: an unrecognized rationale is treated as a
+    genuine QUALITY reject (FAILURE_CLASS_QUALITY) so the kill mechanism stays
+    armed — only a POSITIVELY-matched infra signature is looked past. This is the
+    over-skip guard: a true quality reject must still advance the streak.
+    """
+    text = (rationale or "").strip()
+    if not text:
+        # Empty rationale carries no quality verdict → non-adjudication.
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith(REMOVAL_REFUSAL_REASON_PREFIX):
+        # ADJUDICATING: the diff was refused on its own evidence, so the streak
+        # MUST advance (a pattern the loop cannot express should stop being
+        # regenerated). Named apart from quality only so the rows are filterable.
+        return FAILURE_CLASS_REMOVAL_REFUSAL
+    if text.startswith(_SUPERSEDE_REASON):
+        return FAILURE_CLASS_SUPERSEDE
+    if text.startswith(_PARKED_PATTERN_REASON):
+        return FAILURE_CLASS_PARKED_PATTERN
+    if text.startswith(_GENERATION_CLOSED_REASON):
+        # Closed before any review side saw it — no verdict.
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith(_TRIAL_VOID_REASON):
+        # A void trial never judged the change — no verdict.
+        return FAILURE_CLASS_SKIPPED
+    # Back-off marker ran no Haiku call → no verdict, as a timeout.
+    if text.startswith(
+        (HAIKU_TIMEOUT_RATIONALE_PREFIX, TIMEOUT_BACKOFF_RATIONALE_PREFIX)
+    ):
+        return FAILURE_CLASS_TIMEOUT
+    if text.startswith("haiku auth failure"):
+        # 401/credential — INFRA, looked PAST by the kill streak (must precede
+        # the generic non-zero branch so an auth failure is not mislabeled).
+        return FAILURE_CLASS_AUTH
+    if text.startswith("haiku non-zero exit"):
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith("haiku quota limit detected"):
+        return FAILURE_CLASS_QUOTA
+    if text.startswith("local --max-budget-usd ceiling too low"):
+        return FAILURE_CLASS_BUDGET
+    if text.startswith("haiku transient overload"):
+        return FAILURE_CLASS_TRANSIENT
+    if text.startswith(_BELOW_FLOOR_REJECT_PREFIX):
+        # Closed-apply terminalization (resolve_floor_terminalization) — a
+        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
+        # It persists 'unadjudicated'
+        # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
+        # the kill streak (the exact de-conflation class for a new reject variant).
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith("claude CLI not found"):
+        # CLI-missing is an infra/environment failure, not a quality verdict.
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith("target agent file not found"):
+        return FAILURE_CLASS_SKIPPED
+    if text.startswith("skip_haiku=True"):
+        return FAILURE_CLASS_SKIPPED
+    # Unrecognized → a genuine quality reject (default-to-advance, armed).
+    return FAILURE_CLASS_QUALITY

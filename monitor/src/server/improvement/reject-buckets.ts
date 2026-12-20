@@ -19,13 +19,13 @@ const REJECT_BUCKET_LIFECYCLE = "lifecycle";
 const REJECT_BUCKET_INFRA = "infra";
 const REJECT_BUCKET_QUALITY = "quality";
 
-// Head of daemon_cycle.py's _SUPERSEDE_REASON, stamped on a prior-cycle pending row that
+// Head of daemon_cycle_parts/failure_classes.py's _SUPERSEDE_REASON, stamped on a prior-cycle pending row that
 // supersede_prior_pending_for_agent terminates. The tail carries the anchoring detail, so
 // the marker is a prefix match. The rationale, never the status, separates a supersede row
 // from other non-verdict rows, whether it carries 'rejected' or 'unadjudicated'.
 const SUPERSEDE_RATIONALE_LIKE = "superseded by fresher per-agent proposal%";
 
-// Head of daemon_cycle_parts/parked_guard.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
+// Head of daemon_cycle_parts/failure_classes.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
 const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 
 // The daemon's own apply gate (is_apply_eligible_haiku_status / the daemon-apply
