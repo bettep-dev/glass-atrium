@@ -11,7 +11,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { loadCanonicalAgentKeys } from "../agents/registry.js";
-import { APPROVE_TOKEN_ENV, type ApproveToken, issueApproveToken } from "../approve-token.js";
+import { APPROVE_TOKEN_ENV, type ApproveToken, RelativeDataRootError, issueApproveToken } from "../approve-token.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import {
@@ -489,7 +489,9 @@ async function handleApprove(
   } catch (error) {
     request.log.error({ route: "/api/improvement/:id/approve", id, err: error }, "approve failed — the approve record could not be written");
     reply.code(500);
-    return { status: "apply_error", id, reason: "the approve record could not be written under the data root — nothing was applied" };
+    // a relative data root is a setting the operator can fix, so the reply names it
+    const cause = error instanceof RelativeDataRootError ? ` (${error.message})` : "";
+    return { status: "apply_error", id, reason: `the approve record could not be written under the data root${cause} — nothing was applied` };
   }
   let run: ApplyRun;
   try {

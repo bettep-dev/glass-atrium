@@ -1280,6 +1280,25 @@ test("POST approve: a record that cannot be written → 500 { status: 'apply_err
   }
 });
 
+test("POST approve: a relative data root → 500 { status: 'apply_error' } that names it, and the script never starts", async () => {
+  const stub = writeRecordCaptureStub("apply-relative-root.sh", 0, false);
+  process.env.AUTOAGENT_APPLY_SCRIPT = stub.script;
+  process.env.GA_DATA_ROOT = "relative-data-root";
+  try {
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
+    assert.strictEqual(res.statusCode, 500);
+    const body = res.json() as { status: string; id: number; reason: string };
+    assert.strictEqual(body.status, "apply_error");
+    assert.strictEqual(body.id, 4242);
+    assert.match(body.reason, /GA_DATA_ROOT is not an absolute path/);
+    assert.match(body.reason, /nothing was applied/);
+    assert.ok(!existsSync(stub.seenPath), "the apply script is not started without its record");
+    assert.ok(!existsSync("relative-data-root"), "nothing is created under the working directory");
+  } finally {
+    process.env.GA_DATA_ROOT = dataRoot;
+  }
+});
+
 // Source-contract assertion over the route's own SQL.
 const ROUTE_SRC_DIR = fileURLToPath(new URL("../src/server/improvement/", import.meta.url));
 const ROUTE_SRC = [
