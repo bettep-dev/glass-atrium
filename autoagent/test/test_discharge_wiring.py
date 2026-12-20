@@ -110,7 +110,7 @@ def setUpModule() -> None:
     """Seal the loop-event writer for every test in this file — the census
     emitters reach it, and an unsealed run writes live PG rows."""
     global _EMIT_PATCHER
-    _EMIT_PATCHER = mock.patch.object(dc, "_invoke_pg_helper", _seal_loop_event)
+    _EMIT_PATCHER = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", _seal_loop_event)
     _EMIT_PATCHER.start()
 
 

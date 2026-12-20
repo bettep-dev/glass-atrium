@@ -332,7 +332,7 @@ class MainAuthOutageExitTest(unittest.TestCase):
         self.pg_reach = seal_pg_reach(self)
         # The loop-event sink is faked on purpose, after the seal.
         self.envelopes: list[dict[str, object]] = []
-        patcher = mock.patch.object(dc, "_invoke_pg_helper", self._record)
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", self._record)
         patcher.start()
         self.addCleanup(patcher.stop)
 

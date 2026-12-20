@@ -158,7 +158,7 @@ class _AlertFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.emitted: list[dict[str, object]] = []
         patcher = mock.patch.object(
-            dc,
+            dc.loop_emit,
             "_invoke_pg_helper",
             side_effect=lambda env: self.emitted.append(env) or True,
         )
