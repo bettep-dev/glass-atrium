@@ -74,6 +74,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 
 
@@ -120,6 +121,13 @@ _LITELLM_FIELD_MAP = {
     "cache_read": "cache_read_input_token_cost",
     "cache_creation": "cache_creation_input_token_cost",
 }
+
+# Bounds of one remote fetch (_fetch_remote_doc). The largest document
+# fetched today, the litellm price map, is under 2 MiB. The whole read may
+# take this many times the source's per-socket timeout.
+_REMOTE_MAX_BYTES = 16 * 1024 * 1024
+_REMOTE_READ_BYTES = 64 * 1024
+_REMOTE_TOTAL_TIMEOUT_FACTOR = 5
 
 _ENV_SOT_PATH = "PRICING_SOT_PATH"
 _ENV_REMOTE_DISABLE = "PRICING_REMOTE_DISABLE"
@@ -753,10 +761,47 @@ def _fetch_remote_doc(url, timeout_seconds):
     # off the zero-network happy path (hook completes <1s).
     import urllib.request
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        """The allowlist pinned this URL and nothing else: a redirect is not
+        followed, so the answer is an HTTP error like any other."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     # SECURITY: url is pre-validated by _is_remote_url_allowed (https + pinned
-    # host/path) before this call — see _try_remote_rate gate order.
-    with urllib.request.urlopen(url, timeout=timeout_seconds) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # host/path) before this call — see _try_remote_rate gate order. Three
+    # bounds hold the fetch to that one document: no redirect is followed
+    # (above); the body is read in pieces and refused past
+    # _REMOTE_MAX_BYTES; and the whole read ends at a deadline, because
+    # timeout_seconds alone bounds each socket wait, not their sum.
+    opener = urllib.request.build_opener(_NoRedirect)
+    deadline = _get_monotonic() + timeout_seconds * _REMOTE_TOTAL_TIMEOUT_FACTOR
+    chunks = []
+    size = 0
+    with opener.open(url, timeout=timeout_seconds) as resp:
+        while True:
+            if _get_monotonic() > deadline:
+                raise TimeoutError(
+                    "remote pricing doc not read within %s s"
+                    % (timeout_seconds * _REMOTE_TOTAL_TIMEOUT_FACTOR)
+                )
+            # read1: at most one wait on the socket, so the deadline is
+            # looked at between waits
+            chunk = resp.read1(_REMOTE_READ_BYTES)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > _REMOTE_MAX_BYTES:
+                raise ValueError(
+                    "remote pricing doc is larger than %d bytes" % _REMOTE_MAX_BYTES
+                )
+            chunks.append(chunk)
+    return json.loads(b"".join(chunks).decode("utf-8"))
+
+
+def _get_monotonic():
+    """Monotonic clock — isolated seam so the fetch-deadline tests can step time."""
+    return time.monotonic()
 
 
 def _extract_sot_entry(doc, key):

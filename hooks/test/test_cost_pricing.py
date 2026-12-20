@@ -60,6 +60,7 @@ CID: 2026-07-02T1055_pricing-sot_e7b2
 from __future__ import annotations
 
 import datetime
+import http.server
 import importlib.util
 import io
 import json
@@ -68,6 +69,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 from contextlib import redirect_stderr
@@ -1543,6 +1545,93 @@ class SotSelfRefreshTest(_LoaderCase):
         self.assertFalse(record["refreshed"])
         self.assertEqual(self._read_bytes(path), before)
         self.assertFalse(os.path.exists(self._overlay_path(path)))
+
+
+class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
+    """Loopback answers for RemoteFetchBoundsTest: a document, a redirect to
+    it, and a body of a size the path names."""
+
+    def do_GET(self):
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/doc")
+            self.end_headers()
+            return
+        body = b'{"ok": true}'
+        if self.path.startswith("/bytes/"):
+            body = b'"' + b"x" * (int(self.path.rsplit("/", 1)[1]) - 2) + b'"'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):  # noqa: A002 — the base class's own parameter name
+        pass
+
+
+class RemoteFetchBoundsTest(unittest.TestCase):
+    """_fetch_remote_doc itself, against a server on the loopback interface:
+    the one document the allowlist pinned is read, a redirect is not followed,
+    and neither its size nor its total time is open-ended. The allowlist pin
+    is AllowlistPinTest's; here the function is called directly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FetchFixtureHandler)
+        cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
+        cls._thread.start()
+        cls._base = "http://127.0.0.1:%d" % cls._server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._server.shutdown()
+        cls._server.server_close()
+        cls._thread.join(timeout=5)
+
+    def setUp(self):
+        # a proxy named by the environment must not stand between the test and its own server
+        patcher = mock.patch.dict(
+            os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_plain_document_is_read_and_parsed(self):
+        self.assertEqual(pricing_loader._fetch_remote_doc(self._base + "/doc", 5), {"ok": True})
+
+    def test_a_redirect_is_not_followed(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            pricing_loader._fetch_remote_doc(self._base + "/moved", 5)
+        self.assertEqual(caught.exception.code, 302)
+
+    def test_a_body_at_the_size_bound_is_read_and_one_byte_more_is_refused(self):
+        with mock.patch.object(pricing_loader, "_REMOTE_MAX_BYTES", 4096), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 1000
+        ):
+            doc = pricing_loader._fetch_remote_doc(self._base + "/bytes/4096", 5)
+            self.assertEqual(len(doc), 4094)
+            with self.assertRaisesRegex(ValueError, "larger than 4096 bytes"):
+                pricing_loader._fetch_remote_doc(self._base + "/bytes/4097", 5)
+
+    def test_a_read_that_passes_the_total_deadline_is_ended(self):
+        # The clock is stepped by hand: the deadline is set at 0, the first
+        # look finds it not passed, the look after the first piece finds it
+        # passed. The deadline is five times the per-socket timeout.
+        clock = iter([0.0, 0.0, 10.01])
+        with mock.patch.object(pricing_loader, "_get_monotonic", lambda: next(clock)), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 10
+        ):
+            with self.assertRaisesRegex(TimeoutError, "not read within 10 s"):
+                pricing_loader._fetch_remote_doc(self._base + "/bytes/500", 2)
+
+    def test_a_read_inside_the_deadline_is_not_ended(self):
+        clock = iter([0.0] + [9.99] * 1000)
+        with mock.patch.object(pricing_loader, "_get_monotonic", lambda: next(clock)), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 10
+        ):
+            doc = pricing_loader._fetch_remote_doc(self._base + "/bytes/500", 2)
+        self.assertEqual(len(doc), 498)
 
 
 class AllowlistPinTest(_LoaderCase):

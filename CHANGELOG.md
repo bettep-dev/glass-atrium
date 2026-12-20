@@ -392,6 +392,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- A remote pricing fetch reads the one document its allowlist pinned and
+  nothing more: a redirect is not followed, a body over 16 MiB is refused,
+  and the whole read ends at five times the source's per-socket timeout
+  (`hooks/lib/pricing_loader.py`).
 - A refreshed pricing copy fetched from the project's own repository supplies
   prices only (`models`, `last_verified`, `fallback_model`). Where the rate
   overlay is written, how long it lives, which sources are fetched and when
