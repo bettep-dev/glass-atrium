@@ -1990,29 +1990,35 @@ apply_diff() {
         #
         # Path pin. The transaction's header guards (lib/git-txn.sh) read the
         # diff's header lines by their own rules; git reads them by ITS rules, and
-        # only git's reading decides which file the bytes land on. So ask git:
-        # --numstat --summary (same --recount/--directory, nothing written) must
-        # print exactly ONE line, naming the row's own target. Anything else — a
-        # sibling, two files, a quoted path, or a --summary line (create, delete,
+        # only git's reading decides which file the bytes land on. So ask git, with
+        # the apply's own --recount and --directory and nothing written: its
+        # reading must be exactly ONE path, the row's own target. Anything else — a
+        # sibling, two files, a quoted path, or a summary line (create, delete,
         # rename, copy, mode change: none is a content edit of the target) — is
         # malformed input (rc 1, no bytes written).
-        # A patch git cannot even parse is left to the real apply below, which
-        # fails the same way and reports it on the existing needs_regen route.
+        # The question has one owner, the gate file's `pin` form (DIFF_SHAPE_PY →
+        # get_pinned_target_violation), which the landing-zone guard's scratch run
+        # asks too. Exit 1 with a reason is the refusal; any other non-zero exit
+        # is a pin that did not run, and refuses the row as well.
+        # A patch git cannot even parse passes here (exit 0) and is left to the
+        # real apply below, which fails the same way and reports it on the
+        # existing needs_regen route.
         local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
-        local numstat_out touched_paths
-        if numstat_out="$(git -C "${GIT_ROOT}" apply --recount --numstat --summary \
-            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then # GA-ABSORB[handled@needs_regen-route]: a patch git cannot parse is reported by the real apply below
-            touched_paths="$(printf '%s\n' "${numstat_out}" | cut -f3-)"
-            if [[ "${touched_paths}" != "${expected_path}" ]]; then
-                printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — git reads the patch as [%s], not as a content edit of %s alone; NOT applied\n' \
-                    "${target}" "${label}" "${touched_paths//$'\n'/, }" "${expected_path}" >&2
-                return 1
+        local pin_reason pin_rc=0
+        pin_reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}" \
+            "${GIT_ROOT}" "${GIT_PATHSPEC%/}" "${tmp}")" || pin_rc=$?
+        if [[ "${pin_rc}" -ne 0 ]]; then
+            if [[ "${pin_rc}" -ne 1 || -z "${pin_reason}" ]]; then
+                pin_reason="the path pin did not run (exit ${pin_rc})"
             fi
+            printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — %s; NOT applied\n' \
+                "${target}" "${label}" "${pin_reason}" >&2
+            return 1
         fi
         # --include narrows the real apply to that one path as well. git matches
         # it as a glob, and a pattern that fails to match makes the apply a silent
         # no-op (rc 0): a basename carrying a glob metacharacter gets no --include
-        # and rests on the numstat equality above alone.
+        # and rests on the path pin above alone.
         local include_args=()
         case "${target##*/}" in
             *[\*\?\[\\]*) ;;
