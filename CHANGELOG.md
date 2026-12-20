@@ -475,6 +475,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The secret gate judges an Edit by the lines it leaves on disk, not by the
+  replacement text alone: a key finished by the edit from text already on the
+  line, or a value the edit gives a credential name, is refused. A key-shaped
+  string that was on the line before and that the edit writes no part of (a
+  test fixture, a minified bundle) does not refuse the edit, and an approval
+  is asked only for the lines the edit writes.
 - With hook dispatch on (`[hooks] dispatch = true`), a call is blocked when
   one of six PreToolUse gates ends without a verdict — stopped at the time
   limit, killed, unable to start, or any exit status but 0 and 2: the
