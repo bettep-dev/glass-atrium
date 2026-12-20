@@ -183,6 +183,19 @@ def _srm_scan_lines(fh, name_set):
     return committed, committed_bytes, tail
 
 
+def _srm_is_assistant_entry(entry, msg_obj):
+    """False only when the entry names an author and it is not the assistant."""
+    role = msg_obj.get("role") if isinstance(msg_obj, dict) else None
+    if role is None:
+        role = entry.get("role")
+    if isinstance(role, str):
+        return role == "assistant"
+    kind = entry.get("type")
+    if isinstance(kind, str) and kind in ("user", "system", "summary", "tool_result"):
+        return False
+    return True
+
+
 def _srm_read_paths_from_bytes(chunk, name_set):
     """Extract tool_use file_path values from a bytes chunk of jsonl, selecting only
     tool_uses whose name is in `name_set` (e.g. {"Read"} or {"Write","Edit"}).
@@ -205,9 +218,14 @@ def _srm_read_paths_from_bytes(chunk, name_set):
         if not isinstance(entry, dict):
             continue
         content = entry.get("content")
+        msg_obj = entry.get("message")
         if content is None:
-            msg_obj = entry.get("message")
             content = msg_obj.get("content") if isinstance(msg_obj, dict) else None
+        # A tool call is the assistant's own. An entry that says it is someone else's (a user
+        # turn, a tool result, a system line) holds none, whatever its content looks like; an
+        # entry that says nothing about whose it is counts, as before.
+        if not _srm_is_assistant_entry(entry, msg_obj):
+            continue
         if not isinstance(content, list):
             continue
         for item in content:
@@ -320,20 +338,43 @@ def collect_write_paths(transcript_path):
     return collect_read_paths(transcript_path, ("Write", "Edit"))
 
 
-def style_ref_matches(style_ref, read_paths):
-    """True when style_ref corresponds to any path in read_paths.
+def _srm_normalize_path(path):
+    """A path as the "/"-joined run of its components, for a comparison that does not care how
+    it was written: surrounding whitespace, quotes and backticks, a leading "~", "." and ".."
+    components and doubled or trailing slashes are dropped. "" when nothing is left or the value
+    is not text."""
+    if not isinstance(path, str):
+        return ""
+    parts = [part for part in path.strip().strip("`'\"").split("/") if part not in ("", ".")]
+    while parts and parts[0] in ("~", ".."):
+        parts = parts[1:]
+    return "/".join(parts)
 
-    Rule: basename equality OR bidirectional substring containment — handles the
-    relative(style_ref)-vs-absolute(Read file_path) emission divergence.
+
+def _srm_is_same_file(left, right):
+    """True when one normalized path is the other, or the other's trailing components.
+
+    This is the relative-vs-absolute divergence the rule exists for: a `src/a/b.ts` reference and
+    a `/repo/src/a/b.ts` Read name one file. The comparison is by whole components, so a name is
+    never matched by a part of another name."""
+    return ("/" + left).endswith("/" + right) or ("/" + right).endswith("/" + left)
+
+
+def style_ref_matches(style_ref, read_paths):
+    """True when style_ref names a file that is in read_paths.
+
+    Rule: after _srm_normalize_path, style_ref and a Read path are the same file when one is the
+    other or its trailing components (relative style_ref vs absolute Read file_path, either way
+    round). A bare file name therefore matches a Read of that name in any directory; a path with
+    directories matches only where the directories agree. The former rule (substring containment
+    in either direction, or equal basenames) also accepted a Read of another file whose path
+    merely shared letters or a file name with the reference.
     """
-    if not style_ref:
+    ref = _srm_normalize_path(style_ref)
+    if not ref:
         return False
-    style_basename = _srm_os.path.basename(style_ref)
     for rp in read_paths:
-        if not rp:
-            continue
-        if style_ref in rp or rp in style_ref:
-            return True
-        if style_basename and style_basename == _srm_os.path.basename(rp):
+        read = _srm_normalize_path(rp)
+        if read and _srm_is_same_file(ref, read):
             return True
     return False

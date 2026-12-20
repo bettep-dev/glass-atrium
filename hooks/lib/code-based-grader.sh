@@ -255,21 +255,53 @@ _cbg_files_test_evidence() {
   return 1
 }
 
-# _cbg_path_matches_writes — true when the claimed path ($1) matches any newline-
-# separated write-history entry ($2). Mirrors style_ref_match.py::style_ref_matches:
-# bidirectional substring containment OR basename equality — lenient by design so a
-# repo-root-relative claim still matches its ABSOLUTE write-history entry (never a false
-# contradiction). $1 is already ~-expanded and glob-free (the caller filters globs), so
-# the quoted case patterns match literally. Bash 3.2 safe.
+# _cbg_normalize_path — sets _cbg_norm to a path as the "/"-joined run of its components: a leading
+# "~", "." and ".." components and doubled or trailing slashes are dropped ("" when nothing is left).
+# Mirrors style_ref_match.py::_srm_normalize_path (the quote strip there is for a hand-written
+# style_ref; a files_changed entry arrives split and trimmed). It sets a variable and prints nothing
+# so the match loop below forks no subshell per write-history line. Pure bash, 3.2 safe. $1=path.
+_cbg_norm=""
+_cbg_normalize_path() {
+  local rest="${1:-}" part lead=1
+  _cbg_norm=""
+  while [[ -n "${rest}" ]]; do
+    if [[ "${rest}" == */* ]]; then
+      part="${rest%%/*}"
+      rest="${rest#*/}"
+    else
+      part="${rest}"
+      rest=""
+    fi
+    [[ -n "${part}" && "${part}" != "." ]] || continue
+    if [[ -n "${lead}" && ("${part}" == "~" || "${part}" == "..") ]]; then continue; fi
+    lead=""
+    _cbg_norm="${_cbg_norm:+${_cbg_norm}/}${part}"
+  done
+}
+
+# _cbg_path_matches_writes — true when the claimed path ($1) names a file that is in the newline-
+# separated write history ($2), or a directory one of its entries lies in. Mirrors
+# style_ref_match.py::style_ref_matches for the file leg: after _cbg_normalize_path the two are the
+# same file when one is the other or its trailing components, so a repo-root-relative claim still
+# matches its ABSOLUTE write-history entry (never a false contradiction). The directory leg is this
+# function's own: a files_changed entry may name a directory (`src/components/`), and a write under
+# it is a write of that claim — a style_ref never is one, since a directory cannot be Read.
+# Both legs compare whole components, so a name is never matched by a part of another name — the
+# former rule (substring containment either way, or equal basenames) also accepted a write of
+# another file that shared letters or a file name with the claim. $1 is already ~-expanded and
+# glob-free (the caller filters globs), so the quoted patterns match literally. Bash 3.2 safe.
+# hooks/test/path-match-parity.bats holds the two implementations to one table.
 _cbg_path_matches_writes() {
-  local claimed="${1:-}" writes="${2:-}" wp cbase
+  local claimed writes="${2:-}" wp
+  _cbg_normalize_path "${1:-}"
+  claimed="${_cbg_norm}"
   [[ -z "${claimed}" ]] && return 1
-  cbase="${claimed##*/}"
   while IFS= read -r wp; do
-    [[ -z "${wp}" ]] && continue
-    case "${wp}" in *"${claimed}"*) return 0 ;; *) ;; esac
-    case "${claimed}" in *"${wp}"*) return 0 ;; *) ;; esac
-    [[ -n "${cbase}" && "${cbase}" == "${wp##*/}" ]] && return 0
+    _cbg_normalize_path "${wp}"
+    [[ -z "${_cbg_norm}" ]] && continue
+    [[ "/${_cbg_norm}" == *"/${claimed}" || "/${claimed}" == *"/${_cbg_norm}" ]] && return 0
+    # the directory leg: the claim's components, then more of the write's path
+    [[ "/${_cbg_norm}" == *"/${claimed}/"* ]] && return 0
   done <<<"${writes}"
   return 1
 }
