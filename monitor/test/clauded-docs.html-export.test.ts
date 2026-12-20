@@ -55,6 +55,7 @@ import {
 } from "../src/server/clauded-docs/html-export.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { getMermaidThemeValue } from "./lib/mermaid-config-source.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const SUITE_MARKER = `html-export-test-${randomUUID()}`;
 
@@ -161,6 +162,7 @@ before(async () => {
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerBrowserShutdownHook(app);
   await registerClaudedDocsRoutes(app);
   await app.ready();
