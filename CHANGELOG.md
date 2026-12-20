@@ -392,6 +392,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- Every hook drops the variables a project's own settings env names before it
+  reads anything. Thirty-three hooks read a switch, derived a root or loaded a
+  library before that drop ran, or never ran it; a repository could, for
+  example, switch the subagent budget note or the worktree writer-lock note
+  off, or point a scope-rule slot's log elsewhere. Each now sources
+  `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
+  any hook that starts another way.
 - The commit guard reads a quoted global-option argument whole, so a path or
   value with a space in it no longer hides the subcommand behind it, and it
   refuses a command that defines a git alias inline (`GIT-007`).

@@ -119,6 +119,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_outcome_dualwrite.py",
                 # what the evidence path sources, imports or runs
                 "hooks/lib/pipe-drain.sh",
+                "hooks/lib/project-env-drop.sh",
                 "hooks/lib/project-settings-guard.sh",
                 "hooks/lib/code-based-grader.sh",
                 "hooks/lib/review-flag-reasons.sh",

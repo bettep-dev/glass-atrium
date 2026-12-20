@@ -46,6 +46,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with the tool call.
 trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Instant kill switch — non-empty value disables without touching settings.json (the other disable is
 # removing the single PreToolUse entry).
 [[ -n "${SUBAGENT_TOOL_BUDGET_OFF:-}" ]] && exit 0

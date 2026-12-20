@@ -373,6 +373,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — a gate that errors MUST NOT block a legitimate workflow.
 trap 'printf "[enforce-workflow-verify-stage] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
   source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"

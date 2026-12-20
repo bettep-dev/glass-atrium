@@ -15,6 +15,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — protect the hook's intrinsic behavior.
 trap 'printf "[telemetry-activation] internal error at line %d: %s\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Port derived via the hook_monitor_port wrapper (ADR-1: env → monitor/.env → config
 # → 16145). Host stays FIXED at loopback — only the port is externalized. NO literal
 # fallback here (the single default lives in the resolver); a resolver failure degrades
