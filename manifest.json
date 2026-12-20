@@ -1499,7 +1499,7 @@
     "autoagent/test/_aa_unsealed_probe.py": "9079b0a5f9dadda1d73a89ee413aefee23ff5dc308563668778dbf6418bb629b",
     "autoagent/test/_pg_seal.py": "a20791f939a57d7242b4f2990e2a1d7c6b84a188cfe0bebc49a114152d42f85b",
     "autoagent/test/approve-token.bash": "b06d4872de704ee73eb0750f18a29cb9576bb0d24327be64f9216c741ebd8561",
-    "autoagent/test/autoagents-eval-arg-combo.bats": "f81570bf61a79639ca7f3e5369fae21b6a648c3dbd2fe84d28c1a8d5a922c220",
+    "autoagent/test/autoagents-eval-arg-combo.bats": "38f79d307030e13bc83682c9fd387ea35f43855e5322695e23da84a972cb45dd",
     "autoagent/test/autoagents-eval-git-status-failure.bats": "3c56e6ec6bf6007927b3dc95bf268653193d95344446147ca2c0f302dce23e7c",
     "autoagent/test/autoagents-eval-verdict.bats": "de7c9540d2181aeee4ab4c3950d057677a2aabda46f462438105cd7be423b613",
     "autoagent/test/daemon-apply-approve-token.bats": "859c5374f66152f03142460482ae662a09de70e0d606dc8f7118927798afce83",
