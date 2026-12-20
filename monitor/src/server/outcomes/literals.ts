@@ -19,7 +19,7 @@ export const ALLOWED_RESULTS: ReadonlySet<OutcomeResultLiteral> = new Set<Outcom
   "fail",
 ]);
 
-// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members or the defensive flatMap guard in handleSearch / handleDetail / handleCrossAnalysis silently drops those rows off the registered surface.
+// 9-type canonical set — shared TASK_TYPES SoT (task-types.ts · mirrors rules/core-outcome-record.md). The 4 non-code types (review/diagnosis/doc/cleanup) MUST be members: a row whose type is not one is dropped by loadSearch (search.ts), makes loadDetail (detail.ts) throw, and is left out of the per-type breakdown by buildTaskTypeGraderBreakdown (cross-analysis.ts).
 export const ALLOWED_TASK_TYPES: ReadonlySet<OutcomeTaskType> = new Set<OutcomeTaskType>(TASK_TYPES);
 
 export const ALLOWED_CONFIDENCES: ReadonlySet<OutcomeConfidenceLiteral> =

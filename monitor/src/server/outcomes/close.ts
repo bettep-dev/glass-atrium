@@ -57,7 +57,7 @@ export async function closeOutcome(prisma: PrismaClient, idNumeric: number): Pro
     return { status: "not_found" };
   }
   if (probe.result !== CLOSABLE_RESULT) {
-    // enum text outside the registered surface is defensively an exception (same convention as the query handlers).
+    // enum text outside the registered surface is defensively an exception (the convention of detail.ts → loadDetail).
     if (!ALLOWED_RESULTS.has(probe.result as OutcomeResultLiteral)) {
       throw new Error(`outcome ${idNumeric} has unrecognized result value`);
     }
