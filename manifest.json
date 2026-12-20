@@ -2753,7 +2753,7 @@
     "test/reload-launchd.bats": "221035efd42f82a83d91f55f2f3b2816b921e45ff760e422f57177c9ac0f9c9c",
     "test/remote-access-cli.bats": "d2656bb5e4c27eb5a87a1a9e421d9ea645c52fd4682a203e9018cf98d33fab89",
     "test/remote-access-lifecycle.bats": "e372ed3a54ef78b403ced4437468609d82a2c8fd018c118898825bd5e34c7374",
-    "test/render-launchd-plists.bats": "988df0e4b9311f7b52b9f939a09cdddbf2bf313a6b978e3805960b5f48c236da",
+    "test/render-launchd-plists.bats": "125fe8078c58e1aa1b2d40bd64127e364947e413ad1cda43ed0f64a1912eb88c",
     "test/retire-hook-binding.bats": "820d982c2eb908bfa0c3052d66bbd22c6ec31056e042f01c6c34fc2fd5e42ae5",
     "test/retire-launchd-jobs.bats": "ef86a219d5d10c663f1887b52e2a0413dc4dc3f00de5ce61917aee4fbf4c4538",
     "test/run-step-fail-return.bats": "c4bae760a51a41c65edcf4a14ab1514939f8dc58dc195d8be9169a9c4d66ee65",
