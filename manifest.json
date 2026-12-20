@@ -2479,7 +2479,7 @@
     "scripts/test/roster-claim-shape.bats": "9e707e26603b4eee69fdf70ec78a9205420c299ffe829c3db1c70c950e8e4856",
     "scripts/test/run-bats-parallel.bats": "dd75d6060046d89a9c8bd2afb1d24a5231433d65a7ef495b38a662190d4bb620",
     "scripts/test/setup_suite.bash": "1b60bce1b36e8e413b63bf07a427ba6a6e1270e70d0164ee19cbb50b60762366",
-    "scripts/test/shipped-suite-references.bats": "739d5d5de3c682f17013ba38a878446a96d05dc0511c0ba8b8f857ee8a8057de",
+    "scripts/test/shipped-suite-references.bats": "3c53b6b82390a6382e3acddcced91deb20fe80c6edae1cb1f63d312fcfc8591b",
     "scripts/test/skill-registry-retired.bats": "a2fdc9fbdfdf5f5fc705d438242e1f9bcf4da28f8ee8668877fe4f2dedc1aa84",
     "scripts/test/snapshot-live-repos.bats": "6bcb7abb7c5eed8a6374b467dd3f276613d47657390a48e20dc4d4fcb676f9b6",
     "scripts/test/startup-budget.bats": "7c2c8793dcb420c49bf5e87dbe25eb569ebf256da2d406bfc597b404b30eb7ad",
