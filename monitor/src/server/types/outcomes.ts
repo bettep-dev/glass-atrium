@@ -342,8 +342,8 @@ export interface OutcomeCrossAnalysisPriorWindow {
 // DOW × Hour grid filter token.
 //   'all'    → no result filter
 //   'empty'  → metric_pass IS NULL (Empty-signal cohort)
-//   'failed' → result IN ('blocked','fail') — agents.ts failure_count semantics
-//   'done'   → result IN ('done','done_with_concerns') — agents.ts success_count semantics
+//   'failed' → the failure cohort (outcomes/literals.ts → FAILURE_RESULTS)
+//   'done'   → the success cohort (outcomes/literals.ts → SUCCESS_RESULTS)
 export type OutcomeHeatmapResultFilter = "all" | "empty" | "failed" | "done";
 
 export interface OutcomeHeatmapMeta {
