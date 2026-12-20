@@ -29,7 +29,7 @@ A section stays when it obliges `glass-atrium-qa-code-reviewer`, which receives 
 | Section | Established reader |
 |---|---|
 | `## Plan Direction Verification Gate [DEV+QA]` | the reviewer on a Stage-2 spawn; the orchestrator composing that spawn |
-| `## Delegation Bars and Convergence Notes [QA]` | the reviewer on every review spawn, the Stage-2 gate included |
+| `## Absolute Rules [QA]` → **Delegation bars and convergence notes** | the reviewer on every review spawn, the Stage-2 gate included |
 | `## Deliverable Quantitative Evaluation (LLM-as-Judge 4 Dimensions) [QA+REPORT]` | the reviewer, the reporter, and anyone weighing a recorded `qa_score` |
 | `### Evaluator-independence posture` | a Tier-1 reader: the `core-outcome-record.md` `qa_score` row names this file for the caveat |
 | `## D8 Visual Decision Sub-Pass (HTML Primary Deliverables) [QA]` | the reviewer scoring an HTML primary; the designer's P1-P5 veto line |
@@ -76,7 +76,8 @@ Decided removals from the rule file — do not re-add any of them:
 
 ## How the reviewer reaches this file
 
-- Through its `rules.scope` membership, `hooks/lib/inject_chunk.py` delivers the rule file through both QA agents' part slots at spawn: by default one index line (path, purpose, when to read, section names), the whole file under `[hooks] scope_rules = "inline"`.
+- Through its `rules.scope` membership, `hooks/lib/inject_chunk.py` delivers the rule file through both QA agents' part slots at spawn: by default `## Absolute Rules [QA]` in print plus one index line (path, purpose, when to read, section names), the whole file under `[hooks] scope_rules = "inline"`.
+  - **Admission test for `## Absolute Rules [QA]`**: it holds a duty that binds every review and that nothing in the reviewer's body or template points at — the delegation-bar rule. The sections the body's template notes name stay listed.
 - The reviewer body's pointers into it — `### Stage-2 plan-verification spawn` and `#### Template field notes` — name the section they land on and carry no Read instruction.
 - **Pointers, not mirrors**: each section stays single-sited in the rule file. By default the index line tells the reviewer to Read the file; under inline delivery the section already sits in the reviewer's context. A Read route in the body would repeat either; a body mirror would add a drift pair.
 

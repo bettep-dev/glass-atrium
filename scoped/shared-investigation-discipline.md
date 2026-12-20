@@ -4,7 +4,7 @@ Binds any bug fix, error resolution or unexpected-behaviour investigation, and e
 
 This is a process rule, adjustable only through a documented escalation path.
 
-## Investigation Discipline [DEV+QA]
+## Agent Injection Core
 
 Mandatory bug fix sequence: **Confirm symptoms → Formulate cause hypothesis → Verify via code tracing + automated tests → Begin fix**.
 

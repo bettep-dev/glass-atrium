@@ -46,7 +46,7 @@ Corpus-maintenance companion. The agent never reads this file; the body holds ag
 
 - **AI Slop Tropes citers**: `git grep 'AI Slop Tropes'`.
 - **Admin-console tropes citers** (citers of the heading and of its `#####` rows by path): `git grep 'Admin-console tropes'`.
-  - Hits: `skills/glass-atrium-design-anti-slop/SKILL.md` · `agents/glass-atrium-intel-reporter.md` → `### Comparison Tables (MUST ≤5 columns)` why line · `scoped/shared-design-token-consumption.md` → `## Mandatory Pre-Execution Gate`.
+  - Hits: `skills/glass-atrium-design-anti-slop/SKILL.md` · `agents/glass-atrium-intel-reporter.md` → `### Comparison Tables (MUST ≤5 columns)` why line · `scoped/shared-design-token-consumption.md` → `## Agent Injection Core`.
   - Body-internal: `## Pre-Emit 5-Axis Self-Critique` → **Admin-console recheck** · **Lucide/Hero Icons uniform stroke-width** → **Source IDs**.
 - **Replacement sub-bullet citers**: body-internal `##### Color, type and decoration` → its first row · anti-slop skill → `## Severity Bands` (both banding tables).
 - **HTML Primary Co-Emission Role citers** (trigger · output fields · markup prohibition · veto line, its sole copy): `git grep 'HTML Primary Co-Emission Role'`.
