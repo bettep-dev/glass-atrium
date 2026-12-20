@@ -54,14 +54,30 @@ if [[ ! -f "${THRESHOLDS}" ]]; then
   printf 'ERROR: thresholds.yaml missing at %s\n' "${THRESHOLDS}" >&2
   exit 2
 fi
-# The interpreter resolver lives in the install tree's scripts/lib and ships with every install;
-# readability checked first so its absence is a named line, not a bare failed source.
-if [[ ! -r "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" ]]; then
-  printf 'ERROR: cannot source the interpreter resolver %s\n' "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" >&2
+# The interpreter resolver lives in the install tree's scripts/lib and ships with every install.
+# The skill is linked into ~/.claude/skills from that tree, so the tree is found from this file's
+# own real path, wherever the install was put; a copied skill (no link back) falls to the default
+# install directory. The environment names no place to source from: a project's settings can set
+# it. Readability is checked first so an absence is a named line, not a bare failed source.
+SELF_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+readonly SELF_REAL
+RESOLVER=""
+for candidate in \
+  "${SELF_REAL%/*}/../../scripts/lib/ga-python.sh" \
+  "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"; do
+  if [[ -r "${candidate}" ]]; then
+    RESOLVER="${candidate}"
+    break
+  fi
+done
+if [[ -z "${RESOLVER}" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver: not beside this skill (%s) and not at %s\n' \
+    "${SELF_REAL%/*}/../../scripts/lib/ga-python.sh" "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" >&2
   exit 2
 fi
+readonly RESOLVER
 # shellcheck source=../../scripts/lib/ga-python.sh
-source "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"
+source "${RESOLVER}"
 
 mkdir -p "${AUDIT_DIR}"
 
