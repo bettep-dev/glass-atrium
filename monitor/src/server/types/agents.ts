@@ -16,9 +16,10 @@ export interface AgentSuccessRateRow {
   task_type: AgentTaskType;
   // 'YYYY-MM-DD' (UTC). Zero-outcome (agent, task_type) days NOT emitted → FE gap-renders.
   event_date: string;
-  // result IN ('done', 'done_with_concerns').
+  // Rows of the success cohort (outcomes/literals.ts → SUCCESS_RESULTS).
   success_count: number;
-  // result IN ('blocked', 'fail') — needs_context excluded (user-fault, not agent).
+  // Rows of the failure cohort (outcomes/literals.ts → FAILURE_RESULTS) — needs_context
+  // excluded (user-fault, not agent).
   failure_count: number;
   total_count: number;
   // Reconstructed (harness-synthesized) portion of total_count — writer-emitted
