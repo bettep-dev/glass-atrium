@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -21,6 +21,9 @@ import {
 // mermaid's default entry point (mermaid.core.mjs) registers no built-in diagrams, so
 // detectType THROWs for everything (measured). Imports the full bundle directly and initializes it.
 import mermaid from "mermaid/dist/mermaid.esm.mjs";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DIAGRAM_TYPES_DIR_PREFIX = "diagram-types-";
 
 /** One entry of the declaration file — type name, actual mermaid fence keywords, one-line purpose. */
 interface DiagramTypeEntry {
@@ -93,13 +96,13 @@ function assertNoticeDirections(result: ReturnType<typeof validateHtmlStructure>
 
 /** Writes a temporary declaration JSON, passes its path, and deletes it afterwards. */
 function withTempJson(body: unknown, run: (path: string) => void): void {
-  const dir = mkdtempSync(join(tmpdir(), "diagram-types-"));
+  const dir = mkdtempSync(join(tmpdir(), DIAGRAM_TYPES_DIR_PREFIX));
   try {
     const path = join(dir, "diagram-types.json");
     writeFileSync(path, JSON.stringify(body));
     run(path);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, DIAGRAM_TYPES_DIR_PREFIX);
   }
 }
 

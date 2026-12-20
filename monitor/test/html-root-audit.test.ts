@@ -7,7 +7,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,9 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { auditHtmlRootPrefixes } from "../src/server/maintenance/html-root-audit.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const HTML_ROOT_AUDIT_DIR_PREFIX = "html-root-audit-";
 
 const SUITE_MARKER = `root-audit-test-${randomUUID().slice(0, 8)}`;
 
@@ -38,7 +41,7 @@ function makeHtmlBody(salt: string): string {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "html-root-audit-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), HTML_ROOT_AUDIT_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -73,7 +76,7 @@ after(async () => {
   } catch (error) {
     console.error("[html-root-audit cleanup] DB scrub failed:", error);
   }
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, HTML_ROOT_AUDIT_DIR_PREFIX);
   await disconnectPrisma();
 });
 

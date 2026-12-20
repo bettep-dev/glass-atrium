@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +21,10 @@ import {
   validateHtmlStructure,
   loadD8Thresholds,
 } from "../src/server/clauded-docs/html-validator.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const D8_THRESH_DIR_PREFIX = "d8-thresh-";
+const D8_BAD_DIR_PREFIX = "d8-bad-";
 
 // Minimal HTML that satisfies every rule. Used as the baseline for negative
 // tests (each variant strips exactly one element).
@@ -350,7 +354,7 @@ test("injecting a JSON SoT with cap=4 makes a 5-column table violate (no code ch
   // pure loader the module init uses, and feed it via the injectable seam.
   // A 5-column comparison table (valid under the shipped cap=5) MUST now
   // surface d8_p2_violation — proving the cap flows from data, not a literal.
-  const dir = mkdtempSync(join(tmpdir(), "d8-thresh-"));
+  const dir = mkdtempSync(join(tmpdir(), D8_THRESH_DIR_PREFIX));
   const fixturePath = join(dir, "d8-thresholds.json");
   writeFileSync(
     fixturePath,
@@ -377,18 +381,18 @@ test("injecting a JSON SoT with cap=4 makes a 5-column table violate (no code ch
       assert.fail(`expected d8_p2_violation under cap=4, got ${JSON.stringify(result)}`);
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, D8_THRESH_DIR_PREFIX);
   }
 });
 
 test("loadD8Thresholds rejects a malformed JSON SoT (missing maxColumns)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "d8-bad-"));
+  const dir = mkdtempSync(join(tmpdir(), D8_BAD_DIR_PREFIX));
   const bad = join(dir, "d8-thresholds.json");
   writeFileSync(bad, JSON.stringify({ comparisonTable: {} }));
   try {
     assert.throws(() => loadD8Thresholds(bad), /maxColumns/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, D8_BAD_DIR_PREFIX);
   }
 });
 
