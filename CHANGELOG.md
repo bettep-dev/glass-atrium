@@ -275,6 +275,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
+- `scripts/generate-manifest.sh --check` exits 9, not 1, when the manifest's
+  retired record is damaged (the `retired` key is absent or malformed, or a
+  key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
+  be read to compare. Exit 1 now means plain drift only, which a regeneration
+  fixes. The CI drift report treats 1 as a warning and any other code as a
+  failure, so a damaged record turns that step red instead of yellow.
 
 ### Fixed
 
