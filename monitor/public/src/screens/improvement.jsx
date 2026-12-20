@@ -2195,8 +2195,8 @@ function buildDetailPropsI(row) {
 			],
 		};
 	}
-	// Proposal schema — server emits 16 fields (improvement/proposals.ts rowToProposalSummary).
-	// includes the 5 provenance cols (rationale + pre_verify_*).
+	// Proposal row — the contract is ImprovementProposalRow (monitor/src/server/types/improvement.ts),
+	// built by improvement/proposals.ts rowToProposalSummary; it includes the provenance fields (rationale + pre_verify_*).
 	const preVerify = preVerifyBadgeI(
 		row?.pre_verify_status,
 		row?.pre_verify_passed,
