@@ -9,6 +9,8 @@
 # SAME ANSWERS (a): the one-pass checks that replaced those patterns decide the same shapes. The
 # tables below go through the hook, one row per shape, accepted and refused.
 # BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
+# THE LIMIT (c): a helper that does run past its limit is ended by its own timer, and the hook says
+# which pass was not evaluated; a setting that is not a usable number keeps the default.
 #
 # Hermetic: a refused loopback port for the monitor, a trace log in the test's temp dir. The rows
 # that must not wait are bounded by the hooks' own run_with_deadline (stock macOS ships no timeout
@@ -225,4 +227,54 @@ ${DEV_BODY}
 " "${BATS_TEST_TMPDIR}/big.js"
   run_big_script
   assert_evaluated_in_time "nested calls" || return 1
+}
+
+# --- THE LIMIT (c) ----------------------------------------------------------------
+
+@test "limit: a verdict pass that runs past its limit is ended and named, and the gate still exits 0" {
+  # A limit of a thousandth of a second: the helper cannot finish inside it on any machine.
+  run_hook "${DECL_TEAM}
+${DEV_BODY}" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${output:0:300}" >&2; return 1; }
+  [[ "${output}" == *"WFG-VERDICT-FAILOPEN: verdict helper passed its 0.001s time limit"*"verify-stage NOT evaluated"* ]] || {
+    echo "the ended pass was not named: ${output:0:400}" >&2
+    return 1
+  }
+  [[ "${output}" != *"python3 crash"* ]] || { echo "the ended pass was reported as a crash" >&2; return 1; }
+}
+
+@test "limit: the spawn-model scan that runs past its limit is ended and named" {
+  run_hook "${DECL_TEAM}
+log('plan-ref: clauded-docs/1')
+parallel(agent('glass-atrium-qa-code-reviewer',{model:'opus',goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+agent('glass-atrium-dev-nestjs',{goal:'implement'})" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"WFG-HELPER-TIMEOUT: the spawn-model scan passed its 0.001s time limit"* ]] || {
+    echo "the ended scan was not named: ${output:0:400}" >&2
+    return 1
+  }
+}
+
+@test "limit: a setting that is not a usable number keeps the default, so the script is evaluated" {
+  local value
+  for value in banana 0 0.0 00 -1 1e3 50 99 100 7.1234 " 5" "5 " "0x10" ""; do
+    run_hook "${DECL_TEAM}
+${DEV_BODY}" "WORKFLOW_GATE_HELPER_MAX_S=${value}"
+    [[ "${status}" -eq 0 ]] || { echo "status ${status} for [${value}]" >&2; return 1; }
+    [[ "${output}" != *"WFG-VERDICT-FAILOPEN"* ]] || { echo "the helper was ended under [${value}]" >&2; return 1; }
+    [[ "${output}" == *"entry-miss"* ]] || { echo "not evaluated under [${value}]: ${output:0:200}" >&2; return 1; }
+  done
+}
+
+@test "limit: a helper that crashes is still reported as a crash, not as a passed limit" {
+  local shim_dir="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "${shim_dir}"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim_dir}/python3"
+  chmod +x "${shim_dir}/python3"
+  run_hook "pipeline(agent('glass-atrium-dev-shell'));" PATH="${shim_dir}:${PATH}"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"WFG-VERDICT-FAILOPEN: verdict helper produced no output (python3 crash / interpreter failure)"* ]] || {
+    echo "${output:0:400}" >&2
+    return 1
+  }
 }

@@ -446,6 +446,22 @@ WORKFLOW_GATE_CHAIN_MAX_HOPS="${WORKFLOW_GATE_CHAIN_MAX_HOPS:-8}"
 [[ "${WORKFLOW_GATE_CURL_TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || WORKFLOW_GATE_CURL_TIMEOUT=1
 [[ "${WORKFLOW_GATE_CHAIN_MAX_HOPS}" =~ ^[1-9][0-9]*$ ]] || WORKFLOW_GATE_CHAIN_MAX_HOPS=8
 
+# The longest one helper pass may run, in seconds (a fraction is allowed). The helpers read a script
+# of any size the model writes, and the host ends a hook at its own timeout with nothing said. A pass
+# that runs past this limit is ended by its own timer instead, and the hook names the pass that was
+# not evaluated. Anything but a number above 0 and at most HELPER_MAX_S_CEILING keeps the default.
+readonly DEFAULT_HELPER_MAX_S=20
+readonly HELPER_MAX_S_CEILING=50
+WORKFLOW_GATE_HELPER_MAX_S="${WORKFLOW_GATE_HELPER_MAX_S:-${DEFAULT_HELPER_MAX_S}}"
+if [[ ! "${WORKFLOW_GATE_HELPER_MAX_S}" =~ ^[0-9]{1,2}(\.[0-9]{1,3})?$ ]] \
+  || [[ "${WORKFLOW_GATE_HELPER_MAX_S}" =~ ^0+(\.0+)?$ ]] \
+  || ((10#${WORKFLOW_GATE_HELPER_MAX_S%%.*} >= HELPER_MAX_S_CEILING)); then
+  WORKFLOW_GATE_HELPER_MAX_S="${DEFAULT_HELPER_MAX_S}"
+fi
+# What a pipeline reports when its last command was ended by the timer: 128 + SIGALRM (14).
+readonly HELPER_TIMER_STATUS=142
+readonly HELPER_TIMEOUT_MARK='WFG_HELPER_TIMEOUT'
+
 # The one author whose doc_review document the `implementing` nudge may name.
 readonly PLANNER_AUTHOR='glass-atrium-intel-planner'
 
@@ -816,7 +832,14 @@ get_spawn_model_findings() {
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -r "${WORKFLOW_GATE_REGISTRY_FILE}" ]] || return 0
   IFS= read -r -d '' scan_py <<'PY' || true # EOF before a NUL is the normal end of a heredoc
-import json, os, re, sys
+import json, os, re, signal, sys
+
+# The pass ends itself at its time limit: the timer's default action stops the process, in a pattern
+# match too, and the caller reads the status.
+try:
+    signal.setitimer(signal.ITIMER_REAL, float(sys.argv[3]))
+except (AttributeError, IndexError, OSError, ValueError):
+    pass
 
 def blank(src):
     # Two same-length copies: comments blanked (values stay readable), and comments plus string
@@ -908,7 +931,13 @@ try:
 except Exception:
     pass
 PY
-  printf '%s' "${script_src}" | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
+  printf '%s' "${script_src}" \
+    | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
+      "${WORKFLOW_GATE_HELPER_MAX_S}" 2>/dev/null \
+    || {
+      [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] \
+        || printf '[enforce-workflow-verify-stage] WFG-HELPER-TIMEOUT: the spawn-model scan passed its %ss time limit — that advisory was NOT evaluated\n' "${WORKFLOW_GATE_HELPER_MAX_S}" >&2
+    }
 }
 
 # print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
@@ -1256,7 +1285,14 @@ run_verdict_and_dispatch() {
   local verdict_py
   verdict_py="$(
     cat <<'PY'
-import sys, re
+import signal, sys, re
+
+# The pass ends itself at its time limit: the timer's default action stops the process, in a pattern
+# match too, with nothing printed, and the caller names the pass that was not evaluated.
+try:
+    signal.setitimer(signal.ITIMER_REAL, float(sys.argv[2]))
+except (AttributeError, IndexError, OSError, ValueError):
+    pass
 
 # --- retained: plan-ref / attestation literals (entry + size + docroute) ---
 # The plan-reference shapes, as the entry gate greps them:
@@ -2857,12 +2893,21 @@ PY
   # already checked upstream at ~L320) from tripping the errtrace ERR trap INSIDE this command
   # substitution; such a crash then yields EMPTY output, which the T12 branch below detects. A
   # successful helper always prints >=1 line (even its own except-branch emits PASS), so empty ⇔ crash.
-  helper_out="$(printf '%s' "${script_src}" | python3 -I -S -c "${verdict_py}" "${DEV_SET}" 2>/dev/null || true)"
+  # A helper its own timer ended (status HELPER_TIMER_STATUS) leaves the mark as the last line, so
+  # the line below can say which of the two happened. The group after `||` always ends in status 0.
+  local helper_why="verdict helper produced no output (python3 crash / interpreter failure)"
+  helper_out="$(printf '%s' "${script_src}" \
+    | python3 -I -S -c "${verdict_py}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 2>/dev/null \
+    || { [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] || printf '%s\n' "${HELPER_TIMEOUT_MARK}"; })"
+  if [[ "${helper_out}" == *"${HELPER_TIMEOUT_MARK}" ]]; then
+    helper_why="verdict helper passed its ${WORKFLOW_GATE_HELPER_MAX_S}s time limit"
+    helper_out=""
+  fi
   if [[ -z "${helper_out}" ]]; then
     # T12 manifest site (gate-evaluation): the verdict engine could NOT run, so the gate silently falls
     # open to PASS without evaluating the verify-stage. Surface the disarm with a named code; the
     # fail-open verdict + exit stay UNCHANGED (advisory — stderr only).
-    printf '[enforce-workflow-verify-stage] WFG-VERDICT-FAILOPEN: verdict helper produced no output (python3 crash / interpreter failure) — gate defaulted to fail-open PASS, verify-stage NOT evaluated\n' >&2
+    printf '[enforce-workflow-verify-stage] WFG-VERDICT-FAILOPEN: %s — gate defaulted to fail-open PASS, verify-stage NOT evaluated\n' "${helper_why}" >&2
     helper_out=$'PASS\nENTRY_OK\nRESIL_SILENT\nANALYSIS_SIZE_SILENT\nSCHEMA_CAP_SILENT\nDEV_NO\nIMPL_SLOTS=0\nSIZE_MAP_SILENT\nENTRY_CARD_SILENT\nCOMPLETION_SILENT\nSIZEEST_BOUNDS_SILENT\nCLOSE_TOKEN_SILENT\nREVIEW_FALLBACK_SILENT'
   fi
 
