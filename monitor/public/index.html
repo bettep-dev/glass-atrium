@@ -81,9 +81,9 @@
 <!-- Each one loads as a module: its top-level names stay its own, and modules run in this order once the document is parsed — after every plain script on the page, the vendored ones included. -->
 <script type="module" src="dist/tweaks-panel.js"></script>
 <script type="module" src="dist/ui.js"></script>
-<!-- Static token unit-price catalog (TOKEN_RATES). MUST load before cost.jsx; exposes window.TOKEN_RATES / TOKEN_CATEGORY_RATES. Plain JS, no Babel. -->
+<!-- Token unit-price catalog. A plain module served from src/ with no build step; cost.js imports it, and this tag starts its fetch with the page. -->
 <script type="module" src="src/data/pricing.js"></script>
-<!-- Pure health-card verdict model (window.HealthModel) — where the architecture screen's parts table and node rings read the same roster and verdict (only screen consumer: dashboard.jsx references it 0 times). Loaded regardless of screen (the map consumes it). Loads after ui.js, before screens. Plain JS, no Babel. -->
+<!-- Health-card verdict model: the roster and verdict the architecture screen's parts table and node rings share. A plain module served from src/ with no build step; app.js and architecture.js import it, and this tag starts its fetch with the page. -->
 <script type="module" src="src/data/health-model.js"></script>
 <script type="module" src="dist/screens/dashboard.js"></script>
 <script type="module" src="dist/screens/cost.js"></script>
