@@ -442,10 +442,10 @@ async function handleCorrectionSignals(
 
 // Who an approval through this route files the row under. One member of the closed
 // actor set declared at monitor/prisma/schema.prisma -> AutoagentProposal, and the
-// same literal rejectProposal (improvement/reject.ts) stamps for handleReject: both routes are the same
-// operator, so both name
-// one actor. daemon-apply.sh defaults to its own machine token, which would file an
-// operator's decision as the daemon's — hence the explicit hand-off.
+// same literal rejectProposal (improvement/reject.ts) stamps for handleReject: both
+// routes are the same operator, so both name one actor. daemon-apply.sh defaults to
+// its own machine token, which would file an operator's decision as the daemon's —
+// hence the explicit hand-off.
 const REVIEW_ACTOR_OPERATOR = "monitor-user";
 
 // Approve-only exit-18 refusal — route-local like RestoreErrorBody

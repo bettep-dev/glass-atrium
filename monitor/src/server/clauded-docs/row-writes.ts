@@ -140,7 +140,7 @@ export interface UpdateClaudedDocArgs {
   newAudience: AudienceLiteral | null;
 }
 
-// Typed outcome of the atomic compare-and-set UPDATE (red-team #20). `cas_conflict`
+// Typed outcome of the atomic compare-and-set UPDATE. `cas_conflict`
 // = the guarded WHERE matched no row (deleted or hash moved after the fast-path
 // check) → the caller restores the body file + re-SELECTs, never a generic 5xx.
 export type UpdateRowResult =
@@ -149,8 +149,8 @@ export type UpdateRowResult =
 
 /**
  * Single-statement UPDATE … RETURNING with an atomic compare-and-set guard on the
- * CLIENT-supplied expected_hash (red-team #20 — closes the TOCTOU window between
- * the fast-path check and this write). Throws on DB error so the caller triggers
+ * CLIENT-supplied expected_hash (it closes the TOCTOU window between the fast-path
+ * check and this write). Throws on DB error so the caller triggers
  * the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed cas_conflict
  * (not a throw) so the caller can restore + re-SELECT to resolve delete vs. race.
  *
@@ -163,7 +163,7 @@ export type UpdateRowResult =
  *   - both null → plain PUT (title / content_hash / indexable_text / doc_status)
  *
  * RETURNING must include audience — omitting it forces audience=null in the
- * response (MD-primary-row regression); column set matches SELECT/INSERT.
+ * response; column set matches SELECT/INSERT.
  */
 export async function updateClaudedDocRow(
   prisma: PrismaClient,
@@ -203,18 +203,7 @@ export async function updateClaudedDocRow(
   return { kind: "updated", row };
 }
 
-/**
- * Status-write UPDATE CTE, in one of two radii per `cascadeToGroup` (isCascadeTransition):
- * the target row alone, or the target plus every same-folder_id row.
- *
- * Single-statement CTE:
- *   - target: id → folder_id (subquery-cached, race-safe)
- *   - cascade_targets: the target id, plus its folder_id peers when the radius is the group
- *   - UPDATE … WHERE id IN (cascade_targets) RETURNING id, doc_status, folder_id
- *
- * Caller derives cascade_count from the RETURNING row count. This writes the status columns
- * only — other mutations go through updateClaudedDocRow (SRP).
- */
+/** One row the status write changed, as its RETURNING gives it. */
 export interface CascadeRow {
   id: bigint;
   doc_status: string;
@@ -227,7 +216,7 @@ export interface DocStatusWriteOptions {
   /** true → the target's folder_id peers move too · false → the target row alone. */
   cascadeToGroup: boolean;
   /**
-   * Optional CAS guard on the TARGET row (cascade-only PUT path, DF-26). When set, an empty
+   * Optional CAS guard on the TARGET row (cascade-only PUT path). When set, an empty
    * RETURNING signals the target's content_hash moved / row deleted since fetch → caller
    * resolves 409/404. The body-changed path omits it (updateClaudedDocRow already advanced
    * the hash, so its own WHERE carried the guard).
@@ -235,6 +224,18 @@ export interface DocStatusWriteOptions {
   expectedHash?: string;
 }
 
+/**
+ * Status-write UPDATE CTE, in one of two radii per `cascadeToGroup` (isCascadeTransition):
+ * the target row alone, or the target plus every same-folder_id row.
+ *
+ * Single-statement CTE:
+ *   - target: id → folder_id (subquery-cached, race-safe)
+ *   - cascade_targets: the target id, plus its folder_id peers when the radius is the group
+ *   - UPDATE … WHERE id IN (cascade_targets) RETURNING id, doc_status, folder_id
+ *
+ * Caller derives cascade_count from the RETURNING row count. This writes the status columns
+ * only — other mutations go through updateClaudedDocRow (SRP).
+ */
 export async function cascadeUpdateDocStatus(
   prisma: PrismaClient,
   id: number,

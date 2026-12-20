@@ -11,7 +11,7 @@ import { buildOutcomeWhere } from "./filters.js";
 // param (which controls the generic outcome/proposal aggregation) so the
 // graduation-evaluation telemetry signal stays stable when users toggle the
 // broader window filter.
-export const STYLE_REF_WINDOW_DAYS = 7;
+const STYLE_REF_WINDOW_DAYS = 7;
 
 // Cross-layer SoT for the greenfield sentinel string, mirrored verbatim in:
 //   - bash:    ~/.glass-atrium/hooks/lib/style-ref-consts.sh   STYLE_REF_GREENFIELD
