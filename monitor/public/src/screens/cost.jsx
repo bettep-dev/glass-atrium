@@ -2080,7 +2080,7 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
         </>
       ) : (
         <EmptyStateC message="No unreadable entries"
-          hint={`${rows.length} days analyzed in the last ${days} days · ${formatIntC(totalEvents)} events total`}/>
+          hint={`${rows.length} day${rows.length === 1 ? '' : 's'} analyzed in the last ${days} days · ${formatIntC(totalEvents)} events total`}/>
       )}
     </Stack>
   );

@@ -298,6 +298,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Cost screen's log-integrity note reads "1 day analyzed" for a single day
+  instead of "1 days analyzed".
 - A stored document whose `<style>` holds a stray `}` opens in the monitor's
   viewer. Reading its CSS used to loop until the page ran out of memory.
 - The token-audit skill's MCP scan finds the install's interpreter resolver
