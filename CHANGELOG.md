@@ -272,6 +272,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The pricing loader no longer stops on input it does not expect: a pricing
+  file, refreshed copy or overlay nested past the JSON parser's depth, a
+  `fallback_model` or source `format` that is not text, a remote price too
+  large for a float, and a model key that is not text each end as the
+  loader's own error or as the fallback price, where a Python error used to
+  escape. Its stderr notes and error texts are one printable line each,
+  whatever a model key, source name or path written into them holds.
 - The installer's monitor health gate, the doctor's recording-channel read and
   the launchd restore poll reach the monitor in a shell that names a proxy or
   has a curl config file: these loopback requests read no config file and go
