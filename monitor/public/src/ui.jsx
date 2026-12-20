@@ -2600,6 +2600,22 @@ function getHarnessRead() {
   return Promise.resolve(shellBridge.readHarness?.());
 }
 
+// A screen narrower than BELOW_PX (a phone in portrait) lays every route out at the device width; pinch zoom stays
+// (WCAG 1.4.4) and the keyboard shrinks the page. The shell writes the declaration (app.jsx → setViewport), and a
+// screen that draws differently on a phone reads the same width.
+const PHONE_LAYOUT = {
+  BELOW_PX: 640,
+  VIEWPORT: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
+};
+
+/**
+ * The phone viewport declaration on this screen, for every route; null keeps the shell's own (index.html).
+ * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
+ */
+function getPhoneViewport(screen) {
+  return screen?.width < PHONE_LAYOUT.BELOW_PX ? PHONE_LAYOUT.VIEWPORT : null;
+}
+
 // remote device page (remote listener only) — the device routes and the header its gate checks on every mutation
 const REMOTE_PAGE = {
   SESSION_URL: "/api/remote/session",
@@ -3618,7 +3634,7 @@ window.UI = {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
@@ -3648,7 +3664,7 @@ export {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,

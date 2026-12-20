@@ -1,7 +1,8 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
   Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
-  installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
+  getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
+  setShellBridge,
 } from "./ui.js";
 import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
@@ -311,10 +312,10 @@ const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : 
 const VIEWPORT_TAG = document.querySelector('meta[name="viewport"]');
 const DESKTOP_VIEWPORT = VIEWPORT_TAG?.getAttribute("content");
 
-// rewritten in place on boot and rotation (screens/queue.jsx → getPhoneViewport, the one phone declaration)
+// rewritten in place on boot and rotation (ui.jsx → getPhoneViewport, the one phone declaration)
 function setViewport() {
 	if (!VIEWPORT_TAG) return;
-	const content = QueueNav.getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
+	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
 // red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
