@@ -48,9 +48,9 @@ import {
   renderSelfContainedHtml,
 } from "../clauded-docs/html-export.js";
 import type { ClaudedDocDbRow } from "../clauded-docs/row.js";
-import { deleteDocRow } from "../clauded-docs/row-delete.js";
 import {
   cascadeUpdateDocStatus,
+  deleteDocRow,
   insertClaudedDocRow,
   updateClaudedDocRow,
   type CascadeRow,
@@ -84,10 +84,9 @@ import {
   findGroupMemberIds,
   findGroupMembers,
   findSingleMemberGroups,
-  getSourceFolderIds,
   moveToFolder,
   setFolderForMembers,
-} from "../clauded-docs/group-writes.js";
+} from "../clauded-docs/group-statements.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
 import { stripIllegalControlChars } from "../clauded-docs/control-chars.js";
 import { validateHtmlStructure, type DiagramNotice } from "../clauded-docs/html-validator.js";
@@ -2865,6 +2864,18 @@ function applyHtmlBodyCspHeader(reply: FastifyReply): void {
 // group's member_count == 1, an application-layer follow-up UPDATE NULLs that
 // member's folder_id (keeps the CTE simple + surfaces an explicit audit log).
 
+/**
+ * Distinct groups the rows belong to now (ungrouped rows have none), the group of
+ * `excludedRootId` left out when one is given: grouping passes its new root so the root's own
+ * group is not a source.
+ */
+function getSourceFolderIds(rows: FolderLinkRow[], excludedRootId?: bigint): number[] {
+  const folderIds = rows
+    .map((r) => r.folder_id)
+    .filter((fid): fid is bigint => fid !== null && fid !== excludedRootId);
+  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
+}
+
 // POST /api/clauded-docs/group
 //
 // Binds member_ids into one group — root = newest (created_at DESC, id DESC)
@@ -2965,14 +2976,7 @@ async function handleUngroup(
 
   // Source folder_ids of the ungroup targets (NULLs excluded — already-ungrouped
   // rows are not trigger targets).
-  const sourceFolderIds = Array.from(
-    new Set(
-      sourceRows
-        .map((r) => r.folder_id)
-        .filter((fid): fid is bigint => fid !== null)
-        .map((fid) => bigintToNumber(fid)),
-    ),
-  );
+  const sourceFolderIds = getSourceFolderIds(sourceRows);
 
   // Main UPDATE — NULL the folder_id.
   let updatedRows: Array<{ id: bigint }>;

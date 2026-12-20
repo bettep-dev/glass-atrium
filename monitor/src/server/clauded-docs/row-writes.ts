@@ -1,6 +1,6 @@
 // Row writes of monitor.documents: the insert of a new row (which also closes the row it
-// supersedes), the compare-and-set update of one row, and the status write that reaches one
-// row or its whole group. Each function is one statement; the routes file owns the body-file
+// supersedes), the compare-and-set update of one row, the status write that reaches one
+// row or its whole group, and the delete of one row. Each function is one statement; the routes file owns the body-file
 // writes, the rollback, the replies and the order the statements run in.
 
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
@@ -264,4 +264,14 @@ export async function cascadeUpdateDocStatus(
     WHERE id IN (SELECT id FROM cascade_targets)
     RETURNING id, doc_status::text AS doc_status, folder_id
   `;
+}
+
+/** Deletes the row with this id and returns it as it was, or undefined when no row had that id. */
+export async function deleteDocRow(prisma: PrismaClient, id: number): Promise<ClaudedDocDbRow | undefined> {
+  const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
+    DELETE FROM monitor.documents
+    WHERE id = ${BigInt(id)}
+    RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
+  `;
+  return rows[0];
 }
