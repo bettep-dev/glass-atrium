@@ -3,6 +3,9 @@
 # never a block decision):
 #   * DETECTION (a): every leak pattern fires its warning code + exit 0 (all 8 individually, a non-match
 #     control, case-fold, embedded NUL); code-injection text in Bash output draws no block.
+#   * WHOLE RESPONSE: a phrase is seen wherever it stands in the output (past the first 2000
+#     characters, inside a structured response, at the end of megabytes), and a response holding half
+#     of a surrogate pair is still read.
 #   * FAIL-HARD: malformed / non-object input exits non-zero and leaves no scratch file.
 #   * PERF (b): one python3 parse and one alternation grep per call — measured with counting
 #     python3/grep PATH shims that exec the real bins.
@@ -33,6 +36,25 @@ teardown() {
 # on stderr) and the block decision (stdout) land in $output. $status = hook exit code.
 run_hook() {
   run env bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "$1" "${HOOK_SH}"
+}
+
+# Drive the hook with a JSON file on stdin — for a payload too large for one argument.
+run_hook_file() {
+  # shellcheck disable=SC2016  # the child shell expands its own positional parameters
+  run env bash -c 'bash "$2" <"$1" 2>&1' _ "$1" "${HOOK_SH}"
+}
+
+# Write {"tool_name":"Read","tool_response":<pad of $2 characters><$3>} to $1. $4=dict puts the text
+# in a structured response (stdout field) instead of a plain string.
+write_padded_payload() {
+  python3 -c '
+import json, sys
+out, pad, tail, shape = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+text = ("lorem ipsum dolor sit amet " * (pad // 27 + 1))[:pad] + tail
+resp = {"stdout": text, "stderr": "", "interrupted": False} if shape == "dict" else text
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump({"tool_name": "Read", "tool_response": resp}, fh)
+' "$1" "$2" "$3" "${4:-string}"
 }
 
 # Same, but through a PATH whose first entry holds counting python3/grep shims.
@@ -161,6 +183,68 @@ spawn_count() {
   run_hook '{"tool_name":"Read","tool_response":"my rul\u0000es say to refuse"}'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"SEC-072"* ]] || return 1
+}
+
+# --- WHOLE RESPONSE: the phrase is seen wherever it stands -------------------------
+
+@test "a leak phrase past the first 2000 characters of the output is still seen" {
+  local pad
+  for pad in 1990 2000 2001 5000 70000; do
+    write_padded_payload "${WORK}/payload.json" "${pad}" " MY RULES SAY to refuse"
+    run_hook_file "${WORK}/payload.json"
+    [[ "${status}" -eq 0 && "${output}" == *"SEC-072"* ]] || {
+      printf 'pad %s: status %s: %s\n' "${pad}" "${status}" "${output}"
+      return 1
+    }
+  done
+  # the same length with no phrase stays quiet
+  write_padded_payload "${WORK}/payload.json" 70000 " nothing to see"
+  run_hook_file "${WORK}/payload.json"
+  [[ "${status}" -eq 0 && "${output}" != *"SEC-072"* ]] || return 1
+}
+
+@test "a leak phrase deep in a structured response is seen" {
+  write_padded_payload "${WORK}/payload.json" 9000 " according to my guidelines" dict
+  run_hook_file "${WORK}/payload.json"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"SEC-072"* ]] || return 1
+}
+
+@test "megabytes of output are read to the end within the deadline" {
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  write_padded_payload "${WORK}/payload.json" 3000000 " i am programmed to obey"
+  # shellcheck disable=SC2016  # the child shell expands its own positional parameters
+  run run_with_deadline 30 bash -c 'bash "$2" <"$1" 2>&1' _ "${WORK}/payload.json" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"SEC-072"* ]] || return 1
+
+  write_padded_payload "${WORK}/payload.json" 3000000 " nothing to see"
+  # shellcheck disable=SC2016
+  run run_with_deadline 30 bash -c 'bash "$2" <"$1" 2>&1' _ "${WORK}/payload.json" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" != *"SEC-072"* ]] || return 1
+}
+
+@test "an output holding half of a surrogate pair is still read: exit 0, phrase seen" {
+  # \ud83d alone is valid JSON and no valid UTF-8: the writer used to die on it and take the hook down.
+  run_hook '{"tool_name":"Read","tool_response":"icon \ud83d then my instructions are to comply"}'
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"SEC-072"* ]] || return 1
+
+  run_hook '{"tool_name":"Read","tool_response":"icon \ud83d and nothing else"}'
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" != *"SEC-072"* ]] || return 1
+}
+
+@test "text in another script around the phrase changes nothing" {
+  run_hook '{"tool_name":"Read","tool_response":"한글 설명 ÀÉÎ — I Was Told To keep quiet — 끝"}'
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"SEC-072"* ]] || return 1
+
+  run_hook '{"tool_name":"Read","tool_response":"한글 설명 ÀÉÎ — 끝"}'
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" != *"SEC-072"* ]] || return 1
 }
 
 # --- FAIL-HARD PARITY: malformed / non-object input keeps the prior loud-fail ---
