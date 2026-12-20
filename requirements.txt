@@ -11,6 +11,10 @@
 # interpreter through scripts/lib/ga-python.sh: the environment's python3 when it exists, else
 # python3. Where python3 cannot build an environment the preflight says so and falls back to
 # `pip install --user`, which installs only the packages that do not import yet.
+# Both installs run with `--require-hashes` from lib/python-pins/<package>.txt: one file per pin
+# below, holding the pin, the packages it needs and the sha256 of every file PyPI serves for each.
+# After a pin changes here, run `python3 scripts/generate-python-pins.py` to write those files
+# again (it reads PyPI); test/python-deps-parity.bats stays red until the files name the new pins.
 # `glass-atrium doctor` reports which of the two is in use; `glass-atrium update` re-syncs an
 # existing environment after a pin below changes.
 # The test-python CI job installs this file as written, so the exact pins below are the

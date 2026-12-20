@@ -309,27 +309,49 @@ _node_stub() {
 
 # === python — the pip --user / --break-system-packages builder split =================
 
-@test "python: ga_cmd_python_libs_user emits pip --user with NO --break-system-packages" {
-  ga_python_missing_set() { printf 'psycopg\nPyYAML\n'; }
+@test "python: ga_cmd_python_libs_user emits the user-site worker, the override only on the retry" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
   run ga_cmd_python_libs_user
   [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user psycopg PyYAML" ]]
+  [[ "${output}" == "ga_python_libs_user_install" ]]
+  run ga_cmd_python_libs_break_system
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "ga_python_libs_break_system_install" ]]
+}
+
+@test "python: the two workers hand pip the SAME hashed files, the override on the retry alone" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
+  python3() { printf '%s\n' "$*"; }
+  local want="--require-hashes -r ${GA_PYTHON_PIN_DIR}/psycopg.txt -r ${GA_PYTHON_PIN_DIR}/PyYAML.txt"
+  run ga_python_libs_user_install
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "-m pip install --user ${want}" ]]
+  run ga_python_libs_break_system_install
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "-m pip install --user --break-system-packages ${want}" ]]
+}
+
+@test "python: the consent line names --user, --require-hashes and the missing pins" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
+  run ga_label_python_libs_user
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "python3 -m pip install --user --require-hashes psycopg==3.3.4 PyYAML==6.0.3" ]]
   [[ "${output}" != *"--break-system-packages"* ]]
 }
 
-@test "python: ga_cmd_python_libs_break_system adds --break-system-packages to the SAME set" {
-  ga_python_missing_set() { printf 'psycopg\nPyYAML\n'; }
-  run ga_cmd_python_libs_break_system
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user --break-system-packages psycopg PyYAML" ]]
-}
-
-@test "python: both builders emit empty when nothing is missing (skip guard)" {
+@test "python: builders, consent line and workers do nothing when nothing is missing (skip guard)" {
   ga_python_missing_set() { printf ''; }
+  python3() { printf 'pip ran\n'; }
   run ga_cmd_python_libs_user
   [[ -z "${output}" ]]
   run ga_cmd_python_libs_break_system
   [[ -z "${output}" ]]
+  run ga_label_python_libs_user
+  [[ -z "${output}" ]]
+  run ga_python_libs_user_install
+  [[ "${status}" -eq 0 && -z "${output}" ]]
+  run ga_python_libs_break_system_install
+  [[ "${status}" -eq 0 && -z "${output}" ]]
 }
 
 # === DUAL call-context dispatch (static) — boxed(menu) vs scroll(passthrough) =========
