@@ -30,11 +30,18 @@
 # (a schema-version bump alone does NOT fix this: the filename keys on schema+path,
 # so both collectors at one schema still hit one file).
 #
-# Compatibility: Python 3 (stdlib only — json/os/hashlib, no third-party).
+# Whose cache it is: the default cache dir sits in the shared temp dir, where any local
+# user can make a directory of that name first. The cache is used only when its dir is a
+# real directory this user owns that no one else can write (_srm_cache_dir_usable), and
+# a cache file is written through a new file of its own that no link can stand in for.
+# Anything else means no cache: a full scan, the same answer, more reading.
+#
+# Compatibility: Python 3 (stdlib only — json/os/hashlib/stat, no third-party).
 
 import hashlib as _srm_hashlib
 import json as _srm_json
 import os as _srm_os
+import stat as _srm_stat
 
 # Cache format version — bump on any stored-schema change so stale entries are
 # rejected by fingerprint validation (→ safe full rescan).
@@ -80,6 +87,22 @@ def _srm_cache_dir():
     return _srm_os.path.join(tmp, "glass-atrium-style-ref-readcache")
 
 
+def _srm_cache_dir_usable(cache_dir):
+    """True when cache_dir is a directory of this user's own that group and others
+    cannot write, made here (owner-only) when it is not there. A link is not followed:
+    a directory someone else made, or a link to one, is never read from or written to."""
+    try:
+        _srm_os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        info = _srm_os.lstat(cache_dir)
+    except OSError:
+        return False
+    if not _srm_stat.S_ISDIR(info.st_mode):
+        return False
+    if info.st_uid != _srm_os.geteuid():
+        return False
+    return not info.st_mode & 0o022
+
+
 def _srm_cache_file(cache_dir, transcript_path, filter_tag):
     """Cache filename namespaced by schema, tool-filter tag, AND transcript-path hash,
     so the read and write collectors never share one file."""
@@ -102,14 +125,19 @@ def _srm_load_cache(cache_file):
 def _srm_store_cache(cache_file, obj):
     """Atomic best-effort persist (temp + os.replace, same dir → same FS). A write
     failure only costs a re-scan next fire, so all errors are swallowed."""
+    tmp = "%s.tmp.%d" % (cache_file, _srm_os.getpid())
     try:
-        _srm_os.makedirs(_srm_os.path.dirname(cache_file), exist_ok=True)
-        tmp = "%s.tmp.%d" % (cache_file, _srm_os.getpid())
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # a new file of this process's own: O_EXCL refuses a name that is already there,
+        # a link included, so the write lands in the cache dir and nowhere else
+        fd = _srm_os.open(tmp, _srm_os.O_WRONLY | _srm_os.O_CREAT | _srm_os.O_EXCL, 0o600)
+        with _srm_os.fdopen(fd, "w", encoding="utf-8") as fh:
             _srm_json.dump(obj, fh)
         _srm_os.replace(tmp, cache_file)
     except (OSError, ValueError):
-        pass
+        try:
+            _srm_os.unlink(tmp)  # best effort: a half-written temp, or one left by an earlier run
+        except OSError:
+            pass
 
 
 def _srm_fingerprint_offset(prev, st, header_fp, filter_tag):
@@ -172,7 +200,9 @@ def _srm_read_paths_from_bytes(chunk, name_set):
             continue
         try:
             entry = _srm_json.loads(raw_line)
-        except (ValueError, _srm_json.JSONDecodeError):
+        except (ValueError, RecursionError):  # not JSON, or nested past the parser's depth
+            continue
+        if not isinstance(entry, dict):
             continue
         content = entry.get("content")
         if content is None:
@@ -185,7 +215,8 @@ def _srm_read_paths_from_bytes(chunk, name_set):
                 continue
             if item.get("type") != "tool_use":
                 continue
-            if item.get("name") not in name_set:
+            name = item.get("name")
+            if not isinstance(name, str) or name not in name_set:
                 continue
             tool_input = item.get("input", {})
             if not isinstance(tool_input, dict):
@@ -206,7 +237,7 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
     if not _srm_cache_enabled():
         return None
     cache_dir = _srm_cache_dir()
-    if not cache_dir:
+    if not cache_dir or not _srm_cache_dir_usable(cache_dir):
         return None
 
     # stat OSError = genuine transcript error → propagate (matches original open()).
@@ -226,7 +257,8 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
             offset = _srm_fingerprint_offset(prev, st, header_fp, filter_tag)
             if offset is not None:
                 prior = prev.get("paths", [])
-                if isinstance(prior, list):
+                # the scanner stores strings only; a list holding anything else is not its own
+                if isinstance(prior, list) and all(isinstance(p, str) for p in prior):
                     consumed = offset
                     base_paths = prior
 

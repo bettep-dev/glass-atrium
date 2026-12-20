@@ -433,6 +433,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The style-reference check keeps its cache of read paths only in a directory
+  of the user's own that no one else can write, made owner-only when it is not
+  there, and writes a cache file through a new file of its own. A directory of
+  that name made by someone else, a link, or a directory others can write means
+  no cache: the transcript is read in full and the answer is the same. A
+  transcript line that is not an object, or a tool name that is not text, is
+  passed over where it used to stop the check.
 - The workflow gate judges a script that holds NUL characters as the
   characters that run. The shell dropped each NUL from the text the gate held,
   so that text closed up around it: comment marks split by a NUL were read as
