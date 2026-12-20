@@ -55,7 +55,7 @@ export async function clearFolderForMembers(prisma: PrismaClient, memberIds: big
 }
 
 /** The two rows of a move (the moved row and the target root) that exist, each with its current group. */
-export async function loadFolderLinksOfPair(
+export async function findFolderLinksOfPair(
   prisma: PrismaClient,
   id: number,
   targetRootId: number,
@@ -76,7 +76,7 @@ export async function moveToFolder(prisma: PrismaClient, id: number, targetRootI
 }
 
 /** The ids of the rows in the root's group. */
-export async function loadGroupMemberIds(prisma: PrismaClient, rootId: number): Promise<Array<{ id: bigint }>> {
+export async function findGroupMemberIds(prisma: PrismaClient, rootId: number): Promise<Array<{ id: bigint }>> {
   return prisma.$queryRaw<Array<{ id: bigint }>>`
     SELECT id FROM monitor.documents
     WHERE folder_id = ${BigInt(rootId)}
