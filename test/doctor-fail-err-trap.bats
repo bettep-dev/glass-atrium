@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# doctor-fail-err-trap.bats — red-team #17 residual item 6.
+# doctor-fail-err-trap.bats — the doctor passthrough's failing exit under the ERR trap.
 #
 # DEFECT (confirmed by code-trace): the launcher's `doctor` passthrough branch did
 # `return "${doctor_rc}"`. Under the launcher's `set -Eeuo pipefail` + the echo-only ERR
