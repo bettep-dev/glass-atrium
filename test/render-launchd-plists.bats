@@ -314,14 +314,14 @@ plist_c_command() {
     printf '#!/bin/bash\nprintf "%%s\\n" "%s" >>"%s"\n' "${job}" "${SANDBOX}/ran.log" >"${root}/${job}"
     chmod +x "${root}/${job}"
   done
+  # The commands write their logs under the rendered home, which is inside the sandbox.
   for job in pg-backup autoagent-cycle wiki-compile; do
-    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || continue
+    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || { echo "${job}: no plist was rendered"; return 1; }
     cmd="$(plist_c_command "${OUT}/com.glass-atrium.${job}.plist")"
     [[ -n "${cmd}" ]] || { echo "no -c command in ${job}"; return 1; }
-    # Point the wiki log redirect at the sandbox so the run stays hermetic.
-    cmd="${cmd//\/tmp\/wiki-daemon-loop.log/${SANDBOX}/wiki.log}"
     bash -c "${cmd}" || { echo "${job}: command failed: ${cmd}"; return 1; }
   done
+  grep -qxF 'scripts/pg-backup.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'autoagent/daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'scripts/wiki-daily-compile.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'scripts/wiki-daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
