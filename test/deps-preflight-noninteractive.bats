@@ -33,7 +33,7 @@
 #   * preflight_panel_step derives STEP_LABEL_ACTIVE_CUR from its ACTIVE arg, else the resolved label; the fakechat group drives the boxed fakechat setup live: marketplace add (slow-clone ACTIVE label) + plugin install both run as panel steps, never through the scroll runner.
 #   * the python group's pip --user stays framed; on a PEP-668 failure the --break-system-packages retry
 #     AUTO-runs (no typed consent, no bracket) with a VISIBLE override log, non-fatal on retry-fail.
-#   * the sqlite group is FTS5-CAPABILITY-gated (brew sqlite added only when system sqlite3 lacks
+#   * the sqlite group is gated on FTS5 capability (brew sqlite added only when system sqlite3 lacks
 #     the FTS5 module), NOT bare-presence-gated.
 #
 # Run via: bats test/deps-preflight-noninteractive.bats

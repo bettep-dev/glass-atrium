@@ -8,9 +8,8 @@
 #   under the engine's inclusive 10,000 UTF-16-unit cap WITH its wrapper, and must never shed
 #   silently.
 #
-#   WHICH CHANNELS A FAULT ACTUALLY REACHES (measured 2026-09-13, not assumed — an earlier
-#   header claimed three channels for all four core tokens, which is true only per-token and
-#   not per-part):
+#   WHICH CHANNELS A FAULT ACTUALLY REACHES (measured, not assumed: "three channels for all
+#   four core tokens" is true only per-token and not per-part):
 #     * the four CORE tokens (OVERSIZE / OVERFLOW / MISSINGSOURCE / NOMEMBERSHIP) each reach
 #       stderr AND the sink AND an in-context marker naming a Read-able path;
 #     * but not all on the SAME part — part 1 owns the warning channel (every slot computes

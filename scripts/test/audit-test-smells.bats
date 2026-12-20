@@ -144,6 +144,13 @@ audit_body() {
     $'a TS file header carrying a date stamp is reported\x1fts\x1f// Incident 2026-04-14: the label overflowed.\\nimport test from "node:test";\x1fincident_header\x1f1'
     $'a purpose-only header is not reported\x1fbats\x1f#!/usr/bin/env bats\\n# Pins the retry budget of the poller.\\n\\n# Fixed by T19.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f0'
     $'a shellcheck directive in the header is not an ID\x1fbats\x1f#!/usr/bin/env bats\\n# shellcheck disable=SC2034\\n# Pins the retry budget of the poller.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f0'
+    $'a title naming a standard, an algorithm or a tool rule code is not reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "counts UTF-16 units" {\\n  true\\n}\\n%%test%% "verifies the SHA-256 digest" {\\n  true\\n}\\n%%test%% "writes an ISO-8601 stamp" {\\n  true\\n}\\n%%test%% "retries on a PEP-668 failure" {\\n  true\\n}\\n%%test%% "needs the FTS5 module" {\\n  true\\n}\\n%%test%% "is exempt from the SC2314 rule" {\\n  true\\n}\x1fid_title\x1f0'
+    $'a title naming a standard beside a plan tag is still reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "T19: counts UTF-16 units" {\\n  true\\n}\x1fid_title\x1f1'
+    $'a standard name inside a longer upper-case code is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "the FTS5-CAPABILITY gate holds" {\\n  true\\n}\x1fid_title\x1f1'
+    $'a lower-case plan tag word is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "item4 pass-after: keeps the pin" {\\n  true\\n}\x1fid_title\x1f1'
+    $'a lower-case name of a real thing is not reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "runs python3 at step-8 with base64 under tier-1" {\\n  true\\n}\x1fid_title\x1f0'
+    $'a header naming a standard and a tool rule code is not reported\x1fbats\x1f#!/usr/bin/env bats\\n# Counts UTF-16 units; the SC2154 warning is expected here.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f0'
+    $'a header naming a product-shaped code is reported\x1fbats\x1f#!/usr/bin/env bats\\n# Emits VGATE-SIZE-001 on overflow.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f1'
   )
   local row name ext content field want fixture out idx=0
   for row in "${table[@]}"; do
@@ -340,7 +347,7 @@ EOF
 
 @test "the in-script scope list is the SoT and resolves under --root" {
   local dir
-  for dir in hooks/test scripts/test autoagent/test; do
+  for dir in hooks/test scripts/test autoagent/test test; do
     mkdir -p "${TS_TMP}/${dir}"
     write_fixture "${TS_TMP}/${dir}/sample.bats" <<'EOF'
 #!/usr/bin/env bats
@@ -356,7 +363,7 @@ EOF
     echo "exit ${status}: ${output}"
     return 1
   }
-  [[ "${output}" == *"no_result_check=3 "* ]] || {
+  [[ "${output}" == *"no_result_check=4 "* ]] || {
     echo "${output}"
     return 1
   }
@@ -364,7 +371,7 @@ EOF
     echo "${output}"
     return 1
   }
-  for dir in hooks/test scripts/test autoagent/test; do
+  for dir in hooks/test scripts/test autoagent/test test; do
     [[ "${output}" == *"${dir}/sample.bats"* ]] || {
       echo "scope dir ${dir} not walked: ${output}"
       return 1
@@ -378,7 +385,7 @@ EOF
 
 @test "an absent monitor/test is skipped with a note and the scope run still prints its summary" {
   local dir
-  for dir in hooks/test scripts/test autoagent/test; do
+  for dir in hooks/test scripts/test autoagent/test test; do
     write_fixture "${TS_TMP}/${dir}/sample.bats" <<'EOF'
 #!/usr/bin/env bats
 %%test%% "sample" {
@@ -395,7 +402,7 @@ EOF
     echo "${output}"
     return 1
   }
-  [[ "${output}" == *"tests_scanned=3 "* ]] || {
+  [[ "${output}" == *"tests_scanned=4 "* ]] || {
     echo "${output}"
     return 1
   }
@@ -403,9 +410,9 @@ EOF
 
 @test "a missing bundled scope root still exits 3 with the ERROR line" {
   local absent root dir
-  for absent in hooks/test scripts/test autoagent/test; do
-    root="${TS_TMP}/without-${absent%%/*}"
-    for dir in hooks/test scripts/test autoagent/test monitor/test; do
+  for absent in hooks/test scripts/test autoagent/test test; do
+    root="${TS_TMP}/without-${absent//\//-}"
+    for dir in hooks/test scripts/test autoagent/test test monitor/test; do
       if [[ "${dir}" != "${absent}" ]]; then
         write_fixture "${root}/${dir}/sample.bats" <<'EOF'
 #!/usr/bin/env bats
