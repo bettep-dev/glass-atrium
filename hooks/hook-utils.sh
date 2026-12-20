@@ -761,7 +761,11 @@ hook_approval_port() {
 # every project; otherwise the project's physical root must be listed, one absolute path per
 # line, in HOOK_PROJECT_TOOLS_TRUST. The list is read under the port pin's conditions (a regular file
 # this user owns that group and others cannot write); the delegation gate refuses agent writes to it
-# and block-owner-impersonation.sh refuses shell commands that name it.
+# and block-owner-impersonation.sh refuses shell commands that spell its name. That row reads
+# spellings only (see its header for which): the agent's shell runs as this user, so a command the
+# row does not read can still add a line and keep the file's owner and mode. The list keeps a
+# repository the user never listed out of these hooks against an agent that is not trying to get in;
+# it is not a boundary against one that is.
 # Args: $1=project root · returns 0 when trusted, 1 when not (no list, or the root is not in it),
 # 2 when a list is there but not read (HOOK_PROJECT_TOOLS_LIST_RULE names the shape that is read).
 HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"

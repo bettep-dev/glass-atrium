@@ -105,6 +105,48 @@ passed() {
   blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
 }
 
+# The trust rows read a name the shell would join from quoted pieces, and a name ending or starting
+# in a glob. The commands that pass below hold a near miss of each form.
+@test "a trust file named in quoted pieces, with a backslash, or by a glob of its end or start is refused" {
+  local command
+  local commands=(
+    'pwd >> ~/.glass-atrium/data/trusted-"project"-tools'
+    "pwd >> ~/.glass-atrium/data/trus'ted-proj'ect-tools"
+    'pwd >> ~/.glass-atrium/data/trusted-project-too\ls'
+    'pwd >> ~/.glass-atrium/data/trusted-project-tool?'
+    'pwd >> ~/.glass-atrium/data/trusted-*'
+    'pwd >> ~/.glass-atrium/data/trusted-pro[j]ect-tools'
+    'pwd >> ~/.glass-atrium/data/*-project-tools'
+    'pwd >> ~/.glass-atrium/data/?rusted-project-tools'
+    'printf 4999 > ~/.glass-atrium/data/monitor-port.p"i"n'
+    'printf 4999 > ~/.glass-atrium/data/monitor-port*'
+    'printf 4999 > ~/.glass-atrium/data/*-port.pin'
+    'touch ~/.glass-atrium/data/integrity/last-ver"dict"'
+    'touch ~/.glass-atrium/data/integrity/last-v*'
+    'touch ~/.glass-atrium/data/integ*/x'
+    'touch ~/.glass-atrium/data/integrity/*-verdict'
+  )
+  for command in "${commands[@]}"; do
+    blocked "${command}" owner-trust
+  done
+}
+
+@test "commands that only resemble a trust file's name pass" {
+  local command
+  local commands=(
+    'pip install --trusted-host pypi.org requests'
+    'ls monitor/src/*.ts'
+    'ls monitor-*'
+    'cat docs/trusted-publishers.md'
+    'ls data/int*'
+    'echo "the last verdict was fine"'
+    'ls *-tools'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
+}
+
 # Run the hook with one tool replaced by a shim that cannot do its work. Args: $1 = tool name,
 # $2 = the shim's exit status, $3 = command text.
 run_cmd_with_broken() {
