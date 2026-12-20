@@ -53,6 +53,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import daemon_cycle as dc  # noqa: E402 — autoagent dir pinned above
+from daemon_cycle_parts import loop_events  # noqa: E402 — autoagent dir pinned above
 from _pg_seal import get_seam_owner, seal_pg_reach, set_install_tree
 from daemon_config import TierKnobs
 
@@ -635,8 +636,8 @@ class CensusEmitClassTest(unittest.TestCase):
             estimated_removed_lines=1,
         )
         report = SimpleNamespace(patches=[patch, patch], generated_at="2026-09-21")
-        with mock.patch.object(dc, "_coerce_eval_result", return_value="verified"):
-            envelopes = dc._aggregate_loop_events(report)
+        with mock.patch.object(loop_events, "_coerce_eval_result", return_value="verified"):
+            envelopes = loop_events._aggregate_loop_events(report)
         self.assertEqual([e["args"]["subject"] for e in envelopes], [None])
         self.assertEqual(envelopes[0]["args"]["changes_added"], 6)
 
