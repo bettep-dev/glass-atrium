@@ -85,6 +85,8 @@ monitor/
 │   ├── main.ts                 # entry point (port via ATRIUM_MONITOR_PORT, default 16145, 127.0.0.1)
 │   ├── db.ts                   # Prisma client + driver adapter
 │   ├── db-values.ts            # bigint / Decimal / DATE converters shared by the query modules
+│   ├── exec-failure.ts         # the one reader of a failed child process: exit code, stdout, stderr
+│   ├── install-root.ts         # the install root (ATRIUM_ROOT) and its scripts/update.sh
 │   ├── logger.ts               # Pino config
 │   ├── routes/                 # API routes
 │   │   ├── index.ts            # route barrel — registerRoutes (12 registrations)
