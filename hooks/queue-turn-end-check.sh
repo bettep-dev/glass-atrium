@@ -19,6 +19,10 @@ IFS=$'\n\t'
 # inside a $( ) the trap fails the substitution, so its caller still sees the failure
 trap 'if ((BASH_SUBSHELL > 0)); then exit 1; fi; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # no new item fetch starts after this long → the pass stays bounded however many ids and marks it asks about
 #   · ATRIUM_QUEUE_CHECK_BUDGET_S sets it in whole seconds, 1 to 30, for a host whose load stretches the pass;
 #     anything else keeps the 3 s default, well inside the host's 60 s Stop-hook timeout

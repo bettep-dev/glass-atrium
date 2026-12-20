@@ -27,6 +27,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with spawn.
 trap 'printf "[agent-spawn-budget-advisory] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Trace dir override — captured BEFORE sourcing hook-utils.sh (which assigns HOOK_DATA_DIR and would
 # clobber a caller env value). Dedicated var name (SESSION_SPAWNS_DIR) sidesteps the collision.
 readonly DEFAULT_SPAWN_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/session-spawns"

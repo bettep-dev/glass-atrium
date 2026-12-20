@@ -17,6 +17,10 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # OS-portable mtime accessor — BSD/macOS `stat -f %m` vs GNU/Linux `stat -c %Y` (both emit the epoch
 # seconds). GNU `-f` means --file-system, so a bare BSD `stat -f %m` misparses on Linux and yields no
 # epoch — every marker would then read as mtime 0, be treated as stale, and get pruned (silent data

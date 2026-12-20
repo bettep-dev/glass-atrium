@@ -3,6 +3,10 @@
 
 set -Eeuo pipefail
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Source hook-utils for hook_path_safe_key: the agent_id → path-safe counter-key transform
 # advisory-subagent-budget.sh uses to locate its per-agent tool_use counter — reused NOT reinvented
 # so the budget-truncation detector keys the same counter file (a divergent transform mis-locates it).

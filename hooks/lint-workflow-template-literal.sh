@@ -19,6 +19,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — a lint that errors MUST NOT block a legitimate workflow.
 trap 'printf "[lint-workflow-template-literal] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # stdin non-interactive → drain once, else fail-open.
 input=""
 if [[ ! -t 0 ]]; then
