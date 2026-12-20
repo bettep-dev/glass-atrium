@@ -5,14 +5,19 @@
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { bigintToNumber } from "../db-values.js";
 
-export interface GroupMemberRow {
+/** A row's id with the group it belongs to (null = ungrouped). */
+export interface FolderLinkRow {
   id: bigint;
   folder_id: bigint | null;
 }
 
-/** The named documents that exist, newest first (created_at DESC, id DESC). */
-export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]): Promise<GroupMemberRow[]> {
-  return prisma.$queryRaw<GroupMemberRow[]>`
+/**
+ * The named rows that exist, each with its current group, newest first (created_at DESC, id DESC).
+ * The one lookup of rows by id for the group routes: grouping takes its root from the order,
+ * ungrouping reads the result only for its length and as a set.
+ */
+export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]): Promise<FolderLinkRow[]> {
+  return prisma.$queryRaw<FolderLinkRow[]>`
     SELECT id, folder_id FROM monitor.documents
     WHERE id = ANY(${memberIds}::bigint[])
     ORDER BY created_at DESC, id DESC
@@ -20,15 +25,9 @@ export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]
 }
 
 /** Distinct prior groups of the members, the new root's own group excluded. */
-export function getSourceFolderIds(members: GroupMemberRow[], rootId: bigint): number[] {
+export function getSourceFolderIds(members: FolderLinkRow[], rootId: bigint): number[] {
   const folderIds = members.map((r) => r.folder_id).filter((fid): fid is bigint => fid !== null && fid !== rootId);
   return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
-}
-
-/** A row's id with the group it belongs to (null = ungrouped). */
-export interface FolderLinkRow {
-  id: bigint;
-  folder_id: bigint | null;
 }
 
 /** Points every named row at the root; returns the ids it updated. */
@@ -42,14 +41,6 @@ export async function setFolderForMembers(
     SET folder_id = ${rootId}
     WHERE id = ANY(${memberIds}::bigint[])
     RETURNING id
-  `;
-}
-
-/** The named rows that exist, each with its current group, in no particular order. */
-export async function loadFolderLinks(prisma: PrismaClient, ids: bigint[]): Promise<FolderLinkRow[]> {
-  return prisma.$queryRaw<FolderLinkRow[]>`
-    SELECT id, folder_id FROM monitor.documents
-    WHERE id = ANY(${ids}::bigint[])
   `;
 }
 
