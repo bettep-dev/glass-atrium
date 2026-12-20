@@ -202,7 +202,7 @@
 #
 # EIGHTH ADVISORY PASS (close token, advisory — NEVER exit 2): flags a plan-referencing DEV workflow that
 # carries neither [PLAN-CLOSE] form (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size).
-#   Predicate → in the helper, raw scan: dev_present AND the entry gate's PLAN_REF_RE AND no form match;
+#   Predicate → in the helper, raw scan: dev_present AND the entry gate plan-reference shapes (has_plan_ref) AND no form match;
 #     `deferred:` needs a named step, so an empty value or an unfilled <placeholder> fires.
 #   Siting → rendered after any cause warning (twelfth helper line), so it can mask none.
 #   Why advisory, stated as a ceiling → a multi-script track legitimately closes in a later script, and
@@ -1259,13 +1259,46 @@ run_verdict_and_dispatch() {
 import sys, re
 
 # --- retained: plan-ref / attestation literals (entry + size + docroute) ---
-PLAN_REF_RE = re.compile(
+# The plan-reference shapes, as the entry gate greps them:
+#   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
+#   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
+# grep decides that in one pass. A backtracking matcher does not: on a long run of path characters
+# the two .html shapes retry from every position, so the time grows with the square of the run (a
+# 200 KB run took over a minute). has_plan_ref decides the same language in one pass: the three id
+# shapes by a pattern with no open-ended retry, the two .html shapes run by run.
+PLAN_ID_RE = re.compile(
     r"clauded-docs/[0-9]+"
-    r"|[A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html"
-    r"|documents/[A-Za-z0-9_./-]+\.html"
     r"|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)"
     r"|(^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)"
 )
+PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
+DOCUMENTS_LEAD = "documents/"
+HTML_TAIL = ".html"
+
+
+def has_html_plan_ref(run):
+    # run = one maximal stretch of [A-Za-z0-9_./-]; both .html shapes lie inside one such stretch.
+    # documents/<one or more run characters>.html: the first lead and the last tail are the widest pair.
+    lead = run.find(DOCUMENTS_LEAD)
+    if lead >= 0 and run.rfind(HTML_TAIL) >= lead + len(DOCUMENTS_LEAD) + 1:
+        return True
+    # plan<name characters>.html: the name stretch ending at a tail holds the word. Stretches before
+    # different tails are apart (a dot ends one), so every character is looked at once.
+    tail = run.find(HTML_TAIL)
+    while tail >= 0:
+        start = max(run.rfind(".", 0, tail), run.rfind("/", 0, tail)) + 1
+        if "plan" in run[start:tail]:
+            return True
+        tail = run.find(HTML_TAIL, tail + 1)
+    return False
+
+
+def has_plan_ref(text):
+    if PLAN_ID_RE.search(text):
+        return True
+    return any(has_html_plan_ref(m.group(0)) for m in PATH_RUN_RE.finditer(text))
+
+
 ENTRY_CLASS_LITERAL = "[ENTRY-CLASS] simple-task"
 SIZE_EST_LITERAL = "[SIZE-EST]"
 DOC_ROUTE_LOCAL_LITERAL = "[DOC-ROUTE] user-requested-local:"
@@ -1283,10 +1316,53 @@ LOCAL_TARGET_RE = re.compile(
     + r"|mkdir\s+-p[^\n]{0,200}?(?:&&|;|then)[^\n]{0,80}?\bwrite\b"
     + r"|\b(?:write|output)\b[^\n]{0,80}?\bto\b[^\n]{0,80}?" + LEFT_BOUNDARY + r"(?:~|\$HOME|/)[^\s'\"]*\.(?:md|markdown|html|yaml|yml|json|txt)"
     + r"|\b(?:save|deliver|store|persist)\b[^\n]{0,80}?\b(?:to|into|under|as)\b[^\n]{0,60}?" + LEFT_BOUNDARY + LOCAL_PATH_SHAPE + r"\.md\b"
-    + r"|" + LOCAL_PATH_SHAPE + r"\.(?:html|markdown)\b"
     + r"|\b(?:deliverable|destination|final\s+location)\s*:[^\n]{0,120}?" + LOCAL_PATH_SHAPE + r"\.md\b",
     re.IGNORECASE,
 )
+# One more local-target shape, any local path that ends in a page suffix:
+#   LOCAL_PATH_SHAPE + \.(?:html|markdown)\b   (case ignored, as above)
+# Every other shape above starts at a word and looks a bounded distance ahead. This one starts at
+# any slash, so as a pattern it retried from each slash of a long path run and took the square of
+# the run. has_local_page_path decides it run by run: the last suffix that ends at a word boundary,
+# and a path start somewhere before it in the same run.
+PAGE_SUFFIXES = (".html", ".markdown")
+BRACED_HOME = "$" + chr(123) + "home" + chr(125)
+
+
+def is_word_char(ch):
+    # what the pattern engine counts as a word character: a letter or digit of any script, or _
+    return ch == "_" or ch.isalnum()
+
+
+def has_local_page_path(text):
+    lowered = text.lower()
+    size = len(lowered)
+    for m in PATH_RUN_RE.finditer(lowered):
+        run = m.group(0)
+        begin, end = m.span()
+        # the last page suffix of the run that ends at a word boundary
+        last = -1
+        for suffix in PAGE_SUFFIXES:
+            at = run.rfind(suffix)
+            while at >= 0:
+                stop = begin + at + len(suffix)
+                if stop >= size or not is_word_char(lowered[stop]):
+                    last = max(last, at)
+                    break
+                at = run.rfind(suffix, 0, at)
+        if last < 0:
+            continue
+        # a path start before it: a slash in the run, or a home lead the run follows or opens with
+        slash = run.find("/")
+        if 0 <= slash < last:
+            return True
+        if lowered.endswith(("~", BRACED_HOME), 0, begin):
+            return True
+        if run.startswith("home") and last >= 4 and lowered.endswith("$", 0, begin):
+            return True
+    return False
+
+
 MONITOR_POST_RE = re.compile(
     r"clauded-docs" r"|/api/clauded-docs" r"|monitor[- ]?post"
     r"|POST[^\n]{0,40}?(?:monitor|clauded)" r"|127\.0\.0\.1:16145"
@@ -1295,7 +1371,29 @@ MONITOR_POST_RE = re.compile(
 )
 
 # --- [AGENT-COMPOSITION] declaration grammar ---
-COMPOSITION_RE = re.compile(r"\[AGENT-COMPOSITION\](.*?)\[/AGENT-COMPOSITION\]", re.DOTALL)
+COMPOSITION_OPEN = "[AGENT-COMPOSITION]"
+COMPOSITION_CLOSE = "[/AGENT-COMPOSITION]"
+
+
+def find_composition_blocks(text):
+    # Every complete declaration block, left to right, as body and span pairs: an opening sentinel
+    # and the first closing one after it. The same blocks a lazy any-character pattern between the
+    # two sentinels finds, found by two plain searches per block, so a script full of opening
+    # sentinels with no closing one is read once and not once per sentinel.
+    blocks = []
+    pos = 0
+    while True:
+        start = text.find(COMPOSITION_OPEN, pos)
+        if start < 0:
+            break
+        close = text.find(COMPOSITION_CLOSE, start + len(COMPOSITION_OPEN))
+        if close < 0:
+            break
+        pos = close + len(COMPOSITION_CLOSE)
+        blocks.append((text[start + len(COMPOSITION_OPEN):close], (start, pos)))
+    return blocks
+
+
 OPEN_SENTINEL_RE = re.compile(r"\[AGENT-COMPOSITION\]")
 UPSTREAM_RE = re.compile(r"^upstream\s+(clauded-docs/[0-9]+|plan-ref)$", re.IGNORECASE)
 REVIEWER_LITERAL = "glass-atrium-qa-code-reviewer"
@@ -1512,11 +1610,11 @@ def extract_composition(raw_src):
     # mention is not a declaration).
     mask = _string_mask(raw_src)
     masked_src = "".join(" " if mask[i] else c for i, c in enumerate(raw_src))
-    blocks = list(COMPOSITION_RE.finditer(masked_src))
+    blocks = find_composition_blocks(masked_src)
     if len(blocks) >= 2:
         return None, "duplicate", None
     if len(blocks) == 1:
-        return blocks[0].group(1), "ok", blocks[0].span()
+        return blocks[0][0], "ok", blocks[0][1]
     if OPEN_SENTINEL_RE.search(masked_src):
         return None, "unterminated", None
     return None, "none", None
@@ -1618,7 +1716,7 @@ def detect_docroute_leak(antigaming_src, attestation_src):
             line for line in antigaming_src.splitlines()
             if not any(p in line for p in stamped_paths)
         )
-    if not LOCAL_TARGET_RE.search(scan_src):
+    if not LOCAL_TARGET_RE.search(scan_src) and not has_local_page_path(scan_src):
         return False
     return True
 
@@ -1660,9 +1758,33 @@ def _chained_catch(struct, close_idx, n):
     return False
 
 
+CLOSE_TABLES = dict()
+
+
+def get_close_table(struct, opench, closech):
+    # Every opench index of struct mapped to the index of its closing closech, built in one pass and
+    # kept per text: a caller asks for many brackets of one text, and a scan per bracket costs the
+    # square of the text when they nest or never close. An opench with no close is absent.
+    key = (opench, closech, struct)
+    table = CLOSE_TABLES.get(key)
+    if table is None:
+        table = dict()
+        stack = []
+        for k, ch in enumerate(struct):
+            if ch == opench:
+                stack.append(k)
+            elif ch == closech and stack:
+                table[stack.pop()] = k
+        CLOSE_TABLES[key] = table
+    return table
+
+
 def match_close(struct, open_idx, opench, closech):
     # Index of the bracket closing struct[open_idx], or None when unbalanced. struct = string interiors
-    # blanked, so an in-string bracket never counts.
+    # blanked, so an in-string bracket never counts. Read from the text's table when open_idx is on an
+    # opench; the scan below stays for any other index, where it has always had its own answer.
+    if struct[open_idx:open_idx + 1] == opench:
+        return get_close_table(struct, opench, closech).get(open_idx)
     depth = 0
     k, n = open_idx, len(struct)
     while k < n:
@@ -2285,7 +2407,7 @@ COMPLETION_PER_SITE_GAP = "COMPLETION_ADVISE:per-site-gap"
 COMPLETION_SCHEMA_ABSENT = "COMPLETION_ADVISE:schema-absent"
 
 # CLOSE_TOKEN_FLAG — the close-token nudge, printed as the TWELFTH output line and rendered by the shell
-# after any cause warning. Decided here so plan-referencing means the entry-gate PLAN_REF_RE itself, never a copy.
+# after any cause warning. Decided here so plan-referencing means the entry-gate shapes themselves (has_plan_ref), never a copy.
 CLOSE_TOKEN_FLAG = "CLOSE_TOKEN_SILENT"
 # The two [PLAN-CLOSE] forms (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size). A deferral must
 # name its closing step → an empty value or an unfilled placeholder is neither form.
@@ -2497,7 +2619,7 @@ try:
     rev_starts = [p for (p, _) in rev_spawns]
 
     # Entry + size-est (Tier-A gated) — retained verbatim.
-    plan_ref_found = bool(PLAN_REF_RE.search(attestation_src))
+    plan_ref_found = has_plan_ref(attestation_src)
     entry_literal_found = ENTRY_CLASS_LITERAL in attestation_src
     entry_ok = (not dev_present) or plan_ref_found or entry_literal_found
     entry_marker = "ENTRY_OK" if entry_ok else "ENTRY_ADVISORY"
@@ -2586,7 +2708,7 @@ try:
 
     # Plan-ref evidence OUTSIDE the declaration span (so an upstream clauded-docs/N verify clause
     # cannot self-satisfy check (e) with its own text). Excise EXACTLY the extracted block span from
-    # RAW attestation_src: a raw-src COMPOSITION_RE.sub can be stolen by a string-resident opening
+    # RAW attestation_src: a raw-src removal by pattern can be stolen by a string-resident opening
     # sentinel (over-deleting code between it and the real block), and subbing over masked_src would
     # drop string-resident plan-ref evidence, which legitimately counts (raw-scanned attestation).
     body_only_src = attestation_src[:decl_span[0]] + "\n" + attestation_src[decl_span[1]:]
@@ -2624,7 +2746,7 @@ try:
         if idm:
             upstream_ok = ("clauded-docs/" + idm.group(1)) in body_only_src
         else:
-            upstream_ok = bool(PLAN_REF_RE.search(body_only_src))
+            upstream_ok = has_plan_ref(body_only_src)
         if not upstream_ok:
             emit("BLOCK_UPSTREAM", entry_marker)
         # (a) declared literal impl devs must map to a Tier-B spawn.

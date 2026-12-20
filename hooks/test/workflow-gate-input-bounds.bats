@@ -1,0 +1,228 @@
+#!/usr/bin/env bats
+# workflow-gate-input-bounds.bats — the workflow gate reads a script of any size in bounded time.
+#
+# The gate's helpers read whatever script the model writes. Four of their checks were patterns that
+# retried from many positions of a long input, so the time grew with the square of the input: a
+# 200 KB run of path characters, of opening sentinels or of nested brackets took from ten seconds
+# to over a minute, past the host's own hook timeout, which ends a hook with nothing said.
+#
+# SAME ANSWERS (a): the one-pass checks that replaced those patterns decide the same shapes. The
+# tables below go through the hook, one row per shape, accepted and refused.
+# BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
+#
+# Hermetic: a refused loopback port for the monitor, a trace log in the test's temp dir. The rows
+# that must not wait are bounded by the hooks' own run_with_deadline (stock macOS ships no timeout
+# binary).
+
+bats_require_minimum_version 1.5.0
+
+HOOK_SH="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)/enforce-workflow-verify-stage.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+
+readonly DECL_TEAM="/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl: glass-atrium-dev-nestjs
+[/AGENT-COMPOSITION] */"
+readonly DEV_BODY="parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+readonly SIZE_EST="[SIZE-EST] bundles=1 tool_uses~=10 — small."
+
+setup() {
+  [[ -f "${HOOK_SH}" ]] || skip "enforce-workflow-verify-stage.sh not found: ${HOOK_SH}"
+  command -v jq >/dev/null 2>&1 || skip "jq not on PATH"
+  command -v python3 >/dev/null 2>&1 || skip "python3 not on PATH"
+  TRACE_LOG="${BATS_TEST_TMPDIR}/workflow-gate-fired.log"
+  export WORKFLOW_GATE_MONITOR_URL="http://127.0.0.1:9/api/clauded-docs"
+  export WORKFLOW_GATE_FIRED_LOG="${TRACE_LOG}"
+}
+
+# The hook over a Workflow envelope wrapping $1; extra KEY=VALUE args become its environment.
+run_hook() {
+  local script="$1"
+  shift
+  run env "$@" bash -c '
+    payload="$(jq -n --arg s "$1" '\''{tool_name:"Workflow",tool_input:{script:$s}}'\'')"
+    printf "%s" "${payload}" | bash "$2" 2>&1
+  ' _ "${script}" "${HOOK_SH}"
+}
+
+# Writes ${BATS_TEST_TMPDIR}/big.js: $1 = text before, $2 = the unit repeated to 200,000 characters,
+# $3 = text after.
+write_big_script() {
+  python3 -I -S -c '
+import sys
+head, unit, tail, out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+size = 200000
+body = (unit * (size // len(unit) + 1))[:size]
+open(out, "w", encoding="utf-8").write(head + body + tail)
+' "$1" "$2" "$3" "${BATS_TEST_TMPDIR}/big.js"
+}
+
+# The offline preview of big.js, bounded at 40 seconds.
+run_big_script() {
+  run run_with_deadline 40 bash -c 'bash "$1" --lint "$2" 2>&1' _ \
+    "${HOOK_SH}" "${BATS_TEST_TMPDIR}/big.js"
+}
+
+assert_evaluated_in_time() {
+  [[ "${status}" -ne 124 ]] || { echo "$1: still running after 40 s" >&2; return 1; }
+  [[ "${output}" != *"WFG-VERDICT-FAILOPEN"* ]] || {
+    echo "$1: the helper produced no verdict: ${output:0:300}" >&2
+    return 1
+  }
+}
+
+# --- SAME ANSWERS (a) -------------------------------------------------------------
+
+@test "plan reference: each accepted shape is a reference and each look-alike is not" {
+  # A DEV workflow whose only entry signal is the row's text: a reference passes the entry check, a
+  # look-alike draws the entry-miss warning.
+  local -a rows=(
+    "ref|see clauded-docs/12 for the plan"
+    "ref|open my-plan-v2.html"
+    "ref|open plan.html"
+    "ref|open docs/plan_x.html"
+    "ref|open a/b/c.d/the-plan.html"
+    "ref|open documents/a/b.html"
+    "ref|open documents/x.html.html"
+    "ref|per plan-42"
+    "ref|per 2026-plan"
+    "miss|advance the workplan-2026 milestone note"
+    "miss|open planning/x.html"
+    "miss|open plan.v2.html"
+    "miss|open plan/x.html"
+    "miss|open documents/.html"
+    "miss|open x.html"
+    "miss|open the plan and the page.html"
+    "miss|clauded-docs/ twelve"
+  )
+  local row want text
+  for row in "${rows[@]}"; do
+    want="${row%%|*}"
+    text="${row#*|}"
+    run_hook "${DECL_TEAM}
+log('${SIZE_EST}')
+log('${text}')
+${DEV_BODY}"
+    [[ "${status}" -eq 0 ]] || { echo "${text}: status ${status}" >&2; return 1; }
+    case "${want}" in
+      ref) [[ "${output}" != *"entry-miss"* ]] || { echo "not read as a reference: ${text}" >&2; return 1; } ;;
+      miss) [[ "${output}" == *"entry-miss"* ]] || { echo "read as a reference: ${text}" >&2; return 1; } ;;
+    esac
+  done
+}
+
+@test "doc route: a local path that ends in a page suffix is a local target, and a look-alike is not" {
+  # shellcheck disable=SC2016  # the rows carry a literal $HOME on purpose
+  local -a rows=(
+    'leak|put it at /tmp/out/report.html'
+    'leak|put it at /tmp/out/report.markdown'
+    'leak|put it at ~/report.html'
+    'leak|put it at ~.html'
+    'leak|put it at $HOME/report.HTML'
+    'leak|put it at $HOMEreport.html'
+    'leak|put it at ${HOME}report.Markdown'
+    'leak|put it at /a.html.bak'
+    'leak|put it at /a/b.html-old'
+    'clean|put it at report.html'
+    'clean|put it at docs.d-report.html'
+    'clean|put it at /tmp/out/report.htmlx'
+    'clean|put it at /tmp/out/report.html_old'
+    'clean|put it at /tmp/out/report.htm'
+    'clean|put it at $report.html'
+    'clean|put it at HOMEreport.html'
+  )
+  local row want text
+  for row in "${rows[@]}"; do
+    want="${row%%|*}"
+    text="${row#*|}"
+    run_hook "pipeline(agent('glass-atrium-intel-reporter',{goal:'${text}'}))"
+    [[ "${status}" -eq 0 ]] || { echo "${text}: status ${status}" >&2; return 1; }
+    case "${want}" in
+      leak) [[ "${output}" == *"] WARNING (doc-routing leak)"* ]] || { echo "not flagged: ${text}" >&2; return 1; } ;;
+      clean) [[ "${output}" != *"doc-routing leak"* ]] || { echo "flagged: ${text}" >&2; return 1; } ;;
+    esac
+  done
+}
+
+@test "declaration: one block, two blocks and an opening sentinel alone are still told apart" {
+  run_hook "${DECL_TEAM}
+log('plan-ref: clauded-docs/1')
+log('${SIZE_EST}')
+${DEV_BODY}"
+  [[ "${status}" -eq 0 && "${output}" != *"composition declaration)"* ]] || { echo "one block: ${output:0:300}" >&2; return 1; }
+  run_hook "${DECL_TEAM}
+${DECL_TEAM}
+log('plan-ref: clauded-docs/1')
+log('${SIZE_EST}')
+${DEV_BODY}"
+  [[ "${output}" == *"composition declaration)"* ]] || { echo "two blocks drew no warning: ${output:0:300}" >&2; return 1; }
+  run_hook "/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs */
+log('plan-ref: clauded-docs/1')
+log('${SIZE_EST}')
+${DEV_BODY}"
+  [[ "${output}" == *"composition declaration)"* ]] || { echo "an unclosed block drew no warning: ${output:0:300}" >&2; return 1; }
+}
+
+# --- BOUNDED TIME (b) -------------------------------------------------------------
+
+@test "size: 200 KB of path characters in a string, with no plan reference, is evaluated in time" {
+  write_big_script "${DECL_TEAM}
+log('" "/a" "');
+${DEV_BODY}
+"
+  run_big_script
+  assert_evaluated_in_time "path run" || return 1
+  [[ "${output}" == *"entry-miss"* ]] || { echo "the script was not evaluated: ${output:0:300}" >&2; return 1; }
+}
+
+@test "size: 200 KB of the word plan in a string is evaluated in time" {
+  write_big_script "${DECL_TEAM}
+log('" "plan" "');
+${DEV_BODY}
+"
+  run_big_script
+  assert_evaluated_in_time "plan run" || return 1
+}
+
+@test "size: 200 KB of path characters in a doc agent's goal is evaluated in time" {
+  write_big_script "pipeline(agent('glass-atrium-intel-reporter',{goal:'" "/a." "'}))
+" ""
+  run_big_script
+  assert_evaluated_in_time "doc path run" || return 1
+}
+
+@test "size: 200 KB of opening sentinels with no closing one is evaluated in time" {
+  write_big_script "" "[AGENT-COMPOSITION] " "
+${DEV_BODY}
+"
+  run_big_script
+  assert_evaluated_in_time "opening sentinels" || return 1
+  [[ "${output}" == *"composition declaration)"* ]] || { echo "the script was not evaluated: ${output:0:300}" >&2; return 1; }
+}
+
+@test "size: 200 KB of calls that never close is evaluated in time" {
+  write_big_script "${DECL_TEAM}
+log('plan-ref: clauded-docs/1');
+${DEV_BODY}
+" "const a = b(" "
+"
+  run_big_script
+  assert_evaluated_in_time "unclosed calls" || return 1
+}
+
+@test "size: 30,000 nested agent calls with a schema are evaluated in time" {
+  python3 -I -S -c '
+import sys
+head, out = sys.argv[1], sys.argv[2]
+depth = 30000
+open(out, "w", encoding="utf-8").write(head + "agent({schema:1}," * depth + ")" * depth + "\n")
+' "${DECL_TEAM}
+log('plan-ref: clauded-docs/1');
+${DEV_BODY}
+" "${BATS_TEST_TMPDIR}/big.js"
+  run_big_script
+  assert_evaluated_in_time "nested calls" || return 1
+}
