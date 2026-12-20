@@ -7,11 +7,11 @@
 #
 # The rows below are chosen so no one of them can be satisfied by a check that merely prints the
 # registry: each asserts a token or a property the others must not produce.
-#   AC1  a key with no body        -> warn naming the key AND the absent body path, plus the remedy
-#   AC2  every key bodied          -> ok (a different token), and no warn of this section
-#   AC3  exit status               -> IDENTICAL with and without the orphan (advisory, as specified)
-#   AC4  an unparseable registry   -> the reader-blind warn, and NO claim that the keys reconcile
-#   AC5  reported set = orphan set -> a bodied sibling of an orphan is never named (counting property)
+#   - a key with no body        -> warn naming the key AND the absent body path, plus the remedy
+#   - every key bodied          -> ok (a different token), and no warn of this section
+#   - exit status               -> IDENTICAL with and without the orphan (advisory, as specified)
+#   - an unparseable registry   -> the reader-blind warn, and NO claim that the keys reconcile
+#   - reported set = orphan set -> a bodied sibling of an orphan is never named (counting property)
 #
 # Hermetic: GA_ROOT is a throwaway sandbox passed to ga_init_env in a subprocess, the target home,
 # runtime-data root and update state dir are temp dirs, the manifest generator path does not exist
@@ -99,9 +99,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — a bodiless key is named, with the body path it lacks and the remedy ──────────────────
+# ── a bodiless key is named, with the body path it lacks and the remedy ──────────────────
 
-@test "AC1: a registry key with no agent body warns, naming the key and the absent body" {
+@test "a registry key with no agent body warns, naming the key and the absent body" {
   seed_registry "glass-atrium-dev-ghost"
   run_doctor_sandbox
   assert_output_has "warn : registry key with no agent body — glass-atrium-dev-ghost" || return 1
@@ -111,9 +111,9 @@ assert_output_lacks() {
   assert_output_lacks "every agent-registry key has a body" || return 1
 }
 
-# ── AC2 — a fully bodied registry is a different token, and raises nothing ─────────────────────
+# ── a fully bodied registry is a different token, and raises nothing ─────────────────────
 
-@test "AC2: every key bodied emits ok and no registry warning" {
+@test "every key bodied emits ok and no registry warning" {
   seed_registry "glass-atrium-dev-a" "glass-atrium-dev-b"
   seed_body "glass-atrium-dev-a"
   seed_body "glass-atrium-dev-b"
@@ -123,9 +123,9 @@ assert_output_lacks() {
   assert_output_lacks "agent registry unparseable" || return 1
 }
 
-# ── AC3 — advisory means the exit status does not move ─────────────────────────────────────────
+# ── advisory means the exit status does not move ─────────────────────────────────────────
 
-@test "AC3: the orphan changes no exit status — the same sandbox exits identically without it" {
+@test "the orphan changes no exit status — the same sandbox exits identically without it" {
   seed_registry "glass-atrium-dev-a"
   seed_body "glass-atrium-dev-a"
   run_doctor_sandbox
@@ -146,9 +146,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC4 — a registry this reader cannot parse is reported as blind, never as reconciled ────────
+# ── a registry this reader cannot parse is reported as blind, never as reconciled ────────
 
-@test "AC4: an unparseable registry warns that the reconciliation could not run" {
+@test "an unparseable registry warns that the reconciliation could not run" {
   printf '{"agents": {"broken"\n' >"${REGISTRY}"
   run_doctor_sandbox
   assert_output_has "warn : agent registry unparseable" || return 1
@@ -156,9 +156,9 @@ assert_output_lacks() {
   assert_output_lacks "registry key with no agent body" || return 1
 }
 
-# ── AC5 — the reported set is exactly the orphan set ───────────────────────────────────────────
+# ── the reported set is exactly the orphan set ───────────────────────────────────────────
 
-@test "AC5: only the bodiless keys are named — a bodied sibling never appears" {
+@test "only the bodiless keys are named — a bodied sibling never appears" {
   seed_registry "glass-atrium-dev-bodied" "glass-atrium-dev-ghost"
   seed_body "glass-atrium-dev-bodied"
   run_doctor_sandbox
