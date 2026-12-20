@@ -3424,7 +3424,7 @@ a.prose-link:hover {
 	display: none;
 }
 @media (max-width: 640px) {
-	/* the route attribute lifts this over the sidebar's own display utility, which the Tailwind runtime writes after this file */
+	/* the route attribute lifts this over the sidebar's own display utility, which the precompiled styles/tailwind.css loads after this file */
 	[data-route] > .shell-sidebar {
 		display: none;
 	}
