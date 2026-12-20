@@ -47,7 +47,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _AUTOAGENT_DIR = _REPO_ROOT / "autoagent"
 _LIB_DIR = _AUTOAGENT_DIR / "lib"
 
-for _p in (_AUTOAGENT_DIR, _LIB_DIR):
+for _p in (_AUTOAGENT_DIR, _LIB_DIR, Path(__file__).resolve().parent):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -65,6 +65,8 @@ except Exception as exc:  # noqa: BLE001 — import failure -> skip, not error
     _IMPORT_ERROR = exc
 
 
+from _claude_stub import keep_stub_env, write_stub  # noqa: E402 — test dir anchored above
+
 _STUB = """#!/bin/sh
 if [ -n "$ARB_STUB_ARGV" ]; then printf '%s\\n' "$@" >> "$ARB_STUB_ARGV"; fi
 if [ -n "$ARB_STUB_ENV" ]; then
@@ -80,27 +82,19 @@ exit "${ARB_STUB_EXIT:-0}"
 
 # The daemon's `claude -p` child env is allowlisted (hooks/claude_call_sandbox.py);
 # keep this suite's CLI-stub control vars on it.
-_ENV_KEEP_PATCH = None
+_ENV_KEEP_PATCH = keep_stub_env("ARB_STUB_")
 
 
 def setUpModule() -> None:  # noqa: N802 — unittest hook name
-    global _ENV_KEEP_PATCH
-    from unittest import mock as _mock
-    _ENV_KEEP_PATCH = _mock.patch.dict(os.environ, {"GA_CLAUDE_CALL_ENV_KEEP": "ARB_STUB_"})
     _ENV_KEEP_PATCH.start()
 
 
 def tearDownModule() -> None:  # noqa: N802 — unittest hook name
-    if _ENV_KEEP_PATCH is not None:
-        _ENV_KEEP_PATCH.stop()
-
+    _ENV_KEEP_PATCH.stop()
 
 
 def _write_stub(dirpath: Path) -> str:
-    stub = dirpath / "claude-stub"
-    stub.write_text(_STUB, encoding="utf-8")
-    stub.chmod(0o755)
-    return str(stub)
+    return write_stub(dirpath, _STUB)
 
 
 def _run_get_decision_in_fresh_process(
