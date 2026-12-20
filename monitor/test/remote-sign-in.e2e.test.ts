@@ -351,7 +351,7 @@ describe("the page at a phone's width", () => {
       open: async (page: Page) => {
         await page.route(`**${REGISTER_PATH}`, (route) => answerRegister(route, { status: 400, error: "registration_refused" }));
         await openPage(page, `${serverUrl}${PAGE_PATH}#code=${VALID_CODE}`);
-        await page.getByLabel("Device name").fill("Minji's iPhone");
+        await page.getByLabel("Device name").fill("Owner's test phone");
         await page.getByRole("button", { name: "Register device" }).click();
         await page.waitForFunction(() => (document.getElementById("sign-in-status")?.textContent ?? "") !== "", null, { timeout: WAIT_TIMEOUT_MS });
       },
