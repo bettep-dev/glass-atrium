@@ -4,7 +4,7 @@
 // Sources https://www.anthropic.com/pricing · https://docs.anthropic.com/en/docs/about-claude/models/all-models
 
 const TOKEN_RATES = {
-  // claude-fable-5 family — matches the verified DB cost vector (F28)
+  // claude-fable-5 family — matches the verified DB cost vector
   // 5-2: vendor-quoted on all four fields
   // 5-1 is the value the litellm overlay brought in · not a vendor quote — cache_read is the only field that differs from the fable-5 family price (1.00)
   'claude-fable-5-2':   { input:  8.00, output: 40.00, cache_read: 0.20,  cache_creation: 10.00 },

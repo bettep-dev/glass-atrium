@@ -89,7 +89,7 @@ const ATTRIBUTION_SOURCE_OPTIONS = [
 // grader_verdict (measurement signal) — deterministic grader output (separate from the writer self-report metric_pass, colour-blind-safe dual encoding).
 //   verified_pass = measured pass · unverified = not measured (neutral, not a failure) · verified_fail = measured fail · NULL = legacy (before the grader).
 //   unverified/NULL must never be crit (red) — "not measured" is neutral muted.
-// icon = ui.jsx's Icon name (render path only, FIX-D centralisation) · symbol = string fallback (legacy/non-Icon contexts).
+// icon = ui.jsx's Icon name (render path only) · symbol = string fallback (legacy/non-Icon contexts).
 //   ✓→check · ○→circle (not-measured neutral) · ✕→x · –→minus (legacy dash). colorVar carries the tone that blocks a crit regression.
 const GRADER_VERDICT_META = {
   verified_pass: { label: 'Check passed', symbol: '✓', icon: 'check',  colorVar: '--ok'   },
@@ -125,7 +125,7 @@ function graderVerdictMetaO(verdict) {
   return GRADER_VERDICT_META[verdict] || GRADER_VERDICT_NULL_META;
 }
 
-// Render symbol SoT (FIX-D centralisation) — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
+// Render symbol SoT — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
 //   aria-hidden decorative by default + stroke=currentColor → inherits the wrapping span's tone colour (keeps the colour+symbol+text triple encoding).
 //   Not rendered when name is absent (drift guard). Colour is supplied by the caller's wrapping style={{color}}.
 function GlyphO({ name, size = 12, className = '' }) {
@@ -623,8 +623,8 @@ function ScreenOutcomes() {
   );
   const distinctAgents = useMemoO(() => buildAgentFacetOptionsO(canonicalAgentKeys), [canonicalAgentKeys]);
 
-  // Modal navigation — supports prev/next within the current page only. Cross-page (TODO MON-OUTCOMES-NAV-PERSIST):
-  // reaching an edge would need a page hop + index restore, so v1 loads more via pagination and reselects.
+  // Modal navigation — prev/next within the current page only: reaching an edge would need a page hop and an
+  // index restore, so the reader pages the table and selects again.
   const handleNavDetail = useCallbackO((direction) => {
     if (!detailRow || displayRows.length === 0) return;
     const idx = displayRows.findIndex((r) => r.id === detailRow.id);

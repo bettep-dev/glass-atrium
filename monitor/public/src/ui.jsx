@@ -74,7 +74,7 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   if (Array.isArray(node) && Array.isArray(node[2])) {
     return <svg {...props}>{getIconChildren(key, node)}</svg>;
   }
-  // Lucide unresolved/not loaded → null-safe empty svg (no throw). Hand-copied path fallback removed — the Lucide UMD is the only source.
+  // Lucide unresolved/not loaded → null-safe empty svg (no throw). The Lucide UMD is the only path source.
   return <svg {...props} />;
 }
 
@@ -2270,7 +2270,7 @@ function formatRelativeTime(iso, now = Date.now()) {
 // first render is already in it, and as /api/health timezone, which seeds it again on every read.
 // Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
 // last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
-// The Kst in formatKst* names is historical — the actual conversion tz is DISPLAY_TIMEZONE.
+// formatKst* convert to DISPLAY_TIMEZONE, whatever their names say.
 function readShellZone() {
   try {
     const sent = /(?:^|;\s*)ga_zone=([^;]*)/.exec(document.cookie ?? '');
@@ -3381,7 +3381,7 @@ function formatTokenCompact(value) {
 
 // outcome result enum → tone/glyph SoT (A2) — forces the same mapping on every screen (blocked is not a failure · info).
 // needs_context is excluded from the success-rate denominator + shown as a separate count (neutral).
-// glyph = string SoT (deferred consumers kept) · icon = Icon name (new, centralised — avoids editing individual sites, FIX-D).
+// glyph = string SoT (deferred consumers kept) · icon = Icon name (centralised here, so no site spells its own).
 // icon matches the per-tone severity standard: done→check · caveats→warn · fail→x (DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
 const RESULT_META = {
   done:               { tone: 'ok',      glyph: '✓', icon: 'check', label: 'Done'              },
@@ -3500,8 +3500,8 @@ function getWorstTone(tones) {
   return worst;
 }
 
-// tone → Icon name lookup (new) — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
-// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here (FIX-A split).
+// tone → Icon name lookup — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
+// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here.
 // crit is 'x' per the DESIGN.md §4.2 severity standard (✕) — not ⛔ (ban), which is a separate semantic.
 const TONE_ICON = { ok: 'check', warn: 'warn', crit: 'x', info: 'info', neutral: 'info', unknown: 'minus' };
 // a tone with no colour of its own → its ink class
