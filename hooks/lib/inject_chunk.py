@@ -220,6 +220,12 @@ def read_toml_value(path, table, key):
     opens at a line starting `[` and is compared with its whitespace removed, the first matching
     key in the wanted table wins, a trailing `# comment` goes, and one pair of surrounding double
     quotes is dropped.
+
+    autoagent/daemon_cycle_parts/aa_contract.py → _read_toml_value is the same reader for the
+    daemon. The two are not one module on purpose: this file runs isolated (`python3 -I -S`) on
+    every agent spawn and must not depend on a second file being there.
+    autoagent/test/test_toml_reader_parity.py reads one table of config texts through both and
+    through the shell reader, and fails when any two disagree.
     """
     try:
         with open(path, encoding="utf-8") as handle:
