@@ -2580,7 +2580,7 @@
     "scripts/wiki-staleness.sh": "26a37e7f778703e7e6919ed86cb0887e501c7627302cc8bfe0af282077e73bbe",
     "scripts/wiki-sync.sh": "56ad4f43c6ac84858d530331ff50feca8b2bc6f0b3cb90569c21867908166a01",
     "scripts/wiki_daemon_cycle.py": "b263e5db85500fdc73511396b49024fe3774b6956b3a9ae2b555764abcd04dcb",
-    "scripts/wiki_deadlinks.py": "4055c106c0a953e9a067d490e2b73bf3778bd571697c77346a6b257fb5606889",
+    "scripts/wiki_deadlinks.py": "e742b05aeecb69ace7b5af0301e012e4ad2155c666a5d9d98398227edea57e61",
     "scripts/wiki_dedup.py": "7f2e567661e925c4b0b62bf94d83cdc7f501e714d3bf9f143ea497e245ad60d8",
     "settings.template.json": "9f1e4bccbb129afa705152fde67454338dfca3114a34250b94456f3bd3ebbb36",
     "skills/glass-atrium-design-5-axis-critique/SKILL.md": "50b53b6447a5b05249e027e56da7bc2c750ea74c16605db23b334d5e8d30ce85",
