@@ -2458,7 +2458,7 @@
     "scripts/test/manifest-drift-exclusion.bats": "767c41868a3cb03edf4ceca8df178943181485cee70c2239bc6bd24dd27b7870",
     "scripts/test/manifest-key-rule-parity.bats": "bc8888e7004c7ac5c1346fef2a262422172586c0d21eb4b9a7cadbad94d544e0",
     "scripts/test/manifest-mode-integrity.bats": "d14cb1c7c763f70e31b3b16b6398d7aa47b840c4e6b878e74e4e31b1d6801f0a",
-    "scripts/test/mcp-scan-resolver.bats": "73e67b85335c4d20d1628e977253495efde67cc98537ccf29b658d0c37591438",
+    "scripts/test/mcp-scan-resolver.bats": "0663fc7f33fe9577b50a3f3b3a554c077bdb6c499917ab964b2200a226a2100d",
     "scripts/test/migrate-claude-to-ga-data.bats": "2fe47a50d894ace2ed47ae2674bcb5285500a8b54475bde78911956ef17b15f1",
     "scripts/test/mirror-farm.bats": "3212499ed1db466ef80f21e249dd674fab969c82f41566a6e9cec0ea70642b41",
     "scripts/test/monitor-log-rotate-size.bats": "45817ab087f7606e28a367140602d3ccbb49cd749c94c9ebc60926996f1ec8d2",
