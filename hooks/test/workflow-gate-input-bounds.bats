@@ -231,24 +231,61 @@ ${DEV_BODY}
 
 # --- THE LIMIT (c) ----------------------------------------------------------------
 
+# Feeds the hook a Workflow envelope whose script is the file $1 — no size limit of an argument.
+# Remaining arguments are NAME=value settings for the hook.
+run_hook_script_file() {
+  local file="$1"
+  shift
+  python3 -I -S -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    script = fh.read()
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    json.dump({"tool_name": "Workflow", "tool_input": {"script": script}}, fh)
+' "${file}" "${BATS_TEST_TMPDIR}/payload.json"
+  # shellcheck disable=SC2016  # the child shell expands its own positional parameters
+  run run_with_deadline 60 env "$@" bash -c 'bash "$1" <"$2" 2>&1' _ "${HOOK_SH}" "${BATS_TEST_TMPDIR}/payload.json"
+}
+
+# The two rows below give a pass a thousandth of a second and megabytes to read. No machine reads
+# two megabytes of script in that time, so the timer always ends the pass — a small script would
+# leave the row to the speed of the machine it runs on.
 @test "limit: a verdict pass that runs past its limit is ended and named, and the gate still exits 0" {
-  # A limit of a thousandth of a second: the helper cannot finish inside it on any machine.
-  run_hook "${DECL_TEAM}
-${DEV_BODY}" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  python3 -I -S -c '
+import sys
+head, out = sys.argv[1], sys.argv[2]
+line = "const step = await tool(\"read\", { path: \"src/a.ts\" }); // one more step\n"
+open(out, "w", encoding="utf-8").write(head + line * (2000000 // len(line)))
+' "${DECL_TEAM}
+${DEV_BODY}
+" "${BATS_TEST_TMPDIR}/long.js"
+  run_hook_script_file "${BATS_TEST_TMPDIR}/long.js" WORKFLOW_GATE_HELPER_MAX_S=0.001
   [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${output:0:300}" >&2; return 1; }
   [[ "${output}" == *"WFG-VERDICT-FAILOPEN: verdict helper passed its 0.001s time limit"*"verify-stage NOT evaluated"* ]] || {
     echo "the ended pass was not named: ${output:0:400}" >&2
     return 1
   }
   [[ "${output}" != *"python3 crash"* ]] || { echo "the ended pass was reported as a crash" >&2; return 1; }
+
+  # control: the same script with the default limit is evaluated, so the row above is about the limit
+  run_hook_script_file "${BATS_TEST_TMPDIR}/long.js"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" != *"WFG-VERDICT-FAILOPEN"* ]] || { echo "not evaluated at the default limit: ${output:0:300}" >&2; return 1; }
 }
 
 @test "limit: the spawn-model scan that runs past its limit is ended and named" {
-  run_hook "${DECL_TEAM}
+  python3 -I -S -c '
+import sys
+head, out = sys.argv[1], sys.argv[2]
+line = "agent(\"glass-atrium-qa-code-reviewer\", { model: \"opus\", goal: \"judge one more\" })\n"
+open(out, "w", encoding="utf-8").write(head + line * (2000000 // len(line)))
+' "${DECL_TEAM}
 log('plan-ref: clauded-docs/1')
 parallel(agent('glass-atrium-qa-code-reviewer',{model:'opus',goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})" WORKFLOW_GATE_HELPER_MAX_S=0.001
-  [[ "${status}" -eq 0 ]] || return 1
+agent('glass-atrium-dev-nestjs',{goal:'implement'})
+" "${BATS_TEST_TMPDIR}/long.js"
+  run_hook_script_file "${BATS_TEST_TMPDIR}/long.js" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  [[ "${status}" -eq 0 ]] || { echo "status ${status}: ${output:0:300}" >&2; return 1; }
   [[ "${output}" == *"WFG-HELPER-TIMEOUT: the spawn-model scan passed its 0.001s time limit"* ]] || {
     echo "the ended scan was not named: ${output:0:400}" >&2
     return 1

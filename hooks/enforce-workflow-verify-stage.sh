@@ -834,12 +834,14 @@ get_spawn_model_findings() {
   IFS= read -r -d '' scan_py <<'PY' || true # EOF before a NUL is the normal end of a heredoc
 import json, os, re, signal, sys
 
-# The pass ends itself at its time limit: the timer's default action stops the process, in a pattern
-# match too, and the caller reads the status.
-try:
-    signal.setitimer(signal.ITIMER_REAL, float(sys.argv[3]))
-except (AttributeError, IndexError, OSError, ValueError):
-    pass
+def arm_time_limit(raw):
+    # The pass ends itself at its time limit: the timer's default action stops the process, in a
+    # pattern match too, and the caller reads the status. A def, called first thing in the dispatch
+    # block below: a reader that takes this text up to the module-level `try:` gets definitions only.
+    try:
+        signal.setitimer(signal.ITIMER_REAL, float(raw))
+    except (AttributeError, OSError, ValueError):
+        pass
 
 def blank(src):
     # Two same-length copies: comments blanked (values stay readable), and comments plus string
@@ -894,6 +896,7 @@ def pin_of(agents_dir, agent):
     return ""
 
 try:
+    arm_time_limit(sys.argv[3] if len(sys.argv) > 3 else "")
     registry_path, agents_dir = sys.argv[1], sys.argv[2]
     with open(registry_path, encoding="utf-8") as fh:
         agents = json.load(fh).get("agents", {})
@@ -1287,12 +1290,15 @@ run_verdict_and_dispatch() {
     cat <<'PY'
 import signal, sys, re
 
-# The pass ends itself at its time limit: the timer's default action stops the process, in a pattern
-# match too, with nothing printed, and the caller names the pass that was not evaluated.
-try:
-    signal.setitimer(signal.ITIMER_REAL, float(sys.argv[2]))
-except (AttributeError, IndexError, OSError, ValueError):
-    pass
+def arm_time_limit(raw):
+    # The pass ends itself at its time limit: the timer's default action stops the process, in a
+    # pattern match too, with nothing printed, and the caller names the pass that was not evaluated.
+    # A def, called first thing in the dispatch block at the end: the suites that take this text up
+    # to the module-level `try:` (workflow-gate-completion-channel.bats) get definitions only.
+    try:
+        signal.setitimer(signal.ITIMER_REAL, float(raw))
+    except (AttributeError, OSError, ValueError):
+        pass
 
 # --- retained: plan-ref / attestation literals (entry + size + docroute) ---
 # The plan-reference shapes, as the entry gate greps them:
@@ -2603,6 +2609,7 @@ def emit(verdict, entry_marker):
 
 
 try:
+    arm_time_limit(sys.argv[2] if len(sys.argv) > 2 else "")
     dev_set = sys.argv[1].split()
     src = sys.stdin.read()
     stripped = strip_comments(src)
