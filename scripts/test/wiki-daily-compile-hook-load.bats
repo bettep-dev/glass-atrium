@@ -738,6 +738,52 @@ load_ancestor_walk() {
   grep -qE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=1-----$' "${STUB_PROMPT_DUMP}"
 }
 
+@test "a raw over the inline bound is cut at a line end, says so in its fence, and is listed in the cut record" {
+  make_sandbox
+  seed_raw big.md
+  # about 84 KB of three-byte characters in 31-byte lines: the 60000-byte bound falls inside a line
+  local line
+  line="$(printf '가%.0s' 1 2 3 4 5 6 7 8 9 10)"
+  # shellcheck disable=SC2046  # one printf argument per number
+  printf "${line}"'\n%.0s' $(seq 1 2700) >>"${RAW_DIR}/big.md"
+  local size
+  size="$(wc -c <"${RAW_DIR}/big.md" | tr -d ' ')"
+  [ "${size}" -gt 60000 ]
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+
+  # the raw's block in the prompt: what stands between its fences is what the fence line counts
+  local begin inlined
+  begin="$(grep -E -- '^-----GA-WIKI-RAW-BEGIN nonce=[0-9a-f]{32} idx=1-----' "${STUB_PROMPT_DUMP}")"
+  awk '/^-----GA-WIKI-RAW-BEGIN nonce=[0-9a-f]+ idx=1-----/ { on = 1; next }
+       /^-----GA-WIKI-RAW-END nonce=[0-9a-f]+ idx=1-----$/ { on = 0 }
+       on { print }' "${STUB_PROMPT_DUMP}" >"${SANDBOX}/inlined-block"
+  inlined="$(wc -c <"${SANDBOX}/inlined-block" | tr -d ' ')"
+  [ "${inlined}" -le 60000 ] && [ "${inlined}" -gt 59000 ] || { echo "inlined ${inlined} bytes"; return 1; }
+  [[ "${begin}" == *" (cut at ${inlined} of ${size} bytes)" ]] || { echo "fence line: ${begin}"; return 1; }
+  # whole lines of the raw, and so whole characters
+  head -c "${inlined}" "${RAW_DIR}/big.md" | cmp -s - "${SANDBOX}/inlined-block" || { echo "not a prefix of the raw"; return 1; }
+  [ "$(tail -c 1 "${SANDBOX}/inlined-block" | od -An -tx1 | tr -d ' ')" = "0a" ] || { echo "not cut at a line end"; return 1; }
+
+  # the note makes the raw count as processed, so the cut is listed where it lasts
+  [ -f "${NOTES_DIR}/big.md" ]
+  [ "$(cut -f1-3 "${WIKI_ROOT}/index/compile-cuts.tsv")" = "$(printf 'big.md\t%s\t%s' "${inlined}" "${size}")" ] || {
+    cat "${WIKI_ROOT}/index/compile-cuts.tsv"
+    return 1
+  }
+  log_body | grep -q "cut recorded for idx=1 basename=big.md"
+}
+
+@test "a raw under the inline bound leaves no cut record" {
+  make_sandbox
+  seed_raw alpha.md
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  [ -f "${NOTES_DIR}/alpha.md" ]
+  [ ! -e "${WIKI_ROOT}/index/compile-cuts.tsv" ]
+}
+
 @test "the spending ceiling follows the raws in the call, not the ones left for the next run" {
   make_sandbox
   local n

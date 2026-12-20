@@ -268,6 +268,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The wiki compile cuts a raw larger than its inline bound at a line end (a
+  raw with no line end there, at a character boundary), so no multi-byte
+  character is split in the prompt. A note compiled from a cut raw is listed in
+  `index/compile-cuts.tsv` with the bytes compiled and the raw's size: the raw
+  counts as processed once its note exists, and nothing used to keep a trace
+  that its tail was never compiled.
 - The wiki compile's spending ceiling (`--max-budget-usd`) is sized from the
   raws its one call carries. It used to count every unprocessed raw, also the
   ones that did not fit the call and wait for the next run.

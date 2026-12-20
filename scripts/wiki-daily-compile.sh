@@ -37,7 +37,8 @@
 #   --model / --max-budget-usd  unchanged cost controls (see 4.5).
 #
 # Inline bounds: each raw is inlined up to WIKI_RAW_INLINE_MAX_BYTES (cut loudly, at a line end
-# where possible), and one batch stops adding raws once the prompt would pass
+# where possible and never inside a character; a note compiled from a cut raw is listed in
+# index/compile-cuts.tsv), and one batch stops adding raws once the prompt would pass
 # WIKI_PROMPT_MAX_BYTES. A raw left out of a batch stays unprocessed and is picked up by the next
 # run. The prompt reaches the CLI on stdin, never as an argument: Linux caps one argv string at
 # 128 KiB and macOS a whole argv + env near 1 MiB, and a full batch is larger than the first.
@@ -185,6 +186,9 @@ WIKI_PROMPT_MAX_BYTES=600000
 NOTES_DIR="$WIKI_ROOT/notes"
 # Batch skip record — outside master-index.md, which wiki-sync regenerates from wiki.sqlite alone.
 SKIP_RECORD="$WIKI_ROOT/index/compile-skips.tsv"
+# Cut record — one line per note compiled from a raw larger than WIKI_RAW_INLINE_MAX_BYTES:
+# raw basename, bytes inlined, raw size, UTC date. Delete the note and its line to compile again.
+CUT_RECORD="$WIKI_ROOT/index/compile-cuts.tsv"
 # Trace logs go to traces/ under Claude Code's project memory dir (ga_get_claude_memory_dir:
 # CLAUDE_CONFIG_DIR when set, else ~/.claude); wiki-metrics.sh reads them through the same helper.
 LOG_DIR="$(ga_get_claude_memory_dir)/traces"
@@ -400,6 +404,43 @@ _record_skip() {
   fi
   mkdir -p -- "$(dirname -- "${_record}")" || return 1
   printf '%s\t%s\n' "${_base}" "$(date -u +%Y-%m-%d)" >>"${_record}"
+}
+
+# Print the part of raw $1 the prompt inlines under the byte bound $2: the whole raw when it fits,
+# else the lines that end inside the bound. A raw with no line end inside the bound is cut at the
+# bound, moved back to a character boundary, so no UTF-8 sequence is split either way.
+_inline_raw() {
+  python3 -I -S -c '
+import sys
+
+path, limit = sys.argv[1], int(sys.argv[2])
+with open(path, "rb") as handle:
+    data = handle.read(limit + 1)
+if len(data) > limit:
+    head = data[:limit]
+    line_end = head.rfind(b"\n")
+    if line_end >= 0:
+        head = head[: line_end + 1]
+    elif data[limit] & 0xC0 == 0x80:
+        # the bound falls inside a character: drop its continuation bytes, then its lead byte
+        while head and head[-1] & 0xC0 == 0x80:
+            head = head[:-1]
+        head = head[:-1]
+    data = head
+sys.stdout.buffer.write(data)
+' "$1" "$2"
+}
+
+# Note in the cut record that the note of raw $2 was compiled from its first $3 of $4 bytes
+# (idempotent per raw). The raw counts as processed once its note exists, so this line is the
+# only lasting trace that the rest of it was never compiled.
+_record_cut() {
+  local _record="$1" _base="$2" _inlined="$3" _size="$4"
+  if [[ -f "${_record}" ]] && awk -F '\t' -v b="${_base}" '$1 == b { found = 1 } END { exit !found }' "${_record}"; then
+    return 0
+  fi
+  mkdir -p -- "$(dirname -- "${_record}")" || return 1
+  printf '%s\t%s\t%s\t%s\n' "${_base}" "${_inlined}" "${_size}" "$(date -u +%Y-%m-%d)" >>"${_record}"
 }
 
 # Kind of a staged pair body: skip = exactly this run's skip sentinel (one line, optional CR), the
@@ -795,17 +836,24 @@ RAW_BLOCKS=""
 fl_idx=0
 fl_bytes=0
 BATCH=()
+# per batch position: "<bytes inlined> <raw size>" for a raw that was cut, else empty
+BATCH_CUTS=()
 for file in "${UNPROCESSED[@]}"; do
-  # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES.
-  if ! fl_body="$(head -c "${WIKI_RAW_INLINE_MAX_BYTES}" -- "${file}")"; then
+  # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES,
+  # at a line end (_inline_raw).
+  if ! fl_body="$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}")"; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cannot read raw $(basename "${file}") — left unprocessed for the next run" >>"$LOG_FILE"
     continue
   fi
   fl_size=$(wc -c <"${file}" | tr -d ' ')
   fl_note=""
+  fl_cut=""
   if [ "${fl_size}" -gt "${WIKI_RAW_INLINE_MAX_BYTES}" ]; then
-    fl_note=" (cut at ${WIKI_RAW_INLINE_MAX_BYTES} of ${fl_size} bytes)"
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: raw $(basename "${file}") is ${fl_size} bytes — inlined only its first ${WIKI_RAW_INLINE_MAX_BYTES}" >>"$LOG_FILE"
+    # counted from the helper's own output: the substitution above drops the line end it cut at
+    fl_inlined=$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}" | wc -c | tr -d ' ')
+    fl_note=" (cut at ${fl_inlined} of ${fl_size} bytes)"
+    fl_cut="${fl_inlined} ${fl_size}"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: raw $(basename "${file}") is ${fl_size} bytes — inlined only its first ${fl_inlined}" >>"$LOG_FILE"
   fi
   fl_block="-----GA-WIKI-RAW-BEGIN nonce=${NONCE} idx=$((fl_idx + 1))-----${fl_note}"$'\n'"${fl_body}"$'\n'"-----GA-WIKI-RAW-END nonce=${NONCE} idx=$((fl_idx + 1))-----"$'\n'
   fl_block_bytes=$(printf '%s' "${fl_block}" | wc -c | tr -d ' ')
@@ -816,6 +864,7 @@ for file in "${UNPROCESSED[@]}"; do
   fl_idx=$((fl_idx + 1))
   fl_bytes=$((fl_bytes + fl_block_bytes))
   BATCH+=("${file}")
+  BATCH_CUTS+=("${fl_cut}")
   FILE_LIST="${FILE_LIST}  ${fl_idx}. ${file}"$'\n'
   RAW_BLOCKS="${RAW_BLOCKS}${fl_block}"
 done
@@ -1085,6 +1134,17 @@ for file in "${UNPROCESSED[@]}"; do
       rm -f -- "${w_tmp:?}"
     fi
     continue
+  fi
+  # The note now makes its raw count as processed; when the raw was cut, say so where it lasts.
+  w_cut="${BATCH_CUTS[$((w_idx - 1))]:-}"
+  if [ -n "${w_cut}" ]; then
+    # shellcheck disable=SC2310  # a failed record is a warning, never an abort of the batch
+    if _record_cut "$CUT_RECORD" "$w_base" "${w_cut%% *}" "${w_cut##* }"; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] cut recorded for idx=${w_idx} basename=${w_base} in ${CUT_RECORD} — its note holds the first ${w_cut%% *} of ${w_cut##* } bytes" >>"$LOG_FILE"
+    else
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cut record write failed for ${w_base} (${CUT_RECORD}) — its note holds the first ${w_cut%% *} of ${w_cut##* } bytes" >>"$LOG_FILE"
+      echo "[wiki-daily-compile] WARN: cut record write failed for ${w_base}" >&2
+    fi
   fi
 done
 
