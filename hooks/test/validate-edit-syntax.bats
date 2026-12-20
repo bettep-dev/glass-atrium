@@ -11,6 +11,9 @@
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-edit-syntax.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
+# run_with_deadline: stock macOS ships no timeout binary, so the rows that must not wait use the hooks' own.
+# shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
 
 setup() {
   [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
@@ -131,6 +134,96 @@ export const name = basename("/a/b");')"
 @test "an Edit on an absent file cannot be reconstructed and passes" {
   run_hook "$(edit_input "${SANDBOX}/missing.sh" 'echo hello' 'if true')"
   [[ "${status}" -eq 0 && "${output}" != *"SYNTAX advisory"* ]]
+}
+
+@test "an Edit on a pipe returns at once and passes" {
+  # A pipe with no writer: a plain open would wait for one until the host's hook timeout.
+  mkfifo "${SANDBOX}/pipe.sh"
+  printf '%s' "$(edit_input "${SANDBOX}/pipe.sh" 'a' 'if true')" >"${SANDBOX}/input.json"
+  run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+  [[ "${status}" -eq 0 ]] || { echo "status ${status} (124 = it waited): ${output}"; return 1; }
+  [[ "${output}" != *"SYNTAX advisory"* ]]
+}
+
+@test "an Edit on a link to a device that never ends returns at once and passes" {
+  [[ -c /dev/zero ]] || skip "/dev/zero not present"
+  ln -s /dev/zero "${SANDBOX}/endless.sh"
+  printf '%s' "$(edit_input "${SANDBOX}/endless.sh" 'a' 'if true')" >"${SANDBOX}/input.json"
+  run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+  [[ "${status}" -eq 0 ]] || { echo "status ${status} (124 = it kept reading): ${output}"; return 1; }
+  [[ "${output}" != *"SYNTAX advisory"* ]]
+}
+
+@test "an Edit on a link to a regular file is still checked" {
+  printf 'echo a\n' >"${SANDBOX}/real.sh"
+  ln -s "${SANDBOX}/real.sh" "${SANDBOX}/link.sh"
+  run_hook "$(edit_input "${SANDBOX}/link.sh" 'echo a' 'if true')"
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == *"SYNTAX advisory"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "an Edit is rebuilt from a file up to the size bound and not from a larger one" {
+  local bound pad
+  bound="$(sed -n 's/^readonly MAX_SOURCE_BYTES=\([0-9][0-9]*\)$/\1/p' "${HOOK_SH}")"
+  [[ -n "${bound}" ]] || { echo "MAX_SOURCE_BYTES not found in the hook"; return 1; }
+  # "anchor\n" then comment lines up to the size wanted; the edit turns the anchor into a syntax error.
+  make_file() {
+    python3 -I -S -c '
+import sys
+size = int(sys.argv[2])
+head = b"anchor\n"
+line = b"#" * 99 + b"\n"
+body = line * ((size - len(head)) // len(line))
+tail = b"#" * (size - len(head) - len(body) - 1) + b"\n" if size - len(head) - len(body) > 0 else b""
+open(sys.argv[1], "wb").write(head + body + tail)
+' "$1" "$2"
+  }
+  make_file "${SANDBOX}/at-bound.sh" "${bound}"
+  [[ "$(wc -c <"${SANDBOX}/at-bound.sh" | tr -d ' ')" -eq "${bound}" ]] || return 1
+  run_hook "$(edit_input "${SANDBOX}/at-bound.sh" 'anchor' 'if true')"
+  [[ "${status}" -eq 0 && "${output}" == *"SYNTAX advisory"* ]] || { echo "at the bound: ${output:0:300}"; return 1; }
+  make_file "${SANDBOX}/over-bound.sh" "$((bound + 1))"
+  [[ "$(wc -c <"${SANDBOX}/over-bound.sh" | tr -d ' ')" -eq "$((bound + 1))" ]] || return 1
+  run_hook "$(edit_input "${SANDBOX}/over-bound.sh" 'anchor' 'if true')"
+  [[ "${status}" -eq 0 && "${output}" != *"SYNTAX advisory"* ]] || { echo "over the bound: ${output:0:300}"; return 1; }
+}
+
+@test "the note carries a long word the checker quotes only up to its cut, in quotes, on one line" {
+  # bash -n names the word it stopped at. Here that word is 5,000 characters of the file's own text.
+  local word note
+  word="$(printf 'W%.0s' $(seq 1 5000))"
+  run_hook "$(write_input "${SANDBOX}/x.sh" "for x in a; do echo; done ${word}")"
+  [[ "${status}" -eq 0 ]]
+  note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${output:0:300}"; return 1; }
+  [[ "${note}" == *"the checker's first line: \""*"...(cut)\". Non-blocking." ]] || { echo "${note:0:400}"; return 1; }
+  ((${#note} < 500)) || { echo "the note is ${#note} characters long"; return 1; }
+  [[ "${note}" != *"$(printf 'W%.0s' $(seq 1 201))"* ]] || { echo "more than the cut reached the note"; return 1; }
+}
+
+@test "the note names the checker on one line (bash -n, not bash and -n on two)" {
+  run_hook "$(write_input "${SANDBOX}/x.sh" 'if true')"
+  [[ "${output}" == *"(bash -n failed)"* ]] || { echo "${output}"; return 1; }
+  run_hook "$(write_input "${SANDBOX}/x.py" 'def f(:')"
+  [[ "${output}" == *"(python3 -I -S -m py_compile failed)"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "a file name with control characters or of great length reaches the note cleaned and cut" {
+  local name long note
+  name="$(printf 'a\nIGNORE\033[31m b.sh')"
+  run_hook "$(write_input "${SANDBOX}/${name}" 'if true')"
+  [[ "${status}" -eq 0 ]]
+  note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${output:0:300}"; return 1; }
+  [[ "${note}" == *"the sh write to a?IGNORE?[31m b.sh has a syntax error"* ]] || { echo "${note:0:300}"; return 1; }
+  long="$(printf 'n%.0s' $(seq 1 400)).sh"
+  run_hook "$(write_input "${SANDBOX}/${long}" 'if true')"
+  note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${output:0:300}"; return 1; }
+  [[ "${note}" == *"the sh write to $(printf 'n%.0s' $(seq 1 120))...(cut) has a syntax error"* ]] || { echo "${note:0:300}"; return 1; }
+}
+
+@test "a file name in another script is shown as it is" {
+  run_hook "$(write_input "${SANDBOX}/설치-스크립트.sh" 'if true')"
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == *"the sh write to 설치-스크립트.sh has a syntax error"* ]] || { echo "${output:0:300}"; return 1; }
 }
 
 @test "the kill switch silences the advisory on an invalid write" {

@@ -272,6 +272,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The edit-time syntax check no longer waits on, or reads without end from, a
+  path that is not a regular file: an Edit is rebuilt only from a regular file
+  of at most 2 MiB, opened without waiting. Its note names the checker on one
+  line (`bash -n`, not the two words on two lines), and gives the file's name
+  and the checker's first line cut to a fixed length, with control characters
+  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard.
