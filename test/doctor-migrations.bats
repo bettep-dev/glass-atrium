@@ -4,20 +4,20 @@
 # `glass-atrium update` rebuilds and restarts the monitor without applying migrations, so a
 # migrated repo can run new server code over an unmigrated database and nothing says so. This
 # section reports that distance. Registration kind A (counted warning): the counter appears in the
-# warning total AND in the PASS breakdown, and AC9 asserts both at once.
+# warning total AND in the PASS breakdown, and the registration row asserts both at once.
 #
 # The verdict is the difference between the migrations directory and the applied-history rows, and
 # APPLIED means finished_at non-empty AND rolled_back_at empty — a failed or rolled-back row is a
 # distinct report, never a silent "applied". Each row here asserts a state the others cannot
 # produce, in particular the three states an earlier design folded together:
-#   AC3  probe rc=0, no such database  -> nothing pending yet   (not a warning)
-#   AC4  probe rc!=0, server unreachable -> undetermined        (not a warning, distinct wording)
-#   AC5  history table absent          -> every migration pending (a WARNING, not "undetermined")
-#   AC10 failed row beside a full set  -> a kind-B note, and the pending counter stays 0
+#   - probe rc=0, no such database  -> nothing pending yet   (not a warning)
+#   - probe rc!=0, server unreachable -> undetermined        (not a warning, distinct wording)
+#   - history table absent          -> every migration pending (a WARNING, not "undetermined")
+#   - failed row beside a full set  -> a kind-B note, and the pending counter stays 0
 #
 # NO DATABASE IS CONTACTED. Every psql invocation resolves to a recording stub placed ahead of
 # PATH; the stub reads the SQL from stdin, picks a canned answer per query kind and exits with a
-# per-scenario code. The one row that needs psql to be ABSENT (AC2) runs against a PATH rebuilt as
+# per-scenario code. The one row that needs psql to be ABSENT runs against a PATH rebuilt as
 # a symlink farm of the real one with psql omitted.
 #
 # BATS GATING NOTE (measured, bats 1.13.0 both legs — bash is the variable, not bats): @test bodies run
@@ -195,9 +195,9 @@ seed_fully_applied() {
   )"
 }
 
-# ── AC1 — branch 1: the documented opt-out reports and counts nothing ──────────────────────────
+# ── branch 1: the documented opt-out reports and counts nothing ──────────────────────────
 
-@test "AC1: GA_SKIP_DB_SETUP reports a skip note and adds no warning" {
+@test "GA_SKIP_DB_SETUP reports a skip note and adds no warning" {
   seed_fully_applied
   run_doctor_sandbox
   local base
@@ -215,9 +215,9 @@ seed_fully_applied() {
   }
 }
 
-# ── AC2 — branch 2: psql absent is a supported mode, not a finding ─────────────────────────────
+# ── branch 2: psql absent is a supported mode, not a finding ─────────────────────────────
 
-@test "AC2: no psql on PATH reports a skip note and adds no warning" {
+@test "no psql on PATH reports a skip note and adds no warning" {
   local nopsql
   nopsql="$(path_without_psql)"
   run_doctor_sandbox "${nopsql}"
@@ -243,9 +243,9 @@ seed_fully_applied() {
   }
 }
 
-# ── AC3 — branch 3: the database does not exist yet, which is not a pending migration ──────────
+# ── branch 3: the database does not exist yet, which is not a pending migration ──────────
 
-@test "AC3: an absent database reports nothing-applied-yet, not a warning" {
+@test "an absent database reports nothing-applied-yet, not a warning" {
   seed_fully_applied
   run_doctor_sandbox
   local base
@@ -264,9 +264,9 @@ seed_fully_applied() {
   }
 }
 
-# ── AC4 — branch 4: an unreachable server is undetermined, worded differently from AC3 ─────────
+# ── branch 4: an unreachable server is undetermined, worded differently from the absent database ─────────
 
-@test "AC4: a failed existence probe is undetermined and distinct from the absent-database note" {
+@test "a failed existence probe is undetermined and distinct from the absent-database note" {
   # One run per scenario: the existence probe fails first, so a history seeded after it is never
   # consulted and a second undetermined run would repeat the first exactly.
   seed_fully_applied
@@ -287,9 +287,9 @@ seed_fully_applied() {
   }
 }
 
-# ── AC5 — branch 5: an absent history table is every migration pending, and IS a warning ───────
+# ── branch 5: an absent history table is every migration pending, and IS a warning ───────
 
-@test "AC5: an absent history table warns that every migration is pending" {
+@test "an absent history table warns that every migration is pending" {
   seed_fully_applied
   run_doctor_sandbox
   local base
@@ -313,9 +313,9 @@ seed_fully_applied() {
   assert_output_has "3 pending-migration" || return 1
 }
 
-# ── AC6 — branch 6: the table exists with no rows at all — same pending set, own wording ───────
+# ── branch 6: the table exists with no rows at all — same pending set, own wording ───────
 
-@test "AC6: an empty history table warns that every migration is pending" {
+@test "an empty history table warns that every migration is pending" {
   stub_out history ''
   run_doctor_sandbox
   assert_output_has "3 migration(s) pending" || return 1
@@ -326,9 +326,9 @@ seed_fully_applied() {
   assert_output_lacks "migration_lock.toml" || return 1
 }
 
-# ── AC7 — branch 7: partial history names only what is missing; full history is green ──────────
+# ── branch 7: partial history names only what is missing; full history is green ──────────
 
-@test "AC7: a partial history names only the unapplied migrations and a full history is green" {
+@test "a partial history names only the unapplied migrations and a full history is green" {
   stub_out history "$(history_row 20260101000000_alpha 2026-01-01T00:00:00Z)"
   run_doctor_sandbox
   assert_output_has "2 migration(s) pending" || return 1
@@ -341,9 +341,9 @@ seed_fully_applied() {
   assert_output_lacks "migration(s) pending" || return 1
 }
 
-# ── AC8 — the applied predicate: unfinished and rolled-back rows are pending AND reported ──────
+# ── the applied predicate: unfinished and rolled-back rows are pending AND reported ──────
 
-@test "AC8: unfinished and rolled-back rows are not applied and are reported separately" {
+@test "unfinished and rolled-back rows are not applied and are reported separately" {
   # alpha finished cleanly; beta never finished; gamma finished and was then rolled back.
   stub_out history "$(
     history_row 20260101000000_alpha 2026-01-01T00:00:00Z
@@ -357,9 +357,9 @@ seed_fully_applied() {
   assert_output_has "20260303000000_gamma" || return 1
 }
 
-# ── AC9 — registration kind A: the counter reaches BOTH the total and the PASS breakdown ───────
+# ── registration kind A: the counter reaches BOTH the total and the PASS breakdown ───────
 
-@test "AC9: the pending counter is registered in the warning total and the PASS breakdown" {
+@test "the pending counter is registered in the warning total and the PASS breakdown" {
   seed_fully_applied
   run_doctor_sandbox
   local base
@@ -378,9 +378,9 @@ seed_fully_applied() {
   assert_output_has "2 pending-migration" || return 1
 }
 
-# ── AC10 — a failed row beside a fully-applied set is a note, never a counted pending ──────────
+# ── a failed row beside a fully-applied set is a note, never a counted pending ──────────
 
-@test "AC10: a failed history row beside a full applied set stays a note and moves no total" {
+@test "a failed history row beside a full applied set stays a note and moves no total" {
   seed_fully_applied
   run_doctor_sandbox
   local base

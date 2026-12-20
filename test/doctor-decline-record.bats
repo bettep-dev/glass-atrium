@@ -9,16 +9,16 @@
 # THREE DISTINCT VERDICT TOKENS are the point of this suite. A check that printed one line per entry
 # with no date handling would satisfy "surfaces the record" while never building the window it needs,
 # so each row below asserts a token the other two rows must NOT produce:
-#   AC1  an entry inside the window   -> FAIL, naming the record path AND a declined body, exit != 0
-#   AC2  no record at all             -> ok   (the state every CI target home is in)
-#   AC3  every entry aged out         -> note (a different token from BOTH of the above), no failure
-#   AC4  a mixed record               -> FAIL wins over note — an aged sibling never masks a live one
-#   AC5  the record path follows the PRODUCER's own derivation (AUTOAGENT_BACKUP_DIR honoured)
-#   AC6  the line grammar §15 classifies on is the one scripts/update.sh writes
-#   AC7  a truncated entry is counted as malformed, never dropped
-#   AC8-AC12  a declined body equal to its base-store entry at the release hash is a repaired note;
+#   - an entry inside the window   -> FAIL, naming the record path AND a declined body, exit != 0
+#   - no record at all             -> ok   (the state every CI target home is in)
+#   - every entry aged out         -> note (a different token from BOTH of the above), no failure
+#   - a mixed record               -> FAIL wins over note — an aged sibling never masks a live one
+#   - the record path follows the PRODUCER's own derivation (AUTOAGENT_BACKUP_DIR honoured)
+#   - the line grammar §15 classifies on is the one scripts/update.sh writes
+#   - a truncated entry is counted as malformed, never dropped
+#   - a declined body equal to its base-store entry at the release hash is a repaired note;
 #        a differing, absent or off-release base still FAILs, and a mixed record FAILs on the open body
-#   AC13-AC16  "equal" ignores only the frontmatter lines the update carry pass sanctions: a live-only
+#   - "equal" ignores only the frontmatter lines the update carry pass sanctions: a live-only
 #        `model:` pin and a base-divergent `effort:` repair; a body line or an identity key still FAILs,
 #        and a missing python3 leaves the body not comparable
 #
@@ -139,7 +139,7 @@ seed_release_anchor() {
 
 # Append one decline entry dated $1 days ago (0 = now) for the body $2, in the producer's grammar:
 # <ISO8601Z>\t<verdict>\t<repo-relative body>\tlocal-body-kept\trepair=<hint>. Hand-written because
-# the producer entry needs a genuinely conflicted merge against a full install root; AC6 pins this
+# the producer entry needs a genuinely conflicted merge against a full install root; the line-grammar row pins this
 # fixture's field order against the producer source so the two cannot drift apart silently.
 append_decline() {
   local days_ago="$1" body="$2" ts
@@ -166,9 +166,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — an in-window entry FAILs, names the record and the body, and exits non-zero ──────────
+# ── an in-window entry FAILs, names the record and the body, and exits non-zero ──────────
 
-@test "AC1: an in-window decline entry FAILs, naming the record path and a declined body" {
+@test "an in-window decline entry FAILs, naming the record path and a declined body" {
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   run_doctor_seam
   assert_output_has "FAIL : 1 agent body/bodies declined a merge" || return 1
@@ -177,7 +177,7 @@ assert_output_lacks() {
   # the prescribed remedy is a HAND repair, so the line has to carry it — a bare failure would leave
   # an operator with a verdict and no next step.
   assert_output_has "hand-repaired" || return 1
-  # a well-formed record raises no malformed-entry note (AC7's negative polarity)
+  # a well-formed record raises no malformed-entry note (the malformed-count row's negative polarity)
   assert_output_lacks "carry fewer than 3 tab-separated fields" || return 1
   [[ "${status}" -ne 0 ]] || {
     echo "doctor exited 0 despite the §15 FAIL line — output:" >&2
@@ -186,30 +186,30 @@ assert_output_lacks() {
   }
 }
 
-# ── AC2 — no record is the never-declined install, and must stay green ─────────────────────────
+# ── no record is the never-declined install, and must stay green ─────────────────────────
 
-@test "AC2: no decline record emits ok and raises no failure of its own" {
+@test "no decline record emits ok and raises no failure of its own" {
   run_doctor_seam
   assert_output_has "ok   : no agent-body merge declines recorded" || return 1
   assert_output_lacks "declined a merge in the last" || return 1
   assert_output_lacks "merge decline(s) recorded, all older than" || return 1
 }
 
-# ── AC3 — an aged entry is history: a THIRD token, and no failure ──────────────────────────────
+# ── an aged entry is history: a THIRD token, and no failure ──────────────────────────────
 
-@test "AC3: an entry older than the window emits note — not FAIL and not the absent-record ok" {
+@test "an entry older than the window emits note — not FAIL and not the absent-record ok" {
   append_decline 30 "agents/glass-atrium-dev-shell.md"
   run_doctor_seam
   assert_output_has "note : 1 agent-body merge decline(s) recorded, all older than" || return 1
-  # the token that must NOT appear: a no-parse implementation would emit AC1's line here.
+  # the token that must NOT appear: a no-parse implementation would emit the in-window FAIL line here.
   assert_output_lacks "declined a merge in the last" || return 1
   # nor may it collapse into the absent-record branch — the record IS present.
   assert_output_lacks "no agent-body merge declines recorded" || return 1
 }
 
-# ── AC4 — an aged sibling never masks a live entry ─────────────────────────────────────────────
+# ── an aged sibling never masks a live entry ─────────────────────────────────────────────
 
-@test "AC4: a record holding both an aged and a live entry FAILs on the live one" {
+@test "a record holding both an aged and a live entry FAILs on the live one" {
   append_decline 30 "agents/aged-body.md"
   append_decline 0 "agents/live-body.md"
   run_doctor_seam
@@ -219,9 +219,9 @@ assert_output_lacks() {
   assert_output_lacks "all older than" || return 1
 }
 
-# ── AC5 — the reader derives the path the way the WRITER does ──────────────────────────────────
+# ── the reader derives the path the way the WRITER does ──────────────────────────────────
 
-@test "AC5: the record is found through the producer's own AUTOAGENT_BACKUP_DIR derivation" {
+@test "the record is found through the producer's own AUTOAGENT_BACKUP_DIR derivation" {
   # A reader hardcoding a GA_ROOT sibling would report `absent` here: the record sits beside the
   # REDIRECTED backup dir, exactly where update_record_conflict_decline puts it.
   append_decline 0 "agents/redirected-body.md"
@@ -231,9 +231,9 @@ assert_output_lacks() {
   assert_output_has "agents/redirected-body.md" || return 1
 }
 
-# ── AC6 — the grammar §15 classifies on is the producer's ──────────────────────────────────────
+# ── the grammar §15 classifies on is the producer's ──────────────────────────────────────
 
-@test "AC6: the decline line grammar is the one scripts/update.sh writes" {
+@test "the decline line grammar is the one scripts/update.sh writes" {
   [[ -f "${UPDATE_SH}" ]] || skip "update.sh not found: ${UPDATE_SH}"
   # §15 reads field 1 as the ISO-8601 timestamp and field 3 as the declined body, tab-separated. Pin
   # BOTH against the producer's format string, so a field reorder there fails here instead of
@@ -249,9 +249,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC7 — a truncated entry is counted and surfaced, never silently dropped ────────────────────
+# ── a truncated entry is counted and surfaced, never silently dropped ────────────────────
 
-@test "AC7: an entry with fewer than three fields is surfaced as a malformed count" {
+@test "an entry with fewer than three fields is surfaced as a malformed count" {
   append_decline 0 "agents/live-body.md"
   # A truncated write (the updater interrupted mid-append) names no body and carries no timestamp:
   # unclassifiable, so it was dropped and the record read as if it held only the entries it could
@@ -264,13 +264,13 @@ assert_output_lacks() {
   assert_output_has "agents/live-body.md" || return 1
 }
 
-# ── AC8-AC12 — a declined body now at its release anchor is repaired, never a standing FAIL ────
+# ── a declined body now at its release anchor is repaired, never a standing FAIL ────
 # The FAIL claims divergence from the base store, so the check that falsifies it is: live body
 # equal to its base-store entry but for the frontmatter lines the update carry pass keeps, AND that
 # entry at the release hash the updater recorded. Each row varies ONE side of that conjunction;
 # GA_ROOT is this repo tree, so only the scratch state moves.
 
-@test "AC8: a declined body equal to its base entry at the release hash is a repaired note, not FAIL" {
+@test "a declined body equal to its base entry at the release hash is a repaired note, not FAIL" {
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   seed_release_anchor "agents/glass-atrium-dev-shell.md" equal base
   run_doctor_seam
@@ -279,7 +279,7 @@ assert_output_lacks() {
   assert_output_lacks "not comparable" || return 1
 }
 
-@test "AC9: a declined body differing from its base entry still FAILs" {
+@test "a declined body differing from its base entry still FAILs" {
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   seed_release_anchor "agents/glass-atrium-dev-shell.md" differs base
   run_doctor_seam
@@ -288,7 +288,7 @@ assert_output_lacks() {
   assert_output_lacks "repaired — live body matches" || return 1
 }
 
-@test "AC10: a declined body with no base entry FAILs and says why it is not comparable" {
+@test "a declined body with no base entry FAILs and says why it is not comparable" {
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   seed_release_anchor "agents/glass-atrium-dev-shell.md" absent base
   run_doctor_seam
@@ -296,7 +296,7 @@ assert_output_lacks() {
   assert_output_has "note : agents/glass-atrium-dev-shell.md not comparable — no base-store entry" || return 1
 }
 
-@test "AC11: a base entry equal to the live body but off the release hash still FAILs" {
+@test "a base entry equal to the live body but off the release hash still FAILs" {
   # a hand-synced or contaminated base: live == base proves nothing unless base is the release
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   seed_release_anchor "agents/glass-atrium-dev-shell.md" equal other
@@ -305,7 +305,7 @@ assert_output_lacks() {
   assert_output_lacks "repaired — live body matches" || return 1
 }
 
-@test "AC12: one repaired and one open body FAIL on the open body alone" {
+@test "one repaired and one open body FAIL on the open body alone" {
   append_decline 0 "agents/glass-atrium-dev-shell.md"
   append_decline 0 "agents/glass-atrium-dev-node.md"
   seed_release_anchor "agents/glass-atrium-dev-shell.md" equal base # dev-node gets no base entry
@@ -317,14 +317,14 @@ assert_output_lacks() {
   [[ "${status}" -ne 0 ]] || return 1
 }
 
-# ── AC13-AC16 — "equal" means equal but for the frontmatter lines the carry pass sanctions ─────
+# ── "equal" means equal but for the frontmatter lines the carry pass sanctions ─────
 # The update carry pass keeps a live-only `model:` pin and a live `effort:` that differs from the base,
 # so a body repaired to the release still carries them; a byte compare called that body diverged.
 
 AGENT_BASE=$'---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\n---\n\n# Agent\n\nRelease body line.\n'
 AGENT_PINNED=$'---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\nmodel: claude-test-model-1\n---\n\n# Agent\n\nRelease body line.\n'
 
-@test "AC13: a live body that adds only a model pin to its base entry is a repaired note, not FAIL" {
+@test "a live body that adds only a model pin to its base entry is a repaired note, not FAIL" {
   append_decline 0 "agents/glass-atrium-dev-a.md"
   seed_sandbox_anchor "agents/glass-atrium-dev-a.md" "${AGENT_PINNED}" "${AGENT_BASE}"
   run_doctor_sandbox
@@ -333,7 +333,7 @@ AGENT_PINNED=$'---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\nmodel: claude
   assert_output_lacks "not comparable" || return 1
 }
 
-@test "AC14: a pinned live body still FAILs when the base differs outside the sanctioned lines" {
+@test "a pinned live body still FAILs when the base differs outside the sanctioned lines" {
   local -a rows=(
     $'body line\t---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\n---\n\n# Agent\n\nHand-edited body line.\n'
     $'identity name\t---\nname: glass-atrium-dev-b\ntools: [Read, Bash]\n---\n\n# Agent\n\nRelease body line.\n'
@@ -367,7 +367,7 @@ AGENT_PINNED=$'---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\nmodel: claude
   done
 }
 
-@test "AC15: a repo body whose effort line differs from its base entry is a repaired note" {
+@test "a repo body whose effort line differs from its base entry is a repaired note" {
   local rel="agents/glass-atrium-sec-guard.md"
   grep -qx 'effort: low' -- "${GA}/${rel}" || {
     echo "fixture body ${rel} no longer carries 'effort: low' — pick another effort-bearing body" >&2
@@ -384,7 +384,7 @@ AGENT_PINNED=$'---\nname: glass-atrium-dev-a\ntools: [Read, Bash]\nmodel: claude
   assert_output_lacks "declined a merge in the last" || return 1
 }
 
-@test "AC16: with no runnable python3 a body at its anchor is not comparable and still FAILs" {
+@test "with no runnable python3 a body at its anchor is not comparable and still FAILs" {
   local stub="${WORK}/no-python-bin"
   mkdir -p -- "${stub}"
   printf '#!/bin/sh\nexit 127\n' >"${stub}/python3"
