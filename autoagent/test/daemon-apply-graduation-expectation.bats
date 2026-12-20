@@ -34,8 +34,14 @@ setup() {
     awk '/^refuse_unexpected_row\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
     awk '/^assert_expected_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
   } >"${SNIPPET}"
-  grep -q '^refuse_unexpected_row()' "${SNIPPET}" || skip "could not extract refuse_unexpected_row"
-  grep -q '^assert_expected_diff()' "${SNIPPET}" || skip "could not extract assert_expected_diff"
+  grep -q '^refuse_unexpected_row()' "${SNIPPET}" || {
+    echo "could not extract refuse_unexpected_row" >&2
+    return 1
+  }
+  grep -q '^assert_expected_diff()' "${SNIPPET}" || {
+    echo "could not extract assert_expected_diff" >&2
+    return 1
+  }
   DIFF="$(printf -- '--- a/probe.md\n+++ b/probe.md\n@@ -1 +1,2 @@\n # probe\n+- probe rule é\n')"
   DIFF_B64="$(printf '%s\n' "${DIFF}" | base64 | tr -d '\n')"
   DIFF_SHA="$(printf '%s\n' "${DIFF}" | python3 -I -S -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"

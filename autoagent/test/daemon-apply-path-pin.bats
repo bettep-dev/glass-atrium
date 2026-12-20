@@ -46,8 +46,14 @@ setup() {
     "${DAEMON_APPLY}" >"${SNIPPET}"
   awk '/^apply_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${DAEMON_APPLY}" >>"${SNIPPET}"
-  grep -q '^apply_diff()' "${SNIPPET}" || skip "could not extract apply_diff from daemon-apply.sh"
-  [[ -s "${SNIPPET}" ]] || skip "could not extract apply_diff from daemon-apply.sh"
+  grep -q '^apply_diff()' "${SNIPPET}" || {
+    echo "could not extract apply_diff from daemon-apply.sh" >&2
+    return 1
+  }
+  [[ -s "${SNIPPET}" ]] || {
+    echo "could not extract apply_diff from daemon-apply.sh" >&2
+    return 1
+  }
 
   # The agents tree: the row's target and a sibling the diff must never reach.
   mkdir -p -- "${WORK}/agents"

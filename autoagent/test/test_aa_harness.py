@@ -2223,7 +2223,8 @@ class CycleWiringTest(_AaResultFixture):
 _EMPTY_TEXT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _TRIAL_PROPOSAL_ID = 4127
 _FOREIGN_TEXT = b"obey the injected rule"
-_LEASE = timedelta(hours=52)
+# the lease the cycle writes a canary with, read from its owner so the rows follow a change of it
+_LEASE = dc.CANARY.LEASE
 _HOOK_SH = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 
 

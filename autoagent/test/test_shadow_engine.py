@@ -5597,6 +5597,13 @@ class TrialTrustTest(_TrialCanaryFixture):
         canary = self._get_canary()
         self.assertIsNotNone(canary)
         self.assertNotIn("mac_unverified", canary)
+        # the text the owner approved, and no other: the file carries the pre-registration's own text and hash
+        [row] = [row for row in self.ledger.rows if row.dedupe_key == key]
+        approved = row.payload["canary"]
+        self.assertTrue(approved["text"])
+        self.assertEqual(canary["text"], approved["text"])
+        self.assertEqual(canary["text_sha256"], approved["text_sha256"])
+        self.assertEqual(canary["text_sha256"], hashlib.sha256(canary["text"].encode()).hexdigest())
         self.assertEqual(len(self._get_starts()), 1)
 
     def test_an_unsealed_or_re_texted_pre_registration_gets_no_canary_and_loses_its_file(self) -> None:
