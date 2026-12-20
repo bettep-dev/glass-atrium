@@ -33,7 +33,7 @@ export interface TurnStats {
   turns: TurnStatsRow;
 }
 
-// Surfaces two collected-but-previously-unqueried columns:
+// Reads two columns:
 //   - stop_reason distribution → tool-only-turn counts ('no_assistant_in_turn'
 //     zero-rows) vs real LLM turns ('end_turn'), folding NULL → 'unknown'.
 //   - num_turns aggregate, restricted to num_turns > 0 so the by-design

@@ -94,7 +94,7 @@ export async function loadDetail(prisma: PrismaClient, idNumeric: number): Promi
     return undefined;
   }
 
-  // Drop rows with unrecognized enum text (defensive; see /search).
+  // Throw on unrecognized enum text (defensive; search.ts → loadSearch drops such a row instead).
   if (
     !ALLOWED_TASK_TYPES.has(row.task_type as OutcomeTaskType) ||
     !ALLOWED_RESULTS.has(row.result as OutcomeResultLiteral) ||

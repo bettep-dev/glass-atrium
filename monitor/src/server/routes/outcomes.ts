@@ -92,9 +92,6 @@ const ATTRIBUTION_DAILY_DAYS_DEFAULT = 30;
 // comparison recent enough to mean something.
 const CHANNEL_LIVENESS_DAYS_DEFAULT = 7;
 
-// DB row shapes
-
-
 // query-string types
 
 interface SearchQuerystring {
