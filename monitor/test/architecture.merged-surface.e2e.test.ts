@@ -717,7 +717,7 @@ test("AC-T18(c) the governance banner survives beside the writer alert", async (
 });
 
 /**
- * AC-T5 — the status ring attaches only to the fault daemon's bound nodes (ADR-4's fault-only rollback).
+ * The status ring attaches only to the fault daemon's bound nodes.
  * Here we measure which node lit up; the count comparison of the 3 literal tones belongs to T6 in render-structure.
  * Why a control daemon is planted too: a single fault alone can't show that the ring didn't leak outside its own node.
  */
@@ -987,7 +987,7 @@ async function waitForPartRing(partId: string, expected: string): Promise<RingPr
 	);
 }
 
-test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", async () => {
+test("a fault verdict lights that daemon's bound nodes and no others", async () => {
 	await openMap(
 		getLiveFixture({
 			daemons: [getDaemon(BOUND_DAEMON, "stale"), getDaemon(OK_DAEMON, "ok")],
@@ -1164,7 +1164,7 @@ test("AC-B2-3e a health poll with no canvas re-render repaints the zone ring", a
 });
 
 // Lock that the ring didn't push out the existing alerts — measured with a fixture where all three show at once.
-test("AC-T5 the ring displaces neither the governance banner nor the writer alert", async () => {
+test("the ring displaces neither the governance banner nor the writer alert", async () => {
 	const absentDoc = "T5_ABSENT_DOC.md";
 
 	await openMap(
