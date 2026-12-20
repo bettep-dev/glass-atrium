@@ -148,10 +148,29 @@ STUB
   chmod +x "${STUB_BIN}/createdb" "${STUB_BIN}/npm" "${STUB_BIN}/npx" "${STUB_BIN}/uname"
 }
 
+# make_engine_root — an engine root for the delegation rows: every entry of the checkout as a link,
+# except that monitor/ is a real directory whose entries are linked one by one and whose .env is
+# left out. The setup script reads .env from the monitor directory it runs in; a developer's own
+# monitor/.env would stop it at its .env checks, before the createdb the rows look at.
+make_engine_root() {
+  ENGINE_ROOT="${SANDBOX}/engine-root"
+  mkdir -p "${ENGINE_ROOT}/monitor"
+  local entry
+  for entry in "${GA}"/* "${GA}"/.[!.]*; do
+    [[ -e "${entry}" && "${entry##*/}" != monitor && "${entry##*/}" != .git ]] || continue
+    ln -s "${entry}" "${ENGINE_ROOT}/${entry##*/}"
+  done
+  for entry in "${GA}"/monitor/* "${GA}"/monitor/.[!.]*; do
+    [[ -e "${entry}" && "${entry##*/}" != .env ]] || continue
+    ln -s "${entry}" "${ENGINE_ROOT}/monitor/${entry##*/}"
+  done
+}
+
 # $1 = the engine function under test; $2 = bash statements run before it. stdin is /dev/null: the
 # recording psql stub drains stdin, and the setup script calls psql without a here-doc.
 run_delegation() {
   local fn="$1" pre="${2:-:}"
+  make_engine_root
   run env -u GA_PG_SOCKET GA_TARGET_HOME="${TARGET}" GA_DB_NAME=claude_oss_e2e \
     ATRIUM_PG_SOCKET_CANDIDATES="${SANDBOX}/seam-sock" GA_REC="${REC}" \
     PATH="${STUB_BIN}:/usr/bin:/bin" \
@@ -162,19 +181,15 @@ run_delegation() {
       DRY_RUN=false
       eval "$3"
       "$2"
-    ' _ "${GA}" "${fn}" "${pre}" </dev/null
+    ' _ "${ENGINE_ROOT}" "${fn}" "${pre}" </dev/null
 }
 
-# The setup script addressed the scratch directory, and no psql call went anywhere else. A checkout
-# that already carries a monitor/.env stops one step earlier, at the script's own .env socket check —
-# which names the handed-over directory just the same.
+# The setup script addressed the scratch directory, and no psql call went anywhere else. The engine
+# root is make_engine_root's, whose monitor/ never holds a .env, so a developer checkout and CI both
+# reach createdb.
 assert_delegation_used_scratch_socket() {
   [[ "${status}" -ne 0 ]] || return 1
-  if [[ -f "${GA}/monitor/.env" ]]; then
-    [[ "${output}" == *"GA_PG_SOCKET=${SANDBOX}/seam-sock"* ]] || return 1
-  else
-    grep -qF -- "-h ${SANDBOX}/seam-sock claude_oss_e2e" "${REC}/createdb-args" || return 1
-  fi
+  grep -qF -- "-h ${SANDBOX}/seam-sock claude_oss_e2e" "${REC}/createdb-args" || return 1
   ! grep -vF -- "-h ${SANDBOX}/seam-sock " "${REC}/psql-args" || return 1
 }
 
