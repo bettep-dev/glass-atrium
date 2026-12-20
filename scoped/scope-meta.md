@@ -28,7 +28,7 @@ glass-atrium-meta-prompt-engineer, glass-atrium-intel-planner and glass-atrium-d
 
 ## Prompt Authoring Hygiene [META]
 
-Pointer only. The rules bind META, PLANNING and REPORT alike, so they live once as a Tier-3 file: `scoped/shared-authoring-hygiene.md` → `## Authoring Hygiene`.
+Pointer only. The rules bind META, PLANNING and REPORT alike, so they live once as a Tier-3 file: `scoped/shared-authoring-hygiene.md` → `## Agent Injection Core`.
 
 ## Prompt Deliverable Team Rule [META]
 

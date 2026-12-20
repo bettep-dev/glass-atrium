@@ -15,7 +15,10 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## Delivery
 
-- The part slots deliver this file, as one index line by default and packed whole under `[hooks] scope_rules = "inline"`: `python3 hooks/lib/inject_chunk.py --audit --mode inline`, run with `GA_CHUNK_RULES_ROOT` set to the tree under test, must report `events=none`.
+- The part slots deliver this file: by default `## Agent Injection Core` in print plus an index line for the rest, the whole file under `[hooks] scope_rules = "inline"`.
+  - `python3 hooks/lib/inject_chunk.py --audit --mode inline` and `--audit --mode reference`, run with `GA_CHUNK_RULES_ROOT` set to the tree under test, must each report `events=none`.
+- **Admission test**: the core holds the mandatory sequence and the failure-count rule — what binds a defect fix whether or not the reader opens the file.
+  - The rationalization table, the red flags and the checklist stay listed: the index line sends the reader to them before a fix.
 
 ## Readers and coupled tests
 

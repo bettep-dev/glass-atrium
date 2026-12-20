@@ -94,7 +94,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   on a Linux host it is faster for calls with six or more hooks and slower for
   calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
 - A spawned agent receives its scope rules by reference by default: about
-  14,000 UTF-16 units for an implementation agent in place of about 80,000. It
+  23,000 UTF-16 units for an implementation agent in place of about 80,000,
+  with each rule file's standing duties in print and the rest listed. It
   applies at the next spawn after `glass-atrium update`, with no re-wire and no
   new session, to every `config.toml` that has no `scope_rules` key. The updater
   leaves the key as it finds it, so a file that already carries

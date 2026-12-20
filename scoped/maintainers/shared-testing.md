@@ -13,7 +13,7 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
 ## Membership
 
 - Membership is declared on the registry row (`agent-registry.json` → the agent's `rules` array) and in `rules/glass-atrium/core-compliance-matrix.md`; neither the rule file nor this note restates it.
-- Add no delivery-status claim ("nothing injects it at spawn") to either file: the body is delivered at spawn (listed for the agent to read by default, in print under inline delivery), so the claim is false and an editor could act on it.
+- Add no delivery-status claim ("nothing injects it at spawn") to either file: the body is delivered at spawn (by default `## Agent Injection Core` in print and the rest listed for the agent to read, the whole file in print under inline delivery), so the claim is false and an editor could act on it.
 
 ## Retention ledger — who reads each section
 
@@ -69,6 +69,7 @@ Corpus-maintenance companion to `scoped/shared-testing.md`: its readers, backing
   - The home-file, naming/data and per-stack H3s sit under `## Test Structure`, so `## Test Quality` stays under the 8 KB H2 shape cap.
   - `## Test Depth and Upkeep` is its own H2: depth also governs a behavior's first test, which `### Decision procedure` excludes, and a numbered lead step there would renumber steps other text cites.
   - `### Legitimate example tests` sits under it for the same byte reason; its in-file pointer is the change-detector carve-out.
+  - **Coupled-test check** sits in `## Agent Injection Core`: it fires on every change, and only the grep it demands shows whether a test reads the change — so no action announces it and the default delivery keeps it in print. Every other section fires on an action the index line names.
   - **One-off disposition** sits under that table as the last row's keep criterion, so the row and the criterion are stated once each.
   - The scope bound sits in the file lead because it governs every H2 it names.
 - **The file-lead Authoring scope bullet** exists because the home-file and fold-back rules otherwise collide with `scoped/scope-dev.md` → **Everything outside that set is surfaced, never performed**. Change the two together.

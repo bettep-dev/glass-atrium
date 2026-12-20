@@ -8,8 +8,8 @@
       "read_before": "your first design decision or design deliverable"
     },
     "scoped/scope-dev.md": {
-      "purpose": "DEV scope rules: the sprint-contract and plan-direction gates, the ambiguity gate, pre-execution verification (convention probe, pre-edit facts), the quality self-check, complexity proportionality and the modification-scope constraint",
-      "read_before": "your first edit, write or state-changing command in any implementation task"
+      "purpose": "DEV scope rules beyond the printed core: the sprint-contract and plan-direction gates, the ambiguity gate, pre-execution verification (convention probe, pre-edit facts), the quality self-check, complexity proportionality and the modification-scope constraint",
+      "read_before": "your first edit, write or state-changing command in any implementation task, or giving a plan-direction verdict"
     },
     "scoped/scope-meta.md": {
       "purpose": "META scope rules: the CQRS exception, the outcome-driven rewrite policy, DEV rule inheritance for the prompt engineer, prompt authoring hygiene and the prompt-deliverable team rule",
@@ -20,7 +20,7 @@
       "read_before": "writing or revising a plan, PRD or design document"
     },
     "scoped/scope-qa.md": {
-      "purpose": "QA scope rules for the code reviewer: the plan-direction verification gate, delegation bars, the four-dimension deliverable evaluation, the D8 visual sub-pass and regression-risk estimation; its opening lines say which QA agent each duty binds",
+      "purpose": "QA scope rules for the code reviewer beyond the printed core: the plan-direction verification gate, the four-dimension deliverable evaluation, the D8 visual sub-pass and regression-risk estimation; its opening lines say which QA agent each duty binds",
       "read_before": "giving a review verdict, scoring a deliverable or verifying a plan"
     },
     "scoped/scope-report.md": {
@@ -40,11 +40,11 @@
       "read_before": "validating, compiling or writing a wiki note"
     },
     "scoped/shared-authoring-hygiene.md": {
-      "purpose": "Authoring hygiene for prompts, agent instructions, rules, skills and documents that direct work, plus the prompt-audit overrides",
-      "read_before": "authoring or editing a prompt, rule, skill, plan or handoff document"
+      "purpose": "The prompt-audit overrides of the authoring hygiene rules: what an audit pass keeps against the prompt-audit guide",
+      "read_before": "running a prompt-audit pass or judging its override outcome"
     },
     "scoped/shared-code-structure.md": {
-      "purpose": "Code structure rules: newspaper and stepdown ordering, member ordering, the function size and complexity cap, SRP, CQS, one owner per derived fact, import direction and dependency injection",
+      "purpose": "Code structure rules beyond the printed core: newspaper and stepdown ordering, member ordering, SRP, SLAP and cohesion, and where the lookup detail lives",
       "read_before": "adding or restructuring a class, function, module or type, or reviewing one for structure"
     },
     "scoped/shared-comment-logging.md": {
@@ -52,11 +52,11 @@
       "read_before": "writing or editing a comment, docstring or log statement, or reviewing one"
     },
     "scoped/shared-design-token-consumption.md": {
-      "purpose": "Design-token consumption rules: the mandatory pre-execution gate, token lookup order, drift prevention and motion tokens",
+      "purpose": "Design-token consumption rules beyond the printed core: token lookup order, drift prevention, motion tokens and DTCG awareness",
       "read_before": "any turn that emits UI markup, styling or animation"
     },
     "scoped/shared-investigation-discipline.md": {
-      "purpose": "Investigation discipline for defects: the confirm, hypothesize, verify, then fix sequence, the two-failure escalation rule and the red flags",
+      "purpose": "Investigation discipline beyond the printed core: the common rationalizations, the red flags and the verification checklist of a defect fix",
       "read_before": "fixing a bug, resolving an error or investigating unexpected behaviour"
     },
     "scoped/shared-naming.md": {
@@ -68,11 +68,11 @@
       "read_before": "writing code that fetches, renders or processes a collection"
     },
     "scoped/shared-search-first.md": {
-      "purpose": "Search-first rules: look for an existing implementation, package or framework feature before writing new code, and the fact-ownership search before changing how a domain fact is derived",
-      "read_before": "implementing new functionality, or changing a rule, threshold, limit or computed value"
+      "purpose": "Search-first rules beyond the printed core: pattern recognition before a write (the sibling search, read and mirror steps and the inconclusive-probe rule) and the search rationalizations",
+      "read_before": "your first write or edit beside sibling files"
     },
     "scoped/shared-testing.md": {
-      "purpose": "Testing rules: what makes a test a test, the meaningless-test prohibitions, mocking rules, test structure and naming, test depth and upkeep, and the 3-tier test hierarchy",
+      "purpose": "Testing rules beyond the printed core: what makes a test a test, the meaningless-test prohibitions, mocking rules, test structure and naming, test depth, and the 3-tier test hierarchy",
       "read_before": "adding, editing, deleting or reviewing a test, or changing code a test covers"
     },
     "scoped/shared-type-safety.md": {

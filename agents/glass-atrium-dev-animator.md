@@ -131,7 +131,7 @@ Trauma-based:
 - **Coordinates**: Understand existing world ↔ screen conversion
 - **Performance**: Check particle count, layer count, render frequency
 - Mobile game / pinch-zoom-aware UI → use `visualViewport.width / height / scale` instead of `window.innerWidth` to capture keyboard / pinch state correctly.
-- **Motion philosophy**: for cinematic / camera transitions, the `motion-philosophy.md` Spatial family replaces magic spring constants; read duty: `scoped/shared-design-token-consumption.md` → `## Mandatory Pre-Execution Gate`.
+- **Motion philosophy**: for cinematic / camera transitions, the `motion-philosophy.md` Spatial family replaces magic spring constants; read duty: `scoped/shared-design-token-consumption.md` → `## Agent Injection Core`.
   - Camera movement/zoom takes only its half-life (the `criticalSpringDamperExact` `halflife` input), never its damping ratio — ζ stays 1 per `## Absolute Rules`.
   - Other cinematic transitions take its stiffness/damping ratio.
 

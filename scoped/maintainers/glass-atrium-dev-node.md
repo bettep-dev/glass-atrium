@@ -41,7 +41,7 @@ Corpus-maintenance companion. The agent never reads this file; the body holds ag
   | Comments & Logs clauses (why-only, TODO format, `console.*` ban, empty catch, log+rethrow) and the matching Red Flags | `scoped/shared-comment-logging.md` (`rules.shared`) |
   | FINAL STEP line and emit-mode table; only the no-`completion_block` fallback stays in Success Criteria | `rules/glass-atrium/core-outcome-record.md` → Completion Report Output Obligation (host) + the slot-1 emit-format block |
   | Architecture SRP, dependency injection and "Avoid over-engineering" | `scoped/shared-code-structure.md` · `scoped/scope-dev.md` → `## Complexity Proportionality` |
-  | Dependencies "Check existing before adding" | `scoped/shared-search-first.md` → `## Principles` (`rules.shared`) |
+  | Dependencies "Check existing before adding" | `scoped/shared-search-first.md` → `## Agent Injection Core` (`rules.shared`) |
   | Pre-Execution **Paths** | `GLASS_ATRIUM_GLOBAL_RULES.md` → `### Verified References` (host) |
 
 ## Decisions worth keeping

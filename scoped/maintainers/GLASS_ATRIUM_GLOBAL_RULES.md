@@ -113,7 +113,7 @@ Prose citations into charter anchors — grep each before renaming its target:
   - `agents/glass-atrium-intel-researcher.md` → `#### raw/ constraints` → **Blocked-write triage**;
   - `rules/glass-atrium/core-outcome-record.md` → `### result values`;
   - `scoped/scope-report.md` → `### Emission contract`;
-  - `scoped/shared-investigation-discipline.md` → `## Investigation Discipline [DEV+QA]`;
+  - `scoped/shared-investigation-discipline.md` → `## Agent Injection Core`;
   - `skills/glass-atrium-ops-orchestrator-role.md` → `#### Decision-phase probes` · `#### Monitoring-phase notes` → **Blocker class**;
   - `skills/glass-atrium-ops-verify-gate/SKILL.md` → `### Verification Order (halt on failure)`;
   - maintainer notes: `scoped/maintainers/core-outcome-record.md` · `scoped/maintainers/orchestrator-role.md` · `scoped/maintainers/scope-report.md` · `scoped/maintainers/shared-investigation-discipline.md`.

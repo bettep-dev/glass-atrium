@@ -13,6 +13,12 @@ Corpus-maintenance companion to that rule file. Nothing here is delivered to an 
 
 - The member set → `rules/glass-atrium/core-compliance-matrix.md` → `### Tier 3 — Cross-cutting (conditional inheritance)` → the `scoped/shared-search-first.md` row.
 
+## Delivery
+
+- The part slots deliver the rule file: by default `## Agent Injection Core` in print plus an index line for the rest, the whole file under `[hooks] scope_rules = "inline"`.
+- **Admission test**: the core holds the search duty and **Fact-ownership search** — no action of the reader's announces either, so neither can wait for the file to be opened.
+  - **Pattern recognition** stays in `## Principles`: it fires on a write beside sibling files, which the index line names as the moment to read it, and each DEV reader also holds the probe in `scoped/scope-dev.md`.
+
 ## Coupled readers — the anchors that must keep their names
 
 - No code reads a literal from the rule file's body; prose citations resolve into it by name.
