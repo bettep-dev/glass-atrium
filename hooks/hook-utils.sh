@@ -409,25 +409,40 @@ for f in sys.argv[1:]:
 # Escape a raw string for safe embedding as a JSON string value — pure-bash (Bash 3.2 ${//}),
 # no jq/python dependency, so it is safe even in the python3-absent path (hook_require_python3
 # emits an error PRECISELY when python3 is missing). Order matters: backslash FIRST, then the
-# double-quote, then the common control chars. Args: $1=raw · stdout: escaped body (no quotes).
+# double-quote, then the control chars — every one of U+0001..U+001F, which JSON allows in a string
+# only escaped. Args: $1=raw · stdout: escaped body (no quotes).
 _hook_json_escape() {
-  local s="${1}"
+  local s="${1}" code hex char
   # backslash FIRST (must precede the quote pass), then the double-quote, then common control chars.
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
   s="${s//$'\t'/\\t}"
+  # the rest of the control range, only when one is present ([:cntrl:] also holds DEL, which JSON
+  # takes raw: the loop leaves it)
+  if [[ "${s}" == *[[:cntrl:]]* ]]; then
+    for ((code = 1; code < 32; code++)); do
+      printf -v hex '%02x' "${code}"
+      printf -v char '%b' "\\x${hex}"
+      s="${s//${char}/\\u00${hex}}"
+    done
+  fi
   printf '%s' "${s}"
 }
 
-# True when $1 is a flat JSON object — {} or "key":value pairs whose values are numbers, true, false,
-# null or strings with every quote and backslash escaped. Pure bash (the jq-absent fallback uses it).
+# True when $1 is a flat JSON object as a JSON parser reads one — {} or "key":value pairs whose
+# values are numbers, true, false, null or strings. A string holds no raw quote, backslash or control
+# character, and a backslash opens only a JSON escape (\" \\ \/ \b \f \n \r \t \uXXXX); a number has no
+# leading zero; the space between tokens is JSON's own four characters. Exponent numbers and nested
+# values are valid JSON this refuses: the caller wraps what it cannot check.
+# Pure bash (the jq-absent fallback uses it).
 _hook_ctx_is_flat_object() {
-  local str='"([^"\\[:cntrl:]]|\\.)*"'
-  local val="(${str}|-?[0-9]+(\.[0-9]+)?|true|false|null)"
-  local pair="${str}[[:space:]]*:[[:space:]]*${val}"
-  local re="^\{[[:space:]]*(${pair}([[:space:]]*,[[:space:]]*${pair})*)?[[:space:]]*\}$"
+  local ws=$'[ \t\n\r]*'
+  local str='"([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+  local val="(${str}|-?(0|[1-9][0-9]*)(\.[0-9]+)?|true|false|null)"
+  local pair="${str}${ws}:${ws}${val}"
+  local re="^\{${ws}(${pair}(${ws},${ws}${pair})*)?${ws}\}$"
   [[ "${1}" =~ ${re} ]]
 }
 
