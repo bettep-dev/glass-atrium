@@ -450,15 +450,22 @@ _hook_ctx_is_flat_object() {
 # Args: $1=error_code $2=severity $3=message
 #       $4=suggestion (optional) $5=context_json (optional, default "{}")
 # DF-21: message/suggestion are free text — a raw printf %s embed of a value carrying a " or \
-# produced MALFORMED JSON. Build via jq (full JSON-correct escaping + validates ctx as a JSON
-# fragment); on jq absent (or a jq parse failure) fall back to the pure-bash escaper so the object
-# stays valid. ctx is a caller-supplied JSON fragment → --argjson (parsed, not re-quoted); an
-# unparseable ctx degrades to {} rather than dropping the whole error. Without jq a non-empty ctx is
-# carried as an escaped string under context.raw (see the fallback below).
+# produced MALFORMED JSON. Build via jq (full JSON-correct escaping); on jq absent, or a jq that
+# cannot build the line (too old for --args, an argument past the exec limit), fall back to the
+# pure-bash escaper so the object stays valid.
+# The context is checked here, at run time, for every caller: it is carried as given only when it is
+# a JSON object. A fifth argument that is anything else is kept as text under context.raw, and a
+# call with more than five arguments (one written for another signature, whose fields are then
+# shifted) keeps its fifth under context.raw and the rest under context.extra_arguments — nothing a
+# caller passed is dropped, and a shifted call shows in its own error line.
 # Returns 0 whatever the write did: the caller's exit code comes from its path (_hook_emit_line).
 hook_emit_error() {
   local hook_name code="${1}" severity="${2}" message="${3}"
   local suggestion="${4:-}" ctx="${5:-"{}"}"
+  local -a extra=()
+  if (($# > 5)); then
+    extra=("${@:6}")
+  fi
   # ${0} = executed-hook identity at any call depth (hooks are executed, never sourced).
   # A fixed BASH_SOURCE index misnames wrapper-path callers (emit_error / hook_require_python3) as the library; bash 3.2 has no negative index.
   hook_name="$(basename "${0}" .sh)"
@@ -466,20 +473,19 @@ hook_emit_error() {
     local _json
     if _json="$(jq -cn \
       --arg hook "${hook_name}" --arg code "${code}" --arg severity "${severity}" \
-      --arg message "${message}" --arg suggestion "${suggestion}" --argjson context "${ctx}" \
-      '{hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:$context}' 2>/dev/null)"; then
-      _hook_emit_line "${_json}"
-      return 0
-    fi
-    if _json="$(jq -cn \
-      --arg hook "${hook_name}" --arg code "${code}" --arg severity "${severity}" \
-      --arg message "${message}" --arg suggestion "${suggestion}" \
-      '{hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:{}}' 2>/dev/null)"; then
+      --arg message "${message}" --arg suggestion "${suggestion}" --arg raw "${ctx}" \
+      '($raw | try fromjson catch null) as $parsed
+       | ($ARGS.positional | length) as $extra
+       | (if $extra == 0 and ($parsed | type) == "object" then $parsed
+          elif $extra == 0 then {raw: $raw}
+          else {raw: $raw, extra_arguments: $ARGS.positional} end) as $context
+       | {hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:$context}' \
+      --args ${extra[@]+"${extra[@]}"} 2>/dev/null)"; then
       _hook_emit_line "${_json}"
       return 0
     fi
   fi
-  local e_hook e_code e_sev e_msg e_sug line
+  local e_hook e_code e_sev e_msg e_sug e_ctx line item
   e_hook="$(_hook_json_escape "${hook_name}")"
   e_code="$(_hook_json_escape "${code}")"
   e_sev="$(_hook_json_escape "${severity}")"
@@ -490,9 +496,19 @@ hook_emit_error() {
   # from a value with a bare quote in it, would close the object early and add or override top-level
   # keys (a later duplicate "severity" wins in most readers); it is kept as an escaped string under
   # context.raw instead, so the line is always valid JSON with one set of top-level keys.
-  local e_ctx="${ctx}"
+  local is_flat=0
   # shellcheck disable=SC2310  # a predicate — its status 1 is the wrap branch
-  if ! _hook_ctx_is_flat_object "${ctx}"; then
+  if _hook_ctx_is_flat_object "${ctx}"; then
+    is_flat=1
+  fi
+  e_ctx="${ctx}"
+  if ((${#extra[@]} > 0)); then
+    e_ctx="{\"raw\":\"$(_hook_json_escape "${ctx}")\",\"extra_arguments\":["
+    for item in "${extra[@]}"; do
+      e_ctx+="\"$(_hook_json_escape "${item}")\","
+    done
+    e_ctx="${e_ctx%,}]}"
+  elif ((is_flat == 0)); then
     e_ctx="{\"raw\":\"$(_hook_json_escape "${ctx}")\"}"
   fi
   printf -v line '{"hook":"%s","error_code":"%s","severity":"%s","message":"%s","suggestion":"%s","context":%s}' \
@@ -779,11 +795,10 @@ hook_get_live_child_count() {
   printf '%s\n' "${count}"
 }
 
-# English-only alias for hooks using the 5-param emit_error signature → hook_emit_error.
+# Alias of hook_emit_error. Every argument is passed on, so a call with more than five reaches the
+# check there.
 emit_error() {
-  local code="${1}" severity="${2}" message="${3}"
-  local suggestion="${4:-}" ctx="${5:-"{}"}"
-  hook_emit_error "${code}" "${severity}" "${message}" "${suggestion}" "${ctx}"
+  hook_emit_error "$@"
 }
 
 # Model-facing advisory channel. Claude never sees stderr from a hook that exits 0, so an advisory that
