@@ -10,6 +10,8 @@
 #   over unless the transcript opens on it; no turn start within the cap is no turn
 # - an entry whose message is no object is passed over
 # - an unknown subcommand exits non-zero
+# - an address and a host block are taken out by their exact shapes, and a long message of either kind of text
+#   is read in time that grows with its length
 
 # shellcheck disable=SC2154  # BATS_TEST_DIRNAME is set by bats before the file loads
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
@@ -21,6 +23,9 @@ OUTPUT_KEYS='["bytes_read","entry","prose","reason","status","truncated"]'
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/turn-transcript.bash
 source "${BATS_TEST_DIRNAME}/lib/turn-transcript.bash"
+# run_with_deadline: stock macOS ships no timeout binary, so the row that must not wait uses the hooks' own.
+# shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
 
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
@@ -128,6 +133,87 @@ assert_rows() {
     'url-only|found|user|이 로그 좀 봐줘' \
     'paste-dominated|found|user|왜 실패했는지 원인 찾아줘' \
     'identifiers-only|found|user|hooks/lib/reply_language.py?'
+}
+
+@test "an address is taken out from its scheme to the next white space, and a look-alike stays" {
+  # Row shape: text|prose. The scheme starts with a letter at a word start; what is before it stays.
+  local -a rows=(
+    'see https://example.com/a?b=1 please|see please'
+    'see git+ssh://host/repo.git now|see now'
+    'see x.y-z://t now|see now'
+    'see _a://b now|see _a://b now'
+    'see 9a://b now|see 9a://b now'
+    'see +a://b now|see + now'
+    'see a.9://b now|see now'
+    'see a:// b now|see a:// b now'
+    'see ://b now|see ://b now'
+    'see 한a://b now|see 한a://b now'
+    'see a://b://c now|see now'
+    'see http://a and ftp://b both|see and both'
+  )
+  local row text want
+  for row in "${rows[@]}"; do
+    text="${row%%|*}"
+    want="${row#*|}"
+    write_human_transcript "${RL_TMP}/address.jsonl" "${text}"
+    run python3 "${LIB}" transcript "${RL_TMP}/address.jsonl"
+    [[ "${status}" -eq 0 && "$(get_found)" == "found|user|${want}" ]] || {
+      echo "[${text}] gave: $(get_found)"
+      return 1
+    }
+  done
+}
+
+@test "a host block is taken out from its opening tag to the first closing tag of the same name" {
+  local -a rows=(
+    'before <pasted_content>pasted</pasted_content> after|before after'
+    'before <pasted_content id="1">a > b</pasted_content x> after|before after'
+    'before <pasted_content a="x>y">z</pasted_content> after|before after'
+    'before <command-name>/x</command-name><command-message>m</command-message> after|before after'
+    'before <pasted_content>one</pasted_content> mid <pasted_content>two</pasted_content> after|before mid after'
+    'before <pasted_content>never closed, after|before never closed, after'
+    'before <pasted_content>a</command-name> after|before a after'
+    'before <pasted_contents>kept</pasted_contents> after|before kept after'
+    'before <pasted_content>a</pasted_contentX> after|before after'
+    'before <command-name>x <pasted_content>y</pasted_content> z|before x z'
+  )
+  local row text want
+  for row in "${rows[@]}"; do
+    text="${row%%|*}"
+    want="${row#*|}"
+    write_human_transcript "${RL_TMP}/block.jsonl" "${text}"
+    run python3 "${LIB}" transcript "${RL_TMP}/block.jsonl"
+    [[ "${status}" -eq 0 && "$(get_found)" == "found|user|${want}" ]] || {
+      echo "[${text}] gave: $(get_found)"
+      return 1
+    }
+  done
+}
+
+@test "a 400 KB message of scheme characters or of opening tags is read without a wait" {
+  # Each unit made the old patterns retry from every word start or every opening tag: 160 KB took
+  # over fifteen seconds. The prose that follows the run is still found.
+  local unit
+  for unit in 'a+' 'a.b' '<pasted_content>' '<command-name ' '://'; do
+    python3 -I -S - "${RL_TMP}/long.jsonl" "${unit}" <<'PY'
+import json, sys
+path, unit = sys.argv[1], sys.argv[2]
+size = 400000
+text = (unit * (size // len(unit) + 1))[:size] + " 그리고 이건 한국어로 답해줘"
+with open(path, "w", encoding="utf-8") as fh:
+    entry = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+    fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+PY
+    run run_with_deadline 30 env REPLY_LANG_WINDOW_BYTES=2097152 python3 "${LIB}" transcript "${RL_TMP}/long.jsonl"
+    [[ "${status}" -ne 124 ]] || {
+      echo "[${unit}] still running after 30 s"
+      return 1
+    }
+    [[ "${status}" -eq 0 && "$(jq -r .status <<<"${output}")" == "found" ]] || {
+      echo "[${unit}] exit ${status}: ${output:0:200}"
+      return 1
+    }
+  done
 }
 
 @test "a human entry beyond the first read block is still found by the later blocks" {
