@@ -24,12 +24,29 @@
 
 # External installer sources — one place, so the consent summary, the step notes and the
 # installers below always name the same thing. Homebrew's installer has no versioned
-# releases to pin (its documented entry point is the HEAD script), so it is named and
-# fetched as-is. The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
+# releases, so it is pinned to one commit of the Homebrew/install repository and to the
+# sha256 of install.sh at that commit: ga_homebrew_install runs the download only when its
+# digest is the one recorded here. To move the pin, pick a commit of that repository, read
+# install.sh at it, and set both values together:
+#   curl -fsSL https://raw.githubusercontent.com/Homebrew/install/<commit>/install.sh | shasum -a 256
+# The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
 # bump the default deliberately); both the native installer and the npm fallback install
 # that exact version. The plugin marketplace is a GitHub repository added by `claude plugin`.
-GA_HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
-GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+#
+# The sources are plain assignments, so a value inherited from the environment is overwritten
+# here, and readonly, so nothing sourced or run in this shell later moves them. The subshell
+# `unset` fails only for a name that is already readonly: a second source of this file in one
+# shell keeps the first source's constants and does not stop on the assignment.
+if (unset -v GA_HOMEBREW_INSTALL_URL) 2>/dev/null; then
+  GA_HOMEBREW_INSTALL_COMMIT="6e00322e1cb8d4a9f048a35857771ab8a3f4eb00"
+  GA_HOMEBREW_INSTALL_SHA256="1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b"
+  GA_HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/${GA_HOMEBREW_INSTALL_COMMIT}/install.sh"
+  readonly GA_HOMEBREW_INSTALL_COMMIT GA_HOMEBREW_INSTALL_SHA256 GA_HOMEBREW_INSTALL_URL
+fi
+if (unset -v GA_CLAUDE_INSTALL_URL) 2>/dev/null; then
+  GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+  readonly GA_CLAUDE_INSTALL_URL
+fi
 GA_CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
 : "${GA_CLAUDE_CLI_VERSION:=2.1.332}"
 GA_PLUGIN_MARKETPLACE_REPO="anthropics/claude-plugins-official"
@@ -172,36 +189,66 @@ ga_detect_homebrew() {
   fi
 }
 
-# ga_homebrew_install — install Homebrew IN-PROCESS via the official one-liner. The $(curl ...)
-# substitution MUST expand in THIS shell (so the installer RUNS): the entry point's word-split
+# ga_sha256_stdin — print the sha256 hex digest of stdin (shasum, else sha256sum; the order
+# scripts/generate-manifest.sh uses). Returns 1, printing nothing, when neither tool is here or
+# the tool fails: the caller then has no digest and must not go on as if it matched.
+ga_sha256_stdin() {
+  local out
+  if command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256)" || return 1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum)" || return 1
+  else
+    return 1
+  fi
+  [[ -n "${out%% *}" ]] || return 1
+  printf '%s\n' "${out%% *}"
+}
+
+# ga_homebrew_install — install Homebrew IN-PROCESS via the official installer. The download
+# MUST expand in THIS shell (so the installer RUNS): the entry point's word-split
 # argv runner (preflight_run_cmd word-splits WITHOUT eval, execs "$@") cannot express a command
 # substitution — an emitted `/bin/bash -c "$(curl …)"` STRING splits into a broken argv, so housing
 # it in a real fn is the only word-split-safe form (same pattern as ga_claude_install / ga_pg_ensure_role).
 # NONINTERACTIVE=1 (consented preflight) drops the installer's RETURN pause; its LIVE sudo prompt is
 # kept OFF the framed install-capture path so it stays visible.
-# Source: the Homebrew project's documented installer (GA_HOMEBREW_INSTALL_URL, the HEAD script —
-# Homebrew publishes no versioned installer to pin). The script is downloaded first and only run
-# when the download succeeded and is non-empty, so a failed fetch fails the step instead of
-# running `bash -c ""` (which exits 0).
+# Source: install.sh of the Homebrew/install repository at one commit (GA_HOMEBREW_INSTALL_URL).
+# The script is downloaded first and run only when the download succeeded, is non-empty and has
+# the sha256 recorded for that commit (GA_HOMEBREW_INSTALL_SHA256). A failed fetch, another
+# script under the same address and a machine with no sha256 tool all fail the step; nothing
+# that was not checked is run.
 ga_homebrew_install() {
-  local script
+  local script digest
   ga_fetch_note "the Homebrew installer script" "${GA_HOMEBREW_INSTALL_URL}"
-  # real execution: the $(curl ...) is expanded in THIS shell, not emitted as text.
-  script="$(curl -fsSL "${GA_HOMEBREW_INSTALL_URL}")" || {
+  # real execution: the $(curl ...) is expanded in THIS shell, not emitted as text. The trailing
+  # x keeps the download's own last newline through the substitution (which drops trailing
+  # newlines), so the digest below is the digest of the file as served.
+  script="$(curl -fsSL "${GA_HOMEBREW_INSTALL_URL}" && printf x)" || {
     printf 'Homebrew installer download failed: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
     return 1
   }
+  script="${script%x}"
   [[ -n "${script}" ]] || {
     printf 'Homebrew installer download was empty: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
     return 1
   }
+  digest="$(printf '%s' "${script}" | ga_sha256_stdin)" || {
+    printf 'Homebrew installer not run: no shasum or sha256sum here to check it against its recorded sha256\n' >&2
+    return 1
+  }
+  if [[ "${digest}" != "${GA_HOMEBREW_INSTALL_SHA256}" ]]; then
+    printf 'Homebrew installer not run: the download from %s has sha256 %s, not the %s recorded for that commit\n' \
+      "${GA_HOMEBREW_INSTALL_URL}" "${digest}" "${GA_HOMEBREW_INSTALL_SHA256}" >&2
+    return 1
+  fi
   /bin/bash -c "${script}"
 }
 
 # ga_label_homebrew_install / ga_label_claude_cli_install — the human-readable consent-summary
 # lines for the two in-process installers, naming what is fetched and from where.
 ga_label_homebrew_install() {
-  printf 'Homebrew (installer script from %s, not version-pinned)\n' "${GA_HOMEBREW_INSTALL_URL}"
+  printf 'Homebrew (installer script from %s, run only when its sha256 is the one recorded for that commit)\n' \
+    "${GA_HOMEBREW_INSTALL_URL}"
 }
 ga_label_claude_cli_install() {
   printf 'claude CLI %s (native installer from %s; npm fallback %s@%s)\n' \

@@ -481,6 +481,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The installer takes Homebrew's install script from one fixed commit of the
+  Homebrew/install repository, not from its moving `HEAD`, and runs it only
+  when the download has the sha256 recorded for that commit. A different
+  script under that address, and a machine with no `shasum` or `sha256sum` to
+  check it, stop the Homebrew step. The addresses the installer downloads
+  from can no longer be changed after `lib/ga-deps.sh` is loaded.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
