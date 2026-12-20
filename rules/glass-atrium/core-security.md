@@ -49,7 +49,7 @@ Applies to all agents, alongside each agent's own security rules.
     - every caller, subagents included: the `settings.json` and `settings.local.json` of a `.claude` directory (the user's or a project's) and of the directory `CLAUDE_CONFIG_DIR` names, the project-tools trust file, the approval-lookup port pin and the integrity verdict directory;
     - a direct orchestrator write: `~/.claude/hooks/`, the `hooks/` of the directory `CLAUDE_CONFIG_DIR` names and `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}/` — a subagent may maintain them;
     - override: `GA_ALLOW_HARNESS_WRITES=1` in the environment Claude Code was started with lifts both, and a project's settings `env` cannot set it.
-  - Blocked — `hooks/block-owner-impersonation.sh`, on an agent's Bash call that speaks as the owner: a call to the monitor's owner routes, a command that names the port pin or the integrity verdict, and `autoagent/daemon-apply.sh` run with the operator actor.
+  - Blocked — `hooks/block-owner-impersonation.sh`, on an agent's Bash call that speaks as the owner: a call to the monitor's owner routes, a command that names the port pin, the integrity verdict or the project-tools trust list, and `autoagent/daemon-apply.sh` run with the operator actor.
   - Not blocked, for any caller: every other install path (agent bodies, skills, `autoagent/`, `monitor/`) and any other write made through Bash.
   - Not being blocked authorizes nothing: the approval rules above bind every caller.
   - Detector: `lib/ga-doctor.sh` → `get_integrity_drift` compares the install with its release.
