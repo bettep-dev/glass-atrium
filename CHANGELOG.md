@@ -272,6 +272,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The scope-drift advisory no longer picks a list when a plan carries more
+  than one Target Files list: an HTML plan with two sections of the id (the
+  last one used to win) or an md plan with the heading twice (the lists used
+  to be joined, or the second dropped) gets a note that the plan comparison
+  did not run and why, as an HTML list with a nested section now does too.
+  An entity in an HTML list is decoded once.
 - The output check for system-instruction phrases reads the whole tool output,
   where it read the first 2000 characters, and an output that holds half of a
   surrogate pair no longer stops the hook before the check.

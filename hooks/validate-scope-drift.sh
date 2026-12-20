@@ -68,6 +68,15 @@ emit_scope_drift() {
   hook_add_advisory "[validate-scope-drift] SCOPE-070: ${1}. ${2}. Non-blocking."
 }
 
+# The plan's Target Files list could not be read as ONE list (extractor status 3). Neither "no list"
+# (silence) nor a drift verdict against a guessed list: say the comparison did not run, and why.
+# Args: $1=what carries the list (e.g. "plan #12", "the plan file")
+note_plan_list_unread() {
+  local note="[validate-scope-drift] plan comparison did not run for this edit: ${1} does not carry exactly one flat Target Files list (more than one list, or a section nested inside it). Fix the plan so it carries one. Advisory only."
+  (printf '%s\n' "${note}") >&2 || true
+  hook_add_advisory "${note}"
+}
+
 # Shared drift decision — match file_path against the resolved target list; on no-match emit the
 # SCOPE-070 advisory (exit 0, non-blocking). Called by BOTH the live-resolution and cache-hit
 # branches so the verdict is identical by construction, independent of where the list came from.
@@ -349,17 +358,27 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   PLAN_FORMAT="$(printf '%s' "${PLAN_DOC_JSON}" | jq -r '.format // empty' 2>/dev/null || true)"
 
   # 3. Parser chosen by format, never by trying both: an md plan quoting the HTML contract example
-  #    would bind its placeholder paths. An html parse anomaly (rc 3) reads as no list — this
-  #    hook is advisory; the delegation gate is the one that fails closed on it.
+  #    would bind its placeholder paths. A parse anomaly (rc 3: more than one list, or a nested
+  #    section) is not a list and not silence: the comparison is reported as not run, uncached.
   ALLOWED_FILES=""
+  PLAN_LIST_RC=0
   case "${PLAN_FORMAT}" in
     html)
-      # shellcheck disable=SC2310  # the anomaly status is answered by the empty-list fail-open below
-      ALLOWED_FILES="$(extract_target_files_section "${PLAN_BODY}" 2>/dev/null)" || ALLOWED_FILES=""
+      # shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+      ALLOWED_FILES="$(extract_target_files_section "${PLAN_BODY}" 2>/dev/null)" || PLAN_LIST_RC=$?
       ;;
-    md) ALLOWED_FILES="$(extract_target_files_heading "${PLAN_BODY}")" ;;
+    md)
+      # shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+      ALLOWED_FILES="$(extract_target_files_heading "${PLAN_BODY}" 2>/dev/null)" || PLAN_LIST_RC=$?
+      ;;
     *) exit 0 ;;
   esac
+  if ((PLAN_LIST_RC == 3)); then
+    note_plan_list_unread "plan #${PLAN_ID}"
+    exit 0
+  fi
+  # Any other extractor failure → fail-open, as a list that is absent.
+  ((PLAN_LIST_RC == 0)) || ALLOWED_FILES=""
 
   # List absent / extraction failure → fail-open. A suspect list is absorbed by the match loop.
   [[ -z "${ALLOWED_FILES}" ]] && exit 0
@@ -391,7 +410,14 @@ if ! PLAN_CONTENT=$(cat "${PLAN_FILE}" 2>/dev/null) || [[ -z "${PLAN_CONTENT}" ]
   exit 0
 fi
 
-ALLOWED_FILES="$(extract_target_files_heading "${PLAN_CONTENT}")"
+PLAN_LIST_RC=0
+# shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+ALLOWED_FILES="$(extract_target_files_heading "${PLAN_CONTENT}" 2>/dev/null)" || PLAN_LIST_RC=$?
+if ((PLAN_LIST_RC == 3)); then
+  note_plan_list_unread "the plan file"
+  exit 0
+fi
+((PLAN_LIST_RC == 0)) || ALLOWED_FILES=""
 
 # No target-files section → pass.
 [[ -z "${ALLOWED_FILES}" ]] && exit 0

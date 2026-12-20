@@ -39,3 +39,23 @@ run_payload() {
     [[ -z "${output}" ]] || { echo "payload [${payload}] printed: ${output}"; return 1; }
   done
 }
+
+# The PLAN_FILE leg reads the same one-list rule as the monitor leg.
+@test "a plan file with the Target Files heading twice: the comparison is reported as not run" {
+  printf '%s\n' '# Plan' '## Target Files' '- docs/only-this.md' '## Notes' '- n' \
+    '## Target Files' '- docs/and-this.md' >"${PLAN}"
+  run env HOME="${WORK}" GA_DATA_ROOT="${WORK}/.glass-atrium" PLAN_FILE="${PLAN}" \
+    bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ '{"tool_input":{"file_path":"/work/repo/src/elsewhere.ts"}}' "${HOOK}"
+  [[ "${status}" -eq 0 ]] || { echo "exit ${status}: ${output}"; return 1; }
+  [[ "${output}" != *SCOPE-070* ]] || { echo "a verdict from two lists: ${output}"; return 1; }
+  [[ "${output}" == *"plan comparison did not run"* && "${output}" == *"the plan file"* ]] \
+    || { echo "no did-not-run note: ${output}"; return 1; }
+}
+
+@test "a plan file with one Target Files heading still gives the drift verdict (control)" {
+  run env HOME="${WORK}" GA_DATA_ROOT="${WORK}/.glass-atrium" PLAN_FILE="${PLAN}" \
+    bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ '{"tool_input":{"file_path":"/work/repo/src/elsewhere.ts"}}' "${HOOK}"
+  [[ "${status}" -eq 0 ]] || { echo "exit ${status}: ${output}"; return 1; }
+  [[ "${output}" == *SCOPE-070* ]] || { echo "no verdict: ${output}"; return 1; }
+  [[ "${output}" != *"plan comparison did not run"* ]] || return 1
+}
