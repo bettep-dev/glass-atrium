@@ -392,6 +392,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The commit guard reads a quoted global-option argument whole, so a path or
+  value with a space in it no longer hides the subcommand behind it, and it
+  refuses a command that defines a git alias inline (`GIT-007`).
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the
