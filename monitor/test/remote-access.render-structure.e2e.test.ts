@@ -3,7 +3,7 @@
 // every open step fitting the owner's window, and the device table on the card's inline column.
 //
 // Runner: npx tsx --test test/remote-access.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify answering the Mac-only reads below; every act is recorded, never performed.
 
 import test, { after, before, describe } from "node:test";

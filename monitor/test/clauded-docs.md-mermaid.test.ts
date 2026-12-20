@@ -132,7 +132,7 @@ function serverDiagramCount(body: string): number {
 function convertMdBody(body: string): string {
   const rawHtml = marked.parse(body, { gfm: true, breaks: false }) as string;
   // The contract the conversion branch is written against. The shipped viewer loads
-  // marked@13 from a CDN and this process resolves the installed copy, so pinning the
+  // its repository copy of marked and this process resolves the installed copy, so pinning the
   // shape here is what makes the version gap visible: a marked whose fence output stopped
   // being `<pre><code class="language-xxx">` fails on this line, naming the cause, instead
   // of surfacing later as a mystery zero-node render.
@@ -452,9 +452,9 @@ test("the diagram container survives the viewer's sanitizer with its source inta
   // branch could be correct and the viewer still show nothing.
   //
   // RESIDUAL, stated rather than implied: the React.createElement mount after the
-  // sanitizer is NOT exercised here. The shipped viewer runs React 18.3.1 from a
-  // CDN (public/index.html) and the installed copy is React 19 with no UMD build,
-  // so an offline page cannot mount the React that ships — asserting against a
+  // sanitizer is NOT exercised here. The shipped viewer runs the repository copy of React 18.3.1
+  // (public/index.html) and the installed copy is React 19 with no UMD build,
+  // so this process cannot mount the React that ships — asserting against a
   // different React would be a claim about code no reader runs. The sanitizer is
   // where the risk is; React cannot drop a className off a parsed node.
   const converted = convertMdBody(MD_BODY);

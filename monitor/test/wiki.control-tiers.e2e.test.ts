@@ -34,7 +34,7 @@ const SCREEN_CSS = findNodes(renderScreen((wikiScreen.ScreenWiki as Component)({
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight and utilities from its CDN; these are the rules the measured geometry depends on, at their shipped values.
+// The app takes Tailwind preflight and utilities from its built stylesheet (styles/tailwind.css); these are the rules the measured geometry depends on, at their shipped values.
 // Spacing comes from the role-key utilities, emitted by the shared shim from the shipped config.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif; }

@@ -23,7 +23,7 @@ const TYPE_SCALE_CSS = findNodes(renderScreen((ui.UI as { TypeScaleStyle: (props
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight from its CDN; these are the preflight rules the measured geometry depends on — the block svg
+// The app takes Tailwind preflight from its built stylesheet (styles/tailwind.css); these are the preflight rules the measured geometry depends on — the block svg
 // is the cause of the icon-over-label defect, so the fixture has to carry it for the test to mean anything.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; }

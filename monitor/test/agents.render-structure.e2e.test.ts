@@ -3,7 +3,7 @@
 // task-type matrix fitting its card at 1440, and the ring after a keyboard Retry.
 //
 // Runner: npx tsx --test test/agents.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the row payloads below; every other /api read answers empty.
 
 import test, { after, before, describe } from "node:test";

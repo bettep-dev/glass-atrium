@@ -2,7 +2,7 @@
 // render cannot hold — whether a block's title, share and status hold one line.
 //
 // Runner: npx tsx --test test/outcomes.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the cross-analysis payload below; every other /api read answers empty.
 
 import test, { after, before, describe } from "node:test";

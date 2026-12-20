@@ -65,7 +65,7 @@ test("no rule or wiring of the retired interactive legend survives in the screen
 
 // This rule lives in the **same inline <style> block** as the legend rules, so removing the legend could easily take it along.
 // The JS-side second safeguard (svgEl.style.maxWidth) sits after `if (!window.svgPanZoom) return;`
-// and evaporates on CDN failure, so this CSS is the only always-on safeguard against mermaid's inline max-width stamp.
+// and evaporates when that script fails to load, so this CSS is the only always-on safeguard against mermaid's inline max-width stamp.
 // A green-to-green regression lock, not an AC.
 test("the canvas svg width override survives legend excision", () => {
   // scoped to the diagram host's svg → the zoom controls' icons keep their own size
