@@ -37,9 +37,11 @@ gate_body() {
   [[ -n "${body}" ]]
   # precondition (pre-existing-listener) curl + the poll curl are BOTH bounded.
   [[ "$(grep -c -- '--connect-timeout 2 --max-time 5' <<<"${body}")" -eq 2 ]]
-  # both curl invocations (precondition + poll) exist — each `curl -s` keyword on its own line,
-  # so the bounded count above (2) covers every curl the gate issues (no unbounded one survives).
-  [[ "$(grep -c 'curl -s' <<<"${body}")" -eq 2 ]]
+  # both curl invocations (precondition + poll) exist — each on its own line, so the bounded count
+  # above (2) covers every curl the gate issues (no unbounded one survives). Both are loopback
+  # requests: `-q` first and `--noproxy '*'`, and no curl call in the gate starts any other way.
+  [[ "$(grep -c "curl -q --noproxy '\*' -s" <<<"${body}")" -eq 2 ]]
+  [[ "$(grep -cE '(^|[^[:alnum:]_])curl -[^q]' <<<"${body}")" -eq 0 ]]
 }
 
 # === STEP 5 — the db-field gate + its distinct loud-fail ================================

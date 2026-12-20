@@ -272,6 +272,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The installer's monitor health gate, the doctor's recording-channel read and
+  the launchd restore poll reach the monitor in a shell that names a proxy or
+  has a curl config file: these loopback requests read no config file and go
+  through no proxy. Behind a proxy the gate used to read "no 200" from a
+  healthy monitor and the doctor reported it as not answering.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used

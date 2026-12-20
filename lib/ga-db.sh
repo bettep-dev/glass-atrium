@@ -375,7 +375,11 @@ bootstrap_health_gate() {
 
   # precondition (loud-fail): a pre-existing listener on the gate's own port (e.g. an already-loaded
   # launchd monitor) would answer curl 200 from the STALE instance, masking the freshly-built dist/ — refuse.
-  if curl -s -o /dev/null --fail --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
+  # -q first and --noproxy '*' on every probe below: the health route is on this machine, so the probe
+  # reads no curl config file and goes through no proxy the environment names (curl sends 127.0.0.1
+  # to one unless told otherwise — a proxied shell would see "no 200" from a healthy monitor, or a
+  # 200 the proxy made up).
+  if curl -q --noproxy '*' -s -o /dev/null --fail --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
     die "port ${port} already serving /api/health (launchd monitor up?) — stop it (launchctl bootout gui/${UID}/com.glass-atrium.monitor) before the bootstrap gate, else the gate validates the stale instance, not the rebuilt dist/"
   fi
 
@@ -403,7 +407,7 @@ bootstrap_health_gate() {
   # bound each probe so a still-booting monitor cannot wedge the poll.
   local http_code="" body="" resp="" elapsed=0
   while [[ "${elapsed}" -lt "${BOOTSTRAP_HEALTH_WINDOW_SECS}" ]]; do
-    resp="$(curl -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
+    resp="$(curl -q --noproxy '*' -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
       "http://127.0.0.1:${port}/api/health" 2>/dev/null || true)"
     http_code="$(printf '%s\n' "${resp}" | tail -n1)"
     body="$(printf '%s\n' "${resp}" | sed '$d')"
