@@ -420,6 +420,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page labels a dated time with the display zone's own abbreviation
   (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
   machine.
+- Approving a proposal with `GA_DATA_ROOT` set to a relative path is refused
+  with that cause named, by the monitor (HTTP 500 `apply_error`) and by
+  `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
+  each resolved the path against its own working directory and the approve
+  ended in a refusal that named no cause.
 
 ### Fixed
 
