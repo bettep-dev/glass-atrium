@@ -152,7 +152,9 @@ _HOLDER = "glass-atrium-dev-python"  # holds an open live trial on its pending r
 _FREE = "glass-atrium-dev-shell"  # holds none
 _TRIAL_PROPOSAL_ID = 7
 # the gate's read, kept before any test's seal replaces it with a refusal
-_READ_HELD_TRIALS = getattr(dc, "_pg_read_held_trials", None) if dc is not None else None
+_READ_HELD_TRIALS = (
+    getattr(dc.trial_ledger, "_pg_read_held_trials", None) if dc is not None else None
+)
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
@@ -275,7 +277,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         def _fault() -> None:
             raise sqlite3.OperationalError("no such table: core.autoagent_trial_ledger")
 
-        with mock.patch.object(dc, "_pg_read_held_trials", _fault):
+        with mock.patch.object(dc.trial_ledger, "_pg_read_held_trials", _fault):
             err = self._loop(_HOLDER, _FREE)
         self.assertEqual(self.generated, [])
         self.assertIn(

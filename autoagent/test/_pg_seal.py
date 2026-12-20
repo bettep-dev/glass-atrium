@@ -37,6 +37,11 @@ if TYPE_CHECKING:
 
 # Seam names keyed by the ``daemon_cycle.pg_access`` import-exception attribute that binds them
 # there; ``None`` = defined by ``daemon_cycle`` itself on every leg.
+# The two live-trial reads, which daemon_cycle.py and its parts read on
+# ``daemon_cycle.trial_ledger``, and the latest A/A start, read on ``daemon_cycle.aa_ledger``.
+_TRIAL_LEDGER_SEAMS = ("_pg_read_open_trials", "_pg_read_held_trials")
+_AA_LEDGER_SEAMS = ("_read_latest_aa_start",)
+
 _SEAMS: dict[str | None, tuple[str, ...]] = {
     "_PG_OUTCOME_IMPORT_EXC": (  # ``_pg_learning_dualwrite`` import
         "_pg_read_pending_patterns",
@@ -58,7 +63,7 @@ _SEAMS: dict[str | None, tuple[str, ...]] = {
         "_pg_count_spawn_manifest",
         "_pg_write_trial_ledger_row",
     ),
-    None: ("_pg_read_open_trials", "_pg_read_held_trials"),
+    None: _TRIAL_LEDGER_SEAMS,
 }
 
 # The loop-event helper call and its subprocess leg live on ``daemon_cycle.loop_emit``.
@@ -80,7 +85,8 @@ def get_seam_owner(name: str) -> ModuleType:
     PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
     its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
     ``daemon_cycle_parts.parked_guard`` for the coverage read, ``daemon_cycle.clock`` for the
-    clock, else ``daemon_cycle`` itself.
+    clock, ``daemon_cycle.trial_ledger`` and ``daemon_cycle.aa_ledger`` for the three ledger reads
+    daemon_cycle reads there, else ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
@@ -92,6 +98,12 @@ def get_seam_owner(name: str) -> ModuleType:
     if name in _CLOCK_SEAMS:
         clock: ModuleType = dc.clock
         return clock
+    if name in _TRIAL_LEDGER_SEAMS:
+        trial_ledger: ModuleType = dc.trial_ledger
+        return trial_ledger
+    if name in _AA_LEDGER_SEAMS:
+        aa_ledger: ModuleType = dc.aa_ledger
+        return aa_ledger
     if name in _PARKED_GUARD_SEAMS:
         parked_guard: ModuleType = sys.modules["daemon_cycle_parts.parked_guard"]
         return parked_guard
@@ -131,7 +143,7 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
     for flag in _AVAILABILITY_FLAGS:
         _patch(testcase, pg, flag, False)
     for import_exc_name, names in _SEAMS.items():
-        owner = dc if import_exc_name is None else pg
+        owner = dc.trial_ledger if import_exc_name is None else pg
         is_unbound = import_exc_name is not None and getattr(pg, import_exc_name) is not None
         for name in names:
             if not is_unbound and not hasattr(owner, name):
