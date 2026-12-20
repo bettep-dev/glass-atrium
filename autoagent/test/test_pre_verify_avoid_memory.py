@@ -50,10 +50,12 @@ from _pg_seal import seal_pg_reach  # noqa: E402 — anchors pinned by the loop 
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import loop_events
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
+    loop_events = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 _AVOID_HEADER = "diff types that previously failed pre_verify for this agent"
@@ -451,7 +453,7 @@ class TestLoopEventRemovedLines(unittest.TestCase):
                 )
             ],
         )
-        return dc._aggregate_loop_events(report)
+        return loop_events._aggregate_loop_events(report)
 
     def test_when_diff_exceeds_stored_bound_then_removed_count_is_from_full_diff(
         self,
