@@ -241,25 +241,30 @@ print(o["hookEventName"] + "|" + o["additionalContext"])
   [[ "${output}" == "PreToolUse|[worktree-writer-lock] A second writer"*"agent-A"* ]] || { echo "${output}" >&2; return 1; }
 }
 
-# Mock git for validate-large-diff: answers `git diff [--cached] --numstat` from FAKE_UNSTAGED/FAKE_STAGED.
+# Mock git for validate-large-diff: answers its unstaged and its --cached numstat call from
+# FAKE_UNSTAGED/FAKE_STAGED, whatever settings stand before the `diff` word.
 # shellcheck disable=SC2016  # the mock's ${FAKE_*} expand when the mock runs, not here
 install_mock_git() {
   mkdir -p "${SANDBOX}/bin"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'case "$*" in\n'
-    printf '  "diff --numstat") printf "%%b" "${FAKE_UNSTAGED:-}" ;;\n'
-    printf '  "diff --cached --numstat") printf "%%b" "${FAKE_STAGED:-}" ;;\n'
+    printf '  *" diff "*"--cached --numstat") printf "%%b" "${FAKE_STAGED:-}" ;;\n'
+    printf '  *" diff "*"--numstat") printf "%%b" "${FAKE_UNSTAGED:-}" ;;\n'
     printf '  *) exit 0 ;;\n'
     printf 'esac\n'
   } >"${SANDBOX}/bin/git"
   chmod +x "${SANDBOX}/bin/git"
+  # The hook reads only the repository the session was opened in, so the run gets one of its own.
+  mkdir -p "${SANDBOX}/proj/.git"
+  cd "${SANDBOX}/proj" || return 1
 }
 
 @test "large-diff hook: a diff over the threshold reaches the model as PostToolUse additionalContext" {
   install_mock_git
   run_hook "${HOOKS}/validate-large-diff.sh" '{"tool_name":"Edit","tool_input":{"file_path":"/x"}}' \
-    GA_DATA_ROOT="${SANDBOX}" PATH="${SANDBOX}/bin:${PATH}" FAKE_UNSTAGED='300\t200\ta.txt\n' FAKE_STAGED=''
+    GA_DATA_ROOT="${SANDBOX}" CLAUDE_PROJECT_DIR="${SANDBOX}/proj" PATH="${SANDBOX}/bin:${PATH}" \
+    FAKE_UNSTAGED='300\t200\ta.txt\n' FAKE_STAGED=''
   [ "${status}" -eq 0 ]
   [[ "${stderr}" == *"SCOPE-080"* ]] || { echo "stderr: ${stderr}" >&2; return 1; }
   run read_context
@@ -270,7 +275,8 @@ install_mock_git() {
 @test "large-diff hook: a small diff prints nothing on stdout" {
   install_mock_git
   run_hook "${HOOKS}/validate-large-diff.sh" '{"tool_name":"Edit","tool_input":{"file_path":"/x"}}' \
-    GA_DATA_ROOT="${SANDBOX}" PATH="${SANDBOX}/bin:${PATH}" FAKE_UNSTAGED='3\t2\ta.txt\n' FAKE_STAGED=''
+    GA_DATA_ROOT="${SANDBOX}" CLAUDE_PROJECT_DIR="${SANDBOX}/proj" PATH="${SANDBOX}/bin:${PATH}" \
+    FAKE_UNSTAGED='3\t2\ta.txt\n' FAKE_STAGED=''
   [ "${status}" -eq 0 ]
   [ -z "${output}" ]
 }
