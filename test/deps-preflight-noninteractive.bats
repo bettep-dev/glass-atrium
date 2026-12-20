@@ -44,6 +44,8 @@
 # No TUI / TTY / real brew/pip/claude is ever driven. The one env-delivery test uses a
 # PATH-stubbed brew.
 
+bats_require_minimum_version 1.5.0
+
 GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 DEPS_SH="${GA}/lib/ga-deps.sh"
 LAUNCHER="${GA}/glass-atrium"
@@ -87,16 +89,38 @@ teardown() {
   local body
   body="$(declare -f ga_homebrew_install)"
   # real in-process execution: the script is fetched in THIS shell, then run with /bin/bash -c.
-  # The installer URL is pinned here as the one assertion repo-wide — swapping the host in
-  # ga-deps.sh must red here.
-  [[ "${GA_HOMEBREW_INSTALL_URL}" == 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh' ]] || return 1
   [[ "${body}" == *'/bin/bash -c'* ]] || return 1
   [[ "${body}" == *'curl -fsSL "${GA_HOMEBREW_INSTALL_URL}"'* ]] || return 1
 }
 
+@test "the Homebrew installer source is one commit of Homebrew/install and its sha256, not the moving HEAD" {
+  # The host, the repository and the pin are asserted here as the one place repo-wide —
+  # swapping any of them in ga-deps.sh must red here.
+  [[ "${GA_HOMEBREW_INSTALL_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_SHA256}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_URL}" == "https://raw.githubusercontent.com/Homebrew/install/${GA_HOMEBREW_INSTALL_COMMIT}/install.sh" ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_URL}" != *'/HEAD/'* ]] || return 1
+}
+
+@test "installer sources: a value from the environment is overwritten, and nothing moves them afterwards" {
+  local name out
+  out="$(env GA_HOMEBREW_INSTALL_URL=https://example.invalid/a GA_HOMEBREW_INSTALL_SHA256=0 \
+    GA_HOMEBREW_INSTALL_COMMIT=0 GA_CLAUDE_INSTALL_URL=https://example.invalid/b \
+    bash -c 'source "$1"; source "$1"
+      printf "%s\n" "${GA_HOMEBREW_INSTALL_URL}" "${GA_HOMEBREW_INSTALL_SHA256}" "${GA_HOMEBREW_INSTALL_COMMIT}" "${GA_CLAUDE_INSTALL_URL}"' _ "${DEPS_SH}")"
+  [[ "${out}" == "${GA_HOMEBREW_INSTALL_URL}"$'\n'"${GA_HOMEBREW_INSTALL_SHA256}"$'\n'"${GA_HOMEBREW_INSTALL_COMMIT}"$'\n'"${GA_CLAUDE_INSTALL_URL}" ]] || {
+    printf 'after two sources with the names set in the environment:\n%s\n' "${out}" >&2
+    return 1
+  }
+  for name in GA_HOMEBREW_INSTALL_URL GA_HOMEBREW_INSTALL_SHA256 GA_HOMEBREW_INSTALL_COMMIT GA_CLAUDE_INSTALL_URL; do
+    run bash -c 'source "$1"; eval "$2=moved" 2>/dev/null; printf "%s\n" "${!2}"' _ "${DEPS_SH}" "${name}"
+    [[ "${output}" != *moved* ]] || { printf '%s was moved after the source\n' "${name}" >&2; return 1; }
+  done
+}
+
 # A PATH-stub directory with a recording curl/sh/npm; each appends its argv to CALLS.
-# STUB_SH_RC / STUB_NPM_RC set the exit status; curl prints a tiny script unless
-# STUB_CURL_EMPTY is set, and exits STUB_CURL_RC.
+# STUB_SH_RC / STUB_NPM_RC set the exit status; curl prints the file STUB_CURL_FILE names, else a
+# tiny script unless STUB_CURL_EMPTY is set, and exits STUB_CURL_RC.
 installer_stubs() {
   local bin="${SANDBOX}/bin"
   mkdir -p "${bin}"
@@ -115,7 +139,11 @@ STUB
   cat >"${bin}/curl" <<STUB
 #!/bin/bash
 printf 'curl %s\\n' "\$*" >>"${CALLS}"
-[[ -n "\${STUB_CURL_EMPTY:-}" ]] || printf 'echo ran-installer\\n'
+if [[ -n "\${STUB_CURL_FILE:-}" ]]; then
+  cat -- "\${STUB_CURL_FILE}"
+elif [[ -z "\${STUB_CURL_EMPTY:-}" ]]; then
+  printf 'echo ran-installer\\n'
+fi
 exit "\${STUB_CURL_RC:-0}"
 STUB
   chmod +x "${bin}/sh" "${bin}/npm" "${bin}/curl"
@@ -137,6 +165,83 @@ STUB
   STUB_CURL_EMPTY=1 ga_homebrew_install 2>"${SANDBOX}/err" || rc=$?
   [[ "${rc}" -eq 1 ]] || return 1
   grep -qF 'download was empty' "${SANDBOX}/err" || return 1
+}
+
+# served_installer TEXT… — write a script for the curl stub to serve; it leaves a mark when run.
+served_installer() {
+  SERVED="${SANDBOX}/served-install.sh"
+  RAN_MARK="${SANDBOX}/installer-ran"
+  printf '%s\n' "$@" >"${SERVED}"
+}
+
+# digest_of FILE — the sha256 of a file, by the tool this machine has (the test's own reading,
+# not the function under test).
+digest_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi
+}
+
+# run_homebrew_install_with_pin SHA256 — the function under test in a fresh shell whose recorded
+# digest is SHA256. The constant is readonly and set where the file is sourced, so the row sources
+# a copy of the lib in which that one assignment carries the row's value (and the libs it loads
+# from beside itself). PIN_ROW_PATH, when set, is the PATH of that shell alone.
+run_homebrew_install_with_pin() {
+  local root="${SANDBOX}/pinned-root" repo="${DEPS_SH%/lib/*}" changed
+  mkdir -p "${root}/lib" "${root}/scripts/lib"
+  cp "${repo}/scripts/lib/ga-python.sh" "${repo}/scripts/lib/path-guard.sh" "${root}/scripts/lib/"
+  sed "s/^  GA_HOMEBREW_INSTALL_SHA256=.*/  GA_HOMEBREW_INSTALL_SHA256=\"$1\"/" "${DEPS_SH}" >"${root}/lib/ga-deps.sh"
+  changed="$(diff "${DEPS_SH}" "${root}/lib/ga-deps.sh" | grep -c '^>' || true)"
+  [[ "${changed}" -le 1 ]] || { echo "the copy differs from the lib by more than the one assignment" >&2; return 1; }
+  STUB_CURL_FILE="${SERVED}" run --separate-stderr env PATH="${PIN_ROW_PATH:-${PATH}}" /bin/bash -c '
+    source "$1"
+    [[ "${GA_HOMEBREW_INSTALL_SHA256}" == "$2" ]] || { echo "the pin was not set for this row" >&2; exit 97; }
+    ga_homebrew_install
+  ' _ "${root}/lib/ga-deps.sh" "$1"
+}
+
+@test "ga_homebrew_install runs a download whose sha256 is the recorded one, last newline included" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'" '' ''
+  run_homebrew_install_with_pin "$(digest_of "${SERVED}")"
+  [[ "${status}" -eq 0 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ -e "${RAN_MARK}" ]] || { echo "the checked installer did not run" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run a download with another sha256, and names both digests" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded="${GA_HOMEBREW_INSTALL_SHA256}" served
+  served="$(digest_of "${SERVED}")"
+  [[ "${served}" != "${recorded}" ]] || return 1
+  run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an installer with another digest ran" >&2; return 1; }
+  [[ "${stderr}" == *"Homebrew installer not run"*"${served}"*"${recorded}"* ]] || { printf '%s\n' "${stderr}" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run a download that differs from the recorded one by its last newline alone" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded
+  recorded="$(digest_of "${SERVED}")"
+  printf '\n' >>"${SERVED}"
+  run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an installer with another digest ran" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run the download on a machine with no sha256 tool" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded tool
+  recorded="$(digest_of "${SERVED}")"
+  # a PATH with the stubs and the few tools the function and the stubs need, and neither sha256 tool
+  mkdir -p "${SANDBOX}/nosha"
+  for tool in bash cat sed; do ln -s "$(command -v "${tool}")" "${SANDBOX}/nosha/${tool}"; done
+  cp "${SANDBOX}/bin/curl" "${SANDBOX}/nosha/curl"
+  PIN_ROW_PATH="${SANDBOX}/nosha" run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an unchecked installer ran" >&2; return 1; }
+  [[ "${stderr}" == *"no shasum or sha256sum"* ]] || { printf '%s\n' "${stderr}" >&2; return 1; }
 }
 
 @test "claude CLI: the native installer and the npm fallback both install the pinned version" {
@@ -161,7 +266,9 @@ STUB
 @test "consent summary labels name each installer's source and the pinned claude CLI version" {
   run ga_label_homebrew_install
   [[ "${output}" == *"${GA_HOMEBREW_INSTALL_URL}"* ]] || return 1
-  [[ "${output}" == *'not version-pinned'* ]] || return 1
+  [[ "${output}" == *"/${GA_HOMEBREW_INSTALL_COMMIT}/"* ]] || return 1
+  [[ "${output}" == *'run only when its sha256 is the one recorded'* ]] || return 1
+  [[ "${output}" != *'not version-pinned'* ]] || return 1
   GA_CLAUDE_CLI_VERSION=9.8.7 run ga_label_claude_cli_install
   [[ "${output}" == *'claude CLI 9.8.7'* ]] || return 1
   [[ "${output}" == *"${GA_CLAUDE_INSTALL_URL}"* ]] || return 1
