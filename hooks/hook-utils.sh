@@ -63,8 +63,12 @@ exec(compile(sys.argv[1], "<hook-python>", "exec"), {"__name__": "__main__"})
 ' "$1"
 }
 
-# A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
-# and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).
+# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
+# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
+# harness's switches, the roots its hooks read code and trust files from and the programs they run come
+# from the user's environment or the defaults. The exception is the kept names of that library — the
+# shell and interpreter search paths and start-up files among them — which are in effect before this
+# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
 # Runs before any root below is derived. A missing lib leaves the environment as it is.
 if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
