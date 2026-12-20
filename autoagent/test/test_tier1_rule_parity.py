@@ -22,6 +22,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_FILE = _REPO_ROOT / "rules" / "glass-atrium" / "core-learning-log.md"
 _DAEMON_CYCLE = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
 _POWER_CONTRACT = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "power_contract.py"
+_FAILURE_CLASSES = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "failure_classes.py"
 _DUAL_WRITE = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
 
 
@@ -258,8 +259,10 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
 
     def test_section_carries_no_claim_the_cycle_code_contradicts(self) -> None:
         calls = _get_run_cycle_calls()
-        closed_reason = _get_constant(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
-        closed_reason_readers = _get_functions_reading(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
+        closed_reason = _get_constant(_FAILURE_CLASSES, "_GENERATION_CLOSED_REASON")
+        closed_reason_readers = _get_functions_reading(
+            _FAILURE_CLASSES, "_GENERATION_CLOSED_REASON"
+        ) | _get_functions_reading(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
         rows = (
             (
                 "run_cycle reaches generation",
