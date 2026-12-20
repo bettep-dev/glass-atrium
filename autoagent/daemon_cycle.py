@@ -190,7 +190,7 @@ from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pin
     _diff_excerpt as _diff_excerpt,
     SCOPE_EMPTY_SIGNAL as SCOPE_EMPTY_SIGNAL,
     TARGET_EMPTY_SIGNAL as TARGET_EMPTY_SIGNAL,
-    is_infra_pre_verify_status,
+    is_infra_pre_verify_status as is_infra_pre_verify_status,
     _model_class,
     _parse_pre_verify_response,
     STORED_DIFF_CHAR_LIMIT,
@@ -304,7 +304,6 @@ from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinne
     UNLIMITED_AGENTS,
     CycleSpendLedger,
     _parse_cycle_ceiling,
-    FloorTerminalization,
     SingleRegenResult,
     BackoffState,
     RegressionGateReport,
@@ -398,7 +397,7 @@ from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pin
     REMOVAL_REFUSAL_REASON_PREFIX,
     OVERSIZE_DIFF_REFUSAL_REASON_PREFIX,
     _BELOW_FLOOR_REJECT_PREFIX as _BELOW_FLOOR_REJECT_PREFIX,
-    _BELOW_FLOOR_REJECT_REASON,
+    _BELOW_FLOOR_REJECT_REASON as _BELOW_FLOOR_REJECT_REASON,
     _GENERATION_CLOSED_REASON as _GENERATION_CLOSED_REASON,
     _PARKED_PATTERN_REASON as _PARKED_PATTERN_REASON,
     _SUPERSEDE_REASON,
@@ -513,7 +512,7 @@ from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinn
     _all_reject_streak_from_rows as _all_reject_streak_from_rows,
     _all_rejected_this_cycle,
     _get_report_verdict as _get_report_verdict,
-    _is_non_adjudication_reject,
+    _is_non_adjudication_reject as _is_non_adjudication_reject,
 )
 from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pinned above
     _parse_process_listing,
@@ -578,6 +577,12 @@ from daemon_cycle_parts.cost_guard_alerts import (  # noqa: E402 — hooks and s
     alert_auth_outage,
     alert_spend_cap,
     derive_cost_guard_state,
+)
+from daemon_cycle_parts.candidate_status import (  # noqa: E402 — hooks and scripts dirs pinned above
+    route_failed_pre_verify,
+    get_reject_status,
+    resolve_floor_terminalization,
+    consecutive_reject_count,
 )
 from daemon_cycle_parts.loop_events import emit_loop_events  # noqa: E402 — hooks and scripts dirs pinned above
 
@@ -1182,60 +1187,6 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
     if patch.get("pre_verify_passed") is not True:
         return False
     return is_apply_eligible_haiku_status(str(patch.get("haiku_status", "")))
-
-
-def resolve_floor_terminalization(
-    classification: str,
-    approval_tier: str,
-    status_value: str,
-    promotion_tier: str,
-    rationale: str,
-    *,
-    is_bound: bool = False,
-) -> FloorTerminalization:
-    """Terminalize every auto candidate the cycle bound to no live pre-registration.
-
-    Only a bound candidate is stored pending auto, in trial; its trial's graduation is
-    its one apply path. Any other auto+pending candidate would sit pending forever —
-    nothing applies it AND auto-tier is not a safety-queue candidate. It is rewritten
-    to a terminal 'unadjudicated' row here instead — a hold is not a gate verdict, so
-    it never takes 'rejected'.
-
-    The promotion tier is a label only: it never decides the verdict
-    and passes through unchanged. Only the unbound (approval_tier='auto',
-    status='pending') shape is rewritten. Safety tier (approval_tier='safety') and
-    already-terminal rows (rejected / snoozed) pass through unchanged — the human
-    approval queue and the existing reject/back-off paths are preserved.
-
-    Args:
-        classification: JSON-side label ('body-auto' for an auto candidate).
-        approval_tier: 'auto' / 'safety' / '' as resolved upstream.
-        status_value: 'pending' / 'rejected' / 'snoozed' as resolved upstream.
-        promotion_tier: the candidate's promotion tier label (echoed unchanged).
-        rationale: the candidate's current rationale.
-        is_bound: the cycle attached a live pre-registration payload to the candidate.
-
-    Returns:
-        FloorTerminalization — rewritten reject values when terminalized, else the
-        inputs echoed unchanged.
-    """
-    if is_bound or approval_tier != "auto" or status_value != "pending":
-        return FloorTerminalization(
-            classification=classification,
-            approval_tier=approval_tier,
-            status_value=status_value,
-            rationale=rationale,
-            terminalized=False,
-            promotion_tier=promotion_tier,
-        )
-    return FloorTerminalization(
-        classification="reject",
-        approval_tier="",
-        status_value="unadjudicated",
-        rationale=_BELOW_FLOOR_REJECT_REASON,
-        terminalized=True,
-        promotion_tier=promotion_tier,
-    )
 
 
 # -- generation step 1: intake user-pending patterns (PG) -------------------
@@ -7075,85 +7026,6 @@ def _is_tool_use_harm_stop(
         return False
     shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
     return shift >= harm
-
-
-def route_failed_pre_verify(
-    classification: str, verify_status: str
-) -> tuple[str, str, str]:
-    """Route a non-safety, pre-verify-FAILED body-auto candidate to its persisted state.
-
-    Returns ``(classification, approval_tier, status_value)``. Two structurally
-    distinct pre-verify failures:
-      - INFRA non-adjudication (``is_infra_pre_verify_status`` — verifier timeout
-        / CLI-missing / non-zero exit): the candidate was never adjudicated →
-        leave it ``pending`` (classification unchanged) so it is re-verified next
-        cycle and the consecutive_reject kill streak is NOT advanced by an outage.
-        approval_tier='' + pre_verify_passed=False keep it off the auto-apply
-        SELECT, so no unverified diff is ever applied.
-      - GENUINE quality verdict (verifier ran + refused): auto-reject — persist
-        ``rejected`` so the row does not fossilize at pending.
-    """
-    if is_infra_pre_verify_status(verify_status):
-        return classification, "", "pending"
-    return "reject", "", "rejected"
-
-
-def get_reject_status(rationale: str) -> str:
-    """Terminal status for a 'reject'-classified candidate, keyed on its rationale.
-
-    'rejected' is reserved for a real gate verdict; a rationale the classifier
-    reads as non-adjudicating (infra, quota, back-off, supersede, parked) is
-    stored 'unadjudicated' — 'rejected' on a pre-label schema (N9 fragment).
-    """
-    if classify_failure_rationale(rationale) in _NON_ADJUDICATION_CLASSES:
-        return "unadjudicated"
-    return "rejected"
-
-
-def consecutive_reject_count(
-    pattern_label: str,
-    proposal_rows: list[tuple[str, str, str]],
-) -> int:
-    """Count the leading run of genuine QUALITY rejects covering one pattern label.
-
-    proposal_rows: (status, pattern_label, rationale) newest-first — one shared
-    per-agent fetch (_fetch_proposal_history) serves every pattern in the group.
-
-    Walk semantics (newest → oldest):
-      - row whose label does not cover this pattern → looked past (no verdict);
-      - 'rejected' whose rationale classifies as a NON-ADJUDICATION class
-        (supersede / chronic-timeout / generic non-zero exit / quota-limit /
-        budget-too-low / transient-overload / empty-or-error) → looked past:
-        the candidate was never genuinely adjudicated, so it MUST NOT advance
-        the kill streak (the de-conflation root-cause fix);
-      - 'unadjudicated' → looked past by status, whatever its rationale;
-      - 'rejected' classifying as a genuine QUALITY reject → streak += 1;
-      - 'snoozed' (stale-drain, legacy back-off) / 'pending' (not yet adjudicated) /
-        'reverted' (human/CLI back-out — terminal-non-resurrectable: it must
-        NOT re-arm the candidate the way an accepted change does; pattern
-        exclusion is owned by drop_reverted_patterns) → looked past;
-      - anything else ('applied' / 'approved') → break — an accepted change
-        re-arms the candidate, mirroring consecutive_timeout_count recovery.
-
-    The non-adjudication discrimination is delegated to _is_non_adjudication_reject
-    → classify_failure_rationale (the single SoT) so a future infra-rationale
-    variant has exactly one place to be taught — never re-introduce a parallel
-    rationale.startswith(...) test here, and never an open-coded twin of the
-    shared predicate.
-    """
-    streak = 0
-    for status, proposal_label, rationale in proposal_rows:
-        if not _covers_pattern_label(pattern_label, proposal_label):
-            continue
-        if _is_non_adjudication_reject(status, rationale):
-            continue
-        if status == "rejected":
-            streak += 1
-            continue
-        if status in ("snoozed", "pending", "reverted"):
-            continue
-        break
-    return streak
 
 
 def _warn_pattern_skip(
