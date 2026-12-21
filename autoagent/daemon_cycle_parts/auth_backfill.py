@@ -116,7 +116,7 @@ def _build_auth_backfill_rationale(evidence_paths: list[tuple[Path, str]]) -> st
     rc_suffix = f" (returncode={returncode})" if returncode else ""
     names = ", ".join(p.name for p, _ in evidence_paths) or "n/a"
     rationale = (
-        f"haiku auth failure (401/credential){rc_suffix}; backfilled (P2c) from "
+        f"haiku auth failure (401/credential){rc_suffix}; backfilled from "
         f"per-row 401 log evidence: {names}"
     )
     return redact_secrets(rationale)
