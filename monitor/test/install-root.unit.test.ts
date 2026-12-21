@@ -27,11 +27,6 @@ afterEach(() => {
   }
 });
 
-test("an empty override counts as none", () => {
-  setEnv({ ATRIUM_ROOT: "", GA_ROOT: "", ATRIUM_UPDATE_SCRIPT: "" });
-  assert.equal(resolveUpdateScript(), path.join(homedir(), ".glass-atrium", "scripts", "update.sh"));
-});
-
 test("the script override wins over the root", () => {
   setEnv({ ATRIUM_ROOT: "/srv/atrium", ATRIUM_UPDATE_SCRIPT: "/tmp/stub-update.sh" });
   assert.equal(resolveUpdateScript(), "/tmp/stub-update.sh");
@@ -41,6 +36,7 @@ describe("the updater acts on the install the monitor resolved", () => {
   const home = path.join(homedir(), ".glass-atrium");
   const rows = [
     { name: "no override", env: {}, root: home },
+    { name: "empty overrides", env: { ATRIUM_ROOT: "", GA_ROOT: "", ATRIUM_UPDATE_SCRIPT: "" }, root: home },
     { name: "ATRIUM_ROOT alone", env: { ATRIUM_ROOT: "/srv/atrium" }, root: "/srv/atrium" },
     { name: "GA_ROOT alone", env: { GA_ROOT: "/srv/shared" }, root: "/srv/shared" },
     { name: "ATRIUM_ROOT over GA_ROOT", env: { ATRIUM_ROOT: "/srv/atrium", GA_ROOT: "/srv/shared" }, root: "/srv/atrium" },

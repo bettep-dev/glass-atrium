@@ -137,8 +137,6 @@ function statesWithDaemon(name: string, overrides: Record<string, unknown>): Hea
 // vocabulary is measured directly.
 const BUCKET_TONES = new Set(["ok", "warn", "crit", "info", "neutral"]);
 
-// Card facts aggregation: the clauses below measure the facts on the cards directly.
-//
 // The partition ok + degraded + info === denominator is not asserted: this function counts the denominator and the
 // buckets in one loop, so no code change can break that equation. That every ready card is attributed to exactly one
 // bucket is measured by the tone vocabulary assertion instead.

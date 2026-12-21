@@ -189,11 +189,9 @@ test("POST restore: applied proposal → 200 { status:'restored' } + argv carrie
 test("POST restore under an ATRIUM_ROOT override: update.sh restores in that install", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
   const root = path.join(stubDir, "other-install");
-  const saved = process.env.ATRIUM_ROOT;
   process.env.ATRIUM_ROOT = root;
   t.after(() => {
-    if (saved === undefined) delete process.env.ATRIUM_ROOT;
-    else process.env.ATRIUM_ROOT = saved;
+    delete process.env.ATRIUM_ROOT;
   });
   process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-root.sh", 0);
 

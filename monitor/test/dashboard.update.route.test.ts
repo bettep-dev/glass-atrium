@@ -330,11 +330,9 @@ test("apply under an ATRIUM_ROOT override: update.sh renders for that install", 
   if (!dbReady) return t.skip("DB unavailable");
   if (await foreignInProgress()) return t.skip("foreign in-progress row present");
   const root = path.join(stubDir, "other-install");
-  const saved = process.env.ATRIUM_ROOT;
   process.env.ATRIUM_ROOT = root;
   t.after(() => {
-    if (saved === undefined) delete process.env.ATRIUM_ROOT;
-    else process.env.ATRIUM_ROOT = saved;
+    delete process.env.ATRIUM_ROOT;
   });
 
   const { statusCode } = await apply();
