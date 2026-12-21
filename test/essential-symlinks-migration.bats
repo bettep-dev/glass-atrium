@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# P2 essential-symlinks-only + foldered-rules + legacy-farm migration (ga-core.sh).
+# Essential-symlinks-only + foldered-rules + legacy-farm migration (ga-core.sh).
 #
-# Covers the P2 farm mechanic this unit owns:
+# Covers the symlink-farm mechanic this unit owns:
 #   1. FOLDERED-RULES link lands correctly — with the manifest source path itself
 #      foldered (rules/glass-atrium/<name>.md), swap_symlink is PATH-TRANSPARENT
 #      (dst = TARGET/rel) and its per-file `mkdir -p` auto-creates the

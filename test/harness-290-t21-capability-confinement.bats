@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# harness-290-t21-capability-confinement.bats — plan clauded-docs/290 T21.
+# harness-290-t21-capability-confinement.bats — capability confinement of the meta agents.
 #
-# T21 (premise corrected, W4): the real Bash-prune set is the TWO meta agents —
+# The Bash-prune set is the TWO meta agents —
 # nothing else. Verifies three deliverables:
 #   1. Bash absent from both meta agents' frontmatter tools allowlist (the
 #      LLM06 spawn-freeze surface — frontmatter is the enforced tool grant).

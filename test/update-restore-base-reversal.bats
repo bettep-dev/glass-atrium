@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# update.sh --restore-agents base-content store reversal (finding #9 part 4).
+# update.sh --restore-agents base-content store reversal.
 #
-# Finding #9 made the FORWARD base-content capture outcome-keyed. Part 4 closes the
+# The FORWARD base-content capture is outcome-keyed. This suite covers the
 # REVERSE side: --restore-agents must reverse the base-content store alongside the live
 # agent body, or the next update's 3-way merge is left keyed on the reverted-away
 # RELEASE base (a stale/poisoned anchor). Two coordinated halves under test:

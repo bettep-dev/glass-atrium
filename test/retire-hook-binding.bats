@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# retire_hook_binding — targeted settings.json hook-binding retirement (#13).
+# retire_hook_binding — targeted settings.json hook-binding retirement.
 #
 # A settings.json event->hook BINDING whose hook file is gone still points at an absent
 # path, so the hook ERRORS when its event fires. wire_hooks only ADDS bindings and

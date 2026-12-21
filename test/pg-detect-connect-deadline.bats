@@ -6,8 +6,8 @@
 #     deadline exported at the top of each detect/wait function (local -x → reaches the $(...)
 #     psql child, auto-unsets on return). Covers all SIX known connect sites via the four
 #     function-level exports: ga_detect_postgres (SELECT 1), ga_detect_postgres_role (rolname
-#     query + SELECT-1 re-probe), ga_detect_postgres_utc (SELECT 1 + SET timezone), and
-#     ga_pg_wait_ready (SELECT-1 fallback). An UNTIMED libpq connect on a starting/half-dead
+#     query + `SELECT 1` re-probe), ga_detect_postgres_utc (SELECT 1 + SET timezone), and
+#     ga_pg_wait_ready (`SELECT 1` fallback). An UNTIMED libpq connect on a starting/half-dead
 #     cluster blocks unbounded → the render-loop hang. The behavioral tests model libpq
 #     FAITHFULLY: a psql stub blocks for PGCONNECT_TIMEOUT seconds on a connect (unset ⇒
 #     effectively unbounded), so the fix's export is exactly what turns an unbounded block into

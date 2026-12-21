@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# ga-db.sh — SQL parameterized-binding (#4) + oss-db-setup socket hand-over (#5).
+# ga-db.sh — SQL parameterized-binding + oss-db-setup socket hand-over.
 #
 # Two low-severity DB-safety fixes in lib/ga-db.sh:
-#   #4  the setup_database + drop_databases existence probes bind DB_NAME / ${db}
+#   -   the setup_database + drop_databases existence probes bind DB_NAME / ${db}
 #       via a psql VARIABLE (-v dbname) + the :'dbname' quoted-substitution form
 #       fed over STDIN — parameterized binding, never string-concatenated into the
 #       SQL literal (mirrors ga_detect_postgres_role; core-security.md).
-#   #5  run_db_setup + recreate_db_gate hand oss-db-setup.sh the engine's socket directory when it
+#   -   run_db_setup + recreate_db_gate hand oss-db-setup.sh the engine's socket directory when it
 #       is not the /tmp default, so the setup script works on the SAME server the engine probed —
 #       a scratch GA_PG_SOCKET reaches only the scratch directory, never the /tmp cluster.
 #
