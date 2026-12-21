@@ -293,8 +293,6 @@ from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned a
     _get_reached_looks,
     _get_look_decision,
     _get_recorded_harm_stop,
-    _get_follow_up_arms,
-    get_spawn_arm,
 )
 from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
     UNLIMITED_AGENTS,
@@ -448,7 +446,6 @@ from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned 
     _get_aa_arms,
     _get_aa_event_test,
     _get_counted_spawns,
-    _get_follow_up_clusters,
     get_guardrail_baseline,
     _get_lead_pass,
     _get_method_b_baseline,
@@ -466,7 +463,6 @@ from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned 
     get_aa_engine_criterion,
 )
 from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
-    _get_carried_crossings,
     _get_stage_binding,
     _get_trial_canary_text,
 )
@@ -580,6 +576,11 @@ from daemon_cycle_parts.trial_sizing import (  # noqa: E402 — hooks and script
     _get_no_stop_margin,
     _get_widening,
     _get_drift_widening,
+)
+from daemon_cycle_parts.look_counts import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_look_spawns,
+    _get_look_count,
+    _get_look_z,
 )
 
 # The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
@@ -5586,23 +5587,6 @@ def _read_started_trials(judged_trials: frozenset[str]) -> list[StartedTrial] | 
     ]
 
 
-def _read_look_spawns(
-    trials: list[StartedTrial], windows: PairWindows
-) -> Mapping[str, list[SpawnFacts]] | None:
-    """Each trial agent's spawns over the pair windows; None (WARN) on a fault, or when the
-    trial_design import failed — the look's z reads that module."""
-    if lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(lib_access._TRIAL_DESIGN_IMPORT_EXC)}"
-    else:
-        agents = sorted({trial.canary.agent for trial in trials})
-        try:
-            return pg_access._pg_read_spawn_facts(agents, windows)[1]
-        except Exception as exc:  # noqa: BLE001 — a spawn read fault never fails the cycle
-            cause = f"trial spawns unreadable: {_describe_fault(exc)}"
-    _warn_shadow(cause, "no look this cycle")
-    return None
-
-
 def _write_shadow_looks(
     trial: StartedTrial, counted: Sequence[ArmedSpawn], inputs: CountInputs
 ) -> bool:
@@ -5689,55 +5673,6 @@ def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> d
     return harm
 
 
-def _get_look_count(
-    trial: StartedTrial, reached: Sequence[Look], inputs: CountInputs
-) -> dict | None:
-    """The re-delegation count for the reached looks no row records yet: judged once, on this
-    cycle's data, at the alpha spent through the highest reached look, its cut set on the
-    crossings the latest recorded look carries; None when every reached look is recorded — a
-    recorded look is never judged again."""
-    if all(look.number in inputs.recorded for look in reached):
-        return None
-    payload = trial.canary.payload
-    test = payload["redelegation_test"]
-    clusters = _get_follow_up_clusters(trial, inputs)
-    carried = _get_carried_crossings(trial.canary, inputs.recorded)
-    judged = None if carried is None else lib_access.trial_design.get_randomization_look(
-        clusters,
-        get_arm=get_spawn_arm,
-        salt_namespace=test["salt_namespace"],
-        redraws=test["redraws"],
-        fraction=reached[-1].registration["fraction"],
-        crossed=carried,
-    )
-    return {
-        "window_minutes": payload["redelegation"]["minutes"],
-        "arms": _get_follow_up_arms(clusters),
-        "reference": test["redraws"] + 1,
-        **_get_crossing_payload(judged),
-    }
-
-
-def _get_crossing_payload(look: lib_access.trial_design.RandomizationLook | None) -> dict:
-    """The count's verdict as the look row carries it; None = the carried crossings were
-    unreadable → no crossing, and none carried on."""
-    if look is None:
-        return {
-            "statistic": None,
-            "critical": None,
-            "crossed": None,
-            "is_crossed": False,
-            "label": "unreadable-earlier-look",
-        }
-    return {
-        "statistic": look.statistic,
-        "critical": look.critical,
-        "crossed": sorted(look.crossed),
-        "is_crossed": look.is_crossed,
-        "label": None if look.statistic is not None else "undefined",
-    }
-
-
 def _write_horizon_decision(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> None:
     """At the start record + the horizon the pre-registration states: a validity void, else
     its horizon retire; no readable horizon → named WARN, no decision."""
@@ -5804,19 +5739,6 @@ def _get_settled_spawns(counted: Sequence[ArmedSpawn]) -> list[ArmedSpawn]:
     → in no arm, as get_aa_looks."""
     now = _get_utc_now()
     return [item for item in counted if not is_pending(item.spawn, now)]
-
-
-def _get_look_z(
-    items: Sequence[ArmedSpawn], get_value: Callable[[SpawnFacts], float | None]
-) -> float | None:
-    """The reduction (control mean of a spawn's value above treatment's positive) over its
-    independent-spawn standard error, whatever the spawns' sessions; None when undefined. A
-    spawn whose value is None is in neither arm."""
-    values = [(item.arm, get_value(item.spawn)) for item in items]
-    z = lib_access.trial_design.get_independent_z(
-        [(arm, float(value)) for arm, value in values if value is not None]
-    )
-    return None if z is None else -z
 
 
 def run_trial_stage() -> frozenset[str]:
