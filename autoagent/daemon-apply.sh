@@ -175,11 +175,11 @@
 # Test-suite preflight exit code (verify_test_harness — loud-fail BEFORE the
 # lock, so the daemon never mutates a harness it cannot verify):
 #     16 — test-suite preflight failed. ONE abort semantic for four causes,
-#          named distinctly on stderr: (a) a test root is absent (T1a — the
+#          named distinctly on stderr: (a) a test root is absent (the
 #          install carries no executable tests); (b) a suite prerequisite
-#          (bats / GNU parallel) is absent (T22); (c) the suite ran and exited
-#          non-zero (T22 — a RED suite, distinct from absence); (d) the runner
-#          refused to start on an unusable toolchain (T22 — it exited the
+#          (bats / GNU parallel) is absent; (c) the suite ran and exited
+#          non-zero (a RED suite, distinct from absence); (d) the runner
+#          refused to start on an unusable toolchain (it exited the
 #          reserved BATS_RUNNER_TOOLCHAIN_RC, so the suite never ran at all;
 #          distinct from the RED suite of (c)). Bypassed by
 #          AUTOAGENT_ALLOW_UNVERIFIED=1 (operator override, logged), exempted
@@ -346,7 +346,7 @@ SCRIPT_DIR="$(dirname -- "$(ga_realpath "${BASH_SOURCE[0]}")")"
 # -- Reusable git-free transaction (shared with the glass-atrium-update E4 path) --
 # The before-image -> apply -> verify -> (leave | atomic restore) scaffold is
 # factored into lib/git-txn.sh so the update skill's agent EDITABLE-region merge
-# path (T18/T19) can reuse the SAME hardened machinery instead of a parallel
+# path can reuse the SAME hardened machinery instead of a parallel
 # merge engine. apply_patch_rows below is its first caller; it injects apply_diff
 # + verify_patched as the apply/verify callbacks and maps the structured
 # GIT_TXN_RC outcome back to its own counter buckets + emit_log.
@@ -363,9 +363,9 @@ REPORTS_DIR="${AUTOAGENT_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/dat
 # Glass Atrium (GA) single-monorepo target:
 #   ~/.claude/{agents,rules,...} are facade dirs whose FILES are symlinks →
 #   ~/.glass-atrium/<dir>/<file>. The transaction is git-FREE (before-image copy
-#   + atomic restore), so the loop no longer needs a git worktree. The ONLY
-#   surviving git call is `git apply --recount`, which lands the unified diff and
-#   works OUTSIDE a git repo. It needs a working dir + a pathspec, both derived as
+#   + atomic restore), so the loop needs no git worktree. The ONLY
+#   git call is `git apply --recount`, which lands the unified diff and works
+#   OUTSIDE a git repo. It needs a working dir + a pathspec, both derived as
 #   PLAIN PATHS from AGENTS_DIR (dirname/basename) after CLI parse — NO rev-parse.
 #   - AGENTS_DIR   = patch-target + verify root (real GA agents/ dir).
 #   - GIT_ROOT     = plain `git apply -C` working dir = dirname(AGENTS_DIR).
@@ -891,8 +891,7 @@ preflight_abort_row() {
 # The abort also lands ONE row in the JSONL sink: stderr scrolls past on the
 # launchd path with no reader, so a gate that only prints degrades to silence
 # once the cycle ends. Emitting from the SHARED helper covers EVERY site at once —
-# a per-site emit would inherit the same blindness the incident had, and would have
-# to be remembered again each time a cause is added.
+# a per-site emit would have to be remembered again each time a cause is added.
 # The emit can NEVER change the exit: exit 16 is what the callers' tests assert,
 # so a failed row is a loud WARN and the named code is preserved.
 # The gate fires BEFORE the apply lock, so this is the sink's one unlocked write.
@@ -954,7 +953,7 @@ verify_test_harness() {
         return 0
     fi
 
-    # T1a — the four test roots must be present under the GA root. Applies to
+    # The four test roots must be present under the GA root. Applies to
     # BOTH the batch and single-proposal paths (a human single-approve mutating
     # an unverifiable install is the same hazard as the autonomous cron).
     local root
@@ -964,7 +963,7 @@ verify_test_harness() {
         fi
     done
 
-    # T22 — green-suite gate: a full-suite run is HEAVY, but every apply no human
+    # Green-suite gate: a full-suite run is HEAVY, but every apply no human
     # watches needs it — the batch/cron drain and the single-proposal graduation
     # the cycle drives under the machine actor alike. The operator approve
     # (--proposal-id as monitor-user) is the one exemption: the click is the
@@ -1032,7 +1031,7 @@ verify_test_harness
 # serializing the two writers (Precondition Loud-Fail).
 # Facade-safe default: SCRIPT_DIR is the realpathed self dir, so the lib resolves
 # to <real-tree>/scripts/lib/apply-lock.sh even when invoked via the ~/.claude
-# facade (which has NO apply-lock.sh mirror — the 2026-07-02 exit-5 incident).
+# facade (which has NO apply-lock.sh mirror).
 APPLY_LOCK_LIB="${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"
 if [[ ! -f "${APPLY_LOCK_LIB}" ]]; then
     printf '[daemon-apply] FATAL: apply-lock lib missing (%s)\n' "${APPLY_LOCK_LIB}" >&2
@@ -1148,10 +1147,9 @@ PY
 #                 absorbed by the retry; non-safety pre-verify failures do NOT
 #                 generate a user-approval row)
 #
-# haiku_status gate (P3b fail-open CLOSE): historically this JSON-fallback path
-# omitted the Haiku gate the single-proposal path enforces, so in psql-absent
-# (degraded) mode a non-ok haiku_status body-auto patch could still auto-apply.
-# It now mirrors assert_generation_outcome: a 'ok*' haiku_status (ok / ok:retried /
+# haiku_status gate: without it a non-ok haiku_status body-auto patch would
+# auto-apply in psql-absent (degraded) mode. It mirrors
+# assert_generation_outcome: a 'ok*' haiku_status (ok / ok:retried /
 # ok:fuzzy-parsed) is required, fail-CLOSED on skipped:*/error:/empty/missing
 # (NULL → ineligible, never an implicit pass). Operator carve-out: an operator
 # who sets AUTOAGENT_ALLOW_HAIKU_SKIP=1 may force-admit haiku-skipped patches
@@ -1194,14 +1192,14 @@ for patch in patches:
         continue
     if patch.get("approval_tier") != "auto":
         continue
-    # Pre-verify gate (DF-17, fail-CLOSED): the 4-axis pre-verify MUST have
+    # Pre-verify gate (fail-CLOSED): the 4-axis pre-verify MUST have
     # passed. Strict True match (NULL/False/absent excluded) mirrors the backlog
     # SELECT `pre_verify_passed = true` so the psql-absent JSON fallback cannot
     # auto-apply a report row that skipped/failed pre-verify. Not covered by the
     # operator haiku-skip carve-out — pre-verify is a hard gate on both paths.
     if patch.get("pre_verify_passed") is not True:
         continue
-    # Haiku-skip gate (P3b, fail-CLOSED): the diff's Haiku generation outcome MUST
+    # Haiku-skip gate (fail-CLOSED): the diff's Haiku generation outcome MUST
     # be an 'ok*' verdict. A missing/empty/None/skipped:*/error: status is
     # excluded UNLESS the operator carve-out is engaged. `or ""` coerces an
     # explicit JSON null so str(None) -> "None" can never slip past startswith.
@@ -1709,7 +1707,7 @@ verify_target_in_agents() {
 #   out_of_region — a hunk anchor lands outside every region, OR a hunk has no
 #                   in-region anchor at all (pure-add into a protected zone).
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
-#                   between two GFM table rows (splits a table) → fail-closed (RC1
+#                   between two GFM table rows (splits a table) → fail-closed (the
 #                   apply-side catch: an in-region insert that corrupts a table).
 #   outside_region_changed — the diff, applied to a scratch copy with the apply's own
 #                   flags, changes a byte outside the editable regions (frontmatter,
@@ -1821,9 +1819,9 @@ assert_removal_evidence() {
         return 1
     fi
 
-    # S2 precondition, enforced by the ARTIFACT and not only by the task graph: a
-    # deletion power without the guard that detects a wrong deletion is privilege
-    # escalation, not a feature. If this file is ever split from the marker check,
+    # Precondition, enforced by the ARTIFACT: a deletion power without
+    # the guard that detects a wrong deletion is privilege escalation, not a
+    # feature. If this file is ever split from the marker check,
     # the live path refuses loudly instead of removing unwatched.
     # Captured, not piped: a multi-line declare -f into an early-exit grep can read as absent.
     local verify_body
@@ -2034,10 +2032,9 @@ apply_diff() {
             return 0
         fi
         # A LOCATED diff that won't land. Do NOT EOF-append (wrong place +
-        # debris), do NOT mark applied. Surface the ACTUAL git stderr (no longer
-        # swallowed by 2>/dev/null) and distinguish a path/file-not-found failure
-        # from a genuine recount/context reject — the 21-day backlog stall was a
-        # path bug MISLABELED as a recount reject by the old hardcoded WARN.
+        # debris), do NOT mark applied. Surface the ACTUAL git stderr and
+        # distinguish a path/file-not-found failure from a genuine recount/context
+        # reject: a path fault labeled a recount reject hides its own cause.
         local apply_stderr reason
         apply_stderr="$(cat "${apply_err}" 2>/dev/null || true)" # GA-ABSORB[handled@located-diff-WARN+emit_log-needs_regen-block]: a missing capture file still leaves the loud WARN and the needs_regen log row below
         if grep -qi 'No such file or directory' "${apply_err}"; then
@@ -2933,9 +2930,8 @@ elif backlog_source_available; then
         exit 21
     fi
 else
-    # Fallback path only: an absent report = nothing to apply. (Relocated from
-    # the old line-219 guard so it no longer short-circuits the backlog path,
-    # which is the PRIMARY source and needs no today-dated report.)
+    # Fallback path only: an absent report = nothing to apply. The backlog path
+    # is the PRIMARY source and needs no today-dated report.
     # Absent = nothing at the path, link included — a present non-regular path is unreadable, not missing.
     if [[ ! -e "${REPORT_PATH}" && ! -L "${REPORT_PATH}" ]]; then
         printf '[daemon-apply] no report at %s — nothing to apply\n' "${REPORT_PATH}" >&2
@@ -3283,7 +3279,7 @@ PY
             continue
         fi
         # Every other verdict is a HARD refusal (unevidenceable removal set, or
-        # the S2 marker guard missing) — ERRORS, and drained on the same bounded
+        # the marker guard missing) — ERRORS, and drained on the same bounded
         # retry the landing-zone reject uses, since a diff that can never be
         # evidenced would otherwise re-select forever.
         ERRORS=$((ERRORS + 1))
@@ -3308,7 +3304,7 @@ PY
     short="$(short_label "${PATCH_LABEL}")"
     apply_msg="${APPLY_PREFIX} T7 patch: ${PATCH_AGENT} ${short}"
     backup_subdir="${BACKUP_DIR}/${patch_cycle}_p${patch_id}"
-    # T20: verify_patched compares the post-apply target against the before-image
+    # verify_patched compares the post-apply target against the before-image
     # git_txn_apply captures at <backup_subdir>/<target basename>.bak
     # (_git_txn_capture_before_image). verify_patched PREFERS the
     # GIT_TXN_BEFORE_IMAGE path the transaction publishes on capture (the exact

@@ -115,7 +115,7 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     is_task_overrun as is_task_overrun,
 )
 
-# Areas split out of this file (autoagent/daemon_cycle_parts/). A plain import is a name this
+# The areas in autoagent/daemon_cycle_parts/. A plain import is a name this
 # module calls. `X as X` re-binds a name only because a test or script reads it as
 # `daemon_cycle.X`; test_daemon_cycle_reexports.py fails on one nothing reads. A patch on
 # `daemon_cycle.X` reaches the calls in this module, never the part that defines the name.
@@ -841,7 +841,7 @@ ALL_REJECT_ALERT_THRESHOLD = int(
     os.environ.get("AUTOAGENT_ALL_REJECT_ALERT_THRESHOLD", "3") or "3"
 )
 
-# Days-since-last-applied corroborating crit (FIX #4) -----------------------
+# Days-since-last-applied corroborating crit --------------------------------
 #
 # Secondary signal CONJOINED with the all-reject-streak leg: a slow-bleed
 # regression where occasional non-rejected-but-never-applied rows keep resetting
@@ -854,7 +854,7 @@ DAYS_SINCE_APPLIED_CRIT_THRESHOLD = int(
 )
 
 
-# Intra-cycle Haiku spacing (FIX #5) ----------------------------------------
+# Intra-cycle Haiku spacing -------------------------------------------------
 #
 # Bounded inter-call sleep between per-agent Haiku calls in _run_generation_loop
 # so the cycle does not self-contend its shared OAuth/usage window. Applied only
@@ -1051,9 +1051,7 @@ def match_sensitive_diff(diff: str) -> str | None:
 
 # Verification budget per patch — the verifier prompt is small (≤4KB) and the
 # rule excerpts are also bounded, so a typical call is cents: at Sonnet 5 rates
-# (~$2/MTok input, ~$10/MTok output) it lands around $0.010. The figures here were
-# previously computed at Haiku 4.5 rates (~$1/$5 per MTok, ~$0.005/call); they are
-# restated for the model the loop actually runs on now.
+# (~$2/MTok input, ~$10/MTok output) it lands around $0.010.
 # PRE_VERIFY_MAX_BUDGET_USD is imported from the daemon-config.json SoT. It and the
 # generation cap SHARE A DEFAULT, not a coupling: they are two independent
 # BUDGET_DOMAINS keys (budget.pre_verify_max_usd / budget.worker_max_usd), each
@@ -1119,7 +1117,7 @@ try:
 except Exception as _daemon_signing_import_exc:  # noqa: BLE001 — lib missing → refused, loudly
     _DAEMON_SIGNING_IMPORT_EXC = _daemon_signing_import_exc
 
-# Cooperative update pause-flag honor (T10) — the python twin of
+# Cooperative update pause-flag honor — the python twin of
 # scripts/lib/update-pause-flag.sh. While a Glass Atrium update swaps files it
 # holds a flag; the daemon cooperatively SUSPENDS its decision-to-run so a cycle
 # write never races the update's file swap. A STALE flag (crashed updater) is
@@ -1195,13 +1193,13 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
     carve-out (AUTOAGENT_ALLOW_HAIKU_SKIP — a loud-WARN force-admit of haiku-skipped
     patches) on top, which is OUT of this predicate's scope. So the lockstep is
     partial: it holds for the default gate (a non-'ok' haiku_status row cannot reach
-    auto-apply, P3b), not for the carve-out-engaged path the bash heredoc adds.
+    auto-apply), not for the carve-out-engaged path the bash heredoc adds.
     A patch dict is auto-apply eligible iff ALL hold:
       - approval_tier == 'auto'   (safety tier stays a human-approval candidate),
       - classification == 'body-auto' (JSON-side label for a pre-verified edit),
       - pre_verify_passed is True (the 4-axis pre-verify gate; fail-CLOSED when the
         key is absent/None/False — a report row without the flag is NOT auto-applied,
-        mirroring the backlog SELECT's `pre_verify_passed = true`, DF-17),
+        mirroring the backlog SELECT's `pre_verify_passed = true`),
       - haiku_status starts with 'ok' (the Haiku-skip gate; fail-CLOSED when the
         key is absent — a report row missing haiku_status is NOT auto-applied).
 
@@ -2234,9 +2232,8 @@ def _validate_unified_diff(
 
     Runs against the SAME GIT_ROOT + `--directory` the apply stage uses (via
     `_resolve_apply_git_scope`), so the gate reflects apply reality — a bare-
-    basename diff header (GA monorepo migration) resolves to <root>/agents/<f>
-    exactly as `daemon-apply.sh` resolves it, instead of the old bare
-    `~/.claude/agents` scope that masked the path-prefix bug.
+    basename diff header resolves to <root>/agents/<f> exactly as
+    `daemon-apply.sh` resolves it.
 
     Returns (is_parseable, stderr_excerpt).
       - rc=0   → clean apply possible → True
@@ -2640,19 +2637,19 @@ def _diff_lands_in_frontmatter(diff: str, target: Path) -> bool:
     return landing_zone_guard.touches_frontmatter(diff, str(target))
 
 
-# -- T3/T4: corpus-size telemetry + prose-only-add detection ----------------
+# -- corpus-size telemetry + prose-only-add detection -----------------------
 #
 # DETECTION-ONLY. These helpers NEVER block, reject, or alter cycle flow — they
-# compute a signal and hand it to the caller for persistence. The governing plan
-# (doc 57031) tasks T3/T4 mandate honest DETECTION labels: a growing rule corpus or an append-only patch produces a
-# WARNING, never a fail-closed reject (false-blocking the learning loop is the
-# worse failure than a missed warning).
+# compute a signal and hand it to the caller for persistence. A
+# growing rule corpus or an append-only patch produces a WARNING, never a
+# fail-closed reject (false-blocking the learning loop is the worse failure than
+# a missed warning).
 
 # The compliance-rate computation lives in ONE shared module
-# (hooks/compliance_telemetry.py) so the formula exists once (plan T3/T4 DRY
-# requirement); its JSONL writer half is retired. The hooks dir is already on
-# sys.path (added at module top for _pg_learning_dualwrite). Fail-soft: a missing shared module
-# disables telemetry (detection-only) rather than crashing the cycle.
+# (hooks/compliance_telemetry.py) so the formula exists once. The hooks dir is
+# already on sys.path (added at module top for _pg_learning_dualwrite). Fail-soft:
+# a missing shared module disables telemetry (detection-only) rather than crashing
+# the cycle.
 try:
     import compliance_telemetry as _compliance_telemetry
 except Exception as _ct_import_exc:  # noqa: BLE001 — telemetry is non-critical
@@ -2664,9 +2661,9 @@ except Exception as _ct_import_exc:  # noqa: BLE001 — telemetry is non-critica
         f"{_ct_import_exc}\n"
     )
 
-# T3 absolute-threshold seed multiplier — the day-one absolute alert threshold is
+# Absolute-threshold seed multiplier — the day-one absolute alert threshold is
 # the measured corpus size * this factor, so the alert is NOT red on the day the
-# baseline is captured (alert-fatigue mitigation, plan T3 acceptance (b)).
+# baseline is captured (alert-fatigue mitigation).
 CORPUS_THRESHOLD_SEED_FACTOR = 1.10
 
 # Rough chars→tokens divisor (English prose ≈ 4 chars/token). The audit reports
@@ -2778,7 +2775,7 @@ def audit_corpus_size(
     """Corpus-size trend audit (DETECTION-ONLY — NEVER blocks).
 
     Computes the current word/token count, then decides whether to ALERT on
-    EITHER axis (plan T3 acceptance (b)):
+    EITHER axis:
 
       * TREND-delta — when ``prev_word_count`` (last week's baseline) is supplied,
         alert when the corpus GREW week-over-week (current > prev).
@@ -2786,11 +2783,10 @@ def audit_corpus_size(
         count exceeds it. A threshold SEEDED at ``current * 1.10`` (see
         ``CORPUS_THRESHOLD_SEED_FACTOR``) is NOT red on day one.
 
-    Also records the TRUE COMPLIANCE-RATE (plan Principle 7 Goodhart guard: the
+    Also records the TRUE COMPLIANCE-RATE (Goodhart guard: the
     proxy metric is compliance rate, NEVER rule-count or patch-count). The rate
     is ``pass / total`` over REAL gate encounters parsed from the durable
-    workflow-gate trace log — a genuine rate in ``[0.0, 1.0]``, not the former
-    degenerate ``1 - (trip)/(trip)`` 0/1 flag. When the log is absent/empty the
+    workflow-gate trace log — a genuine rate in ``[0.0, 1.0]``. When the log is absent/empty the
     rate is ``None`` (honest insufficient-data, never a fabricated value); the
     override dimension has no durable store, so ``override_rate`` is always
     ``None``.
@@ -3068,7 +3064,7 @@ def classify_safety_tier(patch: PatchProposal) -> str:
         return "safety"
 
     # Trigger 1: sensitive target path. Shared primitive — same matcher the
-    # update skill's python helper imports (T15, single compiled source).
+    # update skill's python helper imports (single compiled source).
     if match_sensitive_path(patch.target_file or "") is not None:
         return "safety"
 
@@ -3321,13 +3317,13 @@ def _is_soft_negative_outcome(row: dict) -> bool:
 
     Thin named wrapper over _pg_learning_dualwrite.is_negative_signal_outcome,
     the same predicate the aggregator emits on, so the watch and the emit
-    cannot drift. Beyond the retired hand-built composite this inherits the synthesized-measurement-
-    gap carve-out (a completion-synthesized done_with_concerns row is a
-    measurement artifact, not a regression signal), the structural review_flag
-    carve-out, and the grader_verdict=verified_fail term. Soft keying stays
-    deliberate: with no result=fail row among the recorded outcomes,
-    hard-failure keying is dead. Reachable only under HAS_PG_OUTCOME_READ (the
-    alert gate), where the imported alias is bound.
+    cannot drift. It inherits the synthesized-measurement-gap carve-out (a
+    completion-synthesized done_with_concerns row is a measurement artifact, not
+    a regression signal), the structural review_flag carve-out, and the
+    grader_verdict=verified_fail term. Soft keying stays deliberate: with no
+    result=fail row among the recorded outcomes, hard-failure keying is dead.
+    Reachable only under HAS_PG_OUTCOME_READ (the alert gate), where the
+    imported alias is bound.
     """
     return pg_access._pg_is_negative_signal_outcome(row)
 
@@ -4153,7 +4149,7 @@ def supersede_prior_pending_for_agent(
     others to block same-agent duplicate accumulation.
 
     The run's OWN row is excluded by the (cycle_date, pattern_label, target_file)
-    identity its push will update. The FU-1 dedup key cannot do that work: this
+    identity its push will update. The dedup key cannot do that work: this
     statement never touches cycle_date, so two runs sharing a cycle_date would
     otherwise terminalize each other's still-pending row — a proposal that should
     have applied. Everything else still transitions, including a same-cycle row
@@ -4203,7 +4199,7 @@ def supersede_prior_pending_for_agent(
         return 0
 
     tier_clause = "AND approval_tier = 'auto' " if candidate_tier == "auto" else ""
-    # The excluded triple IS the FU-1 dedup key — the identity the run's own push
+    # The excluded triple IS the dedup key — the identity the run's own push
     # will update, so it must survive its own supersede.
     update_sql = (
         "UPDATE core.autoagent_proposals "
@@ -4674,7 +4670,7 @@ def drop_apply_capped_patterns(
     core.autoagent_proposals and reads nothing off the learning_log row — so the
     row re-parks on the next run and overwrites its original park timestamp and
     reason (the identical claim APPLY_CAP_REASON_TEMPLATE and the monitor's
-    APPLY_CAP_REARM_HINT make; this docstring previously contradicted both).
+    APPLY_CAP_REARM_HINT make).
     Clearing a false positive means clearing or SCOPING that apply evidence, and
     no code path here offers it. What sizes APPLY_CAP_THRESHOLD is the pair of
     arguments at its definition — the sibling-threshold mirror and the
@@ -4725,7 +4721,7 @@ def drop_non_auto_fixable_patterns(
     agent: str,
     patterns: list[Pattern],
 ) -> list[Pattern]:
-    """Non-auto-fixable gate — terminalize out-of-region MODIFY patterns (RC3).
+    """Non-auto-fixable gate — terminalize out-of-region MODIFY patterns.
 
     A MODIFY proposal (it REMOVES a line) whose removed line sits OUTSIDE every
     editable region can never be expressed by the add-only synthesis pipeline, so
@@ -6669,12 +6665,10 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
 
 # -- Per-channel weekly done_with_concerns share watch ----------------------
 #
-# The emitter-criterion incident stepped both writer channels' weekly DWC share
-# within one deploy day on an unchanged workload, and nothing in the loop could
-# see it: the post-apply watch is keyed per applied proposal / per agent, so a
-# contract-text change affecting EVERY writer at once falls between its windows.
-# This watch is channel-keyed instead — the same grain as the tracking query in
-# the remediation plan.
+# A contract-text change can step every writer channel's weekly DWC share within
+# one deploy day on an unchanged workload. The post-apply watch is keyed per
+# applied proposal / per agent, so a change affecting EVERY writer at once falls
+# between its windows; this watch is channel-keyed instead.
 #
 # DETECTION-ONLY, and deliberately on its OWN eval_result token: the post-apply
 # token is consumed by the regression gate, so reusing it would silently turn a
@@ -6749,8 +6743,7 @@ def _pg_import_degradation_lines() -> list[str]:
     entry — so a degraded PG layer is reported LOUDLY where it matters
     (Precondition Loud-Fail), while a bare CLI import of this module (which never
     calls run_cycle) stays silent per the CliExitContract clean-path contract.
-    The captured exception carries the cause (e.g. missing psycopg) that the
-    removed import-time stderr writes used to surface.
+    The captured exception carries the cause (e.g. missing psycopg).
     """
     lines: list[str] = []
     if pg_access._PG_OUTCOME_IMPORT_EXC is not None:
@@ -6958,7 +6951,7 @@ def run_cycle(
         # the intake above was read before the apply → a called row's agent sits this cycle out
         agent_groups = _drop_graduating_agents(agent_groups, run_graduation_stage())
 
-    # T3 corpus/compliance telemetry — DETECTION-ONLY, fired ONCE per cycle.
+    # Corpus/compliance telemetry — DETECTION-ONLY, fired ONCE per cycle.
     # Fully wrapped: any failure is swallowed so it can NEVER block or raise into
     # the cycle (established fail-soft policy). Skipped under skip_loop_emit
     # (no-PG-write / unit-test mode) like the other observation emits below.
@@ -7515,7 +7508,7 @@ def build_patch_result(
             agents_dir=agents_dir,
             skip_haiku=skip_haiku,
         )
-        # Intra-cycle spacing (FIX #5): a small sleep after each REAL Haiku
+        # Intra-cycle spacing: a small sleep after each REAL Haiku
         # call so the per-agent loop does not self-contend its shared
         # OAuth/usage window (effective concurrency cap of 1 with a gap).
         # Bounded + cheap; skipped on test/preflight (skip_haiku) and the
@@ -7665,7 +7658,7 @@ def build_patch_result(
             "stored pending auto, in trial\n"
         )
 
-    # T4 prose-only-add detection — DETECTION-ONLY WARNING per candidate patch
+    # Prose-only-add detection — DETECTION-ONLY WARNING per candidate patch
     # diff (added>0, removed==0, no hook file touched). It NEVER rejects the
     # patch; it only produces a warning verdict, PERSISTED on the proposal row.
     prose_only_add: bool | None = None
@@ -7831,8 +7824,9 @@ def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str,
 
 def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
     """What ends a trial refused for a seal it carries none of, as a clause for the WARN's scope:
-    voiding the A/A start it was sized on, with what that costs. "" for any other refusal — one that names a seal that
-    does not verify may verify again once the daemon key is the one that sealed it."""
+    voiding the A/A start it was sized on, with what that costs. "" for any other refusal — one
+    that names a seal that does not verify may verify again once the daemon key is the one that
+    sealed it."""
     if _DAEMON_SIGNING_IMPORT_EXC is not None:
         return ""
     reasons = daemon_signing.SEAL_REFUSAL
@@ -8114,8 +8108,8 @@ def _get_haiku_status(
     elif not proposal.proposed_diff:
         haiku_status = "skipped:empty-or-error"
     elif proposal.parse_mode == "escalated":
-        # Legacy tag — no longer produced, kept so a persisted or out-of-tree
-        # shape still resolves instead of collapsing into the plain 'ok' else.
+        # Read-only tag: no producer sets it; mapped so a persisted or out-of-tree
+        # shape resolves instead of collapsing into the plain 'ok' else.
         haiku_status = "ok:escalated"
     elif proposal.parse_mode == "retried":
         haiku_status = "ok:retried"
@@ -8315,7 +8309,7 @@ def _main(argv: list[str]) -> int:
             parser.error("--removal-evidence requires --target")
         return _emit_removal_evidence(sys.stdin.read(), args.target)
 
-    # Decision-to-run gate (T10): an in-flight Glass Atrium update holds the
+    # Decision-to-run gate: an in-flight Glass Atrium update holds the
     # pause flag while it swaps files — cooperatively SUSPEND ALL daemon work
     # (generate / regenerate-stale / backfill) for this invocation so nothing
     # races the file swap. A clean exit 0 (NOT a failure — daemon-cycle.sh folds
@@ -8433,7 +8427,7 @@ def _main(argv: list[str]) -> int:
 
     # Non-clean exit on a systemic zero-output regression (Loud-Fail). The
     # daemon-cycle.sh wrapper folds any non-zero rc into a DEGRADED run, so an
-    # unattended launchd run no longer masks a multi-day regression as success.
+    # unattended launchd run never masks a multi-day regression as success.
     if report.cycle_status == "regression":
         return ExitCode.CYCLE_REGRESSION
 

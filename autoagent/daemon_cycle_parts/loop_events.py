@@ -2,12 +2,12 @@
 result, the per-(agent, eval_result) envelopes a cycle report aggregates to, and the emit that
 hands each envelope to the helper call.
 
-Split out of daemon_cycle.py, which imports the names it calls from here. Stdlib, models.py,
-cycle_records.py, pg_access.py and loop_emit.py only; the helper call and the availability flag
-are read by attribute at call time, so a test's patch of `loop_emit._invoke_pg_helper` or
-`pg_access.HAS_PG_LOOP_WRITE` reaches the emit. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. daemon_cycle.py
-imports this module after pg_access, for the reason pg_access.py gives.
+daemon_cycle.py imports the names it calls from here. Stdlib, models.py, cycle_records.py,
+pg_access.py and loop_emit.py only; the helper call and the availability flag are read by attribute
+at call time, so a test's patch of `loop_emit._invoke_pg_helper` or `pg_access.HAS_PG_LOOP_WRITE`
+reaches the emit. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X`
+reaches only the code that stays in daemon_cycle.py. daemon_cycle.py imports this module after
+pg_access, for the reason pg_access.py gives.
 """
 
 from __future__ import annotations

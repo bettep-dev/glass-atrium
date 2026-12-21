@@ -41,13 +41,12 @@ TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
 #     (infra non-zero exit, quota cap, local budget cap, transient overload,
 #     chronic timeout, empty/error output, mechanical supersede). No quality
 #     verdict was ever rendered → it MUST NOT advance the kill streak.
-# consecutive_reject_count historically de-conflated ONLY supersede + timeout
-# by rationale.startswith(...), so structurally-identical infra rationales
-# ('haiku non-zero exit {rc}', 'haiku quota limit detected', budget/transient)
-# silently advanced the streak → healthy patterns terminalized on infra nights.
+# An infra rationale ('haiku non-zero exit {rc}', 'haiku quota limit detected',
+# budget/transient) that advanced the streak would terminalize healthy patterns on
+# infra nights.
 # classify_failure_rationale is the SINGLE SoT mapping a persisted rationale
 # string → a failure class; the same taxonomy labels the in-cycle structured
-# failure_class (FIX #1) so the two cannot diverge.
+# failure_class so the two cannot diverge.
 FAILURE_CLASS_QUALITY = "quality"            # genuine strict/fuzzy reject → advance
 FAILURE_CLASS_SKIPPED = "skipped"            # empty / error / file-missing / generic non-zero
 FAILURE_CLASS_QUOTA = "quota-limit"          # external usage / quota ceiling

@@ -101,7 +101,7 @@ def _reanchor_index(
     in review (its n=3 trailing context dragged in the END marker). A "safe"
     anchor is therefore a non-blank content line whose trailing context is also
     in-region (or blank, which the guard skips, or absent at EOF) AND whose
-    insertion point does not split a GFM table block (RC1).
+    insertion point does not split a GFM table block.
 
     Resolution order:
       1. PREFER the editable region of the section that owns `intended_anchor` so
@@ -148,7 +148,7 @@ def _resolve_in_region_anchor(
         return None
     # Keep an in-region anchor ONLY when its insertion point does not split a GFM
     # table; a table-interior anchor (even in-region) is re-anchored so the
-    # regenerated diff never lands between two table rows (RC1).
+    # regenerated diff never lands between two table rows.
     table_lines = _gfm_table_line_set(target_lines)
     splits_table = _splits_gfm_table(anchor, table_lines)
     if _anchor_in_editable_region(anchor, spans) and not splits_table:

@@ -40,7 +40,7 @@ REJECT_STREAK_REASON_TEMPLATE = (
     "then leave the status alone."
 )
 # last_transition_reason stamped on a non-auto-fixable (out-of-region MODIFY)
-# terminalization (RC3). The add-only synthesis pipeline can never express a
+# terminalization. The add-only synthesis pipeline can never express a
 # removal, so a proposal that MODIFIES a line outside every editable region is
 # rejected by the landing-zone guard EVERY cycle — re-deriving it is wasted work
 # and the generator re-selects it forever. Terminalize so intake stops selecting
