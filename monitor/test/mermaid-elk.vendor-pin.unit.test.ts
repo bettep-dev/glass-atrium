@@ -2,9 +2,8 @@
 // Runner: npx tsx --test test/mermaid-elk.vendor-pin.unit.test.ts
 //
 // Split out of mermaid-elk.loader.test.ts on the security verdict: every claim in
-// that file sits under a before() that launches chromium and pulls mermaid from a
-// CDN, so a leg without a browser or without outbound network never executes the
-// pins at all — a swapped bundle would ship green. Nothing here opens a socket or a
+// that file sits under a before() that launches chromium, so a leg without a
+// browser never executes the pins at all — a swapped bundle would ship green. Nothing here opens a socket or a
 // browser: fs + crypto plus a node:vm evaluation of one repo-owned script, so the
 // pins run in every leg. Whether `layout: elk` actually reaches ELK stays in the
 // browser suites, which are the only place it can be measured.

@@ -3,7 +3,7 @@
 // Payloads: test/fixtures/dashboard-payloads.json — one served day per Dashboard endpoint, synthetic values of served magnitudes.
 //
 // Runner: npx tsx --test test/dashboard.render-density.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:client`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:client`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";

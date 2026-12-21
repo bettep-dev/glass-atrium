@@ -1,7 +1,7 @@
 // E2E chromium captures of the Queue page (screens/queue.jsx): each named state and close-up the owner compares to the mockup.
 //
 // Runner: npx tsx --test test/queue.render-captures.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // Captures: QUEUE_SHOTS_DIR (absolute) names a folder that keeps them; unset → a fresh mktemp folder, removed when its test ends.
 // Harness: test/lib/queue-render-harness.ts; a queue read with no fixture route answers 404 and is recorded.
 

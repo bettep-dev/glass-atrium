@@ -2,7 +2,7 @@
 // the trend's y labels and both cards' basis metas are painted whole, which a node render cannot measure.
 //
 // Runner: npx tsx --test test/improvement.loop-output.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving loop events below; every other /api read answers empty.
 
 import test from "node:test";

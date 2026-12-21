@@ -1,6 +1,6 @@
 // Documents ledger row states measured in a real browser on the shipped tokens.css, base.css and the screen's own style block:
 // the fill each state paints under the shared table hover, the pending-delete cue matching its twin, and each text pair's contrast on that fill.
-// Runner: npx tsx --test test/clauded-docs.ledger-row-states.e2e.test.ts — needs an installed chromium and CDN network (the house face); no app server.
+// Runner: npx tsx --test test/clauded-docs.ledger-row-states.e2e.test.ts — needs an installed chromium; no network (the house face is a repository copy) and no app server.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";
@@ -251,7 +251,7 @@ const ageCellHtml = (label: string) =>
   getHtml(renderScreen((docsScreen.DocAgeCellCD as (props: unknown) => unknown)({ createdAt: "2026-10-04T00:00:00Z", age: { label }, isStale: true })) as RenderedNode);
 
 // a Created column at its floor holding stale rows → the age and its glyph share one line box inside the floor; --fs-meta raised on one cell stands in for a wider face.
-// The app loads Tailwind preflight and .sr-only from its CDN; the rules below are the ones this geometry depends on (as in ui.row-geometry) — the block svg among them.
+// The app takes Tailwind preflight and .sr-only from its built stylesheet (styles/tailwind.css); the rules below are the ones this geometry depends on (as in ui.row-geometry) — the block svg among them.
 const AGE_PREFLIGHT =
   "*, ::before, ::after { box-sizing: border-box; border: 0 solid; } html { line-height: 1.5; } svg { display: block; vertical-align: middle; } table { border-collapse: collapse; }" +
   " .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border-width: 0; }";
@@ -417,7 +417,7 @@ describe("the Status floor holds the stage glyph, word and row menu on one line"
 });
 
 describe("the select column and the stage section heads sit on the ledger's grid", () => {
-  // the shipped Checkbox atom; its mark lays out on Tailwind utilities, which the app loads from its CDN → their rules ride the page
+  // the shipped Checkbox atom; its mark lays out on Tailwind utilities, which the app takes from its built stylesheet → their rules ride the page
   const checkbox = getHtml(renderScreen((ui.Checkbox as (props: unknown) => unknown)({ isChecked: false, onChange: () => {}, ariaLabel: "Select Plan" })) as RenderedNode);
   // the app's preflight sizes boxes border-box → the select floor is the cell's whole width, as it renders
   const gridPage = `<!doctype html><html><head><style>*, ::before, ::after { box-sizing: border-box; } button { padding: 0; } ${UTILITIES}</style></head><body style="margin: 0;">

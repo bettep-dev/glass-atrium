@@ -21,9 +21,9 @@
 //
 // App: stripped Fastify (fastify-static over public/) on an ephemeral port —
 // index.html is loaded as shipped, so the registration wiring under test is the
-// production one. Page-level network prerequisite: mermaid comes from CDN, so the
-// run REQUIRES outbound network and an installed chromium; an unmet prerequisite
-// fails RED in before.
+// production one. Page-level prerequisite: an installed chromium. mermaid is a
+// repository copy, so the run needs no network; an unmet prerequisite fails RED in
+// before.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -122,7 +122,7 @@ describe("vendored ELK layout loader", () => {
 		assert.equal(
 			ctx.runtimeReady,
 			true,
-			"page-level network prerequisite unmet — the mermaid CDN runtime did not load",
+			"page-level prerequisite unmet — the mermaid runtime did not load from its repository copy",
 		);
 		// Premise first — if logLevel exceeded 3, every warning assertion below would be vacuous.
 		await assertFallbackWarningVisible(ctx.page);

@@ -182,7 +182,7 @@ function getViewerDocBodyCss(): string {
   // the block and the role keys spell spacing with the tokens.css :root block, which the app always loads
   const [rootTokens] = readFileSync(TOKENS_PATH, "utf8").match(/:root\s*\{[^}]*\}/) ?? [];
   assert.ok(rootTokens, "couldn't find the :root token block in tokens.css");
-  // the reading column centres on mx-auto and the wrap pads on p-page, utilities the app loads from its CDN and Tailwind config
+  // the reading column centres on mx-auto and the wrap pads on p-page, utilities the app takes from its built stylesheet (styles/tailwind.css)
   const utilities = ".mx-auto{margin-left:auto;margin-right:auto}" + getRoleKeyCss();
   return rootTokens + utilities + jsx.slice(open + "<style>{`".length, close);
 }
