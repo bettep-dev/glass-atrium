@@ -1,22 +1,20 @@
 #!/usr/bin/env bats
 # validate-large-diff.bats — verdict + perf suite for the PostToolUse(Edit|Write) large-diff
-# advisory after folding its repo-detection into the first diff:
-#   old: git rev-parse --is-inside-work-tree  +  git diff --numstat  +  git diff --cached --numstat
-#        = 3 git subprocesses per edit.
-#   new: git diff --numstat (its non-zero exit outside a work tree replaces rev-parse) +
-#        git diff --cached --numstat = 2 git subprocesses per edit (1 on the non-repo path).
+# advisory.
 #
-# VERDICT PARITY (a): TOTAL = unstaged-churn + staged-churn (a SUM, not a HEAD net), and the
-# strict `>400` threshold, are unchanged — proven at the boundary (400 → no advisory, 401 →
-# SCOPE-080), on the staged+unstaged split (300+150=450 → advisory), and on binary dashes (0).
-# PERF INVARIANT (b): the no-op/repo path now runs 2 git subprocesses (was 3), the non-repo path
-# 1 — counted with a mock `git` on PATH. No live repo state is read.
+# VERDICT (a): TOTAL = unstaged churn + staged churn (a SUM, not a HEAD net) against a strict `>400`
+# threshold — the boundary (400 → no advisory, 401 → SCOPE-080), the staged+unstaged split
+# (300+150=450 → advisory), and binary dashes (0).
+# GIT CALLS (b): 2 git subprocesses in a usable repository, 1 when git cannot use the `.git` entry
+# (the first diff's non-zero exit), 0 without one — counted with a mock `git` on PATH.
 # WHICH REPOSITORY (c): git is started only for the repository the session was opened in, or one on
 # the project-tools trust list; a repository met further down the tree, and a directory with no
 # `.git` entry above it, start no git at all. Both calls carry the settings that keep a background
-# read from writing the index and from starting a diff program.
+# read from writing the index, from starting a diff program and from looking into a repository
+# recorded inside this one.
 #
-# Hermetic: a mock `git` on PATH returns scripted numstat / repo-presence and logs every call.
+# Hermetic: a mock `git` on PATH returns scripted numstat / repo-presence and logs every call; the
+# one row that needs the real git runs it on repositories in the test's temp dir.
 # Every run happens in ${WORK}/proj, a directory holding its own `.git` entry, named as the
 # session's project directory.
 
@@ -103,7 +101,7 @@ git_call_count() {
   wc -l <"${WORK}/gitlog" | tr -d ' '
 }
 
-# --- VERDICT PARITY (a) --------------------------------------------------------
+# --- VERDICT (a) --------------------------------------------------------
 
 @test "verdict: no-op repo (no changes) → TOTAL 0 → exit 0, no SCOPE-080 advisory" {
   run_hook FAKE_UNSTAGED="" FAKE_STAGED=""
@@ -149,22 +147,21 @@ git_call_count() {
   [[ "${output}" != *"SCOPE-080"* ]] || return 1
 }
 
-@test "verdict: a .git entry git cannot use → exit 0, no advisory (short-circuit preserved)" {
+@test "verdict: a .git entry git cannot use → exit 0, no advisory" {
   run_hook FAKE_NONREPO=1
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" != *"SCOPE-080"* ]] || return 1
 }
 
-# --- PERF INVARIANT (b): fewer git subprocesses --------------------------------
+# --- GIT CALLS (b) --------------------------------
 
-@test "perf: no-op repo path runs exactly 2 git subprocesses (was 3, rev-parse folded out)" {
+@test "perf: no-op repo path runs exactly 2 git subprocesses, neither a rev-parse" {
   run_hook FAKE_UNSTAGED='' FAKE_STAGED=''
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(git_call_count)" -eq 2 ]] || {
     printf 'git calls=%s (expected 2)\n' "$(git_call_count)" >&2
     return 1
   }
-  # No rev-parse in the new flow.
   grep -q 'rev-parse' "${WORK}/gitlog" && return 1
   return 0
 }
