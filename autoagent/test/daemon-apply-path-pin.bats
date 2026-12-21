@@ -186,18 +186,16 @@ _both_pristine() {
   _both_pristine
 }
 
-# silent_pin_gate STATUS — a gate file that answers the shape form through the real file and ends
-# the pin form with STATUS and no reason; prints the path of a driver that uses it.
-silent_pin_gate() {
-  local real_gate="${DAEMON_APPLY%/*}/daemon_cycle_parts/diff_shape.py"
-  printf '%s\n' 'import subprocess, sys' \
+# pin_gate STATUS [REASON] — a stand-in gate file whose shape form passes every diff and whose pin
+# form prints REASON and ends with STATUS; prints the path of a driver that uses it.
+pin_gate() {
+  printf '%s\n' 'import sys' \
     "if sys.argv[1] == 'pin':" \
-    "    raise SystemExit($1)" \
-    "raise SystemExit(subprocess.run([sys.executable, '${real_gate}', *sys.argv[1:]], check=False).returncode)" \
-    >"${WORK}/gate.py"
-  sed "s|^DIFF_SHAPE_PY=.*|DIFF_SHAPE_PY='${WORK}/gate.py'|" "${DRIVER}" >"${WORK}/driver-silent-pin.sh"
-  grep -q "^DIFF_SHAPE_PY='${WORK}/gate.py'$" "${WORK}/driver-silent-pin.sh"
-  printf '%s\n' "${WORK}/driver-silent-pin.sh"
+    "    sys.stdout.write('${2:-}')" \
+    "    raise SystemExit($1)" >"${WORK}/gate.py"
+  sed "s|^DIFF_SHAPE_PY=.*|DIFF_SHAPE_PY='${WORK}/gate.py'|" "${DRIVER}" >"${WORK}/driver-pin-gate.sh"
+  grep -q "^DIFF_SHAPE_PY='${WORK}/gate.py'$" "${WORK}/driver-pin-gate.sh"
+  printf '%s\n' "${WORK}/driver-pin-gate.sh"
 }
 
 @test "a path pin that does not answer refuses an ordinary diff; neither file changes" {
@@ -206,7 +204,7 @@ silent_pin_gate() {
     '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
   # 3: the pin ended some other way. 1: it reports a violation and gives no reason.
   for exit_status in 3 1; do
-    driver="$(silent_pin_gate "${exit_status}")"
+    driver="$(pin_gate "${exit_status}")"
 
     run --separate-stderr bash "${driver}" "${WORK}/proposal.diff"
 
@@ -217,6 +215,37 @@ silent_pin_gate() {
     }
     _both_pristine
   done
+}
+
+@test "an ordinary diff the pin refuses is refused under the pin's own reason; neither file changes" {
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
+
+  run --separate-stderr bash "$(pin_gate 1 'made-up reason')" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"foreign_target"*"made-up reason; NOT applied"* ]] || {
+    printf '%s\n' "${stderr}" >&2
+    return 1
+  }
+  _both_pristine
+}
+
+@test "a two-file diff the pin passes is applied to the row's own path alone: the script reads no target of its own" {
+  _write_diff \
+    'diff --git a/probe.md b/probe.md' \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+one' ' tail' \
+    'diff --git a/victim.md b/victim.md' \
+    '--- a/victim.md' '+++ b/victim.md' '@@ -1,3 +1,4 @@' ' # Victim Agent' ' keep' '+two' ' tail'
+
+  run --separate-stderr bash "$(pin_gate 0)" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 0 ] || {
+    printf '%s\n' "${stderr}" >&2
+    return 1
+  }
+  [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'one' 'tail')" ]
+  cmp -s "${WORK}/victim.pristine" "${SIBLING}"
 }
 
 # record_git_calls — puts a git in front of PATH that writes each call's arguments to one line of

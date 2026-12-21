@@ -206,14 +206,25 @@ class DiffShapeGateTest(unittest.TestCase):
                 self.assertEqual(proc.stdout, want or "", proc.stderr)
                 self.assertEqual(proc.returncode, 1 if want else 0)
 
-    def test_the_apply_script_holds_no_shape_rule_of_its_own(self) -> None:
-        """The script's function only runs the gate file: a rule spelled there would be a copy."""
-        text = _APPLY_SCRIPT.read_text(encoding="utf-8")
-        start = text.index("diff_shape_violation() {")
-        func = text[start:text.index("\n}\n", start) + 3]
-        self.assertIn('"${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape', func)
-        for word in ("git apply", "numstat", "rename", "binary", "mode"):
-            self.assertNotIn(word, func)
+    def test_the_apply_script_follows_whatever_the_gate_file_answers(self) -> None:
+        """A rule the script kept for itself would answer against one of these stand-in gates."""
+        tmp = Path(self._tmp.name)
+        diff_file = tmp / "p.diff"
+        refusing = tmp / "refusing.py"
+        refusing.write_text(
+            "import sys\nsys.stdout.write('made-up reason for ' + ' '.join(sys.argv[1:]))\n"
+            "raise SystemExit(1)\n", encoding="utf-8")
+        passing = tmp / "passing.py"
+        passing.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        refused = (1, f"made-up reason for shape {_TARGET} {diff_file}")
+        cases = {"a plain edit the gate refuses": (_HUNK, refusing, refused),
+                 **{f"{name} the gate passes": (diff, passing, (0, ""))
+                    for name, diff in self._attacks().items()}}
+        for name, (diff, gate_file, want) in cases.items():
+            with self.subTest(name):
+                diff_file.write_text(diff, encoding="utf-8")
+                proc = _apply_script_gate(_TARGET, diff_file, tmp, gate_file=gate_file)
+                self.assertEqual((proc.returncode, proc.stdout), want, proc.stderr)
 
     def test_a_gate_that_does_not_answer_refuses_the_row(self) -> None:
         tmp = Path(self._tmp.name)
@@ -413,25 +424,32 @@ class TargetQuestionTest(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, ""), proc.stderr)
         self.assertIn("git did not run", proc.stderr)
 
-    def test_the_apply_script_and_the_guard_keep_no_reading_of_their_own(self) -> None:
-        """The pin's git call is in the gate file alone; the two callers only ask it."""
-        text = _APPLY_SCRIPT.read_text(encoding="utf-8")
-        start = text.index("\napply_diff() {")
-        func = text[start:text.index("\n}\n", start) + 3]
-        code = "\n".join(line for line in func.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn('"${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}"', code)
-        self.assertNotIn("--numstat", code)
-        self.assertEqual(code.count('git -C "${GIT_ROOT}" apply'), 1, "only the apply that writes")
-        guard = _GUARD_FILE.read_text(encoding="utf-8")
-        self.assertIn("get_pinned_target_violation(", guard)
-        self.assertNotIn("--numstat", guard)
-
-    def test_the_guard_file_finds_the_owner_from_any_directory(self) -> None:
-        """Run by path, as the apply runs it, the guard imports the package beside it."""
+    def _put_guarded_target(self) -> Path:
         target = self.root / "agents" / "guarded.md"
         target.write_text(
             "---\nname: guarded\n---\n<!-- EDITABLE:BEGIN -->\nline one\nline two\n"
             "<!-- EDITABLE:END -->\n", encoding="utf-8")
+        return target
+
+    def test_the_guard_follows_whatever_the_owner_answers(self) -> None:
+        """A target reading the guard kept for itself would answer against one of these stand-ins."""
+        target = self._put_guarded_target()
+        hunk = "@@ -5,2 +5,3 @@\n line one\n+added line\n line two\n"
+        own = "--- a/guarded.md\n+++ b/guarded.md\n" + hunk
+        sibling = "--- a/other.md\n+++ b/other.md\n" + hunk
+        rows = {
+            "an edit of the target the owner refuses": (own, "made-up reason", "foreign_target"),
+            "a sibling's diff the owner passes": (sibling, None, "ok"),
+        }
+        for name, (diff, answer, want) in rows.items():
+            with self.subTest(name), mock.patch.object(
+                dc.landing_zone_guard, "get_pinned_target_violation", return_value=answer
+            ):
+                self.assertEqual(dc.landing_zone_guard.get_verdict(diff, str(target)), want)
+
+    def test_the_guard_file_finds_the_owner_from_any_directory(self) -> None:
+        """Run by path, as the apply runs it, the guard imports the package beside it."""
+        target = self._put_guarded_target()
         inside = ("--- a/guarded.md\n+++ b/guarded.md\n@@ -5,2 +5,3 @@\n line one\n+added line\n"
                   " line two\n")
         sibling = "--- a/other.md\n+++ b/other.md\n@@ -1 +1 @@\n-safe body\n+evil\n"
