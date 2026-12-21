@@ -11,10 +11,10 @@ export interface FolderLinkRow {
 }
 
 /** The named rows that exist, each with its current group, newest first (created_at DESC, id DESC). */
-export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]): Promise<FolderLinkRow[]> {
+export async function findFolderLinks(prisma: PrismaClient, ids: bigint[]): Promise<FolderLinkRow[]> {
   return prisma.$queryRaw<FolderLinkRow[]>`
     SELECT id, folder_id FROM monitor.documents
-    WHERE id = ANY(${memberIds}::bigint[])
+    WHERE id = ANY(${ids}::bigint[])
     ORDER BY created_at DESC, id DESC
   `;
 }

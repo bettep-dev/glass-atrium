@@ -79,8 +79,8 @@ import {
   type UpdatedOrderRow,
   assignDisplayOrder,
   clearFolderForMembers,
+  findFolderLinks,
   findGroupMemberIds,
-  findGroupMembers,
   findSingleMemberGroups,
   moveToFolder,
   setFolderForMembers,
@@ -2895,7 +2895,7 @@ async function handleGroupCreate(
   const memberIdBigints = memberIds.map((id) => BigInt(id));
   let members: FolderLinkRow[];
   try {
-    members = await findGroupMembers(prisma, memberIdBigints);
+    members = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST probe)", error);
   }
@@ -2958,7 +2958,7 @@ async function handleUngroup(
   let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await findGroupMembers(prisma, memberIdBigints);
+    sourceRows = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -3044,7 +3044,7 @@ async function handleMoveGroup(
   // Verify both rows (:id source + target destination) exist in one query.
   let probeRows: FolderLinkRow[];
   try {
-    probeRows = await findGroupMembers(prisma, [BigInt(id), BigInt(targetRootId)]);
+    probeRows = await findFolderLinks(prisma, [BigInt(id), BigInt(targetRootId)]);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
   }
