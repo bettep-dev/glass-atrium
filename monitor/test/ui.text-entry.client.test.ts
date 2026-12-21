@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 import { getRootBlock, getTripletOrFail } from "./lib/css-source.js";
-import { listJsx } from "./lib/jsx-source.js";
+import { listJsx, readOpeningTag } from "./lib/jsx-source.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = resolve(HERE, "../public");
@@ -57,15 +57,29 @@ describe("a search field's placeholder ends with an ellipsis", () => {
       "Search summary, lesson, concerns…");
   });
 
-  test("every search field a screen draws names a placeholder that ends with the one-character ellipsis", () => {
-    const placeholders = listJsx(SRC).flatMap((path) => {
+  test("every search field a screen draws is the shared atom, and each placeholder it names ends with the one-character ellipsis", () => {
+    const raw: string[] = [];
+    const unread: string[] = [];
+    const placeholders: string[] = [];
+    for (const path of listJsx(SRC)) {
       const source = readFileSync(path, "utf8");
+      // a whole opening tag, read past any `=>` or `>` inside an attribute expression
+      const tagsOf = (name: string): string[] =>
+        [...source.matchAll(new RegExp(`<${name}\\b`, "g"))].map((match) => readOpeningTag(source, match.index));
       // a screen's search field is the shared atom; a raw type="search" input outside it has no rule to follow
-      const raw = [...source.matchAll(/<input\b[^>]*type="search"[^>]*>/g)].filter(() => !path.endsWith("/ui.jsx")).map(() => `${path}: raw search input`);
-      const named = [...source.matchAll(/<BarSearch\b[\s\S]*?\/>/g)].map((m) => m[0].match(/placeholder="([^"]*)"/)?.[1] ?? "Search…");
-      return [...raw, ...named];
-    });
-    assert.deepEqual(placeholders.sort(), ["Search summary, lesson, concerns…", "Search…"]);
+      if (!path.endsWith("/ui.jsx")) {
+        raw.push(...tagsOf("input").filter((tag) => /\btype=\{?["']search["']\}?/.test(tag)).map((tag) => `${path}: ${tag.slice(0, 80)}`));
+      }
+      for (const tag of tagsOf("BarSearch")) {
+        const literal = /\bplaceholder="([^"]*)"/.exec(tag);
+        if (literal) placeholders.push(literal[1] ?? "");
+        // a placeholder written as an expression is not the atom's default, and its text cannot be read from the source
+        else if (/\bplaceholder=/.test(tag)) unread.push(`${path}: ${tag.slice(0, 80)}`);
+      }
+    }
+    assert.deepEqual(raw, [], "a raw search input outside ui.jsx");
+    assert.deepEqual(unread, [], "a placeholder this check cannot read — write it as a literal, or teach the check to evaluate it");
+    assert.ok(placeholders.length > 0, "no screen names a placeholder — the check would be vacuous");
     for (const text of placeholders) assert.match(text, /[^.…]…$/, `${text} ends with one ellipsis character`);
   });
 });

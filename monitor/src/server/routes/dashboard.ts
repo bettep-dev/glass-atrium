@@ -29,6 +29,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { getUpdateStatus } from "../update-status.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
+import { FAILURE_RESULTS_SQL } from "../outcomes/literals.js";
 import type {
   CostTimeseriesPoint,
   CostTimeseriesPriorWindow,
@@ -156,7 +157,7 @@ async function handleKpi(
           COUNT(*) FILTER (WHERE result = 'fail') AS fail_count_24h,
           COUNT(*) FILTER (WHERE result = 'blocked') AS blocked_count_24h
         FROM core.outcomes
-        WHERE result IN ('blocked', 'fail')
+        WHERE result IN (${FAILURE_RESULTS_SQL})
           AND record_ts > NOW() - INTERVAL '24 hours'
           ${agentMembership}
       `,

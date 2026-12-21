@@ -8,14 +8,14 @@
 # exhausted — so the failure row here is DRIVEN through the producer rather than hand-planted.
 #
 # Each row asserts a token or a property the others must not produce:
-#   AC1  a driven model-unavailable record -> warn naming the failure class, the agent AND the
+#   - a driven model-unavailable record -> warn naming the failure class, the agent AND the
 #        region ordinal, after the directory the drive ran in is removed
-#   AC2  no records at all                 -> ok (a different token), no warn of this section
-#   AC3  a resolved record                 -> info naming the choice, and NO unanswered warn
-#   AC4  exit status                       -> IDENTICAL with and without an unanswered record
-#   AC5  the field names §18 reads         -> the ones the producer's record writer emits
-#   AC6  a second plan run                 -> one record per gap key, rewritten, never appended
-#   AC7-AC9  a failure-class record whose target body matches its base-store entry at the release
+#   - no records at all                 -> ok (a different token), no warn of this section
+#   - a resolved record                 -> info naming the choice, and NO unanswered warn
+#   - exit status                       -> IDENTICAL with and without an unanswered record
+#   - the field names §18 reads         -> the ones the producer's record writer emits
+#   - a second plan run                 -> one record per gap key, rewritten, never appended
+#   - a failure-class record whose target body matches its base-store entry at the release
 #        hash -> info (superseded), and NOT the empty-dir ok; a differing or absent base -> warn;
 #        a live-only `model:` pin is a sanctioned line, so a pinned target is still superseded
 #
@@ -105,7 +105,7 @@ PY
 }
 
 # Hand-write one RESOLVED record. The producer cannot supply this one under an exhausted model seam,
-# so AC5 pins this fixture's field names against the producer's record writer instead.
+# so the record-field row pins this fixture's field names against the producer's record writer instead.
 seed_resolved_record() {
   mkdir -p -- "${RECORD_DIR}"
   cat >"${RECORD_DIR}/agents_glass-atrium-dev-a.md-abc123def456.r1.g0.json" <<'JSON'
@@ -125,7 +125,7 @@ seed_resolved_record() {
 JSON
 }
 
-# Hand-write one UNANSWERED record for glass-atrium-dev-a (the AC5-pinned field names) and lay its
+# Hand-write one UNANSWERED record for glass-atrium-dev-a (the field names the record-field row pins) and lay its
 # target body in the sandbox root with the release anchor shaped by $1: `equal` = base entry is a
 # copy at the recorded hash · `differs` = base entry carries an extra line · `absent` = no entry ·
 # `pinned` = the live body adds a `model:` pin to a frontmatter base entry.
@@ -191,9 +191,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — the driven unavailable record is surfaced with its agent and region ordinal ──────────
+# ── the driven unavailable record is surfaced with its agent and region ordinal ──────────
 
-@test "AC1: a driven model-unavailable gap warns with its class, agent and region ordinal" {
+@test "a driven model-unavailable gap warns with its class, agent and region ordinal" {
   drive_unavailable_record "glass-atrium-dev-shell" 2 3 || {
     echo "the plan-mode drive failed to run" >&2
     return 1
@@ -210,18 +210,18 @@ assert_output_lacks() {
   assert_output_lacks "ok   : no contested-gap decision records" || return 1
 }
 
-# ── AC2 — no records is a different token, and raises nothing ──────────────────────────────────
+# ── no records is a different token, and raises nothing ──────────────────────────────────
 
-@test "AC2: no decision records emits ok and no gap warning" {
+@test "no decision records emits ok and no gap warning" {
   run_doctor_sandbox
   assert_output_has "ok   : no contested-gap decision records" || return 1
   assert_output_lacks "contested gap unanswered" || return 1
   assert_output_lacks "contested gap arbiter-resolved" || return 1
 }
 
-# ── AC3 — a resolved record reports the choice, and is not an unanswered gap ───────────────────
+# ── a resolved record reports the choice, and is not an unanswered gap ───────────────────
 
-@test "AC3: a resolved record emits info naming its choice, not a warning" {
+@test "a resolved record emits info naming its choice, not a warning" {
   seed_resolved_record
   run_doctor_sandbox
   assert_output_has "info : contested gap arbiter-resolved — INTERLEAVE" || return 1
@@ -231,9 +231,9 @@ assert_output_lacks() {
   assert_output_lacks "ok   : no contested-gap decision records" || return 1
 }
 
-# ── AC4 — advisory means the exit status does not move ─────────────────────────────────────────
+# ── advisory means the exit status does not move ─────────────────────────────────────────
 
-@test "AC4: an unanswered gap changes no exit status" {
+@test "an unanswered gap changes no exit status" {
   run_doctor_sandbox
   local empty_status="${status}"
   assert_output_lacks "contested gap unanswered" || return 1
@@ -248,9 +248,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC5 — the fields §18 reads are the ones the producer writes ────────────────────────────────
+# ── the fields §18 reads are the ones the producer writes ────────────────────────────────
 
-@test "AC5: every record field the doctor reads is emitted by the producer's record writer" {
+@test "every record field the doctor reads is emitted by the producer's record writer" {
   local producer="${GA}/autoagent/lib/editable_merge.py" field
   # Read from the record-writing function only: a field name that merely occurs somewhere in the
   # module would pass this while the record carried nothing.
@@ -272,9 +272,9 @@ assert_output_lacks() {
   done
 }
 
-# ── AC6 — a gap's record is rewritten under its key, so presence is the LAST outcome ───────────
+# ── a gap's record is rewritten under its key, so presence is the LAST outcome ───────────
 
-@test "AC6: a second plan run rewrites the gap's record rather than appending another" {
+@test "a second plan run rewrites the gap's record rather than appending another" {
   drive_unavailable_record "glass-atrium-dev-shell" 1 1 || return 1
   drive_unavailable_record "glass-atrium-dev-shell" 1 1 || return 1
   local count
@@ -295,9 +295,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC7-AC9 — an unanswered gap whose target is now at its release anchor is superseded ─────────
+# ── an unanswered gap whose target is now at its release anchor is superseded ─────────
 
-@test "AC7: a failure-class record whose target equals its base entry at the release hash is superseded info" {
+@test "a failure-class record whose target equals its base entry at the release hash is superseded info" {
   seed_unanswered_record_with_anchor equal
   run_doctor_sandbox
   assert_output_has "info : contested gap superseded — target body matches its base-store entry at the release hash, sanctioned carry-pass frontmatter lines aside (reset or landed)" || return 1
@@ -316,14 +316,14 @@ assert_output_lacks() {
   assert_output_lacks "contested gap unanswered" || return 1
 }
 
-@test "AC8: a failure-class record whose target differs from its base entry still warns" {
+@test "a failure-class record whose target differs from its base entry still warns" {
   seed_unanswered_record_with_anchor differs
   run_doctor_sandbox
   assert_output_has "warn : contested gap unanswered — assertion-failed" || return 1
   assert_output_lacks "contested gap superseded" || return 1
 }
 
-@test "AC9: a failure-class record whose target has no base entry still warns" {
+@test "a failure-class record whose target has no base entry still warns" {
   seed_unanswered_record_with_anchor absent
   run_doctor_sandbox
   assert_output_has "warn : contested gap unanswered — assertion-failed" || return 1
