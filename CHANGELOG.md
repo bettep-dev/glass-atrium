@@ -329,6 +329,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The output check for system-instruction phrases reads the whole tool output,
   where it read the first 2000 characters, and an output that holds half of a
   surrogate pair no longer stops the hook before the check.
+- The nightly apply stage no longer runs the full test suite while batch
+  auto-apply is closed. `autoagent/daemon-apply.sh` in batch mode selects
+  nothing, so it ends with its closed row and exit 0 without starting the
+  suite; before, a suite that failed twice in a row ended the night as
+  `apply_failed` although nothing could be applied. The closed row's `gate`
+  field now reads `skipped`, so a closed night no longer clears an earlier
+  apply abort in `glass-atrium doctor`. The graduation of a won trial still
+  runs the suite first and stops on a red one.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character
