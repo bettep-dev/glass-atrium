@@ -1,6 +1,6 @@
 """What a trial's look reads and counts: each trial agent's spawns over the pair windows, the
-re-delegation count of the reached looks no row records yet with the verdict its row carries, and
-a look's z over armed spawns.
+re-delegation count of the reached looks no row records yet with the verdict its row carries, the
+counted spawns that have an outcome to read, and a look's z over armed spawns.
 
 daemon_cycle.py imports the names it calls from here. The trial engine and its
 captured import failure are read through `lib_access`, and the spawn read through `pg_access`, by
@@ -17,9 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 
-from _outcome_signal import PairWindows, SpawnFacts
+from _outcome_signal import PairWindows, SpawnFacts, is_pending
 
-from daemon_cycle_parts import lib_access, pg_access
+from daemon_cycle_parts import clock, lib_access, pg_access
 from daemon_cycle_parts.signal_records import ArmedSpawn, CountInputs
 from daemon_cycle_parts.spawn_reads import _get_follow_up_clusters
 from daemon_cycle_parts.stage_log import _describe_fault, _warn_shadow
@@ -92,6 +92,13 @@ def _get_crossing_payload(look: lib_access.trial_design.RandomizationLook | None
         "is_crossed": look.is_crossed,
         "label": None if look.statistic is not None else "undefined",
     }
+
+
+def _get_settled_spawns(counted: Sequence[ArmedSpawn]) -> list[ArmedSpawn]:
+    """The counted spawns with an outcome to read: one that may still be running has none yet
+    → in no arm, as get_aa_looks."""
+    now = clock._get_utc_now()
+    return [item for item in counted if not is_pending(item.spawn, now)]
 
 
 def _get_look_z(
