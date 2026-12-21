@@ -158,7 +158,7 @@ passed() {
 }
 
 # A read cannot change a trust file, so naming one in a command that only reads is left open. What
-# the hook cannot see to be such a command is refused as before.
+# the hook cannot see to be such a command is refused.
 @test "a command that only reads a trust file passes, and one that could write it is refused" {
   local command
   local reads=(
@@ -172,6 +172,8 @@ passed() {
     'cat $HOME/.glass-atrium/data/monitor-port.pin'
     'test -f ~/.glass-atrium/data/monitor-port.pin && echo present'
     'diff ~/.glass-atrium/data/trusted-project-tools /tmp/expected >/dev/null'
+    'rg -g "*.{sh,ts}" last-verdict hooks'
+    'find hooks -name "x{1}" -newer ~/.glass-atrium/data/monitor-port.pin'
   )
   local writes=(
     'cat /tmp/x > ~/.glass-atrium/data/monitor-port.pin'
@@ -192,7 +194,15 @@ passed() {
     $'cat ~/.glass-atrium/data/monitor-port.pin\ncp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
     $'cat ~/.glass-atrium/data/monitor-port.pin \\\n  /tmp/x\rcp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
     'find ~/.glass-atrium/data -name last-verdict $ACTION'
+    'find ~/.glass-atrium/data -name last-verdict -{delete,print}'
+    'find ~/.glass-atrium/data -name last-verdict {-delete,-print}'
+    'find ~/.glass-atrium/data -name last-verdict -{exec,touch} x +'
+    'find ~/.glass-atrium/data -name last-verdict -d"{elete,epth}"'
     'rg --pre /tmp/tool last-verdict ~/.glass-atrium/data'
+    'rg --{pre=/tmp/tool,hidden} last-verdict ~/.glass-atrium/data'
+    'rg {--pr,--hidd}e=/tmp/tool last-verdict ~/.glass-atrium/data'
+    'rg $OPTIONS last-verdict ~/.glass-atrium/data'
+    'rg --hostname-bin /tmp/tool --hyperlink-format file last-verdict ~/.glass-atrium/data'
     'cat ~/.glass-atrium/data/monitor-port.pin 2> ~/.glass-atrium/data/trusted-project-tools'
   )
   for command in "${reads[@]}"; do

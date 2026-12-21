@@ -391,7 +391,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
-  redirection) is no longer refused by the owner guard.
+  redirection) is no longer refused by the owner guard. A `find` or `rg` whose
+  options hold a variable or a brace list, or name a program to run, does not
+  count as such a read.
 - A hook's error line no longer drops a context that is not a JSON object: it
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
