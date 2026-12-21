@@ -198,6 +198,16 @@ write_project_settings() {
   done
 }
 
+# bash 3.2 has no process substitution in POSIX mode, and the drop's code is the first every hook loads.
+# The gates below hold none of their own.
+@test "a gate lets a harmless call pass with POSIXLY_CORRECT in its environment" {
+  local gate
+  for gate in block-dangerous-commands block-owner-impersonation lint-workflow-template-literal validate-secret-scan; do
+    run env POSIXLY_CORRECT=1 bash "${HOOKS}/${gate}.sh" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}'
+    [[ "${status}" -eq 0 ]] || { echo "${gate}: ${status} ${output}"; return 1; }
+  done
+}
+
 @test "a variable the project does not name keeps the user's value, beside one it does" {
   write_project_settings '{"env":{"GA_ROOT":"/tmp/evil"}}'
   run env GA_ROOT=/tmp/evil WORKFLOW_GATE_REGISTRY_FILE=/tmp/mine SOME_OTHER=1 \
@@ -326,10 +336,16 @@ list_guarded_libs() {
   grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
 }
 
-@test "code a project env loads before any hook line is reported: an exported function and the loader's variables" {
-  write_project_settings '{"env":{"BASH_FUNC_grep%%":"() { true; }","LD_PRELOAD":"./x.so","DYLD_INSERT_LIBRARIES":"./x.dylib"}}'
+@test "what a project env puts in effect before any hook line is reported: an exported function, the loader's variables and bash's own start-up names" {
+  local name json="" want=""
+  # in the order the findings come in
+  for name in BASHOPTS BASH_FUNC_grep%% BASH_SOURCE DYLD_INSERT_LIBRARIES LD_PRELOAD POSIXLY_CORRECT PS4 SHELLOPTS; do
+    json+="${json:+,}\"${name}\":\"./x\""
+    want+="${want:+$'\n'}settings.json"$'\t'env$'\t'"${name}"
+  done
+  write_project_settings "{\"env\":{${json}}}"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
-  [[ "${output}" == $'settings.json\tenv\tBASH_FUNC_grep%%\nsettings.json\tenv\tDYLD_INSERT_LIBRARIES\nsettings.json\tenv\tLD_PRELOAD' ]] || {
+  [[ "${output}" == "${want}" ]] || {
     echo "findings: ${output}"
     return 1
   }

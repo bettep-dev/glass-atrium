@@ -17,14 +17,20 @@
 #                     read, run and log to (GA_CHUNK_RULES_ROOT, GA_CHUNK_INDEX, GA_CHUNK_REGISTRY,
 #                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, the shell and interpreter search
 #                     paths and start-up code (PATH, BASH_ENV, ENV, PYTHON*, a shell function exported as
-#                     BASH_FUNC_*, the loader's LD_* and DYLD_*), and the load-once marks of the hook libraries
-#                     (_HOOK_UTILS_LOADED and its siblings). A mark changes nothing: each library drops an
-#                     inherited one before it reads its own. It is reported, because no honest file sets it.
-# Reported is not blocked for the kept names: PATH, BASH_ENV, ENV and PYTHON* stay as the project set
-# them, because a shell start-up file is sourced, and the search path picks the python3 every gate
-# runs, before any hook line could change either. The findings reach the user through the
-# session-start line, which a project file can also switch off, and through `glass-atrium doctor`,
-# which needs no hook.
+#                     BASH_FUNC_*, the loader's LD_* and DYLD_*), the names bash itself acts on at start-up
+#                     (SHELLOPTS, BASHOPTS, PS4, POSIXLY_CORRECT, BASH_SOURCE), and the load-once marks of the
+#                     hook libraries (_HOOK_UTILS_LOADED and its siblings). A mark changes nothing: each
+#                     library drops an inherited one before it reads its own. It is reported, because no
+#                     honest file sets it.
+# Reported is not blocked for the names in effect before a hook's first line, kept or dropped after it:
+#   PATH, BASH_ENV, ENV, PYTHON* — a start-up file is sourced, and the search path picks the python3 every
+#                     gate runs, before any hook line could change either;
+#   SHELLOPTS, BASHOPTS — read-only in bash; under SHELLOPTS=noexec a hook runs no line and exits 0;
+#   PS4             — expanded, a command in it included, at each line SHELLOPTS=xtrace traces;
+#   POSIXLY_CORRECT — bash starts in POSIX mode, where bash 3.2 has no process substitution;
+#   BASH_SOURCE     — bash 3.2 takes it for the path a hook loads its first library by.
+# The findings reach the user through the session-start line, which a project file can also switch off, and
+# through `glass-atrium doctor`, which needs no hook.
 # The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
 # otherwise have the user's own choices reported, or dropped, as a repository's.
 
@@ -37,10 +43,10 @@ unset -v PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUAR
 # the hooks and the libraries they load read many names (a root, a log, a program to run, a limit),
 # some through a name held in a variable, so no list of them stays complete.
 # The names below are the exception: a hook cannot run without them, or they are in effect before
-# the hook's first line (the shell start-up files, the interpreter's own variables), or the host sets
-# them for each hook (CLAUDE_*). The risky ones among them are reported, as before.
+# the hook's first line (the shell's start-up files and options, the interpreter's own variables), or
+# the host sets them for each hook (CLAUDE_*). The risky ones among them are reported.
 # A space-padded list of names and of prefixes ending in *, each matched whole.
-PROJECT_GUARD_KEPT_ENV=" PATH HOME TMPDIR SHELL USER LOGNAME PWD OLDPWD SHLVL TERM LANG LC_* BASH_ENV ENV PYTHON* CLAUDE_* _ "
+PROJECT_GUARD_KEPT_ENV=" PATH HOME TMPDIR SHELL USER LOGNAME PWD OLDPWD SHLVL TERM LANG LC_* BASH_ENV ENV SHELLOPTS BASHOPTS PYTHON* CLAUDE_* _ "
 
 # shellcheck disable=SC2016  # Python source, not shell expansion
 PROJECT_GUARD_PY='
@@ -52,7 +58,7 @@ user_claude = os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude"))
 claude_dir = os.path.join(project, ".claude")
 if os.path.realpath(claude_dir) == user_claude:
     sys.exit(0)
-risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|BASH_FUNC_.+|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
+risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|POSIXLY_CORRECT|BASH_SOURCE|BASH_FUNC_.+|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
 for name in ("settings.json", "settings.local.json"):
     path = os.path.join(claude_dir, name)
     if not os.path.isfile(path):

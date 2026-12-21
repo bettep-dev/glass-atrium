@@ -640,6 +640,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   variable from a project's settings `env`. The names a hook cannot run without
   or cannot undo (`PATH`, the shell's start-up files, `PYTHON*`, `CLAUDE_*` and
   the like) stay as set and are reported; session start warns when a file tries.
+  `glass-atrium doctor` also names the variables bash acts on before a hook's
+  first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
