@@ -3,7 +3,6 @@
 // checks, the replies, the log lines and the order the statements run in.
 
 import type { PrismaClient } from "../../generated/prisma/client.js";
-import { bigintToNumber } from "../db-values.js";
 
 /** A row's id with the group it belongs to (null = ungrouped). */
 export interface FolderLinkRow {
@@ -22,12 +21,6 @@ export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]
     WHERE id = ANY(${memberIds}::bigint[])
     ORDER BY created_at DESC, id DESC
   `;
-}
-
-/** Distinct prior groups of the members, the new root's own group excluded. */
-export function getSourceFolderIds(members: FolderLinkRow[], rootId: bigint): number[] {
-  const folderIds = members.map((r) => r.folder_id).filter((fid): fid is bigint => fid !== null && fid !== rootId);
-  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
 }
 
 /** Points every named row at the root; returns the ids it updated. */
