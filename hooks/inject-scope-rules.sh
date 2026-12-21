@@ -140,7 +140,8 @@ readonly WIKI_UNTRUSTED_AGENTS=" glass-atrium-intel-planner glass-atrium-intel-r
 # assembly at 9984 bytes is 9984 units, 16 under the 10,000 cap. That 16-unit margin belongs to the
 # NO-SHED path, where no drop marker exists; on the shed path the marker is budgeted INSIDE the
 # ceiling (see INJECT_MARKER_JOIN_BYTES) rather than parked in a margin above it.
-# The ~900B meter fits even the 2KB preview, so meter delivery holds in every degradation mode. With
+# The emit and meter pair fits even the 2KB preview (METER_DIR_MAX_CHARS bounds its one variable part),
+# so meter delivery holds in every degradation mode. With
 # the real sources every slot-1 assembly sits far under this ceiling, so only an oversized source or
 # a synthetic fixture reaches the drop loop; the ceiling still guards that path. The zero-drop property
 # is pinned by hooks/test/inject-scope-rules-nodrop.bats
@@ -395,21 +396,32 @@ read_max_turns() {
   printf '%s\n' "${raw}"
 }
 
+# The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
+# meter pair stays under the 2048B preview.
+readonly METER_DIR_MAX_CHARS=74
+
 # The checkpoint directory as the meter names it, resolved the way scripts/progress-tracker.sh →
 # PROGRESS_DIR reads it: GA_PROGRESS_DIR whole when set, else CLAUDE_CONFIG_DIR in place of
-# ~/.claude. A value that is not one absolute path on one line is passed over, so the text stays
-# one line of the block. With neither set the text is the default the charter names.
+# ~/.claude. With neither set, or a value get_meter_dir_text refuses, the text is the default the
+# charter names.
 # stdout: the directory text, ending in a slash.
 get_meter_checkpoint_dir() {
-  local progress_dir="${GA_PROGRESS_DIR:-}" config_dir="${CLAUDE_CONFIG_DIR:-}"
-  if [[ "${progress_dir}" == /* && "${progress_dir}" != *[[:cntrl:]]* ]]; then
-    printf '%s/\n' "${progress_dir%/}"
-  elif [[ "${config_dir}" == /* && "${config_dir}" != *[[:cntrl:]]* ]]; then
-    printf '%s/projects/<home-encoded>/memory/\n' "${config_dir%/}"
-  else
-    # shellcheck disable=SC2088  # the tilde is the literal path text the meter carries
-    printf '%s\n' '~/.claude/projects/<home-encoded>/memory/'
-  fi
+  # shellcheck disable=SC2310,SC2088  # the status is the verdict; the tilde is literal path text
+  get_meter_dir_text "${GA_PROGRESS_DIR:-}" "" \
+    || get_meter_dir_text "${CLAUDE_CONFIG_DIR:-}" "projects/<home-encoded>/memory/" \
+    || printf '%s\n' '~/.claude/projects/<home-encoded>/memory/'
+}
+
+# One configured directory as the meter may print it. The block reaches a subagent as harness text and
+# is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only an absolute path of ASCII
+# letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no value can add a sentence.
+# Args: $1=directory · $2=what follows it. stdout: the text; status 1 and nothing for a refused value.
+get_meter_dir_text() {
+  # byte order, so the letter ranges hold ASCII letters alone
+  local LC_ALL=C text="${1%/}/${2}"
+  [[ "${1}" == /* && "${1}" != *[!A-Za-z0-9/._-]* ]] || return 1
+  ((${#text} <= METER_DIR_MAX_CHARS)) || return 1
+  printf '%s\n' "${text}"
 }
 
 # Build the budget-meter advisory for a known maxTurns budget. The 80%-checkpoint figure is
