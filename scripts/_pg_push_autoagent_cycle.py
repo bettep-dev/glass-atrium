@@ -30,10 +30,10 @@
 # Exit code: 0 when every attempted PG write committed (or the cycle had
 # nothing to push — missing/empty/unparseable report); 1 when one or more
 # writes FAILED (DB down / connection refused, a rolled-back combined write) or a
-# patch was refused. The daemon still never BLOCKS —
-# every write is attempted and each failure is recorded to core.hook_failures +
-# stderr — but a failed cycle now surfaces non-zero so daemon-cycle.sh folds it
-# into PIPELINE_RC and the log aggregator sees a degraded run (DF-16).
+# patch was refused. A failed write never stops the others — every write is
+# attempted and each failure is recorded to core.hook_failures + stderr — and the
+# non-zero exit lets daemon-cycle.sh fold it into PIPELINE_RC, so the log
+# aggregator sees a degraded run.
 
 import json
 import os
@@ -88,17 +88,17 @@ def _aggregate(payload):
         isinstance(p, dict) and (p.get("error") or "").strip() for p in patches
     )
     cost_guard_state = "warn" if saw_error else "ok"
-    # If the policy dict explicitly has a state field, prefer it (the daemon now
-    # emits it). 'infra_fault' is the auth/401 (credential outage) state — it MUST
-    # be in the accepted set, else the new value is silently dropped and saw_error
-    # forces 'warn', mislabeling a credential outage as a spending warning.
+    # If the policy dict explicitly has a state field, prefer it.
+    # 'infra_fault' is the auth/401 (credential outage) state — it MUST be in the
+    # accepted set, else it is silently dropped and saw_error forces 'warn',
+    # mislabeling a credential outage as a spending warning.
     explicit_state = cg.get("state") if isinstance(cg, dict) else None
     if explicit_state in ("ok", "warn", "block", "infra_fault"):
         cost_guard_state = explicit_state
 
-    # Status accuracy: subdivide the former blanket 'partial' by the failure_class
-    # of the error-bearing patches (same set that drives saw_error, so the ok vs
-    # non-ok boundary is unchanged). A cycle whose failures are ALL quota-limit is
+    # Status accuracy: a non-ok status is split by the failure_class of the
+    # error-bearing patches (the same set that drives saw_error, so both agree on
+    # the ok vs non-ok boundary). A cycle whose failures are ALL quota-limit is
     # an external usage ceiling, not a code fault → 'quota_exceeded' (monitor
     # renders "Usage limit"). Mixed / other / malformed-or-absent failure_class
     # stays 'partial' — never a silent 'ok'.
