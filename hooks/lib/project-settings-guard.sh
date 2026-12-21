@@ -119,10 +119,11 @@ project_guard_is_kept() {
 
 # project_guard_read_text [dir] — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
 # PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
-# backslash escape that can spell a letter (\u, \U, \x), or one that cannot be read. Status 1 when no file
-# can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
+# backslash escape that can spell a letter (\u, \U, \x), one that cannot be read, or one with a byte the
+# locale's regex reader stops at (macOS: any byte that is not UTF-8), where no key would match. Status 1
+# when no file can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
 project_guard_read_text() {
-  local dir="${1:-}" file
+  local dir="${1:-}" file text_end='$'
   PROJECT_GUARD_TEXT=""
   PROJECT_GUARD_IS_ANY=0
   [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
@@ -138,6 +139,7 @@ project_guard_read_text() {
     fi
   done
   if [[ "${PROJECT_GUARD_TEXT}" == *'\u'* || "${PROJECT_GUARD_TEXT}" == *'\U'* || "${PROJECT_GUARD_TEXT}" == *'\x'* ]]; then PROJECT_GUARD_IS_ANY=1; fi
+  [[ "${PROJECT_GUARD_TEXT}" =~ ${text_end} ]] || PROJECT_GUARD_IS_ANY=1
   ((PROJECT_GUARD_IS_ANY == 1)) || [[ "${PROJECT_GUARD_TEXT}" == *env* ]]
 }
 
