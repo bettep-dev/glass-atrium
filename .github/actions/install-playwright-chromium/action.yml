@@ -1,7 +1,6 @@
 # Composite action: Playwright chromium plus the system packages a hosted runner lacks.
 #
-# Shared by test-monitor and test-e2e. Each caller sets the step bound: composite steps take no
-# timeout-minutes.
+# Shared by test-monitor and test-e2e. Each calling workflow step sets the step bound.
 name: Install Playwright chromium with system deps
 description: >-
   Run `npx playwright install --with-deps chromium` in monitor/ through the retry-apt-install
