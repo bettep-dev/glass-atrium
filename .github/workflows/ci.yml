@@ -1308,7 +1308,7 @@ jobs:
       # reports independently and ci-pass still observes the aggregate result.
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-24.04]
     # 20, not 10: the 700+-entry manifest --check plus the same-sized staging
     # verification are thousands of shasum forks, and macOS shasum is perl-based.
     # A cold runner has thin margin at 10; a flaky-timeout hunt costs more.

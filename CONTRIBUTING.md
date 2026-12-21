@@ -17,7 +17,7 @@ authored); for anything contributed to this repository, English wins.
 
 macOS is the primary platform. The installer also runs on Linux (apt on
 Debian/Ubuntu, systemd user units in place of launchd), and CI runs the bats
-suites and the install path on `ubuntu-latest` with the same hermetic
+suites and the install path on Ubuntu 24.04 with the same hermetic
 sandboxes. A change to the install path can only be exercised on one of the
 two from a single machine — say in the PR which one you ran.
 
