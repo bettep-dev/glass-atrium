@@ -1,6 +1,7 @@
 """The normalization of a generator's diff text into a unified diff of the target file: fences
 stripped, a headerless fragment anchored inside an editable region or appended to it, hunk counts
 recounted, and a replace-shaped fragment that would lose its removal refused with a named line.
+Raw model output carries fences and may lack headers, and `git apply` refuses both.
 
 daemon_cycle.py imports the function from here. The steps it composes live
 in diff_text.py and markdown_anchor.py, the refusal line in removal_evidence.py. Nothing here

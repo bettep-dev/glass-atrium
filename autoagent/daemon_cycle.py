@@ -2129,32 +2129,6 @@ def _run_haiku_with_retry(
 GENERATOR_INPUT_VERSION = "gen-inputs-2"
 
 
-# -- Diff normalization -----------------------------------------------------
-#
-# Background:
-#   Raw Haiku output carries markdown fences (```diff / ```) and may omit
-#   unified-diff headers (--- a/path / +++ b/path / @@ -L,N +L,N @@), which
-#   makes `git apply --check` return rc=128 ("No valid patches in input")
-#   and funnels the patch into the pending-resolver target_drift bucket.
-#   Normalization below repairs the diff before it reaches `git apply`.
-#
-# Strategy (hybrid — strip fences + server-side difflib reconstruction):
-#   1) Strip ```diff / ``` markdown fences (LLM keeps emitting them despite
-#      the "no fences" instruction in the prompt).
-#   2) If the stripped body is already a valid unified diff (has --- and +++
-#      headers + at least one @@ hunk), keep it as-is.
-#   3) Otherwise, treat the body as a fragment of context+'+' lines:
-#        - Find an anchor by matching the first context line against the
-#          target file; compute real line numbers.
-#        - Emit synthetic --- / +++ / @@ headers + the body.
-#        - If no anchor found, fall back to a difflib-generated patch that
-#          appends to the end of the last <!-- EDITABLE:END --> region (or
-#          EOF) — always produces a syntactically valid unified diff.
-#   4) Validate the final output with `git apply --check`; on rc=128 (parser
-#      reject), log a WARN to stderr and return the original raw text so the
-#      pending-resolver still records target_drift instead of vacuous-zero.
-
-
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
     """CLI arm: print `verdict<TAB>live<TAB>count` then one declared line each.
 
