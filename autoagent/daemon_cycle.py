@@ -865,7 +865,7 @@ INTER_CALL_SPACING_SEC = float(
 #      ("LearningStatus" has no 'snoozed' value; a re-arm must first clear or
 #      scope that reject evidence — a bare status reset re-derives the streak
 #      and re-parks in the same cycle, see REJECT_STREAK_REASON_TEMPLATE).
-#   2) pair re-check — the keyed pattern's S2f pair (the aggregator's UTC-day
+#   2) pair re-check — the keyed pattern's pair (the aggregator's UTC-day
 #      detection + confirmation windows) no longer passes its floor → skip this
 #      cycle only (transient: the pattern re-arms by itself when its pair passes).
 # Default 3 mirrors TIMEOUT_BACKOFF_THRESHOLD; env-overridable.
@@ -4619,9 +4619,9 @@ def drop_apply_capped_patterns(
     refutes. Pinned by TestApplyCapNamingBoundary.
 
     Evidence caveat: selection implies a passing pair — drop_pair_failing_patterns
-    keeps a keyed row only on a passing S2f pair this cycle and skips it when the
-    floor is unreadable. So a high apply count is strong evidence of
-    non-abatement, NOT proof of it.
+    keeps a keyed row only on a passing detection and confirmation pair this
+    cycle and skips it when the floor is unreadable. So a high apply count is
+    strong evidence of non-abatement, NOT proof of it.
 
     False-positive cost — NOT one manual status reset, and the threshold is not
     sized on a claim that it is. A parked row has no re-arm at all: setting its
