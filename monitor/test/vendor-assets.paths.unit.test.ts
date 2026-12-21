@@ -1,13 +1,15 @@
-// What the vendoring script accepts from its sidecar and where it agrees to delete (scripts/vendor-assets-paths.mjs).
-// The script itself needs the npm registry; these checks need nothing.
+// What the vendoring script accepts from its sidecar and where it agrees to delete (scripts/vendor-assets-paths.mjs),
+// and that the script itself (scripts/vendor-assets.mjs) refuses a bad sidecar before any fetch. No network is used.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { deleteTempDirectory } from "./lib/remove-dir.js";
 import { WORK_DIR_PREFIX, assertEntryShape, getEntryDir, getPathBelow, getWorkDir } from "../scripts/vendor-assets-paths.mjs";
 
 interface SidecarEntry {
@@ -80,5 +82,41 @@ describe("a recursive delete", () => {
     for (const other of ["", tmpdir(), join(tmpdir(), "other-AbC123"), join(tmpdir(), `${WORK_DIR_PREFIX}AbC123`, "nested"), join(VENDOR_ROOT, `${WORK_DIR_PREFIX}x`)]) {
       assert.throws(() => getWorkDir(other), /delete refused/, other);
     }
+  });
+});
+
+describe("the script on a refused sidecar", () => {
+  const TREE_PREFIX = "vendor-script-tree-";
+  // records its call, then packs one LICENSE the way `npm pack <spec> --json --pack-destination <dir>` answers
+  const NPM_STUB = `#!/bin/sh
+printf '%s\\n' "$*" >> "$NPM_CALLS"
+mkdir "$5/package" && echo text > "$5/package/LICENSE" && tar -czf "$5/packed.tgz" -C "$5" package
+printf '[{"filename":"packed.tgz","integrity":"sha512-stub"}]'
+`;
+
+  test("a package that climbs out of the vendor root stops the run before any fetch or delete", (t) => {
+    const tree = mkdtempSync(join(tmpdir(), TREE_PREFIX));
+    t.after(() => deleteTempDirectory(tree, TREE_PREFIX));
+    const root = join(tree, "public", "assets", "vendor", "npm");
+    const entry = { package: "../../outside", version: "1.0.0", tarball_integrity: "", files: { LICENSE: "" } };
+    const marker = join(root, getEntryDir(entry), "marker");
+    const npmCalls = join(tree, "npm-calls");
+    for (const dir of [root, dirname(marker), join(tree, "scripts"), join(tree, "bin")]) mkdirSync(dir, { recursive: true });
+    for (const name of ["vendor-assets.mjs", "vendor-assets-paths.mjs"]) {
+      copyFileSync(resolve(HERE, "..", "scripts", name), join(tree, "scripts", name));
+    }
+    writeFileSync(join(root, "vendor-assets.json"), JSON.stringify({ packages: [entry] }));
+    writeFileSync(marker, "kept");
+    writeFileSync(join(tree, "bin", "npm"), NPM_STUB, { mode: 0o755 });
+
+    const run = spawnSync(process.execPath, [join(tree, "scripts", "vendor-assets.mjs")], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(tree, "bin")}:${process.env.PATH}`, NPM_CALLS: npmCalls },
+    });
+
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /not an npm package name/);
+    assert.equal(existsSync(npmCalls), false, "npm was called");
+    assert.equal(existsSync(marker), true, "the folder the package points to was deleted");
   });
 });
