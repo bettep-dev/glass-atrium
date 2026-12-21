@@ -195,6 +195,23 @@ warn_total_less_integrity() {
   }
 }
 
+@test "a module file in the directory the doctor runs in is not imported, and the mirror is still compared" {
+  local name
+  seed_registry Read Grep
+  mkdir -p "${SANDBOX}/stray"
+  for name in yaml json; do
+    printf 'open(%s, "a").write("%s\\n")\n' "'${SANDBOX}/imported'" "${name}" >"${SANDBOX}/stray/${name}.py"
+  done
+  cd "${SANDBOX}/stray"
+  run_doctor_sandbox
+  cd "${GA}"
+  [[ ! -e "${SANDBOX}/imported" ]] || {
+    echo "the doctor ran a file of the current directory: $(sort -u "${SANDBOX}/imported" | tr '\n' ' ')" >&2
+    return 1
+  }
+  assert_output_has "tools mirror matches"
+}
+
 @test "a synced mirror reports one ok row and no drift" {
   seed_registry Read Grep
   run_doctor_sandbox

@@ -131,10 +131,14 @@ readonly REGISTRY_PATH AGENTS_DIR
 # resolved path and mode flag reaches it through the env exports at the bottom.
 PY_SRC="$(
   cat <<'PY'
+import sys
+
+# the current directory is off the import path before any other import: a file there must not run
+sys.path[:] = [entry for entry in sys.path if entry]
+
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 import yaml

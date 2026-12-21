@@ -107,7 +107,12 @@ fi
 #    conflict); MCP listing is piped on stdin, paths passed via env.
 py_src="$(
   cat <<'PY'
-import json, os, re, sys, statistics
+import sys
+
+# the current directory is off the import path before any other import: a file there must not run
+sys.path[:] = [entry for entry in sys.path if entry]
+
+import json, os, re, statistics
 from datetime import datetime, timezone
 from pathlib import Path
 

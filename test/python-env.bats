@@ -12,11 +12,11 @@
 #   venv_supported      python3 can build an environment (venv + ensurepip import)
 #   user_<module>       <module> imports under the plain python3
 #   userver_<package>   the version the plain python3 reports for <package>
-#   venv_fails          `python3 -m venv` fails (after leaving a partial directory)
+#   venv_fails          `python3 -I -m venv` fails (after leaving a partial directory)
 #   pip_fails           the environment's `pip install` fails
 #   pip_other           the environment's pip installs PyYAML at another version than asked
-# `python3 -m venv` "builds" an environment by planting a second stub as its bin/python3; that one
-# answers `-m pip --version`, records `-m pip install` into <env>/versions and reports them.
+# `python3 -I -m venv` "builds" an environment by planting a second stub as its bin/python3; that one
+# answers `-I -m pip --version`, records `-I -m pip install` into <env>/versions and reports them.
 # Two cases use the real python3 (network-free, --without-pip) and skip where it has no venv.
 #
 # Run via: bats test/python-env.bats
@@ -71,12 +71,12 @@ module_package() {
   esac
 }
 [[ ! -e "${env_dir}/dead" ]] || exit 127
-case "$1 ${2:-} ${3:-}" in
-  "-m pip --version") [[ -e "${env_dir}/pip_ok" ]] ;;
-  "-m pip install")
+case "$1 ${2:-} ${3:-} ${4:-}" in
+  "-I -m pip --version") [[ -e "${env_dir}/pip_ok" ]] ;;
+  "-I -m pip install")
     printf 'envpy sees PIP_USER=%s\n' "${PIP_USER:-unset}" >>"${CALLS}"
     [[ ! -e "${STATE}/pip_fails" ]] || exit 1
-    shift 3
+    shift 4
     : >"${env_dir}/versions"
     # like pip under --require-hashes: a requirement comes from a -r file, a bare one is refused.
     # Of a file, the requirements with no marker are installed (a python where the markers of the
@@ -133,7 +133,8 @@ case "$1 ${2:-}" in
     printf 'python3 pip argc=%s\n' "$#" >>"${CALLS}"
     [[ ! -e "${STATE}/user_pip_fails" ]] || exit 1
     ;;
-  "-m venv")
+  "-I -m")
+    [[ "$3" == "venv" ]] || exit 1
     dir="${*: -1}"
     mkdir -p "${dir}/bin"
     [[ ! -e "${STATE}/venv_fails" ]] || exit 1
@@ -363,6 +364,79 @@ STEP_ROWS=(
   [[ "${output}" == *"PyYAML=="* ]] || fail_with "the version probe did not run: ${output}"
 }
 
+# plant_stray DIR NAME... — a directory holding a NAME.py for each name, each of which records its
+# own import in ${SANDBOX}/imported.
+plant_stray() {
+  local dir="$1" name
+  shift
+  mkdir -p "${dir}"
+  for name in "$@"; do
+    printf 'open(%s, "a").write("%s\\n")\n' "'${SANDBOX}/imported'" "${name}" >"${dir}/${name}.py"
+  done
+}
+
+@test "step: a module file in the current directory is run by no build, pip or user-site start" {
+  "${REAL_PYTHON3:-false}" -I -c 'import venv, ensurepip' 2>/dev/null || skip "python3 cannot build an environment"
+  plant_stray "${SANDBOX}/stray" venv ensurepip pip
+  # pip gets --help for the pins, so each start runs the real pip and fetches nothing
+  run --separate-stderr env -i -u GA_DATA_ROOT PATH="${REAL_PYTHON3%/*}:/usr/bin:/bin" HOME="${HOME_DIR}" \
+    GA_PKG_MANAGER=apt bash -c '
+      source "$1/lib/ga-deps.sh"
+      cd "$2"
+      ga_python_pin_args() { GA_PYTHON_PIN_ARGS=(--help); }
+      ga_python_missing_set() { printf "PyYAML==6.0.3\n"; }
+      ga_apt_missing_set >/dev/null
+      printf "[environment]\n"
+      ga_python_env_install
+      printf "[user site]\n"
+      ga_python_libs_user_install
+    ' _ "${GA}" "${SANDBOX}/stray" </dev/null
+  [[ ! -e "${SANDBOX}/imported" ]] \
+    || fail_with "a start ran a file of the current directory: $(sort -u "${SANDBOX}/imported" | tr '\n' ' ')"
+  [[ "${output}" == *"[environment]"*"pip install"*"[user site]"* ]] || fail_with "the environment's pip did not run"
+}
+
+@test "hand-run programs: a module file in the current directory is not imported" {
+  "${REAL_PYTHON3:-false}" -c 'import yaml' 2>/dev/null || skip "python3 with PyYAML absent"
+  local row name="" snippet ran user_base
+  # the sandbox HOME would hide a PyYAML that lives in the user site
+  user_base="$("${REAL_PYTHON3}" -I -c 'import site; print(site.getuserbase())')"
+  plant_stray "${SANDBOX}/stray" json re yaml datetime pathlib statistics
+  mkdir -p "${SANDBOX}/ga/agents" "${HOME_DIR}/.claude/skills/glass-atrium-ops-token-audit"
+  printf -- '---\nname: dev-alpha\ntools: [Read]\n---\n' >"${SANDBOX}/ga/agents/dev-alpha.md"
+  printf '{"version":"1.0.0","agents":{"dev-alpha":{"tools":["Read"]}}}\n' >"${SANDBOX}/ga/agent-registry.json"
+  mkdir -p "${HOME_DIR}/.claude/agents" "${HOME_DIR}/.claude/rules/glass-atrium"
+  cp "${SANDBOX}/ga/agents/dev-alpha.md" "${HOME_DIR}/.claude/agents/"
+  printf '# Rule\n' >"${HOME_DIR}/.claude/rules/glass-atrium/rule.md"
+  printf -- '---\nname: audit\n---\n' >"${HOME_DIR}/.claude/skills/glass-atrium-ops-token-audit/SKILL.md"
+  cp "${GA}/skills/glass-atrium-ops-token-audit/thresholds.yaml" "${HOME_DIR}/.claude/skills/glass-atrium-ops-token-audit/"
+  printf '#!/bin/sh\necho "alpha: https://alpha.example.test - Connected"\n' >"${STUB_BIN}/claude"
+  chmod +x "${STUB_BIN}/claude"
+  discard "${STUB_BIN}/python3"
+  printf '{"dropped":["one"],"added_count":2}\n' >"${SANDBOX}/candidate.reset.json"
+  printf '# Design\n' >"${SANDBOX}/DESIGN.md"
+  # install.sh runs its main when sourced, so the one function is taken out of it
+  awk '/^manifest_get[(][)]/ { p = 1 } p; p && /^}/ { exit }' "${GA}/install.sh" >"${SANDBOX}/manifest-get.sh"
+  # name | words the program prints once it ran | snippet: $1 the checkout, $2 the sandbox
+  local rows=(
+    'registry sync|synced=1|bash "$1/scripts/sync-registry-tools.sh" --check --root "$2/ga"'
+    'context audit|Verdict:|bash "$1/scripts/audit-context.sh" --out audit.json'
+    'mcp audit|Verdict (mcp|bash "$1/skills/glass-atrium-ops-token-audit/mcp-scan.sh" --out mcp.json'
+    'design lint|DESIGN.md|bash "$1/skills/glass-atrium-design-md-lint/lint.sh" "$2/DESIGN.md"'
+    'manifest parser|1.0.0|source "$2/manifest-get.sh"; _ga_manifest_parser=python3; manifest_get version-or-empty "$2/ga/agent-registry.json"'
+    'updater reset record|drops 1 EDITABLE-region line(s) (request r1), adds 2|source "$1/scripts/update.sh"; trap - ERR; update_record_sanctioned_reset "$2" agents/a.md "$2/DESIGN.md" "$2/candidate" r1'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name ran snippet <<<"${row}"
+    run env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:${REAL_PYTHON3%/*}:/opt/homebrew/bin:/usr/bin:/bin" HOME="${HOME_DIR}" \
+      HTTPS_PROXY=http://127.0.0.1:9 PYTHONUSERBASE="${user_base}" ATRIUM_UPDATE_DB=off ATRIUM_UPDATE_STATE_DIR="${SANDBOX}/update-state" \
+      bash -c 'cd "$2/stray"; eval "$3"' _ "${GA}" "${SANDBOX}" "${snippet}" </dev/null
+    [[ ! -e "${SANDBOX}/imported" ]] \
+      || fail_with "${name}: ran a file of the current directory: $(sort -u "${SANDBOX}/imported" | tr '\n' ' ')"
+    [[ "${output}" == *"${ran}"* ]] || fail_with "${name}: the program did not run"
+  done
+}
+
 # --- the step ------------------------------------------------------------------------------------
 
 @test "step: builds the environment and installs the exact pins with its own pip" {
@@ -370,8 +444,8 @@ STEP_ROWS=(
   deps 'ga_python_env_install && ga_python_env_state && ga_python_bin'
   [[ "${status}" -eq 0 ]] || fail_with "the step failed"
   [[ "${lines[0]}" == "venv" && "${lines[1]}" == "${VENV}/bin/python3" ]] || fail_with "not running from the environment afterwards"
-  grep -qxF "python3 -m venv --clear ${VENV}" "${CALLS}" || fail_with "the environment was not built with python3 -m venv"
-  grep -qxF "envpy -m pip install --disable-pip-version-check --no-input ${PIN_ARGS}" "${CALLS}" \
+  grep -qxF "python3 -I -m venv --clear ${VENV}" "${CALLS}" || fail_with "the environment was not built with python3 -m venv"
+  grep -qxF "envpy -I -m pip install --disable-pip-version-check --no-input ${PIN_ARGS}" "${CALLS}" \
     || fail_with "the pins were not installed with the environment's pip"
   [[ "$(tr '\n' ' ' <"${VENV}/versions")" == "${PINS} " ]] || fail_with "the environment does not hold the pins"
   # the build names its source before it fetches
@@ -474,7 +548,7 @@ STEP_FAILURE_ROWS=(
   discard "${VENV}/pip_ok"
   deps 'ga_python_env_install && ga_python_env_state'
   [[ "${status}" -eq 0 && "${output}" == "venv" ]] || fail_with "the rebuild did not land the pins"
-  grep -qxF "python3 -m venv --clear ${VENV}" "${CALLS}" || fail_with "the environment was not rebuilt"
+  grep -qxF "python3 -I -m venv --clear ${VENV}" "${CALLS}" || fail_with "the environment was not rebuilt"
 }
 
 @test "fallback: a python3 that cannot build an environment gets no build attempt and the user-site line" {
@@ -734,7 +808,7 @@ update_step() {
   plant_env "${PINS/psycopg==3.3.4/psycopg==3.2.0}"
   update_step
   [[ "${status}" -eq 0 ]] || fail_with "the step failed"
-  grep -qxF "envpy -m pip install --disable-pip-version-check --no-input ${PIN_ARGS}" "${CALLS}" || fail_with "the pins were not installed"
+  grep -qxF "envpy -I -m pip install --disable-pip-version-check --no-input ${PIN_ARGS}" "${CALLS}" || fail_with "the pins were not installed"
   grep -qxF 'psycopg==3.3.4' "${VENV}/versions" || fail_with "the environment does not hold the new pin"
   [[ "${output}" == *"python environment: re-synced to the release's pins"* ]] || fail_with "no result line"
 }

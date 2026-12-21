@@ -629,7 +629,7 @@ update_emit_resolved_records() {
       GA_REC_HUNKS="${hunks}" GA_REC_DROPPED="${dropped}" GA_REC_ADDED="${added}" \
       GA_REC_REGIONS="${regions}" GA_REC_DIFF="${diff_file}" GA_REC_LANDED="${landed}" \
       GA_REC_DROPPED_TEXT="${dropped_text}" GA_REC_NEEDS_LLM="${needs_llm}" \
-      python3 -c "${_UPDATE_PROPOSAL_PY}" | "$(update_get_pkg_python)" "${helper}" >/dev/null 2>&1; then
+      python3 -I -c "${_UPDATE_PROPOSAL_PY}" | "$(update_get_pkg_python)" "${helper}" >/dev/null 2>&1; then
       update_log "  resolved-gap discard recorded → core.autoagent_proposals (${target}, landed=${landed})"
     else
       update_log "WARN: could not record the resolved-gap discard for ${target} — this discard is stderr-only (deploy continues)"
@@ -753,7 +753,7 @@ update_record_sanctioned_reset() {
   local root="$1" rel="$2" local_file="$3" candidate="$4" reset_id="$5" before after counts
   local deleted='unmeasured' added='unmeasured'
   if [[ -f "${candidate}.reset.json" ]]; then
-    if counts="$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1], encoding="utf-8")); print(len(s["dropped"]), int(s["added_count"]), sep="\t")' \
+    if counts="$(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1], encoding="utf-8")); print(len(s["dropped"]), int(s["added_count"]), sep="\t")' \
       "${candidate}.reset.json")"; then
       IFS=$'\t' read -r deleted added <<<"${counts}"
     fi
@@ -835,7 +835,7 @@ update_validate_editable_reset() {
   state_dir="$(spine_baseline_dir)"
   # No request is the normal state: no reader fork on every update.
   [[ -e "${state_dir}/editable-reset/pending.json" ]] || return 0 # GA-ABSORB[benign]: no pending request — every reset site stays a no-op.
-  rows="$(python3 -c "${_UPDATE_RESET_READ_PY}" "${_update_merge_lib_dir}" "${state_dir}")" || rc=$?
+  rows="$(python3 -I -c "${_UPDATE_RESET_READ_PY}" "${_update_merge_lib_dir}" "${state_dir}")" || rc=$?
   case "${rc}" in
     0) ;;
     4) update_die_code 16 "editable reset request invalid (reason=malformed) under ${state_dir}/editable-reset — nothing applied; cancel and re-record the request" ;;
@@ -868,7 +868,7 @@ update_validate_editable_reset() {
       actual="$(spine_sha256_of "${root}/${target}")" || actual='unreadable'
       if [[ "${actual}" != "${live_sha}" ]]; then
         check_rc=0
-        anchor="$(python3 -c "${_UPDATE_RESET_AT_TARGET_PY}" "${_update_merge_lib_dir}" "${state_dir}" \
+        anchor="$(python3 -I -c "${_UPDATE_RESET_AT_TARGET_PY}" "${_update_merge_lib_dir}" "${state_dir}" \
           "${target}" "${root}/${target}" "${new_dir}/${target}")" || check_rc=$?
         case "${check_rc}" in
           0)
@@ -1028,7 +1028,7 @@ update_consume_editable_reset() {
   state_dir="$(spine_baseline_dir)"
   out="$(update_declines_dir "${root}")/editable-resets/${_update_reset_id}/outcome-$(date -u +%Y%m%dT%H%M%SZ).json"
   local lines
-  lines="$(python3 -c "${_UPDATE_RESET_CONSUME_PY}" \
+  lines="$(python3 -I -c "${_UPDATE_RESET_CONSUME_PY}" \
     "${state_dir}/editable-reset/pending.json" "${state_dir}/editable-reset/consumed" \
     "${_update_reset_run_dir}/outcomes.tsv" "${_update_reset_run_dir}/base-drift.list" "${out}")" || rc=$?
   while IFS=$'\t' read -r kind rel outcome detail; do
@@ -1272,7 +1272,7 @@ update_record_editable_reset() {
     seen="${seen}${rel}"$'\n'
     targets+=("${rel}")
   done <<<"${names}"
-  out="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" record "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
+  out="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" record "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
     "${reason}" "${targets[@]}")" || rc=$?
   case "${rc}" in
     0) ;;
@@ -1296,7 +1296,7 @@ update_show_editable_reset() {
   update_require_tools python3
   update_serialize_begin
   state_dir="$(spine_baseline_dir)"
-  python3 -c "${_UPDATE_RESET_OPERATOR_PY}" show "${_update_merge_lib_dir}" "${state_dir}" "${root}" || rc=$?
+  python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" show "${_update_merge_lib_dir}" "${state_dir}" "${root}" || rc=$?
   case "${rc}" in
     0) ;;
     4) update_die_code 16 "editable reset: the pending request is invalid (reason on the line above)" ;;
@@ -1317,7 +1317,7 @@ update_cancel_editable_reset() {
     update_log "editable reset: none pending (${state_dir}/editable-reset) — nothing to cancel"
     return 0
   fi
-  out="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" cancel "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
+  out="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" cancel "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
     "${pending}" "${state_dir}/editable-reset/cancelled")" || rc=$?
   [[ "${rc}" -eq 0 ]] \
     || update_die "editable reset: cancel failed (rc ${rc}) — ${pending} may still be pending; check it with --show-editable-reset"
@@ -1350,7 +1350,7 @@ update_restore_editable_reset() {
   [[ -d "${dir}" ]] || update_die_code 10 "no editable reset record for request '${rid}' (${dir})"
   store="$(update_base_store_dir)"
   update_serialize_begin
-  rows="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" landed "${_update_merge_lib_dir}" '' "${root}" "${dir}")" || rc=$?
+  rows="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" landed "${_update_merge_lib_dir}" '' "${root}" "${dir}")" || rc=$?
   [[ "${rc}" -eq 0 ]] \
     || update_die_code 10 "editable reset restore: the outcome records under ${dir} could not be read (rc ${rc}) — nothing restored"
   [[ -n "${rows}" ]] || update_die_code 10 "editable reset restore: request ${rid} landed no body (${dir}) — nothing to restore"
@@ -1831,7 +1831,7 @@ update_roster_orphan_registry_removes() {
 # daemon's ga_realpath — a facade ~/.claude/agents/X.md follows to its real GA
 # body). python3 is already a required tool (update_run).
 update_realpath() {
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
 # Extract a `key=value` token's value from an editable_merge plan line (values
@@ -1927,7 +1927,7 @@ _update_agent_apply() {
 #   Invoked INDIRECTLY as the verify callback NAME injected into git_txn_apply.
 _update_agent_verify() {
   local on_disk="$1"
-  python3 -c "${_UPDATE_VERIFY_PY}" \
+  python3 -I -c "${_UPDATE_VERIFY_PY}" \
     "${_update_merge_lib_dir}" "${_update_agent_verify_target}" \
     "${_update_agent_verify_local}" "${_update_agent_verify_release}" \
     "" "${_update_agent_verify_agent}" "${_update_state_dir}" "${on_disk}" >&2 || return 1
@@ -2447,7 +2447,7 @@ _update_roster_verify() {
       return 1
     fi
   fi
-  python3 -c "${_UPDATE_ROSTER_SHAPE_PY}" \
+  python3 -I -c "${_UPDATE_ROSTER_SHAPE_PY}" \
     "${_update_merge_lib_dir}" "${_update_roster_verify_target}" "${on_disk}" >&2 || return 1
   return 0
 }

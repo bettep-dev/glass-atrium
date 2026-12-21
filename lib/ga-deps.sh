@@ -628,7 +628,7 @@ ga_apt_missing_set() {
     if [[ "$(ga_python_venv_supported)" != "yes" ]]; then
       missing="${missing}python3-venv"$'\n'
     fi
-    if ! python3 -m pip --version >/dev/null 2>&1; then
+    if ! ga_python_probe python3 -m pip --version >/dev/null 2>&1; then
       missing="${missing}python3-pip"$'\n'
     fi
   fi
@@ -1430,7 +1430,7 @@ ga_cmd_fakechat_install() {
 # [9] python libraries (AUTO-WITH-CONSENT; pinned virtual environment, user-site fallback)
 
 # The step's two shared scripts/lib files — the interpreter resolver (ga_python_venv_dir,
-# ga_python_bin) and the delete guard — are loaded here when this lib is sourced alone (the
+# ga_python_bin, ga_python_probe) and the delete guard — are loaded here when this lib is sourced alone (the
 # launcher's engine has already loaded both).
 if ! declare -F ga_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" ]]; then
   # shellcheck source=scripts/lib/ga-python.sh
@@ -1491,15 +1491,6 @@ ga_python_pin_args() {
     fi
     GA_PYTHON_PIN_ARGS+=(-r "${file}")
   done
-}
-
-# ga_python_probe <python> <argument>… — run one `-c` probe from `/`. With `-c` the interpreter puts
-# the current directory first on its import path, so a module file or a `.dist-info` directory where
-# the installer happens to run would answer the probe; `-I` stops that but also hides the user site,
-# which the fallback probes must see. Nothing but root writes to `/`. $1 is an absolute path or a
-# name on PATH. The probe's own exit status.
-ga_python_probe() {
-  (cd / && "$@")
 }
 
 # ga_python_import_present — 'yes' when `python3 -c "import <mod>"` succeeds, else
@@ -1668,11 +1659,11 @@ ga_python_env_install() {
   fi
   # before anything is built: a pin with no hashed file must not leave a half-made environment
   ga_python_pin_args "${pins[@]}" || return 1
-  if ! "${py}" -m pip --version >/dev/null 2>&1; then
+  if ! "${py}" -I -m pip --version >/dev/null 2>&1; then
     is_new=1
     mkdir -p -- "${venv%/*}" || return 1
     printf 'Building the python environment at %s (python3 -m venv)\n' "${venv}" >&2
-    if ! python3 -m venv --clear "${venv}"; then
+    if ! python3 -I -m venv --clear "${venv}"; then
       ga_python_venv_discard
       return 1
     fi
@@ -1680,7 +1671,7 @@ ga_python_env_install() {
   ga_fetch_note "the pinned python packages (${pins[*]})" "PyPI (pip install into ${venv})"
   # PIP_USER=0: a pip config or environment that turns --user on would make the environment's pip
   # refuse the install (the user site is not visible in an environment).
-  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${GA_PYTHON_PIN_ARGS[@]}"; then
+  if ! PIP_USER=0 "${py}" -I -m pip install --disable-pip-version-check --no-input "${GA_PYTHON_PIN_ARGS[@]}"; then
     [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
     return 1
   fi
@@ -1763,7 +1754,7 @@ ${set_list}
 EOF
   ga_python_pin_args "${pins[@]}" || return 1
   [[ -z "${extra}" ]] || args+=("${extra}")
-  python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}"
+  ga_python_probe python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}"
 }
 
 # ga_python_libs_user_install — the FALLBACK's worker (--user, no system mutation), run when no
