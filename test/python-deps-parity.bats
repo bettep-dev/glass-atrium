@@ -125,6 +125,7 @@ print("\n".join(sorted(out)))
   ' _ "${GA_ROOT}"
   [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}" >&2; return 1; }
   [[ "${lines[0]}" == "--require-hashes" ]] || { printf 'pip is not told to require hashes: %s\n' "${output}" >&2; return 1; }
+  [[ "${lines[1]}" == "--only-binary=:all:" ]] || { printf 'pip may build a source archive: %s\n' "${output}" >&2; return 1; }
   local used on_disk
   used="$(printf '%s\n' "${lines[@]}" | grep -E '\.txt$' | sed 's|.*/||' | LC_ALL=C sort)"
   on_disk="$(cd -- "${GA_ROOT}/lib/python-pins" && printf '%s\n' *.txt | LC_ALL=C sort)"

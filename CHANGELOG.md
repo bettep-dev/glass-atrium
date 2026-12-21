@@ -540,9 +540,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
   that version. A download that is not one of the listed files is refused, and
-  so is a library whose file is missing. The `pip install --user` fallback does
-  the same; on a Python older than 3.13 it also installs the pinned
-  `typing-extensions` that `psycopg` needs.
+  so is a library whose file is missing. Only prebuilt wheels are installed
+  (`--only-binary=:all:`): a source build would fetch its build tools unpinned,
+  so where no wheel exists the step fails and says so. The `pip install --user`
+  fallback does the same; on a Python older than 3.13 it also installs the
+  pinned `typing-extensions` that `psycopg` needs.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped

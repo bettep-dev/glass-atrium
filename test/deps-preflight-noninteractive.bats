@@ -429,7 +429,7 @@ _node_stub() {
 @test "python: the two workers hand pip the SAME hashed files, the override on the retry alone" {
   ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
   python3() { printf '%s\n' "$*"; }
-  local want="--require-hashes -r ${GA_PYTHON_PIN_DIR}/psycopg.txt -r ${GA_PYTHON_PIN_DIR}/PyYAML.txt"
+  local want="--require-hashes --only-binary=:all: -r ${GA_PYTHON_PIN_DIR}/psycopg.txt -r ${GA_PYTHON_PIN_DIR}/PyYAML.txt"
   run ga_python_libs_user_install
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == "-m pip install --user ${want}" ]]

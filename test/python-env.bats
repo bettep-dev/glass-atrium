@@ -49,7 +49,7 @@ setup() {
   PINS="${PINS% }"
   # what the step hands pip for those pins: each pin's hashed file under lib/python-pins
   PIN_DIR="$(cd -P -- "${GA}/lib" && pwd -P)/python-pins"
-  PIN_ARGS="--require-hashes"
+  PIN_ARGS="--require-hashes --only-binary=:all:"
   local pin
   for pin in ${PINS}; do
     PIN_ARGS="${PIN_ARGS} -r ${PIN_DIR}/${pin%%==*}.txt"
@@ -521,6 +521,8 @@ STEP_FAILURE_ROWS=(
     [[ "${status}" -ne 0 ]] || fail_with "${name}: the step reported success"
     [[ ! -e "${VENV}" ]] || fail_with "${name}: a half-built environment was left behind"
     [[ "${output}" == "python3" ]] || fail_with "${name}: the resolver names ${output}"
+    [[ "${flag}" != "pip_fails" || "${stderr}" == *"no prebuilt wheel for this python3"* ]] \
+      || fail_with "${name}: the wheel-only rule was not named"
   done
 }
 
@@ -571,7 +573,7 @@ STEP_FAILURE_ROWS=(
   deps 'printf "token=[%s]\n" "$(ga_cmd_python_libs_user)"; ga_python_libs_user_install'
   [[ "${status}" -eq 0 ]] || fail_with "the install failed"
   [[ "${lines[0]}" == "token=[ga_python_libs_user_install]" ]] || fail_with "the step's command is not the worker"
-  grep -qxF "python3 -m pip install --user --require-hashes -r ${PIN_DIR}/psycopg.txt -r ${PIN_DIR}/PyYAML.txt" "${CALLS}" \
+  grep -qxF "python3 -m pip install --user --require-hashes --only-binary=:all: -r ${PIN_DIR}/psycopg.txt -r ${PIN_DIR}/PyYAML.txt" "${CALLS}" \
     || fail_with "pip was not given the two missing pins' hashed files"
   run grep -cE '^python3 -m pip ' "${CALLS}"
   [[ "${output}" == "1" ]] || fail_with "pip ran ${output} times"
@@ -583,7 +585,7 @@ STEP_FAILURE_ROWS=(
   deps 'printf "token=[%s]\n" "$(ga_cmd_python_libs_break_system)"; ga_python_libs_break_system_install'
   [[ "${status}" -eq 0 ]] || fail_with "the install failed"
   [[ "${lines[0]}" == "token=[ga_python_libs_break_system_install]" ]] || fail_with "the retry's command is not the worker"
-  grep -qxF "python3 -m pip install --user --break-system-packages --require-hashes -r ${PIN_DIR}/psycopg2-binary.txt" "${CALLS}" \
+  grep -qxF "python3 -m pip install --user --break-system-packages --require-hashes --only-binary=:all: -r ${PIN_DIR}/psycopg2-binary.txt" "${CALLS}" \
     || fail_with "the retry did not install the missing pin's hashed file into the user site"
 }
 
@@ -595,12 +597,13 @@ STEP_FAILURE_ROWS=(
   [[ "${status}" -ne 0 ]] || fail_with "pip ran with nothing missing: ${output}"
 }
 
-@test "fallback: a failing pip is the worker's failure" {
+@test "fallback: a failing pip is the worker's failure, and the wheel-only rule is named as a reason" {
   user_site_install
   discard "${STATE}/user_psycopg"
   : >"${STATE}/user_pip_fails"
   deps ga_python_libs_user_install
   [[ "${status}" -eq 1 ]] || fail_with "pip failed and the worker did not"
+  [[ "${stderr}" == *"no prebuilt wheel for this python3"* ]] || fail_with "the wheel-only rule was not named"
 }
 
 @test "hashed files: an install root whose path holds a space reaches pip as whole arguments" {
@@ -610,8 +613,8 @@ STEP_FAILURE_ROWS=(
   cp -R "${PIN_DIR}" "${SANDBOX}/an install/lib/python-pins"
   deps 'GA_PYTHON_PIN_DIR="$HOME/../an install/lib/python-pins"; ga_python_libs_user_install'
   [[ "${status}" -eq 0 ]] || fail_with "the install failed"
-  # -m pip install --user --require-hashes -r FILE
-  grep -qxF 'python3 pip argc=7' "${CALLS}" || fail_with "the file's path was split on its space"
+  # -m pip install --user --require-hashes --only-binary=:all: -r FILE
+  grep -qxF 'python3 pip argc=8' "${CALLS}" || fail_with "the file's path was split on its space"
 }
 
 @test "hashed files: a pin with no file stops the step before anything is built or installed" {

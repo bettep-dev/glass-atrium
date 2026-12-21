@@ -1462,7 +1462,8 @@ GA_PYTHON_IMPORTS=(
 # GA_PYTHON_PIN_DIR — one requirements file per pin above, <package>.txt, written by
 # scripts/generate-python-pins.py: the pin, the packages it needs, and the sha256 of every file
 # PyPI serves for each. Every pip install of the step reads these with --require-hashes, so a
-# downloaded file that is not one of the listed ones is refused and nothing unpinned is resolved.
+# downloaded file that is not one of the listed ones is refused, and with --only-binary=:all:, so no
+# source archive is built: pip resolves a build's own requirements unpinned and without hashes.
 # One file per pin because the user-site fallback installs only the pins that do not import yet.
 # Resolved to an absolute path now: a later step may run from another directory.
 _ga_deps_lib_dir="${BASH_SOURCE[0]%/*}"
@@ -1471,13 +1472,13 @@ GA_PYTHON_PIN_DIR="$(cd -P -- "${_ga_deps_lib_dir}" 2>/dev/null && pwd -P)/pytho
 unset _ga_deps_lib_dir
 
 # ga_python_pin_args <pin>… — fill GA_PYTHON_PIN_ARGS with the pip arguments that install the
-# given pins from their hashed files (--require-hashes, then -r FILE per pin). Returns 1, with the
-# reason on stderr, when a pin has no file or its file names another version: the step then
-# installs nothing, it never falls back to an install without hashes.
+# given pins from their hashed files (--require-hashes, --only-binary=:all:, then -r FILE per pin).
+# Returns 1, with the reason on stderr, when a pin has no file or its file names another version:
+# the step then installs nothing, it never falls back to an install without hashes.
 # bash 3.2: the result is a global array (no nameref).
 ga_python_pin_args() {
   local pin file
-  GA_PYTHON_PIN_ARGS=(--require-hashes)
+  GA_PYTHON_PIN_ARGS=(--require-hashes --only-binary=:all:)
   for pin in "$@"; do
     file="${GA_PYTHON_PIN_DIR}/${pin%%==*}.txt"
     if [[ ! -f "${file}" ]]; then
@@ -1491,6 +1492,12 @@ ga_python_pin_args() {
     fi
     GA_PYTHON_PIN_ARGS+=(-r "${file}")
   done
+}
+
+# ga_python_pip_failed_note — after a failed pip install, name the cause pip words poorly: a package
+# with no wheel reads there as a version that does not exist.
+ga_python_pip_failed_note() {
+  printf 'pip did not install the pinned packages (its reason is above); a package with no prebuilt wheel for this python3 is refused, never built from source\n' >&2
 }
 
 # ga_python_import_present — 'yes' when `python3 -c "import <mod>"` succeeds, else
@@ -1672,6 +1679,7 @@ ga_python_env_install() {
   # PIP_USER=0: a pip config or environment that turns --user on would make the environment's pip
   # refuse the install (the user site is not visible in an environment).
   if ! PIP_USER=0 "${py}" -I -m pip install --disable-pip-version-check --no-input "${GA_PYTHON_PIN_ARGS[@]}"; then
+    ga_python_pip_failed_note
     [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
     return 1
   fi
@@ -1754,7 +1762,10 @@ ${set_list}
 EOF
   ga_python_pin_args "${pins[@]}" || return 1
   [[ -z "${extra}" ]] || args+=("${extra}")
-  ga_python_probe python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}"
+  ga_python_probe python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}" || {
+    ga_python_pip_failed_note
+    return 1
+  }
 }
 
 # ga_python_libs_user_install — the FALLBACK's worker (--user, no system mutation), run when no
