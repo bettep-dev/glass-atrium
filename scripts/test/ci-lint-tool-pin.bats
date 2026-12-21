@@ -255,6 +255,6 @@ _get_shellcheck_pin() {
     }
   done <<'EOF'
 a clean file passes|0|0
-a finding fails the step (xargs exits 123)|1|123
+a finding fails the step|1|1
 EOF
 }

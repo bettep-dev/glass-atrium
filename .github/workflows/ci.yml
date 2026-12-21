@@ -680,7 +680,8 @@ jobs:
             echo "::error::SC2115 step selected no tracked shell file"
             exit 1
           fi
-          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}"
+          # fixed code: GNU xargs reports a finding as 123, BSD xargs as 1
+          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}" || exit 1
 
       # Delete-target audit (scripts/audit-rm.sh) → BLOCKING: an unconverted site or a grammar reject exits 1.
       # Scope + every tracked shell file it does not read → the scripts/audit-rm.sh header.
