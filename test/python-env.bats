@@ -37,6 +37,11 @@ setup() {
   HOME_DIR="${SANDBOX}/home"
   VENV="${HOME_DIR}/.glass-atrium/venv"
   mkdir -p "${STUB_BIN}" "${STATE}" "${HOME_DIR}"
+  # Both roots the updater's retire step reads stay inside this sandbox: recorded_update runs the real
+  # update_run, and the updater-suite guard in scripts/test/glass-atrium-update.bats reads this seam.
+  WORK="${SANDBOX}"
+  export GA_DATA_ROOT="${WORK}/home/.glass-atrium"
+  export GA_TARGET_HOME="${WORK}/home"
   : >"${CALLS}"
   REAL_PYTHON3="$(command -v python3 || true)"
   # the pins, as requirements.txt declares them (python-deps-parity.bats keeps the step equal)
