@@ -1,13 +1,13 @@
-// Single-row reads of monitor.documents: one row by id, a batch of rows, the existence probe,
-// the two content-hash probes, the newest successor of a row, and the walk of a row's
-// revision chain to its root.
+// Reads of monitor.documents keyed by id or by content hash: one row by id, a batch of rows,
+// the existence probe, the two content-hash probes, the newest successor of a row, and the walk
+// of a row's revision chain to its root.
 
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { bigintToNumber } from "../db-values.js";
 import { CLAUDED_DOC_SELECT_COLUMNS, type ClaudedDocDbRow } from "./row.js";
 
 /** One row by id, or undefined when no row has that id. */
-export async function loadDocRowById(prisma: PrismaClient, id: number): Promise<ClaudedDocDbRow | undefined> {
+export async function findDocRowById(prisma: PrismaClient, id: number): Promise<ClaudedDocDbRow | undefined> {
   const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
     SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
     FROM monitor.documents
@@ -18,7 +18,7 @@ export async function loadDocRowById(prisma: PrismaClient, id: number): Promise<
 }
 
 /** Every row whose id is in the list, in no particular order; an id with no row is simply absent. */
-export async function loadDocRowsByIds(prisma: PrismaClient, ids: bigint[]): Promise<ClaudedDocDbRow[]> {
+export async function findDocRowsByIds(prisma: PrismaClient, ids: bigint[]): Promise<ClaudedDocDbRow[]> {
   return prisma.$queryRaw<ClaudedDocDbRow[]>`
     SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
     FROM monitor.documents
@@ -60,7 +60,7 @@ export async function findOtherDocIdByContentHash(
 }
 
 /** The newest row that supersedes the given one, or undefined when none does. */
-export async function loadLatestSuccessorId(prisma: PrismaClient, id: number): Promise<bigint | undefined> {
+export async function findLatestSuccessorId(prisma: PrismaClient, id: number): Promise<bigint | undefined> {
   const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
     SELECT id
     FROM monitor.documents
@@ -80,7 +80,7 @@ interface ChainLinkDbRow {
 const CHAIN_DEPTH_MAX = 1000;
 
 /** Walks each id's supersedes chain to its root in one recursive query (depth-capped against a corrupt cycle). */
-export async function getChainLinks(
+export async function findChainLinks(
   prisma: PrismaClient,
   ids: bigint[],
 ): Promise<Map<number, { supersedesId: number | null; rootId: number }>> {

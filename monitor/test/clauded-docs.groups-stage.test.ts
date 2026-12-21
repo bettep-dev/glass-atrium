@@ -4,7 +4,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_GROUPS_STAGE_HTML_DIR_PREFIX = "clauded-docs-groups-stage-html-";
 
 const SUITE_MARKER = `groups-stage-test-${randomUUID()}`;
 // Unique author = the listing scope, so rows from other suites never enter the counts.
@@ -69,7 +72,7 @@ async function getGroups(docStatus: string): Promise<GroupsBody> {
 let mixedFolderId: number;
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-groups-stage-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_GROUPS_STAGE_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -96,7 +99,7 @@ after(async () => {
     console.error("[groups-stage-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_GROUPS_STAGE_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });

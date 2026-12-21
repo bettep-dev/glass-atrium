@@ -36,13 +36,25 @@ MARKER = SimpleNamespace(
 # Bounds the output only; the hook cleans and caps the quote the model sees.
 PROSE_EXCERPT_CHARS = 500
 
+# What is not the person's own prose, taken out in this order:
+#   1. a host block:  <(pasted_content|command-message|command-name)\b[^>]*>.*?</\1[^>]*>   (any character)
+#   2. a code fence, closed or running to the end of the text
+#   3. inline code on one line
+#   4. an address:    \b[a-zA-Z][a-zA-Z0-9+.-]*://\S+
+#   5. a tag
+# 2, 3 and 5 are patterns that read each character once. 1 and 4 are not written as patterns: as
+# patterns they retried from every opening tag that had no closing one, and from every word start of
+# a long run of scheme characters, so a 160 KB message of such text took over fifteen seconds on
+# every prompt. _strip_host_blocks and _strip_addresses take out the same text in one pass.
+_HOST_BLOCK_OPEN = re.compile(r"<(pasted_content|command-message|command-name)\b")
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_SCHEME_MARK = "://"
+_NOT_SPACE = re.compile(r"\S+")
 _NON_PROSE = (
-    re.compile(r"<(pasted_content|command-message|command-name)\b[^>]*>.*?</\1[^>]*>", re.S),
     re.compile(r"```.*?(?:```|\Z)", re.S),
     re.compile(r"`[^`\n]*`"),
-    re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://\S+"),
-    re.compile(r"</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?>"),
 )
+_TAG = re.compile(r"</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?>")
 
 
 def main(argv=None):
@@ -229,17 +241,96 @@ def _get_text_content(content):
 
 
 def _get_json_object(line):
+    """{} for a line that is no JSON object, and for one nested deeper than the parser goes (RecursionError is not a
+    ValueError): such a line is passed over like any other unreadable one, and the scan goes on."""
     try:
         entry = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return entry if isinstance(entry, dict) else {}
 
 
 def _strip_non_prose(text):
+    text = _strip_host_blocks(text)
     for pattern in _NON_PROSE:
         text = pattern.sub(" ", text)
-    return text
+    text = _strip_addresses(text)
+    return _TAG.sub(" ", text)
+
+
+def _strip_host_blocks(text):
+    """Each host block replaced by a space: an opening tag of one of the three names, through the
+    first closing tag of the same name after it. A closing tag that is not there is looked for once
+    per name, not once per opening tag."""
+    out = []
+    kept_from = 0
+    names_without_close = set()
+    pos = 0
+    while True:
+        opened = _HOST_BLOCK_OPEN.search(text, pos)
+        if opened is None:
+            break
+        open_end = text.find(">", opened.end())
+        if open_end < 0:
+            break  # no opening tag after this one can end either
+        name = opened.group(1)
+        pos = opened.start() + 1
+        if name in names_without_close:
+            continue
+        close_start = text.find("</" + name, open_end + 1)
+        if close_start < 0:
+            names_without_close.add(name)
+            continue
+        close_end = text.find(">", close_start + len(name) + 2)
+        if close_end < 0:
+            names_without_close.add(name)
+            continue
+        out.append(text[kept_from:opened.start()])
+        out.append(" ")
+        kept_from = pos = close_end + 1
+    out.append(text[kept_from:])
+    return "".join(out)
+
+
+def _is_word_char(char):
+    return char == "_" or char.isalnum()
+
+
+def _strip_addresses(text):
+    """Each address replaced by a space: a scheme that starts with a letter at a word start, the
+    scheme mark, and what follows up to the next white space. The scheme is looked for backward
+    from each mark, inside the run of scheme characters that ends there, so no run is read twice."""
+    out = []
+    kept_from = 0
+    mark = text.find(_SCHEME_MARK)
+    while mark >= 0:
+        # the scheme first: the tail is read only for a mark that has one, so it is read once
+        start = _get_scheme_start(text, kept_from, mark)
+        rest = _NOT_SPACE.match(text, mark + len(_SCHEME_MARK)) if start >= 0 else None
+        if rest is None:
+            mark = text.find(_SCHEME_MARK, mark + 1)
+            continue
+        out.append(text[kept_from:start])
+        out.append(" ")
+        kept_from = rest.end()
+        mark = text.find(_SCHEME_MARK, kept_from)
+    out.append(text[kept_from:])
+    return "".join(out)
+
+
+def _get_scheme_start(text, floor, mark):
+    """Leftmost index at or after floor where a scheme that ends at mark can start, or -1: a letter
+    that follows no word character, with nothing but scheme characters from there to the mark."""
+    run_start = mark
+    while run_start > floor and text[run_start - 1] in _SCHEME_CHARS:
+        run_start -= 1
+    for index in range(run_start, mark):
+        char = text[index]
+        if not ("a" <= char <= "z" or "A" <= char <= "Z"):
+            continue
+        if index == 0 or not _is_word_char(text[index - 1]):
+            return index
+    return -1
 
 
 if __name__ == "__main__":

@@ -13,9 +13,9 @@
 // repo slug resolves ATRIUM_RELEASE_REPO env → config.toml [release].repo.
 
 import { access, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { resolveAtriumRoot } from "./install-root.js";
 import { getAtriumVersion, UNKNOWN_VERSION, type VersionLogger } from "./version.js";
 import type { UpdateStatusResponse, UpdateStatusVerdict } from "./types/dashboard.js";
 
@@ -149,15 +149,6 @@ function build(
 }
 
 // source-dev detection
-
-// ATRIUM_ROOT env override (test hook) → ~/.glass-atrium default install root.
-function resolveAtriumRoot(): string {
-  const override = process.env.ATRIUM_ROOT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return join(homedir(), ".glass-atrium");
-}
 
 async function defaultIsSourceDev(): Promise<boolean> {
   try {

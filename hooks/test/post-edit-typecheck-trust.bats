@@ -3,8 +3,8 @@
 #
 # A repository's node_modules/.bin/tsc, and the plugins its tsconfig names, are code
 # that repository ships. The Stop-time typecheck therefore runs only with
-# GA_HOOK_PROJECT_TOOLS=1 or the project root listed in the trust file; the npx
-# fallback is split into a real argv and never downloads (--no-install).
+# GA_HOOK_PROJECT_TOOLS=1 or the project root listed in the trust file. The npx
+# fallback for a project with no local tsc is covered by post-edit-typecheck-fallback.bats.
 #
 # Run via: bats hooks/test/post-edit-typecheck-trust.bats
 
@@ -42,7 +42,11 @@ make_local_tsc() {
   run_stop GA_HOOK_PROJECT_TOOLS=0
   [ "${status}" -eq 0 ]
   [ ! -e "${WORK}/tsc-ran" ]
-  [[ "${output}" == *"not trusted"* ]]
+  # no list at all → the hint is to list the root, not that a list was passed over
+  [[ "${output}" == *"not trusted"* && "${output}" == *"list the root in"* && "${output}" != *"is not read"* ]] || {
+    echo "an absent list was reported as: ${output}" >&2
+    return 1
+  }
 }
 
 @test "trusted by the global opt-in: the repository's tsc runs" {
@@ -61,19 +65,36 @@ make_local_tsc() {
   [ -e "${WORK}/tsc-ran" ]
 }
 
-@test "no local tsc: the npx fallback is one argv with --no-install" {
-  record_edit
-  run_stop GA_HOOK_PROJECT_TOOLS=1 TYPECHECK_DRY_RUN=1
-  [ "${status}" -eq 0 ]
-  [[ "${output}" == *"DRY-RUN: npx --no-install tsc --noEmit -p tsconfig.json"* ]]
-}
 
-@test "no local tsc: the fallback really execs npx (the argv is split, not one word)" {
-  mkdir -p "${WORK}/mockbin"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >"%s/npx-args"\n' "${WORK}" >"${WORK}/mockbin/npx"
-  chmod +x "${WORK}/mockbin/npx"
+@test "a trust file that is a link, or that group or others can write, trusts nothing" {
+  local list="${WORK}/data/data/trusted-project-tools"
+  make_local_tsc
+  # a Stop uses up the edit record, so each Stop below gets its own
+  # a link to a list that names this root
+  printf '%s\n' "${REPO}" >"${WORK}/elsewhere"
+  ln -s "${WORK}/elsewhere" "${list}"
   record_edit
-  run_stop GA_HOOK_PROJECT_TOOLS=1 PATH="${WORK}/mockbin:${PATH}"
-  [ -f "${WORK}/npx-args" ]
-  grep -q -- '^--no-install tsc --noEmit -p ' "${WORK}/npx-args"
+  run_stop GA_HOOK_PROJECT_TOOLS=0
+  [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* && "${output}" == *"trusted-project-tools is not read"* ]] || {
+    echo "a linked trust file was read, or the skip does not say it was passed over: ${output}" >&2
+    return 1
+  }
+  mv "${list}" "${WORK}/old-link"
+  # the same list as a real file, writable by group, then by others
+  local mode
+  for mode in 664 646; do
+    printf '%s\n' "${REPO}" >"${list}"
+    chmod "${mode}" "${list}"
+    record_edit
+    run_stop GA_HOOK_PROJECT_TOOLS=0
+    [[ ! -e "${WORK}/tsc-ran" && "${output}" == *"not trusted"* && "${output}" == *"trusted-project-tools is not read"* ]] || {
+      echo "a mode-${mode} trust file was read, or the skip does not say it was passed over: ${output}" >&2
+      return 1
+    }
+  done
+  # and with the owner as its only writer it is read
+  chmod 644 "${list}"
+  record_edit
+  run_stop GA_HOOK_PROJECT_TOOLS=0
+  [[ -e "${WORK}/tsc-ran" ]] || return 1
 }

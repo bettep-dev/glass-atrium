@@ -303,6 +303,65 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   [[ "${output}" == "2026-02-02-twice.md" ]]
 }
 
+@test "_inline_raw: a raw that fits the bound is inlined byte for byte" {
+  local raw="${WORK}/fits.md"
+  printf '첫 줄\nsecond line\nno newline at the end' >"${raw}"
+  _inline_raw "${raw}" 60000 >"${WORK}/inlined"
+  cmp -s "${raw}" "${WORK}/inlined"
+  # exactly at the bound is still whole
+  _inline_raw "${raw}" "$(wc -c <"${raw}" | tr -d ' ')" >"${WORK}/inlined"
+  cmp -s "${raw}" "${WORK}/inlined"
+}
+
+@test "_inline_raw: a raw over the bound ends at a line end inside it, or at a character boundary" {
+  local raw="${WORK}/big.md" row name body bound want got
+  # row: name | raw bytes (printf %b) | bound | bytes expected
+  # 가 is three bytes (EA B0 80); "가나\n" is seven
+  local rows=(
+    'lines: the bound inside the second line keeps the first|가나\n다라\n마바\n|10|7'
+    'lines: the bound on a line end keeps both lines|가나\n다라\n마바\n|14|14'
+    'lines: the bound one byte past a line end keeps both lines|가나\n다라\n마바\n|15|14'
+    'one line: the bound inside a character backs off to its start|가나다라마|10|9'
+    'one line: the bound two bytes into a character backs off to its start|가나다라마|11|9'
+    'one line: the bound between two characters cuts there|가나다라마|12|12'
+    'one line of ASCII is cut at the bound|abcdefghij|4|4'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name body bound want <<<"${row}"
+    printf '%b' "${body}" >"${raw}"
+    _inline_raw "${raw}" "${bound}" >"${WORK}/inlined"
+    got="$(wc -c <"${WORK}/inlined" | tr -d ' ')"
+    [[ "${got}" -eq "${want}" ]] || {
+      echo "${name}: ${got} bytes, expected ${want}"
+      return 1
+    }
+    # a prefix of the raw, and whole characters only
+    head -c "${got}" "${raw}" | cmp -s - "${WORK}/inlined" || {
+      echo "${name}: not a prefix of the raw"
+      return 1
+    }
+    python3 -I -S -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "${WORK}/inlined" || {
+      echo "${name}: a character was split"
+      return 1
+    }
+  done
+}
+
+@test "_record_cut: one line per raw with the bytes inlined and the raw size, written once" {
+  local record="${WORK}/index/compile-cuts.tsv"
+  _record_cut "${record}" "2026-02-03-big.md" 59990 81234
+  _record_cut "${record}" "2026-02-03-big.md" 59990 81234
+  _record_cut "${record}" "2026-02-03-other.md" 60000 60001
+  [[ "$(wc -l <"${record}" | tr -d ' ')" -eq 2 ]] || {
+    cat "${record}"
+    return 1
+  }
+  [[ "$(cut -f1-3 "${record}")" == $'2026-02-03-big.md\t59990\t81234\n2026-02-03-other.md\t60000\t60001' ]] || {
+    cat "${record}"
+    return 1
+  }
+}
+
 @test "_collect_skipped_raws: an absent record reads as an empty set" {
   run _collect_skipped_raws "${WORK}/index/compile-skips.tsv"
   [[ "${status}" -eq 0 ]] || {

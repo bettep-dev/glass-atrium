@@ -3424,7 +3424,7 @@ a.prose-link:hover {
 	display: none;
 }
 @media (max-width: 640px) {
-	/* the route attribute lifts this over the sidebar's own display utility, which the Tailwind runtime writes after this file */
+	/* the route attribute lifts this over the sidebar's own display utility, which the precompiled styles/tailwind.css loads after this file */
 	[data-route] > .shell-sidebar {
 		display: none;
 	}
@@ -3822,7 +3822,7 @@ a.prose-link:hover {
 }
 
 /* the one empty-state form (§7.10 · §12.5, window.UI.EmptyState) — borderless, left-aligned on the card column, top to bottom:
-   a bare dim glyph · the title in ink at the control size, 500 · one description sentence 13 dim · at most one action.
+   a bare dim glyph · the title in ink at the control size, 500 · an optional description sentence 13 dim · at most one action.
    Its host already sits on the card column (a padded card body, a fold body) → no inline padding of its own */
 .placeholder {
 	padding-block: var(--card-pad);

@@ -19,16 +19,16 @@
 # emitter-authored.
 #
 # ACs pinned here:
-#   AC1  an in-window non-lesson drop WARNs, names the seam path, and feeds the warning aggregate.
-#   AC2  in-window block=lesson rows (full DROP + truncate-and-keep PARTIAL) are ignored: OK verdict,
+#   - an in-window non-lesson drop WARNs, names the seam path, and feeds the warning aggregate.
+#   - in-window block=lesson rows (full DROP + truncate-and-keep PARTIAL) are ignored: OK verdict,
 #        no remedy, lifetime total only, and NO feed into the warning aggregate.
-#   AC3  a log whose rows all predate the window is OK, and still reports the historical total.
-#   AC4  no log at the seam is OK.
-#   AC5  the split scope-rule channel's own aggregate stays SEPARATE from inject-drop: the two
+#   - a log whose rows all predate the window is OK, and still reports the historical total.
+#   - no log at the seam is OK.
+#   - the split scope-rule channel's own aggregate stays SEPARATE from inject-drop: the two
 #        surfaces answer different questions (a block shed from the marker-block slot vs. the
 #        part-slot channel's wiring and capacity) and share a section, so a folded counter would
 #        let a live shed be reported as a wiring warn or the reverse.
-#   AC6  a BOUND part slot that cannot deliver — no runnable python3, or an unreadable agent-registry —
+#   - a BOUND part slot that cannot deliver — no runnable python3, or an unreadable agent-registry —
 #        WARNs and names the blocker; a healthy bound channel and an unbound broken one stay silent.
 #   SEAL a producer run writes its spawn manifest line under the suite's data root, never the live logs.
 #
@@ -166,9 +166,9 @@ assert_output_lacks() {
 # sole carrier of the `<n> inject-drop` counts; a §1-12 FAIL suppresses it → every count check anchors here
 ROLLUP='== doctor: PASS (with '
 
-# ── AC1 — in-window non-lesson drop → WARN at the seam path ────────────────────────────────────
+# ── in-window non-lesson drop → WARN at the seam path ────────────────────────────────────
 
-@test "AC1: an in-window non-lesson drop WARNs, names the seam path, and feeds the warning count" {
+@test "an in-window non-lesson drop WARNs, names the seam path, and feeds the warning count" {
   emit_shed_row "glass-atrium-dev-front" 9984 "${BUDGET_BIG}"
   grep -q 'block=budget-dev ' "${DROPLOG}" || {
     echo "producer wrote no block=budget-dev row — log: $(cat "${DROPLOG}" 2>&1)" >&2
@@ -196,7 +196,7 @@ ROLLUP='== doctor: PASS (with '
   }
 }
 
-# ── AC2 — lesson rows in an existing log are history, never a warning ──────────────────────────
+# ── lesson rows in an existing log are history, never a warning ──────────────────────────
 
 @test "in-window lesson DROP + PARTIAL rows are ignored — OK verdict, no remedy, no warning" {
   append_lesson_rows
@@ -208,9 +208,9 @@ ROLLUP='== doctor: PASS (with '
   assert_output_has "0 inject-drop"
 }
 
-# ── AC3 — rows outside the window are history, not a present condition ─────────────────────────
+# ── rows outside the window are history, not a present condition ─────────────────────────
 
-@test "AC3: a log whose rows all predate the window is OK and still reports the historical total" {
+@test "a log whose rows all predate the window is OK and still reports the historical total" {
   emit_shed_row "glass-atrium-dev-front" 9984 "${BUDGET_BIG}"
   age_log_out_of_window
   run_doctor_seam
@@ -221,17 +221,17 @@ ROLLUP='== doctor: PASS (with '
   assert_output_has "0 inject-drop"
 }
 
-# ── AC4 — no log at the seam ───────────────────────────────────────────────────────────────────
+# ── no log at the seam ───────────────────────────────────────────────────────────────────
 
-@test "AC4: §10 clean-ok when no drop log exists at the seam" {
+@test "§10 clean-ok when no drop log exists at the seam" {
   [[ ! -e "${DROPLOG}" ]] || return 1
   run_doctor_seam
   assert_output_has "no inject-scope-rules drop log"
 }
 
-@test "AC5: the split-channel aggregate is its own counter, never folded into inject-drop" {
+@test "the split-channel aggregate is its own counter, never folded into inject-drop" {
   # Drives the REAL producer, per this file's fixture discipline: one emitter-authored non-lesson
-  # drop, which AC1 already pins as exactly 1 inject-drop. What is new here is that the §10b
+  # drop, which the in-window drop row already pins as exactly 1 inject-drop. What is new here is that the §10b
   # split-channel counter carries its own name in the same rollup, so neither can absorb the other.
   emit_shed_row "glass-atrium-dev-front" 9984 "${BUDGET_BIG}"
   grep -q 'block=budget-dev ' "${DROPLOG}" || {
@@ -251,7 +251,7 @@ ROLLUP='== doctor: PASS (with '
   }
 }
 
-# ── AC6 — a bound part slot that cannot deliver ─────────────────────────────────────────────────
+# ── a bound part slot that cannot deliver ─────────────────────────────────────────────────
 
 # Bind every part wrapper present under the tree in the sandbox settings.json, so §10b counts them bound.
 bind_part_slots() {
@@ -268,7 +268,7 @@ bind_part_slots() {
 
 UNDELIVERABLE='scope-rule part slot(s) bound but undeliverable'
 
-@test "AC6: bound part slots with no runnable python3 WARN that no scope-rule body is delivered" {
+@test "bound part slots with no runnable python3 WARN that no scope-rule body is delivered" {
   bind_part_slots || skip "no part wrappers under ${GA}/hooks"
   # A python3 that exists on PATH but cannot run: `command -v` finds it, the probe must not trust it.
   printf '#!/bin/sh\nexit 127\n' >"${TARGET}/bin/python3"
@@ -278,7 +278,7 @@ UNDELIVERABLE='scope-rule part slot(s) bound but undeliverable'
   assert_output_lacks "the agent-registry is unreadable"
 }
 
-@test "AC6: bound part slots with an unreadable agent-registry WARN and name the registry path" {
+@test "bound part slots with an unreadable agent-registry WARN and name the registry path" {
   bind_part_slots || skip "no part wrappers under ${GA}/hooks"
   printf '{ not json\n' >"${TARGET}/registry.json"
   GA_CHUNK_REGISTRY="${TARGET}/registry.json" run_doctor_seam
@@ -286,7 +286,7 @@ UNDELIVERABLE='scope-rule part slot(s) bound but undeliverable'
   assert_output_lacks "no runnable python3"
 }
 
-@test "AC6: a healthy bound channel and an unbound broken one both stay silent" {
+@test "a healthy bound channel and an unbound broken one both stay silent" {
   bind_part_slots || skip "no part wrappers under ${GA}/hooks"
   run_doctor_seam
   # Anchored, not vacuous: the fixture really is a bound channel.

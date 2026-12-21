@@ -26,8 +26,8 @@ import type {
 const SUITE_MARKER = `grader-metrics-test-${randomUUID()}`;
 let app: FastifyInstance;
 
-// 9-type canonical set (SoT: rules/core-outcome-record.md). The last 4 are the core of this
-// extension — the guard must not drop them.
+// 9-type canonical set (SoT: rules/core-outcome-record.md). The last 4 are the non-code types — the
+// guard must not drop them.
 const NINE_TASK_TYPES = [
   "bug-fix",
   "feature",

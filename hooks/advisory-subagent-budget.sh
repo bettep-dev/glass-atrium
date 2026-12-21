@@ -46,6 +46,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with the tool call.
 trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Instant kill switch — non-empty value disables without touching settings.json (the other disable is
 # removing the single PreToolUse entry).
 [[ -n "${SUBAGENT_TOOL_BUDGET_OFF:-}" ]] && exit 0
@@ -306,7 +310,7 @@ crit_threshold=$((10#${tool_budget} * 8 / 10))
 # increment is lost, and an exact-equality threshold can be stepped over. mkdir is atomic on every
 # filesystem this runs on. The lock is held for a few file ops, so a lock still present after the wait
 # is a leftover from a killed hook: remove it and try once more. Still no lock → proceed unlocked
-# (fail-open: a lost increment is the old behaviour, never a block).
+# (fail-open: the cost is a lost increment, never a block).
 lock_dir="${counter_file}.lock"
 lock_held=0
 release_counter_lock() {

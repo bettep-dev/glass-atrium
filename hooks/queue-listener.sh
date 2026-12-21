@@ -12,6 +12,10 @@ IFS=$'\n\t'
 # inside a $( ) the trap fails the substitution, so its caller still sees the failure
 trap 'if ((BASH_SUBSHELL > 0)); then exit 1; fi; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # a background job's session process runs under this host process (`claude --bg`); interactive ones under a terminal
 readonly BG_PTY_HOST_FLAG=--bg-pty-host
 

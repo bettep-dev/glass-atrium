@@ -11,7 +11,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { loadCanonicalAgentKeys } from "../agents/registry.js";
-import { APPROVE_TOKEN_ENV, type ApproveToken, issueApproveToken } from "../approve-token.js";
+import { APPROVE_TOKEN_ENV, type ApproveToken, RelativeDataRootError, issueApproveToken } from "../approve-token.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import {
@@ -224,12 +224,12 @@ async function handleImprovementStats(
       applied_all_time: stats.appliedAllTime,
       rejected_all_time: stats.rejectedAllTime,
       review_flag_last_7d: stats.reviewFlagLast7d,
-      haiku_skipped_rate: stats.haikuSkippedRate,
-      zero_apply_cycle_rate: stats.zeroApplyCycleRate,
+      haiku_skipped_rate: stats.rate.haikuSkipped,
+      zero_apply_cycle_rate: stats.rate.zeroApplyCycle,
       cycle_total_7d: stats.cycleTotal7d,
-      cycles_generated_applied_7d: stats.cyclesGeneratedApplied7d,
-      cycles_generated_not_applied_7d: stats.cyclesGeneratedNotApplied7d,
-      cycles_nothing_generated_7d: stats.cyclesNothingGenerated7d,
+      cycles_generated_applied_7d: stats.cycles.generatedApplied7d,
+      cycles_generated_not_applied_7d: stats.cycles.generatedNotApplied7d,
+      cycles_nothing_generated_7d: stats.cycles.nothingGenerated7d,
       latest_cycle_started_at: stats.latestCycleStartedAt,
     };
 
@@ -408,8 +408,8 @@ async function handleCorrectionSignals(
       fetched_at: new Date().toISOString(),
       total_signals: correctionSignals.agreement.total,
       agreement: correctionSignals.agreement,
-      revision_delta_sum: correctionSignals.revisionDeltaSum,
-      revision_delta_max: correctionSignals.revisionDeltaMax,
+      revision_delta_sum: correctionSignals.revision.delta.sum,
+      revision_delta_max: correctionSignals.revision.delta.max,
       latest_event_ts: correctionSignals.latestEventTs,
       returned: correctionSignals.signals.length,
       signals: correctionSignals.signals,
@@ -429,10 +429,10 @@ async function handleCorrectionSignals(
 
 // Who an approval through this route files the row under. One member of the closed
 // actor set declared at monitor/prisma/schema.prisma -> AutoagentProposal, and the
-// same literal rejectProposal (improvement/reject.ts) stamps for handleReject: both routes are the same
-// operator, so both name
-// one actor. daemon-apply.sh defaults to its own machine token, which would file an
-// operator's decision as the daemon's — hence the explicit hand-off.
+// same literal rejectProposal (improvement/reject.ts) stamps for handleReject: both
+// routes are the same operator, so both name one actor. daemon-apply.sh defaults to
+// its own machine token, which would file an operator's decision as the daemon's —
+// hence the explicit hand-off.
 const REVIEW_ACTOR_OPERATOR = "monitor-user";
 
 // Approve-only exit-18 refusal — route-local
@@ -477,7 +477,9 @@ async function handleApprove(
   } catch (error) {
     request.log.error({ route: "/api/improvement/:id/approve", id, err: error }, "approve failed — the approve record could not be written");
     reply.code(500);
-    return { status: "apply_error", id, reason: "the approve record could not be written under the data root — nothing was applied" };
+    // a relative data root is a setting the operator can fix, so the reply names it
+    const cause = error instanceof RelativeDataRootError ? ` (${error.message})` : "";
+    return { status: "apply_error", id, reason: `the approve record could not be written under the data root${cause} — nothing was applied` };
   }
   let run: ApplyRun;
   try {
@@ -663,6 +665,9 @@ async function handleApprove(
 
   // Infra-class failure (exit 2 bad-arg / 3 no-psql / 6 DB-update-fail / other).
   // The status was NOT flipped — surface the cause and let the user retry.
+  // Two codes of the script's contract end here because this route cannot cause them: 24
+  // (unknown --actor: the actor is REVIEW_ACTOR_OPERATOR, a fixed literal) and 30 (approve
+  // record not taken: the record is written right before the script starts).
   request.log.error(
     { ...logBase, stderr },
     "approve failed — daemon-apply infra error (status NOT flipped)",

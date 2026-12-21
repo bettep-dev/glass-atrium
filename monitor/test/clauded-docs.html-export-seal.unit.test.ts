@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
-import { EXPORT_CSP, renderSelfContainedHtml, sealExportHtml, stripCdnScriptsAndFonts } from "../src/server/clauded-docs/html-export.js";
+import { CDN_IMPORT_SCAN_MAX, EXPORT_CSP, renderSelfContainedHtml, sealExportHtml, stripCdnScriptsAndFonts } from "../src/server/clauded-docs/html-export.js";
 
 // jsdom (the DOM isomorphic-dompurify runs on) ships no types → the calls used here, typed by hand
 interface OpenedElement {
@@ -26,6 +26,11 @@ const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom") as { JSDOM: new (html: string) => { window: { document: OpenedDocument } } };
 
 const POLICY_META = `<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">`;
+// the two sheet sizes of the linear-work row differ by four; the larger one is 2 MB
+const STRIP_SMALL_COUNT = 50_000;
+const STRIP_TIMING_RUNS = 5;
+// linear work gives about 4, a rescan from every statement about 16
+const STRIP_LINEAR_RATIO_MAX = 9;
 
 /** The document as page.content() writes it: a doctype, then <html><head>…</head><body>…</body></html>. */
 function serializedPage(body: string, head = '<meta charset="utf-8"><title>t</title>'): string {
@@ -117,21 +122,32 @@ test("a plain export (no browser) carries the policy and still starts as a stand
   }
 });
 
-// The @import strip reads one statement at a time. Before, the scan from each "@import" ran
-// to the end of the sheet, so a body made of many of them cost quadratic time on the server.
-test("the @import strip stays linear on a sheet made of @import statements", () => {
-  const strip = (count: number): number => {
-    const css = `${"@import x ".repeat(count)}fonts.googleapis.com`;
-    const started = performance.now();
-    stripCdnScriptsAndFonts(
-      `<!doctype html><html><head><style>${css}</style></head><body>x</body></html>`,
-    );
-    return performance.now() - started;
+// The @import strip reads a bounded stretch after each "@import", so its work grows with the sheet, not with the
+// sheet squared (an open-ended scan re-reads the rest of the sheet from every "@import").
+test("the @import strip reads no further than its bound from an @import to the host", () => {
+  const strip = (padding: number): string =>
+    stripCdnScriptsAndFonts(`<!doctype html><html><head><style>@import ${"x".repeat(padding)}fonts.googleapis.com;</style></head><body>x</body></html>`);
+  assert.doesNotMatch(strip(CDN_IMPORT_SCAN_MAX), /fonts\.googleapis\.com/, "a host at the bound is this statement's own");
+  assert.match(strip(CDN_IMPORT_SCAN_MAX + 1), /fonts\.googleapis\.com/, "a host past the bound is not reached");
+});
+
+// Measured as a ratio of the strip's own two runs, so the speed of the host cancels out: four times the statements
+// cost about four times the time when the work is linear, and about sixteen times when every "@import" re-reads the rest.
+test("four times the @import statements cost the strip far less than sixteen times the time", () => {
+  const getFastestMs = (count: number): number => {
+    const html = `<!doctype html><html><head><style>${"@import x ".repeat(count)}fonts.googleapis.com</style></head><body>x</body></html>`;
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < STRIP_TIMING_RUNS; run++) {
+      const started = performance.now();
+      stripCdnScriptsAndFonts(html);
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    return fastest;
   };
-  strip(1_000);
-  // 300,000 statements (3 MB): about 0.1 s bounded, about a minute unbounded (0.27 s at 20,000, x4 per doubling).
-  // The limit leaves a slow CI host room.
-  assert.ok(strip(300_000) < 5_000);
+  getFastestMs(1_000);
+  const small = getFastestMs(STRIP_SMALL_COUNT);
+  const large = getFastestMs(STRIP_SMALL_COUNT * 4);
+  assert.ok(large < small * STRIP_LINEAR_RATIO_MAX, `${STRIP_SMALL_COUNT} statements: ${small.toFixed(1)} ms, four times as many: ${large.toFixed(1)} ms`);
 });
 
 test("the @import strip removes only the CDN statements and keeps the rules around them", () => {

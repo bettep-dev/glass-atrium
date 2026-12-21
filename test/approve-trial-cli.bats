@@ -12,6 +12,8 @@ setup() {
   SANDBOX="$(mktemp -d)"
   export GA_ROOT="${SANDBOX}"
   unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT AUTOAGENT_PYTHON_BIN
+  # the install's runtime root: no pinned environment unless a test builds one
+  export GA_DATA_ROOT="${SANDBOX}/data"
   mkdir -p "${SANDBOX}/autoagent"
   ARGV_LOG="${SANDBOX}/argv.log"
   export ARGV_LOG
@@ -44,9 +46,37 @@ teardown() {
   [ "${status}" -eq 18 ]
 }
 
+# Writes an interpreter at path $1 that records the word $2 in ${SANDBOX}/ran-with, then runs python3.
+write_interpreter() {
+  mkdir -p "${1%/*}"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "%s" >"%s/ran-with"\nexec python3 "$@"\n' "${2}" "${SANDBOX}" >"${1}"
+  chmod +x "${1}"
+}
+
+@test "approve-trial runs the module with the install's pinned environment when it has one" {
+  write_interpreter "${GA_DATA_ROOT}/venv/bin/python3" environment
+  run ga_approve_trial "${KEY}"
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${ARGV_LOG}")" = "--approve-trial ${KEY}" ]
+  [ "$(cat "${SANDBOX}/ran-with" 2>/dev/null)" = "environment" ] || {
+    echo "the module did not run under the environment's interpreter"
+    false
+  }
+}
+
+@test "AUTOAGENT_PYTHON_BIN wins over the install's pinned environment" {
+  write_interpreter "${GA_DATA_ROOT}/venv/bin/python3" environment
+  write_interpreter "${SANDBOX}/own/python3" override
+  AUTOAGENT_PYTHON_BIN="${SANDBOX}/own/python3" run ga_approve_trial "${KEY}"
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${SANDBOX}/ran-with")" = "override" ]
+}
+
 @test "approve-trial rejects a missing, extra or malformed key with usage (2) and runs nothing" {
-  local args
-  for args in "" "${KEY} extra" "${KEY^^}" "${KEY:0:63}" "--approve-trial"; do
+  local args upper_key
+  # tr, not ${KEY^^}: bats runs under /bin/bash 3.2 on macOS, which has no case-conversion expansion
+  upper_key="$(tr '[:lower:]' '[:upper:]' <<<"${KEY}")"
+  for args in "" "${KEY} extra" "${upper_key}" "${KEY:0:63}" "--approve-trial"; do
     # shellcheck disable=SC2086  # word-split on purpose: each row is an argv
     run ga_approve_trial ${args}
     [ "${status}" -eq 2 ]
@@ -67,7 +97,7 @@ teardown() {
   IS_TERMINAL=false
   run ga_approve_trial "${KEY}"
   [ "${status}" -eq 18 ]
-  [[ "${output}" == *"no interactive terminal"* ]]
+  [[ "${output}" == *"no interactive terminal"* ]] || return 1
   [ ! -e "${ARGV_LOG}" ]
 }
 

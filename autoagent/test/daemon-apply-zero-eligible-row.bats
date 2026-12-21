@@ -146,6 +146,7 @@ row() {
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"id::text = :'pid'"*) printf '%s|pending|auto|ok\n' "$(row 401)" ;;
   *"ORDER BY cycle_date ASC, id ASC"*)
@@ -221,7 +222,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the daemon's realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-zeroelig-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-zeroelig-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
   PSQL_BIN="${WORK}/bin-psql"
@@ -238,7 +239,7 @@ setup() {
 }
 
 teardown() {
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -370,6 +371,7 @@ print(json.dumps({"patches": rows}))
   cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${sandbox}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${sandbox}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${sandbox}/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${sandbox}/scripts/lib/ga-python.sh"
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     bash "${sandbox}/autoagent/daemon-apply.sh" \
@@ -396,7 +398,9 @@ print(json.dumps({"patches": rows}))
   write_probe
   # the machine actor's single apply is graduation's call: it names the stored diff and its trial
   set_graduation_expectation "$(probe_diff | base64 | tr -d '\n')"
-  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
+  set_graduation_evidence 401 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
+  STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1

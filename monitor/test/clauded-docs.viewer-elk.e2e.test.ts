@@ -19,9 +19,9 @@
 // routes) on an ephemeral port. registerClaudedDocsRoutes is NOT called — it needs
 // Postgres and on-disk bodies, neither of which this measurement wants, and the
 // fixture bodies are the point.
-// Browser: Playwright chromium headless, NO mocking. Page-level network
-// prerequisite: React/mermaid load from CDN, so the run REQUIRES outbound network
-// and an installed chromium — an unmet prerequisite fails RED in before.
+// Browser: Playwright chromium headless, NO mocking. Page-level prerequisite: an
+// installed chromium. React/mermaid are repository copies, so the run needs no
+// network — an unmet prerequisite fails RED in before.
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -415,7 +415,7 @@ async function measureDoc(doc: DocFixture): Promise<DocMeasurement> {
 	assert.equal(
 		runtimeReady,
 		true,
-		"page-level network prerequisite unmet — the React/mermaid CDN runtime did not load",
+		"page-level prerequisite unmet — the React/mermaid runtime did not load from its repository copies",
 	);
 	// Premise first — if logLevel exceeded 3, the "0 warnings" below would be vacuous.
 	await assertFallbackWarningVisible(page);

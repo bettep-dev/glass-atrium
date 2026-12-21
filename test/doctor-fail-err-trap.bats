@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# doctor-fail-err-trap.bats — red-team #17 residual item 6.
+# doctor-fail-err-trap.bats — the doctor passthrough's failing exit under the ERR trap.
 #
 # DEFECT (confirmed by code-trace): the launcher's `doctor` passthrough branch did
 # `return "${doctor_rc}"`. Under the launcher's `set -Eeuo pipefail` + the echo-only ERR
@@ -67,17 +67,17 @@ drive() {
 
 # === PASS-AFTER — the real (fixed) launcher ==================================================
 
-@test "item6 pass-after: a non-zero doctor FAIL emits NO spurious ERR-trap line" {
+@test "a non-zero doctor FAIL emits NO spurious ERR-trap line" {
   drive "${TUI}" 3
   [[ "${output}" != *"ERROR: line"* ]] || return 1
 }
 
-@test "item6 pass-after: the doctor FAIL exit code is preserved unchanged (3)" {
+@test "the doctor FAIL exit code is preserved unchanged (3)" {
   drive "${TUI}" 3
   [[ "${status}" -eq 3 ]] || return 1
 }
 
-@test "item6 pass-after: a PASSING doctor (rc 0) stays clean + exits 0" {
+@test "a PASSING doctor (rc 0) stays clean + exits 0" {
   drive "${TUI}" 0
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" != *"ERROR: line"* ]] || return 1

@@ -51,7 +51,7 @@ extract_install_fn() {
     echo "status=${status}: ${output}"
     return 1
   }
-  [[ "${output}" == *"<owner>/<repo> slug"* ]]
+  [[ "${output}" == *"<owner>/<repo> slug"* ]] || return 1
   [[ "${output}" != *"requires macOS"* ]]
 }
 
@@ -73,7 +73,7 @@ extract_install_fn() {
     echo "status=${status}: ${output}"
     return 1
   }
-  [[ "${output}" == *"requires macOS or Linux (detected: FreeBSD)"* ]]
+  [[ "${output}" == *"requires macOS or Linux (detected: FreeBSD)"* ]] || return 1
   [[ ! -e "${SANDBOX}/ga-dir" ]]
 }
 
@@ -134,13 +134,13 @@ PROBE
     echo "status=${status}: ${output}"
     return 1
   }
-  [[ "${output}" == *"apt-get install jq"* ]]
+  [[ "${output}" == *"apt-get install jq"* ]] || return 1
   [[ "${output}" != *"brew install"* && "${output}" != *"xcode-select"* ]]
 }
 
 @test "install.sh keeps the Homebrew and Command Line Tools remedy on macOS" {
   run_no_parser Darwin
-  [[ "${status}" -eq 11 ]]
+  [[ "${status}" -eq 11 ]] || return 1
   [[ "${output}" == *"brew install jq"* && "${output}" == *"xcode-select --install"* ]]
 }
 
@@ -198,9 +198,9 @@ run_shell_rc() {
     return 1
   }
   run_shell_rc Linux /usr/bin/zsh
-  [[ "${output}" == "${SANDBOX}/home/.zshrc" ]]
+  [[ "${output}" == "${SANDBOX}/home/.zshrc" ]] || return 1
   run_shell_rc Linux /usr/bin/fish
-  [[ "${output}" == "${SANDBOX}/home/.profile" ]]
+  [[ "${output}" == "${SANDBOX}/home/.profile" ]] || return 1
   run_shell_rc Linux ""
   [[ "${output}" == "${SANDBOX}/home/.profile" ]]
 }
@@ -212,7 +212,7 @@ run_shell_rc() {
     return 1
   }
   run_shell_rc Darwin /bin/zsh
-  [[ "${output}" == "${SANDBOX}/home/.zshrc" ]]
+  [[ "${output}" == "${SANDBOX}/home/.zshrc" ]] || return 1
   run_shell_rc Darwin ""
   [[ "${output}" == "${SANDBOX}/home/.zshrc" ]]
 }

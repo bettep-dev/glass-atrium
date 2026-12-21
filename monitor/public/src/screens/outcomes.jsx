@@ -89,7 +89,7 @@ const ATTRIBUTION_SOURCE_OPTIONS = [
 // grader_verdict (measurement signal) — deterministic grader output (separate from the writer self-report metric_pass, colour-blind-safe dual encoding).
 //   verified_pass = measured pass · unverified = not measured (neutral, not a failure) · verified_fail = measured fail · NULL = legacy (before the grader).
 //   unverified/NULL must never be crit (red) — "not measured" is neutral muted.
-// icon = ui.jsx's Icon name (render path only, FIX-D centralisation) · symbol = string fallback (legacy/non-Icon contexts).
+// icon = ui.jsx's Icon name (render path only) · symbol = string fallback (legacy/non-Icon contexts).
 //   ✓→check · ○→circle (not-measured neutral) · ✕→x · –→minus (legacy dash). colorVar carries the tone that blocks a crit regression.
 const GRADER_VERDICT_META = {
   verified_pass: { label: 'Check passed', symbol: '✓', icon: 'check',  colorVar: '--ok'   },
@@ -125,7 +125,7 @@ function graderVerdictMetaO(verdict) {
   return GRADER_VERDICT_META[verdict] || GRADER_VERDICT_NULL_META;
 }
 
-// Render symbol SoT (FIX-D centralisation) — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
+// Render symbol SoT — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
 //   aria-hidden decorative by default + stroke=currentColor → inherits the wrapping span's tone colour (keeps the colour+symbol+text triple encoding).
 //   Not rendered when name is absent (drift guard). Colour is supplied by the caller's wrapping style={{color}}.
 function GlyphO({ name, size = 12, className = '' }) {
@@ -623,8 +623,8 @@ function ScreenOutcomes() {
   );
   const distinctAgents = useMemoO(() => buildAgentFacetOptionsO(canonicalAgentKeys), [canonicalAgentKeys]);
 
-  // Modal navigation — supports prev/next within the current page only. Cross-page (TODO MON-OUTCOMES-NAV-PERSIST):
-  // reaching an edge would need a page hop + index restore, so v1 loads more via pagination and reselects.
+  // Modal navigation — prev/next within the current page only: reaching an edge would need a page hop and an
+  // index restore, so the reader pages the table and selects again.
   const handleNavDetail = useCallbackO((direction) => {
     if (!detailRow || displayRows.length === 0) return;
     const idx = displayRows.findIndex((r) => r.id === detailRow.id);
@@ -1209,7 +1209,7 @@ function AgentFailureBodyO({ state, onRetry, shared }) {
 
   const rows = buildAgentFailureRowsO(state.data?.agentStack, state.data?.overall?.by_agent_top_10);
   if (rows.length === 0) {
-    return <EmptyState message="No failed or blocked agent" hint="No registry agent failed or blocked in this window."/>;
+    return <EmptyState message="No failed or blocked agent"/>;
   }
 
   // the table's .tbl-wrap clips sideways and never scrolls → the sticky head reaches the 70vh card body, the scroller that does
@@ -1371,7 +1371,7 @@ function AttributionHealthBody({ state, onRetry, shared }) {
 
   // 0 attributed runs recorded (empty window) → notice indicator.
   if (totalAttributed === 0) {
-    return <EmptyState message="No attributed runs" hint="None were recorded in this period."/>;
+    return <EmptyState message="No attributed runs"/>;
   }
 
   return (
@@ -1388,7 +1388,7 @@ function AttributionBreakdownO({ state }) {
   if (state.status !== 'ready' || !summary) return null;
 
   if (!(Number(summary.total_attributed) > 0)) {
-    return <EmptyState message="No daily breakdown" hint="No day in this period has a record."/>;
+    return <EmptyState message="No daily breakdown"/>;
   }
 
   // backend sends active days only → 0-fill into the last ATTRIBUTION_GRID_BARS days.
@@ -1693,7 +1693,7 @@ function ChannelLivenessBody({ state, onRetry, shared }) {
 
   const channels = getChannelsO(state);
   if (channels.length === 0) {
-    return <EmptyState message="No channel activity" hint="No recording channel wrote in this window."/>;
+    return <EmptyState message="No channel activity"/>;
   }
 
   // Silenced channels first — so rows that need action are not pushed below the scroll.
@@ -1778,7 +1778,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
 
   const breakdown = state.data?.overall?.grader_breakdown;
   if (!breakdown) {
-    return <EmptyState message="No check data" hint="None was recorded in this period."/>;
+    return <EmptyState message="No check data"/>;
   }
 
   const gradedTotal = Number(breakdown.graded_total) || 0;
@@ -1989,7 +1989,7 @@ function CrosstabBody({ state, onRetry, shared }) {
 
   const crosstab = state.data?.crosstab;
   if (!crosstab || crosstab.total === 0) {
-    return <EmptyState message="No confidence-vs-self-check records" hint="None were recorded in this period."/>;
+    return <EmptyState message="No confidence-vs-self-check records"/>;
   }
 
   // the page's own-face table class: the .tbl cell geometry and the ledger's column-header face, no clickable-row hover (these rows open nothing)

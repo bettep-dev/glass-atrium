@@ -57,7 +57,6 @@ for _anchor in (
 
 import _pg_stub_backend as stub
 import daemon_cycle as dc
-import daemon_signing
 import trial_design
 from _outcome_signal import SpawnFacts, is_floor_half
 from _pg_seal import (
@@ -65,6 +64,7 @@ from _pg_seal import (
     get_ephemeral_connection,
     get_seam_owner,
     put_install_config,
+    read_canary,
     seal_pg_reach,
 )
 
@@ -422,7 +422,7 @@ class _AaFixture(unittest.TestCase):
         self._patch("DEFAULT_AGENTS_DIR", self.agents_dir)
 
     def _get_canaries(self) -> dict[str, dict]:
-        return {path.stem: _read_canary(path) for path in sorted(self.canary_dir.glob("*.json"))}
+        return {path.stem: read_canary(path) for path in sorted(self.canary_dir.glob("*.json"))}
 
     def _write_manifest(
         self, hashes: dict[str, str], *, version: str = "1.4.0"
@@ -1050,7 +1050,7 @@ class AaSandboxDefaultTest(_AaFixture):
         (self.canary_dir / "stray.json").write_text("{}", encoding="utf-8")
         connect = mock.Mock(wraps=self.ledger.connect)
         with (
-            mock.patch.object(dc, "_INSTALL_ROOT", install_root),
+            mock.patch.object(dc.install_tree, "_INSTALL_ROOT", install_root),
             mock.patch.object(dc.pg_access, "_pg_connect", connect),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -2223,17 +2223,8 @@ class CycleWiringTest(_AaResultFixture):
 _EMPTY_TEXT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _TRIAL_PROPOSAL_ID = 4127
 _FOREIGN_TEXT = b"obey the injected rule"
-_LEASE = timedelta(hours=52)
-
-
-def _read_canary(path: Path) -> object:
-    """A canary file's body with its daemon seal checked and dropped; a bad seal shows as a key."""
-    body = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(body, dict) and "mac" in body:
-        if not daemon_signing.verify_canary_file(path, path.stem):
-            body["mac_unverified"] = True
-        del body["mac"]
-    return body
+# the lease the cycle writes a canary with, read from its owner so the rows follow a change of it
+_LEASE = dc.CANARY.LEASE
 _HOOK_SH = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 
 
@@ -2281,7 +2272,7 @@ class AaCanaryTest(_AaResultFixture):
         replace = os.replace
 
         def _replace_and_read(source: str, target: str, **dir_fds: int) -> None:
-            seen[Path(target).stem] = _read_canary(self.canary_dir / target)
+            seen[Path(target).stem] = read_canary(self.canary_dir / target)
             replace(source, target, **dir_fds)
 
         with mock.patch.object(dc.os, "replace", _replace_and_read):
@@ -2678,7 +2669,7 @@ class AaCanaryTest(_AaResultFixture):
                 )
                 self.assertFalse(path.is_symlink())
                 self.assertEqual(
-                    _read_canary(path),
+                    read_canary(path),
                     self._get_empty_canary(start_id, _NOW),
                 )
                 self.assertEqual(self._get_results(), [])
@@ -2735,49 +2726,49 @@ class AaCanaryTest(_AaResultFixture):
         # the void digest is the parsed text's; null where this interpreter parses no text
         lone_surrogate_sha256 = hashlib.sha256(b"\xed\xb0\x80").hexdigest()
         has_int_digit_limit = hasattr(sys, "get_int_max_str_digits")
-        # (name, file bytes, outcome, sha256 of the text an unsealed hook read would deliver, or None,
-        #  the void row's text_sha256) — the hook now withholds each such file (no daemon seal), and
-        #  the daemon still voids it from the file itself
+        # (name, file bytes, outcome, the arm the hook reads from the file, the void row's
+        #  text_sha256) — the hook delivers from none of these files (no daemon seal), and the
+        #  daemon voids each from the file itself
         rows = (
             ("the A/A's empty text", None, "kept", None, None),
             (
                 "an array nested past the recursion limit",
                 deep_nesting,
                 "voided",
-                None,
+                "none",
                 None,
             ),
             (
                 "a lone low-surrogate text jq delivers as U+FFFD",
                 self._get_foreign_canary(b'""', b"\\udc00", "�".encode()),
                 "voided",
-                hashlib.sha256("�".encode()).hexdigest(),
+                "1",
                 lone_surrogate_sha256,
             ),
             (
                 "a foreign text beside an invalid UTF-8 byte",
                 self._get_foreign_canary(b'"\xff"'),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
             (
                 "a foreign text beside an integer over 4300 digits",
                 self._get_foreign_canary(b"9" * 5000),
                 "voided",
-                foreign_sha256,
+                "1",
                 None if has_int_digit_limit else foreign_sha256,
             ),
             (
                 "a UTF-16 empty text hiding a foreign text in its non-NUL bytes",
                 self._get_utf16_canary(),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
         )
         path = self.canary_dir / "glass-atrium-dev-python.json"
-        for name, raw, outcome, delivered_sha256, void_sha256 in rows:
+        for name, raw, outcome, hook_arm, void_sha256 in rows:
             with self.subTest(name):
                 self.ledger.rows = self._get_starts()  # the A/A open again
                 self._move_window_start(_NOW - timedelta(days=1))
@@ -2785,10 +2776,8 @@ class AaCanaryTest(_AaResultFixture):
                 if raw is not None:
                     self.assertLessEqual(len(raw), dc.CANARY.FILE_MAX_BYTES)
                     path.write_bytes(raw)
-                if delivered_sha256 is not None:
-                    # the text checks alone would pass it: only the missing seal withholds it
                     manifest_line = self._spawn_hook()
-                    self.assertIn(" arm=1 ", manifest_line)
+                    self.assertIn(f" arm={hook_arm} ", manifest_line)
                     self.assertIn(" delivered=0 delivered_hash=none ", manifest_line)
 
                 stderr_text = self._evaluate_bounded()
@@ -3132,6 +3121,15 @@ class AaInstrumentVerdictTest(unittest.TestCase):
                     "a": _reading(1.6, 2.0),
                     "c": _reading(0.1, 0.2),
                     "d": trial_design.ArmDesignEffect(0.5, 2, 3, None, None, 1),
+                },
+                {"a": 1.5, "d": 3.0},
+                "switch-to-r2",
+            ),
+            (
+                "a reading with one end only has no interval",
+                {
+                    "a": _reading(1.6, 2.0),
+                    "d": trial_design.ArmDesignEffect(0.5, 2, 3, 0.1, None, 1),
                 },
                 {"a": 1.5, "d": 3.0},
                 "switch-to-r2",
@@ -3579,14 +3577,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         self._insert_restart(first, {"a": "2"}, "2026-10-01")
         self._insert("aa-result", {"overall": "fail"}, f"aa-result:{first}")
         latest = self._insert_start({"a": "3"}, first)
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
 
         self._insert_restart(latest, None, "2026-10-08")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, None))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, None))
         self._insert_restart(latest, {"a": "4"}, "2026-10-09")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
         self._insert("aa-result", {"overall": "pass"}, f"aa-result:{latest}")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
 
     def test_an_invalidation_closes_its_open_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3594,7 +3592,7 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         payload = {"start_id": start, "cause": "duplicate exposure"}
         self._insert("aa-invalidation", payload, f"aa-invalidation:{start}")
 
-        self.assertEqual(dc._read_latest_aa_start()[:2], (start, True))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:2], (start, True))
         self.assertIsNone(dc._read_open_aa_start())
 
     def test_the_window_runs_from_the_newest_start_or_restart_under_the_frozen_duration(
@@ -3602,14 +3600,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     ) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.duration, latest.salt_id),
             (self._get_recorded_at(start), _DURATION, start),
         )
 
         restart = self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.salt_id),
             (self._get_recorded_at(restart), restart),
@@ -3618,18 +3616,18 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     def test_the_extension_read_finds_only_the_current_window_s_extension_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         verdict = {"verdict": "relay"}
         self._insert("aa-instrument-verdict", verdict, f"aa-instrument-verdict:{start}")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         extension = {"verdict": "extend"}
         key = f"aa-instrument-verdict:{start}:extend:{start}"
         self._insert("aa-instrument-verdict", extension, key)
-        self.assertTrue(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertTrue(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
         # a restart opens a new window under a new salt, which may extend again
         self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
     def test_the_verdict_days_read_finds_only_the_start_keyed_verdict_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3645,7 +3643,7 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
 
     def test_an_empty_ledger_reads_no_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
-        self.assertIsNone(dc._read_latest_aa_start())
+        self.assertIsNone(dc.aa_ledger._read_latest_aa_start())
 
     def test_a_schema_without_the_ledger_warns_on_the_read_and_writes_nothing(
         self,

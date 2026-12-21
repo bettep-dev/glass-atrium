@@ -302,7 +302,8 @@ export interface ImprovementProseOnlyAddSummary {
 // this shape exists to prevent:
 //   1. lifecycle_count — superseded by a fresher same-agent proposal or refused by a parked
 //      covering pattern, terminated by the cycle rather than judged
-//      (daemon_cycle.py supersede_prior_pending_for_agent / update_parked_proposal_status).
+//      (daemon_cycle.py supersede_prior_pending_for_agent / daemon_cycle_parts/parked_guard.py
+//      update_parked_proposal_status).
 //   2. infra_count     — every other unadjudicated row, whatever its model status, plus a
 //      rejected row whose model call yielded no usable diff (quota-limit / transient /
 //      auth, and any other non-'ok' status including a NULL one, which the daemon's own
@@ -334,6 +335,10 @@ export interface ImprovementProposalRow {
   classification: string; // 'apply' | 'reject'
   haiku_status: string | null;
   reviewed_at: string | null; // ISO8601
+  // The actor behind the row's current status, one token of the closed set declared at
+  // monitor/prisma/schema.prisma -> AutoagentProposal. Independent of reviewed_at: a row a
+  // machine step moved carries an actor and no instant.
+  reviewed_by: string | null;
   cost_guard_state: string | null;
   // Pre-verify chain provenance (DB → API → FE). pre_verify_axes is JSONB
   // { c1..c4: bool } — `unknown` to force an FE type guard at the render site.

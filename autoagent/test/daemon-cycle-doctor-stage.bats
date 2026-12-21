@@ -62,13 +62,16 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-doctor-stage.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-doctor-stage.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   ENVELOPE_LOG="${WORK}/envelopes.jsonl"
   CALL_LOG="${WORK}/calls.log"
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/scripts" "${WORK}/real/autoagent" "${WORK}/bin"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
+  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
   # The driver's backfill head stage reads its trigger files here: a completion record and no re-arm
   # marker keep it not pending, so it loads no lock lib (this copied tree carries none) and calls nothing.
   BACKFILL_REPORTS="${WORK}/backfill-reports"

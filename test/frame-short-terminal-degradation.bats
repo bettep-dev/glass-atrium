@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # frame-short-terminal-degradation.bats — end-to-end region-presence pins for the top-down
-# degradation ladder (T7). This is the INTEGRATION complement to the pure-math golden pins in
+# degradation ladder. This is the INTEGRATION complement to the pure-math golden pins in
 # frame-bottom-anchor-geometry.bats: it drives the REAL top-level composer draw_frame_full (which
 # branches fullscreen-vs-compact) at each boundary size and asserts WHICH REGIONS actually render
 # (art / wordmark / menu / workbox / keyhint) per tier. The single 55x18 asset ships (the 3-band

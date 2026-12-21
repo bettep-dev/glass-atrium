@@ -24,12 +24,29 @@
 
 # External installer sources — one place, so the consent summary, the step notes and the
 # installers below always name the same thing. Homebrew's installer has no versioned
-# releases to pin (its documented entry point is the HEAD script), so it is named and
-# fetched as-is. The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
+# releases, so it is pinned to one commit of the Homebrew/install repository and to the
+# sha256 of install.sh at that commit: ga_homebrew_install runs the download only when its
+# digest is the one recorded here. To move the pin, pick a commit of that repository, read
+# install.sh at it, and set both values together:
+#   curl -fsSL https://raw.githubusercontent.com/Homebrew/install/<commit>/install.sh | shasum -a 256
+# The claude CLI is pinned to a release (GA_CLAUDE_CLI_VERSION overrides;
 # bump the default deliberately); both the native installer and the npm fallback install
 # that exact version. The plugin marketplace is a GitHub repository added by `claude plugin`.
-GA_HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
-GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+#
+# The sources are plain assignments, so a value inherited from the environment is overwritten
+# here, and readonly, so nothing sourced or run in this shell later moves them. The subshell
+# `unset` fails only for a name that is already readonly: a second source of this file in one
+# shell keeps the first source's constants and does not stop on the assignment.
+if (unset -v GA_HOMEBREW_INSTALL_URL) 2>/dev/null; then
+  GA_HOMEBREW_INSTALL_COMMIT="6e00322e1cb8d4a9f048a35857771ab8a3f4eb00"
+  GA_HOMEBREW_INSTALL_SHA256="1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b"
+  GA_HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/${GA_HOMEBREW_INSTALL_COMMIT}/install.sh"
+  readonly GA_HOMEBREW_INSTALL_COMMIT GA_HOMEBREW_INSTALL_SHA256 GA_HOMEBREW_INSTALL_URL
+fi
+if (unset -v GA_CLAUDE_INSTALL_URL) 2>/dev/null; then
+  GA_CLAUDE_INSTALL_URL="https://claude.ai/install.sh"
+  readonly GA_CLAUDE_INSTALL_URL
+fi
 GA_CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
 : "${GA_CLAUDE_CLI_VERSION:=2.1.332}"
 GA_PLUGIN_MARKETPLACE_REPO="anthropics/claude-plugins-official"
@@ -172,36 +189,66 @@ ga_detect_homebrew() {
   fi
 }
 
-# ga_homebrew_install — install Homebrew IN-PROCESS via the official one-liner. The $(curl ...)
-# substitution MUST expand in THIS shell (so the installer RUNS): the entry point's word-split
+# ga_sha256_stdin — print the sha256 hex digest of stdin (shasum, else sha256sum; the order
+# scripts/generate-manifest.sh uses). Returns 1, printing nothing, when neither tool is here or
+# the tool fails: the caller then has no digest and must not go on as if it matched.
+ga_sha256_stdin() {
+  local out
+  if command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256)" || return 1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum)" || return 1
+  else
+    return 1
+  fi
+  [[ -n "${out%% *}" ]] || return 1
+  printf '%s\n' "${out%% *}"
+}
+
+# ga_homebrew_install — install Homebrew IN-PROCESS via the official installer. The download
+# MUST expand in THIS shell (so the installer RUNS): the entry point's word-split
 # argv runner (preflight_run_cmd word-splits WITHOUT eval, execs "$@") cannot express a command
 # substitution — an emitted `/bin/bash -c "$(curl …)"` STRING splits into a broken argv, so housing
 # it in a real fn is the only word-split-safe form (same pattern as ga_claude_install / ga_pg_ensure_role).
 # NONINTERACTIVE=1 (consented preflight) drops the installer's RETURN pause; its LIVE sudo prompt is
 # kept OFF the framed install-capture path so it stays visible.
-# Source: the Homebrew project's documented installer (GA_HOMEBREW_INSTALL_URL, the HEAD script —
-# Homebrew publishes no versioned installer to pin). The script is downloaded first and only run
-# when the download succeeded and is non-empty, so a failed fetch fails the step instead of
-# running `bash -c ""` (which exits 0).
+# Source: install.sh of the Homebrew/install repository at one commit (GA_HOMEBREW_INSTALL_URL).
+# The script is downloaded first and run only when the download succeeded, is non-empty and has
+# the sha256 recorded for that commit (GA_HOMEBREW_INSTALL_SHA256). A failed fetch, another
+# script under the same address and a machine with no sha256 tool all fail the step; nothing
+# that was not checked is run.
 ga_homebrew_install() {
-  local script
+  local script digest
   ga_fetch_note "the Homebrew installer script" "${GA_HOMEBREW_INSTALL_URL}"
-  # real execution: the $(curl ...) is expanded in THIS shell, not emitted as text.
-  script="$(curl -fsSL "${GA_HOMEBREW_INSTALL_URL}")" || {
+  # real execution: the $(curl ...) is expanded in THIS shell, not emitted as text. The trailing
+  # x keeps the download's own last newline through the substitution (which drops trailing
+  # newlines), so the digest below is the digest of the file as served.
+  script="$(curl -fsSL "${GA_HOMEBREW_INSTALL_URL}" && printf x)" || {
     printf 'Homebrew installer download failed: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
     return 1
   }
+  script="${script%x}"
   [[ -n "${script}" ]] || {
     printf 'Homebrew installer download was empty: %s\n' "${GA_HOMEBREW_INSTALL_URL}" >&2
     return 1
   }
+  digest="$(printf '%s' "${script}" | ga_sha256_stdin)" || {
+    printf 'Homebrew installer not run: no shasum or sha256sum here to check it against its recorded sha256\n' >&2
+    return 1
+  }
+  if [[ "${digest}" != "${GA_HOMEBREW_INSTALL_SHA256}" ]]; then
+    printf 'Homebrew installer not run: the download from %s has sha256 %s, not the %s recorded for that commit\n' \
+      "${GA_HOMEBREW_INSTALL_URL}" "${digest}" "${GA_HOMEBREW_INSTALL_SHA256}" >&2
+    return 1
+  fi
   /bin/bash -c "${script}"
 }
 
 # ga_label_homebrew_install / ga_label_claude_cli_install — the human-readable consent-summary
 # lines for the two in-process installers, naming what is fetched and from where.
 ga_label_homebrew_install() {
-  printf 'Homebrew (installer script from %s, not version-pinned)\n' "${GA_HOMEBREW_INSTALL_URL}"
+  printf 'Homebrew (installer script from %s, run only when its sha256 is the one recorded for that commit)\n' \
+    "${GA_HOMEBREW_INSTALL_URL}"
 }
 ga_label_claude_cli_install() {
   printf 'claude CLI %s (native installer from %s; npm fallback %s@%s)\n' \
@@ -351,7 +398,7 @@ ga_detect_postgres_role() {
   fi
   local osuser exists
   osuser="$(id -un)"
-  # a login role that can create databases (superuser not required, I2-1); rolname must equal the OS
+  # a login role that can create databases (superuser not required); rolname must equal the OS
   # user for peer auth.
   # SECURITY: bind the name via a psql VARIABLE (-v) + the :'rolename' quoted-substitution
   # form (safely single-quotes the value, so an apostrophe in the name never breaks out of
@@ -887,7 +934,7 @@ ga_pg_initdb() {
     printf 'ga_pg_initdb: %s already initialized (PG_VERSION present) — skipping\n' "${dir}" >&2
     return 0
   fi
-  # I2-1: peer for the Unix socket (the OS user reaches only its own role), scram for TCP (no role has a
+  # peer for the Unix socket (the OS user reaches only its own role), scram for TCP (no role has a
   # password, so a TCP login fails), and a conf block that turns TCP off and makes the socket owner-only.
   initdb -D "${dir}" --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256 || return 1
   ga_pg_conf_block >>"${dir}/postgresql.conf"
@@ -897,7 +944,7 @@ ga_pg_initdb() {
 # the Unix socket as the OS user (monitor DATABASE_URL host=/tmp, psycopg "dbname=glass_atrium"), so TCP is
 # off and the socket file admits its owner alone (the socket dir stays /tmp, where every client looks).
 ga_pg_conf_block() {
-  printf '%s\n' '' '# Glass Atrium (I2-1): Unix socket only, and only its owner may open it.' \
+  printf '%s\n' '' '# Glass Atrium: Unix socket only, and only its owner may open it.' \
     "listen_addresses = ''" 'unix_socket_permissions = 0700'
 }
 
@@ -905,7 +952,8 @@ ga_pg_conf_block() {
 # TCP logins only with a password (scram), replication the same.
 ga_pg_hba_body() {
   cat <<'HBA'
-# Written by Glass Atrium (I2-1). The previous file is kept beside this one as pg_hba.conf.ga-backup-<epoch>.
+# Written by Glass Atrium: socket logins by peer, TCP logins only with a password.
+# The previous file is kept beside this one as pg_hba.conf.ga-backup-<epoch>.
 # TYPE  DATABASE     USER  ADDRESS        METHOD
 local   all          all                  peer
 local   replication  all                  peer
@@ -983,7 +1031,7 @@ ga_pg_wait_ready() {
 # then \gexec runs the generated CREATE ROLE only when the SELECT yields a row (role ABSENT). format('%I',…)
 # server-side quote-idents the name (injection-safe; name = `id -un` for peer-auth OS-user mapping).
 # ON_ERROR_STOP=1 makes a genuine psql/SQL error a real non-zero (loud-fail).
-# I2-1: the role it creates is LOGIN CREATEDB, never SUPERUSER — it owns the databases it creates (the
+# The role it creates is LOGIN CREATEDB, never SUPERUSER — it owns the databases it creates (the
 # monitor's migrations need only trusted extensions; pg_bigm is optional and skipped when refused). On a
 # Homebrew cluster the OS user is already initdb's bootstrap superuser, so nothing is created there.
 ga_pg_ensure_role() {
@@ -1044,7 +1092,7 @@ ga_pg_harden_guide() {
   printf '      localhost with passwords) and unix_socket_permissions = 0700; then restart the server.\n' >&2
 }
 
-# ga_pg_harden — restrict GA's own Homebrew cluster to the owner (I2-1), for fresh and existing installs:
+# ga_pg_harden — restrict GA's own Homebrew cluster to the owner, for fresh and existing installs:
 # pg_hba.conf → ga_pg_hba_body (the old file kept as pg_hba.conf.ga-backup-<epoch>, mode 600),
 # ALTER SYSTEM listen_addresses='' and unix_socket_permissions=0700, then a restart and a re-check.
 # Changes only a cluster that (a) is the brew postgresql@N keg's data dir GA manages, and (b) holds no
@@ -1091,7 +1139,7 @@ ga_pg_harden() {
     return 0
   fi
   backup="${hba}.ga-backup-$(date +%s)"
-  cp -p -- "${hba}" "${backup}" && chmod 600 -- "${backup}" || return 1
+  cp -p -- "${hba}" "${backup}" && chmod -- 600 "${backup}" || return 1
   hba_new="${hba}.ga-new"
   if ! (umask 077 && ga_pg_hba_body >"${hba_new}" && mv -f -- "${hba_new}" "${hba}"); then
     if ga_guard_path "${hba_new}"; then rm -f -- "${hba_new:?}"; fi
@@ -1411,6 +1459,49 @@ GA_PYTHON_IMPORTS=(
   "yaml:PyYAML==6.0.3"
 )
 
+# GA_PYTHON_PIN_DIR — one requirements file per pin above, <package>.txt, written by
+# scripts/generate-python-pins.py: the pin, the packages it needs, and the sha256 of every file
+# PyPI serves for each. Every pip install of the step reads these with --require-hashes, so a
+# downloaded file that is not one of the listed ones is refused and nothing unpinned is resolved.
+# One file per pin because the user-site fallback installs only the pins that do not import yet.
+# Resolved to an absolute path now: a later step may run from another directory.
+_ga_deps_lib_dir="${BASH_SOURCE[0]%/*}"
+[[ "${_ga_deps_lib_dir}" != "${BASH_SOURCE[0]}" ]] || _ga_deps_lib_dir=.
+GA_PYTHON_PIN_DIR="$(cd -P -- "${_ga_deps_lib_dir}" 2>/dev/null && pwd -P)/python-pins"
+unset _ga_deps_lib_dir
+
+# ga_python_pin_args <pin>… — fill GA_PYTHON_PIN_ARGS with the pip arguments that install the
+# given pins from their hashed files (--require-hashes, then -r FILE per pin). Returns 1, with the
+# reason on stderr, when a pin has no file or its file names another version: the step then
+# installs nothing, it never falls back to an install without hashes.
+# bash 3.2: the result is a global array (no nameref).
+ga_python_pin_args() {
+  local pin file
+  GA_PYTHON_PIN_ARGS=(--require-hashes)
+  for pin in "$@"; do
+    file="${GA_PYTHON_PIN_DIR}/${pin%%==*}.txt"
+    if [[ ! -f "${file}" ]]; then
+      printf 'no hashed requirements file for %s (%s)\n' "${pin}" "${file}" >&2
+      return 1
+    fi
+    if ! grep -qxF -- "${pin} \\" "${file}"; then
+      printf 'the hashed requirements file %s does not name %s — run scripts/generate-python-pins.py\n' \
+        "${file}" "${pin}" >&2
+      return 1
+    fi
+    GA_PYTHON_PIN_ARGS+=(-r "${file}")
+  done
+}
+
+# ga_python_probe <python> <argument>… — run one `-c` probe from `/`. With `-c` the interpreter puts
+# the current directory first on its import path, so a module file or a `.dist-info` directory where
+# the installer happens to run would answer the probe; `-I` stops that but also hides the user site,
+# which the fallback probes must see. Nothing but root writes to `/`. $1 is an absolute path or a
+# name on PATH. The probe's own exit status.
+ga_python_probe() {
+  (cd / && "$@")
+}
+
 # ga_python_import_present — 'yes' when `python3 -c "import <mod>"` succeeds, else
 # 'no'. Returns 'no' when python3 itself is absent (the caller surfaces that as a
 # guide note; python3 ships on stock macOS via the CLT, not assumed unmanaged).
@@ -1420,7 +1511,7 @@ ga_python_import_present() {
     printf 'no\n'
     return 0
   fi
-  if python3 -c "import ${mod}" >/dev/null 2>&1; then
+  if ga_python_probe python3 -c "import ${mod}" >/dev/null 2>&1; then
     printf 'yes\n'
   else
     printf 'no\n'
@@ -1446,7 +1537,7 @@ ga_python_missing_set() {
 # own pip (the venv and ensurepip modules both import), else 'no'. Debian/Ubuntu ship them in the
 # separate python3-venv package; a python3 without them keeps the user-site install.
 ga_python_venv_supported() {
-  if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import venv, ensurepip' >/dev/null 2>&1; then
     printf 'yes\n'
   else
     printf 'no\n'
@@ -1462,7 +1553,7 @@ ga_python_pkg_versions() {
     entry="${entry##*:}"
     names+=("${entry%%==*}")
   done
-  "${py}" ${flag:+"${flag}"} -c '
+  ga_python_probe "${py}" ${flag:+"${flag}"} -c '
 import sys
 from importlib import metadata
 for name in sys.argv[1:]:
@@ -1519,7 +1610,7 @@ ga_python_runtime_ready() {
   local py entry
   py="$(ga_python_bin)"
   for entry in "${GA_PYTHON_IMPORTS[@]}"; do
-    if ! "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
+    if ! ga_python_probe "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
       printf 'no\n'
       return 0
     fi
@@ -1575,6 +1666,8 @@ ga_python_env_install() {
     printf 'python3 cannot build a virtual environment here (the venv or ensurepip module is missing)\n' >&2
     return 1
   fi
+  # before anything is built: a pin with no hashed file must not leave a half-made environment
+  ga_python_pin_args "${pins[@]}" || return 1
   if ! "${py}" -m pip --version >/dev/null 2>&1; then
     is_new=1
     mkdir -p -- "${venv%/*}" || return 1
@@ -1587,7 +1680,7 @@ ga_python_env_install() {
   ga_fetch_note "the pinned python packages (${pins[*]})" "PyPI (pip install into ${venv})"
   # PIP_USER=0: a pip config or environment that turns --user on would make the environment's pip
   # refuse the install (the user site is not visible in an environment).
-  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${pins[@]}"; then
+  if ! PIP_USER=0 "${py}" -m pip install --disable-pip-version-check --no-input "${GA_PYTHON_PIN_ARGS[@]}"; then
     [[ "${is_new}" -eq 0 ]] || ga_python_venv_discard
     return 1
   fi
@@ -1621,15 +1714,14 @@ ga_label_python_env() {
     for entry in "${GA_PYTHON_IMPORTS[@]}"; do
       joined="${joined} ${entry##*:}"
     done
-    printf 'python3 -m venv %s, then its pip install%s\n' "$(ga_python_venv_dir)" "${joined}"
+    printf 'python3 -m venv %s, then its pip install --require-hashes%s\n' "$(ga_python_venv_dir)" "${joined}"
   else
-    ga_cmd_python_libs_user
+    ga_label_python_libs_user
   fi
 }
 
 # ga_python_packages_joined — internal: space-join the missing pip-package set onto
-# one line, or empty when nothing is missing. Shared by the --user + --break-system
-# command builders so both target the identical package set.
+# one line, or empty when nothing is missing — the pins the fallback's consent line names.
 ga_python_packages_joined() {
   local set_list
   set_list="$(ga_python_missing_set)"
@@ -1643,30 +1735,65 @@ ${set_list}
 EOF
 }
 
-# ga_cmd_python_libs_user — the FALLBACK pip install line (--user, no system mutation), run when
-# no environment can be built or its build failed. The package set comes from the
-# GA_PYTHON_IMPORTS array (requirements.txt is the matching declaration set), and the install line
-# targets only the genuinely-missing subset so a re-run is a fast no-op. Empty when nothing is
-# missing.
-ga_cmd_python_libs_user() {
+# ga_label_python_libs_user — the fallback's consent line: the user-site pip install of the pins
+# that do not import yet, each from its hashed file. Empty when nothing is missing.
+ga_label_python_libs_user() {
   local pkgs
   pkgs="$(ga_python_packages_joined)"
   [[ -z "${pkgs}" ]] && {
     printf ''
     return 0
   }
-  printf 'python3 -m pip install --user %s\n' "${pkgs}"
+  printf 'python3 -m pip install --user --require-hashes %s\n' "${pkgs}"
 }
 
-# ga_cmd_python_libs_break_system — the fallback's PEP-668 retry line. Emitted only after
-# the --user line failed on an externally-managed-environment (PEP-668) marker AND
-# the user consented to the override. Adds --break-system-packages to the same set.
-ga_cmd_python_libs_break_system() {
-  local pkgs
-  pkgs="$(ga_python_packages_joined)"
-  [[ -z "${pkgs}" ]] && {
+# _ga_python_libs_user_pip [--break-system-packages] — internal: the fallback's one pip call. It
+# installs only the pins that do not import yet (ga_python_missing_set), each from its hashed file
+# under GA_PYTHON_PIN_DIR, into the user site. A hashed requirement cannot be given on pip's
+# command line and the files' path may hold a space, so this is a function run in-process and not
+# a command string for the caller to split.
+_ga_python_libs_user_pip() {
+  local extra="${1:-}" set_list pin pins=() args=(--user)
+  set_list="$(ga_python_missing_set)"
+  [[ -n "${set_list}" ]] || return 0
+  while IFS= read -r pin; do
+    [[ -z "${pin}" ]] || pins+=("${pin}")
+  done <<EOF
+${set_list}
+EOF
+  ga_python_pin_args "${pins[@]}" || return 1
+  [[ -z "${extra}" ]] || args+=("${extra}")
+  python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}"
+}
+
+# ga_python_libs_user_install — the FALLBACK's worker (--user, no system mutation), run when no
+# environment can be built or its build failed. A re-run with nothing missing is a no-op.
+ga_python_libs_user_install() {
+  _ga_python_libs_user_pip
+}
+
+# ga_python_libs_break_system_install — the fallback's PEP-668 retry: the same install with
+# --break-system-packages, still into the USER site. Run only after the plain --user call failed.
+ga_python_libs_break_system_install() {
+  _ga_python_libs_user_pip --break-system-packages
+}
+
+# ga_cmd_python_libs_user — emit the one-word function token of the fallback's worker for
+# in-process run_step, or nothing when no pin is missing.
+ga_cmd_python_libs_user() {
+  [[ -n "$(ga_python_missing_set)" ]] || {
     printf ''
     return 0
   }
-  printf 'python3 -m pip install --user --break-system-packages %s\n' "${pkgs}"
+  printf 'ga_python_libs_user_install\n'
+}
+
+# ga_cmd_python_libs_break_system — emit the token of the fallback's PEP-668 retry worker, or
+# nothing when no pin is missing.
+ga_cmd_python_libs_break_system() {
+  [[ -n "$(ga_python_missing_set)" ]] || {
+    printf ''
+    return 0
+  }
+  printf 'ga_python_libs_break_system_install\n'
 }

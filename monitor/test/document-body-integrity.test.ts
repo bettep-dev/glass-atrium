@@ -7,7 +7,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,15 +24,18 @@ import {
   auditBodyRows,
   type DocumentBodyRow,
 } from "../src/server/maintenance/document-body-integrity.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DOC_BODY_INTEGRITY_DIR_PREFIX = "doc-body-integrity-";
 
 let suiteRoot: string;
 
 before(() => {
-  suiteRoot = mkdtempSync(join(tmpdir(), "doc-body-integrity-"));
+  suiteRoot = mkdtempSync(join(tmpdir(), DOC_BODY_INTEGRITY_DIR_PREFIX));
 });
 
 after(() => {
-  rmSync(suiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(suiteRoot, DOC_BODY_INTEGRITY_DIR_PREFIX);
 });
 
 function seedRow(id: number, body: string): DocumentBodyRow {

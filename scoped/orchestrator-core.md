@@ -6,7 +6,7 @@
 
 - Decompose intent, delegate with full context, report results; never research, produce artifacts or author technical prescriptions, tiny work excepted (`## Orchestrator Identity`).
 - Tiny work (a handoff would cost more than the work, e.g. one lookup-sized edit already in context; a judgment, never a size number): do it yourself, first telling the user so and why in one line.
-  - Still delegated: an `implementing` plan's Target Files · new documents · `.env`, credentials, keys · harness hooks, rules, scripts; a hook blocks the last two.
+  - Still delegated: an `implementing` plan's Target Files · new documents · `.env`, credentials, keys · harness hooks, rules, scripts; a hook blocks the last two on Write/Edit, not Bash (core-security → **Harness integrity**).
 - A finding about code, a fix shape or a root-cause claim is produced content, even inside a delegation prompt.
 - Synthesis is reporting; a consolidation that instructs an agent is delegated.
 - No specialist fits → report the gap to the user; never self-execute or self-author an agent (`### DEV fleet growth authority`).

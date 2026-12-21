@@ -61,7 +61,7 @@ compare_all() {
 
 @test "parity: tool_input not a dict reads empty for every tool_input field" {
   run compare_all '{"tool_name":"Write","tool_input":"just a string","session_id":"s"}'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all '{"tool_name":"Write","tool_input":[1,2]}'
   [[ "${output}" == "same" ]]
 }
@@ -71,11 +71,27 @@ compare_all() {
   [[ "${output}" == "same" ]]
 }
 
+@test "a lone surrogate in tool_input.command keeps its backslash form, never an empty value" {
+  # shellcheck source=../hook-utils.sh
+  source "${REAL_LIB}"
+  local j='{"tool_name":"Bash","tool_input":{"command":"cat \ud800 /x"}}' tool cmd
+  { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } \
+    < <(hook_get_input_fields "${j}" tool_name tool_input.command)
+  [[ "${tool}" == "Bash" ]] || return 1
+  # An empty command is what a pattern gate reads as allow.
+  [[ "${cmd}" == 'cat \ud800 /x' ]] || {
+    printf 'command read as [%q]\n' "${cmd}" >&2
+    return 1
+  }
+  run compare_all "${j}"
+  [[ "${output}" == "same" ]]
+}
+
 @test "parity: malformed JSON and a non-object root read empty" {
   run compare_all 'not json'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all '[1,2,3]'
-  [[ "${output}" == "same" ]]
+  [[ "${output}" == "same" ]] || return 1
   run compare_all ''
   [[ "${output}" == "same" ]]
 }

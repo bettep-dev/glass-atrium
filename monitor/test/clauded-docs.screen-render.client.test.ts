@@ -1257,7 +1257,7 @@ describe("ledger meta cells, title lines, the search snippet and the Show counts
     created_at: "2026-09-01T00:00:00Z" };
   // a factory: the shared noop stub is declared further down the file
   const memberProps = () => ({
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   });
@@ -1362,7 +1362,7 @@ test("a search snippet's highlight takes font-medium on the select tint, never t
 test("a loaded previous revision reads in text-faint and the screen sets no opacity on it", async () => {
   const react = stubbedStateReact({ status: "ready", data: { id: 7, title: "Plan v1", doc_status: "done", format: "md", created_at: "2026-09-01T00:00:00Z" }, error: null });
   const screen = await loadDocsScreen(react);
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   const [panel] = findNodes(tree, (n) => String(n.props?.className ?? "").split(/\s+/).includes("doc-revision-predecessor"));
   assert.ok(panel, "the previous revision renders");
   assert.match(String(panel.props.className), /(^|\s)text-faint(\s|$)/);
@@ -1505,6 +1505,9 @@ test("a ready viewer renders its head, the metadata rail and exactly one documen
   assert.equal(heads[0].props.isCompact, true, "the viewer head is the compact head, so the reading area keeps the width");
   assert.equal(findNodes(tree, (n) => n.type === "aside" && n.props["aria-label"] === "Document metadata").length, 1, "the metadata rail");
   assert.equal(findNodes(tree, hasClass("doc-body-isolation")).length, 1, "one document body");
+  // the scoper drops a document rule for a sibling of the container only where the rule names the container itself
+  const [inner] = findNodes(tree, hasClass("doc-fs-body-inner"));
+  assert.deepEqual((inner?.children ?? []).filter((child) => typeof child !== "string").map((child) => hasClass("doc-body-isolation")(child as RenderedNode)), [true], "the body is the wrapper's only child");
 });
 
 test("the viewer's reading column centres on mx-auto, and its screen rule sets no margin", async () => {
@@ -1627,7 +1630,7 @@ test("no rule in the Documents style block paints words or a row fill in a sever
 describe("a tone in the Documents screen rides a leading glyph while its words stay neutral", () => {
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1644,7 +1647,7 @@ describe("a tone in the Documents screen rides a leading glyph while its words s
     },
     {
       name: "a previous revision that failed to load", tone: "warn", text: /Couldn't load previous revision/,
-      render: (s: Record<string, unknown>) => (s.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }),
+      render: (s: Record<string, unknown>) => (s.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }),
       react: () => stubbedStateReact({ status: "error", data: null, error: "HTTP 404" }),
     },
   ];
@@ -1677,7 +1680,7 @@ test("a group member's title row opens on an indent slot before its lead, and no
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const screen = await loadDocsScreen(stubbedStateReact({ status: "ready", data: [member, { ...member, id: 22 }], error: null }));
   const tree = renderScreen(inTbody((screen.GroupMembersRowsCD as Component)({
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   })));
@@ -1694,7 +1697,7 @@ test("a group member's title row opens on an indent slot before its lead, and no
 describe("a group member state line keeps the cell atom's padding and colours its words on a class", () => {
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1722,7 +1725,7 @@ describe("a group member state line keeps the cell atom's padding and colours it
 
 describe("a group member row draws its title and Created in the root row's face", () => {
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1752,7 +1755,7 @@ describe("a group member row draws its title and Created in the root row's face"
 // design.md §12.6 Cells: an empty ledger cell reads None in faint ink → the shared absent atom, never a dash
 describe("an absent ledger value reads None through the shared absent atom, never a dash", () => {
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1786,7 +1789,7 @@ describe("an absent ledger value reads None through the shared absent atom, neve
 
 test("the version history names the current revision in ink, never in a severity tone", async () => {
   const screen = await loadDocsScreen();
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   const [label] = findNodes(tree, (n) => n.type === "span" && collectText(n).trim() === "Current revision");
   const classes = String(label.props.className ?? "").split(/\s+/);
   assert.ok(classes.includes("text-ink"), "ink utility");
@@ -1906,7 +1909,7 @@ test("every transition and animation in the Documents style block stops under re
 
 test("a loading previous revision shows the shared loading placeholder, never an inline animated block", async () => {
   const screen = await loadDocsScreen();
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   assert.equal(findNodes(tree, isAtom("LoadingPlaceholder")).length, 1);
   assert.deepEqual(findNodes(tree, (n) => (n.props.style as { animation?: unknown } | undefined)?.animation != null), []);
 });

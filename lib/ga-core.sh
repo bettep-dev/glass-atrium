@@ -739,12 +739,6 @@ run_uninstall() {
   log "== uninstall: done (real files + user files + never-touch untouched) =="
 }
 
-# T26: non-symlink update-state teardown (uninstall)
-# remove_manifest_links/sweep_orphans only unlink SYMLINKS; the update system's runtime/recovery state
-# lives in PLAIN files they never reach, so this explicit step tears them down:
-#   * base@install baseline (the next update's diff base): RECOVERY state — KEPT by default (mirrors
-#     config.toml's keep-unless-`--purge-config`); moved to the Trash (never rm'd) ONLY under --purge-config.
-# Dry-run reports each action without performing it.
 # remove_headless_token — uninstall teardown: delete the 0600 secrets file holding the headless launchd
 # OAuth token (CLAUDE_CODE_OAUTH_TOKEN, written by Token Setup). Only the launchd daemons read it, and
 # uninstall has just stopped them, so a kept copy would be a live credential with no user. Deleted, not
@@ -752,7 +746,8 @@ run_uninstall() {
 # not revoke the token itself; the log line says so. Graceful — an absent file is a quiet no-op and a
 # failed delete warns without failing the uninstall.
 remove_headless_token() {
-  local secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  local secrets_file
+  secrets_file="$(claude_auth_secrets_file)"
   if [[ ! -e "${secrets_file}" && ! -L "${secrets_file}" ]]; then
     log "uninstall: no headless auth token file to remove (${secrets_file})"
     return 0
@@ -774,6 +769,12 @@ remove_headless_token() {
   log "uninstall: deleted the headless auth token file (${secrets_file}); deleting the file does not revoke the token itself"
 }
 
+# Non-symlink update-state teardown (uninstall)
+# remove_manifest_links/sweep_orphans only unlink SYMLINKS; the update system's runtime/recovery state
+# lives in PLAIN files they never reach, so this explicit step tears them down:
+#   * base@install baseline (the next update's diff base): RECOVERY state — KEPT by default (mirrors
+#     config.toml's keep-unless-`--purge-config`); moved to the Trash (never rm'd) ONLY under --purge-config.
+# Dry-run reports each action without performing it.
 teardown_update_state() {
   # base@install baseline (recovery state; keep unless --purge-config).
   local baseline

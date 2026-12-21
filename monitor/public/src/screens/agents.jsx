@@ -1,5 +1,5 @@
 // Agent performance screen (live data via /api/agents/*) — RED method 6 cards.
-// A single global period toggle → every fetch's days stays in sync (one AbortController per wave) · only G4 failure-reasons runs a separate wave when selectedAgent changes.
+// A single global period toggle → every fetch's days stays in sync (one AbortController per wave) · only the drawer's failure-reasons fetch runs a separate wave when selectedAgent changes.
 // Hooks aliased with Ag suffix — avoids window-scope collisions.
 import {
   AbsentValue, AgentName, AlertCard, Badge, Bar, BulletBar, CARD_SLOTS, Card, CardInfo, Cluster, DayTokens, DetailField,
@@ -185,7 +185,7 @@ const AGENT_DRAWER_TERMS = [
 // 'unknown' / 'subagent_stop_missing' — the non-actionable agent ID group (visually separated in radar / rows).
 const NON_ACTIONABLE_AGENT_IDS = new Set([UNKNOWN_AGENT_ID, SYNTHETIC_SENTINEL_AGENT_ID]);
 
-// T14 double-filter guard — /api/agents/* is now registry-gated by the server, so this client
+// Double-filter guard — /api/agents/* is registry-gated by the server, so this client
 // visual set matches only truly non-actionable sentinels (empty-registry fail-open).
 // Pure: agent id + set → whether non-actionable. Centralises the inline `.has` for this screen.
 function isNonActionableAgentAg(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS) {
@@ -216,7 +216,7 @@ function ScreenAgents() {
   const [successState,   setSuccessState]   = useStateAg(INITIAL_REGION_STATE);
   const [revisionState,  setRevisionState]  = useStateAg(INITIAL_REGION_STATE);
   const [reviewState,    setReviewState]    = useStateAg(INITIAL_REGION_STATE);
-  // reviewByAgentState → Health Index review_flag component (per-agent ratio · CF1 P0).
+  // reviewByAgentState → Health Index review_flag component (per-agent ratio).
   // reviewState (date-only) stays separate, for the timeline chart only.
   const [reviewByAgentState, setReviewByAgentState] = useStateAg(INITIAL_REGION_STATE);
   const [failureState,   setFailureState]   = useStateAg(INITIAL_REGION_STATE);
@@ -232,7 +232,7 @@ function ScreenAgents() {
   const [selectedAgent, setSelectedAgent] = useStateAg(null);
   // drawerAgent = the drawer's target agent_id, set only by an explicit row click. null = drawer closed (no auto-open on load).
   const [drawerAgent, setDrawerAgent] = useStateAg(null);
-  // P2-B — fail/blocked fetched separately. blocked is the dominant failure type (fail 0 + many blocked is common).
+  // fail/blocked are fetched separately. blocked is the dominant failure type (fail 0 + many blocked is common).
   // Drawer Failures section data → fires when drawerAgent changes (in sync with the drawer opening).
   const [detailState, setDetailState] = useStateAg(INITIAL_REGION_STATE);
   const [blockedState, setBlockedState] = useStateAg(INITIAL_REGION_STATE);
@@ -258,7 +258,7 @@ function ScreenAgents() {
     runFetchAg(`/api/agents/success-rate?days=${days}`, ctrl, setSuccessState);
     runFetchAg(`/api/agents/revision-distribution?days=${days}`, ctrl, setRevisionState);
     runFetchAg(`/api/agents/review-flag-timeseries?days=${days}`, ctrl, setReviewState);
-    // CF1 P0 — supplies the Health Index review_flag component as a real per-agent ratio.
+    // Supplies the Health Index review_flag component as a real per-agent ratio.
     // 404 (pre-deploy) → error state → buildQualityHealthRanking degrades gracefully to revision alone.
     runFetchAg(`/api/agents/review-flag-by-agent?days=${days}`, ctrl, setReviewByAgentState);
     runFetchAg(`/api/agents/failure-patterns?days=${days}`, ctrl, setFailureState);
@@ -270,7 +270,7 @@ function ScreenAgents() {
     return () => ctrl.abort();
   }, [days, refreshTick]);
 
-  // G4 wave — fires on drawerAgent (drawer open) or a period change. Independent of the main wave.
+  // Drawer wave — fires on drawerAgent (drawer open) or a period change. Independent of the main wave.
   // fail/blocked fetched together — aborted together via a single AbortController. Drawer Failures section data.
   useEffectAg(() => {
     if (!drawerAgent) {
@@ -357,7 +357,7 @@ function ScreenAgents() {
     [overageState],
   );
 
-  // Sort state promoted to screen level — the table and the drawer Prev/Next nav share the same sort order (AC3).
+  // Sort state promoted to screen level — the table and the drawer Prev/Next nav share the same sort order.
   // Riskiest agents first — the ledger opens on breakages, not the alphabet.
   const [sortBy, setSortBy] = useStateAg(() => getViewState(VIEW_STATE_AG).sort);
   useEffectAg(() => { setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
@@ -1080,7 +1080,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
   const successTitle = successDenominator > 0
     ? `passed ${successNumerator} ÷ denominator ${successDenominator} (done+dwc+blocked+fail) · needs_context ${needsContextCount} excluded${isLowSample ? ` · small sample (n=${successDenominator} < ${LOW_N_MIN})` : ''}`
     : 'no outcomes besides needs_context — success rate undefined';
-  // invocations = window-relative spawn frequency (invocations_30d is a deprecated alias — kept for 1 release).
+  // invocations = window-relative spawn frequency (invocations_30d is its deprecated alias).
   const invocations = agent.invocations !== undefined ? agent.invocations : agent.invocations_30d;
   const p95Sec = agent.p95_ms == null ? null : Number(agent.p95_ms) / 1000;
   const isTooSlow = isTooSlowAg(agent, p95Scale);
@@ -1456,7 +1456,7 @@ function AgentDetailDrawer({
             <a className="btn ghost sm self-start" href="#improvement">Open in Learning</a>
           </AgentDrawerSection>
           <AgentDrawerSection id={IDS.DRAWER_SECTION.recent} title="Recent">
-            <AgentRecentActivitySection recentState={recentState} days={days} onRetry={onRetry}/>
+            <AgentRecentActivitySection recentState={recentState} onRetry={onRetry}/>
           </AgentDrawerSection>
         </Stack>
       )}
@@ -2494,7 +2494,7 @@ function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureB
     return <RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
   }
   if (pairs.length === 0) {
-    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`} hint="Every pair is above that rate."/>;
+    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`}/>;
   }
 
   return <TopNFailingAgentsTable pairs={pairs} failureByAgent={failureByAgent} days={days}/>;
@@ -2631,7 +2631,7 @@ function QualityHealthTimeline({ failures, state, onRetry }) {
   }
   const rows = readyData(state)?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyState message="No review flags" hint="No agent is flagged for review."/>;
+    return <EmptyState message="No review flags"/>;
   }
 
   const chartRows = rows.map((r) => ({
@@ -3147,7 +3147,7 @@ function buildRevisionMap(rows) {
 
 // Project review_flag rows → per-agent aggregate (Health Index review_flag component).
 // Input row shape: { agent?, total_count, review_flagged_count, reconstructed_count?, ... }.
-// Primary input = /api/agents/review-flag-by-agent (has an agent column → per-agent ratio · CF1 P0).
+// Primary input = /api/agents/review-flag-by-agent (has an agent column → per-agent ratio).
 // Without agent (legacy date-only) → keeps the single __overall__ ratio fallback.
 //
 // reconstructed_count = the share of review_flagged_count from synthetic recovery rows (harness-synthesized). The synthetic backstop
@@ -3245,11 +3245,9 @@ function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
       ? { kind: 'rework', value: m.avgRevision }
       : { kind: 'flag', value: m.reviewFlagRatio };
   }
-  // low-N floor (DF-29) — agents with an outcome sample (total occurrences) < LOW_N_MIN have an unreliable ratio → excluded from ranking
-  // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate ·
-  // falls back to 3 under test isolation (no LOW_N_MIN on the ui.jsx object a test hands in).
-  const lowNMin = Number(LOW_N_MIN) || 3;
-  const ranked = agentMetrics.filter((m) => m.totalRevisions >= lowNMin);
+  // low-N floor — agents with an outcome sample (total occurrences) < LOW_N_MIN have an unreliable ratio → excluded from ranking
+  // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate.
+  const ranked = agentMetrics.filter((m) => m.totalRevisions >= LOW_N_MIN);
   ranked.sort((a, b) => a.healthIndex - b.healthIndex);
 
   return ranked.slice(0, topN);
@@ -3272,7 +3270,7 @@ function buildFailureMap(rows) {
       blocked_count: Number(r.blocked_count) || 0,
       total_breakages: totalBreakages,
       reconstructed,
-      // breakage_rate = (fail+blocked)/all — fail_rate is a deprecated alias (same value · kept for 1 release).
+      // breakage_rate = (fail+blocked)/all — fail_rate is a deprecated alias (same value).
       breakage_rate: Number(r.breakage_rate ?? r.fail_rate) || 0,
       // Exact server timestamp (MAX(record_ts) · blocked included). More accurate than a client-derived event_date.
       last_breakage_at: r.last_breakage_at || null,

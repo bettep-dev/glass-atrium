@@ -30,7 +30,7 @@ const SCREEN_CSS = findNodes(renderScreen((docsScreen.ScreenClaudedDocs as Compo
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight and utilities from its CDN and .fs-meta from ui.jsx; these are the rules the measured
+// The app takes Tailwind preflight and utilities from its built stylesheet (styles/tailwind.css) and .fs-meta from ui.jsx; these are the rules the measured
 // geometry depends on, at their shipped values — the checkbox lays out on the utilities; role keys come from the shim.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif; }
@@ -71,7 +71,7 @@ const LIST_CARD_PROPS = {
   inlineFilterProps: { keyword: "", docStatusFilter: "open", audienceFilter: "all", onKeywordChange: noop, onDocStatusChange: noop, onAudienceChange: noop },
 };
 const LIST_CARD = getMarkup("DocListCardCD", LIST_CARD_PROPS);
-const VERSION_HISTORY = getMarkup("PredecessorPanelCD", { predecessorId: 39801, currentDoc: { id: 39825 }, onNavigate: noop });
+const VERSION_HISTORY = getMarkup("PredecessorPanelCD", { predecessorId: 39801, onNavigate: noop });
 
 // reference atoms the Documents controls must match
 const REFERENCES = `<input id="ref-field" class="field" value="x" /><button id="ref-btn-sm" type="button" class="btn ghost sm">Ref</button>`;

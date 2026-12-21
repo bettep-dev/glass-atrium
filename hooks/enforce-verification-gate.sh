@@ -75,6 +75,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with spawn.
 trap 'printf "[enforce-verification-gate] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 readonly DEFAULT_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # Capture the data dir BEFORE sourcing hook-utils.sh — that library assigns HOOK_DATA_DIR
 # unconditionally, which would clobber the Bats-sandbox env override read here.
@@ -472,17 +476,18 @@ warn_scope_advisories() {
 
 # get_monitor_docs_url — the clauded-docs collection URL, or rc 1 when none resolves. A full
 # VGATE_MONITOR_URL override wins outright so a suite never reaches the live monitor; otherwise the
-# port comes from the shared wrapper, sourced lazily — this gate's own hook-utils.sh lacks it.
+# port comes from the shared wrapper. Needs lib/hook-utils.sh in the calling shell (the caller
+# sources it: this function is run in a command substitution, and the caller needs the lib too).
 get_monitor_docs_url() {
+  local port
   if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
+    # An override in neither accepted shape (lib/hook-utils.sh) resolves to nothing, never to the
+    # live port.
+    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+    hook_monitor_url_is_local "${VGATE_MONITOR_URL}" || return 1
     printf '%s' "${VGATE_MONITOR_URL}"
     return 0
   fi
-  local lib port
-  lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
-  [[ -r "${lib}" ]] || return 1
-  # shellcheck source=lib/hook-utils.sh
-  source "${lib}" || return 1
   # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
   port="$(hook_monitor_port 2>/dev/null || true)"
   [[ "${port}" =~ ^[0-9]+$ ]] || return 1
@@ -497,10 +502,16 @@ get_unstarted_plan_id() {
   ids="$(printf '%s\n' "${prompt_full}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
   [[ -n "${ids}" ]] || return 0
   command -v curl >/dev/null 2>&1 || return 0
+  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the port
+  # resolver, the address check and the loopback curl call, and the read below needs all three.
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source=lib/hook-utils.sh
+  source "${lib}" || return 0
   # shellcheck disable=SC2310  # an unresolvable URL is this leg's silent answer, not an error
   base="$(get_monitor_docs_url)" || return 0
   while IFS= read -r id; do
-    doc_tsv="$(curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" "${base}/${id}" \
+    doc_tsv="$(hook_monitor_curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" -- "${base}/${id}" \
       | jq -r '[(.author // ""), (.doc_status // "")] | join("\u001f")')" || return 0
     [[ -n "${doc_tsv}" ]] || return 0
     IFS=$'\x1f' read -r author stage <<<"${doc_tsv}"

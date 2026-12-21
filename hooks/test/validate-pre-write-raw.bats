@@ -525,7 +525,34 @@ failing_tool_dir() {
   }
 }
 
-# ================================ V6 — the whole body is the envelope (H2-8) =====================
+@test "a python3 that cannot start blocks under the internal-error code, never reads as another tool" {
+  local shim rc
+  # Every start fails: the tool name cannot be read, so the raw store cannot be ruled out.
+  for rc in 1 127; do
+    shim="$(failing_tool_dir python3 "${rc}")"
+    PATH="${shim}:${PATH}" run bash "${RAW_HOOK}" <<<"$(raw_write_payload "$(raw_doc 'No envelope here.')")"
+    [[ "${status}" -eq 2 && "${output}" == *"SCOPE-012"* ]] || {
+      echo "python3 exiting ${rc}: expected exit 2 + SCOPE-012, got ${status}: ${output}" >&2
+      return 1
+    }
+  done
+}
+
+@test "a write with no file_path, or a tool name that is not a string, stays out of scope" {
+  run bash "${RAW_HOOK}" <<<'{"tool_name":"Write","tool_input":{}}'
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "no file_path: expected silent exit 0, got ${status}: ${output}" >&2
+    return 1
+  }
+  run bash "${RAW_HOOK}" <<<"$(jq -nc --arg fp "${WIKI_ROOT}/raw/page.md" \
+    '{tool_name:["Write"], tool_input:{file_path:$fp}}')"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "list tool name: expected silent exit 0, got ${status}: ${output}" >&2
+    return 1
+  }
+}
+
+# ================================ V6 — the whole body is the envelope ============================
 
 # Args: $1=body. Runs the hook on a raw write of a conforming frontmatter + $1.
 run_body() {

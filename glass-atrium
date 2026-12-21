@@ -899,7 +899,7 @@ passthrough() {
       exit "${reload_rc}"
       ;;
     pg-harden)
-      # I2-1 — restrict GA's PostgreSQL cluster to this user (peer socket only, TCP off, socket 0700); the
+      # Restrict GA's PostgreSQL cluster to this user (peer socket only, TCP off, socket 0700); the
       # doctor's remedy for its pg-exposure warning. rc is the verdict, so `exit` it (as in the doctor branch)
       local harden_rc=0
       ga_pg_harden || harden_rc=$?

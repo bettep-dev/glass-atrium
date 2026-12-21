@@ -3,6 +3,8 @@
 # The command may be a shell function, so a hook bounds a whole step of its own, not only one executable.
 # Bash 3.2+ (macOS stock); pgrep (macOS, Linux procps) reaches the children of a command it kills.
 
+# An inherited _BOUNDED_WAIT_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _BOUNDED_WAIT_LOADED 2>/dev/null || true
 # shellcheck disable=SC2317  # source-context-unaware false positive on this double-source guard
 if [[ -n "${_BOUNDED_WAIT_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

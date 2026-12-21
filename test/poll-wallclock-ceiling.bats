@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154,SC2016,SC2312  # SC2154: bats-injected globals (BATS_TEST_DIRNAME/output/status); SC2016: literal patterns fed to grep -F (no expansion wanted); SC2312: probe pipe-masking is intentional
 # poll-wallclock-ceiling.bats — falsifiable coverage for the SECONDS-delta wall-clock hardening of the
-# sibling poll loops the connect-deadline (#3) pass left on the stale iteration-counter idiom.
+# sibling poll loops the connect-deadline pass left on the stale iteration-counter idiom.
 #
 # Defect class: a `local waited=0` / `waited=$((waited + 1))` counter against `sleep 1` assumes each
 # iteration costs ~1s. When a per-iteration probe BLOCKS (an uncapped curl on a half-open socket, an
@@ -162,7 +162,8 @@ LSOF
 
 @test "wallclock(static): the restore curl carries --connect-timeout and --max-time (a stalled probe self-abandons)" {
   local curl_line
-  curl_line="$(grep -F 'curl -sf -o /dev/null' "${MON_SH}" | head -1)"
+  # a loopback request: `-q` first and `--noproxy '*'` (test/loopback-curl-options.bats holds the rule)
+  curl_line="$(grep -F "curl -q --noproxy '*' -sf -o /dev/null" "${MON_SH}" | head -1)"
   [[ -n "${curl_line}" ]]
   [[ "${curl_line}" == *'--connect-timeout 2'* ]]
   [[ "${curl_line}" == *'--max-time 5'* ]]

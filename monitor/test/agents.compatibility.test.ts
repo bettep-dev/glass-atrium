@@ -3,7 +3,7 @@
 
 import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,9 @@ import {
   loadAgentRegistry,
   resetAgentRegistryCache,
 } from "../src/server/agents/registry.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const AGENT_REGISTRY_TEST_DIR_PREFIX = "agent-registry-test-";
 
 let tmpRoot: string;
 let registryPath: string;
@@ -42,14 +45,14 @@ const FIXTURE_PARTIAL_COMPATIBILITY = {
 };
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "agent-registry-test-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), AGENT_REGISTRY_TEST_DIR_PREFIX));
   registryPath = join(tmpRoot, "agent-registry.json");
 });
 
 after(async () => {
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, AGENT_REGISTRY_TEST_DIR_PREFIX);
 });
 
 beforeEach(() => {

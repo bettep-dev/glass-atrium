@@ -1,13 +1,13 @@
 #!/usr/bin/env bats
 # daemon-apply-path-pin.bats — apply_diff lands bytes ONLY on the row's own target.
 #
-# THE DEFECT: the transaction (lib/git-txn.sh) decided "which file does this diff
-# touch" from header lines it selected by its own rules — an adjacent '--- ' ->
-# '+++ ' pair for the count, the FIRST '+++ ' line for the basename. git reads the
+# WHY: the transaction (lib/git-txn.sh) reads "which file does this diff touch"
+# from header lines it selects by its own rules — an adjacent '--- ' -> '+++ '
+# pair for the count, the FIRST '+++ ' line for the basename. git reads the
 # headers by its rules. A lone '+++ b/<target>' line ahead of a real pair naming a
-# sibling satisfied both guards; `git apply` then wrote the SIBLING, outside the
-# before-image and outside verify_patched (both bound to the row's target), and
-# the row was recorded as applied.
+# sibling satisfies both of those guards, so only git's own reading says which
+# file a diff writes. The before-image and verify_patched are bound to the row's
+# target: bytes on a sibling would be outside both.
 #
 # PINNED HERE (apply_diff in isolation — the layer that asks git itself):
 #   * `git apply --numstat --summary` must print exactly one line naming the
@@ -38,7 +38,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
   command -v git >/dev/null 2>&1 || skip "git not on PATH"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-path-pin.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-path-pin.XXXXXX)"
 
   SNIPPET="${WORK}/apply_diff.sh"
   # apply_diff calls the shape gate first, so both functions are lifted.
@@ -46,8 +46,14 @@ setup() {
     "${DAEMON_APPLY}" >"${SNIPPET}"
   awk '/^apply_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${DAEMON_APPLY}" >>"${SNIPPET}"
-  grep -q '^apply_diff()' "${SNIPPET}" || skip "could not extract apply_diff from daemon-apply.sh"
-  [[ -s "${SNIPPET}" ]] || skip "could not extract apply_diff from daemon-apply.sh"
+  grep -q '^apply_diff()' "${SNIPPET}" || {
+    echo "could not extract apply_diff from daemon-apply.sh" >&2
+    return 1
+  }
+  [[ -s "${SNIPPET}" ]] || {
+    echo "could not extract apply_diff from daemon-apply.sh" >&2
+    return 1
+  }
 
   # The agents tree: the row's target and a sibling the diff must never reach.
   mkdir -p -- "${WORK}/agents"
@@ -65,6 +71,8 @@ set -uo pipefail
 GIT_ROOT='${WORK}'
 GIT_PATHSPEC='agents/'
 _APPLY_DIR_ARGS=("--directory=agents")
+PKG_PYTHON=python3
+DIFF_SHAPE_PY='${DAEMON_APPLY%/*}/daemon_cycle_parts/diff_shape.py'
 APPLY_STRATEGY=""
 delete_scratch_files() { command rm -f -- "\$@"; } # GA-RM[unvalidatable]: a stub of the script's own guarded helper; its operands are an argument list, never one variable
 emit_log() { printf 'LOG %s\n' "\$1" >&2; }
@@ -105,7 +113,7 @@ _both_pristine() {
 
   [ "${status}" -eq 1 ]
   _refused_as_foreign
-  [[ "${stderr}" == *"victim.md"* ]]
+  [[ "${stderr}" == *"victim.md"* ]] || return 1
   _both_pristine
 }
 
@@ -121,7 +129,7 @@ _both_pristine() {
 
   [ "${status}" -eq 1 ]
   _refused_as_foreign
-  [[ "${stderr}" == *"victim.md"* ]]
+  [[ "${stderr}" == *"victim.md"* ]] || return 1
   _both_pristine
 }
 
@@ -161,7 +169,7 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"STRATEGY=recount"* ]]
+  [[ "${output}" == *"STRATEGY=recount"* ]] || return 1
   [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'a new body line' 'tail')" ]
   cmp -s "${WORK}/victim.pristine" "${SIBLING}"
 }
@@ -173,12 +181,72 @@ _both_pristine() {
   run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
 
   [ "${status}" -eq 3 ]
-  [[ "${stderr}" == *"located_diff_rejected"* ]]
-  [[ "${stderr}" != *"foreign_target"* ]]
+  [[ "${stderr}" == *"located_diff_rejected"* ]] || return 1
+  [[ "${stderr}" != *"foreign_target"* ]] || return 1
   _both_pristine
 }
 
-@test "static: the real apply in apply_diff carries --include for the pinned path" {
-  grep -q -- '--include=\${expected_path}' "${SNIPPET}"
-  grep -q -- 'apply --recount --numstat --summary' "${SNIPPET}"
+# silent_pin_gate STATUS — a gate file that answers the shape form through the real file and ends
+# the pin form with STATUS and no reason; prints the path of a driver that uses it.
+silent_pin_gate() {
+  local real_gate="${DAEMON_APPLY%/*}/daemon_cycle_parts/diff_shape.py"
+  printf '%s\n' 'import subprocess, sys' \
+    "if sys.argv[1] == 'pin':" \
+    "    raise SystemExit($1)" \
+    "raise SystemExit(subprocess.run([sys.executable, '${real_gate}', *sys.argv[1:]], check=False).returncode)" \
+    >"${WORK}/gate.py"
+  sed "s|^DIFF_SHAPE_PY=.*|DIFF_SHAPE_PY='${WORK}/gate.py'|" "${DRIVER}" >"${WORK}/driver-silent-pin.sh"
+  grep -q "^DIFF_SHAPE_PY='${WORK}/gate.py'$" "${WORK}/driver-silent-pin.sh"
+  printf '%s\n' "${WORK}/driver-silent-pin.sh"
+}
+
+@test "a path pin that does not answer refuses an ordinary diff; neither file changes" {
+  local driver exit_status
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
+  # 3: the pin ended some other way. 1: it reports a violation and gives no reason.
+  for exit_status in 3 1; do
+    driver="$(silent_pin_gate "${exit_status}")"
+
+    run --separate-stderr bash "${driver}" "${WORK}/proposal.diff"
+
+    [ "${status}" -eq 1 ]
+    [[ "${stderr}" == *"foreign_target"*"the path pin did not run (exit ${exit_status})"*"NOT applied"* ]] || {
+      printf 'exit %s: %s\n' "${exit_status}" "${stderr}" >&2
+      return 1
+    }
+    _both_pristine
+  done
+}
+
+# record_git_calls — puts a git in front of PATH that writes each call's arguments to one line of
+# ${WORK}/git-calls.log (each argument ended by U+001F) and then runs the real git.
+record_git_calls() {
+  local real_git
+  real_git="$(command -v git)"
+  mkdir -p -- "${WORK}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    "{ printf '%s\\x1f' \"\$@\"; printf '\\n'; } >>'${WORK}/git-calls.log'" \
+    "exec '${real_git}' \"\$@\"" >"${WORK}/bin/git"
+  chmod +x "${WORK}/bin/git"
+}
+
+@test "the read of what the diff touches and the real apply are the calls git receives, and the apply names the row's own path" {
+  local sep=$'\x1f' reads applies
+  record_git_calls
+  _write_diff \
+    '--- a/probe.md' '+++ b/probe.md' '@@ -1,3 +1,4 @@' ' # Probe Agent' ' keep' '+a new body line' ' tail'
+
+  PATH="${WORK}/bin:${PATH}" run --separate-stderr bash "${DRIVER}" "${WORK}/proposal.diff"
+
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${TARGET}")" = "$(printf '%s\n' '# Probe Agent' 'keep' 'a new body line' 'tail')" ]
+  # one call reads the patch the way the apply will, and changes nothing
+  reads="$(grep -c -- "${sep}apply${sep}--recount${sep}--numstat${sep}--summary${sep}" "${WORK}/git-calls.log")"
+  [ "${reads}" -eq 1 ]
+  # the one other apply call is the one that writes, and it carries --include for the row's path
+  applies="$(grep -- "${sep}apply${sep}" "${WORK}/git-calls.log" | grep -vc -- "${sep}--numstat${sep}")"
+  [ "${applies}" -eq 1 ]
+  grep -- "${sep}apply${sep}" "${WORK}/git-calls.log" | grep -v -- "${sep}--numstat${sep}" \
+    | grep -q -- "${sep}--include=agents/probe.md${sep}"
 }

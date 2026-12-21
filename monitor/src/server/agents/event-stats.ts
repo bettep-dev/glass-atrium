@@ -6,13 +6,13 @@
 // parsing and no HTTP status here — routes/agents.ts owns both.
 
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
+import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { buildWindowFilter, type DayWindow } from "../timezone.js";
 import type {
   AgentBudgetOverageRow,
   AgentLatencyItem,
   AgentLifecycleStatsRow,
 } from "../types/agents.js";
-import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { buildAgentMembershipFilter, loadCanonicalAgentKeys } from "./registry.js";
 
 // DB row shapes

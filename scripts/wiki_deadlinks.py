@@ -417,11 +417,9 @@ def _main(argv: list[str]) -> int:
 
     wiki_root = args.wiki_root
 
-    # If --notes-dir given, patch wiki_root to point there (test fixture support).
+    # --notes-dir (for test fixtures): run_deadlinks reads wiki_root / "notes", so wiki_root is
+    # the parent of the directory given.
     if args.notes_dir:
-        # Override: treat notes_dir as wiki_root/notes by creating a temp
-        # wiki_root that has a 'notes' symlink.  Simpler: just run scan directly.
-        # Since run_deadlinks uses wiki_root / "notes", temporarily monkeypatch.
         wiki_root = args.notes_dir.parent
 
     result = run_deadlinks(

@@ -74,7 +74,7 @@ def _make_env(tmp_path: Path, *, provenance_column: bool) -> dict[str, str]:
     stub.create_psycopg_package(tmp_path)
 
     db_path = tmp_path / "daemon_runs.sqlite"
-    columns = "run_date TEXT, daemon_name TEXT, status TEXT"
+    columns = "run_date TEXT, daemon_name TEXT, status TEXT, notes TEXT"
     if provenance_column:
         columns += ", apply_status_provenance TEXT"
     with closing(sqlite3.connect(db_path)) as db:
@@ -116,11 +116,11 @@ def _make_env_in(tmp_path: Path, slug: str, *, provenance_column: bool = True) -
     return _make_env(env_dir, provenance_column=provenance_column)
 
 
-def _seed(env: dict[str, str], status: str) -> None:
+def _seed(env: dict[str, str], status: str, notes: str | None = None) -> None:
     with closing(sqlite3.connect(env[stub.SQLITE_PATH_ENV])) as db:
         db.execute(
-            "INSERT INTO daemon_runs (run_date, daemon_name, status) VALUES (?, ?, ?)",
-            (_RUN_DATE, _DAEMON, status),
+            "INSERT INTO daemon_runs (run_date, daemon_name, status, notes) VALUES (?, ?, ?, ?)",
+            (_RUN_DATE, _DAEMON, status, notes),
         )
         db.commit()
 
@@ -486,7 +486,7 @@ def test_when_the_contract_is_declared_then_every_surface_names_the_same_set():
         assert surfaces[name] == _COMPOSABLE_TOKENS, name
 
     docstring = re.search(
-        r'def compose_daemon_run_apply_status\([^)]*\):\n    """(.*?)"""',
+        r'def compose_daemon_run_apply_status\([^)]*\) -> int:\n    """(.*?)"""',
         source,
         re.DOTALL,
     )
@@ -516,3 +516,73 @@ def test_when_the_contract_is_declared_then_every_surface_names_the_same_set():
     assert _PROVENANCE_COLUMN in (migrations / named.group(1) / "migration.sql").read_text(
         encoding="utf-8"
     ), "MIGRATION.PROVENANCE migration.sql"
+
+
+# --- the run row of a dispatch that ran no cycle ---------------------------------------------
+
+# Stated here independently of the two modules that carry them, and pinned against both below.
+_RUN_ROW_ONLY_PREFIX = "run row only:"
+_RUN_ROW_ONLY_STATUS = "partial"
+_RUN_ROW_ONLY_NOTES = _RUN_ROW_ONLY_PREFIX + " apply-only dispatch, no patch generation"
+
+# name, seeded status, seeded notes, the apply verdicts composed in turn, final status, final
+# provenance. A run-row-only record never reads 'ok'; every other row composes as it always did.
+_RUN_ROW_ONLY_ROWS = (
+    ("a clean apply leaves it partial", "partial", _RUN_ROW_ONLY_NOTES, ("ok",), "partial", "composed:ok"),
+    ("a failed apply shows", "partial", _RUN_ROW_ONLY_NOTES, ("apply_failed",), "apply_failed", "composed:apply_failed"),
+    ("an unusable apply script shows", "partial", _RUN_ROW_ONLY_NOTES, (_UNAVAILABLE,), _UNAVAILABLE, "composed:" + _UNAVAILABLE),
+    ("a clean apply after a failed one returns to partial, never ok", "partial", _RUN_ROW_ONLY_NOTES, ("apply_failed", "ok"), "partial", "composed:ok"),
+    ("a longer run of verdicts ends on the last", "partial", _RUN_ROW_ONLY_NOTES, (_UNAVAILABLE, "apply_failed", "ok", "ok"), "partial", "composed:ok"),
+    ("a row an older install wrote as ok is brought under the rule", "ok", _RUN_ROW_ONLY_NOTES, ("ok",), "partial", "composed:ok"),
+    ("a generation verdict on such a row is still preserved", "error", _RUN_ROW_ONLY_NOTES, ("ok",), "error", "declined:error"),
+    ("a cycle's own partial with no notes is still declined", "partial", None, ("apply_failed",), "partial", "declined:partial"),
+    ("a cycle's own partial with other notes is still declined", "partial", "2 patch errors", ("apply_failed",), "partial", "declined:partial"),
+    ("a cycle's ok row with other notes composes to ok again", "ok", "nothing to report", ("apply_failed", "ok"), "ok", "composed:ok"),
+    ("the words later in the notes are not the mark", "apply_failed", "see " + _RUN_ROW_ONLY_PREFIX + " above", ("ok",), "ok", "composed:ok"),
+)
+
+
+def test_when_the_row_records_no_cycle_then_no_apply_verdict_makes_it_read_ok(tmp_path):
+    for index, (name, status, notes, verdicts, want_status, want_provenance) in enumerate(_RUN_ROW_ONLY_ROWS):
+        env = _make_env_in(tmp_path, "row%d" % index)
+        _seed(env, status, notes)
+        for verdict in verdicts:
+            result = _compose(env, verdict)
+            assert result.returncode == 0, "%s: %s" % (name, result.stderr)
+        assert _get_status(env) == want_status, name
+        assert _get_provenance(env) == want_provenance, name
+        assert _stdout_provenance(result) == want_provenance, name
+
+
+def test_when_the_provenance_column_is_absent_then_the_run_row_only_rule_still_holds(tmp_path):
+    for index, (name, status, notes, verdicts, want_status, _) in enumerate(_RUN_ROW_ONLY_ROWS):
+        env = _make_env_in(tmp_path, "row%d" % index, provenance_column=False)
+        _seed(env, status, notes)
+        for verdict in verdicts:
+            result = _compose(env, verdict)
+            assert result.returncode == 0, "%s: %s" % (name, result.stderr)
+        assert _get_status(env) == want_status, name
+
+
+def test_when_the_run_row_only_rule_is_declared_then_every_surface_names_the_same_words():
+    """The mark and the clean reading of a run-row-only record are spelled in the writer, in the
+    compose helper and three times in the compose SQL; each is compared with this file's own
+    literal, so a change in one place goes red."""
+    source = _HELPER.read_text(encoding="utf-8")
+    writer = (_SCRIPTS_ROOT / "_pg_push_autoagent_cycle.py").read_text(encoding="utf-8")
+
+    for text, where in ((source, "compose helper"), (writer, "run row writer")):
+        assert 'RUN_ROW_ONLY_NOTE_PREFIX = "%s"' % _RUN_ROW_ONLY_PREFIX in text, where
+        assert 'RUN_ROW_ONLY_STATUS = "%s"' % _RUN_ROW_ONLY_STATUS in text, where
+
+    # the status arm, the provenance arm and the degraded status arm, as for the composable set
+    arms = re.findall(r"WHEN notes LIKE '([^']*)'\s+AND status IN \(([^)]*)\)", source)
+    assert len(arms) == 3, "WHEN notes LIKE arm count"
+    for index, (pattern, members) in enumerate(arms):
+        # the helper's SQL goes through a %-formatting driver, so its one wildcard is doubled
+        assert pattern == _RUN_ROW_ONLY_PREFIX + "%%", "arm %d pattern" % index
+        assert frozenset(re.findall(r"'([^']+)'", members)) == _COMPOSABLE_TOKENS | {_RUN_ROW_ONLY_STATUS}, (
+            "arm %d members" % index
+        )
+    # a clean apply's reading of such a row, in both status arms
+    assert source.count("= 'ok' THEN '%s'" % _RUN_ROW_ONLY_STATUS) == 2

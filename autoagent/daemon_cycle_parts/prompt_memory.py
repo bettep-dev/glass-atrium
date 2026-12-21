@@ -2,9 +2,9 @@
 edits it already landed and the proposals it already trialled with their measured effect, each
 rendered under a hard character cap, and the sanitizer every free-text field passes through on
 its way into a prompt. The query that reads the trialled proposals is text here; the read
-itself stays in daemon_cycle.py.
+itself is in proposal_reads.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+daemon_cycle.py re-exports the names it or a test reads there. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
@@ -19,11 +19,11 @@ from daemon_cycle_parts.pre_verify_text import COMPLIANCE_AXIS_KEYS
 from daemon_cycle_parts.trial_records import PriorAttempt
 
 
-# Optimizer-side memory (SkillOpt R2): the consolidated generation prompt
+# Optimizer-side memory: the consolidated generation prompt
 # prepends this agent's recent pre_verify-FAILED diff shapes so the generator
-# learns to avoid known-bad patterns. HARD char cap (mirrors the 6000-char
-# excerpt caps above) keeps the prepended block from pushing prompt cost past
-# PRE_VERIFY_MAX_BUDGET_USD — truncation is loud, never advisory.
+# learns to avoid known-bad patterns. A HARD char cap keeps the prepended block
+# from pushing prompt cost past PRE_VERIFY_MAX_BUDGET_USD — truncation is loud,
+# never advisory.
 PRE_VERIFY_FAILURES_CHAR_CAP = 4000
 PRE_VERIFY_FAILURES_LIMIT = 8
 

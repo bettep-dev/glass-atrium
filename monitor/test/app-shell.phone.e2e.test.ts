@@ -3,7 +3,7 @@
 // At 1280 and wider the sidebar stays and the line is not drawn. The Queue page's own phone frame → test/queue.phone.e2e.test.ts
 //
 // Runner: npx tsx --test test/app-shell.phone.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // Harness: test/lib/queue-render-harness.ts.
 
 import test, { after, before, describe } from "node:test";

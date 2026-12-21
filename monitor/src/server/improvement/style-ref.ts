@@ -11,7 +11,7 @@ import { buildOutcomeWhere } from "./filters.js";
 // param (which controls the generic outcome/proposal aggregation) so the
 // graduation-evaluation telemetry signal stays stable when users toggle the
 // broader window filter.
-export const STYLE_REF_WINDOW_DAYS = 7;
+const STYLE_REF_WINDOW_DAYS = 7;
 
 // Cross-layer SoT for the greenfield sentinel string, mirrored verbatim in:
 //   - bash:    ~/.glass-atrium/hooks/lib/style-ref-consts.sh   STYLE_REF_GREENFIELD
@@ -99,6 +99,13 @@ export function buildStyleRefEligibleFilter(): Prisma.Sql {
   return Prisma.sql`style_ref IS NOT NULL AND style_ref <> ${STYLE_REF_GREENFIELD}`;
 }
 
+// WHERE of the style_ref telemetry queries. The window is STYLE_REF_WINDOW_DAYS, not the
+// caller's window; the agent filter still applies (a drill-down matches the canonical
+// prefixed key). The DEV-subset gate is built here, over this function's own
+// buildOutcomeWhere call and no WHERE of the caller: the DEV keys are the registry keys
+// that carry DEV_AGENT_PREFIX, read at call time. Fail-soft: with no DEV key the IN-list is
+// left out (Prisma.join([]) is invalid SQL) and buildOutcomeWhere's registry gate scopes
+// the rows.
 export function buildStyleRefWhere(
   agent: string | null,
   canonicalKeys: ReadonlyArray<string>,

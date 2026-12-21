@@ -13,9 +13,9 @@
 // harness on daemon/settings state and would collide with the fixture route.
 // Browser: Playwright chromium headless, NO mocking.
 //
-// Page-level network prerequisite: the page pulls React + mermaid from CDN, so the
-// run REQUIRES outbound network and an installed chromium. An unmet prerequisite
-// fails RED (asserted in openMap) — no skip guard absorbs it.
+// Page-level prerequisite: an installed chromium. React + mermaid are repository
+// copies, so the run needs no network. An unmet prerequisite fails RED (asserted in
+// openMap) — no skip guard absorbs it.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -314,7 +314,7 @@ async function openMap(
 	assert.equal(
 		runtimeReady,
 		true,
-		"page-level network prerequisite unmet — React/mermaid CDN runtime did not load",
+		"page-level prerequisite unmet — the React/mermaid runtime did not load from its repository copies",
 	);
 
 	selectors = await page.evaluate(
@@ -717,7 +717,7 @@ test("AC-T18(c) the governance banner survives beside the writer alert", async (
 });
 
 /**
- * AC-T5 — the status ring attaches only to the fault daemon's bound nodes (ADR-4's fault-only rollback).
+ * The status ring attaches only to the fault daemon's bound nodes.
  * Here we measure which node lit up; the count comparison of the 3 literal tones belongs to T6 in render-structure.
  * Why a control daemon is planted too: a single fault alone can't show that the ring didn't leak outside its own node.
  */
@@ -987,7 +987,7 @@ async function waitForPartRing(partId: string, expected: string): Promise<RingPr
 	);
 }
 
-test("AC-T5 a fault verdict lights that daemon's bound nodes and no others", async () => {
+test("a fault verdict lights that daemon's bound nodes and no others", async () => {
 	await openMap(
 		getLiveFixture({
 			daemons: [getDaemon(BOUND_DAEMON, "stale"), getDaemon(OK_DAEMON, "ok")],
@@ -1164,7 +1164,7 @@ test("AC-B2-3e a health poll with no canvas re-render repaints the zone ring", a
 });
 
 // Lock that the ring didn't push out the existing alerts — measured with a fixture where all three show at once.
-test("AC-T5 the ring displaces neither the governance banner nor the writer alert", async () => {
+test("the ring displaces neither the governance banner nor the writer alert", async () => {
 	const absentDoc = "T5_ABSENT_DOC.md";
 
 	await openMap(
@@ -1274,7 +1274,7 @@ test("P0-2 the canvas logs no layout fallback, and this harness would catch one"
 // actually fires, so it is decided by observation with the screen up.
 //
 // Measured (values taken in this harness): after the plugin's lazily imported render chunk is evaluated, artificially re-firing load
-// makes a planted <div class="mermaid"> actually render. The CDN instance's contentLoaded is never called then
+// makes a planted <div class="mermaid"> actually render. The page instance's contentLoaded is never called then
 // (wrapped and confirmed 0 calls), so the one drawing is the embedded copy. The only reason it is quiet on the production path is ordering:
 // that chunk is evaluated during the first ELK layout, and the document's only natural load passes before that. So the test below
 // measures the production lifecycle as is, without firing artificial events.
@@ -1324,7 +1324,7 @@ test("P0-2 the embedded second mermaid runtime owns no global and renders nothin
 		["mermaidLayoutElk"],
 		`expected exactly one ELK plugin global, got: ${probe.elkGlobals.join(", ")}`,
 	);
-	// The page's mermaid is the CDN instance index.html configured. The CDN UMD doesn't expose a version string
+	// The page's mermaid is the instance index.html loads and configures. Its UMD build doesn't expose a version string
 	// (window.mermaid.version is undefined), so the version can't tell them apart — instead measure that the config values are index.html's,
 	// and lock that it isn't the same object as the embedded namespace.
 	assert.equal(probe.embeddedIsPageMermaid, false, "the embedded mermaid copy became window.mermaid");
@@ -3648,7 +3648,7 @@ async function collectVendorRequests(
 		assert.equal(
 			runtimeReady,
 			true,
-			`#${hash}: page-level network prerequisite unmet — React/mermaid CDN runtime did not load`,
+			`#${hash}: page-level prerequisite unmet — the React/mermaid runtime did not load from its repository copies`,
 		);
 
 		// The loader must be present on every route. If it isn't, 0 doesn't mean "deferred the fetch" but

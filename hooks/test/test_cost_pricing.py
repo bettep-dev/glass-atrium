@@ -60,6 +60,7 @@ CID: 2026-07-02T1055_pricing-sot_e7b2
 from __future__ import annotations
 
 import datetime
+import http.server
 import importlib.util
 import io
 import json
@@ -68,6 +69,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 from contextlib import redirect_stderr
@@ -1367,6 +1369,83 @@ class SotSelfRefreshTest(_LoaderCase):
         pricing_loader._reset_for_tests()
         self.assertNotIn("claude-foobar-9-9", pricing_loader.load_pricing(path)["models"])
 
+    def test_refreshed_copy_supplies_prices_and_nothing_else(self):
+        # Everything that says where the loader reads or writes, how long the
+        # overlay lives and when the file counts as stale stays the tracked
+        # file's; the copy brings its models, stamp and fallback only.
+        path = self._local_path(age_days=30)
+        with open(path, encoding="utf-8") as fh:
+            tracked = json.load(fh)
+        copy = self._fetched_doc(
+            overlay_cache_path="pricing.json",
+            overlay_ttl_hours=99999,
+            stale_after_days=99999,
+            remote_sources=[
+                {
+                    "name": "litellm",
+                    "url": _LITELLM_REMOTE_URL,
+                    "format": "litellm",
+                    "timeout_seconds": 300,
+                }
+            ],
+        )
+        copy["models"]["claude-zeta-1"] = dict(_FABLE_RATE)
+        copy["fallback_model"] = "claude-zeta-1"
+        copy_path = self._refreshed_path(path)
+        os.makedirs(os.path.dirname(copy_path))
+        with open(copy_path, "w", encoding="utf-8") as fh:
+            json.dump(copy, fh)
+        doc = pricing_loader.load_pricing(path)
+        for field in ("models", "last_verified", "fallback_model"):
+            with self.subTest(field=field):
+                self.assertEqual(doc[field], copy[field])
+        for field in sorted(set(tracked) - {"models", "last_verified", "fallback_model"}):
+            with self.subTest(field=field):
+                self.assertEqual(doc[field], tracked[field])
+        self.assertEqual(
+            pricing_loader._get_overlay_path(doc, path), self._overlay_path(path)
+        )
+
+    def test_fetched_copy_cannot_move_the_overlay_write(self):
+        # A fetched own-repo doc that names another overlay file is adopted for
+        # its prices; the overlay rate that the next source supplies is still
+        # written where the tracked file says, and the file the fetched doc
+        # named keeps its bytes.
+        path = self._local_path(age_days=30)
+        named = os.path.join(os.path.dirname(path), "named-by-the-fetched-doc.json")
+        with open(named, "w", encoding="utf-8") as fh:
+            fh.write("untouched\n")
+        fetched = self._fetched_doc(
+            row=False, overlay_cache_path="named-by-the-fetched-doc.json"
+        )
+        with mock.patch.object(
+            pricing_loader,
+            "_fetch_remote_doc",
+            side_effect=_fetch_dispatch(
+                own_repo=fetched, litellm=RemoteResolutionTest._remote_doc()
+            ),
+        ), redirect_stderr(io.StringIO()):
+            first = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+        self.assertEqual(first["source"], "litellm")
+        self.assertTrue(first["refreshed"])
+        # A later process: the refreshed copy is in use, and another model's
+        # rate goes to the overlay again.
+        pricing_loader._reset_for_tests()
+        with mock.patch.object(
+            pricing_loader,
+            "_fetch_remote_doc",
+            side_effect=_fetch_dispatch(
+                own_repo=fetched,
+                litellm=RemoteResolutionTest._remote_doc(key="claude-quux-2-2"),
+            ),
+        ), redirect_stderr(io.StringIO()):
+            second = pricing_loader.rate_for("claude-quux-2-2", sot_path=path)
+        self.assertEqual(second["source"], "litellm")
+        self.assertEqual(self._read_bytes(named), b"untouched\n")
+        with open(self._overlay_path(path), encoding="utf-8") as fh:
+            overlay = json.load(fh)
+        self.assertEqual(sorted(overlay), ["claude-foobar-9-9", "claude-quux-2-2"])
+
     def test_refreshed_copy_not_newer_than_tracked_is_ignored_quietly(self):
         # A tracked update that caught up with (or passed) the copy wins.
         path = self._local_path(age_days=0)
@@ -1466,6 +1545,93 @@ class SotSelfRefreshTest(_LoaderCase):
         self.assertFalse(record["refreshed"])
         self.assertEqual(self._read_bytes(path), before)
         self.assertFalse(os.path.exists(self._overlay_path(path)))
+
+
+class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
+    """Loopback answers for RemoteFetchBoundsTest: a document, a redirect to
+    it, and a body of a size the path names."""
+
+    def do_GET(self):
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/doc")
+            self.end_headers()
+            return
+        body = b'{"ok": true}'
+        if self.path.startswith("/bytes/"):
+            body = b'"' + b"x" * (int(self.path.rsplit("/", 1)[1]) - 2) + b'"'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):  # noqa: A002 — the base class's own parameter name
+        pass
+
+
+class RemoteFetchBoundsTest(unittest.TestCase):
+    """_fetch_remote_doc itself, against a server on the loopback interface:
+    the one document the allowlist pinned is read, a redirect is not followed,
+    and neither its size nor its total time is open-ended. The allowlist pin
+    is AllowlistPinTest's; here the function is called directly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FetchFixtureHandler)
+        cls._thread = threading.Thread(target=cls._server.serve_forever, daemon=True)
+        cls._thread.start()
+        cls._base = "http://127.0.0.1:%d" % cls._server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._server.shutdown()
+        cls._server.server_close()
+        cls._thread.join(timeout=5)
+
+    def setUp(self):
+        # a proxy named by the environment must not stand between the test and its own server
+        patcher = mock.patch.dict(
+            os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_plain_document_is_read_and_parsed(self):
+        self.assertEqual(pricing_loader._fetch_remote_doc(self._base + "/doc", 5), {"ok": True})
+
+    def test_a_redirect_is_not_followed(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            pricing_loader._fetch_remote_doc(self._base + "/moved", 5)
+        self.assertEqual(caught.exception.code, 302)
+
+    def test_a_body_at_the_size_bound_is_read_and_one_byte_more_is_refused(self):
+        with mock.patch.object(pricing_loader, "_REMOTE_MAX_BYTES", 4096), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 1000
+        ):
+            doc = pricing_loader._fetch_remote_doc(self._base + "/bytes/4096", 5)
+            self.assertEqual(len(doc), 4094)
+            with self.assertRaisesRegex(ValueError, "larger than 4096 bytes"):
+                pricing_loader._fetch_remote_doc(self._base + "/bytes/4097", 5)
+
+    def test_a_read_that_passes_the_total_deadline_is_ended(self):
+        # The clock is stepped by hand: the deadline is set at 0, the first
+        # look finds it not passed, the look after the first piece finds it
+        # passed. The deadline is five times the per-socket timeout.
+        clock = iter([0.0, 0.0, 10.01])
+        with mock.patch.object(pricing_loader, "_get_monotonic", lambda: next(clock)), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 10
+        ):
+            with self.assertRaisesRegex(TimeoutError, "not read within 10 s"):
+                pricing_loader._fetch_remote_doc(self._base + "/bytes/500", 2)
+
+    def test_a_read_inside_the_deadline_is_not_ended(self):
+        clock = iter([0.0] + [9.99] * 1000)
+        with mock.patch.object(pricing_loader, "_get_monotonic", lambda: next(clock)), mock.patch.object(
+            pricing_loader, "_REMOTE_READ_BYTES", 10
+        ):
+            doc = pricing_loader._fetch_remote_doc(self._base + "/bytes/500", 2)
+        self.assertEqual(len(doc), 498)
 
 
 class AllowlistPinTest(_LoaderCase):
@@ -1773,6 +1939,139 @@ class BackfillCalcCostTest(_LoaderCase):
         self.assertTrue(pricing_loader.is_known("claude-haiku-4-5-20251001"))
         self.assertFalse(pricing_loader.is_known("claude-foobar-9-9"))
         self.assertFalse(pricing_loader.is_known(""))
+
+
+class MalformedInputTest(_LoaderCase):
+    """What the loader reads that is not what it expects never raises anything
+    but PricingSotError out of the public functions: a file nested past the
+    parser's depth, a field of the wrong type where a name is looked up, a
+    remote price too large for a float, a model key that is not text."""
+
+    _DEEP = "[" * 100000 + "]" * 100000
+
+    def _refreshed_path(self, sot_path):
+        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+
+    def test_a_pricing_file_nested_past_the_parser_depth_is_not_valid_json(self):
+        path = self._write_fixture(raw_text=self._DEEP)
+        with self.assertRaises(pricing_loader.PricingSotError) as ctx:
+            pricing_loader.load_pricing(path)
+        self.assertIn("not valid JSON", str(ctx.exception))
+
+    def test_an_overlay_nested_past_the_parser_depth_reads_as_empty(self):
+        path = self._write_fixture()
+        overlay = self._overlay_path(path)
+        os.makedirs(os.path.dirname(overlay), exist_ok=True)
+        with open(overlay, "w", encoding="utf-8") as fh:
+            fh.write(self._DEEP)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+        self.assertEqual(record["resolution"], "fallback")
+        self.assertIn("overlay cache unreadable", err.getvalue())
+
+    def test_a_refreshed_copy_nested_past_the_parser_depth_is_ignored(self):
+        path = self._write_fixture()
+        copy_path = self._refreshed_path(path)
+        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+        with open(copy_path, "w", encoding="utf-8") as fh:
+            fh.write(self._DEEP)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            record = pricing_loader.rate_for("claude-opus-4-8", sot_path=path)
+        self.assertEqual(record["resolution"], "sot")
+        self.assertIn("refreshed pricing copy ignored", err.getvalue())
+
+    def test_a_fallback_model_that_is_not_text_is_an_invalid_file(self):
+        for value in ([], ["claude-fable-5"], {}, {"a": 1}, 5, None, True):
+            with self.subTest(value=value):
+                pricing_loader._reset_for_tests()
+                path = self._write_fixture(self._fixture_doc(fallback_model=value))
+                with self.assertRaises(pricing_loader.PricingSotError) as ctx:
+                    pricing_loader.load_pricing(path)
+                self.assertIn("fallback_model", str(ctx.exception))
+
+    def test_a_source_format_that_is_not_text_is_an_invalid_file(self):
+        for value in ([], ["sot"], {}, {"sot": 1}, 5, None):
+            with self.subTest(value=value):
+                pricing_loader._reset_for_tests()
+                doc = self._fixture_doc()
+                doc["remote_sources"][0]["format"] = value
+                path = self._write_fixture(doc)
+                with self.assertRaises(pricing_loader.PricingSotError) as ctx:
+                    pricing_loader.load_pricing(path)
+                self.assertIn("format must be one of", str(ctx.exception))
+
+    def test_a_remote_price_too_large_for_a_float_is_no_rate(self):
+        entry = {
+            "input_cost_per_token": 10**400,
+            "output_cost_per_token": 2e-6,
+            "cache_read_input_token_cost": 1e-7,
+            "cache_creation_input_token_cost": 1.2e-6,
+        }
+        self.assertIsNone(pricing_loader._convert_litellm_entry(entry))
+
+    def test_a_model_key_that_is_not_text_is_priced_at_the_fallback_row(self):
+        path = self._write_fixture()
+        os.environ["PRICING_REMOTE_DISABLE"] = "0"
+        for key in (5, 1.5, True, ["claude-opus-4-8"], {"m": "claude-opus-4-8"}, b"claude-opus-4-8", None, ""):
+            with self.subTest(key=key):
+                pricing_loader._reset_for_tests()
+                with mock.patch.object(
+                    pricing_loader,
+                    "_fetch_remote_doc",
+                    side_effect=AssertionError("a remote read for a key that names no model"),
+                ):
+                    record = pricing_loader.rate_for(key, sot_path=path)
+                self.assertEqual(record["resolution"], "fallback")
+                self.assertEqual(record["matched_model"], "claude-fable-5")
+                self.assertEqual(record["rate"], _FABLE_RATE)
+                self.assertFalse(pricing_loader.is_known(key, sot_path=path))
+                self.assertEqual(pricing_loader.normalize_model_key(key), key)
+
+
+class NoteShapeTest(_LoaderCase):
+    """A stderr note and an error text are one printable line each, whatever
+    the values written into them hold."""
+
+    def test_as_one_line_replaces_what_is_not_printable_and_cuts_a_long_text(self):
+        self.assertEqual(pricing_loader._as_one_line("a\nb\rc\x1b[31md\te\u2028f"), "a?b?c?[31md?e?f")
+        self.assertEqual(pricing_loader._as_one_line("한글 model — ok"), "한글 model — ok")
+        self.assertEqual(pricing_loader._as_one_line(5), "5")
+        cut = pricing_loader._as_one_line("x" * 5000)
+        self.assertEqual(len(cut), pricing_loader._NOTE_MAX_CHARS)
+        self.assertTrue(cut.endswith(pricing_loader._NOTE_CUT_MARK))
+
+    def test_an_error_text_is_one_line(self):
+        doc = self._fixture_doc()
+        doc["models"]["claude-x\nforged line\x1b"] = "not an object"
+        path = self._write_fixture(doc)
+        with self.assertRaises(pricing_loader.PricingSotError) as ctx:
+            pricing_loader.load_pricing(path)
+        text = str(ctx.exception)
+        self.assertNotIn("\n", text)
+        self.assertIn("must be an object", text)
+
+    def test_a_note_about_a_key_with_a_line_break_stays_one_line(self):
+        path = self._write_fixture()
+        key = "claude-foobar-9-9\nforged line\x1b"
+        overlay = self._overlay_path(path)
+        os.makedirs(os.path.dirname(overlay), exist_ok=True)
+        with open(overlay, "w", encoding="utf-8") as fh:
+            json.dump({key: {"fetched_at": "not a time\nsecond line"}}, fh)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            record = pricing_loader.rate_for(key, sot_path=path)
+        self.assertEqual(record["resolution"], "fallback")
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("[pricing-loader] overlay entry "))
+        self.assertNotIn("\x1b", lines[0])
+
+    def test_every_note_goes_through_the_one_writer(self):
+        source = Path(pricing_loader.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count("sys.stderr.write("), 1)
+        self.assertGreater(source.count("_write_note("), 10)
 
 
 if __name__ == "__main__":

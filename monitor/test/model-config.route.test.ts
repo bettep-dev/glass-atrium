@@ -51,6 +51,10 @@ import type {
   SurfaceResult,
   TierDomainStatus,
 } from "../src/server/types/model-config.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteDirectory, deleteTempDirectory } from "./lib/remove-dir.js";
+
+const MODEL_CONFIG_TEST_DIR_PREFIX = "model-config-test-";
 
 // Suite baseline — every test starts from (or restores toward) this state; mirrors the migration seed's shipped defaults.
 const BASELINE: ReadonlyArray<[string, string]> = [
@@ -212,7 +216,7 @@ function surfaceOf(body: ModelConfigPutResponse, name: SurfaceResult["surface"])
 }
 
 before(async () => {
-  fixtureDir = mkdtempSync(path.join(tmpdir(), "model-config-test-"));
+  fixtureDir = mkdtempSync(path.join(tmpdir(), MODEL_CONFIG_TEST_DIR_PREFIX));
   daemonConfigPath = path.join(fixtureDir, "daemon-config.json");
   agentsDir = path.join(fixtureDir, "agents");
   realAgentsDir = path.join(fixtureDir, "agents-real");
@@ -246,6 +250,7 @@ before(async () => {
   await resetDbBaseline();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerAuditLogHook(app);
   await registerModelConfigRoutes(app);
   await app.ready();
@@ -281,7 +286,7 @@ after(async () => {
   } catch (error) {
     console.error("[model-config-test cleanup] DB restore failed:", error);
   }
-  rmSync(fixtureDir, { recursive: true, force: true });
+  deleteTempDirectory(fixtureDir, MODEL_CONFIG_TEST_DIR_PREFIX);
   await disconnectPrisma();
 });
 
@@ -1169,7 +1174,7 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
     } finally {
       process.env.PRICING_SOT_PATH = pricingSotPath;
       process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
-      rmSync(applyLockPath, { recursive: true, force: true });
+      deleteDirectory(applyLockPath);
     }
     assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
   }
@@ -1275,6 +1280,7 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
 /** A second server instance the route registers on, as the remote listener does beside the loopback one. */
 async function buildOtherListener(): Promise<FastifyInstance> {
   const other = Fastify({ logger: false });
+  askForNoOwnerSession(other);
   await registerModelConfigRoutes(other);
   await other.ready();
   return other;

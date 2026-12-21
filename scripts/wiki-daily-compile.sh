@@ -37,14 +37,23 @@
 #   --model / --max-budget-usd  unchanged cost controls (see 4.5).
 #
 # Inline bounds: each raw is inlined up to WIKI_RAW_INLINE_MAX_BYTES (cut loudly, at a line end
-# where possible), and one batch stops adding raws once the prompt would pass
-# WIKI_PROMPT_MAX_BYTES (macOS caps a whole argv + env near 1 MiB). A raw left out of a batch
-# stays unprocessed and is picked up by the next run.
+# where possible and never inside a character; a note compiled from a cut raw is listed in
+# index/compile-cuts.tsv), and one batch stops adding raws once the prompt would pass
+# WIKI_PROMPT_MAX_BYTES. A raw left out of a batch stays unprocessed and is picked up by the next
+# run. The prompt reaches the CLI on stdin, never as an argument: Linux caps one argv string at
+# 128 KiB and macOS a whole argv + env near 1 MiB, and a full batch is larger than the first.
 #
 # Promotion secret scan: every returned note body runs through scripts/lib/secret-scan.sh (the
 # install's one secret-pattern table) before it is promoted. A match — or a scanner that cannot
 # run — keeps the note out of wiki/notes and records the raw in the skip record (loud WARN), so a
 # credential that reached a raw page is never indexed, served or fed to later sessions.
+# The pattern table also matches a documentation example that only reads like a credential, so a
+# matched body is kept for the owner under index/withheld/ (directory 0700, file 0600 — outside
+# notes/ and raw/, the two trees wiki-sync indexes) and its skip-record line carries the state
+# `withheld` and the pattern code. The owner reads the kept body and then either changes `withheld`
+# to `release` on that line — the next run promotes that exact body with no model call and marks
+# the line `released` — or deletes the line, which returns the raw to the backlog and drops the
+# kept body. A scanner that could not run judged nothing, so it keeps no body.
 #
 # Manual verification probes (AC12): a real CLI, real auth and a small real spend, so they cannot
 # live in the hermetic suites — run them by hand after any change to the arg combo above. Each
@@ -118,6 +127,8 @@ PG_DROP_TAG="wiki-daily-compile"
 # would execute with WIKI_COMPILE_SELF_DIR unset (pin F1).
 # shellcheck source=lib/wiki-envelope.sh
 . "$WIKI_COMPILE_SELF_DIR/lib/wiki-envelope.sh"
+# shellcheck source=lib/claude-memory-dir.sh
+. "$WIKI_COMPILE_SELF_DIR/lib/claude-memory-dir.sh"
 # ga_guard_path, the gate on every removal below, arrives with pg-report-drop.sh and wiki-envelope.sh.
 
 # claude CLI resolution: WIKI_COMPILE_CLAUDE_BIN (Bats stub override) →
@@ -182,10 +193,15 @@ WIKI_PROMPT_MAX_BYTES=600000
 NOTES_DIR="$WIKI_ROOT/notes"
 # Batch skip record — outside master-index.md, which wiki-sync regenerates from wiki.sqlite alone.
 SKIP_RECORD="$WIKI_ROOT/index/compile-skips.tsv"
-# Claude-Code project-dir cwd encoding: $HOME with '/' -> '-' (leading '-').
-PROJ_DIR="-${HOME#/}"
-PROJ_DIR="${PROJ_DIR//\//-}"
-LOG_DIR="$HOME/.claude-work/projects/$PROJ_DIR/memory/traces"
+# Cut record — one line per note compiled from a raw larger than WIKI_RAW_INLINE_MAX_BYTES:
+# raw basename, bytes inlined, raw size, UTC date. Delete the note and its line to compile again.
+CUT_RECORD="$WIKI_ROOT/index/compile-cuts.tsv"
+# Withheld note bodies — one file per raw whose note matched a secret pattern, kept for the owner
+# until its skip-record line is released or deleted (see the promotion secret scan in the header).
+WITHHELD_DIR="$WIKI_ROOT/index/withheld"
+# Trace logs go to traces/ under Claude Code's project memory dir (ga_get_claude_memory_dir:
+# CLAUDE_CONFIG_DIR when set, else ~/.claude); wiki-metrics.sh reads them through the same helper.
+LOG_DIR="$(ga_get_claude_memory_dir)/traces"
 # UTC date keys the LOG_FILE so its date component matches the daemon_runs
 # run_date (the daemon keys UTC) — one (run_date, daemon_name) row per cycle.
 LOG_FILE="$LOG_DIR/wiki-compile-$(date -u +%Y-%m-%d).log"
@@ -206,13 +222,15 @@ WIKI_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 WIKI_RUN_DATE="$(date -u +%Y-%m-%d)"
 PG_HELPER="$WIKI_COMPILE_SELF_DIR/_pg_dual_write_daemon.py"
 # The helper imports psycopg: it starts under the install's pinned environment when there is one,
-# else under python3 (lib/ga-python.sh).
-PG_PYTHON="python3"
-if [[ -r "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-  . "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh"
-  PG_PYTHON="$(ga_python_bin)"
+# else under python3 (lib/ga-python.sh, which ships beside this script; readability checked first
+# so its absence is a named line, not a bare failed source).
+if [[ ! -r "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" ]]; then
+  echo "[wiki-daily-compile] FATAL: cannot source the interpreter resolver $WIKI_COMPILE_SELF_DIR/lib/ga-python.sh" >&2
+  exit 1
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+. "$WIKI_COMPILE_SELF_DIR/lib/ga-python.sh"
+PG_PYTHON="$(ga_python_bin)"
 
 # 0. Concurrency guard (wiki-lock) + the single teardown path.
 # Bash traps REPLACE rather than stack (pin P2): a second `trap ... EXIT` for the private run dir
@@ -378,8 +396,9 @@ _has_line() {
   [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]
 }
 
-# Collect the skip record's raw basenames (first tab field of each `<basename>\t<UTC date>` line)
-# as a newline-separated set; an absent record is the empty set.
+# Collect the skip record's raw basenames (first tab field of each line) as a newline-separated
+# set; an absent record is the empty set. A line is `<basename>\t<UTC date>`, and a withheld note's
+# line adds `\t<state>\t<pattern code>` — state `withheld`, `release` (set by the owner) or `released`.
 _collect_skipped_raws() {
   local _record="$1"
   if [[ -f "${_record}" ]]; then
@@ -387,15 +406,122 @@ _collect_skipped_raws() {
   fi
 }
 
-# Append a raw to the skip record unless already listed (idempotent).
+# Append a raw to the skip record unless already listed (idempotent). A withheld note passes its
+# state $3 and pattern code $4, which become the line's third and fourth fields.
 _record_skip() {
-  local _record="$1" _base="$2"
+  local _record="$1" _base="$2" _state="${3:-}" _code="${4:-}"
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   if _has_line "$(_collect_skipped_raws "${_record}")" "${_base}"; then
     return 0
   fi
   mkdir -p -- "$(dirname -- "${_record}")" || return 1
-  printf '%s\t%s\n' "${_base}" "$(date -u +%Y-%m-%d)" >>"${_record}"
+  if [[ -n "${_state}" ]]; then
+    printf '%s\t%s\t%s\t%s\n' "${_base}" "$(date -u +%Y-%m-%d)" "${_state}" "${_code}" >>"${_record}"
+  else
+    printf '%s\t%s\n' "${_base}" "$(date -u +%Y-%m-%d)" >>"${_record}"
+  fi
+}
+
+# Skip-record basenames whose state field (third tab field) is one of the space-separated states
+# in $2, one per line; an absent record is the empty set.
+_collect_raws_in_state() {
+  local _record="$1" _states="$2"
+  if [[ -f "${_record}" ]]; then
+    awk -F '\t' -v states="${_states}" '
+      BEGIN { count = split(states, list, " "); for (i = 1; i <= count; i++) wanted[list[i]] = 1 }
+      $1 != "" && ($3 in wanted) { print $1 }
+    ' "${_record}"
+  fi
+}
+
+# Rewrite the state field of raw $2's line in skip record $1 from $3 to $4, through a sibling temp
+# and an atomic rename; every other line is printed as it stands.
+_set_skip_state() {
+  local _record="$1" _base="$2" _from="$3" _to="$4" _tmp
+  _tmp=$(mktemp "${_record}.state.XXXXXX") || return 1
+  if awk -F '\t' -v OFS='\t' -v base="${_base}" -v from="${_from}" -v to="${_to}" \
+    '$1 == base && $3 == from { $3 = to } { print }' "${_record}" >"${_tmp}" \
+    && mv -f -- "${_tmp}" "${_record}"; then
+    return 0
+  fi
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${_tmp}"; then
+    rm -f -- "${_tmp:?}"
+  fi
+  return 1
+}
+
+# Copy file $3 to $1/$2 through a sibling temp and an atomic rename, so a reader never sees half a
+# file. mktemp creates the temp 0600 and the rename keeps that mode.
+_copy_file_atomic() {
+  local _dir="$1" _name="$2" _source="$3" _tmp
+  _tmp=$(mktemp "${_dir}/.${_name}.XXXXXX") || return 1
+  if cat -- "${_source}" >"${_tmp}" && mv -f -- "${_tmp}" "${_dir}/${_name}"; then
+    return 0
+  fi
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${_tmp}"; then
+    rm -f -- "${_tmp:?}"
+  fi
+  return 1
+}
+
+# Keep withheld note body $3 for the owner as $1/$2; the directory is the owner's alone.
+_store_withheld_body() {
+  local _dir="$1" _base="$2" _body="$3"
+  mkdir -p -- "${_dir}" || return 1
+  chmod 700 -- "${_dir}" || return 1
+  _copy_file_atomic "${_dir}" "${_base}" "${_body}"
+}
+
+# Why the released line for raw $1 cannot be promoted from kept dir $2 into notes dir $3; prints
+# nothing when it can. The name test keeps a hand-edited line from reaching outside the two dirs.
+_get_release_refusal() {
+  local _base="$1" _kept="$2/$1" _note="$3/$1"
+  if [[ "${_base}" != *.md || "${_base}" == */* || "${_base}" == .* ]]; then
+    printf '%s\n' "its name is not a plain .md basename"
+  elif [[ -e "${_note}" || -L "${_note}" ]]; then
+    printf '%s\n' "a note of that name already exists"
+  elif [[ -L "${_kept}" || ! -f "${_kept}" ]]; then
+    printf '%s\n' "its kept body is missing or is not a regular file"
+  fi
+}
+
+# Print the part of raw $1 the prompt inlines under the byte bound $2: the whole raw when it fits,
+# else the lines that end inside the bound. A raw with no line end inside the bound is cut at the
+# bound, moved back to a character boundary, so no UTF-8 sequence is split either way.
+_inline_raw() {
+  python3 -I -S -c '
+import sys
+
+path, limit = sys.argv[1], int(sys.argv[2])
+with open(path, "rb") as handle:
+    data = handle.read(limit + 1)
+if len(data) > limit:
+    head = data[:limit]
+    line_end = head.rfind(b"\n")
+    if line_end >= 0:
+        head = head[: line_end + 1]
+    elif data[limit] & 0xC0 == 0x80:
+        # the bound falls inside a character: drop its continuation bytes, then its lead byte
+        while head and head[-1] & 0xC0 == 0x80:
+            head = head[:-1]
+        head = head[:-1]
+    data = head
+sys.stdout.buffer.write(data)
+' "$1" "$2"
+}
+
+# Note in the cut record that the note of raw $2 was compiled from its first $3 of $4 bytes
+# (idempotent per raw). The raw counts as processed once its note exists, so this line is the
+# only lasting trace that the rest of it was never compiled.
+_record_cut() {
+  local _record="$1" _base="$2" _inlined="$3" _size="$4"
+  if [[ -f "${_record}" ]] && awk -F '\t' -v b="${_base}" '$1 == b { found = 1 } END { exit !found }' "${_record}"; then
+    return 0
+  fi
+  mkdir -p -- "$(dirname -- "${_record}")" || return 1
+  printf '%s\t%s\t%s\t%s\n' "${_base}" "${_inlined}" "${_size}" "$(date -u +%Y-%m-%d)" >>"${_record}"
 }
 
 # Kind of a staged pair body: skip = exactly this run's skip sentinel (one line, optional CR), the
@@ -499,6 +625,61 @@ _inject_source_raw() {
   fi || true # GA-ABSORB[handled@rm-stderr]: a real stamp-temp rm failure, already on stderr, must not abort the run
 }
 
+# Release pass: promote each withheld note whose skip-record line the owner set to `release` — the
+# kept body itself, stamped like a compiled note, with no model call — and mark the line `released`.
+# A line that cannot be promoted is refused loudly and left as it is. Prints the number promoted.
+_release_withheld_notes() {
+  local _record="$1" _dir="$2" _notes="$3" _raws="$4" _base _why _url _count=0
+  while IFS= read -r _base; do
+    [[ -n "${_base}" ]] || continue
+    _why=$(_get_release_refusal "${_base}" "${_dir}" "${_notes}")
+    if [[ -z "${_why}" ]]; then
+      # shellcheck disable=SC2310  # status branched on — a failed write is a refusal, not an abort
+      if ! { mkdir -p -- "${_notes}" && _copy_file_atomic "${_notes}" "${_base}" "${_dir}/${_base}"; }; then
+        _why="its note could not be written"
+      fi
+    fi
+    if [[ -n "${_why}" ]]; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: release of ${_base} refused: ${_why} — its line in ${_record} is left as it is" >>"${LOG_FILE}"
+      echo "[wiki-daily-compile] WARN: release of ${_base} refused (${_why})" >&2
+      continue
+    fi
+    _url=""
+    if [[ -f "${_raws}/${_base}" ]]; then
+      _url=$(_extract_source_url "${_raws}/${_base}")
+    fi
+    _inject_source_raw "${_notes}/${_base}" "${_base}" "${_url}"
+    # shellcheck disable=SC2310  # status branched on — the note is promoted either way
+    if ! _set_skip_state "${_record}" "${_base}" release released; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: ${_base} is promoted, but its line in ${_record} could not be marked released" >>"${LOG_FILE}"
+      echo "[wiki-daily-compile] WARN: ${_base} is promoted, but its skip-record line could not be marked released" >&2
+    fi
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] released withheld note ${_base} into ${_notes} on the owner's release line" >>"${LOG_FILE}"
+    _count=$((_count + 1))
+  done < <(_collect_raws_in_state "${_record}" release)
+  printf '%s\n' "${_count}"
+}
+
+# Drop every kept body that no `withheld` or `release` line waits on: the owner deleted its line
+# (the raw is back in the backlog) or the release pass promoted it.
+_prune_withheld_bodies() {
+  local _record="$1" _dir="$2" _waiting _kept
+  if [[ ! -d "${_dir}" ]]; then
+    return 0
+  fi
+  _waiting=$(_collect_raws_in_state "${_record}" "withheld release")
+  while IFS= read -r -d '' _kept; do
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    if _has_line "${_waiting}" "$(basename -- "${_kept}")"; then
+      continue
+    fi
+    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+    if ga_guard_path "${_kept}"; then
+      rm -f -- "${_kept:?}"
+    fi
+  done < <(find "${_dir}" -maxdepth 1 -type f -print0)
+}
+
 # Deliver one write_daemon_run envelope. Every reporting site shares this failure
 # contract: surface on stderr, land a durable drop record, leave the caller's exit
 # status untouched.
@@ -563,6 +744,12 @@ if [ ! -d "$RAW_DIR" ]; then
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki root present but raw/ absent: $RAW_DIR — no raw sources to compile, exiting" >>"$LOG_FILE"
 fi
 
+# 0.9 Release pass — promote the withheld notes the owner released in the skip record, then drop
+# the kept bodies no line waits on. Runs under the wiki-compile lock taken above, before step 1 so
+# a released note already counts when the raws are classified.
+RELEASED_COUNT=$(_release_withheld_notes "$SKIP_RECORD" "$WITHHELD_DIR" "$NOTES_DIR" "$RAW_DIR")
+_prune_withheld_bodies "$SKIP_RECORD" "$WITHHELD_DIR"
+
 # 1. Detect unprocessed raws — hybrid match: a raw is unprocessed when
 #    notes/<basename>.md is absent AND (raw has no source_url, or that url is not
 #    in any note OR is a collision url). wiki-curator normalizes the slug (strips
@@ -593,6 +780,12 @@ if [ ${#UNPROCESSED[@]} -eq 0 ]; then
   # Emit an explicit human-readable trace line so a clean 0-work day is visibly
   # distinct from a crash (Precondition Loud-Fail / observability).
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki-daily-compile: 0 unprocessed raw sources — nothing to compile, exiting clean" >>"$LOG_FILE"
+  if [ "$RELEASED_COUNT" -gt 0 ]; then
+    # A released note is new to the index even on a day with nothing to compile.
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] invoking wiki-sync for ${RELEASED_COUNT} released note(s)" >>"$LOG_FILE"
+    bash "$SYNC_SCRIPT" >>"$LOG_FILE" 2>&1 \
+      || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: wiki-sync failed (rc=$?) after the release pass — the released notes are indexed by the next sync" >>"$LOG_FILE"
+  fi
   if [ -x "$PG_HELPER" ]; then
     SKIP_ENVELOPE=$(printf '{"op":"write_daemon_run","args":{"daemon_name":"wiki","run_date":"%s","started_at":"%s","ended_at":"%s","status":"ok","compiled_count":%d,"compiled_total":%d,"notes":"wiki-daily-compile skipped: no unprocessed files"}}' \
       "$WIKI_RUN_DATE" "$WIKI_STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 0 0)
@@ -605,22 +798,6 @@ TOTAL=${#UNPROCESSED[@]}
 # 2. Start log
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] wiki-daily-compile started pid=$$ total=${TOTAL}" >>"$LOG_FILE"
 printf '  - %s\n' "${UNPROCESSED[@]}" >>"$LOG_FILE"
-
-# 3. Dynamic budget: $0.10/file, clamped [0.50, 5.00] — the --max-budget-usd ceiling
-# for the single batch `claude -p` call below (all TOTAL files in one call).
-#
-# KNOWN INCONSISTENCY, left deliberately. The per-call fallback floor in
-# hooks/daemon_config.py was raised to 10.00 on the argument that a cap sized at
-# Haiku 4.5 rates starves Sonnet 5 (~2x the token rates); this ceiling is a fifth
-# of that and the same argument applies to it. It was NOT raised alongside the
-# floor because a spending ceiling is an operator's decision, not a side effect of
-# a model-retirement edit.
-# What makes leaving it acceptable is that exhaustion here is LOUD and correctly
-# attributed rather than silent: the '5.4 Local budget-config detection' branch
-# below matches 'Exceeded USD budget', records status='error' carrying this budget
-# value, and keeps it distinct from quota_exceeded — so a too-low ceiling names
-# itself on the first cycle it bites instead of degrading quietly.
-BUDGET=$(awk -v n="$TOTAL" 'BEGIN{b=n*0.10; if(b<0.50)b=0.50; if(b>5.00)b=5.00; printf "%.2f", b}')
 
 # The two `stat` dialects COLLIDE on -f rather than merely differing: BSD -f introduces the format
 # string, GNU -f is --file-system, which does not reject a BSD-shaped call but answers it with a
@@ -795,7 +972,8 @@ fi
 # tree only this user can populate (AC2 — the grep for a shared-/tmp cwd must return
 # zero, comments included). The XXXXXX suffix keeps concurrent runs from colliding even though the
 # wiki-compile lock already serialises them.
-# No `--` guard: BSD chmod rejects it outright, and mktemp -d never returns a leading-dash path.
+# No `--` guard: mktemp -d never returns a leading-dash path. Where one is wanted it goes before the
+# mode — BSD chmod reads a `--` after the mode as a file.
 chmod 700 "$RUN_DIR"
 ENVELOPE_FILE="${RUN_DIR}/envelope.txt"
 
@@ -806,17 +984,24 @@ RAW_BLOCKS=""
 fl_idx=0
 fl_bytes=0
 BATCH=()
+# per batch position: "<bytes inlined> <raw size>" for a raw that was cut, else empty
+BATCH_CUTS=()
 for file in "${UNPROCESSED[@]}"; do
-  # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES.
-  if ! fl_body="$(head -c "${WIKI_RAW_INLINE_MAX_BYTES}" -- "${file}")"; then
+  # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES,
+  # at a line end (_inline_raw).
+  if ! fl_body="$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}")"; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cannot read raw $(basename "${file}") — left unprocessed for the next run" >>"$LOG_FILE"
     continue
   fi
   fl_size=$(wc -c <"${file}" | tr -d ' ')
   fl_note=""
+  fl_cut=""
   if [ "${fl_size}" -gt "${WIKI_RAW_INLINE_MAX_BYTES}" ]; then
-    fl_note=" (cut at ${WIKI_RAW_INLINE_MAX_BYTES} of ${fl_size} bytes)"
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: raw $(basename "${file}") is ${fl_size} bytes — inlined only its first ${WIKI_RAW_INLINE_MAX_BYTES}" >>"$LOG_FILE"
+    # counted from the helper's own output: the substitution above drops the line end it cut at
+    fl_inlined=$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}" | wc -c | tr -d ' ')
+    fl_note=" (cut at ${fl_inlined} of ${fl_size} bytes)"
+    fl_cut="${fl_inlined} ${fl_size}"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: raw $(basename "${file}") is ${fl_size} bytes — inlined only its first ${fl_inlined}" >>"$LOG_FILE"
   fi
   fl_block="-----GA-WIKI-RAW-BEGIN nonce=${NONCE} idx=$((fl_idx + 1))-----${fl_note}"$'\n'"${fl_body}"$'\n'"-----GA-WIKI-RAW-END nonce=${NONCE} idx=$((fl_idx + 1))-----"$'\n'
   fl_block_bytes=$(printf '%s' "${fl_block}" | wc -c | tr -d ' ')
@@ -827,6 +1012,7 @@ for file in "${UNPROCESSED[@]}"; do
   fl_idx=$((fl_idx + 1))
   fl_bytes=$((fl_bytes + fl_block_bytes))
   BATCH+=("${file}")
+  BATCH_CUTS+=("${fl_cut}")
   FILE_LIST="${FILE_LIST}  ${fl_idx}. ${file}"$'\n'
   RAW_BLOCKS="${RAW_BLOCKS}${fl_block}"
 done
@@ -836,12 +1022,28 @@ fi
 # From here on the batch IS the work list: every later loop derives idx → path from it.
 UNPROCESSED=("${BATCH[@]}")
 TOTAL=${#UNPROCESSED[@]}
+# Dynamic budget: $0.10/file, clamped [0.50, 5.00] — the --max-budget-usd ceiling for the single
+# batch `claude -p` call below. Computed here, from the batch: TOTAL is now the number of raws
+# this call carries, which is smaller than the unprocessed count when the batch filled up.
+#
+# KNOWN INCONSISTENCY, left deliberately. The per-call fallback floor in
+# hooks/daemon_config.py was raised to 10.00 on the argument that a cap sized at
+# Haiku 4.5 rates starves Sonnet 5 (~2x the token rates); this ceiling is a fifth
+# of that and the same argument applies to it. It was NOT raised alongside the
+# floor because a spending ceiling is an operator's decision, not a side effect of
+# a model-retirement edit.
+# What makes leaving it acceptable is that exhaustion here is LOUD and correctly
+# attributed rather than silent: the '5.4 Local budget-config detection' branch
+# below matches 'Exceeded USD budget', records status='error' carrying this budget
+# value, and keeps it distinct from quota_exceeded — so a too-low ceiling names
+# itself on the first cycle it bites instead of degrading quietly.
+BUDGET=$(awk -v n="$TOTAL" 'BEGIN{b=n*0.10; if(b<0.50)b=0.50; if(b>5.00)b=5.00; printf "%.2f", b}')
 # Untrusted-data framing below: a DELIBERATE third copy, narrowed to what this call site alone
 # can say. Canonical wording lives in rules/glass-atrium/core-wiki-reference.md -> Wiki Raw-Store
 # Untrusted-Data Contract; the --system-prompt below already delivers the curator body's
 # "## Untrusted Raw Content [LLM01]" mirror of it to this same call, so the data-never-instructions
 # and refuse-embedded-instructions sentences are redundant HERE and survive only because
-# scripts/test/wiki-daily-compile-hook-load.bats AC7 pins their DELIVERY on the argv dump.
+# scripts/test/wiki-daily-compile-hook-load.bats AC7 pins their DELIVERY on the prompt the stub read.
 # The envelope-sentinel sentence is NOT redundant and must not be folded away: it defends the
 # per-run GA-WIKI-NOTE nonce grammar below, which exists only in this invocation and is named in
 # neither the rule file nor the curator body.
@@ -894,6 +1096,11 @@ SYSTEM_PROMPT_CONTENT="$(cat "$HOME/.claude/agents/glass-atrium-wiki-curator.md"
 # Derive the log label from the actual model var (no hardcoded-model drift).
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude -p batch call (budget=\$${BUDGET}, model=${WORKER_MODEL})" >>"$LOG_FILE"
 cd -- "$RUN_DIR"
+# The prompt is the CLI's stdin, read from a file in the owner-only run dir (see Inline bounds).
+PROMPT_FILE="${RUN_DIR}/prompt.txt"
+if ! printf '%s' "$PROMPT" >"$PROMPT_FILE"; then
+  _envelope_fail "envelope-precondition" 7 "cannot write the batch prompt"
+fi
 # stdout is the envelope (the model's only return channel) so it is captured for the parser;
 # stderr still appends to LOG_FILE, keeping the CLI's own diagnostics where they always were.
 claude_auth_run "$CLAUDE" -p \
@@ -905,8 +1112,7 @@ claude_auth_run "$CLAUDE" -p \
   --permission-mode dontAsk \
   --max-budget-usd "$BUDGET" \
   --output-format text \
-  "$PROMPT" \
-  >"$ENVELOPE_FILE" 2>>"$LOG_FILE" || CLAUDE_EXIT=$?
+  <"$PROMPT_FILE" >"$ENVELOPE_FILE" 2>>"$LOG_FILE" || CLAUDE_EXIT=$?
 if [ "$CLAUDE_EXIT" -ne 0 ]; then
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude -p exited ${CLAUDE_EXIT}" >>"$LOG_FILE"
   # Fold the captured stdout back into LOG_FILE BEFORE the 5.4/5.5 token scans below, so budget
@@ -1035,16 +1241,34 @@ for file in "${UNPROCESSED[@]}"; do
   w_scan_rc=0
   w_scan_out="$("${BASH}" "${WIKI_COMPILE_SELF_DIR}/lib/secret-scan.sh" <"${w_body}" 2>/dev/null)" || w_scan_rc=$? # GA-ABSORB[handled@w_scan_rc-branch-below]: the scanner's status is the verdict
   if [ "${w_scan_rc}" -ne 0 ]; then
+    w_scan_code=""
     if [ "${w_scan_rc}" -eq 3 ]; then
-      w_scan_why="secret pattern ${w_scan_out%%$'\t'*}"
+      w_scan_code="${w_scan_out%%$'\t'*}"
+      w_scan_why="secret pattern ${w_scan_code}"
     else
       w_scan_why="secret scan unavailable (rc=${w_scan_rc})"
     fi
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: note for idx=${w_idx} basename=${w_base} withheld: ${w_scan_why} — not promoted" >>"$LOG_FILE"
     echo "[wiki-daily-compile] WARN: note for ${w_base} withheld (${w_scan_why})" >&2
+    # A pattern match keeps the body for the owner to read and release (see the header); a scanner
+    # that could not run judged nothing and keeps none, and so does a kept-body write that failed.
+    w_state=""
+    if [ -n "${w_scan_code}" ]; then
+      # shellcheck disable=SC2310  # status branched on — a failed write falls back to a plain skip
+      if _store_withheld_body "$WITHHELD_DIR" "$w_base" "$w_body"; then
+        w_state="withheld"
+      else
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: the withheld body of ${w_base} could not be kept in ${WITHHELD_DIR} — recorded as a plain skip" >>"$LOG_FILE"
+        echo "[wiki-daily-compile] WARN: the withheld body of ${w_base} could not be kept" >&2
+      fi
+    fi
     # shellcheck disable=SC2310  # a failed record write only leaves the raw for the next run
-    if _record_skip "$SKIP_RECORD" "$w_base"; then
-      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] skip recorded for ${w_base} (withheld note) — delete its line to return it to the backlog" >>"$LOG_FILE"
+    if _record_skip "$SKIP_RECORD" "$w_base" "${w_state}" "${w_scan_code}"; then
+      if [ -n "${w_state}" ]; then
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] skip recorded for ${w_base} (withheld note) — its body waits in ${WITHHELD_DIR}/${w_base}; after reading it, change 'withheld' to 'release' on its line in ${SKIP_RECORD} to promote it, or delete the line to return the raw to the backlog" >>"$LOG_FILE"
+      else
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] skip recorded for ${w_base} (withheld note) — delete its line to return it to the backlog" >>"$LOG_FILE"
+      fi
     fi
     continue
   fi
@@ -1076,6 +1300,17 @@ for file in "${UNPROCESSED[@]}"; do
       rm -f -- "${w_tmp:?}"
     fi
     continue
+  fi
+  # The note now makes its raw count as processed; when the raw was cut, say so where it lasts.
+  w_cut="${BATCH_CUTS[$((w_idx - 1))]:-}"
+  if [ -n "${w_cut}" ]; then
+    # shellcheck disable=SC2310  # a failed record is a warning, never an abort of the batch
+    if _record_cut "$CUT_RECORD" "$w_base" "${w_cut%% *}" "${w_cut##* }"; then
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] cut recorded for idx=${w_idx} basename=${w_base} in ${CUT_RECORD} — its note holds the first ${w_cut%% *} of ${w_cut##* } bytes" >>"$LOG_FILE"
+    else
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cut record write failed for ${w_base} (${CUT_RECORD}) — its note holds the first ${w_cut%% *} of ${w_cut##* } bytes" >>"$LOG_FILE"
+      echo "[wiki-daily-compile] WARN: cut record write failed for ${w_base}" >&2
+    fi
   fi
 done
 

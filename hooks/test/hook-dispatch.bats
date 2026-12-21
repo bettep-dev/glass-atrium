@@ -12,6 +12,8 @@
 #     join in binding order, a failed hook becomes the host's "hook failed" notice;
 #   * a hook that cannot start, dies on a signal or runs past the time limit costs only its own
 #     result, as it does under the host: the other hooks' decisions and notes still arrive.
+#   * one exception, on purpose stricter than the host: a PreToolUse gate named in
+#     HOOK_FAIL_CLOSED_GATES (lib/ga-env.sh) that ends without a verdict blocks the call.
 # The last group runs real payloads through every matching hook one by one and through the
 # dispatcher, each in its own fresh sandbox, and compares what the host would act on: the decision,
 # the reason text, the model-facing notes, the user-facing messages and failures.
@@ -62,6 +64,16 @@ bindings() {
     done
     printf '  )\n'
   } >"${WORK}/bindings.sh"
+}
+
+# Appends HOOK_FAIL_CLOSED_GATES to the rows file `bindings` wrote: each argument is a basename.
+gates() {
+  local base
+  {
+    printf '  HOOK_FAIL_CLOSED_GATES=(\n'
+    for base in "$@"; do printf '    "%s"\n' "${base}"; done
+    printf '  )\n'
+  } >>"${WORK}/bindings.sh"
 }
 
 # Runs the dispatcher core for event $1 over the stub hooks with payload $2.
@@ -308,20 +320,37 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   [[ ! -e "${WORK}/seen-c" ]] || return 1
 }
 
+# Stub hook $1 for the overlap row: marks its own start, then waits (30 s at most) until all three
+# hooks have started and only then marks the overlap. Run one after another, the first hook never
+# sees the other two start and leaves no overlap mark.
+overlap_stub() {
+  stub "$1.sh" <<EOF
+cat >/dev/null
+: >'${WORK}/started-$1'
+tries=0
+until [[ -e '${WORK}/started-a' && -e '${WORK}/started-b' && -e '${WORK}/started-c' ]]; do
+  tries=\$((tries + 1))
+  [[ \${tries} -le 300 ]] || exit 0
+  sleep 0.1
+done
+: >'${WORK}/overlap-$1'
+EOF
+}
+
 @test "run: hooks run in parallel, as the host runs them" {
-  stub a.sh <<<'cat >/dev/null; sleep 1'
-  stub b.sh <<<'cat >/dev/null; sleep 1'
-  stub c.sh <<<'cat >/dev/null; sleep 1'
+  overlap_stub a
+  overlap_stub b
+  overlap_stub c
   bindings "PreToolUse|a.sh|" "PreToolUse|b.sh|" "PreToolUse|c.sh|"
-  local start end
-  start="$(date +%s)"
   dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
-  end="$(date +%s)"
   [[ "${status}" -eq 0 ]] || return 1
-  (((end - start) <= 2)) || {
-    echo "took $((end - start))s for three 1s hooks"
-    return 1
-  }
+  local name
+  for name in a b c; do
+    [[ -e "${WORK}/overlap-${name}" ]] || {
+      echo "hook ${name} ended before all three hooks had started"
+      return 1
+    }
+  done
 }
 
 @test "run: without readable bindings PreToolUse blocks and PostToolUse reports a failure" {
@@ -558,13 +587,44 @@ dispatch_stubs_limit() {
   }
 }
 
+@test "time limit: the watcher keeps time with no process of its own for a stop to leave behind" {
+  # The watcher is stopped the moment the last hook is done. A watcher that waited on a `sleep` child
+  # could be stopped just as it started the sleep, and the sleep then ran on to its end, holding every
+  # descriptor the dispatcher's caller had left open. The hook looks for such a sleep while the watcher
+  # is waiting; the limit is one no other process on this machine sleeps for.
+  stub a.sh <<<'cat >/dev/null; found=none; for _ in {1..20}; do if pgrep -f "^sleep 86398\$" >/dev/null 2>&1; then found=sleep; break; fi; sleep 0.05; done; echo "${found}"'
+  bindings "PreToolUse|a.sh|"
+  dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 86398
+  [[ "${status}" -eq 0 && "${output}" == "none" ]] || {
+    echo "status ${status}, the hook saw: ${output}"
+    return 1
+  }
+}
+
+@test "time limit: without the watcher's timer no hook is started, and the call ends as a failed dispatch" {
+  stub a.sh <<<'cat >/dev/null; : >"${RAN}"; echo x'
+  bindings "PreToolUse|a.sh|" "PostToolUse|a.sh|"
+  mkdir -p "${WORK}/bin"
+  printf '#!/bin/sh\nexit 1\n' >"${WORK}/bin/mkfifo"
+  chmod +x "${WORK}/bin/mkfifo"
+  export RAN="${WORK}/ran"
+  PATH="${WORK}/bin:${PATH}" dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == "[hook-dispatch] could not create the timer in "*"; no PreToolUse hook ran" ]] || {
+    echo "status ${status}, stderr: ${stderr}"
+    return 1
+  }
+  PATH="${WORK}/bin:${PATH}" dispatch_stubs PostToolUse "${POST_PAYLOAD}"
+  [[ "${status}" -eq 1 && -z "${output}" && "${stderr}" == *"; no PostToolUse hook ran" ]] || return 1
+  [[ ! -e "${WORK}/ran" ]] || return 1
+}
+
 @test "time limit: hooks that finish in time leave no watcher behind, and a bad limit falls back to the default" {
   stub a.sh <<<'cat >/dev/null; echo x'
   bindings "PreToolUse|a.sh|"
-  # a limit no other process on this machine sleeps for
   dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 86399
   [[ "${status}" -eq 0 && "${output}" == "x" ]] || return 1
-  ! pgrep -f '^sleep 86399$' >/dev/null 2>&1 || return 1
+  # the watcher is a fork of the dispatcher and a hook runs from the stub dir: both carry this path
+  ! pgrep -f -- "${STUBS}" >/dev/null 2>&1 || return 1
   local bad
   for bad in 0 -5 1.5 soon ""; do
     dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" "${bad}"
@@ -576,6 +636,148 @@ dispatch_stubs_limit() {
   source "${HOOKS}/lib/hook-dispatch.sh"
   # under the host's 600-second default for a command hook, with room to fold and print
   ((HOOK_DISPATCH_HOOK_TIMEOUT_S >= 300 && HOOK_DISPATCH_HOOK_TIMEOUT_S <= 590)) || return 1
+}
+
+# ---------------------------------------------------------------- fail-closed gates
+
+# A gate on HOOK_FAIL_CLOSED_GATES gives its verdict by exit status: 0 lets the call through, 2
+# blocks it. Any other end is no verdict, and the call is blocked — the one place the dispatcher is
+# stricter than the host.
+
+@test "fail-closed gate: a listed gate that ends with another exit status blocks the call" {
+  stub gate.sh <<<'cat >/dev/null; echo "gate fell over" >&2; exit 1'
+  bindings "PreToolUse|gate.sh|Bash"
+  gates gate.sh
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "[hook-dispatch] gate.sh ended without a verdict (exit status 1). It is a blocking gate, so this call is blocked."*$'\n'"gate fell over" ]] || {
+    echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "fail-closed gate: the same end of a hook that is not listed still decides nothing" {
+  stub gate.sh <<<'cat >/dev/null; echo "gate fell over" >&2; exit 1'
+  bindings "PreToolUse|gate.sh|Bash"
+  gates other.sh
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 1 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "gate fell over" ]] || return 1
+}
+
+@test "fail-closed gate: a listed gate's block joins the notes and failures of the hooks beside it" {
+  stub gate.sh <<<'cat >/dev/null; exit 3'
+  stub note.sh <<<'cat >/dev/null; printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"note beside\"}}"'
+  stub loose.sh <<<'cat >/dev/null; echo "loose fell over" >&2; exit 1'
+  bindings "PreToolUse|gate.sh|Bash" "PreToolUse|note.sh|Bash" "PreToolUse|loose.sh|Bash"
+  gates gate.sh
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<<"${output}")" == "deny" ]] || {
+    echo "got: ${output}"
+    return 1
+  }
+  [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<<"${output}")" == "[hook-dispatch] gate.sh ended without a verdict (exit status 3)."* ]] || return 1
+  [[ "$(jq -r '.hookSpecificOutput.additionalContext' <<<"${output}")" == "note beside" ]] || return 1
+  # the hook that is not listed is still only a failed hook
+  [[ "$(jq -r '.systemMessage' <<<"${output}")" == "loose.sh hook failed: loose fell over" ]] || return 1
+}
+
+@test "fail-closed gate: a listed gate stopped at the time limit blocks the call" {
+  # exec: the stub is the sleep, so stopping the stub leaves nothing behind
+  stub gate.sh <<<'cat >/dev/null; echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}"; exec sleep 60'
+  bindings "PreToolUse|gate.sh|Bash"
+  gates gate.sh
+  dispatch_stubs_limit PreToolUse "${BASH_PAYLOAD}" 1
+  # the allow it printed before it hung is not a verdict
+  [[ "${status}" -eq 2 && -z "${output}" ]] || {
+    echo "status ${status}, output: ${output}"
+    return 1
+  }
+  [[ "${stderr}" == "[hook-dispatch] gate.sh ended without a verdict (stopped at the 1 s time limit)."*$'\n'"timed out after 1 s" ]] || {
+    echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "fail-closed gate: a listed gate that cannot start, or is killed, blocks the call" {
+  bindings "PreToolUse|gate.sh|Bash"
+  gates gate.sh
+  # bound and listed, but not on disk
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && "${stderr}" == "[hook-dispatch] gate.sh ended without a verdict (exit status 127)."* ]] || {
+    echo "missing: status ${status}, stderr: ${stderr}"
+    return 1
+  }
+  stub gate.sh <<<'cat >/dev/null; kill -KILL $$'
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && "${stderr}" == "[hook-dispatch] gate.sh ended without a verdict (exit status 137)."* ]] || {
+    echo "killed: status ${status}, stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "fail-closed gate: a listed gate that gives its verdict is read as any other hook" {
+  bindings "PreToolUse|gate.sh|Bash"
+  gates gate.sh
+  stub gate.sh <<<'cat >/dev/null'
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 0 && -z "${output}" && -z "${stderr}" ]] || return 1
+  stub gate.sh <<<'cat >/dev/null; echo "blocked by the gate" >&2; exit 2'
+  dispatch_stubs PreToolUse "${BASH_PAYLOAD}"
+  [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == "blocked by the gate" ]] || return 1
+}
+
+@test "fail-closed gate: the list holds back a call, so it does not apply after one" {
+  stub gate.sh <<<'cat >/dev/null; echo "gate fell over" >&2; exit 1'
+  bindings "PostToolUse|gate.sh|Bash"
+  gates gate.sh
+  dispatch_stubs PostToolUse "${POST_PAYLOAD}"
+  [[ "${status}" -eq 1 && -z "${output}" && "${stderr}" == "gate fell over" ]] || {
+    echo "status ${status}, output: ${output}, stderr: ${stderr}"
+    return 1
+  }
+}
+
+# The list in lib/ga-env.sh, held to the hooks it is about. A bound PreToolUse hook that can block
+# (an `exit 2` on a code line) is either on the list or named here as one that blocks by its own rule
+# and must not stop every call when it is the one at fault. A new blocking hook fails this row until
+# someone decides which it is.
+@test "fail-closed gate: every bound PreToolUse hook that can block is listed or named as fail-open" {
+  source "${HOOKS}/lib/hook-dispatch.sh"
+  # fail-open on purpose: a stuck-loop brake, a lint, and a gate whose only exit 2 is its --lint CLI
+  local fail_open=" advisory-subagent-budget.sh lint-workflow-template-literal.sh enforce-workflow-verify-stage.sh "
+  local listed bound base bad=""
+  listed="$(hook_dispatch_fail_closed_gates "${SOT}")"
+  [[ "$(printf '%s\n' "${listed}" | grep -c .)" -ge 1 ]] || {
+    echo "no HOOK_FAIL_CLOSED_GATES rows read from ${SOT}"
+    return 1
+  }
+  # every row of EXPECTED_HOOK_BINDINGS under PreToolUse, whatever its matcher
+  bound="$(sed -n 's/^[[:space:]]*"PreToolUse	\([^	"]*\).*/\1/p' "${SOT}" | sort -u)"
+  while IFS= read -r base; do
+    [[ -n "${base}" ]] || continue
+    grep -qx -- "${base}" <<<"${bound}" || bad+="listed but not bound under PreToolUse: ${base}"$'\n'
+    [[ -x "${HOOKS}/${base}" ]] || bad+="listed but not an executable hook: ${base}"$'\n'
+    [[ "${fail_open}" != *" ${base} "* ]] || bad+="both listed and named fail-open: ${base}"$'\n'
+  done <<<"${listed}"
+  while IFS= read -r base; do
+    [[ -n "${base}" ]] || continue
+    grep -qE '^[^#]*\bexit 2\b' "${HOOKS}/${base}" || continue
+    grep -qx -- "${base}" <<<"${listed}" && continue
+    [[ "${fail_open}" == *" ${base} "* ]] && continue
+    bad+="can block, and is neither listed nor named fail-open: ${base}"$'\n'
+  done <<<"${bound}"
+  [[ -z "${bad}" ]] || {
+    printf '%s' "${bad}"
+    return 1
+  }
 }
 
 # ---------------------------------------------------------------- real hooks: same host outcome

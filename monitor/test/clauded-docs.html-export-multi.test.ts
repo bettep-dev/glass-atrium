@@ -48,6 +48,10 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { registerBrowserShutdownHook, resetBrowserForTests } from "../src/server/clauded-docs/browser-pool.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_HTMLEXP_MULTI_HTML_DIR_PREFIX = "clauded-docs-htmlexp-multi-html-";
 
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
@@ -130,11 +134,12 @@ function patchAppendSpy(): { capturedNames: string[]; restore: () => void } {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-htmlexp-multi-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_HTMLEXP_MULTI_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerBrowserShutdownHook(app);
   await registerClaudedDocsRoutes(app);
   await app.ready();
@@ -162,7 +167,7 @@ after(async () => {
     console.error("[html-export-multi-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_HTMLEXP_MULTI_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });

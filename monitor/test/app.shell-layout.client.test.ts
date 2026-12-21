@@ -9,6 +9,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
 import {
   collectText,
   createStatefulReact,
@@ -104,6 +105,8 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
     },
     ScreenDashboard: function ScreenDashboard() { return react.createElement("time", null, displayTimezone); },
     ScreenCost: screen("Cost & usage"),
+    QueueNav: IDLE_QUEUE_NAV,
+    TweaksPanel,
     ...screens?.(react, ui),
   });
 

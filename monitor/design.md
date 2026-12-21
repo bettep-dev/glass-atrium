@@ -5,7 +5,7 @@
 - **Fixed numbering**: code comments and tests cite `design.md §N` → never change a section or subsection number.
 - **Admin-console system**: §12 (movement "Quiet Instrument") supersedes the clauses §12.11 lists; a class still on a retired look is marked deprecated in `base.css` and leaves with its last caller.
 - **Stack**:
-  - React 18 + JSX → esbuild precompile (`npm run build:jsx` → `public/dist/` · screens in `public/dist/screens/`). Load order tweaks-panel → ui → screens → app (they depend on window globals).
+  - React 18 + JSX → esbuild precompile (`npm run build:jsx` → `public/dist/` · screens in `public/dist/screens/`). Each file is an ES module and takes shared names by `import`; `window` carries only the names listed in `eslint.config.mjs` → `WINDOW_GLOBALS`.
   - Tailwind 3.4 static build (`npm run build:css` → the committed `public/styles/tailwind.css`) · the theme is the `window.TAILWIND_CONFIG` object in `public/tailwind-config.js` · the `rgb(var(--ink) / <alpha>)` convention.
   - Icons: Lucide 0.469, only through the `Icon` atom (default size 16 · stroke 1.6). No hand-copied SVG paths.
   - One theme, dark — the values are one set in `tokens.css` `:root` (§3).
@@ -642,7 +642,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - `EmptyState` = one structure for every empty screen, list and table state, top to bottom on one column (the shape of Geist's Empty State and shadcn/ui's Empty, kept left-aligned on the card column, §12.5):
   - **icon** (`.placeholder-icon`): one bare Lucide glyph, 20, `--dim`, `aria-hidden` — `inbox` for first use, `search-x` for no results, or the caller's `icon` for the thing that is missing (`file-text`, `smartphone`, `chart-line`). Never boxed or tiled (§12.3 Icons) and never an illustration. `--gap-label` 8 below it.
   - **title** (`message`, `.placeholder-title`): what is missing, a few words with no closing period — `--fs-control` 14 / 500 `--ink`. It is the state's first `div`, so its x is the card title's x.
-  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Every call site passes one (`test/ui.empty-state-structure.unit.test.ts`).
+  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Optional: a call site passes one only where it adds something the title does not; a sentence that repeats the title is left out.
   - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the description. An empty state never holds two.
 - No fake SVG illustrations or dummy data. Ask the user for real assets.
 
@@ -1096,7 +1096,7 @@ Every monitor design or implementation task satisfies the items below.
 ### 12.5 States — empty, loading, error
 
 - Every list, form and control specs empty, loading, error, invalid, disabled and in-progress.
-- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · one description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
+- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · an optional description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
   - **First use**: the title says what is missing, the description when it fills or the action that creates it (`No runs yet` over `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events` over `None were recorded in the last 30 days.`).
   - **No results**: the title `No results` + `No records match these filters.` (or the caller's sentence naming the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
   - A tile's or a chart slot's own one-line reading of nothing (`No spend recorded`, `No data in range`) is a value, not an empty state, and stays one dim line.

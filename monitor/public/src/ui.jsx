@@ -1,4 +1,4 @@
-// Shared UI atoms — exported as window.UI, destructure-imported by screens/*.jsx
+// Shared UI atoms — screens/*.jsx import them by name from this module
 const { useEffect, useLayoutEffect, useRef, useState } = React;
 
 // Focusable-element selector SoT — shared by focus-trap entry/cycling (DetailSurface) · :disabled → also excludes controls under a disabled fieldset.
@@ -74,11 +74,11 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   if (Array.isArray(node) && Array.isArray(node[2])) {
     return <svg {...props}>{getIconChildren(key, node)}</svg>;
   }
-  // Lucide unresolved/not loaded → null-safe empty svg (no throw). Hand-copied path fallback removed — the Lucide UMD is the only source.
+  // Lucide unresolved/not loaded → null-safe empty svg (no throw). The Lucide UMD is the only path source.
   return <svg {...props} />;
 }
 
-// Single badge SoT (canonical) — every screen renders badges only through window.UI.Badge (no screen-local badge JSX/CSS).
+// Single badge SoT (canonical) — every screen renders badges only through Badge (no screen-local badge JSX/CSS).
 //   .pill CSS family = styling layer (neutral shell SoT). 3 roles separate the meaning:
 //   status   = lifecycle/health state the user must react to → a leading tone symbol (Icon/glyph) carries the tone.
 //   metadata = descriptive non-state attribute (agent-only, md, model-id) → neutral, no glyph.
@@ -126,9 +126,9 @@ function getBadgeCount(value) {
 }
 
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step) · action = one slot (a quiet button).
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
 //   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
 //   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
@@ -988,11 +988,10 @@ let cardTitleSeq = 0;
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
  * @param info - long explanation moved off the card; opens in the detail drawer
  * @param infoLabel - trigger name and drawer title
- * @param infoTitle - the trigger's tooltip; unset → no tooltip
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, infoTitle, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
   const titleIdRef = useRef(null);
   if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
 
@@ -1003,18 +1002,18 @@ function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, info
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} title={infoTitle} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
-// ⓘ trigger: a real button (click + keyboard), named by `label`, described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, title, describedBy, children }) {
+// ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
+function CardInfo({ label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={label} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
       <Icon name="info" size={16} />
     </button>
@@ -1041,11 +1040,11 @@ function getSlotRows(items, size = 'M') {
  * @param bar - filter bar or toolbar between the head and the body
  * @param foot - "Show all N" / "Other" / one footnote
  */
-function Card({ size, title, sub, mark, info, infoLabel, infoTitle, right, bar, foot, isFlush = false, children, className = '' }) {
+function Card({ size, title, sub, mark, info, infoLabel, right, bar, foot, isFlush = false, children, className = '' }) {
   const sizeClass = CARD_SLOTS[size] ? `card--${size.toLowerCase()}` : '';
 
   return <div className={`card ${sizeClass} ${className}`.replace(/\s+/g, ' ').trim()}>
-    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} infoTitle={infoTitle} right={right} />}
+    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} right={right} />}
     {bar && <div className="card-bar">{bar}</div>}
     <div className={`card-body ${isFlush ? 'flush' : ''}`.trim()}>{children}</div>
     {foot && <div className="card-foot">{foot}</div>}
@@ -2270,7 +2269,7 @@ function formatRelativeTime(iso, now = Date.now()) {
 // first render is already in it, and as /api/health timezone, which seeds it again on every read.
 // Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
 // last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
-// The Kst in formatKst* names is historical — the actual conversion tz is DISPLAY_TIMEZONE.
+// formatKst* convert to DISPLAY_TIMEZONE, whatever their names say.
 function readShellZone() {
   try {
     const sent = /(?:^|;\s*)ga_zone=([^;]*)/.exec(document.cookie ?? '');
@@ -2598,6 +2597,22 @@ function setShellBridge({ readHarness = null } = {}) {
 /** One shell harness re-read, joined to any read already in flight; never rejects (every source settles). */
 function getHarnessRead() {
   return Promise.resolve(shellBridge.readHarness?.());
+}
+
+// A screen narrower than BELOW_PX (a phone in portrait) lays every route out at the device width; pinch zoom stays
+// (WCAG 1.4.4) and the keyboard shrinks the page. The shell writes the declaration (app.jsx → setViewport), and a
+// screen that draws differently on a phone reads the same width.
+const PHONE_LAYOUT = {
+  BELOW_PX: 640,
+  VIEWPORT: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
+};
+
+/**
+ * The phone viewport declaration on this screen, for every route; null keeps the shell's own (index.html).
+ * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
+ */
+function getPhoneViewport(screen) {
+  return screen?.width < PHONE_LAYOUT.BELOW_PX ? PHONE_LAYOUT.VIEWPORT : null;
 }
 
 // remote device page (remote listener only) — the device routes and the header its gate checks on every mutation
@@ -3381,7 +3396,7 @@ function formatTokenCompact(value) {
 
 // outcome result enum → tone/glyph SoT (A2) — forces the same mapping on every screen (blocked is not a failure · info).
 // needs_context is excluded from the success-rate denominator + shown as a separate count (neutral).
-// glyph = string SoT (deferred consumers kept) · icon = Icon name (new, centralised — avoids editing individual sites, FIX-D).
+// glyph = string SoT (deferred consumers kept) · icon = Icon name (centralised here, so no site spells its own).
 // icon matches the per-tone severity standard: done→check · caveats→warn · fail→x (DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
 const RESULT_META = {
   done:               { tone: 'ok',      glyph: '✓', icon: 'check', label: 'Done'              },
@@ -3500,8 +3515,8 @@ function getWorstTone(tones) {
   return worst;
 }
 
-// tone → Icon name lookup (new) — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
-// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here (FIX-A split).
+// tone → Icon name lookup — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
+// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here.
 // crit is 'x' per the DESIGN.md §4.2 severity standard (✕) — not ⛔ (ban), which is a separate semantic.
 const TONE_ICON = { ok: 'check', warn: 'warn', crit: 'x', info: 'info', neutral: 'info', unknown: 'minus' };
 // a tone with no colour of its own → its ink class
@@ -3618,7 +3633,7 @@ window.UI = {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
@@ -3635,7 +3650,7 @@ window.UI = {
   getViewState, getViewHash, setViewState, watchViewState,
 };
 
-// The same names as imports — a screen written as a module reads them here; window.UI stays until every screen is one.
+// The same names as imports — every screen reads them here. window.UI above stays for the readers that are not handed an import: data/health-model.js, CardHead in this file, and the tests that stub it.
 export {
   Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
@@ -3648,7 +3663,7 @@ export {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,

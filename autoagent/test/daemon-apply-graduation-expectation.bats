@@ -28,14 +28,20 @@ HEX_UPPER="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-expect.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-expect.XXXXXX)"
   SNIPPET="${WORK}/expect.sh"
   {
     awk '/^refuse_unexpected_row\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
     awk '/^assert_expected_diff\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
   } >"${SNIPPET}"
-  grep -q '^refuse_unexpected_row()' "${SNIPPET}" || skip "could not extract refuse_unexpected_row"
-  grep -q '^assert_expected_diff()' "${SNIPPET}" || skip "could not extract assert_expected_diff"
+  grep -q '^refuse_unexpected_row()' "${SNIPPET}" || {
+    echo "could not extract refuse_unexpected_row" >&2
+    return 1
+  }
+  grep -q '^assert_expected_diff()' "${SNIPPET}" || {
+    echo "could not extract assert_expected_diff" >&2
+    return 1
+  }
   DIFF="$(printf -- '--- a/probe.md\n+++ b/probe.md\n@@ -1 +1,2 @@\n # probe\n+- probe rule é\n')"
   DIFF_B64="$(printf '%s\n' "${DIFF}" | base64 | tr -d '\n')"
   DIFF_SHA="$(printf '%s\n' "${DIFF}" | python3 -I -S -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
@@ -91,10 +97,4 @@ run_helper() {
 @test "no expectation checks nothing" {
   run --separate-stderr -0 run_helper "" "not*base64"
   [[ "${output}" == "checked" ]] || return 1
-}
-
-@test "a won trial's text hash is compared against the expectation before the flip" {
-  grep -q 'TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}"' "${DAEMON_APPLY}" || return 1
-  grep -q "refuse_unexpected_row 'no live trial names it now'" "${DAEMON_APPLY}" || return 1
-  grep -q 'assert_expected_diff "${diff_b64}"' "${DAEMON_APPLY}" || return 1
 }

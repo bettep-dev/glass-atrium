@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# render-launchd-plists.sh — T32 pin: rendering plists for a TARGET user must
+# render-launchd-plists.sh: rendering plists for a TARGET user must
 # produce ONLY target-user paths (zero authoring-user path hits), with valid
 # plist XML and config-driven schedules. The renderer is file-write only — it
 # must never invoke launchctl (the --repoint-launchd guard owns that).
@@ -61,7 +61,7 @@ run_render() {
   # one plist per active-roster job
   run find "${OUT}" -name 'com.glass-atrium.*.plist'
   [[ "${ACTIVE_COUNT}" -gt 0 && "${#lines[@]}" -eq "${ACTIVE_COUNT}" ]]
-  # T32 AC: zero authoring-user path hits (grep -F exits 1 = no match)
+  # zero authoring-user path hits (grep -F exits 1 = no match)
   run grep -RF "${HOME}" "${OUT}"
   [[ "${status}" -eq 1 ]]
   # every plist carries the fake target home (positive control)
@@ -249,7 +249,7 @@ run_render() {
   [[ "${output}" == *"WARN:"* || "${output}" == *"dependency probe:"* ]] || return 1
 }
 
-@test "foreign-user render never triggers the dependency probe (RENDER-ONLY T32 intact)" {
+@test "foreign-user render never triggers the dependency probe (the render-only path stays intact)" {
   # The default fake-user render is FOREIGN (FAKE_HOME != real $HOME); the probe must
   # self-skip there regardless of the kill-switch, so no probe output ever appears.
   run_render
@@ -314,14 +314,14 @@ plist_c_command() {
     printf '#!/bin/bash\nprintf "%%s\\n" "%s" >>"%s"\n' "${job}" "${SANDBOX}/ran.log" >"${root}/${job}"
     chmod +x "${root}/${job}"
   done
+  # The commands write their logs under the rendered home, which is inside the sandbox.
   for job in pg-backup autoagent-cycle wiki-compile; do
-    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || continue
+    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || { echo "${job}: no plist was rendered"; return 1; }
     cmd="$(plist_c_command "${OUT}/com.glass-atrium.${job}.plist")"
     [[ -n "${cmd}" ]] || { echo "no -c command in ${job}"; return 1; }
-    # Point the wiki log redirect at the sandbox so the run stays hermetic.
-    cmd="${cmd//\/tmp\/wiki-daemon-loop.log/${SANDBOX}/wiki.log}"
     bash -c "${cmd}" || { echo "${job}: command failed: ${cmd}"; return 1; }
   done
+  grep -qxF 'scripts/pg-backup.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'autoagent/daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'scripts/wiki-daily-compile.sh' "${SANDBOX}/ran.log" || return 1
   grep -qxF 'scripts/wiki-daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1

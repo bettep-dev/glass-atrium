@@ -25,6 +25,8 @@
 # costs the agent its parts is recorded on the core's own sink as well as stderr (see
 # ga_chunk_warn), because the engine discards this channel's stderr.
 
+# An inherited _GA_CHUNK_LIB_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _GA_CHUNK_LIB_LOADED 2>/dev/null || true
 # Double-source guard.
 # shellcheck disable=SC2317
 #   SC2317-unreachable is a source-context-unaware false-positive on this return-after-||-true guard.
@@ -44,6 +46,8 @@ readonly GA_CHUNK_CORE="${GA_CHUNK_CORE:-${BASH_SOURCE[0]%/*}/inject_chunk.py}"
 # unavailable precisely when it is needed. inject-scope-chunker.bats cross-reads this literal
 # against the core's `--print-events` output, so the two cannot drift silently.
 readonly GA_CHUNK_SEAM_EVENT="SEAMFAULT"
+# Longest agent type taken (the core holds the same number: inject_chunk.py AGENT_MAX_CHARS).
+readonly GA_CHUNK_AGENT_MAX_CHARS=200
 readonly GA_CHUNK_SINK_MAX_BYTES=1048576
 
 # Resolve the sink the core writes, honouring the same two overrides in the same order.
@@ -59,8 +63,11 @@ ga_chunk_sink_path() {
 # log-aggregator leg of the Precondition Loud-Fail remedy triad; every failure in it is swallowed,
 # because a hook that breaks a spawn is worse than a lost log line.
 # Args: $1=detail · $2=agent type (optional; the early aborts run before the envelope is read).
+# Both are written as one line each (ga_chunk_one_line): a row is one event, whatever a value holds.
 ga_chunk_warn() {
-  local detail="${1}" agent="${2:-unknown}" sink stamp size
+  local detail agent sink stamp size
+  detail="$(ga_chunk_one_line "${1}" 600)"
+  agent="$(ga_chunk_one_line "${2:-unknown}" 120)"
   printf '[inject-scope-chunk] %s agent=%s %s\n' "${GA_CHUNK_SEAM_EVENT}" "${agent}" "${detail}" >&2
   sink="$(ga_chunk_sink_path)"
   # Only shell out for the directory when it is genuinely absent: the append itself is a bash
@@ -78,6 +85,24 @@ ga_chunk_warn() {
   printf '%s [inject-scope-chunk] %s agent=%s %s\n' \
     "${stamp}" "${GA_CHUNK_SEAM_EVENT}" "${agent}" "${detail}" >>"${sink}" 2>/dev/null || true
   return 0
+}
+
+# VALUE as one line of at most MAX characters: every control character (a line break, an escape) is
+# written as "?". Pure bash — it runs inside ga_chunk_warn, which must work on a broken PATH.
+# Args: $1=value · $2=max length. stdout: the reduced value.
+ga_chunk_one_line() {
+  local value="${1}" max="${2}"
+  value="${value//[[:cntrl:]]/?}"
+  if ((${#value} > max)); then value="${value:0:max}[cut]"; fi
+  printf '%s' "${value}"
+}
+
+# True when VALUE can be an agent type: one line with no control character, at most
+# GA_CHUNK_AGENT_MAX_CHARS long. The name goes into the part's header, the registry lookup and the
+# sink row, so anything else is not looked up and not printed back.
+# Args: $1=value.
+ga_chunk_is_agent_name() {
+  [[ -n "${1}" && "${1}" != *[[:cntrl:]]* ]] && ((${#1} <= GA_CHUNK_AGENT_MAX_CHARS))
 }
 
 # Part index this slot carries: the GA_CHUNK_PART override wins (the Bats sandbox binds no
@@ -136,7 +161,18 @@ ga_chunk_inject() {
   input="$(hook_read_input)"
   [[ "${input}" == "{}" ]] && return 0
   agent="$(hook_get_field "${input}" "agent_type")"
-  [[ -z "${agent}" ]] && return 0
+  # An envelope that names no agent type, or one that is not a name, gets no part — and a row, so the
+  # spawn that lost its scope rules can be found afterwards. Slot 1 writes it: every slot reads the
+  # same envelope, and one fault is one row.
+  if [[ -z "${agent}" ]]; then
+    ((10#${part} != 1)) || ga_chunk_warn "envelope carries no agent_type; nothing delivered"
+    return 0
+  fi
+  # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+  if ! ga_chunk_is_agent_name "${agent}"; then
+    ((10#${part} != 1)) || ga_chunk_warn "agent_type is not a one-line name; nothing delivered" "${agent}"
+    return 0
+  fi
 
   out="$(python3 -I -S "${GA_CHUNK_CORE}" --agent "${agent}" --part "$((10#${part}))")" || core_status=$?
   # A non-zero core exit is RECORDED, never discarded. An empty stdout is also the sanctioned

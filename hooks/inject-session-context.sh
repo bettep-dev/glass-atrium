@@ -8,6 +8,10 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # No $(cat): with fd 0 closed, the capture pipe takes fd 0 and cat deadlocks on it; read just fails.
 _envelope=""
 if [[ ! -t 0 ]]; then
@@ -64,17 +68,26 @@ readonly OPEN_PLANS_JQ='
       (if ($plans | length) > $max then "- +\(($plans | length) - $max) more → GET /api/clauded-docs?\($query)" else empty end)
     end'
 
-# Collection URL of the monitor clauded-docs API, rc 1 when unresolvable; a full override wins so a suite never reaches the live monitor.
-get_monitor_docs_url() {
-  if [[ -n "${SESSION_CONTEXT_MONITOR_URL:-}" ]]; then
-    printf '%s' "${SESSION_CONTEXT_MONITOR_URL}"
-    return 0
-  fi
-  local lib port
+# Loads the shared hook wrapper (lib/hook-utils.sh) in the hook's own shell: the monitor's port, the two
+# shapes an address override is taken in, and the one curl call for a request to the monitor. rc 1 when it cannot be loaded.
+load_monitor_lib() {
+  local lib
   lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source-path=SCRIPTDIR source=lib/hook-utils.sh
   source "${lib}" || return 1
+}
+
+# Collection URL of the monitor clauded-docs API, rc 1 when unresolvable; a full override wins so a suite never
+# reaches the live monitor, and one in neither shape the wrapper accepts resolves to nothing. The caller has loaded the wrapper.
+get_monitor_docs_url() {
+  if [[ -n "${SESSION_CONTEXT_MONITOR_URL:-}" ]]; then
+    # shellcheck disable=SC2310  # an override in neither shape is the leg's fail-open answer
+    hook_monitor_url_is_local "${SESSION_CONTEXT_MONITOR_URL}" || return 1
+    printf '%s' "${SESSION_CONTEXT_MONITOR_URL}"
+    return 0
+  fi
+  local port
   # shellcheck disable=SC2310  # a resolver miss degrades to an empty port, which the integer test rejects
   port="$(hook_monitor_port 2>/dev/null || true)"
   [[ "${port}" =~ ^[0-9]+$ ]] || return 1
@@ -86,10 +99,14 @@ get_open_plans() {
   local url body
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2310  # a wrapper that cannot be loaded is the leg's fail-open answer
+  load_monitor_lib || return 1
   # shellcheck disable=SC2310  # an unresolvable URL is the leg's fail-open answer
   url="$(get_monitor_docs_url)" || return 1
-  # -q first and --noproxy '*': the list is read from this machine only, with no curlrc and no proxy in between
-  body="$(curl -q --noproxy '*' -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
+  # hook_monitor_curl: the list is read from this machine only, with no curlrc, no proxy and no other scheme;
+  # -- so the address is read as an address whatever it starts with
+  # shellcheck disable=SC2310  # a failed read is the leg's fail-open answer
+  body="$(hook_monitor_curl -sf --max-time 0.5 -- "${url}?${OPEN_PLANS_QUERY}")" || return 1
   jq -r --argjson max "${OPEN_PLANS_MAX_ROWS}" --arg query "${OPEN_PLANS_QUERY}" "${OPEN_PLANS_JQ}" <<<"${body}"
 }
 
@@ -124,11 +141,14 @@ fi
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
 #   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
 #     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
-#     so re-dating an edited file no longer hides it (H2-7)
-#   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
-#     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
-#     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
-#   · detection only — the doctor is the authoritative surface; any failure prints the unread line
+#     so re-dating an edited file does not hide it
+#   · the verdict itself is kept from an agent on a best-effort basis: enforce-delegation DEL-005 refuses writes
+#     into the integrity dir and block-owner-impersonation SEC-020 refuses shell commands that spell its path.
+#     Both read spellings, so a command that reaches the file another way is not refused, and a verdict
+#     rewritten with a fresh stamp reads as clean here. A verdict whose mtime runs ahead of its own recorded
+#     stamp was re-dated to hide changes → the tampered line, never a clean one
+#   · detection only — the doctor recomputes the verdict from the files and is the authoritative check; a clean
+#     line here is not one. Any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
 # The [INTEGRITY] line, rc 1 on an unreadable verdict.
@@ -193,6 +213,10 @@ _integrity="$(get_integrity_line 2>/dev/null)" || _integrity=""
 #     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
 #   · loud: one context line the session must relay, and the same line on stderr
 #   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
+#   · best effort: the line is printed by a hook, so it is absent exactly when the file switches every
+#     hook off, and a search path or shell start-up file the project sets is in effect before this
+#     hook's first line. `glass-atrium doctor`, run in the directory, reads the same findings with no
+#     session and no hook (lib/ga-doctor.sh → _doctor_report_project_settings)
 get_project_guard_line() {
   local lib findings line kinds=""
   lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/project-settings-guard.sh"

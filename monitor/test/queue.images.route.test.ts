@@ -26,6 +26,7 @@ import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -54,6 +55,7 @@ let app: FastifyInstance;
 before(async () => {
   await lockQueueRows();
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   // the app's own guard order (app.ts → buildApp): text/plain gone before any route → the upload sees production parsers
   registerRequestGuards(app);
   await registerQueueRoutes(app, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
@@ -500,6 +502,7 @@ describe("session upload audit", () => {
 
   before(async () => {
     auditedApp = Fastify({ logger: false });
+    askForNoOwnerSession(auditedApp);
     registerRequestGuards(auditedApp);
     await registerQueueRoutes(auditedApp, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir, scannerPath: REPO_SECRET_SCANNER_PATH });
     registerAuditLogHook(auditedApp);

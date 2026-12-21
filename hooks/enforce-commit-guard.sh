@@ -59,6 +59,7 @@ RULES=(
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.\s*\$${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+restore\s+\.\s*\$${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+((-[Cc]\s+(\"[^\"]*\"|'[^']*'|[^[:space:]]+)|-[^[:space:]]+)\s+)*(-c\s+|--config-env[=[:space:]]\s*)[\"']?alias\.${US}GIT-007${US}Inline git alias blocked${US}An alias defined in the command (-c alias.<name>=...) hides the subcommand it runs from this guard; run the git subcommand itself, spelled out"
   "(--work-tree|GIT_WORK_TREE)[=[:space:]][^;&|]*${IDX_VERB}|export[[:space:]]+([^;&|]*[[:space:]])?GIT_WORK_TREE=[^;&|]*[;&|].*${IDX_VERB}${US}GIT-006${US}Checkout into another work tree blocked${US}A checkout, or a restore --staged, under --work-tree or GIT_WORK_TREE (an exported one included) writes this repository's index (a --git-dir naming it included), so the other tree gets staged here; read a tree read-only with git archive <ref> | tar -x -C <dir>, or git worktree add <dir> <ref>, or give the command its own index with GIT_INDEX_FILE=<scratch file>${US}${IDX_EXEMPT}"
 )
 
@@ -77,8 +78,12 @@ pattern_compiles() {
 # The same command with git's global options (-C <dir>, -c <k=v>, --git-dir=<dir>, --no-pager and the like)
 # cut, so `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as
 # typed and on this copy, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
-readonly GIT_GLOBAL_OPTS='(([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+[^[:space:]]+)|([[:space:]]+-[^[:space:]-][^[:space:]]*)|([[:space:]]+--[A-Za-z][^[:space:]]*))+'
-GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${GIT_GLOBAL_OPTS}([[:space:]])/\\1git\\7/g" 2>/dev/null) || GIT_NORM="${COMMAND}"
+# An option's argument is a run of non-space characters or one quoted string, so a quoted path or value
+# with a space in it (`-C "a b"`, `--git-dir="a b/.git"`) is cut whole. sed -E has nine groups: the
+# last, \9, is the space ahead of the subcommand.
+readonly GIT_OPT_ARG="(\"[^\"]*\"|'[^']*'|[^[:space:]]+)"
+readonly GIT_GLOBAL_OPTS="(([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${GIT_OPT_ARG})|([[:space:]]+-[^[:space:]-][^[:space:]]*)|([[:space:]]+--[A-Za-z][^[:space:]\"']*(\"[^\"]*\"|'[^']*')?))+"
+GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${GIT_GLOBAL_OPTS}([[:space:]])/\\1git\\9/g" 2>/dev/null) || GIT_NORM="${COMMAND}"
 SUBJECTS=("${COMMAND}")
 [[ "${GIT_NORM}" == "${COMMAND}" ]] || SUBJECTS+=("${GIT_NORM}")
 

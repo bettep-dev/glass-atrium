@@ -134,21 +134,37 @@ appreciated).
 
 The per-file SHA-256 manifest proves that installed files match the release.
 The build-provenance attestation proves where the release came from: that the
-asset was built by this repository's `release` workflow from a tagged commit
-on `main`. To check a downloaded asset (GitHub CLI 2.49 or later):
+asset was built by this repository's `release` workflow, run for the release's
+tag. That workflow refuses a tag whose commit is not on `main`. To check a
+downloaded asset, name the workflow and the tag as well as the repository
+(`<version>` is the release's version, as in the bundle's file name):
 
 ```bash
-gh attestation verify glass-atrium-bundle-<version>.tar.gz --repo bettep-dev/glass-atrium
-gh attestation verify manifest.json --repo bettep-dev/glass-atrium
-gh attestation verify install.sh --repo bettep-dev/glass-atrium
+gh attestation verify glass-atrium-bundle-<version>.tar.gz --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+gh attestation verify manifest.json --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
-The one-line install runs the latest release's `install.sh` asset. To check the
-installer before it runs, download it instead of piping it:
+`--repo` alone shows only that some workflow of this repository attested the
+file. `--signer-workflow` ties it to the release workflow and `--source-ref`
+to the tag. `gh attestation` needs GitHub CLI 2.49 or later, and the two
+further flags a newer one: `gh attestation verify --help` lists them when
+yours has them.
+
+The one-line install runs the latest release's `install.sh` asset as it was
+downloaded. Nothing checks the installer before it runs, so that path relies
+on TLS and on GitHub alone for where the installer came from. `install.sh`
+then checks the bundle against the `manifest.json` of the same release, which
+shows the files arrived whole, not where they came from. To check the
+installer's origin before it runs, download it instead of piping it:
 
 ```bash
 curl -fsSLO https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh
-gh attestation verify install.sh --repo bettep-dev/glass-atrium
+gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
 bash install.sh
 ```
 

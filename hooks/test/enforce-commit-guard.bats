@@ -269,14 +269,14 @@ ${padding}"
 
 @test "a malformed hook envelope is refused (GIT-000)" {
   run bash -c 'bash "$1" 2>&1' _ "${HOOK_SH}" <<<'{"tool_input":{"command":"git push -f"'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   [[ "${output}" == *"GIT-000"* ]]
 }
 
 @test "without python3 on PATH a force push is refused, empty stdin still passes" {
   source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
   run_hook_with_no_python3 "${HOOK_SH}" '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   run_hook_with_no_python3 "${HOOK_SH}" ''
   [[ "${status}" -eq 0 ]]
 }
@@ -294,6 +294,47 @@ ${padding}"
     run_guard "${row#*@@}"
     [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
     [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "a quoted global-option argument with a space in it no longer hides a blocked command" {
+  local row
+  for row in \
+    'GIT-002@@git -C "a b" reset --hard' \
+    "GIT-003@@git -C 'a b/c d' clean -fd" \
+    'GIT-002@@git --git-dir="a b/.git" reset --hard HEAD' \
+    "GIT-002@@git --work-tree='a b' --git-dir=x reset --hard" \
+    'GIT-001@@git -c "user.name=a b" -C "c d" push --force origin main' \
+    'GIT-004@@git -C "a b" checkout .'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+# An alias defined in the command runs a subcommand no rule can read, so the definition is refused.
+@test "an alias defined in the command is blocked with code GIT-007, and the word alias elsewhere passes" {
+  local cmd
+  for cmd in \
+    "git -c alias.x='reset --hard' x" \
+    'git -c "alias.wipe=clean -fd" wipe' \
+    'git -C sub -c alias.p="push --force" p origin main' \
+    'git --no-pager -c alias.x=status x' \
+    'git --config-env=alias.x=WIPE x'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-007"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+  for cmd in \
+    'git config --get-regexp alias' \
+    'git config alias.st status' \
+    'git commit -m "document -c alias.x for the readme"' \
+    'git log --grep "alias." -c' \
+    'rg -c alias. docs/'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done
 }
 
@@ -315,7 +356,8 @@ ${padding}"
 @test "ordinary pushes, dry-run cleans and soft resets still pass" {
   local cmd
   for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
-    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"'; do
+    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"' \
+    'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1"; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# I2-1 — lib/ga-deps.sh restricts GA's PostgreSQL cluster to its owner: ga_detect_pg_exposure names a
+# lib/ga-deps.sh restricts GA's PostgreSQL cluster to its owner: ga_detect_pg_exposure names a
 # password-less login another local user can reach, ga_pg_harden fixes GA's own cluster (and only that),
 # ga_pg_initdb makes a fresh cluster already restricted. Runs against a throwaway cluster on a private
 # socket dir and port; skips where no initdb is on hand or the suite runs as root (initdb refuses root).
@@ -45,18 +45,32 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
 
 @test "a trust cluster listening on TCP is exposed, and harden restricts it to the owner's socket" {
   start_trust_cluster
-  [[ "$(ga_detect_pg_exposure)" == "exposed:tcp-trust,socket-trust" ]]
+  [[ "$(ga_detect_pg_exposure)" == "exposed:tcp-trust,socket-trust" ]] || return 1
   q 'CREATE DATABASE glass_atrium'
   run ga_pg_harden
   [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
-  [[ "$(ga_detect_pg_exposure)" == "ok" ]]
-  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]]
+  [[ "$(ga_detect_pg_exposure)" == "ok" ]] || return 1
+  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]] || return 1
   ls "${DATA}"/pg_hba.conf.ga-backup-* >/dev/null
   run env PGCONNECT_TIMEOUT=2 psql -h 127.0.0.1 -d postgres -tAc 'SELECT 1'
-  [[ "${status}" -ne 0 ]]
+  [[ "${status}" -ne 0 ]] || return 1
   # idempotent: a second run over a restricted cluster changes nothing
   run ga_pg_harden
   [[ "${status}" -eq 0 && -z "${output}" ]]
+}
+
+@test "harden keeps an owner-only pg_hba.conf backup under a chmod that takes every word after the mode as a file" {
+  load 'lib/stat-mode'
+  load 'lib/bsd-chmod-stub'
+  start_trust_cluster
+  q 'CREATE DATABASE glass_atrium'
+  make_bsd_chmod "${T}/bin"
+  local PATH="${T}/bin:${PATH}" backup
+  run ga_pg_harden
+  [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
+  backup="$(ls "${DATA}"/pg_hba.conf.ga-backup-*)"
+  [[ "$(mode_of "${backup}")" == "600" ]] || { echo "backup mode: $(mode_of "${backup}")"; return 1; }
+  [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${backup}" ]]
 }
 
 @test "a cluster that also holds another program's database is left as it is, with the steps printed" {
@@ -91,13 +105,13 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   printf "unix_socket_directories = '%s'\nport = %s\n" "${PG_SOCKET}" "${PGPORT}" >>"${DATA}/postgresql.conf"
   pg_ctl -D "${DATA}" -l "${T}/log" -w -s start
-  [[ "$(ga_detect_pg_exposure)" == "ok" ]]
-  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]]
+  [[ "$(ga_detect_pg_exposure)" == "ok" ]] || return 1
+  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]] || return 1
   [[ "$(q "SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust'")" == "0" ]]
 }
 
 @test "no server on the socket reads as down and harden is a no-op" {
-  [[ "$(ga_detect_pg_exposure)" == "down" ]]
+  [[ "$(ga_detect_pg_exposure)" == "down" ]] || return 1
   run ga_pg_harden
   [[ "${status}" -eq 0 && -z "${output}" ]]
 }

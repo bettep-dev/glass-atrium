@@ -131,7 +131,7 @@
 # Exit codes:
 #     0 — success (batch: drained/empty-backlog/absent report · single: proposal applied)
 #     2 — argument / config error
-#     3 — required tool missing
+#     3 — required tool missing (a PATH tool, or the interpreter resolver scripts/lib/ga-python.sh)
 #     4 — lock contention (another apply already running)
 #     5 — apply-lock lib missing / source failed (FATAL: the shared
 #         stale-reclaim helper is absent — writers cannot be serialized), or
@@ -286,8 +286,13 @@
 #     29 — --proposal-id: REFUSED because the row read here is not the one graduation verified: its
 #          stored diff hashes to another value, its trial's canary text hash differs, or no live trial
 #          names it now. A machine-actor call on a won trial that passes no expectation is refused
-#          here too: a won answer alone lands nothing. Nothing applied, row left as it was.
-#          Does NOT collide with 0/2-28.
+#          here too: a won answer alone lands nothing. And the won trial's own rows have to verify
+#          here (assert_won_trial_seal): its pre-registration and its win under the daemon key
+#          (autoagent/lib/daemon_signing.py verify-win), the trial key the proposal's own, the
+#          sealed diff and text hashes the ones this call names, and the sealed agent and target
+#          the ones this row holds (assert_sealed_row). The expectation flags are the caller's
+#          word; the seals are what this check rests on.
+#          Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 #
 # Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
 #     30 — --actor monitor-user: REFUSED because the run is not backed by the monitor's one-use
@@ -488,6 +493,9 @@ assert_approve_token() {
     local reason
     if [[ -z "${PROPOSAL_ID}" ]]; then
         reason='the approve click names one proposal, and no --proposal-id was given'
+    elif [[ -n "${GA_DATA_ROOT:-}" && "${GA_DATA_ROOT}" != /* ]]; then
+        # the monitor refuses the same value in the same words (monitor/src/server/approve-token.ts)
+        reason='GA_DATA_ROOT is not an absolute path, so the monitor and the apply script look for the approve record in different folders'
     elif reason="$(take_approve_token "${PROPOSAL_ID}")"; then
         # taken → nothing this run starts (git, the regen call) needs the spent value
         unset AUTOAGENT_APPROVE_TOKEN
@@ -521,14 +529,18 @@ REVIEW_ACTOR="${REVIEW_ACTOR_FLIP}"
 # Default is facade-safe: SCRIPT_DIR is the realpathed self dir (real tree).
 DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
 # Interpreter for the daemon_cycle.py and status-backfill starts below, which import psycopg: the
-# install's pinned environment when it has one, else python3 (scripts/lib/ga-python.sh). The
-# standard-library starts in this file keep their own python3.
-PKG_PYTHON="python3"
-if [[ -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
-    . "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
-    PKG_PYTHON="$(ga_python_bin)"
+# one the cycle driver that starts this script runs the same module under (ga_autoagent_python_bin
+# in scripts/lib/ga-python.sh: AUTOAGENT_PYTHON_BIN when set, else the install's pinned environment
+# when it has one, else python3). The standard-library starts in this file keep their own python3.
+# The resolver ships with every install; readability checked first so its absence is a named line,
+# not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
+    printf '[daemon-apply] FATAL: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" >&2
+    exit 3
 fi
+# shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+. "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
+PKG_PYTHON="$(ga_autoagent_python_bin)"
 # Graduation's verified expectations (daemon_cycle._get_graduation_expectations): the sha256 of
 # the diff the trial's sealed pre-registration names and that pre-registration's canary text hash.
 # Set → the single proposal is applied only when the row read here still holds that diff and its
@@ -775,7 +787,9 @@ except Exception:
 # Run by assert_diff_in_editable_region below; daemon_cycle imports the same file
 # for its trial gate → one copy, so the trial and the apply never diverge.
 LANDING_ZONE_GUARD_PY="${SCRIPT_DIR}/lib/landing_zone_guard.py"
-readonly LANDING_ZONE_GUARD_PY
+# The diff shape gate's one copy (see diff_shape_violation).
+DIFF_SHAPE_PY="${SCRIPT_DIR}/daemon_cycle_parts/diff_shape.py"
+readonly LANDING_ZONE_GUARD_PY DIFF_SHAPE_PY
 
 # -- Resolve report path ---------------------------------------------------
 # NOTE: report-existence is NOT checked here. The PG backlog is the PRIMARY
@@ -1180,7 +1194,7 @@ for patch in patches:
         continue
     if patch.get("approval_tier") != "auto":
         continue
-    # Pre-verify gate (DF-17, fail-CLOSED): the 4-axis pre-verify MUST have
+    # Pre-verify gate (fail-CLOSED): the 4-axis pre-verify MUST have
     # passed. Strict True match (NULL/False/absent excluded) mirrors the backlog
     # SELECT `pre_verify_passed = true` so the psql-absent JSON fallback cannot
     # auto-apply a report row that skipped/failed pre-verify. Not covered by the
@@ -1463,6 +1477,7 @@ select_single_proposal() {
     fi
     assert_trial_decision_state "${approval_tier}"
     assert_expected_diff "${diff_b64}"
+    assert_sealed_row "${agent}" "${target}"
     assert_approval_tier "${approval_tier}"
     PATCH_ROWS=("${patch_row}")
     SINGLE_HAIKU_STATUS="${haiku_status}"
@@ -1512,6 +1527,7 @@ assert_trial_decision_state() {
                 if [[ "${TRIAL_TEXT_SHA256}" != "${EXPECT_TEXT_SHA256}" ]]; then
                     refuse_unexpected_row "its trial's canary text hash is not the verified ${EXPECT_TEXT_SHA256}"
                 fi
+                assert_won_trial_seal
                 return 0
             fi
             leg="its live trial is won — only the graduation actor ${REVIEW_ACTOR_FLIP} applies it"
@@ -1522,6 +1538,78 @@ assert_trial_decision_state() {
     (printf '[daemon-apply] REFUSED proposal id=%s actor=%s — %s; nothing applied, row left as it was\n' \
         "${PROPOSAL_ID}" "${REVIEW_ACTOR}" "${leg}") >&2 || true # GA-ABSORB[handled@exit 27]: the exit is the verdict
     exit 27
+}
+
+# assert_won_trial_seal — exit 29 unless the won trial's rows are the daemon's own. The expectation
+# flags are the caller's word; this reads the pre-registration and the decision as stored and has
+# autoagent/lib/daemon_signing.py verify both seals under the daemon key, for this proposal's own
+# trial key. The sealed diff and text hashes have to be the ones the call names (assert_expected_diff
+# then holds the stored diff to that same hash), and the sealed agent and target are kept for
+# assert_sealed_row. A read that fails, a verifier that cannot run and a key that cannot be read
+# all refuse: a trial that cannot be verified is not a verified one.
+assert_won_trial_seal() {
+    local evidence sealed reason sealed_diff sealed_text sealed_target sealed_agent
+    local grammar='^[0-9a-f]{64}\|[0-9a-f]{64}\|[^|/]+\|[^|]+$'
+    if ! evidence="$(get_trial_seal_evidence)"; then
+        refuse_unexpected_row "its won trial's rows could not be read for verification"
+    fi
+    # stderr joins the capture: a refusal's one reason line is all the verifier prints then
+    if ! sealed="$(printf '%s' "${evidence}" \
+        | python3 -I -S "${SCRIPT_DIR}/lib/daemon_signing.py" verify-win "${PROPOSAL_ID}" 2>&1)"; then
+        reason="${sealed%%$'\n'*}"
+        refuse_unexpected_row "its won trial does not verify under the daemon key: ${reason:-the verifier gave no reason}"
+    fi
+    if ! [[ "${sealed}" =~ ${grammar} ]]; then
+        refuse_unexpected_row "its won trial's verification answered no sealed values"
+    fi
+    IFS='|' read -r sealed_diff sealed_text sealed_target sealed_agent <<<"${sealed}"
+    if [[ "${sealed_text}" != "${EXPECT_TEXT_SHA256}" || "${sealed_diff}" != "${EXPECT_DIFF_SHA256}" ]]; then
+        refuse_unexpected_row "its trial sealed another diff or canary text than the call names"
+    fi
+    TRIAL_SEALED_TARGET="${sealed_target}"
+    TRIAL_SEALED_AGENT="${sealed_agent}"
+}
+
+# assert_sealed_row AGENT_B64 TARGET_B64 — exit 29 unless the stored row (both fields base64 of their
+# UTF-8 bytes, as the lookup encodes them) names the agent the won trial sealed and a target with
+# the file name it sealed, read the way graduation reads it; no won trial was verified in this run
+# → nothing checked.
+assert_sealed_row() {
+    local mismatch
+    [[ -n "${TRIAL_SEALED_TARGET}" ]] || return 0 # GA-ABSORB[benign]: no won trial was verified, so there is no sealed row
+    # GA-ABSORB[handled@refuse_unexpected_row]: a python3 that cannot run leaves the generic reason, and the row is refused
+    if ! mismatch="$(python3 -I -S -c '
+import base64, pathlib, sys
+
+def get_text(encoded):
+    return base64.b64decode(encoded, validate=True).decode("utf-8")
+
+try:
+    agent, target = get_text(sys.argv[1]), pathlib.PurePath(get_text(sys.argv[2])).name
+except ValueError:
+    sys.exit("its stored agent or target does not decode")
+if agent != sys.argv[3]:
+    sys.exit(f"its agent is not the agent its trial sealed ({sys.argv[3]})")
+if target != sys.argv[4]:
+    sys.exit(f"its target is not the target its trial sealed ({sys.argv[4]})")
+' "$1" "$2" "${TRIAL_SEALED_AGENT}" "${TRIAL_SEALED_TARGET}" 2>&1)"; then
+        refuse_unexpected_row "${mismatch:-its agent and target could not be compared with the sealed ones}"
+    fi
+}
+
+# get_trial_seal_evidence — print, as one JSON list, every live pre-registration that names
+# PROPOSAL_ID and has a decision: trial_key, agent, the pre-registration payload, the decision
+# payload. Non-zero when the read fails. The verifier takes a list of exactly one.
+get_trial_seal_evidence() {
+    psql -d glass_atrium -v ON_ERROR_STOP=1 -tAq -v "pid=${PROPOSAL_ID}" <<'PSQL'
+SELECT coalesce(json_agg(json_build_object(
+         'trial_key', p.trial_key, 'agent', p.agent,
+         'preregistration', p.payload, 'decision', d.payload) ORDER BY p.id), '[]'::json)
+FROM core.autoagent_trial_ledger p
+JOIN core.autoagent_trial_ledger d ON d.dedupe_key = p.trial_key || ':decision'
+WHERE p.event = 'live-preregistration'
+  AND p.payload->>'proposal_id' = :'pid';
+PSQL
 }
 
 # refuse_unexpected_row REASON — exit 29: the row read here is not the one graduation verified.
@@ -1604,7 +1692,7 @@ verify_target_in_agents() {
 # check the landing zone, so a diff that passes pre-verify can still land in a
 # protected (non-editable) rule section. This is the missing apply-time check.
 #
-# Mirrors SkillOpt's _is_in_protected_region TEXT-ANCHOR approach against the
+# A TEXT-ANCHOR check against the
 # agent files' `<!-- EDITABLE:BEGIN -->`/`<!-- EDITABLE:END -->` convention,
 # INVERTED to an allowlist: a change is admissible ONLY when its anchor text sits
 # inside SOME editable region. A file may hold N disjoint regions (dev-python has
@@ -1708,7 +1796,7 @@ assert_removal_evidence() {
     # Loud read (same contract as the landing-zone guard above): no absorption on
     # the python call, so a crash aborts rather than passing through.
     local evidence
-    evidence="$(printf '%s' "${diff}" | "${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" \
+    evidence="$(printf '%s' "${diff}" | "${PKG_PYTHON}" "${DAEMON_CYCLE_PY}" \
         --removal-evidence --target "${target}")"
 
     local header verdict live count
@@ -1785,65 +1873,30 @@ assert_removal_evidence() {
 # lands one file over another, 'new file mode' creates one — so a stored row
 # carrying one legitimate hunk plus such a section would pass every gate and
 # then rewrite OTHER agent bodies outside any editable region (and outside the
-# before-image this transaction restores). Two independent checks:
-#   1. Textual: no column-0 extended-header line. Inside a hunk every line
-#      starts with ' ', '+', '-' or '\', so agent body text cannot trip it.
-#   2. Git's own reading: `git apply --numstat --summary` must report one path,
-#      numeric (non-binary) counts, the target basename, no structural line.
-# Mirror of daemon_cycle._get_diff_shape_violation (proposal-time gate); this
-# is the apply-time half, which also covers a row written to the DB directly.
+# before-image this transaction restores).
+#
+# The rules have one copy, daemon_cycle_parts/diff_shape.py (DIFF_SHAPE_PY): the
+# cycle imports it for the diff it is about to store, and this function runs the
+# same file for the row it is about to apply, which also covers a row written to
+# the DB directly. Exit 1 with a reason is a violation. Any other non-zero exit,
+# or a violation with no reason, is a check that did not run: the row is refused
+# on it too, the gate never passes by failing to answer.
 #
 # shellcheck disable=SC2329  # called only from apply_diff (an indirect callback)
 diff_shape_violation() {
     local target_base="$1"
     local diff_file="$2"
-    local line
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-        case "${line}" in
-            'GIT binary patch'*|'Binary files '*|'literal '*|'delta '* \
-            |'rename from'*|'rename to'*|'rename old'*|'rename new'* \
-            |'copy from'*|'copy to'*|'new file mode'*|'deleted file mode'* \
-            |'old mode'*|'new mode'*|'similarity index'*|'dissimilarity index'*)
-                printf 'extended git header: %s' "${line:0:40}"
-                return 1
-                ;;
-        esac
-    done <"${diff_file}"
-    local report
-    # Read as written first, then as the apply reads it: the real apply runs with
-    # --recount, which repairs hunk counts a plain parse rejects, so a diff with
-    # wrong counts must not slip through here without a verdict.
-    # A diff neither reading can parse is not a shape verdict: the apply step owns parseability.
-    # GA-ABSORB[handled@apply-step-parse-verdict]: each reading's stderr is noise here; its status picks the next reading or the return below
-    report="$(git apply --numstat --summary "${diff_file}" 2>/dev/null)" \
-        || report="$(git apply --recount --numstat --summary "${diff_file}" 2>/dev/null)" \
-        || return 0 # GA-ABSORB[handled@apply-step-parse-verdict]: git apply below reports and classifies the same parse failure
-    local count=0 added removed rest
-    while IFS= read -r line; do
-        [[ -n "${line// /}" ]] || continue
-        case "${line# }" in
-            'create mode'*|'delete mode'*|'rename '*|'copy '*|'mode change'*)
-                printf 'git reports a structural change: %s' "${line:0:60}"
-                return 1
-                ;;
-        esac
-        [[ "${line}" == *$'\t'*$'\t'* ]] || continue
-        IFS=$'\t' read -r added removed rest <<<"${line}"
-        if [[ ! "${added}" =~ ^[0-9]+$ || ! "${removed}" =~ ^[0-9]+$ ]]; then
-            printf 'git reports a binary change to %s' "${rest}"
-            return 1
-        fi
-        if [[ -n "${rest}" && "${rest##*/}" != "${target_base}" ]]; then
-            printf 'git reports the diff touches %s' "${rest}"
-            return 1
-        fi
-        count=$((count + 1))
-    done <<<"${report}"
-    if [[ "${count}" -gt 1 ]]; then
-        printf 'diff touches %s files' "${count}"
-        return 1
+    local reason rc=0
+    # the helper's stderr stays on the log; its exit is read below
+    reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+        return 0
     fi
-    return 0
+    if [[ "${rc}" -ne 1 || -z "${reason}" ]]; then
+        reason="the shape check did not run (exit ${rc})"
+    fi
+    printf '%s' "${reason}"
+    return 1
 }
 
 # apply_diff — write proposal patch to a tempfile and apply.
@@ -1940,29 +1993,35 @@ apply_diff() {
         #
         # Path pin. The transaction's header guards (lib/git-txn.sh) read the
         # diff's header lines by their own rules; git reads them by ITS rules, and
-        # only git's reading decides which file the bytes land on. So ask git:
-        # --numstat --summary (same --recount/--directory, nothing written) must
-        # print exactly ONE line, naming the row's own target. Anything else — a
-        # sibling, two files, a quoted path, or a --summary line (create, delete,
+        # only git's reading decides which file the bytes land on. So ask git, with
+        # the apply's own --recount and --directory and nothing written: its
+        # reading must be exactly ONE path, the row's own target. Anything else — a
+        # sibling, two files, a quoted path, or a summary line (create, delete,
         # rename, copy, mode change: none is a content edit of the target) — is
         # malformed input (rc 1, no bytes written).
-        # A patch git cannot even parse is left to the real apply below, which
-        # fails the same way and reports it on the existing needs_regen route.
+        # The question has one owner, the gate file's `pin` form (DIFF_SHAPE_PY →
+        # get_pinned_target_violation), which the landing-zone guard's scratch run
+        # asks too. Exit 1 with a reason is the refusal; any other non-zero exit
+        # is a pin that did not run, and refuses the row as well.
+        # A patch git cannot even parse passes here (exit 0) and is left to the
+        # real apply below, which fails the same way and reports it on the
+        # existing needs_regen route.
         local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
-        local numstat_out touched_paths
-        if numstat_out="$(git -C "${GIT_ROOT}" apply --recount --numstat --summary \
-            ${_APPLY_DIR_ARGS[@]+"${_APPLY_DIR_ARGS[@]}"} "${tmp}" 2>/dev/null)"; then # GA-ABSORB[handled@needs_regen-route]: a patch git cannot parse is reported by the real apply below
-            touched_paths="$(printf '%s\n' "${numstat_out}" | cut -f3-)"
-            if [[ "${touched_paths}" != "${expected_path}" ]]; then
-                printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — git reads the patch as [%s], not as a content edit of %s alone; NOT applied\n' \
-                    "${target}" "${label}" "${touched_paths//$'\n'/, }" "${expected_path}" >&2
-                return 1
+        local pin_reason pin_rc=0
+        pin_reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}" \
+            "${GIT_ROOT}" "${GIT_PATHSPEC%/}" "${tmp}")" || pin_rc=$?
+        if [[ "${pin_rc}" -ne 0 ]]; then
+            if [[ "${pin_rc}" -ne 1 || -z "${pin_reason}" ]]; then
+                pin_reason="the path pin did not run (exit ${pin_rc})"
             fi
+            printf '[daemon-apply] WARN foreign_target target=%s pattern=%s — %s; NOT applied\n' \
+                "${target}" "${label}" "${pin_reason}" >&2
+            return 1
         fi
         # --include narrows the real apply to that one path as well. git matches
         # it as a glob, and a pattern that fails to match makes the apply a silent
         # no-op (rc 0): a basename carrying a glob metacharacter gets no --include
-        # and rests on the numstat equality above alone.
+        # and rests on the path pin above alone.
         local include_args=()
         case "${target##*/}" in
             *[\*\?\[\\]*) ;;
@@ -2120,41 +2179,28 @@ verify_patched() {
     done
 
     # Outside-region bytes: a before-image that carried editable regions may differ
-    # from the result ONLY inside them (rationale in the header). Inline and
-    # stdlib-only so the predicate stays self-contained; the pairing mirrors
-    # lib/landing_zone_guard.py get_outside_region_verdict, which asks the same
-    # question of a scratch copy before the apply.
-    local _py_outside_region='
-import sys
-
-BEGIN, END = b"<!-- EDITABLE:BEGIN -->", b"<!-- EDITABLE:END -->"
-
-
-def get_outside_spans(path):
-    with open(path, "rb") as fh:
-        data = fh.read().replace(b"\r\n", b"\n")
-    spans, pos = [], 0
-    while True:
-        b = data.find(BEGIN, pos)
-        if b == -1:
-            break
-        e = data.find(END, b + len(BEGIN))
-        if e == -1:
-            break
-        spans.append(data[pos : b + len(BEGIN)])
-        pos = e
-    spans.append(data[pos:])
-    return spans, (data.count(BEGIN), data.count(END))
-
-
-before, after = get_outside_spans(sys.argv[1]), get_outside_spans(sys.argv[2])
-sys.exit(0 if len(before[0]) == 1 or before == after else 1)
-'
-    if ! python3 -c "${_py_outside_region}" "${before}" "${target}"; then
-        printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
-            "${target}" >&2
-        return 1
+    # from the result ONLY inside them (rationale in the header). The verdict is
+    # lib/landing_zone_guard.py get_outside_region_verdict, the function that asks the
+    # same question of a scratch copy before the apply: no_marker (the before-image
+    # holds no region) and ok pass. Loud read like the guard call above: no 2>/dev/null,
+    # and a guard that exits non-zero or prints nothing fails the verify.
+    local outside_verdict=""
+    if ! outside_verdict="$(python3 "${LANDING_ZONE_GUARD_PY}" --outside-region "${before}" "${target}")"; then
+        outside_verdict=""
     fi
+    case "${outside_verdict}" in
+        ok | no_marker) ;;
+        marker_changed | outside_region_changed)
+            printf '[daemon-apply] WARN verify_patched outside_region_changed target=%s — the apply changed bytes outside the editable regions (frontmatter, a marker line or a protected section); failing verify\n' \
+                "${target}" >&2
+            return 1
+            ;;
+        *)
+            printf '[daemon-apply] WARN verify_patched outside_region_unchecked target=%s — %s gave no verdict; failing verify\n' \
+                "${target}" "${LANDING_ZONE_GUARD_PY}" >&2
+            return 1
+            ;;
+    esac
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch
@@ -2848,6 +2894,9 @@ BATCH_PATCH_LINES=""
 SINGLE_HAIKU_STATUS=""
 # A won trial's pre-registered text hash, set by assert_trial_decision_state, read by verify_patched.
 TRIAL_TEXT_SHA256=""
+# A won trial's sealed target file name and agent, set by assert_won_trial_seal, read by assert_sealed_row.
+TRIAL_SEALED_TARGET=""
+TRIAL_SEALED_AGENT=""
 
 # Batch mode is closed until live trials: no flag, env or data-root input reopens it, so every install
 # selects nothing here — no backlog SELECT, no report read. The batch sources below stay for the
@@ -2968,7 +3017,7 @@ get_parked_guard_verdict() {
         guard_args+=(--reject-parked)
     fi
     local guard_out guard_rc
-    if guard_out="$(printf '%s\n' "${PATCH_ROWS[@]}" | "${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" "${guard_args[@]}")"; then
+    if guard_out="$(printf '%s\n' "${PATCH_ROWS[@]}" | "${PKG_PYTHON}" "${DAEMON_CYCLE_PY}" "${guard_args[@]}")"; then
         guard_rc=0
     else
         guard_rc=$?
@@ -3023,7 +3072,7 @@ set_parked_verdict() {
     fi
     local verdict interpreter
     if ! verdict="$(get_parked_guard_verdict)"; then
-        interpreter="$(command -v "${PKG_PYTHON:-python3}")"
+        interpreter="$(command -v "${PKG_PYTHON}")"
         printf '[daemon-apply] FATAL: parked-pattern guard gave no verdict (interpreter=%s daemon_cycle=%s) — applying nothing this run\n' \
             "${interpreter}" "${DAEMON_CYCLE_PY}" >&2
         emit_abort_row 'parked-pattern guard' parked_guard_abort_row
@@ -3445,7 +3494,7 @@ run_regen_for_single() {
     # daemon_cycle exit: 0 regenerated/already_applied · 1 invalid/unrecoverable ·
     # 2 bad args. We branch on the JSON `action` (authoritative verdict), NOT the
     # exit code; the code is captured only for the log.
-    if dc_out="$("${PKG_PYTHON:-python3}" "${DAEMON_CYCLE_PY}" "${dc_args[@]}")"; then
+    if dc_out="$("${PKG_PYTHON}" "${DAEMON_CYCLE_PY}" "${dc_args[@]}")"; then
         dc_rc=0
     else
         dc_rc=$?
@@ -3595,7 +3644,7 @@ BACKFILL_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
 BACKFILL_LOG="${BACKFILL_LOG_DIR}/autoagent-status-backfill.log"
 if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
     (umask 077 && mkdir -p -- "${BACKFILL_LOG_DIR}") || true # GA-ABSORB[benign]: the backfill is non-fatal reconciliation — an unwritable log dir surfaces as the WARN below, never an apply failure
-    chmod 700 -- "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
+    chmod -- 700 "${BACKFILL_LOG_DIR}" 2>/dev/null || true # GA-ABSORB[benign]: tightening an existing dir is best effort; a dir we cannot chmod is not ours to repair here
     if [[ -L "${BACKFILL_LOG}" ]]; then
         printf '[daemon-apply] WARN status backfill log %s is a symlink — writing to stderr instead\n' \
             "${BACKFILL_LOG}" >&2
@@ -3604,7 +3653,7 @@ if [[ "${DRY_RUN}" -eq 0 ]] && [[ -x "${BACKFILL_SCRIPT}" ]]; then
     backfill_ts="$(ts_now)"
     printf '[%s] [autoagent-status-backfill] invoking from daemon-apply (--from-date=%s)\n' \
         "${backfill_ts}" "${CYCLE_DATE}" >>"${BACKFILL_LOG}"
-    if "${PKG_PYTHON:-python3}" "${BACKFILL_SCRIPT}" --from-date "${CYCLE_DATE}" \
+    if "${PKG_PYTHON}" "${BACKFILL_SCRIPT}" --from-date "${CYCLE_DATE}" \
         >>"${BACKFILL_LOG}" 2>>"${BACKFILL_LOG}"; then
         printf '[daemon-apply] status backfill completed (log=%s)\n' \
             "${BACKFILL_LOG}" >&2

@@ -20,10 +20,9 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
 
@@ -40,6 +39,11 @@ import {
   __resetImprovementStatsCacheForTests,
   registerImprovementRoutes,
 } from "../src/server/routes/improvement.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPROVEMENT_APPLY_STUB_DIR_PREFIX = "improvement-apply-stub-";
+const IMPROVEMENT_DATA_ROOT_DIR_PREFIX = "improvement-data-root-";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -99,11 +103,12 @@ function writeArgvCaptureStub(name: string, code: number): { script: string; arg
 
 before(async () => {
   __resetImprovementStatsCacheForTests();
-  stubDir = mkdtempSync(path.join(tmpdir(), "improvement-apply-stub-"));
-  dataRoot = mkdtempSync(path.join(tmpdir(), "improvement-data-root-"));
+  stubDir = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_APPLY_STUB_DIR_PREFIX));
+  dataRoot = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_DATA_ROOT_DIR_PREFIX));
   dataRootBefore = process.env.GA_DATA_ROOT;
   process.env.GA_DATA_ROOT = dataRoot;
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerImprovementRoutes(app);
   await app.ready();
 });
@@ -116,10 +121,10 @@ after(async () => {
     process.env.GA_DATA_ROOT = dataRootBefore;
   }
   if (stubDir) {
-    rmSync(stubDir, { recursive: true, force: true });
+    deleteTempDirectory(stubDir, IMPROVEMENT_APPLY_STUB_DIR_PREFIX);
   }
   if (dataRoot) {
-    rmSync(dataRoot, { recursive: true, force: true });
+    deleteTempDirectory(dataRoot, IMPROVEMENT_DATA_ROOT_DIR_PREFIX);
   }
   try {
     await app.close();
@@ -1184,7 +1189,8 @@ function writeRecordCaptureStub(
   const seenPath = `${scriptPath}.seen`;
   const lines = [
     "#!/usr/bin/env bash",
-    'dir="${GA_DATA_ROOT}/data/approve-tokens"',
+    // an empty data root would turn the delete below into one under the filesystem root → the stub stops there instead
+    'dir="${GA_DATA_ROOT:?the stub needs the suite data root}/data/approve-tokens"',
     "{",
     `  printf 'value=%s\\n' "\${${APPROVE_TOKEN_ENV}:-}"`,
     "  printf 'argv=%s\\n' \"$*\"",
@@ -1280,37 +1286,91 @@ test("POST approve: a record that cannot be written → 500 { status: 'apply_err
   }
 });
 
-// Source-contract assertion over the route's own SQL.
-const ROUTE_SRC_DIR = fileURLToPath(new URL("../src/server/improvement/", import.meta.url));
-const ROUTE_SRC = [
-  fileURLToPath(new URL("../src/server/routes/improvement.ts", import.meta.url)),
-  ...readdirSync(ROUTE_SRC_DIR)
-    .filter((name) => name.endsWith(".ts"))
-    .sort()
-    .map((name) => path.join(ROUTE_SRC_DIR, name)),
-]
-  .map((file) => readFileSync(file, "utf8"))
-  .join("\n");
+test("POST approve: a relative data root → 500 { status: 'apply_error' } that names it, and the script never starts", async () => {
+  const stub = writeRecordCaptureStub("apply-relative-root.sh", 0, false);
+  process.env.AUTOAGENT_APPLY_SCRIPT = stub.script;
+  process.env.GA_DATA_ROOT = "relative-data-root";
+  try {
+    const res = await app.inject({ method: "POST", url: "/api/improvement/4242/approve", headers: PAGE_HEADERS });
+    assert.strictEqual(res.statusCode, 500);
+    const body = res.json() as { status: string; id: number; reason: string };
+    assert.strictEqual(body.status, "apply_error");
+    assert.strictEqual(body.id, 4242);
+    assert.match(body.reason, /GA_DATA_ROOT is not an absolute path/);
+    assert.match(body.reason, /nothing was applied/);
+    assert.ok(!existsSync(stub.seenPath), "the apply script is not started without its record");
+    assert.ok(!existsSync("relative-data-root"), "nothing is created under the working directory");
+  } finally {
+    process.env.GA_DATA_ROOT = dataRoot;
+  }
+});
 
-// Every SELECT ... FROM core.autoagent_proposals in the route, narrowed to the
-// tightest SELECT preceding each FROM so one projection never swallows its neighbour.
-function proposalProjections(src: string): string[] {
-  return src
-    .split("FROM core.autoagent_proposals")
-    .slice(0, -1)
-    .map((before) => before.slice(before.lastIndexOf("SELECT")))
-    .filter((sql) => sql.startsWith("SELECT"));
-}
-
-test("every proposal projection selecting the verdict instant selects its actor beside it", () => {
-  const withInstant = proposalProjections(ROUTE_SRC).filter((sql) => /\breviewed_at\b/.test(sql));
-  assert.ok(withInstant.length > 0, "the route still projects reviewed_at somewhere");
-
-  for (const sql of withInstant) {
-    assert.match(
-      sql,
-      /\breviewed_by\b/,
-      `a projection carries the instant without the actor:\n${sql}`,
+// Who set a proposal's status reaches both proposal feeds, beside the verdict instant and
+// without one. A one-agent registry fixture scopes every surface to this test's two rows.
+test("GET /api/improvement: each proposal row names the actor behind its status, with or without a verdict instant", async () => {
+  const prisma = getPrisma();
+  const agent = `__test_status_actor_${process.pid}__`;
+  const registryPath = path.join(stubDir, "agent-registry.json");
+  writeFileSync(registryPath, JSON.stringify({ agents: { [agent]: { domains: ["test"] } } }), "utf8");
+  const priorRegistryPath = process.env.AGENT_REGISTRY_PATH;
+  process.env.AGENT_REGISTRY_PATH = registryPath;
+  resetAgentRegistryCache();
+  const insert = async (
+    tier: "user" | "auto",
+    status: "pending" | "applied",
+    reviewedAt: Date | null,
+    reviewedBy: string,
+  ): Promise<number> => {
+    const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
+      INSERT INTO core.autoagent_proposals
+        (cycle_date, pattern_label, target_file, target_agent, classification,
+         approval_tier, status, pre_verify_passed, reviewed_at, reviewed_by,
+         source_file, source_file_mtime)
+      VALUES
+        (CURRENT_DATE, ${agent}, ${`/__test__/status-actor-${tier}.md`}, ${agent},
+         'apply'::core."ProposalClassification", CAST(${tier} AS core."ApprovalTier"),
+         CAST(${status} AS core."ProposalStatus"), TRUE, ${reviewedAt}, ${reviewedBy},
+         '/__test__/source.md', 0)
+      RETURNING id
+    `;
+    const inserted = rows[0];
+    assert.ok(inserted !== undefined, "fixture insert returned a row");
+    return Number(inserted.id);
+  };
+  const appliedAt = new Date("2026-05-19T03:04:05.000Z");
+  try {
+    const id = {
+      // a row a machine step left waiting: an actor, no verdict instant
+      waiting: await insert("user", "pending", null, "daemon-cycle-parked-guard"),
+      // a row the apply flip settled: both
+      applied: await insert("auto", "applied", appliedAt, "daemon-apply-flip"),
+    };
+    const res = await app.inject({ method: "GET", url: "/api/improvement?limit=50" });
+    assert.strictEqual(res.statusCode, 200);
+    type ProvenanceRow = { id: number; reviewed_at: string | null; reviewed_by: string | null };
+    const body = res.json() as { proposals: ProvenanceRow[]; actionable_proposals: ProvenanceRow[] };
+    const buildProvenanceById = (rows: ProvenanceRow[]): Record<number, [string | null, string | null]> =>
+      Object.fromEntries(rows.map((p) => [p.id, [p.reviewed_at, p.reviewed_by]]));
+    assert.deepStrictEqual(
+      buildProvenanceById(body.proposals),
+      {
+        [id.waiting]: [null, "daemon-cycle-parked-guard"],
+        [id.applied]: [appliedAt.toISOString(), "daemon-apply-flip"],
+      },
+      "proposals[] carries the instant and the actor",
     );
+    assert.deepStrictEqual(
+      buildProvenanceById(body.actionable_proposals),
+      { [id.waiting]: [null, "daemon-cycle-parked-guard"] },
+      "the Awaiting approval feed carries them too",
+    );
+  } finally {
+    await prisma.$executeRaw`DELETE FROM core.autoagent_proposals WHERE target_agent = ${agent}`;
+    if (priorRegistryPath === undefined) {
+      delete process.env.AGENT_REGISTRY_PATH;
+    } else {
+      process.env.AGENT_REGISTRY_PATH = priorRegistryPath;
+    }
+    resetAgentRegistryCache();
   }
 });

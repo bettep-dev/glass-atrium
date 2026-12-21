@@ -94,8 +94,9 @@
   - It *decomposes* your intent into sub-tasks, *delegates* each one to a specialist, and *synthesizes* the results.
   - It holds the full context alone and keeps control at every delegation boundary.
 - The only work it does itself is a tiny fix where handing it off would cost more than the work, and it first tells you why in one line.
-  - Targets a hook blocks, so they are always delegated: sensitive files such as `.env`, credentials, and keys, and the harness's own hooks, rules, and scripts, each judged on the path as written and on its physical path
-  - Claude Code settings files are blocked for every agent, subagents included, because they decide which hooks run; you make those changes yourself.
+  - Targets a hook blocks on the Write and Edit tools, so they are always delegated: sensitive files such as `.env`, credentials, and keys, and the harness's own hooks, rules, and scripts, each judged on the path as written and on its physical path
+  - Claude Code settings files are blocked on those tools for every agent, subagents included, because they decide which hooks run; you make those changes yourself.
+  - A write made through Bash is not blocked by these hooks; `rules/glass-atrium/core-security.md` → **Harness integrity** lists the targets and the limits.
   - If the hook cannot judge a target path, the edit is blocked (fail closed).
 - The opposite model, the **Handoff Pattern** (agents transferring control directly among themselves), is **deliberately not supported** — and that is precisely the point.
 - **Delegation and recovery**
@@ -152,11 +153,10 @@
 - **Fleet of specialist agents** — routed by a capability registry (`agent-registry.json`) rather than by keyword (developers per stack, plus QA, planning · research · reporting, design, security, wiki, and meta).
 - **Layered rule system** — a global charter (`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), core cross-cutting rules (`rules/`), and per-scope rules (`scoped/`), bound together by an explicit compliance matrix.
   - The rules loaded in every session hold only the sentences every session needs; the detail lives in reference files read on demand.
-    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 79,126 UTF-16 units
-      - The largest share is the always-loaded rule `rules/glass-atrium/orchestrator-role.md` (66,061 → 775 units) — its body moved to the on-demand `skills/glass-atrium-ops-orchestrator-role.md`, leaving only a stub.
-    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,323 units), added by the SessionStart hook.
-    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,582 bytes
-  - A CI test (`scripts/test/startup-budget.bats`) keeps the always-loaded set under 145,000 UTF-16 units.
+    - Always-loaded set: the global charter + the `rules/glass-atrium/*.md` files without `paths:`.
+      - `rules/glass-atrium/orchestrator-role.md` is only a stub there — its body lives in the on-demand `skills/glass-atrium-ops-orchestrator-role.md`.
+    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`), added by the SessionStart hook.
+  - Every session starts with the always-loaded set, so it has a cap: a CI test (`scripts/test/startup-budget.bats`) keeps it within 145,000 UTF-16 units. The goal for the whole startup load is under 150,000 characters; the difference is room for text the test cannot see (the user's memory index, a user `CLAUDE.md`).
 - **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that check secrets, dangerous commands, budgets, and outcome records at every tool boundary. The dangerous-command filter is a heuristic safety net, not a security boundary.
 - **Self-improvement loop** — the autoagent daemon (`autoagent/`) is designed to turn accumulated outcome records and correction signals into agent-instruction patches.
   - It auto-applies only safe patches, keeps the original before each apply, and restores it if verification fails.
@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- This one line runs the latest release's `install.sh` as it was downloaded, relying on TLS and on GitHub alone for where it came from. To check the installer's origin first, download it and verify it as [Verifying a release](SECURITY.md#verifying-a-release) shows, then run it.
 - When the interactive menu opens, choose **Install**.
   - The menu entries are Install · Token Setup (issues only the headless OAuth token the daemons use) · Monitor (opens the dashboard in a browser) · Uninstall · Quit.
   - Once it finishes, the dependencies and daemons are configured and started automatically.

@@ -8,11 +8,6 @@
 // and fail-open to Prisma.empty on an empty registry (Prisma.join([]) would emit
 // a syntactically broken `IN ()`).
 //
-// buildAgentMembershipFilter is imported from routes/agents.js to prove the
-// re-export surface survives the relocation into agents/registry.ts (the symbol
-// physically moved but the route module still re-exports it). The bare-fragment
-// companion is imported from its canonical home, agents/registry.js.
-//
 // DB-free.
 //
 // Runner: npx tsx --test test/agents.membership-filter.unit.test.ts
@@ -21,8 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { Prisma } from "../src/generated/prisma/client.js";
-import { buildAgentMembershipFragment } from "../src/server/agents/registry.js";
-import { buildAgentMembershipFilter } from "../src/server/routes/agents.js";
+import { buildAgentMembershipFilter, buildAgentMembershipFragment } from "../src/server/agents/registry.js";
 
 test("buildAgentMembershipFilter: empty registry → Prisma.empty (fail-open, predicate skipped)", () => {
   const frag = buildAgentMembershipFilter([]);

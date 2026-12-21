@@ -1346,7 +1346,7 @@ class TestStoredRowsJudgment(_DeliveryCase):
         super().setUp()
         # the stage's instant: a day after the trials' commit, inside every stated horizon
         self.now = _CYCLE_2
-        clock = mock.patch.object(dc, "_get_utc_now", lambda: self.now)
+        clock = mock.patch.object(dc.clock, "_get_utc_now", lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 

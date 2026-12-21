@@ -8,6 +8,9 @@
 // assets/vendor/npm/<package>@<version>/<file name>. The sidecar is then rewritten with each copy's sha256, and
 // any directory under npm/ that no entry names is removed. Network is needed only here: the shell, the tests
 // and an install read the committed copies.
+//
+// Every entry is checked for its shape before anything is fetched, and each recursive delete first checks that its
+// target lies below the vendor root (or is the script's own work folder): vendor-assets-paths.mjs.
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -16,15 +19,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { WORK_DIR_PREFIX, assertEntryShape, getEntryDir, getPathBelow, getWorkDir } from "./vendor-assets-paths.mjs";
+
 const VENDOR_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public", "assets", "vendor", "npm");
 const SIDECAR = join(VENDOR_ROOT, "vendor-assets.json");
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-
-/** Served directory of one entry, relative to VENDOR_ROOT. */
-function getEntryDir(entry) {
-  return `${entry.package}@${entry.version}`;
-}
 
 function fetchTarball(entry, workDir) {
   const spec = `${entry.package}@${entry.version}`;
@@ -41,7 +41,7 @@ function fetchTarball(entry, workDir) {
 
 function copyEntry(entry, workDir) {
   const source = fetchTarball(entry, workDir);
-  const target = join(VENDOR_ROOT, getEntryDir(entry));
+  const target = getPathBelow(VENDOR_ROOT, join(VENDOR_ROOT, getEntryDir(entry)));
   rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
   const names = new Set();
@@ -62,7 +62,7 @@ function removeStale(kept, dir, prefix) {
     if (!prefix && dirent.name.startsWith("@")) {
       removeStale(kept, join(dir, dirent.name), `${rel}/`);
     } else if (!kept.has(rel)) {
-      rmSync(join(dir, dirent.name), { recursive: true });
+      rmSync(getPathBelow(VENDOR_ROOT, join(dir, dirent.name)), { recursive: true });
       console.log(`removed ${rel}`);
     }
   }
@@ -70,14 +70,16 @@ function removeStale(kept, dir, prefix) {
 
 function main() {
   const sidecar = JSON.parse(readFileSync(SIDECAR, "utf8"));
-  const workDir = mkdtempSync(join(tmpdir(), "vendor-assets-"));
+  // all entries first → a bad one stops the run before any fetch, copy or delete
+  for (const entry of sidecar.packages) assertEntryShape(entry);
+  const workDir = mkdtempSync(join(tmpdir(), WORK_DIR_PREFIX));
   try {
     for (const entry of sidecar.packages) {
       copyEntry(entry, workDir);
       console.log(`${getEntryDir(entry)}: ${Object.keys(entry.files).length} file(s)`);
     }
   } finally {
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(getWorkDir(workDir), { recursive: true, force: true });
   }
   removeStale(new Set(sidecar.packages.map(getEntryDir)), VENDOR_ROOT, "");
   writeFileSync(SIDECAR, `${JSON.stringify(sidecar, null, 2)}\n`);

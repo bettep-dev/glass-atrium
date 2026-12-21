@@ -19,13 +19,13 @@ const REJECT_BUCKET_LIFECYCLE = "lifecycle";
 const REJECT_BUCKET_INFRA = "infra";
 const REJECT_BUCKET_QUALITY = "quality";
 
-// Head of daemon_cycle.py's _SUPERSEDE_REASON, stamped on a prior-cycle pending row that
+// Head of daemon_cycle_parts/failure_classes.py's _SUPERSEDE_REASON, stamped on a prior-cycle pending row that
 // supersede_prior_pending_for_agent terminates. The tail carries the anchoring detail, so
 // the marker is a prefix match. The rationale, never the status, separates a supersede row
 // from other non-verdict rows, whether it carries 'rejected' or 'unadjudicated'.
 const SUPERSEDE_RATIONALE_LIKE = "superseded by fresher per-agent proposal%";
 
-// Head of daemon_cycle.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
+// Head of daemon_cycle_parts/failure_classes.py's _PARKED_PATTERN_REASON — apply guard's unjudged reject, lifecycle like a supersede
 const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 
 // The daemon's own apply gate (is_apply_eligible_haiku_status / the daemon-apply
@@ -35,8 +35,8 @@ const PARKED_PATTERN_RATIONALE_LIKE = "covering pattern parked before apply%";
 // of silently inflating the quality count.
 const HAIKU_OK_LIKE = "ok%";
 
-// Reject lifecycle split. Tier is omitted for the same reason as the prose-only-add
-// count above — the split is tier-independent.
+// Reject lifecycle split. Tier is omitted, as in prose-only-add.ts → fetchProseOnlyAddRows:
+// the split is tier-independent.
 //   - CASE order is the contract: a superseded or parked-pattern row carries
 //     haiku_status 'ok', so the lifecycle arms must precede the quality arm or the
 //     mechanical rows book as quality rejects (the defect).

@@ -48,6 +48,7 @@ from _pg_seal import seal_pg_reach  # noqa: E402 — anchors pinned above
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import proposal_reads
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
@@ -125,7 +126,7 @@ class FetchLandedProposalsTest(unittest.TestCase):
             return [(7, "label", _LANDED_DIFF), (8, None, None)]
 
         with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
-             mock.patch.object(dc, "_fetch_proposal_rows", _rows):
+             mock.patch.object(proposal_reads, "_fetch_proposal_rows", _rows):
             out = dc._fetch_landed_proposals(_AGENT, limit=3)
 
         self.assertIn("status::text = 'applied'", seen["sql"])
@@ -135,7 +136,7 @@ class FetchLandedProposalsTest(unittest.TestCase):
 
     def test_when_read_fails_then_none_propagates(self) -> None:
         with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
-             mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: None):
+             mock.patch.object(proposal_reads, "_fetch_proposal_rows", lambda *a, **k: None):
             self.assertIsNone(dc._fetch_landed_proposals(_AGENT))
 
 
@@ -197,7 +198,7 @@ class FetchPriorAttemptsTest(unittest.TestCase):
 
     def test_when_read_fails_then_none_propagates(self) -> None:
         with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
-             mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: None):
+             mock.patch.object(proposal_reads, "_fetch_proposal_rows", lambda *a, **k: None):
             self.assertIsNone(dc._fetch_prior_attempts(_AGENT))
 
     def test_rows_become_attempts_and_a_non_object_payload_reads_as_absent(self) -> None:
@@ -207,7 +208,7 @@ class FetchPriorAttemptsTest(unittest.TestCase):
             (8, None, "rejected", None, "not an object", ["not an object"]),
         ]
         with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), \
-             mock.patch.object(dc, "_fetch_proposal_rows", lambda *a, **k: rows):
+             mock.patch.object(proposal_reads, "_fetch_proposal_rows", lambda *a, **k: rows):
             out = dc._fetch_prior_attempts(_AGENT)
         self.assertEqual(
             out,

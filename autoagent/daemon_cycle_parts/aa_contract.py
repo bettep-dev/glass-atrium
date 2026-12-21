@@ -6,7 +6,7 @@ with the result payload they fill. The balance and delivery criteria, which read
 aa_criteria.py; the stages that read and write the ledger, and the engine criterion, stay in
 daemon_cycle.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only, so
+daemon_cycle.py re-exports every name here. Stdlib and sibling parts only, so
 it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
 environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
 that stays in daemon_cycle.py.
@@ -119,6 +119,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_outcome_dualwrite.py",
                 # what the evidence path sources, imports or runs
                 "hooks/lib/pipe-drain.sh",
+                "hooks/lib/project-env-drop.sh",
                 "hooks/lib/project-settings-guard.sh",
                 "hooks/lib/code-based-grader.sh",
                 "hooks/lib/review-flag-reasons.sh",
@@ -153,7 +154,7 @@ AA = SimpleNamespace(
     INSTALL=SimpleNamespace(
         CONFIG="config.toml",
         SECTION="[paths]",
-        ROOT_KEY=re.compile(r'\s*root\s*=\s*"?([^"#]*)'),
+        ROOT_KEY="root",
     ),
     RESTART_REASON=SimpleNamespace(
         CHANGED="fingerprint-changed", UNREADABLE="fingerprint-unreadable"
@@ -239,18 +240,44 @@ def _is_install_tree(root: Path) -> bool:
 def _get_config_root(config: Path) -> str | None:
     """[paths].root as scripts/lib/atrium-config.sh → atrium_toml_get reads it; None when the
     file or the key is absent or unreadable."""
+    return _read_toml_value(config, AA.INSTALL.SECTION, AA.INSTALL.ROOT_KEY)
+
+
+_TOML_BLANK = "[ \t\r\f\v]"
+
+
+def _read_toml_value(config: Path, table: str, key: str) -> str | None:
+    """One scalar from one config.toml table, or None when the file or the key is absent.
+
+    The grammar of scripts/lib/atrium-config.sh → atrium_toml_get, line for line: a table opens
+    at a line starting `[` and is compared with its whitespace removed, the first matching key in
+    the wanted table wins, a trailing `# comment` goes, and one pair of surrounding double quotes
+    is dropped.
+
+    There are three readers of this grammar and they stay three on purpose: the shell one, this
+    one, and hooks/lib/inject_chunk.py → read_toml_value, which runs isolated (`python3 -I -S`)
+    on every agent spawn and must not depend on a second file being there. This part in turn
+    takes nothing from hooks/. autoagent/test/test_toml_reader_parity.py reads one table of
+    config texts through all three and fails when any two disagree.
+    """
     try:
-        lines = config.read_text(encoding="utf-8").splitlines()
+        lines = config.read_text(encoding="utf-8").split("\n")
     except (OSError, ValueError):
         return None
-    section = ""
+    wanted = re.compile("^%s*%s%s*=" % (_TOML_BLANK, re.escape(key), _TOML_BLANK))
+    current = ""
     for line in lines:
-        if line.lstrip().startswith("["):
-            section = "".join(line.split())
-        elif section == AA.INSTALL.SECTION:
-            match = AA.INSTALL.ROOT_KEY.match(line)
-            if match is not None:
-                return match.group(1).strip()
+        if re.match("^%s*\\[" % _TOML_BLANK, line):
+            current = re.sub(_TOML_BLANK, "", line)
+        if current != table or not wanted.match(line):
+            continue
+        value = re.sub("^[^=]*=%s*" % _TOML_BLANK, "", line, count=1)
+        value = re.sub("%s*(#.*)?$" % _TOML_BLANK, "", value, count=1)
+        if value.startswith('"'):
+            value = value[1:]
+        if value.endswith('"'):
+            value = value[:-1]
+        return value
     return None
 
 

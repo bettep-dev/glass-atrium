@@ -23,7 +23,7 @@ const TYPE_SCALE_CSS = findNodes(renderScreen((ui.UI as { TypeScaleStyle: (props
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight from its CDN; these are the preflight rules the measured geometry depends on — the block svg
+// The app takes Tailwind preflight from its built stylesheet (styles/tailwind.css); these are the preflight rules the measured geometry depends on — the block svg
 // is the cause of the icon-over-label defect, so the fixture has to carry it for the test to mean anything.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; }
@@ -157,8 +157,10 @@ const COMPACT_ROWS = [
 
 // the page-header Refresh at rest and mid-read — a glyph button, the same square in both
 const REFRESH_STATES = [
-  { name: "at rest", id: "refresh-idle", markup: render(ui.RefreshButton, { onRefresh: () => {} }) },
-  { name: "refreshing", id: "refresh-busy", markup: render(ui.RefreshButton, { isBusy: true, hasRead: true, onRefresh: () => {} }) },
+  { name: "at rest", id: "refresh-idle", word: null, markup: render(ui.RefreshButton, { onRefresh: () => {} }) },
+  { name: "refreshing", id: "refresh-busy", word: "Refreshing…", markup: render(ui.RefreshButton, { isBusy: true, hasRead: true, onRefresh: () => {} }) },
+  // the first wave: busy before any read has landed
+  { name: "loading", id: "refresh-loading", word: "Loading…", markup: render(ui.RefreshButton, { isBusy: true, onRefresh: () => {} }) },
 ] as const;
 
 const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body style="margin: 0; padding: 24px;">
@@ -521,7 +523,7 @@ describe("the page-header Refresh is one glyph square in every state", () => {
   }
 
   test("the in-flight word hangs under the square, end-aligned on it, and leaves the line's height as it was", async () => {
-    const [idle, busy] = await Promise.all([REFRESH_STATES[0].id, REFRESH_STATES[1].id].map((id) => page.$eval(`#${id}`, (group) => {
+    const [idle, ...inFlight] = await Promise.all(REFRESH_STATES.map((state) => page.$eval(`#${state.id}`, (group) => {
       const word = group.querySelector(".refresh-busy")?.getBoundingClientRect();
       const button = group.querySelector("button")!.getBoundingClientRect();
       return {
@@ -533,10 +535,12 @@ describe("the page-header Refresh is one glyph square in every state", () => {
       };
     })));
     assert.equal(idle!.word, null, "no word at rest");
-    assert.equal(busy!.text, "Refreshing…");
-    assert.equal(busy!.height, idle!.height, "the group's line keeps its height");
-    assert.ok(Math.abs(busy!.word!.top - busy!.buttonBottom) < 0.5, `the word starts at ${busy!.word!.top}, the square ends at ${busy!.buttonBottom}`);
-    assert.ok(Math.abs(busy!.word!.right - busy!.buttonRight) < 0.5, `the word ends at ${busy!.word!.right}, the square at ${busy!.buttonRight}`);
-    assert.equal(busy!.word!.height, 16, "one line of the header → content gap");
+    assert.deepEqual(inFlight.map((busy) => busy.text), REFRESH_STATES.slice(1).map((state) => state.word));
+    for (const busy of inFlight) {
+      assert.equal(busy.height, idle!.height, `${busy.text}: the group's line keeps its height`);
+      assert.ok(Math.abs(busy.word!.top - busy.buttonBottom) < 0.5, `${busy.text}: the word starts at ${busy.word!.top}, the square ends at ${busy.buttonBottom}`);
+      assert.ok(Math.abs(busy.word!.right - busy.buttonRight) < 0.5, `${busy.text}: the word ends at ${busy.word!.right}, the square at ${busy.buttonRight}`);
+      assert.equal(busy.word!.height, 16, `${busy.text}: one line of the header → content gap`);
+    }
   });
 });

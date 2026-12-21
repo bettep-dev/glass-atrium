@@ -4,28 +4,28 @@
 # Every status writer stamps core.autoagent_proposals.reviewed_by from this release on, but the
 # unadjudicated backfill, which relabels status only and keeps the stored actor; nothing backfills
 # the actor of rows written before it. This section is the standing surface that would notice the
-# gap reopening. Registration kind B (report-only): its log line only, and AC5 asserts the warning
+# gap reopening. Registration kind B (report-only): its log line only, and the two-populations row asserts the warning
 # total does not move — a counted warning would be red on every established install forever, and
 # scoping it by id or date to go green is the workaround class this item exists to avoid.
 #
 # The report is a SPLIT, never a total: a row carrying a review instant with NO actor was stamped by
 # a writer that recorded WHEN but not WHO (the stale-drain class), while a row carrying NEITHER was
-# never stamped at all. Different causes, different repairs, so AC5 asserts both numbers survive and
-# AC6 asserts the SQL asks the two questions separately of the terminal set alone.
+# never stamped at all. Different causes, different repairs, so the two-populations row asserts both numbers survive and
+# the probe row asserts the SQL asks the two questions separately of the terminal set alone.
 #
 # The four no-read branches are kept apart for the reason §21 keeps its own apart: the documented
-# opt-out (AC1), the documented psql-less mode (AC2), a database that does not exist yet (AC3) and a
-# read this run could not make (AC4/AC7/AC9) are four different facts, and folding any into "0 rows"
+# opt-out, the documented psql-less mode, a database that does not exist yet and a
+# read this run could not make are four different facts, and folding any into "0 rows"
 # would report a database nobody read as clean. An unread state says `unread` rather than §21's
 # `undetermined`: two sections reporting one word for two different unread things is ambiguous to
 # an operator grepping the report, and §21's own rows are pinned against the whole output.
 #
 # NO DATABASE IS CONTACTED. Every psql invocation resolves to a recording stub placed ahead of PATH;
 # the stub reads the SQL from stdin, picks a canned answer per query kind and exits with a
-# per-scenario code. The row that needs psql ABSENT (AC2) runs against a PATH rebuilt as a symlink
+# per-scenario code. The row that needs psql ABSENT runs against a PATH rebuilt as a symlink
 # farm of the real one with psql omitted. GA_DB_NAME names a throwaway database so no live name is
 # ever spoken, and GA_MIGRATIONS_DIR points at an empty directory so §21 contributes a constant 0 to
-# the warning total and cannot move the comparand AC5 measures.
+# the warning total and cannot move the comparand the two-populations row measures.
 #
 # BATS GATING NOTE (measured, bats 1.13.0 both legs — bash is the variable, not bats): @test bodies run
 # under errexit, but a bare non-final `[[ ]]` / `(( ))` does NOT gate on macOS bash 3.2.57 — it DOES on
@@ -257,9 +257,9 @@ warn_total_of_output() {
   esac
 }
 
-# ── AC1 — branch 1: the documented opt-out reports and counts nothing ──────────────────────────
+# ── branch 1: the documented opt-out reports and counts nothing ──────────────────────────
 
-@test "AC1: GA_SKIP_DB_SETUP reports a skip note and reads no rows" {
+@test "GA_SKIP_DB_SETUP reports a skip note and reads no rows" {
   export GA_SKIP_DB_SETUP=1
   run_doctor_sandbox
   assert_output_has "proposal provenance check skipped (GA_SKIP_DB_SETUP set)" || return 1
@@ -271,9 +271,9 @@ warn_total_of_output() {
   }
 }
 
-# ── AC2 — branch 2: psql absent is a supported mode, not a finding ─────────────────────────────
+# ── branch 2: psql absent is a supported mode, not a finding ─────────────────────────────
 
-@test "AC2: no psql on PATH reports a skip note and reads no rows" {
+@test "no psql on PATH reports a skip note and reads no rows" {
   local nopsql
   nopsql="$(path_without_psql)"
   run_doctor_sandbox "${nopsql}"
@@ -286,9 +286,9 @@ warn_total_of_output() {
   }
 }
 
-# ── AC3 — branch 3: the database does not exist yet, which is not a provenance gap ─────────────
+# ── branch 3: the database does not exist yet, which is not a provenance gap ─────────────
 
-@test "AC3: an absent database reports no-rows-to-check, worded apart from an unreadable one" {
+@test "an absent database reports no-rows-to-check, worded apart from an unreadable one" {
   stub_out exists ''
   run_doctor_sandbox
   assert_output_has "no proposal rows to check for actor coverage" || return 1
@@ -301,9 +301,9 @@ warn_total_of_output() {
   return 0
 }
 
-# ── AC4 — branch 4: an unreachable server is unread, never a clean zero ───────────────────────
+# ── branch 4: an unreachable server is unread, never a clean zero ───────────────────────
 
-@test "AC4: a failed existence probe is reported unread and never reads as full coverage" {
+@test "a failed existence probe is reported unread and never reads as full coverage" {
   stub_rc exists 2
   run_doctor_sandbox
   assert_output_has "proposal actor coverage unread" || return 1
@@ -312,9 +312,9 @@ warn_total_of_output() {
   assert_output_lacks "no proposal rows to check" || return 1
 }
 
-# ── AC5 — the report: both populations survive, and kind B keeps the total still ───────────────
+# ── the report: both populations survive, and kind B keeps the total still ───────────────
 
-@test "AC5: the gap is reported as two populations and moves no warning total" {
+@test "the gap is reported as two populations and moves no warning total" {
   run_doctor_sandbox
   local green
   green="$(warn_total_of_output)" || return 1
@@ -345,9 +345,9 @@ warn_total_of_output() {
   assert_output_lacks "provenance-gap" || return 1
 }
 
-# ── AC6 — one population alone still names which one it is ─────────────────────────────────────
+# ── one population alone still names which one it is ─────────────────────────────────────
 
-@test "AC6: a gap in one population alone keeps the split, never a bare total" {
+@test "a gap in one population alone keeps the split, never a bare total" {
   provenance_counts 240 3 0
   run_doctor_sandbox
   assert_output_has "3 of 240 terminal row(s) name no actor" || return 1
@@ -361,9 +361,9 @@ warn_total_of_output() {
   assert_output_has "12 carry neither" || return 1
 }
 
-# ── AC7 — branch 5: a failed counts read is unread, worded apart from AC4 ─────────────────────
+# ── branch 5: a failed counts read is unread, worded apart from the existence-probe failure ─────────────────────
 
-@test "AC7: a failed counts read is reported unread and distinct from the existence-probe failure" {
+@test "a failed counts read is reported unread and distinct from the existence-probe failure" {
   stub_rc provenance 2
   run_doctor_sandbox
   assert_output_has "the terminal-row read against" || return 1
@@ -372,9 +372,9 @@ warn_total_of_output() {
   assert_output_lacks "name no actor" || return 1
 }
 
-# ── AC8 — the statement asks the two questions separately, of the terminal set alone ───────────
+# ── the statement asks the two questions separately, of the terminal set alone ───────────
 
-@test "AC8: the probe splits the two populations in one snapshot over terminal rows only" {
+@test "the probe splits the two populations in one snapshot over terminal rows only" {
   run_doctor_sandbox
   local sql
   sql="$(cat -- "${STUB_STATE}/calls.log")"
@@ -422,9 +422,9 @@ warn_total_of_output() {
   }
 }
 
-# ── AC9 — a read that answers something else is unread, never zero and never a crash ──────────
+# ── a read that answers something else is unread, never zero and never a crash ──────────
 
-@test "AC9: an answer that is not three counts is reported unread and never aborts the doctor" {
+@test "an answer that is not three counts is reported unread and never aborts the doctor" {
   local answer
   # A NOTICE riding on the row, a reply to a different question, and a short row: none of the three
   # answers THIS question, and arithmetic over any of them would abort the whole run.

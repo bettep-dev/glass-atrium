@@ -1,7 +1,8 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
   Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
-  installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
+  getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
+  setShellBridge,
 } from "./ui.js";
 import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
@@ -15,8 +16,7 @@ import { ScreenImprovement } from "./screens/improvement.js";
 import { ScreenWiki } from "./screens/wiki.js";
 import { ScreenArchitecture } from "./screens/architecture.js";
 import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
-import { ScreenQueue } from "./screens/queue.js";
-import { QueueNav } from "./screens/queue.js";
+import { ScreenQueue, QueueNav } from "./screens/queue.js";
 import { ScreenRemoteAccess } from "./screens/remote-access.js";
 
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
@@ -302,21 +302,20 @@ function agentsToNavBadges(agentsState) {
 	return { agents: { badge: String(unsafeCount), badgeTone, glyph, source: "breaker", title, description: title } };
 }
 
-// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation; a sandbox reading NAV hands in
-// a ui.js object without these three → they are skipped and the page counts as loopback
-installRemoteFetch?.(window);
+// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation
+installRemoteFetch(window);
 // the Mac's own page — a request refused for its page session renews it and is sent once more; the remote page has its device session instead
-installOwnerFetch?.(window);
-const IS_REMOTE_PAGE = isRemotePage?.(window.location) === true;
+installOwnerFetch(window);
+const IS_REMOTE_PAGE = isRemotePage(window.location);
 const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : NAV;
 // index.html's declaration (1280) → tablets and phones in landscape; a phone screen under 640 lays every route out at the device width
 const VIEWPORT_TAG = document.querySelector('meta[name="viewport"]');
 const DESKTOP_VIEWPORT = VIEWPORT_TAG?.getAttribute("content");
 
-// rewritten in place on boot and rotation (screens/queue.jsx → getPhoneViewport, the one phone declaration)
+// rewritten in place on boot and rotation (ui.jsx → getPhoneViewport, the one phone declaration)
 function setViewport() {
 	if (!VIEWPORT_TAG) return;
-	const content = QueueNav?.getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
+	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
 // red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
@@ -526,7 +525,7 @@ function App() {
 	);
 	// a background Queue tab shows what waits in its title (screens/queue.jsx → getQueueTitle)
 	useE(() => {
-		document.title = active === "queue" && QueueNav ? QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
+		document.title = active === "queue" ? QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
 	}, [active, queueCountState]);
 
 	// shared Refresh/Retry → the shell's coalesced harness read (ui.jsx → getHarnessRead)
@@ -580,7 +579,7 @@ function App() {
 
 	const Screen = Screens[active];
 	const activeNav = NAV_ITEMS.find((n) => n.id === active);
-	const queueBadges = QueueNav?.getQueueNavBadge(queueCountState) ?? {};
+	const queueBadges = QueueNav.getQueueNavBadge(queueCountState);
 
 	// min-h-[100dvh] — stops architecture (h-full) from doubling the parent height
 	// dvh — safe with the iOS Safari address-bar variable area (avoids vh jitter)
@@ -618,9 +617,8 @@ function App() {
 	);
 }
 
-// Two sections: theme (accent colour) + layout (density). null when a test loads this file without the panel
+// Two sections: theme (accent colour) + layout (density)
 function TweaksUI({ tweaks, setTweak }) {
-	if (!TweaksPanel) return null;
 	return (
 		<TweaksPanel title="Tweaks">
 			<TweakSection label="Theme">

@@ -3,7 +3,7 @@ binding the manifest ingest reads it by, and its pre-registered canary text. Eac
 trial and the rows handed in; a value that cannot be read is one WARN line and None. No PG access,
 no file I/O and no clock read lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """

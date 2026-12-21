@@ -16,6 +16,10 @@ IFS=$'\n\t'
 # hook kills is not.
 trap 'exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 _ga_chunk_lib="${BASH_SOURCE[0]%/*}/lib/inject-chunk.sh"
 _ga_chunk_fault="library unreadable"
 if [[ -r "${_ga_chunk_lib}" ]]; then

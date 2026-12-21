@@ -188,14 +188,6 @@ _BINDINGS = (
     ),
     Binding(
         "autoagent/daemon-cycle.sh",
-        "PYTHON_BIN",
-        '"${AUTOAGENT_PYTHON_BIN:-$(ga_python_bin)}"',
-        "python3",
-        "an interpreter override, or the resolver's answer (the install's pinned environment's "
-        "python3, else python3); never a repo file",
-    ),
-    Binding(
-        "autoagent/daemon-cycle.sh",
         "BACKFILL_LOCK_LIB",
         '"${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"',
         "scripts/lib/apply-lock.sh",
@@ -673,8 +665,12 @@ _ARGV_WORDS = frozenset({'"$@"', "$@", '"${@}"', "${@}"})
 _INTERPRETERS = frozenset({"bash", "sh", "zsh", "python", "python3"})
 # A start through the shared interpreter resolver (scripts/lib/ga-python.sh, and the hooks' lazy
 # wrapper of it) is a python3 start: the resolver prints the install's pinned environment's python3
-# or the bare name, never a repo file, and the script operand after it is the edge.
-_INTERPRETER_RESOLVER = re.compile(r'"?\$\((?:ga_python_bin|hook_python_bin)\)"?')
+# or the bare name, never a repo file, and the script operand after it is the edge. The autoagent
+# resolver in the same file prints the owner's interpreter override first (AUTOAGENT_PYTHON_BIN),
+# which is an interpreter too, not a repo file.
+_INTERPRETER_RESOLVER = re.compile(
+    r'"?\$\((?:ga_python_bin|ga_autoagent_python_bin|hook_python_bin)\)"?'
+)
 _SELF_DIR = re.compile(
     r'^"?\$\(\s*(?:cd\s+(?:-P\s+)?)?"?\$\(\s*dirname\s+"?\$\{?(?:BASH_SOURCE(?:\[0\])?|0)\}?"?\s*\)'
     r'(?P<tail>/[\w./-]*)?"?(?:\s*(?:>\s*/dev/null|2>&1))*\s*(?:&&\s*pwd(?:\s+-P)?\s*)?\)"?$'
@@ -1322,7 +1318,22 @@ class _PythonScope:
         self.path = path
         self.values: dict[str, list[ast.expr]] = {}
         self.loops: dict[str, ast.expr] = {}
+        # name → (the daemon_cycle part that defines it, its name there)
+        self.part_imports: dict[str, tuple[str, str]] = {}
+        # name → the daemon_cycle part imported whole under it (`from daemon_cycle_parts import X`)
+        self.part_modules: dict[str, str] = {}
         for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "daemon_cycle_parts":
+                for alias in node.names:
+                    self.part_modules[alias.asname or alias.name] = (
+                        f"autoagent/daemon_cycle_parts/{alias.name}.py"
+                    )
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                "daemon_cycle_parts."
+            ):
+                source = "autoagent/" + (node.module or "").replace(".", "/") + ".py"
+                for alias in node.names:
+                    self.part_imports[alias.asname or alias.name] = (source, alias.name)
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
@@ -1345,10 +1356,33 @@ class _PythonScope:
             }:
                 _USED_BINDINGS.add(binding)
                 return binding.value
-        if name in seen or not nodes:
+        if name in seen:
             return None
+        if not nodes:
+            return self._get_part_name(name, seen)
         values = {self.evaluate(node, seen | {name}) for node in nodes}
         return values.pop() if len(values) == 1 else None
+
+    def _get_part_name(self, name: str, seen: frozenset[str]) -> str | None:
+        """The value of a name this file only imports from a daemon_cycle part, read there."""
+        if name not in self.part_imports:
+            return None
+        source, original = self.part_imports[name]
+        return self._get_name_in_part(source, original, f"{self.path}::{name}", seen)
+
+    def _get_part_attribute(self, module: str, name: str, seen: frozenset[str]) -> str | None:
+        """The value of `module.name` where this file imports the part `module` whole."""
+        source = self.part_modules[module]
+        return self._get_name_in_part(source, name, f"{self.path}::{module}.{name}", seen)
+
+    @staticmethod
+    def _get_name_in_part(source: str, name: str, hop: str, seen: frozenset[str]) -> str | None:
+        # the part is another scope, where the name is an assignment: mark the hop by
+        # file, so that two parts importing each other still end
+        text = _read(source)
+        if text is None or hop in seen:
+            return None
+        return _PythonScope(source, ast.parse(text)).get_name(name, seen | {hop})
 
     def get_choices(self, node: ast.expr) -> list[ast.expr]:
         """The values a for-loop target takes over a literal tuple or list; else the node."""
@@ -1368,6 +1402,10 @@ class _PythonScope:
                 return self.get_name(name, seen)
             case ast.BinOp(left=left, op=ast.Div(), right=right):
                 return self._join(self.evaluate(left, seen), self.evaluate(right, seen))
+            case ast.Attribute(value=ast.Name(id=module), attr=name) if (
+                module in self.part_modules
+            ):
+                return self._get_part_attribute(module, name, seen)
             case ast.Attribute(value=inner, attr="parent"):
                 value = self.evaluate(inner, seen)
                 return None if value is None else _get_parent(value)
@@ -2050,6 +2088,65 @@ class HandoffShapeTest(unittest.TestCase):
 
                 self.assertEqual(_get_site_mismatches(used), expected)
 
+    def test_a_name_imported_from_a_part_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part's value",
+                "from daemon_cycle_parts.paths import HOME\nX = HOME / '.claude' / 'hooks'\n",
+                "~/.claude/hooks",
+            ),
+            (
+                "a name the part does not define",
+                "from daemon_cycle_parts.paths import NO_SUCH_NAME\nX = NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts.no_such_part import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+            (
+                "a name from any other module",
+                "from somewhere_else import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
+
+    def test_an_attribute_of_a_part_imported_whole_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part module's value",
+                "from daemon_cycle_parts import install_tree\n"
+                "X = install_tree._INSTALL_ROOT / 'autoagent' / 'daemon-apply.sh'\n",
+                "autoagent/daemon-apply.sh",
+            ),
+            (
+                "an attribute the part does not define",
+                "from daemon_cycle_parts import install_tree\nX = install_tree.NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts import no_such_part\nX = no_such_part.HOME / 'a'\n",
+                None,
+            ),
+            (
+                "an attribute of any other module",
+                "import somewhere_else\nX = somewhere_else.HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
+
     def test_every_value_a_python_child_environment_receives_is_an_edge(self) -> None:
         for name, text, expected in _PYTHON_HANDOFF_ROWS:
             with self.subTest(name):
@@ -2074,6 +2171,11 @@ _RESOLVER_START_ROWS = (
     (
         "a variable holding the resolver's answer",
         'PY="$(ga_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "a variable holding the autoagent resolver's answer",
+        'PY="$(ga_autoagent_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
         ["hooks/_pg-write.py"],
     ),
     (

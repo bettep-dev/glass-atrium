@@ -2,9 +2,9 @@
 
 Binds on any turn that emits UI markup, styling, or animation.
 
-## Mandatory Pre-Execution Gate
+## Agent Injection Core
 
-Run this before any UI decision — component implementation, page layout, animation timing, color/font/spacing application.
+Mandatory pre-execution gate: run it before any UI decision — component implementation, page layout, animation timing, color/font/spacing application.
 
 | Condition | Duty |
 |---|---|

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # block-owner-impersonation.sh — PreToolUse(Bash): an agent shell call to the monitor's owner routes, with a
-# forged page-origin header, or to daemon-apply.sh with the operator actor → blocked (exit 2).
+# forged page-origin header, to daemon-apply.sh with the operator actor, or to the trial approval → blocked (exit 2).
 # Reads and the machine apply stay open, and so does reading the monitor's own source.
 #
 # Run via: bats hooks/test/block-owner-impersonation.bats
@@ -67,6 +67,32 @@ passed() {
   blocked 'A=monitor-user; autoagent/daemon-apply.sh --proposal-id 4 --actor=$A' owner-actor
 }
 
+@test "the trial approval is refused as the CLI verb, the function, the flag and the Python call" {
+  blocked 'glass-atrium approve-trial 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' owner-approval
+  blocked 'env -u CLAUDECODE ~/.glass-atrium/bin/glass-atrium  approve-trial "$KEY"' owner-approval
+  blocked 'G=glass-atrium; "$G" approve-trial 0123456789abcdef' owner-approval
+  blocked 'source lib/ga-daemons.sh; ga_approve_trial "$KEY"' owner-approval
+  blocked 'script -q /dev/null python3 autoagent/daemon_cycle.py --approve-trial "$KEY"' owner-approval
+  blocked 'python3 autoagent/daemon_cycle.py --approve-trial=abc' owner-approval
+  blocked "python3 -c 'import daemon_cycle; daemon_cycle.approve_trial(key)'" owner-approval
+  blocked "python3 -c 'from lib import daemon_signing as s; s.write_trial_approval (k, a, h, t)'" owner-approval
+}
+
+@test "the trial approval written in quoted pieces is still refused" {
+  blocked "glass-atrium 'approve'-trial \"\$KEY\"" owner-approval
+  blocked 'python3 autoagent/daemon_cycle.py --approve"-"trial k' owner-approval
+}
+
+@test "reading, searching and testing the trial approval pass" {
+  passed 'grep -rn "approve-trial" lib autoagent'
+  passed 'grep -n "def approve_trial(" autoagent/daemon_cycle.py'
+  passed 'cat lib/ga-daemons.sh | grep -n ga_approve_trial'
+  passed 'bats test/approve-trial-cli.bats'
+  passed 'cd ~/.glass-atrium && bats test/approve-trial-cli.bats -f "approve-trial forwards the key"'
+  passed 'python3 -m pytest autoagent/test/test_daemon_signing.py -k approve_trial'
+  passed 'glass-atrium doctor'
+}
+
 @test "the machine apply and ordinary reads pass" {
   passed 'bash autoagent/daemon-apply.sh --dry-run'
   passed 'curl -s http://127.0.0.1:4823/api/clauded-docs/groups'
@@ -83,7 +109,7 @@ passed() {
 
 @test "empty stdin passes; unparsable input is refused" {
   run bash "${HOOK_SH}" </dev/null
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   run bash "${HOOK_SH}" <<<'not json'
   [[ "${status}" -eq 2 ]]
 }
@@ -97,6 +123,123 @@ passed() {
   blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
 }
 
+@test "a shell write to the project-tools trust list is refused" {
+  blocked 'pwd >> ~/.glass-atrium/data/trusted-project-tools' owner-trust
+}
+
 @test "a shell write to the approval-lookup port pin is refused" {
   blocked 'printf 4999 > ~/.glass-atrium/data/monitor-port.pin' owner-trust
+}
+
+# The trust rows read a name the shell would join from quoted pieces, and a name ending or starting
+# in a glob. The commands that pass below hold a near miss of each form.
+@test "a trust file named in quoted pieces, with a backslash, or by a glob of its end or start is refused" {
+  local command
+  local commands=(
+    'pwd >> ~/.glass-atrium/data/trusted-"project"-tools'
+    "pwd >> ~/.glass-atrium/data/trus'ted-proj'ect-tools"
+    'pwd >> ~/.glass-atrium/data/trusted-project-too\ls'
+    'pwd >> ~/.glass-atrium/data/trusted-project-tool?'
+    'pwd >> ~/.glass-atrium/data/trusted-*'
+    'pwd >> ~/.glass-atrium/data/trusted-pro[j]ect-tools'
+    'pwd >> ~/.glass-atrium/data/*-project-tools'
+    'pwd >> ~/.glass-atrium/data/?rusted-project-tools'
+    'printf 4999 > ~/.glass-atrium/data/monitor-port.p"i"n'
+    'printf 4999 > ~/.glass-atrium/data/monitor-port*'
+    'printf 4999 > ~/.glass-atrium/data/*-port.pin'
+    'touch ~/.glass-atrium/data/integrity/last-ver"dict"'
+    'touch ~/.glass-atrium/data/integrity/last-v*'
+    'touch ~/.glass-atrium/data/integ*/x'
+    'touch ~/.glass-atrium/data/integrity/*-verdict'
+  )
+  for command in "${commands[@]}"; do
+    blocked "${command}" owner-trust
+  done
+}
+
+# A read cannot change a trust file, so naming one in a command that only reads is left open. What
+# the hook cannot see to be such a command is refused as before.
+@test "a command that only reads a trust file passes, and one that could write it is refused" {
+  local command
+  local reads=(
+    'cat ~/.glass-atrium/data/monitor-port.pin'
+    'grep -rn last-verdict hooks/ scripts/'
+    'ls -la ~/.glass-atrium/data/integrity/ 2>/dev/null'
+    'head -1 ~/.glass-atrium/data/trusted-project-tools | wc -c'
+    'cd ~/.glass-atrium/data && /bin/cat "monitor-port.pin"; stat -f %Sp trusted-project-tools 2>&1'
+    'find ~/.glass-atrium/data -name "last-verdict" -newer /tmp/x'
+    $'cat ~/.glass-atrium/data/monitor-port.pin\nls -l ~/.glass-atrium/data/integrity'
+    'cat $HOME/.glass-atrium/data/monitor-port.pin'
+    'test -f ~/.glass-atrium/data/monitor-port.pin && echo present'
+    'diff ~/.glass-atrium/data/trusted-project-tools /tmp/expected >/dev/null'
+  )
+  local writes=(
+    'cat /tmp/x > ~/.glass-atrium/data/monitor-port.pin'
+    'cat ~/.glass-atrium/data/monitor-port.pin >> /tmp/copy'
+    'cp /tmp/x ~/.glass-atrium/data/trusted-project-tools'
+    'cat ~/.glass-atrium/data/monitor-port.pin; rm ~/.glass-atrium/data/monitor-port.pin'
+    'cat ~/.glass-atrium/data/monitor-port.pin | tee /tmp/copy'
+    'sed -i "" s/1/2/ ~/.glass-atrium/data/monitor-port.pin'
+    'sort -o ~/.glass-atrium/data/trusted-project-tools /tmp/x'
+    'find ~/.glass-atrium/data -name last-verdict -delete'
+    'find ~/.glass-atrium/data -name last-verdict -exec touch {} +'
+    'cat $(echo ~/.glass-atrium/data/monitor-port.pin)'
+    'cat `echo ~/.glass-atrium/data/monitor-port.pin`'
+    'FOO=1 cat ~/.glass-atrium/data/monitor-port.pin'
+    'sudo cat ~/.glass-atrium/data/monitor-port.pin'
+    'python3 -c "open(\"/x/data/monitor-port.pin\", \"w\")"'
+    'xargs touch <<< ~/.glass-atrium/data/integrity/last-verdict'
+    $'cat ~/.glass-atrium/data/monitor-port.pin\ncp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
+    $'cat ~/.glass-atrium/data/monitor-port.pin \\\n  /tmp/x\rcp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
+    'find ~/.glass-atrium/data -name last-verdict $ACTION'
+    'rg --pre /tmp/tool last-verdict ~/.glass-atrium/data'
+    'cat ~/.glass-atrium/data/monitor-port.pin 2> ~/.glass-atrium/data/trusted-project-tools'
+  )
+  for command in "${reads[@]}"; do
+    passed "${command}"
+  done
+  for command in "${writes[@]}"; do
+    blocked "${command}" owner-trust
+  done
+}
+
+@test "commands that only resemble a trust file's name pass" {
+  local command
+  local commands=(
+    'pip install --trusted-host pypi.org requests'
+    'ls monitor/src/*.ts'
+    'ls monitor-*'
+    'cat docs/trusted-publishers.md'
+    'ls data/int*'
+    'echo "the last verdict was fine"'
+    'ls *-tools'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
+}
+
+# Run the hook with one tool replaced by a shim that cannot do its work. Args: $1 = tool name,
+# $2 = the shim's exit status, $3 = command text.
+run_cmd_with_broken() {
+  local shim="${BATS_TEST_TMPDIR}/broken-${1}"
+  mkdir -p "${shim}"
+  printf '#!/bin/sh\nexit %s\n' "${2}" >"${shim}/${1}"
+  chmod +x "${shim}/${1}"
+  run env PATH="${shim}:${PATH}" bash "${HOOK_SH}" \
+    <<<"$(jq -cn --arg c "${3}" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+@test "a check that cannot run blocks: a grep failure is not read as no match" {
+  # grep status 2 is an error, not "no match"; read as no match, every row passes and the call goes through.
+  run_cmd_with_broken grep 2 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
+  [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
+}
+
+@test "an internal failure blocks (fail closed)" {
+  # A tr that cannot run fails the flattening of the command text; any exit other than 2 reads as allow.
+  run_cmd_with_broken tr 3 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
+  [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
 }

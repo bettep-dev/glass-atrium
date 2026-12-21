@@ -765,7 +765,7 @@ class CheckPatternPowerTest(_StageFixture):
         for name, instant in rows:
             with (
                 self.subTest(name),
-                mock.patch.object(dc, "_get_utc_now", lambda at=instant: at),
+                mock.patch.object(dc.clock, "_get_utc_now", lambda at=instant: at),
             ):
                 counts, _ = self._check([_pattern(_AGENT.PASSING, 1)])
                 self.assertEqual(sum(counts.values()), 0)
@@ -850,7 +850,7 @@ class TrialDesignImportFailureTest(unittest.TestCase):
             "sys.path[:0] = sys.argv[1:]",
             "sys.modules['trial_design'] = None",
             "import daemon_cycle as dc",
-            "print(isinstance(dc._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
+            "print(isinstance(dc.lib_access._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
         )
     )
 

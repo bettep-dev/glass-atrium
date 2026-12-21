@@ -94,8 +94,9 @@
   - 사용자의 의도를 하위 작업으로 *분해*하고, 전문 에이전트에게 *위임*하고, 결과를 *종합*합니다.
   - 전체 맥락을 혼자 쥔 채, 모든 위임 경계에서 제어권을 유지합니다.
 - 직접 하는 일은 넘기는 비용이 일보다 큰 아주 작은 수정뿐이며, 먼저 사용자에게 한 줄로 이유를 알립니다.
-  - 훅이 막아 계속 위임되는 대상: `.env`·자격 증명·키 같은 민감 파일, 그리고 하네스 자체의 훅·규칙·스크립트. 각각 적힌 경로와 실제 경로 양쪽으로 판단합니다.
-  - Claude Code 설정 파일은 어떤 훅이 실행될지를 정하므로 서브에이전트를 포함한 모든 에이전트에게 막혀 있습니다. 이 변경은 사용자가 직접 합니다.
+  - 훅이 Write·Edit 도구에서 막아 계속 위임되는 대상: `.env`·자격 증명·키 같은 민감 파일, 그리고 하네스 자체의 훅·규칙·스크립트. 각각 적힌 경로와 실제 경로 양쪽으로 판단합니다.
+  - Claude Code 설정 파일은 어떤 훅이 실행될지를 정하므로 서브에이전트를 포함한 모든 에이전트에게 이 도구들에서 막혀 있습니다. 이 변경은 사용자가 직접 합니다.
+  - Bash로 하는 쓰기는 이 훅들이 막지 않습니다. 대상과 한계는 `rules/glass-atrium/core-security.md` → **Harness integrity**에 정리되어 있습니다.
   - 훅이 대상 경로를 판단하지 못하면 수정을 막습니다(fail closed).
 - 반대편 모델인 **Handoff Pattern(에이전트끼리 제어권을 직접 주고받는 방식)** 은 **의도적으로 지원하지 않습니다** — 바로 그 점이 핵심입니다.
 - **위임과 복구**
@@ -152,11 +153,10 @@
 - **전문 에이전트 부대** — 키워드가 아니라 역량 레지스트리(`agent-registry.json`)로 라우팅됩니다(스택별 개발자에 QA, 기획·리서치·리포트, 디자인, 보안, 위키, 메타까지).
 - **계층화된 규칙 시스템** — 전역 헌장(`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), 핵심 횡단 규칙(`rules/`), 범위별 규칙(`scoped/`)을 명시적인 컴플라이언스 매트릭스로 묶습니다.
   - 매 세션 상시 로드되는 규칙에는 매 세션 필요한 문장만 두고, 세부는 필요할 때 읽는 참조 파일에 둡니다.
-    - 상시 로드 세트(전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`, 8개 파일): 156,912 → 79,126 UTF-16 단위
-      - 가장 큰 몫은 상시 로드 규칙 `rules/glass-atrium/orchestrator-role.md`(66,061 → 775 단위)입니다 — 본문을 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 로 옮기고 스텁만 남겼습니다.
-    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`, 7,323 단위)를 더 받습니다.
-    - 필요할 때 읽는 오케스트레이터 스킬(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 101,582 바이트
-  - CI 테스트(`scripts/test/startup-budget.bats`)가 상시 로드 세트를 145,000 UTF-16 단위 아래로 지킵니다.
+    - 상시 로드 세트: 전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`.
+      - `rules/glass-atrium/orchestrator-role.md` 는 여기에 스텁만 있습니다 — 본문은 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 에 있습니다.
+    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`)를 더 받습니다.
+  - 상시 로드 세트는 모든 세션이 시작할 때 싣기 때문에 상한을 둡니다: CI 테스트(`scripts/test/startup-budget.bats`)가 이 세트를 145,000 UTF-16 단위 이내로 지킵니다. 시작 시 로드 전체의 목표는 150,000자 미만이고, 그 차이는 테스트가 볼 수 없는 텍스트(사용자 메모리 인덱스, 사용자 `CLAUDE.md`)를 위한 여유입니다.
 - **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 검사하는 훅 스크립트 모음(`hooks/`). 위험 명령 필터는 휴리스틱 안전망이며 보안 경계가 아닙니다.
 - **자기개선 루프** — autoagent 데몬(`autoagent/`)이 쌓인 결과 기록과 교정 신호를 에이전트 지침 패치로 바꾸도록 설계되었습니다.
   - 안전한 패치만 자동 적용하고, 적용 전 원본을 보관해 두었다가 검증에 실패하면 되돌립니다.
@@ -277,6 +277,7 @@
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 이 한 줄은 최신 릴리스의 `install.sh` 를 내려받은 그대로 실행하며, 그 출처는 TLS 와 GitHub 만으로 믿습니다. 설치 스크립트의 출처를 먼저 확인하려면 [Verifying a release](SECURITY.md#verifying-a-release) 에 나온 대로 내려받아 검증한 뒤 실행하세요.
 - 대화형 메뉴가 열리면 **Install** 을 선택하세요.
   - 메뉴 항목은 Install · Token Setup(데몬이 쓸 헤드리스 OAuth 토큰만 발급) · Monitor(브라우저로 대시보드 열기) · Uninstall · Quit 입니다.
   - 설치가 끝나면 의존성과 데몬이 자동으로 설정·실행됩니다.

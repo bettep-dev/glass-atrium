@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { LOOPBACK_PAGE_UI } from "./lib/app-shell-names.js";
 import {
   collectText,
   createReactStub,
@@ -421,8 +422,8 @@ test("every in-screen hash link resolves to a hash-router screen id", async () =
   const { readFile } = await import("node:fs/promises");
   const screenSource = await readFile(AGENTS_SRC, "utf8");
   const app = await loadScreenModule(resolve(__dirname, "../public/src/app.jsx"), {
-    // the shell imports from ui.js and the health model; this read needs none of their names, so an empty object answers each import
-    UI: {},
+    // the shell imports from ui.js and the health model; this read needs only the three ui.js calls it makes at load
+    UI: LOOPBACK_PAGE_UI,
     HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },
@@ -2274,15 +2275,15 @@ describe("the drawer's breakage block states Failed, Blocked and Rate once each,
 
 describe("the Agents empty and count lines use the designer's words", () => {
   const ready = (data: unknown) => ({ status: "ready", data, error: null });
-  test("no pair at or below the cut reads as the empty state: the cut as its title, one sentence under it", async () => {
+  test("no pair at or below the cut reads as the empty state: the cut as its title, no sentence repeating it", async () => {
     const tree = await renderComponent("TopNFailingAgentsBody", { state: ready({ rows: [] }), days: 30, pairs: [], onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No pair at or below 95%", "Every pair is above that rate."]]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No pair at or below 95%", undefined]]);
     assert.equal(findAtoms(tree, "Badge").length, 0, "no ok badge");
   });
 
-  test("no review flag rows reads as No review flags over one sentence", async () => {
+  test("no review flag rows reads as No review flags, with no sentence repeating it", async () => {
     const tree = await renderComponent("QualityHealthTimeline", { state: ready({ rows: [] }), onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No review flags", "No agent is flagged for review."]]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No review flags", undefined]]);
   });
 
   test("the ledger sub counts agents, never calls the whole fleet active", async () => {

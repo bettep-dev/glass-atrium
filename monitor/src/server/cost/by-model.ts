@@ -9,7 +9,7 @@ import type { CostByModelRow } from "../types/cost.js";
 // parse_error=false) on every Stop-hook turn that fired with no LLM call
 // (tool-only / multi-fire turns) — by-design, NOT a parse defect. The model
 // attribution metric MUST exclude these so the rate reflects real LLM-call
-// cost only; folding them into 'unknown' deflated attribution 91%→37%.
+// cost only; folded into 'unknown' they would count as unattributed LLM calls.
 // IS DISTINCT FROM (not <>) keeps NULL-stop_reason legacy parse_error rows in
 // the denominator — those are real unattributed events, unlike the zero-rows.
 const SESSION_TRACKING_STOP_REASON = "no_assistant_in_turn";

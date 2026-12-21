@@ -1,19 +1,19 @@
 #!/usr/bin/env bats
 # deps-preflight-noninteractive.bats — falsifiable coverage for the bare-Mac dependency
-# preflight, spanning the original NON-INTERACTIVE fix (D1/D2/D3) AND the boxed-panel UX
+# preflight, spanning the NON-INTERACTIVE fix (three defects, below) AND the boxed-panel UX
 # restructure (the Install preflight now mirrors the Uninstall/Token/Monitor work-box
 # pattern in the interactive menu, while the passthrough/CLI path keeps scrolling).
 #
 # ORIGINAL non-interactive defects:
-#   D1  Homebrew 6.x DEFAULT ASK MODE (`brew install` [Y/n]) hangs against the raw-mode
+#   -   Homebrew 6.x DEFAULT ASK MODE (`brew install` [Y/n]) hangs against the raw-mode
 #       TUI. Fix = export HOMEBREW_NO_ASK=1 (NOT NONINTERACTIVE, which does not govern ask
 #       mode) in the consented preflight block; ga_cmd_brew_batch stays a clean formula
 #       list (no --no-ask flag threaded into the builder).
-#   D2  ga_cmd_homebrew_install emitted a `/bin/bash -c "$(curl …)"` STRING that the entry
+#   -   ga_cmd_homebrew_install emitted a `/bin/bash -c "$(curl …)"` STRING that the entry
 #       point's word-split argv runner cannot expand — the installer never ran. Fix = emit
 #       the single function token `ga_homebrew_install`, run in-process (curl|bash lives in
 #       the function), mirroring ga_claude_install.
-#   D3  The Homebrew installer step has a LIVE sudo prompt that must stay visible, so it is
+#   -   The Homebrew installer step has a LIVE sudo prompt that must stay visible, so it is
 #       EXCLUDED from any framed/panel capture path.
 #
 # BOXED-PANEL restructure contract (the NEW surface this suite pins):
@@ -30,10 +30,10 @@
 #     function tokens with a background+poll+kill hang guard (install-hang fix).
 #   * The passthrough path RETAINS the framed runner (preflight_run_or_bail_framed,
 #     function-local RENDER_MODE=install) + scrolling preflight_line/preflight_run_cmd.
-#   * preflight_panel_step derives STEP_LABEL_ACTIVE_CUR from its ACTIVE arg, else the resolved label; G7 drives the boxed fakechat setup live: marketplace add (slow-clone ACTIVE label) + plugin install both run as panel steps, never through the scroll runner.
-#   * G3 python pip --user stays framed; on a PEP-668 failure the --break-system-packages retry
+#   * preflight_panel_step derives STEP_LABEL_ACTIVE_CUR from its ACTIVE arg, else the resolved label; the fakechat group drives the boxed fakechat setup live: marketplace add (slow-clone ACTIVE label) + plugin install both run as panel steps, never through the scroll runner.
+#   * the python group's pip --user stays framed; on a PEP-668 failure the --break-system-packages retry
 #     AUTO-runs (no typed consent, no bracket) with a VISIBLE override log, non-fatal on retry-fail.
-#   * G8 sqlite is FTS5-CAPABILITY-gated (brew sqlite added only when system sqlite3 lacks
+#   * the sqlite group is gated on FTS5 capability (brew sqlite added only when system sqlite3 lacks
 #     the FTS5 module), NOT bare-presence-gated.
 #
 # Run via: bats test/deps-preflight-noninteractive.bats
@@ -43,6 +43,8 @@
 # effects) — sourced directly; detect probes are stubbed so no real machine state is read.
 # No TUI / TTY / real brew/pip/claude is ever driven. The one env-delivery test uses a
 # PATH-stubbed brew.
+
+bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 DEPS_SH="${GA}/lib/ga-deps.sh"
@@ -73,30 +75,52 @@ teardown() {
 
 # === D2 — ga_cmd_homebrew_install emits the in-process function token ===============
 
-@test "D2: ga_cmd_homebrew_install emits exactly the function token ga_homebrew_install" {
+@test "ga_cmd_homebrew_install emits exactly the function token ga_homebrew_install" {
   run ga_cmd_homebrew_install
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == "ga_homebrew_install" ]]
 }
 
-@test "D2: ga_homebrew_install is a defined function after sourcing (run in-process)" {
+@test "ga_homebrew_install is a defined function after sourcing (run in-process)" {
   declare -F ga_homebrew_install
 }
 
-@test "D2: ga_homebrew_install body runs the official curl|bash Homebrew installer" {
+@test "ga_homebrew_install body runs the official curl|bash Homebrew installer" {
   local body
   body="$(declare -f ga_homebrew_install)"
   # real in-process execution: the script is fetched in THIS shell, then run with /bin/bash -c.
-  # The installer URL is pinned here as the one assertion repo-wide — swapping the host in
-  # ga-deps.sh must red here.
-  [[ "${GA_HOMEBREW_INSTALL_URL}" == 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh' ]] || return 1
   [[ "${body}" == *'/bin/bash -c'* ]] || return 1
   [[ "${body}" == *'curl -fsSL "${GA_HOMEBREW_INSTALL_URL}"'* ]] || return 1
 }
 
+@test "the Homebrew installer source is one commit of Homebrew/install and its sha256, not the moving HEAD" {
+  # The host, the repository and the pin are asserted here as the one place repo-wide —
+  # swapping any of them in ga-deps.sh must red here.
+  [[ "${GA_HOMEBREW_INSTALL_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_SHA256}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_URL}" == "https://raw.githubusercontent.com/Homebrew/install/${GA_HOMEBREW_INSTALL_COMMIT}/install.sh" ]] || return 1
+  [[ "${GA_HOMEBREW_INSTALL_URL}" != *'/HEAD/'* ]] || return 1
+}
+
+@test "installer sources: a value from the environment is overwritten, and nothing moves them afterwards" {
+  local name out
+  out="$(env GA_HOMEBREW_INSTALL_URL=https://example.invalid/a GA_HOMEBREW_INSTALL_SHA256=0 \
+    GA_HOMEBREW_INSTALL_COMMIT=0 GA_CLAUDE_INSTALL_URL=https://example.invalid/b \
+    bash -c 'source "$1"; source "$1"
+      printf "%s\n" "${GA_HOMEBREW_INSTALL_URL}" "${GA_HOMEBREW_INSTALL_SHA256}" "${GA_HOMEBREW_INSTALL_COMMIT}" "${GA_CLAUDE_INSTALL_URL}"' _ "${DEPS_SH}")"
+  [[ "${out}" == "${GA_HOMEBREW_INSTALL_URL}"$'\n'"${GA_HOMEBREW_INSTALL_SHA256}"$'\n'"${GA_HOMEBREW_INSTALL_COMMIT}"$'\n'"${GA_CLAUDE_INSTALL_URL}" ]] || {
+    printf 'after two sources with the names set in the environment:\n%s\n' "${out}" >&2
+    return 1
+  }
+  for name in GA_HOMEBREW_INSTALL_URL GA_HOMEBREW_INSTALL_SHA256 GA_HOMEBREW_INSTALL_COMMIT GA_CLAUDE_INSTALL_URL; do
+    run bash -c 'source "$1"; eval "$2=moved" 2>/dev/null; printf "%s\n" "${!2}"' _ "${DEPS_SH}" "${name}"
+    [[ "${output}" != *moved* ]] || { printf '%s was moved after the source\n' "${name}" >&2; return 1; }
+  done
+}
+
 # A PATH-stub directory with a recording curl/sh/npm; each appends its argv to CALLS.
-# STUB_SH_RC / STUB_NPM_RC set the exit status; curl prints a tiny script unless
-# STUB_CURL_EMPTY is set, and exits STUB_CURL_RC.
+# STUB_SH_RC / STUB_NPM_RC set the exit status; curl prints the file STUB_CURL_FILE names, else a
+# tiny script unless STUB_CURL_EMPTY is set, and exits STUB_CURL_RC.
 installer_stubs() {
   local bin="${SANDBOX}/bin"
   mkdir -p "${bin}"
@@ -115,14 +139,18 @@ STUB
   cat >"${bin}/curl" <<STUB
 #!/bin/bash
 printf 'curl %s\\n' "\$*" >>"${CALLS}"
-[[ -n "\${STUB_CURL_EMPTY:-}" ]] || printf 'echo ran-installer\\n'
+if [[ -n "\${STUB_CURL_FILE:-}" ]]; then
+  cat -- "\${STUB_CURL_FILE}"
+elif [[ -z "\${STUB_CURL_EMPTY:-}" ]]; then
+  printf 'echo ran-installer\\n'
+fi
 exit "\${STUB_CURL_RC:-0}"
 STUB
   chmod +x "${bin}/sh" "${bin}/npm" "${bin}/curl"
   PATH="${bin}:${PATH}"
 }
 
-@test "D2: ga_homebrew_install names its source first and fails when the download fails" {
+@test "ga_homebrew_install names its source first and fails when the download fails" {
   installer_stubs
   local rc=0
   STUB_CURL_RC=22 ga_homebrew_install 2>"${SANDBOX}/err" || rc=$?
@@ -131,12 +159,89 @@ STUB
   grep -qF 'download failed' "${SANDBOX}/err" || return 1
 }
 
-@test "D2: ga_homebrew_install fails on an empty download instead of running an empty script" {
+@test "ga_homebrew_install fails on an empty download instead of running an empty script" {
   installer_stubs
   local rc=0
   STUB_CURL_EMPTY=1 ga_homebrew_install 2>"${SANDBOX}/err" || rc=$?
   [[ "${rc}" -eq 1 ]] || return 1
   grep -qF 'download was empty' "${SANDBOX}/err" || return 1
+}
+
+# served_installer TEXT… — write a script for the curl stub to serve; it leaves a mark when run.
+served_installer() {
+  SERVED="${SANDBOX}/served-install.sh"
+  RAN_MARK="${SANDBOX}/installer-ran"
+  printf '%s\n' "$@" >"${SERVED}"
+}
+
+# digest_of FILE — the sha256 of a file, by the tool this machine has (the test's own reading,
+# not the function under test).
+digest_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi
+}
+
+# run_homebrew_install_with_pin SHA256 — the function under test in a fresh shell whose recorded
+# digest is SHA256. The constant is readonly and set where the file is sourced, so the row sources
+# a copy of the lib in which that one assignment carries the row's value (and the libs it loads
+# from beside itself). PIN_ROW_PATH, when set, is the PATH of that shell alone.
+run_homebrew_install_with_pin() {
+  local root="${SANDBOX}/pinned-root" repo="${DEPS_SH%/lib/*}" changed
+  mkdir -p "${root}/lib" "${root}/scripts/lib"
+  cp "${repo}/scripts/lib/ga-python.sh" "${repo}/scripts/lib/path-guard.sh" "${root}/scripts/lib/"
+  sed "s/^  GA_HOMEBREW_INSTALL_SHA256=.*/  GA_HOMEBREW_INSTALL_SHA256=\"$1\"/" "${DEPS_SH}" >"${root}/lib/ga-deps.sh"
+  changed="$(diff "${DEPS_SH}" "${root}/lib/ga-deps.sh" | grep -c '^>' || true)"
+  [[ "${changed}" -le 1 ]] || { echo "the copy differs from the lib by more than the one assignment" >&2; return 1; }
+  STUB_CURL_FILE="${SERVED}" run --separate-stderr env PATH="${PIN_ROW_PATH:-${PATH}}" /bin/bash -c '
+    source "$1"
+    [[ "${GA_HOMEBREW_INSTALL_SHA256}" == "$2" ]] || { echo "the pin was not set for this row" >&2; exit 97; }
+    ga_homebrew_install
+  ' _ "${root}/lib/ga-deps.sh" "$1"
+}
+
+@test "ga_homebrew_install runs a download whose sha256 is the recorded one, last newline included" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'" '' ''
+  run_homebrew_install_with_pin "$(digest_of "${SERVED}")"
+  [[ "${status}" -eq 0 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ -e "${RAN_MARK}" ]] || { echo "the checked installer did not run" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run a download with another sha256, and names both digests" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded="${GA_HOMEBREW_INSTALL_SHA256}" served
+  served="$(digest_of "${SERVED}")"
+  [[ "${served}" != "${recorded}" ]] || return 1
+  run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an installer with another digest ran" >&2; return 1; }
+  [[ "${stderr}" == *"Homebrew installer not run"*"${served}"*"${recorded}"* ]] || { printf '%s\n' "${stderr}" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run a download that differs from the recorded one by its last newline alone" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded
+  recorded="$(digest_of "${SERVED}")"
+  printf '\n' >>"${SERVED}"
+  run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an installer with another digest ran" >&2; return 1; }
+}
+
+@test "ga_homebrew_install does not run the download on a machine with no sha256 tool" {
+  installer_stubs
+  served_installer ": >'${SANDBOX}/installer-ran'"
+  local recorded tool
+  recorded="$(digest_of "${SERVED}")"
+  # a PATH with the stubs and the few tools the function and the stubs need, and neither sha256 tool
+  mkdir -p "${SANDBOX}/nosha"
+  for tool in bash cat sed; do ln -s "$(command -v "${tool}")" "${SANDBOX}/nosha/${tool}"; done
+  cp "${SANDBOX}/bin/curl" "${SANDBOX}/nosha/curl"
+  PIN_ROW_PATH="${SANDBOX}/nosha" run_homebrew_install_with_pin "${recorded}"
+  [[ "${status}" -eq 1 ]] || { printf 'status=%s stderr=%s\n' "${status}" "${stderr}" >&2; return 1; }
+  [[ ! -e "${RAN_MARK}" ]] || { echo "an unchecked installer ran" >&2; return 1; }
+  [[ "${stderr}" == *"no shasum or sha256sum"* ]] || { printf '%s\n' "${stderr}" >&2; return 1; }
 }
 
 @test "claude CLI: the native installer and the npm fallback both install the pinned version" {
@@ -161,7 +266,9 @@ STUB
 @test "consent summary labels name each installer's source and the pinned claude CLI version" {
   run ga_label_homebrew_install
   [[ "${output}" == *"${GA_HOMEBREW_INSTALL_URL}"* ]] || return 1
-  [[ "${output}" == *'not version-pinned'* ]] || return 1
+  [[ "${output}" == *"/${GA_HOMEBREW_INSTALL_COMMIT}/"* ]] || return 1
+  [[ "${output}" == *'run only when its sha256 is the one recorded'* ]] || return 1
+  [[ "${output}" != *'not version-pinned'* ]] || return 1
   GA_CLAUDE_CLI_VERSION=9.8.7 run ga_label_claude_cli_install
   [[ "${output}" == *'claude CLI 9.8.7'* ]] || return 1
   [[ "${output}" == *"${GA_CLAUDE_INSTALL_URL}"* ]] || return 1
@@ -170,7 +277,7 @@ STUB
 
 # === D1 — ga_cmd_brew_batch stays a clean formula list (no --no-ask threaded in) =====
 
-@test "D1: ga_cmd_brew_batch emits 'brew install <formulae>' with NO --no-ask / -y flag" {
+@test "ga_cmd_brew_batch emits 'brew install <formulae>' with NO --no-ask / -y flag" {
   # deterministic missing-set (override the real-machine probe).
   ga_brew_missing_set() { printf 'postgresql@18\nbun\ntmux\n'; }
   run ga_cmd_brew_batch
@@ -182,14 +289,14 @@ STUB
   [[ "${output}" != *" -y"* ]]
 }
 
-@test "D1: ga_cmd_brew_batch emits empty when the missing-set is empty (skip guard)" {
+@test "ga_cmd_brew_batch emits empty when the missing-set is empty (skip guard)" {
   ga_brew_missing_set() { printf ''; }
   run ga_cmd_brew_batch
   [[ "${status}" -eq 0 ]]
   [[ -z "${output}" ]]
 }
 
-@test "D1: a stubbed brew invoked with the batch argv SEES HOMEBREW_NO_ASK=1" {
+@test "a stubbed brew invoked with the batch argv SEES HOMEBREW_NO_ASK=1" {
   ga_brew_missing_set() { printf 'postgresql@18\nbun\n'; }
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
@@ -218,24 +325,24 @@ _node_stub() {
   chmod +x "${stub}/node"
 }
 
-@test "G9: ga_detect_node is 'present' for node 24 (the CI-pinned default)" {
+@test "ga_detect_node is 'present' for node 24 (the CI-pinned default)" {
   _node_stub "v24.3.1"
   [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
 }
 
-@test "G9: ga_detect_node is 'present' for a NEWER major (25, 26) — no second node forced" {
+@test "ga_detect_node is 'present' for a NEWER major (25, 26) — no second node forced" {
   _node_stub "v26.1.0"
   [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
   _node_stub "v25.0.0"
   [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "present" ]]
 }
 
-@test "G9: ga_detect_node is 'wrong-version' for an OLDER major (22)" {
+@test "ga_detect_node is 'wrong-version' for an OLDER major (22)" {
   _node_stub "v22.12.0"
   [[ "$(PATH="${SANDBOX}/bin:${PATH}" ga_detect_node)" == "wrong-version" ]]
 }
 
-@test "G9: ga_detect_node is 'absent' when no node is on PATH" {
+@test "ga_detect_node is 'absent' when no node is on PATH" {
   local empty="${SANDBOX}/emptybin"
   mkdir -p "${empty}"
   [[ "$(PATH="${empty}" ga_detect_node)" == "absent" ]]
@@ -243,7 +350,7 @@ _node_stub() {
 
 # === G8 — sqlite is FTS5-CAPABILITY-gated (not bare presence) =========================
 
-@test "G8: ga_detect_sqlite_fts5 is 'present' when system sqlite3 supports FTS5" {
+@test "ga_detect_sqlite_fts5 is 'present' when system sqlite3 supports FTS5" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a sqlite3 that SUCCEEDS the in-memory FTS5 create (module compiled in).
@@ -252,7 +359,7 @@ _node_stub() {
   [[ "$(PATH="${stub}:${PATH}" ga_detect_sqlite_fts5)" == "present" ]]
 }
 
-@test "G8: ga_detect_sqlite_fts5 is 'wrong-version' when sqlite3 exists but LACKS FTS5" {
+@test "ga_detect_sqlite_fts5 is 'wrong-version' when sqlite3 exists but LACKS FTS5" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a sqlite3 present on PATH but FAILING the FTS5 create (no FTS5 module).
@@ -261,14 +368,14 @@ _node_stub() {
   [[ "$(PATH="${stub}:${PATH}" ga_detect_sqlite_fts5)" == "wrong-version" ]]
 }
 
-@test "G8: ga_detect_sqlite_fts5 is 'absent' when no sqlite3 is on PATH" {
+@test "ga_detect_sqlite_fts5 is 'absent' when no sqlite3 is on PATH" {
   # empty PATH dir → command -v sqlite3 fails; the detect body is pure builtins otherwise.
   local empty="${SANDBOX}/emptybin"
   mkdir -p "${empty}"
   [[ "$(PATH="${empty}" ga_detect_sqlite_fts5)" == "absent" ]]
 }
 
-@test "G8: the FTS5 probe queries an IN-MEMORY db (:memory:), never a real file" {
+@test "the FTS5 probe queries an IN-MEMORY db (:memory:), never a real file" {
   # DRIVES the probe with a RECORDING sqlite3 stub. The three verdict cases above stub sqlite3
   # arg-blind (exit 0/1 regardless of argv), so the db handle itself is otherwise unpinned:
   # repointing the probe at a real file passes all three while breaking the "cheap read-only,
@@ -284,7 +391,7 @@ _node_stub() {
     && [[ "${argv}" == *"fts5"* ]]
 }
 
-@test "G8: ga_brew_missing_set ADDS 'sqlite' when FTS5 is absent (wrong-version)" {
+@test "ga_brew_missing_set ADDS 'sqlite' when FTS5 is absent (wrong-version)" {
   # neutralize every other probe so 'sqlite' is the ONLY possible entry.
   ga_detect_sqlite_fts5() { printf 'wrong-version\n'; }
   ga_detect_postgres() { printf 'present\n'; }
@@ -296,7 +403,7 @@ _node_stub() {
   [[ "${output}" == "sqlite" ]]
 }
 
-@test "G8: ga_brew_missing_set OMITS 'sqlite' when system sqlite3 already has FTS5" {
+@test "ga_brew_missing_set OMITS 'sqlite' when system sqlite3 already has FTS5" {
   ga_detect_sqlite_fts5() { printf 'present\n'; }
   ga_detect_postgres() { printf 'present\n'; }
   ga_detect_node() { printf 'present\n'; }
@@ -309,27 +416,49 @@ _node_stub() {
 
 # === python — the pip --user / --break-system-packages builder split =================
 
-@test "python: ga_cmd_python_libs_user emits pip --user with NO --break-system-packages" {
-  ga_python_missing_set() { printf 'psycopg\nPyYAML\n'; }
+@test "python: ga_cmd_python_libs_user emits the user-site worker, the override only on the retry" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
   run ga_cmd_python_libs_user
   [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user psycopg PyYAML" ]]
+  [[ "${output}" == "ga_python_libs_user_install" ]]
+  run ga_cmd_python_libs_break_system
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "ga_python_libs_break_system_install" ]]
+}
+
+@test "python: the two workers hand pip the SAME hashed files, the override on the retry alone" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
+  python3() { printf '%s\n' "$*"; }
+  local want="--require-hashes -r ${GA_PYTHON_PIN_DIR}/psycopg.txt -r ${GA_PYTHON_PIN_DIR}/PyYAML.txt"
+  run ga_python_libs_user_install
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "-m pip install --user ${want}" ]]
+  run ga_python_libs_break_system_install
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "-m pip install --user --break-system-packages ${want}" ]]
+}
+
+@test "python: the consent line names --user, --require-hashes and the missing pins" {
+  ga_python_missing_set() { printf 'psycopg==3.3.4\nPyYAML==6.0.3\n'; }
+  run ga_label_python_libs_user
+  [[ "${status}" -eq 0 ]]
+  [[ "${output}" == "python3 -m pip install --user --require-hashes psycopg==3.3.4 PyYAML==6.0.3" ]]
   [[ "${output}" != *"--break-system-packages"* ]]
 }
 
-@test "python: ga_cmd_python_libs_break_system adds --break-system-packages to the SAME set" {
-  ga_python_missing_set() { printf 'psycopg\nPyYAML\n'; }
-  run ga_cmd_python_libs_break_system
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user --break-system-packages psycopg PyYAML" ]]
-}
-
-@test "python: both builders emit empty when nothing is missing (skip guard)" {
+@test "python: builders, consent line and workers do nothing when nothing is missing (skip guard)" {
   ga_python_missing_set() { printf ''; }
+  python3() { printf 'pip ran\n'; }
   run ga_cmd_python_libs_user
   [[ -z "${output}" ]]
   run ga_cmd_python_libs_break_system
   [[ -z "${output}" ]]
+  run ga_label_python_libs_user
+  [[ -z "${output}" ]]
+  run ga_python_libs_user_install
+  [[ "${status}" -eq 0 && -z "${output}" ]]
+  run ga_python_libs_break_system_install
+  [[ "${status}" -eq 0 && -z "${output}" ]]
 }
 
 # === DUAL call-context dispatch (static) — boxed(menu) vs scroll(passthrough) =========
@@ -437,14 +566,14 @@ _node_stub() {
 
 # === D1 (static) — the launcher exports HOMEBREW_NO_ASK before the Homebrew step ======
 
-@test "D1(static): NONINTERACTIVE + HOMEBREW_NO_ASK + NO_ENV_HINTS as one local -x per path" {
+@test "static: NONINTERACTIVE + HOMEBREW_NO_ASK + NO_ENV_HINTS as one local -x per path" {
   # ONE single-line three-var export in EACH render path (boxed + scroll = 2 total) — never
   # split into three separate exports, and colocated with the consented auto-work block.
   run awk '/^[[:space:]]*local -x NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 HOMEBREW_NO_ENV_HINTS=1[[:space:]]*$/{c++} END{print c+0}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
   [[ "${output}" -eq 2 ]]
 }
 
-@test "D1(static): the HOMEBREW_NO_ASK export PRECEDES the Homebrew install call site" {
+@test "static: the HOMEBREW_NO_ASK export PRECEDES the Homebrew install call site" {
   local env_ln hb_ln
   env_ln="$(grep -nE '^\s*local -x NONINTERACTIVE=1 HOMEBREW_NO_ASK=1' "${GA}"/lib/ga-tui-preflight.sh | head -n1 | cut -d: -f1)"
   hb_ln="$(grep -nF 'preflight_run_or_bail "Homebrew install"' "${GA}"/lib/ga-tui-preflight.sh | head -n1 | cut -d: -f1)"
@@ -452,7 +581,7 @@ _node_stub() {
   [[ "${env_ln}" -lt "${hb_ln}" ]]
 }
 
-@test "G3(live): the boxed PEP-668 retry AUTO-runs — no bracket, no typed consent" {
+@test "live: the boxed PEP-668 retry AUTO-runs — no bracket, no typed consent" {
   # DRIVES _preflight_python_libs_boxed with the environment build and the pip --user step both
   # scripted to fail (the build failure, then the PEP-668 shape). A second gate here is a HANG,
   # not a cosmetic regression: the boxed render cannot show a typed prompt, so a confirm_typed
@@ -564,16 +693,44 @@ PYTHON_PENDING_ROWS=(
   done
 }
 
-@test "python libs (no terminal): the continue branch sits before the no-terminal stop and releases the tty" {
-  local body
-  body="$(awk 'index($0, "run_dependency_preflight() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${GA}/lib/ga-tui-preflight.sh")"
-  local before="${body%%FATAL: dependency preflight needs to install/guide*}"
-  [[ "${before}" != "${body}" ]] || return 1
-  [[ "${before}" == *'"$(preflight_only_python_env_pending)" == "yes"'* ]] || return 1
-  [[ "${before##*preflight_only_python_env_pending}" == *"preflight_release_tty"*"return 0"* ]] || return 1
+@test "python libs (no terminal): a run whose one pending item is the environment continues and releases the tty; any other stops" {
+  local rc err
+  extract_launcher_fn run_dependency_preflight
+  preflight_build_summary() { :; }
+  ga_manual_missing_set() { :; }
+  preflight_all_present() { printf 'no\n'; }
+  # shellcheck disable=SC2034  # read by the extracted function
+  preflight_ensure_tty() { PREFLIGHT_NONINTERACTIVE=true; }
+  preflight_only_python_env_pending() { printf '%s\n' "${ONLY_PYTHON}"; }
+  preflight_release_tty() { RELEASED=$((RELEASED + 1)); }
+  log() { LOGGED="${LOGGED}$*"; }
+  _run_dependency_preflight_boxed() { INSTALLS=$((INSTALLS + 1)); }
+  _run_dependency_preflight_scroll() { INSTALLS=$((INSTALLS + 1)); }
+  # shellcheck disable=SC2034
+  PREFLIGHT_SUMMARY=$'PYTHON_LINE\n' PREFLIGHT_TTY_OWNED=true TTY=/dev/fd/4
+
+  ONLY_PYTHON=yes RELEASED=0 INSTALLS=0 LOGGED="" rc=0
+  run_dependency_preflight 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+  err="$(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "${rc}" -eq 0 && "${RELEASED}" -eq 1 && "${INSTALLS}" -eq 0 && -z "${err}" ]] || {
+    echo "environment only: rc=${rc} released=${RELEASED} installs=${INSTALLS} stderr=${err}"
+    return 1
+  }
+  [[ "${LOGGED}" == *"every python package imports"* ]] || {
+    echo "environment only: the pending environment is not named: ${LOGGED}"
+    return 1
+  }
+
+  ONLY_PYTHON=no RELEASED=0 INSTALLS=0 rc=0
+  run_dependency_preflight 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+  err="$(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "${rc}" -eq 1 && "${INSTALLS}" -eq 0 && "${err}" == *"FATAL: dependency preflight needs to install/guide missing dependencies"* ]] || {
+    echo "something else pending: rc=${rc} installs=${INSTALLS} stderr=${err}"
+    return 1
+  }
 }
 
-@test "G3(live): the scroll PEP-668 retry AUTO-runs with a VISIBLE override log, no typed consent" {
+@test "live: the scroll PEP-668 retry AUTO-runs with a VISIBLE override log, no typed consent" {
   # Passthrough twin of the row above. The override must also be SURFACED, not silent: the
   # assertion is that a preflight_line names --break-system-packages, not that it carries any
   # particular sentence, so the log can be reworded but never deleted.
@@ -600,7 +757,7 @@ PYTHON_PENDING_ROWS=(
 
 # === G4 — fakechat + python steps stay NON-FATAL (warn-and-continue) ==================
 
-@test "G4(static): the boxed fakechat + python steps are non-fatal (|| true, never bail)" {
+@test "static: the boxed fakechat + python steps are non-fatal (|| true, never bail)" {
   grep -qF '_preflight_fakechat_boxed || true' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
   grep -qF '_preflight_python_libs_boxed || true' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
 }
@@ -784,7 +941,7 @@ extract_launcher_fn() {
 
 # === STEP 1 — run_step pins the CAPTURED exec's stdin to /dev/null (P1 install-stall) ====
 
-@test "STEP1(static): run_step redirects the captured exec stdin from /dev/null in BOTH branches" {
+@test "static: run_step redirects the captured exec stdin from /dev/null in BOTH branches" {
   local body
   body="$(awk '/^run_step\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh)"
   [[ -n "${body}" ]]
@@ -799,7 +956,7 @@ extract_launcher_fn() {
 
 # === STEP 2 — ga_pg_wait_ready: bounded live-server poll after an attempted start ========
 
-@test "STEP2: ga_pg_wait_ready is defined + bounded (hard WALL-CLOCK ceiling, no unbounded until-loop)" {
+@test "ga_pg_wait_ready is defined + bounded (hard WALL-CLOCK ceiling, no unbounded until-loop)" {
   declare -F ga_pg_wait_ready || return 1
   local body
   body="$(declare -f ga_pg_wait_ready)"
@@ -818,7 +975,7 @@ extract_launcher_fn() {
   [[ "${body}" == *'return 1'* ]] || return 1
 }
 
-@test "STEP2(live): ga_pg_wait_ready returns 0 as soon as pg_isready reports ready" {
+@test "live: ga_pg_wait_ready returns 0 as soon as pg_isready reports ready" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a pg_isready that reports ready immediately → the poll returns 0 on the first iteration.
@@ -830,7 +987,7 @@ extract_launcher_fn() {
   [[ "${rc}" -eq 0 ]]
 }
 
-@test "STEP2(live): ga_pg_wait_ready TIMES OUT non-zero on the WALL-CLOCK ceiling when the server never answers" {
+@test "live: ga_pg_wait_ready TIMES OUT non-zero on the WALL-CLOCK ceiling when the server never answers" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a pg_isready that NEVER reports ready + a psql that never connects → runs to the wall-clock ceiling.
@@ -846,7 +1003,7 @@ extract_launcher_fn() {
   [[ "${rc}" -eq 1 ]] || return 1
 }
 
-@test "STEP2(static): both run-sites wait for readiness INSIDE the present-but-down start block" {
+@test "static: both run-sites wait for readiness INSIDE the present-but-down start block" {
   # scroll path: the wait step is framed AND sits inside the start branch (start attempted only).
   grep -qF 'preflight_run_or_bail_framed "postgres: wait until ready" "ga_pg_wait_ready"' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
   # boxed path: the wait is a framed panel step, same placement.
@@ -866,7 +1023,7 @@ extract_launcher_fn() {
 
 # === STEP 3 — role-create RUN-site gate `!= present`; COUNT stays conservative `== absent` =
 
-@test "STEP3(static): both role-create RUN-sites gate on != present (post-readiness idempotent)" {
+@test "static: both role-create RUN-sites gate on != present (post-readiness idempotent)" {
   local scroll boxed
   scroll="$(awk '/^_run_dependency_preflight_scroll\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh)"
   boxed="$(awk '/^_run_dependency_preflight_boxed\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh)"
@@ -880,7 +1037,7 @@ extract_launcher_fn() {
   [[ "${boxed}" != *'ga_detect_postgres_role)" == "absent"'* ]]
 }
 
-@test "STEP3(count): warm machine whose role ALREADY exists does NOT count the role step" {
+@test "step count: a warm machine whose role ALREADY exists does NOT count the role step" {
   # regression guard for the stuck N-1/N bar: role present up-front → role NOT counted, only pg-service.
   extract_launcher_fn preflight_count_and_gate
   ga_brew_missing_set() { printf ''; }                   # pg NOT in the brew missing-set (warm)
@@ -895,7 +1052,7 @@ extract_launcher_fn() {
   [[ "${STEP_TOTAL}" -eq 1 ]]
 }
 
-@test "STEP3(count): a NEITHER-present-NOR-absent role verdict is NOT counted (conservative == absent)" {
+@test "step count: a NEITHER-present-NOR-absent role verdict is NOT counted (conservative == absent)" {
   # The discriminating else-branch input no other count case reaches: a warm machine whose role probe
   # returns the real THIRD state `present-but-down` (psql off PATH, or the server unreachable on the
   # SELECT-1 re-probe). The count gate must stay `== "absent"` and NOT mirror the run-site's
@@ -916,7 +1073,7 @@ extract_launcher_fn() {
 
 # === STEP 4 — version-agnostic keg-inject (brew-keg-first, not stale-psql-first) =========
 
-@test "STEP4: ga_pg_keg_major prefers the highest brew keg, IGNORING a stale lower-major psql on PATH" {
+@test "ga_pg_keg_major prefers the highest brew keg, IGNORING a stale lower-major psql on PATH" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a stale psql 14 on PATH — the psql-client-first resolver would WRONGLY pick 14 for the inject.
@@ -931,14 +1088,14 @@ extract_launcher_fn() {
   [[ "$(PATH="${stub}:${PATH}" ga_pg_installed_major)" == "14" ]]
 }
 
-@test "STEP4: ga_pg_keg_major is empty when no brew keg exists (caller then defaults to the pin)" {
+@test "ga_pg_keg_major is empty when no brew keg exists (caller then defaults to the pin)" {
   local empty="${SANDBOX}/emptybin"
   mkdir -p "${empty}"
   # no brew on PATH → command -v brew fails → empty (never a spurious major).
   [[ -z "$(PATH="${empty}" ga_pg_keg_major)" ]]
 }
 
-@test "STEP4: preflight_keg_path_inject_pg injects the resolved major, defaulting to @18 when none" {
+@test "preflight_keg_path_inject_pg injects the resolved major, defaulting to @18 when none" {
   extract_launcher_fn preflight_keg_path_inject_pg
   local captured=""
   preflight_keg_path_inject() { captured="$1"; }
@@ -952,7 +1109,7 @@ extract_launcher_fn() {
   [[ "${captured}" == "postgresql@18" ]]
 }
 
-@test "STEP4(static): both keg-inject sites use preflight_keg_path_inject_pg (no literal postgresql@N)" {
+@test "static: both keg-inject sites use preflight_keg_path_inject_pg (no literal postgresql@N)" {
   # 1 definition + 2 call-sites.
   run awk -v p='preflight_keg_path_inject_pg' 'index($0,p){c++} END{print c+0}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
   [[ "${output}" -ge 3 ]]
@@ -1101,7 +1258,7 @@ print_sentinel_owners() {
 
 # === R1 — PostgreSQL @18 fresh pin + initdb fallback (uninitialized data dir) ============
 
-@test "R1(pin): postgresql@18 is the fresh-install missing-set pin (absent PG), never @17" {
+@test "postgresql@18 is the fresh-install missing-set pin (absent PG), never @17" {
   ga_detect_postgres() { printf 'absent\n'; }
   ga_detect_node() { printf 'present\n'; }
   ga_detect_bun() { printf 'present\n'; }
@@ -1113,7 +1270,7 @@ print_sentinel_owners() {
   [[ "${output}" != *"postgresql@17"* ]]
 }
 
-@test "R1(service): ga_cmd_pg_service_start defaults to @18 when no major resolves" {
+@test "ga_cmd_pg_service_start defaults to @18 when no major resolves" {
   # neither psql on PATH nor a brew keg → the fresh-install pin default.
   command() { return 1; } # force `command -v psql/brew` to miss
   run ga_cmd_pg_service_start
@@ -1121,14 +1278,14 @@ print_sentinel_owners() {
   [[ "${output}" == "brew services start postgresql@18" ]]
 }
 
-@test "R1(restart): ga_cmd_pg_service_restart emits a RESTART line, default @18" {
+@test "ga_cmd_pg_service_restart emits a RESTART line, default @18" {
   command() { return 1; }
   run ga_cmd_pg_service_restart
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == "brew services restart postgresql@18" ]]
 }
 
-@test "R1(initdb-token): ga_cmd_pg_initdb emits the single in-process token ga_pg_initdb" {
+@test "ga_cmd_pg_initdb emits the single in-process token ga_pg_initdb" {
   run ga_cmd_pg_initdb
   [[ "${status}" -eq 0 ]]
   local tok; tok="$(printf '%s' "${output}" | tr -d '[:space:]')"
@@ -1140,7 +1297,7 @@ print_sentinel_owners() {
 # NOTE: the stub var is PGSTUB_PREFIX, NOT `prefix` — ga_pg_data_dir declares a `local
 # prefix`, so a same-named stub var would be shadowed under bash dynamic scope (the stub
 # would read the function's empty local instead of the test's path).
-@test "R1(detect): ga_pg_data_dir_initialized is 'no' for an UNINITIALIZED brew keg data dir" {
+@test "ga_pg_data_dir_initialized is 'no' for an UNINITIALIZED brew keg data dir" {
   PGSTUB_PREFIX="${SANDBOX}/brew"
   mkdir -p "${PGSTUB_PREFIX}/var/postgresql@18" # dir exists but NO PG_VERSION marker
   ga_pg_keg_major() { printf '18'; }
@@ -1150,7 +1307,7 @@ print_sentinel_owners() {
   [[ "${output}" == "no" ]]
 }
 
-@test "R1(detect): ga_pg_data_dir_initialized is 'yes' once the PG_VERSION marker exists" {
+@test "ga_pg_data_dir_initialized is 'yes' once the PG_VERSION marker exists" {
   PGSTUB_PREFIX="${SANDBOX}/brew"
   mkdir -p "${PGSTUB_PREFIX}/var/postgresql@18"
   printf '18\n' >"${PGSTUB_PREFIX}/var/postgresql@18/PG_VERSION"
@@ -1161,14 +1318,14 @@ print_sentinel_owners() {
   [[ "${output}" == "yes" ]]
 }
 
-@test "R1(detect): ga_pg_data_dir_initialized is 'yes' when NO brew keg (non-brew cluster, skip initdb)" {
+@test "ga_pg_data_dir_initialized is 'yes' when NO brew keg (non-brew cluster, skip initdb)" {
   ga_pg_keg_major() { printf ''; } # no brew postgresql@N keg installed
   run ga_pg_data_dir_initialized
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == "yes" ]]
 }
 
-@test "R1(initdb-guard): ga_pg_initdb HARD-SKIPS an already-initialized cluster (never re-initdb)" {
+@test "ga_pg_initdb HARD-SKIPS an already-initialized cluster (never re-initdb)" {
   PGSTUB_PREFIX="${SANDBOX}/brew"
   mkdir -p "${PGSTUB_PREFIX}/var/postgresql@18"
   printf '18\n' >"${PGSTUB_PREFIX}/var/postgresql@18/PG_VERSION"
@@ -1182,7 +1339,7 @@ print_sentinel_owners() {
   [[ ! -e "${SANDBOX}/initdb-RAN" ]] # destructive re-init was prevented
 }
 
-@test "R1(initdb-fires): ga_pg_initdb runs initdb -D <dir> --encoding=UTF8 with peer/scram auth on an uninitialized dir" {
+@test "ga_pg_initdb runs initdb -D <dir> --encoding=UTF8 with peer/scram auth on an uninitialized dir" {
   PGSTUB_PREFIX="${SANDBOX}/brew"
   mkdir -p "${PGSTUB_PREFIX}/var/postgresql@18" # no PG_VERSION → uninitialized
   ga_pg_keg_major() { printf '18'; }
@@ -1195,14 +1352,14 @@ print_sentinel_owners() {
   [[ -e "${SANDBOX}/initdb-argv" ]]
   run cat "${SANDBOX}/initdb-argv"
   [[ "${output}" == "-D ${PGSTUB_PREFIX}/var/postgresql@18 --encoding=UTF8 --auth-local=peer --auth-host=scram-sha-256" ]]
-  # I2-1: the fresh cluster's conf turns TCP off and makes the socket owner-only
+  # the fresh cluster's conf turns TCP off and makes the socket owner-only
   grep -qx "listen_addresses = ''" "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
   grep -qx 'unix_socket_permissions = 0700' "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
 }
 
 # === R3 — foreign/broken postgres UTC-rejection detect ==================================
 
-@test "R3(detect): ga_detect_postgres_utc is 'broken' when the server rejects SET timezone='UTC'" {
+@test "ga_detect_postgres_utc is 'broken' when the server rejects SET timezone='UTC'" {
   local stub="${SANDBOX}/bin"; mkdir -p "${stub}"
   # psql: SELECT 1 succeeds (server answers) but the SET timezone='UTC' probe FAILS (22023).
   cat >"${stub}/psql" <<'PSQL'
@@ -1221,7 +1378,7 @@ PSQL
   [[ "${output}" == "broken" ]]
 }
 
-@test "R3(detect): ga_detect_postgres_utc is 'ok' when the server accepts SET timezone='UTC'" {
+@test "ga_detect_postgres_utc is 'ok' when the server accepts SET timezone='UTC'" {
   local stub="${SANDBOX}/bin"; mkdir -p "${stub}"
   printf '#!/bin/bash\nexit 0\n' >"${stub}/psql" # every probe (SELECT 1 + SET UTC) succeeds
   chmod +x "${stub}/psql"
@@ -1230,7 +1387,7 @@ PSQL
   [[ "${output}" == "ok" ]]
 }
 
-@test "R3(detect): ga_detect_postgres_utc is 'down' when no server answers the socket" {
+@test "ga_detect_postgres_utc is 'down' when no server answers the socket" {
   local stub="${SANDBOX}/bin"; mkdir -p "${stub}"
   printf '#!/bin/bash\nexit 1\n' >"${stub}/psql" # SELECT 1 fails → no live server
   chmod +x "${stub}/psql"
@@ -1239,7 +1396,7 @@ PSQL
   [[ "${output}" == "down" ]]
 }
 
-@test "R3(static): preflight_pg_utc_guard is wired into BOTH preflight paths after keg-inject" {
+@test "static: preflight_pg_utc_guard is wired into BOTH preflight paths after keg-inject" {
   # Both preflight paths invoke the guard WITH a failure-bail. The scroll path uses the direct
   # `|| return $?` idiom; the boxed path captures the rc BEFORE stop_idle_spinner (so the idle
   # spinner's kill/wait/tput cannot clobber $?) then returns it — the same bail, exit-code-safe.
@@ -1251,7 +1408,7 @@ PSQL
   [[ "${output}" -eq 1 ]] # boxed path: capture-then-bail (exit-code preserved across stop_idle_spinner)
 }
 
-@test "R1(static): the initdb step is wired into BOTH preflight paths (gated on uninitialized)" {
+@test "static: the initdb step is wired into BOTH preflight paths (gated on uninitialized)" {
   run awk -v p='ga_pg_data_dir_initialized' 'index($0,p){c++} END{print c+0}' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
   [[ "${output}" -ge 2 ]]
 }
@@ -1626,7 +1783,7 @@ t6_extract_fn() {
   [[ -s "$2" ]]
 }
 
-@test "T6(static): install.sh preflight requires tar+curl+sha256+manifest parser — no jq, no gh" {
+@test "static: install.sh preflight requires tar+curl+sha256+manifest parser — no jq, no gh" {
   t6_require_install_sh
   body="$(awk '/^preflight\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${INSTALL_SH_T6}")"
   [[ "${body}" == *'require_tool tar'* ]] || return 1
@@ -1637,7 +1794,7 @@ t6_extract_fn() {
   [[ "${body}" != *'require_tool gh'* ]] || return 1
 }
 
-@test "T6(static): zero gh invocations remain in install.sh AND scripts/update.sh" {
+@test "static: zero gh invocations remain in install.sh AND scripts/update.sh" {
   t6_require_install_sh
   # comment-stripped scan: any non-comment gh invocation is a regression of the
   # D2-R1 de-dependency (unauthenticated curl is the ONLY fetch path).
@@ -1647,7 +1804,7 @@ t6_extract_fn() {
     "${INSTALL_SH_T6}" "${GA}/scripts/update.sh" || return 1
 }
 
-@test "T6: stock-Mac preflight PASSES with no gh and no jq on PATH (runnable python3 fallback)" {
+@test "install.sh: stock-Mac preflight PASSES with no gh and no jq on PATH (runnable python3 fallback)" {
   t6_require_install_sh
   # TOOLBIN carries only what a stock Mac ships (+ python3); GA_RELEASE_REPO is a
   # deliberately slash-less slug so the run exits 12 in fetch_release — PROOF that
@@ -1660,7 +1817,7 @@ t6_extract_fn() {
   [[ "${output}" == *"<owner>/<repo> slug"* ]] || return 1
 }
 
-@test "T6: neither jq nor python3 usable → loud exit 11 naming BOTH parsers + the brew remedy" {
+@test "install.sh preflight: neither jq nor python3 usable → loud exit 11 naming BOTH parsers + the brew remedy" {
   t6_require_install_sh
   t6_build_toolbin uname tar shasum curl mktemp mkdir dirname ls cp rm mv cat || return 1
   run env -i PATH="${TOOLBIN}" HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium" TMPDIR="${SANDBOX}" \
@@ -1696,28 +1853,28 @@ PROBE
   printf '%s\n' "${driver}"
 }
 
-@test "T6: probe REJECTS the Apple /usr/bin/python3 shim when CLT is absent (GUI stub ≠ runnable)" {
+@test "install.sh python3 probe REJECTS the Apple /usr/bin/python3 shim when CLT is absent (GUI stub ≠ runnable)" {
   t6_require_install_sh
   driver="$(t6_build_probe /usr/bin/python3 2)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 1 ]] || return 1
 }
 
-@test "T6: probe accepts /usr/bin/python3 when CLT is present (xcode-select -p succeeds)" {
+@test "install.sh python3 probe accepts /usr/bin/python3 when CLT is present (xcode-select -p succeeds)" {
   t6_require_install_sh
   driver="$(t6_build_probe /usr/bin/python3 0)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 0 ]] || return 1
 }
 
-@test "T6: CLT gate applies ONLY to the Apple shim — a brew python3 passes WITHOUT CLT" {
+@test "install.sh python3 probe: the CLT gate applies ONLY to the Apple shim — a brew python3 passes WITHOUT CLT" {
   t6_require_install_sh
   driver="$(t6_build_probe /opt/homebrew/bin/python3 2)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 0 ]] || return 1
 }
 
-@test "T6: no python3 on PATH at all → probe returns 1" {
+@test "install.sh python3 probe: no python3 on PATH at all → returns 1" {
   t6_require_install_sh
   driver="$(t6_build_probe '' 0)" || return 1
   run bash "${driver}"
@@ -1742,7 +1899,7 @@ t6_seed_manifests() {
   printf '%s' '{"version":"1.2.3","files":["a","b/c"]}' >"${SANDBOX}/full.json"
 }
 
-@test "T6: python3 backend parity — version-or-empty ≡ jq '.version // empty'" {
+@test "manifest parser: python3 backend parity — version-or-empty ≡ jq '.version // empty'" {
   t6_require_install_sh
   t6_seed_manifests
   driver="$(t6_build_manifest_get python3)" || return 1
@@ -1752,7 +1909,7 @@ t6_seed_manifests() {
   [[ "${status}" -eq 0 && "${output}" == "1.2.3" ]] || return 1
 }
 
-@test "T6: python3 backend parity — version-or-unknown ≡ jq '.version // \"unknown\"'" {
+@test "manifest parser: python3 backend parity — version-or-unknown ≡ jq '.version // \"unknown\"'" {
   t6_require_install_sh
   t6_seed_manifests
   driver="$(t6_build_manifest_get python3)" || return 1
@@ -1762,7 +1919,7 @@ t6_seed_manifests() {
   [[ "${status}" -eq 0 && "${output}" == "1.2.3" ]] || return 1
 }
 
-@test "T6: python3 backend parity — files ≡ jq '.files[]' (incl. iterate-null → exit 5)" {
+@test "manifest parser: python3 backend parity — files ≡ jq '.files[]' (incl. iterate-null → exit 5)" {
   t6_require_install_sh
   t6_seed_manifests
   driver="$(t6_build_manifest_get python3)" || return 1
@@ -1773,7 +1930,7 @@ t6_seed_manifests() {
   [[ "${status}" -eq 5 ]] || return 1
 }
 
-@test "T6: jq and python3 backends emit IDENTICAL output across all three modes" {
+@test "manifest parser: jq and python3 backends emit IDENTICAL output across all three modes" {
   t6_require_install_sh
   command -v jq >/dev/null 2>&1 || skip "jq required for the cross-backend compare"
   t6_seed_manifests

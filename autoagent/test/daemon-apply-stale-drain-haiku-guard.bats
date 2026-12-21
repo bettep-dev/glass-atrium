@@ -74,7 +74,7 @@ setup_file() {
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-sd-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-sd-bats.XXXXXX)"
   # STUB and GUARD_SEAM point at the file-scoped fixtures pre-built once in setup_file; only per-test
   # fixture state (git repo, reports, psql log) is created here under the throwaway WORK.
   STUB="${BATS_FILE_TMPDIR}/bin"
@@ -90,7 +90,7 @@ setup() {
 }
 
 teardown() {
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -137,6 +137,7 @@ b64() {
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"translate(encode(convert_to"*)
     # single lookup — the backlog's 6 fields (free text base64-encoded, as the SELECT does), then
@@ -206,7 +207,11 @@ run_single() {
   shift
   diff_b64="$(oor_diff_b64)"
   set_graduation_expectation "${diff_b64}"
+  # the daemon key that seals the won trial lives under this run's own data root
+  set_graduation_evidence 7301 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
   run env PATH="${STUB}" \
+    HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" \
+    STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     STUB_PSQL_LOG="${PSQL_LOG}" \

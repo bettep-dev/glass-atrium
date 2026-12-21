@@ -13,6 +13,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- `glass-atrium doctor` reads the project settings of the directory it runs in
+  and names a `.claude/settings.json` or `settings.local.json` that can switch
+  the hooks off or redirect them. The session-start warning says the same but
+  cannot print when such a file has already switched the hooks off.
 - Linux hosts run the five background jobs as systemd user units and timers.
   Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
   automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
@@ -57,9 +61,25 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the screen id (`#outcomes?q=timeout&result=fail&page=3`), so a reload, Back
   and a bookmark return to the same view. Defaults are left out, and a value
   the screen does not accept reads as its default (`monitor/design.md` §12.13).
+- The monitor's Learning page shows who set a proposal's status: the proposal
+  drawer gains a "Status set by" line (you, the automatic apply, a clean-up
+  step and so on), also for a proposal a machine step moved without a review
+  time. `GET /api/improvement` carries it as `reviewed_by` on each proposal.
 
 ### Changed
 
+- An apply-only or aggregate-only dispatch of the self-improvement cycle on a
+  date with no cycle records a run row, so the apply stage's health has a row
+  to land on. The row reads `partial`, never `ok`: a clean apply leaves it
+  `partial`, a failed or unavailable apply shows as `apply_failed` or
+  `apply_unavailable`, and a full cycle later the same date replaces it.
+- The wiki compile trace logs moved: `wiki-daily-compile.sh` writes them, and
+  `wiki-metrics.sh` reads them, under `CLAUDE_CONFIG_DIR` when it is set and
+  `~/.claude` otherwise (`projects/<home>/memory/traces`), the directory the
+  progress files already use. Both used to name `~/.claude-work` whatever the
+  config directory was. Logs written before stay where they are: move
+  `~/.claude-work/projects/<home>/memory/traces/wiki-compile-*.log` to the new
+  directory to keep those days in the metrics.
 - The monitor loads its own client scripts as ES modules (`type="module"`,
   esbuild `--format=esm`). The app shell, the tweaks panel and every screen
   take each other's names by import, and take the health model and the price
@@ -78,7 +98,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   on a Linux host it is faster for calls with six or more hooks and slower for
   calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
 - A spawned agent receives its scope rules by reference by default: about
-  14,000 UTF-16 units for an implementation agent in place of about 80,000. It
+  23,000 UTF-16 units for an implementation agent in place of about 80,000,
+  with each rule file's standing duties in print and the rest listed. It
   applies at the next spawn after `glass-atrium update`, with no re-wire and no
   new session, to every `config.toml` that has no `scope_rules` key. The updater
   leaves the key as it finds it, so a file that already carries
@@ -88,7 +109,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   mode delivers the full text and is reported by `glass-atrium doctor`.
 - The SessionStart orchestrator core is shorter (7,323 UTF-16 units), leaving
   about 600 units of room under the 10,000-unit hook cap; a test fails when
-  that room drops below 500 units or when a README states a different size.
+  that room drops below 500 units.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
@@ -135,8 +156,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
 - Every empty screen, list and table state in the monitor has one structure:
-  an icon, a title that says what is missing, one description sentence (the
-  window that was read, or what fills it) and at most one action. A filtered
+  an icon, a title that says what is missing, a description sentence where it
+  adds something the title does not (the window that was read, or what fills
+  it) and at most one action. A filtered
   list that matches nothing reads `No results` over its sentence and keeps its
   worded Reset filters.
 - Every monitor search field's placeholder ends with an ellipsis: Task results
@@ -257,9 +279,157 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
+- The monitor's Restore action runs the `scripts/update.sh` of the same install
+  as its Update action: both follow `ATRIUM_ROOT` when the monitor was started
+  with one (Restore used the home directory's install regardless). A restore
+  that fails without printing anything now reports the error's own message
+  instead of an empty reason.
+- The researcher agent skips and reports a source whose own text contains the
+  raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
+  instead of being told to fix the file and write again (which would have
+  meant editing the source). `core-wiki-reference.md` now says what the gate
+  rejects: a missing envelope, text outside it, or the marker text inside it.
+- `scripts/generate-manifest.sh --check` exits 9, not 1, when the manifest's
+  retired record is damaged (the `retired` key is absent or malformed, or a
+  key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
+  be read to compare. Exit 1 now means plain drift only, which a regeneration
+  fixes. The CI drift report treats 1 as a warning and any other code as a
+  failure, so a damaged record turns that step red instead of yellow.
 
 ### Fixed
 
+- Every ⓘ button in the monitor shows its name as a tooltip. The button took
+  a tooltip only from a prop no caller set, so a pointer got none.
+- The Cost screen's log-integrity note reads "1 day analyzed" for a single day
+  instead of "1 days analyzed".
+- A stored document whose `<style>` holds a stray `}` opens in the monitor's
+  viewer. Reading its CSS used to loop until the page ran out of memory.
+- The token-audit skill's MCP scan finds the install's interpreter resolver
+  from its own location, so it works on an install that is not at
+  `~/.glass-atrium`. It used to look only there and stop with "cannot source
+  the interpreter resolver".
+- The pricing loader no longer stops on input it does not expect: a pricing
+  file, refreshed copy or overlay nested past the JSON parser's depth, a
+  `fallback_model` or source `format` that is not text, a remote price too
+  large for a float, and a model key that is not text each end as the
+  loader's own error or as the fallback price, where a Python error used to
+  escape. Its stderr notes and error texts are one printable line each,
+  whatever a model key, source name or path written into them holds.
+- The installer's monitor health gate, the doctor's recording-channel read and
+  the launchd restore poll reach the monitor in a shell that names a proxy or
+  has a curl config file: these loopback requests read no config file and go
+  through no proxy. Behind a proxy the gate used to read "no 200" from a
+  healthy monitor and the doctor reported it as not answering.
+- The scope-drift advisory no longer picks a list when a plan carries more
+  than one Target Files list: an HTML plan with two sections of the id (the
+  last one used to win) or an md plan with the heading twice (the lists used
+  to be joined, or the second dropped) gets a note that the plan comparison
+  did not run and why, as an HTML list with a nested section now does too.
+  An entity in an HTML list is decoded once.
+- The output check for system-instruction phrases reads the whole tool output,
+  where it read the first 2000 characters, and an output that holds half of a
+  surrogate pair no longer stops the hook before the check.
+- The autoagent apply step checks a stored diff's shape with the same code the
+  cycle used when it stored the diff, in place of a hand copy in the shell
+  script. The check also answers under a locale that cannot spell a character
+  of the diff, where it used to end with an error; a check that cannot run
+  refuses the row. The apply's path pin and the landing-zone check's scratch
+  run ask the same code whether git reads the diff as an edit of the target
+  alone, and a pin that cannot run refuses the row as well.
+- The self-improvement apply stage runs under the interpreter the cycle that
+  starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
+  interpreter and the apply stage a different one; both now ask one resolver
+  (the override, else the harness's own environment, else `python3`), as
+  `glass-atrium approve-trial` does.
+- A `style_ref` is corroborated only by a Read of the file it names: the
+  reference and the Read path are compared by whole path components (one is
+  the other, or its trailing components), so `src/a/b.ts` still matches
+  `/repo/src/a/b.ts`. The check used to accept any Read whose path shared
+  letters or a file name with the reference — a reference of `/` or one
+  letter passed with any Read — which counted such rows as corroborated in
+  `style_ref_verified`. The grader's `files_changed` cross-check uses the same
+  comparison (a directory claim still matches a write inside it), and a Read
+  is counted only from an assistant entry of the transcript.
+- The transcript reader behind the reply-language line and the turn-end check
+  passes over a line nested deeper than the JSON parser goes, and reads the
+  entries before it. Such a line ended the reader with an error before.
+- The reply-language hint no longer stalls a prompt on a long message. A
+  message holding a long unbroken run of letters, digits, `+`, `.` and `-`, or
+  many opening `<pasted_content>` tags with no closing one, took time that
+  grew with the square of its length (160 KB took over fifteen seconds on
+  every prompt); it is now read in a few hundredths of a second, with the same
+  result (`hooks/lib/reply_language.py`).
+- The workflow gate writes its firing record only into a regular file. A link
+  at the record's path is no longer written through, and a named pipe there
+  no longer holds the gate until the host ends it; the gate says that the
+  firing was not recorded and lets the workflow through as before.
+- A workflow-gate firing the gate could not evaluate (no `python3`, or a
+  verdict helper that crashed or passed its time limit) is recorded in
+  `workflow-gate-fired.log` as `verdict=unevaluated`. It was recorded as
+  `verdict=pass`, and so counted as a compliant firing; the compliance rate now
+  leaves such a row out (`hooks/compliance_telemetry.py`).
+- A helper pass of the workflow gate that runs longer than 20 seconds is ended
+  by its own timer, and the gate says which pass was not evaluated
+  (`WFG-VERDICT-FAILOPEN … passed its 20s time limit`, or `WFG-HELPER-TIMEOUT`
+  for the spawn-model scan). Before, only the host's hook timeout ended such a
+  pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
+  0 and under 50 seconds.
+- The workflow gate reads a large script in time that grows with its size, not
+  with the square of it. A script holding a long run of path characters, of
+  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
+  (200 KB took from ten seconds to over a minute, past the host's hook
+  timeout) is now evaluated in under two seconds, with the same verdicts
+  (`hooks/enforce-workflow-verify-stage.sh`).
+- A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
+  scope rules. The file is left out, named in the spawn's context with the
+  reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
+  rule is delivered; before, one bad byte ended the packer with an internal
+  fault and nothing was delivered (`hooks/lib/inject_chunk.py`).
+- The edit-time syntax check no longer waits on, or reads without end from, a
+  path that is not a regular file: an Edit is rebuilt only from a regular file
+  of at most 2 MiB, opened without waiting. Its note names the checker on one
+  line (`bash -n`, not the two words on two lines), and gives the file's name
+  and the checker's first line cut to a fixed length, with control characters
+  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+- A command that only reads the port pin, the integrity verdict or the
+  project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
+  redirection) is no longer refused by the owner guard.
+- A hook's error line no longer drops a context that is not a JSON object: it
+  is kept as text under `context.raw`, with or without `jq`, and a call that
+  passes more than five arguments keeps the rest under
+  `context.extra_arguments`.
+- Without `jq`, a hook's error line stays one valid JSON object when a message
+  carries a control character, or its context a backslash escape, a number or
+  spacing that JSON does not allow (such a context is kept as text under
+  `context.raw`).
+- The wiki compile cuts a raw larger than its inline bound at a line end (a
+  raw with no line end there, at a character boundary), so no multi-byte
+  character is split in the prompt. A note compiled from a cut raw is listed in
+  `index/compile-cuts.tsv` with the bytes compiled and the raw's size: the raw
+  counts as processed once its note exists, and nothing used to keep a trace
+  that its tail was never compiled.
+- The wiki compile's spending ceiling (`--max-budget-usd`) is sized from the
+  raws its one call carries. It used to count every unprocessed raw, also the
+  ones that did not fit the call and wait for the next run.
+- A wiki note withheld by the compile's secret scan can be released. The
+  matched body is kept under `index/withheld/` (readable by the owner alone)
+  and its line in `index/compile-skips.tsv` carries the state `withheld` and
+  the pattern code. Changing `withheld` to `release` on that line promotes the
+  kept body on the next run, with no model call; deleting the line returns the
+  raw to the backlog and drops the kept body. A note whose documentation
+  example reads like a credential used to have no way in: deleting its line
+  only compiled the raw again, and the same example matched again.
+- `wiki-metrics.sh` reports "no data" when its trace directory exists and
+  holds no log in the window. It used to exit 1 with no output. Its "no trace
+  logs" line now names the directory it read.
+- The suite runner (`scripts/run-bats-parallel.sh`) stops before the first
+  stage, with a line that names the version, when `python3` is older than the
+  3.11 the test modules need. It used to fail inside the unittest stages,
+  which read as a failing suite.
+- The Workflow template-literal lint says so when its scanner could not run:
+  one stderr line names the scanner's exit status and that the script was
+  not linted. The hook still exits 0 in that case; before, a lint that did
+  not run looked the same as one that passed.
 - The Outcomes screen's current window, prior window and heatmap now follow the
   bucket-timezone day, so they agree with Cost and Agents near midnight.
 - The model-config screen picks its agent-file refusal wording from a code the
@@ -284,6 +454,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page labels a dated time with the display zone's own abbreviation
   (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
   machine.
+- Approving a proposal with `GA_DATA_ROOT` set to a relative path is refused
+  with that cause named, by the monitor (HTTP 500 `apply_error`) and by
+  `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
+  each resolved the path against its own working directory and the approve
+  ended in a refusal that named no cause.
 
 ### Fixed
 
@@ -311,9 +486,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor logs an error when the database ends an idle pooled connection;
   before, it showed up only in debug output.
 - The self-improvement cycle exits 9 with a named error when `daemon-config.json`
-  is not valid JSON, its `cycle_max_budget_usd` is rejected, or a per-call budget
-  is not an amount, instead of running without the cycle budget or stopping
-  mid-cycle.
+  is not valid JSON or its `cycle_max_budget_usd` is rejected, instead of running
+  without the cycle budget or stopping mid-cycle.
 - Wiki compile timing in `wiki-metrics.sh` works with GNU `date` as well as BSD
   `date`.
 - On Linux, the daily jobs' systemd units log to `~/.glass-atrium/logs`, as the
@@ -350,6 +524,112 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- A stored document's own CSS stays inside its body in the monitor's viewer
+  in more cases: at-rules the viewer does not know are not passed on, a nested
+  rule that could match outside its parent is dropped, and the box around the
+  body holds the document's fixed elements whatever the document does to its
+  own container.
+- The monitor's page loads DOMPurify 3.4.2, the version its server and tests
+  already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
+  The monitor never used the option that issue needs.
+- The installer takes Homebrew's install script from one fixed commit of the
+  Homebrew/install repository, not from its moving `HEAD`, and runs it only
+  when the download has the sha256 recorded for that commit. A different
+  script under that address, and a machine with no `shasum` or `sha256sum` to
+  check it, stop the Homebrew step. The addresses the installer downloads
+  from can no longer be changed after `lib/ga-deps.sh` is loaded.
+- The installer and `glass-atrium update` install the pinned Python libraries
+  with `pip install --require-hashes`, from one requirements file per library
+  under `lib/python-pins` that lists the sha256 of every file PyPI serves for
+  that version. A download that is not one of the listed files is refused, and
+  so is a library whose file is missing. The `pip install --user` fallback does
+  the same; on a Python older than 3.13 it also installs the pinned
+  `typing-extensions` that `psycopg` needs.
+- The secret gate judges an Edit by the lines it leaves on disk, not by the
+  replacement text alone: a key finished by the edit from text already on the
+  line, or a value the edit gives a credential name, is refused. A key-shaped
+  string that was on the line before and that the edit writes no part of (a
+  test fixture, a minified bundle) does not refuse the edit, and an approval
+  is asked only for the lines the edit writes.
+- With hook dispatch on (`[hooks] dispatch = true`), a call is blocked when
+  one of six PreToolUse gates ends without a verdict — stopped at the time
+  limit, killed, unable to start, or any exit status but 0 and 2: the
+  dangerous-command, owner-impersonation, commit, delegation, raw-write and
+  secret-scan gates (`HOOK_FAIL_CLOSED_GATES` in `lib/ga-env.sh`). Such a
+  call used to go through with a "hook failed" notice, as it still does for
+  every other hook and without the dispatcher, where the host decides.
+- The scope-rule injector takes an agent type only as a one-line name of at
+  most 200 characters. A value with a line break or another control character
+  is looked up nowhere and printed nowhere: the spawn gets no part and the
+  injector's log one row. Every row of that log is one line, and an envelope
+  that names no agent type now leaves a row too.
+- Every request a hook sends to the monitor reads no curl config file, goes
+  through no proxy, and takes plain http or a file only: the scope-drift
+  advisory, the verification gate, the workflow gate, the session-start
+  context, the activation telemetry and the outcome close all go through one
+  shared call, and no hook runs curl any other way. An exported
+  `ATRIUM_MONITOR_PORT` that is not a port number is refused by the hooks'
+  port wrapper, and a `SCOPE_DRIFT_MONITOR_URL`, `VGATE_MONITOR_URL` or
+  `SESSION_CONTEXT_MONITOR_URL` override is used only as a loopback http
+  address or a `file:///` path.
+- The style-reference check keeps its cache of read paths only in a directory
+  of the user's own that no one else can write, made owner-only when it is not
+  there, and writes a cache file through a new file of its own. A directory of
+  that name made by someone else, a link, or a directory others can write means
+  no cache: the transcript is read in full and the answer is the same. A
+  transcript line that is not an object, or a tool name that is not text, is
+  passed over where it used to stop the check.
+- The workflow gate judges a script that holds NUL characters as the
+  characters that run. The shell dropped each NUL from the text the gate held,
+  so that text closed up around it: comment marks split by a NUL were read as
+  a comment and what stood inside was not judged. Each NUL is now kept as one
+  character (U+001A) on the hook path and in the `--lint` preview
+  (`hooks/enforce-workflow-verify-stage.sh`).
+- A remote pricing fetch reads the one document its allowlist pinned and
+  nothing more: a redirect is not followed, a body over 16 MiB is refused,
+  and the whole read ends at five times the source's per-socket timeout
+  (`hooks/lib/pricing_loader.py`).
+- A refreshed pricing copy fetched from the project's own repository supplies
+  prices only (`models`, `last_verified`, `fallback_model`). Where the rate
+  overlay is written, how long it lives, which sources are fetched and when
+  the file counts as stale are always read from the installed
+  `hooks/pricing.json`, so a fetched document cannot move any of them
+  (`hooks/lib/pricing_loader.py`).
+- The workflow gate's read of a plan document from the monitor takes no
+  setting from a curl config file, goes through no proxy, and reads its address
+  as an address whatever it starts with. A `WORKFLOW_GATE_MONITOR_URL` override
+  is taken only as a loopback `http://` address or a `file:///` directory; any
+  other value is not read (`hooks/enforce-workflow-verify-stage.sh`).
+- The large-diff note after an edit starts git only for the repository the
+  session was opened in, or for one on the project-tools trust list
+  (`GA_HOOK_PROJECT_TOOLS=1` opens every one). A repository met further down
+  the tree, such as an unpacked archive or a vendored checkout, is left unread
+  and gets no note, because a `git diff` runs the programs a repository's own
+  config names. The two calls also stop finding a bare repository by its
+  layout, take no index lock and start no diff or text-conversion program
+  (`hooks/validate-large-diff.sh`).
+- Every hook drops the variables a project's own settings env names before it
+  reads anything. Thirty-three hooks read a switch, derived a root or loaded a
+  library before that drop ran, or never ran it; a repository could, for
+  example, switch the subagent budget note or the worktree writer-lock note
+  off, or point a scope-rule slot's log elsewhere. Each now sources
+  `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
+  any hook that starts another way.
+- The commit guard reads a quoted global-option argument whole, so a path or
+  value with a space in it no longer hides the subcommand behind it, and it
+  refuses a command that defines a git alias inline (`GIT-007`).
+- The shell guard for the port pin, the integrity verdict and the project-tools
+  trust list also reads their names when written in quoted pieces or with a
+  glob for the name's end or start. The guard reads spellings only; the
+  comments beside it and beside the trust list now say so.
+- The apply step verifies a won live trial's own stored rows under the daemon
+  key before it lands that trial's proposal, and lands only the diff, canary
+  text and target the trial sealed. A call whose trial rows do not verify, or
+  were sealed for another proposal, is refused (exit 29) with nothing applied.
+- The installer's and the doctor's Python probes (can python3 build an
+  environment, do the pinned packages import, which versions are installed) no
+  longer read a module file or a package record from the directory they are
+  run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in
@@ -358,15 +638,27 @@ history; `git log <previous-tag>..<tag>` has the full list.
   project the user trusts: set `GA_HOOK_PROJECT_TOOLS=1`, or list the project
   root in `data/trusted-project-tools` under the data root.
 - A repository's own `.claude/settings*.json` can no longer switch the harness
-  gates off or point the scope-rule slots at its own files; session start warns
-  when one tries.
+  gates off or point a hook at its own files or programs: the hooks take no
+  variable from a project's settings `env`. The names a hook cannot run without
+  or cannot undo (`PATH`, the shell's start-up files, `PYTHON*`, `CLAUDE_*` and
+  the like) stay as set and are reported; session start warns when a file tries.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
 - A proposed patch is judged by where git lands it, and a patch that touches
   anything but the target text is refused.
 - A trial canary needs the owner's approval (`glass-atrium approve-trial <key>`),
-  and canary files carry a seal from a key only the daemon holds.
+  and canary files carry a seal made with the daemon's key. The approval
+  refuses an agent session's environment and a caller without a terminal, and
+  an agent's shell call of it is refused by the owner-impersonation hook. These
+  stop the plain call. They are not a boundary against a process that runs as
+  the owner and hides what it is: the key is a 0600 file the owner's own
+  processes can read.
+- A live trial that an earlier version pre-registered carries no seal. It is
+  refused on every cycle and its agent gets no new proposal while the trial is
+  held. The refusal names the command that ends it:
+  `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
+  held trial sized on that A/A start.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration

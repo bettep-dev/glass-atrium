@@ -690,9 +690,11 @@ async function waitForTailwindStylesheet(page: Page): Promise<void> {
 // CDN host substrings whose <link href> + <style>@import refs are stripped for
 // zero network on open. Font-family fallback stack stays intact (only the remote
 // @import is removed → system/local Pretendard resolves on the user's machine).
-// Longest run the @import strip reads between "@import" and a CDN host: room for
-// url( + quote + scheme + padding, nothing more.
-const CDN_IMPORT_SCAN_MAX = 256;
+/**
+ * Longest run the @import strip reads between "@import" and a CDN host: room for
+ * url( + quote + scheme + padding, nothing more.
+ */
+export const CDN_IMPORT_SCAN_MAX = 256;
 
 const WEBFONT_HOST_HINTS: readonly string[] = [
   "fonts.googleapis.com",

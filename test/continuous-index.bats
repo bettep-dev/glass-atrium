@@ -63,7 +63,7 @@ _stub_bar_collaborators() {
   [ "${output}" = "BAR[8/10]" ] # base+1 .. base+n → 8/10 (the continuous-index harness's exact handoff case)
 }
 
-@test "build_run_bar: final offset step lands at base+n / base+n (no stuck N-1/N)" {
+@test "build_run_bar: final offset step lands at base+n / base+n (the count never stays one short of N)" {
   extract_launcher_fn build_run_bar
   _stub_bar_collaborators
   STEP_INDEX_BASE=7
@@ -116,7 +116,7 @@ _stub_bar_collaborators() {
   [ "${output}" = "compiling B" ]
 }
 
-@test "_spinner_rolling_label: LINE2 detail FOLLOWS a newly appended output line (calm refresh)" {
+@test "_spinner_rolling_label: the second work-box line's detail FOLLOWS a newly appended output line (calm refresh)" {
   extract_launcher_fn _spinner_rolling_label
   local f
   f="$(mktemp "${BATS_TEST_TMPDIR:-/tmp}/r4log.XXXXXX")"

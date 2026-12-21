@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { getRemoteSettings } from "../src/server/remote/settings.js";
 
 const MONITOR_PORT = 16145;
-const ON = { ATRIUM_REMOTE_ACCESS: "on", ATRIUM_REMOTE_PORT: "16146", ATRIUM_REMOTE_TRUSTED_NETWORKS: "192.168.0.1@50:0e:a5:07:1c:f2" };
+const ON = { ATRIUM_REMOTE_ACCESS: "on", ATRIUM_REMOTE_PORT: "16146", ATRIUM_REMOTE_TRUSTED_NETWORKS: "192.168.0.1@02:1b:2c:0d:4e:5f" };
 
 describe("turning remote access on", () => {
   const rows = [
@@ -36,16 +36,16 @@ describe("trusted networks", () => {
   const rows = [
     {
       name: "every well-formed gateway@hardware entry, hardware address normalized",
-      list: "192.168.0.1@50:E:A5:7:1C:F2, 10.20.0.1@a4:5e:60:11:22:33",
+      list: "192.168.0.1@2:1B:2C:D:4E:5F, 10.20.0.1@a4:5e:60:11:22:33",
       expected: [
-        { gateway: "192.168.0.1", hardwareAddress: "50:0e:a5:07:1c:f2" },
+        { gateway: "192.168.0.1", hardwareAddress: "02:1b:2c:0d:4e:5f" },
         { gateway: "10.20.0.1", hardwareAddress: "a4:5e:60:11:22:33" },
       ],
     },
     {
       name: "a malformed entry is dropped and the rest kept",
-      list: "192.168.0.1@50:0e:a5:07:1c:f2,router@50:0e:a5:07:1c:f2,10.0.0.1@zz:00:00:00:00:00,10.0.0.1",
-      expected: [{ gateway: "192.168.0.1", hardwareAddress: "50:0e:a5:07:1c:f2" }],
+      list: "192.168.0.1@02:1b:2c:0d:4e:5f,router@02:1b:2c:0d:4e:5f,10.0.0.1@zz:00:00:00:00:00,10.0.0.1",
+      expected: [{ gateway: "192.168.0.1", hardwareAddress: "02:1b:2c:0d:4e:5f" }],
     },
     { name: "an empty list trusts nothing", list: "", expected: [] },
   ];

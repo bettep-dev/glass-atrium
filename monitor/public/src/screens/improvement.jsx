@@ -2195,8 +2195,8 @@ function buildDetailPropsI(row) {
 			],
 		};
 	}
-	// Proposal schema — server emits 16 fields (improvement/proposals.ts rowToProposalSummary).
-	// includes the 5 provenance cols (rationale + pre_verify_*).
+	// Proposal row — the contract is ImprovementProposalRow (monitor/src/server/types/improvement.ts),
+	// built by improvement/proposals.ts rowToProposalSummary; it includes the provenance fields (rationale + pre_verify_*).
 	const preVerify = preVerifyBadgeI(
 		row?.pre_verify_status,
 		row?.pre_verify_passed,
@@ -2221,6 +2221,7 @@ function buildDetailPropsI(row) {
 			["Model check", getModelCheckWordsI(row?.haiku_status)],
 			["Cost guard", getDetailWordsI("costGuard", row?.cost_guard_state)],
 			["Reviewed at", row?.reviewed_at ? buildKstDateTimeI(row.reviewed_at) : null],
+			["Status set by", getDetailWordsI("actor", row?.reviewed_by)],
 		],
 		sections: [
 			["Pattern label", row?.pattern_label, false],
@@ -2256,6 +2257,18 @@ const DETAIL_WORDS_I = {
 	classification: { apply: "Recommended to apply", reject: "Recommended to reject" },
 	costGuard: { ok: "Clear", warn: "Quota or budget cap hit", infra_fault: "Auth fault" },
 	modelCheck: { ok: "Passed", skipped: "Skipped", verified: "Verified", error: "Error" },
+	// who moved the row to its status (token set: monitor/prisma/schema.prisma → AutoagentProposal)
+	actor: {
+		"monitor-user": "You, on this page",
+		"daemon-apply-flip": "Automatic apply",
+		"daemon-apply-drain": "Stale proposal clean-up",
+		"daemon-cycle-parked-guard": "Parked proposal check",
+		"daemon-cycle-supersede": "Newer proposal (replaced this one)",
+		"daemon-cycle-trial-decision": "Live trial result",
+		"daemon-cycle-push": "Improvement cycle",
+		"updater-resolved-gap": "Updater",
+		"status-backfill": "Status backfill",
+	},
 };
 
 // an unmapped key still prints as words, never as the raw snake/kebab key

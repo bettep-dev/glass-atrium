@@ -24,8 +24,7 @@ interface SessionCountRow {
 
 export interface SessionDistribution {
   rows: SessionDistributionRow[];
-  totalSessionCount: number;
-  noLlmSessionCount: number;
+  sessionCount: { total: number; noLlm: number };
 }
 
 // Two parallel queries: top-N rows + counts. Sessions whose every event is
@@ -93,5 +92,5 @@ export async function loadSessionDistribution(
     top_model: row.top_model,
   }));
 
-  return { rows: mapped, totalSessionCount, noLlmSessionCount };
+  return { rows: mapped, sessionCount: { total: totalSessionCount, noLlm: noLlmSessionCount } };
 }

@@ -4,6 +4,8 @@
 #
 # style_ref_compute_review_flag — review_flag compute function.
 
+# An inherited _STYLE_REF_CONSTS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _STYLE_REF_CONSTS_LOADED 2>/dev/null || true
 # Double-source guard.
 if [[ -n "${_STYLE_REF_CONSTS_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

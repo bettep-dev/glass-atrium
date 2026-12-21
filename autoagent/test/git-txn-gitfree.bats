@@ -34,7 +34,8 @@ setup() {
   REAL_GIT="$(command -v git)"
 
   # pwd -P resolves /var -> /private/var so sibling-temp rename stays same-FS.
-  WORK="$(cd -- "$(mktemp -d -t git-txn-gitfree.XXXXXX)" && pwd -P)"
+  WORK="$(mktemp -d -t git-txn-gitfree.XXXXXX)"
+  WORK="$(cd -- "${WORK:?}" && pwd -P)"
   INSTALL_ROOT="${WORK}/tree"
   TARGET="${INSTALL_ROOT}/probe.md"
   BACKUP_DIR="${WORK}/agents-bak/2026-07-01_p42"

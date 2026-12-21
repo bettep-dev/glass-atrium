@@ -2,7 +2,8 @@
 # bench-hook-parses.sh — count interpreter starts and wall time of the hooks one tool call fires.
 #
 # For each tool (Edit, Write, Bash, Agent by default) it runs every PreToolUse and PostToolUse hook
-# that lib/ga-env.sh EXPECTED_HOOK_BINDINGS binds to that tool, once, with a small sample payload,
+# that lib/ga-env.sh EXPECTED_HOOK_BINDINGS binds to that tool (the hooks the dispatcher itself picks:
+# hooks/lib/hook-dispatch.sh hook_dispatch_select), once, with a small sample payload,
 # inside a throwaway HOME / GA_DATA_ROOT. python3 and jq are wrapped by shims that count each start,
 # so the table shows how many interpreter cold starts a single tool call costs and how long it takes.
 #
@@ -35,6 +36,8 @@ case "${RUNS}" in ''|*[!0-9]*|0) echo "--runs must be a positive integer" >&2; e
 
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${ROOT}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=../hooks/lib/hook-dispatch.sh
+source "${ROOT}/hooks/lib/hook-dispatch.sh"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/bench-hook-parses.XXXXXX")"
 cleanup() {
@@ -56,10 +59,6 @@ EOF
   chmod +x "${TMP}/bin/${tool_bin}"
 done
 
-# shellcheck source=../lib/ga-env.sh
-EXPECTED_HOOK_BINDINGS=()
-eval "$(sed -n '/^  EXPECTED_HOOK_BINDINGS=(/,/^  )/p' "${ROOT}/lib/ga-env.sh")"
-
 payload_for() { # $1=event $2=tool
   local ti
   case "$2" in
@@ -73,11 +72,6 @@ payload_for() { # $1=event $2=tool
   [ "$1" = PostToolUse ] && resp=',"tool_response":{"success":true}'
   printf '{"session_id":"bench","cwd":"%s","hook_event_name":"%s","tool_name":"%s","tool_input":%s%s}' \
     "${TMP}/proj" "$1" "$2" "${ti}" "${resp}"
-}
-
-matches() { # $1=matcher $2=tool
-  [ -z "$1" ] && return 0
-  printf '%s' "$2" | grep -Eqx -- "$1"
 }
 
 now_ms() { python3 -I -c 'import time; print(int(time.time()*1000))'; }
@@ -103,15 +97,19 @@ measure() {
 printf '%-6s %-12s %-38s %5s %5s %4s %8s\n' TOOL EVENT HOOK py3 jq rc ms
 for tool in "${TOOLS[@]}"; do
   tot_py=0; tot_jq=0; tot_ms=0; n=0
-  for row in "${EXPECTED_HOOK_BINDINGS[@]}"; do
-    IFS=$'\t' read -r event hook matcher <<<"${row}"
-    case "${event}" in PreToolUse|PostToolUse) ;; *) continue ;; esac
-    matches "${matcher}" "${tool}" || continue
-    script="${ROOT}/hooks/${hook}"
-    [ -f "${script}" ] || continue
-    measure "${script}" "$(payload_for "${event}" "${tool}")"
-    printf '%-6s %-12s %-38s %5d %5d %4d %8d\n' "${tool}" "${event}" "${hook}" "${py}" "${jqn}" "${rc}" "${ms}"
-    tot_py=$(( tot_py + py )); tot_jq=$(( tot_jq + jqn )); tot_ms=$(( tot_ms + ms )); n=$(( n + 1 ))
+  for event in PreToolUse PostToolUse; do
+    if ! hooks="$(hook_dispatch_select "${event}" "${tool}" "${ROOT}/lib/ga-env.sh")"; then
+      echo "bench-hook-parses: no binding rows read from lib/ga-env.sh" >&2
+      exit 1
+    fi
+    while IFS= read -r hook; do
+      script="${ROOT}/hooks/${hook}"
+      [ -n "${hook}" ] || continue
+      [ -f "${script}" ] || continue
+      measure "${script}" "$(payload_for "${event}" "${tool}")"
+      printf '%-6s %-12s %-38s %5d %5d %4d %8d\n' "${tool}" "${event}" "${hook}" "${py}" "${jqn}" "${rc}" "${ms}"
+      tot_py=$(( tot_py + py )); tot_jq=$(( tot_jq + jqn )); tot_ms=$(( tot_ms + ms )); n=$(( n + 1 ))
+    done <<<"${hooks}"
   done
   printf '%-6s %-12s %-38s %5d %5d %4s %8d\n' "${tool}" TOTAL "(${n} hooks)" "${tot_py}" "${tot_jq}" '' "${tot_ms}"
   tot_py=0; tot_jq=0; tot_ms=0

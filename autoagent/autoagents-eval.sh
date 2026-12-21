@@ -15,8 +15,7 @@
 #   cwd "$AGENTS_DIR" → an OWNED dir, never /tmp: --setting-sources project,local resolves against cwd
 #   a world-writable cwd would let any local user plant .claude settings into the run — vector absent here
 #   --permission-mode dontAsk + --allowedTools Read,Glob,Grep → the three read tools are
-#   pre-approved (no prompt-stall on a headless cron) and anything else is DENIED, never granted:
-#   the former bypassPermissions also auto-granted every MCP tool the run could see
+#   pre-approved (no prompt-stall on a headless cron) and anything else is DENIED, never granted
 #   --strict-mcp-config → no MCP surface at all: MCP servers are found by an upward walk from the
 #   cwd, and the --tools allowlist bounds built-in tools only
 #   residual: the read tools still reach files outside the agents dir; the eval answer is only

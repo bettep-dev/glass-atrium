@@ -345,7 +345,6 @@ test("AC-T4 the server threshold moves, the row does not, and the card moves wit
   );
 });
 
-// T14 was the fact that the denominator follows the definition list. That denominator was the table's row count, then with the table removed
-// (ADR-20) it became the part-entry count of the node detail panel, and that fact is measured directly on screen by AC-B2-4b
-// (merged-surface e2e — 'entries follow the roster and an empty roster leaves no entries').
-// The splice machinery that was here built that gauge a second time, so it was folded too.
+// That the gauge's denominator follows the definition list is not measured here: the denominator is the part-entry count
+// of the node detail panel, and the merged-surface e2e measures it on screen ('entries follow the roster and an empty
+// roster leaves no entries').

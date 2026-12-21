@@ -41,7 +41,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-provenance.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-provenance.XXXXXX)"
 
   # Extract each helper (header line through the first column-0 close brace) — daemon-apply.sh runs
   # top-level code and is NOT sourceable. Precedent: daemon-apply-preservation-verify.bats.
@@ -50,8 +50,14 @@ setup() {
     awk '/^get_body_hash\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
     awk '/^get_model_id\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' "${DAEMON_APPLY}"
   } >"${SNIPPET}"
-  grep -q '^get_body_hash()' "${SNIPPET}" || skip "could not extract get_body_hash"
-  grep -q '^get_model_id()' "${SNIPPET}" || skip "could not extract get_model_id"
+  grep -q '^get_body_hash()' "${SNIPPET}" || {
+    echo "could not extract get_body_hash" >&2
+    return 1
+  }
+  grep -q '^get_model_id()' "${SNIPPET}" || {
+    echo "could not extract get_model_id" >&2
+    return 1
+  }
 
   TARGET="${WORK}/probe-agent.md"
   printf '%s\n' '---' 'name: probe-agent' '---' '# Probe Agent' 'a body line' >"${TARGET}"

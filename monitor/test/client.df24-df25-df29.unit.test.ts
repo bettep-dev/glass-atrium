@@ -113,8 +113,9 @@ function loadModelCapMap(): Record<string, string> {
 }
 
 const REAL_UI = ((await loadScreen(UI_SRC)).window as { UI: Record<string, unknown> }).UI;
-// only the shipped crit step the failing-pairs rule reads → the rest of window.UI stays empty, as these helpers were written against
-const CRIT_STEP_UI = { outcomeShareTone: REAL_UI.outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE: REAL_UI.OUTCOME_BREAKAGE_CRIT_SHARE };
+const LOW_N_MIN = REAL_UI.LOW_N_MIN as number;
+// only the shipped crit step the failing-pairs rule reads and the shipped sample floor → the rest of window.UI stays empty, as these helpers were written against
+const CRIT_STEP_UI = { outcomeShareTone: REAL_UI.outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE: REAL_UI.OUTCOME_BREAKAGE_CRIT_SHARE, LOW_N_MIN };
 const agents = (await loadScreen(AGENTS_SRC, CRIT_STEP_UI)) as unknown as AgentsHelpers;
 const pricing = await loadPricing();
 
@@ -276,8 +277,8 @@ test("buildTopNFailing: reconstructed successes removed → pooled rate drops be
 
 test("buildQualityHealthRanking: agent below the low-N sample floor is excluded from ranking", () => {
   const revisionRows = [
-    { agent: "thin", revision_bucket: "0", occurrence_count: 2 },   // total 2 < 3 → excluded
-    { agent: "solid", revision_bucket: "0", occurrence_count: 10 }, // total 10 → kept
+    { agent: "thin", revision_bucket: "0", occurrence_count: LOW_N_MIN - 1 }, // one below the floor → excluded
+    { agent: "solid", revision_bucket: "0", occurrence_count: LOW_N_MIN },    // at the floor → kept
   ];
   const ranking = agents.buildQualityHealthRanking(revisionRows, [], 10);
   assert.ok(ranking.find((e) => e.agent === "solid"), "sufficient-sample agent ranked");

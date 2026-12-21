@@ -46,6 +46,10 @@ fi
 #   Best-effort resolver — its failure is absorbed into the '' degrade described above.
 monitor_port="$(hook_monitor_port || true)"
 MONITOR_URL="${SCOPE_DRIFT_MONITOR_URL:-http://127.0.0.1:${monitor_port}/api/clauded-docs}"
+# An address in neither accepted shape (lib/hook-utils.sh) is read from nowhere: the plan leg then
+# has no plan to compare against and stays silent, as with a monitor that is down.
+# shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+hook_monitor_url_is_local "${MONITOR_URL}" || MONITOR_URL=""
 CURL_TIMEOUT="${SCOPE_DRIFT_CURL_TIMEOUT:-2}"
 
 # The comparison predicate + the `[SCOPE]` declaration parsers live in lib/ so this hook and the
@@ -66,6 +70,15 @@ emit_scope_drift() {
   if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi
   emit_error "SCOPE-070" "advisory" "${1}" "${2}" "${context}"
   hook_add_advisory "[validate-scope-drift] SCOPE-070: ${1}. ${2}. Non-blocking."
+}
+
+# The plan's Target Files list could not be read as ONE list (extractor status 3). Neither "no list"
+# (silence) nor a drift verdict against a guessed list: say the comparison did not run, and why.
+# Args: $1=what carries the list (e.g. "plan #12", "the plan file")
+note_plan_list_unread() {
+  local note="[validate-scope-drift] plan comparison did not run for this edit: ${1} does not carry exactly one flat Target Files list (more than one list, or a section nested inside it). Fix the plan so it carries one. Advisory only."
+  (printf '%s\n' "${note}") >&2 || true
+  hook_add_advisory "${note}"
 }
 
 # Shared drift decision — match file_path against the resolved target list; on no-match emit the
@@ -138,8 +151,8 @@ scope_drift_write_cache() {
 export -n INPUT FILE_PATH PAYLOAD_AGENT_ID PAYLOAD_SESSION_ID SESSION_ID SAFE_SID CACHE_FILE file_path context ctx
 INPUT=$(cat 2>/dev/null) || exit 0
 # One jq parse for the three payload fields this hook reads (file_path here, agent_id and
-# session_id in the subagent and cache legs below). Each field keeps the `jq -r '.x // ""'`
-# reading it had as its own call: a field that fails to read is empty on its own, NULs are
+# session_id in the subagent and cache legs below). Each field reads as a `jq -r '.x // ""'`
+# call of its own would read it: a field that fails to read is empty on its own, NULs are
 # dropped and trailing newlines trimmed as a $() capture would.
 FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
 { IFS= read -r -d '' FILE_PATH; IFS= read -r -d '' PAYLOAD_AGENT_ID; IFS= read -r -d '' PAYLOAD_SESSION_ID; } \
@@ -147,7 +160,8 @@ FILE_PATH='' PAYLOAD_AGENT_ID='' PAYLOAD_SESSION_ID=''
         def field(f): (try (f // "") catch "")
           | (if type == "string" then . else tojson end)
           | gsub("\u0000"; "") | sub("\n+$"; "") | . + "\u0000";
-        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true)
+        field(.tool_input.file_path), field(.agent_id), field(.session_id)' 2>/dev/null || true) \
+  || true # a payload jq prints no field for (empty, not JSON) ends the reads at EOF → fields stay empty, fail-open
 
 # Branch-root grammar, single-sited in lib/ — the config-dir predicate below covers every
 # `~/.claude-*` profile branch. This hook is fail-OPEN by design (a false SCOPE-070 is forbidden),
@@ -290,6 +304,7 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   if ! command -v curl >/dev/null 2>&1; then
     exit 0
   fi
+  [[ -n "${MONITOR_URL}" ]] || exit 0
 
   # file_path absent → no per-file matching → skip the API call.
   [[ -z "${FILE_PATH}" ]] && exit 0
@@ -321,8 +336,8 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   #    route's page maximum. Each row's stage is re-checked: a server ignoring the filter returns
   #    every stage. Exactly one binds — several are other lanes' plans. --max-time enforced.
   PLAN_LIST_JSON=""
-  PLAN_LIST_JSON="$(curl -sf --max-time "${CURL_TIMEOUT}" \
-    "${MONITOR_URL}?doc_status=implementing&limit=200" 2>/dev/null || true)"
+  PLAN_LIST_JSON="$(hook_monitor_curl -sf --max-time "${CURL_TIMEOUT}" \
+    -- "${MONITOR_URL}?doc_status=implementing&limit=200" 2>/dev/null || true)"
   [[ -z "${PLAN_LIST_JSON}" ]] && exit 0
 
   PLAN_ID=""
@@ -337,7 +352,7 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
 
   # 2. GET-by-id → format + body. Separate --max-time (double-call worst-case <5s).
   PLAN_DOC_JSON=""
-  PLAN_DOC_JSON="$(curl -sf --max-time "${CURL_TIMEOUT}" "${MONITOR_URL}/${PLAN_ID}" 2>/dev/null || true)"
+  PLAN_DOC_JSON="$(hook_monitor_curl -sf --max-time "${CURL_TIMEOUT}" -- "${MONITOR_URL}/${PLAN_ID}" 2>/dev/null || true)"
   [[ -z "${PLAN_DOC_JSON}" ]] && exit 0
 
   PLAN_BODY=""
@@ -348,17 +363,27 @@ if [[ -z "${PLAN_FILE:-}" ]]; then
   PLAN_FORMAT="$(printf '%s' "${PLAN_DOC_JSON}" | jq -r '.format // empty' 2>/dev/null || true)"
 
   # 3. Parser chosen by format, never by trying both: an md plan quoting the HTML contract example
-  #    would bind its placeholder paths. An html parse anomaly (rc 3) reads as no list — this
-  #    hook is advisory; the delegation gate is the one that fails closed on it.
+  #    would bind its placeholder paths. A parse anomaly (rc 3: more than one list, or a nested
+  #    section) is not a list and not silence: the comparison is reported as not run, uncached.
   ALLOWED_FILES=""
+  PLAN_LIST_RC=0
   case "${PLAN_FORMAT}" in
     html)
-      # shellcheck disable=SC2310  # the anomaly status is answered by the empty-list fail-open below
-      ALLOWED_FILES="$(extract_target_files_section "${PLAN_BODY}" 2>/dev/null)" || ALLOWED_FILES=""
+      # shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+      ALLOWED_FILES="$(extract_target_files_section "${PLAN_BODY}" 2>/dev/null)" || PLAN_LIST_RC=$?
       ;;
-    md) ALLOWED_FILES="$(extract_target_files_heading "${PLAN_BODY}")" ;;
+    md)
+      # shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+      ALLOWED_FILES="$(extract_target_files_heading "${PLAN_BODY}" 2>/dev/null)" || PLAN_LIST_RC=$?
+      ;;
     *) exit 0 ;;
   esac
+  if ((PLAN_LIST_RC == 3)); then
+    note_plan_list_unread "plan #${PLAN_ID}"
+    exit 0
+  fi
+  # Any other extractor failure → fail-open, as a list that is absent.
+  ((PLAN_LIST_RC == 0)) || ALLOWED_FILES=""
 
   # List absent / extraction failure → fail-open. A suspect list is absorbed by the match loop.
   [[ -z "${ALLOWED_FILES}" ]] && exit 0
@@ -390,7 +415,14 @@ if ! PLAN_CONTENT=$(cat "${PLAN_FILE}" 2>/dev/null) || [[ -z "${PLAN_CONTENT}" ]
   exit 0
 fi
 
-ALLOWED_FILES="$(extract_target_files_heading "${PLAN_CONTENT}")"
+PLAN_LIST_RC=0
+# shellcheck disable=SC2310  # the status is read below; errexit has nothing else to catch
+ALLOWED_FILES="$(extract_target_files_heading "${PLAN_CONTENT}" 2>/dev/null)" || PLAN_LIST_RC=$?
+if ((PLAN_LIST_RC == 3)); then
+  note_plan_list_unread "the plan file"
+  exit 0
+fi
+((PLAN_LIST_RC == 0)) || ALLOWED_FILES=""
 
 # No target-files section → pass.
 [[ -z "${ALLOWED_FILES}" ]] && exit 0

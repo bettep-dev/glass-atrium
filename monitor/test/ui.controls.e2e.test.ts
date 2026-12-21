@@ -1,7 +1,7 @@
 // Shared bar controls and layout primitives in a real browser: the filter trigger's menu-button keyboard contract, the filter bar's reset slot,
 // the roving choice sets (segmented range, tabs), one box per control in every state, and spacing on role tokens.
 // Runner: npx tsx --test test/ui.controls.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";

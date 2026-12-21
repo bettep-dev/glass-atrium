@@ -9,7 +9,7 @@ import { isLoopbackHost } from "../../src/server/host-guard.js";
 
 export interface PageOpenReading {
   durationMs: number;
-  /** requests issued before the load event whose host is not loopback (CDN scripts, styles, fonts) */
+  /** requests issued before the load event whose host is not loopback (none for the shell itself; a suite's own stand-in origin counts here) */
   nonLoopbackCount: number;
 }
 

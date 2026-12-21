@@ -725,6 +725,7 @@ describe("the drawer prints each field in words, never the stored machine key", 
     haiku_status: "skipped:quota-limit",
     cost_guard_state: "warn",
     reviewed_at: "2026-09-10T05:20:07Z",
+    reviewed_by: "daemon-apply-drain",
   };
   const facts = getDrawerFacts(sandbox.DetailBodyI(sandbox.buildDetailPropsI(row)));
   const terms = findAll(facts, (el) => el.type === "dt");
@@ -737,6 +738,7 @@ describe("the drawer prints each field in words, never the stored machine key", 
     { name: "cost guard", label: "Cost guard", printed: "Quota or budget cap hit", mono: false },
     { name: "cycle date", label: "Cycle date", printed: "2026-09-10", mono: false },
     { name: "review time in the Day + time form", label: "Reviewed at", printed: "09-10 14:20", mono: false },
+    { name: "who set the status", label: "Status set by", printed: "Stale proposal clean-up", mono: false },
     { name: "target file path", label: "Target file", printed: row.target_file, mono: true },
   ];
   for (const item of rows) {

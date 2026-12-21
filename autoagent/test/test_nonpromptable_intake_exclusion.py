@@ -43,10 +43,12 @@ for _anchor in (_HOOKS_DIR, _AUTOAGENT_DIR, _TEST_DIR):
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import loop_events
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
+    loop_events = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 from _pg_seal import get_seam_owner, seal_pg_reach
@@ -97,7 +99,7 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
                     dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
-                    dc,
+                    dc.loop_emit,
                     "_invoke_pg_helper",
                     lambda envelope: events.append(envelope) or True,
                 ),
@@ -191,7 +193,7 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
     def test_the_skip_token_fits_the_eval_result_column(self) -> None:
         _, events, _ = self._intake([_intake_row(_BUDGET_LABEL)])
         self.assertLessEqual(
-            len(events[0]["args"]["eval_result"]), dc.EVAL_RESULT_MAX_LEN
+            len(events[0]["args"]["eval_result"]), loop_events.EVAL_RESULT_MAX_LEN
         )
 
     # The cap machinery this skip sits beside is untouched.

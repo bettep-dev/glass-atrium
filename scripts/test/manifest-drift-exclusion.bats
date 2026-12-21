@@ -37,7 +37,7 @@ setup() {
   [[ -f "${REAL_SPINE}" ]] || skip "apply-spine.sh not found: ${REAL_SPINE}"
 
   # pwd -P resolves /var -> /private/var so GA_ROOT matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t driftexcl-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t driftexcl-bats.XXXXXX)"
   MANIFEST="${WORK}/manifest.json"
   PRISTINE="${WORK}.pristine"
   seed_fixture_tree

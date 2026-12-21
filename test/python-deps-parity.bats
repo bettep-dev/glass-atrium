@@ -95,12 +95,52 @@ print("\n".join(sorted(out)))
   [[ -n "${pins}" && "${pins}" != *"<unpinned>"* ]] || { printf '%s\n' "${pins}" >&2; return 1; }
 }
 
-@test "the pip install line carries the pins for a missing package" {
+@test "the user-site consent line carries the pins for a missing package" {
   run bash -c '
     source "$1/lib/ga-deps.sh"
     ga_python_import_present() { printf "no\n"; }
-    ga_cmd_python_libs_user
+    ga_label_python_libs_user
   ' _ "${GA_ROOT}"
   [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "python3 -m pip install --user psycopg==3.3.4 psycopg2-binary==2.9.12 PyYAML==6.0.3" ]]
+  # the pins are read from requirements.txt, so a bump there needs no edit here
+  local prefix="python3 -m pip install --user --require-hashes " want got
+  [[ "${output}" == "${prefix}"* ]] || { printf 'not the user-site pip line: %s\n' "${output}" >&2; return 1; }
+  want="$(grep -E '^[A-Za-z0-9_.-]+==[^[:space:]]+$' "${GA_ROOT}/requirements.txt" | LC_ALL=C sort)"
+  got="$(tr ' ' '\n' <<<"${output#"${prefix}"}" | LC_ALL=C sort)"
+  [[ -n "${want}" ]] || { printf 'no pin read from requirements.txt\n' >&2; return 1; }
+  [[ "${got}" == "${want}" ]] || {
+    printf 'pins on the line:\n%s\npins in requirements.txt:\n%s\n' "${got}" "${want}" >&2
+    return 1
+  }
+}
+
+@test "every executed pin has a hashed requirements file that names it, and no file is left over" {
+  # ga_python_pin_args fails for a pin with no file and for a file that names another version
+  run bash -c '
+    source "$1/lib/ga-deps.sh"
+    pins=()
+    for entry in "${GA_PYTHON_IMPORTS[@]}"; do pins+=("${entry##*:}"); done
+    ga_python_pin_args "${pins[@]}" || exit 1
+    printf "%s\n" "${GA_PYTHON_PIN_ARGS[@]}"
+  ' _ "${GA_ROOT}"
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}" >&2; return 1; }
+  [[ "${lines[0]}" == "--require-hashes" ]] || { printf 'pip is not told to require hashes: %s\n' "${output}" >&2; return 1; }
+  local used on_disk
+  used="$(printf '%s\n' "${lines[@]}" | grep -E '\.txt$' | sed 's|.*/||' | LC_ALL=C sort)"
+  on_disk="$(cd -- "${GA_ROOT}/lib/python-pins" && printf '%s\n' *.txt | LC_ALL=C sort)"
+  [[ "${used}" == "${on_disk}" ]] || {
+    printf 'files the step reads:\n%s\nfiles in lib/python-pins:\n%s\n' "${used}" "${on_disk}" >&2
+    return 1
+  }
+}
+
+@test "every requirement in a hashed file is an exact pin followed only by sha256 hashes" {
+  local file bad
+  for file in "${GA_ROOT}"/lib/python-pins/*.txt; do
+    # a requirement line: name==version, an optional marker, then the line continues; the last
+    # hash line of a requirement has no backslash. Anything else in the file is a comment.
+    bad="$(grep -vE '^(#.*|[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+( ; [^\\]+)? \\|    --hash=sha256:[0-9a-f]{64}( \\)?)$' "${file}" || true)"
+    [[ -z "${bad}" ]] || { printf '%s holds a line that is not a pinned, hashed requirement:\n%s\n' "${file}" "${bad}" >&2; return 1; }
+    grep -q -- '--hash=sha256:' "${file}" || { printf '%s holds no hash\n' "${file}" >&2; return 1; }
+  done
 }

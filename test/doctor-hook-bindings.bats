@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# D-5 doctor hook event-binding check (glass-atrium run_doctor §6).
+# Doctor hook event-binding check (glass-atrium run_doctor §6).
 #
 # The installer deploys hook FILES but the event->hook WIRING lives only in the
 # user-owned settings.json (NOT in manifest.json). A clean/partial install leaves
@@ -165,7 +165,8 @@ run_doctor_sandbox() {
 # symlink chain back to its origin (a symlinked entry would re-resolve to the repo).
 # The hook files are stubs: the check stats the mode, never the content.
 make_ga_sandbox() {
-  GA_SANDBOX="$(mktemp -d -t ga-doctor-bats-root.XXXXXX)"
+  # Resolved: the copied entry point prints GA_ROOT through `pwd -P`, and a temp dir can sit behind a symlink.
+  GA_SANDBOX="$(ga_mktemp_dir_resolved -t ga-doctor-bats-root.XXXXXX)"
   mkdir -p "${GA_SANDBOX}/hooks"
   cp "${REAL_GA}" "${GA_SANDBOX}/glass-atrium"
   chmod 755 "${GA_SANDBOX}/glass-atrium"
@@ -252,7 +253,7 @@ drop_group() {
     && [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
 
-# --- facet-vs-whole-gate diagnostic classification (F-DOC / T6) ----------------
+# --- facet-vs-whole-gate diagnostic classification ----------------
 #
 # A per-tuple miss on a hook that IS wired under another matcher is NOT a dormant
 # gate: the hook fires. Reporting it as "deployed but never fires" is wrong in the
@@ -260,7 +261,7 @@ drop_group() {
 # warning about a facet, while the protection is already live. The rows below pin the
 # two classes apart; the negative control is what stops a blanket reword from passing.
 
-@test "DX2 NEGATIVE CONTROL: hook bound under NO matcher -> whole-gate dormant preserved" {
+@test "NEGATIVE CONTROL: hook bound under NO matcher -> whole-gate dormant preserved" {
   # advisory-spawn-budget.sh has exactly one binding; dropping it leaves the hook wired
   # nowhere. This row is what a blanket reword cannot satisfy: the genuinely-dormant
   # signal must survive verbatim, and the facet wording must NOT appear for it.
@@ -272,7 +273,7 @@ drop_group() {
     && [[ "${output}" != *"advisory-spawn-budget.sh (matcher=Agent) (PARTIAL"* ]]
 }
 
-@test "DX3 facet-only miss -> aggregate line is facet-scoped, no whole-gate dormant claim" {
+@test "facet-only miss -> aggregate line is facet-scoped, no whole-gate dormant claim" {
   write_full_settings
   drop_group 'Write|Edit|MultiEdit' validate-secret-scan.sh
   run_doctor_sandbox
@@ -280,7 +281,7 @@ drop_group() {
     && [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
 
-@test "DX4 facet-only miss -> remediation never steers to a redeploy" {
+@test "facet-only miss -> remediation never steers to a redeploy" {
   # the redeploy path is hazardous until the reconcile fix lands, and it is not the
   # remedy for a facet miss anyway — the fix is a hand edit of one matcher list.
   write_full_settings
@@ -298,7 +299,7 @@ drop_group() {
     && [[ "${output}" != *"add each to"* ]]
 }
 
-@test "DX5 mixed run: facet miss AND a truly unbound hook -> BOTH classes reported" {
+@test "mixed run: facet miss AND a truly unbound hook -> BOTH classes reported" {
   # a single-branch reword either mislabels the facet miss or suppresses the remedy the
   # genuine miss needs; both aggregates must fire independently in one run.
   #
@@ -306,7 +307,7 @@ drop_group() {
   # pins the warn line's ${event} field. Every other warn-line assertion in this file names a
   # PreToolUse tuple, so hardcoding `PreToolUse` at that log call passes the entire suite while
   # naming the wrong .hooks.<event> key in the one line that carries the remedy — the
-  # wrong-remedy class DX3/DX4 exist to prevent. The settings-ABSENT row cannot host this pin:
+  # wrong-remedy class the two remedy rows exist to prevent. The settings-ABSENT row cannot host this pin:
   # that branch reports the aggregate only and emits no per-tuple line at all.
   write_full_settings
   drop_group 'Write|Edit|MultiEdit' validate-secret-scan.sh

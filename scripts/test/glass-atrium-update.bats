@@ -36,7 +36,7 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v diff >/dev/null 2>&1 || skip "diff required"
-  WORK="$(cd -- "$(mktemp -d -t ga-update-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-update-bats.XXXXXX)"
   INSTALL="${WORK}/install" # sandbox GA_ROOT (the live install under test)
   NEWSRC="${WORK}/newsrc"   # the staged new-release tree (test seam source)
   STATE="${WORK}/state"     # reports / baseline sandbox
@@ -103,6 +103,18 @@ write_manifest() {
     printf '{"version":"1.0.0","files":[%s],"hashes":{%s}}\n' \
       "${files%,}" "${hashes%,}" >"${out}"
   fi
+}
+
+# Give the sandbox install the lib functions the render step calls for the job log dir (update.sh →
+# update_launchd_log_dir), naming a dir under WORK so no run makes one in the real HOME.
+# test/launchd-log-dir.bats runs the real functions.
+seed_log_dir_lib() {
+  mkdir -p -- "${INSTALL}/lib"
+  cat >"${INSTALL}/lib/ga-core.sh" <<STUB
+ga_init_env() { :; }
+get_launchd_log_dir() { printf '%s\\n' "${WORK}/logs"; }
+ensure_launchd_log_dir() { mkdir -p -- "${WORK}/logs"; }
+STUB
 }
 
 # Seed the charter pair as the live tree carries it: a real file plus the link row
@@ -1932,6 +1944,7 @@ MOCK
   write_mock_npm "${WORK}/npm"
   write_mock_launchctl "${WORK}/launchctl"
   mkdir -p "${WORK}/monitor" # a monitor dir so the build step runs
+  seed_log_dir_lib
   seed_file "${INSTALL}" "scripts/tool.sh" "old"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new content"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
@@ -2199,6 +2212,7 @@ printf 'glass-atrium: unknown internal subcommand: %s\n' "$1" >&2
 exit 2
 STUB
   chmod +x "${INSTALL}/glass-atrium"
+  seed_log_dir_lib
   run --separate-stderr bash -c '
     '"$(declare -f load_skill)"'
     INSTALL="'"${INSTALL}"'"; STATE="'"${STATE}"'"
@@ -2477,6 +2491,7 @@ seed_monitor_heal_state() {
   local claude="${WORK}/bin/claude"
   mkdir -p "${WORK}/bin"
   write_mock_claude "${claude}"
+  seed_log_dir_lib
   run bash -c '
     '"$(declare -f load_skill)"'
     INSTALL="'"${INSTALL}"'"; STATE="'"${STATE}"'"

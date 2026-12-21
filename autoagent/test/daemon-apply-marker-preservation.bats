@@ -52,18 +52,23 @@ END_MARK='<!-- EDITABLE:END -->'
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-marker.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-marker.XXXXXX)"
 
   # Extract verify_patched (header line through the first column-0 close brace) —
   # daemon-apply.sh runs top-level code and is not sourceable.
   SNIPPET="${WORK}/verify_patched.sh"
   awk '/^verify_patched\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${REAL_SCRIPT}" >"${SNIPPET}"
-  [[ -s "${SNIPPET}" ]] || skip "could not extract verify_patched from daemon-apply.sh"
+  [[ -s "${SNIPPET}" ]] || {
+    echo "could not extract verify_patched from daemon-apply.sh" >&2
+    return 1
+  }
+  # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+  export LANDING_ZONE_GUARD_PY="${GA}/autoagent/lib/landing_zone_guard.py"
 }
 
 teardown() {
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 

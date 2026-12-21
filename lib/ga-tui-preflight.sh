@@ -741,7 +741,7 @@ _read_pasted_token() {
 #   4 — render-claude-auth.sh rejected the value (its own exit 6/7/8 propagated)
 preflight_provision_headless_token() {
   local secrets_file render_script env_val sanitized captured_value pasted tty_mode setup_bin st_rc=0 pv_rc=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   render_script="$(ga_render_auth_script)"
 
   preflight_line ""
@@ -926,7 +926,7 @@ preflight_provision_headless_token() {
 # CLAUDE bin is stubbable via GA_AUTH_CLAUDE_BIN (shared with headless_auth_selftest).
 doctor_headless_auth_advisory() {
   local secrets_file reports_dir advise=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   reports_dir="${DOCTOR_AUTH_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports}"
 
   log "  ---- headless launchd auth advisory (non-fatal) ----"
@@ -1430,7 +1430,7 @@ EOF
     if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
       preflight_run_or_bail_framed "postgres: create database role" "$(ga_cmd_pg_create_role)" || return $?
     fi
-    # (4b) I2-1 — a cluster another local user can log in to without a password (trust over TCP, or over
+    # (4b) a cluster another local user can log in to without a password (trust over TCP, or over
     # a socket others may open) is restricted to this user: peer socket only, TCP off, socket 0700.
     # ga_pg_harden changes only the brew cluster GA manages holding only GA databases, else it prints the
     # steps; UNCOUNTED extra step like initdb (clamp-absorbed).
@@ -1701,7 +1701,7 @@ EOF
     if [[ "${pg_role_verdict}" != "present" ]]; then
       preflight_panel_step_or_bail "postgres: create database role" "" "$(ga_cmd_pg_create_role)" || return $?
     fi
-    # (4b) I2-1 — owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
+    # (4b) owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
     local pg_exposure_verdict
     STEP_INDEX="${STEP_INDEX:-0}"
     STEP_BAR_CUR="$(build_run_bar)"

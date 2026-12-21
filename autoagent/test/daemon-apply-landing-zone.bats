@@ -131,6 +131,7 @@ sql="$(cat)"
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"'applied'::core"*) printf '1\n' ;;
   *"to_regclass('core.autoagent_apply_records')"*) printf 't\n' ;;
@@ -182,7 +183,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-lz-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-lz-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
   mkdir -p "${AGENTS}" "${REPORTS}" "${WORK}/home"
@@ -196,7 +197,7 @@ teardown() {
   # Restore traversable perms across the tree first: the read_error test chmod
   # 000's a target's PARENT dir to force the guard's open() to fail, and `rm -rf`
   # cannot recurse into a 000 dir. u+rwX is a no-op for the other tests.
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -226,6 +227,7 @@ write_proposal_row() {
   printf '%s|2026-06-26|%s|%s|%s|%s|pending|auto|ok\n' "${PROPOSAL_ID}" "${label_b64}" \
     "${agent_b64}" "${target_b64}" "${diff_b64}" >"${WORK}/proposal.row"
   set_graduation_expectation "${diff_b64}"
+  set_graduation_evidence_from_row "$(cat "${WORK}/proposal.row")" "${WORK}/home/.glass-atrium"
 }
 
 # run_apply — apply the stored proposal through --proposal-id with the stub PATH,
@@ -237,7 +239,7 @@ write_proposal_row() {
 run_apply() {
   run env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" \
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
     "${GRADUATION_ARGS[@]}"
 }
@@ -670,7 +672,7 @@ applied_log_path() {
   env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     LZ_GIT_APPLY_READY="${ready}" LZ_GIT_APPLY_RESUME="${resume}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" \
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
     "${GRADUATION_ARGS[@]}" \
     </dev/null >"${WORK}/daemon.log" 2>&1 3>&- &

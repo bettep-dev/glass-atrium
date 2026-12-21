@@ -581,12 +581,11 @@ describe("automatic resume record", () => {
 });
 
 describe("the page's tick", () => {
-  test("reads the list, the sessions, the count, the thread and both Done reads, and no record of past automatic resumes", async () => {
+  test("reads the list, the sessions, the count, the thread and both Done reads", async () => {
     const reads: string[] = [];
     const read = (name: string, answer: unknown = undefined) => async () => { reads.push(name); return answer; };
     const isGood = await (screen.getPageReadQ as (deps: unknown) => Promise<boolean>)({
       readList: read("list", { isGood: true, arrived: [], turned: [] }),
-      readResumes: read("resumes"),
       sessions: { read: read("sessions") },
       orders: { reread: read("thread") },
       done: { reread: read("done items") },
@@ -595,11 +594,6 @@ describe("the page's tick", () => {
       setStatus: () => undefined,
     });
     assert.deepEqual([isGood, [...reads].sort()], [true, ["count", "done items", "done relays", "list", "sessions", "thread"]]);
-  });
-
-  // the foot's record list read as a wake-all control and woke nothing → gone with its read
-  test("the page holds no foot control or read for the record of past automatic resumes", () => {
-    for (const name of ["RecentResumesQ", "RecentResumeListQ", "useRecentResumesQ", "getResumesQ"]) assert.equal(name in screen, false, name);
   });
 });
 
@@ -3090,10 +3084,6 @@ describe("the rail foot", () => {
     return renderCard("SessionsRegionQ", { queue: withList(queue, []) });
   };
 
-  test("holds no button: past automatic resumes have no control of their own", () => {
-    assert.deepEqual(findNodes(foot(true), (node) => node.type === "button" && /Automatic resume/.test(collectText(node))), []);
-  });
-
   const rows = [
     { name: "a cut read says how many rows it holds", hasMore: true, expected: true },
     { name: "a whole read says nothing", hasMore: false, expected: false },
@@ -3685,11 +3675,6 @@ describe("desk keys", () => {
 
   test("Enter on an order's row shows its entry in Orders and opens no sheet", () => assert.deepEqual(press("enter", 0, { target: rowTarget(9) }).calls, [["openOrderRow", 9]]));
 
-  test("the acts of the single keys are gone: a name the desk no longer has does nothing", () => {
-    keyRoot.elements = { ".queue-sheet .queue-compose-text": keyElement("field"), '.queue-sheet [data-key="e"]': keyElement("read") };
-    for (const name of ["next", "prev", "pick", "field", "read", "later", "new", "order"]) assert.deepEqual(press(name, 5), { calls: [], acts: [] }, name);
-  });
-
   test("Esc from the sheet goes back to the list", () => assert.deepEqual(press("back", 5).calls, [["back"]]));
 
   test("Cmd+Enter presses the send-keyed button of the pane holding the focus, else its primary one", () => {
@@ -3804,11 +3789,10 @@ describe("desk keys", () => {
     });
   }
 
-  test("the list head holds no key list and the page no single-key switch", () => {
+  test("the list head's card has no info control", () => {
     const tree = render("QueueListQ", { queue: withList(buildQueue().queue, [decision]) });
     const [card] = findNodes(tree, (node) => node.props?.atom === "Card");
-    assert.deepEqual([card?.props.info, card?.props.infoLabel, card?.props.infoTitle], [undefined, undefined, undefined]);
-    for (const name of ["DeskKeysQ", "useKeysSwitchQ", "getKeysOnQ", "DESK_KEY_LIST_Q", "DESK_LETTERS_Q"]) assert.equal(name in screen, false, name);
+    assert.deepEqual([card?.props.info, card?.props.infoLabel], [undefined, undefined]);
   });
 });
 
@@ -3851,9 +3835,9 @@ describe("sessions region", () => {
     });
   }
 
-  test("the desk reads Sessions, then the middle pane, then Orders, with no resume record between them", () => {
+  test("the desk reads Sessions, then the middle pane, then Orders", () => {
     const tree = render("QueueDeskQ", { queue: withList(buildQueue().queue, [buildItem({ id: 1 })]) });
-    const order = findNodes(tree, (node) => ["SessionsRegionQ", "RecentResumesQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"].includes(node.type)).map((node) => node.type);
+    const order = findNodes(tree, (node) => ["SessionsRegionQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"].includes(node.type)).map((node) => node.type);
     assert.deepEqual(order, ["SessionsRegionQ", "QueueListQ", "QueueSheetQ", "OrdersViewQ"]);
   });
 

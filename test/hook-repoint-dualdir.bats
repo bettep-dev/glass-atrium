@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Hook command-path repoint (P2 essential-symlinks-only): the ~/.claude/hooks farm
+# Hook command-path repoint (essential-symlinks-only): the ~/.claude/hooks farm
 # is dropped and hooks fire in place from ~/.glass-atrium/hooks. This suite covers
 # the two primitives that make an EXISTING install survive the repoint:
 #   * rewrite_hook_paths — run inside wire_hooks BEFORE the idempotency loop.

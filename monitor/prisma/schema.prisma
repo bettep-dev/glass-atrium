@@ -211,8 +211,6 @@ enum HookErrorKind {
   @@schema("core")
 }
 
-// 2026-05-19 (wave-alert-removal): AlertSeverity enum removed — alert subsystem retired.
-
 /// Source: plan §3.4 audit_log.result_code enum
 enum AuditResultCode {
   success
@@ -389,7 +387,7 @@ model Outcome {
   // Wave 15 fix: outcome-record.sh:373-417 computes attribution provenance
   // (agent-id-missing / cron-derived / completion-missing / etc.) — persistence
   // wire-up was missing → learning-aggregator.py:374-389 always saw empty string.
-  // Wave 2026-05-14 (plan doc 1012 P2) → 2026-05-29 (e5f3) — CHECK constraint NOT VALID, 9 canonical values:
+  // CHECK constraint (NOT VALID) over 9 canonical values:
   //   - hook-input             : default — happy path
   //   - cron-derived           : 5 crons such as autoagent-cron / wiki-daily-compile
   //   - agent-id-missing       : Python label-clarification branch
@@ -1032,8 +1030,6 @@ model WikiDirtyFlag {
 
 // ============================================================================
 // Schema: monitor (web app's own state — audit, decisions, documents)
-// 2026-05-19 (wave-alert-removal): Alert · AlertInhibition · AlertArchive ·
-// AlertRule · AlertCadenceState 5 models removed — alert subsystem retired.
 // ============================================================================
 
 /// Source: monitor web write actions (per plan §3.4 monitor.audit_log —
@@ -1174,7 +1170,6 @@ model ClaudedDoc {
   @@index([createdAt(sort: Desc)], map: "monitor_documents_created_idx")
   // Author facet
   @@index([author, createdAt(sort: Desc)], map: "monitor_documents_author_created_idx")
-  // Wave 3C — monitor_documents_type_created_idx DROP (cascade dependent on removing the docType column)
   // Partial index — revision chain lookup (mostly NULL → partial saves storage + write cost,
   // same pattern as the outcomes_style_ref_agent_ts_idx precedent).
   // Note: the Prisma DSL doesn't support partial indexes with WHERE clauses → defined only in migration SQL
@@ -1215,15 +1210,13 @@ model ModelConfig {
 }
 
 // ============================================================================
-// Wave 2 — Telemetry baseline (plan: clauded-docs/370 v2 candidate F)
-//   F = SkillActivation — measures the agent activation distribution (before the Wave m9z3 cleanup it combined skill+agent,
-//       but after confirming the Claude Code framework has no Skill activation event →
-//       skill_name column/index dropped · narrowed to a single agent activation sink. skill_name
-//       nonempty rows are only smoke-test leftovers — no regression impact).
+// Telemetry baseline
+//   SkillActivation — measures the agent activation distribution. It is a single agent activation sink: the
+//       Claude Code framework has no Skill activation event, so the model carries no skill name.
 //   Assumed load frequency ≈ 100+ rows/hour → BigInt id · time-axis + name-axis + filter-axis indexes required.
 // ============================================================================
 
-/// Source: orchestrator/subagent agent activation telemetry (plan clauded-docs/370 v2 candidate F)
+/// Source: orchestrator/subagent agent activation telemetry.
 /// selected=false rows are cases where a candidate was offered but not chosen (false-positive activation signal).
 /// match_score has 0.000–1.000 precision.
 /// Table name `skill_activations` kept from the Wave 2 origin (rename = candidate for a separate R2 cycle decision).

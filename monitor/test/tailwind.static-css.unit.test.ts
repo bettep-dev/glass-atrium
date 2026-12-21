@@ -5,19 +5,22 @@
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const TAILWIND_CSS_DIR_PREFIX = "tailwind-css-";
 
 const MONITOR_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMITTED = resolve(MONITOR_ROOT, "public", "styles", "tailwind.css");
 const PACKAGE = JSON.parse(readFileSync(resolve(MONITOR_ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
 
-const workDir = mkdtempSync(join(tmpdir(), "tailwind-css-"));
+const workDir = mkdtempSync(join(tmpdir(), TAILWIND_CSS_DIR_PREFIX));
 
 after(() => {
-  rmSync(workDir, { recursive: true, force: true });
+  deleteTempDirectory(workDir, TAILWIND_CSS_DIR_PREFIX);
 });
 
 /** The build:css command with its output pointed at `out`; the npm script stays the one source of the flags. */

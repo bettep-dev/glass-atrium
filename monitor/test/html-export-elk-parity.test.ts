@@ -8,9 +8,9 @@
 // and a diagram whose layout is not registered fails loudly instead of shipping a silent
 // dagre fallback.
 //
-// Prerequisites: an installed chromium for the export path, plus outbound network for the
-// viewer harness (index.html loads mermaid from CDN). An unmet prerequisite fails RED in
-// before().
+// Prerequisite: an installed chromium, for the export path and for the viewer harness. No
+// network: index.html loads mermaid from its repository copy. An unmet prerequisite fails RED
+// in before().
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -152,7 +152,7 @@ async function openViewerHarness(): Promise<ViewerHarness> {
   assert.equal(
     runtimeReady,
     true,
-    "page-level network prerequisite unmet — the mermaid CDN runtime did not load",
+    "page-level prerequisite unmet — the mermaid runtime did not load from its repository copy",
   );
 
   // The vendored bundle now arrives on the first window.ensureElkLayout() call, and the viewer's
@@ -355,15 +355,13 @@ describe("html export loud-fail", () => {
 // ── AC-5 C4 row baseline ─────────────────────────────────────────────────────
 // C4 is the only adopted type that reads its row-wrap limit from `screen.availWidth`. If nobody
 // declares that value, the two paths lay the same source out with different row counts on different defaults, and the difference
-// remains as one width value — at screen width 480 it is 2 rows 551px, at 1280 it is 1 row 873px (re-measured 2026-08-28).
+// remains as one width value — under `ko`, at screen width 480 it is 2 rows 551px, at 1280 it is 1 row 873px.
 //
-// The document `lang` no longer separates the two surfaces: d3b90da changed index.html to `lang="ko"`, so
-// viewer and export declare one language. The 899px vs 873px that used to be here were values from when index.html
-// was `lang="en"` and don't describe the current tree. That `lang` moves width is itself
-// still true (in the same re-measurement `en` · 1280 is still 899px), so whether that declaration diverges is guarded
-// at the source, not by width — the follow-up 5 assertion in mermaid-config.parity.test.ts.
+// The document `lang` moves that width too (the same source at 1280 is 899px under `en`), so this comparison
+// plants one language in both shells, and whether the two surfaces' own declarations diverge is guarded at the
+// source, not by width — the follow-up 5 assertion in mermaid-config.parity.test.ts.
 //
-// Even after that divergence closed, the comparison target is the viewer render path below, not the index.html harness. That path
+// The comparison target is the viewer render path below, not the index.html harness. That path
 // matches four inputs, but they are not read from the same place — the pinned driver · vendored ELK loader · shared config
 // are read from the very files the export injects (loadDriverAssets), while the document `lang`, unlike those three,
 // is not in the files the export injects, so it is read from the shipped index.html's <html lang>

@@ -28,6 +28,7 @@ import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 import { registerModelConfigRoutes } from "../src/server/routes/model-config.js";
 import { registerLiveRoutes } from "./lib/live-routes.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 type Method = "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -48,6 +49,8 @@ let app: FastifyInstance;
 
 before(async () => {
   app = Fastify({ logger: false });
+  // the rows on this instance measure the page-origin signal; the session has its own rows below
+  askForNoOwnerSession(app);
   await registerImprovementRoutes(app);
   await registerModelConfigRoutes(app);
   await registerAgentsRoutes(app);
@@ -178,6 +181,29 @@ describe("every live state-changing route", () => {
       if (!isRefused) answers.push(`${route.method} ${route.url} → ${res.statusCode}`);
     }
     assert.deepEqual(answers, [], "give these routes the page-origin hook, or name them in OPEN_ROUTES with who calls them");
+  });
+
+  test("on an instance given neither a page session nor the remote listener's mark, a route outside OPEN_ROUTES refuses the page's headers", async () => {
+    const bareApp = Fastify({ logger: false });
+    await registerLiveRoutes(bareApp);
+    await bareApp.ready();
+    try {
+      const open = new Set(OPEN_ROUTES.map((entry) => entry.route));
+      const answers: string[] = [];
+      for (const route of liveRoutes) {
+        if (open.has(`${route.method} ${route.url}`)) continue;
+        const res = await bareApp.inject({
+          method: route.method,
+          url: route.url.replace(/:[^/]+/g, "1"),
+          headers: { host: PAGE_HOST, "sec-fetch-site": "same-origin" },
+        });
+        const isRefused = res.statusCode === 403 && res.body === JSON.stringify({ error: "owner_session" });
+        if (!isRefused) answers.push(`${route.method} ${route.url} → ${res.statusCode}`);
+      }
+      assert.deepEqual(answers, [], "these routes answered a page request on an instance that was never given a session");
+    } finally {
+      await bareApp.close();
+    }
   });
 
   test("on an instance that holds a page session, a route outside OPEN_ROUTES refuses the page's headers without the cookie", async () => {

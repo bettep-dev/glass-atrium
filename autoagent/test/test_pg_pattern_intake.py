@@ -207,7 +207,7 @@ class _LivePgFixture(unittest.TestCase):
             self.emitted.append(envelope)
             return True
 
-        patcher = mock.patch.object(dc, "_invoke_pg_helper", _record)
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", _record)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -385,7 +385,7 @@ class TestIntakeRosterAlias(unittest.TestCase):
                     dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
-                    dc,
+                    dc.loop_emit,
                     "_invoke_pg_helper",
                     lambda envelope: events.append(envelope) or True,
                 ),

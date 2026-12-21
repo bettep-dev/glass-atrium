@@ -45,6 +45,12 @@ setup() {
   CASE=0
 }
 
+# The run asked for sudo: GA_TEST_ALLOW_SUDO=1, or a GitHub Actions job, whose runner is thrown
+# away afterwards.
+is_sudo_opted_in() {
+  [[ "${GA_TEST_ALLOW_SUDO:-}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]
+}
+
 teardown() {
   # a directory a test handed to root comes back first, or its entries cannot be removed
   if [[ -n "${HANDED_OFF:-}" && -d "${HANDED_OFF}" ]]; then
@@ -208,7 +214,7 @@ payload() { printf '%s' "$1" >"${WORK}/payload"; }
   payload '{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","cwd":"/w d","agent_id":"a1","tool_input":{"command":"ls -la | wc","description":"List"}}'
   parity yes tool_name session_id agent_id cwd command description missing tool_input hook_event_name
   # the reference run did parse: the comparison above is not empty on both sides
-  [[ "$(<"${WORK}/case1.C.ref.starts")" -gt 40 ]]
+  [[ "$(<"${WORK}/case1.C.ref.starts")" -gt 40 ]] || return 1
   [[ "$(<"${WORK}/case1.C.snap.starts")" == "0" ]]
 }
 
@@ -229,9 +235,9 @@ payload() { printf '%s' "$1" >"${WORK}/payload"; }
   parity yes u j pair q cr ls tab esc nb bom
 }
 
-@test "parity: a lone surrogate keeps its backslash form where the extractor writes one" {
+@test "parity: a lone surrogate is read from the snapshot in the backslash form every extractor writes" {
   payload '{"sur":"a\ud800b","ok":"x","tool_name":"T\udfff","tool_input":{"sur":"\udc80","low":"\udc00\ud800","ok":"y"}}'
-  parity yes ok --any sur low tool_name
+  parity yes ok sur low tool_name
 }
 
 @test "parity: an embedded NUL is left to the extractor's own parse" {
@@ -450,14 +456,18 @@ SAFE_PAYLOAD='{"tool_name":"Bash","agent_id":"","tool_input":{"command":"echo sa
   printf '%s' "${SAFE_PAYLOAD}" >"${WORK}/stored"
   snapshot_of "${WORK}/stored" "${WORK}/fields"
   # root can give the directory away; any other user needs sudo to, and without it there is no
-  # way to stand a foreign-owned directory up
+  # way to stand a foreign-owned directory up. sudo is used only where the run asked for it: an
+  # ordinary local run never becomes root because a sudo ticket happens to be cached, and never
+  # risks a root-owned directory left behind when the ticket runs out before teardown.
   if [[ "$(id -u)" == "0" ]]; then
     chown 65534 "${WORK}/fields"
+  elif ! is_sudo_opted_in; then
+    skip "needs root, or sudo by opt-in: set GA_TEST_ALLOW_SUDO=1 (a GitHub Actions run opts in by itself)"
   elif sudo -n true 2>/dev/null; then
     sudo -n chown 0 "${WORK}/fields"
     HANDED_OFF="${WORK}/fields"
   else
-    skip "needs root or passwordless sudo to change the directory's owner"
+    skip "sudo is opted in but needs a password here"
   fi
   every_call_parsed "${WORK}/stored" "${WORK}/fields" tool_name command agent_id
 }
@@ -592,7 +602,7 @@ EOF
     echo "per-hook starts: ${before}"
     return 1
   }
-  [[ "$(jq -r '.hookSpecificOutput.additionalContext' "${WORK}/a.direct")" == "Bash/ls -la/present/ls -la/s1/a7/PreToolUse/List/subagent/yes/" ]]
+  [[ "$(jq -r '.hookSpecificOutput.additionalContext' "${WORK}/a.direct")" == "Bash/ls -la/present/ls -la/s1/a7/PreToolUse/List/subagent/yes/" ]] || return 1
   # through the dispatcher: the one parse, plus the fold of three printing hooks
   dispatch_stubs "${CALL}"
   [[ "${status}" -eq 0 ]] || return 1
@@ -660,7 +670,7 @@ EOF
     echo "seen: ${seen}"
     return 1
   }
-  [[ "$(sed -n 2p "${WORK}/data/seen")" == "drwx------" ]]
+  [[ "$(sed -n 2p "${WORK}/data/seen")" == "drwx------" ]] || return 1
   [[ ! -e "${seen}" && ! -e "${seen%/fields}" ]]
 }
 
@@ -736,7 +746,7 @@ starts_dispatched() {
   # what is left under the dispatchers is each one's single parse and the hooks' own programs
   # (the secret scan before the call, the output check after it); the bound is loose on purpose so
   # that a hook gaining or losing a program of its own does not fail this file
-  [[ "${before}" -ge 12 ]]
-  [[ "${after}" -le 6 ]]
+  [[ "${before}" -ge 12 ]] || return 1
+  [[ "${after}" -le 6 ]] || return 1
   [[ $((after * 2)) -le "${before}" ]]
 }

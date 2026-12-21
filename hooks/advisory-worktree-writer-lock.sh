@@ -59,6 +59,10 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Instant kill switch — the other disable is dropping this hook's EXPECTED_HOOK_BINDINGS row
 # (lib/ga-env.sh) and re-running wire_hooks, which needs an install run plus a session restart to
 # take effect; this env var needs neither. See WIRED above.

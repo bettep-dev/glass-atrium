@@ -214,7 +214,7 @@ readonly CANARY_MAX_BYTES=1200
 readonly CANARY_FILE_MAX_BYTES=16384
 # Maximum lease, minutes (60 h) — bounds both the file age and the embedded expiry's distance from now,
 # so no writer-set expiry or mtime extends delivery past it. The daemon renews each daily cycle with a
-# 52 h lease (autoagent/daemon_cycle.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
+# 52 h lease (autoagent/daemon_cycle_parts/canary_files.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
 # skipped cycle keeps delivery); the extra 8 h keeps the age check from binding before a daemon-written
 # expiry, so it bites only on a file no renewal rewrote.
 readonly CANARY_MAX_LEASE_MINUTES=3600
@@ -395,6 +395,23 @@ read_max_turns() {
   printf '%s\n' "${raw}"
 }
 
+# The checkpoint directory as the meter names it, resolved the way scripts/progress-tracker.sh →
+# PROGRESS_DIR reads it: GA_PROGRESS_DIR whole when set, else CLAUDE_CONFIG_DIR in place of
+# ~/.claude. A value that is not one absolute path on one line is passed over, so the text stays
+# one line of the block. With neither set the text is the default the charter names.
+# stdout: the directory text, ending in a slash.
+get_meter_checkpoint_dir() {
+  local progress_dir="${GA_PROGRESS_DIR:-}" config_dir="${CLAUDE_CONFIG_DIR:-}"
+  if [[ "${progress_dir}" == /* && "${progress_dir}" != *[[:cntrl:]]* ]]; then
+    printf '%s/\n' "${progress_dir%/}"
+  elif [[ "${config_dir}" == /* && "${config_dir}" != *[[:cntrl:]]* ]]; then
+    printf '%s/projects/<home-encoded>/memory/\n' "${config_dir%/}"
+  else
+    # shellcheck disable=SC2088  # the tilde is the literal path text the meter carries
+    printf '%s\n' '~/.claude/projects/<home-encoded>/memory/'
+  fi
+}
+
 # Build the budget-meter advisory for a known maxTurns budget. The 80%-checkpoint figure is
 # the documented working-ceiling (GLOBAL_RULES Turn Budget & Graceful Exit), stated in TURNS
 # (maxTurns is a turn cap, not a tool_use cap) — the meter the agent otherwise lacks at runtime.
@@ -416,7 +433,8 @@ read_max_turns() {
 # reciprocal pointer so the drift is at least visible from the corpus side.
 # Args: $1=max_turns (integer) · stdout: the meter block text.
 build_meter_block() {
-  local max_turns="${1}" ceiling=0
+  local max_turns="${1}" ceiling=0 checkpoint_dir
+  checkpoint_dir="$(get_meter_checkpoint_dir)"
   # 80% working ceiling, integer floor (e.g. 40→32, 25→20, 3→2). max_turns is already digit-
   # stripped to a non-empty positive integer by read_max_turns; ceiling is default-initialized
   # above so no arithmetic edge leaves it unbound under set -u. Force base-10: a leading-zero
@@ -427,7 +445,7 @@ build_meter_block() {
     "**Turn-budget meter (auto-injected · GLOBAL_RULES Turn Budget & Graceful Exit)**" \
     "- Your maxTurns hard cap is ${max_turns} turns (a turn cap, not a tool_use cap). Hitting it ends the run mid-tool-use → no [COMPLETION] block → costly orchestrator recovery." \
     "- Working ceiling = ${ceiling} turns (80% of cap). Near ${ceiling}, wrap up as below; do not push to the hard cap." \
-    "- On approach: finish the current write (no partial files), checkpoint done/remaining with Write/Edit to progress-{task}.md in ~/.claude/projects/<home-encoded>/memory/ (Bash-only agent: put done/remaining in summary; the orchestrator writes the file), then emit a terminal [COMPLETION] block with result: needs_context and a 1-line resume point in summary. (schema-mode: block in completion_block, StructuredOutput still the LAST call.)" \
+    "- On approach: finish the current write (no partial files), checkpoint done/remaining with Write/Edit to progress-{task}.md in ${checkpoint_dir} (Bash-only agent: put done/remaining in summary; the orchestrator writes the file), then emit a terminal [COMPLETION] block with result: needs_context and a 1-line resume point in summary. (schema-mode: block in completion_block, StructuredOutput still the LAST call.)" \
     "- Splitting > truncation: a clean needs_context handoff resumes cleanly; a hard-cap kill does not."
 }
 

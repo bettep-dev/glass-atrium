@@ -6,7 +6,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -20,6 +20,9 @@ import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { toCircuitBreakerKey } from "../src/server/agents/circuit-breaker.js";
 import { registerAgentsRoutes } from "../src/server/routes/agents.js";
 import type { AgentSummaryResponse } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CB_ROUTE_DIR_PREFIX = "cb-route-";
 
 const SUITE_MARKER = `cb-route-${randomUUID().slice(0, 8)}`;
 const CB_AGENT = `${SUITE_MARKER}-agent`;
@@ -31,7 +34,7 @@ let registryPath: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "cb-route-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), CB_ROUTE_DIR_PREFIX));
   registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(
     registryPath,
@@ -70,7 +73,7 @@ after(async () => {
   delete process.env.AGENT_REGISTRY_PATH;
   delete process.env.AGENT_CIRCUIT_BREAKER_DIR;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, CB_ROUTE_DIR_PREFIX);
 });
 
 test("summary publishes the fleet breaker state in meta and each agent's own state on its item", async (t) => {

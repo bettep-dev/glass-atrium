@@ -37,6 +37,10 @@
 #     systemMessage, the notice the host would have shown, and changes no decision; a rewrite
 #     (updatedInput, updatedToolOutput) is taken from the first hook that returns one — no bound hook
 #     returns one today, and the host documents no rule for two.
+# One exception to "as the host would have read the set": a PreToolUse gate named in
+# HOOK_FAIL_CLOSED_GATES (lib/ga-env.sh) that ends without a verdict — any end but exit 0 or exit 2 —
+# blocks the call (exit 2, with a "[hook-dispatch]" line naming the gate and how it ended). The host
+# lets such a call through; for these gates the dispatcher does not.
 # A result file that is gone when the hooks are done (the work dir removed under the dispatcher) is not
 # read as a silent hook: the call ends like one whose hooks could not be picked, PreToolUse blocked and
 # PostToolUse a failed hook, with a "[hook-dispatch]" line that names the hook.
@@ -59,7 +63,7 @@ HOOK_DISPATCH_HOOK_TIMEOUT_S=585
 # Largest payload, in characters, a snapshot is written for. Each extractor call reads the stored
 # payload back and compares it with its argument; past this size that costs more than the parse it
 # replaces (measured: about 28 ms per megabyte against a 22 ms interpreter start), so the hooks of a
-# larger call parse for themselves as before.
+# larger call parse for themselves.
 HOOK_DISPATCH_SNAPSHOT_MAX_CHARS=262144
 
 # The one parse. stdin = the payload text and a newline, exactly what an extractor pipes to its own
@@ -254,6 +258,27 @@ hook_dispatch_select() {
   ((rows > 0))
 }
 
+# Prints the basenames in HOOK_FAIL_CLOSED_GATES of file $1, one per line. The rows are read the way
+# hook_dispatch_select reads its rows (indent and surrounding quotes stripped). A file with no such
+# array prints nothing: no gate is fail-closed.
+hook_dispatch_fail_closed_gates() {
+  local sot="$1" line in_rows=0
+  [[ -r "${sot}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if ((in_rows == 0)); then
+      [[ "${line}" == *"HOOK_FAIL_CLOSED_GATES=("* && "${line}" =~ ^[[:space:]]*HOOK_FAIL_CLOSED_GATES=\($ ]] && in_rows=1
+      continue
+    fi
+    [[ "${line}" =~ ^[[:space:]]*\)[[:space:]]*$ ]] && break
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line#\"}"
+    line="${line%\"}"
+    [[ -n "${line}" && "${line}" != \#* ]] || continue
+    printf '%s\n' "${line}"
+  done <"${sot}"
+  return 0
+}
+
 # tool_name of payload file $1 (empty when absent). jq first, python3 second; returns 1 when neither
 # can read the file.
 hook_dispatch_tool_name() {
@@ -412,6 +437,7 @@ if result:
 # GA_HOOK_DISPATCH_BINDINGS overrides the file read for EXPECTED_HOOK_BINDINGS (tests).
 hook_dispatch_main() {
   local event="$1" hooks_dir="$2" sot work tool text known=0 i n rc sig=0 only=-1 all_block=1 base limit
+  local closed=$'\n' how said
   local -a names pids rcs
   sot="${GA_HOOK_DISPATCH_BINDINGS:-${hooks_dir}/../lib/ga-env.sh}"
   # never pass on a snapshot this call did not write
@@ -455,6 +481,16 @@ hook_dispatch_main() {
   fi
   n=${#names[@]}
   ((n > 0)) || exit 0
+  # the gates whose verdict this call must not go without (PreToolUse only: a PostToolUse hook runs
+  # after the call, so there is nothing left to hold back)
+  if [[ "${event}" == "PreToolUse" ]]; then
+    while IFS= read -r base; do
+      [[ -n "${base}" ]] && closed+="${base}"$'\n'
+    done < <(hook_dispatch_fail_closed_gates "${sot}")
+  fi
+  # the watcher's timer (_hook_dispatch_watch), made before any hook starts
+  mkfifo "${work}/timer" 2>/dev/null \
+    || _hook_dispatch_fail "${event}" "could not create the timer in ${work}; no ${event} hook ran"
 
   pids=()
   for ((i = 0; i < n; i++)); do
@@ -470,7 +506,7 @@ hook_dispatch_main() {
   # the dir behind rather than a wrong result.
   trap - EXIT
   # its own stdio: a watcher holding the dispatcher's stdout would keep the host reading after the exit
-  _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 &
+  _hook_dispatch_watch "${limit}" "${work}" "${pids[@]}" </dev/null >/dev/null 2>&1 9<>"${work}/timer" &
   HOOK_DISPATCH_WATCH="$!"
   trap '_hook_dispatch_cleanup' EXIT
   rcs=()
@@ -483,6 +519,19 @@ hook_dispatch_main() {
       rc=124
       : >"${work}/${i}.out"
       printf 'timed out after %s s\n' "${limit}" >>"${work}/${i}.err"
+    fi
+    if ((rc != 0 && rc != 2)) && [[ "${closed}" == *$'\n'"${names[i]}"$'\n'* ]]; then
+      # No verdict from a gate the call must not go without (HOOK_FAIL_CLOSED_GATES) → the call is
+      # blocked. The gate's own stderr follows the dispatcher's line, for whoever has to find the fault.
+      how="exit status ${rc}"
+      [[ -e "${work}/${i}.late" ]] && how="stopped at the ${limit} s time limit"
+      { said="$(<"${work}/${i}.err")"; } 2>/dev/null || said=""
+      {
+        printf '[hook-dispatch] %s ended without a verdict (%s). It is a blocking gate, so this call is blocked. If a retry ends the same way the gate itself is broken: run `glass-atrium doctor`.\n' "${names[i]}" "${how}"
+        [[ -z "${said}" ]] || printf '%s\n' "${said}"
+      } >"${work}/${i}.err" 2>/dev/null || true
+      { : >"${work}/${i}.out"; } 2>/dev/null || true
+      rc=2
     fi
     # the status stays in memory for the exits below; the file is the fold's copy. 2>/dev/null: a
     # work dir that is gone is reported once, by the check after this loop
@@ -574,14 +623,16 @@ _hook_dispatch_cat_stderr() {
 # The time limit (see the header). Runs as a background subshell. Args: $1=seconds $2=work dir; then
 # the child pids in binding order. At the limit every child still running gets <work>/<i>.late and
 # SIGTERM, and SIGKILL two seconds later if it is still there. _hook_dispatch_unwatch ends it early.
+# The clock is `read -t` on fd 9, which the caller opens read-write on <work>/timer, a FIFO nobody
+# writes to. The watcher starts no process and sets no trap, so the SIGTERM that ends it early takes
+# effect at once, wherever it stands, and leaves nothing behind. A `sleep` child did not give that: a
+# stop that landed as the sleep was started ended the watcher and left the sleep running to its end,
+# holding whatever the dispatcher's caller had left open.
 _hook_dispatch_watch() {
-  local limit="$1" work="$2" pid i=0 late="" naps
-  local IFS=$' \t\n' # the pid lists below are split on spaces and newlines
+  local limit="$1" work="$2" pid i=0 late=""
+  local IFS=$' \t\n' # the pid list below is split on spaces
   shift 2
-  # jobs -p, not $!: a stop that lands between a sleep's start and the next line still finds it
-  trap 'naps="$(jobs -p)"; [[ -z "${naps}" ]] || kill ${naps} 2>/dev/null; exit 0' TERM
-  sleep "${limit}" &
-  wait "$!" || true
+  read -r -t "${limit}" -u 9 || true
   for pid in "$@"; do
     if kill -0 "${pid}" 2>/dev/null; then
       : >"${work}/${i}.late"
@@ -591,15 +642,14 @@ _hook_dispatch_watch() {
     i=$((i + 1))
   done
   [[ -n "${late}" ]] || exit 0
-  sleep 2 &
-  wait "$!" || true
+  read -r -t 2 -u 9 || true
   for pid in ${late}; do
     kill -KILL "${pid}" 2>/dev/null || true
   done
   exit 0
 }
 
-# Ends the watcher and its sleep. Safe to call twice and with none started.
+# Ends the watcher. Safe to call twice and with none started.
 _hook_dispatch_unwatch() {
   local pid="${HOOK_DISPATCH_WATCH:-}"
   HOOK_DISPATCH_WATCH=""

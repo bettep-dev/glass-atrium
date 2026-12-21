@@ -1,32 +1,37 @@
 """The A/A criteria that read spawn facts, and the readings beside them: the roster's names, the
 window and the days it runs, the balance and delivery criteria with the per-agent arm mismatches,
 the look a trial is fed, the tool_use reading, and the validity void a trial takes from the same
-criteria. No PG access, no file I/O and no clock read lives here; every function answers from its
-arguments and the AA contract.
+criteria, the arm-difference design effect over parent-session clusters, and the engine
+criterion: the looks the settled spawns give and the verdict the trial engine returns on them (a
+win or a harm stop fails the A/A). No PG access, no file I/O and no clock
+read lives here; every function answers from its arguments, the AA contract and the trial engine,
+which is read through `lib_access` by attribute at call time.
 
-Split out of daemon_cycle.py, which re-exports every name here. Like spawn_reads.py, this imports
+daemon_cycle.py re-exports every name here. Like spawn_reads.py, this imports
 from hooks/: `_outcome_signal` is stdlib-only by contract, and daemon_cycle.py puts the hooks
 directory on sys.path before it imports any part, so this imports on an install's python3 3.9 the
-same way. Imported by itself, it needs the hooks directory on sys.path. The engine criterion and
-the stages that read and write the ledger stay in daemon_cycle.py.
+same way. Imported by itself, it needs the hooks directory on sys.path. The stages that read and
+write the ledger, and the reading of the tool budget from the environment, stay in daemon_cycle.py.
 """
 
 from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 
-from _outcome_signal import METRIC_BUDGET_OVERAGE, METRIC_EMIT_FAILURE, SpawnFacts
+from _outcome_signal import METRIC_BUDGET_OVERAGE, METRIC_EMIT_FAILURE, SpawnFacts, is_pending
 
+from daemon_cycle_parts import lib_access
 from daemon_cycle_parts.aa_contract import AA
 from daemon_cycle_parts.aa_records import AaCriterion, AaLook, AaStart, AaWindow, ToolUseReading
 from daemon_cycle_parts.discharge_match import ROSTER
 from daemon_cycle_parts.signal_records import ArmedSpawn
 from daemon_cycle_parts.spawn_reads import _get_aa_arms, _get_aa_event_test, _is_aa_emit_failure
-from daemon_cycle_parts.trial_math import _get_sample_ratio_p
-from daemon_cycle_parts.trial_records import TrialCanary
+from daemon_cycle_parts.trial_math import _get_pooled_z, _get_sample_ratio_p
+from daemon_cycle_parts.trial_records import TrialArms, TrialCanary
 
 
 def _get_roster_names(roster: frozenset[str]) -> list[str]:
@@ -192,3 +197,117 @@ def _get_validity_void(canary: TrialCanary, counted: Sequence[ArmedSpawn]) -> di
     else:
         return None
     return {"void": {"reason": reason, "agent": canary.agent}}
+
+
+def _get_arm_design_effect(
+    items: Sequence[ArmedSpawn],
+    is_event: Callable[[SpawnFacts], bool],
+    now: datetime,
+    *,
+    seed: str,
+) -> lib_access.trial_design.ArmDesignEffect | None:
+    """Arm-difference design effect over parent-session clusters; None when undefined.
+
+    Settled spawns with a session only: a NULL session_id counts on no side, a pending spawn waits.
+    """
+    clusters: dict[str, list[tuple[int, float]]] = defaultdict(list)
+    for item in items:
+        spawn = item.spawn
+        if spawn.session_id is not None and not is_pending(spawn, now):
+            clusters[spawn.session_id].append((item.arm, float(is_event(spawn))))
+    try:
+        return lib_access.trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
+    except ValueError:  # fewer than 2 sessions, an empty arm or no variance → no value
+        return None
+
+
+def get_aa_looks(
+    armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, *, tool_budget: int
+) -> list[AaLook]:
+    """The roster's settled spawns fed the engine as one trial, a look at each LOOK_FRACTIONS share
+    in start order; primary = budget_overage per spawn, tool_use half included."""
+    settled = sorted(
+        (
+            item
+            for items in armed.values()
+            for item in items
+            if not is_pending(item.spawn, now)
+        ),
+        key=lambda item: (item.spawn.started_at, item.spawn.agent_id),
+    )
+    if not settled:
+        return []
+    return [
+        _get_aa_look(settled[: math.ceil(fraction * len(settled))], tool_budget)
+        for fraction in lib_access.trial_design.LOOK_FRACTIONS
+    ]
+
+
+def get_aa_engine_criterion(
+    looks: Sequence[AaLook] | None, *, design_effect: float = 1.0
+) -> AaCriterion:
+    """The engine fed the A/A as a trial: fails on a win or a harm stop; pending-arms without looks.
+
+    Win: a look's pooled z at or above its boundary. Harm stop: a rate guardrail whose
+    treatment rate reaches its minimum detectable fold rise over control, or a tool_use
+    reading whose shift reaches its minimum detectable shift (trial_design).
+    """
+    if not looks:
+        return AaCriterion(AA.VERDICT.PENDING_ARMS, {"looks": 0})
+    boundaries = lib_access.trial_design.get_boundaries()
+    wins = [
+        number
+        for number, (look, boundary) in enumerate(zip(looks, boundaries), start=1)
+        if (z := _get_pooled_z(look.arms)) is not None and z >= boundary
+    ]
+    harms = sorted(
+        {
+            name
+            for look in looks
+            for name, arms in look.guardrails.items()
+            if _is_harm_stop(arms, design_effect)
+        }
+        | {
+            AA.TOOL_USE_GUARDRAIL
+            for look in looks
+            if _is_tool_use_harm_stop(look.tool_use, design_effect)
+        }
+    )
+    return AaCriterion(
+        AA.VERDICT.FAIL if wins or harms else AA.VERDICT.PASS,
+        {"looks": len(looks), "win_looks": wins, "harm_stops": harms},
+    )
+
+
+def _is_harm_stop(arms: TrialArms, design_effect: float) -> bool:
+    control, treatment = arms
+    per_arm = min(control.units, treatment.units)
+    if per_arm < 1:
+        return False
+    base_rate = control.events / control.units
+    try:
+        fold = lib_access.trial_design.get_rate_harm(
+            base_rate, per_arm, design_effect=design_effect
+        )
+    except ValueError:  # a control rate of 0 or 1 has no fold rise
+        return False
+    return treatment.events / treatment.units >= fold * base_rate
+
+
+def _is_tool_use_harm_stop(
+    reading: ToolUseReading | None, design_effect: float
+) -> bool:
+    """Overage-primary: shift ≥ harm, upward only; two-sided: |shift| ≥ harm."""
+    if reading is None:
+        return False
+    try:
+        harm = lib_access.trial_design.get_tool_use_harm(
+            reading.sd,
+            reading.per_arm,
+            is_overage_primary=reading.is_overage_primary,
+            design_effect=design_effect,
+        )
+    except ValueError:  # a zero sd has no harm value, as a rate of 0 or 1 has none
+        return False
+    shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
+    return shift >= harm

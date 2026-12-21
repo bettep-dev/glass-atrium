@@ -85,9 +85,22 @@ def _load_daemon_cycle():
     """Fresh-load the heavy autoagent daemon module, muting its import-time
     optional-dependency warnings (pause-lib / psycopg absent) — noise here, not
     failures. Its DEFAULT_* roots bind from ga_paths at import, so a fresh load
-    recomputes them under the active HOME / GA_DATA_ROOT."""
-    with contextlib.redirect_stderr(io.StringIO()):
-        return _load_fresh(_AUTOAGENT / "daemon_cycle.py", "daemon_cycle_probe")
+    recomputes them under the active HOME / GA_DATA_ROOT.
+
+    The path defaults under HOME bind in daemon_cycle_parts.paths, which the fresh load would
+    otherwise take from sys.modules as first imported. That part is loaded fresh too, and the
+    earlier module object is put back afterwards, so no other test sees this env's paths."""
+    name = "daemon_cycle_parts.paths"
+    saved = sys.modules.pop(name, None)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return _load_fresh(_AUTOAGENT / "daemon_cycle.py", "daemon_cycle_probe")
+    finally:
+        if saved is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = saved
+            sys.modules["daemon_cycle_parts"].paths = saved
 
 
 class DefaultResolutionTest(unittest.TestCase):

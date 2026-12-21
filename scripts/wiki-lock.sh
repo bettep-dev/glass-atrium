@@ -47,6 +47,12 @@ source "${PATH_GUARD}" || exit 3
 LOCK_ROOT="${WIKI_LOCK_ROOT:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/run/locks}"
 readonly LOCK_ROOT
 # Pre-upgrade location, read only for the backward-compatible check described above.
+# REMOVAL CONDITION: the check matters only while a job started by the version before the move can
+# still hold the /tmp lock, which is during the upgrade to the first release that carries the move
+# (CHANGELOG: "the wiki lock moved out of `/tmp`"). In the release after that one, delete
+# LEGACY_LOCK_ROOT, legacy_lock_path, legacy_lock_held, the paragraph on /tmp in the header and the
+# pre-upgrade cases in scripts/test/wiki-lock.bats. That suite reads CHANGELOG.md and fails once the
+# move sits under an older release than the newest, so the deletion cannot be forgotten.
 readonly LEGACY_LOCK_ROOT="${WIKI_LOCK_LEGACY_ROOT:-/tmp}"
 readonly DEFAULT_TIMEOUT=30
 
@@ -87,7 +93,7 @@ ensure_lock_root() {
     printf 'wiki-lock: FATAL: lock root %s is not owned by this user\n' "${LOCK_ROOT}" >&2
     exit 3
   fi
-  chmod 700 -- "${LOCK_ROOT}" 2>/dev/null || true
+  chmod -- 700 "${LOCK_ROOT}" 2>/dev/null || true
 }
 
 # 0 when a legacy /tmp lock owned by this user is held by a live pid (keep waiting).

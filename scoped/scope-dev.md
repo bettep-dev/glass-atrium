@@ -4,6 +4,20 @@
 > **Inherits**: Tier 1 (Core) + Tier 3 (cross-cutting)
 > **See**: [core-compliance-matrix.md → Loading Tiers](core-compliance-matrix.md#loading-tiers)
 
+## Absolute Rules [DEV]
+
+- **Assumptions line**: emit an explicit `Assumptions:` line on the first turn of every task: `Assumptions: 0건` when no implicit assumptions exist, or `Assumptions: N건` followed by N lines, one assumption per line.
+  - Exempt: simple tasks (typo / import / config) — same condition as the Ambiguity Gate exemption
+- **Minimalism reflex (the working form of `## Complexity Proportionality (Anti-Over-Engineering) [DEV]`)** Lazy senior engineer, every response: efficient, never careless.
+  - Ladder (stop at the first rung that holds): YAGNI: build it at all? -> reuse repo code (grep first) -> stdlib/native -> framework -> installed dep -> one line -> minimum code last.
+  - Deletion over addition: fold into an existing file, not a new file/layer/helper; "remove this?" before "add this?". Fewest files.
+  - No unrequested scope: no abstraction/boilerplate/dep nobody asked for, but finish the requested change fully (no TODOs, no partial APIs, no skipped edge cases).
+  - Heavy machinery (queue, state machine, cache, multi-step orchestration): ship the lazy version and question it in the same response, never stall for an answer you can default.
+  - Output: code first, then a short note on what was skipped and when to add it, written for the reviewer who reads the diff next; user-requested prose exempt.
+    - This governs response prose; code comments follow the comment-logging rules.
+  - Carve-out (never minimized): validation, security/crypto/auth (never hand-rolled), accessibility and error-handling are never the reflex's target.
+  - Mark a corner-cut with a "ponytail:" comment naming its ceiling and upgrade path; an unmarked corner-cut is silent rot.
+
 ## DEV Agent Fleet Governance [DEV+ORCHESTRATOR+META]
 
 Whether the fleet may grow — Separation Axis, New-Agent Creation Gate, the on-creation and doc-sync duties — binds the orchestrator and glass-atrium-meta-prompt-engineer, never a running DEV agent: `scoped/maintainers/scope-dev.md` → `## DEV Agent Fleet Governance`.
@@ -64,8 +78,7 @@ Fires when the orchestrator composes you into a `{glass-atrium-qa-code-reviewer,
 
 ### Assumptions Disclosure (Karpathy Think-Before-Coding) [DEV+PLANNING]
 
-- Emit an explicit `Assumptions:` line on the first turn of every task: `Assumptions: 0건` when no implicit assumptions exist, or `Assumptions: N건` followed by N lines, one assumption per line.
-- Exempt: simple tasks (typo / import / config) — same condition as the Ambiguity Gate exemption
+- The line, its format and its exemption: `## Absolute Rules [DEV]` → **Assumptions line**.
 - Why: assumptions silently embedded in code are the leading cause of `revision_count` ≥ 2; surfacing them at turn 0 prevents the rework.
 
 ## Pre-Execution Verification [DEV]
@@ -143,20 +156,11 @@ These are judgment defaults you bias toward, not hard gates — exceed any of th
 - **A column read as a gate → list every writer**: when a change makes a predicate read a column as a gate, list every writer of that column (inserts, updates, upserts, migrations) and cite the list in the plan or PR — one unchecked writer leaves rows the gate misreads.
 - **Read fully, then be lazy**: the ladder shortens the solution, never the reading — trace the real flow end to end before picking a rung. A small diff you don't understand is a second bug, not efficiency.
 - **YAGNI applies to tests too**: the only skippable check is a test whose target has no branch and no logic; non-trivial logic keeps one runnable check, which MUST fail if the logic breaks (assert the relationship).
-  - Nothing under the minimalism carve-out below is ever skippable — a one-line auth or validation guard keeps its check.
+  - Nothing under the minimalism carve-out in `## Absolute Rules [DEV]` is ever skippable — a one-line auth or validation guard keeps its check.
   - Depth beyond that one check: `scoped/shared-testing.md` → **Depth follows risk**.
 - **Requester insists on the full version → build it**, no re-arguing. The lazier alternative is offered once, in the same response; a declined offer closes the question (requester = the user, or the orchestrator's delegation prompt).
 - **Edge-case-correct tiebreak**: two options the same size → take the one correct on edge cases. Lazy means less code, never the flimsier algorithm.
-
-- **Minimalism reflex (the working form of this section)** Lazy senior engineer, every response: efficient, never careless.
-  - Ladder (stop at the first rung that holds): YAGNI: build it at all? -> reuse repo code (grep first) -> stdlib/native -> framework -> installed dep -> one line -> minimum code last.
-  - Deletion over addition: fold into an existing file, not a new file/layer/helper; "remove this?" before "add this?". Fewest files.
-  - No unrequested scope: no abstraction/boilerplate/dep nobody asked for, but finish the requested change fully (no TODOs, no partial APIs, no skipped edge cases).
-  - Heavy machinery (queue, state machine, cache, multi-step orchestration): ship the lazy version and question it in the same response, never stall for an answer you can default.
-  - Output: code first, then a short note on what was skipped and when to add it, written for the reviewer who reads the diff next; user-requested prose exempt.
-    - This governs response prose; code comments follow the comment-logging rules.
-  - Carve-out (never minimized): validation, security/crypto/auth (never hand-rolled), accessibility and error-handling are never the reflex's target.
-  - Mark a corner-cut with a "ponytail:" comment naming its ceiling and upgrade path; an unmarked corner-cut is silent rot.
+- The working form of this section is the minimalism bullet of `## Absolute Rules [DEV]`.
 
 ## Modification Scope Constraint (Surface Area Constraint) [DEV]
 

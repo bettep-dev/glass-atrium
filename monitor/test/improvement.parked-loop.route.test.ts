@@ -19,7 +19,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,6 +32,9 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 import { lockTableWrites, unlockTableWrites } from "./lib/table-write-lock.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPR_PARKED_REGISTRY_DIR_PREFIX = "impr-parked-registry-";
 
 const SUITE_MARKER = `impr-parked-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
@@ -78,7 +81,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "impr-parked-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), IMPR_PARKED_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -117,7 +120,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, IMPR_PARKED_REGISTRY_DIR_PREFIX);
 });
 
 // 6 patterns, none capped at seed time: 4 'identified' plus 2 terminal 'rejected'

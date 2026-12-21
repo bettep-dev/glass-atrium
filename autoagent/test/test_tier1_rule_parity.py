@@ -21,6 +21,9 @@ from typing import TypeAlias
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_FILE = _REPO_ROOT / "rules" / "glass-atrium" / "core-learning-log.md"
 _DAEMON_CYCLE = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
+_POWER_CONTRACT = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "power_contract.py"
+_CANDIDATE_STATUS = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "candidate_status.py"
+_FAILURE_CLASSES = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "failure_classes.py"
 _DUAL_WRITE = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
 
 
@@ -55,6 +58,7 @@ class _Anchor:
     # cited path → (source file, node kinds an anchor in it may resolve to)
     SOURCES: Mapping[str, tuple[Path, _NodeKinds]] = {
         "daemon_cycle.py": (_DAEMON_CYCLE, _DEFINITION_NODES),
+        "daemon_cycle_parts/candidate_status.py": (_CANDIDATE_STATUS, _DEFINITION_NODES),
         "scripts/_pg_dual_write_daemon.py": (_DUAL_WRITE, _ASSIGNMENT_NODES),
     }
     PATTERN = re.compile(r"`([\w./-]+\.py)` → `(\w+)`")
@@ -210,14 +214,14 @@ def _get_flag_owners(flag: str) -> set[str]:
     }
 
 
-def _get_keyword_constant(owner: str, keyword: str) -> object:
+def _get_keyword_constant(source: Path, owner: str, keyword: str) -> object:
     # literal keyword value anywhere inside a top-level assignment (a nested namespace member)
-    for node in _get_tree(_DAEMON_CYCLE).body:
+    for node in _get_tree(source).body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == owner for t in node.targets):
             for item in ast.walk(node.value):
                 if isinstance(item, ast.keyword) and item.arg == keyword:
                     return ast.literal_eval(item.value)
-    raise LookupError(f"{owner} assigns no {keyword} keyword in daemon_cycle.py")
+    raise LookupError(f"{owner} assigns no {keyword} keyword in {source.name}")
 
 
 def _is_attribute_read(function: ast.FunctionDef, attribute: str) -> bool:
@@ -257,8 +261,10 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
 
     def test_section_carries_no_claim_the_cycle_code_contradicts(self) -> None:
         calls = _get_run_cycle_calls()
-        closed_reason = _get_constant(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
-        closed_reason_readers = _get_functions_reading(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
+        closed_reason = _get_constant(_FAILURE_CLASSES, "_GENERATION_CLOSED_REASON")
+        closed_reason_readers = _get_functions_reading(
+            _FAILURE_CLASSES, "_GENERATION_CLOSED_REASON"
+        ) | _get_functions_reading(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
         rows = (
             (
                 "run_cycle reaches generation",
@@ -300,7 +306,7 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
     def test_section_states_what_opens_an_aa_and_what_holds_generation_shut_without_one(self) -> None:
         aa_stage = _get_function("run_aa_stage")
         aa_state = _get_assigned_name(aa_stage, "_read_aa_state")
-        design_unmeasured = _get_keyword_constant("POWER", "DESIGN_UNMEASURED")
+        design_unmeasured = _get_keyword_constant(_POWER_CONTRACT, "POWER", "DESIGN_UNMEASURED")
         rows = (
             (
                 "an empty ledger opens the first A/A at a writing cycle",
@@ -362,10 +368,14 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
                 )
 
     def test_every_cited_function_has_a_production_caller(self) -> None:
-        functions = _get_top_level_names(_DAEMON_CYCLE, _FUNCTION_NODES)
-        cited = sorted({s for p, s in _Anchor.PATTERN.findall(_get_tier1_span()) if p == "daemon_cycle.py"})
-        cited_functions = [symbol for symbol in cited if symbol in functions]
-        self.assertTrue(cited_functions, "the section cites no daemon_cycle.py function")
+        cited = sorted(set(_Anchor.PATTERN.findall(_get_tier1_span())))
+        cited_functions = [
+            symbol
+            for cited_path, symbol in cited
+            if cited_path in _Anchor.SOURCES
+            and symbol in _get_top_level_names(_Anchor.SOURCES[cited_path][0], _FUNCTION_NODES)
+        ]
+        self.assertTrue(cited_functions, "the section cites no function")
         called = _get_production_called_names()
         for symbol in cited_functions:
             with self.subTest(function=symbol):

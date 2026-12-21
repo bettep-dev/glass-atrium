@@ -6,7 +6,7 @@
 
 import test, { after, before, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -30,6 +30,9 @@ import type {
   AgentSuccessRateResponse,
   AgentSummaryResponse,
 } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const WIN_EDGE_REGISTRY_DIR_PREFIX = "win-edge-registry-";
 
 const SUITE_MARKER = `win-edge-test-${randomUUID().slice(0, 8)}`;
 const AGENT = `${SUITE_MARKER}-agent`;
@@ -71,7 +74,7 @@ let tmpRoot: string;
 
 before(async () => {
   assert.strictEqual(DAY_BUCKET_TIMEZONE, PINNED_BUCKET_TIMEZONE);
-  tmpRoot = await mkdtemp(join(tmpdir(), "win-edge-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), WIN_EDGE_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -101,7 +104,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, WIN_EDGE_REGISTRY_DIR_PREFIX);
 });
 
 // The seed's bucket-tz wall clock: its day at `minutes` past midnight, read in the pinned zone by the SQL.
@@ -223,6 +226,15 @@ test("failure-reasons classifies the failures on both edge days and none outside
 });
 
 test("the success-rate efficiency average reads the cost rows of both edge days alone", async (t) => {
+  // the average is taken over every turn row in the window, whoever wrote it → a row of another suite inside the
+  // window would move the figure below, so its absence is asserted first, with the reason
+  const foreign = await getPrisma().$queryRaw<Array<{ count: bigint }>>`
+    SELECT COUNT(*) AS count FROM core.cost_events
+    WHERE event_date BETWEEN ${shiftIsoDay(EDGE_TODAY, 1 - WINDOW_DAYS)}::date AND ${EDGE_TODAY}::date
+      AND kind = 'turn' AND duration_ms >= 0
+      AND session_id NOT LIKE ${`${SUITE_MARKER}%`}
+  `;
+  assert.strictEqual(Number(foreign[0]?.count), 0, "cost rows of another suite lie inside this suite's window");
   const body = await getAtEdgeNow<AgentSuccessRateResponse>(t, `/api/agents/success-rate?days=${WINDOW_DAYS}`);
   const cell = body.rows.find((row) => row.agent === AGENT && row.task_type === "feature" && row.event_date === EDGE_TODAY);
   assert.ok(cell, "the seed agent's success cell on the bucket-tz today");

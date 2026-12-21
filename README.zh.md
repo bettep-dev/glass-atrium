@@ -94,8 +94,9 @@
   - 它把你的意图*分解*为子任务，*委派*给专业智能体，再*汇总*结果。
   - 它独自掌握全局上下文，并在每一个委派边界上保持控制权。
 - 它亲自动手的只有那些移交成本比工作本身还大的极小修改，而且会先用一句话告诉你理由。
-  - 因钩子拦截而始终委派的对象：`.env`、凭据、密钥等敏感文件，以及 harness 自身的钩子、规则和脚本，均按书写的路径和实际路径两方面判断。
-  - Claude Code 设置文件决定运行哪些钩子，因此对包括子智能体在内的所有智能体一律拦截；这类修改由你自己完成。
+  - 因钩子在 Write 和 Edit 工具上拦截而始终委派的对象：`.env`、凭据、密钥等敏感文件，以及 harness 自身的钩子、规则和脚本，均按书写的路径和实际路径两方面判断。
+  - Claude Code 设置文件决定运行哪些钩子，因此在这些工具上对包括子智能体在内的所有智能体一律拦截；这类修改由你自己完成。
+  - 通过 Bash 进行的写入不受这些钩子拦截；对象和限制列在 `rules/glass-atrium/core-security.md` → **Harness integrity** 中。
   - 若钩子无法判断目标路径，则拦截修改（fail closed）。
 - 与之相对的模型——**Handoff Pattern（智能体之间直接相互移交控制权的方式）**——则**刻意不予支持**，而这恰恰是关键所在。
 - **委派与恢复**
@@ -152,11 +153,10 @@
 - **专业智能体队伍** — 按能力注册表（`agent-registry.json`）而非关键字进行路由（涵盖按技术栈划分的开发者、QA、企划/研究/报告、设计、安全、wiki、元层）。
 - **分层规则系统** — 用一份明确的合规矩阵，把全局宪章（`agents/GLASS_ATRIUM_GLOBAL_RULES.md`）、核心横切规则（`rules/`）与按范围划分的规则（`scoped/`）绑在一起。
   - 每次会话都常驻加载的规则里只放每次会话都需要的语句，细节则放在按需读取的参考文件中。
-    - 常驻加载集（全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`，共 8 个文件）：156,912 → 79,126 UTF-16 单位
-      - 占比最大的是常驻加载规则 `rules/glass-atrium/orchestrator-role.md`（66,061 → 775 单位）——其正文已移至按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`，只留下一个存根。
-    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`，7,323 单位）。
-    - 按需读取的编排器技能（`skills/glass-atrium-ops-orchestrator.md`）：142,358 → 101,582 字节
-  - CI 测试（`scripts/test/startup-budget.bats`）把常驻加载集守在 145,000 UTF-16 单位以下。
+    - 常驻加载集：全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`。
+      - `rules/glass-atrium/orchestrator-role.md` 在这里只是一个存根——其正文位于按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`。
+    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`）。
+  - 常驻加载集在每次会话开始时都会加载，因此设有上限：CI 测试（`scripts/test/startup-budget.bats`）把它守在 145,000 UTF-16 单位以内。启动加载总量的目标是低于 150,000 字符，其间的差额留给测试看不到的文本（用户的记忆索引、用户的 `CLAUDE.md`）。
 - **生命周期钩子流水线** — 一组钩子脚本（`hooks/`），在每一个工具边界上检查密钥、危险命令、预算与结果记录。危险命令过滤器是启发式的安全网，而不是安全边界。
 - **自我改进循环** — autoagent 守护进程（`autoagent/`）被设计为把累积的结果记录与纠正信号转化为智能体指令补丁。
   - 只自动应用安全的补丁；应用前先保存原文，验证失败时便回滚。
@@ -271,12 +271,13 @@
   - 已经装好的会被跳过。
   - Python 库会装进本工具自己的虚拟环境（`~/.glass-atrium/venv`，用 `python3 -m venv` 创建），而不是你的用户或系统 site-packages。如果 `python3` 无法创建虚拟环境，安装程序会说明这一点并改用 `pip install --user`；`glass-atrium doctor` 会显示当前用的是哪一种以及各库的版本，`glass-atrium update` 会让已有的环境保持在固定版本。
   - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-venv`、`python3-pip`），不包括 Node.js 和 bun。
-  - 首次安装的耗时大多取决于 软件包的下载与监控端的构建。
+  - 首次安装的耗时大多取决于软件包的下载与监控端的构建。
 
 ```sh
 curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 这一行会直接运行最新发布版的 `install.sh`，其来源仅依靠 TLS 和 GitHub 来保证。若要先确认安装脚本的来源，请按 [Verifying a release](SECURITY.md#verifying-a-release) 所示先下载并验证，然后再运行。
 - 交互式菜单打开后，请选择 **Install**。
   - 菜单项有 Install · Token Setup（只签发供守护进程使用的无头 OAuth 令牌） · Monitor（用浏览器打开仪表盘） · Uninstall · Quit。
   - 安装完成后，依赖与守护进程会自动配置并运行。

@@ -66,7 +66,7 @@ routing key, `label` the displayed (English UI) name.
 - **React 18.3.1 UMD** (`react` / `react-dom` production builds)
 - **No CDN**: every browser library, stylesheet and font is a repository copy under `public/assets/vendor/npm/<package>@<version>/`, byte for byte from the npm tarball and pinned by `vendor-assets.json` — the UI works with no internet. `npm run vendor:assets` refetches them after a version bump
 - **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to one ES module per file (`--format=esm`, `--jsx=transform`) under `public/dist/`, which `public/index.html` loads with `type="module"`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
-- **Load-order dependency**: `tweaks-panel → ui → screens/* → app` (window-globals) — guaranteed by the `<script src="dist/...">` order in `index.html`
+- **Module loading**: every file under `public/src` is an ES module and takes what it needs by `import` (`app` imports the screens, the screens import `ui.js` and the data files), so the import graph, not the `<script>` order in `index.html`, decides what runs first. The vendored libraries are classic scripts and run before any module. A name is shared through `window` only when `eslint.config.mjs` → `WINDOW_GLOBALS` lists it.
 - **Tailwind 3.4.17, precompiled**: `public/styles/tailwind.css` is committed, built by `npm run build:css` from the classes in `public/index.html` + `public/src/` with the theme in `public/tailwind-config.js`; `test/tailwind.static-css.unit.test.ts` fails while it is stale. After adding a class to a screen, run `npm run build:css`. A class only a variable names (`text-${tone}`) needs a safelist entry in `tailwind.config.cjs`. Stored HTML documents carry their own utility classes, which no source names: the document viewer starts the vendored Tailwind runtime for those only (`public/tailwind-runtime-loader.js`)
 - In-house token CSS (`public/styles/tokens.css`, `base.css`)
 - **Charts**: Recharts 2.15.4 UMD (with the `prop-types` UMD peer dep)
@@ -85,6 +85,8 @@ monitor/
 │   ├── main.ts                 # entry point (port via ATRIUM_MONITOR_PORT, default 16145, 127.0.0.1)
 │   ├── db.ts                   # Prisma client + driver adapter
 │   ├── db-values.ts            # bigint / Decimal / DATE converters shared by the query modules
+│   ├── exec-failure.ts         # the one reader of a failed child process: exit code, stdout, stderr
+│   ├── install-root.ts         # the install root (ATRIUM_ROOT) and its scripts/update.sh
 │   ├── logger.ts               # Pino config
 │   ├── routes/                 # API routes
 │   │   ├── index.ts            # route barrel — registerRoutes (12 registrations)
@@ -108,11 +110,10 @@ monitor/
 │   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
 │   │   ├── stages.ts           # work-stage vocabulary: stage list, write/read sets, stage SQL fragments, move + cascade predicates
 │   │   ├── row.ts              # monitor.documents row shape + the one selected column list
-│   │   ├── row-reads.ts        # single-row reads: by id, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
-│   │   ├── row-writes.ts       # row writes: insert (closes the superseded row), compare-and-set update, status write for a row or its group
-│   │   ├── row-delete.ts       # the delete of one row (returns the row as it was)
+│   │   ├── row-reads.ts        # reads keyed by id or content hash: one row, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
+│   │   ├── row-writes.ts       # row writes: insert (closes the superseded row), compare-and-set update, status write for a row or its group, delete (returns the row as it was)
 │   │   ├── list-reads.ts       # the two list reads: flat page (or one group's members), page of groups with its counts, row → response-row mapping
-│   │   ├── group-writes.ts     # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
+│   │   ├── group-statements.ts # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
 │   │   ├── search-reads.ts     # the search reads: pg_bigm probe, page of hits with its count, hit → response-row mapping
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend

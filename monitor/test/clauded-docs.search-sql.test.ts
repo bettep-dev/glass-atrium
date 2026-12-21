@@ -10,7 +10,7 @@
 //
 // Note: real DB execution checks are split out into a manual smoke probe (no route-handler integration test
 // infrastructure) — this file is limited to the builder pure function's responsibility. When handleSearch is called,
-// loadSearchPage (clauded-docs/search-reads.ts) serializes it via prisma.$queryRaw(rowsSql) and the placeholders are replaced with real
+// findSearchPage (clauded-docs/search-reads.ts) serializes it via prisma.$queryRaw(rowsSql) and the placeholders are replaced with real
 // bindings.
 
 import test from "node:test";

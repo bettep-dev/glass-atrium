@@ -179,7 +179,7 @@ const SURVIVING_TOKENS: LedgerToken[] = [
   { name: "arch-part-drill", kind: "attribute", ac: "ADR-20" },
 
   // Where the banner trio moved to (39731-S1) — the lane carrying the four facts, its rows, and the function that
-  // assembles rows. If the names vanished, the facts AC-T5 · AC-T18(c) · AC-B2-6a measured would have nowhere to go.
+  // assembles rows. If the names vanished, the facts the ring, alert and unreadable-surface tests measure would have nowhere to go.
   { name: "AlarmLaneAR", kind: "identifier", ac: "39731-S1" },
   { name: "AlarmRowAR", kind: "identifier", ac: "39731-S1" },
   { name: "getAlarmRows", kind: "identifier", ac: "39731-S1" },

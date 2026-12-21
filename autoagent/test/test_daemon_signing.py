@@ -10,10 +10,12 @@ Run:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,8 +31,10 @@ for _anchor in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent", _REPO_ROOT / "au
 
 import daemon_cycle as dc  # noqa: E402 — paths pinned above
 import daemon_signing  # noqa: E402
+import ga_paths  # noqa: E402
 
 _SIGNING_PY = _REPO_ROOT / "autoagent" / "lib" / "daemon_signing.py"
+_SCOPE_RULES_HOOK = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 _AGENT = "glass-atrium-dev-python"
 _TRIAL_KEY = "a" * 64
 _TEXT = "- probe rule\n"
@@ -195,6 +199,16 @@ class ApprovalRecordTest(_DataRootCase):
 
         self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
 
+    def test_an_approval_file_nested_past_the_parser_is_no_approval(self) -> None:
+        daemon_signing.get_key(should_create=True)
+        approvals = daemon_signing.get_secrets_dir() / daemon_signing.APPROVALS_DIR_NAME
+        approvals.mkdir(mode=0o700)
+        # the longest file the reader takes, all of it opening brackets
+        nested = "[" * daemon_signing._MAX_RECORD_BYTES
+        (approvals / f"{_TRIAL_KEY}.json").write_text(nested, encoding="utf-8")
+
+        self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
+
 
 def _sealed_preregistration(agent: str = _AGENT, diff: str = _DIFF) -> dict:
     payload = {
@@ -260,6 +274,38 @@ class ProvenanceTest(_DataRootCase):
                 self.assertIsInstance(verdict, str)
                 self.assertIn(refusal, verdict)
 
+    def test_only_a_row_without_a_seal_gets_the_remedy_that_voids_its_start(self) -> None:
+        evidence = self._evidence()
+        unsealed = {k: v for k, v in evidence.preregistration.items() if k != dc.PROVENANCE_KEY}
+        repointed = {**evidence.preregistration, "canary": {"text": "- x\n", "text_sha256": "f" * 64}}
+        command = "`daemon_cycle.py --aa-invalidate 7 --cause <defect>`"
+        no_start = "names no A/A start to void"
+        rows = (
+            ("an unsealed pre-registration", {"preregistration": {**unsealed, "aa_start_id": 7}}, command),
+            ("an unsealed win", {"decision": {"win": {}}}, None),
+            ("no start named", {"preregistration": {**unsealed, "aa_start_id": None}}, no_start),
+            ("a start that is no id", {"preregistration": {**unsealed, "aa_start_id": True}}, no_start),
+            ("a seal that does not verify", {"preregistration": repointed}, ""),
+            ("a swapped diff", {"proposed_diff": _DIFF + "+- extra\n"}, ""),
+        )
+        for name, changes, expected in rows:
+            with self.subTest(name):
+                changed = evidence._replace(**changes)
+                verdict = dc.get_graduation_verdict(changed)
+                self.assertIsInstance(verdict, str)
+
+                remedy = dc.get_unsealed_trial_remedy(verdict, changed.preregistration)
+
+                if expected is None:
+                    # the seal binds aa_start_id, so this row's own start id is the sealed one
+                    start_id = evidence.preregistration["aa_start_id"]
+                    self.assertIn("win carries no provenance", verdict)
+                    self.assertIn(f"--aa-invalidate {start_id} ", remedy)
+                elif expected:
+                    self.assertIn(expected, remedy)
+                else:
+                    self.assertEqual(remedy, "")
+
     def test_only_a_win_is_sealed_and_its_outcome_stays_its_one_top_level_key(self) -> None:
         preregistration = _sealed_preregistration()
         win = dc._seal_live_decision(_TRIAL_KEY, _AGENT, {"win": {"look": 1}}, preregistration)
@@ -268,6 +314,183 @@ class ProvenanceTest(_DataRootCase):
         self.assertEqual(list(win), ["win"])
         self.assertEqual(set(win["win"][dc.PROVENANCE_KEY]), {"mac"})
         self.assertEqual(loss, {"loss": {"look": 1}})
+
+
+class SealedWinTest(_DataRootCase):
+    """daemon_signing.get_sealed_win and its verify-win command: the apply script's own check of a
+    won trial, over the rows the cycle seals."""
+
+    _PROPOSAL_ID = 11
+
+    def _rows(self, proposal_id: int = _PROPOSAL_ID) -> dict:
+        trial_key = daemon_signing.get_live_trial_key(proposal_id)
+        preregistration = _sealed_preregistration()
+        decision = dc._seal_live_decision(trial_key, _AGENT, {"win": {"look": 2}}, preregistration)
+        return {
+            "trial_key": trial_key,
+            "agent": _AGENT,
+            "preregistration": {**preregistration, "proposal_id": proposal_id},
+            "decision": decision,
+        }
+
+    def _verdict(self, rows: dict) -> dc.GraduationExpectation | str:
+        """The cycle's own verdict on the same rows, with the proposal row its seal names."""
+        return dc.get_graduation_verdict(
+            dc.GraduationEvidence(
+                proposal_id=self._PROPOSAL_ID,
+                trial_key=rows["trial_key"],
+                agent=rows["agent"],
+                preregistration=rows["preregistration"],
+                decision=rows["decision"],
+                target_file=f"/install/agents/{_AGENT}.md",
+                proposed_diff=_DIFF,
+            )
+        )
+
+    def test_a_sealed_win_answers_the_hashes_graduation_names_and_the_sealed_target(self) -> None:
+        rows = self._rows()
+
+        sealed = daemon_signing.get_sealed_win(self._PROPOSAL_ID, rows)
+
+        self.assertEqual(
+            sealed,
+            daemon_signing.SealedWin(
+                hashlib.sha256(_DIFF.encode("utf-8")).hexdigest(), _TEXT_SHA256, f"{_AGENT}.md", _AGENT
+            ),
+        )
+        self.assertEqual(self._verdict(rows), dc.GraduationExpectation(sealed.diff_sha256, sealed.text_sha256))
+
+    def test_rows_the_cycle_refuses_are_refused_here_with_the_same_reason(self) -> None:
+        rows = self._rows()
+        prereg = rows["preregistration"]
+        unsealed = {k: v for k, v in prereg.items() if k != dc.PROVENANCE_KEY}
+        other_win = dc._seal_live_decision("b" * 64, _AGENT, {"win": {}}, prereg)
+        changes = (
+            ("an unsealed pre-registration", {"preregistration": unsealed}),
+            ("a re-pointed text", {"preregistration": {**prereg, "canary": {"text_sha256": "f" * 64}}}),
+            ("a re-pointed metric", {"preregistration": {**prereg, "metric_key": "another"}}),
+            ("another agent's row", {"agent": "glass-atrium-dev-node"}),
+            ("an unsealed win", {"decision": {"win": {}}}),
+            ("another trial's win", {"decision": other_win}),
+            ("a decision that is no win", {"decision": {"loss": {"look": 2}}}),
+            ("no decision", {"decision": None}),
+        )
+        for name, change in changes:
+            with self.subTest(name):
+                changed = {**rows, **change}
+
+                sealed = daemon_signing.get_sealed_win(self._PROPOSAL_ID, changed)
+
+                self.assertIsInstance(sealed, str)
+                self.assertEqual(sealed, self._verdict(changed))
+
+    def test_rows_sealed_for_another_proposal_or_unreadable_rows_are_refused(self) -> None:
+        rows = self._rows()
+        cases = (
+            ("another proposal's trial", self._rows(self._PROPOSAL_ID + 1), "names another trial key"),
+            ("no trial key", {**rows, "trial_key": None}, "could not be read"),
+            ("no agent", {**rows, "agent": 7}, "could not be read"),
+            ("rows that are a list", [rows], "could not be read"),
+        )
+        for name, changed, reason in cases:
+            with self.subTest(name):
+                sealed = daemon_signing.get_sealed_win(self._PROPOSAL_ID, changed)
+
+                self.assertIsInstance(sealed, str)
+                self.assertIn(reason, sealed)
+
+    def test_a_key_that_is_absent_verifies_no_row(self) -> None:
+        rows = self._rows()
+        daemon_signing.get_key_path().unlink()
+
+        self.assertIn("does not verify", daemon_signing.get_sealed_win(self._PROPOSAL_ID, rows))
+
+    def _run_verify_win(self, argument: str, stdin: bytes) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-I", "-S", str(_SIGNING_PY), "verify-win", argument],
+            input=stdin,
+            capture_output=True,
+            check=False,
+            env={**os.environ, "GA_DATA_ROOT": str(self.root)},
+        )
+
+    def test_the_apply_command_prints_the_sealed_values_only_for_one_verified_trial(self) -> None:
+        rows = self._rows()
+        sealed = daemon_signing.get_sealed_win(self._PROPOSAL_ID, rows)
+        one = json.dumps([rows]).encode()
+        not_one = "not exactly one pre-registration with a decision names it"
+        cases = (
+            ("the sealed rows", "11", one, 0, "|".join(sealed), ""),
+            ("no row", "11", b"[]", 1, "", not_one),
+            ("two rows", "11", json.dumps([rows, rows]).encode(), 1, "", not_one),
+            ("an object, not a list", "11", json.dumps(rows).encode(), 1, "", not_one),
+            ("bytes that are no JSON", "11", b"won", 1, "", not_one),
+            ("nesting past the parser", "11", b"[" * 100_000, 1, "", not_one),
+            ("rows past the size limit", "11", b"[" + b" " * daemon_signing._MAX_EVIDENCE_BYTES + b"]", 1, "", not_one),
+            ("another proposal's id", "12", one, 1, "", "its pre-registration names another trial key"),
+            ("an id that is no positive integer", "0", one, 2, "", "usage:"),
+            ("an id with a sign", "-11", one, 2, "", "usage:"),
+        )
+        for name, argument, stdin, code, out, err in cases:
+            with self.subTest(name):
+                done = self._run_verify_win(argument, stdin)
+
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual(done.stdout.decode().strip(), out)
+                self.assertIn(err, done.stderr.decode())
+
+    def test_the_apply_command_prints_no_sealed_value_that_would_split_its_line(self) -> None:
+        for agent in ("probe|other", "probe\nother"):
+            with self.subTest(agent):
+                trial_key = daemon_signing.get_live_trial_key(self._PROPOSAL_ID)
+                preregistration = _sealed_preregistration(agent=agent)
+                rows = {
+                    "trial_key": trial_key,
+                    "agent": agent,
+                    "preregistration": preregistration,
+                    "decision": dc._seal_live_decision(trial_key, agent, {"win": {}}, preregistration),
+                }
+                self.assertIsInstance(
+                    daemon_signing.get_sealed_win(self._PROPOSAL_ID, rows), daemon_signing.SealedWin
+                )
+
+                done = self._run_verify_win(str(self._PROPOSAL_ID), json.dumps([rows]).encode())
+
+                self.assertEqual((done.returncode, done.stdout), (1, b""))
+                self.assertIn("cannot be printed on one line", done.stderr.decode())
+
+    def test_the_trial_key_is_the_one_the_ledger_writer_stores(self) -> None:
+        # the writer needs psycopg to import, so its one function is compiled from its source
+        writer_path = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
+        tree = ast.parse(writer_path.read_text(encoding="utf-8"))
+        definitions = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "get_live_trial_key"
+        ]
+        self.assertEqual(len(definitions), 1)
+        namespace: dict = {"hashlib": hashlib}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(writer_path), "exec"), namespace)
+
+        for proposal_id in (1, 11, 401, 10**17):
+            with self.subTest(proposal_id):
+                self.assertEqual(
+                    daemon_signing.get_live_trial_key(proposal_id),
+                    namespace["get_live_trial_key"](proposal_id),
+                )
+
+    def test_the_cycle_and_the_library_name_one_provenance_key_and_one_field_set(self) -> None:
+        preregistration = _sealed_preregistration()
+
+        self.assertEqual(dc.PROVENANCE_KEY, daemon_signing.PROVENANCE_KEY)
+        self.assertEqual(
+            dc.get_preregistration_seal_fields(preregistration, _AGENT),
+            daemon_signing.get_preregistration_seal_fields(preregistration, _AGENT),
+        )
+        self.assertEqual(
+            dc.get_win_seal_fields(_TRIAL_KEY, _AGENT, "c" * 64),
+            daemon_signing.get_win_seal_fields(_TRIAL_KEY, _AGENT, "c" * 64),
+        )
 
 
 class _Tty(io.StringIO):
@@ -358,6 +581,31 @@ class TrialTrustRefusalTest(_DataRootCase):
         self.assertIn(f"glass-atrium approve-trial {trial.key}", refusal)
         daemon_signing.write_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256, "now")
         self.assertIsNone(dc.get_trial_trust_refusal(trial))
+
+
+class RestatedCopyParityTest(unittest.TestCase):
+    """The module is stdlib-only, so it restates two rules; each copy stays equal to its source."""
+
+    def test_the_record_size_limit_equals_the_hooks_canary_file_limit(self) -> None:
+        # The hook refuses a canary file over its limit; a larger limit here would seal
+        # a file the hook never delivers, a smaller one would refuse a file the hook reads.
+        hook = _SCOPE_RULES_HOOK.read_text(encoding="utf-8")
+        limit = re.search(r"^readonly CANARY_FILE_MAX_BYTES=([0-9]+)$", hook, re.M)
+        self.assertIsNotNone(limit, "CANARY_FILE_MAX_BYTES not found in inject-scope-rules.sh")
+        self.assertEqual(daemon_signing._MAX_RECORD_BYTES, int(limit.group(1)))
+
+    def test_the_base_root_equals_the_hooks_path_rule(self) -> None:
+        # The signing key lives under this root; a different answer from the hooks' rule
+        # would have the daemon seal with one key file while the hook looks for another.
+        for name, env in (
+            ("override set", {"GA_DATA_ROOT": "/srv/atrium-state", "HOME": "/home/someone"}),
+            ("override empty", {"GA_DATA_ROOT": "", "HOME": "/home/someone"}),
+            ("override unset", {"HOME": "/home/someone"}),
+            ("home empty", {"HOME": ""}),
+            ("home unset", {}),
+        ):
+            with self.subTest(name), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(daemon_signing.get_base_root(), ga_paths.get_base_root())
 
 
 class HeldTokenTest(unittest.TestCase):

@@ -71,10 +71,17 @@ export ATRIUM_CONFIG_TOML="${CONFIG_TOML}"
 
 toml() { atrium_toml_get "$1" "$2"; }
 
+# refuse_control_chars NAME VALUE — a value written into a unit holds no control character: a
+# newline ends the line it is written on, and what follows reads as a directive of its own.
+refuse_control_chars() {
+  [[ "$2" != *[[:cntrl:]]* ]] || die 4 "$1 holds a control character; a unit file takes none"
+}
+
 require_abs_path() {
   local val
   val="$(toml "$1" "$2")"
   [[ -n "${val}" ]] || die 4 "missing $1.$2 in ${CONFIG_TOML}"
+  refuse_control_chars "$1.$2" "${val}"
   [[ "${val}" == /* ]] || die 4 "$1.$2='${val}' must be an absolute path (unrendered template?)"
   printf '%s\n' "${val}"
 }
@@ -105,7 +112,8 @@ readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 # Data-root log dir, the same one render-launchd-plists.sh uses (DATA_LOG_DIR): the units set no GA_DATA_ROOT,
 # so at run time the data root is the target HOME's .glass-atrium.
-readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
+DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
+readonly DATA_LOG_DIR
 
 # Specifier escaping: systemd expands %X in every value below, so a literal % is written %%.
 esc_spec() { printf '%s\n' "${1//%/%%}"; }
@@ -122,14 +130,23 @@ exec_word() {
 
 exec_line() {
   local out="" w
-  for w in "$@"; do out="${out:+${out} }$(exec_word "${w}")"; done
+  for w in "$@"; do
+    refuse_control_chars "an ExecStart word" "${w}"
+    out="${out:+${out} }$(exec_word "${w}")"
+  done
   printf '%s\n' "${out}"
 }
+
+# One shell word inside a `bash -c` command string (bash's own %q): systemd hands the string to bash as one
+# argument and bash then splits it, so a path with a space or a shell metacharacter is quoted here to stay one
+# word. A plain path is unchanged.
+sh_quote() { printf '%q' "$1"; }
 
 # One Environment= line per KEY=value argument, the whole assignment double-quoted.
 env_lines() {
   local kv s out=""
   for kv in "$@"; do
+    refuse_control_chars "the Environment value ${kv%%=*}" "${kv}"
     s="${kv//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//%/%%}"
@@ -194,20 +211,20 @@ render_job() {
       err_log="${DATA_LOG_DIR}/monitor-log-rotate.err.log"
       ;;
     pg-backup)
-      exec_start="$(exec_line /bin/bash -c "${ROOT_PATH}/scripts/pg-backup.sh")"
+      exec_start="$(exec_line /bin/bash -c "$(sh_quote "${ROOT_PATH}/scripts/pg-backup.sh")")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}")"
       out_log="${DATA_LOG_DIR}/pg-backup.log"
       err_log="${DATA_LOG_DIR}/pg-backup.log"
       ;;
     autoagent-cycle)
-      exec_start="$(exec_line /bin/bash -l -c "bash ${ROOT_PATH}/autoagent/daemon-cycle.sh")"
+      exec_start="$(exec_line /bin/bash -l -c "bash $(sh_quote "${ROOT_PATH}/autoagent/daemon-cycle.sh")")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "TZ=${TIMEZONE}")"
       out_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
       err_log="${DATA_LOG_DIR}/autoagent-daemon-loop.log"
       ;;
     wiki-compile)
       # the daemon-cycle append is opened by the shell, not systemd, so the command makes the dir itself
-      exec_start="$(exec_line /bin/bash -lc "${ROOT_PATH}/scripts/wiki-daily-compile.sh; (umask 077 && mkdir -p '${DATA_LOG_DIR}'); ${ROOT_PATH}/scripts/wiki-daemon-cycle.sh >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
+      exec_start="$(exec_line /bin/bash -lc "$(sh_quote "${ROOT_PATH}/scripts/wiki-daily-compile.sh"); (umask 077 && mkdir -p '${DATA_LOG_DIR}'); $(sh_quote "${ROOT_PATH}/scripts/wiki-daemon-cycle.sh") >> '${DATA_LOG_DIR}/wiki-daemon-loop.log' 2>&1")"
       env="$(env_lines "HOME=${RENDER_HOME}" "PATH=${PATH_VALUE}" "WIKI_ROOT=${WIKI_ROOT}")"
       out_log="${DATA_LOG_DIR}/wiki-compile.log"
       err_log="${DATA_LOG_DIR}/wiki-compile.log"

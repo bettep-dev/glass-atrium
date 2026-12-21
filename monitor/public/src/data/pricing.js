@@ -4,7 +4,7 @@
 // Sources https://www.anthropic.com/pricing · https://docs.anthropic.com/en/docs/about-claude/models/all-models
 
 const TOKEN_RATES = {
-  // claude-fable-5 family — matches the verified DB cost vector (F28)
+  // claude-fable-5 family — matches the verified DB cost vector
   // 5-2: vendor-quoted on all four fields
   // 5-1 is the value the litellm overlay brought in · not a vendor quote — cache_read is the only field that differs from the fable-5 family price (1.00)
   'claude-fable-5-2':   { input:  8.00, output: 40.00, cache_read: 0.20,  cache_creation: 10.00 },
@@ -70,9 +70,6 @@ function getTokenRate(model) {
   return best === null ? null : rates[best];
 }
 
-// Reference mid-tier model — kept for future per-model rate consumers (cost calculation uses the API cost_usd)
-const TOKEN_RATES_DEFAULT_MODEL = 'claude-sonnet-4-5';
-
 // Token category meta — 1:1 with cost.jsx TOKEN_CATEGORIES + the ModelCostChart mapping · rendered in row order
 // a single --cat-1~4 set so the TokenCategory / TokenStacked / ModelCost cards use the same colour for the same category
 const TOKEN_CATEGORY_RATES = [
@@ -84,12 +81,10 @@ const TOKEN_CATEGORY_RATES = [
 
 window.TOKEN_RATES = TOKEN_RATES;
 window.getTokenRate = getTokenRate;
-window.TOKEN_RATES_DEFAULT_MODEL = TOKEN_RATES_DEFAULT_MODEL;
 window.TOKEN_CATEGORY_RATES = TOKEN_CATEGORY_RATES;
 
 export {
   TOKEN_RATES,
   getTokenRate,
-  TOKEN_RATES_DEFAULT_MODEL,
   TOKEN_CATEGORY_RATES,
 };

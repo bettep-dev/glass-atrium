@@ -15,6 +15,8 @@
 #
 # Compatibility: Bash 3.2+ (macOS stock) — no readlink -f / realpath dependency.
 
+# An inherited _HOOK_UTILS_PORT_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _HOOK_UTILS_PORT_LOADED 2>/dev/null || true
 # Double-source guard — distinct marker from the top-level hook-utils.sh so both may coexist in one source set.
 if [[ -n "${_HOOK_UTILS_PORT_LOADED:-}" ]]; then
   return 0 2>/dev/null || true
@@ -54,6 +56,13 @@ _hook_utils_ga_root() {
 # value or an unlocatable atrium-config.sh.
 hook_monitor_port() {
   if [[ -n "${ATRIUM_MONITOR_PORT:-}" ]]; then
+    # The value goes into a URL right after "127.0.0.1:". Only a port number is returned from here:
+    # anything else (text that would name another host, a path, an option) is the resolver's
+    # "misconfigured value", with the same message and status.
+    if [[ ! "${ATRIUM_MONITOR_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] || ((ATRIUM_MONITOR_PORT > 65535)); then
+      printf 'hook-utils: invalid ATRIUM_MONITOR_PORT (env) — must be an integer 1-65535\n' >&2
+      return 1
+    fi
     printf '%s\n' "${ATRIUM_MONITOR_PORT}"
     return 0
   fi
@@ -67,4 +76,26 @@ hook_monitor_port() {
   # shellcheck source=/dev/null
   . "${config_lib}"
   atrium_monitor_port
+}
+
+# The two shapes a full monitor-address override (a hook's own *_MONITOR_URL variable) is taken in.
+# The monitor listens on this machine only, so an http override names a loopback host; a file://
+# override names a directory of canned documents, which is how the suites feed a hook without a
+# server. Anything else — another host, another scheme, a query, a value that starts like an option —
+# is not a place a hook reads from.
+readonly HOOK_MONITOR_URL_HTTP_RE='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+readonly HOOK_MONITOR_URL_FILE_RE='^file:///[^[:space:][:cntrl:]?#]*$'
+
+# hook_monitor_url_is_local URL — rc 0 when URL has one of the two shapes above.
+hook_monitor_url_is_local() {
+  [[ "${1:-}" =~ ${HOOK_MONITOR_URL_HTTP_RE} || "${1:-}" =~ ${HOOK_MONITOR_URL_FILE_RE} ]]
+}
+
+# hook_monitor_curl ARGS… — curl for a request to the monitor on this machine. -q first: no setting
+# comes from a curl config file. --noproxy: a loopback request never goes through a proxy the
+# environment names (curl sends 127.0.0.1 to one unless told otherwise). --proto: only the two
+# schemes an accepted address has, on a redirect too. The caller passes its own options, then `--`
+# and the address, so the address is read as an address whatever it starts with.
+hook_monitor_curl() {
+  curl -q --noproxy '*' --proto '=http,file' "$@"
 }

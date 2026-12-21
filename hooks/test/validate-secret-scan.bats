@@ -333,7 +333,9 @@ make_hook_layout() {
 @test "hook blocks on every scanner outcome but clean" {
   local names=() bodies=() codes=() i hook envelope
   names=("scanner missing" "scanner exits 1" "scanner killed" "match code with no reply" "scanner clean")
-  bodies=("" "exit 1" 'kill -TERM $$' "exit ${SCAN_MATCH}" "exit ${SCAN_CLEAN}")
+  # The clean stand-in reads its text to EOF as the scanner does; one that exits unread can end before the
+  # hook's feed has written, and the feed's SIGPIPE then makes the pipeline, and the row, fail.
+  bodies=("" "exit 1" 'kill -TERM $$' "exit ${SCAN_MATCH}" "cat >/dev/null; exit ${SCAN_CLEAN}")
   codes=(SEC-017 SEC-017 SEC-017 SEC-017 "")
   envelope="$(get_write_envelope "export const answer = 42")"
   for i in "${!names[@]}"; do
@@ -634,14 +636,15 @@ exit ${SCAN_MATCH}")"
 
 # The bounded wait stands in as a step that wrote a well-formed pass line before its deadline came.
 @test "a step that ends at the deadline refuses the write even when its output already holds a pass line" {
+  local hook
   use_monitor_stub
-  eval "run_with_deadline() {
-    printf 'pass\t%s\t%s\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'
-    return 124
-  }"
-  export -f run_with_deadline
-  export _BOUNDED_WAIT_LOADED=1 DEADLINE_STATUS=124
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  # the stand-in is the layout's own library file: a mark or a function from the environment replaces nothing
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install-deadline" "")"
+  cp "${SCANNER}" "${hook%/hooks/*}/scripts/lib/"
+  printf '%s\n' 'DEADLINE_STATUS=124' 'run_with_deadline() {' \
+    "  printf 'pass\\t%s\\t%s\\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'" \
+    '  return 124' '}' >"${hook%/*}/lib/bounded-wait.sh"
+  run bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
   check_cause_refusal "a pass line printed before the deadline" "deadline" || return 1
 }
 
@@ -791,8 +794,7 @@ get_edit_envelope() {
   local file="${BATS_TEST_TMPDIR}/app.ts" head="${AWS_FIXTURE:0:10}" tail="${AWS_FIXTURE:10}" i
   local names=() bodies=() olds=() news=() alls=() wants=() pad
   # longer than the reach the hook follows a line to either side of a replacement
-  printf -v pad '%*s' 70000 ''
-  pad="${pad// /a}"
+  pad="$(printf '%*s' 70000 '' | tr ' ' 'a')"
   names+=("a key completed in the middle of one very long line") bodies+=("${pad} k = ${head}@@ ${pad}"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
   names+=("a second edit appends the rest of a key") bodies+=("const k = ${head}@@"$'\n') olds+=("@@") news+=("${tail}") alls+=(false) wants+=(2)
   names+=("a removed line break joins two halves") bodies+=("k = ${head}"$'\n'"${tail}"$'\n') olds+=("${head:6}"$'\n') news+=("${head:6}") alls+=(false) wants+=(2)
@@ -807,6 +809,100 @@ get_edit_envelope() {
     [[ "${status}" -eq 0 || "${output}" == *'"SEC-001"'* ]] || { echo "${names[${i}]}: ${output}"; return 1; }
     [[ "${output}" != *"${AWS_FIXTURE}"* ]] || { echo "${names[${i}]}: the refusal repeats the key"; return 1; }
   done
+}
+
+# The scanner's kept-marked form: each line is segments joined by U+001F, in turn written by the edit, kept as on
+# disk, written, kept, …. Row: name · marked line · expected status.
+@test "under the kept-marked flag a match counts only when the edit writes part of it or takes text out inside it" {
+  local mark=$'\x1f' key="${AWS_FIXTURE}" i
+  # a key that holds the opening of a second key: its last ten characters and ten more make another one
+  local nested="AKIA""ABCDEF""AKIA""GHIJKL" name="pass""word" value="=supersecret123"
+  local names=() marked=() wants=()
+  names+=("a line with no mark is written whole") marked+=("k = ${key}") wants+=("${SCAN_MATCH}")
+  names+=("a key wholly in kept text") marked+=("${mark}k = ${key}") wants+=("${SCAN_CLEAN}")
+  names+=("text written before and after a kept key") marked+=("x = 1; ${mark}k = ${key}; ${mark}y = 2") wants+=("${SCAN_CLEAN}")
+  names+=("a key finished by written text") marked+=("${mark}k = ${key:0:10}${mark}${key:10}") wants+=("${SCAN_MATCH}")
+  names+=("a key begun by written text") marked+=("${key:0:4}${mark}${key:4}") wants+=("${SCAN_MATCH}")
+  names+=("one written character inside a kept key") marked+=("${mark}${key:0:8}${mark}${key:8:1}${mark}${key:9}") wants+=("${SCAN_MATCH}")
+  names+=("text taken out inside what is now a key") marked+=("${mark}${key:0:12}${mark}${mark}${key:12}") wants+=("${SCAN_MATCH}")
+  names+=("text taken out right after a kept key") marked+=("${mark}${key}${mark}${mark} tail") wants+=("${SCAN_CLEAN}")
+  names+=("text taken out right before a kept key") marked+=("${mark}lead ${mark}${mark}${key}") wants+=("${SCAN_CLEAN}")
+  names+=("a second key that starts inside a kept one and ends in written text") marked+=("${mark}${nested}${mark}MNOPQRSTUV") wants+=("${SCAN_MATCH}")
+  names+=("the same kept key, written text after it that finishes nothing") marked+=("${mark}${nested}${mark} + 1") wants+=("${SCAN_CLEAN}")
+  names+=("a credential name written in front of a kept value") marked+=("${mark}  ${mark}${name}${mark}${value};") wants+=("${SCAN_MATCH}")
+  names+=("a kept credential value made longer") marked+=("${mark}${name}${value}${mark}45${mark};") wants+=("${SCAN_MATCH}")
+  names+=("a comment written after a kept credential assignment") marked+=("${mark}${name}${value};${mark} // note") wants+=("${SCAN_CLEAN}")
+  for i in "${!names[@]}"; do
+    run "${SCANNER}" --kept-marked <<<"${marked[${i}]}"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}"; return 1; }
+    [[ "${output}" != *"${key}"* && "${output}" != *"${nested}"* ]] || { echo "${names[${i}]}: the reply repeats the key"; return 1; }
+  done
+}
+
+@test "the kept-marked list names only the lines that hold a written match, by their place in the text" {
+  local mark=$'\x1f' text
+  text="${mark}kept = ${AWS_FIXTURE}"$'\n'"plain line"$'\n'"${mark}k = ${mark}${GHP_FIXTURE}"$'\n'"${mark}also kept ${GHP_FIXTURE}"
+  run "${SCANNER}" --list-all --kept-marked <<<"${text}"
+  [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "3"$'\t'"SEC-002" ]] || { echo "status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked --list-all <<<"${mark}kept = ${AWS_FIXTURE}"
+  [[ "${status}" -eq "${SCAN_CLEAN}" && -z "${output}" ]] || { echo "kept alone: status ${status}: ${output}"; return 1; }
+  # without the flag the mark is one more character of the text
+  run "${SCANNER}" --list-all <<<"${mark}kept = ${AWS_FIXTURE}"
+  [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "1"$'\t'"SEC-001" ]] || { echo "unflagged: status ${status}: ${output}"; return 1; }
+}
+
+@test "a marked line with more key shapes than the scanner follows is refused, and a flag given twice is a usage error" {
+  local mark=$'\x1f' many few
+  many="$(printf "${AWS_FIXTURE} %.0s" {1..300})"
+  few="$(printf "${AWS_FIXTURE} %.0s" {1..40})"
+  run "${SCANNER}" --kept-marked <<<"${mark}${few}${mark}x"
+  [[ "${status}" -eq "${SCAN_CLEAN}" ]] || { echo "40 kept keys: status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked <<<"${mark}${many}${mark}x"
+  [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "300 kept keys: status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked --kept-marked <<<"x"
+  [[ "${status}" -eq 64 ]] || { echo "flag twice: status ${status}"; return 1; }
+  run "${SCANNER}" --list-all --kept-marked --list-all <<<"x"
+  [[ "${status}" -eq 64 ]] || { echo "list flag twice: status ${status}"; return 1; }
+}
+
+# The file holds a key-shaped string before the edit in every row; what differs is whether the edit writes any of it.
+@test "an Edit of a line that already holds a key passes when it writes none of the key, and is refused when it does" {
+  local file="${BATS_TEST_TMPDIR}/fixture.ts" key="${AWS_FIXTURE}" other i pad
+  local names=() bodies=() olds=() news=() wants=()
+  other="${key:0:19}Q"
+  pad="$(printf '%*s' 3000 '' | tr ' ' 'a')"
+  names+=("another value on the key's line") bodies+=("k = ${key}; x = @@"$'\n') olds+=("@@") news+=("1") wants+=(0)
+  names+=("the whole line given again with a new ending") bodies+=("const k = \"${key}\"; // old"$'\n') olds+=("const k = \"${key}\"; // old") news+=("const k = \"${key}\"; // new") wants+=(0)
+  names+=("the whole line given again with a new opening") bodies+=("let k = \"${key}\";"$'\n') olds+=("let k = \"${key}\";") news+=("const k = \"${key}\";") wants+=(0)
+  names+=("one edit far from the key in a one-line file") bodies+=("var a=1;k=\"${key}\";${pad};x=@@;${pad}") olds+=("@@") news+=("2") wants+=(0)
+  names+=("several lines given again, the key's line among the unchanged ones") bodies+=("a = 1"$'\n'"k = ${key}"$'\n'"b = @@"$'\n') olds+=("a = 1"$'\n'"k = ${key}"$'\n'"b = @@") news+=("a = 1"$'\n'"k = ${key}"$'\n'"b = 2") wants+=(0)
+  names+=("the key given again between two changed parts") bodies+=("foo(\"${key}\", 1)"$'\n') olds+=("foo(\"${key}\", 1)") news+=("bar(\"${key}\", 2)") wants+=(2)
+  names+=("the key's last character changed") bodies+=("k = ${key}"$'\n') olds+=("${key}") news+=("${other}") wants+=(2)
+  names+=("a second key written beside the first") bodies+=("k = ${key}; x = @@"$'\n') olds+=("@@") news+=("${other}") wants+=(2)
+  names+=("the mark character in the file: the lines are scanned whole") bodies+=("k = ${key}; x = @@ "$'\x1f\n') olds+=("@@") news+=("1") wants+=(2)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    run_hook "$(get_edit_envelope "${file}" "${olds[${i}]}" "${news[${i}]}" false)"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}: ${output}"; return 1; }
+    [[ "${status}" -eq 0 || "${output}" == *'"SEC-001"'* ]] || { echo "${names[${i}]}: ${output}"; return 1; }
+    [[ "${output}" != *"${key}"* && "${output}" != *"${other}"* ]] || { echo "${names[${i}]}: the refusal repeats the key"; return 1; }
+  done
+}
+
+# The lines given again unchanged hold a credential assignment of their own; only the written line is the owner's to approve.
+@test "an approval is asked only for the line the edit writes, not for an assignment the file already held beside it" {
+  local name="pass""word" kept written expected
+  use_monitor_stub
+  kept="  ${name}=alreadyhere12345;"
+  written="  ${CRED_FIXTURE};"
+  printf 'const a = 1\n%s\n  @@;\n' "${kept}" >"${TARGET}"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  run_hook "$(get_edit_envelope "${TARGET}" "${kept}"$'\n'"  @@;" "${kept}"$'\n'"${written}")"
+  check_cause_refusal "kept beside written" "${REQUEST_ID}" || return 1
+  expected="$(jq -cnS --arg s "${SESSION_ID}" --arg p "${TARGET}" --arg t "${written}" --arg h "$(get_hash "${written}")" \
+    '{sessionId:$s,path:$p,rule:"SEC-013",agent:{id:"",type:""},lines:[{text:$t,hash:$h}]}')"
+  [[ "$(get_request_body "${REGISTER_ROUTE}")" == "${expected}" ]] || { cat "${BATS_TEST_TMPDIR}/requests.log"; return 1; }
 }
 
 @test "an Edit whose file cannot be rebuilt is judged by its new text alone: a secret there is refused, plain text passes" {

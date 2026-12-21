@@ -35,8 +35,8 @@ const POOL_WARM_CONFIG = {
   min: 1,
   // socket-level liveness — harmless on a Unix socket, kept in case of a switch to TCP
   keepAlive: true,
-  // connect timeout 5s — unset(0) = pg default = unbounded connect. The boot-time assert/prewarm attaching to a still-booting cluster
-  // hung indefinitely (the step-12 cause) → bounded, it throws within 5s → fatal exit → respawn
+  // connect timeout 5s — unset(0) = pg default = unbounded connect, and the boot-time assert/prewarm attaching to a still-booting
+  // cluster would hang indefinitely → bounded, it throws within 5s → fatal exit → respawn
   connectionTimeoutMillis: 5000,
   // the pg default, written down: the most connections this process opens
   max: POOL_MAX_CONNECTIONS,

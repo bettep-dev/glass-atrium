@@ -220,7 +220,7 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` �
 ### Review rounds and reviewer prompts
 
 - Every review round the orchestrator composes, on the manual and the ultracode path alike, follows `skills/glass-atrium-ops-delegation-contracts/references/review-rounds.md`: the non-convergence routing and what a reviewer prompt may carry.
-- Reviewer-side counterpart: `scoped/scope-qa.md` → `## Delegation Bars and Convergence Notes [QA]`.
+- Reviewer-side counterpart: `scoped/scope-qa.md` → `## Absolute Rules [QA]` → **Delegation bars and convergence notes**.
 
 ### Architecture Patterns [ORCHESTRATOR]
 

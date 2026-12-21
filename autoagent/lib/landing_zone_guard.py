@@ -3,7 +3,10 @@
 The one copy of the guard: daemon-apply.sh runs this file (diff on stdin, target path as
 argv[1], verdict on stdout) and daemon_cycle imports get_verdict, so the trial gate and the
 apply never diverge. Verdict contract: daemon-apply.sh → assert_diff_in_editable_region.
-Stdlib only, on the install's python3 3.9 floor.
+A second form, `--outside-region BEFORE AFTER`, prints get_outside_region_verdict for two
+files on disk: daemon-apply.sh → verify_patched asks it after the real write.
+Stdlib only, on the install's python3 3.9 floor; its one import beyond that is the cycle's
+diff_shape module (stdlib only too), for the target question the apply's path pin also asks.
 
 Two layers, both must pass:
   1. the anchor scan — each hunk's context/removed text is found inside some region. It reads
@@ -23,6 +26,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+# The target question's one owner lives in the cycle's package, beside this directory. Run as a
+# file, this module sees only its own directory; under daemon_cycle the parent is already there.
+_AUTOAGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _AUTOAGENT_DIR not in sys.path:
+    sys.path.insert(0, _AUTOAGENT_DIR)
+
+from daemon_cycle_parts.diff_shape import get_pinned_target_violation  # noqa: E402
 
 _BEGIN = "<!-- EDITABLE:BEGIN -->"
 _END = "<!-- EDITABLE:END -->"
@@ -154,14 +165,20 @@ def _get_dry_run(diff_text, target_path):
             before = fh.read()
         # Same normalisation as apply_diff: every trailing newline stripped, exactly one added.
         patch = os.path.join(workdir, "proposal.diff")
+        patch_text = diff_text.rstrip("\n") + "\n"
         with open(patch, "w", encoding="utf-8", newline="") as fh:
-            fh.write(diff_text.rstrip("\n") + "\n")
+            fh.write(patch_text)
         git_apply = ["-C", workdir, "apply", "--recount", f"--directory={_SCRATCH_SUBDIR}"]
-        numstat = _run_git([*git_apply, "--numstat", patch])
-        if numstat.returncode == 0:
-            paths = [line.split("\t", 2)[-1] for line in numstat.stdout.split("\n") if line]
-            if paths != [f"{_SCRATCH_SUBDIR}/{name}"]:
-                return ("foreign_target", before, b"")
+        # The apply's path pin asks the same question of the same reading; one function owns it.
+        # No summary lines here: a mode change is the shape gate's to refuse, under its own name.
+        if get_pinned_target_violation(
+            patch_text,
+            f"{_SCRATCH_SUBDIR}/{name}",
+            directory=_SCRATCH_SUBDIR,
+            cwd=workdir,
+            with_summary=False,
+        ):
+            return ("foreign_target", before, b"")
         if _run_git([*git_apply, "--whitespace=nowarn", patch]).returncode != 0:
             return ("unappliable", before, b"")
         with open(copy, "rb") as fh:
@@ -169,7 +186,13 @@ def _get_dry_run(diff_text, target_path):
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return ("dry_run_error", b"", b"")
     finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+        if _is_delete_target(workdir):
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _is_delete_target(path):
+    """The recursive delete's path guard: False for an empty, relative or filesystem-root path."""
+    return bool(path) and os.path.isabs(path) and os.path.normpath(path).strip(os.sep) != ""
 
 
 def _run_git(args):
@@ -379,7 +402,18 @@ def _has_bounded_insert(new_side):
     return False
 
 
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 if __name__ == "__main__":
-    # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff writes
-    # (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still fails loudly.
-    sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))
+    if len(sys.argv) == 4 and sys.argv[1] == "--outside-region":
+        sys.stdout.write(
+            get_outside_region_verdict(_read_bytes(sys.argv[2]), _read_bytes(sys.argv[3]))
+        )
+    else:
+        # Bytes, not the translating text layer: the dry-run must apply the bytes apply_diff
+        # writes (a text read folds CRLF and a lone CR into "\n"). A non-UTF-8 diff still
+        # fails loudly.
+        sys.stdout.write(get_verdict(sys.stdin.buffer.read().decode("utf-8"), sys.argv[1]))

@@ -2,10 +2,10 @@
 
 The anchor scan in ``lib/landing_zone_guard.py`` asks whether a hunk's context text occurs
 inside some editable region. ``---`` is a substring of every GFM table delimiter row
-(``|---|---|``), and every agent body carries a table inside a region — so a hunk whose only
-anchor is the frontmatter's closing fence read as in-region, and a line such as
-``permissionMode: bypassPermissions`` landed in the frontmatter with verdict ``ok``. Nothing
-after the write compared the bytes outside the regions either.
+(``|---|---|``), and every agent body carries a table inside a region — so by that scan
+alone a hunk whose only anchor is the frontmatter's closing fence reads as in-region, and a
+line such as ``permissionMode: bypassPermissions`` would land in the frontmatter with verdict
+``ok``. The scan also says nothing about the bytes a write leaves outside the regions.
 
 Pinned here, on both sides of the write:
   * the guard applies the diff to a scratch copy with the apply's own ``git apply`` flags and
@@ -23,12 +23,14 @@ Run with either runner:
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _LIB_DIR = _REPO_ROOT / "autoagent" / "lib"
@@ -215,11 +217,14 @@ class TestVerifyPatchedOutsideRegion(unittest.TestCase):
         self.snippet.write_text(_extract_verify_patched(), encoding="utf-8")
         self.assertIn("verify_patched() {", self.snippet.read_text(encoding="utf-8"))
 
-    def verify(self, before: str, after: str) -> subprocess.CompletedProcess[str]:
+    def verify(
+        self, before: str, after: str, guard: Path = _LIB_DIR / "landing_zone_guard.py"
+    ) -> subprocess.CompletedProcess[str]:
         (self.work / "before.md").write_text(before, encoding="utf-8")
         (self.work / "after.md").write_text(after, encoding="utf-8")
         script = (
             f"source '{self.snippet}'\n"
+            f"LANDING_ZONE_GUARD_PY='{guard}'\n"
             f"VERIFY_BEFORE_IMAGE='{self.work}/before.md'\n"
             'TRIAL_TEXT_SHA256=""\n'
             f"verify_patched '{self.work}/after.md'\n"
@@ -245,10 +250,46 @@ class TestVerifyPatchedOutsideRegion(unittest.TestCase):
         proc = self.verify(_BODY, after)
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
 
+    def test_when_guard_gives_no_verdict_then_verify_fails(self) -> None:
+        after = _BODY.replace("- keep the notes short\n", "- keep the notes short\n- cite it\n")
+        proc = self.verify(_BODY, after, guard=self.work / "no-such-guard.py")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("outside_region_unchecked", proc.stderr)
+
     def test_when_before_image_never_had_a_region_then_not_penalised(self) -> None:
         before = "# Agent Global Rules\na rules file that never carried markers\nbody\n"
         proc = self.verify(before, before.replace("body\n", "edited body\n"))
         self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+
+class TestDryRunDeleteGuard(unittest.TestCase):
+    """The scratch dir of the dry run is deleted recursively only as a guarded path."""
+
+    def test_the_guard_refuses_an_empty_relative_or_root_path(self) -> None:
+        for path in ("", "landing-zone-guard-x", "./x", "/", "//", "/.", "/.."):
+            self.assertFalse(lz._is_delete_target(path), path)
+        self.assertTrue(lz._is_delete_target("/tmp/landing-zone-guard-x"))
+
+    def test_a_relative_scratch_dir_is_never_deleted_recursively(self) -> None:
+        with mock.patch.object(lz.tempfile, "mkdtemp", return_value="scratch.relative"), mock.patch.object(
+            lz.shutil, "rmtree"
+        ) as rmtree:
+            status, _, _ = lz._get_dry_run("", "/no/such/dir/agent.md")
+        self.assertEqual(status, "dry_run_error")
+        rmtree.assert_not_called()
+
+    def test_a_fresh_scratch_dir_is_still_removed(self) -> None:
+        made = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def recording_mkdtemp(*args, **kwargs):
+            made.append(real_mkdtemp(*args, **kwargs))
+            return made[-1]
+
+        with mock.patch.object(lz.tempfile, "mkdtemp", side_effect=recording_mkdtemp):
+            lz._get_dry_run("", "/no/such/dir/agent.md")
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]))
 
 
 if __name__ == "__main__":

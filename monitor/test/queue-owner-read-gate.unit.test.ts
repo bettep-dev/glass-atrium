@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { buildHostAllowlistHook, buildPageOriginHook, getPageOrigins, setListenerContext } from "../src/server/queue/request-gate.js";
 import { isPageRead } from "../src/server/request-guards.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const MONITOR_PORT = 16145;
 const LOOPBACK_HOST = `127.0.0.1:${MONITOR_PORT}`;
@@ -24,6 +25,8 @@ const READ_URLS = [
 /** The owner plugin's wiring (routes/queue.ts, routes/queue-owner.ts) over handlers that count their calls. */
 async function buildApp(kind: "loopback" | "remote"): Promise<{ app: FastifyInstance; getHandled: () => number }> {
   const app = Fastify({ logger: false });
+  // these rows measure the host and page-origin answers, not the page session
+  askForNoOwnerSession(app);
   let handled = 0;
   if (kind === "remote") {
     setListenerContext(app, { kind: "remote", getHosts: () => new Set([REMOTE_HOST]), getPageOrigins: () => new Set([`https://${REMOTE_HOST}`]) });

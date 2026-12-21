@@ -10,8 +10,8 @@ Protected invariants:
 (6) a ceiling below one agent's reserve says so by name, not as "budget reached";
 (7) the worker and the pre-verify call each charge the ledger at their cap;
 (8) a cycle never starts on a config that would drop or break the ceiling — an unusable
-    file, a rejected ceiling, or a per-call cap that is not an amount exits
-    DAEMON_CONFIG_INVALID with a FATAL line, with or without a ceiling set.
+    file or a rejected ceiling exits DAEMON_CONFIG_INVALID with a FATAL line, with or
+    without a ceiling set.
 
 No database: seal_pg_reach covers every PG seam, build_patch_result is a stand-in that
 charges the ledger the way the real worker + pre-verify calls do.
@@ -43,23 +43,19 @@ except Exception as exc:  # noqa: BLE001 — any import failure → skip, named 
     dc = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
+from _cycle_fixtures import (  # noqa: E402 — anchored by the sys.path loop above
+    AGENTS as _AGENTS,
+    PRE_VERIFY_CAP as _PRE_VERIFY_CAP,
+    WORKER_CAP as _WORKER_CAP,
+    make_pattern,
+    patch_config_gate,
+    patch_loop_units,
+)
 from _pg_seal import seal_pg_reach  # noqa: E402 — anchored by the sys.path loop above
-
-_WORKER_CAP = "10.00"
-_PRE_VERIFY_CAP = "5.00"
-_AGENTS = ("dev-a", "dev-b", "dev-c", "dev-d")
 
 
 def _pattern(agent: str):
-    return dc.Pattern(
-        date="2026-12-01",
-        label=f"pattern of {agent}",
-        frequency="3",
-        agent=agent,
-        status="identified",
-        tier="user-pending",
-        raw_line=f"pg:learning_log:1:pattern of {agent}|{agent}",
-    )
+    return make_pattern(dc, agent)
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
@@ -67,16 +63,9 @@ class TestCycleBudgetCeiling(unittest.TestCase):
     def setUp(self) -> None:
         self._reach = seal_pg_reach(self)
         self.built: list[str] = []
-        for name, value in (
-            ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
-            ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
-            ("build_patch_result", self._build),
-            ("_drop_gated_patterns", lambda _agent, patterns, _gate: patterns),
-            ("_drop_trial_held_agents", lambda groups: groups),
-        ):
-            patcher = mock.patch.object(dc, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patch_loop_units(
+            self, dc, build=self._build, drop_gated=lambda _agent, patterns, _gate: patterns
+        )
 
     def _build(self, agent, _patterns, **kwargs) -> str:
         # what the real unit spends: one worker call, then one pre-verify call unless skipped
@@ -206,21 +195,7 @@ class TestCycleBudgetConfigGate(unittest.TestCase):
     def setUp(self) -> None:
         self.pg_reach = seal_pg_reach(self)
         self.run_cycle = mock.MagicMock(side_effect=AssertionError("run_cycle reached past the gate"))
-        for name, value in (
-            ("HAS_PAUSE_LIB", False),
-            ("run_cycle", self.run_cycle),
-            ("KNOB_ERRORS", {}),
-            ("VALUE_ERRORS", {}),
-            ("CONFIG_FILE_ERROR", ""),
-            ("CYCLE_BUDGET_ERROR", ""),
-            ("CYCLE_AGENTS_ERROR", ""),
-            ("CYCLE_MAX_BUDGET_USD", ""),
-            ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
-            ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
-        ):
-            patcher = mock.patch.object(dc, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patch_config_gate(self, dc, self.run_cycle)
 
     def tearDown(self) -> None:
         self.assertEqual(self.pg_reach, [])
@@ -255,19 +230,6 @@ class TestCycleBudgetConfigGate(unittest.TestCase):
         self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
         self.assertEqual(len(fatal), 1, fatal)
         self.assertIn('daemon-config.json cycle_max_budget_usd="40" is not a valid', fatal[0])
-        self.run_cycle.assert_not_called()
-
-    def test_a_per_call_cap_that_is_not_an_amount_fails_the_cycle_without_a_ceiling(self) -> None:
-        for key, value in (
-            ("WORKER_MAX_BUDGET_USD", "ten"),
-            ("WORKER_MAX_BUDGET_USD", "NaN"),
-            ("PRE_VERIFY_MAX_BUDGET_USD", "-1.00"),
-        ):
-            with self.subTest(key=key, value=value):
-                rc, fatal = self._run_main([], **{key: value})
-                self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
-                self.assertEqual(len(fatal), 1, fatal)
-                self.assertIn(f"{key.lower()}={value!r} is not a USD amount", fatal[0])
         self.run_cycle.assert_not_called()
 
     def test_a_clean_config_reaches_the_cycle(self) -> None:

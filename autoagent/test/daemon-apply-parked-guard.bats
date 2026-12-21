@@ -47,7 +47,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the daemon's realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-parked-guard.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-parked-guard.XXXXXX)"
   AGENTS="${WORK}/agents"
   REPORTS="${WORK}/reports"
   STUB="${WORK}/bin"
@@ -77,6 +77,7 @@ sql="$(cat)"
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row. STUB_TRIAL=none: no trial names it, the operator's row.
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*)
     [[ "${STUB_TRIAL:?}" == none ]] || printf '%s\n' "${STUB_TRIAL}"
     ;;
@@ -209,16 +210,18 @@ guarded_verdict() {
 # machine actor's, graduation's call: the live-trial read answers the won trial that pre-registered
 # the stored diff, and the call names that diff and the trial's text hash.
 run_apply() {
-  local trial="${STUB_TRIAL:-won|}" expect=()
+  local trial="${STUB_TRIAL:-won|}" expect=() evidence=""
   if [[ " $* " != *" --actor "* ]]; then
     set_graduation_expectation "$(head -n 1 "${WORK}/single.rows" | cut -d'|' -f6)"
+    set_graduation_evidence_from_row "$(head -n 1 "${WORK}/single.rows")" "${WORK}/home/.glass-atrium"
     trial="${GRADUATION_TRIAL}"
     expect=("${GRADUATION_ARGS[@]}")
+    evidence="${GRADUATION_EVIDENCE}"
   fi
   run env -u AUTOAGENT_ALLOW_UNVERIFIED PATH="${STUB}:${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_DAEMON_CYCLE_PY="${CYCLE_STUB}" \
-    STUB_PSQL_LOG="${PSQL_LOG}" STUB_TRIAL="${trial}" \
+    STUB_PSQL_LOG="${PSQL_LOG}" STUB_TRIAL="${trial}" STUB_EVIDENCE="${evidence}" \
     STUB_SINGLE_ROW="${WORK}/single.rows" STUB_CYCLE_CALLS="${CALLS}" STUB_GUARD_DIR="${GUARD_DIR}" \
     bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --report "${WORK}/report.json" "$@" ${expect[@]+"${expect[@]}"}
 }

@@ -3548,15 +3548,15 @@ update_xml_escape() {
 }
 
 # Owner-only log dir the launchd plists write StandardOutPath/StandardErrorPath into (never /tmp, which every
-# local account shares). launchd creates no parent dir, so it must exist before a job loads: 0700, this
-# user's, never a symlink. Non-zero (and nothing made) when the dir cannot be trusted. Echoes the dir.
+# local account shares). launchd creates no parent dir, so it must exist before a job loads. The install's
+# lib/ga-launchd.sh owns the dir and its rules (0700, this user's, never a symlink): ensure_launchd_log_dir
+# makes it, get_launchd_log_dir names it. Non-zero when the lib cannot load or the dir cannot be trusted.
+# Echoes the dir.
 update_launchd_log_dir() {
-  local dir="${ATRIUM_UPDATE_LAUNCHD_LOG_DIR:-${HOME}/.glass-atrium/logs}"
-  [[ ! -L "${dir}" ]] || return 1
-  (umask 077 && mkdir -p -- "${dir}") || return 1
-  [[ -O "${dir}" ]] || return 1
-  chmod 700 -- "${dir}" || return 1
-  printf '%s\n' "${dir}"
+  local root
+  root="$(update_ga_root)"
+  update_run_ga_lib "${root}" ensure_launchd_log_dir >/dev/null 2>&1 || return 1
+  update_run_ga_lib "${root}" get_launchd_log_dir
 }
 
 # Render the decoupled one-shot plist to update_oneshot_plist_path(). Env (HOME + a
@@ -3569,7 +3569,7 @@ update_render_oneshot_plist() {
   local e_home e_root e_script e_path log_dir e_log
   out="$(update_oneshot_plist_path)"
   log_dir="$(update_launchd_log_dir)" || {
-    update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — one-shot plist not rendered"
+    update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable, or the install's lib/ did not load — one-shot plist not rendered"
     return 1
   }
   e_log="$(update_xml_escape "${log_dir}/glass-atrium-update-oneshot.log")"
@@ -3663,7 +3663,7 @@ update_render_parity() {
   # day-bucket under the launchd TZ=UTC shadow (Next-due 9h late). The WARN persists via update_log
   # (stderr → the one-shot job's StandardErrorPath log), so the skip is diagnosable, never invisible.
   # the rendered plists log into the owner-only data-root dir, which launchd needs to exist
-  update_launchd_log_dir >/dev/null || update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable — the daemons' logs will not open"
+  update_launchd_log_dir >/dev/null || update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable, or the install's lib/ did not load — the daemons' logs will not open"
   if [[ -x "${render_launchd}" ]]; then
     "${render_launchd}" >/dev/null 2>&1 || update_log "WARN: render-launchd-plists failed — launchd parity skipped"
   else
@@ -3818,7 +3818,7 @@ update_report_integrity() {
     return 0
   fi
   # GA-ABSORB[handled@the could-not-run line below]: a failed source or init is reported, never fatal
-  report="$(update_get_integrity_report "${root}")" || report=""
+  report="$(update_run_ga_lib "${root}" get_integrity_drift 2>&1)" || report=""
   count="${report##*$'\n'}"
   if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
     update_log "integrity ${stage} update: the check could not run — run 'glass-atrium doctor'"
@@ -3830,18 +3830,24 @@ update_report_integrity() {
   update_log "integrity ${stage} update: ${count} finding(s) (detection only — 'glass-atrium doctor' lists the current ones)"
 }
 
-# get_integrity_drift's report (stderr findings + the stdout count) from install root $1, rc 1 when
-# the engine cannot load. Isolated subshell for the reason update_launchd_jobs_from_ga_env gives:
-# ga-env.sh's readonly globals must not reach this script.
-update_get_integrity_report() (
+# One install-lib function ($2, its arguments after it) from install root $1, rc 1 when the engine cannot
+# load or the lib there has no such function. Isolated subshell for the reason
+# update_launchd_jobs_from_ga_env gives: ga-env.sh's readonly globals must not reach this script.
+# lib/ga-deps.sh is loaded where the root has it; lib/ga-core.sh does not source it.
+update_run_ga_lib() (
   trap - ERR
   # shellcheck source=/dev/null
   source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
+  if [[ -r "${1}/lib/ga-deps.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
+  fi
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
-  get_integrity_drift 2>&1
+  declare -F "${2}" >/dev/null || exit 1
+  "${@:2}"
 )
 
-# I2-1 migration for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
+# Owner-only PostgreSQL logins for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
 # when it holds only GA databases (anything else gets the manual steps), keeping the old pg_hba.conf beside
 # the new one. GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 skips it. Never fails the update: a refusal or a failed
 # restart is logged with its remedy ('glass-atrium pg-harden', 'glass-atrium doctor').
@@ -3853,24 +3859,13 @@ update_pg_harden() {
   fi
   root="$(update_ga_root)"
   [[ -f "${root}/lib/ga-deps.sh" ]] || return 0
-  out="$(update_run_pg_harden "${root}" 2>&1)" || rc=$?
+  out="$(update_run_ga_lib "${root}" ga_pg_harden 2>&1)" || rc=$?
   [[ -z "${out}" ]] || update_log "postgres access: ${out//$'\n'/ · }"
   if [[ "${rc}" -ne 0 ]]; then
     update_log "postgres access: WARN — the restriction did not complete (rc=${rc}); run '${root}/glass-atrium pg-harden', then '${root}/glass-atrium doctor'"
   fi
   return 0
 }
-
-# ga_pg_harden from install root $1 in an isolated subshell (ga-env.sh's readonly globals stay out).
-update_run_pg_harden() (
-  trap - ERR
-  # shellcheck source=/dev/null
-  source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
-  # shellcheck source=/dev/null
-  source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
-  ga_init_env "${1}" >/dev/null 2>&1 || exit 1
-  ga_pg_harden
-)
 
 # Re-sync an EXISTING pinned python environment (lib/ga-deps.sh, <runtime root>/venv) to the applied
 # release's pins: a release that moves a pin leaves the environment holding the old versions, and an
@@ -3889,14 +3884,14 @@ update_sync_python_env() {
   )" || venv=""
   # no environment (the common case, and every install that predates it): nothing to load or probe
   if [[ -z "${venv}" || (! -e "${venv}" && ! -L "${venv}") ]]; then return 0; fi
-  state="$(update_run_python_env "${root}" ga_python_env_state 2>/dev/null)" || state=""
+  state="$(update_run_ga_lib "${root}" ga_python_env_state 2>/dev/null)" || state=""
   case "${state}" in
     venv-stale | venv-broken) ;;
     *) return 0 ;;
   esac
   update_log "python environment: does not hold the release's pinned versions (${state}) — re-syncing with its own pip from PyPI"
   update_ticker_start
-  update_run_python_env "${root}" ga_python_env_install </dev/null || rc=$?
+  update_run_ga_lib "${root}" ga_python_env_install </dev/null || rc=$?
   update_ticker_stop
   if [[ "${rc}" -ne 0 ]]; then
     update_log "python environment: WARN — the re-sync did not complete (rc=${rc}; PyPI unreachable?); run '${root}/glass-atrium bootstrap' from a terminal, then '${root}/glass-atrium doctor'"
@@ -3904,18 +3899,6 @@ update_sync_python_env() {
   fi
   update_log "python environment: re-synced to the release's pins"
 }
-
-# One lib/ga-deps.sh function ($2) from install root $1 in an isolated subshell (ga-env.sh's readonly
-# globals stay out), rc 1 when the engine cannot load.
-update_run_python_env() (
-  trap - ERR
-  # shellcheck source=/dev/null
-  source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
-  # shellcheck source=/dev/null
-  source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
-  ga_init_env "${1}" >/dev/null 2>&1 || exit 1
-  "${2}"
-)
 
 # Re-deploy + reload EVERY resident (already-loaded) com.glass-atrium.* launchd job whose
 # deployed plist has DRIFTED from the freshly-rendered SoT, so a renderer / PATH /
@@ -5093,7 +5076,7 @@ update_run() {
   # the applied files in place — see update_migrate_deploy_post_apply.
   update_migrate_deploy_post_apply
 
-  # Step 9.2 — I2-1: restrict an existing install's PostgreSQL cluster to this user (peer socket only,
+  # Step 9.2 — restrict an existing install's PostgreSQL cluster to this user (peer socket only,
   # TCP off, socket 0700). Report-only on failure: the files are applied and the database works as before.
   update_pg_harden
 

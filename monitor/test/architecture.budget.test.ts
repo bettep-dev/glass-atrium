@@ -1,4 +1,4 @@
-// Content-budget tests (AC-1~AC-5, AC-8, AC-9) — the counting gate for the ONE drawn diagram.
+// Content-budget tests — the counting gate for the ONE drawn diagram.
 // Target artifact is CANONICAL_MAP.mermaid_drawn, never mermaid_source: the 7 sources stay complete
 // so daemon-binding / flow-extractor keep their subject.
 // Runner: npx tsx --test test/architecture.budget.test.ts
@@ -27,7 +27,7 @@ import { extractFlows } from "../src/server/architecture/flow-extractor.js";
 
 // T3 grade assignment for the canonical map — every cap below is read from this row.
 // ADR-15 reassignment: under `balanced` (9/6) the canonical flow fails with edges 7/6, so it moved to the already declared `faithful` row.
-// The guarantee that a grade move doesn't spread into widening values is the literal comparison of the two cap rows in AC-3.
+// The guarantee that a grade move doesn't spread into widening values is the literal comparison of the two cap rows in the node-count test.
 const ASSIGNED_GRADE = "faithful";
 
 const canonicalSource = DIAGRAMS.find((d) => d.slug === CANONICAL_MAP.slug);
@@ -48,7 +48,7 @@ const NESTED_FIXTURE = `flowchart LR
         end
     end`;
 
-test("AC-1 one counting path — census and report read the same fixture through one counter", () => {
+test("one counting path — census and report read the same fixture through one counter", () => {
   const census = getMermaidCensus(FIXTURE);
   // The same fixture must yield the same numbers via both consumers (census directly · report's measures) —
   // if a second counting path appears, this turns red.
@@ -63,13 +63,13 @@ test("AC-1 one counting path — census and report read the same fixture through
   assert.equal(census.maxSubgraphDepth, 1);
 });
 
-test("AC-2 drawn subgraph nesting depth <= cap", () => {
+test("drawn subgraph nesting depth <= cap", () => {
   assert.ok(getMermaidCensus(drawn).maxSubgraphDepth <= caps.subgraphDepth);
   // adversarial: depth-2 fixture must be reported as a fail, not absorbed
   assert.equal(getBudgetReport(NESTED_FIXTURE, ASSIGNED_GRADE).state, "fail");
 });
 
-test("AC-3 drawn node count <= its grade cap, and the faithful/balanced cap rows stay pinned to their four literals", () => {
+test("drawn node count <= its grade cap, and the faithful/balanced cap rows stay pinned to their four literals", () => {
   // The cap row is read dynamically by the assigned grade, so unless the values themselves are pinned to hand-copied literals,
   // a change widening the cap passes this comparison and the whole suite green. The `balanced` row the assignment left is locked too.
   assert.deepEqual(BUDGET_CAPS.faithful, { nodes: 14, edges: 18, labelChars: 50, subgraphDepth: 1 });
@@ -80,12 +80,12 @@ test("AC-3 drawn node count <= its grade cap, and the faithful/balanced cap rows
   assert.ok(nodes !== undefined && nodes.measured <= nodes.cap, `nodes ${nodes?.measured} > cap ${nodes?.cap}`);
 });
 
-test("AC-4 drawn edge count <= its grade cap", () => {
+test("drawn edge count <= its grade cap", () => {
   const edges = getBudgetReport(drawn, ASSIGNED_GRADE).measures.find((m) => m.metric === "edges");
   assert.ok(edges !== undefined && edges.measured <= edges.cap, `edges ${edges?.measured} > cap ${edges?.cap}`);
 });
 
-test("AC-5 drawn node label chars <= its grade cap outside the literal exemption list", () => {
+test("drawn node label chars <= its grade cap outside the literal exemption list", () => {
   for (const node of getMermaidCensus(drawn).nodes) {
     if (LABEL_CAP_EXEMPT_NODE_IDS.includes(node.id)) continue;
     assert.ok(
@@ -115,7 +115,7 @@ function getClassMembers(mermaid: string, className: string): string[] {
   });
 }
 
-test("P1-1 the drawn source carries no %%{init}%% directive — layout and theme come from the shared config", () => {
+test("the drawn source carries no %%{init}%% directive — layout and theme come from the shared config", () => {
   const directives = drawn
     .split("\n")
     .map((line, i) => [i + 1, line] as const)
@@ -129,7 +129,7 @@ test("P1-1 the drawn source carries no %%{init}%% directive — layout and theme
   assert.deepEqual(getMermaidCensus(`%%{init: {"layout": "dagre"}}%%\n${drawn}`), getMermaidCensus(drawn));
 
   // Moving config out of the source must leave content counts unchanged — pin the measured values, not headroom against the cap.
-  // A change that drops a node (9 → 8) stays `pass`, so AC-3/4/5, which measure only relations to the cap, would not catch it.
+  // A change that drops a node (9 → 8) stays `pass`, so the node, edge and label tests, which measure only relations to the cap, would not catch it.
   const census = getMermaidCensus(drawn);
   assert.equal(census.nodeCount, 9, "the drawn map counts 9 nodes");
   assert.equal(census.edgeCount, 7, "the drawn map counts 7 edges");
@@ -158,7 +158,7 @@ test("focal highlight is sparse and lands only on real nodes — assignments go 
   assert.ok(declaredAt < assignedAt, "the focal class must be declared before it is assigned");
 });
 
-test("P0-2 no YAML frontmatter fence survives in the drawn source", () => {
+test("no YAML frontmatter fence survives in the drawn source", () => {
   const fences = drawn
     .split("\n")
     .map((line, i) => [i + 1, line] as const)
@@ -168,7 +168,7 @@ test("P0-2 no YAML frontmatter fence survives in the drawn source", () => {
     [],
     `frontmatter fence at line(s) ${fences.map(([i]) => i).join(", ")} — ARROW counts each as an edge`,
   );
-  // AC-B2-1h adversarial: carrying the same content as frontmatter makes the two fence lines count as edges — what the rule above guards.
+  // Adversarial: carrying the same content as frontmatter makes the two fence lines count as edges — what the rule above guards.
   // The gauge is the delta, not a cap violation: with the cap, it would pass at 9/18 under `faithful` and be permanently green.
   // The delta is content-independent — the fence header adds two `---` tokens whatever drawn draws, and adds no node.
   // Measured by passing through the counter directly — going through the budget verdict, B2-0's shape predicate would classify the fixture first.
@@ -202,7 +202,7 @@ test("label counting does not count shape delimiters as characters — a cylinde
   );
 });
 
-test("AC-8 omitted_node_ids ledger is honest while drawn is smaller than source, and only canonical carries its own non-empty title/description in place of the source's", async () => {
+test("omitted_node_ids ledger is honest while drawn is smaller than source, and only canonical carries its own non-empty title/description in place of the source's", async () => {
   assert.ok(canonicalSource !== undefined);
   const sourceCensus = getMermaidCensus(canonicalSource.mermaid_source);
   const drawnCensus = getMermaidCensus(drawn);
@@ -251,7 +251,7 @@ test("AC-8 omitted_node_ids ledger is honest while drawn is smaller than source,
 
 test("drawn id set ⊆ source id set — the difference is exactly the omitted_node_ids ledger", () => {
   // The mechanical counterpart of the editing rule (fix source first, then reduce drawn from it).
-  // AC-8 above only scans ids the ledger already names and the route check compares the ledger with itself, so
+  // The ledger test above only scans ids the ledger already names and the route check compares the ledger with itself, so
   // both a drawn-only node that skipped source and an omission missing from the ledger pass both of them.
   assert.ok(canonicalSource !== undefined);
   const sourceIds = new Set(getMermaidCensus(canonicalSource.mermaid_source).nodes.map((n) => n.id));
@@ -269,7 +269,7 @@ test("drawn id set ⊆ source id set — the difference is exactly the omitted_n
   );
 });
 
-test("AC-9 three states come from the ratio band and violations name (metric, measured, cap)", () => {
+test("three states come from the ratio band and violations name (metric, measured, cap)", () => {
   const getNodeLines = (n: number) =>
     Array.from({ length: n }, (_, i) => `    n${i}["x"]`).join("\n");
   const failing = getBudgetReport(`flowchart LR\n${getNodeLines(caps.nodes + 1)}`, ASSIGNED_GRADE);
@@ -452,7 +452,7 @@ test("the shape measure is outside the ratio band — it has its own constructor
 
 test("the shape gate doesn't block census — the counter stays open", () => {
   // Explicit exclusion: gating census would make any fixture with something before the header uncountable,
-  // and the P0-2-family ACs that measure the frontmatter fence would become unsatisfiable.
+  // and the tests that measure the frontmatter fence would become unsatisfiable.
   const census = getMermaidCensus(SEQUENCE_FIXTURE);
   assert.equal(census.nodeCount, 0);
   assert.equal(census.edgeCount, 1, "the ARROW rule still counts the `-->>` token — the counter is unchanged");

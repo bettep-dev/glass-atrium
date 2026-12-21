@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# install-orphan-ownership.bats — bats wrapper for the Part B (ADR-2) foreign-vs-ours
+# install-orphan-ownership.bats — bats wrapper for the foreign-vs-ours
 # install-conflict refinement falsifiable suite. The substance lives in the sibling
 # exec-harness (install-orphan-ownership-exec-harness.sh), which sources ./glass-atrium as a
 # library and drives the REAL conflict helpers against ps/lsof/launchctl/kill shell-function
@@ -8,16 +8,16 @@
 # Two lifecycle guards ride along: teardown_file stays silent with no cache files,
 # and the harness removes its scratch dir under a relative TMPDIR.
 #
-# Coverage (see the harness header for the AC mapping):
-#   (A) AC-S2.5b — our-stray (relative argv `node dist/server/main.js` + cwd ${GA_ROOT}/monitor)
+# Coverage:
+#   (A)          — our-stray (relative argv `node dist/server/main.js` + cwd ${GA_ROOT}/monitor)
 #                  self-heals: SIGTERM, proceed. The fixture uses the REAL relative-argv shape;
 #                  an absolute-cmdline fixture would green-wash the defect.
-#   (B) AC-S2.5c — a FOREIGN holder (fails argv OR cwd) fails the install loudly WITHOUT a kill.
-#   (C) AC-S2.5a — a launchd-owned holder yields nothing from the orphan detector (kill path
+#   (B)          — a FOREIGN holder (fails argv OR cwd) fails the install loudly WITHOUT a kill.
+#   (C)          — a launchd-owned holder yields nothing from the orphan detector (kill path
 #                  never fires) while stop_launchd bootouts/settles/proceeds — UNCHANGED.
-#   (C2)         — the launchd ownership check holds when its pid heads a listener list
+#   (C, long list) — the launchd ownership check holds when its pid heads a listener list
 #                  past one pipe buffer under pipefail.
-#   (D) AC-S2.5d — an our-stray whose port never frees escalates SIGTERM->SIGKILL, then
+#   (D)          — an our-stray whose port never frees escalates SIGTERM->SIGKILL, then
 #                  loud-fails bounded.
 #
 # Run via: bats test/install-orphan-ownership.bats

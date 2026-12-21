@@ -47,7 +47,7 @@ export async function isBigmInstalled(prisma: PrismaClient): Promise<boolean> {
 }
 
 /** One page of hits for the query, and the count of all rows that match. */
-export async function loadSearchPage(
+export async function findSearchPage(
   prisma: PrismaClient, context: SearchBuildContext,
 ): Promise<{ hits: SearchHitDbRow[]; total: bigint }> {
   // Assemble the SQL bundle — buildSearchSql encapsulates the weight expression + pg_bigm branch.

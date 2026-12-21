@@ -15,7 +15,7 @@ import { registerRequestGuards } from "./request-guards.js";
 import { FRAME_DENY_HEADERS } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
 import { setDisplayZone } from "./display-zone.js";
-import { createOwnerSession, setOwnerSession } from "./owner-session.js";
+import { createOwnerSession, setOwnerSession, setOwnerSessionGuardedElsewhere } from "./owner-session.js";
 import { type ListenerContext, buildHostAllowlistHook, getPageOrigins, setListenerContext } from "./queue/request-gate.js";
 import { type RemoteAdminDeps, registerRemoteAdminRoutes } from "./remote/admin-routes.js";
 import { registerRemoteCliRoutes } from "./remote/cli-routes.js";
@@ -100,6 +100,8 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
   setRemoteSocketLimits(app, logRefusal);
   setListenerContext(app, options.listener);
   await registerRemoteGate(app, options.gate);
+  // the gate above admits no request without a device session → the owner routes below ask for no page session of their own
+  setOwnerSessionGuardedElsewhere(app);
   // same parser set as loopback → a cross-origin text/plain simple request gets 415
   app.removeContentTypeParser("text/plain");
   await registerSurface(app, options.queue);

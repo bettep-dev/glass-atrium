@@ -25,6 +25,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent/archive" "${WORK}/bin" "${REPORTS}"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
+  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
   # existence only: the driver checks these files, the python stub never reads them
   : >"${WORK}/real/autoagent/daemon_cycle.py"
   : >"${FAKE_HOME}/.glass-atrium/hooks/learning-aggregator.py"
@@ -72,6 +75,24 @@ run_driver() {
 # cycle_calls — every cycle module call the last run made, one per line.
 cycle_calls() {
   grep '^cycle ' "${CALL_LOG}" || true
+}
+
+@test "a driver without the interpreter resolver in its tree exits 3, names the file and starts no stage" {
+  local resolver="${WORK}/real/scripts/lib/ga-python.sh"
+  if ga_guard_path "${resolver}"; then rm -f -- "${resolver:?}"; fi
+  run_driver
+  [[ "${status}" -eq 3 ]] || {
+    echo "expected exit 3, got ${status}: ${output}"
+    return 1
+  }
+  [[ "${output}" == *"[daemon-cycle] FATAL: cannot source the interpreter resolver"*"scripts/lib/ga-python.sh"* ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ ! -s "${CALL_LOG}" ]] || {
+    echo "a stage ran: $(cat "${CALL_LOG}")"
+    return 1
+  }
 }
 
 @test "a dry run adds only the module's own --dry-run to the cycle call a bare run makes" {

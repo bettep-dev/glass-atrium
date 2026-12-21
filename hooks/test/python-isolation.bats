@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
-# python-isolation.bats — every Python start a hook makes runs in isolated mode without site.
+# python-isolation.bats — every Python start in hooks/ and scripts/lib/ runs in isolated mode
+# without site.
 #
 # A hook runs with the session's working directory, TMPDIR and PATH, none of which the harness
-# owns. Three import seams follow from that, and each one lets a file the model (or a cloned
-# repository) can write run as the hook's own code, or stand in for the standard library so a
-# gate's parse comes back empty:
+# owns; a scripts/lib helper runs wherever its caller stands. Three import seams follow from that,
+# and each one lets a file the model (or a cloned repository) can write run as the caller's own
+# code, or stand in for the standard library so a gate's parse comes back empty:
 #   - `python3 -c` / `python3 -m` put the working directory first on sys.path;
 #   - `python3 <file>` puts the file's directory first (TMPDIR for the recorder's temp scripts);
 #   - the site module runs every `.pth` line and sitecustomize of the interpreter's site-packages,
@@ -22,14 +23,14 @@ REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 # the install's pinned environment (its site-packages load through site) or, on an install without
 # one, in the user site. Each starts under the shared resolver (hook_python_bin → scripts/lib/
 # ga-python.sh). One `<file>|<fixed substring of the line>` per start; each needs a reason here.
-#   - advisory-context-budget.sh / advisory-spawn-cost.sh: inline psycopg read; the program drops
-#     the cwd entry itself before importing (asserted by its own row below).
+#   - hook-utils.sh → hook_run_python_user_site: the start behind the inline psycopg reads of
+#     advisory-context-budget.sh and advisory-spawn-cost.sh; -I keeps the cwd off sys.path
+#     (asserted by its own row below).
 #   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh, advisory-subagent-
 #     budget.sh: the _pg_*.py writers and reader, started by file path from the hooks directory
 #     (their sys.path[0] is that directory, never the cwd or TMPDIR).
 USER_SITE_STARTS=(
-  'hooks/advisory-context-budget.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
-  'hooks/advisory-spawn-cost.sh|SESSION_ID="${sid}" "$(hook_python_bin)" -I -c'
+  'hooks/hook-utils.sh|"$(hook_python_bin)" -I -c'
   'hooks/advisory-subagent-budget.sh|"$(hook_python_bin)" "${overage_writer}"'
   'hooks/agent-tracker.sh|"$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py"'
   'hooks/cost-tracker.sh|[os.environ.get("PG_PYTHON") or "python3", helper]'
@@ -53,14 +54,12 @@ plant_module() {
   printf 'open(%s, "a").write(__name__ + "\\n")\n' "\"${MARKER}\"" >"${1}"
 }
 
-# stdout: the hook-reachable shell files that may start Python, repo-relative.
+# stdout: the shell files the lints read, repo-relative: every hook, hook library and scripts/lib
+# helper (the hooks source some of the helpers; the installer, updater and doctor source the rest).
 list_hook_shell_files() {
   (
     cd "${REPO_ROOT}" || exit 1
-    ls hooks/*.sh hooks/lib/*.sh
-    # scripts/lib files the hooks source (hook-utils, queue hooks, secret scan, worktree lock).
-    printf '%s\n' scripts/lib/apply-lock.sh scripts/lib/atrium-config.sh scripts/lib/ga-python.sh \
-      scripts/lib/path-guard.sh scripts/lib/queue-session.sh scripts/lib/secret-scan.sh
+    ls hooks/*.sh hooks/lib/*.sh scripts/lib/*.sh
   )
 }
 
@@ -74,7 +73,7 @@ is_user_site_start() {
   return 1
 }
 
-@test "lint: every Python start in the hook surface carries -I -S (or is a listed user-site start)" {
+@test "lint: every Python start in hooks/ and scripts/lib/ carries -I -S (or is a listed user-site start)" {
   local file line_no line offenders=""
   # A start = python3 followed by a flag, a bare '-', or a path/variable operand; and the
   # exec-list form "python3", inside embedded Python; and the same operands after the resolver
@@ -244,6 +243,19 @@ plant_env_python() {
       return 1
     }
   done
+}
+
+@test "cwd: a json.py planted in the project never runs in the agent-event tracker (-c form)" {
+  plant_module "${WORK}/json.py"
+  # A dead socket dir keeps the tracker's writer away from any live database.
+  PGHOST="${BATS_TEST_TMPDIR}/no-pg-socket" \
+    run bash -c 'cd "$1" && bash "$2"' _ "${WORK}" "${HOOKS_DIR}/agent-tracker.sh" \
+    <<<'{"hook_event_name":"SubagentStart","agent_id":"iso-agent","agent_type":"glass-atrium-dev-shell"}'
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ ! -e "${MARKER}" ]] || {
+    printf 'planted json.py ran under agent-tracker.sh\n' >&2
+    return 1
+  }
 }
 
 @test "TMPDIR: a json.py planted beside the recorder's temp script never runs (file form)" {

@@ -57,14 +57,19 @@ bats hooks/test/      # hook suites
 bats scripts/test/    # operational-script suites
 ```
 
-AutoAgent Python suites (pure stdlib, no third-party deps):
+AutoAgent Python suites (pure stdlib, no third-party deps). The Python test
+modules need **Python 3.11 or newer**, here and under `hooks/test` and
+`scripts/test`; the daemon and the hooks themselves run on 3.9, which CI
+checks by importing them there. `scripts/run-bats-parallel.sh` stops with a
+named line when `python3` is older:
 
 ```sh
 python3 -m unittest discover -s autoagent/test -p 'test_*.py' -v
 ```
 
 Python lint and type check (CI pins the versions in the `gate-lint` job; the rule set is
-`ruff.toml`, the type-checked modules and settings are `mypy.ini`):
+`ruff.toml`, the type-checked modules and settings are `mypy.ini`; `mypy` reads the DB modules
+against `psycopg`, so it needs that package installed beside it, as in that job):
 
 ```sh
 ruff check .

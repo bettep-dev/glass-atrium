@@ -15,6 +15,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — protect the hook's intrinsic behavior.
 trap 'printf "[telemetry-activation] internal error at line %d: %s\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Port derived via the hook_monitor_port wrapper (ADR-1: env → monitor/.env → config
 # → 16145). Host stays FIXED at loopback — only the port is externalized. NO literal
 # fallback here (the single default lives in the resolver); a resolver failure degrades
@@ -164,13 +168,13 @@ fi
   # so nothing here keeps the spawn's read of the hook's stdout/stderr open. `|| true` on
   # each network/date call keeps a failure from tripping the inherited ERR trap.
   ta_http_code=""
-  ta_http_code="$(curl -sS -o /dev/null \
+  ta_http_code="$(hook_monitor_curl -sS -o /dev/null \
     -w '%{http_code}' \
     -X POST \
     -H 'Content-Type: application/json' \
     -d "${payload}" \
     --max-time "${CURL_TIMEOUT}" \
-    "${MONITOR_URL}" 2>/dev/null || true)"
+    -- "${MONITOR_URL}" 2>/dev/null || true)"
 
   ta_ts=""
   ta_ts="$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || true)"

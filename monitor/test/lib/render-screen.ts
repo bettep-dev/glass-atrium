@@ -246,16 +246,6 @@ export async function loadScreenModule(
   globals: Record<string, unknown> = {},
   neighbours: string[] = [],
 ): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    format: "iife",
-    target: "es2020",
-  });
-
   const context: Record<string, unknown> = {
     React: createReactStub(),
     console,
@@ -267,16 +257,9 @@ export async function loadScreenModule(
   };
   context.window = context.window ?? context;
   context.globalThis = context;
-  // A screen written as an ES module names its neighbours by path. The sandbox has no module
-  // loader, so esbuild's iife output asks require() for each one → answer with the window global
-  // that file publishes, which is where a test already puts its stubs.
-  context.require = context.require ?? ((specifier: string) => getImported(specifier, context.window as Record<string, unknown>));
   vm.createContext(context);
   await runNeighbours(context, context.window as Record<string, unknown>, neighbours);
-  // esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
-  // wrapper itself, so the module's top-level declarations land on the context
-  // (a line-anchored regex misses the leading directive and cuts only the tail).
-  vm.runInContext(unwrapIife(built.outputFiles[0].text), context);
+  vm.runInContext(await transformClientScript(src), context);
   return context;
 }
 
@@ -381,8 +364,9 @@ export function collectText(node: RenderedNode | string | null): string {
 
 // import path → the window global the imported file publishes: ui.js → window.UI,
 // data/health-model.js → window.HealthModel, every other file → window itself (it assigns its names there).
-// The same answer as loadScreenModule's require, carried in the script itself: a vm context a test builds by
-// hand needs no wiring of its own to load a source that imports a neighbour.
+// A screen written as an ES module names its neighbours by path. A vm context has no module loader, so esbuild's
+// iife output asks require() for each one. The answer is carried in the script itself: loadScreenModule and a vm
+// context a test builds by hand read the same map, and neither needs wiring of its own.
 // The health model is read name by name when the screen uses it, not when the screen loads: a hand-built context may
 // run the model after the screen, or never, when the test calls nothing that reads it.
 const IMPORT_ANSWER = [
@@ -470,19 +454,9 @@ async function getExportNames(srcPath: string): Promise<string[]> {
   return output.exports;
 }
 
-function getImported(specifier: string, win: Record<string, unknown>): unknown {
-  const imported = /(^|\/)ui\.js$/.test(specifier)
-    ? win.UI
-    : /(^|\/)data\/health-model\.js$/.test(specifier)
-      ? win.HealthModel
-      : win;
-  if (imported === undefined || imported === null) {
-    throw new Error(`"${specifier}" is imported, but the test put no window global in place for it`);
-  }
-
-  return imported;
-}
-
+// esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
+// wrapper itself, so the module's top-level declarations land on the context
+// (a line-anchored regex misses the leading directive and cuts only the tail).
 function unwrapIife(text: string): string {
   const open = text.indexOf(IIFE_OPEN);
   const close = text.lastIndexOf(IIFE_CLOSE);

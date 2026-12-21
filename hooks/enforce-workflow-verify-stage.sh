@@ -202,7 +202,7 @@
 #
 # EIGHTH ADVISORY PASS (close token, advisory — NEVER exit 2): flags a plan-referencing DEV workflow that
 # carries neither [PLAN-CLOSE] form (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size).
-#   Predicate → in the helper, raw scan: dev_present AND the entry gate's PLAN_REF_RE AND no form match;
+#   Predicate → in the helper, raw scan: dev_present AND the entry gate plan-reference shapes (has_plan_ref) AND no form match;
 #     `deferred:` needs a named step, so an empty value or an unfilled <placeholder> fires.
 #   Siting → rendered after any cause warning (twelfth helper line), so it can mask none.
 #   Why advisory, stated as a ceiling → a multi-script track legitimately closes in a later script, and
@@ -373,6 +373,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — a gate that errors MUST NOT block a legitimate workflow.
 trap 'printf "[enforce-workflow-verify-stage] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
   source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"
@@ -409,6 +413,9 @@ WORKFLOW_GATE_FIRED_LOG="${WORKFLOW_GATE_FIRED_LOG:-${GA_DATA_ROOT:-${HOME}/.gla
 # (no line carries decision signal; bounding to the most-recent N lines changes nothing the gate
 # reads). Mirrors enforce-verification-gate.sh's marker cap.
 readonly DEFAULT_TRACE_LINE_CAP=1000
+# Turns each NUL of a script into U+001A on its way into a variable (see the script extraction
+# near the end of this file for why). One byte for one byte, so tr does it on every platform.
+readonly -a NUL_TO_SUBSTITUTE=(tr '\000' '\032')
 trace_line_cap="${WORKFLOW_GATE_FIRED_LOG_CAP:-${DEFAULT_TRACE_LINE_CAP}}"
 # Non-integer / zero override → default (fail-safe: a bad cap must never disable trace pruning).
 if [[ ! "${trace_line_cap}" =~ ^[1-9][0-9]*$ ]]; then
@@ -441,6 +448,31 @@ WORKFLOW_GATE_CHAIN_MAX_HOPS="${WORKFLOW_GATE_CHAIN_MAX_HOPS:-8}"
 # Non-integer / zero overrides fall back to the defaults (a bad knob must not disable the bound).
 [[ "${WORKFLOW_GATE_CURL_TIMEOUT}" =~ ^[1-9][0-9]*$ ]] || WORKFLOW_GATE_CURL_TIMEOUT=1
 [[ "${WORKFLOW_GATE_CHAIN_MAX_HOPS}" =~ ^[1-9][0-9]*$ ]] || WORKFLOW_GATE_CHAIN_MAX_HOPS=8
+
+# The longest one helper pass may run, in seconds (a fraction is allowed). The helpers read a script
+# of any size the model writes, and the host ends a hook at its own timeout with nothing said. A pass
+# that runs past this limit is ended by its own timer instead, and the hook names the pass that was
+# not evaluated. Anything but a number above 0 and at most HELPER_MAX_S_CEILING keeps the default.
+readonly DEFAULT_HELPER_MAX_S=20
+readonly HELPER_MAX_S_CEILING=50
+WORKFLOW_GATE_HELPER_MAX_S="${WORKFLOW_GATE_HELPER_MAX_S:-${DEFAULT_HELPER_MAX_S}}"
+if [[ ! "${WORKFLOW_GATE_HELPER_MAX_S}" =~ ^[0-9]{1,2}(\.[0-9]{1,3})?$ ]] \
+  || [[ "${WORKFLOW_GATE_HELPER_MAX_S}" =~ ^0+(\.0+)?$ ]] \
+  || ((10#${WORKFLOW_GATE_HELPER_MAX_S%%.*} >= HELPER_MAX_S_CEILING)); then
+  WORKFLOW_GATE_HELPER_MAX_S="${DEFAULT_HELPER_MAX_S}"
+fi
+# The trace verdict of a firing the gate could not evaluate: no python3, or a verdict helper that
+# crashed or passed its time limit. The gate still lets the workflow through, but the record does not
+# call that a pass: hooks/compliance_telemetry.py leaves such a row out of the compliance rate.
+readonly TRACE_UNEVALUATED='unevaluated'
+# Where a helper's program text is handed to python3: descriptor 3, which the call site fills with
+# the text (`3<<<`). Not `-c TEXT`: Linux refuses to start a program one of whose arguments is
+# longer than 128 KiB, and the verdict helper is most of the way there. The script being judged
+# stays on the helper's stdin.
+readonly HELPER_PROGRAM_PATH='/dev/fd/3'
+# What a pipeline reports when its last command was ended by the timer: 128 + SIGALRM (14).
+readonly HELPER_TIMER_STATUS=142
+readonly HELPER_TIMEOUT_MARK='WFG_HELPER_TIMEOUT'
 
 # The one author whose doc_review document the `implementing` nudge may name.
 readonly PLANNER_AUTHOR='glass-atrium-intel-planner'
@@ -612,6 +644,14 @@ emit_trace() {
   # LINT preview path is side-effect-free: never append to the firing log (verdict/exit stay identical).
   [[ "${LINT_MODE:-0}" == "1" ]] && return 0
   local verdict="${1}" script_len="${2}"
+  # The log is a regular file, or not there yet. `>>` follows a link to whatever it names, and
+  # waits without end on a named pipe nobody reads, so anything else at the path gets no line.
+  # Said here, outside the group below, whose stderr is discarded.
+  if [[ -L "${WORKFLOW_GATE_FIRED_LOG}" ]] \
+    || [[ -e "${WORKFLOW_GATE_FIRED_LOG}" && ! -f "${WORKFLOW_GATE_FIRED_LOG}" ]]; then
+    printf '[enforce-workflow-verify-stage] WFG-TRACE-SKIPPED: the firing log path holds something that is not a regular file — this firing is not recorded; move it away to record again\n' >&2
+    return 0
+  fi
   (
     local log_dir ts
     log_dir="$(dirname -- "${WORKFLOW_GATE_FIRED_LOG}")"
@@ -812,7 +852,20 @@ get_spawn_model_findings() {
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -r "${WORKFLOW_GATE_REGISTRY_FILE}" ]] || return 0
   IFS= read -r -d '' scan_py <<'PY' || true # EOF before a NUL is the normal end of a heredoc
-import json, os, re, sys
+import json, os, re, signal, sys
+
+def arm_time_limit(raw):
+    # The pass ends itself at its time limit: the timer's default action stops the process, in a
+    # pattern match too, and the caller reads the status. A def, called first thing in the dispatch
+    # block below: a reader that takes this text up to the module-level `try:` gets definitions only.
+    # The default action and an unblocked signal are set here, not assumed: a process started by a
+    # parent that ignores or blocks the timer's signal inherits that, and the timer would do nothing.
+    try:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.setitimer(signal.ITIMER_REAL, float(raw))
+    except (AttributeError, OSError, ValueError):
+        pass
 
 def blank(src):
     # Two same-length copies: comments blanked (values stay readable), and comments plus string
@@ -867,6 +920,7 @@ def pin_of(agents_dir, agent):
     return ""
 
 try:
+    arm_time_limit(sys.argv[3] if len(sys.argv) > 3 else "")
     registry_path, agents_dir = sys.argv[1], sys.argv[2]
     with open(registry_path, encoding="utf-8") as fh:
         agents = json.load(fh).get("agents", {})
@@ -904,7 +958,13 @@ try:
 except Exception:
     pass
 PY
-  printf '%s' "${script_src}" | python3 -I -S -c "${scan_py}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" 2>/dev/null || true
+  printf '%s' "${script_src}" \
+    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
+      "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${scan_py}" 2>/dev/null \
+    || {
+      [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] \
+        || printf '[enforce-workflow-verify-stage] WFG-HELPER-TIMEOUT: the spawn-model scan passed its %ss time limit — that advisory was NOT evaluated\n' "${WORKFLOW_GATE_HELPER_MAX_S}" >&2
+    }
 }
 
 # print_spawn_model_advisory FINDINGS — ADVISORY-ONLY (emit_note, NEVER blocks / NEVER alters the exit
@@ -927,20 +987,34 @@ print_spawn_model_advisory() {
   return 0
 }
 
-# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
-# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
-# suite never touches live-install state; otherwise the port comes from the shared hook wrapper, sourced
-# LAZILY here so a non-DEV or already-compliant workflow never loads the lib at all.
-get_monitor_docs_url() {
-  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
-    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
+# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the monitor's port, the two shapes an
+# address override is taken in, and the one curl call for a request to the monitor. Loaded on the first
+# monitor read, in the hook's own shell, so a non-DEV or already-compliant workflow never loads it.
+# rc 1 when it cannot be loaded, which fails the walk open.
+load_monitor_lib() {
+  if declare -F hook_monitor_curl >/dev/null 2>&1; then
     return 0
   fi
-  local lib port
-  lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 1
+}
+
+# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
+# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
+# suite never touches live-install state, and one in neither shape the shared wrapper accepts
+# (hook_monitor_url_is_local) resolves to nothing rather than falling back to the live port; otherwise
+# the port comes from the shared wrapper. The caller has loaded the wrapper (load_monitor_lib).
+get_monitor_docs_url() {
+  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
+    # shellcheck disable=SC2310
+    #   Predicate call — an override in neither shape is this walk's fail-open answer.
+    hook_monitor_url_is_local "${WORKFLOW_GATE_MONITOR_URL}" || return 1
+    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
+    return 0
+  fi
+  local port
   # shellcheck disable=SC2310
   #   As above — a resolver miss degrades to an empty port, which the integer test below rejects.
   port="$(hook_monitor_port 2>/dev/null || true)"
@@ -960,7 +1034,10 @@ get_monitor_doc() {
       return 0
     fi
   done
-  MONITOR_DOC_JSON="$(curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" "${base}/${id}" 2>/dev/null || true)"
+  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes get_monitor_docs_url
+  # resolves to. --: whatever the address is, it is read as an address and never as an option.
+  MONITOR_DOC_JSON="$(hook_monitor_curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" \
+    -- "${base}/${id}" 2>/dev/null || true)"
   monitor_doc_ids+=("${id}")
   monitor_doc_bodies+=("${MONITOR_DOC_JSON}")
   [[ -n "${MONITOR_DOC_JSON}" ]] || return 1
@@ -984,7 +1061,10 @@ get_supersede_chain() {
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310
-  #   Predicate call — an unresolvable URL is this walk's fail-open answer, not an error to propagate.
+  #   Predicate calls — a wrapper that cannot be loaded and an unresolvable URL are this walk's
+  #   fail-open answer, not an error to propagate.
+  load_monitor_lib || return 1
+  # shellcheck disable=SC2310
   base="$(get_monitor_docs_url)" || return 1
   [[ -n "${base}" ]] || return 1
 
@@ -1027,7 +1107,10 @@ get_unstarted_plan_id() {
   command -v curl >/dev/null 2>&1 || return 1
   command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310
-  #   Predicate call — an unresolvable URL is this walk's fail-open answer, not an error to propagate.
+  #   Predicate calls — a wrapper that cannot be loaded and an unresolvable URL are this walk's
+  #   fail-open answer, not an error to propagate.
+  load_monitor_lib || return 1
+  # shellcheck disable=SC2310
   base="$(get_monitor_docs_url)" || return 1
   [[ -n "${base}" ]] || return 1
   while IFS= read -r id; do
@@ -1220,10 +1303,11 @@ EOF
 # the gate verdict BY CONSTRUCTION (never a drift-prone reimplementation). emit_trace is LINT_MODE-guarded
 # so the preview writes zero trace lines; every verdict / exit path is otherwise unchanged.
 run_verdict_and_dispatch() {
-  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). In lint mode
-  # emit_trace no-ops, so this is a clean exit 0.
+  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). The firing
+  # is recorded as what it was: the gate did not evaluate the script, which is not a pass
+  # (TRACE_UNEVALUATED). In lint mode emit_trace no-ops, so this is a clean exit 0.
   if ! command -v python3 >/dev/null 2>&1; then
-    emit_trace "pass" "${script_len}"
+    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
     exit 0
   fi
 
@@ -1237,16 +1321,63 @@ run_verdict_and_dispatch() {
   local verdict_py
   verdict_py="$(
     cat <<'PY'
-import sys, re
+import signal, sys, re
+
+def arm_time_limit(raw):
+    # The pass ends itself at its time limit: the timer's default action stops the process, in a
+    # pattern match too, with nothing printed, and the caller names the pass that was not evaluated.
+    # A def, called first thing in the dispatch block at the end: the suites that take this text up
+    # to the module-level `try:` (workflow-gate-completion-channel.bats) get definitions only.
+    # The default action and an unblocked signal are set here, not assumed: a process started by a
+    # parent that ignores or blocks the timer's signal inherits that, and the timer would do nothing.
+    try:
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        signal.setitimer(signal.ITIMER_REAL, float(raw))
+    except (AttributeError, OSError, ValueError):
+        pass
 
 # --- retained: plan-ref / attestation literals (entry + size + docroute) ---
-PLAN_REF_RE = re.compile(
+# The plan-reference shapes, as the entry gate greps them:
+#   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
+#   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
+# grep decides that in one pass. A backtracking matcher does not: on a long run of path characters
+# the two .html shapes retry from every position, so the time grows with the square of the run (a
+# 200 KB run took over a minute). has_plan_ref decides the same language in one pass: the three id
+# shapes by a pattern with no open-ended retry, the two .html shapes run by run.
+PLAN_ID_RE = re.compile(
     r"clauded-docs/[0-9]+"
-    r"|[A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html"
-    r"|documents/[A-Za-z0-9_./-]+\.html"
     r"|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)"
     r"|(^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)"
 )
+PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
+DOCUMENTS_LEAD = "documents/"
+HTML_TAIL = ".html"
+
+
+def has_html_plan_ref(run):
+    # run = one maximal stretch of [A-Za-z0-9_./-]; both .html shapes lie inside one such stretch.
+    # documents/<one or more run characters>.html: the first lead and the last tail are the widest pair.
+    lead = run.find(DOCUMENTS_LEAD)
+    if lead >= 0 and run.rfind(HTML_TAIL) >= lead + len(DOCUMENTS_LEAD) + 1:
+        return True
+    # plan<name characters>.html: the name stretch ending at a tail holds the word. Stretches before
+    # different tails are apart (a dot ends one), so every character is looked at once.
+    tail = run.find(HTML_TAIL)
+    while tail >= 0:
+        start = max(run.rfind(".", 0, tail), run.rfind("/", 0, tail)) + 1
+        if "plan" in run[start:tail]:
+            return True
+        tail = run.find(HTML_TAIL, tail + 1)
+    return False
+
+
+def has_plan_ref(text):
+    if PLAN_ID_RE.search(text):
+        return True
+    return any(has_html_plan_ref(m.group(0)) for m in PATH_RUN_RE.finditer(text))
+
+
 ENTRY_CLASS_LITERAL = "[ENTRY-CLASS] simple-task"
 SIZE_EST_LITERAL = "[SIZE-EST]"
 DOC_ROUTE_LOCAL_LITERAL = "[DOC-ROUTE] user-requested-local:"
@@ -1264,10 +1395,53 @@ LOCAL_TARGET_RE = re.compile(
     + r"|mkdir\s+-p[^\n]{0,200}?(?:&&|;|then)[^\n]{0,80}?\bwrite\b"
     + r"|\b(?:write|output)\b[^\n]{0,80}?\bto\b[^\n]{0,80}?" + LEFT_BOUNDARY + r"(?:~|\$HOME|/)[^\s'\"]*\.(?:md|markdown|html|yaml|yml|json|txt)"
     + r"|\b(?:save|deliver|store|persist)\b[^\n]{0,80}?\b(?:to|into|under|as)\b[^\n]{0,60}?" + LEFT_BOUNDARY + LOCAL_PATH_SHAPE + r"\.md\b"
-    + r"|" + LOCAL_PATH_SHAPE + r"\.(?:html|markdown)\b"
     + r"|\b(?:deliverable|destination|final\s+location)\s*:[^\n]{0,120}?" + LOCAL_PATH_SHAPE + r"\.md\b",
     re.IGNORECASE,
 )
+# One more local-target shape, any local path that ends in a page suffix:
+#   LOCAL_PATH_SHAPE + \.(?:html|markdown)\b   (case ignored, as above)
+# Every other shape above starts at a word and looks a bounded distance ahead. This one starts at
+# any slash, so as a pattern it retried from each slash of a long path run and took the square of
+# the run. has_local_page_path decides it run by run: the last suffix that ends at a word boundary,
+# and a path start somewhere before it in the same run.
+PAGE_SUFFIXES = (".html", ".markdown")
+BRACED_HOME = "$" + chr(123) + "home" + chr(125)
+
+
+def is_word_char(ch):
+    # what the pattern engine counts as a word character: a letter or digit of any script, or _
+    return ch == "_" or ch.isalnum()
+
+
+def has_local_page_path(text):
+    lowered = text.lower()
+    size = len(lowered)
+    for m in PATH_RUN_RE.finditer(lowered):
+        run = m.group(0)
+        begin, end = m.span()
+        # the last page suffix of the run that ends at a word boundary
+        last = -1
+        for suffix in PAGE_SUFFIXES:
+            at = run.rfind(suffix)
+            while at >= 0:
+                stop = begin + at + len(suffix)
+                if stop >= size or not is_word_char(lowered[stop]):
+                    last = max(last, at)
+                    break
+                at = run.rfind(suffix, 0, at)
+        if last < 0:
+            continue
+        # a path start before it: a slash in the run, or a home lead the run follows or opens with
+        slash = run.find("/")
+        if 0 <= slash < last:
+            return True
+        if lowered.endswith(("~", BRACED_HOME), 0, begin):
+            return True
+        if run.startswith("home") and last >= 4 and lowered.endswith("$", 0, begin):
+            return True
+    return False
+
+
 MONITOR_POST_RE = re.compile(
     r"clauded-docs" r"|/api/clauded-docs" r"|monitor[- ]?post"
     r"|POST[^\n]{0,40}?(?:monitor|clauded)" r"|127\.0\.0\.1:16145"
@@ -1276,7 +1450,29 @@ MONITOR_POST_RE = re.compile(
 )
 
 # --- [AGENT-COMPOSITION] declaration grammar ---
-COMPOSITION_RE = re.compile(r"\[AGENT-COMPOSITION\](.*?)\[/AGENT-COMPOSITION\]", re.DOTALL)
+COMPOSITION_OPEN = "[AGENT-COMPOSITION]"
+COMPOSITION_CLOSE = "[/AGENT-COMPOSITION]"
+
+
+def find_composition_blocks(text):
+    # Every complete declaration block, left to right, as body and span pairs: an opening sentinel
+    # and the first closing one after it. The same blocks a lazy any-character pattern between the
+    # two sentinels finds, found by two plain searches per block, so a script full of opening
+    # sentinels with no closing one is read once and not once per sentinel.
+    blocks = []
+    pos = 0
+    while True:
+        start = text.find(COMPOSITION_OPEN, pos)
+        if start < 0:
+            break
+        close = text.find(COMPOSITION_CLOSE, start + len(COMPOSITION_OPEN))
+        if close < 0:
+            break
+        pos = close + len(COMPOSITION_CLOSE)
+        blocks.append((text[start + len(COMPOSITION_OPEN):close], (start, pos)))
+    return blocks
+
+
 OPEN_SENTINEL_RE = re.compile(r"\[AGENT-COMPOSITION\]")
 UPSTREAM_RE = re.compile(r"^upstream\s+(clauded-docs/[0-9]+|plan-ref)$", re.IGNORECASE)
 REVIEWER_LITERAL = "glass-atrium-qa-code-reviewer"
@@ -1493,11 +1689,11 @@ def extract_composition(raw_src):
     # mention is not a declaration).
     mask = _string_mask(raw_src)
     masked_src = "".join(" " if mask[i] else c for i, c in enumerate(raw_src))
-    blocks = list(COMPOSITION_RE.finditer(masked_src))
+    blocks = find_composition_blocks(masked_src)
     if len(blocks) >= 2:
         return None, "duplicate", None
     if len(blocks) == 1:
-        return blocks[0].group(1), "ok", blocks[0].span()
+        return blocks[0][0], "ok", blocks[0][1]
     if OPEN_SENTINEL_RE.search(masked_src):
         return None, "unterminated", None
     return None, "none", None
@@ -1599,7 +1795,7 @@ def detect_docroute_leak(antigaming_src, attestation_src):
             line for line in antigaming_src.splitlines()
             if not any(p in line for p in stamped_paths)
         )
-    if not LOCAL_TARGET_RE.search(scan_src):
+    if not LOCAL_TARGET_RE.search(scan_src) and not has_local_page_path(scan_src):
         return False
     return True
 
@@ -1641,9 +1837,33 @@ def _chained_catch(struct, close_idx, n):
     return False
 
 
+CLOSE_TABLES = dict()
+
+
+def get_close_table(struct, opench, closech):
+    # Every opench index of struct mapped to the index of its closing closech, built in one pass and
+    # kept per text: a caller asks for many brackets of one text, and a scan per bracket costs the
+    # square of the text when they nest or never close. An opench with no close is absent.
+    key = (opench, closech, struct)
+    table = CLOSE_TABLES.get(key)
+    if table is None:
+        table = dict()
+        stack = []
+        for k, ch in enumerate(struct):
+            if ch == opench:
+                stack.append(k)
+            elif ch == closech and stack:
+                table[stack.pop()] = k
+        CLOSE_TABLES[key] = table
+    return table
+
+
 def match_close(struct, open_idx, opench, closech):
     # Index of the bracket closing struct[open_idx], or None when unbalanced. struct = string interiors
-    # blanked, so an in-string bracket never counts.
+    # blanked, so an in-string bracket never counts. Read from the text's table when open_idx is on an
+    # opench; the scan below stays for any other index, where it has always had its own answer.
+    if struct[open_idx:open_idx + 1] == opench:
+        return get_close_table(struct, opench, closech).get(open_idx)
     depth = 0
     k, n = open_idx, len(struct)
     while k < n:
@@ -2266,7 +2486,7 @@ COMPLETION_PER_SITE_GAP = "COMPLETION_ADVISE:per-site-gap"
 COMPLETION_SCHEMA_ABSENT = "COMPLETION_ADVISE:schema-absent"
 
 # CLOSE_TOKEN_FLAG — the close-token nudge, printed as the TWELFTH output line and rendered by the shell
-# after any cause warning. Decided here so plan-referencing means the entry-gate PLAN_REF_RE itself, never a copy.
+# after any cause warning. Decided here so plan-referencing means the entry-gate shapes themselves (has_plan_ref), never a copy.
 CLOSE_TOKEN_FLAG = "CLOSE_TOKEN_SILENT"
 # The two [PLAN-CLOSE] forms (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md -> Context Handoff Size). A deferral must
 # name its closing step → an empty value or an unfilled placeholder is neither form.
@@ -2426,6 +2646,7 @@ def emit(verdict, entry_marker):
 
 
 try:
+    arm_time_limit(sys.argv[2] if len(sys.argv) > 2 else "")
     dev_set = sys.argv[1].split()
     src = sys.stdin.read()
     stripped = strip_comments(src)
@@ -2478,7 +2699,7 @@ try:
     rev_starts = [p for (p, _) in rev_spawns]
 
     # Entry + size-est (Tier-A gated) — retained verbatim.
-    plan_ref_found = bool(PLAN_REF_RE.search(attestation_src))
+    plan_ref_found = has_plan_ref(attestation_src)
     entry_literal_found = ENTRY_CLASS_LITERAL in attestation_src
     entry_ok = (not dev_present) or plan_ref_found or entry_literal_found
     entry_marker = "ENTRY_OK" if entry_ok else "ENTRY_ADVISORY"
@@ -2567,7 +2788,7 @@ try:
 
     # Plan-ref evidence OUTSIDE the declaration span (so an upstream clauded-docs/N verify clause
     # cannot self-satisfy check (e) with its own text). Excise EXACTLY the extracted block span from
-    # RAW attestation_src: a raw-src COMPOSITION_RE.sub can be stolen by a string-resident opening
+    # RAW attestation_src: a raw-src removal by pattern can be stolen by a string-resident opening
     # sentinel (over-deleting code between it and the real block), and subbing over masked_src would
     # drop string-resident plan-ref evidence, which legitimately counts (raw-scanned attestation).
     body_only_src = attestation_src[:decl_span[0]] + "\n" + attestation_src[decl_span[1]:]
@@ -2605,7 +2826,7 @@ try:
         if idm:
             upstream_ok = ("clauded-docs/" + idm.group(1)) in body_only_src
         else:
-            upstream_ok = bool(PLAN_REF_RE.search(body_only_src))
+            upstream_ok = has_plan_ref(body_only_src)
         if not upstream_ok:
             emit("BLOCK_UPSTREAM", entry_marker)
         # (a) declared literal impl devs must map to a Tier-B spawn.
@@ -2716,12 +2937,23 @@ PY
   # already checked upstream at ~L320) from tripping the errtrace ERR trap INSIDE this command
   # substitution; such a crash then yields EMPTY output, which the T12 branch below detects. A
   # successful helper always prints >=1 line (even its own except-branch emits PASS), so empty ⇔ crash.
-  helper_out="$(printf '%s' "${script_src}" | python3 -I -S -c "${verdict_py}" "${DEV_SET}" 2>/dev/null || true)"
+  # A helper its own timer ended (status HELPER_TIMER_STATUS) leaves the mark as the last line, so
+  # the line below can say which of the two happened. The group after `||` always ends in status 0.
+  local helper_why="verdict helper produced no output (python3 crash / interpreter failure)"
+  helper_unevaluated=0
+  helper_out="$(printf '%s' "${script_src}" \
+    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${verdict_py}" 2>/dev/null \
+    || { [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] || printf '%s\n' "${HELPER_TIMEOUT_MARK}"; })"
+  if [[ "${helper_out}" == *"${HELPER_TIMEOUT_MARK}" ]]; then
+    helper_why="verdict helper passed its ${WORKFLOW_GATE_HELPER_MAX_S}s time limit"
+    helper_out=""
+  fi
   if [[ -z "${helper_out}" ]]; then
     # T12 manifest site (gate-evaluation): the verdict engine could NOT run, so the gate silently falls
     # open to PASS without evaluating the verify-stage. Surface the disarm with a named code; the
     # fail-open verdict + exit stay UNCHANGED (advisory — stderr only).
-    printf '[enforce-workflow-verify-stage] WFG-VERDICT-FAILOPEN: verdict helper produced no output (python3 crash / interpreter failure) — gate defaulted to fail-open PASS, verify-stage NOT evaluated\n' >&2
+    printf '[enforce-workflow-verify-stage] WFG-VERDICT-FAILOPEN: %s — gate defaulted to fail-open PASS, verify-stage NOT evaluated\n' "${helper_why}" >&2
+    helper_unevaluated=1
     helper_out=$'PASS\nENTRY_OK\nRESIL_SILENT\nANALYSIS_SIZE_SILENT\nSCHEMA_CAP_SILENT\nDEV_NO\nIMPL_SLOTS=0\nSIZE_MAP_SILENT\nENTRY_CARD_SILENT\nCOMPLETION_SILENT\nSIZEEST_BOUNDS_SILENT\nCLOSE_TOKEN_SILENT\nREVIEW_FALLBACK_SILENT'
   fi
 
@@ -3042,7 +3274,13 @@ EOF
   # firing the fail-open ERR trap, which would drop the trace line and with it a trip's record.
   # shellcheck disable=SC2310  # deliberate: each advisory step guards its own failure
   print_trailing_advisories || true
-  emit_trace "${trace_tag:-pass}" "${script_len}"
+  # A firing whose verdict helper gave no verdict is recorded as not evaluated, never as a pass. A
+  # tag some check did set stands.
+  if [[ -z "${trace_tag}" && "${helper_unevaluated:-0}" == "1" ]]; then
+    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
+  else
+    emit_trace "${trace_tag:-pass}" "${script_len}"
+  fi
   # The queued model-facing notes print as the one stdout object, on hook mode's exit-0 path; --lint
   # queues none, so its stdout stays empty. `|| true` keeps a flush fault away from the ERR trap.
   # shellcheck disable=SC2310  # deliberate: the flush guards its own failure
@@ -3147,9 +3385,9 @@ if [[ "${1:-}" == "--lint" ]]; then
       printf '[lint] cannot read %s\n' "${1}" >&2
       exit 2
     fi
-    script_src="$(cat -- "${1}" 2>/dev/null)" || script_src=""
+    script_src="$(cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
   elif [[ ! -t 0 ]]; then
-    script_src="$(cat 2>/dev/null)" || script_src=""
+    script_src="$(cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
   fi
   # Empty (readable-but-empty file, or empty stdin) → nothing to lint → exit 0 (mirrors the hook
   # no-script path).
@@ -3184,8 +3422,14 @@ tool_name="$(printf '%s' "${input}" | jq -r '.tool_name // ""' 2>/dev/null || tr
 
 # Extract tool_input.script. base64-wrap so a multi-line JS script with arbitrary control chars
 # passes through safely (the script body is the heuristic target).
+# One character cannot pass: bash drops a NUL from a command substitution, so the text read here
+# would close up around it and differ from the text that runs (a slash, a NUL and a star run as
+# three characters and would be read here as the start of a comment). Each NUL is therefore turned
+# into U+001A, the substitute character, before bash sees it: one character stays one character,
+# and it is no more part of a name, a comment mark or a quote than the NUL was. The --lint preview
+# does the same (NUL_TO_SUBSTITUTE).
 script_b64=""
-script_b64="$(printf '%s' "${input}" | jq -r '(.tool_input.script // "") | @base64' 2>/dev/null || true)" || script_b64=""
+script_b64="$(printf '%s' "${input}" | jq -r '(.tool_input.script // "") | explode | map(if . == 0 then 26 else . end) | implode | @base64' 2>/dev/null || true)" || script_b64=""
 if [[ -z "${script_b64}" ]]; then
   emit_trace "pass-noscript" "0"
   exit 0

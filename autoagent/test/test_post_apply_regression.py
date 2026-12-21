@@ -489,6 +489,30 @@ class TestAlertPostApplyRegression(unittest.TestCase):
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestBeforeImageRoot(unittest.TestCase):
+    """Where the watch looks for a before-image when the environment names no root."""
+
+    def test_without_the_environment_value_the_root_is_the_directory_beside_autoagent(
+        self,
+    ) -> None:
+        from daemon_cycle_parts import applied_edit
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AUTOAGENT_BACKUP_DIR", None)
+            path = applied_edit._backup_subdir_path(_CYCLE_DATE, _PROPOSAL_ID)
+
+        self.assertEqual(path, _REPO_ROOT / "agents-bak" / f"{_CYCLE_DATE}_p{_PROPOSAL_ID}")
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestInstallRoot(unittest.TestCase):
+    """The install root the stages read is the directory that holds autoagent/."""
+
+    def test_the_install_root_is_the_directory_above_autoagent(self) -> None:
+        self.assertEqual(dc.install_tree._INSTALL_ROOT, _REPO_ROOT)
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class TestRevertedStatusBranches(unittest.TestCase):
     """AC1-4: neither status-classification branch resurrects a reverted row."""
 

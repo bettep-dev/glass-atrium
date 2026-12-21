@@ -7,6 +7,8 @@
 # Pipe-stage use only: outside a pipe, the drain would read the caller's own stdin.
 # Bash 3.2+ (macOS stock).
 
+# An inherited _PIPE_DRAIN_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _PIPE_DRAIN_LOADED 2>/dev/null || true
 # shellcheck disable=SC2317  # source-context-unaware false positive on this double-source guard
 if [[ -n "${_PIPE_DRAIN_LOADED:-}" ]]; then
   return 0 2>/dev/null || true
