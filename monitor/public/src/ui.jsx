@@ -1,4 +1,4 @@
-// Shared UI atoms — exported as window.UI, destructure-imported by screens/*.jsx
+// Shared UI atoms — screens/*.jsx import them by name from this module
 const { useEffect, useLayoutEffect, useRef, useState } = React;
 
 // Focusable-element selector SoT — shared by focus-trap entry/cycling (DetailSurface) · :disabled → also excludes controls under a disabled fieldset.
@@ -78,7 +78,7 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   return <svg {...props} />;
 }
 
-// Single badge SoT (canonical) — every screen renders badges only through window.UI.Badge (no screen-local badge JSX/CSS).
+// Single badge SoT (canonical) — every screen renders badges only through Badge (no screen-local badge JSX/CSS).
 //   .pill CSS family = styling layer (neutral shell SoT). 3 roles separate the meaning:
 //   status   = lifecycle/health state the user must react to → a leading tone symbol (Icon/glyph) carries the tone.
 //   metadata = descriptive non-state attribute (agent-only, md, model-id) → neutral, no glyph.
@@ -3635,7 +3635,7 @@ window.UI = {
   getViewState, getViewHash, setViewState, watchViewState,
 };
 
-// The same names as imports — a screen written as a module reads them here; window.UI stays until every screen is one.
+// The same names as imports — every screen reads them here. window.UI above stays for the readers that are not handed an import: data/health-model.js, CardHead in this file, and the tests that stub it.
 export {
   Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
