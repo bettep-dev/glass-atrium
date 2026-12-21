@@ -7813,15 +7813,6 @@ def _get_bound_preregistration_payload(
 # proposal unless its pre-registration and its win both verify and the proposal row still holds
 # the very diff the pre-registration sealed.
 
-PROVENANCE_KEY = "provenance"
-
-
-def get_preregistration_seal_fields(payload: Mapping, agent: str) -> dict[str, object] | None:
-    """The sealed fields of a pre-registration payload read back with its row's agent; None when
-    the payload lacks a field the seal binds. Defined in daemon_signing, which the apply script
-    verifies a won trial with."""
-    return daemon_signing.get_preregistration_seal_fields(payload, agent)
-
 
 def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str, diff: str) -> dict:
     """The payload with its provenance: the target's name, the diff's sha256 and the mac over
@@ -7830,25 +7821,22 @@ def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str,
     if _DAEMON_SIGNING_IMPORT_EXC is not None:
         raise daemon_signing_unavailable()
     provenance = {"target": target_name, "diff_sha256": _get_text_sha256(diff)}
-    sealed = {**payload, PROVENANCE_KEY: provenance}
-    fields = get_preregistration_seal_fields(sealed, agent)
+    sealed = {**payload, daemon_signing.PROVENANCE_KEY: provenance}
+    fields = daemon_signing.get_preregistration_seal_fields(sealed, agent)
     if fields is None:
         raise TypeError("the pre-registration lacks a field its seal binds")
     provenance["mac"] = daemon_signing.sign(daemon_signing.PURPOSE.PREREGISTRATION, fields)
     return sealed
 
 
-# The two refusals of a row that carries no seal. A row written before the seal existed is
-# one, and it never gains a seal, so the warning names what ends its trial.
-_NO_PREREGISTRATION_SEAL = "its pre-registration carries no provenance the daemon sealed"
-_NO_WIN_SEAL = "its win carries no provenance the daemon sealed"
-
-
 def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
     """What ends a trial refused for a seal it carries none of, as a clause for the WARN's scope:
     voiding the A/A start it was sized on. "" for any other refusal — one that names a seal that
     does not verify may verify again once the daemon key is the one that sealed it."""
-    if refusal not in (_NO_PREREGISTRATION_SEAL, _NO_WIN_SEAL):
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return ""
+    reasons = daemon_signing.SEAL_REFUSAL
+    if refusal not in (reasons.NO_PREREGISTRATION_SEAL, reasons.NO_WIN_SEAL):
         return ""
     start_id = preregistration.get("aa_start_id") if isinstance(preregistration, Mapping) else None
     if isinstance(start_id, bool) or not isinstance(start_id, int):
@@ -7863,18 +7851,8 @@ def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
 def get_preregistration_refusal(payload: object, agent: str) -> str | None:
     """Why a stored pre-registration is not the daemon's own; None when its seal verifies."""
     if _DAEMON_SIGNING_IMPORT_EXC is not None:
-        return f"the signing module is unavailable ({_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)})"
-    fields = get_preregistration_seal_fields(payload, agent) if isinstance(payload, Mapping) else None
-    if fields is None:
-        return _NO_PREREGISTRATION_SEAL
-    mac = payload[PROVENANCE_KEY].get("mac")
-    if not daemon_signing.verify(daemon_signing.PURPOSE.PREREGISTRATION, fields, mac):
-        return "its pre-registration's provenance does not verify under the daemon key"
-    return None
-
-
-def get_win_seal_fields(trial_key: str, agent: str, preregistration_mac: str) -> dict[str, object]:
-    return daemon_signing.get_win_seal_fields(trial_key, agent, preregistration_mac)
+        return str(daemon_signing_unavailable())
+    return daemon_signing.get_preregistration_refusal(payload, agent)
 
 
 def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistration: object) -> dict:
@@ -7884,40 +7862,36 @@ def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistrati
     win = payload.get("win") if isinstance(payload, dict) else None
     if not isinstance(win, dict) or _DAEMON_SIGNING_IMPORT_EXC is not None:
         return payload
-    provenance = preregistration.get(PROVENANCE_KEY) if isinstance(preregistration, Mapping) else None
+    provenance = (
+        preregistration.get(daemon_signing.PROVENANCE_KEY) if isinstance(preregistration, Mapping) else None
+    )
     preregistration_mac = provenance.get("mac") if isinstance(provenance, Mapping) else None
     if not isinstance(preregistration_mac, str):
         return payload
     try:
         mac = daemon_signing.sign(
             daemon_signing.PURPOSE.LIVE_DECISION,
-            get_win_seal_fields(trial_key, agent, preregistration_mac),
+            daemon_signing.get_win_seal_fields(trial_key, agent, preregistration_mac),
         )
     except OSError:
         return payload
-    return {**payload, "win": {**win, PROVENANCE_KEY: {"mac": mac}}}
+    return {**payload, "win": {**win, daemon_signing.PROVENANCE_KEY: {"mac": mac}}}
 
 
 def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectation | str:
     """The apply's expectation when every row verifies; otherwise why graduation refuses."""
-    refusal = get_preregistration_refusal(evidence.preregistration, evidence.agent)
-    if refusal is not None:
-        return refusal
-    payload = evidence.preregistration
-    provenance = payload[PROVENANCE_KEY]
-    win = evidence.decision.get("win") if isinstance(evidence.decision, Mapping) else None
-    win_provenance = win.get(PROVENANCE_KEY) if isinstance(win, Mapping) else None
-    win_mac = win_provenance.get("mac") if isinstance(win_provenance, Mapping) else None
-    fields = get_win_seal_fields(evidence.trial_key, evidence.agent, provenance["mac"])
-    if not daemon_signing.verify(daemon_signing.PURPOSE.LIVE_DECISION, fields, win_mac):
-        return _NO_WIN_SEAL
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return str(daemon_signing_unavailable())
+    sealed = daemon_signing.get_sealed_win(evidence.proposal_id, evidence._asdict())
+    if isinstance(sealed, str):
+        return sealed
     if not isinstance(evidence.proposed_diff, str) or not isinstance(evidence.target_file, str):
         return "its proposal row holds no diff or target"
-    if _get_text_sha256(evidence.proposed_diff) != provenance["diff_sha256"]:
+    if _get_text_sha256(evidence.proposed_diff) != sealed.diff_sha256:
         return "its proposal row's diff is not the diff its pre-registration sealed"
-    if Path(evidence.target_file).name != provenance["target"]:
+    if Path(evidence.target_file).name != sealed.target:
         return "its proposal row's target is not the target its pre-registration sealed"
-    return GraduationExpectation(provenance["diff_sha256"], payload["canary"]["text_sha256"])
+    return GraduationExpectation(sealed.diff_sha256, sealed.text_sha256)
 
 
 # -- the owner's approval of a live trial's canary text -------------------------------------------
