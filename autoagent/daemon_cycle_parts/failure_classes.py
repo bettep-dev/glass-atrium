@@ -155,13 +155,14 @@ def classify_failure_rationale(rationale: str) -> str:
 
     Only a real verdict advances the kill streak, so consecutive_reject_count must
     distinguish a GENUINE QUALITY reject (a strict/fuzzy candidate the review side
-    refused) from a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
-    transient overload, chronic timeout, mechanical supersede). The persisted
-    history row carries ONLY (status, pattern_label, rationale) — parse_mode is
-    NOT a PG column — so the discriminator MUST key on the rationale text emitted
-    at the Haiku failure boundary. Anchoring on the LITERAL infra prefixes (the
-    f-string heads at the non-zero/quota/budget/transient/timeout branches +
-    _SUPERSEDE_REASON) gives one place to teach a future infra-rationale variant.
+    refused) from a NON-ADJUDICATION failure (infra non-zero exit, quota cap,
+    local budget cap, transient overload, chronic timeout, mechanical supersede).
+    The persisted history row carries ONLY (status, pattern_label, rationale) —
+    parse_mode is NOT a PG column — so the discriminator MUST key on the rationale
+    text emitted at the Haiku failure boundary. Anchoring on the LITERAL infra
+    prefixes (the f-string heads at the non-zero/quota/budget/transient/timeout
+    branches + _SUPERSEDE_REASON) gives one place to teach a future infra-rationale
+    variant.
 
     Default-to-advance on unknown: an unrecognized rationale is treated as a
     genuine QUALITY reject (FAILURE_CLASS_QUALITY) so the kill mechanism stays
@@ -206,10 +207,8 @@ def classify_failure_rationale(rationale: str) -> str:
         return FAILURE_CLASS_TRANSIENT
     if text.startswith(_BELOW_FLOOR_REJECT_PREFIX):
         # Closed-apply terminalization (resolve_floor_terminalization) — a
-        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
-        # It persists 'unadjudicated'
-        # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
-        # the kill streak.
+        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict;
+        # stored 'unadjudicated' ('rejected' on a schema without that label).
         return FAILURE_CLASS_SKIPPED
     if text.startswith("claude CLI not found"):
         # CLI-missing is an infra/environment failure, not a quality verdict.

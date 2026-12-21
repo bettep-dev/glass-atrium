@@ -33,8 +33,7 @@ def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
 
     Deliberately NOT read_user_pending_patterns' result — that list is
     roster-filtered (cross-cutting and roster-mismatch rows skipped) and
-    agent-capped downstream, so a linked row outside it would never discharge,
-    its frequency would keep growing, and it would re-fire.
+    agent-capped downstream, so a linked row outside it would never discharge.
 
     Helper import absent → None, reported by the caller as an OUTAGE. A read
     ERROR degrades upstream to [] (the intake module's own fail-open), so the

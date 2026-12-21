@@ -7558,7 +7558,8 @@ def build_patch_result(
         status_value = "pending"
     else:
         # 'reject' or a back-off marker → explicit terminal status, never re-picked by
-        # apply or stale-drain; a marker ran no Haiku call, so its rationale classifies non-adjudicating
+        # apply or stale-drain; a marker ran no Haiku call, so its rationale classifies
+        # non-adjudicating
         verify = None
         approval_tier = ""
         status_value = get_reject_status(proposal.rationale)

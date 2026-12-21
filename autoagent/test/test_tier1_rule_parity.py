@@ -21,9 +21,10 @@ from typing import TypeAlias
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_FILE = _REPO_ROOT / "rules" / "glass-atrium" / "core-learning-log.md"
 _DAEMON_CYCLE = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
-_POWER_CONTRACT = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "power_contract.py"
-_CANDIDATE_STATUS = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "candidate_status.py"
-_FAILURE_CLASSES = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "failure_classes.py"
+_CYCLE_PARTS = _REPO_ROOT / "autoagent" / "daemon_cycle_parts"
+_POWER_CONTRACT = _CYCLE_PARTS / "power_contract.py"
+_CANDIDATE_STATUS = _CYCLE_PARTS / "candidate_status.py"
+_FAILURE_CLASSES = _CYCLE_PARTS / "failure_classes.py"
 _DUAL_WRITE = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
 
 
@@ -131,7 +132,7 @@ def _get_callee(call: ast.Call) -> str | None:
 
 def _get_cycle_sources() -> Iterator[Path]:
     yield _DAEMON_CYCLE
-    yield from sorted((_DAEMON_CYCLE.parent / "daemon_cycle_parts").glob("*.py"))
+    yield from sorted(_CYCLE_PARTS.glob("*.py"))
 
 
 def _get_owners(is_match: Callable[[ast.stmt], bool]) -> set[tuple[str, str]]:
