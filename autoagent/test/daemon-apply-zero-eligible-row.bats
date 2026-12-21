@@ -13,14 +13,14 @@
 # one. The producer's status-literal set is pinned by string equality in the status-literal-set row of
 # test/doctor-apply-abort-rows.bats under a preflight test root, so a new literal would redden that
 # suite, trip the fatal green-suite preflight, abort the live apply and write the very abort row this
-# row exists to supersede. AC5 below pins that the literal actually used stays inside that
-# already-pinned set.
+# row exists to supersede. The heartbeat-literal row below pins that the literal used stays inside
+# that already-pinned set.
 #
 #   closed  batch mode, whatever either source holds → exit 0 and exactly ONE row: status skip, reason
 #           zero_eligible, patch_source closed; no backlog SELECT, no report read, nothing applied
-#   AC3  preflight abort               → the abort row and NO post-gate row (never self-supersede)
-#   AC4  one eligible --proposal-id row → per-patch rows only, no extra heartbeat (no double count)
-#   AC5  the row's status literal is inside the set §14's producer pin already fixes
+#   preflight abort                    → the abort row and NO post-gate row (never self-supersede)
+#   one eligible --proposal-id row     → per-patch rows only, no extra heartbeat (no double count)
+#   the row's status literal is inside the set §14's producer pin already fixes
 #
 # Batch-source cases (backlog/report selection, abort rows 21/22/23) are unreachable while batch mode
 # is closed; restore point for the reopening: git show 896d318d:autoagent/test/daemon-apply-zero-eligible-row.bats
