@@ -5,7 +5,7 @@
 - **Fixed numbering**: code comments and tests cite `design.md §N` → never change a section or subsection number.
 - **Admin-console system**: §12 (movement "Quiet Instrument") supersedes the clauses §12.11 lists; a class still on a retired look is marked deprecated in `base.css` and leaves with its last caller.
 - **Stack**:
-  - React 18 + JSX → esbuild precompile (`npm run build:jsx` → `public/dist/` · screens in `public/dist/screens/`). Load order tweaks-panel → ui → screens → app (they depend on window globals).
+  - React 18 + JSX → esbuild precompile (`npm run build:jsx` → `public/dist/` · screens in `public/dist/screens/`). Each file is an ES module and takes shared names by `import`; `window` carries only the names listed in `eslint.config.mjs` → `WINDOW_GLOBALS`.
   - Tailwind 3.4 static build (`npm run build:css` → the committed `public/styles/tailwind.css`) · the theme is the `window.TAILWIND_CONFIG` object in `public/tailwind-config.js` · the `rgb(var(--ink) / <alpha>)` convention.
   - Icons: Lucide 0.469, only through the `Icon` atom (default size 16 · stroke 1.6). No hand-copied SVG paths.
   - One theme, dark — the values are one set in `tokens.css` `:root` (§3).
