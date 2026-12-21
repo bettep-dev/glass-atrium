@@ -295,6 +295,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   be read to compare. Exit 1 now means plain drift only, which a regeneration
   fixes. The CI drift report treats 1 as a warning and any other code as a
   failure, so a damaged record turns that step red instead of yellow.
+  `glass-atrium doctor` in a source checkout fails on it, and it and
+  `scripts/publish-release.sh` name the way back instead of a regeneration.
 
 ### Fixed
 

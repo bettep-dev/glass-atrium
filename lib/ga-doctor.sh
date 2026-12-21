@@ -288,7 +288,8 @@ run_doctor() {
   #    (mirrors §9b): a source-dev tree keeps the git-backed --check; a consumer install falls back to
   #    a git-INDEPENDENT hash reconciliation (sha256 each manifest.hashes entry vs its on-disk file),
   #    which catches real content drift + a listed-but-missing file without needing git. Still a
-  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud.
+  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud. The one
+  #    FAIL is --check's damaged retired record (generate-manifest.sh EXIT_RETIRED_DAMAGED).
   #    A merge-claimed row whose whole-file hash moved is compared on its vendor-owned part only, so
   #    designed local evolution — daemon-learned EDITABLE-region bullets, an operator `model:` pin, a
   #    roster file's live rows — stays clean while an identity-key or vendor-text edit reads as drift.
@@ -297,13 +298,25 @@ run_doctor() {
   local drift=0
   if [[ -e "${GA_ROOT}/.git" ]]; then
     if [[ -x "${GENERATE_MANIFEST}" ]]; then
-      if bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1; then
-        log "  ok   : manifest matches generated set (generate-manifest --check)"
-      else
-        log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
-        log "         detail: bash scripts/generate-manifest.sh --check"
-        drift=1
-      fi
+      local manifest_rc=0
+      bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1 || manifest_rc=$?
+      case "${manifest_rc}" in
+        0) log "  ok   : manifest matches generated set (generate-manifest --check)" ;;
+        1)
+          log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
+          drift=1
+          ;;
+        9)
+          log "  FAIL : manifest retired record DAMAGED — a regeneration does not restore it; take the retired map from the last good manifest (scripts/generate-manifest.sh --carry-forward FILE brings back dropped keys)"
+          fail=1
+          integrity_unread=1
+          ;;
+        *)
+          log "  warn : manifest drift gate skipped (generate-manifest --check could not answer, exit ${manifest_rc})"
+          integrity_unread=1
+          ;;
+      esac
+      [[ "${manifest_rc}" -eq 0 ]] || log "         detail: bash scripts/generate-manifest.sh --check"
     else
       log "  warn : manifest drift gate skipped (generator not executable: ${GENERATE_MANIFEST})"
       integrity_unread=1
