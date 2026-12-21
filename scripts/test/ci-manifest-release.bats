@@ -2,7 +2,7 @@
 # ci-manifest-release.bats — the committed manifest.json must be current, and a release ships one
 # built from the tagged tree. Runs the real `run:` bodies of the workflow steps that carry that
 # policy against a sandbox repo holding a copy of the generator: gate-doctor fails on drift, and
-# the release job regenerates the manifest carrying forward the last published asset, then
+# the release's build job regenerates the manifest carrying forward the last published asset, then
 # verifies it.
 # The release rows also hold the asset set together: what the build stages and drafts, what the
 # attestation job signs and what gets published are the same three files, install.sh among them, and
@@ -67,7 +67,7 @@ exec_step_body() {
   env PATH="${WORK}/bin:${PATH}" \
     RUNNER_TEMP="${WORK}/runner" GITHUB_ENV="${WORK}/github.env" \
     GITHUB_OUTPUT="${WORK}/github.output" \
-    GITHUB_REPOSITORY="owner/repo" GITHUB_SHA="${sha}" \
+    GITHUB_REPOSITORY="owner/repo" GITHUB_SHA="${sha}" GITHUB_REF_NAME="v${VERSION:-}" \
     LAST_RELEASE_MANIFEST="${LAST_RELEASE_MANIFEST:-}" \
     bash -e "$1"
 }
@@ -152,7 +152,7 @@ get_release_job() {
   ' "${RELEASE_YML}"
 }
 
-# Stage the assets and take the build job's checksums output; sets CHECKSUMS.
+# Stage the assets and take the build job's checksums output; exports CHECKSUMS.
 stage_release_assets() {
   add_release_builder || return 1
   run_step "${RELEASE_YML}" build-assets
@@ -160,6 +160,7 @@ stage_release_assets() {
   run_step "${RELEASE_YML}" asset-checksums
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   CHECKSUMS="$(sed -n '/^checksums<</,/^CHECKSUMS$/p' "${WORK}/github.output" | sed '1d;$d')"
+  export CHECKSUMS
 }
 
 # One name per line: the asset files the recorded `gh release create` call was given.
@@ -278,13 +279,13 @@ get_uploaded_assets() {
   run_step "${RELEASE_YML}" verify-installer
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 
-  GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" draft-release
+  run_step "${RELEASE_YML}" draft-release
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   grep -qE "^release create v${VERSION} .*--draft( |$)" "${GH_LOG}" || { cat "${GH_LOG}"; return 1; }
   uploaded="$(get_uploaded_assets)"
   [[ "${uploaded}" == "${want}" ]] || { echo "uploaded: ${uploaded}"; cat "${GH_LOG}"; return 1; }
 
-  CHECKSUMS="${CHECKSUMS}" run_step "${RELEASE_YML}" attested-subjects
+  run_step "${RELEASE_YML}" attested-subjects
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   # shellcheck disable=SC2016  # the literal Actions expression
   get_release_job attest | grep -qF 'subject-checksums: ${{ runner.temp }}/checksums.txt' || return 1
@@ -292,7 +293,7 @@ get_uploaded_assets() {
   attested="$(sed 's/^[0-9a-f]*  //' "${WORK}/runner/checksums.txt" | LC_ALL=C sort)"
   [[ "${attested}" == "${want}" ]] || { echo "attested: ${attested}"; return 1; }
 
-  CHECKSUMS="${CHECKSUMS}" GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" publish-release
+  run_step "${RELEASE_YML}" publish-release
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   grep -qE "^release edit v${VERSION} .*--draft=false( |$)" "${GH_LOG}" || { cat "${GH_LOG}"; return 1; }
 }
@@ -309,7 +310,7 @@ get_uploaded_assets() {
         : >"${WORK}/runner/release/extra.txt" ;;
       *) attested="" ;;
     esac
-    CHECKSUMS="${attested}" GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" publish-release
+    CHECKSUMS="${attested}" run_step "${RELEASE_YML}" publish-release
     [[ "${status}" -eq 1 && "${output}" == *"FATAL: the draft's assets are not the attested ones"* ]] \
       || { echo "${name}: exit ${status}: ${output}"; return 1; }
     ! grep -qF 'release edit' "${GH_LOG}" || { echo "${name}: published"; return 1; }
@@ -319,7 +320,7 @@ get_uploaded_assets() {
 @test "release: a release that already exists for the tag stops the job before a second one is drafted" {
   write_gh_stub
   add_release_builder
-  GH_RELEASE_EXISTS=1 GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" draft-release
+  GH_RELEASE_EXISTS=1 run_step "${RELEASE_YML}" draft-release
   [[ "${status}" -eq 1 && "${output}" == *"FATAL: a release for v${VERSION} already exists"* ]] \
     || { echo "exit ${status}: ${output}"; return 1; }
   ! grep -qF 'release create' "${GH_LOG}" || return 1

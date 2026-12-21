@@ -10,14 +10,14 @@
 # documented one-line install fetches it from releases/latest/download/install.sh,
 # so the installer and the bundle it installs come from the same release.
 #
-# The manifest is BUILT here, not taken as committed: this job regenerates it
+# The manifest is BUILT here, not taken as committed: the build job regenerates it
 # from the tagged tree, carrying forward the retired map of the last published
 # manifest.json asset (what consumers actually received), verifies the result,
 # builds the assets and uploads them to a draft Release. The attest job signs their
-# checksums, and the publish job then makes that draft public. Nothing is committed back — the tag is
-# immutable and the asset is what install.sh and the updater read. A retired
-# entry missing from the committed copy is not lost, because the next release
-# carries forward from this asset again.
+# checksums, and the publish job then makes that draft public. Nothing is committed
+# back — the tag is immutable and the asset is what install.sh and the updater read.
+# A retired entry missing from the committed copy is not lost, because the next
+# release carries forward from this asset again.
 #
 # No repo URL is hardcoded: `${{ github.repository }}` and `${{ github.token }}`
 # resolve at runtime. It runs once per pushed `v<manifest.version>` tag and
@@ -273,8 +273,7 @@ jobs:
   # (see SECURITY.md). The per-file SHA-256 manifest proves integrity; this
   # adds the origin. install.sh is attested with the other two, so a user can
   # check the installer the same way before running it.
-  # Only checksums reach this job: with no checkout and no asset file, nothing from the
-  # repository can run beside the signing token.
+  # Only checksums reach this job: no checkout and no asset file.
   attest:
     name: attest build provenance for the release assets
     needs: build
