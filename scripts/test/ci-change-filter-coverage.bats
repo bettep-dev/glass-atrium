@@ -30,6 +30,7 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
 # install and Postgres setup composites and the retry composite both call, which the bash-leg
 # ci-apt-install-retry.bats also reads).
+# The shellcheck install composite is the test-bash job's own install step.
 # The migration bash row stands for every migration, which check-migration-contract.bats reads
 # as its tree check's input.
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
@@ -41,6 +42,7 @@ bash config.toml.example
 bash agent-registry.json
 bash glass-atrium
 bash .github/workflows/ci.yml
+bash .github/actions/install-pinned-shellcheck/action.yml
 bash .github/actions/install-playwright-chromium/action.yml
 bash .github/actions/retry-apt-install/action.yml
 bash .github/actions/setup-postgres-peer-auth/action.yml
