@@ -182,7 +182,7 @@ jobs:
           if git diff --quiet -- manifest.json; then
             echo "ok: the committed manifest.json was already current"
           else
-            echo "::notice title=manifest.json regenerated::the committed copy lagged the tagged tree; this release ships the regenerated manifest"
+            echo "::notice title=manifest.json regenerated::the last release's manifest carried retired entries the committed copy lacks; this release ships the manifest with them added"
             git diff --stat -- manifest.json
           fi
 
