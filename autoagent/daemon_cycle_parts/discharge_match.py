@@ -115,7 +115,9 @@ def find_covered_pattern_rows(
     is false in both directions by design — the shared matcher is NOT loosened
     to bridge it, because its three other consumers all terminalize on a match.
 
-    A shape the matcher cannot resolve yields an empty list, never a guess.
+    Each stored row is asked whether the label covers it; the label itself is never
+    parsed, so a constituent's nested parentheses need no reading. A shape the matcher
+    cannot resolve yields an empty list, never a guess.
     """
     covered: list[int] = []
     for row in rows_by_agent.get(_canon_agent_key(agent), ()):

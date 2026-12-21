@@ -6196,11 +6196,6 @@ def _get_aa_arm_criteria(
 # same prose rule re-fires stricter every cycle. This stage follows the
 # proposal's learning_pattern_id link to that row and discharges it to terminal
 # 'applied'. An unlinked (legacy) proposal discharges nothing: no label is read.
-#
-# Coverage resolution below is PATTERN-FIRST: iterate the agent's stored rows
-# (row ids already in hand) and ask _covers_pattern_label whether a proposal
-# label covers each. Nothing is reconstructed from the label, so a constituent's
-# nested parentheses sit inside the haystack instead of being parsed.
 
 # Apply-side status-flip window. 2 days against a daily cycle = one cycle of
 # overlap; a re-discharge is a no-op (the SQL terminal guard reports not-matched).
