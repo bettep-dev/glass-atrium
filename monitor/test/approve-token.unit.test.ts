@@ -3,7 +3,7 @@
 
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
@@ -13,6 +13,9 @@ import {
   getApproveTokenDir,
   issueApproveToken,
 } from "../src/server/approve-token.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const APPROVE_TOKEN_DIR_PREFIX = "approve-token-";
 
 const saved = process.env.GA_DATA_ROOT;
 const sandboxes: string[] = [];
@@ -20,7 +23,7 @@ const sandboxes: string[] = [];
 afterEach(() => {
   if (saved === undefined) delete process.env.GA_DATA_ROOT;
   else process.env.GA_DATA_ROOT = saved;
-  for (const dir of sandboxes.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of sandboxes.splice(0)) deleteTempDirectory(dir, APPROVE_TOKEN_DIR_PREFIX);
 });
 
 test("the folder stands under an absolute data root, or under the home directory when none is set", () => {
@@ -47,7 +50,7 @@ test("a relative data root is refused by name, in the words the apply script use
 });
 
 test("no record is written under a relative data root", async () => {
-  const cwd = mkdtempSync(path.join(tmpdir(), "approve-token-relative-"));
+  const cwd = mkdtempSync(path.join(tmpdir(), `${APPROVE_TOKEN_DIR_PREFIX}relative-`));
   sandboxes.push(cwd);
   const before = process.cwd();
   process.chdir(cwd);
@@ -61,7 +64,7 @@ test("no record is written under a relative data root", async () => {
 });
 
 test("under an absolute data root the record is written and released", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "approve-token-absolute-"));
+  const root = mkdtempSync(path.join(tmpdir(), `${APPROVE_TOKEN_DIR_PREFIX}absolute-`));
   sandboxes.push(root);
   process.env.GA_DATA_ROOT = root;
   const token = await issueApproveToken(7);
