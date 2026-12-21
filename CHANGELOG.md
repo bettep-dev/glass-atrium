@@ -629,10 +629,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   text and target the trial sealed. A call whose trial rows do not verify, or
   were sealed for another proposal, is refused (exit 29) with nothing applied.
 - The Python programs the installer, `glass-atrium doctor`, `glass-atrium
-  update`, `sync-registry-tools.sh`, `audit-context.sh`, the MCP and design-file
-  audits and the reviewer catch-rate run start inline (`python3 -c`), and the
-  installer's `venv` and `pip` starts, no longer import a module file or read a
-  package record from the directory they are run in.
+  update`, `sync-registry-tools.sh`, `audit-context.sh`, `llm-preflight.sh`,
+  `daemon-apply.sh`, the MCP and design-file audits and the reviewer catch-rate
+  run start inline (`python3 -c`), and the installer's `venv` and `pip` starts,
+  no longer import a module file or read a package record from the directory they
+  are run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in

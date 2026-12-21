@@ -73,8 +73,8 @@ list_hook_shell_files() {
 list_hand_run_shell_files() {
   (
     cd "${REPO_ROOT}" || exit 1
-    ls install.sh lib/*.sh scripts/update.sh autoagent/reviewer-catch-rate.sh \
-      skills/glass-atrium-design-md-lint/lint.sh
+    ls install.sh lib/*.sh scripts/update.sh scripts/llm-preflight.sh autoagent/daemon-apply.sh \
+      autoagent/reviewer-catch-rate.sh skills/glass-atrium-design-md-lint/lint.sh
   )
 }
 
@@ -120,8 +120,8 @@ is_user_site_start() {
   while IFS= read -r file; do
     while IFS=: read -r line_no line; do
       [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-      # words the installer prints, not a start
-      [[ "${line}" =~ ^[[:space:]]*printf ]] && continue
+      # words the installer prints, not a start; a printf that feeds a pipe can start one
+      [[ "${line}" =~ ^[[:space:]]*printf[^|]*$ ]] && continue
       [[ "${line}" == *' -I '* || "${line}" == *'ga_python_run_from_root '* ]] && continue
       offenders="${offenders}${file}:${line_no}: ${line}"$'\n'
     done < <(grep -nE -- "${start_re}" "${REPO_ROOT}/${file}" || true)

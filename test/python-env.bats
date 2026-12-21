@@ -396,10 +396,10 @@ STEP_ROWS=(
 
 @test "hand-run programs: a module file in the current directory is not imported" {
   "${REAL_PYTHON3:-false}" -c 'import yaml' 2>/dev/null || skip "python3 with PyYAML absent"
-  local row name="" snippet ran user_base
+  local row name="" snippet ran user_base preflight_site
   # the sandbox HOME would hide a PyYAML that lives in the user site
   user_base="$("${REAL_PYTHON3}" -I -c 'import site; print(site.getuserbase())')"
-  plant_stray "${SANDBOX}/stray" json re yaml datetime pathlib statistics
+  plant_stray "${SANDBOX}/stray" json re yaml datetime pathlib statistics psycopg
   mkdir -p "${SANDBOX}/ga/agents" "${HOME_DIR}/.claude/skills/glass-atrium-ops-token-audit"
   printf -- '---\nname: dev-alpha\ntools: [Read]\n---\n' >"${SANDBOX}/ga/agents/dev-alpha.md"
   printf '{"version":"1.0.0","agents":{"dev-alpha":{"tools":["Read"]}}}\n' >"${SANDBOX}/ga/agent-registry.json"
@@ -415,6 +415,22 @@ STEP_ROWS=(
   printf '# Design\n' >"${SANDBOX}/DESIGN.md"
   # install.sh runs its main when sourced, so the one function is taken out of it
   awk '/^manifest_get[(][)]/ { p = 1 } p; p && /^}/ { exit }' "${GA}/install.sh" >"${SANDBOX}/manifest-get.sh"
+  # a user-site driver that answers one spend figure, so the cost read needs no database
+  preflight_site="$(PYTHONUSERBASE="${SANDBOX}/preflight" "${REAL_PYTHON3}" -c 'import site; print(site.getusersitepackages())')"
+  mkdir -p "${preflight_site}"
+  cat >"${preflight_site}/psycopg.py" <<'PY'
+from unittest.mock import MagicMock
+
+connect = MagicMock()
+cursor = connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+cursor.fetchone.return_value = (1.23,)
+PY
+  # the apply script's log and report reads, which its closed batch mode never reaches
+  awk '/^(already_applied|extract_body_auto_patches|is_haiku_skip_override_set)[(][)] [{]/,/^}/' \
+    "${GA}/autoagent/daemon-apply.sh" >"${SANDBOX}/apply-reads.sh"
+  printf '{"status":"applied","pattern_label":"probe","target_file":"a.md","cycle_date":"","proposal_id":"1"}\n' >"${SANDBOX}/applied.jsonl"
+  printf '{"patches":[{"classification":"body-auto","approval_tier":"auto","pre_verify_passed":true,"haiku_status":"ok","pattern_label":"probe"}]}\n' \
+    >"${SANDBOX}/report.json"
   # name | words the program prints once it ran | snippet: $1 the checkout, $2 the sandbox
   local rows=(
     'registry sync|synced=1|bash "$1/scripts/sync-registry-tools.sh" --check --root "$2/ga"'
@@ -423,11 +439,14 @@ STEP_ROWS=(
     'design lint|DESIGN.md|bash "$1/skills/glass-atrium-design-md-lint/lint.sh" "$2/DESIGN.md"'
     'manifest parser|1.0.0|source "$2/manifest-get.sh"; _ga_manifest_parser=python3; manifest_get version-or-empty "$2/ga/agent-registry.json"'
     'updater reset record|drops 1 EDITABLE-region line(s) (request r1), adds 2|source "$1/scripts/update.sh"; trap - ERR; update_record_sanctioned_reset "$2" agents/a.md "$2/DESIGN.md" "$2/candidate" r1'
+    'cost preflight|cost_today=$1.23|PYTHONUSERBASE="$2/preflight" bash "$1/scripts/llm-preflight.sh" 10'
+    'patch apply dry run|zero-eligible post-gate row recorded|AUTOAGENT_REPORTS_DIR="$2/reports" bash "$1/autoagent/daemon-apply.sh" --dry-run'
+    'patch apply reads|"pattern_label": "probe"|source "$2/apply-reads.sh"; APPLIED_LOG="$2/applied.jsonl"; already_applied probe a.md "" 1 && extract_body_auto_patches "$2/report.json"'
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name ran snippet <<<"${row}"
     run env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:${REAL_PYTHON3%/*}:/opt/homebrew/bin:/usr/bin:/bin" HOME="${HOME_DIR}" \
-      HTTPS_PROXY=http://127.0.0.1:9 PYTHONUSERBASE="${user_base}" ATRIUM_UPDATE_DB=off ATRIUM_UPDATE_STATE_DIR="${SANDBOX}/update-state" \
+      HTTPS_PROXY=http://127.0.0.1:9 PGHOST="${SANDBOX}/no-pg-socket" PYTHONUSERBASE="${user_base}" ATRIUM_UPDATE_DB=off ATRIUM_UPDATE_STATE_DIR="${SANDBOX}/update-state" \
       bash -c 'cd "$2/stray"; eval "$3"' _ "${GA}" "${SANDBOX}" "${snippet}" </dev/null
     [[ ! -e "${SANDBOX}/imported" ]] \
       || fail_with "${name}: ran a file of the current directory: $(sort -u "${SANDBOX}/imported" | tr '\n' ' ')"
