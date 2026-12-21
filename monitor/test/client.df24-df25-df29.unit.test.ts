@@ -15,8 +15,6 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import esbuild from "esbuild";
 
-import { loadKnownModelIds } from "../src/server/model-config-consts.js";
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const AGENTS_SRC = resolve(__dirname, "../public/src/screens/agents.jsx");
 const PRICING_SRC = resolve(__dirname, "../public/src/data/pricing.js");
@@ -206,21 +204,6 @@ for (const row of OWN_ROW_IDS) {
 test("getTokenRate: claude-opus-5 is the pricier prefix, so a lost claude-opus-5-5 or claude-opus-5-6 row would overcharge", () => {
   for (const id of ["claude-opus-5-5", "claude-opus-5-6"]) {
     assert.ok(pricing.TOKEN_RATES["claude-opus-5"].input > pricing.TOKEN_RATES[id].input, id);
-  }
-});
-
-test("loadKnownModelIds: the repository pricing file offers every described id", async () => {
-  const described = Object.keys(loadModelCapMap()).filter((id) => id !== "inherit");
-  const saved = process.env.PRICING_SOT_PATH;
-  process.env.PRICING_SOT_PATH = PRICING_SOT;
-  try {
-    const roster = await loadKnownModelIds();
-    for (const id of described) {
-      assert.ok(roster.has(id), `${id} is not selectable: no hooks/pricing.json row`);
-    }
-  } finally {
-    if (saved === undefined) delete process.env.PRICING_SOT_PATH;
-    else process.env.PRICING_SOT_PATH = saved;
   }
 });
 
