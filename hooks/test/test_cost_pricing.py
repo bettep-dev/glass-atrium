@@ -270,9 +270,15 @@ class _LoaderCase(unittest.TestCase):
             os.path.dirname(sot_path), "data", "pricing-remote-overlay.json"
         )
 
+    @staticmethod
+    def _refreshed_path(sot_path):
+        """Where the self-refresh writes its copy (next to the SoT, never the
+        SoT file itself)."""
+        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+
 
 class BackfillImportPostureTest(unittest.TestCase):
-    """P4 batch posture: the backfill import itself must gate off the remote
+    """Batch posture: the backfill import itself must gate off the remote
     step (deterministic network-free batch, operator opt-in via env)."""
 
     def test_import_disables_remote_by_default(self):
@@ -285,7 +291,7 @@ class BackfillImportPostureTest(unittest.TestCase):
 
 
 class ProductionSotTest(_LoaderCase):
-    """P1 INVARIANTS over the committed hooks/pricing.json (parses/validates,
+    """INVARIANTS over the committed hooks/pricing.json (parses/validates,
     fallback dominance, allowlist config/code coherence) plus a TWO-ROW
     transcription anchor. Exact row-set / tier-shape pins live on fixture
     docs (TierBoundaryTest / FallbackChainTest / the .bats fixture SoT) so a
@@ -323,7 +329,7 @@ class ProductionSotTest(_LoaderCase):
         self.assertGreater(doc["stale_after_days"], 0)
 
     def test_remote_sources_ordered_own_repo_then_litellm(self):
-        # P1 AC: an ORDERED array — own-repo (#1, format=sot, the exact
+        # An ORDERED array — own-repo (#1, format=sot, the exact
         # predicted post-merge raw URL) before litellm (#2, format=litellm);
         # the shared overlay config sits TOP-LEVEL, not per-source.
         doc = self._doc()
@@ -788,7 +794,7 @@ class RemoteResolutionTest(_LoaderCase):
             overlay = json.load(fh)
         entry = overlay["claude-foobar-9-9"]
         self.assertEqual(_base_fields(entry), self._CONVERTED)
-        # The winning source name is recorded alongside the rate (P2 AC).
+        # The winning source name is recorded alongside the rate.
         self.assertEqual(entry["source"], "litellm")
         # fetched_at must be a parseable timestamp (drives the TTL check).
         datetime.datetime.fromisoformat(entry["fetched_at"])
@@ -1063,12 +1069,6 @@ class SotSelfRefreshTest(_LoaderCase):
         with open(path, "rb") as fh:
             return fh.read()
 
-    @staticmethod
-    def _refreshed_path(sot_path):
-        """Where the self-refresh writes its copy (next to the SoT, never the
-        SoT file itself)."""
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
-
     def _assert_no_orphan_tmp(self, path):
         leftovers = [
             name for name in os.listdir(os.path.dirname(path)) if ".tmp." in name
@@ -1145,7 +1145,7 @@ class SotSelfRefreshTest(_LoaderCase):
         self.assertTrue(record["refreshed"])
         self.assertEqual(record["rate"], intro, "re-lookup must honor eff, not today")
 
-    def test_not_newer_copy_no_write_per_model_overlay_as_today(self):
+    def test_not_newer_copy_no_write_per_model_overlay(self):
         # older AND equal fetched stamps: NO file write; the own-repo doc
         # still serves the missing model per-model + overlay persist.
         for age_days in (0, 10):
@@ -1857,7 +1857,7 @@ class StalenessTest(_LoaderCase):
 
 
 class BackfillCalcCostTest(_LoaderCase):
-    """P4 consumer contract: calc_cost keys on the row's OWN event_date, is
+    """Consumer contract: calc_cost keys on the row's OWN event_date, is
     batch-quiet, and still ALWAYS prices unknown models (remote disabled).
     Runs on a fixture SoT with a synthetic sonnet-5 launch window via the
     PRICING_SOT_PATH env seam — the same routing the backfill itself uses."""
@@ -1945,9 +1945,6 @@ class MalformedInputTest(_LoaderCase):
     remote price too large for a float, a model key that is not text."""
 
     _DEEP = "[" * 100000 + "]" * 100000
-
-    def _refreshed_path(self, sot_path):
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
 
     def test_a_pricing_file_nested_past_the_parser_depth_is_not_valid_json(self):
         path = self._write_fixture(raw_text=self._DEEP)
@@ -2045,7 +2042,7 @@ class NoteShapeTest(_LoaderCase):
 
     def test_an_error_text_is_one_line(self):
         doc = self._fixture_doc()
-        doc["models"]["claude-x\nforged line\x1b"] = "not an object"
+        doc["models"]["claude-x" + self._FORGED] = "not an object"
         path = self._write_fixture(doc)
         with self.assertRaises(pricing_loader.PricingSotError) as ctx:
             pricing_loader.load_pricing(path)
@@ -2108,7 +2105,7 @@ class NoteShapeTest(_LoaderCase):
             os.makedirs(data_dir)
         for target, text in (
             (self._overlay_path(path), overlay),
-            (SotSelfRefreshTest._refreshed_path(path), refreshed_copy),
+            (self._refreshed_path(path), refreshed_copy),
         ):
             if text is not None:
                 Path(target).write_text(text, encoding="utf-8")
