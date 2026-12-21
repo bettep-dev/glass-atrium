@@ -44,9 +44,7 @@ interface HealthStates {
   hookFailState: FetchState;
 }
 
-// Card facts aggregation — yields the same count the KPI did, directly from the cards.
-// Bucket names are the KPI's as is: the measured facts are the same, so renaming them too would read as
-// what disappeared rather than what moved.
+// Counts of the ready cards, one bucket per card, folded directly from the card facts.
 interface CardTally {
   ok: number;
   degraded: number;
@@ -62,10 +60,8 @@ interface HealthCardDef {
 }
 
 interface HealthModelApi {
-  // Mirrors the module, which exports this array unfrozen. Nothing in this file mutates it
-  // any more — the fixtures that spliced and restored it went with the removed T14 cases —
-  // so the mutability is unexercised here, and this type says nothing about whether the
-  // module means to keep it writable.
+  // Mirrors the module, which exports this array unfrozen. Nothing in this file mutates it,
+  // so this type says nothing about whether the module means to keep it writable.
   HEALTH_CARD_DEFS: HealthCardDef[];
   resolveCardFacts: (
     def: unknown,
@@ -137,17 +133,15 @@ function statesWithDaemon(name: string, overrides: Record<string, unknown>): Hea
   });
 }
 
-// The tone vocabulary the three buckets know — exactly the list for which the KPI fold's else branch wrote the explicit
-// attribution 'info = info + neutral'. Values outside quietly drop to info, so the vocabulary is measured directly.
+// The tone vocabulary the three buckets know (info takes info and neutral). Values outside quietly drop to info, so the
+// vocabulary is measured directly.
 const BUCKET_TONES = new Set(["ok", "warn", "crit", "info", "neutral"]);
 
-// Card facts aggregation — before the KPI fold, the model's aggregate fold yielded the same count. That fold was a thin layer
-// over the card facts, so the facts stayed on the cards as is, and the clauses below measure them directly.
+// Card facts aggregation: the clauses below measure the facts on the cards directly.
 //
-// The partition invariant the old gauge also emitted (ok + degraded + info === denominator) isn't rewritten here:
-// this function counts the denominator and buckets in the same loop, so that equation becomes a tautology no code change
-// can break — an assertion that can't turn red only reassures in green. What that equation actually
-// guarded (every ready card is attributed to exactly one bucket) is measured instead by the tone vocabulary assertion.
+// The partition ok + degraded + info === denominator is not asserted: this function counts the denominator and the
+// buckets in one loop, so no code change can break that equation. That every ready card is attributed to exactly one
+// bucket is measured by the tone vocabulary assertion instead.
 function tallyCardFacts(states: HealthStates): CardTally {
   const tally: CardTally = { ok: 0, degraded: 0, info: 0, stale: 0, ready: 0 };
   for (const def of HealthModel.HEALTH_CARD_DEFS) {
@@ -344,7 +338,3 @@ test("AC-T4 the server threshold moves, the row does not, and the card moves wit
     "a threshold of its own would hold this at crit — the staleness figure never changed",
   );
 });
-
-// That the gauge's denominator follows the definition list is not measured here: the denominator is the part-entry count
-// of the node detail panel, and the merged-surface e2e measures it on screen ('entries follow the roster and an empty
-// roster leaves no entries').
