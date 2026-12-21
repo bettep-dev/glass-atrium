@@ -838,7 +838,7 @@ update_step() {
 recorded_update() {
   STEPS="${SANDBOX}/update-steps.log"
   : >"${STEPS}"
-  run env -i PATH="/usr/bin:/bin" HOME="${HOME_DIR}" GA_DATA_ROOT="${HOME_DIR}/.glass-atrium" TMPDIR="${SANDBOX}" \
+  run env -i PATH="/usr/bin:/bin" HOME="${HOME_DIR}" GA_DATA_ROOT="${HOME_DIR}/.glass-atrium" \
     ATRIUM_UPDATE_DB=off \
     bash -c '
       set -Eeuo pipefail
@@ -847,7 +847,7 @@ recorded_update() {
       for lib in atrium-config apply-lock apply-spine; do source "$1/scripts/lib/${lib}.sh"; done
       trap - ERR EXIT
       # names update_run does not use for its own locals
-      recorded_steps="$2" recorded_root="$3"
+      recorded_steps="$2" recorded_root="$3" recorded_sandbox="$4"
       while IFS=" " read -r _ _ fn; do
         case "${fn}" in
           update_run) continue ;;
@@ -855,10 +855,12 @@ recorded_update() {
         esac
       done < <(declare -F)
       update_ga_root() { printf "%s\n" "${recorded_root}"; }
+      # the work folder: macOS mktemp -t ignores TMPDIR, so its place is named here
+      mktemp() { command mktemp -d "${recorded_sandbox}/glass-atrium-update.XXXXXX"; }
       spine_find_changed_files() { printf "%s\n" "hooks/changed.sh"; }
       update_die() { printf "update_die: %s\n" "$*" >&2; exit 1; }
       update_run
-    ' _ "${GA}" "${STEPS}" "${SANDBOX}/install-root" </dev/null
+    ' _ "${GA}" "${STEPS}" "${SANDBOX}/install-root" "${SANDBOX}" </dev/null
 }
 
 # step_position NAME — the 1-based place of the first NAME in the recorded run; fails when it never ran.
@@ -879,4 +881,5 @@ step_position() {
   restarted="$(step_position update_finalize_success)" || fail_with "the restart step never ran"
   ((applied < resync && resync < restarted)) \
     || fail_with "apply at ${applied}, re-sync at ${resync}, restart at ${restarted}: $(tr '\n' ' ' <"${STEPS}")"
+  compgen -G "${SANDBOX}/glass-atrium-update.*" >/dev/null || fail_with "the work folder was made outside the sandbox"
 }
