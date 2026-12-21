@@ -9,7 +9,7 @@ import DOMPurify, { type Config } from "isomorphic-dompurify";
 // (scheme+host+port), not prefixes: a prefix startsWith match treats
 // "https://cdn.tailwindcss.com.evil.com/x.js" as allowed (suffix-host bypass).
 // Any path on a listed origin passes; any other host is rejected. jsdelivr is
-// NOT here — a whole-origin grant let any /npm/<pkg> execute (SSRF vector);
+// NOT here — a whole-origin grant would let any /npm/<pkg> execute (SSRF vector);
 // it is constrained to the pinned mermaid bundle path below instead.
 const CDN_SCRIPT_ORIGIN_ALLOWLIST: ReadonlySet<string> = new Set(
   [
@@ -20,12 +20,9 @@ const CDN_SCRIPT_ORIGIN_ALLOWLIST: ReadonlySet<string> = new Set(
   ].map((entry) => new URL(entry).origin),
 );
 
-// jsdelivr is allowlisted ONLY for the pinned mermaid bundle path — the sole
-// legitimate jsdelivr <script src> a stored OWN-BUNDLE doc ships (mirrors the
-// live viewer public/index.html:58). Whole-origin jsdelivr let any /npm/<pkg>
-// (attacker-chosen) pass sanitize; pinning the path closes that without breaking
-// OWN-BUNDLE live-viewer diagrams. URL normalization (below) resolves `..`
-// BEFORE this test, so `/dist/../../evil` cannot slip past the prefix.
+// jsdelivr passes ONLY on a pinned mermaid bundle path: a stored OWN-BUNDLE doc may carry its own mermaid <script src>
+// a whole-origin grant would pass any attacker-chosen /npm/<pkg>
+// URL parsing resolves `..` BEFORE this test → `/dist/../../evil` cannot slip past the prefix
 const JSDELIVR_ORIGIN = "https://cdn.jsdelivr.net";
 const JSDELIVR_MERMAID_PATH_RE = /^\/npm\/mermaid@[^/]+\/dist\//;
 
