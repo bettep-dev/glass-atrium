@@ -16,6 +16,7 @@ import type {
 import { loadAgentCircuitBreakerSnapshot } from "./circuit-breaker.js";
 import { bigintToNumber, decimalToNumber } from "../db-values.js";
 import { loadAgentRegistry } from "./registry.js";
+import { DECIDED_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 
 // Status-bucket cutoffs in ms.
 const STATUS_ACTIVE_MS = 24 * 3_600_000; // 24h
@@ -88,10 +89,10 @@ export async function loadSummary(
           agent,
           COUNT(*)::bigint                                              AS runs,
           COUNT(*) FILTER (
-            WHERE result::text IN ('done', 'done_with_concerns')
+            WHERE result::text IN (${SUCCESS_RESULTS_SQL})
           )::bigint                                                     AS success_count,
           COUNT(*) FILTER (
-            WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+            WHERE result::text IN (${DECIDED_RESULTS_SQL})
           )::bigint                                                     AS denom_count,
           COUNT(*) FILTER (
             WHERE result::text = 'needs_context'
