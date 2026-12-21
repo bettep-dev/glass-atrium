@@ -8,8 +8,7 @@ import type { ImprovementTier } from "../types/improvement.js";
 
 // Pushes the target_agent registry-membership fragment onto `fragments` only
 // when non-empty (fail-open — an empty registry never contributes a stray
-// predicate). Shared by buildProposalWhere/buildActionableProposalWhere,
-// whose T8 gate was previously duplicated verbatim at each call site.
+// predicate). Shared by every WHERE builder in this file.
 function pushMembershipFragment(
   fragments: Prisma.Sql[],
   canonicalKeys: ReadonlyArray<string>,
@@ -56,17 +55,10 @@ export function buildProposalWhere(
   return Prisma.join(fragments, " AND ", "WHERE ");
 }
 
-// Actionable feed WHERE — status ∈ {pending, snoozed} AND safety-tier ONLY.
-// Auto-tier is fully terminal by construction: an apply-ineligible auto candidate
-// is rewritten to a terminal reject at generation
-// (daemon_cycle.py resolve_floor_terminalization), so an auto row can never sit
-// pending → the former auto+pending "New suggestions" limbo no longer exists. The
-// feed therefore serves the single human-approval column (Awaiting approval) and
-// is hard-gated to the 3-value safety set so a legacy stuck auto row could never
-// resurface in a feed whose only consumer is the safety column. The `tier` param
-// no longer routes this feed (auto has no actionable surface); only `agent`
-// filters, preserving FE drill-down consistency with `proposals`. No recency
-// window, so actionable rows surface regardless of age.
+// Actionable feed WHERE — status ∈ {pending, snoozed} AND safety tier only.
+// - Feeds the one human-approval column (Awaiting approval); an auto row waits for no person → never in it.
+// - Only `agent` filters → the same drill-down as `proposals`.
+// - No recency window → an actionable row surfaces regardless of age.
 export function buildActionableProposalWhere(
   agent: string | null,
   canonicalKeys: ReadonlyArray<string>,
@@ -100,10 +92,7 @@ export function buildOutcomeWhere(
     // hooks/_pg_learning_dualwrite.py).
     Prisma.sql`poisoned_window = FALSE`,
   ];
-  // T8/T9/T10 registry-membership gate, brought in-builder (mirrors
-  // buildProposalWhere/buildActionableProposalWhere) — replaces the external
-  // buildAgentMembershipFilter concatenation previously bolted on at the
-  // outcomeWhere call site only, and now applies uniformly to every caller.
+  // Same registry gate as the proposal builders, on the outcomes table's `agent` column.
   pushMembershipFragment(fragments, canonicalKeys, Prisma.sql`agent`);
   if (agent !== null) {
     fragments.push(Prisma.sql`agent = ${agent}`);
@@ -112,9 +101,7 @@ export function buildOutcomeWhere(
 }
 
 // Proposal rows written by scripts/update.sh (editable-region gap accounting), not by
-// daemon-apply.sh. They land status='applied' to report the release outcome, but no
-// agents-bak before-image was ever captured for them, so `update --restore-agents` has
-// nothing to roll back for one.
+// daemon-apply.sh. A landed one is status='applied' to report the release outcome.
 const UPDATER_WRITTEN_PATTERN_LABELS: ReadonlySet<string> = new Set([
   "editable-region-arbiter-resolved",
   // Historical, and retained for that reason alone: rows written under the label the
