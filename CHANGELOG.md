@@ -500,6 +500,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- A stored document's own CSS stays inside its body in the monitor's viewer
+  in more cases: at-rules the viewer does not know are not passed on, a nested
+  rule that could match outside its parent is dropped, and the box around the
+  body holds the document's fixed elements whatever the document does to its
+  own container.
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
