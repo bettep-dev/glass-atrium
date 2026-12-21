@@ -7831,7 +7831,7 @@ def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str,
 
 def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
     """What ends a trial refused for a seal it carries none of, as a clause for the WARN's scope:
-    voiding the A/A start it was sized on. "" for any other refusal — one that names a seal that
+    voiding the A/A start it was sized on, with what that costs. "" for any other refusal — one that names a seal that
     does not verify may verify again once the daemon key is the one that sealed it."""
     if _DAEMON_SIGNING_IMPORT_EXC is not None:
         return ""
@@ -7844,7 +7844,9 @@ def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
     return (
         "; a row without a seal never gains one — `daemon_cycle.py --aa-invalidate "
         f"{start_id} --cause <defect>` voids every held trial sized on A/A {start_id}, this one "
-        "included"
+        f"included; irreversible, and A/A {start_id}'s result then sizes no trial: an agent and "
+        "metric key no other passed A/A covers gets no proposal until a new A/A "
+        "(`daemon_cycle.py --aa-start`) passes"
     )
 
 

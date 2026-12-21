@@ -656,7 +656,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
   `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
-  held trial sized on that A/A start.
+  held trial sized on that A/A start. It cannot be undone, and that A/A's result
+  then sizes no trial: an agent and metric key that no other passed A/A covers
+  gets no proposal until you open a new A/A (`daemon_cycle.py --aa-start`) and it
+  passes.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration

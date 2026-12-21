@@ -276,6 +276,15 @@ class ProvenanceTest(_DataRootCase):
                 self.assertIsInstance(verdict, str)
                 self.assertIn(refusal, verdict)
 
+    def test_the_remedy_names_what_voiding_the_start_costs(self) -> None:
+        remedy = dc.get_unsealed_trial_remedy(
+            daemon_signing.SEAL_REFUSAL.NO_PREREGISTRATION_SEAL, {"aa_start_id": 7}
+        )
+
+        self.assertIn("irreversible", remedy)
+        self.assertIn("A/A 7's result then sizes no trial", remedy)
+        self.assertIn("gets no proposal until a new A/A (`daemon_cycle.py --aa-start`) passes", remedy)
+
     def test_only_a_row_without_a_seal_gets_the_remedy_that_voids_its_start(self) -> None:
         evidence = self._evidence()
         unsealed = {k: v for k, v in evidence.preregistration.items() if k != daemon_signing.PROVENANCE_KEY}
