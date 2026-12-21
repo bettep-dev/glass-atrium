@@ -1,7 +1,6 @@
 """How a cycle's patterns fold into one proposal per agent: the per-agent groups in first-appearance
 order under the agent cap, and the pattern label a consolidated proposal is stored under. Patterns
-in, groups or a label out: the gates that drop patterns and the loop that spends a group stay in
-daemon_cycle.py.
+in, groups or a label out: no gate that drops a pattern and no loop that spends a group lives here.
 
 Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in

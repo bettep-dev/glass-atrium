@@ -2,9 +2,8 @@
 texts, thresholds, verdict tokens, frozen duration, the closed fingerprint scope and the refusal
 and restart reasons), the fingerprint of an installed manifest's scoped entries, the check that a
 code tree is the install its own config.toml declares, and the join, sink and overall verdicts
-with the result payload they fill. The balance and delivery criteria, which read spawn facts from hooks/, are in
-aa_criteria.py; the stages that read and write the ledger, and the engine criterion, stay in
-daemon_cycle.py.
+with the result payload they fill. The balance, delivery and engine criteria are in aa_criteria.py.
+No stage and no read or write of the ledger lives here.
 
 Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
 daemon_cycle global or the environment: a test's patch of `daemon_cycle.X` and a reload of

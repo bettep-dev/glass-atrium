@@ -7,7 +7,7 @@ patch file; nothing here touches PG.
 daemon_cycle.py imports the names it calls from here. Stdlib and sibling
 parts only. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches
 only the code that stays in daemon_cycle.py. Tests replace `_proposal_diff_is_stale` and
-`_rederive_diff_against_file` on daemon_cycle; their caller stays there and reads that binding.
+`_rederive_diff_against_file` on daemon_cycle; their callers there read that binding.
 """
 
 from __future__ import annotations

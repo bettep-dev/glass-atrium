@@ -2,8 +2,8 @@
 unlimited-agents sentinel and ceiling parse, and the result records of the floor
 terminalization, the single-proposal regen, the timeout back-off, the regression gate, the
 confound watch and graduation, the cycle report written to daemon-reports/, and the exit codes
-`_main` returns. Shapes and the ledger's own arithmetic only: the steps that fill them stay in
-daemon_cycle.py.
+`_main` returns. Shapes and the ledger's own arithmetic only: no step that fills one lives
+here.
 
 Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
