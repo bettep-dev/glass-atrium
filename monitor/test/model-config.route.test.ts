@@ -52,6 +52,9 @@ import type {
   TierDomainStatus,
 } from "../src/server/types/model-config.js";
 import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteDirectory, deleteTempDirectory } from "./lib/remove-dir.js";
+
+const MODEL_CONFIG_TEST_DIR_PREFIX = "model-config-test-";
 
 // Suite baseline — every test starts from (or restores toward) this state; mirrors the migration seed's shipped defaults.
 const BASELINE: ReadonlyArray<[string, string]> = [
@@ -213,7 +216,7 @@ function surfaceOf(body: ModelConfigPutResponse, name: SurfaceResult["surface"])
 }
 
 before(async () => {
-  fixtureDir = mkdtempSync(path.join(tmpdir(), "model-config-test-"));
+  fixtureDir = mkdtempSync(path.join(tmpdir(), MODEL_CONFIG_TEST_DIR_PREFIX));
   daemonConfigPath = path.join(fixtureDir, "daemon-config.json");
   agentsDir = path.join(fixtureDir, "agents");
   realAgentsDir = path.join(fixtureDir, "agents-real");
@@ -283,7 +286,7 @@ after(async () => {
   } catch (error) {
     console.error("[model-config-test cleanup] DB restore failed:", error);
   }
-  rmSync(fixtureDir, { recursive: true, force: true });
+  deleteTempDirectory(fixtureDir, MODEL_CONFIG_TEST_DIR_PREFIX);
   await disconnectPrisma();
 });
 
@@ -1171,7 +1174,7 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
     } finally {
       process.env.PRICING_SOT_PATH = pricingSotPath;
       process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
-      rmSync(applyLockPath, { recursive: true, force: true });
+      deleteDirectory(applyLockPath);
     }
     assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
   }

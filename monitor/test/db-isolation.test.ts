@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -26,6 +26,10 @@ import pg from "pg";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { LIVE_URL_ENV, isSameDatabase, isSameServer } from "./lib/select-test-db.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DB_ISOLATION_SOCKET_DIR_PREFIX = "db-isolation-socket-";
+const DB_GUARD_DIR_PREFIX = "db-guard-";
 
 // One nonce per run — the marker that must exist HERE and nowhere in the live store.
 const RUN_NONCE = `db-isolation-${randomUUID()}`;
@@ -118,7 +122,7 @@ test("AC-B0-2(1): the LIVE store holds no row from this run", async (t) => {
 // nothing to do with the guard. A directory plus a sibling symlink to it reproduces the
 // same aliasing on every POSIX system, so the property is now tested wherever the suite
 // runs.
-const SOCKET_FIXTURE_ROOT = mkdtempSync(join(tmpdir(), "db-isolation-socket-"));
+const SOCKET_FIXTURE_ROOT = mkdtempSync(join(tmpdir(), DB_ISOLATION_SOCKET_DIR_PREFIX));
 const SOCKET_DIR = join(SOCKET_FIXTURE_ROOT, "socket");
 const SOCKET_LINK = join(SOCKET_FIXTURE_ROOT, "socket-alias");
 
@@ -126,7 +130,7 @@ mkdirSync(SOCKET_DIR);
 symlinkSync(SOCKET_DIR, SOCKET_LINK, "dir");
 
 after(() => {
-  rmSync(SOCKET_FIXTURE_ROOT, { recursive: true, force: true });
+  deleteTempDirectory(SOCKET_FIXTURE_ROOT, DB_ISOLATION_SOCKET_DIR_PREFIX);
 });
 
 const SAME_DATABASE_PAIRS: ReadonlyArray<readonly [string, string, string]> = [
@@ -284,7 +288,7 @@ for (const [label, a, b, expected] of SERVER_IDENTITY_ROWS) {
 // guard rows: child per run form · counting socket, no real DB · no inherited DB URL
 const ROOT = {
   MONITOR: fileURLToPath(new URL("..", import.meta.url)),
-  GUARD: mkdtempSync(join(tmpdir(), "db-guard-")),
+  GUARD: mkdtempSync(join(tmpdir(), DB_GUARD_DIR_PREFIX)),
 };
 const TSX_BIN = join(ROOT.MONITOR, "node_modules", ".bin", "tsx");
 const SELECT_TEST_DB = join(ROOT.MONITOR, "test", "lib", "select-test-db.ts");
@@ -324,7 +328,7 @@ after(() => {
   if (!isScratchPath(ROOT.GUARD)) {
     throw new Error(`refused recursive delete of ${ROOT.GUARD}: not a path inside ${tmpdir()}, remove it by hand`);
   }
-  rmSync(ROOT.GUARD, { recursive: true, force: true });
+  deleteTempDirectory(ROOT.GUARD, DB_GUARD_DIR_PREFIX);
 });
 
 const SCRATCH_PATH_ROWS: ReadonlyArray<{ name: string; path: string; isScratch: boolean }> = [
