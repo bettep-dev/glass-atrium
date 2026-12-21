@@ -1549,8 +1549,7 @@ assert_trial_decision_state() {
 # then holds the stored diff to that same hash), and the sealed agent and target are kept for
 # assert_sealed_row. A read that fails, a verifier that cannot run and a key that cannot be read
 # all refuse: a trial that cannot be verified is not a verified one.
-# Limit: the key is the one under the caller's data root → rows forged without that key are refused,
-# a process that runs as the owner and chooses this environment is not (exit code 29 in the header).
+# What the check does not stop: exit code 29 in the header.
 assert_won_trial_seal() {
     local evidence sealed reason sealed_diff sealed_text sealed_target sealed_agent
     local grammar='^[0-9a-f]{64}\|[0-9a-f]{64}\|[^|/]+\|[^|]+$'

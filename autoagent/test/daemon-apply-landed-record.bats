@@ -346,8 +346,8 @@ has_abort_row() {
   [[ "$(cat "${PG}/insert/mid")" == "$(applied_field model_id)" ]] || return 1
 }
 
-# Only daemon_cycle.py needs the packages: a gate file started under the package interpreter would be
-# one module under two interpreters in one apply.
+# landing_zone_guard.py imports diff_shape.py: either one started under the package interpreter would
+# put one module under two interpreters in one apply.
 @test "an apply starts the package interpreter for daemon_cycle.py alone, and the gate files under python3" {
   local wrapper="${WORK}/package-python" starts="${WORK}/package-python-starts"
   cat >"${wrapper}" <<WRAP
