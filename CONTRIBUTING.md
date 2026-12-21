@@ -255,7 +255,7 @@ Who refreshes it:
   `generate-manifest.sh --carry-forward <previous asset>`, checks it with
   `--check --reference <previous asset>`, then builds, attests and uploads it.
   `--carry-forward` keeps every retired entry and every hash consumers received,
-  so a committed copy that lags behind loses nothing.
+  so one missing from the committed copy is not lost.
 - **You, in every PR that touches a shipped file**, a bump of `ATRIUM_VERSION`
   in `scripts/generate-manifest.sh` included.
 

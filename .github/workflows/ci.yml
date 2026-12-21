@@ -1113,9 +1113,9 @@ jobs:
         uses: ./.github/actions/setup-monitor-node
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
-      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite ends
-      # with a pg_isready retry loop, since a restarted cluster can refuse the first
-      # connections. The step bound outlasts its two bounded apt attempts, their cleanup and that loop.
+      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The step bound
+      # outlasts the composite's two bounded apt attempts, their cleanup and its
+      # pg_isready retry loop.
       - name: Set up peer-auth Postgres on /tmp socket
         timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
@@ -1266,8 +1266,7 @@ jobs:
   #
   # MANIFEST: the committed manifest.json is bundled as it stands. gate-doctor, which
   # this job needs, already failed a stale copy, so `publish-release.sh build` (whose
-  # verify_manifest runs --check) gets hashes of exactly these bytes. Enforced here on
-  # a PR: the retired map keeps every key of the PR target's tip.
+  # verify_manifest runs --check) gets hashes of exactly these bytes.
   #
   # NOT a launchd/TCC test and NOT a live-harness test: GA_NO_RUN keeps the
   # launcher unstarted, and "hook placement" here means landing under GA_DIR —

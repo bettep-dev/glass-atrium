@@ -130,10 +130,10 @@ jobs:
 
       # The map consumers last received is the manifest.json ASSET of the nearest
       # earlier v* tag's Release — not the copy committed at that tag, which may
-      # differ from it. A first release has none. A tag
-      # whose Release is absent (404) or carries no manifest.json asset falls back
-      # to the copy committed at that tag, with a warning; any other API failure
-      # stops the release rather than carry forward an unknown map.
+      # differ from it. A first release has none. A tag whose Release is absent
+      # (404) or carries no manifest.json asset falls back to the copy committed
+      # at that tag, with a warning; any other API failure stops the release
+      # rather than carry forward an unknown map.
       # STEP-SCOPED GH_TOKEN, read-only use (release metadata + asset download).
       - name: Fetch the last release's manifest
         id: last-release-manifest
