@@ -2,7 +2,7 @@
 WARN of a skipped or snoozed pattern, the skip of a pattern that fails its pair floor, and the
 INFO line of a power verdict.
 
-daemon_cycle.py imports every name here. The loop-event helper call is read
+daemon_cycle.py imports the names it calls from here. The loop-event helper call is read
 through `loop_emit` by attribute at call time, so a test's patch of `loop_emit._invoke_pg_helper`
 reaches every event sent from here. Nothing here reads a daemon_cycle global: a test's patch of
 `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. daemon_cycle.py imports this

@@ -2,7 +2,7 @@
 CYCLE_VERDICT labels one cycle date carries, the walk's horizon and the migration that adds the
 verdict table, the label of one date and of the in-memory cycle, the streak over a run of labels or
 of proposal rows, and the horizon's stored cycle reports: their listing by date, the reading of one
-report's rows and the backfill verdicts they give. Every PG read or write stays in daemon_cycle.py.
+report's rows and the backfill verdicts they give. No PG read or write lives here.
 
 daemon_cycle.py imports the names it calls from here. Stdlib and sibling parts
 only (failure_classes.py for the rationale classifier, cycle_records.py for the report shape), so it
