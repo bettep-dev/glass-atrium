@@ -261,7 +261,7 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'});"
   [[ "${output}" == *"${NUDGE_PHRASE}"* ]] || { echo "no nudge -- ${output}" >&2; return 1; }
   local first
   IFS= read -r first <"${WORK}/curl.args" || return 1
-  [[ "${first}" == "-q -sf --noproxy * --proto =http,file --max-time 1 -- http://127.0.0.1:16145/api/clauded-docs/103" ]] || {
+  [[ "${first}" == "-q --noproxy * --proto =http,file -sf --max-time 1 -- http://127.0.0.1:16145/api/clauded-docs/103" ]] || {
     echo "unexpected curl call: ${first}" >&2
     return 1
   }

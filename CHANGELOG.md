@@ -541,11 +541,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   that names no agent type now leaves a row too.
 - Every request a hook sends to the monitor reads no curl config file, goes
   through no proxy, and takes plain http or a file only: the scope-drift
-  advisory, the verification gate, the activation telemetry and the outcome
-  close now go through one shared call. An exported `ATRIUM_MONITOR_PORT`
-  that is not a port number is refused by the hooks' port wrapper, and a
-  `SCOPE_DRIFT_MONITOR_URL` or `VGATE_MONITOR_URL` override is used only as a
-  loopback http address or a `file:///` path.
+  advisory, the verification gate, the workflow gate, the session-start
+  context, the activation telemetry and the outcome close all go through one
+  shared call, and no hook runs curl any other way. An exported
+  `ATRIUM_MONITOR_PORT` that is not a port number is refused by the hooks'
+  port wrapper, and a `SCOPE_DRIFT_MONITOR_URL`, `VGATE_MONITOR_URL` or
+  `SESSION_CONTEXT_MONITOR_URL` override is used only as a loopback http
+  address or a `file:///` path.
 - The style-reference check keeps its cache of read paths only in a directory
   of the user's own that no one else can write, made owner-only when it is not
   there, and writes a cache file through a new file of its own. A directory of
