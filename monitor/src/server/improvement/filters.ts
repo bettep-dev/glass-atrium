@@ -8,8 +8,7 @@ import type { ImprovementTier } from "../types/improvement.js";
 
 // Pushes the target_agent registry-membership fragment onto `fragments` only
 // when non-empty (fail-open — an empty registry never contributes a stray
-// predicate). Shared by buildProposalWhere/buildActionableProposalWhere,
-// whose T8 gate was previously duplicated verbatim at each call site.
+// predicate).
 function pushMembershipFragment(
   fragments: Prisma.Sql[],
   canonicalKeys: ReadonlyArray<string>,
@@ -32,7 +31,7 @@ export function buildProposalWhere(
   const fragments: Prisma.Sql[] = [
     Prisma.sql`cycle_date >= CURRENT_DATE - (${windowDays}::int * INTERVAL '1 day')`,
   ];
-  // T8 — registry-membership gate on target_agent. Display SoT is
+  // Registry-membership gate on target_agent. Display SoT is
   // loadAgentRegistry() (agent-registry.json), NOT the daemon's fail-open
   // _agent_roster glob; the monitor deliberately uses the registry as the display
   // source of truth regardless of upstream roster divergence. Bare fragment
@@ -57,16 +56,13 @@ export function buildProposalWhere(
 }
 
 // Actionable feed WHERE — status ∈ {pending, snoozed} AND safety-tier ONLY.
-// Auto-tier is fully terminal by construction: an apply-ineligible auto candidate
-// is rewritten to a terminal reject at generation
-// (daemon_cycle.py resolve_floor_terminalization), so an auto row can never sit
-// pending → the former auto+pending "New suggestions" limbo no longer exists. The
-// feed therefore serves the single human-approval column (Awaiting approval) and
-// is hard-gated to the 3-value safety set so a legacy stuck auto row could never
-// resurface in a feed whose only consumer is the safety column. The `tier` param
-// no longer routes this feed (auto has no actionable surface); only `agent`
-// filters, preserving FE drill-down consistency with `proposals`. No recency
-// window, so actionable rows surface regardless of age.
+// An auto row never waits for a human: it is pending only while its trial runs, and
+// any other auto candidate is stored with a terminal status at generation
+// (autoagent/daemon_cycle_parts/candidate_status.py resolve_floor_terminalization).
+// The feed serves the single human-approval column (Awaiting approval), so it is
+// hard-gated to the 3-value safety set and takes no `tier` param. `agent` filters,
+// preserving FE drill-down consistency with `proposals`. No recency window, so
+// actionable rows surface regardless of age.
 export function buildActionableProposalWhere(
   agent: string | null,
   canonicalKeys: ReadonlyArray<string>,
@@ -77,7 +73,7 @@ export function buildActionableProposalWhere(
     // (mirrors buildProposalWhere + foldTierCounts — same 3-value safety filter set).
     Prisma.sql`approval_tier IN ('user'::core."ApprovalTier", 'user-pending'::core."ApprovalTier", 'llm'::core."ApprovalTier")`,
   ];
-  // T8 — same target_agent registry gate as buildProposalWhere (display SoT =
+  // Same target_agent registry gate as buildProposalWhere (display SoT =
   // loadAgentRegistry(), not the daemon _agent_roster). Bare fragment, fail-open
   // on an empty registry.
   pushMembershipFragment(fragments, canonicalKeys);
@@ -100,10 +96,8 @@ export function buildOutcomeWhere(
     // hooks/_pg_learning_dualwrite.py).
     Prisma.sql`poisoned_window = FALSE`,
   ];
-  // T8/T9/T10 registry-membership gate, brought in-builder (mirrors
-  // buildProposalWhere/buildActionableProposalWhere) — replaces the external
-  // buildAgentMembershipFilter concatenation previously bolted on at the
-  // outcomeWhere call site only, and now applies uniformly to every caller.
+  // The outcome WHERE carries the registry-membership gate itself, so every caller
+  // that passes canonicalKeys gets it.
   pushMembershipFragment(fragments, canonicalKeys, Prisma.sql`agent`);
   if (agent !== null) {
     fragments.push(Prisma.sql`agent = ${agent}`);
