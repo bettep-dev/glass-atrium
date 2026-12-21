@@ -88,7 +88,6 @@ def _aggregate(payload):
         isinstance(p, dict) and (p.get("error") or "").strip() for p in patches
     )
     cost_guard_state = "warn" if saw_error else "ok"
-    # If the policy dict explicitly has a state field, prefer it.
     # 'infra_fault' is the auth/401 (credential outage) state — it MUST be in the
     # accepted set, else it is silently dropped and saw_error forces 'warn',
     # mislabeling a credential outage as a spending warning.
