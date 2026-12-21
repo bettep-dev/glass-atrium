@@ -1819,10 +1819,10 @@ assert_removal_evidence() {
         return 1
     fi
 
-    # Precondition, enforced by the ARTIFACT: a deletion power without
-    # the guard that detects a wrong deletion is privilege escalation, not a
-    # feature. If this file is ever split from the marker check,
-    # the live path refuses loudly instead of removing unwatched.
+    # Precondition, enforced by the ARTIFACT: a deletion power without the guard
+    # that detects a wrong deletion is privilege escalation, not a feature. If this
+    # file is ever split from the marker check, the live path refuses loudly instead
+    # of removing unwatched.
     # Captured, not piped: a multi-line declare -f into an early-exit grep can read as absent.
     local verify_body
     verify_body="$(declare -f verify_patched)" || verify_body=""

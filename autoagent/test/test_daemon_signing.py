@@ -222,6 +222,10 @@ def _sealed_preregistration(agent: str = _AGENT, diff: str = _DIFF) -> dict:
     )
 
 
+def _without_seal(preregistration: dict) -> dict:
+    return {k: v for k, v in preregistration.items() if k != daemon_signing.PROVENANCE_KEY}
+
+
 class ProvenanceTest(_DataRootCase):
     def _evidence(self, **changes: object) -> dc.GraduationEvidence:
         trial_key = daemon_signing.get_live_trial_key(11)
@@ -248,7 +252,7 @@ class ProvenanceTest(_DataRootCase):
 
     def test_a_forged_row_refuses_graduation_by_name(self) -> None:
         evidence = self._evidence()
-        unsealed = {k: v for k, v in evidence.preregistration.items() if k != daemon_signing.PROVENANCE_KEY}
+        unsealed = _without_seal(evidence.preregistration)
         other_win = dc._seal_live_decision("b" * 64, _AGENT, {"win": {}}, evidence.preregistration)
         rows = (
             ("an unsealed pre-registration", {"preregistration": unsealed}, "no provenance"),
@@ -287,7 +291,7 @@ class ProvenanceTest(_DataRootCase):
 
     def test_only_a_row_without_a_seal_gets_the_remedy_that_voids_its_start(self) -> None:
         evidence = self._evidence()
-        unsealed = {k: v for k, v in evidence.preregistration.items() if k != daemon_signing.PROVENANCE_KEY}
+        unsealed = _without_seal(evidence.preregistration)
         repointed = {**evidence.preregistration, "canary": {"text": "- x\n", "text_sha256": "f" * 64}}
         command = "`daemon_cycle.py --aa-invalidate 7 --cause <defect>`"
         no_start = "names no A/A start to void"
@@ -371,7 +375,7 @@ class SealedWinTest(_DataRootCase):
     def test_rows_the_daemon_did_not_seal_are_refused_by_name(self) -> None:
         rows = self._rows()
         prereg = rows["preregistration"]
-        unsealed = {k: v for k, v in prereg.items() if k != daemon_signing.PROVENANCE_KEY}
+        unsealed = _without_seal(prereg)
         other_win = dc._seal_live_decision("b" * 64, _AGENT, {"win": {}}, prereg)
         reasons = daemon_signing.SEAL_REFUSAL
         cases = (
@@ -549,7 +553,7 @@ class ApproveTrialTest(_DataRootCase):
                 self.assertFalse(daemon_signing.has_trial_approval(_TRIAL_KEY, _AGENT, _TEXT_SHA256))
 
     def test_an_unsealed_or_absent_trial_is_refused(self) -> None:
-        unsealed = {k: v for k, v in self.trials[0].payload.items() if k != daemon_signing.PROVENANCE_KEY}
+        unsealed = _without_seal(self.trials[0].payload)
         rows = (
             ("an unsealed pre-registration", [self.trials[0]._replace(payload=unsealed)]),
             ("no open trial", []),
@@ -572,7 +576,7 @@ class TrialTrustRefusalTest(_DataRootCase):
         trial = dc.TrialCanary(
             5, _AGENT, _TRIAL_KEY, 1, _sealed_preregistration(), datetime.now(UTC), False
         )
-        unsealed = {k: v for k, v in trial.payload.items() if k != daemon_signing.PROVENANCE_KEY}
+        unsealed = _without_seal(trial.payload)
 
         self.assertIn("no provenance", dc.get_trial_trust_refusal(trial._replace(payload=unsealed)))
         refusal = dc.get_trial_trust_refusal(trial)

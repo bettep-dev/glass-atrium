@@ -2640,10 +2640,9 @@ def _diff_lands_in_frontmatter(diff: str, target: Path) -> bool:
 # -- corpus-size telemetry + prose-only-add detection -----------------------
 #
 # DETECTION-ONLY. These helpers NEVER block, reject, or alter cycle flow — they
-# compute a signal and hand it to the caller for persistence. A
-# growing rule corpus or an append-only patch produces a WARNING, never a
-# fail-closed reject (false-blocking the learning loop is the worse failure than
-# a missed warning).
+# compute a signal and hand it to the caller for persistence. A growing rule corpus
+# or an append-only patch produces a WARNING, never a fail-closed reject
+# (false-blocking the learning loop is the worse failure than a missed warning).
 
 # The compliance-rate computation lives in ONE shared module
 # (hooks/compliance_telemetry.py) so the formula exists once. The hooks dir is
@@ -2783,13 +2782,12 @@ def audit_corpus_size(
         count exceeds it. A threshold SEEDED at ``current * 1.10`` (see
         ``CORPUS_THRESHOLD_SEED_FACTOR``) is NOT red on day one.
 
-    Also records the TRUE COMPLIANCE-RATE (Goodhart guard: the
-    proxy metric is compliance rate, NEVER rule-count or patch-count). The rate
-    is ``pass / total`` over REAL gate encounters parsed from the durable
-    workflow-gate trace log — a genuine rate in ``[0.0, 1.0]``. When the log is absent/empty the
-    rate is ``None`` (honest insufficient-data, never a fabricated value); the
-    override dimension has no durable store, so ``override_rate`` is always
-    ``None``.
+    Also records the TRUE COMPLIANCE-RATE (Goodhart guard: the proxy metric is
+    compliance rate, NEVER rule-count or patch-count). The rate is ``pass / total``
+    over REAL gate encounters parsed from the durable workflow-gate trace log — a
+    genuine rate in ``[0.0, 1.0]``. When the log is absent/empty the rate is
+    ``None`` (honest insufficient-data, never a fabricated value); the override
+    dimension has no durable store, so ``override_rate`` is always ``None``.
 
     ONE-TIME SERIES STEP — for the Tier-3 reader of the multi-week series: the
     first reading taken after the corpus widened to the agent bodies jumps by

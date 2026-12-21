@@ -3179,7 +3179,13 @@ class GraduationEvidenceLivePgTest(_LivePgFixture):
         self.assertEqual(
             [(e.proposal_id, e.trial_key, e.agent, e.preregistration, e.decision) for e in evidence],
             [
-                (won, daemon_signing.get_live_trial_key(won), _AGENT, {"metric_key": _BUDGET_KEY, "proposal_id": won}, win),
+                (
+                    won,
+                    daemon_signing.get_live_trial_key(won),
+                    _AGENT,
+                    {"metric_key": _BUDGET_KEY, "proposal_id": won},
+                    win,
+                ),
                 (
                     named_twice,
                     daemon_signing.get_live_trial_key(named_twice),
