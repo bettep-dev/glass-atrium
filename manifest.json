@@ -660,8 +660,8 @@
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/json.min.js",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/yaml.min.js",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/LICENSE",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/purify.min.js",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/LICENSE",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/purify.min.js",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/LICENSE",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/lucide.min.js",
     "monitor/public/assets/vendor/npm/marked@13.0.0/LICENSE.md",
@@ -2046,7 +2046,7 @@
     "monitor/public/assets/favicon/favicon.ico": "ca7faae2952a9690d598b7d5011cbbb033c9433188da4330eecb044bb1018fdf",
     "monitor/public/assets/favicon/icon-192.png": "048f8bae5da8f8d3af332e56a4b15e3f3d7059e665e26a8c7727dc9080267420",
     "monitor/public/assets/favicon/icon-512.png": "a79b619b2f41de6822690b5e84e37bad94ff7088d8337a66bf30b3ebc6e0cd04",
-    "monitor/public/assets/vendor/THIRD-PARTY-NOTICES.md": "579d4453b42ec7a7ace284160c468d9543b4431315ef03df2fb9a7e7e3ee3525",
+    "monitor/public/assets/vendor/THIRD-PARTY-NOTICES.md": "39580c7274a0af56cad3bd426aa25ddb2d0536b93412c08fcaa9870e38ff25c2",
     "monitor/public/assets/vendor/mermaid-layout-elk-0.2.3.min.js": "862049a526e2825f85360a55f95870f216baa277a3048f174ccafe525be22dec",
     "monitor/public/assets/vendor/mermaid-layout-elk.provenance.json": "4598f4d610b700fff13ac8abf9878b34ed8852b684e0d026ae6e6a97ca0488f7",
     "monitor/public/assets/vendor/npm/@fontsource-variable/jetbrains-mono@5.3.1/LICENSE": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b",
@@ -2061,8 +2061,8 @@
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js": "837a6fa5b0c736b52bbde2b2b6190f305da3fc9ed41681db5321507057b5c846",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/json.min.js": "815cece9ac14999f064762fa9667ef86c55a67f017f00ed49ca9cdcb8c738778",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/yaml.min.js": "7f836768f920dc70690285eaa721db74eb96037735706046b67a358e97db578d",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/LICENSE": "7de658e2401fe36e2a3965a5a11a560d2fffe768194849718a4b58c75bf84bda",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/purify.min.js": "c0845096a7c4a6741f362ac506c94c1c7d27dc603bcc1bf64a587f76f2dbe3a1",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/LICENSE": "968bdd5b053aa290a16cd073416c5ae4a8daa51076e43f2df423b9c4e2ccda0a",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/purify.min.js": "ef9a98b5b21aac33c73e316ef21f5cf06f68eff003a40ac953022129112cff3c",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/LICENSE": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/lucide.min.js": "5de4fffddc1b41ad1226d5e986fcc552adb8ad9efd1566e71dfdcdb664f9a6c2",
     "monitor/public/assets/vendor/npm/marked@13.0.0/LICENSE.md": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
@@ -2082,12 +2082,12 @@
     "monitor/public/assets/vendor/npm/recharts@2.15.4/Recharts.js.LICENSE.txt": "64a8b61ef7a17a8601263aa4e12363984c112748a82ebd121826d218f5c3c4f6",
     "monitor/public/assets/vendor/npm/svg-pan-zoom@3.6.2/LICENSE": "a4fbaf0b818914459316cb22e1a9d01e0f8786fc10cfe355077cca048daa028a",
     "monitor/public/assets/vendor/npm/svg-pan-zoom@3.6.2/svg-pan-zoom.min.js": "9c8fc41b3359e699990766dd7a943595d234a80c880a90dfc14b920a273b99d8",
-    "monitor/public/assets/vendor/npm/vendor-assets.json": "e05e43efb3c181d8e65b05c77bb508285c5514f202cce16d148df9b26c9c0770",
+    "monitor/public/assets/vendor/npm/vendor-assets.json": "7cf5d695e421e4e561c2a6fa39709f274320b0e65b289f9a885d1879c1d2b8cf",
     "monitor/public/assets/vendor/qrcode-generator-2.0.4.js": "79ec86f82856005b1c887905cfccfcfbec3821ca61c7fd5a952faa5f778f791c",
     "monitor/public/assets/vendor/qrcode-generator.provenance.json": "a923c1c167565ef1b9c8b0c0707e14edde2b7d7c5ed05159e64bda27ab8525d7",
     "monitor/public/assets/vendor/tailwindcss-play-cdn-3.4.17.min.js": "176e894661aa9cdc9a5cba6c720044cbbf7b8bd80d1c9a142a7c24b1b6c50d15",
     "monitor/public/assets/vendor/tailwindcss-play-cdn.provenance.json": "096786d3b9acbc2fbb2e84310e862b5f89e768c946c37b9262803c73ff00192f",
-    "monitor/public/index.html": "1ba7e087788429b382215bbae7e1d197388aac282001efdb556d7d92a095aa8f",
+    "monitor/public/index.html": "9190f844e4ada7c93c0abb8e8d32d5c53970ce40db9e211586638a81e1d24c20",
     "monitor/public/mermaid-config.js": "a53c90c8b380313b115eac5d4afe30a3aa1bba8058cbf620d655df717a2c7be7",
     "monitor/public/mermaid-elk-loader.js": "7d4f22775b1f382d6bb589cab470fb5303932a9efe37407842be60d226c3feb3",
     "monitor/public/sign-in.css": "b155412d524fff1503f29eaaa646bf52847038ce42ae545c6bd942731a1ca7f6",
@@ -3462,8 +3462,8 @@
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/highlight.min.js": "644",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/json.min.js": "644",
     "monitor/public/assets/vendor/npm/@highlightjs/cdn-assets@11.9.0/yaml.min.js": "644",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/LICENSE": "644",
-    "monitor/public/assets/vendor/npm/dompurify@3.1.6/purify.min.js": "644",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/LICENSE": "644",
+    "monitor/public/assets/vendor/npm/dompurify@3.4.2/purify.min.js": "644",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/LICENSE": "644",
     "monitor/public/assets/vendor/npm/lucide@0.469.0/lucide.min.js": "644",
     "monitor/public/assets/vendor/npm/marked@13.0.0/LICENSE.md": "644",
@@ -4293,6 +4293,12 @@
     ],
     "hooks/test/test_lesson_store_integrity.py": [
       "df09413887df03b5b34b54f5e7a731a204a9416d7848d998225a26b96424c6a6"
+    ],
+    "monitor/public/assets/vendor/npm/dompurify@3.1.6/LICENSE": [
+      "7de658e2401fe36e2a3965a5a11a560d2fffe768194849718a4b58c75bf84bda"
+    ],
+    "monitor/public/assets/vendor/npm/dompurify@3.1.6/purify.min.js": [
+      "c0845096a7c4a6741f362ac506c94c1c7d27dc603bcc1bf64a587f76f2dbe3a1"
     ],
     "monitor/public/src/screens/health.jsx": [
       "f435eacae518bb5a34fdcf57b5e50d8019307d3b4a507eb17ce422d673bfd4e4"
