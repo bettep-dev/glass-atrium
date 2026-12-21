@@ -56,7 +56,7 @@ def _consolidated_pattern_label(agent: str, patterns: list[Pattern]) -> str:
     """
     if not patterns:
         return f"{agent} multi-signal consolidation"
-    # _remap_display_label is the SOLE display/persist mutation (D1): the persisted
+    # _remap_display_label is the SOLE display/persist mutation: the persisted
     # pattern_label carries the accurate SOFT label when the pattern-1 FAIL literal
     # (EN+KO) is present, while Pattern.label itself stays FAIL for the anti-fossil
     # gates. Dedup keys on the RAW label so two FAIL-literal patterns collapse before

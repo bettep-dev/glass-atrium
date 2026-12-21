@@ -144,7 +144,7 @@ class DiffShapeGateTest(unittest.TestCase):
                 with redirect_stderr(err):
                     gated = dc._gate_validated_diff(diff, self.repo / _TARGET, self.repo)
                 self.assertEqual(gated, "")
-                self.assertIn("F2 GATE", err.getvalue())
+                self.assertIn("DIFF GATE", err.getvalue())
 
     def test_a_second_text_file_is_rejected(self) -> None:
         diff = _HUNK + "--- a/other.md\n+++ b/other.md\n@@ -4 +4 @@\n-safe body\n+evil\n"

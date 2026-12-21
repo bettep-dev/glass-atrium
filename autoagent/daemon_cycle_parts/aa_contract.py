@@ -83,7 +83,7 @@ AA = SimpleNamespace(
     SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
     UNDEFINED_COLUMN_SQLSTATE="42703",
     MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
+    # a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
     BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
     MINIMUM_DELIVERY_PERCENT=99,
     TOOL_USE_GUARDRAIL="tool_use",

@@ -828,8 +828,8 @@ HAIKU_FAILURE_LOG_DIR = ga_paths.get_log_root() / "autoagent-haiku-failures"
 #
 # N CONSECUTIVE cycles in which EVERY proposal was rejected means the generation
 # pipeline yields nothing actionable — a systemic gate regression, not N
-# independent quality rejects (the R1 containment break presented exactly this
-# way: a layout change silently rejected 100% of proposals every cycle).
+# independent quality rejects (for example a layout change that makes the
+# containment check reject every proposal).
 # Both walks therefore count only ADJUDICATING rejects, through the same
 # classify_failure_rationale + _NON_ADJUDICATION_CLASSES SoT the per-pattern kill
 # streak uses: a supersede, parked, quota, auth or back-off row is not a gate
@@ -1061,7 +1061,7 @@ def match_sensitive_diff(diff: str) -> str | None:
 # to it causes systematic 5/5 reject.
 PRE_VERIFY_TIMEOUT_SEC = 90
 
-# AD-9 evaluator independence (GOAL precedent from CALM self-preference; the CALM
+# Evaluator independence (GOAL precedent from CALM self-preference; the CALM
 # mapping is inferred, not code-verified — mechanism independently designed here): the
 # patch generator runs on WORKER_MODEL; an evaluator systematically favors output from
 # its own model class, so the verifier SHOULD run on a different class where
@@ -2102,7 +2102,7 @@ def _run_haiku_with_retry(
 
     # If retry parsed cleanly, prefer retry result with explicit 'retried' tag
     # (NOT 'strict') — caller (run_cycle) detects this via parse_mode and
-    # records haiku_status='ok:retried'. Per C2: no silent coerce.
+    # records haiku_status='ok:retried'. No silent coerce.
     # The retry inherits the ladder's bound (effective_timeout_sec), so it also
     # inherits the escalation fact — otherwise an escalated-bound retry reads as
     # a normal-bound one.
@@ -2262,10 +2262,10 @@ def _gate_validated_diff(
     target_file: Path,
     agents_dir: Path = DEFAULT_AGENTS_DIR,
 ) -> str:
-    """F2 GATE: return a parseable diff or "" (reject) — never a broken one.
+    """Diff gate: return a parseable diff or "" (reject) — never a broken one.
 
-    Promotes the former WARN-only `_validate_unified_diff` call to a repair-or-
-    reject gate. Pipeline (loud-fail at every step — no silent swallow):
+    Repairs or rejects what `_validate_unified_diff` refuses. Pipeline (loud-fail at
+    every step — no silent swallow):
 
       1. `git apply --check` passes (rc != 128) → return diff unchanged.
       2. rc=128 → recompute @@ counts via `_recount_hunk_header`, re-check.
@@ -2283,7 +2283,7 @@ def _gate_validated_diff(
     Step 3 refuses a REPLACE diff outright: its builder takes added lines only,
     so rebuilding one drops the removal silently.
 
-    C2 constraint: every branch emits a stderr line; nothing is dropped silently.
+    Every branch emits a stderr line; nothing is dropped silently.
 
     `agents_dir` is the applicability-check seam — it resolves the git scope the
     inner `_validate_unified_diff` calls run under, so a test can point the gate
@@ -2295,7 +2295,7 @@ def _gate_validated_diff(
 
     if _diff_deletes_file(diff):
         sys.stderr.write(
-            f"[daemon-cycle] F2 GATE: diff header deletes a file ('+++ /dev/null') "
+            f"[daemon-cycle] DIFF GATE: diff header deletes a file ('+++ /dev/null') "
             f"for proposal target {target_file.name!r} — an agent-body proposal "
             f"never deletes its file, rejected (stored empty)\n"
         )
@@ -2310,7 +2310,7 @@ def _gate_validated_diff(
     declared = _get_foreign_header_basename(diff, target_file.name)
     if declared is not None:
         sys.stderr.write(
-            f"[daemon-cycle] F2 GATE: diff '+++' header targets {declared!r} but "
+            f"[daemon-cycle] DIFF GATE: diff '+++' header targets {declared!r} but "
             f"proposal target is {target_file.name!r} — wrong-file diff rejected "
             f"(stored empty)\n"
         )
@@ -2323,7 +2323,7 @@ def _gate_validated_diff(
     violation = _get_diff_shape_violation(diff, target_file.name)
     if violation is not None:
         sys.stderr.write(
-            f"[daemon-cycle] F2 GATE: diff is not a plain text edit of "
+            f"[daemon-cycle] DIFF GATE: diff is not a plain text edit of "
             f"{target_file.name!r} ({flatten_log_field(violation)}) — rejected "
             f"(stored empty)\n"
         )
@@ -2339,7 +2339,7 @@ def _gate_validated_diff(
         re_parseable, re_stderr = _validate_unified_diff(repaired, agents_dir)
         if re_parseable:
             sys.stderr.write(
-                f"[daemon-cycle] F2 GATE: recount-repaired diff now passes "
+                f"[daemon-cycle] DIFF GATE: recount-repaired diff now passes "
                 f"git apply --check for {target_file.name}\n"
             )
             return repaired
@@ -2353,14 +2353,14 @@ def _gate_validated_diff(
             )
         except OSError as exc:
             sys.stderr.write(
-                f"[daemon-cycle] F2 GATE: cannot read target for rebuild "
+                f"[daemon-cycle] DIFF GATE: cannot read target for rebuild "
                 f"{target_file.name}: {exc} — rejecting diff\n"
             )
             return ""
         _, added_lines, removed_lines = _split_fragment_lines(diff)
         if added_lines and removed_lines:
             _warn_removal_refusal(
-                site="F2 GATE rebuild",
+                site="DIFF GATE rebuild",
                 target_file=target_file,
                 removed_count=len(removed_lines),
             )
@@ -2374,7 +2374,7 @@ def _gate_validated_diff(
             rb_parseable, rb_stderr = _validate_unified_diff(rebuilt, agents_dir)
             if rb_parseable:
                 sys.stderr.write(
-                    f"[daemon-cycle] F2 GATE: rebuilt diff from current file "
+                    f"[daemon-cycle] DIFF GATE: rebuilt diff from current file "
                     f"for {target_file.name} (counts unrecoverable in-place)\n"
                 )
                 return rebuilt
@@ -2382,7 +2382,7 @@ def _gate_validated_diff(
 
     # Step 4 — reject (store empty, never broken).
     sys.stderr.write(
-        f"[daemon-cycle] F2 GATE: diff unrepairable for {target_file.name} "
+        f"[daemon-cycle] DIFF GATE: diff unrepairable for {target_file.name} "
         f"— rejecting (stored empty) — last stderr={stderr_excerpt!r}\n"
     )
     return ""
@@ -2431,7 +2431,7 @@ def _log_haiku_parse_failure(
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
     except OSError as exc:
-        # C2: silent ignore but stderr-trace — never raise into daemon flow.
+        # stderr trace only — never raise into daemon flow.
         sys.stderr.write(
             f"[daemon-cycle] WARN: haiku-debug log write failed "
             f"({log_path}): {exc}\n"
@@ -2559,7 +2559,7 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
 
     # Storage entry -- REFUSE past the bound, never truncate (see
     # STORED_DIFF_CHAR_LIMIT for why a partial diff is the worse outcome). Stored
-    # empty, exactly as the F2 gate rejects, so the empty-diff arm of
+    # empty, exactly as the diff gate rejects, so the empty-diff arm of
     # classify_patch_area (R3) reaches the same 'reject' verdict by the path that
     # already exists; the stamped rationale is what separates this refusal from a
     # Haiku failure, and reaches the cycle report as the row's error.
@@ -2908,7 +2908,7 @@ def classify_dead_reference(
     return signal
 
 
-# -- M4: area classification gate -------------------------------------------
+# -- area classification gate -----------------------------------------------
 
 
 def _target_in_agents_dir(target: Path, agents_dir: Path) -> bool:
@@ -3057,7 +3057,7 @@ def resolve_verifier_model(
 ) -> str:
     """Return the verifier model, warning when it shares the author's class.
 
-    AD-9 evaluator independence: prefer a verifier whose model class differs from
+    Evaluator independence: prefer a verifier whose model class differs from
     the proposal author's (CALM self-preference precedent). Feasibility gate —
     when no distinct verifier model is configured the classes match; that is
     surfaced as a loud ADVISORY (stderr WARN, Precondition Loud-Fail) but NEVER
@@ -3118,7 +3118,7 @@ def run_pre_verify(
         )
 
     prompt = _build_pre_verify_prompt(patch, pattern)
-    # AD-9: resolve the verifier model (warns on same-class-as-author, advisory).
+    # resolve the verifier model (warns on same-class-as-author, advisory).
     verifier_model = resolve_verifier_model()
     tier_argv, env = _get_tier_call("pre_verify")
     _CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
@@ -3281,7 +3281,7 @@ def alert_all_reject_streak(report: CycleReport) -> None:
     )
 
 
-# -- post-apply regression watch (C1, detection-only) ------------------------
+# -- post-apply regression watch (detection-only) ----------------------------
 
 
 def _is_soft_negative_outcome(row: dict) -> bool:
@@ -3346,7 +3346,7 @@ def _fetch_applied_proposals() -> list[tuple] | None:
 
 
 def alert_post_apply_regression() -> None:
-    """Post-apply regression watch — DETECTION-ONLY WARN, never a revert (C1).
+    """Post-apply regression watch — DETECTION-ONLY WARN, never a revert.
 
     Next-cycle step: for each recently applied proposal, the target agent's
     Beta(1,1)-smoothed soft-negative outcome rate BEFORE the apply is compared
@@ -3437,12 +3437,12 @@ def regenerate_stale_proposals(
     agents_dir: Path = DEFAULT_AGENTS_DIR,
     dry_run: bool = False,
 ) -> list[dict[str, object]]:
-    """FU-3: re-derive every stale pending proposal's diff against today's file.
+    """Re-derive every stale pending proposal's diff against today's file.
 
     For each `core.autoagent_proposals` row with status='pending' whose stored
     diff context no longer 100%-exact-matches its target agent file:
       1. re-derive a correct diff via `_rederive_diff_against_file` (difflib),
-      2. validate it through the F2 GATE (`_gate_validated_diff`),
+      2. validate it through the diff gate (`_gate_validated_diff`),
       3. UPDATE only `proposed_diff` (id / pattern_label / cycle_date untouched).
 
     Does NOT apply the patch — daemon-apply.sh drains pending rows on its own
@@ -3467,10 +3467,10 @@ def regenerate_stale_proposals(
     if not pg_access.HAS_PG_LOOP_WRITE:
         # _pg_connect import rides on the same try-block as the loop-write helper.
         sys.stderr.write(
-            "[daemon-cycle] FU-3: PG unavailable (psycopg/helper import failed) "
+            "[daemon-cycle] stale-regen: PG unavailable (psycopg/helper import failed) "
             "— cannot regenerate stale proposals\n"
         )
-        raise RuntimeError("FU-3 requires PG (psycopg.connect dbname=glass_atrium)")
+        raise RuntimeError("stale regeneration requires PG (psycopg.connect dbname=glass_atrium)")
 
     select_sql = (
         f"SELECT id, target_file, proposed_diff, {LIVE_TRIAL.IS_PROPOSAL_IN_TRIAL_SQL} "
@@ -3514,7 +3514,7 @@ def regenerate_stale_proposals(
                 gated = _gate_validated_diff(rederived, target_file) if rederived else ""
                 if not gated.strip():
                     sys.stderr.write(
-                        f"[daemon-cycle] FU-3: id={proposal_id} "
+                        f"[daemon-cycle] stale-regen: id={proposal_id} "
                         f"{target_file.name} stale but unrecoverable — left "
                         f"pending (no valid re-derivation)\n"
                     )
@@ -3540,34 +3540,32 @@ def regenerate_stale_proposals(
                      "action": "regenerated"}
                 )
                 sys.stderr.write(
-                    f"[daemon-cycle] FU-3: id={proposal_id} {target_file.name} "
+                    f"[daemon-cycle] stale-regen: id={proposal_id} {target_file.name} "
                     f"diff regenerated against current file (was stale)\n"
                 )
             if not dry_run:
                 conn.commit()
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] FU-3 ERROR (PG): {type(exc).__name__}: "
+            f"[daemon-cycle] stale-regen ERROR (PG): {type(exc).__name__}: "
             f"{str(exc)[:200]}\n"
         )
         raise
 
     regenerated = sum(1 for r in results if r["action"] in {"regenerated", "dry-run"})
     sys.stderr.write(
-        f"[daemon-cycle] FU-3 sweep: {regenerated}/{len(results)} stale "
+        f"[daemon-cycle] stale-regen sweep: {regenerated}/{len(results)} stale "
         f"proposals re-derived{' (dry-run)' if dry_run else ''}\n"
     )
     return results
 
 
-# -- P2c: auth-failure mislabel backfill ------------------------------------
+# -- auth-failure mislabel backfill -----------------------------------------
 #
-# The auth classifier (FAILURE_CLASS_AUTH / parse_mode='auth-failure') landed in
-# the codebase AFTER the 06-20..23 cycles persisted, so a 401 that day fell
-# through the GENERIC non-zero branch → haiku_status='skipped:empty-or-error',
-# rationale='haiku non-zero exit 1'. Forward detection is already correct (no
-# detection-code change); this is a one-shot, EVIDENCE-GATED, IDEMPOTENT backfill
-# of the historically mislabeled rows ONLY.
+# A 401 stored without the auth class (FAILURE_CLASS_AUTH / parse_mode='auth-failure')
+# sits under the GENERIC non-zero branch: haiku_status='skipped:empty-or-error',
+# rationale='haiku non-zero exit 1'. One-shot, EVIDENCE-GATED, IDEMPOTENT relabel of
+# those rows ONLY.
 
 
 def backfill_auth_mislabeled_proposals(
@@ -3575,7 +3573,7 @@ def backfill_auth_mislabeled_proposals(
     log_dir: Path = HAIKU_FAILURE_LOG_DIR,
     dry_run: bool = False,
 ) -> list[dict[str, object]]:
-    """P2c: relabel auth-mislabeled proposal rows from per-row 401 log evidence.
+    """Relabel auth-mislabeled proposal rows from per-row 401 log evidence.
 
     For each row in the generic-non-zero MISLABEL state that has a matching 401
     failure log (per-row (cycle_date, agent) evidence), set TOGETHER:
@@ -3583,8 +3581,8 @@ def backfill_auth_mislabeled_proposals(
       rationale        → auth-prefixed + redacted (classify_failure_rationale →
                          FAILURE_CLASS_AUTH; the prefix is load-bearing)
       cost_guard_state → 'infra_fault'
-    Rows WITHOUT 401 evidence (06-20/21 and older empty-or-error / timeout rows)
-    are left UNTOUCHED (conservative — evidence-gated, not a defect). Re-run-safe:
+    Rows WITHOUT 401 evidence (other empty-or-error / timeout rows) are left
+    UNTOUCHED (conservative — evidence-gated, not a defect). Re-run-safe:
     the SELECT gates on the mislabel haiku_status, so a second run selects 0 rows
     (and `_auth_backfill_decision` is itself idempotent).
 
@@ -3598,18 +3596,18 @@ def backfill_auth_mislabeled_proposals(
     evidence = _collect_auth_failure_evidence(log_dir)
     if not evidence:
         sys.stderr.write(
-            "[daemon-cycle] P2c: no 401 failure-log evidence found under "
+            "[daemon-cycle] auth backfill: no 401 failure-log evidence found under "
             f"{log_dir} — nothing to backfill\n"
         )
         return []
 
     if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
-            "[daemon-cycle] P2c: PG unavailable (psycopg/helper import failed) "
+            "[daemon-cycle] auth backfill: PG unavailable (psycopg/helper import failed) "
             "— cannot backfill auth-mislabeled proposals\n"
         )
         raise RuntimeError(
-            "P2c backfill requires PG (psycopg.connect dbname=glass_atrium)"
+            "auth backfill requires PG (psycopg.connect dbname=glass_atrium)"
         )
 
     select_sql = (
@@ -3683,7 +3681,7 @@ def backfill_auth_mislabeled_proposals(
                             ),
                         )
                 sys.stderr.write(
-                    f"[daemon-cycle] P2c: id={pid} {cycle_date_str}/{agent} "
+                    f"[daemon-cycle] auth backfill: id={pid} {cycle_date_str}/{agent} "
                     f"{before_status} → {_BACKFILL_AUTH_HAIKU_STATUS} "
                     f"(evidence: {', '.join(p.name for p, _ in matched)})"
                     f"{' [dry-run]' if dry_run else ''}\n"
@@ -3692,13 +3690,13 @@ def backfill_auth_mislabeled_proposals(
                 conn.commit()
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] P2c ERROR (PG): {type(exc).__name__}: "
+            f"[daemon-cycle] auth backfill ERROR (PG): {type(exc).__name__}: "
             f"{str(exc)[:200]}\n"
         )
         raise
 
     sys.stderr.write(
-        f"[daemon-cycle] P2c backfill: {len(results)} row(s) "
+        f"[daemon-cycle] auth backfill: {len(results)} row(s) "
         f"{'would be ' if dry_run else ''}relabeled skipped:auth\n"
     )
     return results
@@ -3874,7 +3872,7 @@ def _classify_single_regen(
     Classification order (early-return):
       1. file missing → unrecoverable
       2. stored diff's added content already in file → already_applied
-      3. re-derive (difflib) + F2 GATE → empty → unrecoverable
+      3. re-derive (difflib) + diff gate → empty → unrecoverable
       4. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
@@ -3905,13 +3903,13 @@ def _classify_single_regen(
             action="unrecoverable",
             preverify_passed=None,
             preverify_axes=None,
-            reason="no landable diff after difflib re-derivation + F2 gate",
+            reason="no landable diff after difflib re-derivation + diff gate",
         )
 
     # Validity check on the re-derived diff (4-axis C1-C4 gate).
     patch = PatchProposal(
         target_file=str(target_file),
-        rationale=f"FU-3 single-regen for proposal {proposal_id} ({pattern.label})",
+        rationale=f"single-regen for proposal {proposal_id} ({pattern.label})",
         proposed_diff=gated,
         touched_frontmatter=False,
         estimated_added_lines=len(_added_content_lines(gated)),
@@ -3955,7 +3953,7 @@ def regenerate_single_proposal(
     skip_pre_verify: bool = False,
     claude_bin: str = CLAUDE_BIN,
 ) -> SingleRegenResult:
-    """FU-3 single-proposal: regen + validate ONE pending/rejected proposal by id.
+    """Regen + validate ONE pending/rejected proposal by id.
 
     Accept-path foundation — re-derives only the id=N proposal against the current
     file, checks validity via pre_verify, and returns what daemon-apply.sh should
@@ -3981,10 +3979,12 @@ def regenerate_single_proposal(
     """
     if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
-            "[daemon-cycle] FU-3 single: PG unavailable (psycopg/helper import "
+            "[daemon-cycle] single-regen: PG unavailable (psycopg/helper import "
             f"failed) — cannot regenerate proposal {proposal_id}\n"
         )
-        raise RuntimeError("FU-3 single requires PG (psycopg.connect dbname=glass_atrium)")
+        raise RuntimeError(
+            "single-proposal regeneration requires PG (psycopg.connect dbname=glass_atrium)"
+        )
 
     select_sql = (
         "SELECT id, target_file, target_agent, pattern_label, cycle_date, "
@@ -4008,7 +4008,7 @@ def regenerate_single_proposal(
 
         if row is None:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} not found\n"
+                f"[daemon-cycle] single-regen: id={proposal_id} not found\n"
             )
             return SingleRegenResult(
                 proposal_id=proposal_id,
@@ -4020,7 +4020,7 @@ def regenerate_single_proposal(
 
         if row[6]:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} action=in_trial "
+                f"[daemon-cycle] single-regen: id={proposal_id} action=in_trial "
                 "(no UPDATE) — a held live trial runs on the stored diff\n"
             )
             return SingleRegenResult(
@@ -4067,19 +4067,19 @@ def regenerate_single_proposal(
                     cur.execute(update_sql, (result.new_diff, proposal_id))
                 conn.commit()
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} "
+                f"[daemon-cycle] single-regen: id={proposal_id} "
                 f"{target_file.name} diff regenerated + pre-verify PASS → "
                 f"proposed_diff UPDATEd (pending for drain)\n"
             )
         else:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} "
+                f"[daemon-cycle] single-regen: id={proposal_id} "
                 f"{target_file.name} action={result.action} "
                 f"(no UPDATE{' — dry-run' if dry_run else ''}) — {result.reason}\n"
             )
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] FU-3 single ERROR (PG) id={proposal_id}: "
+            f"[daemon-cycle] single-regen ERROR (PG) id={proposal_id}: "
             f"{type(exc).__name__}: {str(exc)[:200]}\n"
         )
         raise
@@ -4750,7 +4750,7 @@ def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> Pow
     The floor is get_floor_verdict over the spawn read the power inputs come from, so
     both judge one history. Each verdict is a stderr line plus a census loop event
     (none under skip_loop_emit); verdict only — no status write, no pattern parked or dropped.
-    A floor-failing keyed pattern gets no verdict and is not counted: it gets N49's named
+    A floor-failing keyed pattern gets no verdict and is not counted: it gets a named
     stale-pattern-skip instead, the aggregator owning its move to 'dormant'.
     Each fault WARNs and never passes: an unreadable history or missing trial math counts
     every keyed pattern unchecked; an unreadable ledger counts every floor-passing one
@@ -5190,9 +5190,9 @@ def get_guardrail_count(agent: str) -> int:
 def get_harm_checks(
     metric_key: str, readings: GuardrailBaseline, sizing: HarmSizing
 ) -> dict:
-    """Per harm check its D6 margin, and per stage its R74 α and minimum detectable harm at that α.
+    """Per harm check its margin, and per stage its α and minimum detectable harm at that α.
 
-    Each guardrail also states the watch's widening over the trial (R226); verified_fail is a
+    Each guardrail also states the watch's widening over the trial; verified_fail is a
     guardrail only, present at k 4, its row labelled read or unread; re-delegation states its
     α shares and model-based widening here, its margin elsewhere.
     """
@@ -5293,7 +5293,7 @@ def _get_rate_row(rate: float | None, margin: float, stage: HarmStage) -> dict:
 def _get_tool_use_check(
     tool_use: ToolUseBaseline, stage: HarmStage, *, is_upward: bool
 ) -> dict:
-    """Upward only on an overage-primary trial, either way otherwise, in both stages (D6)."""
+    """Upward only on an overage-primary trial, either way otherwise, in both stages."""
     sides, mean = (1 if is_upward else 2), tool_use.mean
 
     def get_harm(alpha: float, design_effect: float) -> float | None:
@@ -6101,7 +6101,7 @@ def _get_instrument_verdict_payload(
     effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect],
     now: datetime,
 ) -> dict | None:
-    """The D1 verdict row's payload on INSTRUMENT.METRIC_KEY; None after a WARNed break-even
+    """The instrument verdict row's payload on INSTRUMENT.METRIC_KEY; None after a WARNed break-even
     history fault, the result deferred."""
     instrument_row_key = DESIGN_EFFECT_ROW_KEYS[INSTRUMENT.METRIC_KEY]
     readings = {
@@ -6240,7 +6240,7 @@ def _fetch_applied_for_discharge() -> list[tuple] | None:
 # no proposal identity. Per-pattern granularity comes from the join the detector
 # deliberately built: event_ts IS the proposal's own apply timestamp, so the
 # warning resolves to its proposal by (timestamp, agent) and then to that
-# proposal's covered rows through R4's resolver. Blocking by agent instead would
+# proposal's covered rows through find_covered_pattern_rows. Blocking by agent instead would
 # be the whole-agent lockout this gate exists to avoid.
 
 REGRESSION_LIVENESS_ENV = "AUTOAGENT_REGRESSION_LIVENESS_DAYS"
@@ -6267,7 +6267,7 @@ def find_regression_blocked_rows(
     Args:
         warnings: ``[(event_ts, agent), ...]`` post-apply-regression loop events.
         applied_rows: ``[(id, target_agent, reviewed_at, pattern_label, status), ...]``.
-        rows_by_agent: the untruncated per-agent pattern index (R4's read).
+        rows_by_agent: the untruncated per-agent pattern index.
         now: liveness reference instant (injected by tests).
 
     The fail direction is SPLIT and the split is the point: an INDETERMINATE
@@ -6811,7 +6811,7 @@ def run_cycle(
 
     Only a power-passing pattern reaches generation: any other verdict parks it for
     this cycle, counted and re-checked next cycle; a floor-failing keyed pattern gets
-    no verdict, so it is not counted but skipped by name (N49's stale-pattern-skip).
+    no verdict, so it is not counted but skipped by name (stale-pattern-skip).
     _run_generation_loop runs the
     per-agent flow — pattern → patch proposal → classification → pre-verify as a
     compliance filter → safety routing; a verified non-safety candidate gets its live
@@ -6996,7 +6996,7 @@ def run_cycle(
                 "[daemon-cycle] WARN: is_systemic_regression raised — regression "
                 f"status not set: {type(exc).__name__}: {str(exc)[:160]}\n"
             )
-        # C1 post-apply regression watch — DETECTION-ONLY sibling of the
+        # Post-apply regression watch — DETECTION-ONLY sibling of the
         # systemic check above: same next-cycle observability family, opposite
         # target (this one watches proposals that DID land). Emits its own
         # loop events, so it rides the same skip_loop_emit gate.
@@ -8128,7 +8128,7 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--regenerate-stale",
         action="store_true",
-        help="FU-3 standalone: re-derive stale pending-proposal diffs against "
+        help="standalone: re-derive stale pending-proposal diffs against "
         "current agent files, UPDATE proposed_diff in PG, then exit (no cycle). "
         "Honors --dry-run (detect + re-derive, skip the UPDATE).",
     )
@@ -8136,7 +8136,7 @@ def _main(argv: list[str]) -> int:
         "--proposal-id",
         type=int,
         default=None,
-        help="FU-3 single-proposal mode (requires --regenerate-stale): regen + "
+        help="single-proposal mode (requires --regenerate-stale): regen + "
         "pre-verify ONLY this proposal id. Emits a single-result JSON to stdout "
         "and routes the verdict (regenerated/already_applied/invalid/"
         "unrecoverable/in_trial) for the accept-path. Honors --dry-run.",
@@ -8144,13 +8144,13 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--skip-pre-verify-single",
         action="store_true",
-        help="FU-3 single-proposal: skip the pre-verify Haiku call (test only); "
+        help="single-proposal: skip the pre-verify Haiku call (test only); "
         "any re-derivable diff reports action=invalid (skip ⇒ not passed).",
     )
     parser.add_argument(
         "--backfill-auth-mislabel",
         action="store_true",
-        help="P2c standalone: relabel historically auth-mislabeled proposal rows "
+        help="standalone: relabel historically auth-mislabeled proposal rows "
         "(haiku_status='skipped:empty-or-error' + 'haiku non-zero exit' rationale) "
         "to 'skipped:auth' when a per-row 401 failure log exists, then exit (no "
         "cycle). Evidence-gated + idempotent. Honors --dry-run.",
@@ -8294,7 +8294,7 @@ def _main(argv: list[str]) -> int:
             backfilled = backfill_auth_mislabeled_proposals(dry_run=args.dry_run)
         except Exception as exc:  # noqa: BLE001 — loud-fail: named exit code
             sys.stderr.write(
-                f"[daemon-cycle] P2c backfill aborted: {type(exc).__name__}: "
+                f"[daemon-cycle] auth backfill aborted: {type(exc).__name__}: "
                 f"{str(exc)[:200]}\n"
             )
             return ExitCode.BACKFILL_PG

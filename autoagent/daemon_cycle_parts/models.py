@@ -35,7 +35,7 @@ class Pattern:
     status: str
     tier: str
     raw_line: str
-    # core.learning_log id (0 = synthetic, e.g. FU-3 regen). Lifecycle transitions
+    # core.learning_log id (0 = synthetic, e.g. a single-proposal regen). Lifecycle transitions
     # key on id — renamed rows keep a legacy signature suffix (…|nodejs-dev with
     # agent='dev-node'), so a "label|agent" reconstruction silently misses them.
     row_id: int = 0

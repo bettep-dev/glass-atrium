@@ -68,6 +68,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The self-improvement daemon's log lines name the step they come from: a
+  refused or repaired diff reads `DIFF GATE` (or `normalization`), the
+  stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
+  `auth backfill`. A filter on the old tags `F2`, `FU-3` or `P2c` needs the new
+  words.
 - An apply-only or aggregate-only dispatch of the self-improvement cycle on a
   date with no cycle records a run row, so the apply stage's health has a row
   to land on. The row reads `partial`, never `ok`: a clean apply leaves it
