@@ -25,6 +25,7 @@ mypy.ini
 .github/workflows/ci.yml
 .github/workflows/release.yml
 .github/actions/install-playwright-chromium/action.yml
+.github/actions/retry-apt-install/action.yml
 .github/actions/setup-postgres-peer-auth/action.yml
 autoagent/reviewer-catch-rate'
 

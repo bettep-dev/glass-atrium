@@ -427,9 +427,10 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
-              # scripts/test runs these composites' step bodies against stubs. Pinned by
+              # scripts/test runs or reads these composites' steps. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/retry-apt-install/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
               # scripts/test/check-migration-contract.bats reads every migration (the pairing
               # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
@@ -461,9 +462,11 @@ jobs:
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
-              # The Playwright install and the Postgres setup test-monitor and test-e2e run.
+              # The Playwright install and the Postgres setup test-monitor and test-e2e run, and
+              # the retry action both call.
               # Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/retry-apt-install/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
