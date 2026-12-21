@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# render-launchd-plists.sh — T32 pin: rendering plists for a TARGET user must
+# render-launchd-plists.sh: rendering plists for a TARGET user must
 # produce ONLY target-user paths (zero authoring-user path hits), with valid
 # plist XML and config-driven schedules. The renderer is file-write only — it
 # must never invoke launchctl (the --repoint-launchd guard owns that).
@@ -61,7 +61,7 @@ run_render() {
   # one plist per active-roster job
   run find "${OUT}" -name 'com.glass-atrium.*.plist'
   [[ "${ACTIVE_COUNT}" -gt 0 && "${#lines[@]}" -eq "${ACTIVE_COUNT}" ]]
-  # T32 AC: zero authoring-user path hits (grep -F exits 1 = no match)
+  # zero authoring-user path hits (grep -F exits 1 = no match)
   run grep -RF "${HOME}" "${OUT}"
   [[ "${status}" -eq 1 ]]
   # every plist carries the fake target home (positive control)
@@ -249,7 +249,7 @@ run_render() {
   [[ "${output}" == *"WARN:"* || "${output}" == *"dependency probe:"* ]] || return 1
 }
 
-@test "foreign-user render never triggers the dependency probe (RENDER-ONLY T32 intact)" {
+@test "foreign-user render never triggers the dependency probe (the render-only path stays intact)" {
   # The default fake-user render is FOREIGN (FAKE_HOME != real $HOME); the probe must
   # self-skip there regardless of the kill-switch, so no probe output ever appears.
   run_render
