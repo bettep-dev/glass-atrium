@@ -177,7 +177,7 @@ JSON
 }
 
 # ---------------------------------------------------------------------------
-# (e) DF-17 pre-verify gate — a body-auto/auto/ok patch that skipped or failed
+# (e) pre-verify gate — a body-auto/auto/ok patch that skipped or failed
 #     pre-verify is EXCLUDED in psql-absent mode (matches the backlog SELECT's
 #     `pre_verify_passed = true`).
 # ---------------------------------------------------------------------------
