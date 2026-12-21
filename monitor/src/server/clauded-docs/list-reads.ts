@@ -152,7 +152,7 @@ export async function loadDocGroupsPage(
                doc_status::text AS doc_status, last_status_model,
                audience, html_path, created_at, supersedes_id,
                -- group_latest_at = the newest member's created_at across the whole
-               -- group (DF-26), NOT the rep row's own created_at — the rep is picked
+               -- group, NOT the rep row's own created_at — the rep is picked
                -- by display_order, so its created_at is not necessarily the latest.
                -- Window MAX is computed over the partition before DISTINCT ON collapses.
                MAX(created_at) OVER (PARTITION BY folder_id) AS group_latest_at,

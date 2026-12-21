@@ -108,7 +108,7 @@ monitor/
 │   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
 │   │   ├── stages.ts           # work-stage vocabulary: stage list, write/read sets, stage SQL fragments, move + cascade predicates
 │   │   ├── row.ts              # monitor.documents row shape + the one selected column list
-│   │   ├── row-reads.ts        # single-row reads: by id, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
+│   │   ├── row-reads.ts        # reads keyed by id or content hash: one row, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
 │   │   ├── row-writes.ts       # row writes: insert (closes the superseded row), compare-and-set update, status write for a row or its group
 │   │   ├── row-delete.ts       # the delete of one row (returns the row as it was)
 │   │   ├── list-reads.ts       # the two list reads: flat page (or one group's members), page of groups with its counts, row → response-row mapping

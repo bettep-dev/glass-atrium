@@ -1,6 +1,6 @@
-// Single-row reads of monitor.documents: one row by id, a batch of rows, the existence probe,
-// the two content-hash probes, the newest successor of a row, and the walk of a row's
-// revision chain to its root.
+// Reads of monitor.documents keyed by id or by content hash: one row by id, a batch of rows,
+// the existence probe, the two content-hash probes, the newest successor of a row, and the walk
+// of a row's revision chain to its root.
 
 import type { PrismaClient } from "../../generated/prisma/client.js";
 import { bigintToNumber } from "../db-values.js";
