@@ -73,7 +73,7 @@ teardown() {
   if ga_guard_path "${SANDBOX:-}"; then rm -rf -- "${SANDBOX:?}"; fi
 }
 
-# === D2 — ga_cmd_homebrew_install emits the in-process function token ===============
+# === ga_cmd_homebrew_install emits the in-process function token ======================
 
 @test "ga_cmd_homebrew_install emits exactly the function token ga_homebrew_install" {
   run ga_cmd_homebrew_install
@@ -275,7 +275,7 @@ run_homebrew_install_with_pin() {
   [[ "${output}" == *'@anthropic-ai/claude-code@9.8.7'* ]] || return 1
 }
 
-# === D1 — ga_cmd_brew_batch stays a clean formula list (no --no-ask threaded in) =====
+# === ga_cmd_brew_batch stays a clean formula list (no --no-ask threaded in) ===========
 
 @test "ga_cmd_brew_batch emits 'brew install <formulae>' with NO --no-ask / -y flag" {
   # deterministic missing-set (override the real-machine probe).
@@ -315,7 +315,7 @@ run_homebrew_install_with_pin() {
   [[ "$(cat "${SANDBOX}/brew-noask")" == "1" ]]
 }
 
-# === G9 — node is FLOOR-gated (major >= 24), not pinned to a single major ===============
+# === node is FLOOR-gated (major >= 24), not pinned to a single major ==================
 
 # _node_stub — put a `node` on a stub PATH dir that reports the given version string.
 _node_stub() {
@@ -348,7 +348,7 @@ _node_stub() {
   [[ "$(PATH="${empty}" ga_detect_node)" == "absent" ]]
 }
 
-# === G8 — sqlite is FTS5-CAPABILITY-gated (not bare presence) =========================
+# === sqlite is FTS5-CAPABILITY-gated (not bare presence) ==============================
 
 @test "ga_detect_sqlite_fts5 is 'present' when system sqlite3 supports FTS5" {
   local stub="${SANDBOX}/bin"
@@ -547,7 +547,7 @@ _node_stub() {
     && [[ "${body}" != *'preflight_panel_step'* ]]
 }
 
-# === D3 / Homebrew — the sudo installer stays UNframed + off the panel in BOTH paths ==
+# === the sudo installer stays UNframed + off the panel in BOTH paths ==================
 
 @test "Homebrew(static): sudo installer stays UNframed + off the spinner panel" {
   # passthrough path: bare unframed runner (its live sudo prompt stays on the visible path).
@@ -564,7 +564,7 @@ _node_stub() {
   [[ "${output}" -eq 0 ]]
 }
 
-# === D1 (static) — the launcher exports HOMEBREW_NO_ASK before the Homebrew step ======
+# === the launcher exports HOMEBREW_NO_ASK before the Homebrew step ====================
 
 @test "static: NONINTERACTIVE + HOMEBREW_NO_ASK + NO_ENV_HINTS as one local -x per path" {
   # ONE single-line three-var export in EACH render path (boxed + scroll = 2 total) — never
@@ -585,9 +585,9 @@ _node_stub() {
   # DRIVES _preflight_python_libs_boxed with the environment build and the pip --user step both
   # scripted to fail (the build failure, then the PEP-668 shape). A second gate here is a HANG,
   # not a cosmetic regression: the boxed render cannot show a typed prompt, so a confirm_typed
-  # around a fallback stalls the installer on a question the user never sees — the exact defect
-  # class D1 was. confirm_typed / preflight_bracket / enter_run_state are stubbed as RECORDERS, so
-  # any of them appearing reds this.
+  # around a fallback stalls the installer on a question the user never sees, as Homebrew's own
+  # ask-mode prompt would. confirm_typed / preflight_bracket / enter_run_state are stubbed as
+  # RECORDERS, so any of them appearing reds this.
   ga_detect_python_libs() { printf 'absent\n'; }
   ga_cmd_python_env() { printf 'ENV_CMD\n'; }
   ga_cmd_python_libs_user() { printf 'USER_CMD\n'; }
@@ -755,7 +755,7 @@ PYTHON_PENDING_ROWS=(
     && [[ "${LOGGED}" == *"--break-system-packages"* ]]
 }
 
-# === G4 — fakechat + python steps stay NON-FATAL (warn-and-continue) ==================
+# === fakechat + python steps stay NON-FATAL (warn-and-continue) =======================
 
 @test "static: the boxed fakechat + python steps are non-fatal (|| true, never bail)" {
   grep -qF '_preflight_fakechat_boxed || true' "${LAUNCHER}" "${GA}"/lib/ga-tui-*.sh
@@ -939,7 +939,7 @@ extract_launcher_fn() {
   [[ "${output}" -eq 0 ]]
 }
 
-# === STEP 1 — run_step pins the CAPTURED exec's stdin to /dev/null (P1 install-stall) ====
+# === run_step pins the CAPTURED exec's stdin to /dev/null =============================
 
 @test "static: run_step redirects the captured exec stdin from /dev/null in BOTH branches" {
   local body
@@ -954,7 +954,7 @@ extract_launcher_fn() {
   [[ "${body}" != *'{ "$@" 2>"${STEP_LOG}"; }'* ]]
 }
 
-# === STEP 2 — ga_pg_wait_ready: bounded live-server poll after an attempted start ========
+# === ga_pg_wait_ready: bounded live-server poll after an attempted start ==============
 
 @test "ga_pg_wait_ready is defined + bounded (hard WALL-CLOCK ceiling, no unbounded until-loop)" {
   declare -F ga_pg_wait_ready || return 1
@@ -962,7 +962,7 @@ extract_launcher_fn() {
   body="$(declare -f ga_pg_wait_ready)"
   # a HARD WALL-CLOCK ceiling gates the loop (SECONDS-delta, env-overridable seam) — the mandatory
   # bound against a NEW infinite-hang path, anchored to real elapsed time so per-poll probe cost cannot
-  # drift it past ~ceiling (finding #3: an iteration count drifted to ~3N s worst case).
+  # drift it past ~ceiling (an iteration count can reach ~3N s).
   [[ "${body}" == *'ceiling="${GA_PG_WAIT_TIMEOUT_SECS:-15}"'* ]] || return 1
   [[ "${body}" == *'started="${SECONDS}"'* ]] || return 1
   [[ "${body}" == *'"$((SECONDS - started))" -lt "${ceiling}"'* ]] || return 1
@@ -996,7 +996,7 @@ extract_launcher_fn() {
   chmod +x "${stub}/pg_isready" "${stub}/psql"
   # a 1s WALL-CLOCK ceiling (env seam) with the REAL `sleep 1` poll → the SECONDS-delta trips after ~1s.
   # NOT a no-op sleep stub: wall-anchoring needs real elapsed time (a stubbed sleep would busy-spin the
-  # full ceiling), which is exactly the iteration-vs-wall-clock distinction finding #3 fixes.
+  # full ceiling).
   PG_SOCKET="/tmp"
   local rc=0
   GA_PG_WAIT_TIMEOUT_SECS=1 PATH="${stub}:${PATH}" ga_pg_wait_ready || rc=$?
@@ -1021,7 +1021,7 @@ extract_launcher_fn() {
   [[ -n "${start_ln}" && -n "${wait_ln}" && "${start_ln}" -lt "${wait_ln}" ]]
 }
 
-# === STEP 3 — role-create RUN-site gate `!= present`; COUNT stays conservative `== absent` =
+# === role-create RUN-site gate `!= present`; COUNT stays conservative `== absent` =====
 
 @test "static: both role-create RUN-sites gate on != present (post-readiness idempotent)" {
   local scroll boxed
@@ -1071,7 +1071,7 @@ extract_launcher_fn() {
     && [[ "${STEP_TOTAL}" -eq 0 ]]
 }
 
-# === STEP 4 — version-agnostic keg-inject (brew-keg-first, not stale-psql-first) =========
+# === version-agnostic keg-inject (brew-keg-first, not stale-psql-first) ===============
 
 @test "ga_pg_keg_major prefers the highest brew keg, IGNORING a stale lower-major psql on PATH" {
   local stub="${SANDBOX}/bin"
@@ -1154,10 +1154,10 @@ extract_launcher_fn() {
   [[ "${body}" == *'sleep 2'* ]] || return 1
   [[ "${body}" == *'ceiling="${GA_PLUGIN_INSTALL_TIMEOUT_SECS:-120}"'* ]] || return 1
   [[ "${body}" == *'"$((SECONDS - started))" -lt "${ceiling}"'* ]] || return 1
-  # the OLD iteration counter is GONE (wall-anchored, finding #3).
+  # no iteration counter: the bound is wall-anchored.
   [[ "${body}" != *'waited='* ]] || return 1
   # reap on BOTH success and timeout: a plain SIGTERM, THEN an escalation to the uncatchable SIGKILL
-  # (stop_step_spinner idiom) so a TERM-ignoring claude cannot leave `wait` hung (finding #0), then reap.
+  # (stop_step_spinner idiom) so a TERM-ignoring claude cannot leave `wait` hung, then reap.
   [[ "$(grep -c 'kill "${pid}" 2>/dev/null || true' <<<"${body}")" -eq 2 ]] || return 1
   [[ "$(grep -c 'kill -0 "${pid}" 2>/dev/null && kill -KILL "${pid}" 2>/dev/null || true' <<<"${body}")" -eq 2 ]] || return 1
   [[ "$(grep -c 'wait "${pid}" 2>/dev/null || true' <<<"${body}")" -eq 2 ]] || return 1
@@ -1223,8 +1223,8 @@ print_sentinel_owners() {
 }
 
 @test "hang-guard(body): ga_marketplace_add mirrors the wall-clock ceiling + SIGTERM→SIGKILL escalation reap" {
-  # ga_marketplace_add is the co-located sibling the finding names alongside ga_fakechat_install; assert
-  # the SAME hardening applied (wall-clock bound + uncatchable-SIGKILL escalation, both success + timeout).
+  # ga_marketplace_add is the co-located sibling of ga_fakechat_install; assert the SAME hardening
+  # (wall-clock bound + uncatchable-SIGKILL escalation, both success + timeout).
   local body
   body="$(awk '/^ga_marketplace_add\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${DEPS_SH}")"
   [[ -n "${body}" ]] || return 1
@@ -1256,7 +1256,7 @@ print_sentinel_owners() {
     || { echo "steps=${STEPS} ran=${RAN}"; return 1; }
 }
 
-# === R1 — PostgreSQL @18 fresh pin + initdb fallback (uninitialized data dir) ============
+# === PostgreSQL @18 fresh pin + initdb fallback (uninitialized data dir) ==============
 
 @test "postgresql@18 is the fresh-install missing-set pin (absent PG), never @17" {
   ga_detect_postgres() { printf 'absent\n'; }
@@ -1357,7 +1357,7 @@ print_sentinel_owners() {
   grep -qx 'unix_socket_permissions = 0700' "${PGSTUB_PREFIX}/var/postgresql@18/postgresql.conf"
 }
 
-# === R3 — foreign/broken postgres UTC-rejection detect ==================================
+# === foreign/broken postgres UTC-rejection detect =====================================
 
 @test "ga_detect_postgres_utc is 'broken' when the server rejects SET timezone='UTC'" {
   local stub="${SANDBOX}/bin"; mkdir -p "${stub}"
@@ -1665,7 +1665,7 @@ SH
   [ "${status}" -eq 0 ] && [ "${output}" = "present" ]
 }
 
-# === WATCHDOG — auth-probe ceiling is GENUINELY HARD via the uncatchable SIGKILL (finding #0) =========
+# === WATCHDOG — auth-probe ceiling is GENUINELY HARD via the uncatchable SIGKILL ======
 #
 # The auth-status corroboration probe is bounded by a background WATCHDOG (no macOS `timeout`). The bug:
 # the watchdog sent a bare SIGTERM while the comment promised SIGKILL — a probe that TRAPS/IGNORES SIGTERM
@@ -1677,7 +1677,7 @@ SH
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
   # a claude whose 'auth status' IGNORES SIGTERM then hangs — ONLY SIGKILL can end it. A watchdog that
-  # sent mere SIGTERM (the finding-#0 bug) would never reap it → the blocking `wait` hangs forever, and
+  # sent mere SIGTERM would never reap it → the blocking `wait` hangs forever, and
   # the OUTER poll+kill bound below catches that as bounded=0 (fail-before). The SIGKILL fix reaps it fast.
   # The hang is a SINGLE process blocking on the writer-less FIFO open (NOT a forked `sleep`), so SIGKILL
   # leaves ZERO orphan to hold the bats harness fd — a `trap+sleep` stub would orphan its sleep child.
@@ -1737,7 +1737,7 @@ SH
   [[ "$(cat "${out}")" == "absent" ]] || return 1 # bounded probe → unauthenticated verdict
 }
 
-# === T6 — install.sh pre-bundle de-dependency: preflight + manifest-parser fallback =========
+# === install.sh needs no gh and no jq: preflight + manifest-parser fallback ===========
 # The one-line bootstrap must pass preflight on a STOCK Mac (tar/curl/shasum ship with the
 # OS; no gh, no jq) — the manifest parse falls back to a RUNNABLE python3, where runnability
 # is a NON-INTERACTIVE probe (the Apple /usr/bin/python3 CLT shim pops a GUI dialog, so it is
@@ -1748,7 +1748,7 @@ SH
 INSTALL_SH_T6="${GA}/install.sh"
 
 # install.sh is a REPO-ONLY bootstrap (deliberately not a manifest bundle member), so a
-# consumer install has no T6 target — skip there; in the repo T6 still runs in full.
+# consumer install has nothing to test here — skip there; in the repo these rows run in full.
 t6_require_install_sh() {
   [[ -f "${INSTALL_SH_T6}" ]] || skip "install.sh absent (consumer install — repo-only bootstrap)"
 }
@@ -1796,8 +1796,8 @@ t6_extract_fn() {
 
 @test "static: zero gh invocations remain in install.sh AND scripts/update.sh" {
   t6_require_install_sh
-  # comment-stripped scan: any non-comment gh invocation is a regression of the
-  # D2-R1 de-dependency (unauthenticated curl is the ONLY fetch path).
+  # comment-stripped scan: any non-comment gh invocation is a regression
+  # (unauthenticated curl is the ONLY fetch path).
   run bash -c "sed 's/#.*//' '${INSTALL_SH_T6}' '${GA}/scripts/update.sh' | grep -nE '(^|[^a-zA-Z0-9_./-])gh[[:space:]]+(release|api|auth)'"
   [[ "${status}" -ne 0 ]] || return 1
   ! grep -qE '^[[:space:]]*(require_tool|update_require_tools)[[:space:]].*\bgh\b' \
