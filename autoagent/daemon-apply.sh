@@ -531,7 +531,8 @@ DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
 # Interpreter for the daemon_cycle.py and status-backfill starts below, which import psycopg: the
 # one the cycle driver that starts this script runs the same module under (ga_autoagent_python_bin
 # in scripts/lib/ga-python.sh: AUTOAGENT_PYTHON_BIN when set, else the install's pinned environment
-# when it has one, else python3). The standard-library starts in this file keep their own python3.
+# when it has one, else python3). Every other start in this file is standard library only and runs
+# under python3, the gate files (diff_shape.py, landing_zone_guard.py) in every form included.
 # The resolver ships with every install; readability checked first so its absence is a named line,
 # not a bare failed source.
 if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
@@ -1886,7 +1887,7 @@ diff_shape_violation() {
     local diff_file="$2"
     local reason rc=0
     # the helper's stderr stays on the log; its exit is read below
-    reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
+    reason="$(python3 "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         return 0
     fi
@@ -2006,7 +2007,7 @@ apply_diff() {
         # existing needs_regen route.
         local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
         local pin_reason pin_rc=0
-        pin_reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}" \
+        pin_reason="$(python3 "${DIFF_SHAPE_PY}" pin "${expected_path}" \
             "${GIT_ROOT}" "${GIT_PATHSPEC%/}" "${tmp}")" || pin_rc=$?
         if [[ "${pin_rc}" -ne 0 ]]; then
             if [[ "${pin_rc}" -ne 1 || -z "${pin_reason}" ]]; then

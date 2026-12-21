@@ -15,6 +15,7 @@ Run: python3 -m unittest autoagent.test.test_diff_shape_gate
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,7 @@ _GATE_FILE = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "diff_shape.py"
 
 def _apply_script_gate(
     target: str, diff_file: Path, cwd: Path, *, gate_file: Path = _GATE_FILE,
-    interpreter: str = sys.executable, env: dict[str, str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the apply script's own diff_shape_violation, cut out so its preconditions never run."""
     text = _APPLY_SCRIPT.read_text(encoding="utf-8")
@@ -67,7 +68,7 @@ def _apply_script_gate(
         ["bash", "-c", f'set -uo pipefail\n{func}\ndiff_shape_violation "$1" "$2"', "_",
          target, str(diff_file)],
         capture_output=True, text=True, check=False, cwd=cwd,
-        env={**(env or os.environ), "PKG_PYTHON": interpreter, "DIFF_SHAPE_PY": str(gate_file)},
+        env={**(env or os.environ), "DIFF_SHAPE_PY": str(gate_file)},
     )
 
 
@@ -234,9 +235,12 @@ class DiffShapeGateTest(unittest.TestCase):
         crashing.write_text("raise SystemExit(3)\n", encoding="utf-8")
         silent = tmp / "silent.py"
         silent.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        no_python = tmp / "no-python"
+        no_python.mkdir()
+        (no_python / "bash").symlink_to(shutil.which("bash") or "/bin/bash")
         cases = {
             "the gate file is missing": {"gate_file": tmp / "absent.py"},
-            "the interpreter is missing": {"interpreter": str(tmp / "no-python")},
+            "the interpreter is missing": {"env": {**os.environ, "PATH": str(no_python)}},
             "the gate ends with another status": {"gate_file": crashing},
             "the gate reports a violation with no reason": {"gate_file": silent},
         }

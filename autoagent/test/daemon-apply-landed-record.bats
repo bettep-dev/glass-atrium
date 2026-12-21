@@ -346,6 +346,27 @@ has_abort_row() {
   [[ "$(cat "${PG}/insert/mid")" == "$(applied_field model_id)" ]] || return 1
 }
 
+# Only daemon_cycle.py needs the packages: a gate file started under the package interpreter would be
+# one module under two interpreters in one apply.
+@test "an apply starts the package interpreter for daemon_cycle.py alone, and the gate files under python3" {
+  local wrapper="${WORK}/package-python" starts="${WORK}/package-python-starts"
+  cat >"${wrapper}" <<WRAP
+#!/usr/bin/env bash
+printf '%s\n' "\${1##*/}" >>'${starts}'
+exec python3 "\$@"
+WRAP
+  chmod +x "${wrapper}"
+  AUTOAGENT_PYTHON_BIN="${wrapper}" run_apply offset_diff --proposal-id "${ROW_ID}" --actor monitor-user
+  [[ "${status}" -eq 0 ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+  [[ "$(sort -u "${starts}")" == "${SEAM##*/}" ]] || {
+    echo "the package interpreter started: $(sort -u "${starts}")"
+    return 1
+  }
+}
+
 @test "the record statement carries no value: every value reaches psql as a -v binding" {
   run_graduation offset_diff --proposal-id "${ROW_ID}"
   [[ "${status}" -eq 0 ]] || {
