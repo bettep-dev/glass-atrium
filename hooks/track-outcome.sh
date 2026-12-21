@@ -500,120 +500,74 @@ else:
     # explicit labels (subagent_stop_missing / agent_id_missing) for the attribution matrix.
     # Before labelling subagent_stop_missing, try agentType recovery from the .meta.json
     # sidecar co-located with transcript_path (CC keys it off session-root, not cwd).
-    def _read_agent_type(sidecar_path):
-        # On success → agentType str; on failure → (None, reason) so the caller can diag it.
-        try:
-            with open(sidecar_path, 'r', encoding='utf-8') as _f:
-                meta = json.load(_f)
-        except FileNotFoundError:
-            return (None, 'enoent')
-        except (OSError, IOError):
-            return (None, 'io_error')
-        except (ValueError, json.JSONDecodeError):
-            return (None, 'parse_error')
-        # Teammate-class spawns carry the EPHEMERAL instance name in agentType and the REGISTERED
-        # type in customAgentType → prefer the registered key. A normal subagent sidecar carries
-        # customAgentType with a null VALUE (the key is present), so the guard is the
-        # isinstance/non-empty test, never a key-presence test.
-        recovered = meta.get('customAgentType', '')
-        if not isinstance(recovered, str) or not recovered:
-            recovered = meta.get('agentType', '')
-        if not isinstance(recovered, str) or not recovered:
-            return (None, 'missing_field')
-        return (recovered, '')
-
-    _registry_cache = {}
-
-    def _registry_resolvable(name):
-        # Membership is a key lookup under the registry's agents object, never its root.
-        # Fail-OPEN: an absent/unreadable/malformed registry resolves True (validation skipped),
-        # so a registry outage never re-attributes, drops or degrades a row.
-        if 'agents' not in _registry_cache:
-            import os as _os
-            _path = _os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or _os.path.expanduser(
-                '~/.glass-atrium/agent-registry.json')
-            try:
-                with open(_path, 'r', encoding='utf-8') as _rf:
-                    _agents = json.load(_rf).get('agents')
-            except (OSError, IOError, ValueError):
-                _agents = None
-            _registry_cache['agents'] = _agents if isinstance(_agents, dict) else None
-        agents = _registry_cache['agents']
-        if agents is None:
-            return True
-        return bool(name) and name in agents
-
-    def recover_agent_type_from_sidecar(transcript_val, session_val, agent_id_val):
+    def _load_spawn_type():
+        # By file path (SPAWN_TYPE_LIB), as the transcript reader is loaded. None when it cannot
+        # load: the envelope's own type is then recorded as it is.
+        import importlib.util
         import os as _os
-        import glob as _glob
-        if not agent_id_val or (not transcript_val and not session_val):
-            diag('subagent_stop_missing fallback engaged (reason: hook_field_missing)')
+        owner_lib_path = _os.environ.get('SPAWN_TYPE_LIB', '')
+        try:
+            if not _os.path.isfile(owner_lib_path):
+                raise ImportError(f'no file at {owner_lib_path!r}')
+            spec = importlib.util.spec_from_file_location('spawn_type', owner_lib_path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+        except Exception as exc:  # any load fault is reported, never raised into the hook
+            diag(f'spawn type owner unavailable ({type(exc).__name__}: {exc}); envelope type kept')
             return None
-        filename = f'agent-{agent_id_val}.meta.json'
-        last_reason = 'enoent'
-        # (1) sidecar co-located with transcript_path
-        if transcript_val:
-            sidecar = _os.path.join(_os.path.dirname(transcript_val), filename)
-            recovered, reason = _read_agent_type(sidecar)
-            if recovered:
-                return recovered
-            last_reason = reason
-        # (2) bounded glob keyed by session_id+agent_id (cwd-independent).
-        # Two layouts: the flat subagents/ dir, plus the 4b workflow-nested
-        # location (subagents/workflows/wf_*/...) used by Dynamic-Workflow agents.
-        # The nested glob is currently latent (workflow SubagentStop carries
-        # agent_type), but hardens against a future workflow event that omits it.
-        if session_val:
-            patterns = (
-                _os.path.expanduser(
-                    f'~/.claude/projects/*/{session_val}/subagents/{filename}'
-                ),
-                _os.path.expanduser(
-                    f'~/.claude/projects/*/{session_val}/subagents/workflows/wf_*/{filename}'
-                ),
+
+    def _resolve_spawn_type(raw_type_val, agent_id_val):
+        # The registered type of this spawn, from lib/spawn_type.py — the one derivation the start
+        # hooks and the budget hook share. A teammate-class spawn carries its EPHEMERAL instance
+        # name in the envelope and the REGISTERED type in its sidecar's customAgentType; a sidecar
+        # value is used only when the registry lists it, so one unregistered name is never
+        # rewritten into another. An absent/unreadable/malformed registry checks nothing
+        # (fail-OPEN): the envelope type stands, and a registry outage never drops a row.
+        import os as _os
+        owner = _load_spawn_type()
+        if owner is None:
+            return raw_type_val
+        try:
+            found = owner.resolve(
+                raw_type_val, agent_id_val, d.get('session_id', ''), d.get('transcript_path', ''),
+                _os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
             )
-            for pattern in patterns:
-                for match in _glob.glob(pattern):
-                    recovered, reason = _read_agent_type(match)
-                    if recovered:
-                        return recovered
-                    last_reason = reason
-        diag(f'subagent_stop_missing fallback engaged (reason: {last_reason})')
-        return None
+        except Exception as exc:  # a fault in the owner never costs the row
+            diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); envelope type kept')
+            return raw_type_val
+        if found.source == 'envelope':
+            return found.agent_type
+        if found.reason == 'unregistered':
+            diag(f'sidecar recovery discarded (not registry-resolvable): {found.discarded}')
+        elif not found.agent_type:
+            diag(f'subagent_stop_missing fallback engaged (reason: {found.reason})')
+        if found.agent_type:
+            diag(f'agent_type recovered from sidecar: {found.agent_type}')
+        return found.agent_type
 
     raw_type = d.get('agent_type', '')
     raw_id = d.get('agent_id', '')
-    # Recovery trigger covers BOTH gaps: an absent envelope type AND a present-but-unregistered one
-    # (the teammate-class ephemeral instance name). Gated on the absent case alone, a teammate
-    # envelope never reached recovery and recorded its ephemeral name verbatim.
-    if raw_id and (not raw_type or not _registry_resolvable(raw_type)):
-        _recovered = recover_agent_type_from_sidecar(
-            d.get('transcript_path', ''),
-            d.get('session_id', ''),
-            raw_id,
-        )
-        if _recovered and not _registry_resolvable(_recovered):
-            # One unregistered name is never rewritten into another.
-            diag(f'sidecar recovery discarded (not registry-resolvable): {_recovered}')
-            _recovered = ''
-        if _recovered:
-            agent_type = _recovered
-            agent_id = raw_id
-            diag(f'agent_type recovered from sidecar: {_recovered}')
+    # The owner is asked for BOTH gaps: an absent envelope type AND a present-but-unregistered one
+    # (the teammate-class ephemeral instance name). A registry-listed envelope type comes back as
+    # it is, with no sidecar read.
+    if raw_id:
+        _resolved = _resolve_spawn_type(raw_type, raw_id)
+        if _resolved:
+            agent_type = _resolved
         elif raw_type:
-            # Failed recovery on a real, if unregistered, identity → keep the envelope value.
+            # No registered type for a real, if unregistered, identity → keep the envelope value.
             # The degraded-attribution label belongs to an ABSENT type only.
             agent_type = raw_type
-            agent_id = raw_id
         else:
             agent_type = 'subagent_stop_missing'
-            agent_id = raw_id
-    elif not raw_type and not raw_id:
+        agent_id = raw_id
+    elif not raw_type:
         agent_type = 'agent_id_missing'
         agent_id = 'agent_id_missing'
     else:
-        agent_type = raw_type or 'unknown'
-        agent_id = raw_id or 'unknown'
+        agent_type = raw_type
+        agent_id = 'unknown'
 session_id = d.get('session_id', 'unknown')
 cwd = d.get('cwd', '')
 msg = d.get('last_assistant_message', '') or ''
@@ -1494,8 +1448,10 @@ PYEOF
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
 # TRANSCRIPT_TAIL_LIB: the bounded newest-first transcript reader both python blocks load by path
 TRANSCRIPT_TAIL_LIB="${BASH_SOURCE%/*}/lib/transcript_tail.py"
+# SPAWN_TYPE_LIB: the one derivation of a spawn's registered agent type, loaded by path
+SPAWN_TYPE_LIB="${BASH_SOURCE%/*}/lib/spawn_type.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 -I -S "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" SPAWN_TYPE_LIB="${SPAWN_TYPE_LIB}" python3 -I -S "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {

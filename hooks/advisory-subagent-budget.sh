@@ -71,55 +71,25 @@ source "${BASH_SOURCE%/*}/hook-utils.sh"
 # The trap prints the collected notes once, on an exit-0 path only; the exit-2 brake keeps stderr alone.
 trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
 
-# recover_agent_type — resolve agent_type from the agent-<agent_id>.meta.json sidecar. Echoes
-# agentType on success, empty on ANY failure (null fallback, accepted).
+# recover_agent_type — the spawn's agent type for the overage row, asked of lib/spawn_type.py, the one
+# derivation the injector, the part slots and the recorder share: the registered type the spawn's
+# agent-<agent_id>.meta.json sidecar names (customAgentType first — a teammate's agentType is its
+# name), taken only when the registry lists it; else the spawn's own name. Echoes it, or nothing on
+# ANY failure (null fallback, accepted).
 # Args: $1=transcript_path $2=session_id $3=agent_key.
 recover_agent_type() {
-  local transcript_val="${1}" session_val="${2}" agent_key="${3}"
-  # Need agent_key AND at least one resolution anchor.
-  [[ -z "${agent_key}" ]] && return 0
-  [[ -z "${transcript_val}" && -z "${session_val}" ]] && return 0
-  local filename="agent-${agent_key}.meta.json"
-  local sidecar recovered
-
-  # (1) sidecar co-located with transcript_path's dirname.
-  if [[ -n "${transcript_val}" ]]; then
-    sidecar="$(dirname -- "${transcript_val}")/${filename}"
-    if [[ -f "${sidecar}" && -r "${sidecar}" ]]; then
-      recovered="$(jq -r '.agentType // empty' "${sidecar}" 2>/dev/null || true)"
-      if [[ -n "${recovered}" ]]; then
-        printf '%s\n' "${recovered}"
-        return 0
-      fi
-    fi
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" found=""
+  [[ -n "${3}" && -f "${owner}" ]] || return 0
+  # Four lines: verdict, registered type, own name, reason.
+  answer="$(python3 -I -S "${owner}" -- "" "${3}" "${2}" "${1}" 2>/dev/null || true)"
+  [[ "${answer}" == *$'\n'* ]] || return 0
+  rest="${answer#*$'\n'}"
+  found="${rest%%$'\n'*}"
+  if [[ -z "${found}" && "${rest}" == *$'\n'* ]]; then
+    rest="${rest#*$'\n'}"
+    found="${rest%%$'\n'*}"
   fi
-
-  # (2) bounded glob keyed by session_id + agent_id (cwd-independent), two layouts (flat subagents/ +
-  #     workflow-nested). agent_key is path-safe; the session_id glob segment is wildcard-bounded,
-  #     never interpolated raw into a traversal-capable position.
-  if [[ -n "${session_val}" ]]; then
-    local session_key match
-    session_key="$(hook_path_safe_key "${session_val}")"
-    if [[ -n "${session_key}" ]]; then
-      local -a patterns=(
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/${filename}"
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/workflows/wf_"*"/${filename}"
-      )
-      local pat
-      for pat in "${patterns[@]}"; do
-        # Glob expansion; nullglob-equivalent via the -f test inside the loop.
-        for match in ${pat}; do
-          if [[ -f "${match}" && -r "${match}" ]]; then
-            recovered="$(jq -r '.agentType // empty' "${match}" 2>/dev/null || true)"
-            if [[ -n "${recovered}" ]]; then
-              printf '%s\n' "${recovered}"
-              return 0
-            fi
-          fi
-        done
-      done
-    fi
-  fi
+  [[ -z "${found}" ]] || printf '%s\n' "${found}"
   return 0
 }
 
