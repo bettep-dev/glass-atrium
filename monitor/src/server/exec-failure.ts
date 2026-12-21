@@ -1,5 +1,5 @@
 // The one reader of a rejected promisified execFile: its exit code and what the child wrote.
-// Every route that shells out (restore, update, the agent lifecycle CLI) reads a failure here,
+// Every route that shells out (update, the agent lifecycle CLI) reads a failure here,
 // so a failed child is described by one rule whichever route ran it.
 
 export interface ExecFileFailure {

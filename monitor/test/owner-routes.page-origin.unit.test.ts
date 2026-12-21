@@ -6,9 +6,8 @@
 //   - each gated route · no fetch metadata and no Origin (a curl, a hook, an agent's shell) → 403 not_page_origin
 //   - each gated route · a cross-site fetch → 403 not_page_origin
 //   - approve · the page's same-origin signal passes the hook and reaches the handler (bad id → 400, nothing spawned)
-//   - restore · the page's same-origin signal passes the hook and reaches the handler (bad id → 400, nothing spawned)
 //   - the page-only document, proposal and outcome mutations (group, ungroup, reorder, bulk export, reject, close) · same refusals
-//   - the agent-called neighbours (outcome close-by-cid, document move-group) stay open to a header-less caller
+//   - the agent-called neighbour (outcome close-by-cid) stays open to a header-less caller
 //   - every live POST, PUT, PATCH and DELETE route · refuses a header-less caller as not from the page, or is named in OPEN_ROUTES
 //     with its reason; an OPEN_ROUTES entry that names no live route fails too, so a new route has to be put on one side
 //   - the same routes on an instance that holds a page session · the page's own headers with no session cookie → 403 owner_session
@@ -43,7 +42,6 @@ const GATED: ReadonlyArray<{ method: Method; url: string }> = [
   { method: "PATCH", url: "/api/clauded-docs/group/7/reorder" },
   { method: "POST", url: "/api/clauded-docs/html-export" },
   { method: "POST", url: "/api/improvement/4242/reject" },
-  { method: "POST", url: "/api/improvement/4242/restore" },
   { method: "PATCH", url: "/api/outcomes/4242/close" },
 ];
 
@@ -91,11 +89,6 @@ test("POST approve: the page's same-origin signal reaches the handler", async ()
   assert.equal(res.statusCode, 400);
 });
 
-test("POST restore: the page's same-origin signal reaches the handler", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/improvement/abc/restore", headers: { "sec-fetch-site": "same-origin" } });
-  assert.equal(res.statusCode, 400);
-});
-
 test("POST reject: the page's same-origin signal reaches the handler", async () => {
   const res = await app.inject({ method: "POST", url: "/api/improvement/abc/reject", headers: { "sec-fetch-site": "same-origin" } });
   assert.equal(res.statusCode, 400);
@@ -104,11 +97,6 @@ test("POST reject: the page's same-origin signal reaches the handler", async () 
 test("PATCH outcome close: the page's same-origin signal reaches the handler", async () => {
   const res = await app.inject({ method: "PATCH", url: "/api/outcomes/abc/close", headers: { "sec-fetch-site": "same-origin" } });
   assert.equal(res.statusCode, 400);
-});
-
-test("PATCH move-group: stays open to a header-less caller (agent route class)", async () => {
-  const res = await app.inject({ method: "PATCH", url: "/api/clauded-docs/abc/move-group", payload: {} });
-  assert.notEqual(res.statusCode, 403);
 });
 
 test("PATCH close-by-cid: stays open to a header-less caller (agent route class)", async () => {
@@ -127,7 +115,6 @@ const OPEN_ROUTES: ReadonlyArray<{ route: string; reason: string }> = [
   { route: "POST /api/clauded-docs", reason: "the reporter and planner agents create documents with curl" },
   { route: "PUT /api/clauded-docs/:id", reason: "the page and the agents both update documents (done transition, body rewrite)" },
   { route: "DELETE /api/clauded-docs/:id", reason: "the page and the orchestrator's managed-document deletion both call it" },
-  { route: "PATCH /api/clauded-docs/:id/move-group", reason: "route class agent; no caller found in the page, scripts or hooks, left open as before" },
   // hooks: they post with curl and send no fetch metadata
   { route: "PATCH /api/outcomes/close-by-cid", reason: "hooks/track-outcome.sh closes the open rows of one cid" },
   { route: "POST /api/telemetry/activation", reason: "hooks/telemetry-activation.sh posts activation rows" },

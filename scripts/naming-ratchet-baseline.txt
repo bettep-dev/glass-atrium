@@ -849,7 +849,6 @@ INCIDENT_HEADER // P0-1 — vendored ELK layout loader proof.
 INCIDENT_HEADER // P1-1 — the shared mermaid runtime config (public/mermaid-config.js), read as the
 INCIDENT_HEADER // P1-2 — the HTML export initializes from the SAME mermaid config file the viewer loads.
 INCIDENT_HEADER // P1-2 — what the HTML export actually draws, measured on its own output.
-INCIDENT_HEADER // P3-T5 — POST /api/improvement/:id/restore: the git-free recovery net wired to
 INCIDENT_HEADER // Regression test for FIX-RB1 — the confidence=null filter on /cross-analysis.
 INCIDENT_HEADER // Shared focus + colour-free state pins (plan 39859 S2): one focus token, no per-component rings, glyph+word dots.
 INCIDENT_HEADER // Shared heading + landmark pins (plan 39859 S1): page h1 = nav label, card titles = h2, named shell regions.
