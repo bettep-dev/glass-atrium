@@ -196,7 +196,7 @@ _get_caller_env() {
     }
     /^runs:/ { in_runs = 1 }
     !in_runs && /^  [a-z]/ { input = key }
-    !in_runs && key == "default" { given[input] = (input in given) ? given[input] : get_value($0) }
+    !in_runs && key == "default" && !(input in given) { given[input] = get_value($0) }
     $1 == "run:" { exit }
     in_runs && NF > 1 && (key ~ /^[A-Z_]+$/ || key == "working-directory") {
       value = get_value($0)
@@ -265,9 +265,9 @@ _get_input_default() {
 }
 
 @test "apt install retry: every CI step around it outlasts two attempts, their cleanup and the composite's own readiness loop" {
-  local step_name action step readiness step_env attempt grace lock_wait worst bounds uses minutes count
-  readiness=$(($(_get_input_default "${POSTGRES_YML}" retries) * $(_get_input_default "${POSTGRES_YML}" retry-interval)))
-  ((readiness > 0)) || {
+  local postgres_readiness step_name action step readiness step_env attempt grace lock_wait worst bounds uses minutes count
+  postgres_readiness=$(($(_get_input_default "${POSTGRES_YML}" retries) * $(_get_input_default "${POSTGRES_YML}" retry-interval)))
+  ((postgres_readiness > 0)) || {
     echo "the Postgres action declares no retries / retry-interval default"
     return 1
   }
@@ -286,7 +286,7 @@ _get_input_default() {
     while read -r uses minutes; do
       count=$((count + 1))
       [[ "${GA}/${uses#./}/action.yml" == "${action}" ]] || {
-        echo "${step_name} ${count} does not use the shared action: ${uses}"
+        echo "${step_name} ${count} uses ${uses}, not ${action}"
         return 1
       }
       ((minutes * 60 > worst)) || {
@@ -300,6 +300,6 @@ _get_input_default() {
     }
   done <<EOF
 Install Playwright chromium with system deps|${PLAYWRIGHT_YML}|playwright-install|0
-Set up peer-auth Postgres on /tmp socket|${POSTGRES_YML}|postgres-install|${readiness}
+Set up peer-auth Postgres on /tmp socket|${POSTGRES_YML}|postgres-install|${postgres_readiness}
 EOF
 }

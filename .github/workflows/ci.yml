@@ -461,8 +461,7 @@ jobs:
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
               # The Playwright install and the Postgres setup test-monitor and test-e2e run, and
-              # the retry action both call.
-              # Pinned by scripts/test/ci-change-filter-coverage.bats.
+              # the retry action both call. Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
               - '.github/actions/retry-apt-install/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
@@ -628,7 +627,6 @@ jobs:
       # One leg, before the bats step → same ordering reason as the absorption audit.
       # Change-conditional → skipped when detect-changes reports no bash change.
       # Selected files ↔ bash filter globs: all match; only the launcher is pinned (ci-change-filter-coverage.bats).
-      # Pinned shellcheck, gate-lint's own → a runner image bump cannot move what the SC2115 step finds.
       - name: Install pinned shellcheck for the SC2115 step
         if: matrix.root == 'scripts/test'
         uses: ./.github/actions/install-pinned-shellcheck
