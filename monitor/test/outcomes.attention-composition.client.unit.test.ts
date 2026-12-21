@@ -13,7 +13,6 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
 import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -109,21 +108,6 @@ interface RenderNode {
   children: unknown[];
 }
 
-async function transform(src: string, format: "iife" | "esm"): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format,
-  });
-  return built.outputFiles[0].text;
-}
-
 // Element trees stay inspectable — a render branch is asserted by the component it names.
 function createElementStub(type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): RenderNode {
   return { type, props, children };
@@ -155,7 +139,7 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   uiCtx.globalThis = uiCtx;
   vm.createContext(uiCtx);
-  vm.runInContext(await transform(UI_SRC, "iife"), uiCtx);
+  vm.runInContext(await transformClientScript(UI_SRC), uiCtx);
 
   const outCtx: Record<string, unknown> = {
     window: { UI: uiWindow.UI },

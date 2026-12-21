@@ -1215,7 +1215,18 @@ test("log integrity with no unreadable entry says so in plain words, never the r
   const messages = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.message));
   assert.deepEqual([...messages], ["No unreadable entries"]);
   const hints = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.hint));
-  assert.deepEqual([...hints], ["1 days analyzed in the last 30 days · 1,187 events total"]);
+  assert.deepEqual([...hints], ["1 day analyzed in the last 30 days · 1,187 events total"]);
+});
+
+test("the log-integrity hint counts two analyzed days in the plural", async () => {
+  const mod = await loadCostRender();
+  const state = ready({ rows: [
+    { event_date: "2026-01-08", error_count: 0, total_count: 400 },
+    { event_date: "2026-01-09", error_count: 0, total_count: 787 },
+  ] });
+  const tree = renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} });
+  const hints = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.hint));
+  assert.deepEqual([...hints], ["2 days analyzed in the last 30 days · 1,187 events total"]);
 });
 
 test("an average turn count drops a trailing .0", () => {
