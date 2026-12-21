@@ -76,7 +76,11 @@ describe("render harness · a screen written as an ES module", () => {
     const context = await loadScreenModule(writeScreen(MODULE_SCREEN), { window });
     const getTitle = context.getTitle as (count: number) => string;
 
-    assert.throws(() => getTitle(1), /getState\) is not a function/, "no model on window yet — the call fails where the name is used");
+    assert.throws(
+      () => getTitle(1),
+      { name: "TypeError", message: /getState/ },
+      "no model on window yet — the call fails where the name is used",
+    );
 
     window.HealthModel = { getState: (key: string) => `state:${key}` };
     assert.equal(getTitle(1), "1 rows · state:ok · r");

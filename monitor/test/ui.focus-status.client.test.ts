@@ -1,10 +1,11 @@
 // Shared focus + colour-free state pins (plan 39859 S2): one focus token, no per-component rings, glyph+word dots.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { getRootBlock, getTripletOrFail } from "./lib/css-source.js";
+import { listSourceFiles } from "./lib/jsx-source.js";
 import { contrastRatio } from "./lib/wcag-contrast.js";
 import { collectText, createEffectReact, createFakeDocument, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
@@ -14,12 +15,6 @@ const SRC = resolve(PUBLIC, "src");
 const TOKENS_CSS = readFileSync(resolve(PUBLIC, "styles/tokens.css"), "utf8");
 
 type Component = (props: Record<string, unknown>) => unknown;
-
-function getSourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? getSourceFiles(resolve(dir, e.name)) : /\.(jsx|css)$/.test(e.name) ? [resolve(dir, e.name)] : [],
-  );
-}
 
 test("the focus colour clears 3:1 against every surface it can sit on", () => {
   const tokens = getRootBlock(TOKENS_CSS);
@@ -32,7 +27,7 @@ test("the focus colour clears 3:1 against every surface it can sit on", () => {
 
 test("no component draws its own focus ring beside the shared one", () => {
   const offenders: string[] = [];
-  for (const file of getSourceFiles(PUBLIC)) {
+  for (const file of listSourceFiles(PUBLIC, [".jsx", ".css"])) {
     const text = readFileSync(file, "utf8");
     if (/focus-visible:ring/.test(text)) offenders.push(`${file}: tailwind focus ring`);
     for (const m of text.matchAll(/:focus(?:-visible|-within)?[^{}\n]*\{([^}]*)\}/g)) {
