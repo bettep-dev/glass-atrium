@@ -498,6 +498,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- The monitor's page loads DOMPurify 3.4.2, the version its server and tests
+  already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
+  The monitor never used the option that issue needs.
 - The installer takes Homebrew's install script from one fixed commit of the
   Homebrew/install repository, not from its moving `HEAD`, and runs it only
   when the download has the sha256 recorded for that commit. A different
