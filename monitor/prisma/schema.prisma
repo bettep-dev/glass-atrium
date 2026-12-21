@@ -385,7 +385,7 @@ model Outcome {
   correlationId     String?       @map("correlation_id") @db.VarChar(96)
   cid               String?       @db.VarChar(96)
   // attribution_source — provenance track-outcome.sh records: how it got the row's agent and content.
-  // Values allowed by CHECK outcomes_attribution_source_check:
+  // Values allowed by CHECK outcomes_attribution_source_check (NOT VALID → rows older than the constraint unchecked):
   //   - hook-input             : default — happy path
   //   - cron-derived           : known cron parent (e.g. autoagent-cron, wiki-daily-compile)
   //   - agent-id-missing       : Python label-clarification branch
