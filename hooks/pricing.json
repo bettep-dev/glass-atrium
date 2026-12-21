@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "_comment": "F3 self-refresh: the loader atomically replaces this WHOLE file with the own-repo copy when that copy's last_verified is strictly newer (bounded to today+1d). Manual local edits MUST bump last_verified — a newer repo copy overwrites uncommitted local edits by design. A SoT row wins over the litellm overlay permanently, so the four rows that deliberately break their family prefix are pinned here and only an operator edit can move them: claude-fable-5-2 and claude-opus-5-5, each priced on every field below the row a missing own row falls back to (the client's longest family prefix; on the server the family's highest-version row), claude-fable-5-1 at cache_read 0.25 against the claude-fable-5 family 1.0, and claude-haiku-5-5, priced on every field below its claude-haiku-4-5 family row. claude-haiku-5-5 carries the vendor's published rate for prompts up to 100,000 tokens (vendor pricing and model pages, read 2026-11-13; cache_creation is the 5-minute write rate): calc_cost prices summed turn tokens with no prompt-length tier, so a longer prompt, billed by the vendor at a higher tier, is under-priced here. claude-sonnet-5-5 equals its claude-sonnet-5 prefix on every field and keeps an own row for its known-model status. A row also flips its id unknown->is_known, so backfill-cost-events.py --reprice rewrites stored core.cost_events rows for it at this rate retroactively — claude-haiku-5-5 rows at the ≤100,000-token rate, whatever their prompt size (calc_cost keys on each row's event_date and none of these rows declares tiers); the last_verified bump re-stamps the WHOLE file, suppressing cost-tracker.sh's stale advisory for every row for stale_after_days after last_verified.",
-  "last_verified": "2026-11-13",
+  "_comment": "F3 self-refresh: the loader atomically replaces this WHOLE file with the own-repo copy when that copy's last_verified is strictly newer (bounded to today+1d). Manual local edits MUST bump last_verified — a newer repo copy overwrites uncommitted local edits by design. A SoT row wins over the litellm overlay permanently, so the six rows that deliberately break their family prefix are pinned here and only an operator edit can move them, each against the row a missing own row falls back to (the client's longest family prefix; on the server the family's highest-version row): claude-fable-5-2, priced on every field below both; claude-opus-5-6 and claude-opus-5-5, each priced on every field below the client's claude-opus-5 prefix and equal on every field to the other, its server fallback; claude-sonnet-5-6 at cache_read 0.1 against 0.2 on both the client's claude-sonnet-5 prefix and the server's claude-sonnet-5-5; claude-fable-5-1 at cache_read 0.25 against the claude-fable-5 family 1.0; and claude-haiku-5-5, priced on every field below its claude-haiku-4-5 family row. claude-haiku-5-5 carries the vendor's published rate for prompts up to 100,000 tokens (vendor pricing and model pages, read 2026-11-13; cache_creation is the 5-minute write rate): calc_cost prices summed turn tokens with no prompt-length tier, so a longer prompt, billed by the vendor at a higher tier, is under-priced here. claude-sonnet-5-5 equals its claude-sonnet-5 prefix on every field and keeps an own row for its known-model status. A row also flips its id unknown->is_known, so backfill-cost-events.py --reprice rewrites stored core.cost_events rows for it at this rate retroactively — claude-haiku-5-5 rows at the ≤100,000-token rate, whatever their prompt size (calc_cost keys on each row's event_date and none of these rows declares tiers); the last_verified bump re-stamps the WHOLE file, suppressing cost-tracker.sh's stale advisory for every row for stale_after_days after last_verified.",
+  "last_verified": "2026-12-22",
   "stale_after_days": 90,
   "currency": "USD",
   "unit": "per_mtok",
@@ -23,6 +23,7 @@
   "overlay_cache_path": "data/pricing-remote-overlay.json",
   "overlay_ttl_hours": 24,
   "models": {
+    "claude-opus-5-6":   {"input": 4.0,  "output": 20.0, "cache_read": 0.2, "cache_creation": 5.0},
     "claude-opus-5-5":   {"input": 4.0,  "output": 20.0, "cache_read": 0.2, "cache_creation": 5.0},
     "claude-opus-5":     {"input": 5.0,  "output": 25.0, "cache_read": 0.5, "cache_creation": 6.25},
     "claude-opus-4-8":   {"input": 5.0,  "output": 25.0, "cache_read": 0.5, "cache_creation": 6.25},
@@ -32,6 +33,7 @@
     "claude-fable-5-2":  {"input": 8.0,  "output": 40.0, "cache_read": 0.2, "cache_creation": 10.0},
     "claude-fable-5-1":  {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_creation": 12.5},
     "claude-fable-5":    {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_creation": 12.5},
+    "claude-sonnet-5-6": {"input": 2.0,  "output": 10.0, "cache_read": 0.1, "cache_creation": 2.5},
     "claude-sonnet-5-5": {"input": 2.0,  "output": 10.0, "cache_read": 0.2, "cache_creation": 2.5},
     "claude-sonnet-5":   {"input": 2.0,  "output": 10.0, "cache_read": 0.2, "cache_creation": 2.5},
     "claude-sonnet-4-6": {"input": 3.0,  "output": 15.0, "cache_read": 0.3, "cache_creation": 3.75},

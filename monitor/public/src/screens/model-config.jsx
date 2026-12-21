@@ -40,13 +40,15 @@ const CUSTOM_OPTION_MC = "__custom__";
 
 // 모델별 1줄 역량 설명 — radio-card 옵션 보조 라벨 (T-MDL-3). GET 응답에 없는 표시 파생값이라 UI 상수.
 const MODEL_CAP_MC = {
-	"claude-opus-5-5": "Latest Opus — agentic coding, long-horizon work",
+	"claude-opus-5-6": "Latest Opus — agentic coding, long-horizon work",
+	"claude-opus-5-5": "Prior Opus — agentic coding, superseded by 5.6",
 	"claude-opus-5": "Prior Opus — agentic coding, superseded by 5.5",
 	"claude-fable-5-2": "Latest Fable — highest capability, deep reasoning, long-horizon agents",
 	"claude-fable-5-1": "Prior Fable — deep reasoning, superseded by 5.2",
 	"claude-fable-5": "Prior Fable — deep reasoning, superseded by 5.1",
 	"claude-opus-4-8": "Strong default — implementation, review, design",
-	"claude-sonnet-5-5": "Latest Sonnet — balanced speed/cost",
+	"claude-sonnet-5-6": "Latest Sonnet — balanced speed/cost",
+	"claude-sonnet-5-5": "Prior Sonnet — balanced speed/cost, superseded by 5.6",
 	"claude-sonnet-5": "Prior Sonnet — balanced speed/cost, superseded by 5.5",
 	"claude-sonnet-4-6": "Balanced — fast turnaround on mid-complexity work",
 	"claude-haiku-4-5": "Fastest / cheapest — simple, repetitive file ops",
