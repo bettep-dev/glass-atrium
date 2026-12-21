@@ -64,3 +64,42 @@ test("the screen's own rule holds the container's containment over any rescoped 
   // (0,2,0) !important beats the rescoped `body {}` → `.doc-body-isolation {}` (0,1,0), !important or not
   assert.match(css, /\.doc-fs-body-inner > \.doc-body-isolation \{[^}]*contain: layout !important/);
 });
+
+// The scoper's reading of a document's own CSS, as text: every rule it passes on starts under the container's class.
+const scope = async (css: string): Promise<string> => {
+  const screen = await loadScreenModule(DOCS_SRC, getScreenGlobals());
+  return (screen.scopeCssRulesCD as (source: string, scopeClass: string) => string)(css, "S");
+};
+const flat = (css: string): string => css.replace(/\s+/g, " ").trim();
+
+const SCOPED_ROWS = [
+  { name: "the body and a plain selector list", css: "body { margin: 0 } p, h1 > a { color: red }", out: ".S { margin: 0 } .S p, .S h1 > a { color: red }" },
+  { name: "the root written as html and as :root", css: "html { a: b } :root { --x: 1 } body p { c: d }", out: ".S { a: b } .S { --x: 1 } .S p { c: d }" },
+  { name: "the rules inside a media query", css: "@media (min-width: 600px) { p { color: red } }", out: "@media (min-width: 600px) { .S p { color: red } }" },
+  { name: "keyframes, kept as written", css: "@keyframes spin { from { opacity: 0 } to { opacity: 1 } }", out: "@keyframes spin { from { opacity: 0 } to { opacity: 1 } }" },
+  { name: "a comma inside a pseudo-class is not a list comma", css: "x:is(a, b), y { c: d }", out: ".S x:is(a, b), .S y { c: d }" },
+  { name: "an escaped class name and a brace inside a string", css: '.md\\:flex { display: flex } a[x="}"] { color: red }', out: '.S .md\\:flex { display: flex } .S a[x="}"] { color: red }' },
+  { name: "a comment that holds a brace", css: "/* c { */ b { c: d }", out: ".S b { c: d }" },
+  { name: "a bare url() that holds a brace", css: "p { background: url(a{b); } q { r: s }", out: ".S p { background: url(a{b); } .S q { r: s }" },
+  // the name spells url through an escape, so its ')' ends it and the rule after the block is a rule of its own
+  { name: "a url() whose name is written with an escape", css: "p { background: u\\72l(a{b); } * { display: none } ) }", out: ".S p { background: u\\72l(a{b); } .S * { display: none }" },
+  // a dimension and a bracket: the bracket holds the brace and all up to its ')', so this is one rule
+  { name: "a number's unit that spells url is no url()", css: "p { width: 1url({); } q { r: s } ) }", out: ".S p { width: 1url({); } q { r: s } ) }" },
+  // what the scanner cannot close, or cannot read as a rule, is dropped
+  { name: "a rule whose block never closes", css: ".shell { display: none", out: "" },
+  { name: "a media query whose block never closes", css: "@media all { .shell { display: none }", out: "" },
+  { name: "a stray closing brace before a rule", css: "} p { color: red }", out: ".S p { color: red }" },
+  { name: "text no block follows", css: "p { color: red } .shell", out: ".S p { color: red }" },
+  { name: "a string a line feed cuts, which swallows the rest", css: 'p { content: "a\nb" } q { r: s }', out: "" },
+];
+
+for (const row of SCOPED_ROWS) {
+  test(`document CSS is scoped: ${row.name}`, async () => {
+    assert.equal(flat(await scope(row.css)), row.out);
+  });
+}
+
+test("a stray closing brace does not stall the scanner", async () => {
+  const css = `${"} ".repeat(2000)}p { color: red }`;
+  assert.equal(flat(await scope(css)), ".S p { color: red }");
+});
