@@ -1050,7 +1050,7 @@ class AaSandboxDefaultTest(_AaFixture):
         (self.canary_dir / "stray.json").write_text("{}", encoding="utf-8")
         connect = mock.Mock(wraps=self.ledger.connect)
         with (
-            mock.patch.object(dc, "_INSTALL_ROOT", install_root),
+            mock.patch.object(dc.install_tree, "_INSTALL_ROOT", install_root),
             mock.patch.object(dc.pg_access, "_pg_connect", connect),
             contextlib.redirect_stderr(io.StringIO()),
         ):
