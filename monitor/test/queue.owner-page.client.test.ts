@@ -3792,7 +3792,7 @@ describe("desk keys", () => {
   test("the list head's card has no info control", () => {
     const tree = render("QueueListQ", { queue: withList(buildQueue().queue, [decision]) });
     const [card] = findNodes(tree, (node) => node.props?.atom === "Card");
-    assert.deepEqual([card?.props.info, card?.props.infoLabel, card?.props.infoTitle], [undefined, undefined, undefined]);
+    assert.deepEqual([card?.props.info, card?.props.infoLabel], [undefined, undefined]);
   });
 });
 

@@ -988,11 +988,10 @@ let cardTitleSeq = 0;
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
  * @param info - long explanation moved off the card; opens in the detail drawer
  * @param infoLabel - trigger name and drawer title
- * @param infoTitle - the trigger's tooltip; unset → no tooltip
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, infoTitle, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
   const titleIdRef = useRef(null);
   if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
 
@@ -1003,18 +1002,18 @@ function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, info
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} title={infoTitle} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
-// ⓘ trigger: a real button (click + keyboard), named by `label`, described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, title, describedBy, children }) {
+// ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
+function CardInfo({ label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={label} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
       <Icon name="info" size={16} />
     </button>
@@ -1041,11 +1040,11 @@ function getSlotRows(items, size = 'M') {
  * @param bar - filter bar or toolbar between the head and the body
  * @param foot - "Show all N" / "Other" / one footnote
  */
-function Card({ size, title, sub, mark, info, infoLabel, infoTitle, right, bar, foot, isFlush = false, children, className = '' }) {
+function Card({ size, title, sub, mark, info, infoLabel, right, bar, foot, isFlush = false, children, className = '' }) {
   const sizeClass = CARD_SLOTS[size] ? `card--${size.toLowerCase()}` : '';
 
   return <div className={`card ${sizeClass} ${className}`.replace(/\s+/g, ' ').trim()}>
-    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} infoTitle={infoTitle} right={right} />}
+    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} right={right} />}
     {bar && <div className="card-bar">{bar}</div>}
     <div className={`card-body ${isFlush ? 'flush' : ''}`.trim()}>{children}</div>
     {foot && <div className="card-foot">{foot}</div>}

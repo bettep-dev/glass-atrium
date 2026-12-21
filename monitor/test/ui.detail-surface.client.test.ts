@@ -132,7 +132,7 @@ describe("DetailSurface chrome", () => {
         assert.deepEqual(classesOf(info), ["btn", "ghost", "sm", "icon"]);
         assert.deepEqual(
           [info.props.type, info.props["aria-haspopup"], info.props["aria-expanded"], info.props.title],
-          ["button", "dialog", false, undefined],
+          ["button", "dialog", false, "How this is counted"],
         );
         assert.deepEqual(findNodes(info, (n) => n.type === "Icon").map((n) => [n.props.name, n.props.size]), [["info", 16]]);
 
