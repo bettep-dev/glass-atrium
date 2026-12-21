@@ -75,7 +75,6 @@ import {
 } from "../clauded-docs/stages.js";
 import {
   type FolderLinkRow,
-  type GroupMemberRow,
   type SingleMemberRow,
   type UpdatedOrderRow,
   assignDisplayOrder,
@@ -84,7 +83,6 @@ import {
   findGroupMembers,
   findSingleMemberGroups,
   getSourceFolderIds,
-  loadFolderLinks,
   loadFolderLinksOfPair,
   loadGroupMemberIds,
   moveToFolder,
@@ -2886,7 +2884,7 @@ async function handleGroupCreate(
 
   const prisma = getPrisma();
   const memberIdBigints = memberIds.map((id) => BigInt(id));
-  let members: GroupMemberRow[];
+  let members: FolderLinkRow[];
   try {
     members = await findGroupMembers(prisma, memberIdBigints);
   } catch (error) {
@@ -2951,7 +2949,7 @@ async function handleUngroup(
   let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await loadFolderLinks(prisma, memberIdBigints);
+    sourceRows = await findGroupMembers(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
