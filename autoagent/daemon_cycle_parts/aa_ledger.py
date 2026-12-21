@@ -4,7 +4,9 @@ spool closes in a window, and the row writes (the start, the restart, the instru
 effects of one A/A, and the one writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
 write fault is one WARN line and None.
 
-daemon_cycle.py imports the names it calls from here. This part reads the two
+daemon_cycle.py imports the names it calls from here, except the latest start,
+which it reads as an attribute of this module at call time (`aa_ledger._read_latest_aa_start()`),
+so a test replaces it here and that one patch reaches every caller. This part reads the two
 PG helper modules through `pg_access`, by attribute and at call time, the way daemon_cycle.py
 does: a test's patch of `daemon_cycle.pg_access.X` reaches these functions too. So daemon_cycle.py
 imports this part after `pg_access`, below its sys.path pins. Like spawn_reads.py, it imports
