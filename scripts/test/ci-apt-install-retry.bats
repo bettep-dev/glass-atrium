@@ -67,7 +67,7 @@ case "$(cut -d, -f"${attempt}" <<<"${INSTALL_PLAN:?}")" in
   ok) exit 0 ;;
   hang) exec sleep 20 ;;
   hang-holding-lock)
-    bash -c 'trap "sleep 2; exit 0" TERM; echo $$ >"${STATE}/tree-holder.pid"; while :; do sleep 0.2; done' \
+    bash -c 'trap "sleep 2; exit 0" TERM; echo $$ >"${STATE}/tree-holder.pid"; for ((i = 0; i < 100; i++)); do sleep 0.2; done' \
       >/dev/null 2>&1 &
     exec sleep 20
     ;;
