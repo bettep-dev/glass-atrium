@@ -35,8 +35,11 @@
 # The owner-trust and owner-approval rows also read a name written with quotes or backslashes inside it (the text is
 # matched a second time with those characters removed) and a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
-# carries such a file inside a directory are not read. These three files are checked again where
-# they are used (owner, mode and shape of the file), and nothing here makes them unwritable.
+# carries such a file inside a directory are not read, and nothing here makes the three files
+# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
+# reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
+# authoritative check.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
