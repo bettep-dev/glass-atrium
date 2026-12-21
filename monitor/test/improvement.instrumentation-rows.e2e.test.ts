@@ -397,6 +397,7 @@ interface EmptyCardReading {
   titleLeft: number;
   height: number;
   expectedHeight: number;
+  inset: number;
   state: {
     title: { left: number; lineCount: number };
     pad: { top: number; bottom: number };
@@ -404,7 +405,7 @@ interface EmptyCardReading {
 }
 
 // each empty card: the left edges of the card title and of the empty state's title, the card's height against head + its one
-// empty state, each of the state's two pads against the card inset, and how many lines the empty state's title takes
+// empty state, the card inset and the state's two pads, and how many lines the empty state's title takes
 function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretchedEmptyCount: number }> {
   return page.evaluate(() => {
     const root = document.querySelector("#improvement-instrumentation")!;
@@ -417,7 +418,6 @@ function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretc
         const stateTitle = state.querySelector<HTMLElement>(".placeholder-title")!;
         const stateTitleBox = stateTitle.getBoundingClientRect();
         const cardStyle = getComputedStyle(card);
-        const pad = parseFloat(cardStyle.getPropertyValue("--card-pad"));
         const borders = parseFloat(cardStyle.borderTopWidth) + parseFloat(cardStyle.borderBottomWidth);
         const head = card.querySelector<HTMLElement>(".card-head")!.getBoundingClientRect().height;
         return {
@@ -425,12 +425,13 @@ function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretc
           titleLeft: card.querySelector<HTMLElement>(".card-title")!.getBoundingClientRect().left,
           height: card.getBoundingClientRect().height,
           expectedHeight: borders + head + state.getBoundingClientRect().height,
+          inset: parseFloat(cardStyle.getPropertyValue("--card-pad")),
           state: {
             title: {
               left: stateTitleBox.left,
               lineCount: Math.round(stateTitleBox.height / parseFloat(getComputedStyle(stateTitle).lineHeight)),
             },
-            pad: { top: parseFloat(stateStyle.paddingTop) - pad, bottom: parseFloat(stateStyle.paddingBottom) - pad },
+            pad: { top: parseFloat(stateStyle.paddingTop), bottom: parseFloat(stateStyle.paddingBottom) },
           },
         };
       }),
@@ -449,7 +450,7 @@ for (const width of [1440, 1920]) {
       for (const card of cards) {
         assert.ok(Math.abs(card.state.title.left - card.titleLeft) <= 1, `${width}px: the empty state's title in "${card.title}" opens at ${card.state.title.left}, the card title at ${card.titleLeft}`);
         assert.ok(Math.abs(card.height - card.expectedHeight) <= 1, `${width}px: "${card.title}" is ${card.height} tall, head and one empty state make ${card.expectedHeight}`);
-        assert.deepEqual(card.state.pad, { top: 0, bottom: 0 }, `${width}px: "${card.title}" pads its empty state by the card inset, above and below`);
+        assert.deepEqual(card.state.pad, { top: card.inset, bottom: card.inset }, `${width}px: "${card.title}" pads its empty state by the card inset, above and below`);
         assert.equal(card.state.title.lineCount, 1, `${width}px: the empty state's title in "${card.title}" takes ${card.state.title.lineCount} lines`);
       }
     }, EMPTY_SUGGESTIONS, {});
