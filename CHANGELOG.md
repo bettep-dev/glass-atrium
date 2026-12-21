@@ -629,6 +629,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   key before it lands that trial's proposal, and lands only the diff, canary
   text and target the trial sealed. A call whose trial rows do not verify, or
   were sealed for another proposal, is refused (exit 29) with nothing applied.
+  The key is the one of the data root the call runs under, so this refuses rows
+  rewritten or forged without that key; it is not a boundary against a process
+  that runs as the owner and chooses the script's environment.
 - The installer's and the doctor's Python probes (can python3 build an
   environment, do the pinned packages import, which versions are installed) no
   longer read a module file or a package record from the directory they are

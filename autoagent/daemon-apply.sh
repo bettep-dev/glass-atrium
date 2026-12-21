@@ -291,7 +291,10 @@
 #          (autoagent/lib/daemon_signing.py verify-win), the trial key the proposal's own, the
 #          sealed diff and text hashes the ones this call names, and the sealed agent and target
 #          the ones this row holds (assert_sealed_row). The expectation flags are the caller's
-#          word; the seals are what this check rests on.
+#          word; the seals are what this check rests on, and they verify under the key of the data
+#          root this call runs under. So it refuses rows rewritten or forged without that key; it
+#          is no boundary against a process that runs as the owner and chooses this script's
+#          environment, the data root included.
 #          Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 #
 # Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
@@ -1546,6 +1549,8 @@ assert_trial_decision_state() {
 # then holds the stored diff to that same hash), and the sealed agent and target are kept for
 # assert_sealed_row. A read that fails, a verifier that cannot run and a key that cannot be read
 # all refuse: a trial that cannot be verified is not a verified one.
+# Limit: the key is the one under the caller's data root → rows forged without that key are refused,
+# a process that runs as the owner and chooses this environment is not (exit code 29 in the header).
 assert_won_trial_seal() {
     local evidence sealed reason sealed_diff sealed_text sealed_target sealed_agent
     local grammar='^[0-9a-f]{64}\|[0-9a-f]{64}\|[^|/]+\|[^|]+$'
