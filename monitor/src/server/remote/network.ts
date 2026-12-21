@@ -175,7 +175,7 @@ export function isPrivateIPv4(address: string): boolean {
   return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
 }
 
-// `? (192.168.45.1) at 50:e:a5:7:1c:f2 on en1 ifscope [ethernet]` → the entry must name this gateway on this interface
+// `? (192.168.0.1) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]` → the entry must name this gateway on this interface
 function getArpHardwareAddress(output: string, gateway: string, networkInterface: string): string | null {
   for (const line of output.split("\n")) {
     const match = /\((\S+)\) at (\S+) on (\S+)/.exec(line);
