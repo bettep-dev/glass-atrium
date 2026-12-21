@@ -1,7 +1,7 @@
 """Pure matching behind the applied-proposal discharge and the parked-pattern apply guard: the
 agent-alias keys, which stored pattern rows a proposal's label covers, the cause tokens for a
-proposal that matched no intake row, and the stage's report record. The PG reads and status
-writes stay in daemon_cycle.py.
+proposal that matched no intake row, and the stage's report record. No PG read and no
+status write lives here.
 
 daemon_cycle.py re-exports the names it or a test reads there. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's

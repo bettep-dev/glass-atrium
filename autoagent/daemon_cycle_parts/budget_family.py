@@ -1,8 +1,8 @@
 """Which proposals belong to the turn-budget family: the signature core a pattern label carries,
 the site patterns a target file or a diff header path matches, and the two-leg match over them.
 Text in, the matching leg out. Also the literals of the injected turn-budget text: its marker
-pairs, source names, receiving rosters and named signals. Reading and attaching that text stays
-in daemon_cycle.py.
+pairs, source names, receiving rosters and named signals. Nothing here
+reads or attaches that text.
 
 Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in

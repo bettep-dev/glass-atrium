@@ -6,9 +6,9 @@ read of the stored pattern rows by agent that the guard classifies against.
 daemon_cycle.py imports the names it calls from here and re-exports the ones
 tests read there. The PG names are read through `pg_access` by attribute at call time, so a
 test's patch of `daemon_cycle.pg_access.X` reaches this part. Nothing here reads a daemon_cycle
-global. The CLI arm calls the read and the write by this module's bindings: a test that replaces
-either for the arm replaces it here, on `daemon_cycle_parts.parked_guard`. The callers that stay
-in daemon_cycle.py read daemon_cycle's bindings, so a test's patch there still reaches them.
+global. Every caller of the read and the write takes them from this module: a test that replaces
+either replaces it here, on `daemon_cycle_parts.parked_guard`. The CLI arm alone is replaced on
+daemon_cycle, whose binding `_main` calls.
 """
 
 from __future__ import annotations
