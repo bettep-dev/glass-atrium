@@ -399,27 +399,26 @@ read_max_turns() {
 # meter pair stays under the 2048B preview.
 readonly METER_DIR_MAX_CHARS=74
 
-# The checkpoint directory as the meter names it, resolved the way scripts/progress-tracker.sh →
-# PROGRESS_DIR reads it: GA_PROGRESS_DIR whole when set, else CLAUDE_CONFIG_DIR in place of
-# ~/.claude. With neither set, or a value get_meter_dir_text refuses, the text is the default the
-# charter names.
+# The checkpoint directory as the meter names it: the progress tracker's own (scripts/lib/
+# claude-memory-dir.sh → ga_get_progress_dir), with placeholders for the home path. The block reaches a
+# subagent as harness text and is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only
+# an absolute path of ASCII letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no
+# value can add a sentence. Any other value, or no library to ask, leaves the default the charter names.
 # stdout: the directory text, ending in a slash.
 get_meter_checkpoint_dir() {
-  # shellcheck disable=SC2310,SC2088  # the status is the verdict; the tilde is literal path text
-  get_meter_dir_text "${GA_PROGRESS_DIR:-}" "" \
-    || get_meter_dir_text "${CLAUDE_CONFIG_DIR:-}" "projects/<home-encoded>/memory/" \
-    || printf '%s\n' '~/.claude/projects/<home-encoded>/memory/'
-}
-
-# One configured directory as the meter may print it. The block reaches a subagent as harness text and
-# is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only an absolute path of ASCII
-# letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no value can add a sentence.
-# Args: $1=directory · $2=what follows it. stdout: the text; status 1 and nothing for a refused value.
-get_meter_dir_text() {
   # byte order, so the letter ranges hold ASCII letters alone
-  local LC_ALL=C text="${1%/}/${2}"
-  [[ "${1}" == /* && "${1}" != *[!A-Za-z0-9/._-]* ]] || return 1
-  ((${#text} <= METER_DIR_MAX_CHARS)) || return 1
+  local LC_ALL=C project='<home-encoded>' dir="" lib="${_HOOK_UTILS_SCRIPTS_LIB}/claude-memory-dir.sh"
+  # shellcheck disable=SC2088  # the tilde is literal path text
+  local text="~/.claude/projects/${project}/memory/"
+  if [[ -r "${lib}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/claude-memory-dir.sh
+    source "${lib}"
+    dir="$(ga_get_progress_dir '~' "${project}")"
+    dir="${dir%/}/"
+  fi
+  if [[ "${dir}" == /* && "${dir//${project}/}" != *[!A-Za-z0-9/._-]* ]] && ((${#dir} <= METER_DIR_MAX_CHARS)); then
+    text="${dir}"
+  fi
   printf '%s\n' "${text}"
 }
 

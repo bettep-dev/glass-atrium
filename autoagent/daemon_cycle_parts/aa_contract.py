@@ -138,6 +138,7 @@ AA = SimpleNamespace(
                 "hooks/compliance_telemetry.py",
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",
+                "scripts/lib/claude-memory-dir.sh",
                 "scripts/lib/path-guard.sh",
                 "scripts/lib/ga-python.sh",
             }

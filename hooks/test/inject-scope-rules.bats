@@ -571,10 +571,49 @@ run_hook_emit_meter_only() {
   }
 }
 
-# The meter names the directory scripts/progress-tracker.sh reads (PROGRESS_DIR): GA_PROGRESS_DIR
-# whole, else CLAUDE_CONFIG_DIR in place of ~/.claude. A value that is not a plain absolute path leaves
-# the default text: a project's settings can set the variable, and the block is read as harness text.
-@test "meter on-approach line → names the checkpoint dir the tracker reads under CLAUDE_CONFIG_DIR and GA_PROGRESS_DIR" {
+# The directory the last meter run's on-approach line names; nothing when the line names none.
+meter_dir_of() {
+  ctx_of | sed -n 's/^- On approach: .* to progress-{task}\.md in \(.*\) (Bash-only agent.*/\1/p'
+}
+
+@test "meter on-approach line → with ~ and <home-encoded> filled in, names the directory the progress tracker uses" {
+  local row name setting shown tracked project="-${HOME#/}"
+  project="${project//\//-}"
+  # name | env setting
+  local rows=(
+    "neither variable set|UNRELATED=1"
+    "config dir set|CLAUDE_CONFIG_DIR=/srv/profile"
+    "progress dir set|GA_PROGRESS_DIR=/srv/progress"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name setting <<<"${row}"
+    run_hook_emit_meter_only "glass-atrium-qa-debugger" "${setting}"
+    assert_status 0 || return 1
+    shown="$(meter_dir_of)"
+    shown="${shown/#\~/${HOME}}"
+    shown="${shown/<home-encoded>/${project}}"
+    tracked="$(env -u CLAUDE_CONFIG_DIR -u GA_PROGRESS_DIR "${setting}" \
+      bash -c 'source "$1"; printf "%s/\n" "${PROGRESS_DIR}"' _ "${HOOKS_DIR}/../scripts/progress-tracker.sh")"
+    [[ -n "${shown}" && "${shown}" == "${tracked}" ]] || {
+      echo "${name}: the meter names [${shown}], the tracker uses [${tracked}]" >&2
+      return 1
+    }
+  done
+}
+
+@test "meter on-approach line → names the default directory when the script library that derives it is absent" {
+  local HOOK_SH="${BATS_TEST_TMPDIR}/hooks-alone/inject-scope-rules.sh"
+  mkdir -p "${BATS_TEST_TMPDIR}/hooks-alone"
+  cp -R "${HOOKS_DIR}"/*.sh "${HOOKS_DIR}/lib" "${BATS_TEST_TMPDIR}/hooks-alone/"
+  run_hook_emit_meter_only "glass-atrium-qa-debugger" "CLAUDE_CONFIG_DIR=/srv/profile"
+  assert_status 0 || return 1
+  # shellcheck disable=SC2088 # the tilde is literal path text
+  [[ "$(meter_dir_of)" == '~/.claude/projects/<home-encoded>/memory/' ]] || { echo "[$(meter_dir_of)]" >&2; return 1; }
+}
+
+# A value that is not a plain absolute path leaves the default text: a project's settings can set the
+# variable, and the block is read as harness text.
+@test "meter on-approach line → names a plain absolute directory from CLAUDE_CONFIG_DIR or GA_PROGRESS_DIR, else the default" {
   local row name expected line count
   local -a settings
   # name | expected directory text | env settings (space separated)
