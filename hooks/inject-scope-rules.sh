@@ -204,8 +204,8 @@ readonly INJECT_MANIFEST_DIGEST_CMD="${INJECT_SCOPE_RULES_DIGEST_CMD:-}"
 # contract at set_canary_block only when the directory lists its exact name. No env override: the read follows the data-root seam alone, so no
 # session env can aim it elsewhere. No write guard covers the directory, so a file is delivered only
 # when the daemon's HMAC seal verifies (is_canary_sealed); a foreign text that still reached a child is
-# caught after delivery, when autoagent/daemon_cycle.py → _void_foreign_rows finds a logged delivered_hash
-# that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
+# caught after delivery, when autoagent/daemon_cycle_parts/manifest_binding.py → _void_foreign_rows finds a
+# logged delivered_hash that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
 readonly CANARY_DIR="${HOOK_DATA_DIR}/learning/canary"
 # Rendered-block cap — over it the block is refused whole, never truncated.
 readonly CANARY_MAX_BYTES=1200
