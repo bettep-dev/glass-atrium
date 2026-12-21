@@ -21,7 +21,6 @@ const CDN_SCRIPT_ORIGIN_ALLOWLIST: ReadonlySet<string> = new Set(
 );
 
 // jsdelivr passes ONLY on a pinned mermaid bundle path: a stored OWN-BUNDLE doc may carry its own mermaid <script src>
-// a whole-origin grant would pass any attacker-chosen /npm/<pkg>
 // URL parsing resolves `..` BEFORE this test → `/dist/../../evil` cannot slip past the prefix
 const JSDELIVR_ORIGIN = "https://cdn.jsdelivr.net";
 const JSDELIVR_MERMAID_PATH_RE = /^\/npm\/mermaid@[^/]+\/dist\//;

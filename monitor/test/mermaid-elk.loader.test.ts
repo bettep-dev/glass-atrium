@@ -7,8 +7,9 @@
 // itself capable of catching one, and the awaited prep call is what removes that
 // warning rather than the page having been quiet all along.
 //
-// The vendored bundle arrives when window.ensureElkLayout() is first called, and the two viewer render paths await that
-// promise before mermaid.render (asserted on their source in the vendor-pin harness).
+// The vendored bundle arrives when window.ensureElkLayout() is first called, and the
+// two viewer render paths await that promise before mermaid.render (asserted on their
+// source in the vendor-pin harness).
 // This file therefore awaits it too — a probe that renders without awaiting is measuring
 // a page in a state the viewer never renders in, which is exactly what the control below
 // renders on purpose.
