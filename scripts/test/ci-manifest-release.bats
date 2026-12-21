@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
-# ci-manifest-release.bats — manifest.json is built at release time, not required current on every
-# PR. Runs the real `run:` bodies of the workflow steps that carry that policy against a sandbox
-# repo holding a copy of the generator: gate-doctor reports drift as a warning and stays green,
-# the jobs that read the manifest regenerate it in the workspace, and the release job regenerates
-# it from the tagged tree carrying forward the last published asset, then verifies it.
+# ci-manifest-release.bats — the committed manifest.json must be current, and a release ships one
+# built from the tagged tree. Runs the real `run:` bodies of the workflow steps that carry that
+# policy against a sandbox repo holding a copy of the generator: gate-doctor fails on drift, and
+# the release job regenerates the manifest carrying forward the last published asset, then
+# verifies it.
 # The release rows also hold the asset set together: what the build stages, what the provenance
 # step attests and what the Release uploads are the same three files, install.sh among them, and
 # the READMEs point the one-line install at that asset.
@@ -167,14 +167,14 @@ get_uploaded_assets() {
 @test "gate-doctor drift step: a current manifest passes with no annotation" {
   run_step "${CI_YML}" manifest-drift
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" != *"::warning"* ]] || return 1
+  [[ "${output}" != *"::"* ]] || return 1
 }
 
-@test "gate-doctor drift step: a lagging manifest stays green with a warning annotation" {
+@test "gate-doctor drift step: a lagging manifest fails the step with an error annotation" {
   make_manifest_lag
   run_step "${CI_YML}" manifest-drift
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"::warning title=manifest.json not current::"* ]] || { echo "${output}"; return 1; }
+  [[ "${status}" -eq 1 ]] || { echo "exit ${status}"; echo "${output}"; return 1; }
+  [[ "${output}" == *"::error title=manifest.json not current::"* ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"HASH mismatches"* ]] || return 1
 }
 
@@ -186,30 +186,13 @@ get_uploaded_assets() {
   [[ "${output}" == *"FAILED structural validation"* ]] || { echo "${output}"; return 1; }
 }
 
-@test "gate-doctor drift step: a check that cannot answer fails the step instead of warning" {
+@test "gate-doctor drift step: a check that cannot answer fails the step as unavailable, not as drift" {
   if ga_guard_path "${REPO:-}"; then rm -rf -- "${REPO:?}/.git"; fi
   [[ ! -e "${REPO}/.git" ]] || return 1
   run_step "${CI_YML}" manifest-drift
   [[ "${status}" -eq 3 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"::error title=manifest check unavailable::"* ]] || return 1
-  [[ "${output}" != *"::warning"* ]] || return 1
-}
-
-@test "every job that reads or bundles the manifest regenerates it before use" {
-  local jobs
-  jobs="$(awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job) }
-    $1 == "id:" && $2 == "manifest-regen" { print job }' "${CI_YML}" | LC_ALL=C sort | paste -sd' ' -)"
-  [[ "${jobs}" == "test-bash test-install test-python" ]] || { echo "jobs: ${jobs}"; return 1; }
-}
-
-@test "regenerate step: a lagging manifest is current afterwards" {
-  make_manifest_lag
-  run "${REPO}/scripts/generate-manifest.sh" --check
-  [[ "${status}" -eq 1 ]] || return 1
-  run_step "${CI_YML}" manifest-regen
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  run "${REPO}/scripts/generate-manifest.sh" --check
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *"manifest.json not current"* ]] || return 1
 }
 
 @test "release: the last release's asset is carried forward and the regenerated manifest verifies" {
