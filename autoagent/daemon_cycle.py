@@ -875,11 +875,10 @@ REJECT_STREAK_THRESHOLD = int(
 # Repeat-apply cap. Non-redundant with the reject-streak gate precisely because
 # an 'applied' row RESETS that streak (consecutive_reject_count breaks on it), so
 # an apply/reject alternation regenerates forever and every apply stacks another
-# prose rule onto the same LIVE agent body — the observed fossil landed four
-# budget thresholds on one agent where the 65% rule makes the 70%/80% rules
-# structurally unreachable. The harm is ACCUMULATION of contradictory rules, not
-# proposal rate, so this is a hard cap (no self re-arm) rather than a cooldown:
-# a rate limiter would leave the accumulation path open.
+# prose rule onto the same LIVE agent body — a stack of budget thresholds, say,
+# where the lowest one makes the others unreachable. The harm is ACCUMULATION of
+# contradictory rules, not proposal rate, so this is a hard cap (no self re-arm)
+# rather than a cooldown: a rate limiter would leave the accumulation path open.
 # Default 3 mirrors REJECT_STREAK_THRESHOLD / ALL_REJECT_ALERT_THRESHOLD, and
 # stays well inside _fetch_proposal_history's LIMIT 50 window (~45 days at the
 # observed per-agent proposal rate) so the cap cannot silently un-arm as older
@@ -1456,8 +1455,8 @@ def _build_failure_proposal(
     Single boilerplate site for the 5 Haiku failure branches — captures the
     structured evidence (signal / duration / attempt / bounded probe / per-call
     untruncated log) and derives failure_class from classify_failure_rationale so
-    the in-cycle class is the same single SoT the persisted-history de-conflation
-    keys on. completed=None covers the timeout/CLI-missing early-exit paths.
+    the in-cycle class is the same single SoT the kill streak reads off
+    stored rows. completed=None covers the timeout/CLI-missing early-exit paths.
     """
     evidence = _capture_haiku_failure(
         agent=target_file.stem,
@@ -4687,7 +4686,7 @@ def drop_non_auto_fixable_patterns(
     A MODIFY proposal (it REMOVES a line) whose removed line sits OUTSIDE every
     editable region can never be expressed by the add-only synthesis pipeline, so
     the apply-side landing-zone guard rejects it EVERY cycle and the generator
-    re-selects the pattern forever (the dev-shell ``--external-sources`` fossil).
+    re-selects the pattern forever.
     Detect such a pattern from its latest pending proposal diff and transition the
     ``core.learning_log`` row to terminal 'rejected' (the intake predicate stops
     selecting it from the next cycle on), then drop it from THIS cycle. The drop is
@@ -7536,11 +7535,10 @@ def build_patch_result(
             # on an infra night. Route infra failures to 'pending'
             # (re-verified next cycle) so the streak is untouched.
             #
-            # For a genuine quality reject: persist 'rejected' explicitly — an
-            # empty sentinel was coerced to 'pending' downstream, fossilizing
-            # auto-reject rows at pending. The Haiku retry already absorbed the
-            # recoverable subset upstream, so this residual should NOT block
-            # user attention (the user queue is NOT a quality fallback).
+            # For a genuine quality reject: persist 'rejected' explicitly. The Haiku
+            # retry already absorbed the recoverable subset upstream, so this
+            # residual should NOT block user attention (the user queue is NOT a
+            # quality fallback).
             classification, approval_tier, status_value = route_failed_pre_verify(
                 classification, verify.status
             )
@@ -7560,8 +7558,7 @@ def build_patch_result(
         status_value = "pending"
     else:
         # 'reject' or a back-off marker → explicit terminal status, never re-picked by
-        # apply or stale-drain (an empty sentinel was coerced to 'pending' → fossilized);
-        # a marker ran no Haiku call, so its rationale classifies non-adjudicating
+        # apply or stale-drain; a marker ran no Haiku call, so its rationale classifies non-adjudicating
         verify = None
         approval_tier = ""
         status_value = get_reject_status(proposal.rationale)

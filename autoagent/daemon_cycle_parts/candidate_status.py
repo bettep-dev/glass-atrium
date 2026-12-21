@@ -47,7 +47,7 @@ def get_reject_status(rationale: str) -> str:
 
     'rejected' is reserved for a real gate verdict; a rationale the classifier
     reads as non-adjudicating (infra, quota, back-off, supersede, parked) is
-    stored 'unadjudicated' — 'rejected' on a pre-label schema (N9 fragment).
+    stored 'unadjudicated' — 'rejected' on a schema without that label.
     """
     if classify_failure_rationale(rationale) in _NON_ADJUDICATION_CLASSES:
         return "unadjudicated"
@@ -122,8 +122,8 @@ def consecutive_reject_count(
       - 'rejected' whose rationale classifies as a NON-ADJUDICATION class
         (supersede / chronic-timeout / generic non-zero exit / quota-limit /
         budget-too-low / transient-overload / empty-or-error) → looked past:
-        the candidate was never genuinely adjudicated, so it MUST NOT advance
-        the kill streak (the de-conflation root-cause fix);
+        the candidate was never genuinely adjudicated, and only a real verdict
+        advances the kill streak;
       - 'unadjudicated' → looked past by status, whatever its rationale;
       - 'rejected' classifying as a genuine QUALITY reject → streak += 1;
       - 'snoozed' (stale-drain, legacy back-off) / 'pending' (not yet adjudicated) /

@@ -31,7 +31,7 @@ TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
     "the next non-timeout generation. Resolve the candidate or raise the timeout."
 )
 
-# Haiku failure-class de-conflation (kill-streak root-cause fix) ------------
+# Haiku failure classes ----------------------------------------------------
 #
 # A Haiku invocation can fail two structurally distinct ways:
 #   - QUALITY reject — the model produced a genuine parsed candidate
@@ -75,8 +75,7 @@ _NON_ADJUDICATION_CLASSES = frozenset(
         FAILURE_CLASS_TIMEOUT,
         FAILURE_CLASS_SUPERSEDE,
         # Auth/401 is INFRA — the kill streak must look PAST it so a credential
-        # outage never advances the reject streak (fossilizing healthy agents
-        # like dev-shell / dev-front on a credential-expired night).
+        # outage never advances the reject streak of a healthy agent.
         FAILURE_CLASS_AUTH,
         # A guarded reject judges the pattern's state, never the candidate diff.
         FAILURE_CLASS_PARKED_PATTERN,
@@ -154,9 +153,9 @@ _TRIAL_VOID_REASON = "voided live trial, never judged"
 def classify_failure_rationale(rationale: str) -> str:
     """Map a persisted proposal rationale → its failure class (the single SoT).
 
-    The de-conflation root-cause fix: consecutive_reject_count must distinguish a
-    GENUINE QUALITY reject (a strict/fuzzy candidate the review side refused) from
-    a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
+    Only a real verdict advances the kill streak, so consecutive_reject_count must
+    distinguish a GENUINE QUALITY reject (a strict/fuzzy candidate the review side
+    refused) from a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
     transient overload, chronic timeout, mechanical supersede). The persisted
     history row carries ONLY (status, pattern_label, rationale) — parse_mode is
     NOT a PG column — so the discriminator MUST key on the rationale text emitted
@@ -210,7 +209,7 @@ def classify_failure_rationale(rationale: str) -> str:
         # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
         # It persists 'unadjudicated'
         # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
-        # the kill streak (the exact de-conflation class for a new reject variant).
+        # the kill streak.
         return FAILURE_CLASS_SKIPPED
     if text.startswith("claude CLI not found"):
         # CLI-missing is an infra/environment failure, not a quality verdict.
