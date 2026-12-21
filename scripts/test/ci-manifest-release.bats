@@ -4,9 +4,9 @@
 # policy against a sandbox repo holding a copy of the generator: gate-doctor fails on drift, and
 # the release job regenerates the manifest carrying forward the last published asset, then
 # verifies it.
-# The release rows also hold the asset set together: what the build stages, what the provenance
-# step attests and what the Release uploads are the same three files, install.sh among them, and
-# the READMEs point the one-line install at that asset.
+# The release rows also hold the asset set together: what the build stages and drafts, what the
+# attestation job signs and what gets published are the same three files, install.sh among them, and
+# the READMEs point the one-line install at that asset. Only the attestation job may sign.
 # Repo-only, like the other ci-*.bats suites; `gh` is a stub, nothing reaches the network.
 #
 # Run via: bats scripts/test/ci-manifest-release.bats
@@ -66,6 +66,7 @@ exec_step_body() {
   cd -- "${REPO}" || return 1
   env PATH="${WORK}/bin:${PATH}" \
     RUNNER_TEMP="${WORK}/runner" GITHUB_ENV="${WORK}/github.env" \
+    GITHUB_OUTPUT="${WORK}/github.output" \
     GITHUB_REPOSITORY="owner/repo" GITHUB_SHA="${sha}" \
     LAST_RELEASE_MANIFEST="${LAST_RELEASE_MANIFEST:-}" \
     bash -e "$1"
@@ -78,7 +79,8 @@ make_manifest_lag() {
 }
 
 # gh stub: `api .../releases/tags/<tag>` answers GH_API_MODE (count:<n> | 404 | error);
-# `release download` copies GH_ASSET to --output. Records every call in GH_LOG.
+# `release download` copies GH_ASSET to --output, or the staged assets to --dir; `release view`
+# finds a release when GH_RELEASE_EXISTS is 1. Records every call in GH_LOG.
 write_gh_stub() {
   cat >"${WORK}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -94,11 +96,13 @@ case "$1 $2" in
   "release download")
     while (($#)); do
       if [[ "$1" == "--output" ]]; then cp -- "${GH_ASSET:?}" "$2"; exit 0; fi
+      if [[ "$1" == "--dir" ]]; then cp -R -- "${RUNNER_TEMP:?}/release/." "$2"; exit 0; fi
       shift
     done
     exit 2
     ;;
-  "release create") exit 0 ;;
+  "release view") [[ "${GH_RELEASE_EXISTS:-0}" == 1 ]] || { echo "release not found" >&2; exit 1; } ;;
+  "release create" | "release edit") exit 0 ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 STUB
@@ -139,23 +143,23 @@ get_staged_assets() {
   (cd -- "${WORK}/runner/release" && ls) | LC_ALL=C sort
 }
 
-# One name per line: the provenance step's subject-path entries, the bundle glob resolved to <version>.
-get_attested_assets() {
-  awk -v version="$1" '
-    in_subjects {
-      match($0, /^[[:space:]]*/)
-      if ($0 !~ /^[[:space:]]*$/ && RLENGTH <= key_indent) exit
-      if (NF == 0) next
-      name = $NF
-      sub(/^.*\//, "", name)
-      sub(/\*/, version, name)
-      print name
-      next
-    }
-    /^[[:space:]]*subject-path:[[:space:]]*\|[[:space:]]*$/ {
-      match($0, /^[[:space:]]*/); key_indent = RLENGTH; in_subjects = 1
-    }
-  ' "${RELEASE_YML}" | LC_ALL=C sort
+# The text of the release workflow's job <id>.
+get_release_job() {
+  awk -v job="$1" '
+    /^  [a-z][a-z-]*:$/ { in_job = in_jobs && $1 == job ":" }
+    /^jobs:$/ { in_jobs = 1 }
+    in_job
+  ' "${RELEASE_YML}"
+}
+
+# Stage the assets and take the build job's checksums output; sets CHECKSUMS.
+stage_release_assets() {
+  add_release_builder || return 1
+  run_step "${RELEASE_YML}" build-assets
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  run_step "${RELEASE_YML}" asset-checksums
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  CHECKSUMS="$(sed -n '/^checksums<</,/^CHECKSUMS$/p' "${WORK}/github.output" | sed '1d;$d')"
 }
 
 # One name per line: the asset files the recorded `gh release create` call was given.
@@ -262,14 +266,11 @@ get_uploaded_assets() {
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 }
 
-@test "release: install.sh is staged from the tagged tree, attested and uploaded with the manifest and bundle" {
+@test "release: the staged, drafted and attested assets are the same three, and publishing follows" {
   write_gh_stub
-  add_release_builder
+  stage_release_assets
   local want staged attested uploaded
   want="$(printf '%s\n' "glass-atrium-bundle-${VERSION}.tar.gz" install.sh manifest.json)"
-
-  run_step "${RELEASE_YML}" build-assets
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   staged="$(get_staged_assets)"
   [[ "${staged}" == "${want}" ]] || { echo "staged: ${staged}"; return 1; }
   cmp -s "${REPO}/install.sh" "${WORK}/runner/release/install.sh" || return 1
@@ -277,13 +278,77 @@ get_uploaded_assets() {
   run_step "${RELEASE_YML}" verify-installer
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 
-  attested="$(get_attested_assets "${VERSION}")"
-  [[ "${attested}" == "${want}" ]] || { echo "attested: ${attested}"; return 1; }
-
-  GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" create-release
+  GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" draft-release
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  grep -qE "^release create v${VERSION} .*--draft( |$)" "${GH_LOG}" || { cat "${GH_LOG}"; return 1; }
   uploaded="$(get_uploaded_assets)"
   [[ "${uploaded}" == "${want}" ]] || { echo "uploaded: ${uploaded}"; cat "${GH_LOG}"; return 1; }
+
+  CHECKSUMS="${CHECKSUMS}" run_step "${RELEASE_YML}" attested-subjects
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  # shellcheck disable=SC2016  # the literal Actions expression
+  get_release_job attest | grep -qF 'subject-checksums: ${{ runner.temp }}/checksums.txt' || return 1
+  (cd -- "${WORK}/runner/release" && sha256sum --check "${WORK}/runner/checksums.txt") || return 1
+  attested="$(sed 's/^[0-9a-f]*  //' "${WORK}/runner/checksums.txt" | LC_ALL=C sort)"
+  [[ "${attested}" == "${want}" ]] || { echo "attested: ${attested}"; return 1; }
+
+  CHECKSUMS="${CHECKSUMS}" GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" publish-release
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  grep -qE "^release edit v${VERSION} .*--draft=false( |$)" "${GH_LOG}" || { cat "${GH_LOG}"; return 1; }
+}
+
+@test "release: a draft whose assets are not the attested ones is never published" {
+  write_gh_stub
+  stage_release_assets
+  local attested="${CHECKSUMS}" name
+  for name in changed added unattested; do
+    if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}/runner/draft"; fi
+    case "${name}" in
+      changed) printf 'echo edited after signing\n' >>"${WORK}/runner/release/install.sh" ;;
+      added) git -C "${REPO}" show HEAD:install.sh >"${WORK}/runner/release/install.sh"
+        : >"${WORK}/runner/release/extra.txt" ;;
+      *) attested="" ;;
+    esac
+    CHECKSUMS="${attested}" GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" publish-release
+    [[ "${status}" -eq 1 && "${output}" == *"FATAL: the draft's assets are not the attested ones"* ]] \
+      || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    ! grep -qF 'release edit' "${GH_LOG}" || { echo "${name}: published"; return 1; }
+  done
+}
+
+@test "release: a release that already exists for the tag stops the job before a second one is drafted" {
+  write_gh_stub
+  add_release_builder
+  GH_RELEASE_EXISTS=1 GITHUB_REF_NAME="v${VERSION}" run_step "${RELEASE_YML}" draft-release
+  [[ "${status}" -eq 1 && "${output}" == *"FATAL: a release for v${VERSION} already exists"* ]] \
+    || { echo "exit ${status}: ${output}"; return 1; }
+  ! grep -qF 'release create' "${GH_LOG}" || return 1
+}
+
+@test "release: only the attestation job may sign, it runs no repository code, and publishing waits for it" {
+  local jobs job needs grants block actual
+  jobs="$(awk '/^jobs:$/ { in_jobs = 1 } in_jobs && /^  [a-z][a-z-]*:$/ { print $1 }' "${RELEASE_YML}" | paste -sd' ' -)"
+  [[ "${jobs}" == "build: attest: publish:" ]] || { echo "jobs: ${jobs}"; return 1; }
+  grep -qxF 'permissions: {}' "${RELEASE_YML}" || { echo "the workflow token is not deny-all"; return 1; }
+  while IFS='|' read -r job needs grants; do
+    block="$(get_release_job "${job}")"
+    actual="$(sed -n 's/^    needs: //p' <<<"${block}")"
+    [[ "${actual}" == "${needs}" ]] || { echo "${job} needs: ${actual}"; return 1; }
+    actual="$(awk '
+      /^    permissions:$/ { in_grants = 1; next }
+      in_grants && !/^      / { exit }
+      in_grants { $1 = $1; print }
+    ' <<<"${block}" | LC_ALL=C sort | paste -sd, -)"
+    [[ "${actual}" == "${grants}" ]] || { echo "${job} grants: ${actual}"; return 1; }
+  done <<'ROWS'
+build||contents: write
+attest|build|attestations: write,id-token: write
+publish|[build, attest]|contents: write
+ROWS
+  # without a checkout no repository file is there to run
+  actual="$(get_release_job attest | sed -n 's/^.*uses: \([^@]*\)@.*$/\1/p')"
+  [[ "${actual}" == "actions/attest-build-provenance" ]] || { echo "attest uses: ${actual}"; return 1; }
+  ! get_release_job attest | grep -nE '(^|[^.])\./|scripts/|git |gh ' || return 1
 }
 
 @test "release: a staged install.sh that is not the tagged commit's stops the job" {

@@ -237,6 +237,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The release workflow builds `manifest.json` from the tagged tree, carrying
   forward the previous release's retired entries, before attesting and
   uploading it.
+- The release workflow signs the assets' provenance in a job of its own that
+  runs no repository script, and the release stays a draft until that succeeded
+  and its assets match what was signed.
 - A pull request whose committed `manifest.json` is stale fails the CI doctor
   job. Run `scripts/generate-manifest.sh` and commit the result with any change
   to a shipped file (CONTRIBUTING.md → The release manifest).

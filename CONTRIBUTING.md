@@ -253,7 +253,8 @@ Who refreshes it:
   downloads the previous release's `manifest.json` asset, regenerates the
   manifest from the tagged tree with
   `generate-manifest.sh --carry-forward <previous asset>`, checks it with
-  `--check --reference <previous asset>`, then builds, attests and uploads it.
+  `--check --reference <previous asset>`, then builds the assets into a draft
+  release, attests them and publishes the draft.
   `--carry-forward` keeps every retired entry and every hash consumers received,
   so one missing from the committed copy is not lost.
 - **You, in every PR that touches a shipped file**, a bump of `ATRIUM_VERSION`

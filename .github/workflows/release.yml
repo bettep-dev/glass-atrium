@@ -13,7 +13,8 @@
 # The manifest is BUILT here, not taken as committed: this job regenerates it
 # from the tagged tree, carrying forward the retired map of the last published
 # manifest.json asset (what consumers actually received), verifies the result,
-# then builds, attests and uploads it. Nothing is committed back — the tag is
+# builds the assets and uploads them to a draft Release. The attest job signs their
+# checksums, and the publish job then makes that draft public. Nothing is committed back — the tag is
 # immutable and the asset is what install.sh and the updater read. A retired
 # entry missing from the committed copy is not lost, because the next release
 # carries forward from this asset again.
@@ -30,19 +31,19 @@ name: release
   push:
     tags: ["v*"]
 
-# Least privilege: the workflow token is deny-all, and the one job below gets
-# exactly the three write scopes it uses.
-#   - `contents: write`: `gh release create` creates a Release object and uploads
-#     assets; a read-only token would 403.
-#   - `id-token: write` + `attestations: write`: the provenance step requests a
-#     short-lived OIDC token from GitHub's own issuer (no external cloud, no
-#     stored key) to sign a build-provenance attestation for each asset, and
-#     stores it in this repository's attestation store.
-# The GH_TOKEN is NOT declared at the workflow/job level: it is set STEP-SCOPED
-# (see the three `env: GH_TOKEN:` blocks below) so only the three steps that
-# actually call `gh` see it — the manifest regenerate / verify / tag-assert /
-# build steps run with no GH_TOKEN in their environment (least-privilege token
-# exposure).
+# Least privilege: the workflow token is deny-all, and each job gets only the write
+# scopes it uses.
+#   - build, publish: `contents: write` — `gh release` creates the draft with its
+#     assets, reads it back and publishes it; a read-only token sees no draft.
+#   - attest: `id-token: write` + `attestations: write` — the provenance step
+#     requests a short-lived OIDC token from GitHub's own issuer (no external
+#     cloud, no stored key) to sign a build-provenance attestation for each asset,
+#     and stores it in this repository's attestation store. These two scopes stay
+#     out of every job that runs repository code, so no script can sign.
+# The GH_TOKEN is NOT declared at the workflow/job level: it is set STEP-SCOPED, so
+# only the steps that actually call `gh` see it — the manifest regenerate / verify /
+# tag-assert / build steps run with no GH_TOKEN in their environment
+# (least-privilege token exposure).
 permissions: {}
 
 concurrency:
@@ -50,13 +51,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: publish GitHub Release (manifest + hashed bundle + install.sh)
+  build:
+    name: build the release assets into a draft Release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      id-token: write
-      attestations: write
+    outputs:
+      checksums: ${{ steps.asset-checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,33 +236,88 @@ jobs:
           fi
           echo "ok: the staged install.sh is ${GITHUB_SHA}:install.sh"
 
-      # Build provenance: a signed statement that these exact asset bytes were
-      # built by this workflow, from this commit, in this repository. Users can
-      # check it with `gh attestation verify <asset> --repo bettep-dev/glass-atrium`
-      # (see SECURITY.md). The per-file SHA-256 manifest proves integrity; this
-      # adds the origin. install.sh is attested with the other two, so a user can
-      # check the installer the same way before running it.
-      - name: Attest build provenance for the release assets
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/release/manifest.json
-            ${{ runner.temp }}/release/glass-atrium-bundle-*.tar.gz
-            ${{ runner.temp }}/release/install.sh
+      # The attest job signs these lines and the publish job holds the draft to them.
+      - name: Record the asset checksums
+        id: asset-checksums
+        run: |
+          cd -- "${RUNNER_TEMP}/release"
+          checksums="$(sha256sum -- *)"
+          printf 'checksums<<CHECKSUMS\n%s\nCHECKSUMS\n' "${checksums}" >>"${GITHUB_OUTPUT}"
 
-      # Upload the three assets to a Release for the pushed tag. gh resolves
-      # owner/repo from the github context — no URL hardcoded.
-      - name: Create GitHub Release with assets
-        id: create-release
+      # Consumers see no draft: releases/latest keeps serving the previous release until
+      # the publish job runs. An existing release for the tag stops the job, because gh
+      # finds a release by its tag and would accept a second draft of the same one.
+      - name: Draft the GitHub Release with assets
+        id: draft-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "FATAL: a release for ${GITHUB_REF_NAME} already exists — re-run only the failed jobs, or delete that release (a failed run leaves a draft) and re-run all" >&2
+            exit 1
+          fi
           manifest_version="$(jq -r '.version' manifest.json)"
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
+            --draft \
             --title "Glass Atrium ${manifest_version}" \
             --notes "Glass Atrium release ${manifest_version} (manifest + hashed bundle + install.sh)." \
             --generate-notes \
             "${RUNNER_TEMP}/release/manifest.json" \
             "${RUNNER_TEMP}/release/glass-atrium-bundle-${manifest_version}.tar.gz" \
             "${RUNNER_TEMP}/release/install.sh"
+
+  # Build provenance: a signed statement that these exact asset bytes were
+  # built by this workflow, from this commit, in this repository. Users can
+  # check it with `gh attestation verify <asset> --repo bettep-dev/glass-atrium`
+  # (see SECURITY.md). The per-file SHA-256 manifest proves integrity; this
+  # adds the origin. install.sh is attested with the other two, so a user can
+  # check the installer the same way before running it.
+  # Only checksums reach this job: with no checkout and no asset file, nothing from the
+  # repository can run beside the signing token.
+  attest:
+    name: attest build provenance for the release assets
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Write the checksums to attest
+        id: attested-subjects
+        env:
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+        run: |
+          printf '%s\n' "${CHECKSUMS}" >"${RUNNER_TEMP}/checksums.txt"
+
+      - name: Attest build provenance for the release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/checksums.txt
+
+  publish:
+    name: publish GitHub Release (manifest + hashed bundle + install.sh)
+    needs: [build, attest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      # The draft sat outside the runner while it was attested, so its assets are read
+      # back and compared before it goes public. gh resolves owner/repo from the github
+      # context — no URL hardcoded.
+      - name: Publish the draft once its assets match the attested checksums
+        id: publish-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+        run: |
+          mkdir -- "${RUNNER_TEMP}/draft"
+          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+            --dir "${RUNNER_TEMP}/draft"
+          drafted="$(cd -- "${RUNNER_TEMP}/draft" && sha256sum -- *)"
+          if [[ "${drafted}" != "${CHECKSUMS}" ]]; then
+            echo "FATAL: the draft's assets are not the attested ones — refusing to publish ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          gh release edit "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
+            --tag "${GITHUB_REF_NAME}" --verify-tag --draft=false
