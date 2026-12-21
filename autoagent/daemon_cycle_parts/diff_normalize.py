@@ -1,7 +1,7 @@
 """The normalization of a generator's diff text into a unified diff of the target file: fences
 stripped, a headerless fragment anchored inside an editable region or appended to it, hunk counts
 recounted, and a replace-shaped fragment that would lose its removal refused with a named line.
-Raw model output carries fences and may lack headers, and `git apply` refuses both.
+Raw model output may lack the file and hunk headers, and `git apply` refuses text without them.
 
 daemon_cycle.py imports the function from here. The steps it composes live
 in diff_text.py and markdown_anchor.py, the refusal line in removal_evidence.py. Nothing here
@@ -88,9 +88,9 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
     # Anchor-based synthesis path — constrained to EDITABLE regions. The
     # synthetic builder only yields a guard-passing (verdict=ok) hunk when its
     # anchor + trailing context land inside an editable region. A uniquely-matched
-    # anchor OUTSIDE every region (the dev-front.md:49 fossil class) is
-    # RE-ANCHORED onto a safe in-region content line; a region-less file falls
-    # through to the EOF append (which the apply-time guard legitimately rejects).
+    # anchor OUTSIDE every region is RE-ANCHORED onto a safe in-region content
+    # line; a region-less file falls through to the EOF append (which the
+    # apply-time guard legitimately rejects).
     spans = _editable_spans(target_lines)
     synthetic_anchor: int | None = None
     if added_lines and not removed_lines:
