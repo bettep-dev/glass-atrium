@@ -59,12 +59,14 @@ large_diff_is_chosen_repo || exit 0
 # GIT_OPTIONAL_LOCKS=0: a diff run behind every edit must not take the index lock or rewrite the index
 # (git's own advice for a background reader), and with no index write no index hook runs. --no-ext-diff
 # and --no-textconv: a line count needs neither, so neither kind of configured program is started.
+# --ignore-submodules=dirty: a repository recorded inside this one counts by its recorded commit alone;
+# without the flag git starts inside it to look for edits, and runs the programs its config names.
 #
 # The repo-detection stays folded into the first diff: `git diff` itself exits non-zero where it
 # finds no usable repository, so its exit code replaces a standalone `git rev-parse` probe —
 # 2 git subprocesses per edit, 1 when the first diff fails, 0 when no `.git` entry is found.
 # The unstaged + staged churn sum and the >threshold verdict are unchanged.
-readonly -a LARGE_DIFF_GIT=(git -c safe.bareRepository=explicit diff --no-ext-diff --no-textconv)
+readonly -a LARGE_DIFF_GIT=(git -c safe.bareRepository=explicit diff --no-ext-diff --no-textconv --ignore-submodules=dirty)
 LINES=$(GIT_OPTIONAL_LOCKS=0 "${LARGE_DIFF_GIT[@]}" --numstat 2>/dev/null | awk '{s+=$1+$2} END {print s+0}') || exit 0
 STAGED=$(GIT_OPTIONAL_LOCKS=0 "${LARGE_DIFF_GIT[@]}" --cached --numstat 2>/dev/null | awk '{s+=$1+$2} END {print s+0}')
 TOTAL=$((LINES + STAGED))

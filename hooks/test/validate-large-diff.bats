@@ -187,13 +187,13 @@ git_call_count() {
 
 # --- WHICH REPOSITORY (c) --------------------------------------------------------
 
-@test "repo: both git calls carry the bare-repository switch, the no-program flags and no optional locks" {
+@test "repo: both git calls carry the bare-repository switch, the no-program flags, the submodule flag and no optional locks" {
   run_hook FAKE_UNSTAGED='401\t0\tbig.txt\n' FAKE_STAGED=''
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(git_call_count)" -eq 2 ]] || return 1
   local line
   while IFS= read -r line; do
-    [[ "${line}" == "git -c safe.bareRepository=explicit diff --no-ext-diff --no-textconv "*"--numstat | cwd=${WORK}/proj | locks=0" ]] || {
+    [[ "${line}" == "git -c safe.bareRepository=explicit diff --no-ext-diff --no-textconv --ignore-submodules=dirty "*"--numstat | cwd=${WORK}/proj | locks=0" ]] || {
       printf 'unexpected git call: %s\n' "${line}" >&2
       return 1
     }
@@ -231,6 +231,47 @@ git_call_count() {
       return 1
     }
   done
+}
+
+# The real git, a session repository that records a second one, and in the second one's config a
+# file-system monitor that leaves a marker when it is started. Args: $1=path of the real git.
+make_recorded_nested_repo() {
+  local real_git="$1" nested="${WORK}/real/vendor/kit"
+  local -a git_as_user=("${real_git}" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false)
+  printf '#!/bin/sh\n: >%q\nexit 1\n' "${WORK}/monitor-ran" >"${WORK}/monitor.sh"
+  chmod +x "${WORK}/monitor.sh"
+  mkdir -p "${nested}"
+  "${real_git}" init -q "${WORK}/real"
+  "${real_git}" init -q "${nested}"
+  printf 'one\n' | tee "${nested}/a.txt" >"${WORK}/real/top.txt"
+  "${git_as_user[@]}" -C "${nested}" add a.txt
+  "${git_as_user[@]}" -C "${nested}" commit -q --no-verify -m nested
+  "${git_as_user[@]}" -C "${WORK}/real" add top.txt vendor/kit 2>/dev/null
+  "${git_as_user[@]}" -C "${WORK}/real" commit -q --no-verify -m session
+  "${real_git}" -C "${nested}" config core.fsmonitor "${WORK}/monitor.sh"
+  # shellcheck disable=SC2016  # awk reads its own fields
+  awk 'BEGIN { for (i = 0; i < 450; i++) print "line " i }' >>"${WORK}/real/top.txt"
+}
+
+@test "repo: a nested repository the session's own one records starts no program of its own" {
+  local real_git
+  real_git="$(command -v git)" || return 1
+  make_recorded_nested_repo "${real_git}"
+  [[ "$("${real_git}" -C "${WORK}/real" ls-files -s vendor/kit)" == 160000* ]] || {
+    echo "the nested repository is not recorded as one" >&2
+    return 1
+  }
+  # control: a plain diff of the session's repository does start the nested one's program
+  "${real_git}" -C "${WORK}/real" diff --numstat >/dev/null
+  [[ -e "${WORK}/monitor-ran" ]] || { echo "the fixture's program is never started" >&2; return 1; }
+  mv -- "${WORK}/monitor-ran" "${WORK}/monitor-ran.control"
+
+  ln -sf "${real_git}" "${WORK}/bin/git"
+  RUN_DIR="${WORK}/real"
+  SESSION_DIR="${WORK}/real"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"SCOPE-080"* ]] || { echo "no note (status ${status}): ${output}" >&2; return 1; }
+  [[ ! -e "${WORK}/monitor-ran" ]] || { echo "the nested repository's program was started" >&2; return 1; }
 }
 
 @test "repo: a .git FILE (a linked checkout's pointer) below the project counts as a second repository" {
