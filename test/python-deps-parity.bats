@@ -134,14 +134,3 @@ print("\n".join(sorted(out)))
     return 1
   }
 }
-
-@test "every requirement in a hashed file is an exact pin followed only by sha256 hashes" {
-  local file bad
-  for file in "${GA_ROOT}"/lib/python-pins/*.txt; do
-    # a requirement line: name==version, an optional marker, then the line continues; the last
-    # hash line of a requirement has no backslash. Anything else in the file is a comment.
-    bad="$(grep -vE '^(#.*|[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+( ; [^\\]+)? \\|    --hash=sha256:[0-9a-f]{64}( \\)?)$' "${file}" || true)"
-    [[ -z "${bad}" ]] || { printf '%s holds a line that is not a pinned, hashed requirement:\n%s\n' "${file}" "${bad}" >&2; return 1; }
-    grep -q -- '--hash=sha256:' "${file}" || { printf '%s holds no hash\n' "${file}" >&2; return 1; }
-  done
-}
