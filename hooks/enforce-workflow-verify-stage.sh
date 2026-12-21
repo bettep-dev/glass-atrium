@@ -1361,13 +1361,16 @@ def has_html_plan_ref(run):
     lead = run.find(DOCUMENTS_LEAD)
     if lead >= 0 and run.rfind(HTML_TAIL) >= lead + len(DOCUMENTS_LEAD) + 1:
         return True
-    # plan<name characters>.html: the name stretch ending at a tail holds the word. Stretches before
-    # different tails are apart (a dot ends one), so every character is looked at once.
+    # plan<name characters>.html: the name stretch ending at a tail holds the word. A dot or a slash
+    # ends a stretch, and the dot of the tail before is one, so the look back stops there (floor):
+    # without it a run of many tails and no slash is walked from its start once per tail.
+    floor = 0
     tail = run.find(HTML_TAIL)
     while tail >= 0:
-        start = max(run.rfind(".", 0, tail), run.rfind("/", 0, tail)) + 1
+        start = max(run.rfind(".", floor, tail), run.rfind("/", floor, tail)) + 1
         if "plan" in run[start:tail]:
             return True
+        floor = tail
         tail = run.find(HTML_TAIL, tail + 1)
     return False
 

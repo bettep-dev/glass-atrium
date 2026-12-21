@@ -373,9 +373,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
   0 and under 50 seconds.
 - The workflow gate reads a large script in time that grows with its size, not
-  with the square of it. A script holding a long run of path characters, of
-  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
-  (200 KB took from ten seconds to over a minute, past the host's hook
+  with the square of it. 200 KB of path characters, of `.html` suffixes, of
+  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets in
+  one run (which took from five seconds to over a minute, past the host's hook
   timeout) is now evaluated in under two seconds, with the same verdicts
   (`hooks/enforce-workflow-verify-stage.sh`).
 - A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
