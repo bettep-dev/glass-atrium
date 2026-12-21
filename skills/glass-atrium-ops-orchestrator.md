@@ -768,6 +768,7 @@ Finished means a terminal record, never an inference. Three signals establish a 
 
 - **(i) The spawning call returned its result payload** — the Agent tool's result, or an engine `agent()`/`parallel()`/`pipeline()` stage returning.
   - A null or empty return proves termination, not completion: resolve it via (ii).
+  - A workflow notice reads `completed` even with agents lost: read its failed-agent and empty-result counts first; on either above zero, find the lost agent in the run's `journal.jsonl` — a lost review or security stage: `skills/glass-atrium-ops-orchestrator-role.md` → **Missing gate verdict**.
 - **(ii) The agent's terminal on-disk record was read** — its per-subagent transcript ends structurally terminated.
   - **Where identification is unavailable** — a workflow-spawned child, or two same-type siblings in one fan-out — (ii) does not apply: fall through to (iii) and the reversible-action escape.
     - Never substitute a proxy identifier.
