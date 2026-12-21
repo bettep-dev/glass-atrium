@@ -2300,7 +2300,7 @@
     "monitor/src/server/telemetry/values.ts": "29b43a2e07570036ecfc95065bfed3b33bf13cbe16c23efcbdcc9410546cbc45",
     "monitor/src/server/test-db-guard.ts": "0413368b3f01c7a63c6c69c224ad68148efe31d5e7bac6a52ad533bf2aa20e24",
     "monitor/src/server/timezone.ts": "c5f1ebdd282e3c183cbca4a1cba015dba249388a8c560a4dd09d6b1f83e73c31",
-    "monitor/src/server/types/agents.ts": "293c65df746e88827174f5c0bfcd681d61012172250fd49f898aded8429b43dd",
+    "monitor/src/server/types/agents.ts": "c8eeba1d882b8cf0f461b6afc2049896f3854749add85236313b25dc7bf155dd",
     "monitor/src/server/types/architecture.ts": "20348757b60646b9ce32336775c8cf7430c9d9603673d41badb6a34f02170cf0",
     "monitor/src/server/types/clauded-docs.ts": "523ad740e58ed033f427455b2137baa022effc860354d51340823218f3294d73",
     "monitor/src/server/types/cost.ts": "fbfcaf89f3ebbb9d581ef8c960dfdae63a2dec15a90667bd26e146bc3c5ad495",

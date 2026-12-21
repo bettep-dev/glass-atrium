@@ -117,8 +117,8 @@ test("a plain export (no browser) carries the policy and still starts as a stand
   }
 });
 
-// The @import strip reads one statement at a time. Before, the scan from each "@import" ran
-// to the end of the sheet, so a body made of many of them cost quadratic time on the server.
+// The @import strip reads one statement at a time: a scan from each "@import" to the end of
+// the sheet would make a body of many of them cost quadratic time on the server.
 test("the @import strip stays linear on a sheet made of @import statements", () => {
   const strip = (count: number): number => {
     const css = `${"@import x ".repeat(count)}fonts.googleapis.com`;
