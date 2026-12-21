@@ -209,20 +209,13 @@ test("getTokenRate: claude-opus-5 is the pricier prefix, so a lost claude-opus-5
   }
 });
 
-// Two ids claiming one "Latest" label means a superseded row was never demoted.
-const LATEST_BY_LABEL = [
-  ["Latest Opus", "claude-opus-5-6"],
-  ["Latest Sonnet", "claude-sonnet-5-6"],
-  ["Latest Fable", "claude-fable-5-2"],
-] as const;
-
-test("loadKnownModelIds: the repository pricing file offers every described id, the latest of each family included", async () => {
+test("loadKnownModelIds: the repository pricing file offers every described id", async () => {
   const described = Object.keys(loadModelCapMap()).filter((id) => id !== "inherit");
   const saved = process.env.PRICING_SOT_PATH;
   process.env.PRICING_SOT_PATH = PRICING_SOT;
   try {
     const roster = await loadKnownModelIds();
-    for (const id of [...described, ...LATEST_BY_LABEL.map(([, latest]) => latest)]) {
+    for (const id of described) {
       assert.ok(roster.has(id), `${id} is not selectable: no hooks/pricing.json row`);
     }
   } finally {
@@ -241,7 +234,13 @@ test("MODEL_CAP_MC: every described id is priced, and one id alone is the latest
     assert.ok(desc.length > 0, `descriptor id ${id} carries an empty label`);
   }
 
-  for (const [label, id] of LATEST_BY_LABEL) {
+  // Two ids claiming one "Latest" label means a superseded row was never demoted.
+  const latestByLabel = [
+    ["Latest Opus", "claude-opus-5-6"],
+    ["Latest Sonnet", "claude-sonnet-5-6"],
+    ["Latest Fable", "claude-fable-5-2"],
+  ] as const;
+  for (const [label, id] of latestByLabel) {
     const latest = Object.keys(caps).filter((key) => caps[key].startsWith(label));
     assert.deepStrictEqual(latest, [id], label);
   }
