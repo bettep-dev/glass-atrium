@@ -11,7 +11,8 @@ window.TOKEN_RATES = {
   'claude-fable-5':     { input: 10.00, output: 50.00, cache_read: 1.00,  cache_creation: 12.50 },
 
   // claude-opus-5 — opus-4-x 세대와 별개 단가라 family prefix 매칭에 기대지 않고 독립 행 유지
-  // 5-5 는 opus-5 보다 전 필드 저가 — 자체 행이 없으면 opus-5 prefix 로 해소돼 전 필드 과금(cache_read 2.5배)
+  // 5-6 · 5-5 는 opus-5 보다 전 필드 저가 — 자체 행이 없으면 opus-5 prefix 로 해소돼 전 필드 과금(cache_read 2.5배)
+  'claude-opus-5-6':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5-5':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5':      { input:  5.00, output: 25.00, cache_read: 0.50,  cache_creation:  6.25 },
 
@@ -27,8 +28,9 @@ window.TOKEN_RATES = {
   'claude-opus-4':      { input: 15.00, output: 75.00, cache_read: 1.50,  cache_creation: 18.75 },
 
   // claude-sonnet-5 — SoT 행과 1:1 (tier 없는 단일 행 → 전 날짜 동일 단가) · monitor/test/model-config.route.test.ts fixture 도 동일 표기
-  // 5-5 는 sonnet-5 와 전 필드 동일 — 자체 행은 SoT 1:1 parity 유지용 (OWN_ROW_IDS 테스트가 고정)
-  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
+  // 5-6 · 5-5 는 sonnet-5 보다 cache_read 만 저가 — 자체 행이 없으면 sonnet-5 prefix 로 해소돼 cache_read 2배 과금
+  'claude-sonnet-5-6':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
+  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
   'claude-sonnet-5':    { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
 
   // claude-sonnet-4-x family

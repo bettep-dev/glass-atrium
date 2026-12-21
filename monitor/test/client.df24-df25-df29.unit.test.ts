@@ -183,7 +183,9 @@ test("getTokenRate: claude-fable-5-1 resolves from its own mirror row, not the f
 
 // Losing an own row falls through to the family prefix — the resolved object is no longer the id's own row.
 const OWN_ROW_IDS = [
+  { id: "claude-opus-5-6", family: "claude-opus-5", input: 4.0 },
   { id: "claude-opus-5-5", family: "claude-opus-5", input: 4.0 },
+  { id: "claude-sonnet-5-6", family: "claude-sonnet-5", input: 2.0 },
   { id: "claude-sonnet-5-5", family: "claude-sonnet-5", input: 2.0 },
   { id: "claude-fable-5-2", family: "claude-fable-5", input: 8.0 },
 ] as const;
@@ -199,8 +201,10 @@ for (const row of OWN_ROW_IDS) {
   });
 }
 
-test("getTokenRate: claude-opus-5 is the pricier prefix, so a lost claude-opus-5-5 row would overcharge", () => {
-  assert.ok(pricing.TOKEN_RATES["claude-opus-5"].input > pricing.TOKEN_RATES["claude-opus-5-5"].input);
+test("getTokenRate: claude-opus-5 is the pricier prefix, so a lost claude-opus-5-5 or claude-opus-5-6 row would overcharge", () => {
+  for (const id of ["claude-opus-5-5", "claude-opus-5-6"]) {
+    assert.ok(pricing.TOKEN_RATES["claude-opus-5"].input > pricing.TOKEN_RATES[id].input, id);
+  }
 });
 
 test("MODEL_CAP_MC: every described id is priced, and one id alone is the latest of each family", () => {
@@ -215,8 +219,8 @@ test("MODEL_CAP_MC: every described id is priced, and one id alone is the latest
 
   // Two ids claiming one "Latest" label means a superseded row was never demoted.
   const latestByLabel = [
-    ["Latest Opus", "claude-opus-5-5"],
-    ["Latest Sonnet", "claude-sonnet-5-5"],
+    ["Latest Opus", "claude-opus-5-6"],
+    ["Latest Sonnet", "claude-sonnet-5-6"],
     ["Latest Fable", "claude-fable-5-2"],
   ] as const;
   for (const [label, id] of latestByLabel) {

@@ -110,10 +110,12 @@ backfill = _load_backfill()
 _BACKFILL_IMPORT_REMOTE_DISABLE = os.environ.get("PRICING_REMOTE_DISABLE")
 
 _OPUS_RATE = {"input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_creation": 6.25}
-# 5.5 is priced BELOW the opus-5 family on every field, so prefix re-inheritance overcharges.
+# 5.5 and 5.6 are priced BELOW the opus-5 family on every field, so prefix re-inheritance overcharges.
 _OPUS_5_5_RATE = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_creation": 5.0}
-# 5.5 equals the sonnet-5 row on every field — its own row keeps the id known.
-_SONNET_5_5_RATE = {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_creation": 2.5}
+_OPUS_5_6_RATE = {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_creation": 5.0}
+# 5.5 and 5.6 are priced below the sonnet-5 family on cache_read only.
+_SONNET_5_5_RATE = {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_creation": 2.5}
+_SONNET_5_6_RATE = {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_creation": 2.5}
 _FABLE_RATE = {"input": 10.0, "output": 50.0, "cache_read": 1.0, "cache_creation": 12.5}
 # 5.1 differs from the family rate in cache_read only (litellm-fetched, not a vendor quote).
 _FABLE_5_1_RATE = {"input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_creation": 12.5}
@@ -577,7 +579,9 @@ class RateForSotTest(_LoaderCase):
     def test_minor_versioned_id_resolves_from_its_own_sot_row(self):
         # A missing own row resolves each id to its family-latest row and leaves it unknown → out of the model-config roster.
         rows = [
+            ("claude-opus-5-6", _OPUS_5_6_RATE),
             ("claude-opus-5-5", _OPUS_5_5_RATE),
+            ("claude-sonnet-5-6", _SONNET_5_6_RATE),
             ("claude-sonnet-5-5", _SONNET_5_5_RATE),
             ("claude-fable-5-2", _FABLE_5_2_RATE),
         ]
