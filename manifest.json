@@ -2112,7 +2112,7 @@
     "monitor/public/src/screens/agents.jsx": "23ca7df9fe81f3bb6667c1af0eeab5c70dd40b09ba38be0fc4640868b1cb2ed3",
     "monitor/public/src/screens/architecture.jsx": "36b0762e90e9fb79b25dca47c12953a890cc907fcad56ee565723a94b99cf6d0",
     "monitor/public/src/screens/clauded-docs.jsx": "b3f38abdfacff729385518c8cd2f7fdf61725d850d369897d295001910cca322",
-    "monitor/public/src/screens/cost.jsx": "27da17996cf724ec54fd9b1673d8f0aab91e10f350ede4388351b41987f4c561",
+    "monitor/public/src/screens/cost.jsx": "766a3d23d55688cccb028eeedeee5e14a20e521934c7c1918520ed82cb15ac60",
     "monitor/public/src/screens/dashboard.jsx": "1a9d4fa0743bf5d363abbd38db360324e73bb4269e343781b0f88c83bcb7fa43",
     "monitor/public/src/screens/improvement-instrumentation.jsx": "ee56beeb4fc6f084d09400359bb59e9347696af8451a7386dd52cdf32f2131f1",
     "monitor/public/src/screens/improvement-shared.jsx": "9250f1435938b2fd90a381dc809c3128e86a907728bd886ce4ca167b66ee79a7",
