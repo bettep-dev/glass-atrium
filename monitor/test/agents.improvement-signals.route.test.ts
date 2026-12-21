@@ -19,7 +19,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -36,6 +36,9 @@ import type {
   AgentReviewFlagTimeseriesResponse,
   AgentRevisionDistributionResponse,
 } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPR_SIG_REGISTRY_DIR_PREFIX = "impr-sig-registry-";
 
 const SUITE_MARKER = `impr-sig-test-${randomUUID().slice(0, 8)}`;
 const CANONICAL_AGENT = `${SUITE_MARKER}-canon`;
@@ -64,7 +67,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "impr-sig-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), IMPR_SIG_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -103,7 +106,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, IMPR_SIG_REGISTRY_DIR_PREFIX);
 });
 
 // Canonical: 3 rows today (2× rev0 — one review-flagged — + 1× rev2).

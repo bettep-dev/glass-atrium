@@ -19,7 +19,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -35,6 +35,9 @@ import type {
   OutcomeCrossAnalysisResponse,
   OutcomeSearchResponse,
 } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const OUTCOMES_GATE_REGISTRY_DIR_PREFIX = "outcomes-gate-registry-";
 
 const SUITE_MARKER = `outcomes-registry-gate-test-${randomUUID()}`;
 const CANONICAL_AGENT = `outcomes-gate-canon-${randomUUID().slice(0, 8)}`;
@@ -77,7 +80,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "outcomes-gate-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), OUTCOMES_GATE_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -115,7 +118,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, OUTCOMES_GATE_REGISTRY_DIR_PREFIX);
 });
 
 // 7 non-poisoned rows within the window: 3 canonical + 1 de-registered + 3
