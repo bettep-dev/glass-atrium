@@ -279,11 +279,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
-- The monitor's Restore action runs the `scripts/update.sh` of the same install
-  as its Update action: both follow `ATRIUM_ROOT` when the monitor was started
-  with one (Restore used the home directory's install regardless). A restore
-  that fails without printing anything now reports the error's own message
-  instead of an empty reason.
+- The monitor's Update and Restore actions run the `scripts/update.sh` of the
+  install the monitor was started for and act on that install: `ATRIUM_ROOT`,
+  else `GA_ROOT`, else the home directory's install. The background update job
+  keeps to that install too. A restore that fails without printing anything now
+  reports the error's own message instead of an empty reason.
 - The researcher agent skips and reports a source whose own text contains the
   raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
   instead of being told to fix the file and write again (which would have

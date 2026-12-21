@@ -1,17 +1,13 @@
-// Where the install the monitor serves lives, and the updater script under it. One owner, so
-// every route that reads the install or runs its updater looks in the same place.
+// The install that the Update and Restore routes and the update-status check act on: its root,
+// its scripts/update.sh, and the environment that script runs with.
 
 import { homedir } from "node:os";
 import path from "node:path";
 
-// The install root: ~/.glass-atrium, or ATRIUM_ROOT when the server was started with one
-// (process env, never request-derived).
+// ATRIUM_ROOT (the monitor's own override) → GA_ROOT (the name every install script reads) →
+// ~/.glass-atrium. Process env of the server, never request-derived.
 export function resolveAtriumRoot(): string {
-  const override = process.env.ATRIUM_ROOT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium");
+  return process.env.ATRIUM_ROOT || process.env.GA_ROOT || path.join(homedir(), ".glass-atrium");
 }
 
 // scripts/update.sh of that install — the entry of both the Update route (--render-oneshot)
@@ -24,4 +20,10 @@ export function resolveUpdateScript(): string {
     return override;
   }
   return path.join(resolveAtriumRoot(), "scripts", "update.sh");
+}
+
+// update.sh picks the install it acts on from GA_ROOT and never reads ATRIUM_ROOT → every
+// call hands it the resolved root.
+export function buildUpdateScriptEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, GA_ROOT: resolveAtriumRoot() };
 }

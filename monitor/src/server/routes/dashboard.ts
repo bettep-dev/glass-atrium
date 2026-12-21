@@ -30,7 +30,7 @@ import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { FAILURE_RESULTS_SQL } from "../outcomes/literals.js";
 import { readExecFileFailure } from "../exec-failure.js";
-import { resolveAtriumRoot, resolveUpdateScript } from "../install-root.js";
+import { buildUpdateScriptEnv, resolveAtriumRoot, resolveUpdateScript } from "../install-root.js";
 import type {
   CostTimeseriesPoint,
   CostTimeseriesPriorWindow,
@@ -711,6 +711,7 @@ function resolveOneshotPlistPath(): string {
  */
 async function enqueueDecoupledJob(jobId: number): Promise<void> {
   const render = await execFileAsync(resolveUpdateScript(), ["--render-oneshot"], {
+    env: buildUpdateScriptEnv(),
     timeout: ENQUEUE_TIMEOUT_MS,
     maxBuffer: ENQUEUE_MAX_BUFFER,
   });

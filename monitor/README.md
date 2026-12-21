@@ -86,7 +86,7 @@ monitor/
 │   ├── db.ts                   # Prisma client + driver adapter
 │   ├── db-values.ts            # bigint / Decimal / DATE converters shared by the query modules
 │   ├── exec-failure.ts         # the one reader of a failed child process: exit code, stdout, stderr
-│   ├── install-root.ts         # the install root (ATRIUM_ROOT) and its scripts/update.sh
+│   ├── install-root.ts         # the install root (ATRIUM_ROOT, else GA_ROOT), its scripts/update.sh and that script's env
 │   ├── logger.ts               # Pino config
 │   ├── routes/                 # API routes
 │   │   ├── index.ts            # route barrel — registerRoutes (12 registrations)

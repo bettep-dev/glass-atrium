@@ -46,6 +46,8 @@ let updaterWrittenId = 0;
 // Stub argv sink — the update.sh stub writes "$*" here so the wiring test can
 // assert the exact --restore-agents <cycle-id> argv the route passed.
 let argvFile = "";
+// The install root (GA_ROOT) the stub was started with.
+let rootFile = "";
 
 // Writes an executable update.sh stub: records its argv to argvFile, emits an
 // optional stderr line, then exits `code`. Drives each restore branch with no
@@ -55,7 +57,7 @@ function writeStub(name: string, code: number, stderrLine = ""): string {
   const stderrCmd = stderrLine ? `printf '%s\\n' ${JSON.stringify(stderrLine)} >&2\n` : "";
   writeFileSync(
     scriptPath,
-    `#!/usr/bin/env bash\nprintf '%s' "$*" > ${JSON.stringify(argvFile)}\n${stderrCmd}exit ${code}\n`,
+    `#!/usr/bin/env bash\nprintf '%s' "$*" > ${JSON.stringify(argvFile)}\nprintf '%s' "\${GA_ROOT:-}" > ${JSON.stringify(rootFile)}\n${stderrCmd}exit ${code}\n`,
     "utf8",
   );
   chmodSync(scriptPath, 0o755);
@@ -65,6 +67,7 @@ function writeStub(name: string, code: number, stderrLine = ""): string {
 before(async () => {
   stubDir = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_RESTORE_STUB_DIR_PREFIX));
   argvFile = path.join(stubDir, "restore-argv.txt");
+  rootFile = path.join(stubDir, "restore-root.txt");
 
   app = Fastify({ logger: false });
   askForNoOwnerSession(app);
@@ -181,6 +184,23 @@ test("POST restore: applied proposal → 200 { status:'restored' } + argv carrie
   // The route actually shelled out (not comment-only) with the derived cycle-id.
   assert.ok(existsSync(argvFile), "update.sh stub was invoked");
   assert.strictEqual(readFileSync(argvFile, "utf8"), `--restore-agents ${appliedCycleId}`);
+});
+
+test("POST restore under an ATRIUM_ROOT override: update.sh restores in that install", async (t) => {
+  if (!dbReady) return t.skip("DB unavailable");
+  const root = path.join(stubDir, "other-install");
+  const saved = process.env.ATRIUM_ROOT;
+  process.env.ATRIUM_ROOT = root;
+  t.after(() => {
+    if (saved === undefined) delete process.env.ATRIUM_ROOT;
+    else process.env.ATRIUM_ROOT = saved;
+  });
+  process.env.ATRIUM_UPDATE_SCRIPT = writeStub("restore-root.sh", 0);
+
+  const res = await app.inject({ method: "POST", url: `/api/improvement/${appliedId}/restore`, headers: PAGE_HEADERS });
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(readFileSync(rootFile, "utf8"), root);
 });
 
 // exit 10 = no agents-bak snapshot (pruned past retention / never landed) OR a

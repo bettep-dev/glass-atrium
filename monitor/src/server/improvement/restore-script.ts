@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { readExecFileFailure } from "../exec-failure.js";
-import { resolveUpdateScript } from "../install-root.js";
+import { buildUpdateScriptEnv, resolveUpdateScript } from "../install-root.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,7 +35,9 @@ export async function runRestoreScript(cycleId: string): Promise<RestoreRun> {
     // execFile (not exec) — argv array, no shell interpolation. cycleId is a
     // server-derived <date>_p<int> token; update.sh independently rejects path
     // separators in it (defense-in-depth atop the int + DB-date derivation).
-    await execFileAsync(resolveUpdateScript(), ["--restore-agents", cycleId]);
+    await execFileAsync(resolveUpdateScript(), ["--restore-agents", cycleId], {
+      env: buildUpdateScriptEnv(),
+    });
     exitCode = RESTORE_EXIT_OK;
     stderr = "";
   } catch (error) {
