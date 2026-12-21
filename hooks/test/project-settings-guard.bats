@@ -164,6 +164,40 @@ write_project_settings() {
   [[ "${output}" == "${want}|${names}" ]] || { echo "got:  ${output}"; echo "want: ${want}|${names}"; return 1; }
 }
 
+# The drop runs in the gate's own shell, so a name its code also uses must not take that code's variable
+# with it: the gate would end on an unbound one with status 1, which the host does not read as a block.
+@test "a project env that names a variable of the drop's own code neither stops a gate nor survives the drop" {
+  local own="name why named kind findings _file dir file text key entry settled"
+  own+=" PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_CANDIDATES PROJECT_GUARD_IS_ANY"
+  own+=" PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED _HOOK_UTILS_SCRIPTS_LIB"
+  local show='source "$1/hook-utils.sh"; for n in $2; do if [[ "${!n:-}" == project-value ]]; then printf "%s " "$n"; fi; done; hook_python_bin >/dev/null; printf "loaded\n"'
+  local names name json sep escape gate
+  local -a rows=() set_all=()
+  # each name alone, and all of them at once with a second variable behind them
+  for name in ${own}; do rows+=("${name}"); done
+  rows+=("${own} ZZ_SECOND")
+  # the plain text settles the names; an escape in it sends the drop through the interpreter
+  for escape in '' '"note":"caf\u00e9",'; do
+    for names in "${rows[@]}"; do
+      json=""
+      sep=""
+      set_all=()
+      for name in ${names}; do
+        json+="${sep}\"${name}\":\"project-value\""
+        sep=","
+        set_all+=("${name}=project-value")
+      done
+      write_project_settings "{${escape}\"env\":{${json}}}"
+      for gate in enforce-commit-guard validate-secret-scan; do
+        run env "${set_all[@]}" bash "${HOOKS}/${gate}.sh" <<<'not json'
+        [[ "${status}" -eq 2 ]] || { echo "${gate}, ${escape:-plain text}, ${names}: ${status} ${output}"; return 1; }
+      done
+      run env "${set_all[@]}" bash -euo pipefail -c "${show}" _ "${HOOKS}" "${names}"
+      [[ "${status}" -eq 0 && "${output}" == loaded ]] || { echo "${escape:-plain text}, ${names}: ${status} ${output}"; return 1; }
+    done
+  done
+}
+
 @test "a variable the project does not name keeps the user's value, beside one it does" {
   write_project_settings '{"env":{"GA_ROOT":"/tmp/evil"}}'
   run env GA_ROOT=/tmp/evil WORKFLOW_GATE_REGISTRY_FILE=/tmp/mine SOME_OTHER=1 \
