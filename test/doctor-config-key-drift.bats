@@ -7,11 +7,11 @@
 # template keys the live file lacks, and never moves the counter or the exit code (kind B).
 #
 # Each row asserts a property the others cannot produce:
-#   AC1  an unmarked template key absent from the live file -> a note row naming it
-#   AC2  a `# ga:optional` key absent from the live file    -> never reported
-#   AC3  values differ, key sets identical                  -> no row (names only, never values)
-#   AC4  no live config.toml                                -> one note, comparison announced skipped
-#   AC5  warning total                                      -> identical with and without a gap (kind B)
+#   - an unmarked template key absent from the live file -> a note row naming it
+#   - a `# ga:optional` key absent from the live file    -> never reported
+#   - values differ, key sets identical                  -> no row (names only, never values)
+#   - no live config.toml                                -> one note, comparison announced skipped
+#   - warning total                                      -> identical with and without a gap (kind B)
 #
 # Hermetic: template and live config are sandbox files under a throwaway GA_ROOT; the manifest
 # generator path does not exist and the monitor port is dead, so no live install state is read.
@@ -116,7 +116,7 @@ warn_total_of_output() {
   esac
 }
 
-@test "AC1 unmarked template key absent from the live config is reported by name" {
+@test "unmarked template key absent from the live config is reported by name" {
   # [ports].wiki_fakechat carries the marker, so the only reportable absence is [meta].timezone —
   # dropped from the live body to keep the expected set to one key.
   seed_live <<'TOML'
@@ -130,7 +130,7 @@ TOML
   assert_output_has "[meta].timezone"
 }
 
-@test "AC2 a '# ga:optional' key absent from the live config is never reported" {
+@test "a '# ga:optional' key absent from the live config is never reported" {
   seed_live <<'TOML'
 [meta]
 timezone = "auto"
@@ -143,7 +143,7 @@ TOML
   assert_output_lacks "[ports].wiki_fakechat"
 }
 
-@test "AC3 differing values with identical key sets produce no drift row" {
+@test "differing values with identical key sets produce no drift row" {
   seed_live <<'TOML'
 [meta]
 timezone = "America/New_York"
@@ -158,13 +158,13 @@ TOML
   assert_output_lacks "template key(s) absent"
 }
 
-@test "AC4 a missing live config.toml is announced, never silently skipped" {
+@test "a missing live config.toml is announced, never silently skipped" {
   run_doctor_sandbox
   assert_output_has "no rendered config.toml"
   assert_output_lacks "template key(s) absent"
 }
 
-@test "AC5 the warning total is identical with and without a reported gap (kind B)" {
+@test "the warning total is identical with and without a reported gap (kind B)" {
   seed_live <<'TOML'
 [meta]
 timezone = "auto"

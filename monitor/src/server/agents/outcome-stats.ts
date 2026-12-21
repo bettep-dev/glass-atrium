@@ -10,6 +10,8 @@ import type { FastifyBaseLogger } from "fastify";
 
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { buildReconstructedRowFilter } from "../attribution-sources.js";
+import { bigintToNumber, decimalToNumber, formatDateOnly } from "../db-values.js";
+import { DECIDED_RESULTS_SQL, FAILURE_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 import { TASK_TYPES } from "../task-types.js";
 import { buildWindowFilter, DAY_BUCKET_TIMEZONE, type DayWindow } from "../timezone.js";
 import type {
@@ -21,9 +23,7 @@ import type {
   AgentSuccessRateRow,
   AgentTaskType,
 } from "../types/agents.js";
-import { bigintToNumber, decimalToNumber, formatDateOnly } from "../db-values.js";
 import { buildAgentMembershipFilter, loadCanonicalAgentKeys } from "./registry.js";
-import { DECIDED_RESULTS_SQL, FAILURE_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 
 // Defensive cap: 9 task_types × 90 days × ~12 agents = 9720 → 10000 absorbs a +1 agent burst.
 // Saturating surfaces `truncated: true` so the FE discloses missing data, not a silent partial matrix.

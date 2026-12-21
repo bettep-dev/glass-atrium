@@ -10,12 +10,12 @@
 # doctor calls, so the producer and the reader cannot drift onto two locations.
 #
 # ACs pinned here:
-#   AC1  a recorded path whose file is still present is a WARN naming it, never a FAIL.
-#   AC2  a recorded path whose file is gone is dropped from the record, and the surviving line stays.
-#   AC3  a record whose every line is resolved is REMOVED and the clearing is reported.
-#   AC4  no record at all is silent — the normal install says nothing.
-#   AC5  a retired-key refusal record is a WARN naming each refused key and its kind, never a FAIL.
-#   AC6  no refusal record (the update cleared it on a refusal-free run) leaves that surface silent.
+#   - a recorded path whose file is still present is a WARN naming it, never a FAIL.
+#   - a recorded path whose file is gone is dropped from the record, and the surviving line stays.
+#   - a record whose every line is resolved is REMOVED and the clearing is reported.
+#   - no record at all is silent — the normal install says nothing.
+#   - a retired-key refusal record is a WARN naming each refused key and its kind, never a FAIL.
+#   - no refusal record (the update cleared it on a refusal-free run) leaves that surface silent.
 #
 # Run via: bats test/doctor-retired-residue.bats
 # Requires: bats, bash 3.2+
@@ -110,9 +110,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — a still-present recorded path WARNs ──────────────────────────────────────────────────
+# ── a still-present recorded path WARNs ──────────────────────────────────────────────────
 
-@test "AC1: a recorded retired path whose file is still present is a WARN, never a FAIL" {
+@test "a recorded retired path whose file is still present is a WARN, never a FAIL" {
   printf '%s\n' "${PRESENT_PATH}" >"${RECORD}"
   run_doctor_seam
   assert_output_has "warn : retired file still in place — ${PRESENT_PATH}" || return 1
@@ -122,9 +122,9 @@ assert_output_lacks() {
   assert_output_has "record: ${RECORD}" || return 1
 }
 
-# ── AC2 — a resolved line is dropped, a live one survives ─────────────────────────────────────
+# ── a resolved line is dropped, a live one survives ─────────────────────────────────────
 
-@test "AC2: a recorded path whose file is gone is dropped and the live line is kept" {
+@test "a recorded path whose file is gone is dropped and the live line is kept" {
   printf '%s\n%s\n' "${GONE_PATH}" "${PRESENT_PATH}" >"${RECORD}"
   run_doctor_seam
   assert_output_lacks "${GONE_PATH}" || return 1
@@ -132,27 +132,27 @@ assert_output_lacks() {
   [[ "$(cat "${RECORD}")" == "${PRESENT_PATH}" ]] || return 1
 }
 
-# ── AC3 — an entirely resolved record is removed ──────────────────────────────────────────────
+# ── an entirely resolved record is removed ──────────────────────────────────────────────
 
-@test "AC3: a record whose every line is resolved is removed and the clearing is reported" {
+@test "a record whose every line is resolved is removed and the clearing is reported" {
   printf '%s\n' "${GONE_PATH}" >"${RECORD}"
   run_doctor_seam
   assert_output_has "recorded retired residue is gone" || return 1
   [[ ! -e "${RECORD}" ]] || return 1
 }
 
-# ── AC4 — no record is silent ─────────────────────────────────────────────────────────────────
+# ── no record is silent ─────────────────────────────────────────────────────────────────
 
-@test "AC4: no record at all leaves the section silent" {
+@test "no record at all leaves the section silent" {
   [[ ! -e "${RECORD}" ]] || return 1
   run_doctor_seam
   assert_output_lacks "retired file still in place" || return 1
   assert_output_lacks "recorded retired residue is gone" || return 1
 }
 
-# ── AC5 — a recorded retired-key refusal WARNs by key ─────────────────────────────────────────
+# ── a recorded retired-key refusal WARNs by key ─────────────────────────────────────────
 
-@test "AC5: a retired-key refusal record is a WARN naming each key and kind, never a FAIL" {
+@test "a retired-key refusal record is a WARN naming each key and kind, never a FAIL" {
   printf 'UNSAFE\t../escape.sh\nMALFORMED\tscripts/tool.sh\n' >"${REFUSED_RECORD}"
   run_doctor_seam
   assert_output_has "warn : retired manifest key refused by the update sweep (UNSAFE) — ../escape.sh" || return 1
@@ -161,9 +161,9 @@ assert_output_lacks() {
   assert_output_has "record: ${REFUSED_RECORD}" || return 1
 }
 
-# ── AC6 — a cleared refusal record is silent ──────────────────────────────────────────────────
+# ── a cleared refusal record is silent ──────────────────────────────────────────────────
 
-@test "AC6: no refusal record leaves the refusal surface silent" {
+@test "no refusal record leaves the refusal surface silent" {
   [[ ! -e "${REFUSED_RECORD}" ]] || return 1
   run_doctor_seam
   assert_output_lacks "retired manifest key refused" || return 1

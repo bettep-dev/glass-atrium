@@ -1,5 +1,5 @@
 // Which surfaced daemons the user switched off with `glass-atrium daemons off <name>`, which writes
-// `enabled = false` into that job's config.toml stanza and boots the launchd job out.
+// `enabled = false` into that job's config.toml stanza and stops the daemon's scheduled job.
 // Read on each request rather than rendered into monitor/.env: the switch changes while the monitor
 // runs, and .env is read only at process start, so a rendered copy would keep calling a switched-off
 // daemon overdue until the next restart.

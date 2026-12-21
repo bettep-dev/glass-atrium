@@ -70,9 +70,6 @@ function getTokenRate(model) {
   return best === null ? null : rates[best];
 }
 
-// Reference mid-tier model — kept for future per-model rate consumers (cost calculation uses the API cost_usd)
-const TOKEN_RATES_DEFAULT_MODEL = 'claude-sonnet-4-5';
-
 // Token category meta — 1:1 with cost.jsx TOKEN_CATEGORIES + the ModelCostChart mapping · rendered in row order
 // a single --cat-1~4 set so the TokenCategory / TokenStacked / ModelCost cards use the same colour for the same category
 const TOKEN_CATEGORY_RATES = [
@@ -84,12 +81,10 @@ const TOKEN_CATEGORY_RATES = [
 
 window.TOKEN_RATES = TOKEN_RATES;
 window.getTokenRate = getTokenRate;
-window.TOKEN_RATES_DEFAULT_MODEL = TOKEN_RATES_DEFAULT_MODEL;
 window.TOKEN_CATEGORY_RATES = TOKEN_CATEGORY_RATES;
 
 export {
   TOKEN_RATES,
   getTokenRate,
-  TOKEN_RATES_DEFAULT_MODEL,
   TOKEN_CATEGORY_RATES,
 };
