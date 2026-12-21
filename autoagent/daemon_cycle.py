@@ -6178,13 +6178,7 @@ def _get_aa_arm_criteria(
     }
 
 
-# -- Applied-proposal discharge (link-keyed) ---------------------------------
-#
-# An applied proposal's patch lands but the core.learning_log row it was
-# generated from stays 'identified', so its frequency keeps growing and the
-# same prose rule re-fires stricter every cycle. This stage follows the
-# proposal's learning_pattern_id link to that row and discharges it to terminal
-# 'applied'. An unlinked (legacy) proposal discharges nothing: no label is read.
+# -- Applied-proposal discharge: the window's read ---------------------------
 
 # Apply-side status-flip window. 2 days against a daily cycle = one cycle of
 # overlap; a re-discharge is a no-op (the SQL terminal guard reports not-matched).

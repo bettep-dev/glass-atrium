@@ -57,6 +57,10 @@ def discharge_applied_patterns(
 ) -> DischargeReport:
     """Discharge the pattern row each proposal applied this window links to.
 
+    An applied patch leaves the core.learning_log row it was generated from
+    'identified', so without this stage its frequency keeps growing and the same
+    prose rule re-fires stricter every cycle.
+
     Only a linked row still in the intake index transitions: an unlinked proposal
     or a row the intake read dropped (terminal, dormant, outside the intake tiers)
     is counted and skipped, never resolved another way — a dropped row that is not
