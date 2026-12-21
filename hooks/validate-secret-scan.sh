@@ -266,7 +266,10 @@ scan_content() {
 # past the pipe buffer); the scanner reads to EOF before it exits → the feed never dies of SIGPIPE.
 # Args: $1=text · $2…=scanner flags, optional
 get_scan_reply() {
-  printf '%s\n' "${1}" | "${BASH}" "${SCANNER}" "${@:2}"
+  local text="${1}"
+  # shifted, not "${@:2}": with no space in IFS bash 3.2 joins that slice into one argument
+  shift
+  printf '%s\n' "${text}" | "${BASH}" "${SCANNER}" "$@"
 }
 
 # The scanner's reply over a blob: over its kept-marked form under that flag when there is one, else over the blob.
