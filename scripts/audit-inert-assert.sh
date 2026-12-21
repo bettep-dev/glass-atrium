@@ -27,7 +27,7 @@ readonly SCRIPT_DIR
 source "${SCRIPT_DIR}/lib/audit-cli.sh"
 audit_cli_init 'audit-inert-assert.sh' 'directories' 0 10
 
-# Explicit list, never a glob: test/ is walked here although audit-test-smells.sh does not walk it.
+# Explicit list, never a glob.
 SCOPE_DIRS=(
   hooks/test
   scripts/test

@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
-# T0 golden-fixture correctness suite (Track B stage 0, plan §7 U2). Each fixture is a
+# Golden-fixture correctness suite of the comment classifier. Each fixture is a
 # small file with KNOWN, hand-labeled comment/code/preserve counts; the classifier output
 # MUST equal the labels exactly. Every downstream gate (ratio, no-code-change, preserve
-# floor, banner) reduces to this classifier being correct, so T0 is not accepted until
-# all of these pass. The hand labels are derived from the §7 contract, never from the
+# floor, banner) reduces to this classifier being correct, so all of these must pass
+# first. The hand labels are derived from the classifier's contract, never from the
 # classifier output (no fudging to mask a bug).
 #
 # Run via: bats test/comment-audit/classifier.bats
@@ -105,7 +105,7 @@ classify_cols() {
   [ "${SEC}" -eq 0 ]
 }
 
-@test "fx-extref.ts: real refs counted, in-string URL/A01 not counted" {
+@test "fx-extref.ts: real refs counted, a URL or ticket-shaped token inside a string not counted" {
   classify_cols fx-extref.ts
   [ "${CMT}" -eq 4 ]
   [ "${COD}" -eq 2 ]
