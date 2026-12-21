@@ -1,12 +1,12 @@
 // Pure health card/KPI model (no React/JSX dependency) — shared by the architecture.jsx display layer and monitor/test.
-// Card tone and KPI bucket are decided from a single source → guarantees the invariant 'healthy N/M' denominator == rendered card count (F02).
+// Card tone and KPI bucket are decided from a single source → guarantees the invariant 'healthy N/M' denominator == rendered card count.
 // window.UI is referenced at call time — node tests load it after injecting a window.UI stub before import.
 // app.jsx and architecture.jsx import the names at the foot; window.HealthModel carries the same list for the node tests
 // and the browser suites that read the model off the page.
 
 // Component card definitions — PG / browser / daemon×2 / hook. KPI denominator = number of ready cards in this list.
 // Deliberately not frozen — a fixture must be able to shrink this exported-by-reference array with splice and restore it
-// to turn 'the denominator follows the definition list' red (T14 · architecture.live-badge fixture).
+// to turn 'the denominator follows the definition list' red (the architecture.live-badge fixture).
 const HEALTH_CARD_DEFS = [
   { id: 'pg',            name: 'PostgreSQL',      icon: 'db',       kind: 'pg' },
   { id: 'browser',       name: 'Export via Chromium', icon: 'download', kind: 'browser' },
@@ -43,7 +43,7 @@ const CARD_FACTS_RESOLVERS = {
     return { status: 'ready', tone: pgOk ? 'ok' : 'crit', pgOk };
   },
 
-  // Chromium export probe — /api/health `browser` field. Included in the KPI numerator/denominator (F02).
+  // Chromium export probe — /api/health `browser` field. Included in the KPI numerator/denominator.
   browser(_def, { pgState }) {
     if (pgState.status !== 'ready') return { status: pgState.status, error: pgState.error };
     const launch = pgState.data?.browser || 'unprobed';
@@ -83,7 +83,7 @@ function resolveCardFacts(def, states) {
   return resolver(def, states);
 }
 
-// daemon_run_payload jsonb key → display label (P18) — dynamic/write-only keys, so humanize with no hardcoded map.
+// daemon_run_payload jsonb key → display label — dynamic/write-only keys, so humanize with no hardcoded map.
 // snake/kebab/camel → split on spaces, then capitalise only the first letter (keeps the key's original form, no over-transformation).
 function humanizePayloadKey(key) {
   const raw = String(key == null ? '' : key).trim();
@@ -110,7 +110,7 @@ function formatPayloadValue(value) {
   }
 }
 
-// payload object → keyed/labeled render rows [{ key, label, text, complex }] (P18).
+// payload object → keyed/labeled render rows [{ key, label, text, complex }].
 // non-object/array/null → [] (delegated to the empty state). The card render layer consumes only this pure transform.
 function toPayloadRows(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];

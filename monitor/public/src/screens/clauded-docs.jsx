@@ -889,7 +889,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-revision-count { flex: none; }
         /* highlight = a selection fill · weight is the non-colour cue (markup font-medium) */
         .doc-snippet mark { background: var(--tint-select); color: rgb(var(--ink)); border-radius: var(--radius-inline); }
-        /* R6 body container — replaces the iframe.
+        /* Body container — the document body renders here directly, with no iframe.
            Scroll hand-off — overflow:visible + height:auto → blocks the regression where a document rescoping its own <body>{...} rule onto .doc-body-isolation won on equal selector/specificity by source order, reset overflow to visible and neutralized the wrap's overflow-y (scroll container moved to .doc-fs-body-wrap).
            --doc-canvas — the same cool canvas as the document's own bg-zinc-950, not the warm --surface → don't swap.
            Line-height/letter-spacing base default — the winning values live in the higher-specificity .doc-fs-body-inner > .doc-body-isolation (below) · this base is the fallback when the document sets no leading.
@@ -941,7 +941,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         /* the containment a document cannot reach: every rule it brings is scoped to the container below, never to this
            box → whatever a document does to its own container, its fixed and absolute elements stay in the body cell */
         .doc-fs-body-inner { contain: layout; }
-        /* R6 — after removing the iframe, the .doc-body-isolation container holds the body directly. */
+        /* The .doc-body-isolation container holds the body directly. */
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
@@ -2171,7 +2171,7 @@ function ViewerPanelCD({
 					/>
 				}
 			/>
-			{/* superseded banner — a successor exists = viewing an old revision (superseded rows are fixed to done by the server contract, F34). */}
+			{/* superseded banner — a successor exists = viewing an old revision (superseded rows are fixed to done by the server contract). */}
 			{isReady && state.data.superseded_by_id != null && (
 				<div className="px-card-pad">
 					<AlertCard
@@ -2297,7 +2297,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 	);
 }
 
-// R6 body isolation container className — htmlToReactCD prefix-scopes <style> selectors with this class.
+// Body isolation container className — htmlToReactCD prefix-scopes <style> selectors with this class.
 const DOC_BODY_SCOPE_CD = "doc-body-isolation";
 
 // Stored-body language = the export shell's <html lang> — declared on the body container since the app shell declares en
@@ -2717,7 +2717,7 @@ function DocMetaPanelCD({
 			</div>
 			{/* supersedes chain predecessor.
 			    · when supersedes_id != null, single predecessor fetch + surfaced in a meta drawer section
-			    · the successor is handled by the ViewerPanelCD top banner (superseded_by_id) — bidirectional 1-hop navigation (F34) */}
+			    · the successor is handled by the ViewerPanelCD top banner (superseded_by_id) — bidirectional 1-hop navigation */}
 			{doc.supersedes_id != null && (
 				<PredecessorPanelCD
 					predecessorId={doc.supersedes_id}
@@ -2817,7 +2817,7 @@ function formatActorCD(model) {
 
 // version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
 //   · Current revision emphasized (--ink) + predecessor dimmed via .acked (opacity 0.5) → visually distinguishes which one is latest.
-//   · predecessor fetch + 1-hop navigation (F34) — reuses GET /api/clauded-docs/:id (server route unchanged).
+//   · predecessor fetch + 1-hop navigation — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
 //   · onNavigate(setSelectedId) = open the predecessor — the successor direction is handled by the ViewerPanelCD top banner.
 function PredecessorPanelCD({ predecessorId, onNavigate }) {
@@ -3052,7 +3052,7 @@ function normalizeGroupToRowCD(group) {
 		created_at: group.representative_created_at,
 		folder_id: group.folder_id,
 		member_count: group.member_count,
-		// Source of the revision-chain glyph — null = chain root (F34).
+		// Source of the revision-chain glyph — null = chain root.
 		supersedes_id:
 			typeof group.representative_supersedes_id === "number"
 				? group.representative_supersedes_id
@@ -3247,7 +3247,7 @@ function moveRowFocusCD(e) {
 	(action.focus === "row" ? rows[action.index] : controls[action.index]).focus();
 }
 
-// R6 body render helpers — DOMPurify + DOMParser + React tree.
+// Body render helpers — DOMPurify + DOMParser + React tree.
 //   · Why the iframe srcdoc + sandbox path was dropped — when the Tailwind CDN JIT is blocked, utility classes silently no-op.
 //   · Body HTML → React tree → when the body carries classes, the host-context Tailwind runtime (ensureDocTailwind) scans className → generates the CSS.
 //   · Layer 2 (client re-sanitize after server sanitize) — defense-in-depth.
@@ -3408,7 +3408,7 @@ function injectMdTypographyClassesCD(html) {
 			.replace(/<hr\/>/g, '<hr class="border-zinc-800 my-6"/>')
 			.replace(/<strong>/g, '<strong class="text-zinc-200 font-semibold">')
 			.replace(/<em>/g, '<em class="text-zinc-300 italic">')
-			// <a href="..."> — keep the href attr + add className. R6 anchor onClick / external rel are handled by htmlToReactCD.
+			// <a href="..."> — keep the href attr + add className. The anchor onClick / external rel are handled by htmlToReactCD.
 			.replace(
 				/<a(\s+href="[^"]*")>/g,
 				'<a$1 class="text-blue-400 hover:text-blue-300 underline">',
@@ -4254,7 +4254,7 @@ function runClaudedDocsViewerTestsCD() {
 	if (before !== undefined) window.XSS_FIRED = before;
 	else delete window.XSS_FIRED;
 
-	console.group("[clauded-docs viewer R6 self-tests]");
+	console.group("[clauded-docs viewer self-tests]");
 	for (const r of results) {
 		console.log(
 			`${r.pass ? "✓" : "✗"} ${r.name}${r.detail ? ` — ${r.detail}` : ""}`,
@@ -4276,7 +4276,7 @@ if (
 		try {
 			window.__claudedDocsTestResults = runClaudedDocsViewerTestsCD();
 		} catch (e) {
-			console.error("[clauded-docs viewer R6 self-tests] runner failed", e);
+			console.error("[clauded-docs viewer self-tests] runner failed", e);
 		}
 	}, 0);
 }
