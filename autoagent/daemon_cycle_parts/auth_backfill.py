@@ -64,7 +64,7 @@ def _collect_auth_failure_evidence(
             content = log_path.read_text(encoding="utf-8")
         except OSError as exc:
             sys.stderr.write(
-                f"[daemon-cycle] P2c: cannot read failure log {log_path.name}: "
+                f"[daemon-cycle] auth backfill: cannot read failure log {log_path.name}: "
                 f"{type(exc).__name__}: {str(exc)[:160]}\n"
             )
             continue

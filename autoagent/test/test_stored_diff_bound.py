@@ -13,9 +13,9 @@
 #   (b) past it the diff is REFUSED — not stored, named reason, loud stderr;
 #   (c) the boundary is pinned from both sides (== stored, +1 refused);
 #   (d) classification of a STORED diff is unchanged, and the refusal reaches
-#       'reject' through the empty-diff arm that already existed;
+#       'reject' through the empty-diff arm;
 #   (e) STORED_DIFF_CHAR_LIMIT <= DIFF_EXCERPT_CHAR_CAP, so _diff_excerpt returns
-#       every stored diff byte-identical — the excerpt can no longer truncate one.
+#       every stored diff byte-identical.
 #
 # Sizes are MEASURED through _parse_haiku_response itself rather than computed
 # from the pipeline's internals: a fixture sized by arithmetic over strip() and

@@ -109,7 +109,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
     applies) against `target_file`'s own repo — NOT the syntax-only
     `_validate_unified_diff` parser-reject gate, which returns True for rc=1
     and so masks the collision-stale case. The invariant is:
-    stale ⇔ NOT (git apply --check rc 0 against the current file).
+    stale ⇔ NOT (git apply --recount --check rc 0 against the current file).
 
     Edge cases:
       - target file missing → stale=True (cannot apply against absent file)
@@ -133,9 +133,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
         if any(ctx.rstrip("\n") not in file_lines for ctx in context):
             return True
 
-    # Signal 2 — non-applyable against the CURRENT file (rc != 0 ⇒ stale):
-    # rc=1 collision (sibling proposal owns the @@ region) OR rc=128 unparsable
-    # patch. stale ⇔ NOT applies.
+    # Signal 2 — apply failure.
     return not _diff_applies_to_file(diff_text, target_file)
 
 

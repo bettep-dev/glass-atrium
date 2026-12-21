@@ -2283,8 +2283,6 @@ def _gate_validated_diff(
     Step 3 refuses a REPLACE diff outright: its builder takes added lines only,
     so rebuilding one drops the removal silently.
 
-    Every branch emits a stderr line; nothing is dropped silently.
-
     `agents_dir` is the applicability-check seam — it resolves the git scope the
     inner `_validate_unified_diff` calls run under, so a test can point the gate
     at a temporary work tree instead of the live install. The module default
@@ -3118,7 +3116,6 @@ def run_pre_verify(
         )
 
     prompt = _build_pre_verify_prompt(patch, pattern)
-    # resolve the verifier model (warns on same-class-as-author, advisory).
     verifier_model = resolve_verifier_model()
     tier_argv, env = _get_tier_call("pre_verify")
     _CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
@@ -6240,8 +6237,8 @@ def _fetch_applied_for_discharge() -> list[tuple] | None:
 # no proposal identity. Per-pattern granularity comes from the join the detector
 # deliberately built: event_ts IS the proposal's own apply timestamp, so the
 # warning resolves to its proposal by (timestamp, agent) and then to that
-# proposal's covered rows through find_covered_pattern_rows. Blocking by agent instead would
-# be the whole-agent lockout this gate exists to avoid.
+# proposal's covered rows through find_covered_pattern_rows. Blocking by agent
+# instead would be the whole-agent lockout this gate exists to avoid.
 
 REGRESSION_LIVENESS_ENV = "AUTOAGENT_REGRESSION_LIVENESS_DAYS"
 # How long ONE degradation observation still binds a decision — deliberately not
