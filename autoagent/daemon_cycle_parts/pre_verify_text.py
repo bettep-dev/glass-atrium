@@ -26,23 +26,18 @@ COMPLIANCE_AXIS_KEYS = ("C1", "C2", "C3", "C4")
 # Non-compliance passenger sharing the pre_verify_axes payload: the per-proposal
 # prose-only-add verdict (detection-only, never a gate). Absent ≠ false — the key
 # is written only when a diff existed to classify, so a reader treats absence as
-# UNCLASSIFIED. The verdict no longer carries a truncation sensitivity: it is
-# computed over the STORED diff, which is now whole or absent (a diff past
-# STORED_DIFF_CHAR_LIMIT is refused, stored empty). The former storage slice was
-# the live instance of that sensitivity — removals past the cut vanished, so a
-# subtraction patch read to this classifier as prose-only-add — and a refused row
-# writes NO key, i.e. reads as UNCLASSIFIED rather than as a false negative.
+# UNCLASSIFIED. The verdict is computed over the STORED diff, which is whole or
+# absent (a diff past STORED_DIFF_CHAR_LIMIT is refused, stored empty): a cut diff
+# could lose its removals and read as prose-only-add. A refused row writes NO key,
+# i.e. reads as UNCLASSIFIED rather than as a false negative.
 PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add"
 
 
 # Bound on the diff handed to the verifier. NOT a content cap: past it the
 # excerpt is cut at a LINE boundary under an explicit marker (_diff_excerpt), so
-# the verifier is never asked to judge a fragment cut mid-word. Sized from the
-# incident shape — a single-file EDITABLE-merge diff a little past the former 4000
-# bound, one removed and one added line each past ~1.5k chars, rejected on C3 as
-# "truncated mid-sentence" — at more than twice that, so a whole hunk pair over
-# an <= 8 KB agent body fits. A bound remains, unbounded excerpt
-# is forbidden (LLM10 unbounded consumption).
+# the verifier is never asked to judge a fragment cut mid-word. Sized so a whole
+# hunk pair over an <= 8 KB agent body fits, its removed and added lines each past
+# ~1.5k chars. An unbounded excerpt is forbidden (LLM10 unbounded consumption).
 DIFF_EXCERPT_CHAR_CAP = 12_000
 
 

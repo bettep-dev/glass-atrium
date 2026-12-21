@@ -150,8 +150,8 @@ _IANA_TZ_REGIONS = (
 
 
 # Local --max-budget-usd ceiling signal — a self-inflicted config failure,
-# distinct from external quota. Split out of the quota set (the false-positive was
-# the root cause of disguising it as external quota).
+# distinct from external quota: inside the quota set it would read as an external
+# limit.
 _BUDGET_TOO_LOW_PATTERN: re.Pattern[str] = re.compile(
     r"Exceeded\s+USD\s+budget", re.IGNORECASE
 )
