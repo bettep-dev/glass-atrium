@@ -78,9 +78,7 @@ import {
   type SingleMemberRow,
   type UpdatedOrderRow,
   assignDisplayOrder,
-  clearFolder,
   clearFolderForMembers,
-  findFolderLinksOfPair,
   findGroupMemberIds,
   findGroupMembers,
   findSingleMemberGroups,
@@ -3046,7 +3044,7 @@ async function handleMoveGroup(
   // Verify both rows (:id source + target destination) exist in one query.
   let probeRows: FolderLinkRow[];
   try {
-    probeRows = await findFolderLinksOfPair(prisma, id, targetRootId);
+    probeRows = await findGroupMembers(prisma, [BigInt(id), BigInt(targetRootId)]);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
   }
@@ -3235,7 +3233,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await clearFolder(prisma, soleMemberBigints);
+    await clearFolderForMembers(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },

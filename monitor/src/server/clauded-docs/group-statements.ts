@@ -10,11 +10,7 @@ export interface FolderLinkRow {
   folder_id: bigint | null;
 }
 
-/**
- * The named rows that exist, each with its current group, newest first (created_at DESC, id DESC).
- * The one lookup of rows by id for the group routes: grouping takes its root from the order,
- * ungrouping reads the result only for its length and as a set.
- */
+/** The named rows that exist, each with its current group, newest first (created_at DESC, id DESC). */
 export async function findGroupMembers(prisma: PrismaClient, memberIds: bigint[]): Promise<FolderLinkRow[]> {
   return prisma.$queryRaw<FolderLinkRow[]>`
     SELECT id, folder_id FROM monitor.documents
@@ -44,18 +40,6 @@ export async function clearFolderForMembers(prisma: PrismaClient, memberIds: big
     SET folder_id = NULL
     WHERE id = ANY(${memberIds}::bigint[])
     RETURNING id
-  `;
-}
-
-/** The two rows of a move (the moved row and the target root) that exist, each with its current group. */
-export async function findFolderLinksOfPair(
-  prisma: PrismaClient,
-  id: number,
-  targetRootId: number,
-): Promise<FolderLinkRow[]> {
-  return prisma.$queryRaw<FolderLinkRow[]>`
-    SELECT id, folder_id FROM monitor.documents
-    WHERE id IN (${BigInt(id)}, ${BigInt(targetRootId)})
   `;
 }
 
@@ -117,14 +101,5 @@ export async function findSingleMemberGroups(prisma: PrismaClient, folderIds: bi
     WHERE folder_id = ANY(${folderIds}::bigint[])
     GROUP BY folder_id
     HAVING COUNT(*) = 1
-  `;
-}
-
-/** Takes every named row out of its group. */
-export async function clearFolder(prisma: PrismaClient, ids: bigint[]): Promise<void> {
-  await prisma.$executeRaw`
-    UPDATE monitor.documents
-    SET folder_id = NULL
-    WHERE id = ANY(${ids}::bigint[])
   `;
 }
