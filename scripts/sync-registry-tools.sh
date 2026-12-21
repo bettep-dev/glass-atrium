@@ -131,14 +131,10 @@ readonly REGISTRY_PATH AGENTS_DIR
 # resolved path and mode flag reaches it through the env exports at the bottom.
 PY_SRC="$(
   cat <<'PY'
-import sys
-
-# the current directory is off the import path before any other import: a file there must not run
-sys.path[:] = [entry for entry in sys.path if entry]
-
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -367,4 +363,4 @@ export SYNC_LIB_DIR="${SCRIPT_DIR}"
 
 # The reader imports PyYAML: it starts under the install's pinned environment when there is one,
 # else under python3 (ga_python_bin, sourced above; lib/ga-doctor.sh probes the same interpreter).
-"$(ga_python_bin)" -c "${PY_SRC}"
+"$(ga_python_bin)" -c "${GA_PYTHON_CWD_OFF_PATH}${PY_SRC}"

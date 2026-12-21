@@ -174,6 +174,17 @@ plant_env() {
   printf '%s\n' ${1:-${PINS}} >"${VENV}/versions"
 }
 
+# plant_stray DIR NAME... — a directory holding a NAME.py for each name, each of which records its
+# own import in ${SANDBOX}/imported.
+plant_stray() {
+  local dir="$1" name
+  shift
+  mkdir -p "${dir}"
+  for name in "$@"; do
+    printf 'open(%s, "a").write("%s\\n")\n' "'${SANDBOX}/imported'" "${name}" >"${dir}/${name}.py"
+  done
+}
+
 # deps SNIPPET — run SNIPPET with lib/ga-deps.sh sourced, HOME the sandbox, the stub python3 first.
 deps() {
   run --separate-stderr env -i -u GA_DATA_ROOT PATH="${STUB_BIN}:/usr/bin:/bin" HOME="${HOME_DIR}" \
@@ -343,11 +354,9 @@ STEP_ROWS=(
 
 @test "probes: a module file or package record in the current directory answers no probe" {
   [[ -n "${REAL_PYTHON3}" ]] || fail_with "this case runs the real python3"
-  local stray="${SANDBOX}/stray" marker="${SANDBOX}/imported" name
+  local stray="${SANDBOX}/stray" marker="${SANDBOX}/imported"
+  plant_stray "${stray}" venv ensurepip psycopg psycopg2 yaml
   mkdir -p "${stray}/PyYAML-0.0.1.dist-info"
-  for name in venv ensurepip psycopg psycopg2 yaml; do
-    printf 'open(%s, "a").write("%s\\n")\n' "'${marker}'" "${name}" >"${stray}/${name}.py"
-  done
   printf 'Metadata-Version: 2.1\nName: PyYAML\nVersion: 0.0.1\n' >"${stray}/PyYAML-0.0.1.dist-info/METADATA"
   run --separate-stderr env -i -u GA_DATA_ROOT PATH="${REAL_PYTHON3%/*}:/usr/bin:/bin" HOME="${HOME_DIR}" \
     bash -c '
@@ -362,17 +371,6 @@ STEP_ROWS=(
   [[ ! -e "${marker}" ]] || fail_with "a probe imported from the current directory: $(sort -u "${marker}" | tr '\n' ' ')"
   [[ "${output}" != *"PyYAML==0.0.1"* ]] || fail_with "the version probe read the directory's package record: ${output}"
   [[ "${output}" == *"PyYAML=="* ]] || fail_with "the version probe did not run: ${output}"
-}
-
-# plant_stray DIR NAME... — a directory holding a NAME.py for each name, each of which records its
-# own import in ${SANDBOX}/imported.
-plant_stray() {
-  local dir="$1" name
-  shift
-  mkdir -p "${dir}"
-  for name in "$@"; do
-    printf 'open(%s, "a").write("%s\\n")\n' "'${SANDBOX}/imported'" "${name}" >"${dir}/${name}.py"
-  done
 }
 
 @test "step: a module file in the current directory is run by no build, pip or user-site start" {

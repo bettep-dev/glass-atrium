@@ -628,7 +628,7 @@ ga_apt_missing_set() {
     if [[ "$(ga_python_venv_supported)" != "yes" ]]; then
       missing="${missing}python3-venv"$'\n'
     fi
-    if ! ga_python_probe python3 -m pip --version >/dev/null 2>&1; then
+    if ! ga_python_run_from_root python3 -m pip --version >/dev/null 2>&1; then
       missing="${missing}python3-pip"$'\n'
     fi
   fi
@@ -1430,8 +1430,8 @@ ga_cmd_fakechat_install() {
 # [9] python libraries (AUTO-WITH-CONSENT; pinned virtual environment, user-site fallback)
 
 # The step's two shared scripts/lib files — the interpreter resolver (ga_python_venv_dir,
-# ga_python_bin, ga_python_probe) and the delete guard — are loaded here when this lib is sourced alone (the
-# launcher's engine has already loaded both).
+# ga_python_bin, ga_python_run_from_root) and the delete guard — are loaded here when this lib is
+# sourced alone (the launcher's engine has already loaded both).
 if ! declare -F ga_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" ]]; then
   # shellcheck source=scripts/lib/ga-python.sh
   source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
@@ -1509,7 +1509,7 @@ ga_python_import_present() {
     printf 'no\n'
     return 0
   fi
-  if ga_python_probe python3 -c "import ${mod}" >/dev/null 2>&1; then
+  if ga_python_run_from_root python3 -c "import ${mod}" >/dev/null 2>&1; then
     printf 'yes\n'
   else
     printf 'no\n'
@@ -1551,7 +1551,7 @@ ga_python_pkg_versions() {
     entry="${entry##*:}"
     names+=("${entry%%==*}")
   done
-  ga_python_probe "${py}" ${flag:+"${flag}"} -c '
+  ga_python_run_from_root "${py}" ${flag:+"${flag}"} -c '
 import sys
 from importlib import metadata
 for name in sys.argv[1:]:
@@ -1608,7 +1608,7 @@ ga_python_runtime_ready() {
   local py entry
   py="$(ga_python_bin)"
   for entry in "${GA_PYTHON_IMPORTS[@]}"; do
-    if ! ga_python_probe "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
+    if ! ga_python_run_from_root "${py}" -c "import ${entry%%:*}" >/dev/null 2>&1; then
       printf 'no\n'
       return 0
     fi
@@ -1762,7 +1762,7 @@ ${set_list}
 EOF
   ga_python_pin_args "${pins[@]}" || return 1
   [[ -z "${extra}" ]] || args+=("${extra}")
-  ga_python_probe python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}" || {
+  ga_python_run_from_root python3 -m pip install "${args[@]}" "${GA_PYTHON_PIN_ARGS[@]}" || {
     ga_python_pip_failed_note
     return 1
   }

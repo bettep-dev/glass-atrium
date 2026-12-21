@@ -33,14 +33,22 @@ ga_python_bin() {
   fi
 }
 
-# ga_python_probe <python> <argument>… — run one `-c` or `-m` start from `/`. Both put the current
-# directory first on the import path, so a module file or a `.dist-info` directory where the caller
-# happens to stand would run or answer; `-I` stops that but also hides the user site, which some
-# starts must see. Nothing but root writes to `/`. $1 is an absolute path or a name on PATH, and no
-# argument may be a relative path. The start's own exit status.
-ga_python_probe() {
+# ga_python_run_from_root <python> <argument>… — run one `-c` or `-m` start from `/`. Both put
+# the current directory first on the import path, so a module file or a `.dist-info` directory where
+# the caller happens to stand would run or answer; `-I` stops that but also hides the user site,
+# which some starts must see. Nothing but root writes to `/`. $1 is an absolute path or a name on
+# PATH, and no argument may be a relative path. The start's own exit status.
+ga_python_run_from_root() {
   (cd / && "$@")
 }
+
+# GA_PYTHON_CWD_OFF_PATH — the lines put before an inline program that imports a package and takes
+# paths relative to the caller's directory, so it can start neither with `-I` nor from `/`: they take
+# the current directory off the import path before the program's first import.
+# shellcheck disable=SC2034  # read by the scripts that source this file
+GA_PYTHON_CWD_OFF_PATH='import sys
+sys.path[:] = [entry for entry in sys.path if entry]
+'
 
 # ga_autoagent_python_bin — print the interpreter every autoagent start of daemon_cycle.py and its
 # psycopg helpers runs under: AUTOAGENT_PYTHON_BIN when the owner set one (non-empty), else

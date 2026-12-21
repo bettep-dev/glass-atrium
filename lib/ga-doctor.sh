@@ -1426,7 +1426,7 @@ run_doctor() {
   # ONE probe for BOTH legs: an absent interpreter and one without PyYAML are the same condition
   # for this reader — the tool cannot run — and the tool starts under the same resolved interpreter
   # (ga_python_bin: the pinned environment when the install has one, else python3).
-  elif ! ga_python_probe "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
+  elif ! ga_python_run_from_root "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
     log "  note : registry tools mirror not compared — python3 with PyYAML unavailable (the mirror reader needs both)"
   # The rc IS the verdict: 0 clean, 3 drift, anything else the tool declining to answer. Captured
   # through an `if` so the drift exit code cannot abort run_doctor under the caller's set -e.

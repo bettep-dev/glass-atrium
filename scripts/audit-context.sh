@@ -63,12 +63,7 @@ mkdir -p "${AUDIT_DIR}"
 # 4. capture measurement Python — heredoc-stored to avoid SC2259 stdin conflict
 py_src="$(
   cat <<'PY'
-import sys
-
-# the current directory is off the import path before any other import: a file there must not run
-sys.path[:] = [entry for entry in sys.path if entry]
-
-import json, os, re, statistics
+import json, os, re, sys, statistics
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -326,4 +321,4 @@ export CLAUDE_AUDIT_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_AUDIT_OUT_PATH="${OUT_PATH}"
 # The measurement imports PyYAML: it starts under the install's pinned environment when there is
 # one, else under python3 (ga_python_bin, sourced with the precondition probe above).
-"$(ga_python_bin)" -c "${py_src}"
+"$(ga_python_bin)" -c "${GA_PYTHON_CWD_OFF_PATH}${py_src}"

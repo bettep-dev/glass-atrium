@@ -15,8 +15,8 @@
 #
 # The installer, the doctor, the updater and the audits a user starts by hand run in whatever
 # directory the user stands in, so their inline programs close the first seam: `-I`, or, for a
-# package that may live in the user site, a start from `/` (ga_python_probe). An audit whose path
-# arguments may be relative drops the empty sys.path entry itself; test/python-env.bats runs those.
+# package that may live in the user site, a start from `/` (ga_python_run_from_root). An audit whose
+# path arguments may be relative starts with GA_PYTHON_CWD_OFF_PATH; test/python-env.bats runs those.
 #
 # Run via: bats hooks/test/python-isolation.bats
 # Requires: bats, bash 3.2+, python3.
@@ -122,7 +122,7 @@ is_user_site_start() {
       [[ "${line}" =~ ^[[:space:]]*# ]] && continue
       # words the installer prints, not a start
       [[ "${line}" =~ ^[[:space:]]*printf ]] && continue
-      [[ "${line}" == *' -I '* || "${line}" == *'ga_python_probe '* ]] && continue
+      [[ "${line}" == *' -I '* || "${line}" == *'ga_python_run_from_root '* ]] && continue
       offenders="${offenders}${file}:${line_no}: ${line}"$'\n'
     done < <(grep -nE -- "${start_re}" "${REPO_ROOT}/${file}" || true)
   done < <(list_hand_run_shell_files)
