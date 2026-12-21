@@ -215,6 +215,27 @@ refused() {
   [[ ! -e "${record}" ]] || return 1
 }
 
+@test "a relative data root is refused with its cause, and the record is left alone" {
+  local token record
+  token="$(issue_approve_token "${DATA_ROOT}" "${ROW_ID}")"
+  record="$(record_path "${token}")"
+  # run from the home folder, where the relative name does lead to the record: the refusal is for the
+  # relative root itself, not for a record that happens to be out of reach
+  cd -- "${FAKE_HOME}" || return 1
+  AUTOAGENT_APPROVE_TOKEN="${token}" run env PATH="${STUB}:${PATH}" \
+    HOME="${FAKE_HOME}" GA_DATA_ROOT=".glass-atrium" \
+    AUTOAGENT_REPORTS_DIR="${REPORTS}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
+    STUB_PSQL_CALLS="${PSQL_CALLS}" \
+    bash "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --proposal-id "${ROW_ID}" --actor monitor-user
+  # back out before teardown removes the folder
+  cd -- "${BATS_TEST_DIRNAME}" || return 1
+  refused "relative data root" "GA_DATA_ROOT is not an absolute path" || return 1
+  [[ -f "${record}" ]] || {
+    echo "the record was taken although the run was refused"
+    return 1
+  }
+}
+
 @test "the machine actor's runs need no record and leave one alone" {
   local token record
   token="$(issue_approve_token "${DATA_ROOT}" "${ROW_ID}")"

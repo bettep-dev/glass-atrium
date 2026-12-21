@@ -493,6 +493,9 @@ assert_approve_token() {
     local reason
     if [[ -z "${PROPOSAL_ID}" ]]; then
         reason='the approve click names one proposal, and no --proposal-id was given'
+    elif [[ -n "${GA_DATA_ROOT:-}" && "${GA_DATA_ROOT}" != /* ]]; then
+        # the monitor refuses the same value in the same words (monitor/src/server/approve-token.ts)
+        reason='GA_DATA_ROOT is not an absolute path, so the monitor and the apply script look for the approve record in different folders'
     elif reason="$(take_approve_token "${PROPOSAL_ID}")"; then
         # taken → nothing this run starts (git, the regen call) needs the spent value
         unset AUTOAGENT_APPROVE_TOKEN
