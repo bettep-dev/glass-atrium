@@ -22,6 +22,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const SUITE_MARKER = `impr-restore-${randomUUID().slice(0, 8)}`;
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
@@ -63,6 +64,7 @@ before(async () => {
   argvFile = path.join(stubDir, "restore-argv.txt");
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerImprovementRoutes(app);
   await app.ready();
 

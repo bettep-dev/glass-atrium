@@ -12,6 +12,7 @@ import {
   getPageOrigins,
   setListenerContext,
 } from "../src/server/queue/request-gate.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const MONITOR_PORT = 16145;
 const REMOTE = { HOST: "owner-mac.local:16146", ADDRESS: "203.0.113.7:16146" } as const;
@@ -19,6 +20,8 @@ const REMOTE = { HOST: "owner-mac.local:16146", ADDRESS: "203.0.113.7:16146" } a
 /** A queue-shaped child plugin wired exactly as routes/queue.ts and routes/queue-owner.ts wire the gate. */
 async function buildApp(kind: "loopback" | "remote"): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
+  // these rows measure the host and page-origin answers, not the page session
+  askForNoOwnerSession(app);
   if (kind === "remote") {
     setListenerContext(app, {
       kind: "remote",

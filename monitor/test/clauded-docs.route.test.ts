@@ -19,6 +19,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { BIGM_PROBE_SQL } from "../src/server/clauded-docs/search-sql.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
@@ -105,6 +106,7 @@ before(async () => {
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerClaudedDocsRoutes(app);
   await app.ready();
 });

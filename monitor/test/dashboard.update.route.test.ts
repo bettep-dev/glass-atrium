@@ -27,6 +27,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -119,6 +120,7 @@ esac
   process.env.STUB_UPDATE_ARGV_LOG = updateArgvLog;
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerDashboardRoutes(app);
   await app.ready();
 

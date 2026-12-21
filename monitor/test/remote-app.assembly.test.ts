@@ -159,23 +159,31 @@ describe("routes owned by the loopback listener", () => {
 });
 
 describe("the surface behind the gate", () => {
-  test("every classified route and an unknown path refuse an unregistered request with no data", async () => {
-    const probes = [
-      ...REVIEWED_ROUTES.map((entry) => entry.route.replace(/:[^/]+/g, "1").replace(/\/\*$/, "/index.html")),
-      "GET /api/unknown",
-      "POST /api/unknown",
-      "GET /no-such-file.js",
-    ];
-    const answered = [];
-    for (const [index, probe] of probes.entries()) {
-      const [method, url] = probe.split(" ") as [string, string];
-      // one source address per probe → the failed-session limit (its own test) never answers in place of the gate
-      const remoteAddress = `10.0.${Math.floor(index / 250)}.${(index % 250) + 1}`;
-      const response = await app.inject({ method: method as "GET", url, remoteAddress, headers: { host: HOST }, payload: method === "GET" ? undefined : {} });
-      if (response.statusCode !== 401 || response.body !== JSON.stringify({ error: "not_registered" })) answered.push(`${probe} → ${response.statusCode}`);
-    }
-    assert.deepEqual(answered, []);
-  });
+  // The remote instance's owner routes ask for no page session of their own (app.ts marks it so); what stands in its
+  // place is this answer, so it is measured with the page's own headers too: nothing but a device session opens a route.
+  const UNREGISTERED_CALLERS = [
+    { name: "an unregistered request", headers: {} },
+    { name: "the remote page's own headers with no device session", headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" } },
+  ];
+  for (const [callerIndex, caller] of UNREGISTERED_CALLERS.entries()) {
+    test(`every classified route and an unknown path refuse ${caller.name} with no data`, async () => {
+      const probes = [
+        ...REVIEWED_ROUTES.map((entry) => entry.route.replace(/:[^/]+/g, "1").replace(/\/\*$/, "/index.html")),
+        "GET /api/unknown",
+        "POST /api/unknown",
+        "GET /no-such-file.js",
+      ];
+      const answered = [];
+      for (const [index, probe] of probes.entries()) {
+        const [method, url] = probe.split(" ") as [string, string];
+        // one source address per probe → the failed-session limit (its own test) never answers in place of the gate
+        const remoteAddress = `10.${callerIndex}.${Math.floor(index / 250)}.${(index % 250) + 1}`;
+        const response = await app.inject({ method: method as "GET", url, remoteAddress, headers: { host: HOST, ...caller.headers }, payload: method === "GET" ? undefined : {} });
+        if (response.statusCode !== 401 || response.body !== JSON.stringify({ error: "not_registered" })) answered.push(`${probe} → ${response.statusCode}`);
+      }
+      assert.deepEqual(answered, []);
+    });
+  }
 });
 
 describe("queue answers from a registered device", () => {

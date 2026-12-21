@@ -24,6 +24,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { createBrowser } from "./lib/house-face.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -85,6 +86,7 @@ before(async () => {
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await app.register(fastifyStatic, {
     root: PUBLIC_ROOT,
     prefix: "/",

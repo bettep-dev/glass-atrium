@@ -25,6 +25,7 @@ import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { recordQueries } from "./lib/query-recorder.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -63,6 +64,7 @@ after(async () => {
 
 async function buildApp(scannerPath: string, loggerInstance?: FastifyBaseLogger): Promise<FastifyInstance> {
   const instance = loggerInstance === undefined ? Fastify({ logger: false }) : Fastify({ loggerInstance });
+  askForNoOwnerSession(instance);
   registerAuditLogHook(instance);
   const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
   await registerQueueRoutes(instance, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath });

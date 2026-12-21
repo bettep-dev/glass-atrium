@@ -10,6 +10,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { buildDeleteCommitArgv, validateDeleteRequest } from "../src/server/agents/delete-request.js";
 import { registerAgentsRoutes } from "../src/server/routes/agents.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -70,6 +71,7 @@ test("buildDeleteCommitArgv: name is the 3rd positional, --confirm a separate ar
 
 test("route DELETE /api/agents/:name: a name with a leading hyphen → 400 (no DB/CLI contact)", async () => {
   const app: FastifyInstance = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerAgentsRoutes(app);
   await app.ready();
   try {
