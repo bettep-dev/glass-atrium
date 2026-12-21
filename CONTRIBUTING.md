@@ -274,7 +274,7 @@ What a PR is still held to:
   file the checkout no longer has, because a source checkout deploys from that
   list. If you delete or rename a shipped file, regenerate the manifest;
 - the retired map keeps every key the target branch carries (checked against a
-  regenerated copy in the macOS install job).
+  regenerated copy in the install job).
 
 A stale hash or mode, or a new file not yet listed, is reported as a
 `manifest.json not current` warning on the doctor job and nothing more.

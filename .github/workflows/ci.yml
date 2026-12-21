@@ -28,7 +28,7 @@
 #   Stage 2  language jobs (gated on fast-gate + per-stack `detect-changes` filter):
 #            test-bash · test-python · test-python-pytest · test-monitor (the
 #            sole Postgres+chromium job)
-#            + test-install-macos — the install path on macOS and ubuntu (the
+#            + test-install — the install path on macOS and ubuntu (the
 #            ONLY job with a macos-latest leg). Gated on the
 #            fast-gate ALONE (no `detect-changes` filter, no `if:`), so it runs
 #            on every PR; see its own comment for why.
@@ -362,7 +362,7 @@ jobs:
   # STAGE 2 — language jobs. Gated on the fast-gate passing AND on a per-stack
   # `detect-changes` path filter so an unrelated diff skips the irrelevant
   # stacks. A skipped job counts as OK at ci-pass (see stage 4).
-  # TWO deliberate exceptions: test-install-macos and test-naming-ratchet (end
+  # TWO deliberate exceptions: test-install and test-naming-ratchet (end
   # of this stage) carry no path filter and run on every PR — each rationale is
   # stated at its job.
   # ===========================================================================
@@ -1300,7 +1300,7 @@ jobs:
   # launcher unstarted, and "hook placement" here means landing under GA_DIR —
   # never binding into a real ~/.claude (asserted below as live non-contact).
   # ---------------------------------------------------------------------------
-  test-install-macos:
+  test-install:
     name: "test: install path (local bundle seam, ${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1685,7 +1685,7 @@ jobs:
       - test-python
       - test-python-pytest
       - test-monitor
-      - test-install-macos
+      - test-install
       - test-naming-ratchet
     steps:
       # SECURITY (expression-injection avoidance): the `needs` context reaches

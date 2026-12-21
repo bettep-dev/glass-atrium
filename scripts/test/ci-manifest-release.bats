@@ -199,7 +199,7 @@ get_uploaded_assets() {
   local jobs
   jobs="$(awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job) }
     $1 == "id:" && $2 == "manifest-regen" { print job }' "${CI_YML}" | LC_ALL=C sort | paste -sd' ' -)"
-  [[ "${jobs}" == "test-bash test-install-macos test-python" ]] || { echo "jobs: ${jobs}"; return 1; }
+  [[ "${jobs}" == "test-bash test-install test-python" ]] || { echo "jobs: ${jobs}"; return 1; }
 }
 
 @test "regenerate step: a lagging manifest is current afterwards" {
