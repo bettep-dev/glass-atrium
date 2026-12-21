@@ -8,9 +8,7 @@
 # the relative-vs-absolute reconciliation rule lives in ONE place — no drift
 # between the standalone warn-hook and the integrated verdict path.
 #
-# Matching rule (style_ref is emitted RELATIVE, Read file_path is typically
-# ABSOLUTE): basename equality OR bidirectional substring containment. Identical
-# to style-ref-verify.sh's original inline rule — do not diverge.
+# Matching rule: documented at style_ref_matches.
 #
 # collect_read_paths uses a per-session INCREMENTAL cache (below): a repeated fire
 # on the SAME growing transcript reuses the path set accumulated from earlier bytes
@@ -223,7 +221,7 @@ def _srm_read_paths_from_bytes(chunk, name_set):
             content = msg_obj.get("content") if isinstance(msg_obj, dict) else None
         # A tool call is the assistant's own. An entry that says it is someone else's (a user
         # turn, a tool result, a system line) holds none, whatever its content looks like; an
-        # entry that says nothing about whose it is counts, as before.
+        # entry that says nothing about whose it is counts.
         if not _srm_is_assistant_entry(entry, msg_obj):
             continue
         if not isinstance(content, list):
@@ -258,7 +256,7 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
     if not cache_dir or not _srm_cache_dir_usable(cache_dir):
         return None
 
-    # stat OSError = genuine transcript error → propagate (matches original open()).
+    # stat OSError = genuine transcript error → propagate.
     st = _srm_os.stat(transcript_path)
 
     cache_file = _srm_cache_file(cache_dir, transcript_path, filter_tag)
@@ -366,9 +364,8 @@ def style_ref_matches(style_ref, read_paths):
     Rule: after _srm_normalize_path, style_ref and a Read path are the same file when one is the
     other or its trailing components (relative style_ref vs absolute Read file_path, either way
     round). A bare file name therefore matches a Read of that name in any directory; a path with
-    directories matches only where the directories agree. The former rule (substring containment
-    in either direction, or equal basenames) also accepted a Read of another file whose path
-    merely shared letters or a file name with the reference.
+    directories matches only where the directories agree, so a Read of another file whose path
+    merely shares letters or a file name with it does not count.
     """
     ref = _srm_normalize_path(style_ref)
     if not ref:
