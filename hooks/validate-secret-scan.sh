@@ -119,7 +119,8 @@ def get_edited_lines(ti, new):
     rebuilt = "".join(parts)
     ranges = []
     for start, end in spans:
-        first = max(rebuilt.rfind("\n", 0, start) + 1, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(0, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(rebuilt.rfind("\n", first, start) + 1, first)
         last = rebuilt.find("\n", end, end + '"${EDIT_LINE_REACH_CHARS}"')
         if last < 0:
             last = min(len(rebuilt), end + '"${EDIT_LINE_REACH_CHARS}"')
@@ -130,7 +131,8 @@ def get_edited_lines(ti, new):
     plain = "\n".join(rebuilt[first:last] for first, last in ranges)
     return plain, get_marked_lines(rebuilt, ranges, written)
 def get_marked_lines(rebuilt, ranges, written):
-    marked = []
+    # lines and written stretches both run in file order → at_line: the first stretch that does not end before the line
+    marked, at_line = [], 0
     for first, last in ranges:
         line_start = first
         while True:
@@ -138,10 +140,15 @@ def get_marked_lines(rebuilt, ranges, written):
             if line_end < 0:
                 line_end = last
             pieces, at = [], line_start
-            for start, end in written:
+            while at_line < len(written) and written[at_line][1] < line_start:
+                at_line += 1
+            place = at_line
+            while place < len(written) and written[place][0] <= line_end:
+                start, end = written[place]
+                place += 1
                 # the part of a written stretch on this line; a point where text was only taken out counts when
                 # it lies on the line
-                if end < line_start or start > line_end or (start < end and (end <= at or start >= line_end)):
+                if start < end and (end <= at or start >= line_end):
                     continue
                 start, end = max(start, at), min(end, line_end)
                 pieces += [rebuilt[at:start], rebuilt[start:end]]

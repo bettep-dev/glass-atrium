@@ -832,6 +832,8 @@ get_edit_envelope() {
   names+=("a credential name written in front of a kept value") marked+=("${mark}  ${mark}${name}${mark}${value};") wants+=("${SCAN_MATCH}")
   names+=("a kept credential value made longer") marked+=("${mark}${name}${value}${mark}45${mark};") wants+=("${SCAN_MATCH}")
   names+=("a comment written after a kept credential assignment") marked+=("${mark}${name}${value};${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a kept connection string with a carriage return in it") marked+=("${mark}mongo""db://u"$'\r'"x@h${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a connection string with a carriage return finished by written text") marked+=("${mark}mongo""db://u"$'\r'"x${mark}@h") wants+=("${SCAN_MATCH}")
   for i in "${!names[@]}"; do
     run "${SCANNER}" --kept-marked <<<"${marked[${i}]}"
     [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}"; return 1; }
@@ -890,6 +892,31 @@ get_edit_envelope() {
 }
 
 # The lines given again unchanged hold a credential assignment of their own; only the written line is the owner's to approve.
+# The host ends a hook at its time limit and lets the call through unscanned, so the gate's time must grow
+# with the text. The deadline is far above what the rows take and far below what a walk that starts from the
+# front of the text at every step takes on macOS bash 3.2.
+@test "an Edit at the sizes the gate allows gets its verdict well inside the host's time limit" {
+  local file="${BATS_TEST_TMPDIR}/large.ts" deadline_s=40 i reach keys="" lines="" many="" envelope
+  local names=() bodies=() news=() alls=() wants=()
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  reach="$(printf '%*s' 65500 '' | tr ' ' 'a')"
+  for ((i = 0; i < 200; i++)); do keys+="k=\"${AWS_FIXTURE}\";"; done
+  for ((i = 0; i < 1000; i++)); do lines+="const value${i} = compute(${i}, other);"$'\n'; done
+  for ((i = 0; i < 1000; i++)); do many+="k = \"${AWS_FIXTURE}\"; x = @@;"$'\n'; done
+  names+=("a thousand plain lines written") bodies+=("a = 1"$'\n'"@@") news+=("${lines}") alls+=(false) wants+=(0)
+  names+=("a thousand lines written, a key on the last") bodies+=("a = 1"$'\n'"@@") news+=("${lines}k = ${AWS_FIXTURE}") alls+=(false) wants+=(2)
+  names+=("a kept key in a one-line file, the full reach on both sides") bodies+=("k=\"${AWS_FIXTURE}\";${reach:40}@@${reach}${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("many kept keys on one line") bodies+=("${keys}${reach:9000}@@${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("one replacement on each of a thousand lines that hold a kept key") bodies+=("${many}") news+=("2") alls+=(true) wants+=(0)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    envelope="$(get_edit_envelope "${file}" "@@" "${news[${i}]}" "${alls[${i}]}")"
+    run run_with_deadline "${deadline_s}" bash "${HOOK_SH}" <<<"${envelope}"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status} (${DEADLINE_STATUS} is the ${deadline_s} s deadline): ${output:0:300}"; return 1; }
+  done
+}
+
 @test "an approval is asked only for the line the edit writes, not for an assignment the file already held beside it" {
   local name="pass""word" kept written expected
   use_monitor_stub

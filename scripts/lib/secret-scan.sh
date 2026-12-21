@@ -13,7 +13,7 @@
 #     U+001F is written whole, so text that carries no marks is scanned as without the flag. A match is reported
 #     when any character of it is written, or when it runs across a point where the edit took text out. The
 #     caller sends this form only for text that holds no U+001F of its own. Line indexes are those of the text
-#     with the marks taken out.
+#     with the marks taken out. Only this form needs python3.
 set -Eeuo pipefail
 IFS=$'\n\t'
 trap 'exit 1' ERR
@@ -60,12 +60,90 @@ readonly MARK=$'\x1f'
 # How many match starts one pattern is followed through on one marked line before the line counts as holding a
 # written match: a line that dense with key shapes is refused, never searched without end.
 readonly MARKED_MAX_STARTS=256
-# set by main under the kept-marked flag: 1, and the marked text's lines (loaded when a first row needs one)
+# How many bytes one pattern's search for written matches hands to grep in all before the lines still open count as
+# holding one: room for a line with the full reach of kept text on both sides and MARKED_MAX_STARTS key shapes.
+readonly MARKED_MAX_BYTES=33554432
+# set by main under the kept-marked flag: 1, and the text with its marks
 is_kept_marked=0
 marked_text=""
-marked_lines=()
 # set by set_written_rows: the rows of its argument that hold a written match
 written_rows=""
+# Rows, a blank line and the marked text on stdin; pattern, MARKED_MAX_STARTS and MARKED_MAX_BYTES as arguments → the
+# rows whose line holds a match of the pattern that is not wholly kept text; a row whose line carries no mark is
+# written whole and stays. Every match start is looked at, left to right, not only the matches a single pass reports:
+# a match that begins inside an earlier, wholly kept one and runs on into written text is found on a later pass. Each
+# pass is one grep over what is left of every open line, so the matcher is the one that found the rows, and its
+# longest match from a start decides: a start whose longest match stays inside kept text has no match that leaves it.
+# A line with more starts, or a search with more bytes, than the limits counts as written. Exit 1 when grep fails or
+# a row names no line.
+# shellcheck disable=SC2016  # Python source, not shell expansion
+readonly WRITTEN_ROWS_PY='import subprocess, sys
+from bisect import bisect_right
+pattern, max_starts, max_bytes = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rows, _, marked = sys.stdin.buffer.read().partition(b"\n\n")
+rows, lines = rows.split(b"\n"), marked.split(b"\n")
+def get_open_line(row, line):
+    segments = line.split(b"\x1f")
+    if len(segments) == 1:
+        return None
+    starts, ends, at = [], [], 0
+    for place, segment in enumerate(segments):
+        if place % 2 == 0:
+            starts.append(at)
+            ends.append(at + len(segment))
+        at += len(segment)
+    return {"row": row, "plain": b"".join(segments), "starts": starts, "ends": ends, "offset": 0, "steps": 0}
+def get_first_matches(windows):
+    grep = subprocess.run(["grep", "-naoiE", "--", pattern], input=b"\n".join(windows) + b"\n", stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(1)
+    firsts = {}
+    for match in grep.stdout.split(b"\n")[:-1]:
+        number, _, text = match.partition(b":")
+        firsts.setdefault(int(number) - 1, text)
+    return firsts
+# True: a written match · False: none on the line · None: look on from the offset set here
+def get_line_verdict(line, found):
+    if found is None:
+        return False
+    # the leftmost match is the first place its own text stands: that text is a match wherever it stands
+    first = line["plain"].find(found, line["offset"])
+    if first < 0 or not found:
+        sys.exit(1)
+    # written characters inside the match, or a point where text was taken out strictly inside it
+    place = bisect_right(line["ends"], first)
+    if place < len(line["ends"]) and line["starts"][place] < first + len(found):
+        return True
+    line["steps"] += 1
+    offset = first + 1
+    while line["plain"][offset:offset + 1] and line["plain"][offset] & 0xC0 == 0x80:
+        offset += 1
+    line["offset"] = offset
+    # a later start can reach written text only from before the last written point
+    if offset >= line["ends"][-1]:
+        return False
+    return True if line["steps"] >= max_starts else None
+written, open_lines = set(), []
+for number, row in enumerate(rows):
+    index = int(row.split(b"\t")[0])
+    if not 1 <= index <= len(lines):
+        sys.exit(1)
+    line = get_open_line(number, lines[index - 1])
+    if line is None:
+        written.add(number)
+    else:
+        open_lines.append(line)
+while open_lines:
+    windows = [line["plain"][line["offset"]:] for line in open_lines]
+    max_bytes -= sum(map(len, windows))
+    if max_bytes < 0:
+        written.update(line["row"] for line in open_lines)
+        break
+    firsts = get_first_matches(windows)
+    verdicts = [get_line_verdict(line, firsts.get(place)) for place, line in enumerate(open_lines)]
+    written.update(line["row"] for line, verdict in zip(open_lines, verdicts) if verdict)
+    open_lines = [line for line, verdict in zip(open_lines, verdicts) if verdict is None]
+sys.stdout.buffer.write(b"\n".join(row for number, row in enumerate(rows) if number in written))'
 
 main() {
   local text hits i rc is_list_all=0 flag
@@ -79,7 +157,8 @@ main() {
   text="$(cat)"
   if ((is_kept_marked)); then
     marked_text="${text}"
-    text="${text//"${MARK}"/}"
+    # a pipe to tr, not a bash substitution, whose time on bash 3.2 grows with the square of the text
+    text="$(printf '%s' "${marked_text}" | LC_ALL=C tr -d "${MARK}")"
   fi
   if [[ -z "${text}" ]]; then exit "${SCAN_CLEAN}"; fi
   if ((is_list_all)); then find_all_matches "${text}"; fi
@@ -146,85 +225,13 @@ get_match_rows() {
   )
 }
 
-# The rows of one pattern that hold a written match → written_rows, in their order; a row whose line carries no
-# mark is written whole and stays. Runs in the caller's shell: a failure inside exits the scan, never reads as clean.
+# The rows of one pattern that hold a written match → written_rows, in their order (WRITTEN_ROWS_PY). Runs in the
+# caller's shell: a failure inside exits the scan, never reads as clean.
 # Args: $1=rows "<line index><TAB><code>" · $2=pattern index
 set_written_rows() {
-  local index code line
-  written_rows=""
-  if ((${#marked_lines[@]} == 0)); then
-    # a pipe, never a here-string: the text must not spill to a temp file
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-      marked_lines+=("${line}")
-    done < <(printf '%s\n' "${marked_text}")
-  fi
-  while IFS=$'\t' read -r index code; do
-    if [[ ! "${index}" =~ ^[1-9][0-9]*$ ]] || ((index > ${#marked_lines[@]})); then exit 1; fi
-    line="${marked_lines[$((index - 1))]}"
-    # shellcheck disable=SC2310  # the helper's status is the verdict; its own failures exit the scan
-    if [[ "${line}" != *"${MARK}"* ]] || has_written_match "${line}" "${PATTERNS[${2}]}"; then
-      written_rows+="${written_rows:+$'\n'}${index}"$'\t'"${code}"
-    fi
-  done < <(printf '%s\n' "${1}")
-}
-
-# Whether one marked line holds a match of the pattern that is not wholly kept text. Every match start is looked
-# at, left to right, not only the matches a single pass reports: a match that begins inside an earlier, wholly
-# kept one and runs on into written text is found on a later pass. The longest match from a start is the one grep
-# gives, so a start whose longest match stays inside kept text has no match that leaves it.
-# Returns 0 for a written match, and for a line with more match starts than MARKED_MAX_STARTS; 1 for none.
-# Args: $1=marked line · $2=pattern
-has_written_match() {
-  local rest="${1}" plain="" segment is_written=1 has_more=1
-  local -a starts=() ends=()
-  while ((has_more)); do
-    if [[ "${rest}" == *"${MARK}"* ]]; then
-      segment="${rest%%"${MARK}"*}"
-      rest="${rest#*"${MARK}"}"
-    else
-      segment="${rest}"
-      has_more=0
-    fi
-    if ((is_written)); then
-      starts+=("${#plain}")
-      ends+=("$((${#plain} + ${#segment}))")
-    fi
-    plain+="${segment}"
-    is_written=$((1 - is_written))
-  done
-  local last_end="${ends[$((${#ends[@]} - 1))]}" offset=0 window="${plain}" found rc before first last i steps=0
-  while true; do
-    rc=0
-    # shellcheck disable=SC2310  # grep's status is the verdict, read below
-    found="$(trap - ERR && get_first_match "${window}" "${2}")" || rc=$?
-    if ((rc == 1)); then return 1; fi
-    found="${found%%$'\n'*}"
-    if ((rc != 0)) || [[ -z "${found}" ]]; then exit 1; fi
-    # the leftmost match is the first place its own text stands: that text is a match wherever it stands
-    before="${window%%"${found}"*}"
-    first=$((offset + ${#before}))
-    last=$((first + ${#found}))
-    for i in "${!starts[@]}"; do
-      # written characters inside the match, or a point where text was taken out strictly inside it
-      if ((last > starts[i] && first < ends[i])); then return 0; fi
-    done
-    # a later start can reach written text only from before the last written point
-    if ((first + 1 >= last_end)); then return 1; fi
-    steps=$((steps + 1))
-    if ((steps >= MARKED_MAX_STARTS)); then return 0; fi
-    offset=$((first + 1))
-    window="${plain:${offset}}"
-  done
-}
-
-# The matches of one pattern on one line, leftmost first, one per output line; status 0 match · 1 none · 2 when
-# the feed or grep failed, never "no match".
-# Args: $1=line · $2=pattern
-get_first_match() {
-  (
-    printf '%s\n' "${1}" | grep -oaiE -- "${2}" \
-      || exit "$((PIPESTATUS[0] || PIPESTATUS[1] > 1 ? 2 : 1))"
-  )
+  # a pipe, never a here-string: the text must not spill to a temp file
+  written_rows="$(printf '%s\n\n%s\n' "${1}" "${marked_text}" \
+    | python3 -I -S -c "${WRITTEN_ROWS_PY}" "${PATTERNS[${2}]}" "${MARKED_MAX_STARTS}" "${MARKED_MAX_BYTES}")"
 }
 
 main "$@"
