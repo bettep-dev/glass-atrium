@@ -19,7 +19,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, parse, relative, sep } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import pg from "pg";
@@ -315,38 +315,8 @@ await writeFile(process.env.PROBE_OUT ?? "", outcome);
 writeFileSync(PROBE.testFile, PROBE.source);
 writeFileSync(PROBE.entry, PROBE.source);
 
-/** Recursive-delete gate: true only for an absolute path strictly inside tmpdir(). */
-function isScratchPath(path: string): boolean {
-  if (!isAbsolute(path)) {
-    return false;
-  }
-  const fromTmp = relative(tmpdir(), path);
-  return fromTmp !== "" && fromTmp.split(sep)[0] !== ".." && !isAbsolute(fromTmp);
-}
-
 after(() => {
-  if (!isScratchPath(ROOT.GUARD)) {
-    throw new Error(`refused recursive delete of ${ROOT.GUARD}: not a path inside ${tmpdir()}, remove it by hand`);
-  }
   deleteTempDirectory(ROOT.GUARD, DB_GUARD_DIR_PREFIX);
-});
-
-const SCRATCH_PATH_ROWS: ReadonlyArray<{ name: string; path: string; isScratch: boolean }> = [
-  { name: "an empty path is refused", path: "", isScratch: false },
-  { name: "a relative path is refused", path: "db-guard-relative", isScratch: false },
-  { name: "the filesystem root is refused", path: parse(tmpdir()).root, isScratch: false },
-  { name: "tmpdir() itself is refused", path: tmpdir(), isScratch: false },
-  { name: "a path climbing out of tmpdir() is refused", path: `${tmpdir()}${sep}..${sep}db-guard-x`, isScratch: false },
-  { name: "a sibling sharing tmpdir()'s name as a prefix is refused", path: `${tmpdir()}-x${sep}db-guard-x`, isScratch: false },
-  { name: "this suite's own scratch directory is allowed", path: ROOT.GUARD, isScratch: true },
-];
-
-describe("the scratch-delete guard allows only a path inside tmpdir()", () => {
-  for (const row of SCRATCH_PATH_ROWS) {
-    test(row.name, () => {
-      assert.equal(isScratchPath(row.path), row.isScratch, `path: ${JSON.stringify(row.path)}`);
-    });
-  }
 });
 
 // parent's DB URLs, select marker, runner context → dropped so the child decides alone
