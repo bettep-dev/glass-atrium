@@ -109,16 +109,16 @@ class TestAgentCapLoop(unittest.TestCase):
         self.built.append(agent)
         # what the real unit spends, unless it is a back-off row or the call is skipped
         if agent not in self.no_call and not kwargs["skip_haiku"]:
-            dc._CYCLE_LEDGER.charge(_WORKER_CAP)
+            dc.spend_ledger._CYCLE_LEDGER.charge(_WORKER_CAP)
             if not kwargs["skip_pre_verify"]:
-                dc._CYCLE_LEDGER.charge(_PRE_VERIFY_CAP)
+                dc.spend_ledger._CYCLE_LEDGER.charge(_PRE_VERIFY_CAP)
         return f"row {agent}"
 
     def _loop(self, max_agents: int, *, ceiling: str = "", no_call_run: bool = False) -> list[str]:
         self.ledger = dc.CycleSpendLedger(
             ceiling=dc._parse_cycle_ceiling(ceiling), max_agents=max_agents
         )
-        ledger = mock.patch.object(dc, "_CYCLE_LEDGER", self.ledger)
+        ledger = mock.patch.object(dc.spend_ledger, "_CYCLE_LEDGER", self.ledger)
         ledger.start()
         self.addCleanup(ledger.stop)
         self.report = SimpleNamespace(patches=[], cycle_date="2026-12-12")
@@ -288,6 +288,14 @@ class TestCycleReportsTheCap(unittest.TestCase):
     def test_an_explicit_limit_wins_over_the_configured_cap(self) -> None:
         self.assertEqual(self._summary(self._cycle("5", limit=6)), (6, 6, 6, 1))
         self.assertEqual(self._summary(self._cycle("0", limit=2)), (2, 2, 2, 5))
+
+    def test_a_cycle_replaces_the_ledger_its_calls_charge(self) -> None:
+        before = dc.spend_ledger._CYCLE_LEDGER
+        report = self._cycle("3", limit=None)
+        ledger = dc.spend_ledger._CYCLE_LEDGER
+        self.assertIsNot(ledger, before)
+        self.assertEqual((ledger.max_agents, ledger.agents_started), (3, 3))
+        self.assertEqual(report.cost_guard["cycle_agents_started"], 3)
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")

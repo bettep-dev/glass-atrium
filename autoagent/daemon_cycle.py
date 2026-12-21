@@ -785,8 +785,10 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
 )
 
 
-# The current cycle's ledger — replaced at the start of every run_cycle.
-_CYCLE_LEDGER = CycleSpendLedger(ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD))
+# The current cycle's ledger is read by attribute (`spend_ledger._CYCLE_LEDGER`), as the clock
+# and the install root are; run_cycle replaces it there. Imported here, after daemon_config,
+# which the part reads for the ceiling.
+from daemon_cycle_parts import spend_ledger  # noqa: E402 — hooks and scripts dirs pinned above
 
 # Chronic Haiku-timeout back-off (generation side) -------------------------
 #
@@ -1608,7 +1610,7 @@ def _invoke_haiku_cli(
             parse_mode="skipped",
         ), 0
     tier_argv, env = _get_tier_call("worker")
-    _CYCLE_LEDGER.charge(WORKER_MAX_BUDGET_USD)
+    spend_ledger._CYCLE_LEDGER.charge(WORKER_MAX_BUDGET_USD)
     started = time.perf_counter()
     try:
         # Text-only call: no tools, no MCP, no user settings, empty owner-only
@@ -3153,7 +3155,7 @@ def run_pre_verify(
     # AD-9: resolve the verifier model (warns on same-class-as-author, advisory).
     verifier_model = resolve_verifier_model()
     tier_argv, env = _get_tier_call("pre_verify")
-    _CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
+    spend_ledger._CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
 
     try:
         # Same tool-less sandbox as the worker call: the prompt embeds the
@@ -6885,8 +6887,7 @@ def run_cycle(
     for _warn_line in _pg_import_degradation_lines():
         sys.stderr.write(_warn_line)
     agent_cap = _resolve_agent_limit(limit)
-    global _CYCLE_LEDGER
-    _CYCLE_LEDGER = CycleSpendLedger(
+    spend_ledger._CYCLE_LEDGER = CycleSpendLedger(
         ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD), max_agents=agent_cap
     )
     if CYCLE_BUDGET_ERROR:
@@ -6992,11 +6993,11 @@ def run_cycle(
             power=power,
         ),
     )
-    report.cost_guard["cycle_charged_usd"] = str(_CYCLE_LEDGER.charged)
-    report.cost_guard["cycle_calls"] = _CYCLE_LEDGER.calls
+    report.cost_guard["cycle_charged_usd"] = str(spend_ledger._CYCLE_LEDGER.charged)
+    report.cost_guard["cycle_calls"] = spend_ledger._CYCLE_LEDGER.calls
     report.cost_guard["cycle_deferred_agents"] = len(deferred_agents)
-    report.cost_guard["cycle_agents_started"] = _CYCLE_LEDGER.agents_started
-    report.cost_guard["agent_cap_deferred_agents"] = len(_CYCLE_LEDGER.agents_held)
+    report.cost_guard["cycle_agents_started"] = spend_ledger._CYCLE_LEDGER.agents_started
+    report.cost_guard["agent_cap_deferred_agents"] = len(spend_ledger._CYCLE_LEDGER.agents_held)
 
     # Just before cycle end, UPSERT the loop_event row directly to PG.
     # skip_loop_emit=True → block the PG call in unit-test / preflight paths.
@@ -7168,16 +7169,16 @@ def _run_generation_loop(
             agent_patterns = _drop_gated_patterns(agent, agent_patterns, run.regression_gate)
             if not agent_patterns:
                 continue
-        if not _CYCLE_LEDGER.has_agent_slot():
+        if not spend_ledger._CYCLE_LEDGER.has_agent_slot():
             # Not a failure either: checked after the gates above, so an agent a gate
             # drops this cycle never takes a slot from one that can run.
-            _CYCLE_LEDGER.agents_held.append(agent)
+            spend_ledger._CYCLE_LEDGER.agents_held.append(agent)
             continue
-        if not run.skip_haiku and not _CYCLE_LEDGER.has_room_for(agent_reserve):
+        if not run.skip_haiku and not spend_ledger._CYCLE_LEDGER.has_room_for(agent_reserve):
             # Not a failure: the agent keeps its patterns and is picked up next cycle.
             deferred.append(agent)
             continue
-        calls_before = _CYCLE_LEDGER.calls
+        calls_before = spend_ledger._CYCLE_LEDGER.calls
         report.patches.append(
             build_patch_result(
                 agent,
@@ -7194,29 +7195,34 @@ def _run_generation_loop(
         # A slot is taken by an agent that reached a generator call; the timeout back-off
         # row calls nothing. A no-call run charges nothing, so it counts every agent it
         # would have started.
-        if run.skip_haiku or _CYCLE_LEDGER.calls > calls_before:
-            _CYCLE_LEDGER.agents_started += 1
-    if _CYCLE_LEDGER.agents_held:
-        held = _CYCLE_LEDGER.agents_held
+        if run.skip_haiku or spend_ledger._CYCLE_LEDGER.calls > calls_before:
+            spend_ledger._CYCLE_LEDGER.agents_started += 1
+    if spend_ledger._CYCLE_LEDGER.agents_held:
+        held = spend_ledger._CYCLE_LEDGER.agents_held
         sys.stderr.write(
-            f"[daemon-cycle] INFO: agent cap {_CYCLE_LEDGER.max_agents} reached — "
+            f"[daemon-cycle] INFO: agent cap {spend_ledger._CYCLE_LEDGER.max_agents} reached — "
             f"{len(held)} agent(s) left for the next cycle: {', '.join(held[:10])} "
             "(daemon-config.json cycle_max_agents, or --limit; 0 = no cap)\n"
         )
-    if deferred and _CYCLE_LEDGER.ceiling is not None and _CYCLE_LEDGER.ceiling < agent_reserve:
+    if (
+        deferred
+        and spend_ledger._CYCLE_LEDGER.ceiling is not None
+        and spend_ledger._CYCLE_LEDGER.ceiling < agent_reserve
+    ):
         reserve_parts = f"worker cap {WORKER_MAX_BUDGET_USD}" + (
             "" if run.skip_pre_verify else f" + pre-verify cap {PRE_VERIFY_MAX_BUDGET_USD}"
         )
         sys.stderr.write(
-            f"[daemon-cycle] WARN: cycle budget {_CYCLE_LEDGER.ceiling} USD is below one "
+            f"[daemon-cycle] WARN: cycle budget {spend_ledger._CYCLE_LEDGER.ceiling} USD is below one "
             f"agent's reserve of {agent_reserve} USD ({reserve_parts}) — no agent can start "
             f"until cycle_max_budget_usd is raised or the per-call caps lowered; "
             f"{len(deferred)} agent(s) deferred: {', '.join(deferred[:10])}\n"
         )
     elif deferred:
         sys.stderr.write(
-            f"[daemon-cycle] WARN: cycle budget {_CYCLE_LEDGER.ceiling} USD reached "
-            f"({_CYCLE_LEDGER.calls} calls charged {_CYCLE_LEDGER.charged} USD at their "
+            f"[daemon-cycle] WARN: cycle budget {spend_ledger._CYCLE_LEDGER.ceiling} USD reached "
+            f"({spend_ledger._CYCLE_LEDGER.calls} calls charged "
+            f"{spend_ledger._CYCLE_LEDGER.charged} USD at their "
             f"per-call caps) — {len(deferred)} agent(s) deferred to the next cycle: "
             f"{', '.join(deferred[:10])}\n"
         )
