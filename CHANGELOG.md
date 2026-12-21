@@ -302,6 +302,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   a tooltip only from a prop no caller set, so a pointer got none.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- A raw source the wiki compile's model declines leaves the backlog when the
+  model reports it with the skip line alone. The skip line now carries the
+  input's index and counts as one answered input, with or without a
+  BEGIN/END pair around it. Before, a skip line with no pair was ignored, the
+  stated count no longer matched, and the whole answer was rejected: the notes
+  it held were not written and the decline was not recorded.
 - A stored document whose `<style>` holds a stray `}` opens in the monitor's
   viewer. Reading its CSS used to loop until the page ran out of memory.
 - The token-audit skill's MCP scan finds the install's interpreter resolver

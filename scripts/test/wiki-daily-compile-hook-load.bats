@@ -571,6 +571,7 @@ load_ancestor_walk() {
   grep -qE '^envelope-nonce: [0-9a-f]{32}$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-NOTE-BEGIN nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-NOTE-END nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
+  grep -qE -- '^-----GA-WIKI-NOTE-SKIP nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-ENVELOPE-DONE nonce=[0-9a-f]{32} count=<M>-----$' "${STUB_PROMPT_DUMP}"
   grep -q 'never print a note path' "${STUB_PROMPT_DUMP}"
 }
@@ -613,7 +614,7 @@ load_ancestor_walk() {
   seed_raw alpha.md
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
-    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
 
@@ -639,7 +640,7 @@ load_ancestor_walk() {
     '---' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
-    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=2-----' \
     'Declined: not a source page.' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
@@ -657,6 +658,116 @@ load_ancestor_walk() {
   [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
   log_body | grep -q "WARN: garbled skip returned for idx=2 basename=${garbled}"
   grep -q '"status":"partial"' "${PG_RECORD}"
+}
+
+@test "a skip line with no pair beside a closed note writes the note, records the skip and ends ok" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    '---' \
+    'title: compiled' \
+    '---' \
+    'THE KEPT NOTE' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  local declined kept
+  declined="$(idx_basename 1)"
+  kept="$(idx_basename 2)"
+  [ "$(notes_file_count)" -eq 1 ]
+  grep -q 'THE KEPT NOTE' "${NOTES_DIR}/${kept}"
+  [ ! -e "${NOTES_DIR}/${declined}" ]
+  [ "$(cut -f1 "${WIKI_ROOT}/index/compile-skips.tsv")" = "${declined}" ]
+  log_body | grep -q "skip recorded for idx=1 basename=${declined}"
+  grep -q '"status":"ok"' "${PG_RECORD}"
+  grep -q '"compiled_count":1' "${PG_RECORD}"
+
+  # The declined raw has left the backlog: the next run finds nothing to compile and calls no model.
+  : >"${STUB_ARGV_DUMP}"
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  [ ! -s "${STUB_ARGV_DUMP}" ]
+  log_body | grep -q '0 unprocessed raw sources — nothing to compile'
+}
+
+@test "a pair whose skip line names another input declines neither and leaves its own raw for the next run" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    '---' \
+    'title: compiled' \
+    '---' \
+    'THE KEPT NOTE' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  local garbled kept
+  garbled="$(idx_basename 1)"
+  kept="$(idx_basename 2)"
+  [ "$(notes_file_count)" -eq 1 ]
+  grep -q 'THE KEPT NOTE' "${NOTES_DIR}/${kept}"
+  [ ! -e "${NOTES_DIR}/${garbled}" ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  log_body | grep -q "WARN: garbled skip returned for idx=1 basename=${garbled}"
+  grep -q '"status":"partial"' "${PG_RECORD}"
+}
+
+@test "a skip line and a note for one input abort with exit 5, zero notes and no skip record" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    'a note for the input already declined' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 5 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  [[ "$output" == *"envelope structural violation (duplicate-idx)"* ]] || return 1
+  grep -q '"status":"error"' "${PG_RECORD}"
+}
+
+@test "a skip line the stated count does not cover aborts with exit 5, zero notes and no skip record" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    'a closed note' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 5 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  [[ "$output" == *"envelope structural violation (done-count-mismatch)"* ]] || return 1
+  grep -q '"status":"error"' "${PG_RECORD}"
 }
 
 # ---------------------------------------------------------------------------

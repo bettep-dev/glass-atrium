@@ -35,6 +35,7 @@ emit() { printf '%s\n' "$@" >>"${ENVELOPE}"; }
 begin_line() { printf -- '-----GA-WIKI-NOTE-BEGIN nonce=%s idx=%s-----\n' "${1}" "${2}" >>"${ENVELOPE}"; }
 end_line() { printf -- '-----GA-WIKI-NOTE-END nonce=%s idx=%s-----\n' "${1}" "${2}" >>"${ENVELOPE}"; }
 done_line() { printf -- '-----GA-WIKI-ENVELOPE-DONE nonce=%s count=%s-----\n' "${1}" "${2}" >>"${ENVELOPE}"; }
+skip_line() { printf -- '-----GA-WIKI-NOTE-SKIP nonce=%s idx=%s-----\n' "${1}" "${2}" >>"${ENVELOPE}"; }
 
 # Runs the parser in a fresh strict-mode shell and reports every output global on
 # stdout. Args: $1 = total (N). The parser's rc becomes the run status.
@@ -176,6 +177,190 @@ body of one" ]
   [ "${status}" -eq 5 ]
   [[ "${output}" == *"violation=empty-envelope"* ]]
   assert_no_bodies
+}
+
+# The skip line — the model's way to decline one input. It carries the input's
+# index, so it is a complete answer with no pair around it and counts once toward
+# the stated count. One answer per index holds across both shapes, and inside a
+# pair the line is body text, so a skip can only ever speak for the index it
+# names or the pair it sits in.
+note_pair() {
+  begin_line "${NONCE}" "${1}"
+  emit "# note ${1}"
+  end_line "${NONCE}" "${1}"
+}
+
+@test "a skip line with no pair around it answers its input and counts toward the stated count" {
+  skip_line "${NONCE}" 1
+  note_pair 2
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"violation="$'\n'* ]]
+  [[ "${output}" == *"captured=1 2"* ]]
+  [[ "${output}" == *"count=2"* ]]
+  [[ "${output}" == *"missing="$'\n'* ]]
+  [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
+  [ "$(cat "${RUN_DIR}/body.2")" = "# note 2" ]
+}
+
+@test "a skip line inside its own pair stays that pair's body and the pair counts once" {
+  begin_line "${NONCE}" 1
+  skip_line "${NONCE}" 1
+  end_line "${NONCE}" 1
+  note_pair 2
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"captured=1 2"* ]]
+  [[ "${output}" == *"count=2"* ]]
+  [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
+}
+
+@test "every input declined by a skip line is a complete answer" {
+  skip_line "${NONCE}" 2
+  skip_line "${NONCE}" 1
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"captured=2 1"* ]]
+  [[ "${output}" == *"count=2"* ]]
+  [[ "${output}" == *"missing="$'\n'* ]]
+}
+
+@test "the stated count still has to equal the answered inputs when skip lines are present" {
+  # One answer short of the stated count.
+  skip_line "${NONCE}" 1
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+
+  # One answer more than the stated count.
+  : >"${ENVELOPE}"
+  skip_line "${NONCE}" 1
+  note_pair 2
+  done_line "${NONCE}" 1
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+}
+
+@test "a skip line that carries no index is not an answer, so the count check still rejects it" {
+  emit "-----GA-WIKI-NOTE-SKIP nonce=${NONCE}-----"
+  note_pair 2
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+  [ ! -e "${RUN_DIR}/body.1" ]
+}
+
+@test "a skip line without the run nonce answers nothing" {
+  skip_line "${OTHER_NONCE}" 1
+  note_pair 2
+  done_line "${NONCE}" 1
+  parse 2
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"captured=2"* ]]
+  [[ "${output}" == *"count=1"* ]]
+  [[ "${output}" == *"missing=1"* ]]
+  [ ! -e "${RUN_DIR}/body.1" ]
+}
+
+@test "a skip line with an out-of-range, non-integer or leading-zero index aborts 5" {
+  local row idx kind
+  for row in '3|idx-out-of-range' '0|idx-leading-zero' '1a|idx-not-integer' '|idx-not-integer' '02|idx-leading-zero'; do
+    IFS='|' read -r idx kind <<<"${row}"
+    : >"${ENVELOPE}"
+    skip_line "${NONCE}" "${idx}"
+    note_pair 2
+    done_line "${NONCE}" 2
+    parse 2
+    [ "${status}" -eq 5 ] || {
+      echo "idx '${idx}': status ${status}"
+      return 1
+    }
+    [[ "${output}" == *"violation=${kind}"* ]] || {
+      echo "idx '${idx}': ${output}"
+      return 1
+    }
+  done
+}
+
+@test "a repeated skip line for one index aborts 5" {
+  skip_line "${NONCE}" 1
+  skip_line "${NONCE}" 1
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=duplicate-idx"* ]]
+}
+
+@test "a skip line and a pair for one index abort 5 in either order" {
+  skip_line "${NONCE}" 1
+  note_pair 1
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  # The skip came first and stays the only staged answer: the pair never opened.
+  [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
+
+  : >"${ENVELOPE}"
+  note_pair 1
+  skip_line "${NONCE}" 1
+  done_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  # The pair came first and its body is not replaced by the later skip.
+  [ "$(cat "${RUN_DIR}/body.1")" = "# note 1" ]
+}
+
+@test "a skip line inside a pair that names another index is body text and answers neither index" {
+  begin_line "${NONCE}" 1
+  emit '# note one'
+  skip_line "${NONCE}" 2
+  end_line "${NONCE}" 1
+  done_line "${NONCE}" 1
+  parse 2
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"captured=1"$'\n'* ]]
+  [[ "${output}" == *"count=1"* ]]
+  [[ "${output}" == *"missing=2"* ]]
+  grep -qF -- "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=2-----" "${RUN_DIR}/body.1"
+  [ ! -e "${RUN_DIR}/body.2" ]
+}
+
+@test "a skip line after the terminator aborts 5" {
+  note_pair 1
+  done_line "${NONCE}" 1
+  skip_line "${NONCE}" 2
+  parse 2
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=section-after-done"* ]]
+  [ ! -e "${RUN_DIR}/body.2" ]
+}
+
+@test "a skip line tolerates one trailing CR and is staged without it" {
+  printf -- '-----GA-WIKI-NOTE-SKIP nonce=%s idx=1-----\r\n' "${NONCE}" >>"${ENVELOPE}"
+  done_line "${NONCE}" 1
+  parse 1
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"count=1"* ]]
+  [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
+}
+
+@test "a skip line that cannot be staged aborts 5 instead of reporting an answer" {
+  # A directory where the staged answer belongs fails the write for any user.
+  mkdir -p -- "${RUN_DIR}/body.1"
+  skip_line "${NONCE}" 1
+  done_line "${NONCE}" 1
+  parse 1
+  [ "${status}" -eq 5 ]
+  [[ "${output}" == *"violation=stage-write-failed"* ]]
+  [[ "${output}" == *"count=0"* ]]
 }
 
 @test "unterminated tail at EOF drops the tail and reports partial" {
