@@ -394,13 +394,13 @@ for (const row of FACT_LIST_ROWS) {
 
 interface EmptyCardReading {
   title: string;
-  lineLeft: number;
   titleLeft: number;
   height: number;
   expectedHeight: number;
-  statePadTop: number;
-  statePadBottom: number;
-  stateTitleLineCount: number;
+  state: {
+    title: { left: number; lineCount: number };
+    pad: { top: number; bottom: number };
+  };
 }
 
 // each empty card: the left edges of the card title and of the empty state's title, the card's height against head + its one
@@ -414,21 +414,24 @@ function readEmptyCards(page: Page): Promise<{ cards: EmptyCardReading[]; stretc
       cards: cards.map((card) => {
         const state = card.querySelector<HTMLElement>(".placeholder")!;
         const stateStyle = getComputedStyle(state);
-        const line = state.querySelector<HTMLElement>(".placeholder-title")!;
-        const lineBox = line.getBoundingClientRect();
+        const stateTitle = state.querySelector<HTMLElement>(".placeholder-title")!;
+        const stateTitleBox = stateTitle.getBoundingClientRect();
         const cardStyle = getComputedStyle(card);
         const pad = parseFloat(cardStyle.getPropertyValue("--card-pad"));
         const borders = parseFloat(cardStyle.borderTopWidth) + parseFloat(cardStyle.borderBottomWidth);
         const head = card.querySelector<HTMLElement>(".card-head")!.getBoundingClientRect().height;
         return {
           title: card.querySelector(".card-title")?.textContent ?? "",
-          lineLeft: lineBox.left,
           titleLeft: card.querySelector<HTMLElement>(".card-title")!.getBoundingClientRect().left,
           height: card.getBoundingClientRect().height,
           expectedHeight: borders + head + state.getBoundingClientRect().height,
-          statePadTop: parseFloat(stateStyle.paddingTop) - pad,
-          statePadBottom: parseFloat(stateStyle.paddingBottom) - pad,
-          stateTitleLineCount: Math.round(lineBox.height / parseFloat(getComputedStyle(line).lineHeight)),
+          state: {
+            title: {
+              left: stateTitleBox.left,
+              lineCount: Math.round(stateTitleBox.height / parseFloat(getComputedStyle(stateTitle).lineHeight)),
+            },
+            pad: { top: parseFloat(stateStyle.paddingTop) - pad, bottom: parseFloat(stateStyle.paddingBottom) - pad },
+          },
         };
       }),
     };
@@ -441,13 +444,13 @@ for (const width of [1440, 1920]) {
     await withInstrumentationPage(width, async (page) => {
       const { cards, stretchedEmptyCount } = await readEmptyCards(page);
 
-      assert.equal(cards.length, EMPTY_CARD_COUNT, `${width}px: every gauge with nothing to show renders its empty line`);
+      assert.equal(cards.length, EMPTY_CARD_COUNT, `${width}px: every gauge with nothing to show renders its empty state`);
       assert.equal(stretchedEmptyCount, 0, `${width}px: a stretched row holds an empty card`);
       for (const card of cards) {
-        assert.ok(Math.abs(card.lineLeft - card.titleLeft) <= 1, `${width}px: "${card.title}" line opens at ${card.lineLeft}, title at ${card.titleLeft}`);
+        assert.ok(Math.abs(card.state.title.left - card.titleLeft) <= 1, `${width}px: the empty state's title in "${card.title}" opens at ${card.state.title.left}, the card title at ${card.titleLeft}`);
         assert.ok(Math.abs(card.height - card.expectedHeight) <= 1, `${width}px: "${card.title}" is ${card.height} tall, head and one empty state make ${card.expectedHeight}`);
-        assert.deepEqual([card.statePadTop, card.statePadBottom], [0, 0], `${width}px: "${card.title}" pads its empty state by the card inset, above and below`);
-        assert.equal(card.stateTitleLineCount, 1, `${width}px: the empty state's title in "${card.title}" takes ${card.stateTitleLineCount} lines`);
+        assert.deepEqual(card.state.pad, { top: 0, bottom: 0 }, `${width}px: "${card.title}" pads its empty state by the card inset, above and below`);
+        assert.equal(card.state.title.lineCount, 1, `${width}px: the empty state's title in "${card.title}" takes ${card.state.title.lineCount} lines`);
       }
     }, EMPTY_SUGGESTIONS, {});
   });
@@ -458,7 +461,7 @@ test("the title of every empty instrumentation state reads on one line at 1280px
   await withInstrumentationPage(1280, async (page) => {
     const { cards } = await readEmptyCards(page);
 
-    assert.equal(cards.length, EMPTY_CARD_COUNT, "every gauge with nothing to show renders its empty line");
-    for (const card of cards) assert.equal(card.stateTitleLineCount, 1, `the empty state's title in "${card.title}" wraps onto ${card.stateTitleLineCount} lines`);
+    assert.equal(cards.length, EMPTY_CARD_COUNT, "every gauge with nothing to show renders its empty state");
+    for (const card of cards) assert.equal(card.state.title.lineCount, 1, `the empty state's title in "${card.title}" wraps onto ${card.state.title.lineCount} lines`);
   }, EMPTY_SUGGESTIONS, {});
 });
