@@ -29,6 +29,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   SANDBOX="$(mktemp -d -t ga-python-env.XXXXXX)"
   STUB_BIN="${SANDBOX}/bin"
@@ -747,17 +748,6 @@ full_doctor() {
       ga_init_env "$2"
       run_doctor
     ' _ "${GA}" "${SANDBOX}/ga" </dev/null
-}
-
-# doctor_warning_total OUTPUT — the warning total the doctor's PASS line reports: 0 on a bare PASS
-doctor_warning_total() {
-  local pass_line
-  pass_line="$(grep -F -- '== doctor: PASS' <<<"$1" | head -n 1 || true)"
-  [[ -n "${pass_line}" ]] || return 1
-  case "${pass_line}" in
-    *'PASS (with '*) sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' <<<"${pass_line}" ;;
-    *) printf '0' ;;
-  esac
 }
 
 @test "doctor: the row's warning is part of the run's total and of the PASS breakdown" {

@@ -45,6 +45,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   # Loud, never `skip`, for the two SHIPPED tree members: their absence is a broken
   # tree rather than an unmet environment, and skipping would turn a deletion of the
@@ -156,28 +157,11 @@ assert_output_lacks() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local line
-  line="$(printf '%s\n' "${output}" | grep -F '== doctor: PASS' || true)"
-  [[ -n "${line}" ]] || {
-    echo "no PASS summary line — harness defect, not a drift verdict:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${line}" in
-    *"with "*" warning(s)"*)
-      printf '%s' "${line}" | sed -e 's/.*with \([0-9][0-9]*\) warning(s).*/\1/'
-      ;;
-    *) printf '0' ;;
-  esac
-}
-
 # The warning total less the harness-integrity term: the unanswerable case adds an agent body the
 # manifest does not list, a surplus file that row counts by design (kind A), independent of this section.
 warn_total_less_integrity() {
   local total term
-  total="$(warn_total_of_output)" || return 1
+  total="$(doctor_warning_total "${output}")" || return 1
   term="$(printf '%s\n' "${output}" | sed -n 's/.* \([0-9][0-9]*\) harness-integrity .*/\1/p')"
   printf '%s' "$((total - ${term:-0}))"
 }
