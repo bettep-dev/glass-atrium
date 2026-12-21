@@ -613,9 +613,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   off, or point a scope-rule slot's log elsewhere. Each now sources
   `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
   any hook that starts another way.
-- The commit guard reads a quoted global-option argument whole, so a path or
-  value with a space in it no longer hides the subcommand behind it, and it
-  refuses a command that defines a git alias inline (`GIT-007`).
+- The commit guard reads a global-option argument as one shell word, however a
+  space in it is quoted, so a path or value with a space no longer hides the
+  subcommand behind it, and it refuses a command that defines a git alias, in an
+  option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the

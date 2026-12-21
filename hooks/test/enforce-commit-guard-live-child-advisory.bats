@@ -40,6 +40,15 @@ run_guard() {
   [[ "${output}" == *'GIT-ADV-001'* ]] || { echo "no advisory in: ${output}" >&2; return 1; }
 }
 
+@test "git commit behind a global option with an argument of its own raises the live-child advisory" {
+  : >"${MARKER_DIR}/child-001"
+  local cmd
+  for cmd in 'git -C sub commit -m wip' 'git -c user.name="a b" commit -m wip'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 && "${output}" == *'GIT-ADV-001'* ]] || { echo "${cmd} → ${status}: ${output}" >&2; return 1; }
+  done
+}
+
 @test "no live-child marker → silent" {
   run_guard 'git commit -m "wip"'
   [[ "${status}" -eq 0 ]] || return 1
