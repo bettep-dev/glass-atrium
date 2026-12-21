@@ -490,17 +490,6 @@ class TestAlertPostApplyRegression(unittest.TestCase):
 class TestBeforeImageRoot(unittest.TestCase):
     """Where the watch looks for a before-image when the environment names no root."""
 
-    def test_without_the_environment_value_the_root_is_the_directory_beside_autoagent(
-        self,
-    ) -> None:
-        from daemon_cycle_parts import applied_edit
-
-        with mock.patch.dict(os.environ):
-            os.environ.pop("AUTOAGENT_BACKUP_DIR", None)
-            path = applied_edit._backup_subdir_path(_CYCLE_DATE, _PROPOSAL_ID)
-
-        self.assertEqual(path, _REPO_ROOT / "agents-bak" / f"{_CYCLE_DATE}_p{_PROPOSAL_ID}")
-
     def test_without_the_environment_value_the_root_follows_the_install_root(self) -> None:
         from daemon_cycle_parts import applied_edit
 

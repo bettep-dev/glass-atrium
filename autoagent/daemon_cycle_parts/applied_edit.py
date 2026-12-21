@@ -2,13 +2,12 @@
 its before-image was kept in, whether any line the applied diff added is still in the target, and
 the WARN tail that names the restore path while the before-image exists.
 
-daemon_cycle.py imports the names it calls from here. The before-image root is
-read from the environment at call time, and its default is the `agents-bak` directory under
-`install_tree._INSTALL_ROOT`, read by attribute at call time. The data root comes from `ga_paths` in
-hooks/, which daemon_cycle.py puts on sys.path before it imports any part; imported by itself,
-this part needs the hooks directory there. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. The watch's
-queries, its windows and its verdict stay in daemon_cycle.py.
+daemon_cycle.py imports the names it calls from here. The before-image root is read at call time:
+the environment's value, else the `agents-bak` directory under `install_tree._INSTALL_ROOT`. The
+data root comes from `ga_paths` in hooks/, which daemon_cycle.py puts on sys.path before it imports
+any part; imported by itself, this part needs the hooks directory there. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py. The watch's queries, its windows and its verdict stay in daemon_cycle.py.
 """
 
 from __future__ import annotations
