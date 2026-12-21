@@ -693,13 +693,41 @@ PYTHON_PENDING_ROWS=(
   done
 }
 
-@test "python libs (no terminal): the continue branch sits before the no-terminal stop and releases the tty" {
-  local body
-  body="$(awk 'index($0, "run_dependency_preflight() {") == 1 {f = 1} f {print} f && /^}/ {exit}' "${GA}/lib/ga-tui-preflight.sh")"
-  local before="${body%%FATAL: dependency preflight needs to install/guide*}"
-  [[ "${before}" != "${body}" ]] || return 1
-  [[ "${before}" == *'"$(preflight_only_python_env_pending)" == "yes"'* ]] || return 1
-  [[ "${before##*preflight_only_python_env_pending}" == *"preflight_release_tty"*"return 0"* ]] || return 1
+@test "python libs (no terminal): a run whose one pending item is the environment continues and releases the tty; any other stops" {
+  local rc err
+  extract_launcher_fn run_dependency_preflight
+  preflight_build_summary() { :; }
+  ga_manual_missing_set() { :; }
+  preflight_all_present() { printf 'no\n'; }
+  # shellcheck disable=SC2034  # read by the extracted function
+  preflight_ensure_tty() { PREFLIGHT_NONINTERACTIVE=true; }
+  preflight_only_python_env_pending() { printf '%s\n' "${ONLY_PYTHON}"; }
+  preflight_release_tty() { RELEASED=$((RELEASED + 1)); }
+  log() { LOGGED="${LOGGED}$*"; }
+  _run_dependency_preflight_boxed() { INSTALLS=$((INSTALLS + 1)); }
+  _run_dependency_preflight_scroll() { INSTALLS=$((INSTALLS + 1)); }
+  # shellcheck disable=SC2034
+  PREFLIGHT_SUMMARY=$'PYTHON_LINE\n' PREFLIGHT_TTY_OWNED=true TTY=/dev/fd/4
+
+  ONLY_PYTHON=yes RELEASED=0 INSTALLS=0 LOGGED="" rc=0
+  run_dependency_preflight 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+  err="$(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "${rc}" -eq 0 && "${RELEASED}" -eq 1 && "${INSTALLS}" -eq 0 && -z "${err}" ]] || {
+    echo "environment only: rc=${rc} released=${RELEASED} installs=${INSTALLS} stderr=${err}"
+    return 1
+  }
+  [[ "${LOGGED}" == *"every python package imports"* ]] || {
+    echo "environment only: the pending environment is not named: ${LOGGED}"
+    return 1
+  }
+
+  ONLY_PYTHON=no RELEASED=0 INSTALLS=0 rc=0
+  run_dependency_preflight 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+  err="$(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "${rc}" -eq 1 && "${INSTALLS}" -eq 0 && "${err}" == *"FATAL: dependency preflight needs to install/guide missing dependencies"* ]] || {
+    echo "something else pending: rc=${rc} installs=${INSTALLS} stderr=${err}"
+    return 1
+  }
 }
 
 @test "live: the scroll PEP-668 retry AUTO-runs with a VISIBLE override log, no typed consent" {
