@@ -48,12 +48,14 @@ if [[ ! -f "${THRESHOLDS}" ]]; then
 fi
 # The interpreter resolver ships beside this script (lib/ga-python.sh); readability checked first
 # so its absence is a named line, not a bare failed source.
-if [[ ! -r "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" ]]; then
-  printf 'ERROR: cannot source the interpreter resolver %s\n' "${BASH_SOURCE[0]%/*}/lib/ga-python.sh" >&2
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+if [[ ! -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/lib/ga-python.sh" >&2
   exit 2
 fi
 # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
-source "${BASH_SOURCE[0]%/*}/lib/ga-python.sh"
+source "${SCRIPT_DIR}/lib/ga-python.sh"
 
 # 3. output directory — auto-mkdir under data/
 mkdir -p "${AUDIT_DIR}"
