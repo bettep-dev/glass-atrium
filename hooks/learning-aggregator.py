@@ -255,20 +255,47 @@ def _pattern1_display_label(has_actual_fail: bool) -> str:
 # batch), not evidence of a dead metric pipeline; ~20 ≈ one full day of outcomes, the
 # smallest sample where an all-zero trigger metric is anomalous.
 DEAD_SIGNAL_MIN_SAMPLE = 20
+# Who writes each trigger signal — where the dead-signal line sends its reader when a signal
+# that used to occur has stopped. One entry per _NEGATIVE_SIGNAL_NAMES member, held complete by
+# hooks/test/test_dead_signal_step.py.
+_COMPLETION_FIELD_WRITER = (
+    "the %s field of the agent's [COMPLETION] block, stored by hooks/track-outcome.sh"
+)
+_SIGNAL_WRITERS = {
+    "result=fail": _COMPLETION_FIELD_WRITER % "result",
+    "result=blocked": _COMPLETION_FIELD_WRITER % "result",
+    "result=done_with_concerns": _COMPLETION_FIELD_WRITER % "result",
+    "grader_verdict=verified_fail": "hooks/lib/code-based-grader.sh, run by hooks/track-outcome.sh",
+    "review_flag=true": "the review_flag rules of hooks/track-outcome.sh",
+    "revision_count>=2": _COMPLETION_FIELD_WRITER % "revision_count",
+    "evaluative_signal=-1": _COMPLETION_FIELD_WRITER % "evaluative_signal",
+}
 
 
 def _warn_dead_signals(signal_counts: dict[str, int], sample: int) -> None:
     """WARN when a trigger metric never fired across the batch — a dead metric pipeline
     (e.g. the grader stops writing verdicts) silently starves the re-keyed per-agent
-    triggers, so surface it loudly instead of letting candidates quietly dry up."""
+    triggers, so surface it loudly instead of letting candidates quietly dry up.
+
+    The same line appears for a value no record ever uses and for one held only by rows the
+    run sets aside, so it names the step that tells the cases apart, and the writer of each
+    signal it lists."""
     if not HAS_PG_DUALWRITE or sample < DEAD_SIGNAL_MIN_SAMPLE:
         return
     dead = [name for name in _NEGATIVE_SIGNAL_NAMES if signal_counts.get(name, 0) == 0]
     if not dead:
         return
+    writers = "; ".join(
+        f"{name} ← {_SIGNAL_WRITERS.get(name, 'no writer listed in _SIGNAL_WRITERS')}"
+        for name in dead
+    )
     print(
         f"[learning-aggregator] WARN: dead trigger signals — 0 occurrences "
-        f"across {sample} aggregated records: {', '.join(dead)}",
+        f"across {sample} aggregated records: {', '.join(dead)} — step: count each as a "
+        f"column value in core.outcomes over the last 30 days. None: no record uses the value "
+        f"and nothing is broken. Rows in this batch's window: the input filter or a trigger "
+        f"carve-out set them aside (_should_include_outcome, negative_signal_hits). Only older "
+        f"rows: the writer stopped, check it — {writers}",
         file=sys.stderr,
     )
 

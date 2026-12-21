@@ -132,6 +132,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `daemon-config.json` (`"0"` = no cap) or pass `--limit N` (see
   `scripts/daemon-README.md`). The monitor's Learning page shows the last
   cycle's spend as an upper bound, with the budget and agent cap it ran under.
+- Three warnings the nightly cycle printed every night without naming a step
+  are told apart from new faults. A pattern row with no metric key whose
+  family is a discovery family is ineligible by design: the cycle prints one
+  `INFO: pattern no-metric-key` line counting those rows and their agents, and
+  still writes each row's loop event; a keyless row of any other family keeps
+  its own WARN. A cycle report the verdict backfill cannot parse is named once
+  and recorded in `data/daemon-reports/.cycle-verdict-malformed-reports`;
+  while the file is unchanged, later cycles print one INFO count line, and a
+  new or changed report is named again. The aggregator's dead-trigger-signal
+  line still lists every signal with no occurrence, and now names the count
+  that tells an unused value from a stopped writer, and each listed signal's
+  writer.
 - `autoagent/daemon-apply.sh --actor monitor-user` applies a proposal only for
   the monitor's own Approve click: the monitor writes a one-use record under
   `<data root>/data/approve-tokens/` and hands its value to the script, which
