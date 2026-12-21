@@ -223,6 +223,15 @@ test("failure-reasons classifies the failures on both edge days and none outside
 });
 
 test("the success-rate efficiency average reads the cost rows of both edge days alone", async (t) => {
+  // the average is taken over every turn row in the window, whoever wrote it → a row of another suite inside the
+  // window would move the figure below, so its absence is asserted first, with the reason
+  const foreign = await getPrisma().$queryRaw<Array<{ count: bigint }>>`
+    SELECT COUNT(*) AS count FROM core.cost_events
+    WHERE event_date BETWEEN ${shiftIsoDay(EDGE_TODAY, 1 - WINDOW_DAYS)}::date AND ${EDGE_TODAY}::date
+      AND kind = 'turn' AND duration_ms >= 0
+      AND session_id NOT LIKE ${`${SUITE_MARKER}%`}
+  `;
+  assert.strictEqual(Number(foreign[0]?.count), 0, "cost rows of another suite lie inside this suite's window");
   const body = await getAtEdgeNow<AgentSuccessRateResponse>(t, `/api/agents/success-rate?days=${WINDOW_DAYS}`);
   const cell = body.rows.find((row) => row.agent === AGENT && row.task_type === "feature" && row.event_date === EDGE_TODAY);
   assert.ok(cell, "the seed agent's success cell on the bucket-tz today");

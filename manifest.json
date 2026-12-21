@@ -2163,7 +2163,7 @@
     "monitor/src/server/clauded-docs/diagram-types.json": "da6326cebe582255c299e2abad964f65f7ed48da22a938ef609daaf22d534ae6",
     "monitor/src/server/clauded-docs/format.ts": "cb113ec27243e5e370b698f24b46ea97bb7ed572d2a2499099217273bbd766dc",
     "monitor/src/server/clauded-docs/group-statements.ts": "c9c5d4bb765d1b05cae781ea0b5734128578c51ff5892ef17cb7d80549a25887",
-    "monitor/src/server/clauded-docs/html-export.ts": "e374301ff0d622a058b90ed34ae85ec8c505740abda25871241767f5d9c284c7",
+    "monitor/src/server/clauded-docs/html-export.ts": "ae6b35fad1b6e536c4eb61de8dd3e6cb2133b3b2b9c9877d6b04f268877925dd",
     "monitor/src/server/clauded-docs/html-validator.ts": "2cba61fb75136a64801a6d56105432a058aec629353c3893802577d946d6e7c1",
     "monitor/src/server/clauded-docs/indexable-text.ts": "cf328447821219058201c9ea25d6d623797b0a92aaadee5171ee4566f47a15e8",
     "monitor/src/server/clauded-docs/list-reads.ts": "8956b904776a4d89d63df072e21e703e3e9148935d89194dfceae9eb12b58d83",
