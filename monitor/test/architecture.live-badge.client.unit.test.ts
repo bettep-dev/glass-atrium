@@ -65,13 +65,13 @@ interface HealthCardDef {
   id: string;
   kind: string;
 }
-// T11: one line of hook configuration — one event and the matchers attached to it.
+// One line of hook configuration — one event and the matchers attached to it.
 interface HookChainRow {
   event: string;
   hookCount: number;
   groups: { matcher: string; hooks: { command: string; type: string | null; timeout: number | null }[] }[];
 }
-// Body renderers for table row expansion — one per kind. The hook row shows configuration and failure history together (AC-B2-5a).
+// Body renderers for table row expansion — one per kind. The hook row shows configuration and failure history together.
 interface RowDetailRenderers {
   hook: (row: unknown, states: MapHealthStates) => unknown;
 }
@@ -82,7 +82,7 @@ interface HealthModelGlobal {
 interface ArchHelpers {
   // The map's health fetch table — the set is owned by architecture.jsx's getMapHealthEndpoints.
   getMapHealthEndpoints: (payloadDaemon: string) => string[];
-  // T11: pure fold turning the hook-chain response into event → matcher → hook lines.
+  // Pure fold turning the hook-chain response into event → matcher → hook lines.
   getHookChainRows: (state: FetchState | null | undefined) => HookChainRow[] | null;
   buildLiveDaemonsByNodeId: (
     daemons: DaemonLiveStatus[] | null | undefined,
@@ -93,7 +93,7 @@ interface ArchHelpers {
     partBindings: Record<string, string[]> | null | undefined,
     cardStates: unknown,
   ) => Map<string, string>;
-  // T9c: pure fold turning the selected daemon's payload response into date + reason lines.
+  // Pure fold turning the selected daemon's payload response into date + reason lines.
   getDaemonRunRows: (
     payloadState: FetchState | null | undefined,
     daemonName: string,
@@ -162,7 +162,7 @@ function createArchContext(): Record<string, unknown> {
 }
 
 // Build once, evaluate in a sandbox — the real top-level helper declarations.
-// The returned code is the subject of the AC-12 assertions (compiled output source) — absence assertions look at this text,
+// The returned code is the compiled output source — absence assertions look at this text,
 // not the sandbox globals (removed abbreviators/purpose maps can come back by declaration alone even when uncalled).
 async function loadArch(): Promise<{
   helpers: ArchHelpers;
@@ -186,7 +186,7 @@ async function loadArch(): Promise<{
   assert.strictEqual(
     typeof h.buildRingToneByNodeId,
     "function",
-    "buildRingToneByNodeId must be reachable (AC-T2 live-verdict instrument)",
+    "buildRingToneByNodeId must be reachable (live-verdict instrument)",
   );
   assert.strictEqual(
     typeof h.getDefaultViewScaleAR,
@@ -196,24 +196,24 @@ async function loadArch(): Promise<{
   assert.strictEqual(
     typeof h.getMapHealthEndpoints,
     "function",
-    "getMapHealthEndpoints must be reachable (T7 fetch-table instrument)",
+    "getMapHealthEndpoints must be reachable (fetch-table instrument)",
   );
   assert.strictEqual(
     typeof h.getDaemonRunRows,
     "function",
-    "getDaemonRunRows must be reachable (T9c date+reason fold instrument)",
+    "getDaemonRunRows must be reachable (date+reason fold instrument)",
   );
   assert.strictEqual(
     typeof h.getHookChainRows,
     "function",
-    "getHookChainRows must be reachable (T11 hook-configuration fold instrument)",
+    "getHookChainRows must be reachable (hook-configuration fold instrument)",
   );
 
   const rowDetails = vm.runInContext("HEALTH_ROW_DETAILS", ctx) as RowDetailRenderers;
   assert.strictEqual(
     typeof rowDetails.hook,
     "function",
-    "HEALTH_ROW_DETAILS.hook must be reachable (AC-B2-5e hook row renderer instrument)",
+    "HEALTH_ROW_DETAILS.hook must be reachable (hook row renderer instrument)",
   );
 
   const healthModel = (ctx.window as { HealthModel?: HealthModelGlobal }).HealthModel;
@@ -283,10 +283,9 @@ test("empty / null daemon input yields an empty map (no throw)", () => {
   assert.strictEqual(arch.buildLiveDaemonsByNodeId(undefined).size, 0);
 });
 
-// --- AC-T2: verdicts come only from the server field (screen recomputation removed) ---
+// --- verdicts come only from the server field ---
 //
-// The gauge changed (ADR-20): when the live status table was removed its row builder died with it, so
-// the same fact is measured on the ring tone table instead of the table — that is now the screen path reading /live's
+// The fact is measured on the ring tone table: that is the screen path reading /live's
 // daemon verdicts. The narrowed scope is stated: of the facts the table measured only tone remains here; the status sentence (label)
 // is drawn directly inside JSX by the node detail panel's pill, so there is no place in this file to measure it.
 
@@ -373,20 +372,20 @@ describe("unmeasured dimensions fall back to 90% of natural size", () => {
   }
 });
 
-// --- T7: the map absorbs the five health responses -------------------------
+// --- the map absorbs the five health responses -------------------------
 
-test("T7 the payload endpoint carries the selected daemon, not a frozen literal", () => {
+test("the payload endpoint carries the selected daemon, not a frozen literal", () => {
   const urls = arch.getMapHealthEndpoints("wiki");
   assert.ok(
     urls.some((u) => u.includes("daemon=wiki")),
-    "daemon-payload must follow the selected daemon (T9c drills down through it)",
+    "daemon-payload must follow the selected daemon (the date + reason fold drills down through it)",
   );
 });
 
 // The screen splits this table into two shares when requesting — only the payload goes out again following the drilldown;
 // the other four are values the header (strip·KPI) stands on, so they must not go out again when a row expands.
 // For that split to hold, exactly one URL may carry the daemon name — that premise is pinned here.
-test("T7 exactly one endpoint follows the daemon, which is what lets the other four stay put", () => {
+test("exactly one endpoint follows the daemon, which is what lets the other four stay put", () => {
   const urls = arch.getMapHealthEndpoints("wiki");
   // Compare joined, per the file convention — the screen source is evaluated in a separate realm, so its Arrays
   // have a different prototype even with identical contents and deepEqual doesn't match.
@@ -409,7 +408,7 @@ function getPayloadUrl(daemon: string): string {
   return raw;
 }
 
-test("T7 a daemon name that would otherwise change the query is encoded into it", () => {
+test("a daemon name that would otherwise change the query is encoded into it", () => {
   const hostile = "auto&limit=1";
   const url = new URL(getPayloadUrl(hostile), "http://monitor.invalid");
 
@@ -430,7 +429,7 @@ test("T7 a daemon name that would otherwise change the query is encoded into it"
   );
 });
 
-test("T7 a daemon name carrying a space is encoded before the URL leaves the screen", () => {
+test("a daemon name carrying a space is encoded before the URL leaves the screen", () => {
   // Measure the source — this is the string passed to fetch, and after parsing the two implementations look the same.
   const raw = getPayloadUrl("daily restart");
   assert.ok(
@@ -444,12 +443,11 @@ test("T7 a daemon name carrying a space is encoded before the URL leaves the scr
   );
 });
 
-// T7's three KPI clauses measured whether the map delegates the denominator to HEALTH_CARD_DEFS. As that delegation layer (the map's
-// KPI proxy function and the model's aggregate fold) folded away together, the denominator became the table's row count, and that fact is
-// measured directly on screen by AC-B2-4b (merged-surface e2e). Dead names are guarded separately by the removal ledger.
-// The fixtures were used only by those three, so they were removed together.
+// Whether the map's gauge denominator follows the definition list is not measured here: the denominator is the part-entry
+// count of the node detail panel, and the merged-surface e2e measures it on screen. Dead names are guarded separately by
+// the removal ledger.
 
-// --- T11: the hook chain fold and the row renderer that consumes it -------
+// --- the hook chain fold and the row renderer that consumes it -------
 
 // Actually call function components and expand their results — measuring the text a renderer produced requires unwinding the tree fully.
 function renderToText(node: unknown): string {
@@ -483,7 +481,7 @@ const HOOK_RENDER_EVENTS = [
   },
 ];
 
-test("T11 the hook chain fold names every hook under the matcher it fires on", () => {
+test("the hook chain fold names every hook under the matcher it fires on", () => {
   const rows = arch.getHookChainRows({
     status: "ready",
     error: null,
@@ -507,7 +505,7 @@ test("T11 the hook chain fold names every hook under the matcher it fires on", (
   assert.strictEqual(rows[0].groups.map((g) => g.matcher).join(","), "Write|Edit,Bash");
   assert.strictEqual(rows[1].hookCount, 0, "an event with no hooks reads zero, not absent");
 
-  // AC-B2-5e — measure the same fact again where the renderer moved. Call the hook row's body renderer directly without going through
+  // Measure the same fact again at the renderer. Call the hook row's body renderer directly without going through
   // the fold roster: even if the fold is right, if the renderer doesn't call the matcher, the relationship isn't on screen.
   const rendered = rowDetails.hook(null, {
     hookState: { status: "ready", error: null, data: { events: HOOK_RENDER_EVENTS, source_path: "/fixture/settings.json" } },
@@ -544,7 +542,7 @@ test("T11 the hook chain fold names every hook under the matcher it fires on", (
   }
 });
 
-test("T11 a response that has not arrived folds to null, never to an empty configuration", () => {
+test("a response that has not arrived folds to null, never to an empty configuration", () => {
   assert.strictEqual(arch.getHookChainRows({ status: "loading", data: null, error: null }), null);
   assert.strictEqual(arch.getHookChainRows({ status: "error", data: null, error: "boom" }), null);
   assert.strictEqual(arch.getHookChainRows(null), null);
@@ -748,11 +746,11 @@ test("the advisory endpoint is on the polled health table, outside the daemon dr
     "the advisory must read the same 30-day window as the failure log beside it");
 });
 
-// T8's DOM-id clause disappeared with that id — the panel has nothing to collapse, so there's no need for aria-controls to point at a region,
-// and the detail stands 'inside' its part entry, so its place is already decided. That containment is
-// measured by merged-surface e2e's AC-T8 detail clause (the region is inside its part and carries its daemon by name).
+// The detail panel carries no DOM id for aria-controls to point at: the panel has nothing to collapse, and the detail stands
+// inside its part entry, so its place is already decided. That containment is measured by the merged-surface e2e (the region
+// is inside its part and carries its daemon by name).
 
-// --- T9c: the date + reason fold -------------------------------------------
+// --- the date + reason fold -------------------------------------------
 
 const RUN_FAIL_DATE = "2026-08-22";
 const RUN_OK_DATE = "2026-08-19";
@@ -791,7 +789,7 @@ function getPayloadState(daemon: string): FetchState {
   };
 }
 
-test("T9c the fold carries each run's date and every signature behind it", () => {
+test("the fold carries each run's date and every signature behind it", () => {
   const rows = arch.getDaemonRunRows(getPayloadState("autoagent"), "autoagent");
   assert.ok(rows, "a ready response for the named daemon must fold into rows");
   assert.deepStrictEqual(
@@ -810,7 +808,7 @@ test("T9c the fold carries each run's date and every signature behind it", () =>
 
 // Falsifying case while a drilldown refetch is in flight — a fold that doesn't check the response's daemon
 // would draw another job's failures under this row, so it turns red here.
-test("T9c a response that names a different daemon folds to null, not to that daemon's failures", () => {
+test("a response that names a different daemon folds to null, not to that daemon's failures", () => {
   assert.strictEqual(
     arch.getDaemonRunRows(getPayloadState("autoagent"), "wiki"),
     null,
@@ -818,7 +816,7 @@ test("T9c a response that names a different daemon folds to null, not to that da
   );
 });
 
-test("T9c a response still in flight folds to null and an empty roster folds to an empty list", () => {
+test("a response still in flight folds to null and an empty roster folds to an empty list", () => {
   assert.strictEqual(
     arch.getDaemonRunRows({ status: "loading", data: null, error: null }, "autoagent"),
     null,
@@ -835,7 +833,7 @@ test("T9c a response still in flight folds to null and an empty roster folds to 
   assert.deepStrictEqual(empty, [], "a ready response with no entries must fold to an empty list");
 });
 
-// --- AC-B2-6a: the surface naming 'unreadable' must not depend on the parts roster -----------
+// --- the surface naming 'unreadable' must not depend on the parts roster -----------
 // The parts roster comes from the health model the map imports; the store reasons come from the five responses alone.
 // If the alert were folded from the roster's rows, a screen where a store fails to read could look the same as
 // 'nothing wrong' whenever no row carried a verdict.
@@ -843,7 +841,7 @@ test("T9c a response still in flight folds to null and an empty roster folds to 
 // With the table gone the alert moved up to the screen (ScreenArchitecture), so there's no longer a place to call and draw a component
 // — instead the pure function that raises that alert is measured directly: the store reasons name names from the
 // responses, whatever the rows say. Where the drawn alert sits (the page, not the panel) is measured by
-// merged-surface e2e's AC-B2-6b.
+// the merged-surface e2e.
 
 // The five health responses the screen absorbed — cut only PG and let the rest answer.
 // Cutting four together would only show that an alert appeared, not 'who was cut'.
