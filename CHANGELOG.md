@@ -65,6 +65,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   drawer gains a "Status set by" line (you, the automatic apply, a clean-up
   step and so on), also for a proposal a machine step moved without a review
   time. `GET /api/improvement` carries it as `reviewed_by` on each proposal.
+- Each writing autoagent cycle says where the A/A stands: its report carries an
+  `aa_state` object and its log one `A/A state` line (none, open, closed
+  without a pass, passed, failed, or unknown with the reason the ledger could
+  not be read). An open A/A shows its window start, the days it needs, the
+  earliest finish if nothing restarts the window, and the last restart with
+  its reason.
 
 ### Changed
 

@@ -67,6 +67,7 @@ def _report_to_dict(report: CycleReport) -> dict:
             asdict(report.manifest_ingest) if report.manifest_ingest is not None else None
         ),
         "power_check": report.power_check,
+        "aa_state": report.aa_state,
     }
 
 

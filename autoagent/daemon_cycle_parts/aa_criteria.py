@@ -76,16 +76,28 @@ def _get_aa_window(
     is_extended: bool,
     verdict_days: int | None,
 ) -> AaWindow | None:
-    """The window at the days its landed verdict was decided at; before that, at its duration, or
-    at the extended one when the window was extended on a straddle or one of the busiest agents
-    was short of the minimum spawns when the duration ended; None while it runs."""
-    days = (
-        verdict_days
-        if verdict_days is not None
-        else _get_aa_days(latest, roster, spawns, is_extended=is_extended)
+    """The window at the days _get_aa_window_days gives; None while it runs."""
+    days = _get_aa_window_days(
+        latest, roster, spawns, is_extended=is_extended, verdict_days=verdict_days
     )
     end = latest.window_start + timedelta(days=days)
     return AaWindow(latest.window_start, end, days) if now >= end else None
+
+
+def _get_aa_window_days(
+    latest: AaStart,
+    roster: frozenset[str],
+    spawns: Mapping[str, list[SpawnFacts]],
+    *,
+    is_extended: bool,
+    verdict_days: int | None,
+) -> int:
+    """The days the window runs: those its landed verdict was decided at; before that, its
+    duration, or the extended one when the window was extended on a straddle or one of the busiest
+    agents was short of the minimum spawns when the duration ended."""
+    if verdict_days is not None:
+        return verdict_days
+    return _get_aa_days(latest, roster, spawns, is_extended=is_extended)
 
 
 def get_aa_balance_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:

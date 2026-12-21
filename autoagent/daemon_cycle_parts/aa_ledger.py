@@ -1,4 +1,5 @@
-"""The A/A's reads and writes of the trial ledger: the latest start, a start's invalidation and
+"""The A/A's reads and writes of the trial ledger: the latest start, its result with the restart
+that opened its window, a start's invalidation and
 the window days its instrument verdict landed at, the roster's spawns, the join counts and the
 spool closes in a window, and the row writes (the start, the restart, the instrument verdict, the design
 effects of one A/A, and the one writer every A/A row goes through). Each read raises on a PG fault unless it says otherwise; a
@@ -97,9 +98,32 @@ def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str,
 
 
 def _write_aa_restart(start_id: int, restart: AaRestart, cycle_date: str) -> None:
-    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
+    dedupe_key = _get_aa_restart_key(start_id, cycle_date)
     payload = {"start_id": start_id, **restart._asdict()}
     _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESTART, payload, dedupe_key)
+
+
+def _get_aa_restart_key(start_id: int, cycle_date: str) -> str:
+    return f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
+
+
+def _read_aa_standing(latest: AaStart) -> tuple[str | None, str | None, str | None]:
+    """(the start's aa-result overall; None before one lands, the reason of the restart row that
+    opened its window, that row's dedupe key; both None when the window is the start's own).
+    Raises on a PG fault."""
+    params = {
+        "result": pg_access.TRIAL_LEDGER.EVENT.AA_RESULT,
+        "result_key": f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:{latest.id}",
+        "restart": pg_access.TRIAL_LEDGER.EVENT.AA_RESTART,
+        "salt_id": latest.salt_id,
+    }
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(AA.SQL.STANDING, params)
+        row = cur.fetchone()
+    if row is None:
+        raise LookupError("the statement returned no row")
+    overall, restart_reason, restart_key = row
+    return overall, restart_reason, restart_key
 
 
 def _read_aa_verdict_days(start_id: int) -> int | None:
