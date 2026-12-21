@@ -2,9 +2,8 @@
 transient-overload detection, secret redaction, log-field flattening, retry constants, the
 response regexes and the fuzzy reading of a response the strict ones missed.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

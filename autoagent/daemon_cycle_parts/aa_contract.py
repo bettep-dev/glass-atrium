@@ -6,10 +6,9 @@ with the result payload they fill. The balance and delivery criteria, which read
 aa_criteria.py; the stages that read and write the ledger, and the engine criterion, stay in
 daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only, so
-it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
-environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
-that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global or the environment: a test's patch of `daemon_cycle.X` and a reload of
+daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

@@ -3,9 +3,9 @@ and the parse over them, the bounded diff excerpt and empty-file directive it is
 prose-only-add verdict and the axes payload a proposal row stores, the bound on a stored diff, and
 the model family of an id, which the evaluator-independence check compares.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations

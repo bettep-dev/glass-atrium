@@ -4,9 +4,9 @@ eval_result tokens of the all-reject, credential-outage, post-apply regression a
 loop events. Literals only: the gates that fill and write them, and the env-read thresholds the
 comments here call the block above, stay in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. No imports, so it loads on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+No imports, so it loads on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
+environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

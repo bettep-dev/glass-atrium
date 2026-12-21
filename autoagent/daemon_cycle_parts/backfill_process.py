@@ -3,9 +3,9 @@ listing into pid -> (ppid, args), this process's ancestor chain in it, the pid a
 pid file names, the first live cycle process outside that chain, and the backfill's stderr line.
 Running `ps`, the order of the gates and the relabel itself stay in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or
+the environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
