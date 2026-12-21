@@ -75,6 +75,8 @@ _PARKED_GUARD_SEAMS = ("get_coverage_rows_by_agent",)
 _CLOCK_SEAMS = ("_get_utc_now",)
 # The install root, read on ``daemon_cycle.install_tree``.
 _INSTALL_TREE_SEAMS = ("_INSTALL_ROOT",)
+# The current cycle's spend ledger, read and replaced on ``daemon_cycle.spend_ledger``.
+_SPEND_LEDGER_SEAMS = ("_CYCLE_LEDGER",)
 
 _AVAILABILITY_FLAGS = ("HAS_PG_LOOP_WRITE", "HAS_PG_PATTERN_READ", "HAS_PG_OUTCOME_READ")
 
@@ -87,9 +89,9 @@ def get_seam_owner(name: str) -> ModuleType:
     PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
     its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
     ``daemon_cycle_parts.parked_guard`` for the coverage read, ``daemon_cycle.clock`` for the
-    clock, ``daemon_cycle.install_tree`` for the install root, ``daemon_cycle.trial_ledger`` and
-    ``daemon_cycle.aa_ledger`` for the three ledger reads daemon_cycle reads there, else
-    ``daemon_cycle`` itself.
+    clock, ``daemon_cycle.install_tree`` for the install root, ``daemon_cycle.spend_ledger`` for
+    the cycle's spend ledger, ``daemon_cycle.trial_ledger`` and ``daemon_cycle.aa_ledger`` for the
+    three ledger reads daemon_cycle reads there, else ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
@@ -104,6 +106,9 @@ def get_seam_owner(name: str) -> ModuleType:
     if name in _INSTALL_TREE_SEAMS:
         install_tree: ModuleType = dc.install_tree
         return install_tree
+    if name in _SPEND_LEDGER_SEAMS:
+        spend_ledger: ModuleType = dc.spend_ledger
+        return spend_ledger
     if name in _TRIAL_LEDGER_SEAMS:
         trial_ledger: ModuleType = dc.trial_ledger
         return trial_ledger
