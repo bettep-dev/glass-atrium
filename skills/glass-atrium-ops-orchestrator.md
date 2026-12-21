@@ -185,8 +185,8 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` â
 | code-level security work | `glass-atrium-dev-python` |
 | bounded pre-action verdict (single target, terse verdict) | `glass-atrium-sec-guard` |
 
-- Never route the first row to `glass-atrium-sec-guard` (maxTurns: 3, verdict-only).
-  - Why: its 3-turn budget cannot both analyze a large surface and emit a structured result, so the StructuredOutput / `[COMPLETION]` emit never happens and the result is lost.
+- Never route the first row to `glass-atrium-sec-guard` (maxTurns: 5, verdict-only).
+  - Why: its 5-turn budget cannot both analyze a large surface and emit a structured result, so the StructuredOutput / `[COMPLETION]` emit never happens and the result is lost.
   - Under ultracode that non-emit also crashes the run unless the spawn is wrapped per `#### Resilient Workflow Authoring`.
 
 ### Quality Gates [ORCHESTRATOR]

@@ -320,6 +320,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   it held were not written and the decline was not recorded.
 - A stored document whose `<style>` holds a stray `}` opens in the monitor's
   viewer. Reading its CSS used to loop until the page ran out of memory.
+- The security reviewer (`glass-atrium-sec-guard`) has five turns instead of
+  three, and its role text says that the last turn is the return call. A
+  reviewer still reading on its third turn was cut with no verdict, because
+  the return call itself needs a turn. The rule for its brief now says the
+  same and asks for the called code together with the code under judgment.
+  The turn-budget meter starts at a cap of six turns instead of four, so this
+  agent still gets none.
 - The token-audit skill's MCP scan finds the install's interpreter resolver
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
