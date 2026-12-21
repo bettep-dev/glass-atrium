@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # block-owner-impersonation.sh — PreToolUse(Bash): an agent shell call to the monitor's owner routes, with a
-# forged page-origin header, or to daemon-apply.sh with the operator actor → blocked (exit 2).
+# forged page-origin header, to daemon-apply.sh with the operator actor, or to the trial approval → blocked (exit 2).
 # Reads and the machine apply stay open, and so does reading the monitor's own source.
 #
 # Run via: bats hooks/test/block-owner-impersonation.bats
@@ -65,6 +65,32 @@ passed() {
 @test "daemon-apply with the operator actor is refused in either order" {
   blocked 'bash ~/.glass-atrium/autoagent/daemon-apply.sh --proposal-id 4 --actor monitor-user' owner-actor
   blocked 'A=monitor-user; autoagent/daemon-apply.sh --proposal-id 4 --actor=$A' owner-actor
+}
+
+@test "the trial approval is refused as the CLI verb, the function, the flag and the Python call" {
+  blocked 'glass-atrium approve-trial 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' owner-approval
+  blocked 'env -u CLAUDECODE ~/.glass-atrium/bin/glass-atrium  approve-trial "$KEY"' owner-approval
+  blocked 'G=glass-atrium; "$G" approve-trial 0123456789abcdef' owner-approval
+  blocked 'source lib/ga-daemons.sh; ga_approve_trial "$KEY"' owner-approval
+  blocked 'script -q /dev/null python3 autoagent/daemon_cycle.py --approve-trial "$KEY"' owner-approval
+  blocked 'python3 autoagent/daemon_cycle.py --approve-trial=abc' owner-approval
+  blocked "python3 -c 'import daemon_cycle; daemon_cycle.approve_trial(key)'" owner-approval
+  blocked "python3 -c 'from lib import daemon_signing as s; s.write_trial_approval (k, a, h, t)'" owner-approval
+}
+
+@test "the trial approval written in quoted pieces is still refused" {
+  blocked "glass-atrium 'approve'-trial \"\$KEY\"" owner-approval
+  blocked 'python3 autoagent/daemon_cycle.py --approve"-"trial k' owner-approval
+}
+
+@test "reading, searching and testing the trial approval pass" {
+  passed 'grep -rn "approve-trial" lib autoagent'
+  passed 'grep -n "def approve_trial(" autoagent/daemon_cycle.py'
+  passed 'cat lib/ga-daemons.sh | grep -n ga_approve_trial'
+  passed 'bats test/approve-trial-cli.bats'
+  passed 'cd ~/.glass-atrium && bats test/approve-trial-cli.bats -f "approve-trial forwards the key"'
+  passed 'python3 -m pytest autoagent/test/test_daemon_signing.py -k approve_trial'
+  passed 'glass-atrium doctor'
 }
 
 @test "the machine apply and ordinary reads pass" {
