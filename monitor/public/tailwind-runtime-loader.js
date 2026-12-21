@@ -35,17 +35,40 @@
     });
   }
 
+  // a load's failure as a value, so one failed load never hides how the other ended
+  function settle(src) {
+    return loadScript(src).then(
+      function () {
+        return null;
+      },
+      function (err) {
+        return err;
+      },
+    );
+  }
+
+  // The client has no error reporter, so one console line is the accepted way to say a load failed here
+  // (mermaid-elk-loader.js does the same). The line names the file and what the reader sees.
+  function warn(failure, seen) {
+    console.warn("[tailwind-runtime-loader] " + failure.message + " — " + seen);
+  }
+
   window.ensureDocTailwind = function () {
     if (pending) return pending;
-    pending = Promise.all([loadScript(CONFIG_SRC), loadScript(RUNTIME_SRC)])
-      .then(function () {
+    pending = Promise.all([settle(CONFIG_SRC), settle(RUNTIME_SRC)]).then(function (failures) {
+      var configFailure = failures[0];
+      var runtimeFailure = failures[1];
+      if (runtimeFailure) {
+        // nothing writes the missing rules: the document renders from the static CSS alone
+        warn(runtimeFailure, "the document's own utility classes stay unstyled");
+      } else if (configFailure) {
+        // the runtime ran without the shell's theme
+        warn(configFailure, "the document's utility classes are drawn with Tailwind's default theme, not the monitor's");
+      } else {
         // assigning config makes the runtime rebuild with the shell's theme (its proxy setter regenerates)
         window.tailwind.config = window.TAILWIND_CONFIG;
-      })
-      .catch(function (err) {
-        // the document still renders from the static CSS; only its own extra utilities stay unstyled
-        console.warn("[tailwind-runtime-loader] " + err.message + " — the document's own utility classes stay unstyled");
-      });
+      }
+    });
     return pending;
   };
 })();

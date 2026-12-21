@@ -113,11 +113,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
-- The monitor's restore route for an applied proposal
-  (`POST /api/improvement/:id/restore`) answers only its own page, like approve
-  and reject; a call without the page's headers gets 403 `not_page_origin`.
-  From a shell, `glass-atrium update --restore-agents <cycle-id>` restores the
-  same before-image.
+- The monitor no longer serves two routes that nothing called: the restore
+  route for an applied proposal (`POST /api/improvement/:id/restore`) and the
+  document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
+  a shell, `glass-atrium update --restore-agents <cycle-id>` restores the same
+  before-image the restore route did.
 - The monitor's owner routes also ask for a page session: the shell document
   sets a cookie that lasts for one monitor start, and a page request without it
   gets 403 `owner_session`. The page renews the cookie by itself and sends the
@@ -279,11 +279,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
-- The monitor's Restore action runs the `scripts/update.sh` of the same install
-  as its Update action: both follow `ATRIUM_ROOT` when the monitor was started
-  with one (Restore used the home directory's install regardless). A restore
-  that fails without printing anything now reports the error's own message
-  instead of an empty reason.
 - The researcher agent skips and reports a source whose own text contains the
   raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
   instead of being told to fix the file and write again (which would have
@@ -308,6 +303,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
   the interpreter resolver".
+- The remote-access setup's step heading shows the focus ring when a keyboard
+  press moves focus to it, as every other heading the monitor focuses does.
+  Its ring had been switched off.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with

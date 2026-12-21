@@ -15,6 +15,7 @@ import {
   REMOTE_PRE_AUTH_ROUTES,
   REVIEWED_ROUTES,
   ROUTE_CLASS_SIGNOFFS,
+  type ReviewedRoute,
   getRouteClass,
   getRouteClassDigest,
 } from "../src/server/remote/route-classes.js";
@@ -125,6 +126,13 @@ const INPUT_ALWAYS_RULING = "SR-9";
 // session images on reports and decisions (SR-11): the attachments row appended, nine queue reasons re-signed
 const SESSION_IMAGES_RULING = "SR-11";
 const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
+// the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
+const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
+// each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
+const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
+  { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
+  { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
+];
 // each clause the SR-4 ruling, its sign-off and the SR-8, SR-9 and SR-11 sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
@@ -246,20 +254,22 @@ const SIGNED_SCAN_APPROVAL_LINES = [
 const SIGNED_AGENT_PIN_LINE = "PUT /api/model-config/agents page";
 // the 108-row table of the re-sign and the devices re-sign
 const SIGN_IN_TABLE = { rowCount: 108, sha256: "781679bf68d4da01f2dc28118715f374e40e11bf6c856ee3b2b2409f672b36f8" };
-// the 109-row table the access rows extend → its digest still verifies over the live table's leading rows
+// the 109-row table the access rows extend → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SUPERSEDED_TABLE = { rowCount: 109, sha256: "e3287f49fab0043a549327d6f83955c559bbcb8a5d4636b6c264c1705ee1ba0a" };
-// the 115-row table the relay rows extend → its digest still verifies over the live table's leading rows
+// the 115-row table the relay rows extend → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const ACCESS_TABLE = { rowCount: 115, sha256: "7d37fe46bdd516c51cc2a9c1e0083619ff326af0e69e7c322d90fc0addade351" };
 // the merged 119-row table with the relay-signal row → not a prefix of the live table
 const MERGED_TABLE = { rowCount: 119, sha256: "2cc9a6d9344907ac72b66d563d028258452a6c2b9a857ed00893d131a3dbc8a6" };
 // the 120-row table with the agent pin row still class agent → not a prefix of the live table
 const AGENT_PIN_TABLE = { rowCount: 120, sha256: "38fd87db9eea6512dbedfc059638dfa49224b5632aa0fd6214b77b8a18a7547f" };
-// the 119-row table the scan-approval rows extend → its digest still verifies over the live table's leading rows
+// the 119-row table the scan-approval rows extend → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SIGNAL_REMOVAL_TABLE = { rowCount: 119, sha256: "a67d39760625054c89ca4100a4e50e016dc7794ddb5d9ecc97d28e27afc68719" };
-// the 122-row table the attachments row extends → its digest still verifies over the live table's leading rows
+// the 122-row table the attachments row extends → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
+// the 123-row table of the session-images sign-off → its digest verifies over the live table with the two removed rows put back
+const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
+const SIGNED_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -277,6 +287,13 @@ const RESIGNED_CLASS_CHANGES = [
   "POST /api/improvement/:id/approve page",
   "POST /api/improvement/:id/reject page",
 ];
+
+/** The live table with the two removed rows put back at their places: the 123-row table the last sign-off before the removal covered. */
+function getTableBeforeUncalledRemoval(): ReviewedRoute[] {
+  const rows = [...REVIEWED_ROUTES];
+  for (const removed of REMOVED_UNCALLED_ROWS) rows.splice(removed.index, 0, removed.row);
+  return rows;
+}
 
 /** Every `METHOD path` the loopback and remote assemblies register, HEAD included as Fastify exposes it. */
 async function collectLiveRoutes(): Promise<Set<string>> {
@@ -320,14 +337,14 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the session-images ruling", () => {
+  test("the latest sign-off names the reviewer and the read of the uncalled-routes removal it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [SESSION_IMAGES_RULING] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [UNCALLED_REMOVAL_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
     const signedCounts = RESIGNED_CLAUSES.map((clause) => (REVIEWED_ROUTES.find((entry) => entry.route === clause.route)?.reason.split(clause.signed).length ?? 0) - 1);
-    const reverted = REVIEWED_ROUTES.slice(0, SCAN_APPROVAL_TABLE.rowCount).map((entry) => {
+    const reverted = getTableBeforeUncalledRemoval().slice(0, SCAN_APPROVAL_TABLE.rowCount).map((entry) => {
       const clauses = RESIGNED_CLAUSES.filter((candidate) => candidate.route === entry.route).reverse();
       return { ...entry, reason: clauses.reduce((reason, clause) => reason.replace(clause.signed, clause.replaced), entry.reason) };
     });
@@ -335,15 +352,17 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual([signedCounts, digest], [RESIGNED_CLAUSES.map(() => 1), SCAN_REASONS_TEXT_SHA256]);
   });
 
-  test("every superseded table an append extended and no removal cut still verifies over the live table's leading rows, so new rows were appended, not inserted", () => {
+  test("with the two uncalled rows put back, each earlier table listed here verifies over the leading rows, so those two rows alone were removed and the rows after each listed table were appended, not inserted", () => {
+    const restored = getTableBeforeUncalledRemoval();
     const rows = [
       { name: "before the pending-count append", table: SIGN_IN_TABLE },
       { name: "before the access and relay appends", table: SUPERSEDED_TABLE },
       { name: "before the relay append", table: ACCESS_TABLE },
       { name: "before the scan-approval append", table: SIGNAL_REMOVAL_TABLE },
       { name: "before the attachments append", table: SCAN_APPROVAL_TABLE },
+      { name: "before the uncalled-routes removal", table: SESSION_IMAGES_TABLE },
     ];
-    for (const row of rows) assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, row.table.rowCount)), row.table.sha256, row.name);
+    for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -378,12 +397,13 @@ describe("reviewer sign-offs", () => {
         [[LISTENER_OFF_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, ORDER_SEND_KEY_RULING],
         [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
+        [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
       ],
     );
   });
 
-  test("every row past the first 94 is the reviewer's signed line at its place", () => {
-    const added = REVIEWED_ROUTES.slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
+  test("every row past the first 94 of the table before the uncalled-routes removal is the reviewer's signed line at its place", () => {
+    const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
     assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE]);
   });
 
