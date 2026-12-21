@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# daemon-apply.sh ZERO-ELIGIBLE post-gate row suite (T3-1) — pins the heartbeat row a cycle with
+# daemon-apply.sh ZERO-ELIGIBLE post-gate row suite — pins the heartbeat row a cycle with
 # nothing to apply writes.
 #
 # WHY THIS ROW EXISTS. doctor §14 reports an apply-preflight abort as a live condition until a LATER
@@ -10,10 +10,11 @@
 # silent. The row is the missing evidence, not a cosmetic log line.
 #
 # LITERAL CHOICE. The row carries the EXISTING `skip` literal with a new `reason`, never a dedicated
-# one. The producer's status-literal set is pinned by string equality in test/doctor-apply-abort-rows
-# .bats (AC7) under a preflight test root, so a new literal would redden that suite, trip the fatal
-# green-suite preflight, abort the live apply and write the very abort row this row exists to
-# supersede. AC5 below pins that the literal actually used stays inside that already-pinned set.
+# one. The producer's status-literal set is pinned by string equality in the status-literal-set row of
+# test/doctor-apply-abort-rows.bats under a preflight test root, so a new literal would redden that
+# suite, trip the fatal green-suite preflight, abort the live apply and write the very abort row this
+# row exists to supersede. AC5 below pins that the literal actually used stays inside that
+# already-pinned set.
 #
 #   closed  batch mode, whatever either source holds → exit 0 and exactly ONE row: status skip, reason
 #           zero_eligible, patch_source closed; no backlog SELECT, no report read, nothing applied
@@ -499,8 +500,8 @@ run_apply_gate() {
 }
 
 @test "AC8: the gate field is additive — the pinned status-literal set is untouched" {
-  # The guard that keeps AC6/AC7 cheap: doctor-apply-abort-rows.bats AC7 derives its expected set by
-  # extracting `"status":"<lit>"` occurrences from this producer, so a new FIELD leaves it intact.
+  # The guard that keeps AC6/AC7 cheap: the status-literal-set row of doctor-apply-abort-rows.bats
+  # extracts `"status":"<lit>"` occurrences from this producer, so a new FIELD leaves it intact.
   # Asserted here against the producer source, so a later drift toward a dedicated literal fails on
   # the row that introduces it rather than three suites away.
   [[ "$(grep -c '"gate":"' "${REAL_SCRIPT}")" -ge 1 ]] || {
