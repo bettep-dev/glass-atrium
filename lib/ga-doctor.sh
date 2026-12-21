@@ -1629,6 +1629,11 @@ run_doctor() {
   # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
   canary_ledger_warns="$(_doctor_report_canary_ledger)"
   canary_warns=$((canary_warns + canary_ledger_warns))
+  #     A/A leg: the state the newest cycle report records, read from the file — no ledger read.
+  local aa_state_warns=0
+  # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
+  aa_state_warns="$(_doctor_report_aa_state "${apply_reports_dir}")"
+  canary_warns=$((canary_warns + aa_state_warns))
 
   # 29. missed nightly cycle — a UTC report date absent from the daemon-reports lookback.
   #     Registration kind A on an OPEN gap only (no report since → the cycle is still not running):
@@ -1858,6 +1863,59 @@ _log_canary_ledger_verdict() {
     log "  ok   : no canary void or unbound canary delivery in the last ${days}d"
   fi
   printf '%s' "${total}"
+}
+
+# §28 A/A leg ($1 = the daemon-reports dir): one row on the A/A's state as the newest cycle report
+# records it (`aa_state`, written after a writing cycle's A/A stage by the daemon's
+# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds. A closed or failed A/A is
+# the one counted state: no cycle opens the next one. Every unread branch is a note and adds 0.
+_doctor_report_aa_state() {
+  local dir="$1" path newest="" day answer="" state reason start_id window days finish left
+  local restart restarted_on tail=""
+  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
+    [[ -f "${path}" ]] || continue
+    newest="${path}"
+  done
+  day="${newest##*/autoagent-}"
+  day="${day%.json}"
+  # shellcheck disable=SC2016,SC2310,SC2311  # a jq program, not shell; the capture's rc IS the readable verdict
+  if [[ -z "${newest}" ]]; then
+    log "  note : A/A state unread — no autoagent cycle report yet (${dir})"
+  elif ! command -v jq >/dev/null 2>&1; then
+    log "  note : A/A state unread — jq absent"
+  elif ! answer="$(_get_command_output jq -r '
+      .aa_state | if type != "object" then "absent" else
+        [.state, .reason, .start_id, .window_start, .days_needed, .earliest_finish, .days_left,
+         .restart_reason, .restarted_on]
+        | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
+      end' -- "${newest}")" || [[ -z "${answer}" ]]; then
+    # jq answers an empty file with no line and rc 0 → the same unread row as a parse failure
+    log "  note : A/A state unread — the cycle report of ${day} is not readable as a JSON object"
+  elif [[ "${answer}" == "absent" ]]; then
+    log "  note : A/A state unread — the cycle report of ${day} carries none (a no-write run, or a cycle from before the report had it)"
+  else
+    # Unit separator, never whitespace: an empty value is a field the split must keep.
+    IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"${answer}"
+    case "${state}" in
+      open)
+        tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
+        [[ -n "${days}" ]] || tail="days needed unread (${reason})"
+        [[ -z "${restart}" ]] || tail="${tail}; last restart ${restarted_on}: ${restart}"
+        log "  ok   : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"
+        ;;
+      passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
+      none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
+      closed | failed)
+        [[ "${state}" == failed ]] || state="closed without a pass"
+        log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
+        printf '1'
+        return 0
+        ;;
+      unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
+      *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
+    esac
+  fi
+  printf '0'
 }
 
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.

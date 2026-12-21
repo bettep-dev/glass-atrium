@@ -70,7 +70,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   without a pass, passed, failed, or unknown with the reason the ledger could
   not be read). An open A/A shows its window start, the days it needs, the
   earliest finish if nothing restarts the window, and the last restart with
-  its reason.
+  its reason. `glass-atrium doctor` reports the newest report's state and
+  warns when the A/A is closed without a pass or failed.
 
 ### Changed
 
