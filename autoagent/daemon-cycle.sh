@@ -450,7 +450,7 @@ run_regression_stage() {
 # --aggregate-only, a cycle that failed before its write — never ingests the day's report, which an
 # earlier run or another process left at the dated path. The push reads a private copy of the report
 # taken when its nonce is checked.
-# The helper attempts every write (never blocks the daemon) but EXITS
+# The helper attempts every write (never blocks the daemon) and EXITS
 # NON-ZERO when a write fails (DB down); that rc is returned here so the caller
 # folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded. A
 # skip (dry-run / absent report) returns 0 — nothing was pushed, nothing failed.
@@ -1023,7 +1023,7 @@ run_retire_stage() {
 # and does NOT abort the next stage), but a non-zero rc from ANY dispatched
 # stage is OR-accumulated into PIPELINE_RC so the final exit can report a
 # degraded cycle (exit 1) instead of an unconditional clean exit 0. The PG_PUSH
-# stage contributes too: a write failure (DB down) returns non-zero and is
+# stage contributes: a write failure (DB down) returns non-zero and is
 # folded in so a DB-down cycle surfaces as degraded. Helper: run a
 # stage, fold its rc into PIPELINE_RC.
 PIPELINE_RC=0
