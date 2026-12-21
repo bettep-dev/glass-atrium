@@ -28,8 +28,10 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { LIVE_URL_ENV, isSameDatabase, isSameServer } from "./lib/select-test-db.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
-const DB_ISOLATION_SOCKET_DIR_PREFIX = "db-isolation-socket-";
-const DB_GUARD_DIR_PREFIX = "db-guard-";
+const DIR_PREFIX = {
+  SOCKET: "db-isolation-socket-",
+  GUARD: "db-guard-",
+};
 
 // One nonce per run — the marker that must exist HERE and nowhere in the live store.
 const RUN_NONCE = `db-isolation-${randomUUID()}`;
@@ -122,7 +124,7 @@ test("AC-B0-2(1): the LIVE store holds no row from this run", async (t) => {
 // nothing to do with the guard. A directory plus a sibling symlink to it reproduces the
 // same aliasing on every POSIX system, so the property is now tested wherever the suite
 // runs.
-const SOCKET_FIXTURE_ROOT = mkdtempSync(join(tmpdir(), DB_ISOLATION_SOCKET_DIR_PREFIX));
+const SOCKET_FIXTURE_ROOT = mkdtempSync(join(tmpdir(), DIR_PREFIX.SOCKET));
 const SOCKET_DIR = join(SOCKET_FIXTURE_ROOT, "socket");
 const SOCKET_LINK = join(SOCKET_FIXTURE_ROOT, "socket-alias");
 
@@ -130,7 +132,7 @@ mkdirSync(SOCKET_DIR);
 symlinkSync(SOCKET_DIR, SOCKET_LINK, "dir");
 
 after(() => {
-  deleteTempDirectory(SOCKET_FIXTURE_ROOT, DB_ISOLATION_SOCKET_DIR_PREFIX);
+  deleteTempDirectory(SOCKET_FIXTURE_ROOT, DIR_PREFIX.SOCKET);
 });
 
 const SAME_DATABASE_PAIRS: ReadonlyArray<readonly [string, string, string]> = [
@@ -288,7 +290,7 @@ for (const [label, a, b, expected] of SERVER_IDENTITY_ROWS) {
 // guard rows: child per run form · counting socket, no real DB · no inherited DB URL
 const ROOT = {
   MONITOR: fileURLToPath(new URL("..", import.meta.url)),
-  GUARD: mkdtempSync(join(tmpdir(), DB_GUARD_DIR_PREFIX)),
+  GUARD: mkdtempSync(join(tmpdir(), DIR_PREFIX.GUARD)),
 };
 const TSX_BIN = join(ROOT.MONITOR, "node_modules", ".bin", "tsx");
 const SELECT_TEST_DB = join(ROOT.MONITOR, "test", "lib", "select-test-db.ts");
@@ -316,7 +318,7 @@ writeFileSync(PROBE.testFile, PROBE.source);
 writeFileSync(PROBE.entry, PROBE.source);
 
 after(() => {
-  deleteTempDirectory(ROOT.GUARD, DB_GUARD_DIR_PREFIX);
+  deleteTempDirectory(ROOT.GUARD, DIR_PREFIX.GUARD);
 });
 
 // parent's DB URLs, select marker, runner context → dropped so the child decides alone
