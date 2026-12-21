@@ -2776,7 +2776,7 @@
     "test/progress-bar-continuity-harness.sh": "1e502d9158db74570cb3d32c6244cbb0d3ef1b091facc3357077687db2130507",
     "test/publish-release-remote-consistency.bats": "cf40a682638251134889fc97c9b4bfb28153535f73574e5cad35a3f4ca4fecf3",
     "test/python-deps-parity.bats": "82503a3b3050dd33ec1d31049ba3cdb06f8890a4c06086313cd4f13498571e57",
-    "test/python-env.bats": "9c65115a407fbf9894733f057276ae6cd0d265350125d4e26d1255e887a3db29",
+    "test/python-env.bats": "ae8dab203f9f0b69f367e5fad87c1b88af73772b8b192531303d9c32c0adf4b6",
     "test/queue-mcp-registration.bats": "3179d61922992bb22a1cc65ad23d2ba49dbb8019731bdcb4add7c796dfd2edc3",
     "test/read-key-esc-timeout.bats": "29b361a541390a8f29066c64d7d018cee3fe23b9dd9cab5d792cffc1b935889b",
     "test/reconcile-backup-dir.bats": "75647256217412737e229b8fbe1a38df95bc2c5517fe85c1d8e06b9ca369bf05",
