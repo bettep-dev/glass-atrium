@@ -21,7 +21,7 @@
 #
 # Job naming (consistent STAGE-PREFIX scheme): fast-gate jobs carry a `gate-`
 # prefix, language + E2E jobs a `test-` prefix, change detection is `detect-`,
-# and the single required aggregate keeps its historical `ci-pass` key.
+# and the single required aggregate is `ci-pass`.
 #
 # Job graph (4-stage gated DAG, not a flat parallel fan-out):
 #   Stage 1  fast-gate (no services): gate-lint · gate-typecheck · gate-doctor
@@ -865,9 +865,8 @@ jobs:
           else
             report_files=0
           fi
-          # Kept deliberately: with per-file reports wired, a zero count is now a
-          # TRUE statement that the suite produced nothing, not an artifact of
-          # never having asked bats for a report.
+          # Every bats file writes its own report, so a zero count means the suite
+          # produced nothing.
           if [[ "${report_files}" -eq 0 ]]; then
             echo "## bats (${LABEL}) — no junit report produced (suite did not run)" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
@@ -1136,9 +1135,9 @@ jobs:
         uses: ./.github/actions/setup-monitor-node
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
-      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite also
-      # replaces the old single-shot psql probe with a pg_isready retry loop. The
-      # step bound outlasts its two bounded apt attempts, their cleanup and that loop.
+      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite ends
+      # with a pg_isready retry loop, since a restarted cluster can refuse the first
+      # connections. The step bound outlasts its two bounded apt attempts, their cleanup and that loop.
       - name: Set up peer-auth Postgres on /tmp socket
         timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
@@ -1275,8 +1274,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Install path, one leg per supported platform (macOS and Linux — install.sh's
   # preflight refuses anything else with EXIT_UNSUPPORTED_OS). No other job runs
-  # install.sh: this is the only place the installer is exercised at all. The job
-  # id keeps its original name (the ci-pass gate and its tests key on it).
+  # install.sh: this is the only place the installer is exercised at all.
   # It builds the release bundle FROM THE PR TREE, installs through the
   # documented local seam (GA_INSTALL_SRC_BUNDLE + GA_INSTALL_SRC_MANIFEST —
   # both set skips the network entirely) into a runner-temp sandbox, and asserts
@@ -1291,7 +1289,7 @@ jobs:
   # MANIFEST: regenerated in the job, not required current in the PR. The
   # committed manifest.json is refreshed at release time (release.yml regenerates
   # it from the tagged tree, verifies it and attests the asset), so a PR that
-  # edits a shipped file no longer has to commit a regenerated copy. This job
+  # edits a shipped file need not commit a regenerated copy. This job
   # regenerates it from the PR tree before `publish-release.sh build` (whose
   # verify_manifest --check then passes), so the install proof still runs the
   # per-file SHA-256 staging verification against hashes of exactly these bytes.
@@ -1618,9 +1616,8 @@ jobs:
       - name: Install jq
         run: sudo apt-get update && sudo apt-get install -y jq
 
-      # Native peer-auth Postgres on the /tmp socket — same contract and step
-      # bound as test-monitor; the composite replaces the single-shot psql probe
-      # with a pg_isready retry loop.
+      # Native peer-auth Postgres on the /tmp socket — same composite,
+      # contract and step bound as test-monitor.
       - name: Set up peer-auth Postgres on /tmp socket
         timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth

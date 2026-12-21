@@ -4,11 +4,7 @@
 # test-e2e both need: apt-install postgresql+contrib -> point
 # unix_socket_directories at the socket dir -> restart -> create a
 # superuser role matching the runner OS user (peer auth = no password) ->
-# verify reachability. Extracted verbatim from the two jobs' inline blocks
-# so the flat jobs stay behavior-identical; the ONLY behavior change is the
-# reachability probe, which is now a bounded pg_isready RETRY LOOP replacing
-# the single-shot `psql -tAc 'SELECT 1'` (removes the restart start-race —
-# research item C2).
+# wait for reachability with a bounded pg_isready retry loop.
 #
 # The apt fetch can stall with no output, so the package install follows the
 # Playwright install composite's pattern: each attempt is bounded and a failed
@@ -149,8 +145,7 @@ runs:
         # `psql -h <socket-dir> -d postgres` connects with no password.
         sudo -u postgres psql -c "CREATE ROLE \"$(id -un)\" LOGIN SUPERUSER;"
 
-    # Retry loop replaces the old single-shot `psql -tAc 'SELECT 1'`: after a
-    # `systemctl restart` the socket can briefly refuse connections, so poll
+    # After a `systemctl restart` the socket can briefly refuse connections, so poll
     # pg_isready until it reports ready, then do one final HARD pg_isready that
     # fails the step (non-zero) if the cluster never came up.
     - name: Wait for peer-auth socket reachability (pg_isready retry loop)

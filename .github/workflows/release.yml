@@ -10,8 +10,8 @@
 # documented one-line install fetches it from releases/latest/download/install.sh,
 # so the installer and the bundle it installs come from the same release.
 #
-# The manifest is BUILT here, not taken as committed: PRs no longer have to keep
-# the committed manifest.json current, so this job regenerates it from the tagged
+# The manifest is BUILT here, not taken as committed: PRs need not keep the
+# committed manifest.json current, so this job regenerates it from the tagged
 # tree, carrying forward the retired map of the last published manifest.json
 # asset (what consumers actually received), verifies the result, then builds,
 # attests and uploads it. Nothing is committed back — the tag is immutable and
@@ -131,7 +131,7 @@ jobs:
 
       # The map consumers last received is the manifest.json ASSET of the nearest
       # earlier v* tag's Release — not the copy committed at that tag, which may
-      # lag now that PRs need not regenerate it. A first release has none. A tag
+      # lag the tree it was tagged with. A first release has none. A tag
       # whose Release is absent (404) or carries no manifest.json asset falls back
       # to the copy committed at that tag, with a warning; any other API failure
       # stops the release rather than carry forward an unknown map.
