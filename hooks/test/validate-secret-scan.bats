@@ -249,6 +249,42 @@ set_list_fixture() {
   done
 }
 
+# Every name the hook or the scanner holds the scanned text in, exported by the caller: a bash local inherits the flag.
+EXPORTED_TEXT_NAMES=(INPUT=x CMD=x CONTENT=x MARKED=x input=x blob=x marked=x cmd=x bodies=x text=x marked_text=x)
+
+# PATH dir whose commands append their name and environment to a file, then run. Args: $1=that file · $2…=commands.
+make_env_recorders() {
+  local bin="${BATS_TEST_TMPDIR}/env-bin" log="${1}" tool
+  shift
+  mkdir -p "${bin}"
+  for tool in "$@"; do
+    printf '#!/bin/sh\n{ echo "child: %s"; /usr/bin/env; } >>"%s"\nexec "%s" "$@"\n' \
+      "${tool}" "${log}" "$(command -v "${tool}")" >"${bin}/${tool}"
+    chmod +x "${bin}/${tool}"
+  done
+  printf '%s\n' "${bin}"
+}
+
+# The children in record $1 whose environment holds the text $2, one name per line.
+get_leaking_children() {
+  awk -v text="${2}" '/^child: / { child = $2 } index($0, text) { print child }' "${1}" | sort -u
+}
+
+@test "scanner hands no child the text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin names flags texts leaks i
+  names=("no flag" "list-all" "kept-marked")
+  flags=("" "${SCAN_LIST_FLAG}" "--kept-marked")
+  texts=("${CRED_FIXTURE}" "${CRED_FIXTURE}" $'\x1f'"kept "$'\x1f'"${CRED_FIXTURE}")
+  bin="$(make_env_recorders "${log}" cat tr grep awk python3)"
+  for i in "${!names[@]}"; do
+    : >"${log}"
+    PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${SCANNER}" ${flags[${i}]:+"${flags[${i}]}"} <<<"${texts[${i}]}"
+    leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+    [[ "${status}" -eq "${SCAN_MATCH}" && -z "${leaks}" ]] && grep -q '^child: grep$' "${log}" \
+      || { echo "${names[${i}]}: status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
+  done
+}
+
 @test "scanner no-argument entry replies only the first pattern in table order, wherever it sits in the text" {
   local text="" i
   for ((i = ${#ROW_TEXTS[@]} - 1; i >= 0; i--)); do text+="${ROW_TEXTS[${i}]}"$'\n'; done
@@ -726,6 +762,23 @@ exit ${SCAN_MATCH}")"
   # status 1 alone → searched and not found; 2 (an unreadable root) is no evidence
   run grep -rl -- "${sentinel}" "${ps_log}" "${HOME}" "${TMPDIR}" "${GA_ROOT}"
   [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
+}
+
+@test "the hook hands no child the write's text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin hook leaks
+  use_monitor_stub
+  # the stand-in records the scanner's own environment, then runs the scanner
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install" \
+    "{ echo 'child: scanner'; /usr/bin/env; } >>\"${log}\"; exec bash \"${SCANNER}\" \"\$@\"")"
+  bin="$(make_env_recorders "${log}" python3 curl)"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
+  leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+  # the registered request id → the scan, the consume and the register all ran
+  [[ "${status}" -eq 2 && "${output}" == *"${REQUEST_ID}"* && -z "${leaks}" ]] \
+    || { echo "status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
+  grep -q '^child: scanner$' "${log}" && grep -q '^child: curl$' "${log}"
 }
 
 @test "NotebookEdit channel: an AWS key in new_source blocks (SEC-001)" {

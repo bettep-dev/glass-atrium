@@ -66,6 +66,8 @@ readonly MARKED_MAX_BYTES=33554432
 # set by main under the kept-marked flag: 1, and the text with its marks
 is_kept_marked=0
 marked_text=""
+# an export inherited on these names, by main's locals too, would put the text in every child's environment
+export -n text marked_text
 # set by set_written_rows: the rows of its argument that hold a written match
 written_rows=""
 # Rows, a blank line and the marked text on stdin; pattern, MARKED_MAX_STARTS and MARKED_MAX_BYTES as arguments → the

@@ -35,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT MARKED input blob marked cmd
+export -n INPUT CMD CONTENT MARKED input blob marked cmd bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -264,12 +264,12 @@ scan_content() {
 
 # The scanner's reply over the text, fed by a pipe: a here-string spills to a temp file (bash 3.2 always, newer bash
 # past the pipe buffer); the scanner reads to EOF before it exits → the feed never dies of SIGPIPE.
-# Args: $1=text · $2…=scanner flags, optional
+# Args: $1=blob · $2…=scanner flags, optional
 get_scan_reply() {
-  local text="${1}"
+  local blob="${1}"
   # shifted, not "${@:2}": with no space in IFS bash 3.2 joins that slice into one argument
   shift
-  printf '%s\n' "${text}" | "${BASH}" "${SCANNER}" "$@"
+  printf '%s\n' "${blob}" | "${BASH}" "${SCANNER}" "$@"
 }
 
 # The scanner's reply over a blob: over its kept-marked form under that flag when there is one, else over the blob.

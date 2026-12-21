@@ -667,6 +667,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
   it; `glass-atrium doctor` reports an exposed cluster).
+- The secret scan keeps the text it checks out of the environment of the
+  commands it starts, also when your shell exports a variable named `text`,
+  `marked_text` or `bodies`.
 
 ## [1.0.5] - 2026-11-27
 
