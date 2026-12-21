@@ -547,11 +547,12 @@ run_pg_push_stage() {
 # --aggregate-only). Those modes never push the day's report (its nonce is not this run's), so
 # without this the day could have no core.daemon_runs row at all and the apply-health compose that
 # follows an apply-only run would match nothing. The helper's --run-row-only mode reads no report and
-# sends one ensure_daemon_run op: a row with zero patch counts, status ok and a notes line naming the
-# stage, inserted only when the date has none — a row an earlier writing run left keeps its
-# patch-generation verdict, and the compose folds apply health into that row. Never a payload, a
-# proposal or a pre-registration. Same skip rules as the push (dry run, helper absent) and the same
-# rc contract: a failed write returns non-zero for the caller to fold into PIPELINE_RC.
+# sends one ensure_daemon_run op: a row with zero patch counts, the helper's RUN_ROW_ONLY_STATUS
+# (never ok: no cycle ran) and a notes line naming the stage, inserted only when the date has none —
+# a row an earlier writing run left keeps its patch-generation verdict, and the compose folds apply
+# health into that row. Never a payload, a proposal or a pre-registration. Same skip rules as the
+# push (dry run, helper absent) and the same rc contract: a failed write returns non-zero for the
+# caller to fold into PIPELINE_RC.
 run_pg_run_row_stage() {
     local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" rc=0
     if [[ "${DRY_RUN}" -eq 1 || ! -f "${pg_push_py}" ]]; then
