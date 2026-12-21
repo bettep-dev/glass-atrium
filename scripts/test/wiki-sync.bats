@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# wiki-sync.bats — runs the real wiki-sync.sh to its end, under the real wiki-lock.sh.
+# wiki-sync.bats — runs the real wiki-sync.sh to its end, under the real wiki-lock.sh, alone and as
+# the forced index sync of the nightly cycle (wiki_daemon_cycle.py).
 #
 # The sync does its work in a second process that the lock helper starts. That process has to find
 # the interpreter and the database helper by itself: a value it only inherits is empty the day the
@@ -133,5 +134,27 @@ indexed_title() {
   [[ "${stderr}" == *"lock helper missing; running without lock"* ]] || return 1
   [[ "$(indexed_title notes/alpha.md)" == "Alpha note" ]] || return 1
   run grep -Fx -- "write_wiki_note	free	notes/alpha.md" "${STUB_CALLS}"
+  [[ "${status}" -eq 0 ]] || return 1
+}
+
+@test "the nightly cycle finds the sync script beside its module and its forced sync indexes the files" {
+  install_stub_writer
+  mkdir -p "${WORK}/hooks"
+  cp "${GA}/scripts/wiki_daemon_cycle.py" "${SCRIPTS}/"
+  # what the module imports from the hooks folder beside scripts/
+  cp "${GA}/hooks/daemon_config.py" "${GA}/hooks/ga_paths.py" "${GA}/hooks/claude_call_sandbox.py" \
+    "${WORK}/hooks/"
+  run --separate-stderr python3 "${SCRIPTS}/wiki_daemon_cycle.py" --skip-haiku \
+    --wiki-root "${WIKI_ROOT}" --out "${WORK}/report.json"
+  [[ "${status}" -eq 0 ]] || {
+    printf 'exit %s\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  [[ "$(indexed_title raw/beta.md)" == "Beta source" ]] || return 1
+  run grep -Fx -- "write_wiki_note	held	notes/alpha.md" "${STUB_CALLS}"
+  [[ "${status}" -eq 0 ]] || return 1
+  run grep -c -e '"mode": "real"' -e '"exit_code": 0' "${WORK}/report.json"
+  [[ "${output}" -eq 2 ]] || return 1
+  run grep -F -- '- [Alpha note](notes/alpha.md)' "${MASTER_INDEX}"
   [[ "${status}" -eq 0 ]] || return 1
 }
