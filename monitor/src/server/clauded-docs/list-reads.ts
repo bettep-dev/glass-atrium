@@ -25,7 +25,7 @@ export interface DocListQuery {
 }
 
 /** One page of rows matching the filters, and the count of all rows that match. */
-export async function loadDocListPage(
+export async function findDocListPage(
   prisma: PrismaClient, query: DocListQuery,
 ): Promise<{ rows: ClaudedDocDbRow[]; total: bigint }> {
   const fragments: Prisma.Sql[] = [];
@@ -94,7 +94,7 @@ export function toDocSummaries(rows: ClaudedDocDbRow[]): ClaudedDocSummary[] {
   });
 }
 
-// Row shape for the split-path UNION ALL query of loadDocGroupsPage.
+// Row shape for the split-path UNION ALL query of findDocGroupsPage.
 // group_key BIGINT (positive=folder_id · negative=-id synthetic).
 export interface GroupedRepRow {
   rep_id: bigint;
@@ -130,7 +130,7 @@ export interface DocGroupsQuery {
 }
 
 /** One page of groups (a folder's rows, or a lone row as a group of one), and the counts row. */
-export async function loadDocGroupsPage(
+export async function findDocGroupsPage(
   prisma: PrismaClient, query: DocGroupsQuery,
 ): Promise<{ rows: GroupedRepRow[]; counts: GroupsCountRow }> {
   // Doc-level scope = the author, the operator's standing scope. The stage filter is group-level
