@@ -18,10 +18,9 @@
 #                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, the shell and interpreter search
 #                     paths and start-up code (PATH, BASH_ENV, ENV, PYTHON*, a shell function exported as
 #                     BASH_FUNC_*, the loader's LD_* and DYLD_*), the names bash itself acts on at start-up
-#                     (SHELLOPTS, BASHOPTS, PS4, POSIXLY_CORRECT, BASH_SOURCE), and the load-once marks of the
-#                     hook libraries (_HOOK_UTILS_LOADED and its siblings). A mark changes nothing: each
-#                     library drops an inherited one before it reads its own. It is reported, because no
-#                     honest file sets it.
+#                     (listed below), and the load-once marks of the hook libraries (_HOOK_UTILS_LOADED and
+#                     its siblings). A mark changes nothing: each library drops an inherited one before it
+#                     reads its own. It is reported, because no honest file sets it.
 # Reported is not blocked for the names in effect before a hook's first line, kept or dropped after it:
 #   PATH, BASH_ENV, ENV, PYTHON* — a start-up file is sourced, and the search path picks the python3 every
 #                     gate runs, before any hook line could change either;

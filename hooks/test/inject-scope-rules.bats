@@ -614,7 +614,7 @@ meter_dir_of() {
 # A value that is not a plain absolute path leaves the default text: a project's settings can set the
 # variable, and the block is read as harness text.
 @test "meter on-approach line → names a plain absolute directory from CLAUDE_CONFIG_DIR or GA_PROGRESS_DIR, else the default" {
-  local row name expected line count
+  local row name expected line count shown
   local -a settings
   # name | expected directory text | env settings (space separated)
   local rows=(
@@ -629,9 +629,9 @@ meter_dir_of() {
     IFS=' ' read -r -a settings <<<"${line}"
     run_hook_emit_meter_only "glass-atrium-qa-debugger" "${settings[@]}"
     assert_status 0 || return 1
-    line="$(grep -- '^- On approach:' <<<"$(ctx_of)" || true)"
-    [[ "${line}" == *"to progress-{task}.md in ${expected} (Bash-only agent"* ]] || {
-      echo "${name}: expected the checkpoint dir [${expected}], got: [${line}]" >&2
+    shown="$(meter_dir_of)"
+    [[ "${shown}" == "${expected}" ]] || {
+      echo "${name}: expected the checkpoint dir [${expected}], got: [${shown}]" >&2
       return 1
     }
   done
@@ -641,9 +641,10 @@ meter_dir_of() {
     run_hook_emit_meter_only "glass-atrium-qa-debugger" "${row}"
     assert_status 0 || return 1
     count="$(grep -c -- '^- ' <<<"$(ctx_of | sed -n '/Turn-budget meter/,$p')" || true)"
-    line="$(grep -- '^- On approach:' <<<"$(ctx_of)" || true)"
-    [[ "${count}" == 4 && "$(ctx_of)" != *injected\ [lc]* && "${line}" == *'in ~/.claude/projects/<home-encoded>/memory/ (Bash-only agent'* ]] || {
-      echo "[${row}] changed the block: ${count} lines, [${line}]" >&2
+    shown="$(meter_dir_of)"
+    # shellcheck disable=SC2088 # the tilde is literal path text
+    [[ "${count}" == 4 && "$(ctx_of)" != *injected\ [lc]* && "${shown}" == '~/.claude/projects/<home-encoded>/memory/' ]] || {
+      echo "[${row}] changed the block: ${count} lines, [${shown}]" >&2
       return 1
     }
   done
