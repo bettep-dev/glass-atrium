@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # project-settings-guard.sh — read a project's own Claude Code settings for switches that turn the harness off.
-# Sourced (function defs and this library's own variables, nothing else at load). Bash 3.2+; python3 -I -S parses the JSON.
+# Sourced (function defs and this library's own variables, nothing else at load). Bash 3.2+; python3 -I -S
+# parses the JSON.
 #
 # A cloned repository can ship .claude/settings.json or .claude/settings.local.json. The delegation gate stops an
 # agent from writing one, but one already in the repository is read by Claude Code at session start, and two keys
@@ -117,16 +118,16 @@ project_guard_is_kept() {
   return 1
 }
 
-# project_guard_read_text [dir] — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
+# project_guard_read_text — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
 # PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
 # backslash escape that can spell a letter (\u, \U, \x), one that cannot be read, or one with a byte the
 # locale's regex reader stops at (macOS: any byte that is not UTF-8), where no key would match. Status 1
 # when no file can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
 project_guard_read_text() {
-  local dir="${1:-}" file text_end='$'
+  local dir file text_end='$'
   PROJECT_GUARD_TEXT=""
   PROJECT_GUARD_IS_ANY=0
-  [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
+  dir="$(project_guard_dir)"
   [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 1
   [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 1
   for file in "${dir}/.claude/settings.json" "${dir}/.claude/settings.local.json"; do
@@ -201,7 +202,7 @@ hook_drop_project_env_overrides() {
   PROJECT_GUARD_DROPPED=""
   PROJECT_GUARD_UNSETTLED=""
   # shellcheck disable=SC2310  # a predicate — its status 1 is the nothing-to-drop branch
-  project_guard_read_text "" || return 0
+  project_guard_read_text || return 0
   project_guard_set_env_candidates "$(compgen -e || true)"
   if [[ -n "${PROJECT_GUARD_CANDIDATES}" ]] && ((PROJECT_GUARD_IS_ANY == 1)); then project_guard_settle_candidates; fi
   while [[ -n "${PROJECT_GUARD_CANDIDATES}" ]]; do

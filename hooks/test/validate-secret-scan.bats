@@ -891,7 +891,6 @@ get_edit_envelope() {
   done
 }
 
-# The lines given again unchanged hold a credential assignment of their own; only the written line is the owner's to approve.
 # The host ends a hook at its time limit and lets the call through unscanned, so the gate's time must grow
 # with the text. The deadline is far above what the rows take and far below what a walk that starts from the
 # front of the text at every step takes on macOS bash 3.2.
@@ -917,6 +916,7 @@ get_edit_envelope() {
   done
 }
 
+# The lines given again unchanged hold a credential assignment of their own; only the written line is the owner's to approve.
 @test "an approval is asked only for the line the edit writes, not for an assignment the file already held beside it" {
   local name="pass""word" kept written expected
   use_monitor_stub

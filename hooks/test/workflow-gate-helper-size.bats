@@ -27,13 +27,11 @@ setup() {
 # its verdict helper, one of them with a lone apostrophe (bash 3.2 must not read the text as shell
 # quotes). Prints the size of the helper text that results.
 write_padded_gate() {
-  # shellcheck disable=SC2016  # Python text; the dollar sign is part of the line it looks for
   python3 -I -S -c '
 import sys
 source, out, extra = sys.argv[1], sys.argv[2], int(sys.argv[3])
 text = open(source, encoding="utf-8").read()
-opener = "verdict_py <<\x27PY\x27 || true # EOF before a NUL is the normal end of a heredoc\n"
-start = text.index(opener) + len(opener)
+start = text.index("\n", text.index("verdict_py <<\x27PY\x27")) + 1
 end = text.index("\nPY\n", start)
 first_line_end = text.index("\n", start) + 1
 line = "# " + "padding " * 12 + "\n"

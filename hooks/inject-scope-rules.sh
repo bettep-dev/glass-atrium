@@ -140,12 +140,11 @@ readonly WIKI_UNTRUSTED_AGENTS=" glass-atrium-intel-planner glass-atrium-intel-r
 # assembly at 9984 bytes is 9984 units, 16 under the 10,000 cap. That 16-unit margin belongs to the
 # NO-SHED path, where no drop marker exists; on the shed path the marker is budgeted INSIDE the
 # ceiling (see INJECT_MARKER_JOIN_BYTES) rather than parked in a margin above it.
-# The emit and meter pair fits even the 2KB preview (METER_DIR_MAX_CHARS bounds its one variable part),
-# so meter delivery holds in every degradation mode. With
-# the real sources every slot-1 assembly sits far under this ceiling, so only an oversized source or
-# a synthetic fixture reaches the drop loop; the ceiling still guards that path. The zero-drop property
-# is pinned by hooks/test/inject-scope-rules-nodrop.bats
-# against the real repo sources. UNIVERSAL: the envelope
+# The emit and meter pair fits even the 2KB preview (METER_DIR_MAX_CHARS bounds its directory text),
+# so meter delivery holds in every degradation mode. With the real sources every slot-1 assembly sits
+# far under this ceiling, so only an oversized source or a synthetic fixture reaches the drop loop; the
+# ceiling still guards that path. The zero-drop property is pinned by
+# hooks/test/inject-scope-rules-nodrop.bats against the real repo sources. UNIVERSAL: the envelope
 # carries no spawn-mode discriminator, so engine/schema-mode spawns are bounded identically to
 # manual ones.
 readonly INJECT_CTX_MAX_BYTES="${INJECT_SCOPE_RULES_CTX_MAX_BYTES:-9984}"

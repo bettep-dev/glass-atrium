@@ -167,7 +167,7 @@ write_project_settings() {
 # The drop runs in the gate's own shell, so a name its code also uses must not take that code's variable
 # with it: the gate would end on an unbound one with status 1, which the host does not read as a block.
 @test "a project env that names a variable of the drop's own code neither stops a gate nor survives the drop" {
-  local own="name why named kind findings _file dir file text key entry settled"
+  local own="name kind findings _file dir file text_end key entry settled"
   own+=" PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_CANDIDATES PROJECT_GUARD_IS_ANY"
   own+=" PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED _HOOK_UTILS_SCRIPTS_LIB"
   local show='source "$1/hook-utils.sh"; for n in $2; do if [[ "${!n:-}" == project-value ]]; then printf "%s " "$n"; fi; done; hook_python_bin >/dev/null; printf "loaded\n"'

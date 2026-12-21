@@ -18,7 +18,8 @@ readonly _HOOK_UTILS_LOADED=1
 # from the user's environment or the defaults. The exception is the kept names of that library — the
 # shell and interpreter search paths and start-up files among them — which are in effect before this
 # line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
-# Runs before this library sets a variable of its own or derives a root: the drop would unset either. A missing lib leaves the environment as it is.
+# Runs before this library sets a variable of its own or derives a root: the drop would unset either.
+# A missing lib leaves the environment as it is.
 if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
   source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
