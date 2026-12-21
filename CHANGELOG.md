@@ -65,6 +65,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   drawer gains a "Status set by" line (you, the automatic apply, a clean-up
   step and so on), also for a proposal a machine step moved without a review
   time. `GET /api/improvement` carries it as `reviewed_by` on each proposal.
+- `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
+  page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
+  million tokens.
 
 ### Changed
 
