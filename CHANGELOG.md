@@ -525,6 +525,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   raw to the backlog and drops the kept body. A note whose documentation
   example reads like a credential used to have no way in: deleting its line
   only compiled the raw again, and the same example matched again.
+- The stall warning no longer names an agent that a message has just woken:
+  its last activity is the later of its last tool call and its last start or
+  resume. It used to be the last tool call alone, so a resumed agent was
+  listed until its next tool call.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
