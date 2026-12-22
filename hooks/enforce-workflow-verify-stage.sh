@@ -1301,30 +1301,13 @@ Close token (plan-referencing DEV scripts ONLY — ONE form; grammar SoT: skills
 EOF
 }
 
-# run_verdict_and_dispatch — the shared decode-to-dispatch TAIL, called by BOTH the hook envelope path
-# and the --lint preview path. It operates on the globals script_src + script_len (set by the caller)
-# and reuses the IDENTICAL verdict helper + DEV_SET + verdict dispatch, so a --lint preview verdict is
-# the gate verdict BY CONSTRUCTION (never a drift-prone reimplementation). emit_trace is LINT_MODE-guarded
-# so the preview writes zero trace lines; every verdict / exit path is otherwise unchanged.
-run_verdict_and_dispatch() {
-  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). The firing
-  # is recorded as what it was: the gate did not evaluate the script, which is not a pass
-  # (TRACE_UNEVALUATED). In lint mode emit_trace no-ops, so this is a clean exit 0.
-  if ! command -v python3 >/dev/null 2>&1; then
-    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
-    exit 0
-  fi
-
-  # Verdict helper. Reads DEV_SET (arg 1) + the script (stdin). Prints exactly a verdict token + marker.
-  # Any internal exception → the helper itself prints PASS (belt-and-suspenders fail-open), and the bash
-  # side ALSO treats a non-enumerated / errored helper as PASS.
-  # EDITING THE PYTHON BELOW — keep apostrophes PAIRED, in comments as much as in code. The heredoc is
-  # nested inside this "$( … )" substitution, through which bash still tracks quote state, so a single
-  # unpaired apostrophe shifts that state and fails the parse at EOF, hundreds of lines from the cause.
-  # bash -n is the only check that catches it; run it after ANY edit in here, comment-only edits included.
-  local verdict_py
-  verdict_py="$(
-    cat <<'PY'
+# print_verdict_program — the verdict helper's python text. The helper reads DEV_SET (arg 1) + the script
+# (stdin). Any internal exception → it prints PASS itself (belt-and-suspenders fail-open), and the bash
+# side ALSO treats a non-enumerated / errored helper as PASS.
+# A function of its own, never a heredoc written inside "$( … )": bash 3.2 tracks quotes and parens
+# through such a heredoc, and an unpaired one fails the parse of the whole hook far from its line.
+print_verdict_program() {
+  cat <<'PY'
 import signal, sys, re
 
 def arm_time_limit(raw):
@@ -1387,9 +1370,6 @@ SIZE_EST_LITERAL = "[SIZE-EST]"
 DOC_ROUTE_LOCAL_LITERAL = "[DOC-ROUTE] user-requested-local:"
 LOCAL_PATH_SHAPE = r"(?:~|\$HOME|\$\{HOME\}|/)[A-Za-z0-9_./-]*"
 LEFT_BOUNDARY = r"(?<![A-Za-z0-9_.-])"
-# NOTE bash-3.2 $(...)-scan constraint: comments in this heredoc must keep quote chars in immediate
-# balanced pairs (no bare apostrophes) and parens balanced, or the outer command substitution
-# mis-parses on stock macOS bash.
 TOKEN_LINE_RE = re.compile(
     re.escape(DOC_ROUTE_LOCAL_LITERAL) + r"\s*(" + LOCAL_PATH_SHAPE + r"\.[A-Za-z0-9]+)"
 )
@@ -1488,9 +1468,7 @@ FREE_TEXT_RE = re.compile(r"\s[—–-]\s")
 
 # --- JS regex-literal disambiguation (shared by strip_comments AND _string_mask, kept in parity) ---
 # A slash begins a regex literal only in an expression-start context; after a value it is division.
-# The bracket glyphs are injected via chr() so this heredoc stays balanced for the bash-3.2 $(...)-scan
-# (mirrors the chr(40) note below): chr(40)=open-paren, chr(91)=open-bracket, chr(123)/chr(125)=braces.
-_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>" + chr(40) + chr(91) + chr(123) + chr(125))
+_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>([{}")
 _REGEX_PREV_KEYWORDS = frozenset((
     "return", "typeof", "instanceof", "in", "of", "new",
     "delete", "void", "case", "do", "else", "yield", "await",
@@ -1908,7 +1886,6 @@ def resilience_advisory_needed(stripped):
         n = len(struct)
 
         # HANDLED-region spans: try blocks + robustAgent-style wrapper bodies, brace-matched over struct.
-        # chr(123)/chr(125) keep the heredoc balanced for the bash-3.2 dollar-paren scan.
         handled_spans = []
         for tm in re.finditer(r"(?<![A-Za-z0-9_$])try\b", struct):
             k = tm.end()
@@ -1934,7 +1911,7 @@ def resilience_advisory_needed(stripped):
         # missed handled region can only make the advisory MORE eager, never block — advisory-only).
         catch_callees = set()
         # NAME(...) callee, excluding a member access (leading dot) so a.b() records nothing here.
-        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
             copen = cm.end() - 1
             cclose = match_close(struct, copen, chr(40), chr(41))
             if cclose is None:
@@ -1943,7 +1920,7 @@ def resilience_advisory_needed(stripped):
                 catch_callees.add(cm.group(1))
         if catch_callees:
             # function NAME (...) { ... }
-            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
                 if fm.group(1) not in catch_callees:
                     continue
                 pclose = match_close(struct, fm.end() - 1, chr(40), chr(41))
@@ -1967,10 +1944,7 @@ def resilience_advisory_needed(stripped):
                     handled_spans.append((brace, end))
 
         unhandled = False
-        # The literal open paren is injected as an ESCAPED regex atom via "\\" + chr(40) (yielding the
-        # regex fragment for an escaped paren), so the source string carries no unbalanced open paren for
-        # the bash-3.2 dollar-paren scan (mirrors the _agent_open idiom below the try block).
-        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*" + "\\" + chr(40), struct):
+        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*\(", struct):
             open_idx = am.end() - 1
             close_idx = match_close(struct, open_idx, chr(40), chr(41))
             if close_idx is None:
@@ -2001,10 +1975,9 @@ def _non_dev_analysis_spawn_present(stripped, dev_set):
     # No handler of its own — every caller is a verdict-isolated predicate whose terminal
     # except -> False already owns this failure.
     dev_members = set(d for d in dev_set if d)
-    # Spawn-position literal: agent(<lit>) OR agentType: <lit>. The literal open paren is injected via
-    # chr(40) so the source stays balanced for the bash-3.2 dollar-paren scan (mirrors _agent_open).
+    # Spawn-position literal: agent(<lit>) OR agentType: <lit>.
     spawn_re = re.compile(
-        r"agent" + "\\" + chr(40) + r"\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
+        r"agent\(\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
         + r"|agentType\s*:\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
     )
     for m in spawn_re.finditer(stripped):
@@ -2496,11 +2469,11 @@ CLOSE_TOKEN_FLAG = "CLOSE_TOKEN_SILENT"
 # name its closing step → an empty value or an unfilled placeholder is neither form.
 # Deferral value → optional lead punctuation — quote, backtick, path — then a word character. `<` and the
 # host string closers \x29 , ; \x7d end the lead → an empty value closed by its quote, or a quoted
-# placeholder, still fires. Hex escapes keep this heredoc balanced for the bash-3.2 dollar-paren scan.
+# placeholder, still fires.
 CLOSE_TOKEN_RE = re.compile(r"\[PLAN-CLOSE\][ \t]+(?:in-script(?![A-Za-z0-9_-])|deferred:[ \t]*[^\s<\w\x29,;\x7d]*\w)")
 
 # REVIEW_FALLBACK_FLAG — the review-fallback nudge, printed as the THIRTEENTH output line (header ->
-# TENTH ADVISORY PASS). Hex escapes and chr() keep this heredoc balanced for the bash-3.2 dollar-paren scan.
+# TENTH ADVISORY PASS).
 REVIEW_FALLBACK_FLAG = "REVIEW_FALLBACK_SILENT"
 _ROLE_QUOTE = "[" + chr(34) + chr(39) + chr(96) + "]"
 REVIEW_ROLE_RE = re.compile(_ROLE_QUOTE + r"glass-atrium-(?:qa-code-reviewer|sec-guard)" + _ROLE_QUOTE)
@@ -2682,9 +2655,8 @@ try:
     DEV_FLAG = "DEV_YES" if dev_present else "DEV_NO"
 
     # TIER B — spawn-position (agent-call first-arg OR agentType field value). The code-side operand
-    # of the declaration consistency check. Captures (position, agent-type). bash-3.2 $(...)-scan
-    # constraint: the literal open paren is injected via chr(40) so the source stays balanced.
-    _agent_open = r"agent" + "\\" + chr(40) + r"\s*"
+    # of the declaration consistency check. Captures (position, agent-type).
+    _agent_open = r"agent\(\s*"
     _agenttype = r"agentType\s*:\s*"
     _dev_tok = r"['\"](" + dev_alt + r")['\"]"
     _rev_tok = r"['\"](" + REVIEWER_LITERAL + r")['\"]"
@@ -2922,7 +2894,24 @@ except SystemExit:
 except Exception:
     emit("PASS", "ENTRY_OK")
 PY
-  )"
+}
+
+# run_verdict_and_dispatch — the shared decode-to-dispatch TAIL, called by BOTH the hook envelope path
+# and the --lint preview path. It operates on the globals script_src + script_len (set by the caller)
+# and reuses the IDENTICAL verdict helper + DEV_SET + verdict dispatch, so a --lint preview verdict is
+# the gate verdict BY CONSTRUCTION (never a drift-prone reimplementation). emit_trace is LINT_MODE-guarded
+# so the preview writes zero trace lines; every verdict / exit path is otherwise unchanged.
+run_verdict_and_dispatch() {
+  # python3 absent is a system misconfiguration — fail-open (never warn on a tooling gap). The firing
+  # is recorded as what it was: the gate did not evaluate the script, which is not a pass
+  # (TRACE_UNEVALUATED). In lint mode emit_trace no-ops, so this is a clean exit 0.
+  if ! command -v python3 >/dev/null 2>&1; then
+    emit_trace "${TRACE_UNEVALUATED}" "${script_len}"
+    exit 0
+  fi
+
+  local verdict_py
+  verdict_py="$(print_verdict_program)"
 
   # Run the helper. It prints THIRTEEN lines: line 1 = verdict token, line 2 = entry marker
   # (ENTRY_OK|ENTRY_ADVISORY), line 3 = resilience flag (RESIL_ADVISE|RESIL_SILENT), line 4 =
