@@ -134,10 +134,11 @@ function buildHost(prelude = ":", timeoutMs?: number): HostStateProvider {
   return provider;
 }
 
-function buildDeps(sessionIds: string[], hostState: HostStateProvider): SweepDeps {
+/** @param aheadMs - how far the pass's own clock runs ahead → a report made now is that old to it */
+function buildDeps(sessionIds: string[], hostState: HostStateProvider, aheadMs = 0): SweepDeps {
   return {
     readStartTime: getProcessStartTime,
-    now: () => new Date(),
+    now: () => new Date(Date.now() + aheadMs),
     cliPath: "/opt/atrium-test/atrium-queue.sh",
     tokenDir: path.join(fixtureRoot, "tokens"),
     imageDir: path.join(fixtureRoot, "images"),
@@ -155,10 +156,10 @@ async function waitForHostRead(hostState: HostStateProvider): Promise<void> {
   assert.fail("the host read never ended");
 }
 
-async function runPass(sessionIds: string[], options: { rows?: HostRow[]; hostState?: HostStateProvider; isStart?: boolean } = {}): Promise<void> {
+async function runPass(sessionIds: string[], options: { rows?: HostRow[]; hostState?: HostStateProvider; isStart?: boolean; aheadMs?: number } = {}): Promise<void> {
   const hostState = options.hostState ?? buildHost();
   setListing(options.rows ?? []);
-  await runSweepPass(buildDeps(sessionIds, hostState), options.isStart);
+  await runSweepPass(buildDeps(sessionIds, hostState, options.aheadMs), options.isStart);
   await waitForHostRead(hostState);
 }
 
@@ -166,9 +167,9 @@ function findItems(sessionId: string) {
   return getPrisma().queueItem.findMany({ where: { sessionId, promptReportId: { not: null } }, orderBy: { id: "asc" } });
 }
 
-/** `status agent` of each prompt item, oldest first; `main` also stands for an agent nobody named. */
+/** `status agent` of each prompt item, oldest first; `unnamed` = only the host told of it. */
 async function getOutline(sessionId: string): Promise<string[]> {
-  return (await findItems(sessionId)).map((item) => `${item.status} ${item.promptAgentId ?? "main"}`);
+  return (await findItems(sessionId)).map((item) => `${item.status} ${item.promptAgentId ?? ((item.promptCalls as unknown[]).length === 0 ? "unnamed" : "main")}`);
 }
 
 function findReportIds(sessionId: string): string[] {
@@ -271,7 +272,7 @@ describe("a report becomes an item", () => {
     const [raised] = await findItems(sessionId);
     await runPass([sessionId], { rows: [idle(sessionId)] });
     assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt !== null], [[], true]);
-    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn main"], []]);
+    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn unnamed"], []]);
   });
 
   test("a notification beside another agent's waiting call is not confirmed by that agent's wait", async () => {
@@ -417,6 +418,13 @@ describe("a wait that ended", () => {
     assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
   });
 
+  test("not by the host's notification of another turn: every named agent's item stays, and the unnamed agent gets its own", async () => {
+    const sessionId = await raise([null, SUBAGENT]);
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID() });
+    await runPass([sessionId], { rows: [waiting(sessionId)], aheadMs: 30_000 });
+    assert.deepEqual((await getOutline(sessionId)).sort(), ["open main", `open ${SUBAGENT.id}`, "open unnamed"].sort());
+  });
+
   test("by the session's end: deregister closes every item and drops every report; another process's deregister closes none", async () => {
     const sessionId = await raise([null, SUBAGENT]);
     await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid + 1 });
@@ -471,7 +479,7 @@ describe("after a monitor restart", () => {
     await delay(LISTING_LIMIT.LAG_MS);
     await runPass(scope, { rows: scope.map(idle) });
     assert.deepEqual(items.map((item) => [item.sessionId, item.status, item.promptCalls, item.promptConfirmedAt !== null]), [[prompted, "open", [], true]]);
-    assert.deepEqual(await getOutline(prompted), ["withdrawn main"]);
+    assert.deepEqual(await getOutline(prompted), ["withdrawn unnamed"]);
   });
 
   test("the start pass adds nothing to a session whose prompt a report or an open item already tells of", async () => {
@@ -487,12 +495,12 @@ describe("after a monitor restart", () => {
     assert.deepEqual(await getOutline(sessionId), []);
   });
 
-  test("the main session's end event leaves an item whose agent nobody knows to the listing that showed it, and closes one no listing showed", async () => {
+  test("the main session's end event leaves an item whose agent nobody named, whether a listing ever showed it or not", async () => {
     const [listed, silent] = [await seedSession(), await seedSession()];
     await runPass([listed], { rows: [waiting(listed)], isStart: true });
     notice(silent);
     await runPass([silent], { hostState: buildHost("exit 1") });
     for (const sessionId of [listed, silent]) await postEnd(sessionId, null);
-    assert.deepEqual([await getOutline(listed), await getOutline(silent)], [["open main"], ["withdrawn main"]]);
+    assert.deepEqual([await getOutline(listed), await getOutline(silent)], [["open unnamed"], ["open unnamed"]]);
   });
 });

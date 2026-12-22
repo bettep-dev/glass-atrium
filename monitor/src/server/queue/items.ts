@@ -104,10 +104,10 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
 }
 
 /**
- * The open prompt items a withdrawal names: one report's, one agent's (null = the main session), or with no agent named the whole session's.
- * endedAgentId: the agent's own end event → an item that names no agent, once the host's listing showed it, is left to that listing.
+ * The open prompt items a withdrawal names: one report's, the whole session's, or one agent's.
+ * Agent id null → with a call the main session, without one the agent nobody named.
  */
-export type PromptItemTarget = { promptReportId: string } | { sessionId: string; promptAgentId?: string | null } | { sessionId: string; endedAgentId: string | null };
+export type PromptItemTarget = { promptReportId: string } | { sessionId: string } | { sessionId: string; promptAgentId: string | null; hasCall: boolean };
 
 /** What a prompt item shows: a report of the store, or an open item's own facts once its report is lost to a restart. */
 export interface PromptItemReport extends Pick<PromptReport, "id" | "sessionId" | "agent" | "openedAt"> {
@@ -130,7 +130,7 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
       const moved = await tx.queueItem.updateMany({ where: { id: stored.id, status: "open" }, data: facts });
       return moved.count === 0 ? null : { id: Number(stored.id) };
     }
-    await withdrawPromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null }, tx);
+    await withdrawPromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null, hasCall: report.calls.length > 0 }, tx);
     const item = await tx.queueItem.create({ data: { ...buildPromptRow(report), ...facts }, select: { id: true } });
     return { id: Number(item.id) };
   });
@@ -150,8 +150,9 @@ export async function withdrawPromptItems(target: PromptItemTarget, client: Pris
 }
 
 function getPromptTargetWhere(target: PromptItemTarget): Prisma.QueueItemWhereInput {
-  if (!("endedAgentId" in target)) return target;
-  return { sessionId: target.sessionId, promptAgentId: target.endedAgentId, NOT: { promptCalls: { equals: [] }, promptConfirmedAt: { not: null } } };
+  if (!("hasCall" in target)) return target;
+  const { hasCall, ...agent } = target;
+  return { ...agent, promptCalls: hasCall ? { not: [] } : { equals: [] } };
 }
 
 /** A relay's first fetch is stamped → a relay read without a claim still counts toward its reader's hop. */

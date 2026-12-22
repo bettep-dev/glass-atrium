@@ -12,7 +12,7 @@ import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const SESSION = { first: "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13", second: "1b7d9e02-3c64-4f18-9d25-6a8e0c4f7b31" };
-const TURN = { first: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", second: "8ca67aaf-91d2-4b3c-a7e6-5f0d3b8c2e19" };
+const TURN = { first: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", second: "8ca67aaf-91d2-4b3c-a7e6-5f0d3b8c2e19", third: "d1f0a6b4-27c9-4a35-b1de-93c5e8f7a062" };
 const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
 const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
 const HOME = "/Users/dev";
@@ -87,22 +87,32 @@ describe("one report per waiting agent", () => {
 describe("a prompt the host only gave notice of", () => {
   const notice = { sessionId: SESSION.first, promptId: TURN.first };
 
-  test("is held with no call in the main session's place, and that agent's first call joins it", async () => {
+  test("is held with no agent and no call, apart from the main session's own report", async () => {
     const { store } = createStore();
     const noticed = store.openNotice(notice);
-    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.calls]), [[noticed?.id, null, []]]);
     const opened = await store.open(buildInput(), DEPS);
-    assert.deepEqual([opened, store.findAll()[0]?.calls.length], [{ id: noticed?.id, replacedId: null }, 1]);
+    assert.equal(opened.replacedId, null);
+    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.calls.length]), [[noticed?.id, null, 0], [opened.id, null, 1]]);
   });
 
-  test("adds nothing in a turn any agent of the session reported, and replaces the main session's report of an earlier turn alone", async () => {
+  test("outlives the main session's end event, which removes that session's own report alone", async () => {
+    const { store } = createStore();
+    const noticed = store.openNotice(notice);
+    assert.equal(store.deleteAgent(SESSION.first, null), null);
+    const main = await store.open(buildInput(), DEPS);
+    assert.equal(store.deleteAgent(SESSION.first, null), main.id);
+    assert.deepEqual(store.findAll().map((report) => report.id), [noticed?.id]);
+  });
+
+  test("adds nothing in a turn any agent of the session reported; in a later turn it replaces the earlier notice and no agent's report", async () => {
     const { store } = createStore();
     const main = await store.open(buildInput(), DEPS);
-    await store.open(buildInput({ agent: SUBAGENT }), DEPS);
+    const subagent = await store.open(buildInput({ agent: SUBAGENT }), DEPS);
     assert.equal(store.openNotice(notice), null);
-    const next = store.openNotice({ ...notice, promptId: TURN.second });
-    assert.equal(next?.replacedId, main.id);
-    assert.deepEqual(store.findAll().map((report) => [report.agent, report.promptId, report.calls.length]), [[SUBAGENT, TURN.first, 1], [null, TURN.second, 0]]);
+    const second = store.openNotice({ ...notice, promptId: TURN.second });
+    const third = store.openNotice({ ...notice, promptId: TURN.third });
+    assert.deepEqual([second?.replacedId, third?.replacedId], [null, second?.id]);
+    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.promptId]), [[main.id, null, TURN.first], [subagent.id, SUBAGENT, TURN.first], [third?.id, null, TURN.third]]);
   });
 
   test("keeps the session cap and the age limit, counted from the notice", async () => {

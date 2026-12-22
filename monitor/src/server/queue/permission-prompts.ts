@@ -56,6 +56,7 @@ export interface PromptCall {
 export interface PromptReport {
   readonly id: string;
   readonly sessionId: string;
+  /** null → the main session, or with no call an agent nobody named. */
   readonly agent: PromptAgent | null;
   readonly promptId: string;
   /** Oldest first; some may already be answered, as no event names an answered call. Empty → a notice: tool and agent unknown. */
@@ -69,7 +70,7 @@ export interface OpenedPrompt {
   readonly replacedId: string | null;
 }
 
-/** In-memory store, one report per waiting agent; every access first removes the ones past their age limit. */
+/** In-memory store, one report per waiting agent and one per session for the agent a notice leaves unnamed; every access first removes the ones past their age limit. */
 export class PermissionPromptRepository {
   private readonly reports = new Map<string, PromptReport>();
 
@@ -90,19 +91,20 @@ export class PermissionPromptRepository {
       reportedAt: this.now(),
     };
     const previous = this.findByAgent(input.sessionId, input.agent?.id ?? null);
-    const opened = previous?.promptId === input.promptId ? this.putCall(previous, call) : this.putReport(input, [call], call.reportedAt);
+    const opened = previous?.promptId === input.promptId ? this.putCall(previous, call) : this.putReport(input, [call], call.reportedAt, previous);
     if (call.isWithheld) this.putTarget(opened.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
     return opened;
   }
 
   /**
-   * Records a prompt the host only gave notice of, in the main session's place: a report with no call. The host gives notice
-   * of every prompt, repeats included → null, nothing recorded, when any agent of the session has a report of that turn.
+   * Records a prompt the host only gave notice of: a report with no call, kept apart from every named agent's. The host gives
+   * notice of every prompt, repeats included → null, nothing recorded, when the session has a report of that turn.
    * @throws QueueRequestError as `open` does
    */
   openNotice(notice: PromptNotice): OpenedPrompt | null {
-    if (this.findBySession(notice.sessionId).some((report) => report.promptId === notice.promptId)) return null;
-    return this.putReport({ ...notice, agent: null }, [], this.now());
+    const held = this.findBySession(notice.sessionId);
+    if (held.some((report) => report.promptId === notice.promptId)) return null;
+    return this.putReport({ ...notice, agent: null }, [], this.now(), held.find(isNotice) ?? null);
   }
 
   /** Copies, in the order the agents began to wait. */
@@ -139,7 +141,7 @@ export class PermissionPromptRepository {
   }
 
   private findByAgent(sessionId: string, agentId: string | null): PromptReport | null {
-    return this.findBySession(sessionId).find((report) => (report.agent?.id ?? null) === agentId) ?? null;
+    return this.findBySession(sessionId).find((report) => !isNotice(report) && (report.agent?.id ?? null) === agentId) ?? null;
   }
 
   private findBySession(sessionId: string): PromptReport[] {
@@ -147,11 +149,10 @@ export class PermissionPromptRepository {
     return [...this.reports.values()].filter((report) => report.sessionId === sessionId);
   }
 
-  /** A new report in the place of the agent's earlier one; the checks come first → a refused report removes nothing. */
-  private putReport(input: PromptIdentity, calls: readonly PromptCall[], openedAt: Date): OpenedPrompt {
+  /** A new report in the place of the same agent's `previous` one; the checks come first → a refused report removes nothing. */
+  private putReport(input: PromptIdentity, calls: readonly PromptCall[], openedAt: Date, previous: PromptReport | null): OpenedPrompt {
     assertIdentity(input);
     const { sessionId, promptId } = input;
-    const previous = this.findByAgent(sessionId, input.agent?.id ?? null);
     if (previous === null) this.assertCapacity(sessionId);
     else this.reports.delete(previous.id);
     const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
@@ -191,6 +192,10 @@ export const permissionPrompts = new PermissionPromptRepository();
 /** When the agent last asked: its newest call, or the notice itself where no call was reported. */
 export function getNewestAt(report: { readonly calls: ReadonlyArray<Pick<PromptCall, "reportedAt">>; readonly openedAt: Date }): Date {
   return report.calls.at(-1)?.reportedAt ?? report.openedAt;
+}
+
+function isNotice(report: PromptReport): boolean {
+  return report.calls.length === 0;
 }
 
 function assertIdentity(input: PromptIdentity): void {

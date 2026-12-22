@@ -58,11 +58,12 @@ export async function startPromptCheck(check: PromptCheck): Promise<void> {
 
 /**
  * One agent's own end event → its report and its open item go; the item is found without its report too, as after a restart.
+ * An agent nobody named is never the one that ended → its item is left to the listing and the session's end.
  * @returns the report's id; null when the agent had none
  */
 export async function endAgentPrompt(sessionId: string, agentId: string | null): Promise<string | null> {
   const reportId = permissionPrompts.deleteAgent(sessionId, agentId);
-  await withdrawPromptItems({ sessionId, endedAgentId: agentId });
+  await withdrawPromptItems({ sessionId, promptAgentId: agentId, hasCall: true });
   return reportId;
 }
 

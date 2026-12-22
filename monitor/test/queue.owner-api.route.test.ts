@@ -822,24 +822,26 @@ describe("permission prompt item", () => {
   });
 
   describe("a withdrawal closes the open items it names and no other", () => {
-    type Raised = { sessionId: string; reports: { main: PromptReport; subagent: PromptReport } };
-    const rows: Array<{ name: string; target: (raised: Raised) => Parameters<typeof withdrawPromptItems>[0]; left: Array<"main" | "subagent"> }> = [
-      { name: "one report's", target: ({ reports }) => ({ promptReportId: reports.subagent.id }), left: ["main"] },
-      { name: "one agent's", target: ({ sessionId }) => ({ sessionId, promptAgentId: SUBAGENT.id }), left: ["main"] },
-      { name: "the main session's own", target: ({ sessionId }) => ({ sessionId, promptAgentId: null }), left: ["subagent"] },
+    type Asker = "main" | "subagent" | "unnamed";
+    type Raised = { sessionId: string; reports: Record<Asker, PromptReport> };
+    const rows: Array<{ name: string; target: (raised: Raised) => Parameters<typeof withdrawPromptItems>[0]; left: Asker[] }> = [
+      { name: "one report's", target: ({ reports }) => ({ promptReportId: reports.subagent.id }), left: ["main", "unnamed"] },
+      { name: "one agent's", target: ({ sessionId }) => ({ sessionId, promptAgentId: SUBAGENT.id, hasCall: true }), left: ["main", "unnamed"] },
+      { name: "the main session's own", target: ({ sessionId }) => ({ sessionId, promptAgentId: null, hasCall: true }), left: ["subagent", "unnamed"] },
+      { name: "an unnamed agent's", target: ({ sessionId }) => ({ sessionId, promptAgentId: null, hasCall: false }), left: ["main", "subagent"] },
       { name: "a whole session's", target: ({ sessionId }) => ({ sessionId }), left: [] },
     ];
     for (const row of rows) {
       test(row.name, async () => {
         const [sessionId, bystander] = [await seedSession(), await seedSession()];
-        const reports = { main: await buildReport(sessionId), subagent: await buildReport(sessionId, [COMMAND], SUBAGENT) };
-        const ids = { main: await raise(reports.main), subagent: await raise(reports.subagent) };
+        const reports = { main: await buildReport(sessionId), subagent: await buildReport(sessionId, [COMMAND], SUBAGENT), unnamed: await buildReport(sessionId, []) };
+        const ids = { main: await raise(reports.main), subagent: await raise(reports.subagent), unnamed: await raise(reports.unnamed) };
         const ownReport = Number(await seedItem(sessionId));
         const bystanderId = await raise(await buildReport(bystander, [COMMAND], SUBAGENT));
 
         const count = await withdrawPromptItems(row.target({ sessionId, reports }));
 
-        assert.equal(count, 2 - row.left.length);
+        assert.equal(count, 3 - row.left.length);
         assert.deepEqual(await getOpenIds(sessionId), [...row.left.map((asker) => ids[asker]), ownReport]);
         assert.deepEqual(await getOpenIds(bystander), [bystanderId]);
       });

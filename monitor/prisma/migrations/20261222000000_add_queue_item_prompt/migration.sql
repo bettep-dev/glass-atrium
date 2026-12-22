@@ -40,8 +40,9 @@ ALTER TABLE "monitor"."queue_items"
 -- 3 · one item per report → a second raise fails even when two writers race
 CREATE UNIQUE INDEX "queue_items_prompt_report_id_key" ON "monitor"."queue_items"("prompt_report_id");
 
--- 4 · one open item per waiting agent; '' stands for the main session, as a plain unique index never matches two NULLs
-CREATE UNIQUE INDEX "queue_items_open_prompt_agent_key" ON "monitor"."queue_items"("session_id", COALESCE("prompt_agent_id", ''))
+-- 4 · one open item per waiting agent; '' stands for an item with no agent id, as a plain unique index never matches two NULLs,
+--     and an empty call list tells the agent nobody named from the main session
+CREATE UNIQUE INDEX "queue_items_open_prompt_agent_key" ON "monitor"."queue_items"("session_id", COALESCE("prompt_agent_id", ''), ("prompt_calls" = '[]'::jsonb))
     WHERE "prompt_report_id" IS NOT NULL AND "status" = 'open';
 
 -- 5 · a report nobody answers: open, read or withdrawn only → a session can never claim it, and no reply is stored on it

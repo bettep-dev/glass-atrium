@@ -457,6 +457,7 @@ describe("monitor.queue_items withdraw reason", () => {
 
 describe("monitor.queue_items permission prompt", () => {
   const SUBAGENT = { promptAgentId: "a0bb1d717c379c9b5", promptAgentType: "general-purpose" };
+  const UNNAMED = { promptCalls: [] };
   const buildPrompt = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
     ...buildReport(sessionId),
     promptReportId: randomUUID(),
@@ -505,6 +506,8 @@ describe("monitor.queue_items permission prompt", () => {
   const pairs: readonly { name: string; first: Partial<Prisma.QueueItemUncheckedCreateInput>; second: Partial<Prisma.QueueItemUncheckedCreateInput>; isRejected: boolean }[] = [
     { name: "a second open prompt of the main session is rejected", first: {}, second: {}, isRejected: true },
     { name: "a second open prompt of one agent is rejected", first: SUBAGENT, second: SUBAGENT, isRejected: true },
+    { name: "a second open prompt of an unnamed agent is rejected", first: UNNAMED, second: UNNAMED, isRejected: true },
+    { name: "the main session and an unnamed agent each hold an open prompt", first: {}, second: UNNAMED, isRejected: false },
     { name: "two agents of one session each hold an open prompt", first: {}, second: SUBAGENT, isRejected: false },
     { name: "an agent whose earlier prompt closed holds a new open one", first: { ...SUBAGENT, status: "withdrawn" }, second: SUBAGENT, isRejected: false },
   ];
