@@ -333,17 +333,17 @@ def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]
 # Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
 # EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
 # can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
-# byte-identical and the verifier is never handed a fragment of one. It also
-# retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
-# cut there are no removals past it to misread as prose-only-add.
+# byte-identical and the verifier is never handed a fragment of one. The
+# PROSE_ONLY_ADD_AXIS_KEY verdict rests on it too -- with no cut there are no
+# removals past it to misread as prose-only-add.
 #
 # Past this bound the diff is REFUSED, never truncated. A character slice taken
 # after the validation gate would void that gate's own contract ("never store a
 # diff that fails git apply --check"): a partial diff is indistinguishable from a
 # real one, so a reader cannot tell a genuine add-only patch from the surviving
 # head of one that removed lines past the cut.
-# Refusal is the only disposition that keeps the two distinguishable. A bound
-# still remains -- an unbounded stored diff is forbidden (LLM10).
+# Refusal is the only disposition that keeps the two distinguishable. An
+# unbounded stored diff is forbidden (LLM10).
 STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
 
 
