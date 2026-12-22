@@ -148,7 +148,8 @@ describe("one-time value", () => {
 });
 
 describe("input", () => {
-  const PLANTED = "planted-marker-4417";
+  // at most 10 characters: the JSON parser's message quotes no more of its input
+  const PLANTED = "leak-4417";
   const rows: Array<{ name: string; bytes: Uint8Array }> = [
     { name: "text that is no JSON", bytes: Buffer.from(`${PLANTED} {`) },
     { name: "bytes that are no UTF-8", bytes: Buffer.concat([buildEvent({ note: PLANTED }).subarray(0, -2), Buffer.from([0xff]), Buffer.from('"}')]) },
