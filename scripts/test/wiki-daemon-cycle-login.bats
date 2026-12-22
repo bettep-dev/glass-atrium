@@ -143,7 +143,7 @@ assert_only_the_duplicate_check_saw_the_token() {
   }
   [[ "$(trace_count 'wiki_dedup.py=set')" -eq 1 ]] || { cat "${TOKEN_TRACE}"; return 1; }
   assert_only_the_duplicate_check_saw_the_token
-  run grep -c -e '"headless_token": true' -e '"llm_errors": {}' "${REPORT}"
+  run grep -c -e '"has_headless_token": true' -e '"llm_errors": {}' "${REPORT}"
   [[ "${output}" -eq 2 ]] || { cat "${REPORT}"; return 1; }
 }
 
@@ -186,7 +186,7 @@ assert_only_the_duplicate_check_saw_the_token() {
     echo "model calls: $(cat "${TOKEN_TRACE}")"
     return 1
   }
-  run grep -c -e '"headless_token": false' -e '"auth": 1' -e '"not_verified": 3' \
+  run grep -c -e '"has_headless_token": false' -e '"auth": 1' -e '"not_verified": 3' \
     -e '"true_backlog": 1' -e '"mode": "real"' -e '"deadlink_fixes"' "${REPORT}"
   [[ "${output}" -eq 6 ]] || { cat "${REPORT}"; return 1; }
   [[ "$(trace_count 'wiki-sync.sh=')" -eq 1 && "$(trace_count 'wiki_deadlinks.py=')" -eq 1 ]] || {

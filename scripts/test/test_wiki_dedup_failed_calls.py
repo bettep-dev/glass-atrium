@@ -238,7 +238,7 @@ class ReportShapeTest(_TmpCase):
                         wiki_root=self.tmp / "absent", notes_dir=self.notes, skip_llm=True
                     )
                 payload = wd.dedup_result_to_dict(result)
-                self.assertEqual(payload["headless_token"], held)
+                self.assertEqual(payload["has_headless_token"], held)
                 self.assertEqual(payload["llm_errors"], {})
                 self.assertNotIn("fixture-value", json.dumps(payload))
 
