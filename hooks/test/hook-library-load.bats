@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# hook-library-load.bats — a hook that never blocks exits 0, with no output, when a library it loads does not parse.
+# hook-library-load.bats — a hook that never blocks exits 0, with no output, when a library it loads does not parse;
+# the workflow gate's offline lint, where 0 means "no warning", exits 2.
 #
 # Under bash 3.2 such a library ends an errexit shell with exit 2 past an `||` guard and the ERR trap, and on most
 # events exit 2 blocks the call or wakes the session. One row per shape of loading, each on a real hook.
@@ -59,5 +60,27 @@ run_hook() {
       return 1
     }
     cp "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${library}"
+  done
+}
+
+@test "a library that does not parse ends the workflow gate's lint with exit 2 and its hook mode with exit 0" {
+  local gate="${ROOT}/hooks/enforce-workflow-verify-stage.sh"
+  local script="agent('glass-atrium-dev-shell',{goal:'implement'})"
+  local library payload
+  payload="$(jq -nc --arg script "${script}" '{tool_name: "Workflow", tool_input: {script: $script}}')"
+  for library in project-env-drop.sh pipe-drain.sh; do
+    cp "${ROOT}/hooks/lib/${library}" "${BATS_TEST_TMPDIR}/intact"
+    printf 'if then\n' >"${ROOT}/hooks/lib/${library}"
+    run --separate-stderr "${gate}" --lint <<<"${script}"
+    [[ "${status}" -eq 2 && -z "${output}" && "${stderr}" == *"${library}"* ]] || {
+      echo "lint with a broken ${library}: exit ${status}: ${output} ${stderr}"
+      return 1
+    }
+    run --separate-stderr "${gate}" <<<"${payload}"
+    [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == *"${library}"* ]] || {
+      echo "hook mode with a broken ${library}: exit ${status}: ${output} ${stderr}"
+      return 1
+    }
+    cp "${BATS_TEST_TMPDIR}/intact" "${ROOT}/hooks/lib/${library}"
   done
 }

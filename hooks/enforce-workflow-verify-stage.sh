@@ -363,7 +363,7 @@
 #   (block-noverifydev) · doc-routing leak (block-docroute) · entry-miss (block-entry) ·
 #   size-attestation-miss (block-sizeest).
 # --lint: 0 = no cause warning · 1 = at least one cause WARNING line (advisories alone stay 0) · 2 = an
-#   unreadable file argument. stdout stays empty (--lint --template prints the scaffold there).
+#   unreadable file argument or a library that does not parse. stdout stays empty (--lint --template prints the scaffold there).
 # fail-open: script absent/empty/unparseable · no DEV spawn (simple workflow, Stage-2 exempt) ·
 #            wrong tool_name · any internal error → exit 0.
 
@@ -374,7 +374,8 @@ IFS=$'\n\t'
 trap 'printf "[enforce-workflow-verify-stage] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
 # bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
-trap 'exit 0' EXIT
+# not for --lint: 0 there claims "no warning"
+[[ "${1:-}" == "--lint" ]] || trap 'exit 0' EXIT
 
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
@@ -3374,7 +3375,6 @@ print_trailing_advisories() {
 #   trace line written). --lint --template : print the canonical author-attestation scaffold and exit 0.
 if [[ "${1:-}" == "--lint" ]]; then
   LINT_MODE=1
-  trap - EXIT # the lint's own 1 and 2 must reach its caller
   shift
   if [[ "${1:-}" == "--template" ]]; then
     print_lint_template

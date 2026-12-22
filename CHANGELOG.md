@@ -485,11 +485,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
   taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
-- A damaged library no longer makes a hook that only advises block a call or
-  wake a session. Under bash 3.2 on macOS a library that did not parse ended
-  the queue hooks, the worktree writer lock, the scope-drift check and the two
-  verification gates with exit 2; they now exit 0. A damaged progress tracker
-  costs the session start only its open-progress line, not the whole context.
+- A damaged library no longer makes the queue hooks, the worktree writer lock,
+  the scope-drift check or the two verification gates block a call or wake a
+  session. Under bash 3.2 on macOS a library that did not parse ended them
+  with exit 2; they now exit 0, and the workflow gate's `--lint` still exits 2.
+  A damaged progress tracker costs the session start only its open-progress
+  line, not the whole context.
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard.
