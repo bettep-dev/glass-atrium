@@ -3,7 +3,7 @@
 # advisory.
 #
 # VERDICT (a): TOTAL = unstaged churn + staged churn (a SUM, not a HEAD net) against a strict `>400`
-# threshold — the boundary (400 → no advisory, 401 → SCOPE-080), the staged+unstaged split
+# threshold — the boundary (400 → no advisory, 401 → advisory), the staged+unstaged split
 # (300+150=450 → advisory), and binary dashes (0).
 # GIT CALLS (b): 2 git subprocesses in a usable repository, 1 when git cannot use the `.git` entry
 # (the first diff's non-zero exit), 0 without one — counted with a mock `git` on PATH.

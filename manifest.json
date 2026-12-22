@@ -1403,7 +1403,6 @@
     "test/run-step-fail-return.bats",
     "test/scratch-cwd-violation-probe.bats",
     "test/setup_suite.bash",
-    "test/shell-parse.bats",
     "test/spinner-cursor-visibility.bats",
     "test/spinner-jobcontrol-restore.bats",
     "test/step-plan-sync.bats",
@@ -1970,14 +1969,14 @@
     "hooks/test/track-outcome-workflow-root-synthesis.bats": "0a3bdd09827d4a2130fc52d6986a019a2448b58a8646eb66bdd5bd7c58488524",
     "hooks/test/validate-compliance-matrix.bats": "e4d7515f048e5b72df2b87b76598bf440c089eff82cc36092d57942e80c2c616",
     "hooks/test/validate-edit-syntax.bats": "283b8a56e29165aa064edcf4074ba0e004108ce9a56b78d792078b52e66b64df",
-    "hooks/test/validate-large-diff.bats": "072a8dca9badfaa4a20e04774365bbe13c8b81a54a40ea8ffa0c4373c7619a04",
+    "hooks/test/validate-large-diff.bats": "6485d72616277c69383e85b9090ba50ba7468a1ea3bc1fcb5deaa92bb8ed8391",
     "hooks/test/validate-output.bats": "37d8eb445181c363c3364e2f0bc2f89c728334794f9f6671e970de59f0408ae6",
     "hooks/test/validate-pre-write-raw.bats": "9368908d2d4e30661df238c1456e4e793e6c2784695cabd70f252ec647ec0025",
     "hooks/test/validate-prompt-parity.bats": "18c8b0547d45d2ec8b5f34278699c7c5cb36c6a271f8d93b4c9a7d1c6a59678c",
     "hooks/test/validate-scope-drift-cache.bats": "5bd59f3593c7ff6d8fbf15c7fe11855de07a5df173a75116f39f2300027832db",
     "hooks/test/validate-scope-drift-decl.bats": "449dc4e418c451e098cae997e5ede970c7cb1f369f4b0b853d9c5d03a38f42e8",
     "hooks/test/validate-scope-drift-payload.bats": "9025df33590fa5e98a08e267b73f08e7869048b2c0ada9662bcb57a39d6b32cc",
-    "hooks/test/validate-scope-drift-sysdir.bats": "cdd238e0ba56af3df724009b5265a279e3704225e861a031e30ad829799f33b6",
+    "hooks/test/validate-scope-drift-sysdir.bats": "954514b2b08e91ba6a24df9dad7e7158cd43a5cc7b11bb74e40223945dccb4ea",
     "hooks/test/validate-secret-scan.bats": "8747376015f7b16e741d476ab37c383af233f955a9d26886c6e14cbb5457991d",
     "hooks/test/validate-tool-response-parity.bats": "77a0dbca04ce26d51a599416c4f56ded5d39624569a09170b305c46770ea68cc",
     "hooks/test/wiring-only-smoke.bats": "edcf070dba45c700251a920551a42bb1334d200af30b6d94d79d38eb642830ba",
@@ -2582,7 +2581,7 @@
     "scripts/test/run-bats-parallel.bats": "dd75d6060046d89a9c8bd2afb1d24a5231433d65a7ef495b38a662190d4bb620",
     "scripts/test/scheduled-model-login.bats": "5f3ced9fe7a5f5624bbe0ddc1c17d5bead70234a753375830e151d2b9089097c",
     "scripts/test/setup_suite.bash": "1b60bce1b36e8e413b63bf07a427ba6a6e1270e70d0164ee19cbb50b60762366",
-    "scripts/test/shell-system-bash-parse.bats": "244d69105d1cfe628882be9afc4a5f2d5693d9e8ab7fc6b9824d31f05b82df0b",
+    "scripts/test/shell-system-bash-parse.bats": "9999ae921d18a04b94b0ea5e38d2d16efded57d9f37b471c266e60b5cea1c22e",
     "scripts/test/shipped-suite-references.bats": "3d3630430733839950ae768752ea12d5cea7fc074014ff939a684a18c7249ca3",
     "scripts/test/skill-registry-retired.bats": "27b429f56985ba421da95fe5f36b6a33ca2083d0e8721c50f4fccfdb9714c97a",
     "scripts/test/snapshot-live-repos.bats": "6bcb7abb7c5eed8a6374b467dd3f276613d47657390a48e20dc4d4fcb676f9b6",
@@ -2830,7 +2829,6 @@
     "test/run-step-fail-return.bats": "c4bae760a51a41c65edcf4a14ab1514939f8dc58dc195d8be9169a9c4d66ee65",
     "test/scratch-cwd-violation-probe.bats": "1e9d1a402592b9388bec16c36f8a96372ccfad62f039cecf15c463290eb31fea",
     "test/setup_suite.bash": "f69f8b356efef84669e55be3be671c8f740711c4362bc498f0f2b9b2b932b620",
-    "test/shell-parse.bats": "3150b58f44f7e219f1e73e1a63e26421e3a6ef0b1002daea18086ef0d91bf02f",
     "test/spinner-cursor-visibility.bats": "45b54b363be2256c4c5075a8f95e12c8c8fa3de0dbec4e97c1ab8eb796620dc6",
     "test/spinner-jobcontrol-restore.bats": "0adaa0428907c506fb6b09954414f6388968d26574484eb119df45f2cd384d1a",
     "test/step-plan-sync.bats": "7d95552416d7e287c5b60cfefc8111ac76a50b757c6b43443a1faf3077eb329a",
@@ -4257,7 +4255,6 @@
     "test/run-step-fail-return.bats": "644",
     "test/scratch-cwd-violation-probe.bats": "644",
     "test/setup_suite.bash": "644",
-    "test/shell-parse.bats": "644",
     "test/spinner-cursor-visibility.bats": "644",
     "test/spinner-jobcontrol-restore.bats": "644",
     "test/step-plan-sync.bats": "644",
@@ -4626,6 +4623,9 @@
     ],
     "test/licenses-audit-gate.bats": [
       "afaaa08b5d35b45c01f2a5a59342e65d53dfb2f4e193025d6bdede2f61887dc3"
+    ],
+    "test/shell-parse.bats": [
+      "3150b58f44f7e219f1e73e1a63e26421e3a6ef0b1002daea18086ef0d91bf02f"
     ]
   }
 }

@@ -6,7 +6,7 @@
 # outside the grammar is not. A `*/memory/*` path is passed over too.
 #
 # Decision channel: the hook is non-blocking (always exit 0), so the discriminator is the ADVISORY —
-# a short-circuited path emits nothing, a non-system out-of-scope path emits SCOPE-070.
+# a short-circuited path emits nothing, a non-system out-of-scope path emits the scope-drift warning.
 #
 # Hermetic: PLAN_FILE points at a temp plan whose target list matches none of the probes; HOME is
 # redirected so any hook log write stays inside the temp dir.
