@@ -945,7 +945,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
-        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        /* holds against a plain rescoped body rule and a lifted class or style · a layered !important rule or a heavier nested one can win here → .doc-fs-body-inner above is what holds then */
         .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* Winning line-height/letter-spacing values — > + double-class specificity (0,2,1) beats the document's rescoped body rule (0,1,0) → no !important needed.
            line-height 1.75 · letter-spacing 0.012em (light-on-dark halation correction) · inherited base → per-element local overrides (code blocks/headings etc.) still apply. */

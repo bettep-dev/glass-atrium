@@ -56,12 +56,12 @@ test("a body with only box-moving style lifts no style at all", async () => {
   assert.equal(rendered.style, null);
 });
 
-test("the screen's own rule holds the container's containment over any rescoped document body rule", async () => {
+test("the screen's own rule holds the container's containment over a plain rescoped body rule", async () => {
   const screen = await loadScreenModule(DOCS_SRC, getScreenGlobals());
   const tree = renderScreen((screen.ScreenClaudedDocs as (p: unknown) => unknown)({}));
   assert.ok(tree && typeof tree !== "string");
   const css = findNodes(tree, (n) => n.type === "style").map((n) => collectText(n)).join("\n");
-  // (0,2,0) !important beats the rescoped `body {}` → `.doc-body-isolation {}` (0,1,0), !important or not
+  // (0,2,0) !important beats a plain rescoped `body {}` → `.doc-body-isolation {}` (0,1,0), !important or not; the overlays hold the heavier ones
   assert.match(css, /\.doc-fs-body-inner > \.doc-body-isolation \{[^}]*contain: layout !important/);
 });
 
