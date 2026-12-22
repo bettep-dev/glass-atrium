@@ -30,7 +30,7 @@ write_padded_gate() {
 import sys
 source, out, extra = sys.argv[1], sys.argv[2], int(sys.argv[3])
 text = open(source, encoding="utf-8").read()
-opener = "  verdict_py=\"$(\n    cat <<\x27PY\x27\n"
+opener = "print_verdict_program() {\n  cat <<\x27PY\x27\n"
 start = text.index(opener) + len(opener)
 end = text.index("\nPY\n", start)
 first_line_end = text.index("\n", start) + 1
