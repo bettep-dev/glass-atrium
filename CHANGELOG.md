@@ -369,7 +369,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its own status and times over the compile step's, so such a night read ok with
   a run length near zero. A second step with a stage that failed or could not
   start, or whose model calls failed, now reads as a warning instead of ok,
-  also when the failed stage left nothing in the night's report.
+  also when the failed stage left nothing in the night's report. A single stage
+  run by hand later that day (`--dedup-only`, for one) no longer stretches the
+  run length.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too

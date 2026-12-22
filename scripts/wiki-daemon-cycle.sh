@@ -339,6 +339,7 @@ if [[ "${DRY_RUN}" -eq 0 && -f "${PG_PUSH_PY}" ]] \
         CYCLE_DATE="${CYCLE_DATE}" \
         CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
         FAILED_STAGES="${FAILED_STAGES}" \
+        STAGE_MODE="${STAGE_MODE}" \
         "${PYTHON_BIN}" "${PG_PUSH_PY}" || pg_rc=$?
     printf '[wiki-daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
 else

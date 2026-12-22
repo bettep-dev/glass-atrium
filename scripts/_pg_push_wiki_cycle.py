@@ -10,7 +10,8 @@
 # wiki-daily-compile.sh, the first step of the same job, has usually written that
 # core.daemon_runs row already, with its own verdict. This push therefore MERGES into it
 # (helper op merge_daemon_run): the row keeps the worse of the two statuses and the first
-# start time, and ends when this step's stages are over.
+# start time, and ends when this step's stages are over. A run of one stage alone (env STAGE_MODE
+# other than full) redoes part of the step and leaves the end of a stored row as it is.
 #
 # Both writes go through the sibling _pg_dual_write_daemon.py (subprocess)
 # so retry / hook_failures / fail-loud-and-skip semantics are preserved
@@ -36,6 +37,7 @@ CYCLE_STARTED_AT = os.environ.get("CYCLE_STARTED_AT", "")
 # Space-separated stages that were asked for and failed or could not start; a stage left out by
 # the run's mode is not named.
 FAILED_STAGES = os.environ.get("FAILED_STAGES", "")
+STAGE_MODE = os.environ.get("STAGE_MODE", "full")
 # Sibling of this module — scripts/ is consumed in place from the store.
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_write_daemon.py")
 # The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
@@ -140,6 +142,7 @@ def main():
             "run_date": CYCLE_DATE,
             "started_at": CYCLE_STARTED_AT,
             "ended_at": ended_at,
+            "is_end_kept": STAGE_MODE != "full",
             "status": stats["status"],
             "deadlinks_count": stats["deadlinks_count"],
             "dedup_count": stats["dedup_count"],

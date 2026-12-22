@@ -333,6 +333,38 @@ def test_a_stage_that_was_asked_for_and_failed_makes_the_run_partial(
     assert _run_cycle_wrapper(pg_shim, store, mode)["status"] == expected
 
 
+@pytest.mark.parametrize(
+    ("mode", "is_end_moved"),
+    [
+        pytest.param("--full-cycle", True, id="whole second step"),
+        pytest.param("--cycle-only", False, id="cycle stage alone"),
+        pytest.param("--dedup-only", False, id="duplicate check alone"),
+        pytest.param("--deadlinks-only", False, id="link scan alone"),
+    ],
+)
+def test_only_the_whole_second_step_moves_the_end_of_a_stored_run(
+    pg_shim: dict[str, str], store: Path, mode: str, is_end_moved: bool
+):
+    _run_cycle_wrapper(pg_shim, store, "--full-cycle")
+    with closing(sqlite3.connect(pg_shim[stub.SQLITE_PATH_ENV])) as db:
+        db.execute("UPDATE daemon_runs SET ended_at = ?", (_COMPILE_ENDED_AT,))
+        db.commit()
+
+    row = _run_cycle_wrapper(pg_shim, store, mode)
+
+    assert (row["ended_at"] != _COMPILE_ENDED_AT) == is_end_moved
+
+
+def test_a_single_stage_run_with_no_stored_row_records_its_own_end(
+    pg_shim: dict[str, str], store: Path
+):
+    before = _utc_now()
+
+    row = _run_cycle_wrapper(pg_shim, store, "--deadlinks-only")
+
+    assert before <= row["ended_at"] <= _utc_now()
+
+
 # --- the second step's own status ------------------------------------------
 
 
