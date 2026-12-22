@@ -16,6 +16,9 @@ and run via subprocess on the SAME fixture file — sourcing the script is unsaf
 (it acquires a lock and runs the whole pipeline on load), so the awk literal is
 the parity surface. This guards against future divergence in either language.
 
+``source_url`` has a third reader, the raw-store write gate's address lookup
+(hooks/validate-pre-write-raw.sh); it is bound to both nightly readers here too.
+
 Mirrors the deleted scripts/test conventions (unittest, ``sys.path`` insertion).
 Run with either runner:
     uv run --with pytest pytest scripts/test/test_wiki_source_raw.py -v
@@ -26,13 +29,17 @@ CID: 2026-06-07T1550_srcraw-pytest_b9k5
 
 from __future__ import annotations
 
+import importlib.util
+import io
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from typing import ClassVar
+from unittest import mock
 
 # scripts/test/<this> → scripts/ holds wiki_daemon_cycle.py. The module guards
 # its entry point under ``if __name__ == "__main__"``, so import runs no cycle.
@@ -43,6 +50,7 @@ if str(_SCRIPTS_ROOT) not in sys.path:
 import wiki_daemon_cycle as wdc  # noqa: E402
 
 _COMPILE_SH = _SCRIPTS_ROOT / "wiki-daily-compile.sh"
+_RAW_GATE_SH = _SCRIPTS_ROOT.parent / "hooks" / "validate-pre-write-raw.sh"
 
 # nbsp (U+00A0) is the discriminator between ASCII ``[ \t]`` trim and ``.strip()``:
 # the ASCII-only trim leaves a surrounding nbsp in place, so a fixture carrying it
@@ -90,6 +98,34 @@ def _run_bash_extract(awk_program: str, fixture: Path) -> str:
     )
     out = result.stdout
     return out[:-1] if out.endswith("\n") else out
+
+
+def _load_gate_lookup() -> ModuleType:
+    """Load the raw-store write gate's address lookup (RAW_REPEAT_PY).
+
+    The program is lifted out of the hook verbatim. On an empty stdin it defines
+    its readers and exits before it lists a directory.
+    """
+    match = re.search(
+        r"^readonly RAW_REPEAT_PY='\n(.*?)^'$",
+        _RAW_GATE_SH.read_text(encoding="utf-8"),
+        re.DOTALL | re.MULTILINE,
+    )
+    if match is None:
+        raise AssertionError(f"RAW_REPEAT_PY not found in {_RAW_GATE_SH}")
+    with tempfile.TemporaryDirectory() as folder:
+        program = Path(folder) / "raw_gate_lookup.py"
+        program.write_text(match.group(1), encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(program.stem, program)
+        assert spec is not None and spec.loader is not None  # a .py path has both
+        lookup = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO())):
+            try:
+                spec.loader.exec_module(lookup)
+            except SystemExit as exc:
+                if exc.code:
+                    raise
+    return lookup
 
 
 class TestExtractSourceRaw(unittest.TestCase):
@@ -278,7 +314,7 @@ class TestDetectUnprocessedSourceRaw(unittest.TestCase):
 
 
 class TestBashPythonByteParity(unittest.TestCase):
-    """The bash and Python ``_extract_source_raw`` return byte-identical values.
+    """Readers of one frontmatter key in different languages return identical values.
 
     This is the load-bearing guard: the two detectors key membership on the
     extracted string, so any cross-language drift silently breaks the processed
@@ -323,6 +359,64 @@ class TestBashPythonByteParity(unittest.TestCase):
                     f"cross-language drift on {name!r}: "
                     f"python={python_value!r} bash={bash_value!r}",
                 )
+
+    def test_write_gate_and_both_scans_read_one_source_url(self) -> None:
+        # The write gate refuses a repeated address and the nightly scans report
+        # one: a header they read differently is a repeat only one of them sees.
+        # Every header stays inside the gate's own read bound.
+        url = b"https://example.com/page"
+        headers = {
+            "lf": (b"---\nsource_url: " + url + b"\n---\n", url),
+            "crlf": (b"---\r\nsource_url: " + url + b"\r\n---\r\n", url),
+            "stray cr in the value": (
+                b"---\nsource_url: https://example.com/pa\rge\n---\n",
+                url,
+            ),
+            "space and tab around the value": (
+                b"---\nsource_url:\t " + url + b" \t\n---\n",
+                url,
+            ),
+            "no space after the key": (b"---\nsource_url:" + url + b"\n---\n", url),
+            "nbsp around the value": (
+                b"---\nsource_url: \xc2\xa0" + url + b"\xc2\xa0\n---\n",
+                b"\xc2\xa0" + url + b"\xc2\xa0",
+            ),
+            "space and tab after the delimiter": (
+                b"--- \t\nsource_url: " + url + b"\n---\n",
+                url,
+            ),
+            "text before the block": (
+                b"title: t\n---\nsource_url: " + url + b"\n---\n",
+                url,
+            ),
+            "last line without a line break": (b"---\nsource_url: " + url, url),
+            "first of several": (
+                b"---\nsource_url: "
+                + url
+                + b"\nsource_url: https://example.com/other\n---\n",
+                url,
+            ),
+            "indented key": (b"---\n source_url: " + url + b"\n---\n", b""),
+            "key after the block": (
+                b"---\ntitle: t\n---\nsource_url: " + url + b"\n",
+                b"",
+            ),
+            "no block": (b"source_url: " + url + b"\n", b""),
+            "empty value": (b"---\nsource_url:\n---\n", b""),
+        }
+        lookup = _load_gate_lookup()
+        awk_program = _extract_bash_awk_program("_extract_source_url")
+        for name, (content, address) in headers.items():
+            with self.subTest(header=name):
+                self.assertLess(len(content), lookup.HEAD)
+                fixture = _write_fixture(content)
+                self._fixtures.append(fixture)
+                readings = {
+                    "write gate": lookup.stored(content).decode(),
+                    "bash scan": _run_bash_extract(awk_program, fixture),
+                    "python scan": wdc._extract_source_url(fixture),
+                }
+                self.assertEqual(readings, dict.fromkeys(readings, address.decode()))
 
 
 if __name__ == "__main__":
