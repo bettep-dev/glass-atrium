@@ -2062,23 +2062,24 @@ function LedgerPlainRowsI({ rows }) {
 	}
 	return (
 		<ul className="mt-stack i-plain-rows gap-x-label gap-y-stack">
-			{rows.map((r) => (
-				<li key={r.id} className="fs-body">
-					<span
-						className="text-ink truncate min-w-0"
-						title={patternNameI(r.pattern_signature, r.agent)}
-					>
-						{truncateI(patternNameI(r.pattern_signature, r.agent), 120)}
-					</span>
-					<AgentName name={r.agent} className="text-dim whitespace-nowrap" />
-					<span className="fs-meta text-faint shrink-0 tnum">
-						{formatDateFullI(r.discovered_date)}
-					</span>
-					{getHeldRowNotesI(r).map((note) => (
-						<span key={note} className="i-row-note fs-meta text-dim">{note}</span>
-					))}
-				</li>
-			))}
+			{rows.map((r) => {
+				const note = getHeldRowNoteI(r);
+				return (
+					<li key={r.id} className="fs-body">
+						<span
+							className="text-ink truncate min-w-0"
+							title={patternNameI(r.pattern_signature, r.agent)}
+						>
+							{truncateI(patternNameI(r.pattern_signature, r.agent), 120)}
+						</span>
+						<AgentName name={r.agent} className="text-dim whitespace-nowrap" />
+						<span className="fs-meta text-faint shrink-0 tnum">
+							{formatDateFullI(r.discovered_date)}
+						</span>
+						{note && <span className="i-row-note fs-meta text-dim">{note}</span>}
+					</li>
+				);
+			})}
 		</ul>
 	);
 }
@@ -2086,20 +2087,13 @@ function LedgerPlainRowsI({ rows }) {
 // Cause key of a closed row whose cap record a later reason was stamped over (server: APPLY_CAP_OVERWRITTEN_CAUSE).
 const CAP_OVERWRITTEN_CAUSE_I = "repeat-apply-cap-overwritten";
 
-// What a held row says under its name: an overwritten cap's own history and open decision. Any other row gets no line.
-function getHeldRowNotesI(row) {
-	const notes = [];
+// What one overwritten cap row adds to its cause's hint: the applied-fix count and the later rule's name. Any other row: null.
+function getHeldRowNoteI(row) {
 	const record = row.cap_record;
-	if (row.cause === CAP_OVERWRITTEN_CAUSE_I && record) {
-		const applied = Number(record.applied_proposals);
-		const later = record.overwritten_by
-			? `A later rule (${record.overwritten_by}) stamped its own reason over the cap's.`
-			: "A later reason was stamped over the cap's.";
-		notes.push(
-			`The repeat-apply cap closed it after ${formatIntI(applied)} applied ${applied === 1 ? "fix" : "fixes"}. ${later} The owner decides whether the cap still holds.`,
-		);
-	}
-	return notes;
+	if (row.cause !== CAP_OVERWRITTEN_CAUSE_I || !record) return null;
+	const applied = Number(record.applied_proposals);
+	const closed = `Closed by the cap after ${formatIntI(applied)} applied ${applied === 1 ? "fix" : "fixes"}`;
+	return record.overwritten_by ? `${closed} · later rule: ${record.overwritten_by}` : closed;
 }
 
 // Ledger section header — <Name> · <window> (<count>); no number stands without its own population (period).
