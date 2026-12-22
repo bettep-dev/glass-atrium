@@ -453,6 +453,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
   taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+- A session resumed after a restart is now told which of its teammates were
+  cut. In-process teammates end with the session process and no notice is sent
+  for them, so on a resume start the session context names this session's
+  teammates whose transcript ends on an open tool call (at most eight, newest
+  first, each as one bounded token, with a count of the rest) and says to
+  check, message or respawn each. A fresh start prints nothing. A name stays
+  listed when a successor already runs, which a transcript cannot show
+  (`hooks/inject-session-context.sh`, `hooks/lib/cut_teammates.py`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard.
