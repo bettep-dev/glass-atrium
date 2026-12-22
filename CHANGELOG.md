@@ -453,6 +453,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `workflow-gate-fired.log` as `verdict=unevaluated`. It was recorded as
   `verdict=pass`, and so counted as a compliant firing; the compliance rate now
   leaves such a row out (`hooks/compliance_telemetry.py`).
+- The raw-store write gate blocks a write whose `source_url` another stored raw
+  file already holds (`SCOPE-013`) and names that file, so one web address is no
+  longer saved under a second file name. Two addresses are the same when the
+  nightly collision scan reads them as the same: space, tab and CR around the
+  value are ignored and nothing else is folded. A re-save of a file under the
+  address it already holds still passes, and the researcher's step before
+  saving now searches the stored addresses as well as the file names
+  (`hooks/validate-pre-write-raw.sh`,
+  `agents/glass-atrium-intel-researcher.md`).
 - A helper pass of the workflow gate that runs longer than 20 seconds is ended
   by its own timer, and the gate says which pass was not evaluated
   (`WFG-VERDICT-FAILOPEN … passed its 20s time limit`, or `WFG-HELPER-TIMEOUT`
@@ -483,6 +492,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
   `context.extra_arguments`.
+- The nightly wiki job's duplicate check logs in again. The job's second
+  step, `wiki-daemon-cycle.sh`, never loaded the headless login token, so its
+  model calls fell back to the stored desktop login and failed once that had
+  expired; a failed call used up the night's call limit and showed nowhere.
+  The step now loads the token as the compile step does and hands it to the
+  duplicate check alone. A failed call is counted by error class in the report
+  (`dedup_proposals.llm_errors` and `errors`), makes the run read as a warning
+  and leaves its pair for the next night; a call that cannot log in ends that
+  night's calls. The step no longer asks the model for a compile proposal for
+  each raw source without a note, which no stage read: its report keeps
+  `true_backlog` and the index sync result and drops `compilations`,
+  `raw_processed` and `cost_guard`.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under
@@ -504,6 +525,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   raw to the backlog and drops the kept body. A note whose documentation
   example reads like a credential used to have no way in: deleting its line
   only compiled the raw again, and the same example matched again.
+- The stall warning no longer names an agent that a message has just woken:
+  its last activity is the later of its last tool call and its last start or
+  resume. It used to be the last tool call alone, so a resumed agent was
+  listed until its next tool call.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
@@ -517,6 +542,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   not run looked the same as one that passed.
 - The Outcomes screen's current window, prior window and heatmap now follow the
   bucket-timezone day, so they agree with Cost and Agents near midnight.
+- The outcome recorder no longer marks normal work as `scope-excess` in two
+  cases. A `[SCOPE] files=` value that holds no path list (prose such as "the
+  file list of the plan") is not compared: its words used to be read as
+  paths, so every authored file was flagged. The skip leaves a
+  `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
+  project memory directory and a file under a system temp directory are
+  hand-off files and are not flagged; settings and hook files, other memory
+  files and other working trees still are. The scope-drift advisory and the
+  deep-review count read the same parser, so they skip such a value too.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the

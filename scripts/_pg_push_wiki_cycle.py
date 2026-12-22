@@ -36,9 +36,6 @@ HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_writ
 # The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
 # cycle wrapper resolved (the install's pinned environment, else python3).
 _PYTHON = sys.executable or "python3"
-# The haiku_status values of a compilation whose model call did not fail: it completed, or the
-# operator switched the calls off (--skip-haiku, --dry-run). Every other value is a failed call.
-_MODEL_CALL_NOT_FAILED = ("ok", "skipped:dry-run")
 
 
 def _is_index_sync_incomplete(result):
@@ -53,11 +50,11 @@ def _is_index_sync_incomplete(result):
     return not (mode == "real" and result.get("exit_code") == 0)
 
 
-def _has_failed_model_call(compilations):
-    return any(
-        isinstance(c, dict) and c.get("haiku_status") not in _MODEL_CALL_NOT_FAILED
-        for c in compilations
-    )
+def _has_failed_model_call(dedup):
+    """True when the duplicate check, the one stage of this step that calls the model, counted a
+    failed call: dedup_proposals.llm_errors, error class → count. A report without the stage, and
+    calls the operator switched off (--skip-llm, --dry-run), count none."""
+    return isinstance(dedup, dict) and bool(dedup.get("llm_errors"))
 
 
 def _aggregate(payload):
@@ -74,33 +71,23 @@ def _aggregate(payload):
         dedup_count = len(_dp)
     else:
         dedup_count = 0
-    compilations = payload.get("compilations") or []
-    total_ms = 0
-    saw_ms = False
-    for c in compilations:
-        if isinstance(c, dict) and "elapsed_ms" in c:
-            try:
-                total_ms += int(c["elapsed_ms"])
-                saw_ms = True
-            except (TypeError, ValueError):
-                pass
-    compile_ms = total_ms if saw_ms else None
     # This step's own verdict; the compile step's is merged in by the database. A stage that
     # could not do its work makes the step partial: a dead-link error, an index sync that did
     # not complete, a model call that failed.
     is_degraded = (
         bool(payload.get("deadlink_errors"))
         or _is_index_sync_incomplete(payload.get("force_index_result"))
-        or _has_failed_model_call(compilations)
+        or _has_failed_model_call(_dp)
     )
     status = "partial" if is_degraded else "ok"
     # true_backlog is not aggregated here — it reaches PG via the verbatim JSONB
     # payload (core.daemon_run_payload.payload->'true_backlog'), the monitor's
-    # read path; core.daemon_runs has no column for it.
+    # read path; core.daemon_runs has no column for it. compile_ms is not named
+    # either: this step compiles nothing, and a column the merge does not name
+    # keeps what the compile step stored.
     return {
         "deadlinks_count": deadlinks_count,
         "dedup_count": dedup_count,
-        "compile_ms": compile_ms,
         "status": status,
     }
 
@@ -159,7 +146,6 @@ def main():
             "status": stats["status"],
             "deadlinks_count": stats["deadlinks_count"],
             "dedup_count": stats["dedup_count"],
-            "compile_ms": stats["compile_ms"],
         },
     }
     payload_env = {

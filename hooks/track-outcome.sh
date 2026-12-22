@@ -2588,6 +2588,8 @@ fi
 # files: field, metric_pass=true and result done|done_with_concerns — an excess row outside that
 # shape is compared on files: alone.
 # A delegation with no declaration skips the comparison entirely (fail-open, older delegations).
+# So does a declaration whose files= value holds no path list (prose, shorthand): its words are not
+# paths. That skip leaves a scope-decl-unusable line on stderr and no flag — the wording is the parent's.
 # The emit row carries record 0's `[SCOPE]`-bearing lines `\x1f`-joined; the declaration among them
 # is chosen by the same shared selector the drift advisory and the verification gate use.
 # A selector status 2 (lines present, declaration unread) flags the row as scope-decl-unread and skips
@@ -2607,6 +2609,10 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
     || SCOPE_DECL_STATUS=$?
   SCOPE_ALLOWED=""
   [[ "${SCOPE_DECL_STATUS}" -eq 0 ]] && SCOPE_ALLOWED="$(scope_decl_files "${SCOPE_DECL}")"
+  if [[ -n "${SCOPE_DECL}" && -z "${SCOPE_ALLOWED}" ]]; then
+    (printf '[outcome-record] scope-decl-unusable: [SCOPE] files= holds no path list, scope-excess comparison skipped, agent=%s\n' \
+      "${AGENT_TYPE}") >&2 || true
+  fi
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
@@ -2623,11 +2629,12 @@ $(printf '%s' "${FILES}" | tr ',' '\n')"
       _scope_path="$(printf '%s' "${_scope_path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
       [[ -n "${_scope_path}" ]] || continue
       # shellcheck disable=SC2310
-      #   Four exemption predicates, each called for its exit status.
+      #   Five exemption predicates, each called for its exit status.
       match_file_against_allowed "${_scope_path}" "${SCOPE_ALLOWED}" && continue
       _cbg_path_is_tool_artifact "${_scope_path}" && continue
       scope_path_is_test_sibling "${_scope_path}" "${SCOPE_ALLOWED}" && continue
       scope_concerns_exempts_path "${_scope_path}" "${CONCERNS}" && continue
+      scope_path_is_handoff_file "${_scope_path}" && continue
       SCOPE_EXCESS_FOUND=1
       break
     done <<<"${SCOPE_CANDIDATES}"

@@ -137,11 +137,9 @@ def _make_report(**overrides: object) -> dict:
     report: dict = {
         "cycle_date": _RUN_DATE,
         "generated_at": _REPORT_GENERATED_AT,
-        "raw_processed": 0,
         "true_backlog": 0,
-        "compilations": [],
         "force_index_result": {"mode": "real", "exit_code": 0, "duration_sec": 1.5},
-        "dedup_proposals": {"proposals": [], "errors": []},
+        "dedup_proposals": {"proposals": [], "errors": [], "llm_errors": {}},
         "deadlink_fixes": [],
         "deadlink_dryrun": [],
         "deadlink_errors": [],
@@ -254,16 +252,16 @@ def test_a_second_step_with_no_compile_row_writes_its_own(
 # --- the second step's own status ------------------------------------------
 
 
-def _compilation(haiku_status: str) -> dict:
-    return {"raw_path": "raw/fixture.md", "haiku_status": haiku_status, "elapsed_ms": 10}
-
-
 def _sync(mode: str, exit_code: int) -> dict:
     return {"force_index_result": {"mode": mode, "exit_code": exit_code}}
 
 
-def _calls(*haiku_statuses: str) -> dict:
-    return {"compilations": [_compilation(status) for status in haiku_statuses]}
+def _dedup(**fields: object) -> dict:
+    """The duplicate check's part of the report; llm_errors is its failed calls by error class."""
+    return {"dedup_proposals": {"proposals": [], "errors": [], **fields}}
+
+
+_CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-verified (drain next cycle)"
 
 
 @pytest.mark.parametrize(
@@ -276,17 +274,20 @@ def _calls(*haiku_statuses: str) -> dict:
         pytest.param(_sync("real", -1), "partial", id="index sync timed out"),
         pytest.param(_sync("dry-run", -1), "ok", id="index sync switched off by the operator"),
         pytest.param({"force_index_result": None}, "ok", id="no index sync in this report"),
-        pytest.param(_calls("ok", "error:haiku-exit-1"), "partial", id="model call failed"),
-        pytest.param(_calls("skipped:quota-limit"), "partial", id="model call at the usage limit"),
+        pytest.param(_dedup(llm_errors={"haiku-exit-1": 2}), "partial", id="model call failed"),
+        pytest.param(_dedup(llm_errors={"auth": 1}), "partial", id="model call could not log in"),
         pytest.param(
-            _calls("skipped:budget-too-low"), "partial", id="model call at the local budget"
+            _dedup(llm_errors={}, errors=[_CALL_LIMIT_NOTICE], not_verified=3),
+            "ok",
+            id="pairs past the call limit, no failed call",
         ),
+        pytest.param(_dedup(), "ok", id="duplicate check with no failed-call count"),
+        pytest.param({"dedup_proposals": None}, "ok", id="no duplicate check in this report"),
         pytest.param(
-            {"compilations": [{"raw_path": "raw/fixture.md"}]},
-            "partial",
-            id="model call with no recorded outcome",
+            {"compilations": [{"raw_path": "raw/fixture.md", "haiku_status": "error:fixture"}]},
+            "ok",
+            id="a field no stage writes any more is not read",
         ),
-        pytest.param(_calls("ok", "skipped:dry-run"), "ok", id="model calls done or switched off"),
     ],
 )
 def test_the_second_step_status_for_one_report(overrides: dict, expected: str):
