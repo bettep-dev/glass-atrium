@@ -981,7 +981,6 @@ if [[ -z "${SUBAGENT_BUDGET_METER_OFF}" ]]; then
   if [[ -z "${METER_MAX_TURNS}" ]]; then
     printf '[inject-scope-rules] maxTurns un-derivable for budget meter (agent=%s)\n' "${AGENT_TYPE}" >&2
   elif [[ "$((10#${METER_MAX_TURNS}))" -lt "${METER_MIN_MAX_TURNS}" ]]; then
-    # below the floor → the charter-exempt agent, no meter
     printf '[inject-scope-rules] maxTurns %s below meter floor %d; meter skipped (agent=%s)\n' "${METER_MAX_TURNS}" "${METER_MIN_MAX_TURNS}" "${AGENT_TYPE}" >&2
   else
     METER_BLOCK="$(build_meter_block "${METER_MAX_TURNS}")"

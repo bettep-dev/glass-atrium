@@ -174,8 +174,7 @@ set_tool_turn() {
 }
 
 # <session id> → wait_reason: the wait command while nothing polls the monitor for this Claude process
-# (queue_get_poller) and this process was not told to start a wait within QUEUE_NUDGE_INTERVAL_MIN — a wait that claims
-# something drops the stamp (queue_delete_nudge_stamp), one that fails keeps it — in two cases:
+# (queue_get_poller) and no stamp of this process younger than QUEUE_NUDGE_INTERVAL_MIN stands, in two cases:
 # - an item of this session awaits the owner and a wait would carry it — any session; a newer item is named at once
 # - the session is a background job, which no listener serves (get_session_kind) — whatever it posted, with no
 #   monitor call of its own

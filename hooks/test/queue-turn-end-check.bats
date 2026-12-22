@@ -5,7 +5,7 @@
 # wait command while an item of this session awaits the owner, no wait or listener of this Claude process runs and
 # none of its listeners ever started, or both in one block — never twice for the same items, never with item text,
 # and never when it cannot decide. A background job session, which no listener serves, is asked for the wait with
-# nothing awaiting too, once per nudge interval; no other session kind is.
+# nothing awaiting too, once per nudge interval or again after a wait that delivered; no other session kind is.
 #
 # Run via: bats hooks/test/queue-turn-end-check.bats
 # Requires: bats, bash 3.2+, jq, curl, python3
