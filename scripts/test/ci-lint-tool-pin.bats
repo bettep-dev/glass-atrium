@@ -232,6 +232,9 @@ _get_shellcheck_pin() {
   printf '#!/usr/bin/env bash\necho harbor\n' >"${repo}/meadow.sh"
   git -C "${repo}" init -q
   git -C "${repo}" add -- meadow.sh
+  # xargs ends the step, and its status for a failed command differs by build: GNU 123, BSD 1.
+  local finding_status=0
+  printf 'meadow.sh\0' | xargs -0 false || finding_status=$?
   local name lint_exit want_status
   while IFS='|' read -r name lint_exit want_status; do
     : >"${calls}"
@@ -253,8 +256,8 @@ _get_shellcheck_pin() {
       cat "${calls}"
       return 1
     }
-  done <<'EOF'
+  done <<EOF
 a clean file passes|0|0
-a finding fails the step (xargs exits 123)|1|123
+a finding fails the step with the status xargs gives a failed command|1|${finding_status}
 EOF
 }
