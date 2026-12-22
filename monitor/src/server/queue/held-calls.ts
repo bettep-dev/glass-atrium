@@ -50,14 +50,19 @@ type CallAgent = Pick<HeldCall, "sessionId" | "agentId">;
 interface StoredCall {
   readonly call: HeldCall;
   readonly nonceHash: Buffer;
-  readonly askedAt: Date;
+  /** On the store's elapsed clock. */
+  readonly askedMs: number;
 }
 
 /** In-memory store, at most one call per agent: its newest. Every access first removes the calls whose hook stopped asking. */
 export class HeldCallRepository {
   private readonly stored = new Map<string, StoredCall>();
 
-  constructor(private readonly now: () => Date = () => new Date()) {}
+  /** @param elapsedMs - measures the lapse; unlike the wall clock nobody can set it → a time change neither drops nor keeps a call */
+  constructor(
+    private readonly now: () => Date = () => new Date(),
+    private readonly elapsedMs: () => number = () => performance.now(),
+  ) {}
 
   /**
    * Holds one call, its session and agent read from the bytes themselves.
@@ -76,9 +81,9 @@ export class HeldCallRepository {
     this.assertCapacity(agent.sessionId, bytes.length);
     const id = randomUUID();
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
-    const openedAt = this.now();
     // new Uint8Array copies, where Buffer's own slice would share the sender's memory
-    this.stored.set(id, { call: { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt }, nonceHash: getHash(nonce), askedAt: openedAt });
+    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now() };
+    this.stored.set(id, { call, nonceHash: getHash(nonce), askedMs: this.elapsedMs() });
     return { id, nonce };
   }
 
@@ -88,7 +93,7 @@ export class HeldCallRepository {
     const stored = this.stored.get(id);
     // equal-length hashes → timingSafeEqual never throws
     if (stored === undefined || !timingSafeEqual(getHash(nonce), stored.nonceHash)) return false;
-    this.stored.set(id, { ...stored, askedAt: this.now() });
+    this.stored.set(id, { ...stored, askedMs: this.elapsedMs() });
     return true;
   }
 
@@ -98,11 +103,12 @@ export class HeldCallRepository {
     return structuredClone(this.stored.get(id)?.call ?? null);
   }
 
-  /** Removes every call whose hook has not asked for LAPSE_MS at `now` → how many. */
-  deleteLapsed(now: Date = this.now()): number {
+  /** Removes every call whose hook has not asked for LAPSE_MS → how many. */
+  deleteLapsed(): number {
+    const nowMs = this.elapsedMs();
     let removed = 0;
-    for (const [id, { askedAt }] of this.stored) {
-      if (now.getTime() - askedAt.getTime() < HELD_CALL_LIMIT.LAPSE_MS) continue;
+    for (const [id, { askedMs }] of this.stored) {
+      if (nowMs - askedMs < HELD_CALL_LIMIT.LAPSE_MS) continue;
       this.stored.delete(id);
       removed += 1;
     }

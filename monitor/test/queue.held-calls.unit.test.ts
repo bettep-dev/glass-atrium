@@ -20,10 +20,11 @@ const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string }>
 const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 function createStore() {
-  const clock = { at: new Date("2026-11-25T05:56:12.345Z") };
-  const store = new HeldCallRepository(() => clock.at);
+  const clock = { at: new Date("2026-11-25T05:56:12.345Z"), elapsedMs: 0 };
+  const store = new HeldCallRepository(() => clock.at, () => clock.elapsedMs);
   const advance = (ms: number) => {
     clock.at = new Date(clock.at.getTime() + ms);
+    clock.elapsedMs += ms;
   };
   return { store, clock, advance };
 }
@@ -248,13 +249,33 @@ describe("lapse", () => {
     assert.equal(store.find(id), null);
   });
 
+  const rows = [
+    { name: "back", offsetMs: -3_600_000 },
+    { name: "forward", offsetMs: 3_600_000 },
+  ];
+  for (const row of rows) {
+    test(`with the wall clock set ${row.name} by an hour a call lapses neither sooner nor later`, () => {
+      const { store, clock, advance } = createStore();
+      const { id } = open(store, buildEvent());
+
+      clock.at = new Date(clock.at.getTime() + row.offsetMs);
+
+      advance(LAPSE_MS - 1);
+      assert.notEqual(store.find(id), null, "gone before its time");
+      advance(1);
+      assert.equal(store.find(id), null, "held past its time");
+    });
+  }
+
   test("a sweep removes the lapsed calls alone and counts them", () => {
-    const { store, clock, advance } = createStore();
+    const { store, advance } = createStore();
     open(store, buildEvent());
     advance(1);
     const later = open(store, buildEvent({ agent_id: "a7c3e9f1d2b4c6e8" }));
 
-    assert.equal(store.deleteLapsed(new Date(clock.at.getTime() + LAPSE_MS - 1)), 1);
+    advance(LAPSE_MS - 1);
+
+    assert.equal(store.deleteLapsed(), 1);
     assert.notEqual(store.find(later.id), null);
   });
 });
