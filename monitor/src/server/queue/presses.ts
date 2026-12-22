@@ -8,7 +8,7 @@ import { QueueRequestError } from "./errors.js";
 
 const NONCE_HASH_INDEX = "queue_presses_nonce_hash_key";
 
-/** `nonceHash` = SHA-256 of the held call's one-time value, never the value; `deviceId` is null on this Mac's own door only. */
+/** What each field holds: schema.prisma → QueuePress. */
 export type Press = Omit<QueuePress, "id" | "pressedAt">;
 
 /**
@@ -23,9 +23,4 @@ export async function createPress({ nonceHash, pressed, door, deviceId }: Press)
     if (!isUniqueViolationOn(error, NONCE_HASH_INDEX)) throw error;
     throw new QueueRequestError(409, "held_call_pressed", "this held call was already answered");
   }
-}
-
-/** The press on the call with this one-time value's hash, or null. */
-export function findPress(nonceHash: Press["nonceHash"]): Promise<QueuePress | null> {
-  return getPrisma().queuePress.findUnique({ where: { nonceHash } });
 }

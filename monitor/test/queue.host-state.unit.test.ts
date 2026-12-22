@@ -228,7 +228,7 @@ describe("what a listing says of one waiting agent", () => {
     });
   }
 
-  // an agent's dialog may open only after its report → until then the host lists the session at work
+  // why no end: host-state.ts → getWaitVerdict
   const confirmedOnly: Array<{ name: string; agentId: string }> = [
     { name: "an interactive session's subagent", agentId: AGENT.subagent },
     { name: "an interactive session's teammate", agentId: AGENT.teammate },

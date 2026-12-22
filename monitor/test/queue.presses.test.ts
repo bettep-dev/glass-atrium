@@ -1,4 +1,4 @@
-// Press record (monitor.queue_presses): the write and the read, the database's own guards, and the migration's round trip.
+// Press record (monitor.queue_presses): the write, the database's own guards, and the migration's round trip.
 // The write commits by contract and the table refuses a DELETE → rows of the write cases stay in the test database, each
 // under a fresh random hash; every other case rolls back.
 
@@ -13,7 +13,7 @@ import "dotenv/config";
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { createPress, findPress, type Press } from "../src/server/queue/presses.js";
+import { createPress, type Press } from "../src/server/queue/presses.js";
 
 /** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
 class Rollback extends Error {}
@@ -43,6 +43,8 @@ function buildPress(fields: Partial<Press> = {}): Press {
   return { nonceHash: buildNonceHash(), pressed: "deny", door: "local", deviceId: null, ...fields };
 }
 
+const findStored = (nonceHash: Press["nonceHash"]) => getPrisma().queuePress.findUnique({ where: { nonceHash } });
+
 /** The backend waiting for the locked press table; pg_locks is read live, where pg_stat_activity stays frozen for a whole transaction. */
 async function getBlockedPid(tx: Prisma.TransactionClient): Promise<number> {
   const deadline = Date.now() + BLOCKED_WAIT_MS;
@@ -68,7 +70,7 @@ describe("writing a press", () => {
 
       await createPress(press);
 
-      const stored = await findPress(press.nonceHash);
+      const stored = await findStored(press.nonceHash);
       assert.ok(stored !== null, "the returned write left no row");
       const { id, pressedAt, ...facts } = stored;
       assert.deepEqual(facts, press);
@@ -89,7 +91,7 @@ describe("writing a press", () => {
     assert.ok(refusal instanceof QueueRequestError, `expected a QueueRequestError, got ${String(refusal)}`);
     assert.deepEqual([refusal.statusCode, refusal.code], [409, "held_call_pressed"]);
     const recorded = presses[outcomes.findIndex((outcome) => outcome.status === "fulfilled")];
-    assert.equal((await findPress(nonceHash))?.door, recorded?.door);
+    assert.equal((await findStored(nonceHash))?.door, recorded?.door);
   });
 
   test("a press whose connection dies during the write is an error and leaves no row", async () => {
@@ -104,12 +106,8 @@ describe("writing a press", () => {
 
     const [outcome] = (await write) ?? [];
     assert.equal(outcome?.status, "rejected");
-    assert.equal(await findPress(press.nonceHash), null);
+    assert.equal(await findStored(press.nonceHash), null);
   });
-});
-
-test("a call nobody pressed has no press", async () => {
-  assert.equal(await findPress(buildNonceHash()), null);
 });
 
 describe("append-only trigger", () => {
