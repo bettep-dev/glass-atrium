@@ -1,16 +1,16 @@
 // Host session state: the bounded `claude agents --json` read, its unreadable result, the measured row shapes, the
-// single-flight read beside the sweep, and what one listing says of one waiting agent.
+// single-flight read beside the sweep, and what one listing says of one waiting agent and of one held call.
 // Runner: npx tsx --test test/queue.host-state.unit.test.ts (no database, no real claude: each case runs its own script)
 
 import test, { after, describe } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { logger } from "../src/server/logger.js";
-import { type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, type PromptWait, getWaitVerdict, isAtPrompt, readHostListing } from "../src/server/queue/host-state.js";
+import { type HeldWait, type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, type PromptWait, getHeldWaitVerdict, getWaitVerdict, isAtPrompt, readHostListing } from "../src/server/queue/host-state.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const WORK_DIR_PREFIX = "queue-host-state-";
@@ -41,11 +41,15 @@ function writeListing(rows: unknown): string {
   return writeClaude(`cat <<'JSON'\n${JSON.stringify(rows)}\nJSON`);
 }
 
-function getSessionsOrFail(listing: HostListing) {
+type ReadListing = Extract<HostListing, { verdict: "read" }>;
+
+function getReadOrFail(listing: HostListing): ReadListing {
   assert.equal(listing.verdict, "read");
   // the assertion above narrows at run time only
-  return (listing as Extract<HostListing, { verdict: "read" }>).sessions;
+  return listing as ReadListing;
 }
+
+const getSessionsOrFail = (listing: HostListing) => getReadOrFail(listing).sessions;
 
 function isRunning(pid: number): boolean {
   try {
@@ -94,6 +98,18 @@ describe("reading the listing", () => {
     const sessions = getSessionsOrFail(await readHostListing(writeListing([{ kind: "background" }, null, { ...TERMINAL, status: 7 }, { ...JOB, status: "busy" }]), null));
     assert.deepEqual([...sessions.keys()], [SESSION.job]);
   });
+
+  const completeness: Array<{ name: string; rows: unknown[]; isComplete: boolean }> = [
+    { name: "a listing whose every row is read is complete", rows: [{ ...JOB, status: "busy" }, { ...TERMINAL, status: "idle" }], isComplete: true },
+    { name: "an empty listing is complete", rows: [], isComplete: true },
+    { name: "a row in another shape leaves the listing incomplete", rows: [{ ...JOB, status: "busy" }, { ...TERMINAL, status: 7 }], isComplete: false },
+    { name: "a session listed twice leaves the listing incomplete", rows: [{ ...JOB, status: "waiting", waitingFor: "permission prompt" }, { ...JOB, status: "busy" }], isComplete: false },
+  ];
+  for (const { name, rows, isComplete } of completeness) {
+    test(name, async () => {
+      assert.equal(getReadOrFail(await readHostListing(writeListing(rows), null)).isComplete, isComplete);
+    });
+  }
 
   test("the call carries the fixed arguments, the profile's config dir and no other setting of the monitor", async () => {
     const seenPath = path.join(WORK_DIR, "seen");
@@ -178,6 +194,36 @@ describe("the read beside the sweep", () => {
     await reader.stop();
   });
 
+  test("two providers of the process run one call at a time, and the start of the later one is told as after the earlier one's end", async () => {
+    const logPath = path.join(WORK_DIR, "two-providers");
+    const claudePath = writeClaude(`echo start >> '${logPath}'; sleep 0.1; echo end >> '${logPath}'; echo '[]'`);
+    const readers = [new HostStateProvider(claudePath), new HostStateProvider(claudePath)];
+    const askedMs = performance.now();
+    const listings = await Promise.all(readers.map((reader) => new Promise<HostListings>((resolve) => void reader.start([null], async (read) => resolve(read)))));
+    assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), ["start", "end", "start", "end"]);
+    const [first, second] = listings.map((read) => getReadOrFail(read.get(null) ?? { verdict: "unreadable" }).startedMs);
+    assert.ok(first !== undefined && second !== undefined && first >= askedMs && second - first >= 100, `started at ${first} and ${second}`);
+    await Promise.all(readers.map((reader) => reader.stop()));
+  });
+
+  test("stop ends a read that waits for another provider's call, and that call runs on", async () => {
+    const busyReader = new HostStateProvider(writeClaude("sleep 1; echo '[]'"));
+    const busyRead = new Promise<HostListings>((resolve) => void busyReader.start([null], async (read) => resolve(read)));
+    const startedPath = path.join(WORK_DIR, "never-started");
+    const waitingReader = new HostStateProvider(writeClaude(`echo 1 > '${startedPath}'; echo '[]'`));
+    let isBusyOver = false;
+    void busyRead.then(() => { isBusyOver = true; });
+    waitingReader.start([null], async () => assert.fail("a stopped read handed out a result"));
+
+    await waitingReader.stop();
+
+    assert.equal(isBusyOver, false, "stop waited for the other provider's call");
+    assert.equal((await busyRead).get(null)?.verdict, "read");
+    await delay(50);
+    assert.equal(existsSync(startedPath), false, "the stopped read still started its call");
+    await busyReader.stop();
+  });
+
   test("a failure in the work on a result is logged and leaves the next read free", async (t) => {
     const logged = t.mock.method(logger, "error", () => undefined);
     const reader = new HostStateProvider(writeListing([]));
@@ -206,6 +252,8 @@ describe("what a listing says of one waiting agent", () => {
   const buildListing = (kind: string, status: string | null, waitingFor = status === "waiting" ? "permission prompt" : null): HostListing => ({
     verdict: "read",
     startedAt: readAt,
+    startedMs: 0,
+    isComplete: true,
     sessions: new Map([[SESSION.job, { kind, status, waitingFor }]]),
   });
   const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, isAlone: true, ...overrides });
@@ -272,14 +320,14 @@ describe("what a listing says of one waiting agent", () => {
 
   test("a session is at a prompt only while it waits for one of the host's prompt words, never for another open dialog", () => {
     const isListedAtPrompt = (status: string, waitingFor: string | null): boolean =>
-      isAtPrompt({ verdict: "read", startedAt: readAt, sessions: new Map([[SESSION.job, { kind: "background", status, waitingFor }]]) }, SESSION.job);
+      isAtPrompt({ verdict: "read", startedAt: readAt, startedMs: 0, isComplete: true, sessions: new Map([[SESSION.job, { kind: "background", status, waitingFor }]]) }, SESSION.job);
     assert.deepEqual(["permission prompt", "input needed", "sandbox request", "dialog open", null].map((words) => isListedAtPrompt("waiting", words)), [true, true, true, false, false]);
     assert.deepEqual([isListedAtPrompt("busy", "permission prompt"), isAtPrompt({ verdict: "unreadable" }, SESSION.job)], [false, false]);
   });
 
   const silent: Array<{ name: string; listing: HostListing }> = [
     { name: "an unreadable listing", listing: { verdict: "unreadable" } },
-    { name: "a listing without the session", listing: { verdict: "read", startedAt: readAt, sessions: new Map() } },
+    { name: "a listing without the session", listing: { verdict: "read", startedAt: readAt, startedMs: 0, isComplete: true, sessions: new Map() } },
     { name: "a session with no status", listing: buildListing("background", null) },
     { name: "a status the host never showed before", listing: buildListing("background", "shell") },
     { name: "a session waiting at an open menu", listing: buildListing("background", "waiting", "dialog open") },
@@ -297,4 +345,61 @@ describe("what a listing says of one waiting agent", () => {
     assert.equal(getWaitVerdict(listing, at(LISTING_LIMIT.LAG_MS - 1)), "unconfirmed");
     assert.equal(getWaitVerdict(listing, at(LISTING_LIMIT.LAG_MS)), "over");
   });
+});
+
+describe("what a listing says of one held call", () => {
+  const MS = { opened: 5_000, seen: 6_000, later: 7_000 };
+  const buildRead = (status: string | null, overrides: Partial<ReadListing> = {}): ReadListing => ({
+    verdict: "read",
+    startedAt: new Date("2026-12-22T04:50:00.000Z"),
+    startedMs: MS.later,
+    isComplete: true,
+    sessions: new Map([[SESSION.job, { kind: "background", status, waitingFor: status === "waiting" ? "permission prompt" : null }]]),
+    ...overrides,
+  });
+  const buildHeld = (overrides: Partial<HeldWait> = {}): HeldWait => ({ id: "1f0e8a52-3c5b-4d4c-9a63-6f1f8f0c2b11", sessionId: SESSION.job, agentId: null, openedMs: MS.opened, seenMs: MS.seen, ...overrides });
+
+  for (const agentId of [null, AGENT.subagent, AGENT.teammate]) {
+    const asker = agentId === null ? "the main agent's" : `agent ${agentId}'s`;
+    test(`${asker} call seen waiting: a later listing at a prompt keeps it, one at work or at rest ends it`, () => {
+      assert.deepEqual(["waiting", "busy", "idle"].map((status) => getHeldWaitVerdict(buildRead(status), buildHeld({ agentId }))), ["waiting", "over", "over"]);
+    });
+
+    test(`${asker} call never seen waiting: a listing at a prompt confirms it, none ends it`, () => {
+      assert.deepEqual(["waiting", "busy", "idle", null].map((status) => getHeldWaitVerdict(buildRead(status), buildHeld({ agentId, seenMs: null }))), ["waiting", "unconfirmed", "unconfirmed", "unconfirmed"]);
+    });
+
+    describe(`${asker} call: no evidence either way, whatever the session's row says, in`, () => {
+      const rows: Array<{ name: string; getListing: (status: string) => HostListing }> = [
+        { name: "an unreadable listing", getListing: () => ({ verdict: "unreadable" }) },
+        { name: "a listing with a row nobody could read", getListing: (status) => buildRead(status, { isComplete: false }) },
+        { name: "a listing started before the call opened", getListing: (status) => buildRead(status, { startedMs: MS.opened - 1 }) },
+        { name: "a listing started as the call opened", getListing: (status) => buildRead(status, { startedMs: MS.opened }) },
+      ];
+      for (const row of rows) {
+        test(row.name, () => {
+          assert.deepEqual(["waiting", "busy"].map((status) => getHeldWaitVerdict(row.getListing(status), buildHeld({ agentId }))), ["unconfirmed", "unconfirmed"]);
+        });
+      }
+    });
+  }
+
+  test("a listing started before the one that showed the dialog ends nothing, however late it is read", () => {
+    assert.deepEqual([MS.seen - 1, MS.seen].map((startedMs) => getHeldWaitVerdict(buildRead("busy", { startedMs }), buildHeld())), ["unconfirmed", "unconfirmed"]);
+  });
+
+  const other = { kind: "background", status: "busy", waitingFor: null };
+  const unclear: Array<{ name: string; listing: ReadListing }> = [
+    { name: "a status the host never showed before", listing: buildRead("shell") },
+    { name: "no status", listing: buildRead(null) },
+    { name: "a session waiting at an open menu", listing: buildRead("waiting", { sessions: new Map([[SESSION.job, { ...other, status: "waiting", waitingFor: "dialog open" }]]) }) },
+    { name: "no row of the session", listing: buildRead("busy", { sessions: new Map() }) },
+    { name: "only a session whose id starts alike", listing: buildRead("busy", { sessions: new Map([[SESSION.job.slice(0, 8), other]]) }) },
+    { name: "only the session's id in capitals", listing: buildRead("busy", { sessions: new Map([[SESSION.job.toUpperCase(), other]]) }) },
+  ];
+  for (const { name, listing } of unclear) {
+    test(`${name}: the main agent's seen call stays, an agent's is let go as no longer shown waiting`, () => {
+      assert.deepEqual([null, AGENT.subagent].map((agentId) => getHeldWaitVerdict(listing, buildHeld({ agentId }))), ["unconfirmed", "over"]);
+    });
+  }
 });

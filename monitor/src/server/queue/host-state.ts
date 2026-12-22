@@ -1,4 +1,5 @@
-// Host session state: what `claude agents --json` says of a profile's sessions, and what that proves about one waiting agent.
+// Host session state: what `claude agents --json` says of a profile's sessions, and what that proves about one waiting agent
+// or one held call.
 // The command and its arguments are fixed and the config dir comes from the session registry → no report value reaches a process.
 // The host answers per session, not per agent; anything it cannot settle stays "unconfirmed", never "over".
 
@@ -63,10 +64,21 @@ export interface HostSession {
   readonly waitingFor: string | null;
 }
 
+interface HostSessions {
+  readonly sessions: ReadonlyMap<string, HostSession>;
+  /** false → a row could not be read or a session stands in two rows, so `sessions` may miss or misstate one. */
+  readonly isComplete: boolean;
+}
+
+interface ReadListing extends HostSessions {
+  readonly verdict: "read";
+  readonly startedAt: Date;
+  /** The same instant on the process's elapsed clock → order against a held call survives a change of the wall clock. */
+  readonly startedMs: number;
+}
+
 /** unreadable: no `claude`, a failed or late call, or output in another shape — it says nothing about any session. */
-export type HostListing =
-  | { readonly verdict: "read"; readonly startedAt: Date; readonly sessions: ReadonlyMap<string, HostSession> }
-  | { readonly verdict: "unreadable" };
+export type HostListing = ReadListing | { readonly verdict: "unreadable" };
 
 /** One listing per profile, keyed by its config dir; null = the default profile. */
 export type HostListings = ReadonlyMap<string | null, HostListing>;
@@ -84,11 +96,30 @@ export interface PromptWait {
   readonly isAlone: boolean;
 }
 
+/** What the monitor holds of one held call's wait; both times on the process's elapsed clock. */
+export interface HeldWait {
+  readonly id: string;
+  readonly sessionId: string;
+  /** null → the main session. */
+  readonly agentId: string | null;
+  readonly openedMs: number;
+  /** Start of the latest listing that showed the session at a prompt; null → none did since the call opened. */
+  readonly seenMs: number | null;
+}
+
 /**
  * - waiting: the host lists the session at a prompt · over: it lists the session past the prompt
  * - unconfirmed: the listing cannot say → an item stays and reads "not confirmed", a report is never dropped
  */
 export type WaitVerdict = "waiting" | "over" | "unconfirmed";
+
+/** Settles with the newest call of any provider → the next call starts after it. */
+let lastCall: Promise<unknown> = Promise.resolve();
+
+interface ListingOptions {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
 
 /** Reads the profiles' listings beside a sweep pass, never inside it: a hanging `claude` holds up no resume or withdrawal. */
 export class HostStateProvider {
@@ -133,13 +164,17 @@ export class HostStateProvider {
   }
 }
 
-/** One bounded call for one profile; it settles at the time limit whatever the process does, and never rejects. */
-export async function readHostListing(claudePath: string | null, configDir: string | null, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<HostListing> {
+/**
+ * One bounded call for one profile, after every call already asked for in this process; its limit runs from its own start.
+ * It settles at the time limit whatever the process does, and never rejects.
+ */
+export async function readHostListing(claudePath: string | null, configDir: string | null, options: ListingOptions = {}): Promise<HostListing> {
   if (claudePath === null) return { verdict: "unreadable" };
-  const startedAt = new Date();
-  const text = await getListingText(claudePath, configDir, options.timeoutMs ?? LISTING_LIMIT.TIMEOUT_MS, options.signal);
-  const sessions = text === null ? null : parseSessions(text);
-  return sessions === null ? { verdict: "unreadable" } : { verdict: "read", startedAt, sessions };
+  const turn = lastCall;
+  const call = turn.then(() => readListingNow(claudePath, configDir, options));
+  lastCall = call.catch(() => undefined);
+  await waitForTurn(turn, options.signal);
+  return options.signal?.aborted === true ? { verdict: "unreadable" } : call;
 }
 
 /**
@@ -155,10 +190,43 @@ export function getWaitVerdict(listing: HostListing, wait: PromptWait): WaitVerd
   return canEnd && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
 }
 
+/**
+ * Stricter than getWaitVerdict, as it ends a hold: only a complete listing started after the call opened counts, and nothing ends before a listing showed a prompt.
+ * - main agent: over once a later listing shows its session at work or at rest; an unknown status or a missing session proves nothing
+ * - inside an agent: over once a later listing shows no prompt → a hold must not keep back the dialog of an agent in the background
+ */
+export function getHeldWaitVerdict(listing: HostListing, wait: HeldWait): WaitVerdict {
+  if (listing.verdict !== "read" || !listing.isComplete || listing.startedMs <= wait.openedMs) return "unconfirmed";
+  if (isAtPrompt(listing, wait.sessionId)) return "waiting";
+  if (wait.seenMs === null || listing.startedMs <= wait.seenMs) return "unconfirmed";
+  const status = listing.sessions.get(wait.sessionId)?.status ?? null;
+  return wait.agentId !== null || (status !== null && OVER_STATUSES.has(status)) ? "over" : "unconfirmed";
+}
+
 /** The listing itself names a prompt open in the session, whichever agent opened it. */
 export function isAtPrompt(listing: HostListing, sessionId: string): boolean {
   const session = listing.verdict === "read" ? listing.sessions.get(sessionId) : undefined;
   return session?.status === "waiting" && session.waitingFor !== null && PROMPT_WAITS.has(session.waitingFor);
+}
+
+/** Resolves at the turn, or at the stop when that comes first. */
+function waitForTurn(turn: Promise<unknown>, stopSignal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      stopSignal?.removeEventListener("abort", settle);
+      resolve();
+    };
+    stopSignal?.addEventListener("abort", settle);
+    void turn.then(settle);
+  });
+}
+
+async function readListingNow(claudePath: string, configDir: string | null, { timeoutMs = LISTING_LIMIT.TIMEOUT_MS, signal }: ListingOptions): Promise<HostListing> {
+  if (signal?.aborted === true) return { verdict: "unreadable" };
+  const started = { startedAt: new Date(), startedMs: performance.now() };
+  const text = await getListingText(claudePath, configDir, timeoutMs, signal);
+  const parsed = text === null ? null : parseSessions(text);
+  return parsed === null ? { verdict: "unreadable" } : { verdict: "read", ...started, ...parsed };
 }
 
 async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
@@ -196,11 +264,12 @@ function rejectAtLimit(limit: AbortSignal, timeoutMs: number): Promise<never> {
 }
 
 // a row in another shape is left out → its session reads as not listed, so nothing about it is confirmed or ended
-function parseSessions(text: string): Map<string, HostSession> | null {
+function parseSessions(text: string): HostSessions | null {
   const rows = parseRows(text);
   if (rows === null) return null;
-  const sessions = rows.flatMap((row) => sessionSchema.safeParse(row).data ?? []);
-  return new Map(sessions.map((row) => [row.sessionId, { kind: row.kind, status: row.status ?? null, waitingFor: row.waitingFor ?? null }]));
+  const read = rows.flatMap((row) => sessionSchema.safeParse(row).data ?? []);
+  const sessions = new Map(read.map((row) => [row.sessionId, { kind: row.kind, status: row.status ?? null, waitingFor: row.waitingFor ?? null }]));
+  return { sessions, isComplete: sessions.size === rows.length };
 }
 
 function parseRows(text: string): unknown[] | null {
