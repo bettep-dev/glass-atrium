@@ -2178,17 +2178,23 @@ _doctor_report_project_settings() {
 
 # §35 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a
-# link to the target's. One note per file with a finding, else one ok row that says what no file shows.
+# link to the target's. One note per file with a finding and one for profiles left
+# unread, else one ok row that says what no file shows.
 _doctor_report_permission_hooks() {
-  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" files file count notes=0
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" grammar="${GA_ROOT}/hooks/lib/claude-config-dirs.sh"
+  local files file count notes=0
   if [[ ! -r "${lib}" ]]; then
     log "  note : permission hooks: check skipped — ${lib} is not readable"
     return 0
   fi
   # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
   source "${lib}"
+  if [[ ! -r "${grammar}" ]]; then
+    log "  note : permission hooks: the profiles' settings were not read — ${grammar} is not readable"
+    notes=1
+  fi
   # shellcheck disable=SC2311
-  files="$(_get_user_settings_files)"
+  files="$(_get_user_settings_files "${grammar}")"
   while IFS= read -r file; do
     [[ -n "${file}" ]] || continue
     # shellcheck disable=SC2310,SC2311  # the read's status is the verdict
@@ -2205,14 +2211,14 @@ _doctor_report_permission_hooks() {
   log "  ok   : permission hooks: the user's settings files bind none to PermissionRequest that is not Glass Atrium's (hooks from plugins, agent definitions, managed settings and --settings are not read)"
 }
 
-# One settings file per line, each once, those that exist.
+# One settings file per line, each once, those that exist. $1 = the profile grammar file; unreadable → no profile's.
 _get_user_settings_files() {
-  local grammar="${GA_ROOT}/hooks/lib/claude-config-dirs.sh" branches="" branch file
+  local branches="" branch file
   for file in "${SETTINGS_JSON}" "${TARGET_HOME}/settings.local.json"; do
     [[ ! -f "${file}" ]] || printf '%s\n' "${file}"
   done
   # shellcheck disable=SC2311
-  [[ ! -r "${grammar}" ]] || branches="$(get_profile_branches "${grammar}")"
+  [[ ! -r "$1" ]] || branches="$(get_profile_branches "$1")"
   while IFS= read -r branch; do
     file="${branch}/settings.json"
     [[ -n "${branch}" && -f "${file}" && ! "${file}" -ef "${SETTINGS_JSON}" ]] || continue

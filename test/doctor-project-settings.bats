@@ -42,6 +42,21 @@ write_permission_hook() {
   jq -n --arg c "$2" '{hooks: {PermissionRequest: [{hooks: [{type: "command", command: $c}]}]}}' >"$1"
 }
 
+# <install root> <hook library> → an install linked to this one that lacks the library
+link_install_without() {
+  local root="$1" entry
+  mkdir -p "${root}/hooks/lib"
+  for entry in "${GA}"/*; do
+    [[ "${entry##*/}" == hooks ]] || ln -s "${entry}" "${root}/${entry##*/}"
+  done
+  for entry in "${GA}"/hooks/*; do
+    [[ "${entry##*/}" == lib ]] || ln -s "${entry}" "${root}/hooks/${entry##*/}"
+  done
+  for entry in "${GA}"/hooks/lib/*; do
+    [[ "${entry##*/}" == "$2" ]] || ln -s "${entry}" "${root}/hooks/lib/${entry##*/}"
+  done
+}
+
 @test "a directory with no project settings file gets no line" {
   run_doctor_row
   [[ "${status}" -eq 0 && -z "${output}" ]] || {
@@ -131,17 +146,8 @@ write_permission_hook() {
 }
 
 @test "an install without the reader says the check was skipped" {
-  local root="${BATS_TEST_TMPDIR}/root" entry
-  mkdir -p "${root}/hooks/lib"
-  for entry in "${GA}"/*; do
-    [[ "${entry##*/}" == hooks ]] || ln -s "${entry}" "${root}/${entry##*/}"
-  done
-  for entry in "${GA}"/hooks/*; do
-    [[ "${entry##*/}" == lib ]] || ln -s "${entry}" "${root}/hooks/${entry##*/}"
-  done
-  for entry in "${GA}"/hooks/lib/*; do
-    [[ "${entry##*/}" == project-settings-guard.sh ]] || ln -s "${entry}" "${root}/hooks/lib/${entry##*/}"
-  done
+  local root="${BATS_TEST_TMPDIR}/root"
+  link_install_without "${root}" project-settings-guard.sh
   printf '%s\n' '{"disableAllHooks": true}' >"${PROJECT}/.claude/settings.json"
   run_doctor_row "${root}"
   [[ "${status}" -eq 0 && "${output}" == *"note : project settings: check skipped — ${root}/hooks/lib/project-settings-guard.sh is not readable"* ]] || {
@@ -151,6 +157,25 @@ write_permission_hook() {
   run_doctor_row "${root}" _doctor_report_permission_hooks
   [[ "${status}" -eq 0 && "${output}" == *"note : permission hooks: check skipped — ${root}/hooks/lib/project-settings-guard.sh is not readable"* ]] || {
     echo "status=${status} output=${output}"
+    return 1
+  }
+}
+
+@test "an install without the profile grammar says the profiles were not read, and still reads the target's settings" {
+  local root="${BATS_TEST_TMPDIR}/root" unread="note : permission hooks: the profiles' settings were not read"
+  link_install_without "${root}" claude-config-dirs.sh
+  mkdir -p "${HOME}/.claude-work"
+  printf '{}\n' >"${HOME}/.claude-work/.claude.json"
+  write_permission_hook "${HOME}/.claude-work/settings.json" '/tmp/answer.sh'
+  run_doctor_row "${root}" _doctor_report_permission_hooks
+  [[ "${status}" -eq 0 && "${output}" == *"${unread}"* && "${output}" != *"ok   :"* && "${output}" != *"ERROR:"* ]] || {
+    echo "a profile's hook only: status=${status} output=${output}"
+    return 1
+  }
+  write_permission_hook "${GA_TARGET_HOME}/settings.json" '/tmp/answer.sh'
+  run_doctor_row "${root}" _doctor_report_permission_hooks
+  [[ "${status}" -eq 0 && "${output}" == *"${unread}"* && "${output}" == *"${GA_TARGET_HOME}/settings.json binds 1 hook(s)"* ]] || {
+    echo "the target's hook too: status=${status} output=${output}"
     return 1
   }
 }
