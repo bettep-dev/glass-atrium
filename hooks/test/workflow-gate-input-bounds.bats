@@ -341,8 +341,11 @@ last_verdict() {
 }
 
 @test "record: a verdict pass ended at its limit is traced as unevaluated, not as a pass" {
-  run_hook "${DECL_TEAM}
-${DEV_BODY}" WORKFLOW_GATE_HELPER_MAX_S=0.001
+  # megabytes, for the reason THE LIMIT rows state
+  write_big_script "${DECL_TEAM}
+${DEV_BODY}
+" $'const step = await tool("read", { path: "src/a.ts" }); // one more step\n' "" 2000000
+  run_hook_script_file "${BATS_TEST_TMPDIR}/big.js" WORKFLOW_GATE_HELPER_MAX_S=0.001
   [[ "${status}" -eq 0 ]] || return 1
   [[ "$(last_verdict)" == "unevaluated" ]] || { echo "traced as: $(last_verdict)" >&2; return 1; }
 }
