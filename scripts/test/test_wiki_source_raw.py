@@ -1,4 +1,4 @@
-"""Permanent regression test for the collision-immune ``source_raw`` identity.
+"""The collision-immune ``source_raw`` identity.
 
 ``source_raw`` is the only raw-note back-reference that survives a slug-rename:
 a raw basename is unique (1 URL = 1 file, immutable), so a note keyed by it
@@ -16,12 +16,9 @@ and run via subprocess on the SAME fixture file — sourcing the script is unsaf
 (it acquires a lock and runs the whole pipeline on load), so the awk literal is
 the parity surface. This guards against future divergence in either language.
 
-Mirrors the deleted scripts/test conventions (unittest, ``sys.path`` insertion).
 Run with either runner:
     uv run --with pytest pytest scripts/test/test_wiki_source_raw.py -v
     python3 -m unittest scripts.test.test_wiki_source_raw -v
-
-CID: 2026-06-07T1550_srcraw-pytest_b9k5
 """
 
 from __future__ import annotations
@@ -197,7 +194,7 @@ class TestDetectUnprocessedSourceRaw(unittest.TestCase):
         )
 
     def _unprocessed_slugs(self) -> set[str]:
-        return {r.slug for r in wdc.detect_unprocessed_raw(self._root, limit=0)}
+        return wdc.detect_unprocessed_raw(self._root)
 
     def test_raw_processed_when_full_basename_is_a_note_source_raw(self) -> None:
         # The note back-references the raw by its FULL basename (<slug>.md), the
@@ -257,8 +254,8 @@ class TestDetectUnprocessedSourceRaw(unittest.TestCase):
         self.assertEqual(wdc.SKIP_RECORD_RELPATH, match.group(1))
 
     def test_basename_fallback_still_marks_processed(self) -> None:
-        # The additive change must not regress the basename identity: a note whose
-        # basename equals the raw slug marks it processed even without source_raw.
+        # A note whose basename equals the raw slug marks it processed even without
+        # source_raw.
         self._write_raw("legacy-basename-2026")
         self._write_note("legacy-basename-2026.md")
         self.assertNotIn("legacy-basename-2026", self._unprocessed_slugs())

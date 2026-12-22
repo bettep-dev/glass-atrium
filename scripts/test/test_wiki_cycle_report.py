@@ -75,14 +75,19 @@ class CycleReportTest(unittest.TestCase):
             ("real", 0),
         )
 
-    def test_the_old_call_switches_are_still_accepted_and_change_nothing(self) -> None:
-        _, plain, _ = self._run_cycle_cli()
+    def test_the_no_effect_switches_are_accepted_with_any_value_and_change_nothing(self) -> None:
+        rows = {
+            "both switches": ("--limit", "1", "--skip-haiku"),
+            "a limit that is not a number": ("--limit", "many"),
+            "a limit with no value": ("--limit",),
+        }
+        for name, switches in rows.items():
+            with self.subTest(name):
+                status, report, commands = self._run_cycle_cli(*switches)
 
-        status, report, commands = self._run_cycle_cli("--limit", "1", "--skip-haiku")
-
-        self.assertEqual(status, 0)
-        self.assertEqual(commands, [[str(self.sync), "--force-index"]])
-        self.assertEqual(report["true_backlog"], plain["true_backlog"])
+                self.assertEqual(status, 0)
+                self.assertEqual(commands, [[str(self.sync), "--force-index"]])
+                self.assertEqual(report["true_backlog"], len(_LEFTOVER_RAWS))
 
 
 if __name__ == "__main__":

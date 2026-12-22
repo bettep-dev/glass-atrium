@@ -7,7 +7,8 @@
 # cannot refresh. The token is a secret: it is held unexported, reaches the duplicate check and its
 # model call alone, and is never printed or written to the report. A run with no token says so
 # before any call is made, stops the duplicate check's calls at the first one that cannot log in,
-# and still runs the stages that need no model.
+# and still runs the stages that need no model. The switches it accepts without effect are read by
+# the same script, so their case is here too.
 #
 # Hermetic: the scripts run from a copy under the test's own directory, with stand-ins for the
 # claude binary, the lock helper, the index sync and the database writer. Each stand-in records
@@ -215,4 +216,23 @@ assert_only_the_duplicate_check_saw_the_token() {
     return 1
   }
   [[ "${output}" != *"${FIXTURE_TOKEN}"* ]] || { echo "the run printed the token"; return 1; }
+}
+
+@test "a switch kept for callers that still pass it never stops the job and changes no stage" {
+  local row expected_mode
+  # row = the switches | the index sync mode the report must show
+  for row in "--limit many|real" "--limit=many|real" "--limit|real" "--skip-haiku|real" \
+    "--limit --skip-sync|dry-run"; do
+    expected_mode="${row##*|}"
+    : >"${TOKEN_TRACE}"
+    # the row's switches are separate words
+    # shellcheck disable=SC2086
+    run env -u GA_ROOT bash "${SCRIPTS}/wiki-daemon-cycle.sh" --cycle-only --out "${REPORT}" ${row%|*}
+    [[ "${status}" -eq 0 && "$(trace_count 'wiki_daemon_cycle.py=')" -eq 1 ]] || {
+      echo "${row}: status ${status}: ${output}"
+      return 1
+    }
+    run grep -c -e '"true_backlog": 1' -e "\"mode\": \"${expected_mode}\"" "${REPORT}"
+    [[ "${output}" -eq 2 ]] || { echo "${row}: $(cat "${REPORT}")"; return 1; }
+  done
 }

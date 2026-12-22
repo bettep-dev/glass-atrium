@@ -24,7 +24,7 @@
 # Usage:
 #     wiki-daemon-cycle.sh                    # full cycle (default): cycle → dedup → deadlinks
 #     wiki-daemon-cycle.sh --full-cycle       # explicit alias for default
-#     wiki-daemon-cycle.sh --cycle-only       # cycle only (legacy behavior)
+#     wiki-daemon-cycle.sh --cycle-only       # cycle only
 #     wiki-daemon-cycle.sh --dedup-only       # dedup only (against today's existing JSON)
 #     wiki-daemon-cycle.sh --deadlinks-only   # deadlinks only
 #     wiki-daemon-cycle.sh --dry-run          # propagate dry-run to all stages
@@ -40,7 +40,7 @@
 #                                             # Kept so a caller still passing it
 #                                             # does not hit the unknown-arg FATAL.
 #
-# Exits 0 even when no raws are processed (empty arrays are valid).
+# Exits 0 whatever the backlog count is.
 # Non-zero exits indicate a tooling failure (python3 missing, bad args, etc.).
 # Individual stage failures do NOT propagate — each is logged and the
 # pipeline continues. Final exit is always 0 unless argparse/setup fails.
@@ -94,7 +94,6 @@ fi
 
 # Parse CLI args
 
-LIMIT="${WIKI_DAEMON_LIMIT:-0}"
 DRY_RUN=0
 OUT_PATH=""
 EXTRA_ARGS=()
@@ -103,19 +102,18 @@ STAGE_MODE="full"  # full | cycle | dedup | deadlinks
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit)
-            LIMIT="${2:?--limit requires a value}"
-            shift 2
+            shift
+            # its value is dropped unread; a switch after a bare --limit is not its value
+            if [[ $# -gt 0 && "$1" != --* ]]; then
+                shift
+            fi
             ;;
-        --limit=*)
-            LIMIT="${1#--limit=}"
+        --limit=* | --skip-haiku | --force-master-index)
+            # accepted, no effect (see Usage above)
             shift
             ;;
         --dry-run)
             DRY_RUN=1
-            shift
-            ;;
-        --skip-haiku)
-            EXTRA_ARGS+=("--skip-haiku")
             shift
             ;;
         --skip-sync)
@@ -146,13 +144,6 @@ while [[ $# -gt 0 ]]; do
             STAGE_MODE="deadlinks"
             shift
             ;;
-        --force-master-index)
-            # No-op alias. wiki_daemon_cycle.py ALWAYS calls
-            # `wiki-sync.sh --force-index` per cycle, so this flag is
-            # semantically already the default. Accepted so a caller still passing
-            # it does not hit the unknown-arg FATAL below.
-            shift
-            ;;
         -h|--help)
             sed -n '2,40p' "${BASH_SOURCE[0]}"
             exit 0
@@ -163,13 +154,6 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-
-# Validate --limit (non-negative integer; 0=unbounded — mirrors autoagent daemon-cycle.sh).
-if ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
-    printf '[wiki-daemon-cycle] FATAL: --limit must be a non-negative integer, 0=unbounded (got %s)\n' \
-        "${LIMIT}" >&2
-    exit 2
-fi
 
 # Locate python3
 
@@ -223,7 +207,7 @@ fi
 
 run_cycle_stage() {
     local rc=0
-    local args=("--wiki-root" "${WIKI_ROOT}" "--limit" "${LIMIT}" "--out" "${OUT_PATH}")
+    local args=("--wiki-root" "${WIKI_ROOT}" "--out" "${OUT_PATH}")
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi

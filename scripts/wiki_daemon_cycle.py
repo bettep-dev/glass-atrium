@@ -48,9 +48,6 @@ DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
 # is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed.
 EXIT_SYNC_FAILED = 4
 
-# Default cap of detect_unprocessed_raw — 0 = unlimited. The cycle always counts the whole backlog.
-# Overridable via WIKI_DAEMON_RAW_LIMIT env.
-DEFAULT_RAW_LIMIT = int(os.environ.get("WIKI_DAEMON_RAW_LIMIT", "0") or "0")
 # Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is
 # out of the backlog; test_wiki_source_raw.py binds the two paths.
 SKIP_RECORD_RELPATH = "index/compile-skips.tsv"
@@ -76,21 +73,6 @@ SyncMode = Literal["real", "dry-run", "skipped"]
 
 
 # -- Data models ------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class RawFile:
-    """One raw markdown file under ``wiki/raw/`` awaiting compilation.
-
-    ``rel_path`` is relative to ``wiki_root`` (e.g. ``raw/foo-bar.md``) and is
-    what gets recorded in JSON for portability across machines.
-    """
-
-    abs_path: Path
-    rel_path: str
-    slug: str            # basename without ``.md`` — proposed default slug
-    size_bytes: int
-    mtime: int
 
 
 @dataclass
@@ -323,12 +305,9 @@ def _collect_collision_source_urls(raw_dir: Path) -> dict[str, list[str]]:
     return {url: raws for url, raws in url_to_raws.items() if len(raws) > 1}
 
 
-def detect_unprocessed_raw(
-    wiki_root: Path,
-    *,
-    limit: int = DEFAULT_RAW_LIMIT,
-) -> list[RawFile]:
-    """Return raw files that are unprocessed per the hybrid definition.
+def detect_unprocessed_raw(wiki_root: Path) -> set[str]:
+    """Return the slugs (basename without ``.md``) of every raw file that is
+    unprocessed per the hybrid definition.
 
     A raw is processed when ANY of three identities matches, tried in this
     order:
@@ -352,15 +331,12 @@ def detect_unprocessed_raw(
     processed → beta never compiled = silent loss. A colliding raw therefore
     matches only by source_raw or basename, never by the shared url. source_raw
     needs no such guard because raw basenames never collide.
-
-    Sorted by mtime descending — newest first. ``limit`` > 0 caps the count;
-    ``limit`` <= 0 means UNBOUNDED — every unprocessed raw.
     """
     raw_dir = wiki_root / "raw"
     notes_dir = wiki_root / "notes"
 
     if not raw_dir.is_dir():
-        return []
+        return set()
 
     # One-time note indexes — built before the raw loop so each raw is a
     # set-membership test, not a fresh corpus scan (avoids O(raws × notes)).
@@ -382,7 +358,7 @@ def detect_unprocessed_raw(
                 % (url, ", ".join(sorted(collision_source_urls[url])))
             )
 
-    candidates: list[RawFile] = []
+    unprocessed: set[str] = set()
     for entry in _iter_raw_md(raw_dir):
         slug = entry.stem
         # Primary, collision-immune match: a note back-references this raw by its
@@ -410,25 +386,9 @@ def detect_unprocessed_raw(
         # Declined by a batch run (skip record) — out of the backlog until its line is deleted.
         if f"{slug}.md" in skipped_raws:
             continue
-        try:
-            st = entry.stat()
-        except OSError:
-            continue
-        rel_path = str(entry.relative_to(wiki_root))
-        candidates.append(
-            RawFile(
-                abs_path=entry,
-                rel_path=rel_path,
-                slug=slug,
-                size_bytes=st.st_size,
-                mtime=int(st.st_mtime),
-            )
-        )
+        unprocessed.add(slug)
 
-    candidates.sort(key=lambda r: r.mtime, reverse=True)
-    # limit <= 0 → unlimited (return all). Only positive values slice — blocks the
-    # regression where limit=0 returned an empty list.
-    return candidates if limit <= 0 else candidates[:limit]
+    return unprocessed
 
 
 # -- Step 2: invoke wiki-sync.sh --force-index ------------------------------
@@ -445,9 +405,8 @@ def run_force_index_sync(
     In ``dry_run`` mode we record the intent without invoking the script —
     important because wiki-sync writes to the real wiki.sqlite + master-index.
 
-    This CALL replaces the weekly-heartbeat Sunday force regen, so it MUST
-    happen daily. Even if zero raws were processed, the sync still runs
-    (catches manual edits made between cycles).
+    The sync runs whatever the backlog count is: it catches manual edits made
+    between cycles.
     """
     started = datetime.now(timezone.utc)
 
@@ -572,10 +531,9 @@ def run_cycle(
         generated_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
     )
 
-    # true_backlog = the UNBOUNDED hybrid unprocessed count. Reuse
-    # detect_unprocessed_raw (the single SoT predicate) — never re-derive the
-    # hybrid test here.
-    report.true_backlog = len(detect_unprocessed_raw(wiki_root, limit=0))
+    # Reuse detect_unprocessed_raw (the single SoT predicate) — never re-derive
+    # the hybrid test here.
+    report.true_backlog = len(detect_unprocessed_raw(wiki_root))
 
     # Force-index runs ONCE per cycle, even with zero raws.
     report.force_index_result = run_force_index_sync(
@@ -595,7 +553,7 @@ def _main(argv: list[str]) -> int:
     Production entry is wiki-daemon-cycle.sh which calls run_cycle() via this.
     """
     parser = argparse.ArgumentParser(prog="wiki_daemon_cycle")
-    parser.add_argument("--limit", type=int, default=DEFAULT_RAW_LIMIT,
+    parser.add_argument("--limit", nargs="?",
                         help="Accepted, no effect: the cycle calls no model")
     parser.add_argument("--dry-run", action="store_true",
                         help="Skip the wiki-sync invocation")

@@ -319,6 +319,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   be read to compare. Exit 1 now means plain drift only, which a regeneration
   fixes. The CI drift report treats 1 as a warning and any other code as a
   failure, so a damaged record turns that step red instead of yellow.
+- `wiki-daemon-cycle.sh` no longer reads `WIKI_DAEMON_LIMIT`, and its cycle
+  module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
+  covers every raw source. `--limit` is still accepted without effect, and a
+  value that is not a number no longer stops the job.
 
 ### Fixed
 
