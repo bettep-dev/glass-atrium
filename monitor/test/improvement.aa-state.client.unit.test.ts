@@ -13,15 +13,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { collectElements, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
 const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
-
-interface RecordedElement {
-  type: unknown;
-  props: Record<string, unknown>;
-}
 
 // one stored cycle's A/A state, as getCycleAaStateI reads it out of the report's aa_state
 interface CycleAaState {
@@ -58,40 +54,8 @@ interface AaSandbox {
   LoopOutputNotesI: () => RecordedElement;
 }
 
-function isElement(value: unknown): value is RecordedElement {
-  return typeof value === "object" && value !== null && "props" in value && "type" in value;
-}
-
-function collectElements(node: unknown, out: RecordedElement[]): RecordedElement[] {
-  if (Array.isArray(node)) {
-    for (const child of node) collectElements(child, out);
-    return out;
-  }
-  if (!isElement(node)) return out;
-  out.push(node);
-  const children = node.props.children;
-  const list = Array.isArray(children) ? children : [children];
-  for (const child of list) collectElements(child, out);
-  return out;
-}
-
-function getPrintedText(node: RecordedElement): string {
-  return collectElements(node, [])
-    .flatMap((el) => (Array.isArray(el.props.children) ? el.props.children : [el.props.children]))
-    .filter((child) => typeof child === "string" || typeof child === "number")
-    .join(" ");
-}
-
-// through JSON: the sandbox builds its values in its own realm, the expectations are built in this one
-function plain<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
 const sandbox = await buildScreenSandbox<AaSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
-sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
-  type,
-  props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
-});
+sandbox.React.createElement = recordElement;
 function CardHead() {
   return null;
 }
@@ -373,8 +337,6 @@ describe("a read that holds no A/A state draws no row", () => {
     });
   }
 });
-
-const padOf = (el: RecordedElement | null) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 
 test("the row sits on the chip row's text column and states an open A/A in visible words, with no hover-only fact", () => {
   const { Badge } = sandbox.window.UI;

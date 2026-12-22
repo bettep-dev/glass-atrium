@@ -10,15 +10,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { collectElements, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
 const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
-
-interface RecordedElement {
-  type: unknown;
-  props: Record<string, unknown>;
-}
 
 interface LoopEvent {
   event_ts: string;
@@ -76,23 +72,6 @@ interface CycleCostParts {
   limits: Array<[string, string | null]>;
 }
 
-function isElement(value: unknown): value is RecordedElement {
-  return typeof value === "object" && value !== null && "props" in value && "type" in value;
-}
-
-function collectElements(node: unknown, out: RecordedElement[]): RecordedElement[] {
-  if (Array.isArray(node)) {
-    for (const child of node) collectElements(child, out);
-    return out;
-  }
-  if (!isElement(node)) return out;
-  out.push(node);
-  const children = node.props.children;
-  const list = Array.isArray(children) ? children : [children];
-  for (const child of list) collectElements(child, out);
-  return out;
-}
-
 function getEvents(days: string[], perDay: number): LoopEvent[] {
   return days.flatMap((day) =>
     Array.from({ length: perDay }, (_, i) => ({
@@ -103,10 +82,7 @@ function getEvents(days: string[], perDay: number): LoopEvent[] {
 }
 
 const sandbox = await buildScreenSandbox<LoopSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
-sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
-  type,
-  props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
-});
+sandbox.React.createElement = recordElement;
 function CardHead() {
   return null;
 }
@@ -332,13 +308,6 @@ test("the trend plots from a zero baseline with room to read, and short y labels
   assert.equal(formatValue(0.125), "12.5%", "a share reads in the shared one-decimal percentage form");
 });
 
-function getPrintedText(node: RecordedElement): string {
-  return collectElements(node, [])
-    .flatMap((el) => (Array.isArray(el.props.children) ? el.props.children : [el.props.children]))
-    .filter((child) => typeof child === "string" || typeof child === "number")
-    .join(" ");
-}
-
 // the foot's noun agrees with the basis count, not with the changed count
 const FOOT_ROWS = [
   {
@@ -554,7 +523,6 @@ test("a failed loop stats read sits on the chip row's text column", () => {
     [],
   ).find((el) => el.type === sandbox.ErrorBannerI);
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
-  const padOf = (el: RecordedElement | undefined) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 
   assert.ok(failed, "the failure renders");
   assert.deepEqual(padOf(failed), padOf(chipRow));
@@ -589,11 +557,6 @@ const CAPPED_COST: CycleCost = {
   budgetUsd: "60.00",
   agentCap: 5,
 };
-
-// through JSON: the sandbox builds its values in its own realm, the expectations are built in this one
-function plain<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
 
 test("a cycle that ran under both limits yields its spend, its counts and both limits", () => {
   assert.deepEqual(plain(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
@@ -760,8 +723,6 @@ test("the loop group hands the spend row its own read, apart from the loop stats
 
   assert.deepEqual(rows.map((el) => el.props.state), [REPORT_READY]);
 });
-
-const padOf = (el: RecordedElement | null) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 
 test("the spend row sits on the chip row's text column and carries no hover-only definition", () => {
   const row = sandbox.CycleCostRowI({ state: REPORT_READY });
