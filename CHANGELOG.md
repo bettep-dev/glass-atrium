@@ -315,6 +315,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer fills and recorded the miss as a normal skip. It now runs the script
   beside it, and a sync that is missing, not executable, timed out or exited
   non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
+- The first wiki index sync works when the first `sqlite3` on `PATH` was built
+  without FTS5, as an Android SDK's can be. It uses the next one that has the
+  module; when none has it, it stops before creating the database and names the
+  binaries it tried.
 - Every ⓘ button in the monitor shows its name as a tooltip. The button took
   a tooltip only from a prop no caller set, so a pointer got none.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
