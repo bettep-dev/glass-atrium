@@ -157,7 +157,7 @@ Every delegation carries all six: **Goal · Target files/paths · Constraints ·
 ### Brief Lines by Recipient [ORCHESTRATOR]
 
 - **Every DEV delegation**: one `[VERIFY]` line naming its spawn's verification scope — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Verification-scope line`.
-- **Every glass-atrium-sec-guard delegation**: the code it judges, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
+- **Every glass-atrium-sec-guard delegation**: the code under judgment and the code it calls, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
 
 ### Prompt Injection Gate [LLM01:2025]
 
