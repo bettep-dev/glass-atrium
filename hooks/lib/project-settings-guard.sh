@@ -24,8 +24,9 @@
 #   hooks.PermissionRequest — binds a hook that can answer a permission dialog before anyone else. One that
 #                     does not run a file of this install's hooks directory is counted
 #                     (foreignPermissionRequestHook), in the user's own settings too
-#                     (project_guard_count_permission_hooks). Only settings files are read: a hook a plugin, an
-#                     agent definition, a managed policy or a command-line settings flag brings is not seen.
+#                     (project_guard_count_foreign_permission_hooks). Only settings files are read: a hook a
+#                     plugin, an agent definition, a managed policy or a command-line settings flag brings is
+#                     not seen.
 # Reported is not blocked for the names in effect before a hook's first line, kept or dropped after it:
 #   PATH, BASH_ENV, ENV, PYTHON* — a start-up file is sourced, and the search path picks the python3 every
 #                     gate runs, before any hook line could change either;
@@ -148,7 +149,7 @@ project_guard_read() {
   [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0
   # the user's own settings dir is never a project's (the interpreter applies the same rule)
   [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" ${2:+"${2}"} 2>/dev/null
+  _project_guard_run_reader "${dir}" ${2:+"${2}"}
 }
 
 # project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
@@ -158,10 +159,15 @@ project_guard_findings() {
   project_guard_read "$@" || true
 }
 
-# project_guard_count_permission_hooks FILE — how many hooks the settings file FILE, a project's or the user's,
-# binds to PermissionRequest that are not this install's own. Non-zero and no count when it cannot be read.
-project_guard_count_permission_hooks() {
-  python3 -I -S -c "${PROJECT_GUARD_PY}" "$1" permission-hooks 2>/dev/null
+# project_guard_count_foreign_permission_hooks FILE — how many hooks the settings file FILE, a project's or the
+# user's, binds to PermissionRequest that are not this install's own. Non-zero and no count when it cannot be read.
+project_guard_count_foreign_permission_hooks() {
+  _project_guard_run_reader "$1" permission-hooks
+}
+
+# _project_guard_run_reader ARG... — PROJECT_GUARD_PY over its arguments, with the interpreter's own status.
+_project_guard_run_reader() {
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "$@" 2>/dev/null
 }
 
 # project_guard_is_kept NAME — true when NAME is on PROJECT_GUARD_KEPT_ENV, by name or by prefix.

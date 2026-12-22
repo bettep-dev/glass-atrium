@@ -2247,11 +2247,11 @@ _doctor_report_project_settings() {
 
 # §35 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a
-# link to the target's. One note per file with a finding and one for profiles left
-# unread, else one ok row that says what no file shows.
+# link to the target's. One note per file with a finding and one for profiles left unread, else one ok row
+# that says what no file shows.
 _doctor_report_permission_hooks() {
   local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" grammar="${GA_ROOT}/hooks/lib/claude-config-dirs.sh"
-  local files file count notes=0
+  local files notes=0
   if [[ ! -r "${lib}" ]]; then
     log "  note : permission hooks: check skipped — ${lib} is not readable"
     return 0
@@ -2264,10 +2264,20 @@ _doctor_report_permission_hooks() {
   fi
   # shellcheck disable=SC2311
   files="$(_get_user_settings_files "${grammar}")"
+  # shellcheck disable=SC2311,SC2312
+  notes=$((notes + $(_get_permission_hook_note_count "${files}")))
+  [[ "${notes}" -eq 0 ]] || return 0
+  log "  ok   : permission hooks: the user's settings files bind none to PermissionRequest that is not Glass Atrium's (hooks from plugins, agent definitions, managed settings and --settings are not read)"
+}
+
+# $1 = settings files, one per line. Logs a note for each that binds a foreign hook to the permission event or
+# cannot be read; stdout = the count.
+_get_permission_hook_note_count() {
+  local file count notes=0
   while IFS= read -r file; do
     [[ -n "${file}" ]] || continue
     # shellcheck disable=SC2310,SC2311  # the read's status is the verdict
-    if ! count="$(project_guard_count_permission_hooks "${file}")"; then
+    if ! count="$(_get_command_output project_guard_count_foreign_permission_hooks "${file}")"; then
       log "  note : permission hooks: ${file} could not be read — whether it binds a hook to PermissionRequest is unknown"
     elif [[ "${count}" != 0 ]]; then
       _log_foreign_permission_hooks "${file}" "${count}"
@@ -2275,9 +2285,8 @@ _doctor_report_permission_hooks() {
       continue
     fi
     notes=$((notes + 1))
-  done <<<"${files}"
-  [[ "${notes}" -eq 0 ]] || return 0
-  log "  ok   : permission hooks: the user's settings files bind none to PermissionRequest that is not Glass Atrium's (hooks from plugins, agent definitions, managed settings and --settings are not read)"
+  done <<<"$1"
+  printf '%d\n' "${notes}"
 }
 
 # One settings file per line, each once, those that exist. $1 = the profile grammar file; unreadable → no profile's.

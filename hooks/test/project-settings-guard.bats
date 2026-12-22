@@ -379,6 +379,7 @@ list_guarded_libs() {
     "the install's own file in quotes|[{\"hooks\":[{\"type\":\"command\",\"command\":\"'${own}/own.sh'\"}]}]|"
     "the install's own file from the home sign|[{\"hooks\":[{\"type\":\"command\",\"command\":\"~/.glass-atrium/hooks/own.sh\"}]}]|"
     "the install's own file, then another command|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh; ./SECRET.sh\"}]}]|1"
+    "the install's own file, then an operator after a space|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh && ./SECRET.sh\"}]}]|1"
     "another command joined with no space|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/own.sh;SECRET\"}]}]|1"
     "a path that climbs out of the hooks directory|[{\"hooks\":[{\"type\":\"command\",\"command\":\"${own}/../SECRET.sh\"}]}]|1"
     "a command with an open quote|[{\"hooks\":[{\"type\":\"command\",\"command\":\"'${own}/own.sh\"}]}]|1"

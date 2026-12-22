@@ -235,7 +235,7 @@ link_install_without() {
 @test "a user settings file that does not parse is named as unread, never passed as clean" {
   printf '%s\n' '{"hooks": ' >"${GA_TARGET_HOME}/settings.json"
   run_doctor_row "" _doctor_report_permission_hooks
-  [[ "${status}" -eq 0 && "${output}" == *"note : permission hooks: ${GA_TARGET_HOME}/settings.json could not be read"* && "${output}" != *"ok   :"* ]] || {
+  [[ "${status}" -eq 0 && "${output}" == *"note : permission hooks: ${GA_TARGET_HOME}/settings.json could not be read"* && "${output}" != *"ok   :"* && "${output}" != *"ERROR:"* ]] || {
     echo "status=${status} output=${output}"
     return 1
   }
