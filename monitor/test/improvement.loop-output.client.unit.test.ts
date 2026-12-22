@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectElements, drawComponent, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
+import { collectElements, drawComponent, getPrintedText, getPadClasses, getPlainValue, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
@@ -525,8 +525,8 @@ test("a failed loop stats read sits on the chip row's text column", () => {
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
   assert.ok(failed, "the failure renders");
-  assert.deepEqual(padOf(failed), padOf(chipRow));
-  assert.notDeepEqual(padOf(chipRow), [], "the chip row holds an inline pad");
+  assert.deepEqual(getPadClasses(failed), getPadClasses(chipRow));
+  assert.notDeepEqual(getPadClasses(chipRow), [], "the chip row holds an inline pad");
 });
 
 // cost_guard of a cycle that ran under both limits, verbatim as autoagent/daemon_cycle.py run_cycle writes it:
@@ -559,14 +559,14 @@ const CAPPED_COST: CycleCost = {
 };
 
 test("a cycle that ran under both limits yields its spend, its counts and both limits", () => {
-  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
+  assert.deepEqual(getPlainValue(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
 });
 
 // the report carries the no-cap sentinel and an empty ceiling → neither reaches the row as a number
 test("a cycle that ran with no limit reads null for both limits", () => {
   const guard = { ...CAPPED_GUARD, agent_cap: 1_000_000, cycle_max_budget_usd: "", cycle_charged_usd: "480.00", cycle_calls: 48, cycle_agents_started: 24, cycle_deferred_agents: 0, agent_cap_deferred_agents: 0 };
 
-  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(guard))), {
+  assert.deepEqual(getPlainValue(sandbox.getCycleCostI(getReport(guard))), {
     runDate: "2026-11-30",
     chargedUsd: "480.00",
     calls: 48,
@@ -583,7 +583,7 @@ test("a report without the agent counts keeps its ledger and reads those counts 
   const olderGuard = { max_haiku_calls: 10, agent_cap: 5, cycle_max_budget_usd: "60.00", cycle_charged_usd: "60.00", cycle_calls: 6, cycle_deferred_agents: 1 };
   const cost = sandbox.getCycleCostI(getReport(olderGuard));
 
-  assert.deepEqual(plain(cost), { ...CAPPED_COST, agentsStarted: null, capHeld: null });
+  assert.deepEqual(getPlainValue(cost), { ...CAPPED_COST, agentsStarted: null, capHeld: null });
 });
 
 describe("a report the ledger cannot be read from yields no ledger at all", () => {
@@ -621,7 +621,7 @@ describe("a malformed optional field reads null and leaves the ledger standing",
   ];
   for (const row of rows) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleCostI(row.data)), { ...CAPPED_COST, ...row.expected });
+      assert.deepEqual(getPlainValue(sandbox.getCycleCostI(row.data)), { ...CAPPED_COST, ...row.expected });
     });
   }
 });
@@ -693,7 +693,7 @@ const COST_ROWS = [
 describe("the last cycle's spend reads as a bound, with the limits it ran under", () => {
   for (const row of COST_ROWS) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleCostPartsI(row.cost)), row.expected);
+      assert.deepEqual(getPlainValue(sandbox.getCycleCostPartsI(row.cost)), row.expected);
     });
   }
 });
@@ -729,7 +729,7 @@ test("the spend row sits on the chip row's text column and carries no hover-only
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
   assert.ok(row, "the row renders");
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   const spend = collectElements(row, []).find((el) => el.props.children === "At most $60.00 for 6 calls");
   assert.ok(spend, "the spend amount renders");
   assert.equal(spend.props.title, undefined);
@@ -773,7 +773,7 @@ test("a failed cycle-report read keeps the row's label and reads Not loaded, nev
   const row = drawComponent(sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } }));
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   assert.equal(getPrintedText(row), "Last cycle spend");
   assert.deepEqual(
     collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })),

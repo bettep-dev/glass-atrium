@@ -981,7 +981,6 @@ function CycleRowUnreadI({ label, cause }) {
 
 // Latest cycle spend row — sits under the cycle chips on the same text column, fed by its own read of the newest cycle report.
 // still loading, no stored report, or a report without the ledger → no row: a blank is not a zero
-// the read failed → the row keeps its label and reads Not loaded, with the reason on hover
 function CycleCostRowI({ state }) {
 	const view = getRegionView(state);
 	if (view === "error") return <CycleRowUnreadI label={CYCLE_COST_LABEL_I} cause={state.error} />;
@@ -1114,10 +1113,9 @@ const isAaOverdueI = (aa) => aa.state === "open" && aa.days.left === 0;
 // When an open A/A's result can land, as [label, value or null, what a null means]: a forecast, or the day it was due.
 function getCycleAaFinishI(aa) {
 	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
-	const isOverdue = isAaOverdueI(aa);
+	if (isAaOverdueI(aa)) return ["Due since", finish === null ? null : `${finish}, result not landed`, CYCLE_AA_I.NOTE.NOT_REPORTED];
 	const left = aa.days.left === null ? "" : `, ${formatIntI(aa.days.left)} ${aa.days.left === 1 ? "day" : "days"} left`;
-	const value = finish === null ? null : `${finish}${isOverdue ? ", result not landed" : left}`;
-	return [isOverdue ? "Due since" : "Earliest finish", value, CYCLE_AA_I.NOTE.NOT_REPORTED];
+	return ["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_I.NOTE.NOT_REPORTED];
 }
 
 // An open window's four facts, each [label, value or null, what a null means]. The stamps read in the display zone like the
@@ -1156,7 +1154,6 @@ function getCycleAaPartsI(aa) {
 
 // Latest A/A state row — under the spend row on the same text column, fed by the same read of the newest cycle report.
 // still loading, no stored report, or a report that carries no A/A state → no row: a blank is not a state
-// the read failed, or the state is not in a form this page reads → the row keeps its label and reads Not loaded, with the cause on hover
 // every value is a text child → a reason that holds markup is printed as its characters
 function CycleAaStateRowI({ state }) {
 	const view = getRegionView(state);

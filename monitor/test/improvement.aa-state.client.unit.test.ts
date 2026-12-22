@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { delimiter, dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectElements, drawComponent, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
+import { collectElements, drawComponent, getPrintedText, getPadClasses, getPlainValue, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
@@ -142,13 +142,13 @@ test("every A/A state the daemon writes is one the page reads", () => {
 });
 
 test("an open A/A yields its state, window start, days, earliest finish and last restart", () => {
-  assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(OPEN_STATE))), OPEN_READ);
+  assert.deepEqual(getPlainValue(sandbox.getCycleAaStateI(getReport(OPEN_STATE))), OPEN_READ);
 });
 
 // the fields a state does not use are written null, and an older writer may leave a key out → both read null
 test("a state that carries only its name reads every other field null", () => {
   for (const aaState of [DAEMON.records.none, { state: "none" }]) {
-    assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(aaState))), {
+    assert.deepEqual(getPlainValue(sandbox.getCycleAaStateI(getReport(aaState))), {
       runDate: "2026-10-07",
       isReadable: true,
       state: "none",
@@ -214,7 +214,7 @@ describe("an A/A state outside the shape the cycle writes is unreadable as a who
   ];
   for (const row of rows) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(row.aaState))), { runDate: "2026-10-07", isReadable: false });
+      assert.deepEqual(getPlainValue(sandbox.getCycleAaStateI(getReport(row.aaState))), { runDate: "2026-10-07", isReadable: false });
     });
   }
 });
@@ -229,7 +229,7 @@ test("a text longer than a reason can be is cut to a bounded length, and control
 });
 
 test("a report date that is not a string leaves the state standing without a date", () => {
-  assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(OPEN_STATE, 20261007))), { ...OPEN_READ, runDate: null });
+  assert.deepEqual(getPlainValue(sandbox.getCycleAaStateI(getReport(OPEN_STATE, 20261007))), { ...OPEN_READ, runDate: null });
 });
 
 const NOT_REPORTED = "The cycle report does not carry it";
@@ -373,7 +373,7 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
 describe("the A/A state reads in words, with the dates in the page's own form", () => {
   for (const row of PARTS_ROWS) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleAaPartsI(row.aa)), row.expected);
+      assert.deepEqual(getPlainValue(sandbox.getCycleAaPartsI(row.aa)), row.expected);
     });
   }
 });
@@ -400,7 +400,7 @@ test("the row sits on the chip row's text column and states an open A/A in visib
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
   assert.ok(row, "the row renders");
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   assert.equal(
     getPrintedText(row),
     "A/A state, 10-07 Open, A/A 3 Window from 10-05 04:30 Days needed 28 Earliest finish 11-02 04:30, 26 days left Last restart 10-05, fingerprint-changed",
@@ -469,7 +469,7 @@ test("a failed cycle-report read keeps the row's label and reads Not loaded, nev
   const row = drawComponent(sandbox.CycleAaStateRowI({ state: { status: "error", data: null, error: "HTTP 503" } }));
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   assert.equal(getPrintedText(row), "A/A state");
   assert.deepEqual(
     collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })),

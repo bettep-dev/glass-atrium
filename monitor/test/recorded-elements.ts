@@ -43,12 +43,11 @@ export function getPrintedText(node: RecordedElement): string {
     .join(" ");
 }
 
-/** The inline-pad classes an element carries. */
-export function padOf(el: RecordedElement | null | undefined): string[] {
+export function getPadClasses(el: RecordedElement | null | undefined): string[] {
   return String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 }
 
 // through JSON: the sandbox builds its values in its own realm, the expectations are built in the suite's
-export function plain<T>(value: T): T {
+export function getPlainValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
