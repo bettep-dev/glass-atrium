@@ -85,6 +85,10 @@ describe("digest rule", () => {
     });
   }
 
+  test("every shared digest is the SHA-256 of its example's bytes", () => {
+    assert.deepEqual(EXAMPLES.calls.map(({ base64 }) => sha256(Buffer.from(base64, "base64"))), EXAMPLES.calls.map((example) => example.sha256));
+  });
+
   test("only the compact example survives parsing and writing out again", () => {
     const survivors = EXAMPLES.calls.filter(({ base64, sha256: expected }) => {
       const text = Buffer.from(base64, "base64").toString("utf8");
@@ -196,6 +200,14 @@ describe("a name given twice", () => {
       const held = store.find(open(store, Buffer.from(base64, "base64")).id);
 
       assert.deepEqual(held?.answers, repeat === "none" ? ["deny", "allow"] : ["deny"]);
+    });
+  }
+
+  for (const { name, base64, sha256: digest } of EXAMPLES.calls.filter((example) => example.repeat === "message")) {
+    test(`${name}: refused under its shared digest`, () => {
+      const refusal = getRefusal(() => createStore().store.open(Buffer.from(base64, "base64"), digest));
+
+      assert.equal(refusal.code, "held_call_repeated_name");
     });
   }
 
@@ -432,6 +444,15 @@ describe("closes", () => {
       assert.deepEqual(store.find(other.id), otherBefore);
     });
   }
+
+  test("a lapse nobody met before is in the counts read first", () => {
+    const { store, advance } = createStore();
+    open(store, buildEvent());
+
+    advance(LAPSE_MS);
+
+    assert.deepEqual(store.findCloseCounts(MAIN), { lapse: 1 });
+  });
 
   test("every call an agent's newer one replaced is counted, for that agent alone", () => {
     const { store } = createStore();
