@@ -1335,7 +1335,8 @@ def arm_time_limit(raw):
         pass
 
 # --- retained: plan-ref / attestation literals (entry + size + docroute) ---
-# The plan-reference shapes, as the entry gate greps them:
+# The plan-reference shapes, as enforce-verification-gate.sh → references_plan greps them
+# (hooks/test/plan-reference-parity.bats holds the two to one table):
 #   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
 #   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
 # grep decides that in one pass. A backtracking matcher does not: on a long run of path characters

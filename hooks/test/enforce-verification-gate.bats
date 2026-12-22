@@ -260,8 +260,8 @@ mint_bad_sink() {
 
 # (a'') PLAN-REF WORD-BOUNDARY (#28) — the plan-slug alternations are word-anchored so an incidental
 # token that merely CONTAINS the slug (workplan-2026) does NOT silently satisfy references_plan and
-# thereby turn an entry-miss warning into a silent pass; a real slug (plan-6569) still matches. Keep-in-sync
-# with the enforce-workflow-verify-stage.sh PLAN_REF_RE mirror.
+# thereby turn an entry-miss warning into a silent pass; a real slug (plan-6569) matches. The shapes this
+# gate shares with enforce-workflow-verify-stage.sh → has_plan_ref: plan-reference-parity.bats.
 
 @test "plan-ref word-boundary: 'workplan-2026' does NOT satisfy references_plan → entry-miss WARNING" {
   run_hook "glass-atrium-dev-nestjs" "advance the workplan-2026 milestone across the service layer [SIZE-EST] bundles=1 tool_uses~=20 — service work"

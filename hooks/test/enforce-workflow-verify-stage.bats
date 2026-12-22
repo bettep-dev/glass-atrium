@@ -980,7 +980,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   done
 }
 
-# #28 word-boundary (PLAN_REF_RE mirror): an incidental 'workplan-2026' token is NOT a plan-ref, so a
+# #28 word-boundary (has_plan_ref; every shape: plan-reference-parity.bats): an incidental
+# 'workplan-2026' token is NOT a plan-ref, so a
 # would-be-PASS DEV workflow whose ONLY entry signal is 'workplan-2026' still lands on BLOCK_ENTRY.
 @test "entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY" {
   run_hook "${DECL_TEAM}

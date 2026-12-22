@@ -5,8 +5,8 @@
 # from many of its positions takes the square of its size, and past the host's own hook timeout a
 # hook is ended with nothing said.
 #
-# ANSWERS (a): what each one-pass check accepts and refuses. The tables below go through the
-# hook, one row per shape.
+# ANSWERS (a): what a one-pass check accepts and refuses, one row per shape, through the hook. The
+# plan-reference shapes have their table in plan-reference-parity.bats, which drives both gates.
 # BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
 # THE LIMIT (c): a helper that does run past its limit is ended by its own timer, and the hook says
 # which pass was not evaluated; a setting that is not a usable number keeps the default.
@@ -77,47 +77,6 @@ assert_evaluated_in_time() {
 }
 
 # --- ANSWERS (a) ------------------------------------------------------------------
-
-@test "plan reference: each accepted shape is a reference and each look-alike is not" {
-  # A DEV workflow whose only entry signal is the row's text: a reference passes the entry check, a
-  # look-alike draws the entry-miss warning.
-  local -a rows=(
-    "ref|see clauded-docs/12 for the plan"
-    "ref|open my-plan-v2.html"
-    "ref|open plan.html"
-    "ref|open docs/plan_x.html"
-    "ref|open a/b/c.d/the-plan.html"
-    "ref|open documents/a/b.html"
-    "ref|open documents/x.html.html"
-    "ref|open x.html.plan.html"
-    "ref|open x.html/plan.html"
-    "ref|per plan-42"
-    "ref|per 2026-plan"
-    "miss|advance the workplan-2026 milestone note"
-    "miss|open planning/x.html"
-    "miss|open plan.v2.html"
-    "miss|open plan/x.html"
-    "miss|open documents/.html"
-    "miss|open x.html"
-    "miss|open plan.x.html.html"
-    "miss|open the plan and the page.html"
-    "miss|clauded-docs/ twelve"
-  )
-  local row want text
-  for row in "${rows[@]}"; do
-    want="${row%%|*}"
-    text="${row#*|}"
-    run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('${text}')
-${DEV_BODY}"
-    [[ "${status}" -eq 0 ]] || { echo "${text}: status ${status}" >&2; return 1; }
-    case "${want}" in
-      ref) [[ "${output}" != *"entry-miss"* ]] || { echo "not read as a reference: ${text}" >&2; return 1; } ;;
-      miss) [[ "${output}" == *"entry-miss"* ]] || { echo "read as a reference: ${text}" >&2; return 1; } ;;
-    esac
-  done
-}
 
 @test "doc route: a local path that ends in a page suffix is a local target, and a look-alike is not" {
   # shellcheck disable=SC2016  # the rows carry a literal $HOME on purpose

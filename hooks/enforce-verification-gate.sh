@@ -317,8 +317,9 @@ is_dev_agent() {
 #      WORD-ANCHORED: the slug alternations are bounded by (^|[^A-Za-z0-9_]) … ([^A-Za-z0-9]|$) so an
 #      incidental token that merely CONTAINS the slug (workplan-2026) does NOT silently convert an
 #      entry-miss warning into a pass, while a real reference (plan-6569, docs/plan-42, 2026-plan) matches.
-# Keep in sync with enforce-workflow-verify-stage.sh's inline PLAN_REF_RE copy — both raw-scan these
-# self-attestation tokens (P0), matching regardless of comment placement (the anchors are mirrored).
+# enforce-workflow-verify-stage.sh → has_plan_ref decides the same shapes for a workflow script;
+# hooks/test/plan-reference-parity.bats holds the two to one table. Both raw-scan these
+# self-attestation tokens, matching regardless of comment placement.
 references_plan() {
   local text="${1}"
   [[ -z "${text}" ]] && return 1
