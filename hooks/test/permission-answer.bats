@@ -8,6 +8,9 @@
 
 bats_require_minimum_version 1.5.0
 
+# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
+source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
+
 LIB="${BATS_TEST_DIRNAME}/../lib/permission-answer.sh"
 EXAMPLES="${BATS_TEST_DIRNAME}/../../monitor/test/fixtures/answer-settings"
 
@@ -20,13 +23,13 @@ setup() {
   SETTINGS="${FOLDER}/answer-settings"
   HALVES="${BATS_TEST_TMPDIR}/halves"
   mkdir -m 755 "${TOP}" "${FOLDER}"
-  mkdir -m 700 "${HALVES}"
   set_example host-check own
 }
 
 # <settings> <half> → that example in the scratch folder, with the owner and mode the owner command gives it
 set_example() {
-  rm -f -- "${SETTINGS:?}" "${HALVES:?}/switch" "${HALVES:?}/host-check-switch"
+  if ga_guard_path "${HALVES}"; then rm -rf -- "${HALVES:?}"; fi
+  mkdir -m 700 "${HALVES}"
   cp "${EXAMPLES}/$1.txt" "${SETTINGS}"
   cp "${EXAMPLES}/halves/$2/"* "${HALVES}/"
   chmod 644 "${SETTINGS}"
@@ -190,7 +193,7 @@ set_link() {
   [[ "${ACCOUNT}" -ne 0 ]] || skip "root reads a file of mode 000"
   chmod 000 "${SETTINGS}"
   assert_answer "unreadable" "${OFF}" "$(read_answer)" || return 1
-  rm -f -- "${SETTINGS:?}"
+  mv "${SETTINGS}" "${SETTINGS}.unreadable"
   assert_answer "absent" "${OFF}" "$(read_answer)" || return 1
   mkdir -m 755 "${SETTINGS}"
   assert_answer "a folder" "${OFF}" "$(read_answer)" || return 1
