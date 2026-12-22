@@ -608,10 +608,8 @@ v6_blocked() {
 
 # ============================ V9 — one address, one stored file ==================================
 #
-# A write whose source_url another stored raw file already holds blocks and names that file. Two
-# addresses are the same exactly when the nightly collision scan reads them as the same
-# (scripts/wiki-daily-compile.sh → _extract_source_url): first source_url line of the first --- block,
-# ASCII space/tab trimmed, CR dropped, then byte for byte. Nothing else is folded.
+# A write whose source_url another stored raw file already holds blocks and names that file.
+# What makes two addresses the same: hooks/validate-pre-write-raw.sh → "Same address".
 
 # A stored raw source. Args: $1=file name $2=its source_url line as stored (default: the raw_doc address).
 store_raw() {
