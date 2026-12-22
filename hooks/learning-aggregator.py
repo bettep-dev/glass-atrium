@@ -28,7 +28,7 @@ if _HOOKS_DIR not in sys.path:
 import ga_paths  # noqa: E402 — sys.path insert immediately above
 # Negative-signal rules are stdlib-only and imported OUTSIDE the PG guard below: the
 # pattern emit needs the predicate even when psycopg is absent, and routing it through
-# the guarded helper is what previously forced a second, drifting copy here.
+# the guarded helper would force a second, drifting copy here.
 from _outcome_signal import (  # noqa: E402 — sys.path insert above
     negative_signal_hits as _negative_signal_hits,
     NEGATIVE_SIGNAL_NAMES as _NEGATIVE_SIGNAL_NAMES,

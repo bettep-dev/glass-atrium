@@ -2,9 +2,9 @@
 
 ``_get_report_backfill`` in ``autoagent/daemon_cycle_parts/cycle_verdicts.py`` reads every
 horizon report whose date has no stored verdict, every cycle. A report that cannot be parsed
-never gets a verdict, so it used to be read and named again each night. The backfill now keeps
-a record of such reports in the reports directory, keyed by file name and the sha256 of the
-bytes that failed to parse.
+never gets a verdict and is read every cycle, so the backfill keeps a record of such reports in
+the reports directory, keyed by file name and the sha256 of the bytes that failed to parse, to
+name each one once.
 
 Protected invariants:
 (1) a malformed report is named on stderr in the cycle that first reads it, and recorded;
@@ -15,7 +15,8 @@ Protected invariants:
     decides only whether a failure is named, so it can never withhold a readable report;
 (5) a report that cannot be read at all (an OS error) is named every cycle and never recorded,
     because the same file may be readable tomorrow;
-(6) a lost or unusable record costs no verdict: the reports are named again and re-recorded;
+(6) a lost or unusable record costs no verdict: the reports are named again and re-recorded,
+    and an unusable record is replaced even when no report is malformed;
 (7) the record is never listed as a report.
 
 No database: the function reads and writes files under a temp reports directory.
