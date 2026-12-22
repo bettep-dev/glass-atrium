@@ -3114,8 +3114,8 @@ if [ -x "${PG_HELPER}" ]; then
   # empty-string → null via jq if-then-else (explicit NULL, not relying on the helper's text_or_null normalizer).
   #
   # SIG_EMIT — correction-signal gate: the signals[] envelope fires on ANY correction signal, not only
-  # the regex. Fires when (T9_STAGE1: fallback capture applied) OR (revision_count>0) OR (evaluative_signal==-1)
-  # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
+  # the regex, so an agent-emitted correction populates core.correction_signals too. T9_STAGE1 = the
+  # fallback capture applied, not the row's stage1_matched below.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
   # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector
