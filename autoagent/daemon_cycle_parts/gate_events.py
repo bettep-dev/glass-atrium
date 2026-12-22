@@ -1,6 +1,7 @@
 """The loop events and stderr lines of the pattern gates: the shared loop-event envelope, the
-WARN of a skipped or snoozed pattern, the skip of a pattern that fails its pair floor, and the
-INFO line of a power verdict.
+WARN of a skipped or snoozed pattern, the skip of a keyless intake row with the INFO line that
+counts the ones skipped by design, the skip of a pattern that fails its pair floor, and the INFO
+line of a power verdict.
 
 daemon_cycle.py imports every name here. The loop-event helper call is read
 through `loop_emit` by attribute at call time, so a test's patch of `loop_emit._invoke_pg_helper`
@@ -15,7 +16,13 @@ import sys
 
 from daemon_cycle_parts import loop_emit
 from daemon_cycle_parts.models import Pattern
-from daemon_cycle_parts.park_reasons import PAIR_FAIL_EVAL
+from daemon_cycle_parts.park_reasons import (
+    NO_METRIC_KEY_EVAL,
+    NO_METRIC_KEY_REASON,
+    NO_METRIC_KEY_UNEXPECTED_REASON,
+    PAIR_FAIL_EVAL,
+)
+from daemon_cycle_parts.pattern_labels import is_discovery_family_label
 from daemon_cycle_parts.power_contract import POWER
 
 
@@ -72,6 +79,38 @@ def _warn_pattern_skip(
     )
     if not skip_loop_emit:
         _emit_gate_loop_event(agent, event_ts, eval_result)
+
+
+def _send_keyless_skip(agent: str, signature: str, event_ts: str) -> bool:
+    """One keyless intake row's skip → True when the row is ineligible by design.
+
+    Every keyless row writes its no-metric-key loop event. A discovery family's row is keyless
+    by design and gets no stderr line of its own: the caller counts it into
+    _send_keyless_skip_count. Any other keyless row keeps its own WARN, so a keyed family's row
+    that lost its key, or a row of a family intake does not know, is never folded into a count.
+    """
+    if is_discovery_family_label(signature.rsplit("|", 1)[0]):
+        _emit_gate_loop_event(agent, event_ts, NO_METRIC_KEY_EVAL)
+        return True
+    _warn_pattern_skip(
+        agent,
+        signature,
+        event_ts,
+        eval_result=NO_METRIC_KEY_EVAL,
+        reason=NO_METRIC_KEY_UNEXPECTED_REASON,
+    )
+    return False
+
+
+def _send_keyless_skip_count(agents: list[str]) -> None:
+    """The one INFO line for an intake's by-design keyless skips; `agents` holds one entry per row."""
+    if not agents:
+        return
+    sys.stderr.write(
+        f"[daemon-cycle] INFO: pattern {NO_METRIC_KEY_EVAL} — {len(agents)} row(s) of "
+        f"{len(set(agents))} agent(s), by design: {NO_METRIC_KEY_REASON}; "
+        "the loop events name the agents\n"
+    )
 
 
 def _warn_floor_fail_skip(

@@ -1,10 +1,10 @@
 """Pattern labels for the daemon cycle: the pattern-1 signature literals and their display
-labels, the maps between them, and the numeric-stripped match that says whether a proposal's
-label covers a pattern's.
+labels, the maps between them, the discovery families a keyless row belongs to by design, and the
+numeric-stripped match that says whether a proposal's label covers a pattern's.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+daemon_cycle.py re-exports every name here but the discovery-family rule, which gate_events.py
+reads. Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle
+global: a test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -35,6 +35,33 @@ _FAIL_COUNT_LABEL_PREFIXES = (
     PATTERN1_FAIL_LABEL_EN,
     PATTERN1_FAIL_LABEL_KO,
 )
+
+# Discovery families: the signature cores the aggregator writes WITHOUT a metric key, so a
+# keyless row of one of them is ineligible by design. Copied verbatim from
+# learning-aggregator.py _KEYLESS_FAMILY_PREFIXES and _PATTERN6_SUFFIX (which daemon_cycle.py
+# does not import); test_nonpromptable_intake_exclusion.py holds the two equal. Drift fails
+# LOUD: a family missing here keeps one WARN per row.
+_DISCOVERY_FAMILY_PREFIXES = (
+    PATTERN1_FAIL_LABEL_EN,
+    PATTERN1_FAIL_LABEL_KO,
+    "high rework-request frequency (",
+    "metric_pass auto-judgment needs improvement",
+    "agent instruction-improvement candidate",
+    "에이전트 지침 개선 후보",
+    "size-est under-estimate concentration",
+)
+_DISCOVERY_FAMILY_SUFFIX = " type low success rate"
+
+
+def is_discovery_family_label(label: str) -> bool:
+    """Is this stored signature core one of the aggregator's keyless families?
+
+    The same rule as learning-aggregator.py _is_keyless_family, over the same literals. A keyed
+    family's label and a label no family owns are both False.
+    """
+    return label.startswith(_DISCOVERY_FAMILY_PREFIXES) or label.endswith(
+        _DISCOVERY_FAMILY_SUFFIX
+    )
 
 
 # Pattern-1 DISPLAY label decouple (mirror of learning-aggregator.py P3a). The

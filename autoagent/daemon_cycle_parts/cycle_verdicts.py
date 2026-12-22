@@ -2,7 +2,8 @@
 CYCLE_VERDICT labels one cycle date carries, the walk's horizon and the migration that adds the
 verdict table, the label of one date and of the in-memory cycle, the streak over a run of labels or
 of proposal rows, and the horizon's stored cycle reports: their listing by date, the reading of one
-report's rows and the backfill verdicts they give. Every PG read or write stays in daemon_cycle.py.
+report's rows, the backfill verdicts they give and the record of the reports that cannot be parsed.
+Every PG read or write stays in daemon_cycle.py.
 
 daemon_cycle.py imports the names it calls from here. Stdlib and sibling parts
 only (failure_classes.py for the rationale classifier, cycle_records.py for the report shape), so it
@@ -13,7 +14,10 @@ daemon_cycle.py.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import sys
 from collections.abc import Iterable
 from datetime import date
@@ -42,6 +46,12 @@ CYCLE_VERDICT = SimpleNamespace(
 _CYCLE_VERDICTS_MIGRATION = "20261008000000_add_trial_ledger_and_cycle_verdicts"
 # Walk horizon in DISTINCT DATES; the backfill reads the same horizon of reports
 _ALL_REJECT_HORIZON_DATES = 400
+# The backfill's record of the horizon reports it could read but not parse, kept in the reports
+# directory beside the other dot-records of the cycle: report file name → the sha256 of the bytes
+# that failed, the parse error and the cycle date that named it. A report is named on stderr when
+# it enters the record and not again while its bytes stay the same. The record decides only
+# whether a failure is named: every report is still read and parsed each cycle.
+MALFORMED_REPORTS_RECORD = ".cycle-verdict-malformed-reports"
 
 
 def _get_streak_from_verdicts(verdicts: Iterable[str]) -> int:
@@ -134,38 +144,131 @@ def _get_report_backfill(
 
     A report counts only when every patch carries a status — older reports
     predate the field. An unreadable or malformed report is named on stderr and
-    skipped, so no report can suppress the current date's insert.
+    skipped, so no report can suppress the current date's insert. A malformed
+    one is named once: MALFORMED_REPORTS_RECORD keeps it, and it gets no line
+    of its own while its bytes are unchanged.
     """
+    record_path = reports_dir / MALFORMED_REPORTS_RECORD
+    known = _get_malformed_record(record_path)
+    malformed: dict[str, dict[str, str]] = {}
     backfill: list[tuple[str, str]] = []
     for day, path in _get_horizon_reports(reports_dir, current_cycle_date):
         if day in stored_dates:
             continue
-        rows = _get_readable_report_rows(path)
+        rows = _get_readable_report_rows(path, current_cycle_date, known, malformed)
         if rows is not None:
             backfill.append((day, _get_date_verdict(rows)))
+    _put_malformed_record(record_path, known, malformed)
     return backfill
 
 
-def _get_readable_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
-    """_get_report_rows of one report; None, named on stderr, when it is unreadable or malformed."""
+def _get_readable_report_rows(
+    path: Path,
+    current_cycle_date: str,
+    known: dict[str, dict[str, str]],
+    malformed: dict[str, dict[str, str]],
+) -> list[tuple[str, str | None]] | None:
+    """_get_report_rows of one report; None when it is unreadable or malformed.
+
+    A report that cannot be read is named on stderr every cycle and never entered in
+    `malformed`: the same file may be readable tomorrow. One that cannot be parsed is entered
+    in `malformed`, and named on stderr unless `known` already holds these bytes.
+    """
     try:
-        return _get_report_rows(path)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        sys.stderr.write(
-            f"[daemon-cycle] cycle verdicts: WARN — report {path} "
-            f"unreadable or malformed, date left absent: {type(exc).__name__}: "
-            f"{str(exc)[:200]}\n"
-        )
+        body = path.read_bytes()
+    except OSError as exc:
+        _warn_unusable_report(path, exc)
+        return None
+    try:
+        return _get_report_rows(body.decode("utf-8"))
+    except (ValueError, KeyError, TypeError) as exc:
+        digest = hashlib.sha256(body).hexdigest()
+        entry = known.get(path.name)
+        if entry is None or entry.get("sha256") != digest:
+            _warn_unusable_report(path, exc)
+            entry = {
+                "sha256": digest,
+                "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                "recorded_on": current_cycle_date,
+            }
+        malformed[path.name] = entry
         return None
 
 
-def _get_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
-    """A report's (status, rationale) rows; None when a patch predates the status field.
+def _warn_unusable_report(path: Path, exc: Exception) -> None:
+    sys.stderr.write(
+        f"[daemon-cycle] cycle verdicts: WARN — report {path} "
+        f"unreadable or malformed, date left absent: {type(exc).__name__}: "
+        f"{str(exc)[:200]}\n"
+    )
+
+
+def _get_malformed_record(record_path: Path) -> dict[str, dict[str, str]]:
+    """The recorded malformed reports by file name; empty when no record exists.
+
+    A record that cannot be read or has another shape is named on stderr and read as empty, so
+    its reports are named again and the next write replaces it.
+    """
+    try:
+        reports = json.loads(record_path.read_text(encoding="utf-8"))["reports"]
+        if not isinstance(reports, dict):
+            raise ValueError("reports is not an object")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        sys.stderr.write(
+            f"[daemon-cycle] cycle verdicts: WARN — malformed-report record {record_path} "
+            f"unusable, read as empty: {type(exc).__name__}: {str(exc)[:200]}\n"
+        )
+        return {}
+    return {
+        name: {key: value for key, value in entry.items() if isinstance(value, str)}
+        for name, entry in reports.items()
+        if isinstance(entry, dict) and isinstance(entry.get("sha256"), str)
+    }
+
+
+def _put_malformed_record(
+    record_path: Path, known: dict[str, dict[str, str]], malformed: dict[str, dict[str, str]]
+) -> None:
+    """Replace the record with this cycle's malformed reports (temp + rename) and print the one
+    INFO line that counts them; a record that already says the same is left alone.
+
+    A failed write is named on stderr: the reports it would have kept are named again next cycle.
+    """
+    if malformed != known:
+        tmp = record_path.with_name(f"{record_path.name}.tmp.{os.getpid()}")
+        try:
+            body = json.dumps({"reports": malformed}, indent=2, sort_keys=True)
+            tmp.write_text(body + "\n", encoding="utf-8")
+            tmp.replace(record_path)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            sys.stderr.write(
+                f"[daemon-cycle] cycle verdicts: WARN — malformed-report record {record_path} "
+                f"not written, its reports are named again next cycle: "
+                f"{type(exc).__name__}: {str(exc)[:200]}\n"
+            )
+            return
+    if not malformed:
+        return
+    skipped = sum(1 for name, entry in malformed.items() if known.get(name) == entry)
+    sys.stderr.write(
+        f"[daemon-cycle] cycle verdicts: INFO — malformed reports: {len(malformed) - skipped} "
+        f"named above and recorded, {skipped} recorded earlier and not named again; "
+        f"record: {record_path}\n"
+    )
+
+
+def _get_report_rows(text: str) -> list[tuple[str, str | None]] | None:
+    """A report's (status, rationale) rows from its text; None when a patch predates the
+    status field.
 
     Raises ValueError on a shape no status-bearing report has, so the caller
     names the file instead of deriving a verdict from it.
     """
-    patches = json.loads(path.read_text(encoding="utf-8"))["patches"]
+    patches = json.loads(text)["patches"]
     if not isinstance(patches, list):
         raise ValueError("patches is not a list")
     rows: list[tuple[str, str | None]] = []
