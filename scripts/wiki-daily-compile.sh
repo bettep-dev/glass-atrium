@@ -306,9 +306,10 @@ _extract_source_url() {
   # Per-record sub(/\r$/,"") strips a trailing CR BEFORE the delimiter test so a CRLF
   # file's `---\r` matches (awk splits on \n only, leaving the \r Python's normalize
   # removes) — without it the block never opens on a fully-CRLF file (the cross-detector
-  # divergence). Extracted value is CR-stripped for byte-parity with the Python detector.
+  # divergence). Extracted value is CR-stripped for byte-parity with the Python detector —
+  # before the trims, since a CR among the outer spaces would stop them short.
   # awk: n=1 after the first delimiter, exit at the second; print + exit on first source_url.
-  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_url:/{sub(/^source_url:[ \t]*/,""); sub(/[ \t]*$/,""); gsub(/\r/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-empty-url-guard]: blank output is the documented absent/malformed contract
+  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_url:/{gsub(/\r/,""); sub(/^source_url:[ \t]*/,""); sub(/[ \t]*$/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-empty-url-guard]: blank output is the documented absent/malformed contract
 }
 
 # Extract source_raw (a note's stable back-reference to its originating raw basename)
@@ -318,7 +319,7 @@ _extract_source_url() {
 # re-detected as backlog. Same delimiter / CR-strip / trailing-trim; only the key differs.
 _extract_source_raw() {
   local file="$1"
-  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_raw:/{sub(/^source_raw:[ \t]*/,""); sub(/[ \t]*$/,""); gsub(/\r/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-basename-primary-match]: blank output is the documented absent/malformed contract
+  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_raw:/{gsub(/\r/,""); sub(/^source_raw:[ \t]*/,""); sub(/[ \t]*$/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-basename-primary-match]: blank output is the documented absent/malformed contract
 }
 
 # Collect every notes/*.md source_url into a newline-separated string. Per-file

@@ -84,7 +84,7 @@ block_internal() {
 # ever compared as bytes — never run, never used as a pattern.
 # Same address = what the nightly collision scan calls the same (scripts/wiki-daily-compile.sh →
 # _extract_source_url, scripts/wiki_daemon_cycle.py → _extract_source_url): the first source_url
-# line of the first --- block, ASCII space/tab trimmed, CR dropped, then byte for byte. Scheme, host
+# line of the first --- block, CR dropped, ASCII space/tab trimmed, then byte for byte. Scheme, host
 # case, trailing slash, query and fragment are not folded.
 # Stored side: regular, non-hidden *.md files in the destination's own directory, opened without
 # following a link and without waiting on a FIFO, first 4096 bytes only (a line the bound cuts is

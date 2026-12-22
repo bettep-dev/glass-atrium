@@ -322,11 +322,12 @@ class TestBashPythonByteParity(unittest.TestCase):
     """
 
     # Adversarial battery — each entry stresses one edge of the shared trim /
-    # block-scan discipline (CRLF, lone \r, trailing tab, nbsp, body line,
-    # missing, empty, first-of-many).
+    # block-scan discipline (CRLF, lone \r, \r among outer spaces, trailing tab,
+    # nbsp, body line, missing, empty, first-of-many).
     _FIXTURES: ClassVar[dict[str, bytes]] = {
         "crlf": b"title: x\r\n---\r\nsource_raw: my-slug-2026.md\r\n---\r\nbody\r\n",
         "lone_cr": b"---\nsource_raw: a\rb.md\n---\n",
+        "cr_among_outer_spaces": b"---\nsource_raw:\r slug.md\t\r \r\n---\n",
         "trailing_tab": b"---\nsource_raw: slug.md\t\n---\n",
         "nbsp": f"---\nsource_raw:{_NBSP}slug.md{_NBSP}\n---\n".encode(),
         "body_line": b"---\ntitle: t\n---\nsource_raw: ignored.md\n",
@@ -369,6 +370,10 @@ class TestBashPythonByteParity(unittest.TestCase):
             "crlf": (f"---\r\nsource_url: {url}\r\n---\r\n", url),
             "stray cr in the value": (
                 "---\nsource_url: https://example.com/pa\rge\n---\n",
+                url,
+            ),
+            "stray cr among the spaces around the value": (
+                f"---\nsource_url:\r {url}\t\r \r\n---\n",
                 url,
             ),
             "space and tab around the value": (
