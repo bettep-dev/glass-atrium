@@ -4,6 +4,8 @@
 # Reads the daily wiki JSON report (env OUT_PATH) and pushes two rows:
 #   * core.daemon_runs (daemon_name='wiki', run_date=CYCLE_DATE) with aggregate stats
 #   * core.daemon_run_payload (FK 1:1) with the full JSON blob
+# The wrapper names the stages that failed (env FAILED_STAGES); when they left no report at all,
+# the run row alone is pushed.
 #
 # wiki-daily-compile.sh, the first step of the same job, has usually written that
 # core.daemon_runs row already, with its own verdict. This push therefore MERGES into it
@@ -16,7 +18,7 @@
 #
 # Exit codes:
 #   0 — happy path (helpers invoked; their own failures are logged but not propagated)
-#   2 — env_missing OR path_missing (invalid invocation; caller must detect)
+#   2 — env_missing OR path_missing with no failed stage (invalid invocation; caller must detect)
 #   3 — parse_error (OUT_PATH contains non-JSON; surfaced to <data root>/logs/wiki-daemon-loop.log)
 # Helper subprocess failures still suppressed (return 0) — the helper now exits
 # with a named non-zero code per failure path, but this pusher deliberately does
@@ -31,6 +33,9 @@ from datetime import datetime, timezone
 OUT_PATH = os.environ.get("OUT_PATH", "")
 CYCLE_DATE = os.environ.get("CYCLE_DATE", "")
 CYCLE_STARTED_AT = os.environ.get("CYCLE_STARTED_AT", "")
+# Space-separated stages that were asked for and failed or could not start; a stage left out by
+# the run's mode is not named.
+FAILED_STAGES = os.environ.get("FAILED_STAGES", "")
 # Sibling of this module — scripts/ is consumed in place from the store.
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_write_daemon.py")
 # The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
@@ -57,7 +62,7 @@ def _has_failed_model_call(dedup):
     return isinstance(dedup, dict) and bool(dedup.get("llm_errors"))
 
 
-def _aggregate(payload):
+def _aggregate(payload, failed_stages):
     deadlinks_count = (
         len(payload.get("deadlink_fixes") or [])
         + len(payload.get("deadlink_dryrun") or [])
@@ -72,10 +77,12 @@ def _aggregate(payload):
     else:
         dedup_count = 0
     # This step's own verdict; the compile step's is merged in by the database. A stage that
-    # could not do its work makes the step partial: a dead-link error, an index sync that did
-    # not complete, a model call that failed.
+    # could not do its work makes the step partial: one that failed as a whole (it may have left
+    # no part in the report to judge), a dead-link error, an index sync that did not complete, a
+    # model call that failed.
     is_degraded = (
-        bool(payload.get("deadlink_errors"))
+        bool(failed_stages)
+        or bool(payload.get("deadlink_errors"))
         or _is_index_sync_incomplete(payload.get("force_index_result"))
         or _has_failed_model_call(_dp)
     )
@@ -104,16 +111,19 @@ def main():
         return 2
     # OUT_PATH file absent → block silent skip (a missing report with no
     # daemon_runs row created would surface as a false-negative alert).
-    if not os.path.isfile(OUT_PATH):
+    has_report = os.path.isfile(OUT_PATH)
+    if not has_report and not FAILED_STAGES:
         print(
             "[wiki-cycle-push] SKIP reason=path_missing path=%s" % OUT_PATH,
             file=sys.stderr,
             flush=True,
         )
         return 2
+    payload = {}
     try:
-        with open(OUT_PATH, encoding="utf-8") as fh:
-            payload = json.load(fh)
+        if has_report:
+            with open(OUT_PATH, encoding="utf-8") as fh:
+                payload = json.load(fh)
     # JSON parse fail → emit 200B preview + error together (non-JSON content
     # must not be silently skipped).
     except json.JSONDecodeError as exc:
@@ -131,7 +141,7 @@ def main():
         )
         return 3
 
-    stats = _aggregate(payload)
+    stats = _aggregate(payload, FAILED_STAGES)
     # The cycle wrapper starts this push once its last stage has returned, so the clock here is
     # the step's end. The report's generated_at is not: the first stage stamps it.
     ended_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -157,7 +167,7 @@ def main():
         },
     }
 
-    for env in (run_env, payload_env):
+    for env in (run_env, payload_env) if has_report else (run_env,):
         try:
             subprocess.run(
                 [_PYTHON, HELPER],

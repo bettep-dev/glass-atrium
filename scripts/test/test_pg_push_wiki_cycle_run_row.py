@@ -6,10 +6,11 @@ then wiki-daemon-cycle.sh pushes its report through _pg_push_wiki_cycle.py. The 
 fold into the row, never replace it: the row keeps the worse of the two statuses and the first
 start time, and ends when the second step's last stage ended.
 
-Three layers are exercised, each through the code that ships:
+Four layers are exercised, each through the code that ships:
 
   - the two steps in order — the compile step's envelope through the helper's CLI, then the real
     pusher as a subprocess — and the row they leave;
+  - the second step's wrapper with one of its stages broken, and the row it leaves;
   - the pusher's own status for one report (_aggregate);
   - the writer's merge_daemon_run over every pair of stored and incoming status.
 
@@ -28,6 +29,7 @@ import importlib.util
 import itertools
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -227,6 +229,99 @@ def test_a_second_step_with_no_compile_row_writes_its_own(
     assert (row["status"], row["started_at"]) == ("ok", _CYCLE_STARTED_AT)
 
 
+# --- the second step's wrapper ---------------------------------------------
+
+# What the wrapper and its three stages load, copied so that a stage can be broken. The lock helper
+# and the login library stay out: the wrapper runs without either.
+_STORE_FILES = (
+    *("scripts/wiki-daemon-cycle.sh", "scripts/wiki_daemon_cycle.py"),
+    *("scripts/wiki-dedup.sh", "scripts/wiki_dedup.py"),
+    *("scripts/wiki-deadlinks.sh", "scripts/wiki_deadlinks.py"),
+    *("scripts/_pg_push_wiki_cycle.py", "scripts/_pg_dual_write_daemon.py"),
+    *("scripts/lib/ga-python.sh", "scripts/lib/wiki-compile-lock.sh"),
+)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Path:
+    """An install's scripts/ and hooks/ over an empty wiki, with an index sync that succeeds."""
+    root = tmp_path / "store"
+    (root / "scripts" / "lib").mkdir(parents=True)
+    for name in _STORE_FILES:
+        shutil.copy2(_SCRIPTS_ROOT.parent / name, root / name)
+    shutil.copytree(
+        _SCRIPTS_ROOT.parent / "hooks", root / "hooks", ignore=shutil.ignore_patterns("test*")
+    )
+    for name in ("raw", "notes"):
+        (root / "wiki" / name).mkdir(parents=True)
+    _write_script(root / "scripts" / "wiki-sync.sh", "#!/bin/sh\nexit 0\n")
+    return root
+
+
+def _write_script(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _run_cycle_wrapper(env: dict[str, str], store: Path, *args: str) -> dict:
+    """Run the second step's wrapper on the store and return the run row it leaves."""
+    result = subprocess.run(
+        ["bash", str(store / "scripts" / "wiki-daemon-cycle.sh"), *args],
+        text=True,
+        capture_output=True,
+        timeout=_TIMEOUT_S,
+        env={
+            **env,
+            "HOME": str(store),
+            "GA_DATA_ROOT": str(store),
+            "WIKI_ROOT": str(store / "wiki"),
+            "WIKI_DAEMON_PYTHON_BIN": sys.executable,
+            "WIKI_DAEMON_CLAUDE_BIN": "/usr/bin/false",
+        },
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PG_PUSH end rc=0" in result.stderr, result.stderr
+    return _read_row(env)
+
+
+def _crash_cycle(scripts: Path) -> None:
+    (scripts / "wiki_daemon_cycle.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+
+
+def _crash_dedup(scripts: Path) -> None:
+    (scripts / "wiki_dedup.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+
+
+def _disable_dedup(scripts: Path) -> None:
+    (scripts / "wiki-dedup.sh").chmod(0o644)
+
+
+def _disable_deadlinks(scripts: Path) -> None:
+    (scripts / "wiki-deadlinks.sh").chmod(0o644)
+
+
+@pytest.mark.parametrize(
+    ("break_stage", "mode", "expected"),
+    [
+        pytest.param(None, "--full-cycle", "ok", id="every stage ran"),
+        pytest.param(_crash_cycle, "--full-cycle", "partial", id="cycle stage wrote no part"),
+        pytest.param(_crash_dedup, "--full-cycle", "partial", id="duplicate check wrote no part"),
+        pytest.param(_disable_dedup, "--full-cycle", "partial", id="duplicate check not executable"),
+        pytest.param(_disable_deadlinks, "--full-cycle", "partial", id="link scan not executable"),
+        pytest.param(_crash_cycle, "--cycle-only", "partial", id="only stage failed, no report"),
+        pytest.param(_crash_cycle, "--dedup-only", "ok", id="broken stage was not asked for"),
+    ],
+)
+def test_a_stage_that_was_asked_for_and_failed_makes_the_run_partial(
+    pg_shim: dict[str, str], store: Path, break_stage, mode: str, expected: str
+):
+    if break_stage:
+        break_stage(store / "scripts")
+
+    assert _run_cycle_wrapper(pg_shim, store, mode)["status"] == expected
+
+
 # --- the second step's own status ------------------------------------------
 
 
@@ -266,7 +361,7 @@ _CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-veri
 def test_the_second_step_status_for_one_report(overrides: dict, expected: str):
     pusher = _load_pusher()
 
-    assert pusher._aggregate(_make_report(**overrides))["status"] == expected
+    assert pusher._aggregate(_make_report(**overrides), "")["status"] == expected
 
 
 # --- the writer's merge ----------------------------------------------------

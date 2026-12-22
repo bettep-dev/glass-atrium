@@ -42,8 +42,9 @@
 #
 # Exits 0 whatever the backlog count is.
 # Non-zero exits indicate a tooling failure (python3 missing, bad args, etc.).
-# Individual stage failures do NOT propagate — each is logged and the
-# pipeline continues. Final exit is always 0 unless argparse/setup fails.
+# Individual stage failures do NOT propagate — each is logged, the pipeline
+# continues, and the day's run row reads partial. Final exit is always 0
+# unless argparse/setup fails.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -205,6 +206,9 @@ fi
 # JSON accumulates the cycle fields + dedup_proposals + deadlink_results in a
 # single file per cycle.
 
+# stages that were asked for and failed or could not start, space-separated → the PG push
+FAILED_STAGES=""
+
 run_cycle_stage() {
     local rc=0
     local args=("--wiki-root" "${WIKI_ROOT}" "--out" "${OUT_PATH}")
@@ -216,6 +220,7 @@ run_cycle_stage() {
         printf '[wiki-daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
         printf '[wiki-daemon-cycle] stage=cycle rc=%d FAILED (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" cycle"
     fi
     return "${rc}"
 }
@@ -223,6 +228,7 @@ run_cycle_stage() {
 run_dedup_stage() {
     if [[ ! -x "${DEDUP_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=dedup SKIP: %s not executable\n' "${DEDUP_SH}" >&2
+        FAILED_STAGES+=" dedup"
         return 0
     fi
     local rc=0
@@ -238,6 +244,7 @@ run_dedup_stage() {
         printf '[wiki-daemon-cycle] stage=dedup rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=dedup rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" dedup"
     fi
     return "${rc}"
 }
@@ -246,6 +253,7 @@ run_deadlinks_stage() {
     if [[ ! -x "${DEADLINKS_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=deadlinks SKIP: %s not executable\n' \
             "${DEADLINKS_SH}" >&2
+        FAILED_STAGES+=" deadlinks"
         return 0
     fi
     local rc=0
@@ -260,6 +268,7 @@ run_deadlinks_stage() {
         printf '[wiki-daemon-cycle] stage=deadlinks rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=deadlinks rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" deadlinks"
     fi
     return "${rc}"
 }
@@ -316,17 +325,20 @@ set -e
 
 # After all stages write OUT_PATH (the daily JSON), mirror an aggregate row into
 # core.daemon_runs(daemon_name='wiki') + the full JSON into core.daemon_run_payload.
-# Skip on dry-run or when the report file is absent (cycle failed before writing).
+# Skip on dry-run, or when no stage failed and the report file is still absent.
 # Helper swallows failures (fail-loud-and-skip); pg_rc captured separately so the
 # start/end/rc trace surfaces in the loop log while || true is preserved.
 PG_PUSH_PY="${SCRIPT_DIR}/_pg_push_wiki_cycle.py"
-if [[ "${DRY_RUN}" -eq 0 && -f "${OUT_PATH}" && -f "${PG_PUSH_PY}" ]]; then
-    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
-        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
+FAILED_STAGES="${FAILED_STAGES# }"
+if [[ "${DRY_RUN}" -eq 0 && -f "${PG_PUSH_PY}" ]] \
+    && [[ -f "${OUT_PATH}" || -n "${FAILED_STAGES}" ]]; then
+    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s failed_stages=%s\n' \
+        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" "${FAILED_STAGES:-none}" >&2
     pg_rc=0
     OUT_PATH="${OUT_PATH}" \
         CYCLE_DATE="${CYCLE_DATE}" \
         CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
+        FAILED_STAGES="${FAILED_STAGES}" \
         "${PYTHON_BIN}" "${PG_PUSH_PY}" || pg_rc=$?
     printf '[wiki-daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
 else
