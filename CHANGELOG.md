@@ -80,7 +80,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its reason; one still open past its finish reads `due since <date>, result
   not landed`. `glass-atrium doctor` reports the newest report's state, notes
   an A/A past its finish, and warns when the A/A is closed without a pass or
-  failed.
+  failed. A fault or invalidation cause with a line break or an escape
+  sequence in it stays on that one line.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.

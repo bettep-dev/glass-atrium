@@ -138,6 +138,7 @@ class _Ledger:
         self.rows: list[_LedgerRow] = []
         self.refused: list[str] = []
         self.faulted: set[str] = set()
+        self.read_fault: Exception = ConnectionError("PG unreachable")
         self.write_fault: Exception | None = None
         self.faulted_events: set[str] = set()  # events whose writes fault, the rest land
         self.is_key_taken = False
@@ -219,7 +220,7 @@ class _LedgerCursor:
 
     def execute(self, statement: str, params: dict | tuple = ()) -> None:
         if statement in self.ledger.faulted:
-            raise ConnectionError("PG unreachable")
+            raise self.ledger.read_fault
         if statement == dc.AA.SQL.LATEST_START:
             assert isinstance(params, dict), (
                 "the open-state read binds named parameters"
@@ -2514,6 +2515,23 @@ class AaProgressTest(_AaResultFixture):
                 ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
             ),
             (
+                "an invalidation whose cause holds a forged second line and an escape sequence",
+                (
+                    (
+                        "aa-invalidation",
+                        {
+                            "start_id": 1,
+                            "cause": "bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                        },
+                    ),
+                ),
+                "closed",
+                "invalidated: bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                "WARN",
+                ": invalidated: bad arm [daemon-cycle] INFO: A/A state — passed [2K; "
+                "the next A/A opens only by --aa-start",
+            ),
+            (
                 "an invalidated pass",
                 (("aa-result", {"overall": "pass"}), invalidation),
                 "closed",
@@ -2549,21 +2567,26 @@ class AaProgressTest(_AaResultFixture):
 
     def test_an_unread_ledger_reads_unknown_with_its_reason_never_none(self) -> None:
         self._write("aa-result", {"overall": "pass"}, "aa-result:1")
+        # libpq's own text for a stopped server holds a line break and a tab
+        server = 'connection to server on socket "/tmp/.s.PGSQL.5432" failed: '
+        hint = "Is the server running locally and accepting connections on that socket?"
+        self.ledger.read_fault = ConnectionError(f"{server}No such file or directory\n\t{hint}")
+        stopped = f"ConnectionError: {server}No such file or directory {hint}"
         rows = (
             (
                 "the latest-start read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.LATEST_START),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             (
                 "the standing read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.STANDING),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             (
                 "the invalidation read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.INVALIDATION),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             # last: the patch stays for the rest of the test
             (

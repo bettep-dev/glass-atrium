@@ -37,6 +37,7 @@ from daemon_cycle_parts.aa_criteria import _get_aa_window_days, _get_roster_name
 from daemon_cycle_parts.aa_instrument import _read_aa_extension
 from daemon_cycle_parts.aa_records import AaEvidenceUnreadable, AaStart, AaStateUnreadable
 from daemon_cycle_parts.aa_state import _read_aa_state
+from daemon_cycle_parts.haiku_text import flatten_log_field
 from daemon_cycle_parts.roster_intake import _agent_roster
 from daemon_cycle_parts.stage_log import _describe_fault
 
@@ -204,13 +205,15 @@ def _read_window_days(latest: AaStart, agents_dir: Path, now: datetime) -> tuple
 
 def log_aa_progress(progress: AaProgress) -> None:
     """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed,
-    unread or open past its finish, INFO otherwise."""
+    unread or open past its finish, INFO otherwise. The record keeps an operator's cause as
+    given, so the text is flattened here."""
     state = AA_PROGRESS.STATE
     is_warned = progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) or (
         progress.days is not None and _is_due(progress.days)
     )
     level = "WARN" if is_warned else "INFO"
-    sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {_get_progress_text(progress)}\n")
+    text = flatten_log_field(_get_progress_text(progress))
+    sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {text}\n")
 
 
 def _is_due(days: AaWindowDays) -> bool:
