@@ -339,26 +339,6 @@ class TestOccurrenceFloor(unittest.TestCase):
                 self.assertEqual((floor.detection.events, floor.detection.sessions), (5, 4))
                 self.assertEqual(floor.verdict, sig.VERDICT_FAIL)
 
-    def test_the_five_session_floor_binds_detection_and_confirmation_alike(self) -> None:
-        baseline = [s for s in self.passing if s.started_at < self.windows.start.detection]
-        rows = [
-            ("five sessions in each window", 5, 5, sig.VERDICT_PASS),
-            ("confirmation one session short", 5, 4, sig.VERDICT_FAIL),
-            ("detection one session short", 4, 5, sig.VERDICT_FAIL),
-        ]
-        for name, detection_sessions, confirmation_sessions, expected in rows:
-            with self.subTest(name):
-                detection = _get_window_spawns(
-                    "det", self.windows.start.detection, events=detection_sessions, quiet=0,
-                    session_prefix="d",
-                )
-                confirmation = _get_window_spawns(
-                    "conf", self.windows.start.confirmation, events=confirmation_sessions,
-                    quiet=confirmation_sessions, session_prefix="c",
-                )
-                floor = _get_floor(baseline + detection + confirmation, self.windows)
-                self.assertEqual(floor.verdict, expected)
-
     def test_only_a_confirmation_rate_above_the_baseline_rate_passes(self) -> None:
         before_confirmation = [s for s in self.passing if s.started_at < self.windows.start.confirmation]
         rows = [
@@ -429,7 +409,10 @@ class TestOccurrenceFloor(unittest.TestCase):
 
     def test_no_provenance_start_never_passes(self) -> None:
         floor = sig.get_floor_verdict(self.passing, "budget_overage", self.windows, None, _NOW)
-        self.assertEqual(floor.verdict, sig.VERDICT_INSUFFICIENT_BASELINE)
+        self.assertEqual(
+            (floor.verdict, floor.cause),
+            (sig.VERDICT_INSUFFICIENT_BASELINE, sig.FLOOR_CAUSE_BASELINE_COVERAGE),
+        )
 
     def test_a_spawn_before_the_provenance_start_counts_on_neither_side(self) -> None:
         provenance_start = self.windows.start.detection - 40 * _DAY
@@ -493,8 +476,6 @@ class TestOccurrenceFloor(unittest.TestCase):
                 self.assertEqual(
                     (floor.verdict, floor.cause), (sig.VERDICT_INSUFFICIENT_BASELINE, cause)
                 )
-        uncovered = sig.get_floor_verdict(self.passing, "budget_overage", self.windows, None, _NOW)
-        self.assertEqual(uncovered.cause, sig.FLOOR_CAUSE_BASELINE_COVERAGE)
 
 
 class TestPendingGrace(unittest.TestCase):
@@ -1357,37 +1338,6 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
         self.assertEqual(len(lines), 1, stderr)
         return lines[0]
 
-    def test_each_family_shows_its_counts_and_the_rule_that_set_its_verdict(self) -> None:
-        spawns = {
-            _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
-            _SHELL: _get_agent_spawns((2, 12), (5, 5)),
-            _DB: _get_agent_spawns((5, 5), (4, 4)),
-            _REACT: _get_agent_spawns((5, 5), (5, 5), has_baseline=False),
-            _QA: _get_agent_spawns((6, 6), (6, 6)),
-        }
-        self.log.put_row(f"{_BUDGET_CORE}|{_QA}", "rejected")
-        line = self._get_floor_line(self._run(window=[], read_floors=_get_floor_reader(spawns)))
-        rows = [
-            ("passes",
-             f"{_PYTHON} budget_overage detection=5/5 confirmation=5/5 pass;"),
-            ("twelve events in two detection sessions",
-             f"{_SHELL} budget_overage detection=2/12 confirmation=5/5 fail[detection-sessions]"),
-            ("below the floor in the confirmation week only",
-             f"{_DB} budget_overage detection=5/5 confirmation=4/4 fail[confirmation-sessions]"),
-            ("no floor-half baseline spawn",
-             f"{_REACT} budget_overage detection=5/5 confirmation=5/5 "
-             "insufficient-baseline[baseline-empty]"),
-            ("passing floor on a closed row",
-             f"{_QA} budget_overage detection=6/6 confirmation=6/6 pass-not-written[closed-row]"),
-            ("a family with no event",
-             f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
-             "fail[detection-and-confirmation-sessions]"),
-        ]
-        for name, text in rows:
-            with self.subTest(name):
-                self.assertIn(text, line)
-        self.assertEqual(self.log.get_status(f"{_BUDGET_CORE}|{_QA}"), "rejected")
-
     def test_the_line_tallies_every_family_and_names_at_most_six(self) -> None:
         spawns = {
             _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
@@ -1413,6 +1363,7 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
             f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
             "fail[detection-and-confirmation-sessions]; 4 more not shown",
         )
+        self.assertEqual(self.log.get_status(f"{_BUDGET_CORE}|{_QA}"), "rejected")
 
     def test_a_short_covered_baseline_is_named_on_every_family(self) -> None:
         spawns = {_PYTHON: _get_agent_spawns((5, 5), (5, 5))}
