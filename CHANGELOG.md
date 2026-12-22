@@ -504,6 +504,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   each raw source without a note, which no stage read: its report keeps
   `true_backlog` and the index sync result and drops `compilations`,
   `raw_processed` and `cost_guard`.
+- The wiki duplicate check no longer reads a model answer about login errors as
+  a refused login. An answer without a verdict line that mentioned, say, HTTP
+  401 ended the night's calls and reported a failed login; it now counts as a
+  call without a verdict, and the next pair is tried.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under

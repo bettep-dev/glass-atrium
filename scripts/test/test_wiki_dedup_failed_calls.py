@@ -116,6 +116,17 @@ class CallOutcomeTest(_TmpCase):
         )
         self.assertEqual(verdict, "duplicate")
 
+    def test_a_malformed_answer_that_mentions_a_login_error_is_no_verdict(self) -> None:
+        # The answer's text follows the two notes, so a login error in it is their subject.
+        answers = {
+            "bold verdict line": "**VERDICT:** duplicate\\nRATIONALE: both cover HTTP 401\\n",
+            "preamble": "Both notes explain API Error: 401.\\n",
+        }
+        for name, answer in answers.items():
+            with self.subTest(name):
+                verdict, _, _ = self._call(f"#!/bin/sh\nprintf '{answer}'\n")
+                self.assertEqual(verdict, "error:no-verdict")
+
 
 class FailedCallHandlingTest(_TmpCase):
     """run_dedup over three notes whose three pairs all need a model verdict."""

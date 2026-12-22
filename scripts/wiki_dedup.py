@@ -47,7 +47,7 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from daemon_config import WORKER_MAX_BUDGET_USD, WORKER_MODEL  # noqa: E402
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
-from claude_auth_failure import detect_auth_failure  # noqa: E402
+from claude_auth_failure import detect_auth_failure, starts_with_auth_failure  # noqa: E402
 from claude_call_sandbox import SANDBOX_ARGV, build_child_env, sandbox_cwd  # noqa: E402
 
 # Cost guard: max 5 Haiku calls per cycle.
@@ -470,8 +470,7 @@ def _call_haiku_dedup(
     rationale_m = re.search(r"^RATIONALE:\s*(.+)$", text, re.MULTILINE)
     target_m = re.search(r"^MERGE_TARGET:\s*(\S+)", text, re.MULTILINE)
 
-    # The CLI can report a login failure in its output and still exit 0.
-    if not verdict_m and detect_auth_failure("", text):
+    if not verdict_m and starts_with_auth_failure(text):
         return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
 
     verdict = verdict_m.group(1).lower() if verdict_m else "error:no-verdict"

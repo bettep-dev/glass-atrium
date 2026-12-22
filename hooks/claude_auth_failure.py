@@ -28,3 +28,12 @@ def detect_auth_failure(stderr: str, stdout: str) -> bool:
     """True iff a failed call's output carries a login-failure signature anywhere."""
     combined = (stderr or "") + "\n" + (stdout or "")
     return any(pat.search(combined) for pat in _AUTH_FAILURE_PATTERNS)
+
+
+def starts_with_auth_failure(stdout: str) -> bool:
+    """True iff an exit-0 call's output opens with a login-failure signature.
+
+    The CLI can exit 0 with its own error as the output. Further in, the same words are a model
+    answer whose subject is a login error.
+    """
+    return any(pat.match(stdout.lstrip()) for pat in _AUTH_FAILURE_PATTERNS)
