@@ -11,7 +11,7 @@ import { QueueRequestError } from "../src/server/queue/errors.js";
 import { type CloseReason, HELD_CALL_LIMIT, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
 import type { NameRepeat } from "../src/server/queue/repeated-names.js";
 
-const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, COUNTED_AGENTS } = HELD_CALL_LIMIT;
+const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
@@ -487,6 +487,34 @@ describe("closes", () => {
 
     assert.deepEqual(store.findCloseCounts(MAIN), { newer_call: 1 });
     assert.deepEqual(["agent-0", "agent-1", "agent-2", "agent-new"].map(findCounts), [{ press: 2 }, {}, { press: 1 }, { press: 1 }]);
+  });
+
+  test("a closed call keeps whose it was and why it ended, none of its text, and an unknown or held one has no such record", () => {
+    const { store } = createStore();
+    const first = open(store, buildEvent());
+    const second = open(store, buildEvent());
+
+    assert.deepEqual(store.findClosed(first.id), { ...MAIN, reason: "newer_call" });
+    assert.deepEqual([store.findClosed(second.id), store.findClosed("6f1d2c3b-0000-4000-8000-000000000000")], [null, null]);
+  });
+
+  test("a lapse nobody met before is in the record of closed calls read first", () => {
+    const { store, advance } = createStore();
+    const { id } = open(store, buildEvent());
+    advance(LAPSE_MS);
+
+    assert.equal(store.findClosed(id)?.reason, "lapse");
+  });
+
+  test("past the limit the record of the call that closed first goes", () => {
+    const { store } = createStore();
+    const ids = Array.from({ length: CLOSED_CALLS + 1 }, () => {
+      const { id } = open(store, buildEvent());
+      store.close(id, "press");
+      return id;
+    });
+
+    assert.deepEqual([ids[0], ids[1], ids.at(-1)].map((id = "") => store.findClosed(id)?.reason ?? null), [null, "press", "press"]);
   });
 
   test("a read count changes nothing the store keeps", () => {
