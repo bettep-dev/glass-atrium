@@ -285,10 +285,18 @@ describe("open", () => {
   });
 
   describe("a refused call is not held and closes no call of the session it names", () => {
-    const rows: Array<{ name: string; state?: QueueSessionState; expected: [number, string]; send: (sessionId: string) => Promise<LightMyRequestResponse> }> = [
-      { name: "an ended session", state: "exited", expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
-      { name: "a session not seen for long", state: "stale", expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
-      { name: "a session nobody registered", expected: [404, "unknown_session"], send: () => sendOpen(buildEvent(randomUUID())) },
+    const setState = (sessionId: string, state: QueueSessionState) =>
+      getPrisma().queueSession.update({ where: { sessionId }, data: { state, exitReason: state === "exited" ? "ended" : null } });
+    // `leave` runs once the session's call is held, so the refused one names the very session that has it
+    const rows: Array<{ name: string; leave?: (sessionId: string) => Promise<unknown>; expected: [number, string]; send: (sessionId: string) => Promise<LightMyRequestResponse> }> = [
+      { name: "an ended session", leave: (sessionId) => setState(sessionId, "exited"), expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
+      { name: "a session not seen for long", leave: (sessionId) => setState(sessionId, "stale"), expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
+      {
+        name: "a session no longer registered",
+        leave: (sessionId) => getPrisma().queueSession.delete({ where: { sessionId } }),
+        expected: [404, "unknown_session"],
+        send: (sessionId) => sendOpen(buildEvent(sessionId)),
+      },
       {
         name: "bytes that are not the digested ones",
         expected: [400, "held_call_digest_mismatch"],
@@ -310,7 +318,7 @@ describe("open", () => {
       test(row.name, async () => {
         const sessionId = await seedSession();
         const held = await openCall(buildEvent(sessionId));
-        if (row.state !== undefined) await getPrisma().queueSession.update({ where: { sessionId }, data: { state: row.state, exitReason: row.state === "exited" ? "ended" : null } });
+        await row.leave?.(sessionId);
 
         const response = await row.send(sessionId);
 
