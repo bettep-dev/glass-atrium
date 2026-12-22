@@ -81,7 +81,7 @@ jobs:
       # The image carries jq, python3 and git; it has no GNU parallel.
       - name: Install GNU parallel
         timeout-minutes: 10
-        run: brew install parallel
+        run: brew install parallel shellcheck
 
       # bats and the suites start `bash` from PATH. A newer one there would hide every 3.2
       # failure, so it fails the job. After the installs → a bash that brew pulls in is seen.
