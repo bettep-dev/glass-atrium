@@ -542,6 +542,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   not run looked the same as one that passed.
 - The Outcomes screen's current window, prior window and heatmap now follow the
   bucket-timezone day, so they agree with Cost and Agents near midnight.
+- The outcome recorder no longer marks normal work as `scope-excess` in two
+  cases. A `[SCOPE] files=` value that holds no path list (prose such as "the
+  file list of the plan") is not compared: its words used to be read as
+  paths, so every authored file was flagged. The skip leaves a
+  `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
+  project memory directory and a file under a system temp directory are
+  hand-off files and are not flagged; settings and hook files, other memory
+  files and other working trees still are. The scope-drift advisory and the
+  deep-review count read the same parser, so they skip such a value too.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
