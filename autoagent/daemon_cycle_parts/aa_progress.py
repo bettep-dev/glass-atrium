@@ -1,22 +1,6 @@
-"""The A/A's progress as one cycle reports it: the record of where the latest A/A stands (none,
-open, closed without a pass, passed, failed, or unknown with the reason the ledger could not be
-read), the read that fills it from the trial ledger, and the one stderr line a writing cycle
-prints from it. The cycle report carries the same record (CycleReport.aa_state), so the line and
-the report cannot disagree.
-
-Nothing here decides anything: the state is read after the cycle's A/A stage with that stage's own
-reads and rules. The window start is the recorded_at of the start row or of the restart row that
-opened the window (aa_ledger.py → `_read_latest_aa_start`); the days it needs are
-aa_criteria.py → `_get_aa_window_days`, on the extension and verdict rows and the roster spawns
-the stage's result reads; a result counts as passed the way the power check counts it, an
-invalidated one never. `read_aa_progress` raises on nothing: a fault is the `unknown` state, or an
-open state whose days are unread, each with its reason.
-
-daemon_cycle.py imports the names it calls from here. The ledger reads go
-through `aa_ledger`, `aa_instrument` and `aa_state`, which read `pg_access` by attribute at call
-time, so a test's patch of `daemon_cycle.pg_access.X` reaches this part; the clock is read on
-`clock` the same way. Like aa_criteria.py it needs hooks/ on sys.path, so daemon_cycle.py imports
-it below its sys.path pins, after pg_access. Nothing here reads a daemon_cycle global.
+"""Where the latest A/A stands, as one record that a writing cycle prints on one stderr line and
+stores in its report (CycleReport.aa_state); it decides nothing and never raises. It needs hooks/
+on sys.path, so daemon_cycle.py imports it below its sys.path pins, after pg_access.
 """
 
 from __future__ import annotations
