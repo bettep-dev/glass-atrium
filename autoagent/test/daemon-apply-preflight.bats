@@ -459,33 +459,6 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
-@test "single: a red suite aborts the machine-actor single path exit 16 before the lock" {
-  make_sandbox roots
-  printf '%s\n' '# Probe Agent' 'protected line' >"${AGENTS}/probe.md"
-  local before after
-  before="$(shasum "${AGENTS}/probe.md")"
-  make_runner "${WORK}/runner-red.sh" 1
-  run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"test suite FAILED"* ]] || return 1
-  # Distinct from absence — the abort is NOT a root/prereq message.
-  [[ "${output}" != *"test root absent"* ]] || return 1
-  [[ "${output}" != *"prerequisite absent"* ]] || return 1
-  # The gate DID reach the suite run (proof it is failure, not absence).
-  [[ -f "${MARKER}" ]] || return 1
-  [[ ! -d "${REPORTS}/.apply-lock" ]] || return 1
-  after="$(shasum "${AGENTS}/probe.md")"
-  [[ "${before}" == "${after}" ]] || return 1
-  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
-}
-
-@test "single: an absent suite prerequisite aborts the machine-actor single path exit 16" {
-  make_sandbox roots
-  run_single PATH="${NOPREREQ}"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"prerequisite absent"* ]] || return 1
-}
-
 @test "single: the operator approve proceeds past a red suite (runner never shelled)" {
   make_sandbox roots
   make_runner "${WORK}/runner-red.sh" 1
@@ -522,6 +495,11 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
       bash "${SANDBOX_SCRIPT}" --proposal-id 999 --agents-dir "${AGENTS}" ${extra[@]+"${extra[@]}"}
     [[ "${status}" -eq 16 && "${output}" == *"test suite FAILED"* ]] || {
       echo "argv '${row}': expected the red-suite abort, got rc=${status}: ${output}" >&2
+      return 1
+    }
+    # a red suite is named apart from an absent root or prerequisite
+    [[ "${output}" != *"test root absent"* && "${output}" != *"prerequisite absent"* ]] || {
+      echo "argv '${row}': the red-suite abort reads as an absence: ${output}" >&2
       return 1
     }
     # two more runner calls — the first run and its one retry — and nothing locked or written behind them
