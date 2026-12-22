@@ -29,13 +29,15 @@
 #            test-bash · test-python · test-python-pytest · test-monitor (the
 #            sole Postgres+chromium job)
 #            + test-install — the install path on macOS and ubuntu (the
-#            ONLY job with a macos-latest leg). Gated on the
+#            ONLY required job with a macos-latest leg). Gated on the
 #            fast-gate ALONE (no `detect-changes` filter, no `if:`), so it runs
 #            on every PR; see its own comment for why.
 #            + test-naming-ratchet — likewise unfiltered, on the fast-gate
 #            alone; it gates no other job.
 #            + test-monitor-node26 — the monitor's no-DB steps on Node 26
 #            (advisory / PR-optional, continue-on-error), on the `monitor` filter.
+#            + test-macos — the shell and hook suites on macOS (advisory /
+#            PR-optional, continue-on-error), on the `bash` or `python` filter.
 #   Stage 3  test-e2e (advisory / PR-optional, continue-on-error)
 #   Stage 4  ci-pass — the SINGLE required status check; aggregates the gate.
 
@@ -976,6 +978,123 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   # ---------------------------------------------------------------------------
+  # Shell and hook suites on macOS: every bats root of test-bash plus the daemon
+  # signing suite, under the system bash 3.2 and the BSD tools an install runs on.
+  #
+  # Advisory / PR-optional, wired like test-e2e: job-level continue-on-error and
+  # deliberately absent from ci-pass's `needs`. A failing suite fails this job and
+  # shows as its own red check; it never gates ci-pass. No step carries
+  # continue-on-error — that would paint a failure green.
+  #
+  # One runner for all roots, not a matrix: macOS runners have a low concurrency
+  # limit, and test-install's required macOS leg waits in the same queue.
+  # Postgres and psycopg are not installed, as on test-bash → the suites that start
+  # their own cluster skip, and the summary counts them.
+  # ---------------------------------------------------------------------------
+  test-macos:
+    name: "test: shell and hook suites (macOS, advisory)"
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    needs: [gate-lint, gate-typecheck, gate-doctor, detect-changes]
+    if: needs.detect-changes.outputs.bash == 'true' || needs.detect-changes.outputs.python == 'true'
+    # Advisory / PR-optional: shows as its own non-blocking check and is
+    # excluded from ci-pass's failure gate.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Same reason as test-bash: a shallow checkout makes agent-frontmatter-identity.bats skip.
+          fetch-depth: 0
+
+      # Same pin and inputs as test-bash.
+      - name: Install bats
+        uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
+        with:
+          bats-version: 1.14.0
+          github-token: ${{ github.token }}
+          support-install: false
+          assert-install: false
+          detik-install: false
+          file-install: false
+
+      # The image carries jq, python3 and git; it has no GNU parallel.
+      - name: Install GNU parallel
+        timeout-minutes: 10
+        run: brew install parallel
+
+      # bats and the suites start `bash` from PATH. A newer one there would hide every 3.2
+      # failure, so it fails the job. After the installs → a bash that brew pulls in is seen.
+      - name: Require the system bash 3.2 on PATH
+        id: macos-bash
+        run: |
+          version="$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')"
+          echo "bash on PATH: $(command -v bash) (${version})"
+          if [[ "${version}" != 3.2 ]]; then
+            echo "::error title=macOS suites need bash 3.2::bash on PATH is ${version}; the suites would not test the system bash"
+            exit 1
+          fi
+
+      # test-bash's run step for all four roots at once: one parallel job per *.bats file, each from
+      # an empty scratch cwd, its path tagged on every line (the reasons are stated there).
+      # --timeout 600, not 240: processes start slower on macOS, and a slow file must not read as a hang.
+      # --jobs 100% → one job per core; macOS has no nproc.
+      # PARALLEL_SHELL → run_one_file is an exported bash function, which only a bash job can call.
+      - name: Run every bats root (test, hooks, scripts, autoagent)
+        id: macos-bats
+        env:
+          PARALLEL_SHELL: /bin/bash
+        run: |
+          set -Eeuo pipefail
+          REPO_DIR="${PWD}"
+          REPORTS_DIR="${REPO_DIR}/reports/bats"
+          export REPO_DIR REPORTS_DIR
+          scratch_cwd="$(mktemp -d)"
+          run_one_file() {
+            local report_dir="${REPORTS_DIR}/${1%.bats}"
+            mkdir -p "${report_dir}" \
+              && bats --report-formatter junit --output "${report_dir}" "${REPO_DIR}/${1}"
+          }
+          export -f run_one_file
+          find test hooks/test scripts/test autoagent/test -name '*.bats' -print0 | sort -z \
+            | (cd -- "${scratch_cwd}" \
+              && parallel -0 --timeout 600 --jobs 100% --tagstring '{}' run_one_file {})
+
+      # always(): a red bats step must not hide this suite's own result.
+      - name: Run the daemon signing suite
+        if: always()
+        run: python3 -m unittest discover -s autoagent/test -p 'test_daemon_signing.py' -v
+
+      # A file with no report was killed at the time limit or never started.
+      - name: Summarize macOS bats results
+        id: macos-summary
+        if: always()
+        run: |
+          mkdir -p reports/bats
+          sum() {
+            find reports/bats -name report.xml -exec grep -ohE "$1=\"[0-9]+\"" {} + \
+              | grep -oE '[0-9]+' | awk '{ s += $1 } END { print s + 0 }'
+          }
+          {
+            echo "## macOS shell and hook suites"
+            echo ""
+            echo "- tests: $(sum tests) · failed: $(sum failures) · errors: $(sum errors) · skipped: $(sum skipped)"
+            echo ""
+            echo "| file | result |"
+            echo "|------|--------|"
+            find test hooks/test scripts/test autoagent/test -name '*.bats' | sort | while IFS= read -r file; do
+              report="reports/bats/${file%.bats}/report.xml"
+              if [[ ! -f "${report}" ]]; then
+                echo "| ${file} | no report |"
+              elif grep -q '<failure' "${report}"; then
+                echo "| ${file} | failed |"
+              fi
+            done
+          } >>"${GITHUB_STEP_SUMMARY}"
+
+  # ---------------------------------------------------------------------------
   # AutoAgent self-improvement loop + hook writers: Python stdlib `unittest` suites. No DB, no
   # `claude` CLI; the only third-party install is the pinned requirements.txt set,
   # whose database drivers hooks/test/test_pg_write.py needs (it talks to a fake
@@ -1414,8 +1533,8 @@ jobs:
       - name: Show /bin/bash version (bash 3.2 contract evidence on the macOS leg)
         run: /bin/bash --version
 
-      # The bats legs run on Linux, whose /bin/bash accepts text the 3.2 parser rejects, so this
-      # leg is where a shell file that breaks on a stock Mac turns CI red.
+      # The required bats legs run on Linux, whose /bin/bash accepts text the 3.2 parser rejects, so
+      # this leg is where a shell file that breaks on a stock Mac turns ci-pass red.
       - name: Parse every tracked shell file with /bin/bash (macOS leg)
         id: shell-parse
         if: runner.os == 'macOS'
@@ -1725,8 +1844,8 @@ jobs:
   # STAGE 4 — ci-pass: the SINGLE required status check. Runs with always() so
   # it observes every upstream result, then asserts the gate in a bash STEP
   # (not a job-level if:), so a real upstream failure yields a non-zero job exit
-  # the branch protection observes. test-e2e and test-monitor-node26 are
-  # deliberately NOT in `needs` (both are advisory/continue-on-error). An
+  # the branch protection observes. test-e2e, test-monitor-node26 and test-macos
+  # are deliberately NOT in `needs` (all advisory/continue-on-error). An
   # allowlist, not a denylist: a needed
   # job passes only on 'success', or on 'skipped' where its own `if:` reads a
   # detect-changes output that is 'false'. Any other result fails the gate — a
