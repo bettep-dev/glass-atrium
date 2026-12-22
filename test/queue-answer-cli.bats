@@ -900,7 +900,7 @@ readonly FAKE_SYSTEM='/usr/bin/env() {
       return 1
     }
   done
-  HOME="${BATS_TEST_TMPDIR}" run bash "${GA}/glass-atrium" queue-answer "on off"
+  HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" run bash "${GA}/glass-atrium" queue-answer "on off"
   [[ "${status}" -eq 2 && "${output}" == "usage: glass-atrium queue-answer"* ]] || {
     echo "through the entry point: exit ${status}: ${output}"
     return 1
@@ -908,6 +908,6 @@ readonly FAKE_SYSTEM='/usr/bin/env() {
 }
 
 @test "the entry point's help names the command and its acts" {
-  HOME="${BATS_TEST_TMPDIR}" run bash "${GA}/glass-atrium" --help
+  HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" run bash "${GA}/glass-atrium" --help
   [[ "${status}" -eq 0 && "${output}" == *"glass-atrium queue-answer on <deny | deny-and-allow> | port | off | final-off"* ]]
 }
