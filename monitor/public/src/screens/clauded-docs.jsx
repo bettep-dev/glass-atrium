@@ -3779,18 +3779,12 @@ function scopeCssRulesCD(cssSource, scopeClass) {
 // A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
 function scopeCssListCD(src, scopeSel) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		const start = skipCssBlankCD(src, i);
-		if (start > i || src[i] === "}" || src[i] === ";") {
-			i = Math.max(start, i + 1);
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		const stop = findCssStopCD(src, i);
 		const prelude = emptyCssCommentsCD(src.slice(i, stop));
 		if (src[stop] !== "{") {
 			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
-			i = stop + 1;
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3813,13 +3807,7 @@ function scopeCssListCD(src, scopeSel) {
 // on the rule's own elements and what they hold.
 function cleanCssBlockCD(src) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		const start = skipCssBlankCD(src, i);
-		if (start > i || src[i] === "}" || src[i] === ";") {
-			i = Math.max(start, i + 1);
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		let stop = findCssStopCD(src, i);
 		const head = emptyCssCommentsCD(src.slice(i, stop));
 		// a custom property may hold a block as its value: one declaration, up to its ';'
@@ -3828,7 +3816,7 @@ function cleanCssBlockCD(src) {
 		}
 		if (src[stop] !== "{") {
 			if (!head.startsWith("@")) out.push(`${emptyCssCommentsCD(src.slice(i, stop))};`);
-			i = stop + 1;
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3843,6 +3831,13 @@ function cleanCssBlockCD(src) {
 		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${inner} }`);
 	}
 	return out.join(" ");
+}
+
+// Index of the next rule or declaration at or after i: past blanks, closed comments and any stray '}' or ';'.
+function skipCssGapCD(src, i) {
+	let j = skipCssBlankCD(src, i);
+	while (src[j] === "}" || src[j] === ";") j = skipCssBlankCD(src, j + 1);
+	return j;
 }
 
 // True when the text up to its first ':' is one custom property name. '--x.y:hover' is a selector, and so is a lone '--'.

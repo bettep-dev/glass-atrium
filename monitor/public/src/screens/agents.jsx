@@ -1792,7 +1792,6 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
 
   return (
     <div className="space-y-block">
-      {/* Single 2-col rhythm */}
       <div className="grid grid-cols-2 gap-block">
         <DetailMetric label="Total runs" value={formatIntAg(agent.runs)}/>
         <DetailMetric label="Launches" value={invocations == null ? <AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>

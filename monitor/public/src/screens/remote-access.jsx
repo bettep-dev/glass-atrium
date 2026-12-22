@@ -39,7 +39,7 @@ const SEARCH_LINE_RA = { text: "Different names on your phone? Search Settings f
  * compare → the field name the phone shows over the fingerprint, the forward control, the line in the fingerprint's place when none is read.
  * isTyped → the last step shows the address and the code first, the QR code beside them.
  * stop → a security line, always visible beside the step's value, never behind Trouble?
- * isCodeOnly → a fold line shown only while a code is open (the typed values in step 5, only beside an open code).
+ * isCodeOnly → a fold line shown only while a code is open.
  * kind installer → a phone step whose path ends at the phone's installer, so it names no certificate.
  */
 const DEVICE_RA = {
