@@ -2141,7 +2141,7 @@
     "lib/ga-tui-dispatch.sh": "d68b8cd6c5ec852cae469eeda3752c23f86e29e1e331cbbbdfe91afd6518b194",
     "lib/ga-tui-frame.sh": "be8b26b04ce5b3b0e45a3ebdf4f12609086568a2a653ff57d5c5fc03784837db",
     "lib/ga-tui-monitor.sh": "2c54edb4ddebb264f27b96c1a875abd915a5501e4776563d7e7014c119dce112",
-    "lib/ga-tui-preflight.sh": "2d7ef053a61d23c5a402c93f201941a2ae6f6a1e69388117f1df02784c4f427f",
+    "lib/ga-tui-preflight.sh": "c24be874c1960b871bf7ecbb863391d212262106f0ff5f132746b15fa8acefcd",
     "lib/ga-tui-primitives.sh": "84e523c7f0ce6d2df2804bdabfc0e769d398001c7d64a16fad0738ddcd77dbad",
     "lib/ga-tui-run.sh": "84c6436b159b1f8e3a0095c40384c443e4773369cec79425beabf56b14b36828",
     "lib/ga-tui-term.sh": "9e6033265382665143de9b01e31019065afa097f5688131ece3d6606dee7216a",
