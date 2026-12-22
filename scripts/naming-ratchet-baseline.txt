@@ -328,7 +328,6 @@ ID_TITLE @test P3 headless: update_job transitions in-progress INSERT → heartb
 ID_TITLE @test P3 headless: update_job_fail records status='failed' + failure_reason (WHERE-guarded)
 ID_TITLE @test P3: --restore-agents loud-fails (exit 10) on a missing snapshot dir
 ID_TITLE @test P3: --restore-agents rejects a cycle-id with path separators / traversal (exit 10)
-ID_TITLE @test P3: --restore-agents restores agent bodies from the agents-bak before-image (git-revert replacement)
 ID_TITLE @test P3: ATRIUM_UPDATE_DB=off (and interactive mode) performs ZERO psql calls
 ID_TITLE @test P3: agents-bak retention prune drops before-image dirs past the 14-day window, keeps fresh ones
 ID_TITLE @test P3: install-parity post-step is idempotent (loaded→kickstart -k, unloaded→bootstrap; mock npm/launchctl)
