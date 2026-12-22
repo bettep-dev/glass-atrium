@@ -12,7 +12,8 @@ or imports it (`from daemon_cycle import X`); or a shell file that spells `daemo
 A string that names X anywhere else — a message, a log line, a patch of the part module — reads
 nothing off daemon_cycle and does not count. Neither does a name passed through a variable.
 
-No database, no network: the tracked source files are read as text.
+No database, no network: the tracked source files are read as text. A root with no git data of its
+own (an install) has no tracked set, so the reader scan skips there.
 
 Run: python3 -m unittest autoagent.test.test_daemon_cycle_reexports -v
 """
@@ -21,9 +22,16 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
+import sys
 import unittest
+from collections.abc import Iterable
 from pathlib import Path
+
+_TEST_DIR = Path(__file__).resolve().parent
+if str(_TEST_DIR) not in sys.path:
+    sys.path.insert(0, str(_TEST_DIR))
+
+from test_aa_scope_coverage import _get_tracked_in  # noqa: E402 — test dir anchored above
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _MODULE = "daemon_cycle"
@@ -90,7 +98,7 @@ def _get_shell_reads(source: str) -> set[str]:
     return set(re.findall(rf"\b{_MODULE}\.([A-Za-z_][A-Za-z0-9_]*)", source))
 
 
-def _get_reads(root: Path, paths: list[str]) -> set[str]:
+def _get_reads(root: Path, paths: Iterable[str]) -> set[str]:
     """Every name some tracked file other than daemon_cycle.py reads off the module."""
     reads: set[str] = set()
     for rel in paths:
@@ -104,22 +112,11 @@ def _get_reads(root: Path, paths: list[str]) -> set[str]:
     return reads
 
 
-def _get_tracked_paths() -> list[str]:
-    proc = subprocess.run(  # nosec — list form, no shell
-        ["git", "-C", str(_REPO_ROOT), "ls-files", "-z"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
-    return [rel for rel in proc.stdout.split("\0") if rel]
-
-
 class ReexportReaderTest(unittest.TestCase):
     def test_every_reexport_has_a_reader_outside_the_module(self) -> None:
         reexports = _get_reexports(_MODULE_PATH.read_text(encoding="utf-8"))
         self.assertTrue(reexports, "no `X as X` import found — the scan matched nothing")
-        reads = _get_reads(_REPO_ROOT, _get_tracked_paths())
+        reads = _get_reads(_REPO_ROOT, _get_tracked_in(_REPO_ROOT))
         unread = sorted(name for name in reexports if name not in reads)
         self.assertEqual(
             unread,

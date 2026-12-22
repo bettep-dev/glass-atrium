@@ -90,6 +90,7 @@ run_engine() { run bash "${ENGINE_RUNNER}" "$@"; }
 }
 
 @test "each README's Uninstall section names the token file, says the token outlives it, and says PostgreSQL stays" {
+  [[ -f "${REAL_GA_DIR}/README.md" ]] || skip "README.md absent (consumer install — the READMEs are repo-only)"
   local readme
   for readme in README.md README.ko.md README.ja.md README.zh.md; do
     grep -qF '~/.glass-atrium/secrets/claude-auth.env' "${REAL_GA_DIR}/${readme}" || { echo "${readme}: token file not named"; return 1; }

@@ -1892,6 +1892,26 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   [[ "${output}" == *"cannot read ${missing}"* ]] || return 1
 }
 
+# (6): a read that fails partway must fail LOUD too — a cut-off text is never linted as the whole script.
+@test "lint(read-fails): a file or stdin whose read ends in an error → exit 2, never a verdict on part of it" {
+  local script="agent('glass-atrium-dev-shell',{goal:'implement, no declaration'})"
+  local f="${BATS_TEST_TMPDIR}/lint_in.js" bin="${BATS_TEST_TMPDIR}/bin"
+  printf '%s' "${script}" >"${f}"
+  mkdir -p "${bin}"
+  # hands on every byte, then fails
+  printf '#!/bin/sh\ncat\nexit 1\n' >"${bin}/tr"
+  chmod +x "${bin}/tr"
+  PATH="${bin}:${PATH}" run_lint_file "${f}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read ${f}"* && "${output}" != *"WARNING ("* ]] \
+    || { echo "file, filter fails: ${status} -- ${output}"; return 1; }
+  PATH="${bin}:${PATH}" run_lint "${script}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read stdin"* && "${output}" != *"WARNING ("* ]] \
+    || { echo "stdin, filter fails: ${status} -- ${output}"; return 1; }
+  run_lint_file "${BATS_TEST_TMPDIR}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read ${BATS_TEST_TMPDIR}"* ]] \
+    || { echo "a directory: ${status} -- ${output}"; return 1; }
+}
+
 # =====================================================================================================
 # SECTION P — recalibrated whole-suite ground-truth cross-tab (safety net). Every listed fixture is
 #   asserted against its declaration-contract ground-truth exit code; the BLOCK-intent rows prove 0

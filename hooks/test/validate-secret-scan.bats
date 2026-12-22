@@ -23,8 +23,6 @@
 # an adjacent-string split alone would not defuse it.
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-secret-scan.sh"
-# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
-source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 SCANNER="${BATS_TEST_DIRNAME}/../../scripts/lib/secret-scan.sh"
 # the scanner's exit contract: clean · match (stdout "<code>\t<name>", or "<line index>\t<code>" rows under the
 # list-all flag); every other status is a refusal
@@ -1047,15 +1045,45 @@ get_edit_envelope() {
   [[ "$(request_count)" -eq 0 ]] || { echo "the fake monitor was asked: $(cat "${BATS_TEST_TMPDIR}/requests.log")"; return 1; }
 }
 
+# A stand-in curl first on PATH: logs the URL each request names, sends nothing, and answers with the monitor's
+# refusal → the hook goes on to its register request. An untrusted pin sends the hook to the default port, where a real
+# monitor may listen.
+use_recording_curl() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  CURL_LOG="${BATS_TEST_TMPDIR}/curl-urls.log"
+  mkdir -p "${bin}"
+  # reads the body to its end → the hook's writer never meets a closed pipe
+  cat >"${bin}/curl" <<SHIM
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' "\${@: -1}" >>"${CURL_LOG}"
+printf '%s\n409' '{"error":"scan_approval_refused","decision":"refuse"}'
+SHIM
+  chmod +x "${bin}/curl"
+  export PATH="${bin}:${PATH}"
+}
+
+# Runs the hook on a credential write → 0 only when it was refused and both requests named the default port.
+# Args: $1=row name
+check_default_port_asked() {
+  local default="http://127.0.0.1:16145" asked
+  : >"${CURL_LOG}"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  asked="$(cat "${CURL_LOG}")"
+  [[ "${status}" -eq 2 && "${asked}" == "${default}${CONSUME_ROUTE}"$'\n'"${default}${REGISTER_ROUTE}" ]] \
+    || { echo "${1}: status ${status}, asked: ${asked}; ${output}"; return 1; }
+}
+
 @test "a group-writable or symlinked port pin is not trusted" {
+  local pin
   use_monitor_stub
-  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
-  chmod 664 "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
-  printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
-  if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/data/monitor-port.pin"; fi
-  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }
+  use_recording_curl
+  pin="${GA_DATA_ROOT}/data/monitor-port.pin"
+  chmod 664 "${pin}"
+  check_default_port_asked "group-writable pin" || return 1
+  # the link's target alone would be trusted → only the link is at fault
+  chmod 600 "${pin}"
+  mv -- "${pin}" "${BATS_TEST_TMPDIR}/elsewhere.pin"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${pin}"
+  check_default_port_asked "symlinked pin"
 }
