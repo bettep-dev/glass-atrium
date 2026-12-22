@@ -862,7 +862,7 @@ const REGION_CARD_IDS = {
   ledger: 'outcomes-ledger',
 };
 
-// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph (39578 §D-§E).
+// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph.
 
 // Tile tone/value computation — the threshold verdict comes only from the shared SoT (ui.jsx's outcomeShareTone); no second rule here.
 // If the population is low-N, the tone claim is dropped (neutral) — one case in a small sample must not look crit.

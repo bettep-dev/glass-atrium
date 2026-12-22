@@ -1483,7 +1483,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 				className="i-row-card i-tile-hover text-left w-full block"
 				aria-label={`View suggestion ${row.id} details`}
 			>
-				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical Badge (.pill family).
+				{/* Repeated meta in a single badge row — all rendered with the canonical Badge (.pill family).
             Order [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. Tone is carried by the status Badge's
             inner Icon (text-{tone}) · the shell is always neutral (no loud green fill · keeps dual encoding).
             Neutral descriptive badges (agent·#id·date·snoozed) = metadata role, tone badges (pre-check·confidence) = status role. */}
@@ -1536,7 +1536,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						{row.rationale}
 					</div>
 				)}
-				{/* pattern_label = highly repetitive secondary category label → demoted to a tiny/faint tag under the rationale (USER: de-emphasized, no competition). */}
+				{/* pattern_label = highly repetitive secondary category label → tiny/faint tag under the rationale, so it does not compete with it. */}
 				<div
 					className="fs-meta text-faint mt-stack line-clamp-1"
 					title={String(title)}

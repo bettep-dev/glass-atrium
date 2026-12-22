@@ -2744,7 +2744,7 @@ function DocDeleteButtonCD({ docId, pendingDelete, onDelete }) {
 }
 
 // Stage status — glyph + word, no container; the stage change rides the shared row-action menu.
-//   · every stage reads in the neutral tone (39578 §E): the terminal stage takes a check, the rest an open circle.
+//   · every stage reads in the neutral tone: the terminal stage takes a check, the rest an open circle.
 //   · the rank lives in the accessible name, so the word never carries "N of 5" on screen.
 //   · a token no stage covers renders as unavailable — distinct from a stage and from empty.
 //   · onPickStage absent → status only · a pick while changing is dropped (duplicate PUT guard).
