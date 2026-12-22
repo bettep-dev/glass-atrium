@@ -4,10 +4,14 @@
 # exactly one retry. Attempt 2 runs only once attempt 1's whole process tree has exited and no
 # apt/dpkg lock has a holder; a lock file is never deleted. Composite steps take no
 # timeout-minutes: the workflow step that reaches this action sets the step bound.
+#
+# The runner image lists packages.microsoft.com as an apt source. No install here takes a package
+# from it, and a 403 from it fails every `apt-get update`, so it leaves apt's list first.
 name: Run an apt-backed install with one bounded retry
 description: >-
   Run an install command, each attempt bounded, with one retry after a failed first attempt once
-  its processes and the apt/dpkg locks are released.
+  its processes and the apt/dpkg locks are released. The runner image's packages.microsoft.com
+  apt source is disabled first.
 
 inputs:
   command:
@@ -38,8 +42,20 @@ runs:
         STOP_GRACE: "15"
         LOCK_WAIT: "45"
         LOCK_FILES: /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+        APT_SOURCE_DIR: /etc/apt/sources.list.d
       run: |
         read -r -a locks <<<"${LOCK_FILES}"
+
+        # Matched by the URI, not the file name; apt ignores a *.disabled file. No match → no change.
+        disable_microsoft_source() {
+          local file
+          for file in "${APT_SOURCE_DIR}"/*.list "${APT_SOURCE_DIR}"/*.sources; do
+            if [[ -f "${file}" ]] && grep -qE '^[^#]*https?://packages\.microsoft\.com/' "${file}"; then
+              sudo mv -- "${file}" "${file}.disabled"
+              echo "${INSTALL_TITLE}: apt source disabled: ${file}"
+            fi
+          done
+        }
 
         # Runs one install attempt; past ATTEMPT_TIMEOUT seconds → its process tree ended, exit 124.
         run_attempt() {
@@ -109,6 +125,7 @@ runs:
           done
         }
 
+        disable_microsoft_source
         status=0
         run_attempt || status=$?
         if ((status != 0)); then
