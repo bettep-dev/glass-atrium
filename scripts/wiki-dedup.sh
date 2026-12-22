@@ -27,6 +27,23 @@ IFS=$'\n\t'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY_MODULE="${SCRIPT_DIR}/wiki_dedup.py"
 
+# Headless claude auth: hold the login token unexported (the lib's non-exporting loader) — the
+# secrets file's, else the one wiki-daemon-cycle.sh started this stage with — and hand it through
+# claude_auth_run to the one command below that runs the Python module, under the lock helper when
+# this script takes the lock itself; date, mkdir and every other child run without it. The module's
+# only child is the `claude -p` call. Absent → loud WARN + keychain fallback.
+CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
+if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh disable=SC1091
+    . "${CLAUDE_AUTH_ENV_LIB}"
+    claude_auth_load_token
+else
+    printf '[wiki-dedup] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
+        "${CLAUDE_AUTH_ENV_LIB}" >&2
+    # no lib → no held token: the model call runs with whatever the environment already carries
+    claude_auth_run() { "$@"; }
+fi
+
 # shellcheck source=lib/wiki-compile-lock.sh
 source "${SCRIPT_DIR}/lib/wiki-compile-lock.sh"
 
@@ -148,7 +165,7 @@ fi
 # Acquire shared lock + run
 
 set +e
-run_under_compile_lock wiki-dedup -- "${PYTHON_BIN}" "${PY_MODULE}" "${PY_ARGS[@]}"
+claude_auth_run run_under_compile_lock wiki-dedup -- "${PYTHON_BIN}" "${PY_MODULE}" "${PY_ARGS[@]}"
 RC=$?
 set -e
 
