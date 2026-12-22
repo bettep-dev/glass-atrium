@@ -524,15 +524,19 @@ _record_cut() {
   printf '%s\t%s\t%s\t%s\n' "${_base}" "${_inlined}" "${_size}" "$(date -u +%Y-%m-%d)" >>"${_record}"
 }
 
-# Kind of a staged pair body: skip = exactly this run's skip sentinel (one line, optional CR), the
-# model's one way to decline a raw · garbled-skip = the sentinel amid other text, neither a clean
-# decline nor a note · note = anything else. The per-run nonce keeps raw text from forging it.
+# Kind of the staged body $1 of input $3: skip = exactly this run's skip line for that input (one
+# line, optional CR), the model's one way to decline a raw — the parser stages a skip line that
+# came with no pair as this same body · garbled-skip = any other text carrying a skip line of this
+# run: the line amid other text, a line naming another input, or a line with no index — neither a
+# clean decline nor a note, and never a decline of the input it names · note = anything else.
+# The per-run nonce keeps raw text from forging it.
 _get_body_kind() {
-  local _content _sentinel="-----GA-WIKI-NOTE-SKIP nonce=${2}-----"
+  local _content _any="-----GA-WIKI-NOTE-SKIP nonce=${2}"
+  local _sentinel="${_any} idx=${3}-----"
   _content="$(<"$1")"
   if [[ "${_content%$'\r'}" == "${_sentinel}" ]]; then
     printf 'skip\n'
-  elif [[ "${_content}" == *"${_sentinel}"* ]]; then
+  elif [[ "${_content}" == *"${_any}"* ]]; then
     printf 'garbled-skip\n'
   else
     printf 'note\n'
@@ -1070,13 +1074,14 @@ nonce copied verbatim, <K> = the index of the input file):
 -----GA-WIKI-NOTE-BEGIN nonce=${NONCE} idx=<K>-----
 <the complete note markdown for input K, frontmatter first>
 -----GA-WIKI-NOTE-END nonce=${NONCE} idx=<K>-----
-To decline an input under the Exclusion Criteria, its pair holds exactly this one line instead
-of a note (the caller records the skip):
------GA-WIKI-NOTE-SKIP nonce=${NONCE}-----
-Emit one BEGIN/END pair per input, each index at most once and only from the list below, then
-finish with exactly one terminator line:
+To decline input <K> under the Exclusion Criteria, answer it with this one line in place of its
+BEGIN/END pair (the caller records the skip):
+-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=<K>-----
+Answer each input once, with a BEGIN/END pair or with a skip line, each index at most once and
+only from the list below, then finish with exactly one terminator line:
 -----GA-WIKI-ENVELOPE-DONE nonce=${NONCE} count=<M>-----
-where <M> is the number of pairs you emitted. Text outside a pair is ignored.
+where <M> is the number of inputs you answered: pairs plus skip lines. Any other text outside a
+pair is ignored.
 
 Files to process (index. absolute path), then each file's full content between its own
 RAW-BEGIN / RAW-END fence lines (nonce above, index K). You have no tools: compile only from the
@@ -1219,10 +1224,10 @@ for file in "${UNPROCESSED[@]}"; do
     echo "[wiki-daily-compile] WARN: no compiled note returned for ${w_base}" >&2
     continue
   fi
-  w_kind=$(_get_body_kind "${w_body}" "${NONCE}")
+  w_kind=$(_get_body_kind "${w_body}" "${NONCE}" "${w_idx}")
   if [[ "${w_kind}" == "garbled-skip" ]]; then
     # promote → sentinel indexed as a note · record → an unclean decline dropped → left unprocessed
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: garbled skip returned for idx=${w_idx} basename=${w_base} — the skip sentinel must be the pair's only line; left unprocessed for the next run" >>"${LOG_FILE}"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: garbled skip returned for idx=${w_idx} basename=${w_base} — a decline is the skip line of its own input and nothing else; left unprocessed for the next run" >>"${LOG_FILE}"
     echo "[wiki-daily-compile] WARN: garbled skip returned for ${w_base}" >&2
     continue
   fi

@@ -208,3 +208,6 @@ class CycleReport:
     manifest_ingest: ManifestIngest | None = None
     # check_pattern_power's verdict → count; every verdict present, zero included.
     power_check: dict[str, int] = field(default_factory=lambda: _get_power_counts())
+    # aa_progress.py → AaProgress as a dict, read after the A/A stage; None = not read (no-write
+    # mode). An all-zero report under an open, closed or failed A/A is told apart here.
+    aa_state: dict[str, object] | None = None

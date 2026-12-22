@@ -273,6 +273,20 @@ setup_file() {
   }
 }
 
+@test "the charter-exempt verdict-only agent is handed no turn meter" {
+  # The floor is how the hook exempts it, so a raised maxTurns must not carry it over the floor.
+  local bad=""
+  grep -qxF 'glass-atrium-sec-guard' "${ASM_DIR}/agents.txt" || {
+    printf 'glass-atrium-sec-guard has no assembly — the exemption has nothing to be checked on\n' >&2
+    return 1
+  }
+  check_count "glass-atrium-sec-guard" "${METER_NEEDLE}" 0
+  [[ -z "${bad}" ]] || {
+    printf '%b' "${bad}" >&2
+    return 1
+  }
+}
+
 @test "no slot sheds and no part warns for any agent" {
   local agent rows=""
   while IFS= read -r agent; do
