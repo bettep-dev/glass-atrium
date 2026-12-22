@@ -190,7 +190,7 @@ export type PromptAsker = { kind: "main" } | { kind: "agent"; type: string | nul
 
 export interface PromptCallView {
   tool: string;
-  /** What the call asks for; null → withheld where `isWithheld`, else the tool shows its name alone. */
+  /** What the call asks for; null → withheld where `isWithheld`, else the tool shows its name alone or the item is closed. */
   summary: string | null;
   isWithheld: boolean;
   reportedAt: string;

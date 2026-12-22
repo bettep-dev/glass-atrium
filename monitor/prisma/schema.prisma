@@ -1504,7 +1504,7 @@ model QueueItem {
   promptAgentId     String?         @map("prompt_agent_id") @db.VarChar(200)
   // Free text: a subagent's type or a teammate's own name
   promptAgentType   String?         @map("prompt_agent_type") @db.VarChar(200)
-  // Ordered [{ tool, target, isWithheld, reportedAt }, …]; [] = neither the tool nor the agent was reported
+  // Ordered [{ tool, target, isWithheld, reportedAt }, …]; target null on every closed item; [] = neither the tool nor the agent was reported
   promptCalls       Json?           @map("prompt_calls")
   // Last time the host's own session listing showed the wait; NULL = never
   promptConfirmedAt DateTime?       @map("prompt_confirmed_at") @db.Timestamptz(6)

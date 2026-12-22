@@ -7,7 +7,7 @@ import { logger } from "../logger.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages } from "./images.js";
-import { SECRET_APPROVAL_CODE } from "./items.js";
+import { SECRET_APPROVAL_CODE, putPromptItemSeen } from "./items.js";
 import { canResend } from "./owner-views.js";
 import { lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
@@ -51,8 +51,9 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
 }
 
 export async function putSeen(id: number): Promise<void> {
-  await getOpenItemOrThrow(id, "report");
-  await putOpenTransition(id, { status: "seen" });
+  const { promptReportId } = await getOpenItemOrThrow(id, "report");
+  if (promptReportId === null) await putOpenTransition(id, { status: "seen" });
+  else if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
 }
 
 /** Later: a fresh position from the shared sequence (distinct under concurrent writers) + one more deferral. */

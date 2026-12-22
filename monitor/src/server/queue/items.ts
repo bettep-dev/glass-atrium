@@ -138,21 +138,38 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
 
 /**
  * The prompts are over → their items leave the owner's list; nothing is allowed or denied.
- * Guarded on open → an item the owner marked as read stays as it is.
+ * An item the owner marked as read stays as it is.
  * @returns how many items it closed
  */
 export async function withdrawPromptItems(target: PromptItemTarget, client: Prisma.TransactionClient = getPrisma()): Promise<number> {
-  const { count } = await client.queueItem.updateMany({
-    where: { promptReportId: { not: null }, ...getPromptTargetWhere(target), status: "open" },
-    data: { status: "withdrawn", withdrawReason: "prompt_closed" },
-  });
-  return count;
+  return closePromptItems(target, Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'prompt_closed'`, client);
 }
 
-function getPromptTargetWhere(target: PromptItemTarget): Prisma.QueueItemWhereInput {
-  if (!("hasCall" in target)) return target;
-  const { hasCall, ...agent } = target;
-  return { ...agent, promptCalls: hasCall ? { not: [] } : { equals: [] } };
+/**
+ * The owner marked a prompt item as read.
+ * @returns whether the item was still open
+ */
+export async function putPromptItemSeen(promptReportId: string): Promise<boolean> {
+  return (await closePromptItems({ promptReportId }, Prisma.sql`"status" = 'seen'`, getPrisma())) === 1;
+}
+
+/** Closes the open items and drops their calls' targets in one write → no closed item keeps what a command held. */
+async function closePromptItems(target: PromptItemTarget, closing: Prisma.Sql, client: Prisma.TransactionClient): Promise<number> {
+  return client.$executeRaw`
+    UPDATE "monitor"."queue_items"
+    SET ${closing}, "updated_at" = now(),
+        "prompt_calls" = (
+          SELECT coalesce(jsonb_agg(c.call || '{"target": null}'::jsonb ORDER BY c.place), '[]'::jsonb)
+          FROM jsonb_array_elements("prompt_calls") WITH ORDINALITY AS c(call, place)
+        )
+    WHERE ${getPromptTargetWhere(target)} AND "status" = 'open'`;
+}
+
+function getPromptTargetWhere(target: PromptItemTarget): Prisma.Sql {
+  if ("promptReportId" in target) return Prisma.sql`"prompt_report_id" = ${target.promptReportId}::uuid`;
+  const session = Prisma.sql`"prompt_report_id" IS NOT NULL AND "session_id" = ${target.sessionId}::uuid`;
+  if (!("hasCall" in target)) return session;
+  return Prisma.sql`${session} AND "prompt_agent_id" IS NOT DISTINCT FROM ${target.promptAgentId}::text AND ("prompt_calls" <> '[]'::jsonb) = ${target.hasCall}`;
 }
 
 /** A relay's first fetch is stamped → a relay read without a claim still counts toward its reader's hop. */

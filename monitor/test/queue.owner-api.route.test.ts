@@ -848,23 +848,47 @@ describe("permission prompt item", () => {
     }
   });
 
-  test("a withdrawn prompt leaves the owner list and reads in Done as closed, still saying what it asked; a late act on it names that reason", async () => {
+  test("a withdrawn prompt leaves the owner list and reads in Done as closed; a late act on it names that reason", async () => {
     const sessionId = await seedSession();
     const id = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
 
-    await withdrawPromptItems({ sessionId, promptAgentId: SUBAGENT.id });
+    await withdrawPromptItems({ sessionId, promptAgentId: SUBAGENT.id, hasCall: true });
 
     const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`)).json().items;
     const late = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
     assert.deepEqual(await getOpenIds(sessionId), []);
     assert.deepEqual(
-      done.map((item: { id: number; status: string; withdrawReason: string; closedAt: string | null; prompt: { calls: Array<{ summary: string }>; isConfirmed: boolean } }) => [
-        item.id, item.status, item.withdrawReason, item.closedAt !== null, item.prompt.calls[0]?.summary, item.prompt.isConfirmed,
+      done.map((item: { id: number; status: string; withdrawReason: string; closedAt: string | null; prompt: { isConfirmed: boolean } }) => [
+        item.id, item.status, item.withdrawReason, item.closedAt !== null, item.prompt.isConfirmed,
       ]),
-      [[id, "withdrawn", "prompt_closed", true, "npm test", false]],
+      [[id, "withdrawn", "prompt_closed", true, false]],
     );
     assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
     assert.match(late.json().reason, /permission prompt is closed/);
+  });
+
+  describe("a closed item keeps what each call was, in order, and drops the target of every one", () => {
+    const calls: ReportedCall[] = [COMMAND, { tool: "Skill", target: undefined }, { tool: "Read", target: undefined }, { tool: "WebFetch", target: "https://example.com/docs" }];
+    const closes: Array<{ name: string; close: (id: number, report: PromptReport) => Promise<unknown> }> = [
+      { name: "marked as read", close: (id) => send("POST", `/api/queue/owner/items/${id}/seen`, {}) },
+      { name: "withdrawn", close: (_id, report) => withdrawPromptItems({ promptReportId: report.id }) },
+      { name: "replaced by the agent's next prompt", close: async (_id, report) => raise(await buildReport(report.sessionId, [{ tool: "Bash", target: "npm run build" }])) },
+    ];
+    for (const row of closes) {
+      test(row.name, async () => {
+        const report = await buildReport(await seedSession(), calls);
+        const id = await raise(report);
+        const open = await getItemRow(BigInt(id));
+
+        await row.close(id, report);
+
+        const closed = await getItemRow(BigInt(id));
+        const buildStored = (hasTarget: boolean) =>
+          report.calls.map(({ tool, target, isWithheld, reportedAt }) => ({ tool, target: hasTarget ? target : null, isWithheld, reportedAt: reportedAt.toISOString() }));
+        assert.notEqual(closed.status, "open");
+        assert.deepEqual([open.promptCalls, closed.promptCalls], [buildStored(true), buildStored(false)]);
+      });
+    }
   });
 
   test("a credential in a call reaches no stored row and no read, while the item says the text is withheld", async () => {
