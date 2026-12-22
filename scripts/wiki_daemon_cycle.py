@@ -16,13 +16,12 @@ The bash entry point (wiki-daemon-cycle.sh) wires CLI args, then delegates
 everything below to the ``run_cycle()`` function.
 
 No third-party dependencies — stdlib only (subprocess, json, pathlib,
-hashlib, dataclasses, typing). Python 3.12+ idioms (type Alias, PEP 695).
+dataclasses, typing). Python 3.12+ idioms (type Alias, PEP 695).
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -49,106 +48,27 @@ DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
 # is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed.
 EXIT_SYNC_FAILED = 4
 
-# CLI binary — overridable for tests (matches AutoAgent convention)
-CLAUDE_BIN = os.environ.get("WIKI_DAEMON_CLAUDE_BIN", "claude")
-
 # Default cap of detect_unprocessed_raw — 0 = unlimited. The cycle always counts the whole backlog.
-# Overridable via WIKI_DAEMON_RAW_LIMIT env (same convention as WIKI_DAEMON_CLAUDE_BIN).
+# Overridable via WIKI_DAEMON_RAW_LIMIT env.
 DEFAULT_RAW_LIMIT = int(os.environ.get("WIKI_DAEMON_RAW_LIMIT", "0") or "0")
 # Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is
 # out of the backlog; test_wiki_source_raw.py binds the two paths.
 SKIP_RECORD_RELPATH = "index/compile-skips.tsv"
-HAIKU_TIMEOUT_SEC = 90
-# Cost guard — per-CALL `--max-budget-usd` ceiling (not a daily token estimate).
-# Budget ceiling + model id are read from the daemon-config.json SoT (shared loader
-# hooks/daemon_config.py — the single fallback-policy SoT, degrades to verified literals if the file is
-# absent/corrupt). wiki has no pre-verify budget, so it uses only worker_max_budget_usd + worker_model.
 # hooks/ is not on this module's sys.path — self-locate it from THIS file (store:
 # ~/.glass-atrium/{scripts,hooks} siblings; CI checkout: repo/{scripts,hooks}).
 # ~/.claude/hooks is no longer farmed, so a HOME-anchored insert breaks fresh installs.
 _HOOKS_DIR = Path(__file__).resolve().parent.parent / "hooks"
 if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
-from daemon_config import (  # noqa: E402 — sys.path insert immediately above
-    WORKER_MAX_BUDGET_USD,
-    WORKER_MODEL,
-)
-import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
-from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the insert above
-    SANDBOX_ARGV,
-    build_child_env,
-    sandbox_cwd,
-)
+import ga_paths  # noqa: E402 — sys.path insert immediately above
 
 # Cycle-report output root via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — daemon-reports moved in the .claude→.glass-atrium
 # data migration; matches the autoagent daemon_cycle.py DEFAULT_REPORTS_DIR.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
 
-# Truncate raw file content fed to Haiku (keep prompt small + cost bounded).
-RAW_EXCERPT_CHARS = 6000
-
 # wiki-sync.sh timeout — empirically <5s for typical 50-note vaults.
 SYNC_TIMEOUT_SEC = 60
-
-# IANA tz first components (+ legacy slash-bearing links like US/Pacific) —
-# mirrors autoagent daemon_cycle.py._IANA_TZ_REGIONS: any user timezone matches
-# the reset-notice pattern, generic "(word/word)" error text does not
-# (quota false-positive guard).
-_IANA_TZ_REGIONS = (
-    r"Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe"
-    r"|Indian|Pacific|Etc|US|Canada|Mexico|Brazil|Chile"
-)
-
-# Quota-limit detection patterns. Mirrors autoagent
-# daemon_cycle.py._HAIKU_QUOTA_PATTERNS. When claude CLI exits non-zero,
-# inspect (stderr + stdout) for budget / rate / usage ceiling signals.
-# Match → haiku_status='skipped:quota-limit' (distinct from the
-# 'error:haiku-exit-N' fallback) so monitor #improvement dashboard can
-# flag exhausted budget vs. generic CLI failure.
-_HAIKU_QUOTA_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Limit\s+reached", re.IGNORECASE),
-    re.compile(r"Usage\s+.{0,3}\s*Limit", re.IGNORECASE),
-    # NOTE: "Exceeded USD budget" is excluded here — a local --max-budget-usd
-    # failure is a self-inflicted config error, not an external quota/rate cap,
-    # so it routes to _detect_budget_too_low() (a quota false-positive masked it).
-    re.compile(r"quota[\s_-]*exceeded", re.IGNORECASE),
-    re.compile(r"rate[\s_-]*limit", re.IGNORECASE),
-    # "You're out of extra usage" / "/rate-limit-options" / "(<IANA Region/City>)" tz
-    re.compile(r"out\s+of\s+extra\s+usage", re.IGNORECASE),
-    re.compile(r"/rate-limit-options", re.IGNORECASE),
-    re.compile(rf"\((?:{_IANA_TZ_REGIONS})/[A-Za-z0-9_+\-/]+\)", re.IGNORECASE),
-)
-
-
-def _detect_quota_limit(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits a quota-limit signature.
-
-    Searches the concatenated (stderr + stdout) — quota messages appear in
-    either stream depending on CLI version. Compiled patterns module-level
-    avoid per-call recompile cost.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _HAIKU_QUOTA_PATTERNS)
-
-
-# Local --max-budget-usd ceiling signal — a self-inflicted config failure,
-# distinct from external quota. Split out of the quota set (the false-positive
-# masked a budget=0.005 100x-too-low bug).
-_BUDGET_TOO_LOW_PATTERN: re.Pattern[str] = re.compile(
-    r"Exceeded\s+USD\s+budget", re.IGNORECASE
-)
-
-
-def _detect_budget_too_low(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI tripped the LOCAL --max-budget-usd ceiling.
-
-    Distinct from ``_detect_quota_limit`` — this is a self-inflicted local
-    budget-config failure, NOT an external Anthropic quota/rate cap.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return bool(_BUDGET_TOO_LOW_PATTERN.search(combined))
-
 
 # Type aliases (assignment form — the PEP 695 `type` statement is 3.12+ syntax and
 # the CI unittest matrix floor is Python 3.11).
@@ -171,27 +91,6 @@ class RawFile:
     slug: str            # basename without ``.md`` — proposed default slug
     size_bytes: int
     mtime: int
-
-
-@dataclass(frozen=True)
-class CompilationProposal:
-    """Haiku output describing a proposed compilation of one raw → one note.
-
-    Fields populated even on Haiku failure (with empty content + ``haiku_status``
-    capturing the reason), so a caller always gets the same shape.
-    """
-
-    raw_rel_path: str
-    proposed_slug: str          # final slug after Haiku judgment (may differ from default)
-    proposed_target: str        # relative path under wiki/, e.g. ``notes/foo.md``
-    proposed_content: str       # initial markdown body (truncated)
-    proposed_content_hash: str  # sha256 of proposed_content (collision detection)
-    source_credibility: str     # 'high' | 'medium' | 'low' | 'unknown'
-    format_clarity: str         # 'clean' | 'ambiguous' | 'malformed'
-    duplicate_hint: str         # 'none' | 'possible-of:<slug>' | 'unknown'
-    haiku_rationale: str        # 1-2 sentences (truncated)
-    haiku_status: str           # 'ok' | 'skipped:<reason>' | 'error:<short>'
-    raw_response: str           # full Haiku stdout (truncated for storage)
 
 
 @dataclass
@@ -530,255 +429,6 @@ def detect_unprocessed_raw(
     # limit <= 0 → unlimited (return all). Only positive values slice — blocks the
     # regression where limit=0 returned an empty list.
     return candidates if limit <= 0 else candidates[:limit]
-
-
-# -- Proposal call (not part of the cycle) ----------------------------------
-#
-# run_cycle asks for no proposal: no stage read one, and each cost a model call.
-# The call and its helpers are kept for one reason: the call-sandbox suite
-# (autoagent/test/test_claude_call_sandbox.py) pins the sandbox through
-# propose_compilation. They go once that case covers a call the daemon makes.
-
-
-_PROMPT_TEMPLATE = """You are a wiki-curator assistant for the Atrium wiki.
-
-A raw source markdown file is awaiting compilation into wiki/notes/<slug>.md.
-
-RAW FILE METADATA:
-- relative path: {raw_rel_path}
-- proposed default slug: {default_slug}
-- size: {size_bytes} bytes
-- modified (epoch UTC): {mtime}
-
-RAW FILE CONTENT (truncated to {excerpt_chars} chars):
----
-{raw_excerpt}
----
-
-YOUR TASK:
-Judge whether this raw file is suitable for compilation into wiki/notes/. Output
-a STRUCTURED text response with the following fields, one per line, in order.
-NO preamble, NO markdown fences, NO trailing prose.
-
-PROPOSED_SLUG: <kebab-case slug, ASCII only, ≤60 chars; reuse default if fine>
-SOURCE_CREDIBILITY: <high|medium|low|unknown>
-  - high: clearly attributed (author/date/URL), reputable origin (blog post,
-    GitHub README, conference talk transcript, official docs)
-  - medium: mostly clear but missing one of (author, date, URL)
-  - low: anonymous, undated, fragmentary, or AI-generated text
-  - unknown: cannot determine
-FORMAT_CLARITY: <clean|ambiguous|malformed>
-  - clean: well-structured headings, paragraphs, lists
-  - ambiguous: mixed formats, partial frontmatter
-  - malformed: broken markdown, encoding issues, truncated mid-sentence
-DUPLICATE_HINT: <none|possible-of:<slug>|unknown>
-  - none: no obvious duplicate concept
-  - possible-of:<slug>: likely overlaps with an existing note (your guess)
-  - unknown: cannot judge without index lookup
-RATIONALE: <one or two sentences explaining your credibility/clarity judgment>
-PROPOSED_BODY:
-<the initial markdown body for wiki/notes/<slug>.md — keep frontmatter minimal
-(title, type: source-summary, sources: [raw/<basename>.md]); body ≤ 30 lines;
-preserve original language; no wikilinks (a later pipeline stage owns linking);
-single H1 matching slug>
-"""
-
-
-def propose_compilation(
-    raw: RawFile,
-    *,
-    claude_bin: str = CLAUDE_BIN,
-    timeout_sec: int = HAIKU_TIMEOUT_SEC,
-    skip_haiku: bool = False,
-) -> CompilationProposal:
-    """Invoke Haiku via ``claude -p`` to draft a compilation proposal.
-
-    ``skip_haiku=True`` returns a synthetic proposal without a call.
-    """
-    if skip_haiku:
-        # Synthetic proposal: credibility/clarity marked 'unknown' (unverified content).
-        body = _synthesize_dryrun_body(raw)
-        return CompilationProposal(
-            raw_rel_path=raw.rel_path,
-            proposed_slug=raw.slug,
-            proposed_target=f"notes/{raw.slug}.md",
-            proposed_content=body,
-            proposed_content_hash=_sha256(body),
-            source_credibility="unknown",
-            format_clarity="ambiguous",
-            duplicate_hint="unknown",
-            haiku_rationale="skip_haiku=True (test/dry-run synthesis)",
-            haiku_status="skipped:dry-run",
-            raw_response="",
-        )
-
-    try:
-        excerpt = raw.abs_path.read_text(encoding="utf-8", errors="replace")[
-            :RAW_EXCERPT_CHARS
-        ]
-    except OSError as exc:
-        return _failed_proposal(raw, f"read-failed: {exc}", "")
-
-    prompt = _PROMPT_TEMPLATE.format(
-        raw_rel_path=raw.rel_path,
-        default_slug=raw.slug,
-        size_bytes=raw.size_bytes,
-        mtime=raw.mtime,
-        excerpt_chars=RAW_EXCERPT_CHARS,
-        raw_excerpt=excerpt,
-    )
-
-    try:
-        # Text-only call on a raw (untrusted) excerpt: no tools, no MCP, no user
-        # settings, allowlisted env, empty owner-only cwd (claude_call_sandbox).
-        with sandbox_cwd() as call_cwd:
-            completed = subprocess.run(  # noqa: S603 — list form, no shell=True
-                [
-                    claude_bin,
-                    "-p", prompt,
-                    "--output-format", "text",
-                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                    "--model", WORKER_MODEL,
-                    *SANDBOX_ARGV,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-                check=False,
-                env={**build_child_env(), "OTEL_METRICS_EXPORTER": "none"},
-                cwd=call_cwd,
-            )
-    except subprocess.TimeoutExpired as exc:
-        return _failed_proposal(raw, f"haiku-timeout-{timeout_sec}s", str(exc)[:200])
-    except FileNotFoundError as exc:
-        return _failed_proposal(raw, f"claude-cli-missing: {claude_bin}", str(exc)[:200])
-
-    if completed.returncode != 0:
-        tail = (completed.stderr or completed.stdout or "")[:400]
-        # Detect local budget-config failure FIRST (before quota). A local
-        # --max-budget-usd ceiling miss is a self-inflicted config error, not
-        # external quota → haiku_status='skipped:budget-too-low' (a false-positive
-        # was the root cause masking a budget=0.005 100x-too-low bug).
-        if _detect_budget_too_low(completed.stderr, completed.stdout):
-            return CompilationProposal(
-                raw_rel_path=raw.rel_path,
-                proposed_slug=raw.slug,
-                proposed_target=f"notes/{raw.slug}.md",
-                proposed_content="",
-                proposed_content_hash="",
-                source_credibility="unknown",
-                format_clarity="malformed",
-                duplicate_hint="unknown",
-                haiku_rationale=(
-                    f"local --max-budget-usd ceiling too low "
-                    f"(WORKER_MAX_BUDGET_USD={WORKER_MAX_BUDGET_USD}, "
-                    f"returncode={completed.returncode}); NOT an external quota cap"
-                ),
-                haiku_status="skipped:budget-too-low",
-                raw_response=tail,
-            )
-        # Split quota-limit from generic exit error. Quota detected → distinct
-        # haiku_status='skipped:quota-limit' so monitor #improvement dashboard
-        # differentiates budget exhaustion from generic CLI failure.
-        if _detect_quota_limit(completed.stderr, completed.stdout):
-            return CompilationProposal(
-                raw_rel_path=raw.rel_path,
-                proposed_slug=raw.slug,
-                proposed_target=f"notes/{raw.slug}.md",
-                proposed_content="",
-                proposed_content_hash="",
-                source_credibility="unknown",
-                format_clarity="malformed",
-                duplicate_hint="unknown",
-                haiku_rationale=(
-                    f"haiku quota limit detected "
-                    f"(returncode={completed.returncode})"
-                ),
-                haiku_status="skipped:quota-limit",
-                raw_response=tail,
-            )
-        return _failed_proposal(raw, f"haiku-exit-{completed.returncode}", tail)
-
-    return _parse_haiku_response(raw, completed.stdout)
-
-
-def _failed_proposal(raw: RawFile, status: str, raw_response: str) -> CompilationProposal:
-    """Build a failure-shaped proposal: empty body, the reason in ``haiku_status``."""
-    return CompilationProposal(
-        raw_rel_path=raw.rel_path,
-        proposed_slug=raw.slug,
-        proposed_target=f"notes/{raw.slug}.md",
-        proposed_content="",
-        proposed_content_hash="",
-        source_credibility="unknown",
-        format_clarity="malformed",
-        duplicate_hint="unknown",
-        haiku_rationale=f"proposal failed: {status}",
-        haiku_status=f"error:{status}",
-        raw_response=raw_response,
-    )
-
-
-def _synthesize_dryrun_body(raw: RawFile) -> str:
-    """Minimal stub body for dry-run mode — matches Haiku's PROPOSED_BODY shape."""
-    return (
-        f"---\n"
-        f"title: {raw.slug}\n"
-        f"type: source-summary\n"
-        f"sources:\n"
-        f"  - {raw.rel_path}\n"
-        f"---\n\n"
-        f"# {raw.slug}\n\n"
-        f"_Dry-run proposal stub — no Haiku call made._\n"
-    )
-
-
-# Haiku response parsers — forgiving, prefer partial extraction over total failure.
-_RE_SLUG = re.compile(r"^PROPOSED_SLUG:\s*(\S+)\s*$", re.MULTILINE)
-_RE_CRED = re.compile(r"^SOURCE_CREDIBILITY:\s*(high|medium|low|unknown)", re.MULTILINE | re.IGNORECASE)
-_RE_FMT = re.compile(r"^FORMAT_CLARITY:\s*(clean|ambiguous|malformed)", re.MULTILINE | re.IGNORECASE)
-_RE_DUP = re.compile(r"^DUPLICATE_HINT:\s*(none|possible-of:\S+|unknown)", re.MULTILINE | re.IGNORECASE)
-_RE_RATIONALE = re.compile(r"^RATIONALE:\s*(.+?)(?=\nPROPOSED_BODY:|\Z)", re.MULTILINE | re.DOTALL)
-_RE_BODY = re.compile(r"^PROPOSED_BODY:\s*\n(.+)\Z", re.MULTILINE | re.DOTALL)
-
-
-def _parse_haiku_response(raw: RawFile, stdout: str) -> CompilationProposal:
-    """Extract structured fields from Haiku's response. Tolerate missing fields."""
-    text = stdout.strip()
-
-    slug_m = _RE_SLUG.search(text)
-    cred_m = _RE_CRED.search(text)
-    fmt_m = _RE_FMT.search(text)
-    dup_m = _RE_DUP.search(text)
-    rationale_m = _RE_RATIONALE.search(text)
-    body_m = _RE_BODY.search(text)
-
-    proposed_slug = (slug_m.group(1).strip() if slug_m else raw.slug)[:60]
-    # Sanitize slug — strip non-kebab chars; fall back to default if mangled.
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", proposed_slug):
-        proposed_slug = raw.slug
-
-    body = body_m.group(1).strip() if body_m else ""
-    body_truncated = body[:8000]  # storage cap
-
-    return CompilationProposal(
-        raw_rel_path=raw.rel_path,
-        proposed_slug=proposed_slug,
-        proposed_target=f"notes/{proposed_slug}.md",
-        proposed_content=body_truncated,
-        proposed_content_hash=_sha256(body_truncated) if body_truncated else "",
-        source_credibility=(cred_m.group(1).lower() if cred_m else "unknown"),
-        format_clarity=(fmt_m.group(1).lower() if fmt_m else "ambiguous"),
-        duplicate_hint=(dup_m.group(1).lower() if dup_m else "unknown"),
-        haiku_rationale=(rationale_m.group(1).strip() if rationale_m else "")[:400],
-        haiku_status="ok" if body_truncated else "error:empty-body",
-        raw_response=text[:4000],
-    )
-
-
-def _sha256(s: str) -> str:
-    """SHA-256 hex digest of a proposal body."""
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
 # -- Step 2: invoke wiki-sync.sh --force-index ------------------------------
