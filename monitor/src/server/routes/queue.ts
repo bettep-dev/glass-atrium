@@ -315,11 +315,16 @@ function getPromptReply(request: FastifyRequest, sessionId: string, reportId: st
 // The permission hook's three calls for the one it waits on: hand it in, keep asking, take the answer; nothing here makes an answer.
 // Its own encapsulated plugin → the raw-bytes parser and the no-store mark reach these three alone
 async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
+  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+  app.addHook("onSend", setNoStoreHeader);
+  registerHeldCallOpenRoute(app, options);
+  registerHeldCallClaimRoutes(app);
+}
+
+function registerHeldCallOpenRoute(app: FastifyInstance, options: QueueRouteOptions): void {
   const readSettings = options.getAnswerSettings ?? getAnswerSettings;
   const watcher = new HeldCallWatchService(options.claudePath);
   app.addHook("onClose", () => watcher.stop());
-  app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
-  app.addHook("onSend", setNoStoreHeader);
   app.post("/api/queue/held-calls/open", HELD_CALL_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {
       route: "/api/queue/held-calls/open",
@@ -333,6 +338,9 @@ async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions):
       },
     }),
   );
+}
+
+function registerHeldCallClaimRoutes(app: FastifyInstance): void {
   // No look at the session here: a reported end would otherwise end the hold, as its hook could no longer ask
   app.post("/api/queue/held-calls/ask", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {
