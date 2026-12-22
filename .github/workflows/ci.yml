@@ -440,6 +440,7 @@ jobs:
               # scripts/test/check-migration-contract.bats reads every migration (the pairing
               # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
               - 'monitor/prisma/migrations/**'
+              - 'monitor/test/fixtures/answer-settings/**'
               # Daemon modules test/ doctor suites load or copy into a sandbox; `autoagent/**` is the
               # python filter. The parts folder whole (the suites copy it whole), the rest exact paths, so
               # other autoagent changes skip this leg. Pinned by scripts/test/ci-change-filter-coverage.bats.
