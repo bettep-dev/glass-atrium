@@ -10,7 +10,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { logger } from "../src/server/logger.js";
-import { type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, type PromptWait, getWaitVerdict, readHostListing } from "../src/server/queue/host-state.js";
+import { type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, type PromptWait, getWaitVerdict, isAtPrompt, readHostListing } from "../src/server/queue/host-state.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
 const WORK_DIR_PREFIX = "queue-host-state-";
@@ -213,8 +213,13 @@ describe("what a listing says of one waiting agent", () => {
   // the kinds whose begin and end the host was measured to list
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
     { name: "an interactive main session's command", kind: "interactive", wait: {} },
+    { name: "an interactive main session's question", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
+    { name: "an interactive main session's plan approval", kind: "interactive", wait: { tools: ["ExitPlanMode"] } },
+    { name: "an interactive session's subagent", kind: "interactive", wait: { agentId: AGENT.subagent } },
+    { name: "an interactive session's teammate", kind: "interactive", wait: { agentId: AGENT.teammate } },
     { name: "a background main session's command", kind: "background", wait: {} },
     { name: "a background main session's question", kind: "background", wait: { tools: ["AskUserQuestion"] } },
+    { name: "a background main session's plan approval beside a command", kind: "background", wait: { tools: ["Bash", "ExitPlanMode"] } },
     { name: "a background session's teammate", kind: "background", wait: { agentId: AGENT.teammate } },
   ];
   for (const row of confirmed) {
@@ -225,11 +230,9 @@ describe("what a listing says of one waiting agent", () => {
   }
 
   const unmeasured: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
-    { name: "a subagent, whose id never tells foreground from background", kind: "background", wait: { agentId: AGENT.subagent } },
-    { name: "a teammate inside an interactive session", kind: "interactive", wait: { agentId: AGENT.teammate } },
-    { name: "a question in an interactive session", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
-    { name: "a plan approval", kind: "background", wait: { tools: ["ExitPlanMode"] } },
-    { name: "a listed kind beside an unmeasured one", kind: "background", wait: { tools: ["Bash", "ExitPlanMode"] } },
+    { name: "a background session's subagent, whose id never tells foreground from background", kind: "background", wait: { agentId: AGENT.subagent } },
+    { name: "a question inside a teammate", kind: "interactive", wait: { agentId: AGENT.teammate, tools: ["AskUserQuestion"] } },
+    { name: "a listed kind beside an unmeasured one", kind: "interactive", wait: { agentId: AGENT.subagent, tools: ["Bash", "AskUserQuestion"] } },
     { name: "an agent id in an unknown form", kind: "background", wait: { agentId: "worker/7" } },
     { name: "a session kind the host never listed before", kind: "remote", wait: {} },
     { name: "a prompt whose tool nothing reported and the host never listed", kind: "background", wait: { tools: [] } },
@@ -244,6 +247,13 @@ describe("what a listing says of one waiting agent", () => {
   test("a prompt known from the listing alone ends when the listing stops showing it", () => {
     const wait = buildWait({ tools: [], wasListed: true });
     assert.deepEqual(["waiting", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), wait)), ["waiting", "over"]);
+  });
+
+  test("a session is at a prompt only while it waits for one of the host's prompt words, never for another open dialog", () => {
+    const isListedAtPrompt = (status: string, waitingFor: string | null): boolean =>
+      isAtPrompt({ verdict: "read", startedAt: readAt, sessions: new Map([[SESSION.job, { kind: "background", status, waitingFor }]]) }, SESSION.job);
+    assert.deepEqual(["permission prompt", "input needed", "sandbox request", "dialog open", null].map((words) => isListedAtPrompt("waiting", words)), [true, true, true, false, false]);
+    assert.deepEqual([isListedAtPrompt("busy", "permission prompt"), isAtPrompt({ verdict: "unreadable" }, SESSION.job)], [false, false]);
   });
 
   const silent: Array<{ name: string; listing: HostListing }> = [

@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { logger } from "../logger.js";
 import { getQueueCliPath } from "./envelope.js";
+import { HostStateProvider } from "./host-state.js";
 import { getQueueImageDir } from "./images.js";
 import { getProcessStartTime } from "./process-start-time.js";
 import { deleteLeftoverCaptureDirs, findClaudePath, spawnClaudeLauncher } from "./resume-spawn.js";
@@ -15,13 +16,13 @@ import { type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } fr
 export const SWEEP_INTERVAL_MS = 30_000;
 
 export interface QueueScheduler {
-  /** Stops the interval and waits for a pass in progress. */
+  /** Stops the interval and waits for a pass and a host read in progress. */
   stop(): Promise<void>;
 }
 
 /**
  * Production deps under `${GA_ROOT:-$HOME/.glass-atrium}`: token files in data/queue/tokens, resume captures in
- * data/queue/resume-capture, owner images in data/queue/images, the CLI in scripts/. No `claude` on PATH → automatic resume off (fail closed).
+ * data/queue/resume-capture, owner images in data/queue/images, the CLI in scripts/. No `claude` on PATH → automatic resume off (fail closed), permission prompts not confirmed.
  */
 export function getSweepDeps(gaRoot: string = process.env.GA_ROOT || path.join(os.homedir(), ".glass-atrium")): SweepDeps {
   const claudePath = findClaudePath();
@@ -32,13 +33,14 @@ export function getSweepDeps(gaRoot: string = process.env.GA_ROOT || path.join(o
     cliPath: getQueueCliPath(gaRoot),
     tokenDir: path.join(gaRoot, "data", "queue", "tokens"),
     imageDir: getQueueImageDir(gaRoot),
+    hostState: new HostStateProvider(claudePath),
     ...(claudePath === null ? {} : { resume: { launcher: spawnClaudeLauncher, claudePath, captureDir: path.join(gaRoot, "data", "queue", "resume-capture") } }),
   };
 }
 
 /**
  * Runs one pass at once (the start sweep, after clearing capture dirs a restart left behind), then one per interval;
- * a tick while a pass runs is skipped. Stop ends the capture reads, never the resumed sessions.
+ * a tick while a pass runs is skipped. Stop ends the capture reads and the host read, never the resumed sessions.
  */
 export function startQueueScheduler(deps: SweepDeps, intervalMs: number = SWEEP_INTERVAL_MS): QueueScheduler {
   const abort = new AbortController();
@@ -57,7 +59,7 @@ export function startQueueScheduler(deps: SweepDeps, intervalMs: number = SWEEP_
     async stop() {
       clearInterval(timer);
       abort.abort();
-      await running;
+      await Promise.all([running, deps.hostState?.stop()]);
     },
   };
 }
@@ -74,7 +76,7 @@ async function runScheduledPass(deps: SweepDeps, isStart: boolean): Promise<void
     const expiredCount = secretRequests.deleteExpired(deps.now());
     if (expiredCount > 0) logger.info({ expiredCount }, "scan approval requests expired — removed from the store");
     if (isStart && deps.resume !== undefined) await deleteLeftoverCaptureDirs(deps.resume.captureDir);
-    await runSweepPass(deps);
+    await runSweepPass(deps, isStart);
     await deleteTokenFiles(deps);
     await deleteUnusedImages(deps);
   } catch (error) {

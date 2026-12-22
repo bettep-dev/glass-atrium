@@ -179,7 +179,8 @@ export interface ScanApprovalLines {
   lines: SecretLineView[];
 }
 
-const storedCallsSchema = z.array(z.object({ tool: z.string(), target: z.string().nullable(), isWithheld: z.boolean(), reportedAt: z.string() }));
+/** Reads `prompt_calls` back. */
+export const storedCallsSchema = z.array(z.object({ tool: z.string(), target: z.string().nullable(), isWithheld: z.boolean(), reportedAt: z.string() }));
 
 /** One call as `prompt_calls` stores it: the report's own display form, without the call id the report store keeps to itself. */
 export type StoredPromptCall = z.infer<typeof storedCallsSchema>[number];

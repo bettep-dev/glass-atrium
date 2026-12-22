@@ -12,11 +12,12 @@ import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
-import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
+import { createItem, getClaimViews, getCount, getItemOrThrow, withdrawPromptItems } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
 import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
 import type { TargetDeps } from "../queue/prompt-target.js";
+import { endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
 import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
@@ -110,9 +111,11 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       route: "/api/queue/sessions/deregister",
       schema: deregisterBodySchema,
       input: request.body,
-      work: (body) => {
+      work: async (body) => {
         setAuditTarget(request, { sessionId: body.sessionId });
-        return deregisterSession(body).then((result) => ({ ok: true, ...result }));
+        const result = await deregisterSession(body);
+        if (result.isEnded) await endSessionPrompts(body.sessionId);
+        return { ok: true, ...result };
       },
     }),
   );
@@ -271,6 +274,8 @@ function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: Target
       input: request.body,
       work: async (body) => {
         const opened = "tool" in body ? await permissionPrompts.open(body, targetDeps) : permissionPrompts.openNotice(body);
+        // the agent opened a prompt in a later turn → its earlier one is over
+        if (opened !== null && opened.replacedId !== null) await withdrawPromptItems({ promptReportId: opened.replacedId });
         return getPromptReply(request, body.sessionId, opened?.id ?? null);
       },
     }),
@@ -280,7 +285,7 @@ function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: Target
       route: "/api/queue/permission-prompts/end",
       schema: promptEndedBodySchema,
       input: request.body,
-      work: async (body) => getPromptReply(request, body.sessionId, permissionPrompts.deleteAgent(body.sessionId, body.agentId)),
+      work: async (body) => getPromptReply(request, body.sessionId, await endAgentPrompt(body.sessionId, body.agentId)),
     }),
   );
 }

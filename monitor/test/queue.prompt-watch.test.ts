@@ -1,0 +1,497 @@
+// Permission prompts across sweep passes: which reports become items once the host's listing is read, and every way a wait
+// ends — the agent's end event, the listing, the session's end or crash, a later prompt, a monitor restart.
+// Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.prompt-watch.test.ts
+// The host is a script printing this file's listing; every pass is scoped to the test's own sessions.
+
+import test, { after, afterEach, before, describe, mock } from "node:test";
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import "dotenv/config";
+
+import Fastify, { type FastifyInstance } from "fastify";
+
+import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { logger } from "../src/server/logger.js";
+import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
+import { type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
+import { startQueueScheduler } from "../src/server/queue/scheduler.js";
+import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
+import { registerQueueRoutes } from "../src/server/routes/queue.js";
+import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { deleteDirectory } from "./lib/remove-dir.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+
+const PORT = 16145;
+const HOUR_MS = 60 * 60_000;
+const OLD_START_TIME = "Mon Jan  1 00:00:00 2026";
+const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
+const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
+// an id form the host was never measured with → the listing neither confirms nor ends its prompt
+const UNLISTED_AGENT = { id: "worker/7", type: "worker" };
+const TOKEN = { lead: ["gh", "p_"].join(""), tail: "d4".repeat(18) };
+const TARGET_DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: homedir() };
+
+const fixtureRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "queue-prompt-watch-")));
+const file = { listing: path.join(fixtureRoot, "listing.json"), calls: path.join(fixtureRoot, "calls") };
+const trackedSessionIds: string[] = [];
+const children: ChildProcess[] = [];
+const providers: HostStateProvider[] = [];
+let livePid: { pid: number; startTime: string };
+let app: FastifyInstance;
+
+before(async () => {
+  await lockQueueRows();
+  mkdirSync(path.join(fixtureRoot, "tokens"), { recursive: true });
+  const child = spawn("/bin/sleep", ["600"], { stdio: "ignore" });
+  children.push(child);
+  assert.ok(child.pid !== undefined, "sleep child spawn failed");
+  const startTime = await getProcessStartTime(child.pid);
+  assert.ok(startTime !== null, "start time unreadable");
+  livePid = { pid: child.pid, startTime };
+  app = Fastify({ logger: false });
+  await registerQueueRoutes(app, { port: PORT, cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), ...TARGET_DEPS });
+  await app.ready();
+});
+
+afterEach(async () => {
+  for (const provider of providers.splice(0)) await provider.stop();
+  for (const sessionId of trackedSessionIds) permissionPrompts.deleteSession(sessionId);
+});
+
+after(async () => {
+  for (const child of children) child.kill("SIGKILL");
+  await app.close();
+  const prisma = getPrisma();
+  await prisma.queueDelivery.deleteMany({ where: { item: { sessionId: { in: trackedSessionIds } } } });
+  await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await unlockQueueRows();
+  await disconnectPrisma();
+  deleteDirectory(fixtureRoot);
+});
+
+async function seedSession(overrides: { startTime?: string; configDir?: string } = {}): Promise<string> {
+  const sessionId = randomUUID();
+  trackedSessionIds.push(sessionId);
+  await getPrisma().queueSession.create({
+    data: {
+      sessionId,
+      isConfigDirSet: overrides.configDir !== undefined,
+      configDir: overrides.configDir ?? null,
+      profileLabel: "default",
+      cwd: fixtureRoot,
+      pid: livePid.pid,
+      processStartTime: overrides.startTime ?? livePid.startTime,
+      state: "live",
+      lastSeenAt: new Date(),
+    },
+  });
+  return sessionId;
+}
+
+/** Runs `work` with the clock `ageMs` back; only what it reads before its first await sees that clock. */
+function runAt<T>(ageMs: number, work: () => T): T {
+  mock.timers.enable({ apis: ["Date"], now: Date.now() - ageMs });
+  try {
+    return work();
+  } finally {
+    mock.timers.reset();
+  }
+}
+
+/** One call reported `ageMs` ago → the report's id. */
+async function report(sessionId: string, options: { agent?: PromptAgent | null; ageMs?: number } & Partial<Pick<PromptReportInput, "promptId" | "tool" | "target">> = {}): Promise<string> {
+  const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm test" } = options;
+  return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target }, TARGET_DEPS))).id;
+}
+
+function notice(sessionId: string, ageMs = 60_000): void {
+  assert.ok(runAt(ageMs, () => permissionPrompts.openNotice({ sessionId, promptId: randomUUID() })) !== null, "the notice was not recorded");
+}
+
+type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
+const waiting = (sessionId: string, waitingFor = "permission prompt"): HostRow => ({ sessionId, status: "waiting", waitingFor });
+const idle = (sessionId: string): HostRow => ({ sessionId, status: "idle" });
+
+function setListing(rows: HostRow[]): void {
+  writeFileSync(file.listing, JSON.stringify(rows.map((row) => ({ kind: "interactive", ...row }))));
+}
+
+/** A host whose call first runs `prelude`, then prints the listing as it stands. */
+function buildHost(prelude = ":", timeoutMs?: number): HostStateProvider {
+  const claudePath = path.join(fixtureRoot, `claude-${randomUUID()}`);
+  writeFileSync(claudePath, `#!/bin/sh\necho "\${CLAUDE_CONFIG_DIR:-default}" >> '${file.calls}'\n${prelude}\ncat '${file.listing}'\n`);
+  chmodSync(claudePath, 0o755);
+  const provider = new HostStateProvider(claudePath, timeoutMs);
+  providers.push(provider);
+  return provider;
+}
+
+function buildDeps(sessionIds: string[], hostState: HostStateProvider): SweepDeps {
+  return {
+    readStartTime: getProcessStartTime,
+    now: () => new Date(),
+    cliPath: "/opt/atrium-test/atrium-queue.sh",
+    tokenDir: path.join(fixtureRoot, "tokens"),
+    imageDir: path.join(fixtureRoot, "images"),
+    scope: { sessionIds },
+    hostState,
+  };
+}
+
+/** Resolves once the read beside the pass, and the work on it, are over: only then does the provider take another start. */
+async function waitForHostRead(hostState: HostStateProvider): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    if (hostState.start([], async () => undefined)) return;
+    await delay(20);
+  }
+  assert.fail("the host read never ended");
+}
+
+async function runPass(sessionIds: string[], options: { rows?: HostRow[]; hostState?: HostStateProvider; isStart?: boolean } = {}): Promise<void> {
+  const hostState = options.hostState ?? buildHost();
+  setListing(options.rows ?? []);
+  await runSweepPass(buildDeps(sessionIds, hostState), options.isStart);
+  await waitForHostRead(hostState);
+}
+
+function findItems(sessionId: string) {
+  return getPrisma().queueItem.findMany({ where: { sessionId, promptReportId: { not: null } }, orderBy: { id: "asc" } });
+}
+
+/** `status agent` of each prompt item, oldest first; `main` also stands for an agent nobody named. */
+async function getOutline(sessionId: string): Promise<string[]> {
+  return (await findItems(sessionId)).map((item) => `${item.status} ${item.promptAgentId ?? "main"}`);
+}
+
+function findReportIds(sessionId: string): string[] {
+  return permissionPrompts.findAll().flatMap((held) => (held.sessionId === sessionId ? [held.id] : []));
+}
+
+async function post(url: string, payload: object): Promise<void> {
+  const response = await app.inject({ method: "POST", url, headers: { host: `127.0.0.1:${PORT}` }, payload });
+  assert.equal(response.statusCode, 200, response.body);
+}
+
+const postEnd = (sessionId: string, agentId: string | null): Promise<void> => post("/api/queue/permission-prompts/end", { sessionId, agentId });
+
+/** What a monitor restart leaves: the items, and an empty store. */
+function resetStore(sessionId: string): void {
+  permissionPrompts.deleteSession(sessionId);
+}
+
+describe("a report becomes an item", () => {
+  test("only once its newest call is thirty seconds old, and until then no pass asks the host", async () => {
+    const sessionId = await seedSession();
+    writeFileSync(file.calls, "");
+    const promptId = randomUUID();
+    await report(sessionId, { promptId, ageMs: 90_000 });
+    await report(sessionId, { promptId, ageMs: 25_000 });
+
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+
+    assert.deepEqual([await getOutline(sessionId), readFileSync(file.calls, "utf8"), findReportIds(sessionId).length], [[], "", 1]);
+  });
+
+  test("when the host lists the session as waiting; later passes keep that one item, its calls and its confirmed time current", async () => {
+    const sessionId = await seedSession();
+    const promptId = randomUUID();
+    const reportId = await report(sessionId, { promptId });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    const [first] = await findItems(sessionId);
+    await report(sessionId, { promptId, tool: "WebFetch", target: "https://example.com/docs", ageMs: 0 });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    const items = await findItems(sessionId);
+
+    assert.deepEqual([first?.promptReportId, first?.status, first?.promptConfirmedAt !== null], [reportId, "open", true]);
+    assert.deepEqual(items.map((item) => item.id), [first?.id]);
+    assert.deepEqual((items[0]?.promptCalls as Array<{ tool: string }>).map((call) => call.tool), ["Bash", "WebFetch"]);
+    assert.ok((items[0]?.promptConfirmedAt ?? 0) > (first?.promptConfirmedAt ?? 0), "the confirmed time did not move");
+  });
+
+  test("never when the host lists the session past the prompt: the report is dropped", async () => {
+    const sessionId = await seedSession();
+    await report(sessionId);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [[], []]);
+  });
+
+  describe("without a confirmed time, and stays through the next pass, when the host cannot say", () => {
+    const rows: Array<{ name: string; agent: PromptAgent | null; host: () => HostStateProvider; listed: (sessionId: string) => HostRow[] }> = [
+      { name: "a kind the listing was never measured to show, the session listed at rest", agent: UNLISTED_AGENT, host: buildHost, listed: (sessionId) => [idle(sessionId)] },
+      { name: "no claude on the monitor's PATH", agent: null, host: () => new HostStateProvider(null), listed: () => [] },
+      { name: "a failing call", agent: null, host: () => buildHost("exit 1"), listed: () => [] },
+      { name: "a session the listing leaves out", agent: null, host: buildHost, listed: () => [] },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const sessionId = await seedSession();
+        await report(sessionId, { agent: row.agent });
+        for (let pass = 0; pass < 2; pass += 1) await runPass([sessionId], { hostState: row.host(), rows: row.listed(sessionId) });
+        assert.deepEqual((await findItems(sessionId)).map((item) => [item.status, item.promptConfirmedAt]), [["open", null]]);
+      });
+    }
+  });
+
+  test("an unreadable host later on keeps a confirmed item open with the time it was last confirmed", async () => {
+    const sessionId = await seedSession();
+    await report(sessionId);
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    const [confirmed] = await findItems(sessionId);
+    await runPass([sessionId], { hostState: buildHost("exit 1") });
+    const [kept] = await findItems(sessionId);
+    assert.deepEqual([kept?.status, kept?.promptConfirmedAt], ["open", confirmed?.promptConfirmedAt]);
+    assert.ok(confirmed?.promptConfirmedAt !== null);
+  });
+
+  test("each session is judged by its own profile's listing, and each profile is read once", async () => {
+    const [first, second, other] = [await seedSession(), await seedSession(), await seedSession({ configDir: fixtureRoot })];
+    for (const sessionId of [first, second, other]) await report(sessionId);
+    writeFileSync(file.calls, "");
+    // the other profile's call fails, so only its session goes unconfirmed
+    await runPass([first, second, other], { hostState: buildHost('[ -z "$CLAUDE_CONFIG_DIR" ] || exit 1'), rows: [waiting(first), idle(second), waiting(other)] });
+
+    assert.deepEqual(readFileSync(file.calls, "utf8").trim().split("\n").sort(), [fixtureRoot, "default"].sort());
+    const outcomes = await Promise.all([first, second, other].map(async (sessionId) => (await findItems(sessionId)).map((item) => item.promptConfirmedAt !== null)));
+    assert.deepEqual(outcomes, [[true], [], [false]]);
+  });
+
+  test("a prompt only the host's notification told of is confirmed once the listing names a prompt, and then ends with it", async () => {
+    const sessionId = await seedSession();
+    notice(sessionId);
+    await runPass([sessionId], { rows: [waiting(sessionId, "sandbox request")] });
+    const [raised] = await findItems(sessionId);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt !== null], [[], true]);
+    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn main"], []]);
+  });
+
+  test("a notification beside another agent's waiting call is not confirmed by that agent's wait", async () => {
+    const sessionId = await seedSession();
+    await report(sessionId, { agent: SUBAGENT });
+    notice(sessionId);
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    const confirmed = new Map((await findItems(sessionId)).map((item) => [item.promptAgentId, item.promptConfirmedAt !== null]));
+    assert.deepEqual(confirmed, new Map([[SUBAGENT.id, true], [null, false]]));
+  });
+
+  test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {
+    const lines: unknown[] = [];
+    for (const level of ["info", "warn", "error"] as const) t.mock.method(logger, level, (...args: unknown[]) => void lines.push(args));
+    const sessionId = await seedSession();
+    await report(sessionId, { target: `deploy --token ${TOKEN.lead}${TOKEN.tail}` });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    const rows = await getPrisma().$queryRaw<Array<{ row: string }>>`SELECT i::text AS "row" FROM "monitor"."queue_items" i WHERE i."session_id" = ${sessionId}::uuid`;
+    assert.match(rows[0]?.row ?? "", /isWithheld"+: true/);
+    assert.ok(lines.length > 0, "the passes logged nothing to check");
+    assert.ok(!`${JSON.stringify(rows)}${JSON.stringify(lines)}`.includes(TOKEN.tail), "the credential was stored or logged");
+  });
+});
+
+describe("a hanging host call", () => {
+  test("delays no pass: another session's prompt is withdrawn and an overdue delivery moves while the call still hangs", async () => {
+    const [stuck, crashed] = [await seedSession(), await seedSession()];
+    await report(crashed);
+    await runPass([crashed], { rows: [waiting(crashed)] });
+    await getPrisma().queueSession.update({ where: { sessionId: crashed }, data: { processStartTime: OLD_START_TIME } });
+    await report(stuck);
+    const overdue = await getPrisma().queueItem.create({ data: { kind: "report", sessionId: stuck, title: "Nightly sweep report", body: "3 stale branches.", status: "delivering", answerText: "Delete them.", answeredAt: new Date() } });
+    const hostState = buildHost("sleep 30", 25_000);
+    const deps = buildDeps([stuck, crashed], hostState);
+
+    await runSweepPass(deps);
+    await runSweepPass(deps);
+
+    assert.equal(hostState.start([], async () => undefined), false, "the call no longer hangs, so this proves nothing");
+    assert.deepEqual(await getOutline(crashed), ["withdrawn main"]);
+    assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "unacked");
+  });
+
+  test("ends with the scheduler", async () => {
+    const sessionId = await seedSession();
+    await report(sessionId);
+    const pidPath = path.join(fixtureRoot, "hang-pid");
+    const scheduler = startQueueScheduler(buildDeps([sessionId], buildHost(`echo $$ > '${pidPath}'; sleep 30`, 25_000)), HOUR_MS);
+    for (let attempt = 0; attempt < 500 && !existsSync(pidPath); attempt += 1) await delay(20);
+    const pid = Number(readFileSync(pidPath, "utf8"));
+    await scheduler.stop();
+    await delay(100);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert.deepEqual(await getOutline(sessionId), []);
+  });
+});
+
+describe("a wait that ended", () => {
+  /** One open item per agent, each confirmed by the host. */
+  const raise = async (agents: Array<PromptAgent | null>): Promise<string> => {
+    const sessionId = await seedSession();
+    for (const agent of agents) await report(sessionId, { agent });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    assert.equal((await findItems(sessionId)).length, agents.length);
+    return sessionId;
+  };
+
+  test("by the listing: the next pass withdraws the item as closed and drops the report", async () => {
+    const sessionId = await raise([null]);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    const [item] = await findItems(sessionId);
+    assert.deepEqual([item?.status, item?.withdrawReason, findReportIds(sessionId)], ["withdrawn", "prompt_closed", []]);
+  });
+
+  describe("by its agent's end event: that agent's item closes at once and no other, the store's report held or lost to a restart", () => {
+    for (const isRestarted of [false, true]) {
+      test(isRestarted ? "after a restart" : "while the store holds it", async () => {
+        const [sessionId, bystander] = [await raise([null, SUBAGENT, TEAMMATE]), await raise([SUBAGENT])];
+        if (isRestarted) resetStore(sessionId);
+        await postEnd(sessionId, "a56a8c0c5cce39d0e");
+        const untouched = await getOutline(sessionId);
+        await postEnd(sessionId, SUBAGENT.id);
+        const afterSubagent = await getOutline(sessionId);
+        await postEnd(sessionId, null);
+
+        assert.deepEqual(untouched, ["open main", `open ${SUBAGENT.id}`, `open ${TEAMMATE.id}`]);
+        assert.deepEqual(afterSubagent, ["open main", `withdrawn ${SUBAGENT.id}`, `open ${TEAMMATE.id}`]);
+        assert.deepEqual(await getOutline(sessionId), ["withdrawn main", `withdrawn ${SUBAGENT.id}`, `open ${TEAMMATE.id}`]);
+        assert.deepEqual(await getOutline(bystander), [`open ${SUBAGENT.id}`]);
+      });
+    }
+  });
+
+  test("while the host was being read: the report raises nothing", async () => {
+    const sessionId = await seedSession();
+    await report(sessionId);
+    const hostState = buildHost("sleep 0.4");
+    setListing([waiting(sessionId)]);
+    await runSweepPass(buildDeps([sessionId], hostState));
+    await postEnd(sessionId, null);
+    await waitForHostRead(hostState);
+    assert.deepEqual(await getOutline(sessionId), []);
+  });
+
+  test("while its item was being written: the item is closed again", async (t) => {
+    const sessionId = await seedSession();
+    await report(sessionId);
+    const prisma = getPrisma();
+    const original = prisma.$transaction;
+    let isEnded = false;
+    // the end event lands after the raise began and before it commits → its own withdrawal finds no item yet
+    prisma.$transaction = (async (work: Parameters<typeof original>[0]) => {
+      if (!isEnded && findReportIds(sessionId).length > 0) {
+        isEnded = true;
+        await postEnd(sessionId, null);
+      }
+      return original.call(prisma, work);
+    }) as unknown as typeof original;
+    t.after(() => {
+      prisma.$transaction = original;
+    });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    assert.ok(isEnded, "the raise was never intercepted");
+    assert.deepEqual(await getOutline(sessionId), ["withdrawn main"]);
+  });
+
+  test("a call reported while the host was being read is not taken as over by that listing", async () => {
+    const sessionId = await seedSession();
+    const promptId = randomUUID();
+    const reportId = await report(sessionId, { promptId });
+    const hostState = buildHost("sleep 0.4");
+    setListing([idle(sessionId)]);
+    await runSweepPass(buildDeps([sessionId], hostState));
+    await report(sessionId, { promptId, ageMs: 0 });
+    await waitForHostRead(hostState);
+    assert.deepEqual(findReportIds(sessionId), [reportId]);
+  });
+
+  test("by a later prompt of the same agent: the opened route closes the earlier item and leaves the other agents'", async () => {
+    const sessionId = await raise([null, SUBAGENT]);
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: SUBAGENT, tool: "Bash", target: "npm run lint" });
+    assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
+  });
+
+  test("by the session's end: deregister closes every item and drops every report; another process's deregister closes none", async () => {
+    const sessionId = await raise([null, SUBAGENT]);
+    await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid + 1 });
+    const kept = [await getOutline(sessionId), findReportIds(sessionId).length];
+    await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid });
+    assert.deepEqual(kept, [["open main", `open ${SUBAGENT.id}`], 2]);
+    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn main", `withdrawn ${SUBAGENT.id}`], []]);
+  });
+
+  test("by the session's crash: the pass that finds the process gone closes its items, held or lost to a restart, and asks no host", async () => {
+    const [held, restarted] = [await raise([null, UNLISTED_AGENT]), await raise([null])];
+    resetStore(restarted);
+    await getPrisma().queueSession.updateMany({ where: { sessionId: { in: [held, restarted] } }, data: { processStartTime: OLD_START_TIME } });
+    writeFileSync(file.calls, "");
+    await runPass([held, restarted]);
+    assert.deepEqual([await getOutline(held), await getOutline(restarted)], [["withdrawn main", `withdrawn ${UNLISTED_AGENT.id}`], ["withdrawn main"]]);
+    assert.deepEqual([findReportIds(held), readFileSync(file.calls, "utf8")], [[], ""]);
+  });
+});
+
+describe("after a monitor restart", () => {
+  const raiseLost = async (agent: PromptAgent | null): Promise<string> => {
+    const sessionId = await seedSession();
+    await report(sessionId, { agent });
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    resetStore(sessionId);
+    return sessionId;
+  };
+
+  test("an open item is judged by the listing: a wait it still shows stays with a newer time, one it shows ended is withdrawn", async () => {
+    const [still, ended] = [await raiseLost(null), await raiseLost(TEAMMATE)];
+    const [before] = await findItems(still);
+    await runPass([still, ended], { rows: [waiting(still), idle(ended)], isStart: true });
+    const [kept] = await findItems(still);
+    assert.deepEqual([await getOutline(still), await getOutline(ended)], [["open main"], [`withdrawn ${TEAMMATE.id}`]]);
+    assert.deepEqual([kept?.id, kept?.promptCalls], [before?.id, before?.promptCalls]);
+    assert.ok((kept?.promptConfirmedAt ?? 0) > (before?.promptConfirmedAt ?? 0), "the confirmed time did not move");
+  });
+
+  test("an open item of a kind the listing was never measured to show stays while the session is at rest", async () => {
+    const sessionId = await raiseLost(UNLISTED_AGENT);
+    await runPass([sessionId], { rows: [idle(sessionId)], isStart: true });
+    assert.deepEqual(await getOutline(sessionId), [`open ${UNLISTED_AGENT.id}`]);
+  });
+
+  test("the start pass gives a session the host lists at a prompt an item with no tool, and only that session; the listing ends it", async () => {
+    const [prompted, resting, menu] = [await seedSession(), await seedSession(), await seedSession()];
+    const scope = [prompted, resting, menu];
+    await runPass(scope, { rows: [waiting(prompted), idle(resting), waiting(menu, "dialog open")], isStart: true });
+    const items = (await Promise.all(scope.map(findItems))).flat();
+    // a listing read inside the host's own lag ends nothing
+    await delay(LISTING_LIMIT.LAG_MS);
+    await runPass(scope, { rows: scope.map(idle) });
+    assert.deepEqual(items.map((item) => [item.sessionId, item.status, item.promptCalls, item.promptConfirmedAt !== null]), [[prompted, "open", [], true]]);
+    assert.deepEqual(await getOutline(prompted), ["withdrawn main"]);
+  });
+
+  test("the start pass adds nothing to a session whose prompt a report or an open item already tells of", async () => {
+    const [reported, shown] = [await seedSession(), await raiseLost(SUBAGENT)];
+    await report(reported, { ageMs: 5_000 });
+    await runPass([reported, shown], { rows: [waiting(reported), waiting(shown)], isStart: true });
+    assert.deepEqual([await getOutline(reported), await getOutline(shown)], [[], [`open ${SUBAGENT.id}`]]);
+  });
+
+  test("only the start pass looks for prompts nobody reported", async () => {
+    const sessionId = await seedSession();
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    assert.deepEqual(await getOutline(sessionId), []);
+  });
+
+  test("the main session's end event leaves an item whose agent nobody knows to the listing that showed it, and closes one no listing showed", async () => {
+    const [listed, silent] = [await seedSession(), await seedSession()];
+    await runPass([listed], { rows: [waiting(listed)], isStart: true });
+    notice(silent);
+    await runPass([silent], { hostState: buildHost("exit 1") });
+    for (const sessionId of [listed, silent]) await postEnd(sessionId, null);
+    assert.deepEqual([await getOutline(listed), await getOutline(silent)], [["open main"], ["withdrawn main"]]);
+  });
+});

@@ -103,8 +103,16 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
   return created;
 }
 
-/** The open prompt items a withdrawal names: one report's, one agent's (null = the main session), or with no agent named the whole session's. */
-export type PromptItemTarget = { promptReportId: string } | { sessionId: string; promptAgentId?: string | null };
+/**
+ * The open prompt items a withdrawal names: one report's, one agent's (null = the main session), or with no agent named the whole session's.
+ * endedAgentId: the agent's own end event → an item that names no agent, once the host's listing showed it, is left to that listing.
+ */
+export type PromptItemTarget = { promptReportId: string } | { sessionId: string; promptAgentId?: string | null } | { sessionId: string; endedAgentId: string | null };
+
+/** What a prompt item shows: a report of the store, or an open item's own facts once its report is lost to a restart. */
+export interface PromptItemReport extends Pick<PromptReport, "id" | "sessionId" | "agent" | "openedAt"> {
+  readonly calls: ReadonlyArray<Omit<PromptCall, "id">>;
+}
 
 /**
  * Raises the item of one permission-prompt report, or brings the one it has up to date; the agent's item for an earlier
@@ -112,7 +120,7 @@ export type PromptItemTarget = { promptReportId: string } | { sessionId: string;
  * @param confirmedAt - when the host's listing showed the wait; null → this pass confirmed nothing, an earlier time stays
  * @returns the report's open item; null when none stands: closed before, or its session is unregistered or ended
  */
-export async function putPromptItem(report: Omit<PromptReport, "promptId">, confirmedAt: Date | null): Promise<{ id: number } | null> {
+export async function putPromptItem(report: PromptItemReport, confirmedAt: Date | null): Promise<{ id: number } | null> {
   const facts = { promptCalls: report.calls.map(toStoredCall), ...(confirmedAt === null ? {} : { promptConfirmedAt: confirmedAt }) };
   return getPrisma().$transaction(async (tx) => {
     const session = await lockSession(tx, report.sessionId);
@@ -135,10 +143,15 @@ export async function putPromptItem(report: Omit<PromptReport, "promptId">, conf
  */
 export async function withdrawPromptItems(target: PromptItemTarget, client: Prisma.TransactionClient = getPrisma()): Promise<number> {
   const { count } = await client.queueItem.updateMany({
-    where: { promptReportId: { not: null }, ...target, status: "open" },
+    where: { promptReportId: { not: null }, ...getPromptTargetWhere(target), status: "open" },
     data: { status: "withdrawn", withdrawReason: "prompt_closed" },
   });
   return count;
+}
+
+function getPromptTargetWhere(target: PromptItemTarget): Prisma.QueueItemWhereInput {
+  if (!("endedAgentId" in target)) return target;
+  return { sessionId: target.sessionId, promptAgentId: target.endedAgentId, NOT: { promptCalls: { equals: [] }, promptConfirmedAt: { not: null } } };
 }
 
 /** A relay's first fetch is stamped → a relay read without a claim still counts toward its reader's hop. */
@@ -249,7 +262,7 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
 }
 
-function buildPromptRow(report: Omit<PromptReport, "promptId">) {
+function buildPromptRow(report: PromptItemReport) {
   return {
     ...PROMPT_ITEM,
     kind: "report",
@@ -261,7 +274,7 @@ function buildPromptRow(report: Omit<PromptReport, "promptId">) {
   } satisfies Prisma.QueueItemUncheckedCreateInput;
 }
 
-function toStoredCall({ tool, target, isWithheld, reportedAt }: PromptCall): StoredPromptCall {
+function toStoredCall({ tool, target, isWithheld, reportedAt }: Omit<PromptCall, "id">): StoredPromptCall {
   return { tool, target, isWithheld, reportedAt: reportedAt.toISOString() };
 }
 

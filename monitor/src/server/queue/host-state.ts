@@ -24,12 +24,17 @@ type Dialog = "permission" | "question" | "plan";
 /**
  * The one table of prompt kinds the listing was measured to show from begin to end. A kind outside it is never confirmed
  * or ended by the listing; a new measurement adds a row here and nothing else.
- * No subagent row: a report cannot tell a foreground subagent from a background one, and only the latter was measured.
+ * No subagent row for a background session: a report cannot tell a foreground subagent from a background one, and there only the latter was measured.
  */
 const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialog }> = [
   { session: "interactive", asker: "main", dialog: "permission" },
+  { session: "interactive", asker: "main", dialog: "question" },
+  { session: "interactive", asker: "main", dialog: "plan" },
+  { session: "interactive", asker: "subagent", dialog: "permission" },
+  { session: "interactive", asker: "teammate", dialog: "permission" },
   { session: "background", asker: "main", dialog: "permission" },
   { session: "background", asker: "main", dialog: "question" },
+  { session: "background", asker: "main", dialog: "plan" },
   { session: "background", asker: "teammate", dialog: "permission" },
 ];
 /** Which dialog a tool opens; a tool absent here opens the permission dialog. */
@@ -41,6 +46,8 @@ export const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
 const AGENT_ID_SHAPE = { subagent: /^a[0-9a-f]{16}$/, teammate: /^a.+-[0-9a-f]{16}$/ } as const;
 // the statuses seen once a prompt was over → any other word proves nothing
 const OVER_STATUSES: ReadonlySet<string> = new Set(["busy", "idle"]);
+// what the host says a session waits for at a prompt → its other waits, such as an open menu, ask nothing
+const PROMPT_WAITS: ReadonlySet<string> = new Set(["permission prompt", "input needed", "sandbox request"]);
 
 const listingSchema = z.array(z.unknown());
 const sessionSchema = z.object({ sessionId: z.string(), kind: z.string(), status: z.string().optional(), waitingFor: z.string().optional() });
@@ -84,9 +91,9 @@ export class HostStateProvider {
   private readonly abort = new AbortController();
   private running: Promise<void> | null = null;
 
-  /** @param claudePath - absolute path found at start; null → every listing is unreadable */
+  /** @param executablePath - the `claude` found at start, absolute; null → every listing is unreadable */
   constructor(
-    private readonly claudePath: string | null,
+    private readonly executablePath: string | null,
     private readonly timeoutMs: number = LISTING_LIMIT.TIMEOUT_MS,
   ) {}
 
@@ -115,7 +122,7 @@ export class HostStateProvider {
   private async read(configDirs: ReadonlySet<string | null>, onRead: (listings: HostListings) => Promise<void>): Promise<void> {
     const listings = new Map<string | null, HostListing>();
     for (const configDir of configDirs) {
-      listings.set(configDir, await readHostListing(this.claudePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal }));
+      listings.set(configDir, await readHostListing(this.executablePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal }));
       if (this.abort.signal.aborted) return;
     }
     await onRead(listings);
@@ -137,6 +144,12 @@ export function getWaitVerdict(listing: HostListing, wait: PromptWait): WaitVerd
   if (session.status === "waiting") return "waiting";
   const isCurrent = listing.startedAt.getTime() - wait.newestCallAt.getTime() >= LISTING_LIMIT.LAG_MS;
   return isCurrent && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
+}
+
+/** The listing itself names a prompt open in the session, whichever agent opened it. */
+export function isAtPrompt(listing: HostListing, sessionId: string): boolean {
+  const session = listing.verdict === "read" ? listing.sessions.get(sessionId) : undefined;
+  return session?.status === "waiting" && session.waitingFor !== null && PROMPT_WAITS.has(session.waitingFor);
 }
 
 async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {

@@ -122,6 +122,12 @@ export class PermissionPromptRepository {
     return [...this.reports.values()].map((report) => structuredClone(report));
   }
 
+  /** A copy of one report; null when it ended, was replaced or expired. */
+  find(id: string): PromptReport | null {
+    this.deleteExpired();
+    return structuredClone(this.reports.get(id) ?? null);
+  }
+
   /** Removes one report the host shows is over; false when it was already gone. */
   delete(id: string): boolean {
     return this.reports.delete(id);
