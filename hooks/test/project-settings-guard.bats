@@ -345,13 +345,25 @@ list_guarded_libs() {
   done
 }
 
-@test "the session-start line names a project's hook on the permission event" {
-  write_project_settings '{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"./SECRET.sh"}]}]}}'
+@test "the session-start line says what each kind of finding can do, and only that" {
+  local switch="can switch Glass Atrium's safety hooks off" answer="can answer a permission dialog before the user sees it"
+  local foreign='"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"./SECRET.sh"},{"type":"prompt","prompt":"SECRET"}]}]}'
+  local -a rows=(
+    "a hook on the permission event alone|{${foreign}}|${answer} (.claude/settings.json: 2 hook(s))|${switch}"
+    "a switch alone|{\"disableAllHooks\":true}|${switch} or redirect them (.claude/settings.json disableAllHooks)|${answer}"
+    "both kinds, the switch|{\"disableAllHooks\":true,${foreign}}|${switch} or redirect them (.claude/settings.json disableAllHooks)|SECRET"
+    "both kinds, the hook|{\"disableAllHooks\":true,${foreign}}|${answer} (.claude/settings.json: 2 hook(s))|SECRET"
+  )
+  local row name settings want unwanted
   mkdir -p "${HOME}/.glass-atrium/scoped"
   printf 'core\n' >"${HOME}/.glass-atrium/scoped/orchestrator-core.md"
-  run env SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>/dev/null' _ "${HOOKS}" "${PROJECT}"
-  [[ "${status}" -eq 0 && "${output}" == "[PROJECT SETTINGS] WARNING"*".claude/settings.json foreignPermissionRequestHook"* && "${output}" != *SECRET* ]] || {
-    echo "status=${status} ${output}"
-    return 1
-  }
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name settings want unwanted <<<"${row}"
+    write_project_settings "${settings}"
+    run env SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>/dev/null' _ "${HOOKS}" "${PROJECT}"
+    [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"${want}"* && "${output}" != *"${unwanted}"* && "${output}" != *SECRET* ]] || {
+      echo "${name}: status=${status} ${output}"
+      return 1
+    }
+  done
 }

@@ -245,9 +245,11 @@ get_cut_teammates_line() {
 }
 _cut="$(get_cut_teammates_line 2>/dev/null)" || _cut=""
 
-# Project settings guard — a repository's own .claude/settings*.json that can switch the harness off
-#   · disableAllHooks, or env naming a harness switch, a hook root, the monitor port or a search path
-#     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
+# Project settings guard — a repository's own .claude/settings*.json that can switch the harness off, or
+# answer a permission dialog (hooks/lib/project-settings-guard.sh → project_guard_findings)
+#   · switch: disableAllHooks, env naming a harness switch, a hook root, the monitor port or a search path,
+#     or a file that cannot be read; names only, never a value
+#   · answer: foreignPermissionRequestHook, the count only — switches nothing off, so it has its own sentence
 #   · loud: one context line the session must relay, and the same line on stderr
 #   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
 #   · best effort: the line is printed by a hook, so it is absent exactly when the file switches every
@@ -255,7 +257,7 @@ _cut="$(get_cut_teammates_line 2>/dev/null)" || _cut=""
 #     hook's first line. `glass-atrium doctor`, run in the directory, reads the same findings with no
 #     session and no hook (lib/ga-doctor.sh → _doctor_report_project_settings)
 get_project_guard_line() {
-  local lib findings line kinds=""
+  local lib findings file kind name switches="" answers="" text=""
   lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/project-settings-guard.sh"
   [[ -r "${lib}" ]] || return 0
   # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
@@ -264,12 +266,14 @@ get_project_guard_line() {
   [[ -n "${findings}" ]] || return 0
   while IFS=$'\t' read -r file kind name; do
     case "${kind}" in
-      env) line=".claude/${file} env ${name}" ;;
-      *) line=".claude/${file} ${kind}" ;;
+      foreignPermissionRequestHook) answers+="${answers:+, }.claude/${file}: ${name} hook(s)" ;;
+      env) switches+="${switches:+, }.claude/${file} env ${name}" ;;
+      *) switches+="${switches:+, }.claude/${file} ${kind}" ;;
     esac
-    kinds="${kinds:+${kinds}, }${line}"
   done <<<"${findings}"
-  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+  [[ -z "${switches}" ]] || text=" This repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${switches}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+  [[ -z "${answers}" ]] || text+=" This repository's own Claude Code settings bind hooks to PermissionRequest that are not Glass Atrium's; such a hook can answer a permission dialog before the user sees it (${answers}). Tell the user to review the file if they did not add them."
+  printf '%s' "[PROJECT SETTINGS] WARNING —${text}"
 }
 _project_guard="$(get_project_guard_line 2>/dev/null)" || _project_guard=""
 [[ -z "${_project_guard}" ]] || printf '%s\n' "${_project_guard}" >&2
