@@ -3,8 +3,8 @@
 The second nightly step runs ``wiki-sync.sh --force-index`` once per cycle so that hand edits and
 new raw sources reach the search index on a night with nothing to compile. Two things are held here:
 
-* the default script path is the ``wiki-sync.sh`` that ships beside the module (``manifest.json``
-  lists it as an executable file), not a folder an install no longer fills;
+* the default script path is the ``wiki-sync.sh`` that ships beside the module, which
+  ``manifest.json`` lists as an executable file;
 * a sync that could not start, timed out or exited non-zero fails the cycle stage: the report is
   still written, and the command line returns a non-zero status the stage runner logs.
 
