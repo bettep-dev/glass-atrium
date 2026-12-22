@@ -277,8 +277,15 @@ _matches_any_glob() {
       "${CI_YML}" >&2
     return 1
   }
-  local leg row_leg path glob uncovered=""
+  local leg row_leg path glob uncovered="" unclaimed=""
   local -a globs
+  while read -r row_leg path; do
+    [[ " ${LEGS[*]} " == *" ${row_leg} "* ]] || unclaimed="${unclaimed}${row_leg} ${path}"$'\n'
+  done <<<"${LEG_PATHS}"
+  [[ -z "${unclaimed}" ]] || {
+    printf 'row names a leg outside LEGS (%s), so no filter checks its path:\n%s' "${LEGS[*]}" "${unclaimed}" >&2
+    return 1
+  }
   for leg in "${LEGS[@]}"; do
     globs=()
     while IFS= read -r glob; do
