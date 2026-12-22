@@ -113,10 +113,10 @@ describe("reading the listing", () => {
 
   test("the call carries the fixed arguments, the profile's config dir and no other setting of the monitor", async () => {
     const seenPath = path.join(WORK_DIR, "seen");
-    const claudePath = writeClaude(`{ echo "$# $*"; env | cut -d= -f1; echo "dir=$CLAUDE_CONFIG_DIR"; } > '${seenPath}'; echo '[]'`);
+    const hostProgramPath = writeClaude(`{ echo "$# $*"; env | cut -d= -f1; echo "dir=$CLAUDE_CONFIG_DIR"; } > '${seenPath}'; echo '[]'`);
     process.env.ATRIUM_TEST_MONITOR_ONLY = "1";
     try {
-      await readHostListing(claudePath, "/Users/dev/.claude-work");
+      await readHostListing(hostProgramPath, "/Users/dev/.claude-work");
     } finally {
       delete process.env.ATRIUM_TEST_MONITOR_ONLY;
     }
@@ -137,18 +137,18 @@ describe("reading the listing", () => {
   for (const row of unreadable) {
     test(`${row.name} is unreadable`, async (t) => {
       const warned = t.mock.method(logger, "warn", () => undefined);
-      const claudePath = row.getPath();
-      assert.deepEqual(await readHostListing(claudePath, null), { verdict: "unreadable" });
+      const hostProgramPath = row.getPath();
+      assert.deepEqual(await readHostListing(hostProgramPath, null), { verdict: "unreadable" });
       await delay(50);
-      assert.equal(warned.mock.callCount(), claudePath === null ? 0 : 1, "one line per failed call");
+      assert.equal(warned.mock.callCount(), hostProgramPath === null ? 0 : 1, "one line per failed call");
     });
   }
 
   test("a hanging call is unreadable at the time limit, and its processes are gone", async () => {
     const pidPath = path.join(WORK_DIR, "hanging-pid");
-    const claudePath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
+    const hostProgramPath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
     const startedAt = performance.now();
-    assert.deepEqual(await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
+    assert.deepEqual(await readHostListing(hostProgramPath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
     assert.ok(performance.now() - startedAt < 10_000, "the call outlived its limit");
     const pid = Number(await waitForFile(pidPath));
     for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
@@ -157,9 +157,9 @@ describe("reading the listing", () => {
 
   test("a process that left the call's group and holds its output open delays no result past the limit", async () => {
     const pidPath = path.join(WORK_DIR, "escaped-pid");
-    const claudePath = writeClaude(`perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "30"' '${pidPath}' & echo '[]'; exit 0`);
+    const hostProgramPath = writeClaude(`perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "30"' '${pidPath}' & echo '[]'; exit 0`);
     const startedAt = performance.now();
-    await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS });
+    await readHostListing(hostProgramPath, null, { timeoutMs: SHORT_LIMIT_MS });
     const elapsedMs = performance.now() - startedAt;
     const pid = Number(await waitForFile(pidPath));
     if (isRunning(pid)) process.kill(pid, "SIGKILL");
@@ -196,8 +196,8 @@ describe("the read beside the sweep", () => {
 
   test("two providers of the process run one call at a time, and the start of the later one is told as after the earlier one's end", async () => {
     const logPath = path.join(WORK_DIR, "two-providers");
-    const claudePath = writeClaude(`echo start >> '${logPath}'; sleep 0.1; echo end >> '${logPath}'; echo '[]'`);
-    const readers = [new HostStateProvider(claudePath), new HostStateProvider(claudePath)];
+    const hostProgramPath = writeClaude(`echo start >> '${logPath}'; sleep 0.1; echo end >> '${logPath}'; echo '[]'`);
+    const readers = [new HostStateProvider(hostProgramPath), new HostStateProvider(hostProgramPath)];
     const askedMs = performance.now();
     const listings = await Promise.all(readers.map((reader) => new Promise<HostListings>((resolve) => void reader.start([null], async (read) => resolve(read)))));
     assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), ["start", "end", "start", "end"]);

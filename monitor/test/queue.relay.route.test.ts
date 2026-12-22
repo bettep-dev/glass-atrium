@@ -66,7 +66,7 @@ async function buildApp(scannerPath: string, loggerInstance?: FastifyBaseLogger)
   const instance = loggerInstance === undefined ? Fastify({ logger: false }) : Fastify({ loggerInstance });
   askForNoOwnerSession(instance);
   registerAuditLogHook(instance);
-  const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", claudePath: null };
+  const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", hostProgramPath: null };
   await registerQueueRoutes(instance, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath });
   await instance.ready();
   return instance;

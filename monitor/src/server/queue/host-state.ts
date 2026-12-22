@@ -129,9 +129,9 @@ export class HostStateProvider {
   private readonly abort = new AbortController();
   private running: Promise<void> | null = null;
 
-  /** @param executablePath - the `claude` found at start, absolute; null → every listing is unreadable */
+  /** @param hostProgramPath - the `claude` found at start, absolute; null → every listing is unreadable */
   constructor(
-    private readonly executablePath: string | null,
+    private readonly hostProgramPath: string | null,
     private readonly timeoutMs: number = LISTING_LIMIT.TIMEOUT_MS,
   ) {}
 
@@ -161,7 +161,7 @@ export class HostStateProvider {
   private async read(configDirs: ReadonlySet<string | null>, onRead: ListingsWork, onListing?: ListingListener): Promise<void> {
     const listings = new Map<string | null, HostListing>();
     for (const configDir of configDirs) {
-      const listing = await readHostListing(this.executablePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal });
+      const listing = await readHostListing(this.hostProgramPath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal });
       if (this.abort.signal.aborted) return;
       onListing?.(configDir, listing);
       listings.set(configDir, listing);
@@ -174,10 +174,10 @@ export class HostStateProvider {
  * One bounded call for one profile, after every call already asked for in this process; its limit runs from its own start.
  * It settles at the time limit whatever the process does, and never rejects.
  */
-export async function readHostListing(claudePath: string | null, configDir: string | null, options: ListingOptions = {}): Promise<HostListing> {
-  if (claudePath === null) return { verdict: "unreadable" };
+export async function readHostListing(hostProgramPath: string | null, configDir: string | null, options: ListingOptions = {}): Promise<HostListing> {
+  if (hostProgramPath === null) return { verdict: "unreadable" };
   const turn = lastCall;
-  const call = turn.then(() => readListingNow(claudePath, configDir, options));
+  const call = turn.then(() => readListingNow(hostProgramPath, configDir, options));
   lastCall = call.catch(() => undefined);
   await waitForTurn(turn, options.signal);
   return options.signal?.aborted === true ? { verdict: "unreadable" } : call;
@@ -227,17 +227,17 @@ function waitForTurn(turn: Promise<unknown>, stopSignal: AbortSignal | undefined
   });
 }
 
-async function readListingNow(claudePath: string, configDir: string | null, { timeoutMs = LISTING_LIMIT.TIMEOUT_MS, signal }: ListingOptions): Promise<HostListing> {
+async function readListingNow(hostProgramPath: string, configDir: string | null, { timeoutMs = LISTING_LIMIT.TIMEOUT_MS, signal }: ListingOptions): Promise<HostListing> {
   if (signal?.aborted === true) return { verdict: "unreadable" };
   const started = { startedAt: new Date(), startedMs: performance.now() };
-  const text = await getListingText(claudePath, configDir, timeoutMs, signal);
+  const text = await getListingText(hostProgramPath, configDir, timeoutMs, signal);
   const parsed = text === null ? null : parseSessions(text);
   return parsed === null ? { verdict: "unreadable" } : { verdict: "read", ...started, ...parsed };
 }
 
-async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
+async function getListingText(hostProgramPath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
   const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
-  const child = spawn(claudePath, [...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
+  const child = spawn(hostProgramPath, [...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
   try {
     return await Promise.race([getOutput(child), rejectAtLimit(limit, timeoutMs)]);
   } catch (error) {

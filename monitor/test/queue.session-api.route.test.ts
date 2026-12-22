@@ -68,7 +68,7 @@ after(async () => {
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
-  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, claudePath: null });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, hostProgramPath: null });
   await instance.ready();
   return instance;
 }
@@ -829,7 +829,7 @@ describe("post secret scan", () => {
   test("a post is refused with 503 and stores nothing when the scanner cannot run", async () => {
     const sessionId = await seedSession();
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh"), claudePath: null });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh"), hostProgramPath: null });
     await instance.ready();
     try {
       const response = await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });

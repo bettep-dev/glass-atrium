@@ -68,7 +68,7 @@ export interface QueueRouteOptions {
   /** The install's secret scanner the relay and post routes run, fixed here so no request can name another. */
   scannerPath: string;
   /** The `claude` whose session listing the held calls are checked against, fixed here; null → no listing is ever read. */
-  claudePath: string | null;
+  hostProgramPath: string | null;
   /** For a suite alone, which reads its own source; absent → getAnswerSettings, by its fixed path. */
   getAnswerSettings?: () => Promise<AnswerSettings>;
 }
@@ -82,7 +82,7 @@ export function resolveQueueRouteOptions(): QueueRouteOptions {
     cliPath: getQueueCliPath(gaRoot),
     imageDir: getQueueImageDir(gaRoot),
     scannerPath: getSecretScannerPath(gaRoot),
-    claudePath: findClaudePath(),
+    hostProgramPath: findClaudePath(),
   };
 }
 
@@ -323,7 +323,7 @@ async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions):
 
 function registerHeldCallOpenRoute(app: FastifyInstance, options: QueueRouteOptions): void {
   const readSettings = options.getAnswerSettings ?? getAnswerSettings;
-  const watcher = new HeldCallWatchService(options.claudePath);
+  const watcher = new HeldCallWatchService(options.hostProgramPath);
   app.addHook("onClose", () => watcher.stop());
   app.post("/api/queue/held-calls/open", HELD_CALL_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {

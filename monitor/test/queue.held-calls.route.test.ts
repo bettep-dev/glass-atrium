@@ -61,7 +61,7 @@ before(async () => {
   tmpRoot = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
   settings = { deny: await createSettings("deny"), "deny-and-allow": await createSettings("deny-and-allow"), "level-off": await createSettings("level-off") };
   // a host that shows every session at a prompt → no call inside an agent is let go while its test runs
-  app = await createApp({ claudePath: await createClaude(`cat '${path.join(tmpRoot, "all-waiting.json")}'`) });
+  app = await createApp({ hostProgramPath: await createClaude(`cat '${path.join(tmpRoot, "all-waiting.json")}'`) });
 });
 
 // the store is the process's one → a call left behind would count against the next test's caps
@@ -107,7 +107,7 @@ async function createClaude(body: string): Promise<string> {
 const buildRows = (sessionIds: string[], status: string): object[] =>
   sessionIds.map((sessionId) => ({ sessionId, kind: "interactive", status, ...(status === "waiting" ? { waitingFor: "permission prompt" } : {}) }));
 
-async function createApp({ claudePath = null, ...overrides }: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
+async function createApp({ hostProgramPath = null, ...overrides }: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
   const sink = new Writable({
     write(chunk, _encoding, done) {
       logged += String(chunk);
@@ -123,7 +123,7 @@ async function createApp({ claudePath = null, ...overrides }: Partial<QueueRoute
     cliPath: "/opt/atrium-test/atrium-queue.sh",
     imageDir: path.join(tmpRoot, "images"),
     scannerPath: REPO_SECRET_SCANNER_PATH,
-    claudePath,
+    hostProgramPath,
     getAnswerSettings: () => getAnswerSettingsFrom(settings[level]),
     ...overrides,
   });
@@ -473,7 +473,7 @@ describe("the look at the host's listing after an open", () => {
   for (const row of silent) {
     test(`a host program that ${row.name}: a call inside an agent is let go to the terminal in three seconds, and the main agent's stays`, async (t) => {
       const sessionId = await seedSession();
-      const instance = await createApp({ claudePath: await createClaude(row.getBody(sessionId)) });
+      const instance = await createApp({ hostProgramPath: await createClaude(row.getBody(sessionId)) });
       t.after(() => instance.close());
       const main = await openCall(buildEvent(sessionId), instance);
       const sinceMs = performance.now();
@@ -493,7 +493,7 @@ describe("the look at the host's listing after an open", () => {
     const sessionId = await seedSession();
     const askedPath = path.join(tmpRoot, "asked-once");
     const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([sessionId], status)));
-    const instance = await createApp({ claudePath: await createClaude(`if [ -e '${askedPath}' ]; then echo '${waiting}'; else touch '${askedPath}'; echo '${busy}'; fi`) });
+    const instance = await createApp({ hostProgramPath: await createClaude(`if [ -e '${askedPath}' ]; then echo '${waiting}'; else touch '${askedPath}'; echo '${busy}'; fi`) });
     t.after(() => instance.close());
     const held = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
 
@@ -508,7 +508,7 @@ describe("the look at the host's listing after an open", () => {
     const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([shown], status)));
     // at a prompt only from the second look on, the first that reads both profiles
     const body = `case "$CLAUDE_CONFIG_DIR" in *-silent) sleep 30 ;; esac\nif [ -e '${askedPath}' ]; then echo '${waiting}'; else touch '${askedPath}'; echo '${busy}'; fi`;
-    const instance = await createApp({ claudePath: await createClaude(body) });
+    const instance = await createApp({ hostProgramPath: await createClaude(body) });
     t.after(() => instance.close());
     const held = await openCall(buildEvent(shown, { agentId: SUBAGENT.id }), instance);
     const sinceMs = performance.now();
@@ -527,7 +527,7 @@ describe("the look at the host's listing after an open", () => {
     const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([sessionId], status)));
     // only the first listing, running as the second call arrives, shows the session at a prompt
     const body = `if [ -e '${logPath}' ]; then rows='${busy}'; else rows='${waiting}'; fi\necho start >> '${logPath}'; sleep 0.6; echo end >> '${logPath}'; echo "$rows"`;
-    const instance = await createApp({ claudePath: await createClaude(body) });
+    const instance = await createApp({ hostProgramPath: await createClaude(body) });
     t.after(() => instance.close());
     await openCall(buildEvent(sessionId), instance);
     for (let attempt = 0; attempt < 200 && !existsSync(logPath); attempt += 1) await delay(10);

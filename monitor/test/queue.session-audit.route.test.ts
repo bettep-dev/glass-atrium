@@ -51,7 +51,7 @@ before(async () => {
     cliPath: "/opt/atrium-test/scripts/atrium-queue.sh",
     imageDir: path.join(fixtureRoot, "images"),
     scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh",
-    claudePath: null,
+    hostProgramPath: null,
   });
   registerAuditLogHook(app);
   await app.ready();

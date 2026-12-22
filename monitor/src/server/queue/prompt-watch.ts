@@ -73,9 +73,9 @@ export class HeldCallWatchService {
   private readonly windows = new Map<string, NodeJS.Timeout>();
   private nextLook: NodeJS.Timeout | null = null;
 
-  /** @param claudePath - as HostStateProvider's; a call of the host's program gets no longer than the window it serves */
-  constructor(claudePath: string | null) {
-    this.hostState = new HostStateProvider(claudePath, HELD_CALL_LIMIT.CONFIRM_MS);
+  /** @param hostProgramPath - as HostStateProvider's; a call of the host's program gets no longer than the window it serves */
+  constructor(hostProgramPath: string | null) {
+    this.hostState = new HostStateProvider(hostProgramPath, HELD_CALL_LIMIT.CONFIRM_MS);
   }
 
   watch(id: string): void {

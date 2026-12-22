@@ -64,7 +64,7 @@ after(async () => {
 async function buildApp(isAudited = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
   askForNoOwnerSession(instance);
-  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, claudePath: null });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, hostProgramPath: null });
   if (isAudited) registerAuditLogHook(instance);
   await instance.ready();
   return instance;
@@ -1188,7 +1188,7 @@ describe("list and item detail", () => {
 
     process.env.PATH = binDir;
 
-    assert.equal(resolveQueueRouteOptions().claudePath, path.join(binDir, "claude"));
+    assert.equal(resolveQueueRouteOptions().hostProgramPath, path.join(binDir, "claude"));
   });
 
   test("an item of a marked session carries the marker with the bg id of the spawn that set it", async () => {

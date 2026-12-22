@@ -58,7 +58,7 @@ before(async () => {
   assert.ok(startTime !== null, "start time unreadable");
   livePid = { pid: child.pid, startTime };
   app = Fastify({ logger: false });
-  await registerQueueRoutes(app, { port: PORT, cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), claudePath: null, ...TARGET_DEPS });
+  await registerQueueRoutes(app, { port: PORT, cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), hostProgramPath: null, ...TARGET_DEPS });
   await app.ready();
 });
 
@@ -129,10 +129,10 @@ function setListing(rows: HostRow[]): void {
 
 /** A host whose call first runs `prelude`, then prints the listing as it stands. */
 function buildHost(prelude = ":", timeoutMs?: number): HostStateProvider {
-  const claudePath = path.join(fixtureRoot, `claude-${randomUUID()}`);
-  writeFileSync(claudePath, `#!/bin/sh\necho "\${CLAUDE_CONFIG_DIR:-default}" >> '${file.calls}'\n${prelude}\ncat '${file.listing}'\n`);
-  chmodSync(claudePath, 0o755);
-  const provider = new HostStateProvider(claudePath, timeoutMs);
+  const hostProgramPath = path.join(fixtureRoot, `claude-${randomUUID()}`);
+  writeFileSync(hostProgramPath, `#!/bin/sh\necho "\${CLAUDE_CONFIG_DIR:-default}" >> '${file.calls}'\n${prelude}\ncat '${file.listing}'\n`);
+  chmodSync(hostProgramPath, 0o755);
+  const provider = new HostStateProvider(hostProgramPath, timeoutMs);
   providers.push(provider);
   return provider;
 }
