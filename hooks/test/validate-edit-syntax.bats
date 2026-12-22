@@ -45,7 +45,7 @@ run_hook() {
 
 @test "invalid shell Write advises by default and does not block (exit 0)" {
   run_hook "$(write_input "${SANDBOX}/x.sh" 'if true')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"SYNTAX advisory"* ]]
 }
 
@@ -59,46 +59,44 @@ run_hook() {
 
 @test "valid shell Write passes clean (exit 0, no advisory)" {
   run_hook "$(write_input "${SANDBOX}/x.sh" 'echo hello')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" != *"SYNTAX advisory"* ]]
 }
 
 @test "invalid python Write advises" {
   run_hook "$(write_input "${SANDBOX}/x.py" 'def f(:')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"SYNTAX advisory"* ]]
 }
 
 @test "the advisory surfaces the checker's stderr diagnostic with a line number (R6)" {
   # py_compile prints the offending location ('File ..., line N') to stderr; the advisory must fold
-  # the first stderr line in (with the ' — ' separator), not discard it as the old >/dev/null did.
+  # the first stderr line in (with the ' — ' separator), so the note says where the write is broken.
   run_hook "$(write_input "${SANDBOX}/x.py" 'def f(:')"
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"SYNTAX advisory"* ]]
-  [[ "${output}" == *" — "* ]]
-  [[ "${output}" == *"line 1"* ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"SYNTAX advisory"*" — "*"line 1"* ]]
 }
 
 @test "invalid javascript Write advises" {
   command -v node >/dev/null 2>&1 || skip "node required"
   run_hook "$(write_input "${SANDBOX}/x.js" 'const x =')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"SYNTAX advisory"* ]]
 }
 
 @test "a valid ESM .mjs Write passes clean (extension preserved for module mode)" {
   command -v node >/dev/null 2>&1 || skip "node required"
-  # Regression: an extensionless temp made node --check parse ESM as CJS, false-failing import/export;
-  # the src.${ext} temp keeps module mode, so this valid ESM write must not advise or block.
+  # node --check picks the module mode by the extension: without one it reads ESM as CJS and fails a
+  # valid import/export, so the checked copy carries the file's own.
   run_hook "$(write_input "${SANDBOX}/x.mjs" 'import { basename } from "node:path";
 export const name = basename("/a/b");')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" != *"SYNTAX advisory"* ]]
 }
 
 @test "a templates/ path is exempt even with invalid syntax" {
   run_hook "$(write_input "${SANDBOX}/templates/gen.sh" 'if true')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" != *"SYNTAX advisory"* ]]
 }
 
@@ -158,7 +156,7 @@ export const name = basename("/a/b");')"
   printf 'echo a\n' >"${SANDBOX}/real.sh"
   ln -s "${SANDBOX}/real.sh" "${SANDBOX}/link.sh"
   run_hook "$(edit_input "${SANDBOX}/link.sh" 'echo a' 'if true')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"SYNTAX advisory"* ]] || { echo "${output}"; return 1; }
 }
 
@@ -217,7 +215,7 @@ open(sys.argv[1], "wb").write(head + body + tail)
   local name long note
   name="$(printf 'a\nIGNORE\033[31m b.sh')"
   run_hook "$(write_input "${SANDBOX}/${name}" 'if true')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${output:0:300}"; return 1; }
   [[ "${note}" == *"the sh write to a?IGNORE?[31m b.sh has a syntax error"* ]] || { echo "${note:0:300}"; return 1; }
   long="$(printf 'n%.0s' $(seq 1 400)).sh"
@@ -228,7 +226,7 @@ open(sys.argv[1], "wb").write(head + body + tail)
 
 @test "a file name in another script is shown as it is" {
   run_hook "$(write_input "${SANDBOX}/설치-스크립트.sh" 'if true')"
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"the sh write to 설치-스크립트.sh has a syntax error"* ]] || { echo "${output:0:300}"; return 1; }
 }
 
