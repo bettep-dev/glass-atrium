@@ -337,9 +337,9 @@ def _resolve_subagent_transcript(payload_d):
     # collector reads. Never the payload transcript_path: this hook is bound to
     # SubagentStop only, where that path is the PARENT with or without an agent_id,
     # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Mirrors the session_id+agent_id
-    # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
-    # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
+    # scale with the parent's size. Bounded glob on session_id+agent_id over two
+    # layouts: the flat subagents/ dir + the workflow-nested
+    # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
     import os as _os

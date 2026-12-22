@@ -1,21 +1,15 @@
 #!/usr/bin/env bats
-# track-outcome-workflow-root-synthesis.bats — Thread D (T12) RED-first guard for the
-# workflow-controller/root SubagentStop synthesis-pollution fix (track-outcome.sh).
+# track-outcome-workflow-root-synthesis.bats — the stop of a workflow controller/root spawn never
+# records a row built from its PARENT's transcript (track-outcome.sh).
 #
-# Root cause (verified by direct read): an ultracode/workflow controller/root SubagentStop
-# carries agent_id but no agent_type and has no leaf sidecar → recover_agent_type_from_sidecar
-# returns None → agent_type='subagent_stop_missing'. Its OWN transcript (agent-<id>.jsonl) is
-# unresolvable, so _resolve_subagent_transcript returns ''. A fallback to the PARENT workflow
-# transcript would make count_tool_use_current_turn count the PARENT's tool_uses (high) → parse_tier=3 + tool_use>=1 defeats the conversation-only skip; and the
-# real_agent phantom-drop gate does NOT drop it because _pred_transcript reads the readable
-# PARENT transcript_path → a polluted completion-synthesized / done_with_concerns row is
-# synthesized under a phantom agent.
-#
-# Chosen fix direction (Plan Direction Verification gate): a_skip_synthesis — when the subagent's
-# OWN transcript is unresolvable AND it is a workflow-controller/root spawn (agent_id present, no
-# own transcript), do NOT fall back to the PARENT transcript for tool_use/summary; treat as
-# unresolved so REAL_AGENT correctly = 0 and the QUIET phantom-drop (DATA-076) fires instead of a
-# synthesized row or a false LOUD-FAIL (DATA-077).
+# Such a SubagentStop carries agent_id but no agent_type and has no leaf sidecar, so the search in
+# hooks/lib/spawn_type.py → find_sidecar_type finds no type, the recorder's _resolve_spawn_type
+# returns an empty one and agent_type='subagent_stop_missing'. The spawn has no transcript of its own
+# either: _resolve_subagent_transcript returns ''. The payload's transcript_path is the readable
+# PARENT workflow transcript, and counting its tool_uses would defeat the conversation-only skip and
+# record a completion-synthesized / done_with_concerns row under a phantom agent. The recorder reads
+# the spawn's own transcript only, so REAL_AGENT=0 and the QUIET phantom-drop (DATA-076) fires, never
+# a synthesized row or a false LOUD-FAIL (DATA-077).
 #
 # Isolation: the real track-outcome.sh is driven with a synthetic SubagentStop payload on stdin.
 # HOME is sandboxed so the own-transcript glob (~/.claude/projects/...) resolves nothing and the
@@ -150,7 +144,7 @@ with open(path, "w", encoding="utf-8") as f:
 PY
 }
 
-# The regressing SubagentStop shape: agent_id present, NO agent_type, NO last_assistant_message,
+# The controller's SubagentStop shape: agent_id present, NO agent_type, NO last_assistant_message,
 # NO inline messages, transcript_path → the readable PARENT workflow transcript.
 write_controller_payload() {
   jq -nc \
@@ -168,7 +162,7 @@ write_controller_payload() {
 }
 
 # A real leaf subagent completion: agent_type present + an inline [COMPLETION] block +
-# one inline tool_use → parse_tier=1, hook-input. Must stay untouched by the fix.
+# one inline tool_use → parse_tier=1, hook-input.
 write_leaf_payload() {
   local completion
   completion="$(printf '%s\n' \
@@ -213,24 +207,22 @@ run_hook() {
   run_hook
   assert_status "${status}" 0
 
-  # Chosen direction a_skip_synthesis: the QUIET phantom-drop (DATA-076) fires — the parent
-  # fallback is suppressed so REAL_AGENT=0.
+  # The QUIET phantom-drop (DATA-076) fires: no own transcript, so REAL_AGENT=0.
   assert_contains "skip: phantom subagent-stop" "${output}"
 
   # It must NOT synthesize a completion-synthesized / done_with_concerns row from the PARENT.
   assert_absent "synthesize:" "${output}"
   assert_absent "attribution=completion-synthesized" "${output}"
 
-  # And it must NOT emit the false LOUD-FAIL (DATA-077) — the parent-keyed _pred_transcript would
-  # otherwise leave REAL_AGENT=1, skip the phantom-drop, and hit the tool_use=0 loud-fail branch.
+  # And it must NOT emit the false LOUD-FAIL (DATA-077): a _pred_transcript keyed on the parent
+  # would leave REAL_AGENT=1, skip the phantom-drop, and hit the tool_use=0 loud-fail branch.
   assert_absent "LOUD-FAIL" "${output}"
 }
 
 @test "real continuation (subagent_stop_missing WITH resolvable own transcript) is NOT phantom-dropped — no regression" {
   # Same missing-agent_type shape, but the spawn's OWN transcript IS resolvable (predicate ii
-  # holds via _resolve_subagent_transcript, not the parent). The verify gate's non-regression
-  # guarantee: a real continuation still resolves its own transcript so REAL_AGENT=1 and the row
-  # is recorded (synthesized from the OWN transcript), never phantom-dropped.
+  # holds via _resolve_subagent_transcript, not the parent): a real continuation resolves its own
+  # transcript, so REAL_AGENT=1 and the row is recorded (synthesized from the OWN transcript).
   write_own_transcript
   write_parent_transcript
   write_controller_payload
