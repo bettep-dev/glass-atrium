@@ -196,6 +196,18 @@ class BindAtStartTest(SpawnTypeCase):
         later = self.bind()
         self.assertEqual((later.agent_type, later.reason), ("", "enoent"))
 
+    def test_a_start_hook_that_finds_a_rival_record_at_its_write_follows_that_record(self):
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
+        write_once = spawn_type._write_record_once
+
+        def write_after_rival(path, bound, reason):
+            write_once(path, REGISTERED, "")
+            return write_once(path, bound, reason)
+
+        with unittest.mock.patch.object(spawn_type, "_write_record_once", write_after_rival):
+            found = self.bind()
+        self.assertEqual((found.agent_type, found.source, found.verified), (REGISTERED, "record", True))
+
     def test_a_record_naming_an_unregistered_or_unsafe_type_is_not_followed(self):
         self.record().parent.mkdir(parents=True)
         for raw in ("not-in-the-registry\t\n", "../x\t\n", REGISTERED + "\n", "", "x" * 600):
