@@ -1,9 +1,7 @@
 """What the cycle stage of the nightly wiki job does: count the backlog, sync the index, ask no model.
 
-The stage used to ask the model for a compile proposal for every raw source left without a note
-and sort the answers. No stage read them, so the calls bought nothing. The stage now writes two
-facts to the report: how many raw sources have no note (``true_backlog``) and how the forced index
-sync went (``force_index_result``).
+The stage writes two facts to the report: how many raw sources have no note (``true_backlog``) and
+how the forced index sync went (``force_index_result``). It starts no model call.
 
 Runs under either runner:
     python3 -m pytest scripts/test/test_wiki_cycle_report.py -v

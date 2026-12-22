@@ -283,11 +283,6 @@ _CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-veri
         ),
         pytest.param(_dedup(), "ok", id="duplicate check with no failed-call count"),
         pytest.param({"dedup_proposals": None}, "ok", id="no duplicate check in this report"),
-        pytest.param(
-            {"compilations": [{"raw_path": "raw/fixture.md", "haiku_status": "error:fixture"}]},
-            "ok",
-            id="a field no stage writes any more is not read",
-        ),
     ],
 )
 def test_the_second_step_status_for_one_report(overrides: dict, expected: str):
