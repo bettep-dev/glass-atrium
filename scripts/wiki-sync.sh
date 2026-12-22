@@ -64,6 +64,15 @@ else
   readonly INIT_SCRIPT="${HOME}/.glass-atrium/scripts/wiki-init-db.sh"
 fi
 
+# --lock-held is internal: only the lock helper call at the end of this file passes it. An argument
+# and not an exported name, so nothing that a locked run starts can inherit it.
+LOCK_HELD=0
+if [[ "${1:-}" == "--lock-held" ]]; then
+  LOCK_HELD=1
+  shift
+fi
+readonly LOCK_HELD
+
 FORCE_INDEX=0
 if [[ "${1:-}" == "--force-index" ]]; then
   FORCE_INDEX=1
@@ -445,13 +454,17 @@ PYEOF
 }
 
 # 2. Run under wiki-lock
-# The lock helper starts this script a second time as its command, marked by WIKI_SYNC_LOCK_HELD,
-# and that run does the sync. It is handed nothing but its arguments: it resolves SCRIPT_DIR, the
+# The lock helper starts this script a second time as its command, marked by --lock-held, and that
+# run does the sync. It is handed nothing but its arguments: it resolves SCRIPT_DIR, the
 # interpreter and the paths above by itself, so no value has to be exported for it.
-if [[ "${WIKI_SYNC_LOCK_HELD:-0}" != 1 ]]; then
+# The helper is a child, never an exec: it is the lock's recorded holder, and a caller that gives up
+# kills the process it started, so the holder has to be another one to outlive that kill.
+if ((LOCK_HELD == 0)); then
   if [[ -x "${LOCK_HELPER}" ]]; then
-    WIKI_SYNC_LOCK_HELD=1 exec "${LOCK_HELPER}" with wiki-sync 60 -- \
-      bash "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" ${1+"$@"}
+    sync_rc=0
+    "${LOCK_HELPER}" with wiki-sync 60 -- \
+      bash "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" --lock-held ${1+"$@"} || sync_rc=$?
+    exit "${sync_rc}"
   fi
   log "lock helper missing; running without lock"
 fi

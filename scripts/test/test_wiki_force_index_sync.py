@@ -16,6 +16,7 @@ Runs under either runner:
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _SCRIPTS_ROOT = Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_ROOT) not in sys.path:
@@ -96,6 +98,15 @@ class SyncOutcomeTest(unittest.TestCase):
         self.assertEqual(status, wdc.EXIT_SYNC_FAILED)
         self.assertEqual((result["mode"], result["exit_code"]), ("real", 7))
         self.assertIn("sync broke", stderr)
+
+    def test_sync_that_outlasts_its_time_limit_fails_the_stage(self) -> None:
+        script = self._write_sync_script("exec sleep 30\n")
+        limited = functools.partial(wdc.run_force_index_sync, timeout_sec=1)
+        with mock.patch.object(wdc, "run_force_index_sync", limited):
+            status, result, stderr = self._run_cycle_cli("--sync-script", str(script))
+        self.assertEqual(status, wdc.EXIT_SYNC_FAILED)
+        self.assertEqual((result["mode"], result["exit_code"]), ("real", -1))
+        self.assertIn("timeout after 1s", stderr)
 
     def test_sync_left_out_on_request_is_not_a_failure(self) -> None:
         status, result, _ = self._run_cycle_cli("--skip-sync")
