@@ -44,8 +44,9 @@ class SpawnTypeCase(unittest.TestCase):
     def write_registry(self, agents):
         self.registry.write_text(json.dumps({"agents": agents}), encoding="utf-8")
 
-    def write_sidecar(self, meta, agent_id=AGENT_ID, raw=None):
-        path = self.subagents / ("agent-%s.meta.json" % agent_id)
+    def write_sidecar(self, meta, agent_id=AGENT_ID, raw=None, folder=None):
+        path = (folder or self.subagents) / ("agent-%s.meta.json" % agent_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(raw if raw is not None else json.dumps(meta), encoding="utf-8")
         return path
 
@@ -60,6 +61,15 @@ class SpawnTypeCase(unittest.TestCase):
 
 
 class ResolveTest(SpawnTypeCase):
+    def write_profile_sidecar(self, name, *layout, raw=None):
+        """A sidecar in a session of a config directory other than ~/.claude; returns that directory
+        and the path of the session's transcript."""
+        profile = self.home / ("%s [x]" % name)
+        session = profile / "projects" / "proj" / SESSION
+        meta = {"agentType": TEAMMATE, "customAgentType": OTHER}
+        self.write_sidecar(meta, raw=raw, folder=session.joinpath("subagents", *layout))
+        return profile, "%s.jsonl" % session
+
     def test_registered_envelope_type_is_used_without_a_sidecar_read(self):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
         found = self.resolve(envelope=REGISTERED)
@@ -84,29 +94,18 @@ class ResolveTest(SpawnTypeCase):
         found = self.resolve(session="", transcript=str(other_dir / "agent.jsonl"))
         self.assertEqual(found.agent_type, OTHER)
 
-    def write_profile_sidecar(self, name, *layout, raw=None):
-        """A sidecar in a session of a config directory other than ~/.claude; returns that directory."""
-        profile = self.home / ("%s [x]" % name)
-        folder = profile.joinpath("projects", "proj", SESSION, "subagents", *layout)
-        folder.mkdir(parents=True, exist_ok=True)
-        text = raw if raw is not None else json.dumps({"agentType": TEAMMATE, "customAgentType": OTHER})
-        (folder / ("agent-%s.meta.json" % AGENT_ID)).write_text(text, encoding="utf-8")
-        return profile
-
     def test_parent_transcript_path_leads_to_the_sidecar_under_any_config_directory(self):
         for name, layout in (("flat", ()), ("workflow", ("workflows", "wf_01"))):
             with self.subTest(layout=name):
-                profile = self.write_profile_sidecar(name, *layout)
-                parent = str(profile / "projects" / "proj" / (SESSION + ".jsonl"))
+                _, parent = self.write_profile_sidecar(name, *layout)
                 self.assertEqual(self.resolve(transcript=parent).agent_type, OTHER)
 
     def test_unreadable_sidecar_of_the_parent_session_keeps_its_reason(self):
-        profile = self.write_profile_sidecar("flat", raw="{not json")
-        parent = str(profile / "projects" / "proj" / (SESSION + ".jsonl"))
+        _, parent = self.write_profile_sidecar("flat", raw="{not json")
         self.assertEqual(self.resolve(transcript=parent).reason, "parse_error")
 
     def test_session_search_starts_at_the_absolute_config_directory_else_at_the_home_one(self):
-        profile = self.write_profile_sidecar("profile")
+        profile, _ = self.write_profile_sidecar("profile")
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": REGISTERED})
         rows = [(str(profile), OTHER), ("profile [x]", REGISTERED), ("", REGISTERED)]
         for value, expected in rows:
