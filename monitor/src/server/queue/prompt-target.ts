@@ -92,15 +92,17 @@ export async function getShownTarget(tool: string, target: string | undefined, d
 }
 
 /**
- * The one search of a call's text for a credential, over all of `texts` in one scanner run. A shape found is a trigger, and
- * "clean" no proof that there is none.
+ * The one search of a call's text for a credential, over all of `texts` in one scanner run, each as it stands and as the shell
+ * joins its lines. A shape found is a trigger, and "clean" no proof that there is none.
  * @param texts - each judged on its own for a place that carries a credential; together at most SCANNED_BYTES, else nothing is searched
  */
 export async function getTextFinding(texts: readonly string[], scannerPath: string): Promise<TextFinding> {
   if (texts.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0) > TARGET_LIMIT.SCANNED_BYTES) return "too_long";
-  if (texts.some(hasCredentialPlace)) return "secret_shape";
+  const joined = texts.map(getJoinedText);
+  if (joined.some(hasCredentialPlace)) return "secret_shape";
   try {
-    await assertTextsClean(scannerPath, texts, "a waiting call's text");
+    // a set → a text without such lines is scanned once
+    await assertTextsClean(scannerPath, [...new Set([...texts, ...joined])], "a waiting call's text");
     return "clean";
   } catch (error) {
     if (!(error instanceof QueueRequestError)) throw error;
@@ -114,9 +116,13 @@ export function getDisplayText(text: string, max: number): string {
   return points.length <= max ? points.join("") : `${points.slice(0, max - 1).join("")}…`;
 }
 
-function hasCredentialPlace(target: string): boolean {
-  // as the shell reads it: a backslash at a line's end joins the next line
-  const text = getStrippedText(target).replace(/\\\r?\n/g, "");
+/** As the shell reads it: a backslash at a line's end joins the next line; compatibility forms and invisible characters are gone first. */
+function getJoinedText(text: string): string {
+  return getStrippedText(text).replace(/\\\r?\n/g, "");
+}
+
+/** @param text - its lines already joined */
+function hasCredentialPlace(text: string): boolean {
   if (CREDENTIAL_PLACE.some((place) => place.test(text))) return true;
   return PASSWORD_OPTION.some(({ command, option }) => {
     const start = text.search(command);
