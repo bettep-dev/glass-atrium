@@ -301,8 +301,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   index was updated and nothing reached the database. The lock helper now
   starts the script itself. A sync whose database helper cannot be loaded
   still updates the local index and `master-index.md`, and exits 5 instead
-  of 0. A file indexed while the mirror was off reaches the database only when
-  it changes again.
+  of 0. `wiki-metrics.sh --health` reports that case as `MIRROR SKIPPED`, not
+  as a failed sync. A file indexed while the mirror was off reaches the
+  database only when it changes again.
 - The nightly wiki cycle runs its forced index sync again.
   `wiki_daemon_cycle.py` looked for `wiki-sync.sh` in a folder the install no
   longer fills and recorded the miss as a normal skip. It now runs the script

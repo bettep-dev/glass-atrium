@@ -99,6 +99,20 @@ install_cycle_module() {
     "${WORK}/hooks/"
 }
 
+# The health check of wiki-metrics.sh, run on the copies; the crontab it reads is a stand-in.
+install_health_check() {
+  unset CLAUDE_CONFIG_DIR
+  cp "${GA}/scripts/wiki-metrics.sh" "${SCRIPTS}/"
+  cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SCRIPTS}/lib/"
+  mkdir -p "${WORK}/bin"
+  printf '#!/bin/sh\nexit 1\n' >"${WORK}/bin/crontab"
+  chmod +x "${WORK}/bin/crontab"
+}
+
+run_health_check() {
+  PATH="${WORK}/bin:${PATH}" run --separate-stderr bash "${SCRIPTS}/wiki-metrics.sh" --health
+}
+
 # wait_until <seconds> <command...> — 0 as soon as the command succeeds, 1 when the time is up.
 wait_until() {
   local deadline=$((SECONDS + $1))
@@ -257,6 +271,47 @@ PY
   run cat "${STUB_CALLS}"
   [[ "${output}" == "clear_wiki_dirty	held	" ]] || {
     printf '%s\n' "${output}"
+    return 1
+  }
+}
+
+@test "the health check names a skipped database mirror as its own result and still runs the sync twice" {
+  install_health_check
+  cat >"${SCRIPTS}/_pg_dual_write_daemon.py" <<'PY'
+import os
+
+with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write("load\n")
+raise ImportError("no database driver")
+PY
+  run_health_check
+  [[ "${status}" -eq 0 && "${output}" == *"wiki-sync idempotent: MIRROR SKIPPED (local index current)"* ]] || {
+    printf 'exit %s\n%s\n%s\n' "${status}" "${output}" "${stderr}"
+    return 1
+  }
+  run grep -c load "${STUB_CALLS}"
+  [[ "${output}" -eq 2 ]] || {
+    printf 'syncs started: %s\n' "${output}"
+    return 1
+  }
+}
+
+@test "the health check passes a sync that mirrors both times" {
+  install_health_check
+  install_stub_writer
+  run_health_check
+  [[ "${status}" -eq 0 && "${output}" == *"wiki-sync idempotent: OK"* ]] || {
+    printf 'exit %s\n%s\n%s\n' "${status}" "${output}" "${stderr}"
+    return 1
+  }
+}
+
+@test "the health check fails a sync that cannot run" {
+  install_health_check
+  mv -- "${SCRIPTS}/lib/ga-python.sh" "${SCRIPTS}/lib/ga-python.sh.away"
+  run_health_check
+  [[ "${status}" -eq 0 && "${output}" == *"wiki-sync idempotent: FAIL"* ]] || {
+    printf 'exit %s\n%s\n%s\n' "${status}" "${output}" "${stderr}"
     return 1
   }
 }
