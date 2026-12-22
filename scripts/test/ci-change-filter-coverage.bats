@@ -32,8 +32,7 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # ci-apt-install-retry.bats also reads).
 # A path no filter claims (manifest.json, lib/python-pins/*.txt) gets no row and no filter entry: it
 # runs every stack as it is, and a claim by one leg would skip the others.
-# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox;
-# get_leg_rows adds the daemon_cycle_parts files, a folder those suites copy whole.
+# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox.
 # The shellcheck install composite is the test-bash job's own install step.
 # The migration bash row stands for every migration, which check-migration-contract.bats reads
 # as its tree check's input.
@@ -96,9 +95,6 @@ python glass-atrium
 python lib/ga-daemons.sh
 python lib/ga-env.sh
 python lib/ga-launchd.sh
-python monitor/prisma/migrations/20260611000000_init_squashed/migration.sql
-python monitor/prisma/migrations/20260803000001_add_daemon_run_apply_status_provenance/migration.sql
-python monitor/prisma/migrations/20260817000000_add_learning_pattern_liveness/migration.sql
 python monitor/prisma/schema.prisma
 python monitor/public/src/screens/model-config.jsx
 python monitor/src/server/improvement/reject-buckets.ts
@@ -155,19 +151,26 @@ monitor .github/actions/install-playwright-chromium/action.yml
 monitor .github/actions/retry-apt-install/action.yml
 monitor .github/actions/setup-postgres-peer-auth/action.yml'
 
+# `<leg> <folder>` rows — folders that leg's suites read whole (the test/ doctor suites copy the
+# daemon parts; Python suites replay every migration), so a new file there needs no new row.
+LEG_FOLDERS='bash autoagent/daemon_cycle_parts
+python monitor/prisma/migrations'
+
 LEGS=(bash python monitor)
 
-# Emits the LEG_PATHS rows, then one bash row per tracked file of autoagent/daemon_cycle_parts.
-# Returns: 1 with a stderr line when git lists no file there.
+# Emits the LEG_PATHS rows, then one row per tracked file of each LEG_FOLDERS folder.
+# Returns: 1 with a stderr line when git lists no file under a folder.
 get_leg_rows() {
-  local parts_dir=autoagent/daemon_cycle_parts parts
-  parts="$(git -C "${GA}" ls-files -- "${parts_dir}")"
-  [[ -n "${parts}" ]] || {
-    printf 'no tracked file under %s — its bash rows would be empty\n' "${parts_dir}" >&2
-    return 1
-  }
+  local leg folder files
   printf '%s\n' "${LEG_PATHS}"
-  awk '{ print "bash " $0 }' <<<"${parts}"
+  while read -r leg folder; do
+    files="$(git -C "${GA}" ls-files -- "${folder}")"
+    [[ -n "${files}" ]] || {
+      printf 'no tracked file under %s — its %s rows would be empty\n' "${folder}" "${leg}" >&2
+      return 1
+    }
+    awk -v leg="${leg}" '{ print leg " " $0 }' <<<"${files}"
+  done <<<"${LEG_FOLDERS}"
 }
 
 # Emits one glob per `- '<glob>'` line of the detect-changes `<key>:` filter. The range ends at
