@@ -2647,7 +2647,7 @@
     "scripts/test/update-symlink-mode-row.bats": "7f130567d827c3eb9a5020fabc71784dd168989c1d3d9e6f841006a544717172",
     "scripts/test/wiki-daemon-cycle-login.bats": "434043a9a0641a21c9523c911e6fd47fcd740a2dc95c33d7ecc79ca94b2eace2",
     "scripts/test/wiki-daily-compile-envelope.bats": "cb6c5e60ce238397b61a59b41ed2292c698a6c481da27ee6e4692400637aba05",
-    "scripts/test/wiki-daily-compile-hook-load.bats": "4f121b2e64789158a478adb2e99b55bf4c947690cee03649fb6f977cc082a43c",
+    "scripts/test/wiki-daily-compile-hook-load.bats": "e35221229a76bb3a9cc2901446dc53c41a3001c0c731b6b1a7fa980dd372a94b",
     "scripts/test/wiki-lock.bats": "d51a28488266aa45569aabc521c0da7167cb2606dd1de886f431a15488f6ef73",
     "scripts/test/wiki-metrics-epoch.bats": "1c256cf15709ef236353b8bda333f00c63fe910afc730b4f56656f41077acc6e",
     "scripts/test/wiki-query.bats": "c8e64d64cc1fe06d928aa31dbbf72d107048f591531084759065712bfbfc5556",

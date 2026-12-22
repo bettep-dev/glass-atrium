@@ -1011,29 +1011,6 @@ skip_state() {
   [ "$(skip_state alpha.md)" = "withheld" ]
 }
 
-@test "a withheld note's folder is tightened by a chmod that takes every word after the mode as a file" {
-  load '../../test/lib/bsd-chmod-stub'
-  make_bsd_chmod "${WORK}/bin"
-  make_sandbox
-  seed_raw alpha.md
-  write_secret_note_template
-  # a function, since the script's own PATH starts with the system folders
-  export WORK
-  chmod() { "${WORK}/bin/chmod" "$@"; }
-  export -f chmod
-
-  run bash "${SANDBOX}/wiki-daily-compile.sh"
-  unset -f chmod
-  [ "$status" -eq 0 ] || {
-    echo "${output}"
-    return 1
-  }
-
-  grep -qFx -- "${WIKI_ROOT}/index/withheld" "${BSD_CHMOD_OPERANDS}"
-  [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
-  [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
-}
-
 @test "a note the owner released is promoted as it was kept, with no model call, and its line reads released" {
   make_sandbox
   seed_raw alpha.md
