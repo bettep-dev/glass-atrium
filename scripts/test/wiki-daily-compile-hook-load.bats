@@ -1001,24 +1001,19 @@ skip_state() {
   [ "$(skip_state alpha.md)" = "withheld" ]
 }
 
-# Run a command whose bash scripts call the chmod in ${WORK}/bin. An exported function, not PATH: the
-# compile script puts the system folders first on its own PATH.
-with_bsd_chmod() {
-  export WORK
-  # shellcheck disable=SC2329  # called by the script under test, through the export
-  chmod() { "${WORK}/bin/chmod" "$@"; }
-  export -f chmod
-  "$@"
-}
-
 @test "a withheld note's folder is tightened by a chmod that takes every word after the mode as a file" {
   load '../../test/lib/bsd-chmod-stub'
   make_bsd_chmod "${WORK}/bin"
   make_sandbox
   seed_raw alpha.md
   write_secret_note_template
+  # a function, since the script's own PATH starts with the system folders
+  export WORK
+  chmod() { "${WORK}/bin/chmod" "$@"; }
+  export -f chmod
 
-  run with_bsd_chmod bash "${SANDBOX}/wiki-daily-compile.sh"
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  unset -f chmod
   [ "$status" -eq 0 ] || {
     echo "${output}"
     return 1

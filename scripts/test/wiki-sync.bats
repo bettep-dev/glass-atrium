@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # wiki-sync.bats — runs the real wiki-sync.sh to its end, under the real wiki-lock.sh, alone and as
-# the forced index sync of the nightly cycle (wiki_daemon_cycle.py).
+# the forced index sync of the nightly cycle (wiki_daemon_cycle.py), and the wiki-init-db.sh that
+# creates its index.
 #
 # The sync does its work in a second process that the lock helper starts. That process has to find
 # the interpreter and the database helper by itself: a value it only inherits is empty the day the
