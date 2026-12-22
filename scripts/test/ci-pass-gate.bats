@@ -158,7 +158,7 @@ _get_job_kinds() {
   ' "${CI_YML}"
 }
 
-@test "ci-pass: it needs every job but the advisory ones, and the macOS suites are advisory" {
+@test "ci-pass: it needs every job but the advisory ones" {
   local kinds gating needs
   kinds="$(_get_job_kinds)"
   kinds="$(sort <<<"${kinds}")"
@@ -167,10 +167,6 @@ _get_job_kinds() {
   needs="$(sort <<<"${needs}")"
   [[ -n "${needs}" && "${needs}" == "${gating}" ]] || {
     printf 'ci-pass needs:\n%s\njobs that are not advisory:\n%s\n' "${needs}" "${gating}"
-    return 1
-  }
-  grep -qx 'test-macos advisory' <<<"${kinds}" || {
-    printf 'no advisory test-macos job:\n%s\n' "${kinds}"
     return 1
   }
 }

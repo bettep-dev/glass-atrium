@@ -174,14 +174,6 @@ get_leg_rows() {
   done <<<"${LEG_FOLDERS}"
 }
 
-# Emits one glob per `- '<glob>'` line of the detect-changes `<key>:` filter. The range ends at
-# the next bare key at any indent, so a renamed sibling cannot silently widen it.
-_filter_globs() {
-  local ci_yml="$1" key="$2"
-  sed -n "/^[[:space:]]*${key}:[[:space:]]*\$/,/^[[:space:]]*[a-z_][a-z_]*:[[:space:]]*\$/p" "${ci_yml}" \
-    | sed -n "s/^[[:space:]]*-[[:space:]]*'\\(.*\\)'[[:space:]]*\$/\\1/p"
-}
-
 # The filter is evaluated by dorny/paths-filter, i.e. picomatch, where a leading `**/` matches
 # ZERO or more segments — so `**/*.md` covers a root-level `LICENSES-THIRD-PARTY.md`. Bash has
 # no globstar inside `[[ ]]`: `**` collapses to `*` and the literal `/` then demands a slash, so
@@ -231,7 +223,7 @@ _matches_any_glob() {
     globs=()
     while IFS= read -r glob; do
       [[ -z "${glob}" ]] || globs+=("${glob}")
-    done <<<"$(_filter_globs "${CI_YML}" "${leg}")"
+    done <<<"$(get_filter_globs "${CI_YML}" "${leg}")"
     [[ "${#globs[@]}" -gt 0 ]] || {
       printf 'no %s filter globs parsed from %s — the parser lost its anchor\n' "${leg}" "${CI_YML}" >&2
       return 1
