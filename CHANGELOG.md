@@ -265,8 +265,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   browser-library timeout when it expires.
 - The release workflow builds `manifest.json` from the tagged tree, carrying
   forward the previous release's retired entries, before attesting and
-  uploading it; pull requests no longer need a regenerated copy, and CI reports
-  a stale one as a warning.
+  uploading it.
+- The release workflow signs the assets' provenance in a job of its own that
+  runs no repository script, and the release stays a draft until that succeeded
+  and its assets match what was signed.
+- A pull request whose committed `manifest.json` is stale fails the CI doctor
+  job. Run `scripts/generate-manifest.sh` and commit the result with any change
+  to a shipped file (CONTRIBUTING.md → The release manifest).
 - The one-line install fetches `install.sh` from the latest release
   (`releases/latest/download/install.sh`) instead of the `main` branch; every
   release publishes it as an asset, attested with the manifest and bundle.
@@ -317,8 +322,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   retired record is damaged (the `retired` key is absent or malformed, or a
   key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
   be read to compare. Exit 1 now means plain drift only, which a regeneration
-  fixes. The CI drift report treats 1 as a warning and any other code as a
-  failure, so a damaged record turns that step red instead of yellow.
+  fixes. The CI manifest check fails on either and names drift apart from a
+  check that could not answer.
 
 ### Fixed
 

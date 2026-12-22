@@ -1,0 +1,28 @@
+# Composite action: shellcheck from one release archive pinned by sha256, for every CI step that
+# runs shellcheck itself.
+#
+# A new shellcheck rule reaches those steps only through a bump here: the runner's apt shellcheck
+# moves with the image.
+name: Install pinned shellcheck
+description: >-
+  Download the pinned shellcheck release, verify its sha256, and export the binary's path as
+  SHELLCHECK_BIN to the job's later steps.
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned shellcheck
+      id: shellcheck-install
+      shell: bash
+      run: |
+        set -Eeuo pipefail
+        readonly version=v0.12.0
+        readonly sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+        bin_dir="${RUNNER_TEMP:?}/shellcheck-bin"
+        cd "${RUNNER_TEMP}"
+        curl -fsSL --max-time 60 -o shellcheck.tar.xz \
+          "https://github.com/koalaman/shellcheck/releases/download/${version}/shellcheck-${version}.linux.x86_64.tar.xz"
+        printf '%s  %s\n' "${sha256}" shellcheck.tar.xz | sha256sum -c -
+        mkdir -p "${bin_dir}"
+        tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${version}/shellcheck"
+        echo "SHELLCHECK_BIN=${bin_dir}/shellcheck" >>"${GITHUB_ENV}"
