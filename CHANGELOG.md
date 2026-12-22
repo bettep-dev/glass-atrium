@@ -511,6 +511,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (200 KB took from ten seconds to over a minute, past the host's hook
   timeout) is now evaluated in under two seconds, with the same verdicts
   (`hooks/enforce-workflow-verify-stage.sh`).
+- The workflow gate loads under the bash 3.2 that macOS ships. That bash
+  stopped on a syntax error while reading the hook, so on a Mac with no newer
+  bash the gate and its `--lint` preview did not run and the Workflow call was
+  blocked (`hooks/enforce-workflow-verify-stage.sh`).
 - A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
   scope rules. The file is left out, named in the spawn's context with the
   reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
