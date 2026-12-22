@@ -1,0 +1,170 @@
+// Permission-prompt report store: which agent of which session a local hook says waits at a permission prompt, held in this
+// process's memory only. A report is an unauthenticated claim, for display only: nothing here allows, denies or answers a
+// prompt. The items raised from it carry the waiting agent themselves, so a monitor restart loses no open item.
+
+import { randomUUID } from "node:crypto";
+
+import { QueueRequestError } from "./errors.js";
+import { TARGET_LIMIT, type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
+
+/**
+ * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once
+ * - KEPT_MS runs from a report's newest call · NAME_LENGTH: code units of an id, code points of a shown name
+ * - AGENT_CALLS and NAME_LENGTH are also the prompt CHECK's and columns' limits → queue.schema.test.ts binds them
+ */
+export const PROMPT_LIMIT = {
+  AGENT_CALLS: 8,
+  SESSION_AGENTS: 16,
+  MACHINE_AGENTS: 64,
+  KEPT_MS: 24 * 60 * 60_000,
+  NAME_LENGTH: 200,
+  ...TARGET_LIMIT,
+} as const;
+
+/** The waiting agent inside a session; `type` is free text (a subagent's type, or a teammate's own name). */
+export interface PromptAgent {
+  readonly id: string;
+  readonly type: string;
+}
+
+export interface PromptReportInput {
+  /** Inside an agent this is the parent session's id. */
+  readonly sessionId: string;
+  /** null → the main session. */
+  readonly agent: PromptAgent | null;
+  /** The host's id of the turn, shared by every call in it. */
+  readonly promptId: string;
+  readonly tool: string;
+  /** Raw text; absent → the hook could not send it, so a tool that shows one is withheld. */
+  readonly target?: string | undefined;
+}
+
+/** One call the prompt asks about; `target` null with `isWithheld` false → the tool shows its name alone. */
+export interface PromptCall {
+  readonly id: string;
+  readonly tool: string;
+  readonly target: string | null;
+  readonly isWithheld: boolean;
+  readonly reportedAt: Date;
+}
+
+export interface PromptReport {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly agent: PromptAgent | null;
+  readonly promptId: string;
+  /** Oldest first; some may already be answered, as no event names an answered call. */
+  readonly calls: readonly PromptCall[];
+  readonly openedAt: Date;
+}
+
+export interface OpenedPrompt {
+  readonly id: string;
+  /** The same agent's report from an earlier turn, removed now → its item is over. */
+  readonly replacedId: string | null;
+}
+
+/** In-memory store, one report per waiting agent; every access first removes the ones past their age limit. */
+export class PermissionPromptRepository {
+  private readonly reports = new Map<string, PromptReport>();
+
+  constructor(private readonly now: () => Date = () => new Date()) {}
+
+  /**
+   * Records one call an agent waits on. The report stands before the scan starts, its target withheld → an end that arrives
+   * meanwhile still finds it, and a scan that fails leaves nothing shown.
+   * - same agent, same turn → the call joins the report · a later turn → a new report replaces it (the earlier prompt is over)
+   * @throws QueueRequestError 400 `prompt_report_identity` · 429 `prompt_report_cap`; neither carries report text
+   */
+  async open(input: PromptReportInput, targetDeps: TargetDeps): Promise<OpenedPrompt> {
+    assertIdentity(input);
+    const previous = this.findByAgent(input.sessionId, input.agent?.id ?? null);
+    if (previous === null) this.assertCapacity(input.sessionId);
+    const call: PromptCall = {
+      id: randomUUID(),
+      tool: getDisplayText(input.tool, PROMPT_LIMIT.NAME_LENGTH),
+      target: null,
+      isWithheld: hasShownTarget(input.tool),
+      reportedAt: this.now(),
+    };
+    const isSameTurn = previous !== null && previous.promptId === input.promptId;
+    if (previous !== null && !isSameTurn) this.reports.delete(previous.id);
+    const report = isSameTurn ? { ...previous, calls: [...previous.calls, call].slice(-PROMPT_LIMIT.AGENT_CALLS) } : buildReport(input, call);
+    this.reports.set(report.id, report);
+    if (call.isWithheld) this.putTarget(report.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
+    return { id: report.id, replacedId: isSameTurn ? null : (previous?.id ?? null) };
+  }
+
+  /** Copies, in the order the agents began to wait. */
+  findAll(): PromptReport[] {
+    this.deleteExpired();
+    return [...this.reports.values()].map((report) => structuredClone(report));
+  }
+
+  /** Removes one report the host shows is over; false when it was already gone. */
+  delete(id: string): boolean {
+    return this.reports.delete(id);
+  }
+
+  /**
+   * An end event of one agent → the id of its report, or null when it has none.
+   * Matched by agent id alone: the host also ends agents this store never saw, while the waiting one still waits.
+   */
+  deleteAgent(sessionId: string, agentId: string | null): string | null {
+    const report = this.findByAgent(sessionId, agentId);
+    if (report === null) return null;
+    this.reports.delete(report.id);
+    return report.id;
+  }
+
+  /** A session's end → the ids of its reports. */
+  deleteSession(sessionId: string): string[] {
+    const ids = this.findBySession(sessionId).map((report) => report.id);
+    for (const id of ids) this.reports.delete(id);
+    return ids;
+  }
+
+  private findByAgent(sessionId: string, agentId: string | null): PromptReport | null {
+    return this.findBySession(sessionId).find((report) => (report.agent?.id ?? null) === agentId) ?? null;
+  }
+
+  private findBySession(sessionId: string): PromptReport[] {
+    this.deleteExpired();
+    return [...this.reports.values()].filter((report) => report.sessionId === sessionId);
+  }
+
+  private putTarget(reportId: string, callId: string, target: string | null): void {
+    const report = this.reports.get(reportId);
+    if (report === undefined || target === null) return;
+    const calls = report.calls.map((call) => (call.id === callId ? { ...call, target, isWithheld: false } : call));
+    this.reports.set(reportId, { ...report, calls });
+  }
+
+  private assertCapacity(sessionId: string): void {
+    if (this.findBySession(sessionId).length < PROMPT_LIMIT.SESSION_AGENTS && this.reports.size < PROMPT_LIMIT.MACHINE_AGENTS) return;
+    throw new QueueRequestError(429, "prompt_report_cap", "permission prompt reports are at their session or machine cap");
+  }
+
+  private deleteExpired(): void {
+    const oldestKept = this.now().getTime() - PROMPT_LIMIT.KEPT_MS;
+    for (const [id, report] of this.reports) {
+      const newestAt = report.calls.at(-1)?.reportedAt ?? report.openedAt;
+      if (newestAt.getTime() <= oldestKept) this.reports.delete(id);
+    }
+  }
+}
+
+/** The monitor process's one store → the routes and the sweep share it. */
+export const permissionPrompts = new PermissionPromptRepository();
+
+function assertIdentity(input: PromptReportInput): void {
+  const ids = [input.sessionId, input.promptId, ...(input.agent === null ? [] : [input.agent.id])];
+  if (ids.some((id) => id === "" || id.length > PROMPT_LIMIT.NAME_LENGTH)) {
+    throw new QueueRequestError(400, "prompt_report_identity", "a session, prompt or agent id is empty or past its length cap");
+  }
+}
+
+function buildReport(input: PromptReportInput, call: PromptCall): PromptReport {
+  const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
+  return { id: randomUUID(), sessionId: input.sessionId, agent, promptId: input.promptId, calls: [call], openedAt: call.reportedAt };
+}

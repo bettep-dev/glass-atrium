@@ -11,6 +11,7 @@ import "dotenv/config";
 
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { PROMPT_LIMIT } from "../src/server/queue/permission-prompts.js";
 import { RELAY_TEXT_MAX, registerBodySchema } from "../src/server/queue/schemas.js";
 
 /** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
@@ -451,6 +452,84 @@ describe("monitor.queue_items withdraw reason", () => {
       else await assert.rejects(work, row.error);
     });
   }
+});
+
+describe("monitor.queue_items permission prompt", () => {
+  const SUBAGENT = { promptAgentId: "a0bb1d717c379c9b5", promptAgentType: "general-purpose" };
+  const buildPrompt = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
+    ...buildReport(sessionId),
+    promptReportId: randomUUID(),
+    promptCalls: [{ tool: "Bash", target: "npm test", isWithheld: false, reportedAt: SENT_AT.toISOString() }],
+  });
+  const buildCalls = (count: number): Prisma.InputJsonArray =>
+    Array.from({ length: count }, () => ({ tool: "WebFetch", target: "h".repeat(PROMPT_LIMIT.SHOWN_LENGTH), isWithheld: false, reportedAt: SENT_AT.toISOString() }));
+  // Raw SQL change → the prompt CHECK reaches Postgres, not the typed client's own checks.
+  const rows: readonly { name: string; item?: Partial<Prisma.QueueItemUncheckedCreateInput>; change?: Prisma.Sql; error?: RegExp }[] = [
+    { name: "accepts an open main-session prompt" },
+    { name: "accepts an agent's prompt with its id and type", item: SUBAGENT },
+    { name: "accepts an agent id and type at the store's length cap", item: { promptAgentId: "a".repeat(PROMPT_LIMIT.NAME_LENGTH), promptAgentType: "가".repeat(PROMPT_LIMIT.NAME_LENGTH) } },
+    { name: "rejects an agent id past the store's length cap", change: Prisma.sql`"prompt_agent_id" = ${"a".repeat(PROMPT_LIMIT.NAME_LENGTH + 1)}`, error: /value too long/ },
+    { name: "accepts a prompt whose tool nothing reported", item: { promptCalls: [] } },
+    { name: "accepts the most calls the store lists, each at its length cap", item: { promptCalls: buildCalls(PROMPT_LIMIT.AGENT_CALLS) } },
+    { name: "accepts a prompt marked as read", change: Prisma.sql`"status" = 'seen'` },
+    { name: "accepts the prompt reason on a withdrawn prompt", change: Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'prompt_closed'` },
+    { name: "rejects one call past the most the store lists", item: { promptCalls: buildCalls(PROMPT_LIMIT.AGENT_CALLS + 1) }, error: /queue_items_prompt_check/ },
+    { name: "rejects a call list that is no array", change: Prisma.sql`"prompt_calls" = '{}'::jsonb`, error: /queue_items_prompt_check/ },
+    { name: "rejects a prompt without its call list", change: Prisma.sql`"prompt_calls" = NULL`, error: /queue_items_prompt_check/ },
+    { name: "rejects an agent type without an agent id", change: Prisma.sql`"prompt_agent_type" = 'general-purpose'`, error: /queue_items_prompt_check/ },
+    { name: "rejects an empty agent id", change: Prisma.sql`"prompt_agent_id" = ''`, error: /queue_items_prompt_check/ },
+    { name: "rejects prompt facts on an item that shows no prompt", change: Prisma.sql`"prompt_report_id" = NULL`, error: /queue_items_prompt_check/ },
+    { name: "rejects a reply to a prompt", change: Prisma.sql`"answer_text" = 'allow'`, error: /queue_items_prompt_check/ },
+    { name: "rejects a prompt moving to answered, the state a session claims", change: Prisma.sql`"status" = 'answered'`, error: /queue_items_prompt_check/ },
+    { name: "rejects the prompt reason on a prompt still open", change: Prisma.sql`"withdraw_reason" = 'prompt_closed'`, error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects the scan-approval reason on a prompt",
+      change: Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'monitor_request_gone'`,
+      error: /queue_items_withdraw_reason_check/,
+    },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41044), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: { ...buildPrompt(sessionId), ...row.item }, select: { id: true } });
+        if (row.change !== undefined) await tx.$executeRaw`UPDATE "monitor"."queue_items" SET ${row.change} WHERE "id" = ${id}`;
+      });
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+
+  const pairs: readonly { name: string; first: Partial<Prisma.QueueItemUncheckedCreateInput>; second: Partial<Prisma.QueueItemUncheckedCreateInput>; isRejected: boolean }[] = [
+    { name: "a second open prompt of the main session is rejected", first: {}, second: {}, isRejected: true },
+    { name: "a second open prompt of one agent is rejected", first: SUBAGENT, second: SUBAGENT, isRejected: true },
+    { name: "two agents of one session each hold an open prompt", first: {}, second: SUBAGENT, isRejected: false },
+    { name: "an agent whose earlier prompt closed holds a new open one", first: { ...SUBAGENT, status: "withdrawn" }, second: SUBAGENT, isRejected: false },
+  ];
+
+  for (const pair of pairs) {
+    test(pair.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41045), select: { sessionId: true } });
+        await tx.queueItem.create({ data: { ...buildPrompt(sessionId), ...pair.first } });
+        await tx.queueItem.create({ data: { ...buildPrompt(sessionId), ...pair.second } });
+      });
+      await assert.rejects(work, pair.isRejected ? expectUniqueViolation("queue_items_open_prompt_agent_key") : Rollback);
+    });
+  }
+
+  test("a second item showing the same report is rejected", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41046), select: { sessionId: true } });
+        const prompt = buildPrompt(sessionId);
+        await tx.queueItem.create({ data: { ...prompt, status: "withdrawn" } });
+        await tx.queueItem.create({ data: prompt });
+      }),
+      expectUniqueViolation("queue_items_prompt_report_id_key"),
+    );
+  });
 });
 
 interface RelayIds {

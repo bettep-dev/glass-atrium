@@ -1,0 +1,262 @@
+// Permission-prompt report store: one report per waiting agent, its bounds, its ends, and what it keeps of a call's target.
+// Runner: npx tsx --test test/queue.permission-prompts.unit.test.ts (no database; the repository's own secret scanner runs)
+
+import test, { describe } from "node:test";
+import assert from "node:assert/strict";
+import { inspect } from "node:util";
+
+import { logger } from "../src/server/logger.js";
+import { QueueRequestError } from "../src/server/queue/errors.js";
+import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+
+const SESSION = { first: "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13", second: "1b7d9e02-3c64-4f18-9d25-6a8e0c4f7b31" };
+const TURN = { first: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", second: "8ca67aaf-91d2-4b3c-a7e6-5f0d3b8c2e19" };
+const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
+const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
+const HOME = "/Users/dev";
+const DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: HOME };
+const HOUR_MS = 60 * 60_000;
+const TOKEN = { lead: ["gh", "p_"].join(""), tail: "a1".repeat(18) };
+const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
+
+function createStore() {
+  const clock = { at: new Date("2026-12-22T04:49:14.352Z") };
+  const store = new PermissionPromptRepository(() => clock.at);
+  const advance = (ms: number) => {
+    clock.at = new Date(clock.at.getTime() + ms);
+  };
+  return { store, advance };
+}
+
+function buildInput(overrides: Partial<PromptReportInput> = {}): PromptReportInput {
+  return { sessionId: SESSION.first, agent: null, promptId: TURN.first, tool: "Bash", target: "npm test", ...overrides };
+}
+
+async function getOnlyCall(store: PermissionPromptRepository) {
+  const reports = store.findAll();
+  assert.equal(reports.length, 1);
+  const [call] = reports[0]?.calls ?? [];
+  assert.ok(call !== undefined, "the report holds no call");
+  return call;
+}
+
+function getRefusal(code: string): (error: unknown) => boolean {
+  return (error) => error instanceof QueueRequestError && error.code === code;
+}
+
+describe("one report per waiting agent", () => {
+  test("the main session, a subagent and a teammate of one session each hold their own report under the parent's session id", async () => {
+    const { store } = createStore();
+    for (const agent of [null, SUBAGENT, TEAMMATE]) await store.open(buildInput({ agent }), DEPS);
+    assert.deepEqual(store.findAll().map((report) => [report.sessionId, report.agent]), [[SESSION.first, null], [SESSION.first, SUBAGENT], [SESSION.first, TEAMMATE]]);
+  });
+
+  test("a second call of one agent in one turn joins its report: the id and the start of the wait stay", async () => {
+    const { store, advance } = createStore();
+    const first = await store.open(buildInput({ agent: SUBAGENT, target: "npm test" }), DEPS);
+    const [opened] = store.findAll();
+    advance(4_000);
+    const second = await store.open(buildInput({ agent: SUBAGENT, tool: "WebFetch", target: "https://example.com/docs" }), DEPS);
+    const [report] = store.findAll();
+    assert.deepEqual(second, { id: first.id, replacedId: null });
+    assert.deepEqual(report?.openedAt, opened?.openedAt);
+    assert.deepEqual(report?.calls.map((call) => [call.tool, call.target]), [["Bash", "npm test"], ["WebFetch", "https://example.com/docs"]]);
+    assert.equal(new Set(report?.calls.map((call) => call.id)).size, 2, "each call carries its own id");
+  });
+
+  test("a call in the agent's next turn replaces its report and names the replaced one", async () => {
+    const { store, advance } = createStore();
+    const first = await store.open(buildInput(), DEPS);
+    advance(20_000);
+    const second = await store.open(buildInput({ promptId: TURN.second, target: "npm run build" }), DEPS);
+    assert.equal(second.replacedId, first.id);
+    assert.deepEqual(store.findAll().map((report) => [report.id, report.calls.length]), [[second.id, 1]]);
+  });
+
+  test("a caller changing what it read changes nothing in the store", async () => {
+    const { store } = createStore();
+    await store.open(buildInput(), DEPS);
+    const call = await getOnlyCall(store);
+    Object.assign(call, { target: "changed" });
+    assert.equal((await getOnlyCall(store)).target, "npm test");
+  });
+});
+
+describe("ends", () => {
+  test("an agent's end clears that agent's report alone", async () => {
+    const { store } = createStore();
+    const ids = new Map<string | null, string>();
+    for (const agent of [null, SUBAGENT, TEAMMATE]) ids.set(agent?.id ?? null, (await store.open(buildInput({ agent }), DEPS)).id);
+    assert.equal(store.deleteAgent(SESSION.first, SUBAGENT.id), ids.get(SUBAGENT.id));
+    assert.deepEqual(store.findAll().map((report) => report.agent?.id ?? null), [null, TEAMMATE.id]);
+  });
+
+  test("an end naming an agent that reported nothing clears nothing", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ agent: SUBAGENT }), DEPS);
+    assert.equal(store.deleteAgent(SESSION.first, "a079e5489b56f7488"), null);
+    assert.equal(store.deleteAgent(SESSION.second, SUBAGENT.id), null);
+    assert.equal(store.findAll().length, 1);
+  });
+
+  test("a session's end clears every report of that session and none of another", async () => {
+    const { store } = createStore();
+    const ended = [await store.open(buildInput(), DEPS), await store.open(buildInput({ agent: SUBAGENT }), DEPS)];
+    const kept = await store.open(buildInput({ sessionId: SESSION.second }), DEPS);
+    assert.deepEqual(store.deleteSession(SESSION.first), ended.map((opened) => opened.id));
+    assert.deepEqual(store.findAll().map((report) => report.id), [kept.id]);
+  });
+
+  test("a report ended while its target is scanned stays gone", async () => {
+    const { store } = createStore();
+    const opening = store.open(buildInput(), DEPS);
+    assert.equal(store.findAll().length, 1, "the report stands before the scan ends");
+    store.deleteAgent(SESSION.first, null);
+    await opening;
+    assert.deepEqual(store.findAll(), []);
+  });
+});
+
+describe("bounds", () => {
+  test("past the call cap the oldest call leaves the list", async () => {
+    const { store } = createStore();
+    const targets = Array.from({ length: PROMPT_LIMIT.AGENT_CALLS + 2 }, (_, i) => `npm run step-${i}`);
+    for (const target of targets) await store.open(buildInput({ target }), DEPS);
+    assert.deepEqual(store.findAll()[0]?.calls.map((call) => call.target), targets.slice(2));
+  });
+
+  test("a session at its agent cap is refused a new agent, while its own agents and another session still report", async () => {
+    const { store } = createStore();
+    for (let i = 0; i < PROMPT_LIMIT.SESSION_AGENTS; i += 1) await store.open(buildInput({ agent: { id: `a${i}`, type: "" }, tool: "Skill", target: undefined }), DEPS);
+    await assert.rejects(store.open(buildInput({ agent: SUBAGENT }), DEPS), getRefusal("prompt_report_cap"));
+    await store.open(buildInput({ agent: { id: "a0", type: "" } }), DEPS);
+    await store.open(buildInput({ sessionId: SESSION.second }), DEPS);
+    assert.equal(store.findAll().length, PROMPT_LIMIT.SESSION_AGENTS + 1);
+  });
+
+  test("the machine at its agent cap is refused a new session's report", async () => {
+    const { store } = createStore();
+    for (let i = 0; i < PROMPT_LIMIT.MACHINE_AGENTS; i += 1) {
+      const sessionId = `session-${Math.floor(i / PROMPT_LIMIT.SESSION_AGENTS)}`;
+      await store.open(buildInput({ sessionId, agent: { id: `a${i}`, type: "" }, tool: "Skill", target: undefined }), DEPS);
+    }
+    await assert.rejects(store.open(buildInput(), DEPS), getRefusal("prompt_report_cap"));
+    assert.equal(store.findAll().length, PROMPT_LIMIT.MACHINE_AGENTS);
+  });
+
+  test("a report leaves the store at its age limit, counted from its newest call", async () => {
+    const { store, advance } = createStore();
+    await store.open(buildInput(), DEPS);
+    advance(HOUR_MS);
+    await store.open(buildInput({ target: "npm run build" }), DEPS);
+    advance(PROMPT_LIMIT.KEPT_MS - 1);
+    assert.equal(store.findAll().length, 1);
+    advance(1);
+    assert.deepEqual(store.findAll(), []);
+  });
+
+  const overlong = "a".repeat(PROMPT_LIMIT.NAME_LENGTH + 1);
+  const refused: Array<{ name: string; input: Partial<PromptReportInput> }> = [
+    { name: "a session id past the length cap", input: { sessionId: overlong } },
+    { name: "a prompt id past the length cap", input: { promptId: overlong } },
+    { name: "an agent id past the length cap", input: { agent: { id: overlong, type: "" } } },
+    { name: "an empty agent id", input: { agent: { id: "", type: "" } } },
+  ];
+  for (const row of refused) {
+    test(`${row.name} is refused`, async () => {
+      const { store } = createStore();
+      await assert.rejects(store.open(buildInput(row.input), DEPS), getRefusal("prompt_report_identity"));
+      assert.deepEqual(store.findAll(), []);
+    });
+  }
+
+  test("a tool name and an agent type past the length cap are shortened, not refused", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ agent: { id: SUBAGENT.id, type: overlong }, tool: overlong }), DEPS);
+    const [report] = store.findAll();
+    assert.deepEqual([report?.agent?.type.length, report?.calls[0]?.tool.length], [PROMPT_LIMIT.NAME_LENGTH, PROMPT_LIMIT.NAME_LENGTH]);
+  });
+});
+
+describe("what a call shows of its target", () => {
+  const shown: Array<{ name: string; tool: string; target: string; expected: string }> = [
+    { name: "a command", tool: "Bash", target: "git status --short", expected: "git status --short" },
+    { name: "a command's lines", tool: "Bash", target: "cd build\nmake", expected: "cd build\nmake" },
+    { name: "a question's text", tool: "AskUserQuestion", target: "Which port should the server use?", expected: "Which port should the server use?" },
+    { name: "an address", tool: "WebFetch", target: "https://example.com/guide/start?lang=en", expected: "https://example.com/guide/start?lang=en" },
+    { name: "a file outside the home directory, whole", tool: "Write", target: "/srv/app/config/server.ts", expected: "/srv/app/config/server.ts" },
+    { name: "a file under the home directory, its last two parts", tool: "Edit", target: `${HOME}/projects/shop/src/cart.ts`, expected: "~/…/src/cart.ts" },
+    { name: "a file under the home directory with a space in its path", tool: "Read", target: `${HOME}/My Projects/shop app/cart.ts`, expected: "~/…/shop app/cart.ts" },
+    { name: "a file directly in the home directory, without the account name", tool: "Read", target: `${HOME}/notes.txt`, expected: "~/notes.txt" },
+    { name: "home paths inside a command", tool: "Bash", target: `cp ${HOME}/a/b/c.txt "${HOME}/d/e/f.txt" && ls ${HOME}`, expected: 'cp ~/…/b/c.txt "~/…/e/f.txt" && ls ~' },
+    { name: "a tilde path inside a command", tool: "Bash", target: "cat ~/a/b/c.txt", expected: "cat ~/…/b/c.txt" },
+    { name: "two home paths joined by a colon", tool: "Bash", target: `PATH=${HOME}/a/b/bin:${HOME}/x true`, expected: "PATH=~/…/b/bin:~/x true" },
+    { name: "another account whose name starts alike, whole", tool: "Read", target: `${HOME}ops/a/b/c.txt`, expected: `${HOME}ops/a/b/c.txt` },
+    { name: "a character that reorders the line, as a mark", tool: "Bash", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
+  ];
+  for (const row of shown) {
+    test(`shows ${row.name}`, async () => {
+      const { store } = createStore();
+      await store.open(buildInput({ tool: row.tool, target: row.target }), DEPS);
+      const call = await getOnlyCall(store);
+      assert.deepEqual([call.target, call.isWithheld], [row.expected, false]);
+    });
+  }
+
+  test("a long target is cut to its shown length after the whole of it was scanned", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ target: "😀".repeat(PROMPT_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
+    assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(PROMPT_LIMIT.SHOWN_LENGTH - 1)}…`);
+  });
+
+  const nameOnly = [
+    { name: "a tool outside the target table", tool: "mcp__tracker__createIssue" },
+    { name: "plan approval", tool: "ExitPlanMode" },
+    { name: "a tool named like an object member", tool: "constructor" },
+  ];
+  for (const row of nameOnly) {
+    test(`${row.name} shows its name alone, whatever target it reports`, async () => {
+      const { store } = createStore();
+      await store.open(buildInput({ tool: row.tool, target: "the plan's own words" }), DEPS);
+      const call = await getOnlyCall(store);
+      assert.deepEqual([call.tool, call.target, call.isWithheld], [row.tool, null, false]);
+      assert.ok(!inspect(store, { depth: null, showHidden: true }).includes("own words"));
+    });
+  }
+
+  test("a command reported without its text is withheld", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ target: undefined }), DEPS);
+    const call = await getOnlyCall(store);
+    assert.deepEqual([call.target, call.isWithheld], [null, true]);
+  });
+});
+
+describe("a credential in a call's target", () => {
+  const padding = "x".repeat(PROMPT_LIMIT.SHOWN_LENGTH);
+  const rows: Array<{ name: string; tool?: string; target: string; deps?: Partial<typeof DEPS> }> = [
+    { name: "in a command", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` },
+    { name: "past the shown length", target: `echo ${padding} ${CREDENTIAL}` },
+    { name: "split by an invisible character", target: `echo ${TOKEN.lead}\u200b${TOKEN.tail}` },
+    { name: "in an address", tool: "WebFetch", target: `https://example.com/?key=${CREDENTIAL}` },
+    { name: "in a question", tool: "AskUserQuestion", target: `Is ${CREDENTIAL} the right one?` },
+    { name: "in a file path", tool: "Write", target: `/srv/${CREDENTIAL}/server.ts` },
+    { name: "with no scanner to run", target: `echo ${CREDENTIAL}`, deps: { scannerPath: "/opt/atrium-test/no-such-scanner.sh" } },
+    { name: "in a text too long to scan", target: `echo ${CREDENTIAL} ${"x".repeat(PROMPT_LIMIT.SCANNED_BYTES)}` },
+    { name: "of a tool that shows no target", tool: "mcp__tracker__createIssue", target: CREDENTIAL },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: neither the store, before and after the scan, nor a log line holds it`, async (t) => {
+      const logged = (["debug", "info", "warn", "error"] as const).map((level) => t.mock.method(logger, level, () => undefined));
+      const { store } = createStore();
+      const opening = store.open(buildInput({ tool: row.tool ?? "Bash", target: row.target }), { ...DEPS, ...row.deps });
+      const held = [inspect(store, { depth: null, showHidden: true })];
+      await opening;
+      held.push(inspect(store, { depth: null, showHidden: true }), inspect(logged.flatMap((mock) => mock.mock.calls.map((call) => call.arguments)), { depth: null }));
+      assert.equal(store.findAll().length, 1, "the prompt itself is still reported");
+      assert.equal((await getOnlyCall(store)).target, null);
+      for (const text of held) assert.ok(!text.includes(TOKEN.tail), "the credential was kept");
+    });
+  }
+});

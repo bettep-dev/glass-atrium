@@ -14,6 +14,7 @@ import {
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
@@ -671,15 +672,7 @@ export function getSessionIdPrefix(sessionId: string): string {
   return sessionId.slice(0, SESSION_ID_PREFIX_LENGTH);
 }
 
-export function getCwdTail(cwd: string): string {
-  return getCwdSegments(cwd).slice(-2).join("/");
-}
-
 // cwd is an absolute realpath (queue_sessions_cwd_check) → "/" alone has no segment, shown as itself
 function getCwdBasename(cwd: string): string {
   return getCwdSegments(cwd).at(-1) ?? cwd;
-}
-
-function getCwdSegments(cwd: string): string[] {
-  return cwd.split("/").filter((segment) => segment !== "");
 }
