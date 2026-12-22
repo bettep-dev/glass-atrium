@@ -1629,6 +1629,42 @@ model QueueDriftCheck {
   @@schema("monitor")
 }
 
+// What the owner pressed on a held permission call; a refusal is the only answer the record knows
+enum QueuePressAction {
+  deny
+
+  @@schema("monitor")
+}
+
+// local = this Mac's own page · device = a registered device over the remote listener
+enum QueuePressDoor {
+  local
+  device
+
+  @@schema("monitor")
+}
+
+/// One press of the owner on a held permission call, recorded before anything is released (queue/presses.ts).
+///
+/// Append-only via migration raw SQL only (20261223000000_add_queue_presses);
+/// the Prisma DSL declares neither part, so a squash MUST carry that SQL:
+///   - trigger queue_presses_append_only → rejects UPDATE, DELETE, TRUNCATE
+///   - CHECKs → nonce_hash exactly 32 bytes, a SHA-256 digest; device_id present ⇔ door = device
+/// Guards app code paths, not a security boundary (same limits as AutoagentApplyRecord).
+model QueuePress {
+  id        BigInt           @id @default(autoincrement())
+  // SHA-256 of the held call's one-time value → names the call, never the value; unique → one press per call
+  nonceHash Bytes            @unique(map: "queue_presses_nonce_hash_key") @map("nonce_hash")
+  pressed   QueuePressAction
+  door      QueuePressDoor
+  // RemoteDevice id copied in, no relation → the record stands on its own
+  deviceId  BigInt?          @map("device_id")
+  pressedAt DateTime         @default(now()) @map("pressed_at") @db.Timestamptz(6)
+
+  @@map("queue_presses")
+  @@schema("monitor")
+}
+
 /// One device registered for the remote (Wi-Fi) listener; revoked_at NULL → active.
 /// CHECK (migration raw SQL only): token_hash is exactly 32 bytes, a SHA-256 digest.
 model RemoteDevice {
