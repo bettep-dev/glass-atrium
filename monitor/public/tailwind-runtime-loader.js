@@ -34,11 +34,12 @@
     });
   }
 
-  // a load's failure as a value, so one failed load never hides how the other ended
-  function settle(src) {
+  // a script's failure as a value, so one failed script never hides how the other ended
+  // load fires for a script that does not parse or throws, too → the global it defines is the proof that it ran
+  function settle(src, globalName) {
     return loadScript(src).then(
       function () {
-        return null;
+        return window[globalName] ? null : new Error(src + " loaded but did not run");
       },
       function (err) {
         return err;
@@ -46,7 +47,7 @@
     );
   }
 
-  // The client has no error reporter, so one console line is the accepted way to say a load failed here
+  // The client has no error reporter, so one console line is the accepted way to say a script failed here
   // (mermaid-elk-loader.js does the same). The line names the file and what the reader sees.
   function warn(failure, seen) {
     console.warn("[tailwind-runtime-loader] " + failure.message + " — " + seen);
@@ -54,7 +55,7 @@
 
   window.ensureDocTailwind = function () {
     if (pending) return pending;
-    pending = Promise.all([settle(CONFIG_SRC), settle(RUNTIME_SRC)]).then(function (failures) {
+    pending = Promise.all([settle(CONFIG_SRC, "TAILWIND_CONFIG"), settle(RUNTIME_SRC, "tailwind")]).then(function (failures) {
       var configFailure = failures[0];
       var runtimeFailure = failures[1];
       if (runtimeFailure) {
