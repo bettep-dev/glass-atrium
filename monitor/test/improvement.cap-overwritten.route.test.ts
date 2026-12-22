@@ -1,9 +1,8 @@
 // GET /api/improvement/learning-log — a capped row whose reason was stamped over.
 //
-// The repeat-apply cap closes a row with a reason that opens with its own record. When a
-// later reason is stamped over a closed row and keeps that record further on, the route
-// read only the opening words: the row was filed under the later reason's cause and the
-// cap counter left it out. The cap record decides here, and the counter counts the row.
+// The repeat-apply cap closes a row with a reason that opens with its own record, and a
+// later reason stamped over the row can keep that record further on. A closed row that
+// carries the record is classified and counted by it, whatever its opening words are.
 //
 // Controls: a retired-rule row with no record, one that only mentions the cap in prose,
 // and an open row whose reason holds a record — none may be read as capped.
@@ -33,8 +32,8 @@ const SUITE_MARKER = `impr-cap-over-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Verbatim head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out
-// so a reworded stamp goes red here.
+// Head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out for the
+// reason improvement.cap-record.unit.test.ts gives.
 const capStamp = (applied: number) =>
   `repeat-apply cap: ${applied} applied proposals (cap 3) did NOT abate the signal`;
 const RETIRED_RULE_REASON =
@@ -61,7 +60,7 @@ interface Bucket {
 interface ParkedRow {
   pattern_signature: string;
   cause: string;
-  cap_record: { applied_proposals: number; cap: number; is_overwritten: boolean; overwritten_by: string | null } | null;
+  cap_record: { applied_proposals: number; overwritten_by: string | null } | null;
 }
 
 interface LearningLogBody {
@@ -198,12 +197,14 @@ test("a held row carries its cap record: the applied count and the rule stamped 
   if (!dbReady) return t.skip("DB unavailable");
   assert.deepStrictEqual(parkedRow(1)?.cap_record, {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: true,
     overwritten_by: "Non-promptable signal (retired)",
   });
   assert.strictEqual(parkedRow(2)?.cap_record?.applied_proposals, 11);
-  assert.strictEqual(parkedRow(0)?.cap_record?.is_overwritten, false);
+  assert.deepStrictEqual(
+    parkedRow(0)?.cap_record,
+    { applied_proposals: 3, overwritten_by: null },
+    "nothing is stamped over a record that opens its reason",
+  );
   assert.strictEqual(parkedRow(3)?.cap_record, null);
   assert.strictEqual(parkedRow(4)?.cap_record, null, "prose about the cap is not a record");
 });
