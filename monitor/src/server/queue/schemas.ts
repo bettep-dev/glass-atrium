@@ -31,6 +31,8 @@ const ORDER_PAGE_LIMIT = { DEFAULT: 30, MAX: 100 } as const;
 export const SESSION_LIST_LIMIT = 200;
 
 const sessionId = z.uuid();
+// The registry's uuid column matches in any letter case and writes lower case → a store that compares ids as text keeps that one spelling
+const storeSessionId = sessionId.toLowerCase();
 // profile_label VARCHAR(64)
 const profileLabel = z.string().min(1).max(64);
 const optionCode = z.string().regex(/^R[1-9]$/);
@@ -75,7 +77,7 @@ export const nameUpdateBodySchema = z.strictObject({ sessionId, pid, derivedName
 export const registerRouteBodySchema = z.union([registerBodySchema, nameUpdateBodySchema]);
 
 export const deregisterBodySchema = z.strictObject({
-  sessionId,
+  sessionId: storeSessionId,
   pid: pid.optional(),
   socketPath: absolutePath.optional(),
 });
@@ -152,7 +154,7 @@ export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, has
 
 // The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
 const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
-const promptNotice = { sessionId, promptId: hostId };
+const promptNotice = { sessionId: storeSessionId, promptId: hostId };
 
 /**
  * The hook's report of one call at a permission prompt, or of the host's notification, which names no tool and no agent.
@@ -171,7 +173,7 @@ export const promptOpenedBodySchema = z.union([
 ]);
 
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
-export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
+export const promptEndedBodySchema = z.strictObject({ sessionId: storeSessionId, agentId: hostId.nullable() });
 
 export const emptyBodySchema = z.strictObject({});
 

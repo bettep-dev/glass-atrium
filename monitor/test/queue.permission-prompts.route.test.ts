@@ -55,7 +55,8 @@ afterEach(() => {
 
 after(async () => {
   await app.close();
-  await getPrisma().auditLog.deleteMany({ where: { targetTable: AUDITED_RESOURCE, eventTs: { gte: suiteStart } } });
+  await getPrisma().auditLog.deleteMany({ where: { targetTable: { in: [AUDITED_RESOURCE, "queue-session"] }, eventTs: { gte: suiteStart } } });
+  await getPrisma().queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await disconnectPrisma();
 });
 
@@ -134,6 +135,40 @@ describe("an ended report", () => {
     await post(OPENED, buildOpened(sessionId, { agent: SUBAGENT }));
     const response = await post(ENDED, { sessionId, agentId: "af14a59d1ae488b88" });
     assert.deepEqual([response.statusCode, response.json(), findReports(sessionId).length], [200, { reportId: null }, 1]);
+  });
+});
+
+describe("a session id in another letter case names the same session", () => {
+  test("a call reported under it joins the agent's report, and one end clears it, whichever spelling either came in", async () => {
+    const sessionId = createSessionId();
+    await post(OPENED, buildOpened(sessionId.toUpperCase()));
+    await post(OPENED, buildOpened(sessionId));
+    const opened = findReports(sessionId).map((report) => report.calls.length);
+
+    const ended = await post(ENDED, { sessionId: sessionId.toUpperCase(), agentId: null });
+
+    assert.deepEqual([opened, typeof ended.json().reportId, permissionPrompts.findAll().length], [[2], "string", 0]);
+  });
+
+  test("the host's notice under it adds nothing to a turn already reported", async () => {
+    const sessionId = createSessionId();
+    await post(OPENED, buildOpened(sessionId));
+
+    const noticed = await post(OPENED, { sessionId: sessionId.toUpperCase(), promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44" });
+
+    assert.deepEqual([noticed.json(), permissionPrompts.findAll().length], [{ reportId: null }, 1]);
+  });
+
+  test("the session's end under it clears its report", async () => {
+    const sessionId = createSessionId();
+    await getPrisma().queueSession.create({
+      data: { sessionId, pid: 712_345, isConfigDirSet: false, profileLabel: "default", cwd: "/srv/shop", processStartTime: "Mon Nov  9 08:01:12 2026", state: "live", lastSeenAt: new Date() },
+    });
+    await post(OPENED, buildOpened(sessionId));
+
+    const ended = await post("/api/queue/sessions/deregister", { sessionId: sessionId.toUpperCase() });
+
+    assert.deepEqual([ended.statusCode, ended.json().isEnded, findReports(sessionId).length], [200, true, 0]);
   });
 });
 
