@@ -1947,12 +1947,13 @@ _log_aa_state_row() {
 
 # §28 keyed-pattern leg: the cycle reports in a row without a keyed pattern at which the doctor
 # warns. Only a pattern with a metric key reaches the generator, and the report's
-# `patterns_processed` counts exactly those. 42 is the shortest span in which a new install can
-# write one: the occurrence floor reads 28 covered baseline days, then a detection and a
-# confirmation week (hooks/_outcome_signal.py BASELINE.MIN_COVERED + 2 × PAIR_WINDOW), one cycle a
-# day. A shorter run is empty by design there, so it is a note. Env-overridable so an operator can
-# move it and a test can pin either side of the boundary.
-NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-42}"
+# `patterns_processed` counts exactly those. A new install's reports are empty by design until the
+# occurrence floor covers its baseline (hooks/_outcome_signal.py BASELINE.MIN_COVERED and
+# PAIR_WINDOW, up to the last UTC midnight) and one night more, since a nightly run reads the
+# patterns before its aggregator writes them. The count is never below the first report that can hold
+# one; test/doctor-canary-trial.bats derives that report from the floor. Env-overridable so an
+# operator can move it and a test can pin either side of the boundary.
+NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-45}"
 
 # §28 keyed-pattern leg ($1 = the daemon-reports dir): one row on how many cycle reports in a row,
 # from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. Under the

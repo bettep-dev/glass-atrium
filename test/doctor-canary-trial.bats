@@ -544,16 +544,55 @@ cycle_reports() {
   assert_canary_term 0
 }
 
-@test "the doctor's own count is 42 cycle reports in a row: 41 warn nothing, the 42nd warns" {
-  cycle_reports 1 41 0
+# The number of a new install's first cycle report that can hold a keyed pattern, the latest over every
+# UTC hour of its first spawn and of its nightly cycle: the first night the floor covers its baseline,
+# plus one, since a nightly run reads the patterns before its aggregator writes them.
+first_report_with_a_possible_pattern() {
+  python3 -B - "${GA}/hooks" <<'PY'
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, sys.argv[1])
+import _outcome_signal as floor_rules
+
+
+def is_covered(first_spawn, now):
+    floor = floor_rules.get_floor_verdict(
+        [], floor_rules.METRIC_BUDGET_OVERAGE, floor_rules.get_pair_windows(now), first_spawn, now
+    )
+    return floor.cause != floor_rules.FLOOR_CAUSE_BASELINE_COVERAGE
+
+
+def get_report_number(first_spawn, cycle_hour):
+    now = first_spawn.replace(hour=cycle_hour, minute=0)
+    if now < first_spawn:
+        now += timedelta(days=1)
+    number = 1
+    while not is_covered(first_spawn, now):
+        now += timedelta(days=1)
+        number += 1
+    return number + 1
+
+
+day = datetime(2026, 10, 1, minute=30, tzinfo=timezone.utc)
+print(max(get_report_number(day.replace(hour=h), c) for h in range(24) for c in range(24)))
+PY
+}
+
+@test "the doctor's own count never warns on a report a new install must leave empty, and warns once the run reaches it" {
+  unset NO_KEYED_PATTERN_WARN_CYCLES
+  local first limit
+  first="$(first_report_with_a_possible_pattern)"
+  cycle_reports 1 "$((first - 1))" 0
   run_doctor_sandbox
-  assert_output_has "note : no keyed pattern in the 41 cycle report(s) on record (2026-10-01 to 2026-11-10) — the doctor warns at 42 in a row" || return 1
+  assert_output_has "note : no keyed pattern in the $((first - 1)) cycle report(s) on record" || return 1
   assert_output_lacks "warn : no keyed pattern" || return 1
   assert_canary_term 0 || return 1
 
-  cycle_reports 42 42 0
+  limit="$(printf '%s\n' "${output}" | sed -n 's/.*the doctor warns at \([0-9][0-9]*\) in a row.*/\1/p')"
+  cycle_reports "${first}" "${limit}" 0
   run_doctor_sandbox
-  assert_output_has "warn : no keyed pattern in 42 cycle report(s) in a row (2026-10-01 to 2026-11-11, patterns_processed 0 in each) — " || return 1
+  assert_output_has "warn : no keyed pattern in ${limit} cycle report(s) in a row" || return 1
   assert_canary_term 1
 }
 
