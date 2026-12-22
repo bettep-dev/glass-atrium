@@ -483,6 +483,8 @@ warn_scope_advisories() {
 # sources it: this function is run in a command substitution, and the caller needs the lib too).
 get_monitor_docs_url() {
   local port
+  # bash 3.2 fires the inherited fail-open trap on the `return 1` in the $( ) → exit 0 would mask the refusal
+  trap - ERR
   if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
     # An override in neither accepted shape (lib/hook-utils.sh) resolves to nothing, never to the
     # live port.
