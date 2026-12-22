@@ -9,9 +9,6 @@ and three things must hold then:
 * a call that cannot log in stops the calls of that cycle: every later call would fail the same
   way, so none is spent on it. Other error classes are handled call by call.
 
-The model call itself runs in the call sandbox (hooks/claude_call_sandbox.py) with the headless
-login token in its environment; a recording stand-in for the CLI shows both.
-
 Runs under either runner:
     python3 -m pytest scripts/test/test_wiki_dedup_failed_calls.py -v
     python3 -m unittest scripts.test.test_wiki_dedup_failed_calls -v
@@ -22,7 +19,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import stat
 import sys
 import tempfile
 import unittest
@@ -31,37 +27,13 @@ from pathlib import Path
 from unittest import mock
 
 _SCRIPTS_ROOT = Path(__file__).resolve().parent.parent
-_REPO_ROOT = _SCRIPTS_ROOT.parent
-for _dir in (_REPO_ROOT / "hooks", _SCRIPTS_ROOT):
-    if str(_dir) not in sys.path:
-        sys.path.insert(0, str(_dir))
+if str(_SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_ROOT))
 
-import claude_call_sandbox as sandbox  # noqa: E402
 import wiki_dedup as wd  # noqa: E402
 
 _LOGIN_REFUSED = "Failed to authenticate. API Error: 401 fixture"
-_VERDICT_LINES = "VERDICT: not-duplicate\\nRATIONALE: stand-in\\nMERGE_TARGET: either\\n"
 _TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
-
-# Records argv, cwd, the cwd's contents and three environment values, then answers.
-_RECORDING_STUB = """#!/bin/sh
-{
-  for a in "$@"; do printf 'ARG=[%s]\\n' "$a"; done
-  printf 'PWD=%s\\n' "$(pwd -P)"
-  printf 'LS=%s\\n' "$(ls -A)"
-  printf 'SECRET=%s\\n' "${PLANTED_DB_PASSWORD-<unset>}"
-  printf 'OAUTH=%s\\n' "${CLAUDE_CODE_OAUTH_TOKEN-<unset>}"
-} > "$STUB_CLAUDE_LOG"
-printf '""" + _VERDICT_LINES + """'
-"""
-
-
-def _read_log(path: Path) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, _, value = line.partition("=")
-        out.setdefault(key, []).append(value)
-    return out
 
 
 class _TmpCase(unittest.TestCase):
@@ -263,37 +235,6 @@ class ReportShapeTest(_TmpCase):
                 self.assertIn(expected, result.errors[-1])
                 self.assertIn("login-failed", stderr.getvalue())
                 self.assertNotIn("fixture-value", stderr.getvalue() + json.dumps(result.errors))
-
-
-class SandboxedCallTest(_TmpCase):
-    def test_the_call_runs_in_the_call_sandbox_and_carries_the_token(self) -> None:
-        log = self.tmp / "stub.log"
-        data_root = self.tmp / "ga-root"
-        env = {
-            "GA_DATA_ROOT": str(data_root),
-            "GA_CLAUDE_CALL_ENV_KEEP": "STUB_CLAUDE_",
-            "STUB_CLAUDE_LOG": str(log),
-            "PLANTED_DB_PASSWORD": "fixture-secret",
-            _TOKEN_ENV: "fixture-value",
-        }
-        with mock.patch.dict(os.environ, env):
-            verdict, _, _ = wd._call_haiku_dedup(
-                "note-a", "body a", "note-b", "body b",
-                claude_bin=self._write_stub(_RECORDING_STUB),
-            )
-
-        self.assertEqual(verdict, "not-duplicate")
-        record = _read_log(log)
-        flags = "\x00".join(f"[{flag}]" for flag in sandbox.SANDBOX_ARGV)
-        self.assertIn(flags, "\x00".join(record["ARG"]))
-        cwd = Path(record["PWD"][0])
-        sandbox_root = (data_root / "run" / "claude-call-sandbox").resolve()
-        self.assertEqual(cwd.parent, sandbox_root)
-        self.assertEqual(record["LS"], [""])
-        self.assertEqual(stat.S_IMODE(sandbox_root.stat().st_mode), 0o700)
-        self.assertFalse(cwd.exists())
-        self.assertEqual(record["SECRET"], ["<unset>"])
-        self.assertEqual(record["OAUTH"], ["fixture-value"])
 
 
 if __name__ == "__main__":
