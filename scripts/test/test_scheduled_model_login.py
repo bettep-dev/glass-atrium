@@ -16,6 +16,9 @@ decides the question by rule, over what ships:
   loaders. With the loader that exports nothing it must also pass the token on with the helper's
   run wrapper, and wrap every model call it makes itself.
 
+scripts/test/scheduled-model-login.bats runs this file in the bats job as well, because a change
+to a shell script alone does not start the Python job.
+
 Runs under either runner:
     python3 -m pytest scripts/test/test_scheduled_model_login.py -v
     python3 -m unittest scripts.test.test_scheduled_model_login -v
