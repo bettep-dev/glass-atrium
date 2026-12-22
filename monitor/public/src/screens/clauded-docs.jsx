@@ -3770,6 +3770,7 @@ function parseInlineStyleCD(cssText) {
 // A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
 // gives the container no sibling.
 // Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
+// Text is passed on with its trailing blanks: the last one can end an unclosed string or belong to an escape.
 const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
 const VERBATIM_AT_RULES_CD = new Set(["@keyframes", "@font-face", "@counter-style", "@font-feature-values", "@font-palette-values"]);
 const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
@@ -3777,8 +3778,8 @@ const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
 function scopeCssRulesCD(cssSource, scopeClass) {
 	if (!cssSource || typeof cssSource !== "string") return "";
 	if (!scopeClass) return cssSource;
-	// CSS reads CR, CRLF and FF as one line feed; a line feed ends an unclosed string
-	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n"), `.${scopeClass}`);
+	// CSS reads CR, CRLF and FF as one line feed, which ends an unclosed string, and NUL as a name character
+	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n").replaceAll("\0", "\ufffd"), `.${scopeClass}`);
 }
 
 // A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
@@ -3786,12 +3787,13 @@ function scopeCssListCD(src, scopeSel) {
 	const out = [];
 	let i = 0;
 	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
+		const start = skipCssBlankCD(src, i);
+		if (start > i || src[i] === "}" || src[i] === ";") {
+			i = Math.max(start, i + 1);
 			continue;
 		}
 		const stop = findCssStopCD(src, i);
-		const prelude = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const prelude = emptyCssCommentsCD(src.slice(i, stop));
 		if (src[stop] !== "{") {
 			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
 			i = stop + 1;
@@ -3819,18 +3821,19 @@ function cleanCssBlockCD(src) {
 	const out = [];
 	let i = 0;
 	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
+		const start = skipCssBlankCD(src, i);
+		if (start > i || src[i] === "}" || src[i] === ";") {
+			i = Math.max(start, i + 1);
 			continue;
 		}
 		let stop = findCssStopCD(src, i);
-		const head = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const head = emptyCssCommentsCD(src.slice(i, stop));
 		// a custom property may hold a block as its value: one declaration, up to its ';'
-		if (src[stop] === "{" && /^--[^\s:]*\s*:/.test(head)) {
+		if (src[stop] === "{" && isCssCustomPropertyCD(head)) {
 			while (stop < src.length && src[stop] !== ";") stop = scanCssValueCD(src, stop).end;
 		}
 		if (src[stop] !== "{") {
-			if (head !== "" && !head.startsWith("@")) out.push(`${stripCssCommentsCD(src.slice(i, stop)).trim()};`);
+			if (!head.startsWith("@")) out.push(`${emptyCssCommentsCD(src.slice(i, stop))};`);
 			i = stop + 1;
 			continue;
 		}
@@ -3848,11 +3851,27 @@ function cleanCssBlockCD(src) {
 	return out.join(" ");
 }
 
+// True when the text up to its first ':' is one custom property name. '--x.y:hover' is a selector, and so is a lone '--'.
+function isCssCustomPropertyCD(head) {
+	const name = readCssNameCD(head, 0);
+	return name.text.length > 2 && name.text.startsWith("--") && head[skipCssBlankCD(head, name.end)] === ":";
+}
+
 // Index of the first top-level '{', ';' or '}' at or after i, or the length.
 function findCssStopCD(src, i) {
 	let j = i;
 	while (j < src.length && src[j] !== "{" && src[j] !== ";" && src[j] !== "}") j = scanCssValueCD(src, j).end;
 	return j;
+}
+
+// CSS blanks are the space, the tab and the line feed; every other Unicode space is a name character
+const CSS_BLANK_CD = /[ \t\n]/;
+
+// Index past the blanks and the closed comments that start at i.
+function skipCssBlankCD(src, i) {
+	const blank = /(?:[ \t\n]+|\/\*[^]*?\*\/)*/y;
+	blank.lastIndex = i;
+	return i + blank.exec(src)[0].length;
 }
 
 const isCssNameCharCD = (ch) => ch !== undefined && (/[\w-]/.test(ch) || ch > "\x7f");
@@ -3879,7 +3898,7 @@ function readCssNameCD(src, i) {
 				const code = Number.parseInt(hex[0], 16);
 				text += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
 				j += 1 + hex[0].length;
-				if (/\s/.test(src[j] || "")) j++;
+				if (CSS_BLANK_CD.test(src[j] || "")) j++;
 			} else {
 				const escaped = String.fromCodePoint(src.codePointAt(j + 1));
 				text += escaped;
@@ -3906,13 +3925,16 @@ function scanCssValueCD(src, i) {
 		if (ch === "/" && src[j + 1] === "*") {
 			const end = src.indexOf("*/", j + 2);
 			j = end < 0 ? len : end + 2;
+		} else if (src.startsWith("<!--", j)) {
+			// one token: its dashes start no name, so a url( right after it is a url()
+			j += 4;
 		} else if (ch === '"' || ch === "'") {
 			j = skipCssStringCD(src, j);
 		} else if ((ch === "#" && (isCssNameCharCD(src[j + 1]) || isCssEscapeCD(src, j + 1))) || (ch === "@" && isCssIdentStartCD(src, j + 1))) {
 			j = readCssNameCD(src, j + 1).end;
 		} else if (/^[+-]?(\d|\.\d)/.test(src.slice(j, j + 3))) {
 			// a number takes its unit with it, so '1url(' is a dimension and a bracket, never a url()
-			const number = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
+			const number = /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
 			j = readCssNameCD(src, j + number[0].length).end;
 		} else if (isCssIdentStartCD(src, j)) {
 			const name = readCssNameCD(src, j);
@@ -3947,7 +3969,11 @@ function skipCssStringCD(src, i) {
 }
 
 // True when the 'url(' whose '(' is at i takes its address bare: a quote after it makes it an ordinary function.
-const isCssBareUrlCD = (src, i) => !/^\s*["']/.test(src.slice(i + 1, i + 256));
+function isCssBareUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && CSS_BLANK_CD.test(src[j])) j++;
+	return src[j] !== '"' && src[j] !== "'";
+}
 
 // Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
 function skipCssUrlCD(src, i) {
@@ -3956,12 +3982,13 @@ function skipCssUrlCD(src, i) {
 	return Math.min(j + 1, src.length);
 }
 
-function stripCssCommentsCD(text) {
+// Each comment → an empty one: it still keeps the tokens on its two sides apart.
+function emptyCssCommentsCD(text) {
 	const out = [];
 	let i = 0;
 	while (i < text.length) {
 		const next = scanCssValueCD(text, i).end;
-		if (!(text[i] === "/" && text[i + 1] === "*")) out.push(text.slice(i, next));
+		out.push(text.startsWith("/*", i) ? "/**/" : text.slice(i, next));
 		i = next;
 	}
 	return out.join("");
@@ -3988,7 +4015,7 @@ function splitCssListCD(text) {
 		i = next;
 	}
 	parts.push(text.slice(start));
-	return parts.map((part) => part.trim()).filter((part) => part !== "");
+	return parts.map((part) => part.slice(skipCssBlankCD(part, 0))).filter((part) => part !== "");
 }
 
 // Single selector → apply the scope prefix.
@@ -3997,11 +4024,10 @@ function splitCssListCD(text) {
 //   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
 //   - 'body + p' / '~ p' → '' (dropped)
 function prefixSelectorCD(sel, scopeSel) {
-	const trimmed = (sel || "").trim();
-	const root = /^(body|html|:root)(?=\s|$)/i.exec(trimmed);
-	const rest = root ? trimmed.slice(root[0].length) : ` ${trimmed}`;
+	const root = /^(body|html|:root)(?=[ \t\n]|\/\*|$)/i.exec(sel);
+	const rest = root ? sel.slice(root[0].length) : ` ${sel}`;
 	// '+ x' and '~ x' at the container are its siblings, outside the document
-	return !trimmed || /^\s*[+~]/.test(rest) ? "" : scopeSel + rest;
+	return /[+~]/.test(rest[skipCssBlankCD(rest, 0)] || "") ? "" : scopeSel + rest;
 }
 
 // Self-test — prints results to the console when window.__claudedDocsTest=true.

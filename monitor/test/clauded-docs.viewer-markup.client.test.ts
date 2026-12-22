@@ -41,6 +41,7 @@ type Rendered = { className: string; style: unknown; children: unknown[] } | nul
 type Viewer = {
   renderMarkdownCD: (body: string, scope: string, title: string) => Rendered;
   htmlToReactCD: (body: string, scope: string) => Rendered;
+  scopeCssRulesCD: (source: string, scope: string) => string;
 };
 
 const shippedUi = (await loadScreenModule(resolve(__dirname, "../public/src/ui.jsx"))).UI as Record<string, unknown>;
@@ -151,6 +152,10 @@ const overlays = [
     html: "<body><style>p { :not(&) { display: none !important; } }</style><p>Body text.</p></body>",
   },
   {
+    name: "the same rule inside a nested rule whose selector starts like a custom property",
+    html: "<body><style>p { --x.y:hover, & { :not(&) { display: none !important; } } }</style><p>Body text.</p></body>",
+  },
+  {
     name: "a scope rule rooted at the page's own chrome",
     html: "<body><style>@scope (#chrome) { :scope { display: none !important; } } p { @scope (#rail) { :scope { display: none !important; } } }</style><p>Body text.</p></body>",
   },
@@ -200,6 +205,62 @@ describe("a document's styles paint only inside the viewer's body cell, never ov
         await page.close();
       }
     });
+  }
+});
+
+// pieces of CSS whose joins decide where a string, a url(), a name or a block ends
+const CSS_PIECES = {
+  lead: ["", " ", "a: ", "--x: ", "--x.a", "--x", "--", "a", ":not(&), a", "@media all ", "@layer a;"],
+  joint: ["", "1", "1.", ".5", "1e+", "-", "<!--", "-->", "#", "@", "/", "\\", "\\ ", "/* c */", "\u00a0"],
+  name: ["", "url(", "URL(", "ur/* c */l(", "u\\72l(", "\\75 r\\6c (", "\\75 r\\6c\u00a0(", "x(", ":hover, "],
+  gap: ["", " ", "\n", "\t", "\u00a0", "\u2003", " ".repeat(300), "/* c */", "x"],
+  tail: ['"', "'", "(", ")", "{", "}", ";", ",", "\n", " ", "a: ", " ) ", '" ', "* { color: red }", "} * { color: red }", ":not(&) { color: red }"],
+  end: [" }", ") }", '" }', '") }', '" ) }', "' }", "} }"],
+};
+
+// Lehmer generator: the same sources on every run
+function getCssSources(count: number): string[] {
+  let state = 20011;
+  const next = (below: number): number => {
+    state = (state * 48271) % 2147483647;
+    return state % below;
+  };
+  const pick = (pieces: string[]): string => pieces[next(pieces.length)] ?? "";
+  const { lead, joint, name, gap, tail, end } = CSS_PIECES;
+  return Array.from({ length: count }, () => {
+    const tails = Array.from({ length: next(8) + 1 }, () => pick(tail)).join("");
+    return `p { ${pick(lead)}${pick(joint)}${pick(name)}${pick(gap)}${tails}${pick(end)}`;
+  });
+}
+
+test("the browser reads every rule of a scoped sheet under the container's class, whatever the source", async () => {
+  const viewer = await loadViewer(createReactStub());
+  const sheets = getCssSources(20000).map((source) => ({ source, scoped: viewer.scopeCssRulesCD(source, SCOPE) }));
+  const page = await browser.newPage();
+  try {
+    await setViewerPage(page, "", `<div class="${SCOPE}"><p>Body text.</p></div>`);
+    // string form → the page runs it as written (no transpiler helpers it lacks)
+    const read = (await page.evaluate(`((sheets) => {
+      const chrome = document.getElementById("chrome");
+      const plain = getComputedStyle(chrome).color;
+      const isScoped = (rule) => rule instanceof CSSStyleRule
+        ? rule.selectorText.startsWith(".${SCOPE}")
+        : rule instanceof CSSLayerStatementRule || ((rule instanceof CSSMediaRule || rule instanceof CSSLayerBlockRule) && [...rule.cssRules].every(isScoped));
+      let ruleCount = 0;
+      const escaped = [];
+      for (const { source, scoped } of sheets) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(scoped);
+        document.adoptedStyleSheets = [sheet];
+        ruleCount += sheet.cssRules.length;
+        if (![...sheet.cssRules].every(isScoped) || getComputedStyle(chrome).color !== plain) escaped.push({ source, scoped });
+      }
+      return { ruleCount, escaped };
+    })(${JSON.stringify(sheets)})`)) as { ruleCount: number; escaped: unknown[] };
+    assert.deepEqual(read.escaped.slice(0, 5), [], `${read.escaped.length} sheets hold a rule for the page around the document`);
+    assert.ok(read.ruleCount > sheets.length / 4, `the sources give the browser rules to read (${read.ruleCount})`);
+  } finally {
+    await page.close();
   }
 });
 

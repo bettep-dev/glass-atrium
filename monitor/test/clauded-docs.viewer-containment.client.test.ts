@@ -70,8 +70,8 @@ const scope = async (css: string): Promise<string> => {
   const screen = await loadScreenModule(DOCS_SRC, getScreenGlobals());
   return (screen.scopeCssRulesCD as (source: string, scopeClass: string) => string)(css, "S");
 };
-// one space between tokens, and no ';' after a block's last declaration
-const flat = (css: string): string => css.replace(/\s+/g, " ").replace(/; }/g, " }").trim();
+// one space for each run of CSS blanks, and no ';' after a block's last declaration
+const flat = (css: string): string => css.replace(/[ \t\n]+/g, " ").replace(/ ?; }/g, " }").trim();
 
 const SCOPED_ROWS = [
   { name: "the body and a plain selector list", css: "body { margin: 0 } p, h1 > a { color: red }", out: ".S { margin: 0 } .S p, .S h1 > a { color: red }" },
@@ -86,6 +86,15 @@ const SCOPED_ROWS = [
   { name: "a url() whose name is written with an escape", css: "p { background: u\\72l(a{b); } * { display: none } ) }", out: ".S p { background: u\\72l(a{b) } .S * { display: none }" },
   // a dimension and a bracket: the bracket holds the brace and all up to its ')', so this is one rule
   { name: "a number's unit that spells url is no url()", css: "p { width: 1url({ } q { r: s } ) }", out: ".S p { width: 1url({ } q { r: s } ) }" },
+  // where a token ends: each source below holds a rule for every element inside a value, or beside one, as the browser reads it
+  { name: "a comment between two names keeps them two", css: "p { a: ur/* c */l({) } * { b: c } ) }", out: ".S p { a: ur/**/l({) } * { b: c } ) }" },
+  { name: "a dot with no digit after it is no part of the number", css: "p { a: 1.url({); } * { b: c }", out: ".S p { a: 1.url({) } .S * { b: c }" },
+  { name: "a no-break space before the quote leaves a url() bare", css: 'p { a: url(\u00a0"{); } * { b: c }', out: '.S p { a: url(\u00a0"{) } .S * { b: c }' },
+  { name: "a no-break space after an escape belongs to the name", css: 'p { a: \\75 r\\6c\u00a0(x " ) " ) } * { b: c }', out: '.S p { a: \\75 r\\6c\u00a0(x " ) " ) } .S * { b: c }' },
+  { name: "a quote after a long run of blanks makes url() a function", css: `p { a: url(${" ".repeat(300)}" ) " ) } * { b: c }`, out: '.S p { a: url( " ) " ) } .S * { b: c }' },
+  { name: "a url() right after an html comment opener", css: "p { a: <!--url({); } * { b: c }", out: ".S p { a: <!--url({) } .S * { b: c }" },
+  { name: "the line feed that ends an unclosed string stays before the ';'", css: 'p { a: "\n; b: "} * { c: d } "; }', out: '.S p { a: " ; b: "} * { c: d } " }' },
+  { name: "the blank an escape holds stays before the ';'", css: "p { :not(&), w\\ ; .x { a: b } }", out: ".S p { :not(&), w\\ ; .x { a: b } }" },
   // at-rules: a rule list is scoped, the listed declaration-only rules pass, a layer order statement passes
   { name: "the rules inside a layer, and a layer order statement", css: "@layer base, doc; @layer doc { p { a: b } }", out: "@layer base, doc; @layer doc { .S p { a: b } }" },
   { name: "a vendor-prefixed keyframes rule", css: "@-webkit-keyframes spin { to { opacity: 1 } }", out: "@-webkit-keyframes spin { to { opacity: 1 } }" },
@@ -99,7 +108,12 @@ const SCOPED_ROWS = [
   { name: "a nested rule that uses the parent anywhere but at its start", css: "p { :not(&) { display: none } html:has(&) #chrome { e: f } c: d }", out: ".S p { c: d }" },
   { name: "a scope rule inside a rule", css: "p { @scope (#chrome) { :scope { display: none } } c: d }", out: ".S p { c: d }" },
   { name: "a custom property that holds a block", css: "p { --x: { a: b }; c: d }", out: ".S p { --x: { a: b }; c: d }" },
+  { name: "a custom property spelled with an escape, a blank before its colon", css: "p { \\2d-x : { a: b }; c: d }", out: ".S p { \\2d-x : { a: b }; c: d }" },
+  { name: "a nested rule on a dashed type name is cleaned like any other", css: "p { --x.y:hover { :not(&) { a: b } c: d } }", out: ".S p { --x.y:hover { c: d } }" },
+  { name: "two dashes alone name no custom property", css: "p { --:hover, :not(&) { a: b } }", out: ".S p { --:hover { a: b } }" },
   { name: "a sibling of the container", css: "body + div { a: b } ~ p { c: d } body > p { e: f }", out: ".S > p { e: f }" },
+  { name: "a sibling of the container behind a comment", css: "body /* c */ + div { a: b } p, /* c */ ~ q { c: d }", out: ".S p { c: d }" },
+  { name: "a comment before a rule, a nested rule and a listed selector", css: "/* c */ body/* c */ { /* c */ &:hover, /* c */ &.x { a: b } }", out: ".S/**/ { &:hover, &.x { a: b } }" },
   // what the scanner cannot close, or cannot read as a rule, is dropped
   { name: "a rule whose block never closes", css: ".shell { display: none", out: "" },
   { name: "a media query whose block never closes", css: "@media all { .shell { display: none }", out: "" },
