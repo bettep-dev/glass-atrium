@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { getMarkedCall, getSegmentsText } from "../src/server/queue/call-marks.js";
-import { type HeldCall, HeldCallRepository } from "../src/server/queue/held-calls.js";
-import { buildOpenCallView } from "../src/server/queue/owner-views.js";
+import { HELD_CALL_LIMIT, type HeldCall, HeldCallRepository } from "../src/server/queue/held-calls.js";
+import { CALL_VIEW_LIMIT, buildOpenCallView } from "../src/server/queue/owner-views.js";
 import type { TextFinding } from "../src/server/queue/prompt-target.js";
 
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeated: string[] }> } = JSON.parse(readFileSync(new URL("./fixtures/held-call-views.json", import.meta.url), "utf8"));
@@ -65,6 +65,13 @@ describe("a call that is whole", () => {
     { name: "a scan that could not run", finding: "scan_unavailable", denyOnly: ["scan_unavailable"] },
     { name: "a call inside an agent", fields: { agent_id: "a0bb1d717c379c9b5" }, denyOnly: ["agent"] },
     { name: "a notebook edit", fields: { tool_name: "NotebookEdit", tool_input: { notebook_path: "/srv/shop/a.ipynb", new_source: "1" } }, denyOnly: ["notebook_edit"] },
+    { name: "a write", fields: { tool_name: "Write", tool_input: { file_path: "/srv/shop/a.ts", content: "export {};" } }, denyOnly: [] },
+    { name: "an edit", fields: { tool_name: "Edit", tool_input: { file_path: "/srv/shop/a.ts", old_string: "a", new_string: "b" } }, denyOnly: [] },
+    { name: "a tool that is neither shell, write nor edit", fields: { tool_name: "WebFetch", tool_input: { url: "https://example.com" } }, denyOnly: ["other_tool"] },
+    { name: "a tool name with a space behind it", fields: { tool_name: "Bash " }, denyOnly: ["other_tool"] },
+    { name: "a tool name in another letter case", fields: { tool_name: "bash" }, denyOnly: ["other_tool"] },
+    { name: "a tool name that is a list", fields: { tool_name: ["Bash"] }, denyOnly: ["other_tool"] },
+    { name: "a tool name that is no string", fields: { tool_name: null }, denyOnly: ["other_tool"] },
     { name: "several at once", fields: { agent_id: "a0bb1d717c379c9b5", tool_name: "NotebookEdit" }, finding: "secret_shape", denyOnly: ["secret_shape", "agent", "notebook_edit"] },
   ];
   for (const row of rows) {
@@ -75,6 +82,41 @@ describe("a call that is whole", () => {
       assert.deepEqual([view.answers, view.denyOnly], [row.denyOnly.length === 0 ? ["deny", "allow"] : ["deny"], row.denyOnly]);
     });
   }
+
+  test("a call in as many pieces as the view shows is shown; one piece more leaves the deny alone and no text, unscanned", async () => {
+    // the pieces around the digits: the host's four fields and their names, the list and its name
+    const around = 4 * 3 + 2;
+    const scanned: string[][] = [];
+    const [largest, tooLarge] = [0, 1].map((extra) => holdCall(buildEvent({ tool_input: { digits: Array.from({ length: CALL_VIEW_LIMIT.PIECES - around + extra }, () => 1) } })));
+    assert.ok(largest && tooLarge);
+
+    const views = await Promise.all([largest, tooLarge].map((call) => buildOpenCallView(call, { scan: async (texts) => (scanned.push([...texts]), "clean"), closeCounts: { newer_call: 2 } })));
+
+    assert.deepEqual([views[0]?.state, scanned.length], ["held", 1]);
+    assert.deepEqual(views[1], {
+      state: "too_large",
+      id: tooLarge.id,
+      session: { id: SESSION_ID, isProven: false },
+      agentIdTail: null,
+      closeCounts: { newer_call: 2 },
+      digest: tooLarge.digest,
+      openedAt: tooLarge.openedAt.toISOString(),
+      answers: ["deny"],
+      denyOnly: ["too_large"],
+      pieceCount: CALL_VIEW_LIMIT.PIECES + 1,
+    });
+  });
+
+  test("a call at the store's size limit whose pieces are single digits has a view of a few hundred bytes", async () => {
+    const digits = `[${"1,".repeat((HELD_CALL_LIMIT.CALL_BYTES - 1024) / 2)}1]`;
+    const event = buildEvent({ agent_id: "a0bb1d717c379c9b5", tool_input: { digits: 0 } }).toString().replace('"digits":0', `"digits":${digits}`);
+
+    const view = await getView(holdCall(Buffer.from(event)));
+
+    assert.ok(view.state === "too_large");
+    assert.deepEqual(view.denyOnly, ["too_large", "agent"]);
+    assert.ok(JSON.stringify(view).length < 1024);
+  });
 
   test("the view never adds an answer the store's record does not hold", async () => {
     const view = await getView({ ...holdCall(buildEvent()), answers: [] });

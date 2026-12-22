@@ -41,6 +41,13 @@ export const SESSION_ID_PREFIX_LENGTH = 8;
 const AGENT_ID_TAIL_LENGTH = 8;
 const PLAN_SUMMARY = "wants a plan approved";
 const NOTEBOOK_TOOL = "NotebookEdit";
+/** The shell, write and edit tools, the only ones whose call may keep the allow. */
+const ALLOWABLE_TOOLS: ReadonlySet<string> = new Set(["Bash", "Write", "Edit"]);
+/**
+ * PIECES: fields plus the pieces of their names and texts; past it no text of the call is shown.
+ * Measured: 64 KiB of source code are about 6,000 pieces · a view at the limit about 4 MiB of JSON · a list of digits at the store's size limit ten times that.
+ */
+export const CALL_VIEW_LIMIT = { PIECES: 50_000 } as const;
 // ponytail: refusals past this cap in one page's time span are cut (isRefusalListCut) → upgrade: their own cursor
 const REFUSAL_PAGE_MAX = 100;
 // The relay refusals the relay module decided: only those audit rows carry a reason
@@ -185,11 +192,13 @@ export interface ScanApprovalLines {
 }
 
 /**
- * Why a call that is shown whole gets the deny alone.
- * - repeated_name: the tool input gives a name twice, every value of it flagged in the view
+ * Why a call gets the deny alone.
+ * - repeated_name: the tool input gives a name twice, every value of it flagged where the call is shown
  * - too_long · secret_shape · scan_unavailable: prompt-target.ts → TextFinding
+ * - too_large: past CALL_VIEW_LIMIT, so its text is neither shown nor scanned
+ * - other_tool: neither the shell, write or edit tool nor a notebook edit, a tool name that is no string included
  */
-export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "agent" | "notebook_edit";
+export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "too_large" | "agent" | "notebook_edit" | "other_tool";
 
 interface CallViewFacts {
   id: string;
@@ -202,21 +211,36 @@ interface CallViewFacts {
 }
 
 /** A claim of a local process, built from the bytes it sent and nothing else. */
-export interface HeldCallView extends CallViewFacts {
-  state: "held";
+interface OpenCallFacts extends CallViewFacts {
   /** A press names the call by `id` and this. */
   digest: string;
   openedAt: string;
-  /** What the call leaves possible, never more than the store's record; whether the owner's settings permit it is not asked here. */
+  /**
+   * What the call's own bytes leave possible, never more than the store's record; `allow` here is no permission yet.
+   * Not judged here, each of them deny only: a call in a background session · a host version without a fitting mark · a recorded change to the harness files.
+   * The owner's settings are not asked either.
+   */
   answers: HeldCallAnswer[];
   denyOnly: DenyOnlyReason[];
+}
+
+export interface HeldCallView extends OpenCallFacts {
+  state: "held";
   call: MarkedCall;
+}
+
+/** A whole call in more pieces than CALL_VIEW_LIMIT → none of its text, as a part would look like the whole. */
+export interface TooLargeCallView extends OpenCallFacts {
+  state: "too_large";
+  pieceCount: number;
 }
 
 /** Its bytes are not one whole call or not the digested ones → no text and no answers. */
 export interface UnreadableCallView extends CallViewFacts {
   state: "unreadable";
 }
+
+type OpenCallView = HeldCallView | TooLargeCallView | UnreadableCallView;
 
 export interface ClosedCallView extends CallViewFacts {
   state: "closed";
@@ -436,7 +460,7 @@ export async function getScanApprovalLinesOrThrow(id: number): Promise<ScanAppro
  * The view of exactly this call, never of the one that replaced it.
  * @throws QueueRequestError 404 `unknown_held_call` — no call had this id, or it closed too long ago to be told
  */
-export async function getCallViewOrThrow(id: string, scannerPath: string): Promise<HeldCallView | UnreadableCallView | ClosedCallView> {
+export async function getCallViewOrThrow(id: string, scannerPath: string): Promise<OpenCallView | ClosedCallView> {
   const call = heldCalls.find(id);
   if (call !== null) {
     const scan = (texts: readonly string[]) => getTextFinding(texts, scannerPath);
@@ -453,29 +477,43 @@ export async function getCallViewOrThrow(id: string, scannerPath: string): Promi
 export async function buildOpenCallView(
   call: HeldCall,
   { scan, closeCounts }: { scan: (texts: readonly string[]) => Promise<TextFinding>; closeCounts: CloseCounts },
-): Promise<HeldCallView | UnreadableCallView> {
+): Promise<OpenCallView> {
   const facts = getCallViewFacts(call.id, call, closeCounts);
   const isDigested = createHash("sha256").update(call.bytes).digest("hex") === call.digest;
   const marked = isDigested ? getMarkedCall(call.bytes) : null;
   if (marked === null) return { state: "unreadable", ...facts };
-  const denyOnly = getDenyOnlyReasons(call, marked, await scan([...marked.host, ...marked.input].map(getEntryLine)));
+  const entries = [...marked.host, ...marked.input];
+  const pieceCount = getPieceCount(entries);
+  const isTooLarge = pieceCount > CALL_VIEW_LIMIT.PIECES;
+  const denyOnly = getDenyOnlyReasons(call, marked, isTooLarge ? "too_large" : await scan(entries.map(getEntryLine)));
   const answers = call.answers.filter((answer) => answer === "deny" || denyOnly.length === 0);
-  return { state: "held", ...facts, digest: call.digest, openedAt: call.openedAt.toISOString(), answers, denyOnly, call: marked };
+  const open = { ...facts, digest: call.digest, openedAt: call.openedAt.toISOString(), answers, denyOnly };
+  return isTooLarge ? { state: "too_large", ...open, pieceCount } : { state: "held", ...open, call: marked };
+}
+
+function getPieceCount(entries: readonly CallEntry[]): number {
+  return entries.reduce((sum, { name, value }) => sum + 1 + (name?.length ?? 0) + (value.kind === "text" ? value.segments.length : 0), 0);
 }
 
 function getCallViewFacts(id: string, { sessionId, agentId }: CallAgent, closeCounts: CloseCounts): CallViewFacts {
   return { id, session: { id: sessionId, isProven: false }, agentIdTail: agentId === null ? null : getAgentIdTail(agentId), closeCounts };
 }
 
-function getDenyOnlyReasons(call: HeldCall, { host, input }: MarkedCall, finding: TextFinding): DenyOnlyReason[] {
+function getDenyOnlyReasons(call: HeldCall, { host, input }: MarkedCall, finding: TextFinding | "too_large"): DenyOnlyReason[] {
   const tool = host.find(({ depth, name }) => depth === 0 && name !== null && getSegmentsText(name) === "tool_name");
   const reasons: Array<DenyOnlyReason | null> = [
     input.some((entry) => entry.isRepeated) ? "repeated_name" : null,
     finding === "clean" ? null : finding,
     call.agentId === null ? null : "agent",
-    tool !== undefined && getValueText(tool) === NOTEBOOK_TOOL ? "notebook_edit" : null,
+    getToolReason(tool?.value.kind === "text" ? getValueText(tool) : null),
   ];
   return reasons.filter((reason) => reason !== null);
+}
+
+/** @param tool - null → the call's tool name is no string */
+function getToolReason(tool: string | null): DenyOnlyReason | null {
+  if (tool === NOTEBOOK_TOOL) return "notebook_edit";
+  return tool !== null && ALLOWABLE_TOOLS.has(tool) ? null : "other_tool";
 }
 
 /** Name and value on one line, as a setting is written → the scan reads a secret by its name too. */
