@@ -187,9 +187,11 @@
 #          re-entry sentinel the green-suite run exports so nested daemon-apply
 #          calls do not recurse). Root presence (a) runs on BOTH the batch and
 #          single-proposal paths; the heavy green-suite run (b/c/d) runs on every
-#          path a machine actor drives — the batch/cron drain AND the unattended
-#          single-proposal graduation (--proposal-id under the default actor).
-#          Only the operator approve (--proposal-id --actor monitor-user) is exempt.
+#          path that can write an agent file with no human watching — the unattended
+#          single-proposal graduation (--proposal-id under the default actor), and
+#          the batch/cron drain once batch mode reopens. Closed batch mode selects
+#          nothing and writes nothing, so it leaves before the run (is_batch_closed).
+#          The operator approve (--proposal-id --actor monitor-user) is exempt.
 #          Does NOT collide with 0/2-15.
 #
 # Parked-pattern guard exit codes (set_parked_verdict — daemon_cycle.py
@@ -914,8 +916,9 @@ preflight_fatal() {
 
 # GATE_OUTCOME — what verify_test_harness actually did, carried onto the post-gate
 # heartbeat row. `cleared` means the gate RAN and passed; `skipped` means one of the
-# three escape hatches short-circuited it, so the cycle verified nothing and the
-# doctor must not read it as a recovery.
+# three escape hatches short-circuited it, or closed batch mode left before the
+# green-suite run, so the cycle verified nothing and the doctor must not read it as
+# a recovery.
 # SCOPE — the heartbeat row ONLY, deliberately: every other post-gate row, an
 # `applied` cycle above all, carries no gate field, and absence DEFAULTS to
 # superseding, so an operator-override cycle that finds work and applies still
@@ -927,10 +930,20 @@ preflight_fatal() {
 # row exists to supersede.
 GATE_OUTCOME="cleared"
 
+# is_batch_closed — true on a batch run (no --proposal-id) while batch mode is closed until live
+# trials, which today is every batch run: no flag, env or data-root input reopens it. The ONE
+# statement of the closure, read at two sites: verify_test_harness leaves before the green-suite run
+# on it, and the patch-source selection ends the run on it without selecting anything. A reopening
+# edits this predicate alone, so the suite gate comes back on the batch path with the same edit
+# that lets the batch select again.
+is_batch_closed() {
+    [[ -z "${PROPOSAL_ID}" ]]
+}
+
 # verify_test_harness — abort (exit 16) unless the four test roots are present
-# and, on the batch/cron path, the suite's prerequisites are installed and the
-# suite exits 0. "verify" is a domain verb: none of the canonical get/set/find
-# set expresses "assert the harness is verifiable, else loud-fail".
+# and, on a path that can write with no human watching, the suite's prerequisites
+# are installed and the suite exits 0. "verify" is a domain verb: none of the
+# canonical get/set/find set expresses "assert the harness is verifiable, else loud-fail".
 verify_test_harness() {
     # Escape hatches — any ONE short-circuits the whole gate:
     #   AUTOAGENT_ALLOW_UNVERIFIED=1 → operator override (apply unverified, logged).
@@ -972,6 +985,14 @@ verify_test_harness() {
     # bounded wait has no room for a full-suite run (root presence above already
     # ran on it).
     if [[ -n "${PROPOSAL_ID}" ]] && [[ "${REVIEW_ACTOR}" == monitor-user ]]; then
+        return 0
+    fi
+    # Closed batch mode selects nothing, so this run can write no agent file and a suite run would
+    # guard nothing, while costing the nightly cycle a full run (two on a failure) and aborting the
+    # stage on a test that fails under load. `skipped`, never `cleared`: the suite did not run, so
+    # the heartbeat row this run lands must not supersede an earlier abort.
+    if is_batch_closed; then
+        GATE_OUTCOME="skipped"
         return 0
     fi
     verify_green_suite
@@ -2900,8 +2921,9 @@ TRIAL_SEALED_AGENT=""
 
 # Batch mode is closed until live trials: no flag, env or data-root input reopens it, so every install
 # selects nothing here — no backlog SELECT, no report read. The batch sources below stay for the
-# reopening (interim closure); --proposal-id is the only apply path.
-if [[ -z "${PROPOSAL_ID}" ]]; then
+# reopening (interim closure); --proposal-id is the only apply path. The condition is
+# is_batch_closed, the one verify_test_harness skipped the green-suite run on.
+if is_batch_closed; then
     printf '[daemon-apply] batch auto-apply closed until live trials — nothing selected, nothing applied\n' >&2
     emit_zero_eligible_row closed
     exit 0

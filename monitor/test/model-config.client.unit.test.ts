@@ -174,7 +174,11 @@ test("client budget regex + bound mirrors match server SoT (via validateFormMC)"
 });
 
 test("client tier mirrors match server validateTierValue on every knob (via validateFormMC)", () => {
-  const samples = [INHERIT_VALUE, ...EFFORT_LEVELS, "HIGH", "ultra", "", " high", "16000", "999999", "1000000", "0", "0123", "1.5", "-1"];
+  const samples = [
+    INHERIT_VALUE, ...EFFORT_LEVELS, "HIGH", "ultra", "", " high", "16000", "999999", "1000000", "0", "0123", "1.5", "-1",
+    // the per-cycle ceiling's own shapes: the band's two ends, the digit limit with and without leading zeros, the decimals
+    "25.00", "0.05", "0.04", "0000.05", "9999.99", "10000.00", "00012.00", "012345.00", "12.5", "12.500", ".50", "12.00 ",
+  ];
   for (const def of TIER_DOMAINS) {
     for (const value of samples) {
       const clientErr = !!sameRealm(

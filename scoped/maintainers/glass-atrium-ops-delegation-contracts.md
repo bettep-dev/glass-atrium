@@ -22,6 +22,8 @@ Maintainer-facing material for that skill's `SKILL.md` and its `references/` fil
   - `hooks/test/orchestrator-skill-schema-example.bats` requires `const AnalysisSchema = {`, `findings: 'string'` and `completion_block: 'string'`, the last as a declared member inside that fence.
     - It also requires the capped-property notation and the withdrawn per-row cap-sizing floor literal absent.
   - `hooks/test/workflow-gate-completion-channel.bats` replays every `js` fence in the file through the gate, so a fence added there must pass it unmodified.
+- **Coupled test on `references/delegation-prompt.md` → `## Sec-guard input`**: `hooks/test/sec-guard-turn-cap-parity.bats` reads `maxTurns` from `agents/glass-atrium-sec-guard.md` and requires the section to state that number, as a word and as a `maxTurns:` literal.
+  - It also requires the three phrases the role body shares with it: the return call as the last turn, the one-turn search of the related code, and the code under judgment with the code it calls.
 - **Revise carve-out duty placement** (`references/managed-document-completion.md` → `## Supersede vs new document`): the duty stays in the completing agent's own loaded rules, never in the delegation asking for the edit — a control the acting agent can suspend by phrasing is not a control.
 - **Reference Index**: a pointer-site or reference-file SoT change edits its row in `SKILL.md` → `## Reference Index`.
   - `scoped/maintainers/orchestrator-role.md` cites those tables as the split authority, so they stay.

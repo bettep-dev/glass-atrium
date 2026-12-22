@@ -1,0 +1,91 @@
+// tailwind-runtime-loader.js: what window.ensureDocTailwind() does when one of its two script loads fails.
+// The loader runs in a node:vm sandbox whose document answers each inserted script with a load or an error; no browser.
+// Runner: npx tsx --test test/tailwind.runtime-loader.unit.test.ts
+
+import test, { describe } from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+
+const LOADER_SRC = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/tailwind-runtime-loader.js"), "utf8");
+const CONFIG = "tailwind-config.js";
+// the runtime's path as the loader spells it (the vendor-pin suite holds that spelling to the provenance record)
+const RUNTIME = /RUNTIME_SRC = "([^"]+)"/.exec(LOADER_SRC)?.[1] ?? "";
+const THEME = { theme: "the shell's" };
+
+type Listener = () => void;
+type Script = { src: string; async: boolean; addEventListener: (name: string, fn: Listener) => void };
+type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: { config?: unknown }; TAILWIND_CONFIG: unknown }; warnings: string[]; inserted: string[] };
+
+/** A page whose inserted scripts end as `failing` says: a src listed there fires error, any other fires load. */
+function loadPage(failing: string[]): Page {
+  const warnings: string[] = [];
+  const inserted: string[] = [];
+  const window: Page["window"] = { ensureDocTailwind: () => Promise.resolve(), TAILWIND_CONFIG: THEME };
+  const document = {
+    createElement: (): Script => {
+      const listeners: Record<string, Listener> = {};
+      return { src: "", async: true, addEventListener: (name, fn) => { listeners[name] = fn; }, ...{ listeners } } as Script;
+    },
+    head: {
+      appendChild: (el: Script & { listeners: Record<string, Listener> }) => {
+        inserted.push(el.src);
+        const isRuntime = el.src !== CONFIG;
+        // the runtime defines window.tailwind when it runs
+        if (isRuntime && !failing.includes(el.src)) window.tailwind = {};
+        queueMicrotask(() => el.listeners[failing.includes(el.src) ? "error" : "load"]?.());
+      },
+    },
+  };
+  vm.runInNewContext(LOADER_SRC, { window, document, console: { warn: (line: string) => warnings.push(line) }, Promise, Error });
+  return { window, warnings, inserted };
+}
+
+describe("ensureDocTailwind", () => {
+  test("both loads succeed: the runtime takes the shell's theme and nothing is logged", async () => {
+    const page = loadPage([]);
+    await page.window.ensureDocTailwind();
+
+    assert.deepEqual(page.inserted, [CONFIG, RUNTIME], "the theme file is inserted first");
+    assert.deepEqual(page.window.tailwind, { config: THEME });
+    assert.deepEqual(page.warnings, []);
+  });
+
+  test("the theme file fails: the line names it and says the runtime ran on the default theme", async () => {
+    const page = loadPage([CONFIG]);
+    await page.window.ensureDocTailwind();
+
+    assert.deepEqual(page.window.tailwind, {}, "the runtime ran and no theme was assigned");
+    assert.equal(page.warnings.length, 1);
+    assert.match(page.warnings[0] ?? "", /^\[tailwind-runtime-loader\] tailwind-config\.js did not load — .*default theme/);
+  });
+
+  test("the runtime fails: the line names it and says the document's own utilities stay unstyled", async () => {
+    const page = loadPage([RUNTIME]);
+    await page.window.ensureDocTailwind();
+
+    assert.equal(page.window.tailwind, undefined);
+    assert.equal(page.warnings.length, 1);
+    assert.ok((page.warnings[0] ?? "").startsWith(`[tailwind-runtime-loader] ${RUNTIME} did not load — `));
+    assert.match(page.warnings[0] ?? "", /stay unstyled$/);
+  });
+
+  test("both fail: one line, for the runtime, since nothing writes the rules either way", async () => {
+    const page = loadPage([CONFIG, RUNTIME]);
+    await page.window.ensureDocTailwind();
+
+    assert.equal(page.warnings.length, 1);
+    assert.match(page.warnings[0] ?? "", /stay unstyled$/);
+  });
+
+  test("a second call returns the first call's promise and inserts nothing more", async () => {
+    const page = loadPage([]);
+    const first = page.window.ensureDocTailwind();
+
+    assert.equal(page.window.ensureDocTailwind(), first);
+    await first;
+    assert.equal(page.inserted.length, 2);
+  });
+});

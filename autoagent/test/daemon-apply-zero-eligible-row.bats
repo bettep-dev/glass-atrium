@@ -453,9 +453,10 @@ print(json.dumps({"patches": rows}))
 # new literal reddens the AC5 pin under the preflight test root — tripping a fatal preflight and
 # writing the very abort row this row exists to supersede.
 
-# run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so the gate genuinely runs.
-# A stub runner exits 0 in place of the full suite (this suite exercises the emit, not the suite), and
-# the four test roots the gate requires are the repo's own — the real script runs in place.
+# run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so no escape hatch is taken.
+# A stub runner stands where the full suite would run and records that it fired (this suite exercises
+# the emit, not the suite), and the four test roots the gate requires are the repo's own — the real
+# script runs in place.
 run_apply_gate() {
   local runner="${WORK}/bats-runner-ok"
   # a fresh file, never a redirect onto an inherited symlink
@@ -464,7 +465,7 @@ run_apply_gate() {
   else
     return 1
   fi
-  printf '#!/bin/bash\nexit 0\n' >"${runner}"
+  printf '#!/bin/bash\n: >"%s"\nexit 0\n' "${runner}.fired" >"${runner}"
   chmod +x "${runner}"
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
@@ -472,13 +473,22 @@ run_apply_gate() {
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
 }
 
-@test "AC6: a cycle that CLEARED the gate writes gate=cleared on the heartbeat row" {
+# The AC6 row. Closed batch mode selects nothing, so it leaves before the suite run: the row may not say
+# `cleared` for a suite that never ran, or doctor §14 would read every closed night as a recovery. The
+# `cleared` leg is pinned where a batch run can still reach it — the reopened copy in
+# daemon-apply-preflight.bats.
+@test "a closed batch cycle never runs the suite and writes gate=skipped on the heartbeat row" {
   run_apply_gate
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1
   }
-  [[ "$(row_count '"gate":"cleared"')" -eq 1 ]] || {
+  [[ ! -e "${WORK}/bats-runner-ok.fired" ]] || {
+    echo "the suite runner was shelled on a run that selects nothing" >&2
+    dump_log
+    return 1
+  }
+  [[ "$(row_count '"patch_source":"closed","gate":"skipped"')" -eq 1 && "$(row_count '"gate":"cleared"')" -eq 0 ]] || {
     dump_log
     return 1
   }

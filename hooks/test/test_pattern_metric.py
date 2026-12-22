@@ -452,6 +452,50 @@ class TestOccurrenceFloor(unittest.TestCase):
         self.assertEqual(floor.unjoinable, 3)
         self.assertEqual(floor._replace(unjoinable=0), _get_floor(self.passing, self.windows))
 
+    def test_a_covered_verdict_names_the_first_rule_that_set_it(self) -> None:
+        baseline = [s for s in self.passing if s.started_at < self.windows.start.detection]
+        rows = [
+            ("five sessions in each week, rate above the baseline", 5, 5, 5,
+             sig.VERDICT_PASS, sig.FLOOR_CAUSE_PASSED),
+            ("detection one session short", 4, 5, 5, sig.VERDICT_FAIL, sig.FLOOR_CAUSE_DETECTION),
+            ("confirmation one session short", 5, 4, 4,
+             sig.VERDICT_FAIL, sig.FLOOR_CAUSE_CONFIRMATION),
+            ("both weeks one session short", 4, 4, 4, sig.VERDICT_FAIL, sig.FLOOR_CAUSE_BOTH_WEEKS),
+            ("five sessions in each week, rate equal to the baseline", 5, 5, 45,
+             sig.VERDICT_FAIL, sig.FLOOR_CAUSE_RATE),
+        ]
+        for name, detection_sessions, confirmation_sessions, quiet, verdict, cause in rows:
+            with self.subTest(name):
+                detection = _get_window_spawns(
+                    "det", self.windows.start.detection, events=detection_sessions, quiet=0,
+                    session_prefix="d",
+                )
+                confirmation = _get_window_spawns(
+                    "conf", self.windows.start.confirmation, events=confirmation_sessions,
+                    quiet=quiet, session_prefix="c",
+                )
+                floor = _get_floor(baseline + detection + confirmation, self.windows)
+                self.assertEqual((floor.verdict, floor.cause), (verdict, cause))
+
+    def test_an_insufficient_baseline_names_its_rule_ahead_of_a_short_week(self) -> None:
+        recent_floor = _get_baseline_spawns(self.windows.start.detection - 5 * _DAY, events=1, quiet=9)
+        short_weeks = _get_window_spawns(
+            "det", self.windows.start.detection, events=2, quiet=0, session_prefix="d"
+        )
+        rows = [
+            ("27 covered days", 27, recent_floor, sig.FLOOR_CAUSE_BASELINE_COVERAGE),
+            ("28 covered days, no floor-half spawn", 28, [], sig.FLOOR_CAUSE_BASELINE_EMPTY),
+        ]
+        for name, covered_days, baseline, cause in rows:
+            with self.subTest(name):
+                start = self.windows.start.detection - covered_days * _DAY
+                floor = _get_floor(baseline + short_weeks, self.windows, provenance_start=start)
+                self.assertEqual(
+                    (floor.verdict, floor.cause), (sig.VERDICT_INSUFFICIENT_BASELINE, cause)
+                )
+        uncovered = sig.get_floor_verdict(self.passing, "budget_overage", self.windows, None, _NOW)
+        self.assertEqual(uncovered.cause, sig.FLOOR_CAUSE_BASELINE_COVERAGE)
+
 
 class TestPendingGrace(unittest.TestCase):
     """A spawn with no SubagentStop yet, started inside the grace before the evaluation instant,
@@ -1080,6 +1124,17 @@ def _get_overrun_spike(agent: str, at: datetime) -> list[dict]:
     ]
 
 
+def _get_stub_floor(verdict: str) -> sig.FloorResult:
+    """A floor of `verdict` over empty windows, for a run that asserts on statuses only."""
+    empty = sig.WindowCount(spawns=0, events=0, sessions=0)
+    cause = {
+        sig.VERDICT_PASS: sig.FLOOR_CAUSE_PASSED,
+        sig.VERDICT_FAIL: sig.FLOOR_CAUSE_BOTH_WEEKS,
+        sig.VERDICT_INSUFFICIENT_BASELINE: sig.FLOOR_CAUSE_BASELINE_COVERAGE,
+    }[verdict]
+    return sig.FloorResult(verdict, empty, empty, empty, 0, 0, cause)
+
+
 class _FakeLearningLog:
     """core.learning_log stand-in with the writers' contracts: the upsert keeps a stored
     'dormant'; the status writer moves only a row holding the other pair member."""
@@ -1148,7 +1203,7 @@ class _AggregatorRun(unittest.TestCase):
             if is_floor_unreadable:
                 return None
             return {
-                (agent, key): SimpleNamespace(verdict=floors.get((agent, key), sig.VERDICT_FAIL))
+                (agent, key): _get_stub_floor(floors.get((agent, key), sig.VERDICT_FAIL))
                 for agent in agents for key in sig.METRIC_KEYS
             }
 
@@ -1223,6 +1278,204 @@ class TestAggregatorKeyedEmit(_AggregatorRun):
             f"{_BUDGET_CORE}|{_PYTHON}": sig.METRIC_BUDGET_OVERAGE,
             f"{_EMIT_FAILURE_CORE}|{_PYTHON}": sig.METRIC_EMIT_FAILURE,
         })
+
+
+_DB = "glass-atrium-dev-db"
+_REACT = "glass-atrium-dev-react"
+_QA = "glass-atrium-qa-tester"
+_FLOOR_LINE = "[learning-aggregator] keyed floors: "
+
+
+def _get_week_spawns(
+    prefix: str, start: datetime, *, sessions: int, events: int
+) -> list[sig.SpawnFacts]:
+    """`events` overage spawns spread over `sessions` parent sessions, then as many quiet ones."""
+    return [
+        _get_spawn(
+            agent_id, start + index * _MINUTE, session_id=f"{prefix}-session-{index % sessions}",
+            overage_rows=int(index < events),
+        )
+        for index, agent_id in enumerate(_get_agent_ids(prefix, 2 * events, is_floor=True))
+    ]
+
+
+def _get_agent_spawns(
+    detection: tuple[int, int], confirmation: tuple[int, int], *, has_baseline: bool = True
+) -> list[sig.SpawnFacts]:
+    """One agent's spawns from (sessions, events) per week, over a 1/10 floor-half baseline."""
+    baseline = (
+        _get_baseline_spawns(_WINDOWS.start.detection - 20 * _DAY, events=1, quiet=9)
+        if has_baseline else []
+    )
+    return (
+        baseline
+        + _get_week_spawns(
+            "det", _WINDOWS.start.detection, sessions=detection[0], events=detection[1]
+        )
+        + _get_week_spawns(
+            "conf", _WINDOWS.start.confirmation, sessions=confirmation[0], events=confirmation[1]
+        )
+    )
+
+
+def _get_floor_reader(
+    spawns_by_agent: dict[str, list[sig.SpawnFacts]], provenance_start: datetime | None = None
+):  # noqa: ANN202 — read_pattern_floors' call shape
+    """read_pattern_floors without its SQL: the real floor over each agent's fixture spawns."""
+
+    def _read(agents: Iterable[str], windows: sig.PairWindows, evaluated_at: datetime):  # noqa: ANN202
+        start = windows.start.baseline if provenance_start is None else provenance_start
+        return {
+            (agent, key): sig.get_floor_verdict(
+                spawns_by_agent.get(agent, []), key, windows, start, evaluated_at
+            )
+            for agent in agents for key in sig.METRIC_KEYS
+        }
+
+    return _read
+
+
+class TestAggregatorKeyedFloorLine(_AggregatorRun):
+    """Each run prints one info line with every keyed family's floor state — the session and
+    event counts the floor counted and the rule that set its verdict — so a floor that never
+    passes shows in the nightly log."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.roster = (_PYTHON, _SHELL, _DB, _REACT, _QA)
+        self._put_roster(self.roster)
+
+    def _put_roster(self, agents: Iterable[str]) -> None:
+        roster = {"agents": {agent: {} for agent in agents}}
+        self.registry.write_text(json.dumps(roster), encoding="utf-8")
+
+    def _get_floor_lines(self, stderr: str) -> list[str]:
+        return [line for line in stderr.splitlines() if line.startswith(_FLOOR_LINE)]
+
+    def _get_floor_line(self, stderr: str) -> str:
+        lines = self._get_floor_lines(stderr)
+        self.assertEqual(len(lines), 1, stderr)
+        return lines[0]
+
+    def test_each_family_shows_its_counts_and_the_rule_that_set_its_verdict(self) -> None:
+        spawns = {
+            _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
+            _SHELL: _get_agent_spawns((2, 12), (5, 5)),
+            _DB: _get_agent_spawns((5, 5), (4, 4)),
+            _REACT: _get_agent_spawns((5, 5), (5, 5), has_baseline=False),
+            _QA: _get_agent_spawns((6, 6), (6, 6)),
+        }
+        self.log.put_row(f"{_BUDGET_CORE}|{_QA}", "rejected")
+        line = self._get_floor_line(self._run(window=[], read_floors=_get_floor_reader(spawns)))
+        rows = [
+            ("passes",
+             f"{_PYTHON} budget_overage detection=5/5 confirmation=5/5 pass;"),
+            ("twelve events in two detection sessions",
+             f"{_SHELL} budget_overage detection=2/12 confirmation=5/5 fail[detection-sessions]"),
+            ("below the floor in the confirmation week only",
+             f"{_DB} budget_overage detection=5/5 confirmation=4/4 fail[confirmation-sessions]"),
+            ("no floor-half baseline spawn",
+             f"{_REACT} budget_overage detection=5/5 confirmation=5/5 "
+             "insufficient-baseline[baseline-empty]"),
+            ("passing floor on a closed row",
+             f"{_QA} budget_overage detection=6/6 confirmation=6/6 pass-not-written[closed-row]"),
+            ("a family with no event",
+             f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
+             "fail[detection-and-confirmation-sessions]"),
+        ]
+        for name, text in rows:
+            with self.subTest(name):
+                self.assertIn(text, line)
+        self.assertEqual(self.log.get_status(f"{_BUDGET_CORE}|{_QA}"), "rejected")
+
+    def test_the_line_tallies_every_family_and_names_at_most_six(self) -> None:
+        spawns = {
+            _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
+            _SHELL: _get_agent_spawns((2, 12), (5, 5)),
+            _DB: _get_agent_spawns((5, 5), (4, 4)),
+            _REACT: _get_agent_spawns((5, 5), (5, 5), has_baseline=False),
+            _QA: _get_agent_spawns((6, 6), (6, 6)),
+        }
+        self.log.put_row(f"{_BUDGET_CORE}|{_QA}", "rejected")
+        line = self._get_floor_line(self._run(window=[], read_floors=_get_floor_reader(spawns)))
+        self.assertEqual(
+            line,
+            "[learning-aggregator] keyed floors: 10 families (min 5 sessions per week): "
+            "fail[confirmation-sessions]=1, fail[detection-and-confirmation-sessions]=4, "
+            "fail[detection-sessions]=1, insufficient-baseline[baseline-empty]=2, pass=1, "
+            "pass-not-written[closed-row]=1; sessions/events: "
+            f"{_QA} budget_overage detection=6/6 confirmation=6/6 pass-not-written[closed-row]; "
+            f"{_PYTHON} budget_overage detection=5/5 confirmation=5/5 pass; "
+            f"{_SHELL} budget_overage detection=2/12 confirmation=5/5 fail[detection-sessions]; "
+            f"{_REACT} budget_overage detection=5/5 confirmation=5/5 "
+            "insufficient-baseline[baseline-empty]; "
+            f"{_DB} budget_overage detection=5/5 confirmation=4/4 fail[confirmation-sessions]; "
+            f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
+            "fail[detection-and-confirmation-sessions]; 4 more not shown",
+        )
+
+    def test_a_short_covered_baseline_is_named_on_every_family(self) -> None:
+        spawns = {_PYTHON: _get_agent_spawns((5, 5), (5, 5))}
+        start = _WINDOWS.start.detection - 27 * _DAY
+        line = self._get_floor_line(
+            self._run(window=[], read_floors=_get_floor_reader(spawns, provenance_start=start))
+        )
+        self.assertIn("insufficient-baseline[baseline-coverage]=10;", line)
+        self.assertIn(
+            f"{_PYTHON} budget_overage detection=5/5 confirmation=5/5 "
+            "insufficient-baseline[baseline-coverage]",
+            line,
+        )
+
+    def test_a_passing_family_the_intake_gate_drops_is_named_not_written(self) -> None:
+        off_roster = "glass-atrium-not-a-roster-agent"
+        self.log.put_row(f"{_BUDGET_CORE}|{off_roster}", "identified")
+        line = self._get_floor_line(
+            self._run(window=[], floors={(off_roster, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS})
+        )
+        self.assertIn(
+            f"{off_roster} budget_overage detection=0/0 confirmation=0/0 "
+            "pass-not-written[unregistered_agent]",
+            line,
+        )
+
+    def test_a_large_roster_still_prints_one_bounded_line(self) -> None:
+        self._put_roster(f"glass-atrium-agent-{index:02d}" for index in range(40))
+        stderr = self._run(window=[])
+        line = self._get_floor_line(stderr)
+        self.assertTrue(line.startswith(f"{_FLOOR_LINE}80 families (min 5 sessions per week): "))
+        self.assertEqual(line.count(" detection="), 6)
+        self.assertTrue(line.endswith("; 74 more not shown"), line)
+        self.assertLess(len(line), 1000)
+
+    def test_the_line_is_no_warning_and_carries_no_session_id(self) -> None:
+        spawns = {_SHELL: _get_agent_spawns((2, 12), (5, 5))}
+        line = self._get_floor_line(self._run(window=[], read_floors=_get_floor_reader(spawns)))
+        self.assertNotIn("WARN", line)
+        self.assertNotIn("-session-", line)
+
+    def test_an_agent_name_cannot_break_the_line(self) -> None:
+        self._put_roster((_PYTHON,))
+        forged = "evil\n[learning-aggregator] WARN: forged"
+        self.log.put_row(f"{_BUDGET_CORE}|{forged}", "identified")
+        stderr = self._run(window=[])
+        self.assertIn(
+            "evil?[learning-aggregator]?WARN:?forged budget_overage ", self._get_floor_line(stderr)
+        )
+        self.assertEqual(
+            [line for line in stderr.splitlines() if line.startswith("[learning-aggregator] WARN")],
+            [],
+        )
+
+    def test_a_run_with_no_keyed_family_says_so(self) -> None:
+        self.registry.unlink()
+        stderr = self._run(window=[])
+        self.assertEqual(self._get_floor_line(stderr), f"{_FLOOR_LINE}no keyed family")
+
+    def test_a_failed_floor_read_prints_its_warning_and_no_floor_line(self) -> None:
+        stderr = self._run(window=[], is_floor_unreadable=True)
+        self.assertIn("no keyed pair verdict", stderr)
+        self.assertEqual(self._get_floor_lines(stderr), [])
 
 
 class TestAggregatorPairStatus(_AggregatorRun):

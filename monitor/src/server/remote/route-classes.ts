@@ -89,6 +89,9 @@ const ORDER_SEND_KEY_RULING = "SR-8";
 const INPUT_ALWAYS_RULING = "SR-9";
 // session images on reports and decisions: the attachments row appended, nine queue reasons re-signed (SR-11, run wf_d9c36db6-ee2)
 const SESSION_IMAGES_RULING = "SR-11";
+// PATCH /api/clauded-docs/:id/move-group and POST /api/improvement/:id/restore removed with their routes, which nothing called (review row F3) → rows 41 and 67 of the 123-row table are gone,
+// so the 123-row digest and every digest before it is history; this id names the read of the whole change that the sign-off rests on
+const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -763,6 +766,25 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     cids: [SESSION_IMAGES_RULING],
     rowCount: 123,
     sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509",
+    supersededBy: UNCALLED_REMOVAL_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "F3",
+    // rows 41 PATCH /api/clauded-docs/:id/move-group and 67 POST /api/improvement/:id/restore of the 123-row table removed with their routes, their handlers and the helpers only those handlers used; neither had a caller
+    // every other row carried unchanged in route, class, reason and order: with the two rows put back at their places the 123-row digest and the earlier prefix digests verify again (the test rebuilds that table), so each earlier entry is history only
+    // the conditions of every earlier entry stand as signed, not re-judged by this review: none names either removed row; I1 of the entry before this one holds over the table with the two rows put back, where POST /api/queue/attachments is row 123, and that row is row 121 here
+    // the review ran in the session that made the change, by the criteria of agents/glass-atrium-sec-guard.md; the verdict texts went to the owner and are not kept in this repository
+    // earlier reads of the change returned WARN for the reasons their texts give, and each of those reasons was corrected before the read the id names; that read took the whole change, merged with develop, with this text, and this entry was committed only after it returned PASS
+    // conditions of this sign-off — a later change that breaks one needs a new sign-off:
+    // U1: neither path is registered under any method, and no page source, hook, script or CLI calls either
+    // U2: POST /api/improvement/:id/approve and POST /api/improvement/:id/reject keep their page-origin hook and their audit-log keys
+    // U3: the group, ungroup, reorder and html-export writes stay page-only; only POST /api/clauded-docs/group points an existing document at a group, and it points the named documents at the newest of them;
+    // every other write of an existing document's group link clears it (ungroup, the lone-member ungroup, and the foreign key when a group's root is deleted), and POST /api/clauded-docs sets the link only on the row it creates; no server statement updates a document's id, so the key's update cascade never writes the link
+    // U4: no server route runs the update script's agent restore; the server's one direct call of that script, in the dashboard's update route, keeps its fixed argument
+    cids: [UNCALLED_REMOVAL_CID],
+    rowCount: 121,
+    sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33",
   },
 ];
 
@@ -807,7 +829,6 @@ export const REVIEWED_ROUTES: readonly ReviewedRoute[] = [
   { route: "POST /api/clauded-docs/group", cls: "page", reason: "page calls it; handler read: member_ids validated as distinct positive integers (2+), bound statements set folder_id only, no file touched, reversible by ungroup" },
   { route: "POST /api/clauded-docs/ungroup", cls: "page", reason: "page calls it; handler read: member_ids validated, existence checked before the bound update, lone remaining member auto-ungrouped, no file touched" },
   { route: "PATCH /api/clauded-docs/group/:rootId/reorder", cls: "page", reason: "page calls it; handler read: integer rootId, ordered_ids must equal the group's member set, one bound update of display_order only" },
-  { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" },
   { route: "POST /api/clauded-docs/html-export", cls: "page", reason: "page calls it; handler read: at most 50 integer ids, bound query, stored path checked against the docs root, sequential Chromium render into a zip" },
   { route: "GET /api/clauded-docs", cls: "page", reason: "page calls it (hooks too, over loopback); handler read: read-only listing, filters bound and clamped; rows carry the absolute body path" },
   { route: "POST /api/clauded-docs", cls: "agent", reason: "no page call site — only local agent sessions create documents; handler read: writes a body file and a row, HTML sanitized first" },
@@ -833,7 +854,6 @@ export const REVIEWED_ROUTES: readonly ReviewedRoute[] = [
   { route: "GET /api/improvement/correction-signals", cls: "page", reason: "page calls it; handler read: limit 1-200 is the only input, two read-only queries; returns match flags, task type and revision delta — no hint text" },
   { route: "POST /api/improvement/:id/approve", cls: "page", reason: "page function, high-impact (applies a proposal to a live agent body) kept page by owner decision; handler read: integer id only, fixed argv to the apply script" },
   { route: "POST /api/improvement/:id/reject", cls: "page", reason: "page calls it; handler read: integer id, one parameterized status update" },
-  { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" },
   { route: "GET /api/wiki/summary", cls: "page", reason: "page calls it; handler read: no caller input, fixed aggregates over the daemon-run and note tables, no file or process access" },
   { route: "GET /api/wiki/cycles", cls: "page", reason: "page calls it; handler read: days checked against a fixed set of four before it reaches the interval, at most 90 daily rows, database only" },
   { route: "GET /api/wiki/index-metrics", cls: "page", reason: "page calls it; handler read: no caller input, three bounded database reads, no file or process access" },

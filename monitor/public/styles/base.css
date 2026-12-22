@@ -2395,10 +2395,6 @@ button.ra-step:hover {
 .ra-pane-body > * {
 	max-width: var(--measure-prose);
 }
-/* a tabindex -1 landing for assistive tech, not a control → no ring that reads as a field */
-.ra-pane-title:focus {
-	outline: none;
-}
 /* on the pane's bottom edge → Next keeps one place on the rail-high steps */
 .ra-pane-foot {
 	margin-block-start: auto;

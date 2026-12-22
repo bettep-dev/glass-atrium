@@ -28,7 +28,8 @@
 #   Outputs (globals, reset on every call):
 #     WIKI_ENVELOPE_VIOLATION       violation kind, empty on success
 #     WIKI_ENVELOPE_CAPTURED_IDX    space-separated idx list, capture order
-#     WIKI_ENVELOPE_CAPTURED_COUNT  count of fully validated sections
+#     WIKI_ENVELOPE_CAPTURED_COUNT  count of answered inputs: fully validated
+#                                   sections plus skip lines outside a pair
 #     WIKI_ENVELOPE_MISSING_IDX     space-separated 1..total not captured — a
 #                                   log/diagnostic convenience, not the only
 #                                   source: a caller walking its own input array
@@ -46,6 +47,19 @@
 #
 # A violation kind never interpolates model-controlled text: idx/count fields are
 # attacker-shaped, so only the fixed kind name reaches stderr and the PG row.
+#
+# An input is ANSWERED by a closed BEGIN/END pair or by a skip line, the decline
+# that carries the input's own index:
+#   -----GA-WIKI-NOTE-SKIP nonce=<nonce> idx=<K>-----
+# Outside a pair the skip line is a whole answer: it is staged as body.<K> holding
+# exactly that line — the body a pair that holds only the line also stages — so
+# the caller reads one decline shape. It counts once in WIKI_ENVELOPE_CAPTURED_COUNT,
+# and therefore once toward the DONE count, which stays strict. One answer per
+# index covers both shapes: a second skip, or a skip and a pair, for one index is
+# duplicate-idx, never an override in either direction. Inside a pair the line is
+# body text and nothing more, so it can never answer an index other than its
+# pair's; whether that body is a clean decline is the caller's test. A skip line
+# without an index is not a sentinel: no input can be named from it.
 #
 # Byte caps are RUNAWAY GUARDS, not the real output limiter (pin P1): the model /
 # CLI max-output-token ceiling bites long before 512 KiB per note or 8 MiB total,
@@ -118,7 +132,7 @@ wiki_envelope_parse() {
   # characters, and a Korean note under-counts roughly 3x. `local` restores the
   # caller's locale on return.
   local LC_ALL=C
-  local line="" probe="" idx="" begin_pfx="" end_pfx="" done_pfx=""
+  local line="" probe="" idx="" begin_pfx="" end_pfx="" done_pfx="" skip_pfx=""
   local open_idx="" done_count="" note_bytes=0 total_bytes=0 line_bytes=0 i=1
   local captured
   captured=()
@@ -160,11 +174,45 @@ wiki_envelope_parse() {
   begin_pfx="-----GA-WIKI-NOTE-BEGIN nonce=${nonce} idx="
   end_pfx="-----GA-WIKI-NOTE-END nonce=${nonce} idx="
   done_pfx="-----GA-WIKI-ENVELOPE-DONE nonce=${nonce} count="
+  skip_pfx="-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx="
 
   # `|| [[ -n "${line}" ]]` recovers a final line with no trailing newline.
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # One optional CR stripped for the sentinel test only — body keeps raw bytes.
     probe="${line%$'\r'}"
+    # A skip line outside a pair answers its input by itself. Tested only while no
+    # pair is open: inside one the line falls through to the body branch below.
+    if [[ -z "${open_idx}" ]]; then
+      case "${probe}" in
+        "${skip_pfx}"*-----)
+          if [[ "${WIKI_ENVELOPE_DONE_SEEN}" -eq 1 ]]; then
+            WIKI_ENVELOPE_VIOLATION="section-after-done"
+            return 5
+          fi
+          idx="${probe#"${skip_pfx}"}"
+          idx="${idx%-----}"
+          wiki_envelope_check_idx "${idx}" "${total}" || return 5
+          # Same first-answer rule as a pair (pin P8): a skip never replaces an
+          # answer already taken for its index, and the BEGIN guard below keeps a
+          # later pair from replacing the skip.
+          if [[ -n "${captured[${idx}]:-}" ]]; then
+            WIKI_ENVELOPE_VIOLATION="duplicate-idx"
+            return 5
+          fi
+          # The staged line is rebuilt from the run nonce and the checked index,
+          # never copied from the envelope. Fail-closed like every staging write.
+          if ! printf '%s\n' "${skip_pfx}${idx}-----" >"${run_dir}/body.${idx}"; then
+            WIKI_ENVELOPE_VIOLATION="stage-write-failed"
+            return 5
+          fi
+          captured[idx]=1
+          WIKI_ENVELOPE_CAPTURED_IDX="${WIKI_ENVELOPE_CAPTURED_IDX}${WIKI_ENVELOPE_CAPTURED_IDX:+ }${idx}"
+          WIKI_ENVELOPE_CAPTURED_COUNT=$((WIKI_ENVELOPE_CAPTURED_COUNT + 1))
+          continue
+          ;;
+        *) ;;
+      esac
+    fi
     case "${probe}" in
       "${begin_pfx}"*-----)
         if [[ "${WIKI_ENVELOPE_DONE_SEEN}" -eq 1 ]]; then
