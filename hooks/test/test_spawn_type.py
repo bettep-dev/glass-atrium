@@ -145,6 +145,43 @@ class ResolveTest(SpawnTypeCase):
         self.assertEqual((found.agent_type, found.source, found.verified), (OTHER, "sidecar", False))
 
 
+class IsTeammateTest(SpawnTypeCase):
+    def is_teammate(self, agent_id=AGENT_ID, session=SESSION, transcript=""):
+        return spawn_type.is_teammate(transcript, session, agent_id)
+
+    def test_only_the_teammate_task_kind_of_the_sidecar_is_a_teammate(self):
+        self.assertFalse(self.is_teammate(), "no sidecar")
+        rows = [
+            ({"agentType": TEAMMATE, "taskKind": "in_process_teammate"}, True),
+            ({"agentType": TEAMMATE, "customAgentType": OTHER, "taskKind": "in_process_teammate"}, True),
+            ({"agentType": REGISTERED, "customAgentType": None, "taskKind": "subagent"}, False),
+            ({"agentType": TEAMMATE, "customAgentType": OTHER}, False),
+            ({"agentType": TEAMMATE, "taskKind": ["in_process_teammate"]}, False),
+            ({"agentType": TEAMMATE, "taskKind": "IN_PROCESS_TEAMMATE "}, False),
+        ]
+        for meta, expected in rows:
+            with self.subTest(meta=meta):
+                self.write_sidecar(meta)
+                self.assertIs(self.is_teammate(), expected)
+
+    def test_an_unreadable_sidecar_or_an_id_outside_the_session_is_no_teammate(self):
+        self.write_sidecar(None, raw="{not json")
+        self.assertFalse(self.is_teammate())
+        self.write_sidecar({"taskKind": "in_process_teammate"})
+        for agent_id, session in (("../../../x", SESSION), ("*", SESSION), (AGENT_ID, "*")):
+            with self.subTest(agent_id=agent_id, session=session):
+                self.assertFalse(self.is_teammate(agent_id=agent_id, session=session))
+
+    def test_the_sidecar_beside_the_transcript_path_is_read_first(self):
+        self.write_sidecar({"taskKind": "subagent"})
+        other_dir = self.home / "elsewhere"
+        other_dir.mkdir()
+        (other_dir / ("agent-%s.meta.json" % AGENT_ID)).write_text(
+            json.dumps({"taskKind": "in_process_teammate"}), encoding="utf-8"
+        )
+        self.assertTrue(self.is_teammate(transcript=str(other_dir / "agent.jsonl")))
+
+
 class BindAtStartTest(SpawnTypeCase):
     def test_registered_envelope_type_writes_no_record(self):
         found = self.bind(envelope=REGISTERED)

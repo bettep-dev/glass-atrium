@@ -19,6 +19,8 @@ decision beside the spawn's tool-use counter and the others follow it; a type is
 sidecar or a decision only when the registry lists it. A spawn whose type is not known at start
 keeps its envelope name, and the injector slot records one UNRESOLVED line for it.
 
+The same sidecar says whether a spawn is a named teammate (is_teammate): its taskKind.
+
 Stdlib only. Started as `python3 -I -S spawn_type.py [--bind] [--log] -- TYPE ID SESSION TRANSCRIPT`,
 or with `--envelope` in place of the four values to read them from a hook envelope on stdin; loaded
 by file path from the recorder and the rule-part core.
@@ -55,6 +57,8 @@ TYPE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
 RECORD_KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
 REASON_RE = re.compile(r"[a-z_]{1,40}\Z")
 UNKNOWN_TYPE = "-"
+# The sidecar's taskKind of a spawn started as a named teammate.
+TEAMMATE_TASK_KIND = "in_process_teammate"
 ENVELOPE_KEYS = ("agent_type", "agent_id", "session_id", "transcript_path")
 
 
@@ -99,23 +103,31 @@ def is_path_segment(value):
     return value.isprintable()
 
 
-def read_sidecar(path):
-    """(candidate type, own name, reason) of one sidecar file; the candidate is empty on a reason."""
+def _read_sidecar_meta(path):
+    """(the sidecar's JSON object, "") or (None, reason) when it cannot be read as one."""
     try:
         with open(path, "rb") as handle:
             raw = handle.read(SIDECAR_MAX_BYTES + 1)
     except FileNotFoundError:
-        return "", "", "enoent"
+        return None, "enoent"
     except OSError:
-        return "", "", "io_error"
+        return None, "io_error"
     if len(raw) > SIDECAR_MAX_BYTES:
-        return "", "", "oversize"
+        return None, "oversize"
     try:
         meta = json.loads(raw.decode("utf-8"))
     except ValueError:
-        return "", "", "parse_error"
+        return None, "parse_error"
     if not isinstance(meta, dict):
-        return "", "", "parse_error"
+        return None, "parse_error"
+    return meta, ""
+
+
+def read_sidecar(path):
+    """(candidate type, own name, reason) of one sidecar file; the candidate is empty on a reason."""
+    meta, reason = _read_sidecar_meta(path)
+    if meta is None:
+        return "", "", reason
     own = meta.get("agentType")
     own = own if isinstance(own, str) else ""
     # A plain spawn's sidecar carries customAgentType with a null value, so the test is for a
@@ -126,11 +138,9 @@ def read_sidecar(path):
     return candidate, own, "" if candidate else "missing_field"
 
 
-def find_sidecar_type(transcript_path, session_id, agent_id):
-    """(candidate type, own name, reason) from the spawn's sidecar: beside the transcript path,
-    then under the session's subagents directories."""
-    if not is_path_segment(agent_id):
-        return "", "", "unsafe_id"
+def _get_sidecar_paths(transcript_path, session_id, agent_id):
+    """Where the spawn's sidecar may be: beside the transcript path, then under the session's
+    subagents directories. The agent id is one path segment (is_path_segment)."""
     filename = "agent-%s.meta.json" % agent_id
     paths = []
     if isinstance(transcript_path, str) and transcript_path:
@@ -141,14 +151,35 @@ def find_sidecar_type(transcript_path, session_id, agent_id):
         )
         for tail in (("subagents",), ("subagents", "workflows", "wf_*")):
             paths.extend(sorted(glob.glob(os.path.join(base, *tail, glob.escape(filename)))))
+    return paths
+
+
+def find_sidecar_type(transcript_path, session_id, agent_id):
+    """(candidate type, own name, reason) from the spawn's sidecar: beside the transcript path,
+    then under the session's subagents directories."""
+    if not is_path_segment(agent_id):
+        return "", "", "unsafe_id"
     own, reason = "", "enoent"
-    for path in paths:
+    for path in _get_sidecar_paths(transcript_path, session_id, agent_id):
         candidate, found_own, found_reason = read_sidecar(path)
         own = own or found_own
         if candidate:
             return candidate, own, ""
         reason = found_reason
     return "", own, reason
+
+
+def is_teammate(transcript_path, session_id, agent_id):
+    """True when the spawn's sidecar, the first one that reads as a JSON object, names the teammate
+    task kind: a named teammate, which goes idle at the end of a turn and can be woken by a message.
+    No readable sidecar, or any other task kind, is False."""
+    if not is_path_segment(agent_id):
+        return False
+    for path in _get_sidecar_paths(transcript_path, session_id, agent_id):
+        meta, _reason = _read_sidecar_meta(path)
+        if meta is not None:
+            return meta.get("taskKind") == TEAMMATE_TASK_KIND
+    return False
 
 
 def _resolve_in(agents, envelope_type, agent_id, session_id, transcript_path):
