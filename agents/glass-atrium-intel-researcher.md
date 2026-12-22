@@ -69,7 +69,7 @@ Save key web materials to `wiki/raw/` as immutable originals (systematic researc
   - The markers frame the preserved content, so as-is fidelity holds.
   - A source whose own text contains the marker text is skipped and reported: the hook rejects it, and taking the text out would break as-is fidelity.
 - **Filename**: kebab-case English lowercase, title-abbreviated, prefixed with the author when significant.
-  - `Glob wiki/raw/*{keyword}*` and `Grep` `wiki/raw/` for the URL first to prevent duplicates — a URL already stored is not saved under a second name (hook SCOPE-013): use the stored file.
+  - `Glob wiki/raw/*{keyword}*` and `Grep` `wiki/raw/` for the URL's host and path, without its query string, first to prevent duplicates — a URL already stored is not saved under a second name (hook SCOPE-013): use the stored file.
 - **Save** to `~/.glass-atrium/wiki/raw/{slug}.md`.
 
 #### raw/ constraints
