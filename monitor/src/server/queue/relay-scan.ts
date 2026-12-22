@@ -1,10 +1,11 @@
 // Relay text secret check: runs the install's one scanner (scripts/lib/secret-scan.sh) with no shell, no argument, a
 // constant environment and the text on stdin only; its exit contract is read fail-closed, so only a clean exit passes.
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { logger } from "../logger.js";
+import { killChildGroup } from "./child-group.js";
 
 const SCAN = {
   TIMEOUT_MS: 2_000,
@@ -32,7 +33,7 @@ export function scanText(scannerPath: string, text: string, timeoutMs: number = 
   return new Promise((resolve) => {
     const child = spawn(scannerPath, [], { env: SCAN_ENV, stdio: ["pipe", "pipe", "ignore"], detached: true });
     let stdout = "";
-    const timer = setTimeout(() => killGroup(child), timeoutMs);
+    const timer = setTimeout(() => killChildGroup(child, "relay secret scanner group already gone at its timeout"), timeoutMs);
     // a spawn failure may end in both events → the first outcome stands, a promise ignores a second resolve
     const settle = (outcome: ScanOutcome) => {
       clearTimeout(timer);
@@ -60,14 +61,4 @@ function getOutcome(code: number | null, signal: NodeJS.Signals | null, stdout: 
   }
   logger.warn({ code, signal }, "relay secret scanner ended outside its exit contract — relay refused as scan unavailable");
   return { verdict: "unavailable" };
-}
-
-// detached → the scanner leads its own group, so its grep or sleep children die with it
-function killGroup(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  try {
-    process.kill(-child.pid, "SIGKILL");
-  } catch (error) {
-    logger.debug({ err: error, pid: child.pid }, "relay secret scanner group already gone at its timeout");
-  }
 }

@@ -1,0 +1,267 @@
+// Host session state: the bounded `claude agents --json` read, its unreadable result, the measured row shapes, the
+// single-flight read beside the sweep, and what one listing says of one waiting agent.
+// Runner: npx tsx --test test/queue.host-state.unit.test.ts (no database, no real claude: each case runs its own script)
+
+import test, { after, describe } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { logger } from "../src/server/logger.js";
+import { type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, type PromptWait, getWaitVerdict, readHostListing } from "../src/server/queue/host-state.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const WORK_DIR_PREFIX = "queue-host-state-";
+const WORK_DIR = mkdtempSync(path.join(os.tmpdir(), WORK_DIR_PREFIX));
+const SESSION = { job: "90e4a237-77f6-4711-a4ce-62e819c38cf1", terminal: "4d3f6f76-e229-46ef-bde0-7c429e214ef6" };
+const AGENT = { subagent: "a0bb1d717c379c9b5", teammate: "aprobe-mate-d50d755b7e5b94a9" };
+const JOB = { id: "90e4a237", cwd: "/srv/shop", kind: "background", startedAt: 1797914948948, sessionId: SESSION.job, name: "shop-job" };
+const TERMINAL = { pid: 44044, cwd: "/srv/shop", kind: "interactive", startedAt: 1797914952088, sessionId: SESSION.terminal, name: "shop" };
+const SHORT_LIMIT_MS = 400;
+// far past every limit below → only the limit can end the call
+const HANG = "sleep 30";
+
+after(() => {
+  deleteTempDirectory(WORK_DIR, WORK_DIR_PREFIX);
+});
+
+let scriptCount = 0;
+
+function writeClaude(body: string): string {
+  scriptCount += 1;
+  const filePath = path.join(WORK_DIR, `claude-${scriptCount}`);
+  writeFileSync(filePath, `#!/bin/sh\n${body}\n`);
+  chmodSync(filePath, 0o755);
+  return filePath;
+}
+
+function writeListing(rows: unknown): string {
+  return writeClaude(`cat <<'JSON'\n${JSON.stringify(rows)}\nJSON`);
+}
+
+function getSessionsOrFail(listing: HostListing) {
+  assert.equal(listing.verdict, "read");
+  // the assertion above narrows at run time only
+  return (listing as Extract<HostListing, { verdict: "read" }>).sessions;
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForFile(filePath: string): Promise<string> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    try {
+      const text = readFileSync(filePath, "utf8");
+      if (text !== "") return text;
+    } catch {
+      // not written yet
+    }
+    await delay(20);
+  }
+  assert.fail(`${path.basename(filePath)} was never written`);
+}
+
+describe("reading the listing", () => {
+  const measured = [
+    { name: "a background session just starting, no status yet", row: { ...JOB, state: "working" }, status: null, waitingFor: null },
+    { name: "a background session at work", row: { ...JOB, pid: 82039, status: "busy", state: "working" }, status: "busy", waitingFor: null },
+    { name: "a background session at rest", row: { ...JOB, pid: 82039, status: "idle", state: "done" }, status: "idle", waitingFor: null },
+    { name: "a background session at a permission prompt", row: { ...JOB, pid: 82039, status: "waiting", waitingFor: "permission prompt", state: "blocked" }, status: "waiting", waitingFor: "permission prompt" },
+    { name: "a background session at a question", row: { ...JOB, pid: 82039, status: "waiting", waitingFor: "input needed", state: "blocked" }, status: "waiting", waitingFor: "input needed" },
+    { name: "an interactive session at a permission prompt", row: { ...TERMINAL, status: "waiting", waitingFor: "permission prompt" }, status: "waiting", waitingFor: "permission prompt" },
+    { name: "an interactive session at rest", row: { ...TERMINAL, status: "idle" }, status: "idle", waitingFor: null },
+  ];
+  for (const { name, row, status, waitingFor } of measured) {
+    test(`reads ${name}`, async () => {
+      const sessions = getSessionsOrFail(await readHostListing(writeListing([row]), null));
+      assert.deepEqual([...sessions], [[row.sessionId, { kind: row.kind, status, waitingFor }]]);
+    });
+  }
+
+  test("an empty listing is read, never unreadable", async () => {
+    assert.equal(getSessionsOrFail(await readHostListing(writeListing([]), null)).size, 0);
+  });
+
+  test("a row in another shape is left out and the rows beside it stay", async () => {
+    const sessions = getSessionsOrFail(await readHostListing(writeListing([{ kind: "background" }, null, { ...TERMINAL, status: 7 }, { ...JOB, status: "busy" }]), null));
+    assert.deepEqual([...sessions.keys()], [SESSION.job]);
+  });
+
+  test("the call carries the fixed arguments, the profile's config dir and no other setting of the monitor", async () => {
+    const seenPath = path.join(WORK_DIR, "seen");
+    const claudePath = writeClaude(`{ echo "$# $*"; env | cut -d= -f1; echo "dir=$CLAUDE_CONFIG_DIR"; } > '${seenPath}'; echo '[]'`);
+    process.env.ATRIUM_TEST_MONITOR_ONLY = "1";
+    try {
+      await readHostListing(claudePath, "/Users/dev/.claude-work");
+    } finally {
+      delete process.env.ATRIUM_TEST_MONITOR_ONLY;
+    }
+    const lines = readFileSync(seenPath, "utf8").trim().split("\n");
+    assert.equal(lines[0], "2 agents --json");
+    assert.equal(lines.at(-1), "dir=/Users/dev/.claude-work");
+    assert.ok(!lines.includes("ATRIUM_TEST_MONITOR_ONLY"));
+  });
+
+  const unreadable: Array<{ name: string; getPath: () => string | null }> = [
+    { name: "no claude on the monitor's PATH", getPath: () => null },
+    { name: "a claude that cannot start", getPath: () => path.join(WORK_DIR, "no-such-claude") },
+    { name: "a failing call, whatever it printed", getPath: () => writeClaude("echo '[]'; exit 1") },
+    { name: "output that is no JSON", getPath: () => writeClaude("echo 'unknown option --json'") },
+    { name: "JSON that is no list", getPath: () => writeListing({ sessions: [] }) },
+    { name: "output past the size cap", getPath: () => writeClaude(`printf '['; head -c ${LISTING_LIMIT.STDOUT_BYTES} /dev/zero | tr '\\0' ' '; printf ']'`) },
+  ];
+  for (const row of unreadable) {
+    test(`${row.name} is unreadable`, async (t) => {
+      const warned = t.mock.method(logger, "warn", () => undefined);
+      const claudePath = row.getPath();
+      assert.deepEqual(await readHostListing(claudePath, null), { verdict: "unreadable" });
+      await delay(50);
+      assert.equal(warned.mock.callCount(), claudePath === null ? 0 : 1, "one line per failed call");
+    });
+  }
+
+  test("a hanging call is unreadable at the time limit, and its processes are gone", async () => {
+    const pidPath = path.join(WORK_DIR, "hanging-pid");
+    const claudePath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
+    const startedAt = performance.now();
+    assert.deepEqual(await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
+    assert.ok(performance.now() - startedAt < 10_000, "the call outlived its limit");
+    const pid = Number(await waitForFile(pidPath));
+    for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
+    assert.ok(!isRunning(pid), "a child of the call still runs");
+  });
+
+  test("a process that left the call's group and holds its output open delays no result past the limit", async () => {
+    const pidPath = path.join(WORK_DIR, "escaped-pid");
+    const claudePath = writeClaude(`perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "30"' '${pidPath}' & echo '[]'; exit 0`);
+    const startedAt = performance.now();
+    await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS });
+    const elapsedMs = performance.now() - startedAt;
+    const pid = Number(await waitForFile(pidPath));
+    if (isRunning(pid)) process.kill(pid, "SIGKILL");
+    assert.ok(elapsedMs < 10_000, "the open output held the read");
+  });
+});
+
+describe("the read beside the sweep", () => {
+  test("starting returns while the call hangs, and a second start is refused until the first ends", async () => {
+    const reader = new HostStateProvider(writeClaude(HANG), SHORT_LIMIT_MS);
+    const results: HostListings[] = [];
+    const first = new Promise<void>((resolve) => {
+      assert.equal(reader.start([null], async (listings) => { results.push(listings); resolve(); }), true);
+    });
+    assert.equal(results.length, 0, "start waited for the call");
+    assert.equal(reader.start([null], async () => assert.fail("a second read ran beside the first")), false);
+    await first;
+    assert.deepEqual([...(results[0] ?? [])], [[null, { verdict: "unreadable" }]]);
+    await delay(0);
+    assert.equal(reader.start([], async () => undefined), true, "the next pass reads again");
+    await reader.stop();
+  });
+
+  test("each profile is read once, one call at a time", async () => {
+    const logPath = path.join(WORK_DIR, "profile-calls");
+    const reader = new HostStateProvider(writeClaude(`echo "start $CLAUDE_CONFIG_DIR" >> '${logPath}'; sleep 0.1; echo "end $CLAUDE_CONFIG_DIR" >> '${logPath}'; echo '[]'`));
+    const listings = await new Promise<HostListings>((resolve) => {
+      reader.start(["/Users/dev/.claude-a", "/Users/dev/.claude-b", "/Users/dev/.claude-a"], async (read) => resolve(read));
+    });
+    assert.deepEqual([...listings.keys()], ["/Users/dev/.claude-a", "/Users/dev/.claude-b"]);
+    assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), ["start /Users/dev/.claude-a", "end /Users/dev/.claude-a", "start /Users/dev/.claude-b", "end /Users/dev/.claude-b"]);
+    await reader.stop();
+  });
+
+  test("a failure in the work on a result is logged and leaves the next read free", async (t) => {
+    const logged = t.mock.method(logger, "error", () => undefined);
+    const reader = new HostStateProvider(writeListing([]));
+    reader.start([null], async () => { throw new Error("the item write failed"); });
+    while (!reader.start([null], async () => undefined)) await delay(10);
+    assert.equal(logged.mock.callCount(), 1);
+    await reader.stop();
+  });
+
+  test("stop ends a hanging call at once, hands out no result and starts nothing more", async () => {
+    const reader = new HostStateProvider(writeClaude(HANG), 60_000);
+    let resultCount = 0;
+    const onRead = async () => { resultCount += 1; };
+    reader.start([null], onRead);
+    const startedAt = performance.now();
+    await reader.stop();
+    assert.ok(performance.now() - startedAt < 10_000, "stop waited for the time limit");
+    assert.equal(reader.start([null], onRead), false);
+    assert.equal(resultCount, 0);
+  });
+});
+
+describe("what a listing says of one waiting agent", () => {
+  const readAt = new Date("2026-12-22T04:50:00.000Z");
+  const longAgo = new Date("2026-12-22T04:49:14.352Z");
+  const buildListing = (kind: string, status: string | null): HostListing => ({
+    verdict: "read",
+    startedAt: readAt,
+    sessions: new Map([[SESSION.job, { kind, status, waitingFor: status === "waiting" ? "permission prompt" : null }]]),
+  });
+  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, ...overrides });
+
+  // the kinds whose begin and end the host was measured to list
+  const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
+    { name: "an interactive main session's command", kind: "interactive", wait: {} },
+    { name: "a background main session's command", kind: "background", wait: {} },
+    { name: "a background main session's question", kind: "background", wait: { tools: ["AskUserQuestion"] } },
+    { name: "a background session's teammate", kind: "background", wait: { agentId: AGENT.teammate } },
+  ];
+  for (const row of confirmed) {
+    test(`${row.name}: a waiting session confirms it, a session no longer waiting ends it`, () => {
+      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing(row.kind, status), buildWait(row.wait)));
+      assert.deepEqual(verdicts, ["waiting", "over", "over"]);
+    });
+  }
+
+  const unmeasured: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
+    { name: "a subagent, whose id never tells foreground from background", kind: "background", wait: { agentId: AGENT.subagent } },
+    { name: "a teammate inside an interactive session", kind: "interactive", wait: { agentId: AGENT.teammate } },
+    { name: "a question in an interactive session", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
+    { name: "a plan approval", kind: "background", wait: { tools: ["ExitPlanMode"] } },
+    { name: "a listed kind beside an unmeasured one", kind: "background", wait: { tools: ["Bash", "ExitPlanMode"] } },
+    { name: "an agent id in an unknown form", kind: "background", wait: { agentId: "worker/7" } },
+    { name: "a session kind the host never listed before", kind: "remote", wait: {} },
+    { name: "a prompt whose tool nothing reported and the host never listed", kind: "background", wait: { tools: [] } },
+  ];
+  for (const row of unmeasured) {
+    test(`${row.name} is neither confirmed nor ended by the listing`, () => {
+      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing(row.kind, status), buildWait(row.wait)));
+      assert.deepEqual(verdicts, ["unconfirmed", "unconfirmed", "unconfirmed"]);
+    });
+  }
+
+  test("a prompt known from the listing alone ends when the listing stops showing it", () => {
+    const wait = buildWait({ tools: [], wasListed: true });
+    assert.deepEqual(["waiting", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), wait)), ["waiting", "over"]);
+  });
+
+  const silent: Array<{ name: string; listing: HostListing }> = [
+    { name: "an unreadable listing", listing: { verdict: "unreadable" } },
+    { name: "a listing without the session", listing: { verdict: "read", startedAt: readAt, sessions: new Map() } },
+    { name: "a session with no status", listing: buildListing("background", null) },
+    { name: "a status the host never showed before", listing: buildListing("background", "shell") },
+  ];
+  for (const row of silent) {
+    test(`${row.name} ends nothing`, () => {
+      assert.equal(getWaitVerdict(row.listing, buildWait({})), "unconfirmed");
+    });
+  }
+
+  test("a listing read before the host could show the newest call ends nothing", () => {
+    const listing = buildListing("background", "busy");
+    const at = (ageMs: number) => buildWait({ newestCallAt: new Date(readAt.getTime() - ageMs) });
+    assert.equal(getWaitVerdict(listing, at(LISTING_LIMIT.LAG_MS - 1)), "unconfirmed");
+    assert.equal(getWaitVerdict(listing, at(LISTING_LIMIT.LAG_MS)), "over");
+  });
+});

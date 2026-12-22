@@ -225,12 +225,21 @@ describe("what a call shows of its target", () => {
     });
   }
 
-  test("a command reported without its text is withheld", async () => {
-    const { store } = createStore();
-    await store.open(buildInput({ target: undefined }), DEPS);
-    const call = await getOnlyCall(store);
-    assert.deepEqual([call.target, call.isWithheld], [null, true]);
-  });
+  // "가" is three bytes of UTF-8 → the limit counts bytes, not characters
+  const longest = `${"가".repeat(Math.floor(PROMPT_LIMIT.SCANNED_BYTES / 3))}${"x".repeat(PROMPT_LIMIT.SCANNED_BYTES % 3)}`;
+  const withheld = [
+    { name: "a command reported without its text", target: undefined, isWithheld: true },
+    { name: "a harmless command one byte too long to scan", target: `${longest}x`, isWithheld: true },
+    { name: "a harmless command at the longest that is scanned", target: longest, isWithheld: false },
+  ];
+  for (const row of withheld) {
+    test(`${row.name} is ${row.isWithheld ? "withheld" : "shown"}`, async () => {
+      const { store } = createStore();
+      await store.open(buildInput({ target: row.target }), DEPS);
+      const call = await getOnlyCall(store);
+      assert.deepEqual([call.target === null, call.isWithheld], [row.isWithheld, row.isWithheld]);
+    });
+  }
 });
 
 describe("a credential in a call's target", () => {
@@ -243,7 +252,6 @@ describe("a credential in a call's target", () => {
     { name: "in a question", tool: "AskUserQuestion", target: `Is ${CREDENTIAL} the right one?` },
     { name: "in a file path", tool: "Write", target: `/srv/${CREDENTIAL}/server.ts` },
     { name: "with no scanner to run", target: `echo ${CREDENTIAL}`, deps: { scannerPath: "/opt/atrium-test/no-such-scanner.sh" } },
-    { name: "in a text too long to scan", target: `echo ${CREDENTIAL} ${"x".repeat(PROMPT_LIMIT.SCANNED_BYTES)}` },
     { name: "of a tool that shows no target", tool: "mcp__tracker__createIssue", target: CREDENTIAL },
   ];
   for (const row of rows) {

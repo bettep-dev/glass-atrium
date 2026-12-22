@@ -1,0 +1,205 @@
+// Host session state: what `claude agents --json` says of a profile's sessions, and what that proves about one waiting agent.
+// The command and its arguments are fixed and the config dir comes from the session registry → no report value reaches a process.
+// The host answers per session, not per agent; anything it cannot settle stays "unconfirmed", never "over".
+
+import { type ChildProcessByStdio, spawn } from "node:child_process";
+import type { Readable } from "node:stream";
+
+import { z } from "zod";
+
+import { logger } from "../logger.js";
+import { buildClaudeChildEnv } from "./child-env.js";
+import { killChildGroup } from "./child-group.js";
+
+/**
+ * - TIMEOUT_MS: one call, start to end · STDOUT_BYTES: a longer listing counts as unreadable
+ * - LAG_MS: how long the host may take to list a fresh prompt (measured: under one second)
+ */
+export const LISTING_LIMIT = { TIMEOUT_MS: 5_000, STDOUT_BYTES: 1024 * 1024, LAG_MS: 2_000 } as const;
+const LISTING_ARGS = ["agents", "--json"] as const;
+
+type Asker = "main" | "teammate" | "subagent" | "unknown";
+type Dialog = "permission" | "question" | "plan";
+
+/**
+ * The one table of prompt kinds the listing was measured to show from begin to end. A kind outside it is never confirmed
+ * or ended by the listing; a new measurement adds a row here and nothing else.
+ * No subagent row: a report cannot tell a foreground subagent from a background one, and only the latter was measured.
+ */
+const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialog }> = [
+  { session: "interactive", asker: "main", dialog: "permission" },
+  { session: "background", asker: "main", dialog: "permission" },
+  { session: "background", asker: "main", dialog: "question" },
+  { session: "background", asker: "teammate", dialog: "permission" },
+];
+const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
+  ["AskUserQuestion", "question"],
+  ["ExitPlanMode", "plan"],
+]);
+// a subagent: `a` + 16 hex digits · a teammate: `a<its name>-` + 16 hex digits
+const AGENT_ID_SHAPE = { subagent: /^a[0-9a-f]{16}$/, teammate: /^a.+-[0-9a-f]{16}$/ } as const;
+// the statuses seen once a prompt was over → any other word proves nothing
+const OVER_STATUSES: ReadonlySet<string> = new Set(["busy", "idle"]);
+
+const listingSchema = z.array(z.unknown());
+const sessionSchema = z.object({ sessionId: z.string(), kind: z.string(), status: z.string().optional(), waitingFor: z.string().optional() });
+
+export interface HostSession {
+  /** `interactive` or `background` so far; the host's own word. */
+  readonly kind: string;
+  /** null → the host named none, as for a session just starting. */
+  readonly status: string | null;
+  /** The host's words for the open prompt, e.g. `permission prompt`; null unless the session waits. */
+  readonly waitingFor: string | null;
+}
+
+/** unreadable: no `claude`, a failed or late call, or output in another shape — it says nothing about any session. */
+export type HostListing =
+  | { readonly verdict: "read"; readonly startedAt: Date; readonly sessions: ReadonlyMap<string, HostSession> }
+  | { readonly verdict: "unreadable" };
+
+/** One listing per profile, keyed by its config dir; null = the default profile. */
+export type HostListings = ReadonlyMap<string | null, HostListing>;
+
+/** What the monitor holds of one waiting agent, from its report or from its stored item. */
+export interface PromptWait {
+  readonly sessionId: string;
+  readonly agentId: string | null;
+  /** Empty → no tool was reported. */
+  readonly tools: readonly string[];
+  readonly newestCallAt: Date;
+  /** An earlier listing already showed this wait. */
+  readonly wasListed: boolean;
+}
+
+/**
+ * - waiting: the host lists the session as waiting · over: it lists the session past the prompt
+ * - unconfirmed: the listing cannot say → an item stays and reads "not confirmed", a report is never dropped
+ */
+export type WaitVerdict = "waiting" | "over" | "unconfirmed";
+
+/** Reads the profiles' listings beside a sweep pass, never inside it: a hanging `claude` holds up no resume or withdrawal. */
+export class HostStateProvider {
+  private readonly abort = new AbortController();
+  private running: Promise<void> | null = null;
+
+  /** @param claudePath - absolute path found at start; null → every listing is unreadable */
+  constructor(
+    private readonly claudePath: string | null,
+    private readonly timeoutMs: number = LISTING_LIMIT.TIMEOUT_MS,
+  ) {}
+
+  /**
+   * Starts one read of each named profile and returns at once.
+   * @param onRead - the work on the result; the next read starts only after it ends
+   * @returns false when a read still runs or the provider is stopped → the caller's next pass tries again
+   */
+  start(configDirs: Iterable<string | null>, onRead: (listings: HostListings) => Promise<void>): boolean {
+    if (this.running !== null || this.abort.signal.aborted) return false;
+    this.running = this.read(new Set(configDirs), onRead)
+      .catch((error: unknown) => logger.error({ err: error }, "queue host state work failed — the next sweep reads again"))
+      .finally(() => {
+        this.running = null;
+      });
+    return true;
+  }
+
+  /** Ends a running call and waits for the work already begun on a result; nothing starts afterwards. */
+  async stop(): Promise<void> {
+    this.abort.abort();
+    await this.running;
+  }
+
+  // one after another: each call starts a whole CLI process
+  private async read(configDirs: ReadonlySet<string | null>, onRead: (listings: HostListings) => Promise<void>): Promise<void> {
+    const listings = new Map<string | null, HostListing>();
+    for (const configDir of configDirs) {
+      listings.set(configDir, await readHostListing(this.claudePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal }));
+      if (this.abort.signal.aborted) return;
+    }
+    await onRead(listings);
+  }
+}
+
+/** One bounded call for one profile; it settles at the time limit whatever the process does, and never rejects. */
+export async function readHostListing(claudePath: string | null, configDir: string | null, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<HostListing> {
+  if (claudePath === null) return { verdict: "unreadable" };
+  const startedAt = new Date();
+  const text = await getListingText(claudePath, configDir, options.timeoutMs ?? LISTING_LIMIT.TIMEOUT_MS, options.signal);
+  const sessions = text === null ? null : parseSessions(text);
+  return sessions === null ? { verdict: "unreadable" } : { verdict: "read", startedAt, sessions };
+}
+
+export function getWaitVerdict(listing: HostListing, wait: PromptWait): WaitVerdict {
+  const session = listing.verdict === "read" ? listing.sessions.get(wait.sessionId) : undefined;
+  if (listing.verdict !== "read" || session === undefined || !isListedKind(session, wait)) return "unconfirmed";
+  if (session.status === "waiting") return "waiting";
+  const isCurrent = listing.startedAt.getTime() - wait.newestCallAt.getTime() >= LISTING_LIMIT.LAG_MS;
+  return isCurrent && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
+}
+
+async function getListingText(claudePath: string, configDir: string | null, timeoutMs: number, stopSignal: AbortSignal | undefined): Promise<string | null> {
+  const limit = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(stopSignal === undefined ? [] : [stopSignal])]);
+  const child = spawn(claudePath, [...LISTING_ARGS], { env: buildClaudeChildEnv(configDir), stdio: ["ignore", "pipe", "ignore"], detached: true });
+  try {
+    return await Promise.race([getOutput(child), rejectAtLimit(limit, timeoutMs)]);
+  } catch (error) {
+    if (!child.stdout.closed) killChildGroup(child, "queue host session listing already gone at its end");
+    // a process that left the group outlives the kill → without its pipe it cannot keep this read's handles open
+    child.stdout.destroy();
+    if (stopSignal?.aborted !== true) logger.warn({ err: error, configDir }, "queue host session listing unreadable");
+    return null;
+  }
+}
+
+function getOutput(child: ChildProcessByStdio<null, Readable, null>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let byteCount = 0;
+    child.once("error", reject);
+    child.once("close", (code, signal) => (code === 0 ? resolve(Buffer.concat(chunks).toString("utf8")) : reject(new Error(`the call ended with ${code ?? signal}`))));
+    child.stdout.on("data", (chunk: Buffer) => {
+      byteCount += chunk.length;
+      if (byteCount > LISTING_LIMIT.STDOUT_BYTES) reject(new Error(`the listing is past ${LISTING_LIMIT.STDOUT_BYTES} bytes`));
+      else chunks.push(chunk);
+    });
+  });
+}
+
+function rejectAtLimit(limit: AbortSignal, timeoutMs: number): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    limit.addEventListener("abort", () => reject(new Error(`the call passed its limit of ${timeoutMs} ms`)), { once: true });
+  });
+}
+
+// a row in another shape is left out → its session reads as not listed, so nothing about it is confirmed or ended
+function parseSessions(text: string): Map<string, HostSession> | null {
+  const rows = parseRows(text);
+  if (rows === null) return null;
+  const sessions = rows.flatMap((row) => sessionSchema.safeParse(row).data ?? []);
+  return new Map(sessions.map((row) => [row.sessionId, { kind: row.kind, status: row.status ?? null, waitingFor: row.waitingFor ?? null }]));
+}
+
+function parseRows(text: string): unknown[] | null {
+  try {
+    return listingSchema.parse(JSON.parse(text));
+  } catch {
+    logger.warn("queue host session listing unreadable — its output is no JSON list");
+    return null;
+  }
+}
+
+function isListedKind(session: HostSession, wait: PromptWait): boolean {
+  if (wait.tools.length === 0) return wait.wasListed;
+  const asker = getAsker(wait.agentId);
+  return wait.tools.every((tool) => {
+    const dialog = DIALOG_BY_TOOL.get(tool) ?? "permission";
+    return LISTED_KINDS.some((kind) => kind.session === session.kind && kind.asker === asker && kind.dialog === dialog);
+  });
+}
+
+function getAsker(agentId: string | null): Asker {
+  if (agentId === null) return "main";
+  if (AGENT_ID_SHAPE.subagent.test(agentId)) return "subagent";
+  return AGENT_ID_SHAPE.teammate.test(agentId) ? "teammate" : "unknown";
+}
