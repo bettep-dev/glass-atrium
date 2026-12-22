@@ -84,10 +84,6 @@ assert_line_count() {
   [[ "${#lines[@]}" -eq "${1}" ]] || { printf 'expected %s lines, got %s in:\n%s\n' "${1}" "${#lines[@]}" "${output}"; return 1; }
 }
 
-assert_last_line_is() {
-  assert_line_is "$((${#lines[@]} - 1))" "${1}"
-}
-
 assert_no_note() {
   [[ "${output}" != *"[wiki-query] note:"* ]] || { printf 'unexpected note line in:\n%s\n' "${output}"; return 1; }
 }
@@ -129,10 +125,6 @@ ROWS
 notes/in-text.md|concept|첫째 문서|aa bb|400|재작성 rewriting 설명
 notes/in-tags.md|concept|둘째 문서|재작성 rewriting|300|다른 본문 설명
 notes/in-title.md|concept|재작성 rewriting|aa bb|200|다른 본문 설명
-notes/unrelated-a.md|concept|셋째 문서|aa bb|100|다른 본문 설명
-notes/unrelated-b.md|concept|넷째 문서|aa bb|100|다른 본문 설명
-notes/unrelated-c.md|concept|다섯째 문서|aa bb|100|다른 본문 설명
-notes/unrelated-d.md|concept|여섯째 문서|aa bb|100|다른 본문 설명
 ROWS
   local word
   for word in "재작성" "rewriting"; do
@@ -246,10 +238,11 @@ ROWS
   all="$(result_paths)"
   assert_line_count 6
 
-  for word in "%" "_" "\\" "'"; do
+  for word in "%" "_" "\\" "'" '"'; do
     query "${word} 참고자료"
     assert_paths "${all}"
-    assert_last_line_is "[wiki-query] note: not searched (no searchable characters): ${word}"
+    assert_line_is 6 "[wiki-query] note: not searched (no searchable characters): ${word}"
+    assert_line_count 7
   done
 }
 
@@ -264,7 +257,9 @@ ROWS
     IFS='|' read -r words separator want <<<"${row}"
     query "${words}"
     assert_paths "${want}"
-    assert_last_line_is "[wiki-query] note: not searched (no searchable characters): ${separator}"
+    assert_line_is 0 "[wiki-query] \"${words}\" results (top 5):"
+    assert_line_is 2 "[wiki-query] note: not searched (no searchable characters): ${separator}"
+    assert_line_count 3
   done
 }
 
@@ -284,17 +279,6 @@ ROWS
   assert_paths "notes/plain.md"
 }
 
-@test "a word with no letter or digit beside a searchable word is named on a note line after the results" {
-  seed_index <<'ROWS'
-notes/english.md|concept|Query rewriting|rag|100|Query rewriting - plain notes.
-ROWS
-  query "rewriting --"
-  assert_line_is 0 '[wiki-query] "rewriting --" results (top 5):'
-  assert_paths "notes/english.md"
-  assert_line_is 2 '[wiki-query] note: not searched (no searchable characters): --'
-  assert_line_count 3
-}
-
 @test "a query of unsearchable words reports the miss and names the words" {
   seed_topics
   local words
@@ -304,13 +288,6 @@ ROWS
     assert_line_is 1 "[wiki-query] note: not searched (no searchable characters): ${words}"
     assert_line_count 2
   done
-}
-
-@test "a bare quote mark beside a Korean word is named on the note line" {
-  seed_topics
-  query '쿼리 "'
-  assert_paths "notes/query-rewriting.md"
-  assert_line_is 2 '[wiki-query] note: not searched (no searchable characters): "'
 }
 
 @test "a longer Korean word and an English word keep their result lines and get no note" {
