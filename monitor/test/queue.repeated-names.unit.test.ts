@@ -27,6 +27,7 @@ describe("a repeat inside the tool input alone", () => {
     { name: "in lists of lists", text: String.raw`{"tool_input":[[1,[{"a":1,"b":[],"a":2}]]]}` },
     { name: "under a tool input whose own name is escaped", text: String.raw`{"tool\u005finput":{"a":1,"a":2}}` },
     { name: "after a value that ends in a backslash", text: String.raw`{"tool_input":{"a":"C:\\","a":"D:\\"}}` },
+    { name: "between values that are one escaped quote", text: String.raw`{"tool_input":{"a":"\"","a":2,"b":"\""}}` },
     { name: "with an object between the two", text: String.raw`{"tool_input":{"a":{"b":1},"a":2}}` },
     { name: "of a name every object inherits", text: String.raw`{"tool_input":{"__proto__":1,"__proto__":2}}` },
     { name: "of an empty name", text: String.raw`{"tool_input":{"":1,"":2}}` },
@@ -59,7 +60,7 @@ describe("a repeat elsewhere in the message", () => {
 describe("no repeat", () => {
   const rows = [
     { name: "one name in objects beside and inside each other", text: String.raw`{"a":{"a":{"a":1}},"tool_input":[{"a":1},{"a":2}]}` },
-    { name: "a name that is also a value", text: String.raw`{"tool_input":{"a":"b","b":"a","c":["a","a"]}}` },
+    { name: "a name that is also a value", text: String.raw`{"tool_input":{"a":"b","b":"a","c":["b","a","a"]}}` },
     { name: "a value whose text reads like a repeat", text: String.raw`{"tool_input":{"a":"{\"a\":1,\"a\":2}"}}` },
     { name: "names a parser keeps apart: case, composed and decomposed", text: '{"tool_input":{"caf\u00E9":1,"cafe\u0301":2,"CAF\u00C9":3}}' },
   ];
