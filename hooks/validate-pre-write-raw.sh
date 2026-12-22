@@ -125,11 +125,12 @@ def shown(raw, cap):
 
 line, _, dest = sys.stdin.buffer.read().partition(b"\n")
 new = value(line) if line.startswith(KEY) else b""
-folder, _, base = dest.rpartition(b"/")
+folder, base = os.path.split(dest)
+folder = folder or b"."
 if not new:
     sys.exit(0)
 try:
-    names = os.listdir(folder or b"/")
+    names = os.listdir(folder)
 except OSError as exc:
     if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
         sys.exit(0)
@@ -144,7 +145,7 @@ for name in names:
     if not name.endswith(b".md") or name.startswith(b"."):
         continue
     try:
-        fd = os.open(os.path.join(folder or b"/", name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         continue
     try:

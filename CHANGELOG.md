@@ -458,7 +458,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer saved under a second file name. Two addresses are the same when the
   nightly collision scan reads them as the same: space, tab and CR around the
   value are ignored and nothing else is folded. A re-save of a file under the
-  address it already holds still passes, and the researcher's step before
+  address it already holds still passes, a destination given as a bare file name
+  is checked like any other spelling, and the researcher's step before
   saving now searches the stored addresses as well as the file names
   (`hooks/validate-pre-write-raw.sh`,
   `agents/glass-atrium-intel-researcher.md`).

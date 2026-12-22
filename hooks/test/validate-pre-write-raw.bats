@@ -647,6 +647,10 @@ v9_permitted() {
   # The same verdict when the destination is spelled through a dot-dot span.
   run_save ../raw/second-copy.md
   v9_blocked first-copy.md
+  # And when it is a bare file name, written while the working directory is the raw store.
+  cd "${WIKI_ROOT}/raw" || return 1
+  run bash "${RAW_HOOK}" <<<"$(write_payload_at second-copy.md "$(conforming_doc)")"
+  v9_blocked first-copy.md
 }
 
 @test "the same file written again with its own address → permitted, also when a twin already shares it" {
